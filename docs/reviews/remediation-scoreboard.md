@@ -306,7 +306,7 @@ plan, section 3.
 | UF-3 | Low | A | `fix/uf-gst-download-bounds` | open |
 | UF-4 | Low | B | `fix/uf-frame-outputs-view` | open |
 | UF-5 | Low | B | `fix/uf-borrowed-fd` | open |
-| UF-6 | Info | A | `fix/uf-openh264-trace-unwind` | open |
+| UF-6 | Info | A | `fix/uf-openh264-trace-unwind` | pr #337 |
 | UF-7 | Info | C | `refactor/client-gpu-options` (R1) | open |
 | UF-8 | Med | C/D | `chore/uf-unsafe-lints-*` 7a–7f, 8a–8d | open |
 | LD-1 | High | D | LD-C #17–#25 | open |
