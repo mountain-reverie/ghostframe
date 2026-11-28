@@ -21,6 +21,24 @@ use web_transport_proto::{ConnectError, ConnectRequest, ConnectResponse, Setting
 
 use crate::event::ClientNetError;
 
+/// Most bytes of CONNECT response the client will buffer. A real response is a
+/// few dozen bytes (a HEADERS frame carrying `:status`); a peer that streams
+/// header bytes without ever completing the frame must not grow the buffer
+/// without bound, and reading returns flow-control credit to quinn, so it
+/// could otherwise go on for ever.
+pub(crate) const MAX_CONNECT_RESPONSE_BYTES: usize = 16 * 1024;
+
+/// How long the server has to answer the CONNECT, from the moment the QUIC
+/// connection is up. quinn's idle timeout is reset by every packet, so a peer
+/// that trickles bytes would otherwise hold the client in `Pending` for ever.
+pub const CONNECT_TIMEOUT_US: u64 = 10_000_000;
+
+/// How many more bytes of response may be buffered: one past the cap, which
+/// is enough to see it exceeded and never more.
+fn room_for(buffered: usize) -> usize {
+    (MAX_CONNECT_RESPONSE_BYTES + 1).saturating_sub(buffered)
+}
+
 /// Result of attempting to advance the handshake by reading the session
 /// stream.
 #[derive(Debug)]
@@ -28,11 +46,32 @@ pub(crate) enum ConnectOutcome {
     /// Not enough bytes yet to decode a full `ConnectResponse`; call again
     /// once more data has arrived.
     Pending,
-    /// The server accepted the session (status 200).
-    Accepted,
+    /// The server accepted the session (status 200). `closed`: the stream
+    /// also ended in the same read, so the session is already over.
+    Accepted { closed: bool },
     /// The server rejected the session, or the response could not be
-    /// decoded at all.
+    /// decoded at all, or answered at unreasonable length or not at all.
     Rejected(String),
+    /// The server finished or reset the CONNECT stream after accepting the
+    /// session. Under the WebTransport draft that ends the session.
+    Closed,
+}
+
+/// Where the handshake is. An outcome is reported on the way out of
+/// `Waiting` and never again: reporting `Accepted` twice would raise a second
+/// `Connected` in the embedder, and the response bytes are not kept past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// `start` has not run.
+    Idle,
+    /// CONNECT sent, no outcome yet; the server must answer by `deadline_us`.
+    Waiting { deadline_us: u64 },
+    /// Accepted. Anything the server still writes on the stream is read and
+    /// dropped, except a FIN, which ends the session.
+    Established,
+    /// Rejected, closed, timed out or abandoned. Reads are drained and
+    /// dropped.
+    Finished,
 }
 
 /// Sans-IO WebTransport CONNECT handshake, client side.
@@ -48,6 +87,7 @@ pub(crate) struct WebTransportHandshake {
     /// Bytes received so far on `session_stream`, accumulated across
     /// possibly-partial reads until `ConnectResponse::decode` succeeds.
     response_buf: BytesMut,
+    state: State,
 }
 
 impl WebTransportHandshake {
@@ -55,7 +95,23 @@ impl WebTransportHandshake {
         Self {
             session_stream: None,
             response_buf: BytesMut::new(),
+            state: State::Idle,
         }
+    }
+
+    /// When the CONNECT times out, while it is still waiting for an answer.
+    pub(crate) fn deadline_us(&self) -> Option<u64> {
+        match self.state {
+            State::Waiting { deadline_us } => Some(deadline_us),
+            State::Idle | State::Established | State::Finished => None,
+        }
+    }
+
+    /// The CONNECT got no answer in time (or the connection is gone): stop
+    /// waiting, keep nothing.
+    pub(crate) fn give_up(&mut self) {
+        self.state = State::Finished;
+        self.response_buf = BytesMut::new();
     }
 
     pub(crate) fn session_stream(&self) -> Option<StreamId> {
@@ -68,6 +124,7 @@ impl WebTransportHandshake {
         &mut self,
         conn: &mut Connection,
         server_name: &str,
+        now_us: u64,
     ) -> Result<(), ClientNetError> {
         // Uni stream: `Settings::encode` writes the stream-type varint
         // (0x00, `StreamUni::CONTROL`) itself before the SETTINGS frame, so
@@ -101,6 +158,9 @@ impl WebTransportHandshake {
             .map_err(|e| ClientNetError::Handshake(format!("write CONNECT: {e}")))?;
 
         self.session_stream = Some(bidi_sid);
+        self.state = State::Waiting {
+            deadline_us: now_us.saturating_add(CONNECT_TIMEOUT_US),
+        };
         Ok(())
     }
 
@@ -122,11 +182,90 @@ impl WebTransportHandshake {
     /// other decode error as a real rejection -- means a response that
     /// trickles in one byte at a time still completes the handshake.
     pub(crate) fn on_readable(&mut self, conn: &mut Connection, sid: StreamId) -> ConnectOutcome {
-        match drain_stream(conn, sid) {
-            Ok(bytes) => self.response_buf.extend_from_slice(&bytes),
-            Err(e) => return ConnectOutcome::Rejected(format!("stream read: {e}")),
+        // Keep at most one byte past the cap while waiting (enough to see it
+        // exceeded) and nothing otherwise; the rest is read and dropped so
+        // the flow-control credit still goes back.
+        let keep = match self.state {
+            State::Waiting { .. } => room_for(self.response_buf.len()),
+            State::Idle | State::Established | State::Finished => 0,
+        };
+        match drain_stream(conn, sid, keep) {
+            Ok((bytes, fin)) => self.feed(&bytes, fin),
+            Err(e) => self.on_read_error(&e),
         }
-        self.try_decode_response()
+    }
+
+    /// The read itself failed (the peer reset the stream, say). What that
+    /// means depends on where the handshake is: no answer yet is a failed
+    /// handshake, an accepted session ends, and one already over stays over,
+    /// reported once.
+    pub(crate) fn on_read_error(&mut self, error: &str) -> ConnectOutcome {
+        match self.state {
+            State::Waiting { .. } => {
+                self.give_up();
+                ConnectOutcome::Rejected(format!("stream read: {error}"))
+            }
+            State::Established => {
+                self.give_up();
+                ConnectOutcome::Closed
+            }
+            State::Idle | State::Finished => ConnectOutcome::Pending,
+        }
+    }
+
+    /// Advance the handshake with bytes read off the session stream (`fin`:
+    /// the stream ended with them). Split out from `on_readable` so every
+    /// transition is testable without a live `quinn_proto::Connection`.
+    pub(crate) fn feed(&mut self, bytes: &[u8], fin: bool) -> ConnectOutcome {
+        match self.state {
+            // Not started: nothing to attribute these bytes to.
+            State::Idle => ConnectOutcome::Pending,
+            State::Finished => ConnectOutcome::Pending,
+            State::Established => {
+                if fin {
+                    self.state = State::Finished;
+                    ConnectOutcome::Closed
+                } else {
+                    ConnectOutcome::Pending
+                }
+            }
+            State::Waiting { .. } => {
+                let room = room_for(self.response_buf.len());
+                self.response_buf
+                    .extend_from_slice(&bytes[..bytes.len().min(room)]);
+                if self.response_buf.len() > MAX_CONNECT_RESPONSE_BYTES {
+                    self.give_up();
+                    return ConnectOutcome::Rejected(format!(
+                        "CONNECT response exceeds {} KiB",
+                        MAX_CONNECT_RESPONSE_BYTES / 1024
+                    ));
+                }
+                let outcome = self.try_decode_response();
+                match &outcome {
+                    ConnectOutcome::Pending if fin => {
+                        // The server ended the stream with the response
+                        // incomplete: it will never complete.
+                        self.give_up();
+                        ConnectOutcome::Rejected("CONNECT stream closed before a response".into())
+                    }
+                    ConnectOutcome::Pending => outcome,
+                    ConnectOutcome::Accepted { .. } => {
+                        // Over already if the FIN came with the response.
+                        self.state = if fin {
+                            State::Finished
+                        } else {
+                            State::Established
+                        };
+                        self.response_buf = BytesMut::new();
+                        ConnectOutcome::Accepted { closed: fin }
+                    }
+                    ConnectOutcome::Rejected(_) | ConnectOutcome::Closed => {
+                        self.give_up();
+                        outcome
+                    }
+                }
+            }
+        }
     }
 
     /// Attempt to decode a `ConnectResponse` from whatever has accumulated so
@@ -143,7 +282,7 @@ impl WebTransportHandshake {
                 // crate has no other use for it, so pulling in the whole
                 // crate just to spell `StatusCode::OK` isn't worth it.
                 if resp.status.as_u16() == 200 {
-                    ConnectOutcome::Accepted
+                    ConnectOutcome::Accepted { closed: false }
                 } else {
                     ConnectOutcome::Rejected(format!(
                         "CONNECT rejected: status {}",
@@ -157,22 +296,36 @@ impl WebTransportHandshake {
     }
 }
 
-/// Drain all currently available bytes from a recv stream into a `Vec`.
+/// Drain all currently available bytes from a recv stream, keeping at most
+/// `keep` of them, and say whether the stream ended (FIN).
 ///
-/// Returns an empty `Vec` if there is no data yet (not an error). Same
-/// shape as the private `drain_stream` in
-/// `ghostframe_lib::transport::webtransport` (that one isn't reachable from
-/// here: it's a free function, not part of the crate's public surface).
-fn drain_stream(conn: &mut Connection, sid: StreamId) -> Result<Vec<u8>, String> {
+/// Everything is read, kept or not: reading is what returns flow-control
+/// credit, and a stream left unread would stall the connection. Returns an
+/// empty `Vec` if there is no data yet (not an error). Same shape as the
+/// private `drain_stream` in `ghostframe_lib::transport::webtransport` (that
+/// one isn't reachable from here: it's a free function, not part of the
+/// crate's public surface).
+fn drain_stream(
+    conn: &mut Connection,
+    sid: StreamId,
+    keep: usize,
+) -> Result<(Vec<u8>, bool), String> {
     let mut out = Vec::new();
+    let mut fin = false;
     let mut recv = conn.recv_stream(sid);
     let mut chunks = recv
         .read(true)
         .map_err(|e| format!("readable error: {e:?}"))?;
     loop {
         match chunks.next(usize::MAX) {
-            Ok(Some(chunk)) => out.extend_from_slice(&chunk.bytes),
-            Ok(None) => break,                             // FIN reached
+            Ok(Some(chunk)) => {
+                let room = keep.saturating_sub(out.len());
+                out.extend_from_slice(&chunk.bytes[..chunk.bytes.len().min(room)]);
+            }
+            Ok(None) => {
+                fin = true; // FIN reached
+                break;
+            }
             Err(quinn_proto::ReadError::Blocked) => break, // no more data yet
             Err(e) => {
                 let _ = chunks.finalize();
@@ -181,7 +334,7 @@ fn drain_stream(conn: &mut Connection, sid: StreamId) -> Result<Vec<u8>, String>
         }
     }
     let _ = chunks.finalize();
-    Ok(out)
+    Ok((out, fin))
 }
 
 #[cfg(test)]
@@ -220,7 +373,7 @@ mod tests {
                 );
             } else {
                 assert!(
-                    matches!(outcome, ConnectOutcome::Accepted),
+                    matches!(outcome, ConnectOutcome::Accepted { .. }),
                     "the final byte must complete the handshake, got {outcome:?}"
                 );
             }
@@ -241,5 +394,208 @@ mod tests {
             hs.try_decode_response(),
             ConnectOutcome::Rejected(_)
         ));
+    }
+
+    fn waiting() -> WebTransportHandshake {
+        let mut hs = WebTransportHandshake::new();
+        hs.state = State::Waiting { deadline_us: 10 };
+        hs
+    }
+
+    fn ok_response() -> Vec<u8> {
+        let mut encoded = bytes::BytesMut::new();
+        ConnectResponse::OK.encode(&mut encoded).expect("encode");
+        encoded.to_vec()
+    }
+
+    /// A HEADERS frame that claims to be longer than the cap and never ends:
+    /// frame type 0x01, then a 4-byte varint length (2^30 - 1), then filler.
+    fn endless_headers_prefix() -> Vec<u8> {
+        let mut v = vec![0x01, 0xBF, 0xFF, 0xFF, 0xFF];
+        v.resize(MAX_CONNECT_RESPONSE_BYTES * 2, 0x00);
+        v
+    }
+
+    /// Without a cap, a server could make the client buffer whatever it
+    /// pleased by never finishing the frame. Fed one byte at a time, the
+    /// handshake must stay `Pending` right up to the cap, reject on the first
+    /// byte past it, and never hold more than the cap plus that byte.
+    #[test]
+    fn response_over_cap_is_rejected() {
+        let junk = endless_headers_prefix();
+        let mut hs = waiting();
+        let mut rejected_at = None;
+        for (i, b) in junk.iter().enumerate() {
+            let outcome = hs.feed(&[*b], false);
+            assert!(
+                hs.response_buf.len() <= MAX_CONNECT_RESPONSE_BYTES + 1,
+                "buffer grew to {} at byte {}",
+                hs.response_buf.len(),
+                i + 1
+            );
+            match outcome {
+                ConnectOutcome::Pending => {}
+                ConnectOutcome::Rejected(why) => {
+                    assert!(why.contains("exceeds"), "{why}");
+                    rejected_at = Some(i + 1);
+                    break;
+                }
+                other => panic!("byte {}: {other:?}", i + 1),
+            }
+        }
+        // Non-vacuous: it did stay Pending for the whole cap, and then fired.
+        assert_eq!(rejected_at, Some(MAX_CONNECT_RESPONSE_BYTES + 1));
+        assert_eq!(hs.deadline_us(), None, "no longer waiting");
+        assert!(hs.response_buf.is_empty(), "nothing kept after the verdict");
+    }
+
+    /// One read handing over far more than the cap is rejected too.
+    #[test]
+    fn a_single_oversized_read_is_rejected() {
+        let mut hs = waiting();
+        let outcome = hs.feed(&endless_headers_prefix(), false);
+        assert!(
+            matches!(outcome, ConnectOutcome::Rejected(_)),
+            "{outcome:?}"
+        );
+    }
+
+    /// A response exactly at the cap is not rejected for size.
+    #[test]
+    fn response_at_the_cap_is_still_pending() {
+        let mut hs = waiting();
+        let junk = endless_headers_prefix();
+        let outcome = hs.feed(&junk[..MAX_CONNECT_RESPONSE_BYTES], false);
+        assert!(matches!(outcome, ConnectOutcome::Pending), "{outcome:?}");
+    }
+
+    /// The outcome is reported once. After `Accepted`, later bytes on the
+    /// CONNECT stream must not re-decode the old response and report it
+    /// again (a second `Connected` in the embedder), and must not be kept.
+    #[test]
+    fn accept_is_reported_once() {
+        let mut hs = waiting();
+        let mut accepted = 0;
+        let resp = ok_response();
+        for chunk in resp.chunks(1) {
+            if matches!(hs.feed(chunk, false), ConnectOutcome::Accepted { .. }) {
+                accepted += 1;
+            }
+        }
+        assert_eq!(accepted, 1, "the response itself");
+        for _ in 0..100 {
+            let outcome = hs.feed(&[0x7F], false);
+            assert!(
+                !matches!(outcome, ConnectOutcome::Accepted { .. }),
+                "Accepted reported again"
+            );
+        }
+        assert!(hs.response_buf.is_empty(), "bytes after accept are dropped");
+        assert_eq!(hs.deadline_us(), None);
+    }
+
+    /// Same for a rejection: reported once, then silent.
+    #[test]
+    fn rejection_is_reported_once() {
+        let mut encoded = bytes::BytesMut::new();
+        ConnectResponse::new(web_transport_proto::http::StatusCode::FORBIDDEN)
+            .encode(&mut encoded)
+            .expect("encode");
+        let mut hs = waiting();
+        assert!(matches!(
+            hs.feed(&encoded, false),
+            ConnectOutcome::Rejected(_)
+        ));
+        assert!(matches!(hs.feed(&encoded, false), ConnectOutcome::Pending));
+    }
+
+    /// A FIN after the session was accepted ends it, once.
+    #[test]
+    fn fin_after_accept_closes_the_session_once() {
+        let mut hs = waiting();
+        assert!(matches!(
+            hs.feed(&ok_response(), false),
+            ConnectOutcome::Accepted { closed: false }
+        ));
+        assert!(matches!(hs.feed(&[], true), ConnectOutcome::Closed));
+        assert!(matches!(hs.feed(&[], true), ConnectOutcome::Pending));
+        assert_eq!(hs.deadline_us(), None);
+    }
+
+    /// A FIN in the same read as the accepting response is not lost: nothing
+    /// guarantees another readable event for a stream that already ended.
+    #[test]
+    fn fin_with_the_accepting_response_is_reported_with_it() {
+        let mut hs = waiting();
+        assert!(matches!(
+            hs.feed(&ok_response(), true),
+            ConnectOutcome::Accepted { closed: true }
+        ));
+        // Over: nothing more is reported, by a later read or a read error.
+        assert!(matches!(hs.feed(&[], true), ConnectOutcome::Pending));
+        assert!(matches!(hs.on_read_error("reset"), ConnectOutcome::Pending));
+    }
+
+    /// A read error means different things at different points, and is
+    /// reported at most once.
+    #[test]
+    fn a_read_error_is_a_rejection_then_a_close_then_nothing() {
+        let mut hs = waiting();
+        assert!(matches!(
+            hs.on_read_error("reset"),
+            ConnectOutcome::Rejected(_)
+        ));
+        assert!(matches!(hs.on_read_error("reset"), ConnectOutcome::Pending));
+
+        let mut hs = waiting();
+        assert!(matches!(
+            hs.feed(&ok_response(), false),
+            ConnectOutcome::Accepted { closed: false }
+        ));
+        assert!(matches!(hs.on_read_error("reset"), ConnectOutcome::Closed));
+        assert!(matches!(hs.on_read_error("reset"), ConnectOutcome::Pending));
+
+        // A 403 already reported, then the peer resets the stream.
+        let mut encoded = bytes::BytesMut::new();
+        ConnectResponse::new(web_transport_proto::http::StatusCode::FORBIDDEN)
+            .encode(&mut encoded)
+            .expect("encode");
+        let mut hs = waiting();
+        assert!(matches!(
+            hs.feed(&encoded, false),
+            ConnectOutcome::Rejected(_)
+        ));
+        assert!(matches!(hs.on_read_error("reset"), ConnectOutcome::Pending));
+    }
+
+    /// The buffering budget is one byte past the cap, whatever is buffered.
+    #[test]
+    fn room_for_never_exceeds_one_past_the_cap() {
+        assert_eq!(room_for(0), MAX_CONNECT_RESPONSE_BYTES + 1);
+        assert_eq!(room_for(MAX_CONNECT_RESPONSE_BYTES), 1);
+        assert_eq!(room_for(MAX_CONNECT_RESPONSE_BYTES + 1), 0);
+        assert_eq!(room_for(usize::MAX), 0);
+    }
+
+    /// A FIN with the response incomplete will never be completed.
+    #[test]
+    fn fin_before_a_complete_response_is_a_rejection() {
+        let mut hs = waiting();
+        let resp = ok_response();
+        let outcome = hs.feed(&resp[..resp.len() - 1], true);
+        assert!(
+            matches!(outcome, ConnectOutcome::Rejected(_)),
+            "{outcome:?}"
+        );
+    }
+
+    /// The deadline exists only while waiting.
+    #[test]
+    fn deadline_is_armed_while_waiting_and_cleared_after() {
+        let mut hs = waiting();
+        assert_eq!(hs.deadline_us(), Some(10));
+        hs.give_up();
+        assert_eq!(hs.deadline_us(), None);
+        assert_eq!(WebTransportHandshake::new().deadline_us(), None);
     }
 }

@@ -108,6 +108,14 @@ use endpoint::ClientEndpoint;
 use handshake::{ConnectOutcome, WebTransportHandshake};
 
 pub use event::{ClientNetError, ClientNetEvent, UdpOut};
+pub use handshake::CONNECT_TIMEOUT_US;
+
+/// `ConnectionLost` reason when the server finishes the CONNECT stream after
+/// accepting the session (WebTransport draft: that closes the session).
+const SESSION_STREAM_CLOSED: &str = "session stream closed";
+
+/// `ConnectionLost` reason when the server never answers the CONNECT.
+const CONNECT_TIMED_OUT: &str = "WebTransport CONNECT timed out";
 
 /// Application close code a client sends when it leaves on purpose.
 pub const CLOSE_CODE_CLIENT_GONE: u32 = 0x6710;
@@ -378,7 +386,9 @@ impl ClientNet {
     }
 
     /// Earliest deadline (µs) at which `on_timeout` must be called: the min
-    /// of `core`'s deadline (ACK/NACK batching, tail sweep, periodic
+    /// of the WebTransport CONNECT deadline (while the server has not yet
+    /// answered; [`CONNECT_TIMEOUT_US`] after the QUIC connection came up),
+    /// `core`'s deadline (ACK/NACK batching, tail sweep, periodic
     /// feedback — see `ClientCore::poll_timeout`) and the QUIC connection's
     /// own timer (loss detection, PTO, keep-alive — see
     /// `ClientEndpoint::next_wakeup`).
@@ -397,12 +407,11 @@ impl ClientNet {
             .endpoint
             .next_wakeup()
             .map(|t| deadline_us(self.base, t));
-        match (core_deadline, quic_deadline) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        let connect_deadline = self.handshake.deadline_us();
+        [core_deadline, quic_deadline, connect_deadline]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Fire whichever of `core`'s timer and the QUIC connection's own timer
@@ -442,6 +451,25 @@ impl ClientNet {
         }
 
         self.drain_connection_events(now_us);
+
+        // The server never answered the CONNECT. Nothing else bounds this: a
+        // peer that keeps sending packets keeps quinn's idle timer reset.
+        //
+        // After the drain, so that a quinn `ConnectionLost` raised by the
+        // `handle_timeout` above (a wake-up past the idle timeout) has
+        // already ended the handshake and is the only report.
+        if self
+            .handshake
+            .deadline_us()
+            .is_some_and(|deadline| now_us >= deadline)
+        {
+            self.handshake.give_up();
+            self.events.push(ClientNetEvent::ConnectionLost {
+                reason: CONNECT_TIMED_OUT.into(),
+            });
+            self.endpoint.close(now, 0, b"connect timeout");
+            self.connected = false;
+        }
     }
 
     /// Poll `quinn_proto::Event`s off the active connection and translate
@@ -458,27 +486,36 @@ impl ClientNet {
         let Some(conn) = self.endpoint.connection() else {
             return;
         };
+        // Set when the handshake says the session is over or never began (a
+        // rejection, a FIN or reset on the CONNECT stream, a start failure).
+        // Reported as `ConnectionLost`, so the connection must actually end:
+        // otherwise the client keeps decoding and acknowledging a session its
+        // host has been told is gone, and reports the loss a second time when
+        // the connection finally times out.
+        let mut end_session: Option<String> = None;
         while let Some(event) = conn.poll() {
             match event {
                 quinn_proto::Event::Connected => {
                     self.connected = true;
                     self.events.push(ClientNetEvent::Connected);
-                    if let Err(e) = self.handshake.start(conn, &self.config.server_name) {
-                        self.events.push(ClientNetEvent::ConnectionLost {
-                            reason: e.to_string(),
-                        });
+                    if let Err(e) = self.handshake.start(conn, &self.config.server_name, now_us) {
+                        end_session = Some(e.to_string());
                     }
                 }
                 quinn_proto::Event::Stream(quinn_proto::StreamEvent::Readable { id }) => {
                     if self.handshake.session_stream() == Some(id) {
                         match self.handshake.on_readable(conn, id) {
                             ConnectOutcome::Pending => {}
-                            ConnectOutcome::Accepted => {
+                            ConnectOutcome::Accepted { closed } => {
                                 self.session_ready = true;
                                 self.events.push(ClientNetEvent::SessionReady);
+                                if closed {
+                                    end_session = Some(SESSION_STREAM_CLOSED.into());
+                                }
                             }
-                            ConnectOutcome::Rejected(reason) => {
-                                self.events.push(ClientNetEvent::ConnectionLost { reason });
+                            ConnectOutcome::Rejected(reason) => end_session = Some(reason),
+                            ConnectOutcome::Closed => {
+                                end_session = Some(SESSION_STREAM_CLOSED.into());
                             }
                         }
                     }
@@ -516,6 +553,9 @@ impl ClientNet {
                 }
                 quinn_proto::Event::ConnectionLost { reason } => {
                     self.connected = false;
+                    self.handshake.give_up();
+                    // quinn's own report supersedes ours, in the same drain.
+                    end_session = None;
                     self.events.push(ClientNetEvent::ConnectionLost {
                         reason: reason.to_string(),
                     });
@@ -536,6 +576,21 @@ impl ClientNet {
                 | quinn_proto::Event::Stream(_)
                 | quinn_proto::Event::DatagramsUnblocked => {}
             }
+        }
+
+        if let Some(reason) = end_session {
+            // The reason goes to the peer too, cut to what a CONNECTION_CLOSE
+            // should carry.
+            let wire = Bytes::copy_from_slice(&reason.as_bytes()[..reason.len().min(64)]);
+            self.events.push(ClientNetEvent::ConnectionLost { reason });
+            conn.close(
+                self.base + Duration::from_micros(now_us),
+                quinn_proto::VarInt::from_u32(0),
+                wire,
+            );
+            self.handshake.give_up();
+            self.connected = false;
+            self.session_ready = false;
         }
 
         // Flush every `PollOutput` `core` queued as a side effect of the
@@ -769,7 +824,9 @@ impl ClientNet {
     pub fn close(&mut self, code: u32, reason: &'static [u8], now_us: u64) {
         let now = self.instant(now_us);
         self.endpoint.close(now, code, reason);
+        self.handshake.give_up();
         self.connected = false;
+        self.session_ready = false;
     }
 
     pub fn poll_transmit(&mut self) -> Option<UdpOut> {
