@@ -1566,6 +1566,29 @@ mod tests {
         }
     }
 
+    /// AV-2 / D6: the unit never gives up while the session exists, and backs
+    /// off instead. A rate-limited unit ends in `failed`, which locks a
+    /// remote operator out.
+    #[test]
+    fn unit_template_never_stops_restarting_and_backs_off() {
+        let unit = render_unit(MaxResolution::Limit(1920, 1080));
+        for line in [
+            "\nStartLimitIntervalSec=0\n",
+            "\nRestart=on-failure\n",
+            "\nRestartPreventExitStatus=2\n",
+            "\nRestartSec=2\n",
+            "\nRestartSteps=6\n",
+            "\nRestartMaxDelaySec=60s\n",
+        ] {
+            assert!(unit.contains(line), "{line:?} missing from:\n{unit}");
+        }
+        assert!(!unit.contains("StartLimitBurst"), "{unit}");
+        // The one limit that is left must be the "off" value, in [Unit].
+        let (unit_section, service) = unit.split_once("\n[Service]").unwrap();
+        assert!(unit_section.contains("\nStartLimitIntervalSec=0\n"));
+        assert!(service.contains("\nRestartSteps=6\n"));
+    }
+
     #[test]
     fn uninstall_removes_the_install_and_keeps_the_state() {
         let sb = Sandbox::new();

@@ -11,8 +11,11 @@
 Description=Ghostframe remote desktop server
 After=graphical-session.target
 PartOf=graphical-session.target
-StartLimitIntervalSec=60
-StartLimitBurst=3
+# No start limit: the operator is usually remote, and a unit that gave up
+# (`failed`) would lock them out of a daemon that a restart would fix. The
+# backoff below keeps a crash loop cheap instead. Exit 2 is the only
+# permanent failure (see RestartPreventExitStatus).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -27,7 +30,12 @@ ExecStart=%h/.local/bin/ghostframe-server capture
 Restart=on-failure
 # Exit 2 is "not logged in" or "unsupported session": retrying cannot fix it.
 RestartPreventExitStatus=2
+# 2 s growing to 60 s over six restarts; the delay resets once a start stays
+# up. RestartSteps and RestartMaxDelaySec need systemd 254; older versions log
+# "Unknown key ... ignoring" and keep the fixed 2 s delay.
 RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=60s
 SyslogIdentifier=ghostframe-server
 
 [Install]

@@ -63,7 +63,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
 
     let result = match cli.command {
-        Command::Capture => return commands::capture::run(cfg).await,
+        Command::Capture => {
+            return commands::capture::run(cfg)
+                .await
+                .map(|never| match never {})
+        }
         Command::Login {
             hostname,
             control_url,
