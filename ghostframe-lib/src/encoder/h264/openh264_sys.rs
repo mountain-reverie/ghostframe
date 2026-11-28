@@ -382,12 +382,30 @@ type TraceFn = unsafe extern "C" fn(*mut c_void, c_int, *const c_char);
 /// openh264's own log lines, into `tracing`. Its warnings are routine (it
 /// complains that frame skip is off at every rate change), so they go to
 /// debug; errors are errors.
+///
+/// A panic must not unwind out of an `extern "C"` function: since Rust 1.81
+/// that aborts the daemon (for a log line, e.g. a subscriber layer that panics
+/// on a re-entrant borrow). The body is caught and dropped; there is nowhere
+/// to report it that is not the thing that just panicked.
 unsafe extern "C" fn trace(_ctx: *mut c_void, level: c_int, msg: *const c_char) {
     if msg.is_null() {
         return;
     }
     // SAFETY: openh264 passes a NUL-terminated string valid for the call.
-    let text = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
+    let msg = unsafe { CStr::from_ptr(msg) };
+    // AssertUnwindSafe: the only state a panic can leave inconsistent is the
+    // subscriber's own, which is out of our hands either way.
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        trace_line(level, msg);
+    })) {
+        // Dropping a payload whose `Drop` panics would unwind out of this
+        // `extern "C"` frame, so leak it (a custom `panic_any` type at worst).
+        std::mem::forget(payload);
+    }
+}
+
+fn trace_line(level: c_int, msg: &CStr) {
+    let text = msg.to_string_lossy();
     let text = text.trim_end();
     if level & WELS_LOG_ERROR != 0 {
         tracing::error!(target: "ghostframe::openh264", "{text}");
@@ -623,6 +641,52 @@ impl Drop for Encoder {
 mod tests {
     use super::*;
     use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn trace_tolerates_null_and_text() {
+        // SAFETY: a null message is allowed (returns); the others are NUL-terminated.
+        unsafe {
+            trace(std::ptr::null_mut(), WELS_LOG_ERROR, std::ptr::null());
+            trace(std::ptr::null_mut(), WELS_LOG_ERROR, c"x\n".as_ptr());
+            trace(std::ptr::null_mut(), WELS_LOG_WARNING, c"x\n".as_ptr());
+            trace(std::ptr::null_mut(), 0, c"".as_ptr());
+        }
+    }
+
+    /// A subscriber whose `event` panics, for the callback below.
+    struct PanickingSubscriber(std::sync::atomic::AtomicUsize);
+    impl tracing::Subscriber for PanickingSubscriber {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            panic!("a layer that panics inside the openh264 trace callback");
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn a_panicking_subscriber_does_not_abort_the_trace_callback() {
+        let sub = std::sync::Arc::new(PanickingSubscriber(Default::default()));
+        let dispatch = tracing::Dispatch::new(std::sync::Arc::clone(&sub));
+        tracing::dispatcher::with_default(&dispatch, || {
+            // SAFETY: NUL-terminated strings.
+            unsafe {
+                trace(std::ptr::null_mut(), WELS_LOG_ERROR, c"boom".as_ptr());
+                trace(std::ptr::null_mut(), WELS_LOG_WARNING, c"boom".as_ptr());
+            }
+        });
+        // Reaching here is the point (without the catch the process aborts);
+        // the counter proves the panicking `event` really ran, twice.
+        assert_eq!(sub.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
 
     // Printed by `tools/openh264-fixture/layout.c` (see that file for the
     // recipe), compiled once against the v2.4.1 headers and once against the
