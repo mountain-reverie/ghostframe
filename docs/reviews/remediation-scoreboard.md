@@ -321,7 +321,7 @@ plan, section 3.
 | LD-10 | Low | D | `ld/comments-*` | open |
 | LD-11 | Med | C | `ld/h264-syntax-crate` (D1 approved) | open |
 | NC-1 | High | B | `fix/native-thread-supervision` | open |
-| NC-2 | High | A/B | `fix/native-texture-limits`, `fix/native-gpu-errors` | open |
+| NC-2 | High | A/B | `fix/native-texture-limits`, `fix/native-gpu-errors` | in-review: steps 1-2 (texture limit, `FrameTooLarge`) pr #342; steps 3-8 open |
 | NC-3 | Med | B | `fix/native-event-queue-bounds` | open |
 | NC-4 | Med | B | `fix/native-thread-supervision` | open |
 | NC-5 | Med | C | `feat/capi-abi-v1` (D10), `refactor/client-gpu-options` | open |
