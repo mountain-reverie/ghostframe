@@ -296,7 +296,7 @@ plan, section 3.
 | WP-0 | — | — | 5cd35e7f | stale |
 | WP-1 | Low-Med | B | `wp/seq31` | open |
 | WP-2 | Low | A | `wp/palrle-index-oob` | open |
-| WP-3 | Low | A | `wp/client-net-connect-bounds` | open |
+| WP-3 | Low | A | `wp/client-net-connect-bounds` | pr #346 |
 | WP-4 | Low | A | `wp/h264-drop-refcontinuity` | open |
 | WP-5 | Med | C | `wp/fuzz-nightly` (D4) | open |
 | WP-6 | Med | C | `wp/feedback-codecs-to-protocol` 5a/5b (D1 approved) | open |
