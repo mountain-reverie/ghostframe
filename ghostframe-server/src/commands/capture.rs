@@ -25,9 +25,27 @@ fn backend_connect_exit_code(e: &std::io::Error) -> i32 {
     }
 }
 
-/// Run until the server shuts down. Startup failures that need the operator
+/// Why the capture loop stopped. The only member is the server dying: nothing
+/// else ends the loop, because the daemon is stopped by SIGTERM and this
+/// process does not handle it.
+enum LoopEnd {
+    /// The `IoBridge` event loop is gone; the `&str` names the await that saw
+    /// it.
+    ServerGone(&'static str),
+}
+
+/// Run until the process is killed. Startup failures that need the operator
 /// exit the process with code 2 and a message saying what to do.
-pub async fn run(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+///
+/// There is no `Ok` outcome, and the type says so: `Result<Infallible, _>`
+/// cannot be built from `Ok(())`, so a path that "ends cleanly" fails to
+/// compile. A dead `IoBridge` used to end the loop with `Ok(())`, exit
+/// code 0, and `Restart=on-failure` does not restart a clean exit, so the
+/// daemon stayed down until someone started it by hand. Any return is now an
+/// `Err`, so the process exits 1 and the unit restarts it.
+pub async fn run(
+    cfg: ServerConfig,
+) -> Result<std::convert::Infallible, Box<dyn std::error::Error + Send + Sync>> {
     // Checked first, and regardless of DISPLAY: the installed unit hard-codes
     // DISPLAY=:0, so on a Wayland session DISPLAY is always set and, without
     // this, capture would stream the XWayland root without saying so.
@@ -227,7 +245,7 @@ pub async fn run(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Error + Se
         tracing::Level::TRACE
     );
 
-    loop {
+    let end = 'capture: loop {
         let loop_iter_start = std::time::Instant::now();
         // Skip the capture scrape entirely when nobody is connected. Without
         // this gate, the root grab copies a full 1920x1080 framebuffer through
@@ -263,11 +281,12 @@ pub async fn run(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Error + Se
                 // arrive. Previously this loop could only notice a dead
                 // server via a failed `submit_frame` -- which it never
                 // reaches while the gate is shut -- so it polled a dead
-                // server at 2 Hz forever. Exits the same way the
-                // `submit_frame` path does (warn + Ok), so the process exit
-                // code is unchanged.
+                // server at 2 Hz forever. Both this and the `submit_frame`
+                // path end the loop with `ServerGone`, and `run` then
+                // returns an error: a non-zero exit, so the unit restarts
+                // the daemon.
                 tracing::warn!(frames = frame_count, "{e}; capture loop exiting");
-                break;
+                break LoopEnd::ServerGone("wait_for_client");
             }
             // Re-check from the top: the client may already be gone again.
             continue;
@@ -292,16 +311,21 @@ pub async fn run(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Error + Se
         // is for the day a slot leaks and this wait never ends.
         if let Some(pool) = backend.frame_pool() {
             let mut waited = 0u32;
-            while tokio::time::timeout(std::time::Duration::from_secs(5), pool.wait_free())
-                .await
-                .is_err()
-            {
-                waited += 5;
-                tracing::warn!(
-                    waited_s = waited,
-                    slots = pool.slots(),
-                    "capture waiting for a free frame slot; the pipeline is not returning frames"
-                );
+            loop {
+                tokio::select! {
+                    () = pool.wait_free() => break,
+                    // A slot held by something that outlives a dead bridge
+                    // would otherwise strand this wait, and the daemon with it.
+                    _ = server.closed() => break 'capture LoopEnd::ServerGone("frame slot"),
+                    () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                        waited += 5;
+                        tracing::warn!(
+                            waited_s = waited,
+                            slots = pool.slots(),
+                            "capture waiting for a free frame slot; the pipeline is not returning frames"
+                        );
+                    }
+                }
             }
         }
 
@@ -372,7 +396,7 @@ pub async fn run(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Error + Se
                     frames = frame_count,
                     "submit_frame returned Err — channel closed, capture loop exiting: {e}"
                 );
-                break;
+                break LoopEnd::ServerGone("submit_frame");
             }
             frame_count += 1;
             if let Some(net) = net.as_ref() {
@@ -445,10 +469,22 @@ pub async fn run(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Error + Se
         if elapsed < frame_interval {
             tokio::time::sleep(frame_interval - elapsed).await;
         }
-    }
+    };
 
-    tracing::warn!(frames = frame_count, "capture loop exited");
-    Ok(())
+    let LoopEnd::ServerGone(at) = end;
+    // The supervisor publishes the reason a moment after the channels close;
+    // a short wait names the cause (a panic message, an error) in the exit.
+    let why = tokio::time::timeout(Duration::from_secs(1), server.closed()).await;
+    let why = match why {
+        Ok(exit) => exit.to_string(),
+        Err(_) => "the cause was not published".to_owned(),
+    };
+    tracing::error!(frames = frame_count, at, %why, "capture loop exited");
+    Err(format!(
+        "the server event loop ended (seen at {at}): {why}; exiting non-zero so the \
+         service manager restarts us"
+    )
+    .into())
 }
 
 /// The tailnet settings `capture` runs with.

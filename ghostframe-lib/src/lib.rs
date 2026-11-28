@@ -32,7 +32,7 @@ pub mod transport;
 pub use feedback::{FeedbackKind, FeedbackSink, FrameFeedback};
 pub use frame_damage::{Content, FrameDamage, TileBits};
 pub use frame_pool::{FrameBuf, FramePool, FrameStorage, PoolSlot};
-pub use server::{FrameSubmission, GhostframeServer, ServerShutDown};
+pub use server::{FrameSubmission, GhostframeServer, IoExit, ServerShutDown};
 pub use transport::ghostbridge::{GhostbridgeConfig, GhostbridgeError, WebServerError};
 pub use transport::io_bridge::IoBridge;
 

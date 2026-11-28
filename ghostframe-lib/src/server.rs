@@ -65,6 +65,34 @@ impl std::fmt::Display for ServerShutDown {
 
 impl std::error::Error for ServerShutDown {}
 
+// ── IoExit ───────────────────────────────────────────────────────────────────
+
+/// Why the `IoBridge` event loop ended. Nothing but a fault ends it: the
+/// daemon is stopped by SIGTERM, which this process does not handle, so
+/// every variant means "the server is gone and will not come back".
+///
+/// Read with [`GhostframeServer::closed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IoExit {
+    /// `run` returned `Ok(())`, which it does when ghostbridge closes its
+    /// event stream.
+    Eof,
+    /// `run` returned an error.
+    Error(String),
+    /// The task panicked; the payload, when it was a string.
+    Panicked(String),
+}
+
+impl std::fmt::Display for IoExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IoExit::Eof => f.write_str("the event stream ended"),
+            IoExit::Error(e) => write!(f, "error: {e}"),
+            IoExit::Panicked(p) => write!(f, "panicked: {p}"),
+        }
+    }
+}
+
 // ── GhostframeServer ─────────────────────────────────────────────────────────
 
 /// Wraps an `IoBridge` event loop and provides a frame submission channel.
@@ -86,6 +114,10 @@ pub struct GhostframeServer {
     connected_session_count: watch::Receiver<usize>,
     /// The full compare's verdict on each frame; see [`crate::feedback`].
     feedback: Arc<crate::feedback::FeedbackSink>,
+    /// `Some` once the `IoBridge` task has ended, with the reason. Published
+    /// by [`supervise_io`]; read through [`GhostframeServer::closed`].
+    io_exit: watch::Receiver<Option<IoExit>>,
+    /// The supervisor of the `IoBridge` task (which it owns).
     _io_task: tokio::task::JoinHandle<()>,
     /// Republishes the cert hash list as the certificate rotates.
     _cert_task: Option<tokio::task::JoinHandle<()>>,
@@ -166,17 +198,18 @@ impl GhostframeServer {
             tracing::info!("ghostbridge web server listening on :80 + :443");
         }
 
-        let io_task = tokio::spawn(async move {
-            if let Err(e) = bridge.run().await {
-                tracing::error!(error = %e, "IoBridge event loop exited with error");
-            }
-        });
+        // The bridge's own task returns `run`'s result unchanged; a second
+        // task awaits it, so a panic, an error and a plain EOF are all seen
+        // and published instead of vanishing with the dropped handle.
+        let (io_task, io_exit) =
+            spawn_supervised_io(async move { bridge.run().await.map_err(|e| e.to_string()) });
 
         Ok(Self {
             frame_tx,
             cert_hash,
             connected_session_count,
             feedback,
+            io_exit,
             _io_task: io_task,
             _cert_task: cert_task,
         })
@@ -210,6 +243,15 @@ impl GhostframeServer {
         wait_for_nonzero(&self.connected_session_count).await
     }
 
+    /// Resolve when the `IoBridge` event loop has ended, with the reason.
+    ///
+    /// Never resolves while the loop runs. A caller that awaits something
+    /// the loop would otherwise unblock (a frame slot, a client) should
+    /// `select!` on this so a dead server cannot strand it.
+    pub async fn closed(&self) -> IoExit {
+        wait_for_exit(&self.io_exit).await
+    }
+
     /// Submit a frame to the pipeline.
     ///
     /// Returns `Err` if the channel is closed (i.e. the server has shut down).
@@ -235,6 +277,74 @@ impl GhostframeServer {
     /// anything long-lived must read `/config.json` instead.
     pub fn cert_hash(&self) -> &str {
         &self.cert_hash
+    }
+}
+
+/// Run `fut` (the `IoBridge` event loop) as a task and supervise it: returns
+/// the supervisor's handle and the receiver [`GhostframeServer::closed`]
+/// reads. Split out of [`GhostframeServer::new`], which needs a live tsnet
+/// node, so the wiring is testable.
+fn spawn_supervised_io<F>(fut: F) -> (tokio::task::JoinHandle<()>, watch::Receiver<Option<IoExit>>)
+where
+    F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+{
+    let task = tokio::spawn(fut);
+    let (tx, rx) = watch::channel(None);
+    (tokio::spawn(supervise_io(task, tx)), rx)
+}
+
+/// Await the `IoBridge` task and publish how it ended.
+///
+/// Every non-`Eof` outcome is logged at error level, `Eof` at warn: either
+/// way the server is gone, and the capture loop turns that into a non-zero
+/// exit so the service manager restarts the daemon.
+async fn supervise_io(
+    task: tokio::task::JoinHandle<Result<(), String>>,
+    tx: watch::Sender<Option<IoExit>>,
+) {
+    let exit = match task.await {
+        Ok(Ok(())) => {
+            tracing::warn!("IoBridge event loop ended (event stream closed)");
+            IoExit::Eof
+        }
+        Ok(Err(e)) => {
+            tracing::error!(error = %e, "IoBridge event loop exited with error");
+            IoExit::Error(e)
+        }
+        Err(join) if join.is_panic() => {
+            let payload = join.into_panic();
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "<non-string panic>".to_owned());
+            tracing::error!(panic = %msg, "IoBridge event loop panicked");
+            IoExit::Panicked(msg)
+        }
+        Err(join) => {
+            // Cancelled: only an abort on the handle does this, and nothing
+            // aborts it. Still a dead server.
+            tracing::error!(error = %join, "IoBridge task was cancelled");
+            IoExit::Error(join.to_string())
+        }
+    };
+    tx.send_replace(Some(exit));
+}
+
+/// Resolve once `rx` holds `Some`. A sender dropped without a value (the
+/// supervisor itself died) reads as an error, never as a wait forever.
+///
+/// Split out from [`GhostframeServer::closed`] for the same reason as
+/// [`wait_for_nonzero`]: constructing a server needs a live tsnet node.
+async fn wait_for_exit(rx: &watch::Receiver<Option<IoExit>>) -> IoExit {
+    let mut rx = rx.clone();
+    loop {
+        if let Some(exit) = rx.borrow_and_update().clone() {
+            return exit;
+        }
+        if rx.changed().await.is_err() {
+            return IoExit::Error("supervisor gone".into());
+        }
     }
 }
 
@@ -411,6 +521,78 @@ mod tests {
         assert_eq!(
             waiter.await.expect("waiter task panicked"),
             Err(ServerShutDown)
+        );
+    }
+
+    // ── supervise_io / closed: a dead event loop is reported, not lost ───
+
+    async fn supervised(task: tokio::task::JoinHandle<Result<(), String>>) -> IoExit {
+        let (tx, rx) = watch::channel(None);
+        tokio::spawn(supervise_io(task, tx));
+        wait_for_exit(&rx).await
+    }
+
+    #[tokio::test]
+    async fn supervise_io_reports_a_panic() {
+        let task = tokio::spawn(async { panic!("boom") });
+        match supervised(task).await {
+            IoExit::Panicked(s) => assert!(s.contains("boom"), "{s}"),
+            other => panic!("a panic must publish Panicked, got {other:?}"),
+        }
+        // A `String` payload (a formatted panic) is read too.
+        let task = tokio::spawn(async { panic!("{}", String::from("formatted")) });
+        assert_eq!(supervised(task).await, IoExit::Panicked("formatted".into()));
+    }
+
+    /// The wiring `GhostframeServer::new` uses: a future that panics reaches
+    /// the receiver `closed()` reads, with nobody holding its handle.
+    #[tokio::test]
+    async fn spawn_supervised_io_publishes_how_the_event_loop_ended() {
+        let (_sup, rx) = spawn_supervised_io(async { panic!("loop died") });
+        match wait_for_exit(&rx).await {
+            IoExit::Panicked(s) => assert!(s.contains("loop died"), "{s}"),
+            other => panic!("expected Panicked, got {other:?}"),
+        }
+        let (_sup, rx) = spawn_supervised_io(async { Ok(()) });
+        assert_eq!(wait_for_exit(&rx).await, IoExit::Eof);
+    }
+
+    #[tokio::test]
+    async fn supervise_io_reports_eof_and_error() {
+        let eof = tokio::spawn(async { Ok(()) });
+        assert_eq!(supervised(eof).await, IoExit::Eof);
+        let err = tokio::spawn(async { Err("x".to_owned()) });
+        assert_eq!(supervised(err).await, IoExit::Error("x".into()));
+    }
+
+    /// Driven by hand with a no-op waker, as for `wait_for_nonzero`: pending
+    /// while the loop runs, ready on the poll after the supervisor publishes.
+    #[test]
+    fn closed_resolves_when_the_supervisor_publishes() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        let (tx, rx) = watch::channel(None);
+        let mut fut = std::pin::pin!(wait_for_exit(&rx));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
+            "must stay pending while the event loop runs"
+        );
+        tx.send_replace(Some(IoExit::Eof));
+        assert!(matches!(
+            fut.as_mut().poll(&mut cx),
+            Poll::Ready(IoExit::Eof)
+        ));
+    }
+
+    #[tokio::test]
+    async fn closed_reports_a_supervisor_that_vanished() {
+        let (tx, rx) = watch::channel(None::<IoExit>);
+        drop(tx);
+        assert_eq!(
+            wait_for_exit(&rx).await,
+            IoExit::Error("supervisor gone".into())
         );
     }
 }
