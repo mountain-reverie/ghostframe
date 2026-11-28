@@ -51,6 +51,7 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
+use crate::descriptor::nv12_plane_spans;
 use crate::{DmabufPlanes, H264Error, PlaneDesc, DRM_FORMAT_GR88, DRM_FORMAT_R8};
 
 /// Samples the pipeline has produced and we have not handed out yet.
@@ -118,6 +119,51 @@ pub struct HwFrame {
     pts: Option<i64>,
 }
 
+/// A read-only mapping of a dmabuf, unmapped on drop.
+struct DmabufMapping {
+    base: *mut libc::c_void,
+    len: usize,
+}
+
+impl DmabufMapping {
+    fn new(fd: i32, len: usize) -> Option<Self> {
+        // SAFETY: `fd` is a dmabuf owned by the caller's `gst::Sample` for the
+        // duration of this call; mapped read-only for `len` bytes, the length
+        // the memory reports, and unmapped by `Drop`.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            tracing::warn!(error = %std::io::Error::last_os_error(), "gst decode: mmap failed");
+            return None;
+        }
+        Some(Self { base, len })
+    }
+
+    /// The whole mapping. Every index the caller makes into it is bounds
+    /// checked.
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: `base` is a live `PROT_READ` mapping of `len` bytes from
+        // `new`, unmapped only by `Drop`, which cannot run while `&self` is
+        // borrowed. The decoder is done writing a frame it has handed over.
+        unsafe { std::slice::from_raw_parts(self.base.cast::<u8>(), self.len) }
+    }
+}
+
+impl Drop for DmabufMapping {
+    fn drop(&mut self) {
+        // SAFETY: the pair returned by the `mmap` in `new`.
+        unsafe { libc::munmap(self.base, self.len) };
+    }
+}
+
 impl HwFrame {
     /// The pts given to [`H264Decoder::decode_pts`] for the access unit this
     /// picture came from; `None` if it was fed through plain `decode`, or the
@@ -140,61 +186,45 @@ impl HwFrame {
     /// oracle's route to the pixels. Mirrors the VA-API sibling exactly —
     /// `(luma, chroma)`, `width * height` and `width * height.div_ceil(2)` bytes,
     /// strides removed — so the oracles compare like with like.
+    ///
+    /// The plane layout is the driver's, so it is validated first
+    /// ([`nv12_plane_spans`]): both planes must lie inside the buffer, luma
+    /// before chroma, with no overflow. A layout that fails is refused (`None`).
     pub fn download_nv12(&self) -> Option<(Vec<u8>, Vec<u8>)> {
         let l = &self.layout;
-        let w = l.width as usize;
-        let h = l.height as usize;
-        let chroma_h = h.div_ceil(2);
-        let (y_stride, uv_stride) = (l.strides[0] as usize, l.strides[1] as usize);
-        if y_stride < w || uv_stride < w {
-            tracing::warn!(
-                y_stride,
-                uv_stride,
-                w,
-                "gst decode: stride narrower than width"
-            );
-            return None;
-        }
-        let end = l.offsets[1] as usize + uv_stride * chroma_h;
-        if end > l.size as usize {
-            tracing::warn!(
-                end,
-                size = l.size,
-                "gst decode: plane layout exceeds the dmabuf"
-            );
-            return None;
-        }
-
-        // SAFETY: `l.fd` is a dmabuf owned by `self.sample` for the duration of
-        // this call; mapped read-only for the length the memory reports, and
-        // unmapped before returning on every path.
-        let base = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                l.size as usize,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                l.fd,
-                0,
-            )
+        let spans = match nv12_plane_spans(l.width, l.height, l.offsets, l.strides, l.size) {
+            Ok(spans) => spans,
+            Err(why) => {
+                tracing::warn!(
+                    %why,
+                    offsets = ?l.offsets,
+                    strides = ?l.strides,
+                    size = l.size,
+                    "gst decode: refusing a plane layout that does not fit the dmabuf"
+                );
+                return None;
+            }
         };
-        if base == libc::MAP_FAILED {
-            tracing::warn!(error = %std::io::Error::last_os_error(), "gst decode: mmap failed");
-            return None;
-        }
-        let mut luma = Vec::with_capacity(w * h);
+        let w = l.width as usize;
+        let chroma_h = (l.height as usize).div_ceil(2);
+        // Validated: each stride is at most `size` when the plane has a second
+        // row, and a one-row plane's stride is never used below.
+        let strides = [
+            usize::try_from(l.strides[0]).unwrap_or(usize::MAX),
+            usize::try_from(l.strides[1]).unwrap_or(usize::MAX),
+        ];
+        let map = DmabufMapping::new(l.fd, usize::try_from(l.size).ok()?)?;
+        let bytes = map.as_slice();
+        let mut luma = Vec::with_capacity(w * l.height as usize);
         let mut chroma = Vec::with_capacity(w * chroma_h);
-        for row in 0..h {
-            // SAFETY: bounds checked against `l.size` above.
-            let p = unsafe { (base as *const u8).add(l.offsets[0] as usize + row * y_stride) };
-            luma.extend_from_slice(unsafe { std::slice::from_raw_parts(p, w) });
+        for row in 0..l.height as usize {
+            let start = spans[0].start + row * strides[0];
+            luma.extend_from_slice(&bytes[start..start + w]);
         }
         for row in 0..chroma_h {
-            let p = unsafe { (base as *const u8).add(l.offsets[1] as usize + row * uv_stride) };
-            chroma.extend_from_slice(unsafe { std::slice::from_raw_parts(p, w) });
+            let start = spans[1].start + row * strides[1];
+            chroma.extend_from_slice(&bytes[start..start + w]);
         }
-        // SAFETY: the pair returned by the `mmap` above.
-        unsafe { libc::munmap(base, l.size as usize) };
         Some((luma, chroma))
     }
 
