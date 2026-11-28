@@ -42,6 +42,7 @@ use crate::wgpu_ctx::WgpuContext;
 use crate::GpuError;
 use ash::vk;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Re-exported so `ring.rs` and external consumers keep reaching it through
 /// `export::PlaneLayout` after the type moved to `crate::dmabuf`. Both
@@ -64,8 +65,11 @@ const FORMAT_WGPU: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
 /// A `VkImage` whose memory is exported as a dmabuf.
 ///
-/// `Drop` destroys the image, then frees the memory, in that order (freeing
-/// memory while still bound to a live image would be the invalid sequence).
+/// `Drop` waits (up to 10 s) for the GPU to finish writing the buffer. Once
+/// it is confirmed idle, `Drop` destroys the image, then frees the memory, in
+/// that order (freeing memory while still bound to a live image would be the
+/// invalid sequence). If the wait times out or fails, it leaks both instead
+/// (see [`exports_leaked_busy`]).
 /// The dmabuf fd is owned exactly once, by the `OwnedFd`, which closes it on
 /// drop.
 pub struct ExportedImage {
@@ -882,20 +886,108 @@ impl ExportedImage {
     }
 }
 
+/// How many exports were leaked rather than freed because the GPU could not
+/// be shown idle (see [`ExportedImage`]'s `Drop`). Process-wide.
+static EXPORTS_LEAKED_BUSY: AtomicU64 = AtomicU64::new(0);
+
+/// Exports leaked since the process started because the GPU was still writing
+/// them (or the wait failed) when they were dropped. Zero on a healthy run.
+pub fn exports_leaked_busy() -> u64 {
+    EXPORTS_LEAKED_BUSY.load(Ordering::Relaxed)
+}
+
+/// What `Drop` does with the image and its memory after waiting for the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Release {
+    Destroy,
+    Leak,
+}
+
+/// Only a confirmed idle reservation permits freeing: a timeout (`Ok(false)`)
+/// or a failed wait means the GPU may still be writing the memory.
+fn release_after_wait(r: &Result<bool, GpuError>) -> Release {
+    match r {
+        Ok(true) => Release::Destroy,
+        Ok(false) | Err(_) => Release::Leak,
+    }
+}
+
 impl Drop for ExportedImage {
     fn drop(&mut self) {
         // A publish no longer waits for its blit, so the GPU may still be
         // writing the image. Freeing the memory under it would write through
         // a dangling mapping; the reservation tells us when it is done.
-        let _ = crate::dmabuf::dma_buf_wait_write_idle(self.fd.as_raw_fd(), 10_000);
-        // SAFETY: `image` and `memory` are owned exclusively by this struct
-        // and were created/allocated together in `new`. Destroying the
-        // image before freeing its memory is the order Vulkan requires
-        // (memory must not be freed while still bound to a live image).
-        // `fd` needs no action here -- `OwnedFd`'s own `Drop` closes it.
-        unsafe {
-            self.device.destroy_image(self.image, None);
-            self.device.free_memory(self.memory, None);
+        let waited = crate::dmabuf::dma_buf_wait_write_idle(self.fd.as_raw_fd(), 10_000);
+        match release_after_wait(&waited) {
+            Release::Destroy => {
+                // SAFETY: `image` and `memory` are owned exclusively by this
+                // struct and were created/allocated together in `new`, and
+                // the wait above confirmed the GPU is done writing them.
+                // Destroying the image before freeing its memory is the order
+                // Vulkan requires (memory must not be freed while still bound
+                // to a live image). `fd` needs no action here -- `OwnedFd`'s
+                // own `Drop` closes it.
+                unsafe {
+                    self.device.destroy_image(self.image, None);
+                    self.device.free_memory(self.memory, None);
+                }
+            }
+            Release::Leak => {
+                // Skipping the destroy and free is deliberate. Nothing else
+                // owns `image` or `memory`, and a leak cannot make the GPU
+                // write through freed memory, which freeing could. It does
+                // break the "destroy children before the device" rule at
+                // device teardown (a validation layer will say so; drivers
+                // reclaim the objects), accepted because a 10 s hang means the
+                // device is very likely lost already and the leak is one
+                // export buffer. Closing `fd` (its own `Drop`) does not release
+                // the memory: the `VkDeviceMemory` keeps its own reference.
+                EXPORTS_LEAKED_BUSY.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    wait = ?waited,
+                    width = self.width,
+                    height = self.height,
+                    modifier = self.modifier,
+                    "export buffer leaked: the GPU was not idle after 10 s (or the wait failed)"
+                );
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_confirmed_idle_destroys() {
+        let cases: [(Result<bool, GpuError>, Release); 4] = [
+            (Ok(true), Release::Destroy),
+            (Ok(false), Release::Leak),
+            (
+                Err(GpuError::Io(std::io::Error::from_raw_os_error(libc::EBADF))),
+                Release::Leak,
+            ),
+            (
+                Err(GpuError::Io(std::io::Error::from_raw_os_error(
+                    libc::ENOMEM,
+                ))),
+                Release::Leak,
+            ),
+        ];
+        let mut destroys = 0;
+        let mut leaks = 0;
+        for (r, want) in &cases {
+            let got = release_after_wait(r);
+            assert_eq!(got, *want, "{r:?}");
+            // The property: Destroy iff Ok(true).
+            assert_eq!(got == Release::Destroy, matches!(r, Ok(true)), "{r:?}");
+            match got {
+                Release::Destroy => destroys += 1,
+                Release::Leak => leaks += 1,
+            }
+        }
+        // Both outcomes were reached.
+        assert_eq!((destroys, leaks), (1, 3));
     }
 }
