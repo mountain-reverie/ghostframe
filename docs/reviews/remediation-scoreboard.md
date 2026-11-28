@@ -334,7 +334,7 @@ plan, section 3.
 | EC-2 | Med | B | `ec/crypto-single-provider` | open |
 | EC-3 | Med | B | `ec/cargo-deny` (D3) | open |
 | EC-4 | Med | C/D | `ec/lints-table`, `ec/lints-<crate>`, `ec/edition-2024-<crate>` | open |
-| EC-5 | Med | A/B | `ec/go-hermetic` | open |
+| EC-5 | Med | A/B | `ec/go-hermetic` | pr #336 |
 | EC-6 | Med | D | folded into `ld/c-api` (D2 decided 2026-11-25: keep, move to `ghostframe-server-capi`) | open |
 | EC-7 | Low/Med | B | `ec/manifest-policy` (D8) | open |
 | EC-8 | Low/Med | C | `ec/ci-single-source` (R5) | open |
