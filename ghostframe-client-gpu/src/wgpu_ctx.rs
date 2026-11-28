@@ -120,16 +120,41 @@ pub struct WgpuContext {
 }
 
 impl WgpuContext {
-    /// `base` with the buffer-size limits set to what `adapter` offers (more
-    /// than the portable defaults on desktop GPUs; asking for more than the
-    /// adapter has would fail `request_device`). Nothing else changes, so
-    /// shaders are still checked against the portable limits.
-    fn with_adapter_buffer_limits(base: wgpu::Limits, adapter: &wgpu::Limits) -> wgpu::Limits {
+    /// `base` with the size limits set to what `adapter` offers: the buffer
+    /// sizes (more than the portable defaults on desktop GPUs; asking for more
+    /// than the adapter has would fail `request_device`) and the 1D/2D texture
+    /// dimensions. `downlevel_defaults` caps the latter at 2048, which would
+    /// make every remote picture wider or taller than that (2560x1440, 4K) fail
+    /// texture validation. Nothing else changes, so shaders are still checked
+    /// against the portable limits: workgroup sizes and per-stage binding
+    /// counts are not size limits.
+    pub(crate) fn with_adapter_size_limits(
+        base: wgpu::Limits,
+        adapter: &wgpu::Limits,
+    ) -> wgpu::Limits {
         wgpu::Limits {
             max_storage_buffer_binding_size: adapter.max_storage_buffer_binding_size,
             max_buffer_size: adapter.max_buffer_size,
+            max_texture_dimension_1d: adapter.max_texture_dimension_1d,
+            max_texture_dimension_2d: adapter.max_texture_dimension_2d,
             ..base
         }
+    }
+
+    /// `limits` with the 2D texture limit lowered to `cap`, when there is one.
+    /// Asking a device for less than the adapter offers is always allowed.
+    fn capped(mut limits: wgpu::Limits, cap: Option<u32>) -> wgpu::Limits {
+        if let Some(cap) = cap {
+            limits.max_texture_dimension_2d = limits.max_texture_dimension_2d.min(cap);
+        }
+        limits
+    }
+
+    /// The largest width or height of a remote picture this device can hold:
+    /// the wire bound or the device's 2D texture limit, whichever is smaller.
+    pub fn max_frame_dimension(&self) -> u32 {
+        ghostframe_client_core::MAX_FRAME_DIMENSION
+            .min(self.device.limits().max_texture_dimension_2d)
     }
 
     /// Whether the device runs on the GL/GLES backend (panfrost and kin),
@@ -140,6 +165,20 @@ impl WgpuContext {
 
     #[cfg(feature = "vulkan")]
     pub fn new() -> Result<Self, GpuError> {
+        Self::open(None)
+    }
+
+    /// [`WgpuContext::new`] with the device's 2D texture limit lowered to at
+    /// most `max_texture_dimension_2d`, as a small adapter would report. For
+    /// tests of the size-refusal paths, which a desktop GPU's 16384 never
+    /// reaches (the wire bound is 8192).
+    #[cfg(feature = "vulkan")]
+    pub fn new_with_texture_limit(max_texture_dimension_2d: u32) -> Result<Self, GpuError> {
+        Self::open(Some(max_texture_dimension_2d))
+    }
+
+    #[cfg(feature = "vulkan")]
+    fn open(texture_cap: Option<u32>) -> Result<Self, GpuError> {
         // NB: wgpu 30 takes the descriptor by value. `InstanceDescriptor`
         // has no `Default` impl (unlike `DeviceDescriptor`); the
         // constructor for "no display handle" is
@@ -202,13 +241,16 @@ impl WgpuContext {
             // The storage binding size is raised to what this adapter offers
             // (downlevel says 128 MiB, which would send an 8K frame's CDF 5/3
             // plane store -- 174 MB -- to the CPU on a GPU that could hold it).
-            required_limits: wgpu::Limits {
-                max_storage_buffers_per_shader_stage: 8,
-                ..Self::with_adapter_buffer_limits(
-                    wgpu::Limits::downlevel_defaults(),
-                    &adapter.limits(),
-                )
-            },
+            required_limits: Self::capped(
+                wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: 8,
+                    ..Self::with_adapter_size_limits(
+                        wgpu::Limits::downlevel_defaults(),
+                        &adapter.limits(),
+                    )
+                },
+                texture_cap,
+            ),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
             ..Default::default()
@@ -339,6 +381,20 @@ impl WgpuContext {
     /// [`WgpuContext::assert_render_thread`].
     #[cfg(feature = "gles")]
     pub fn new() -> Result<Self, GpuError> {
+        Self::open(None)
+    }
+
+    /// [`WgpuContext::new`] with the device's 2D texture limit lowered to at
+    /// most `max_texture_dimension_2d`, as a small adapter would report. For
+    /// tests of the size-refusal paths, which a desktop GPU's 16384 never
+    /// reaches (the wire bound is 8192).
+    #[cfg(feature = "gles")]
+    pub fn new_with_texture_limit(max_texture_dimension_2d: u32) -> Result<Self, GpuError> {
+        Self::open(Some(max_texture_dimension_2d))
+    }
+
+    #[cfg(feature = "gles")]
+    fn open(texture_cap: Option<u32>) -> Result<Self, GpuError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::GL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -431,16 +487,19 @@ impl WgpuContext {
             // this is what the device is asked for, that is what the shaders
             // are checked against. The storage-buffer bumps are the same as the
             // Vulkan path's and for the same reasons.
-            required_limits: wgpu::Limits {
-                max_storage_buffers_per_shader_stage: 8,
-                max_compute_invocations_per_workgroup: 128,
-                max_compute_workgroup_size_x: 128,
-                max_compute_workgroup_size_y: 128,
-                ..Self::with_adapter_buffer_limits(
-                    wgpu::Limits::downlevel_defaults(),
-                    &adapter.limits(),
-                )
-            },
+            required_limits: Self::capped(
+                wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: 8,
+                    max_compute_invocations_per_workgroup: 128,
+                    max_compute_workgroup_size_x: 128,
+                    max_compute_workgroup_size_y: 128,
+                    ..Self::with_adapter_size_limits(
+                        wgpu::Limits::downlevel_defaults(),
+                        &adapter.limits(),
+                    )
+                },
+                texture_cap,
+            ),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
             ..Default::default()
@@ -625,5 +684,42 @@ impl WgpuContext {
             hal_dev.raw_device(),
             hal_dev.raw_physical_device(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WgpuContext;
+
+    #[test]
+    fn size_limits_follow_the_adapter_and_shader_limits_do_not() {
+        let base = wgpu::Limits::downlevel_defaults();
+        let adapter = wgpu::Limits {
+            max_texture_dimension_1d: 16384,
+            max_texture_dimension_2d: 16384,
+            max_buffer_size: 1 << 32,
+            max_storage_buffer_binding_size: 1 << 30,
+            max_compute_invocations_per_workgroup: 1024,
+            max_storage_buffers_per_shader_stage: 64,
+            ..wgpu::Limits::default()
+        };
+        let got = WgpuContext::with_adapter_size_limits(base.clone(), &adapter);
+
+        // Premise: the portable defaults really are below what the adapter offers.
+        assert_eq!(base.max_texture_dimension_2d, 2048);
+
+        assert_eq!(got.max_texture_dimension_2d, 16384);
+        assert_eq!(got.max_texture_dimension_1d, 16384);
+        assert_eq!(got.max_buffer_size, 1 << 32);
+        assert_eq!(got.max_storage_buffer_binding_size, 1 << 30);
+        // Shader-relevant limits stay portable.
+        assert_eq!(
+            got.max_compute_invocations_per_workgroup,
+            base.max_compute_invocations_per_workgroup
+        );
+        assert_eq!(
+            got.max_storage_buffers_per_shader_stage,
+            base.max_storage_buffers_per_shader_stage
+        );
     }
 }

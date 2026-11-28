@@ -23,6 +23,14 @@ use crate::GpuError;
 use ghostframe_client_core::Event;
 pub use ghostframe_render::GpuDecodeError;
 use ghostframe_render::{dimensions_valid, SlotSink, SlotTile, TileRenderer};
+
+/// Whether a `width x height` picture fits a device whose largest 2D texture
+/// side is `device_max`: both axes at least 1 and at most the smaller of the
+/// wire bound and `device_max`.
+pub fn frame_fits(width: u32, height: u32, device_max: u32) -> bool {
+    let max = ghostframe_client_core::MAX_FRAME_DIMENSION.min(device_max);
+    (1..=max).contains(&width) && (1..=max).contains(&height)
+}
 /// The `frame_seq` a decoded picture belongs to: the pts it was fed with (a
 /// picture may come out on a later call than the access unit that made it).
 /// `None` when the decoder lost it. Such a picture is drawn, but cannot be
@@ -240,6 +248,10 @@ impl Renderer {
         if !dimensions_valid(width, height) {
             return Err(GpuError::InvalidDimensions { width, height });
         }
+        let max = ctx.max_frame_dimension();
+        if !frame_fits(width, height, max) {
+            return Err(GpuError::FrameTooLarge { width, height, max });
+        }
         let tiles = TileRenderer::new(
             &ctx.device,
             &ctx.queue,
@@ -367,6 +379,13 @@ impl Renderer {
         if !dimensions_valid(width, height) {
             tracing::warn!(width, height, "ignoring out-of-range FrameDimensions");
             return Ok(());
+        }
+        // A size the wire allows but this GPU cannot hold is an error, not a
+        // silent keep of the old size: a frozen, wrong-size picture is what
+        // the native client's failure handling exists to remove.
+        let max = ctx.max_frame_dimension();
+        if !frame_fits(width, height, max) {
+            return Err(GpuError::FrameTooLarge { width, height, max });
         }
         // Run any batched work against the OLD framebuffer size before
         // resizing -- the pending tiles were addressed against it.
@@ -1319,4 +1338,52 @@ fn wait_for_submission(ctx: &WgpuContext, submission: wgpu::SubmissionIndex, fra
     )]
     let wait_us = start.elapsed().as_micros() as u64;
     tracing::debug!(frame_seq, wait_us, "h264 blit: GPU fence wait");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_fits;
+    use ghostframe_client_core::MAX_FRAME_DIMENSION as WIRE;
+
+    /// Sweeps both axes across every boundary of every device maximum, against
+    /// an oracle that is written the other way round (rejects instead of
+    /// accepts), so a shared slip in the bounds cannot hide.
+    #[test]
+    fn frame_fits_sweep() {
+        let mut accepted = 0;
+        let mut refused = 0;
+        for device_max in [2048, 4096, WIRE, 16384] {
+            let lim = WIRE.min(device_max);
+            let axis = [0, 1, lim - 1, lim, lim + 1, WIRE + 1, u32::MAX];
+            for &w in &axis {
+                for &h in &axis {
+                    let rejected = w == 0
+                        || h == 0
+                        || w > WIRE
+                        || h > WIRE
+                        || w > device_max
+                        || h > device_max;
+                    assert_eq!(
+                        frame_fits(w, h, device_max),
+                        !rejected,
+                        "{w}x{h} on a device of {device_max}"
+                    );
+                    if rejected {
+                        refused += 1;
+                    } else {
+                        accepted += 1;
+                    }
+                }
+            }
+        }
+        // Both outcomes were reached; the sweep is not vacuous.
+        assert!(accepted > 20 && refused > 20, "{accepted}/{refused}");
+    }
+
+    #[test]
+    fn a_2048_device_refuses_2560_and_a_4096_one_takes_4k() {
+        assert!(!frame_fits(2560, 1440, 2048));
+        assert!(frame_fits(2560, 1440, 4096));
+        assert!(frame_fits(3840, 2160, 4096));
+    }
 }
