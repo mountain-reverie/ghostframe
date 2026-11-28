@@ -280,6 +280,58 @@ impl Drop for Xvfb16 {
     }
 }
 
+/// A display number nothing serves. x11rb tries the socket file, the abstract
+/// socket and TCP port 6000+n, so all three must be dead (a sandbox with a
+/// private /tmp can still share the network namespace with a host X server).
+fn unused_display() -> String {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
+    (90..200)
+        .find(|n| {
+            let abstract_name = format!("/tmp/.X11-unix/X{n}");
+            let abstract_dead = SocketAddr::from_abstract_name(abstract_name.as_bytes())
+                .map(|a| UnixStream::connect_addr(&a).is_err())
+                .unwrap_or(false);
+            !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
+                && !Path::new(&format!("/tmp/.X{n}-lock")).exists()
+                && abstract_dead
+                && std::net::TcpListener::bind(("127.0.0.1", 6000 + *n as u16)).is_ok()
+        })
+        .map(|n| format!(":{n}"))
+        .expect("a free display number")
+}
+
+#[test]
+fn capture_against_a_display_nobody_serves_exits_1_so_the_unit_retries() {
+    let state = private_dir();
+    let display = unused_display();
+    let started = Instant::now();
+    let out = run(
+        &["capture", "--x11-wait-ms", "500"],
+        &[
+            ("TS_AUTHKEY", Path::new("tskey-unused")),
+            ("TS_STATE_DIR", state.path()),
+            ("DISPLAY", Path::new(&display)),
+        ],
+    );
+    // Not 2: the unit does not restart on 2, and a session that is merely
+    // slow to come up would leave the daemon dead.
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    // The log goes to stdout (tracing's default writer); the display is named
+    // in the message either way.
+    let all = format!("{}{}", stderr(&out), String::from_utf8_lossy(&out.stdout));
+    assert!(
+        all.contains(&format!("X11 display {display} not ready")),
+        "{all}"
+    );
+    // It waited about the 500 ms it was given: the 30 s default would have
+    // been killed by `run`'s 20 s limit, so reaching here proves the flag.
+    assert!(
+        Instant::now().duration_since(started) >= Duration::from_millis(400),
+        "{all}"
+    );
+}
+
 #[test]
 fn capture_on_a_16_bit_root_exits_2_so_the_unit_does_not_restart_loop() {
     let x = Xvfb16::spawn();

@@ -34,6 +34,32 @@ enum LoopEnd {
     ServerGone(&'static str),
 }
 
+/// How long one start waits for the X server before giving up. The unit
+/// restarts a failed start (no start limit, backoff to 60 s), so this only
+/// sets how long a single attempt waits, not how long the daemon tries.
+const X11_WAIT: Duration = Duration::from_secs(30);
+
+/// The shortest wait the hidden `--x11-wait-ms` accepts: below it a single
+/// connect attempt can lose to scheduling noise.
+const X11_WAIT_MIN: Duration = Duration::from_millis(100);
+
+/// The X wait for `--x11-wait-ms` (`None`: [`X11_WAIT`]). The flag is hidden
+/// and the unit never passes it: it exists so a test can see the timeout
+/// without a 30 s wait.
+pub fn x11_wait(x11_wait_ms: Option<u64>) -> Duration {
+    x11_wait_ms.map_or(X11_WAIT, |ms| Duration::from_millis(ms).max(X11_WAIT_MIN))
+}
+
+/// The exit code when the X server did not come up within the wait.
+///
+/// Retryable, by the same rule as [`backend_connect_exit_code`]: an X server
+/// still starting, or a session not up yet, may clear up, so the unit
+/// restarts it. Exit 2 (which it does not restart on) stays for what retrying
+/// cannot fix. This used to be 2, and a slow login left the daemon dead.
+fn x11_wait_exit_code() -> i32 {
+    1
+}
+
 /// Run until the process is killed. Startup failures that need the operator
 /// exit the process with code 2 and a message saying what to do.
 ///
@@ -45,6 +71,7 @@ enum LoopEnd {
 /// `Err`, so the process exits 1 and the unit restarts it.
 pub async fn run(
     cfg: ServerConfig,
+    x11_wait: Duration,
 ) -> Result<std::convert::Infallible, Box<dyn std::error::Error + Send + Sync>> {
     // Checked first, and regardless of DISPLAY: the installed unit hard-codes
     // DISPLAY=:0, so on a Wayland session DISPLAY is always set and, without
@@ -100,18 +127,17 @@ pub async fn run(
 
     let config = bridge_config(&cfg, authkey, state_dir);
 
-    if let Err(msg) =
-        crate::capture::x11::wait_for_x11(Duration::from_secs(10), cfg.display.as_deref())
-    {
+    if let Err(msg) = crate::capture::x11::wait_for_x11(x11_wait, cfg.display.as_deref()) {
         let dpy = cfg.display.as_deref().unwrap_or("(unset)");
         tracing::error!(
             "{msg}\n\
              The display is the user's own session, not ghostframe's to start. Confirm\n\
              this user can open it: `DISPLAY={dpy} xrandr --current`. The same failure\n\
              there means the X server refused the connection -- a wedged or exited\n\
-             session, not a ghostframe misconfiguration."
+             session, not a ghostframe misconfiguration. Exiting so the service manager\n\
+             retries: the session may simply not be up yet."
         );
-        std::process::exit(2);
+        std::process::exit(x11_wait_exit_code());
     }
 
     // The X server is up: connect the backend (frames, damage, input, display).
@@ -597,6 +623,13 @@ mod tests {
     use ghostframe_lib::GhostbridgeError;
 
     #[test]
+    fn the_x11_wait_is_30_s_by_default_and_the_hidden_flag_is_clamped() {
+        assert_eq!(x11_wait(None), Duration::from_secs(30));
+        assert_eq!(x11_wait(Some(500)), Duration::from_millis(500));
+        assert_eq!(x11_wait(Some(0)), Duration::from_millis(100));
+    }
+
+    #[test]
     fn only_an_unsupported_session_is_exit_2_not_a_transient_failure() {
         use std::io::{Error, ErrorKind};
         let code = |k| backend_connect_exit_code(&Error::new(k, "x"));
@@ -605,6 +638,8 @@ mod tests {
         assert_eq!(code(ErrorKind::ConnectionRefused), 1);
         assert_eq!(code(ErrorKind::Other), 1);
         assert_eq!(code(ErrorKind::TimedOut), 1);
+        // The wait for X to come up follows the same rule, as code.
+        assert_eq!(x11_wait_exit_code(), 1);
     }
 
     #[test]

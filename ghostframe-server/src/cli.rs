@@ -55,7 +55,13 @@ pub enum Command {
         control_url: Option<String>,
     },
     /// Run the server (what the systemd unit starts).
-    Capture,
+    Capture {
+        /// Test hook: how long to wait for the X server, in milliseconds
+        /// (default 30000, at least 100). The unit never passes it, and there
+        /// is deliberately no environment variable for it.
+        #[arg(long, hide = true, value_name = "MS")]
+        x11_wait_ms: Option<u64>,
+    },
 }
 
 /// The ceiling `install` writes into the unit as `GHOSTFRAME_MAX_RESOLUTION`.
@@ -95,7 +101,10 @@ mod tests {
 
     #[test]
     fn parses_each_command() {
-        assert_eq!(parse(&["capture"]).unwrap(), Command::Capture);
+        assert_eq!(
+            parse(&["capture"]).unwrap(),
+            Command::Capture { x11_wait_ms: None }
+        );
         assert_eq!(
             parse(&["logout"]).unwrap(),
             Command::Logout {
@@ -124,6 +133,24 @@ mod tests {
                 control_url: Some("http://hs".into())
             }
         );
+    }
+
+    #[test]
+    fn the_x11_wait_flag_parses_but_stays_out_of_the_help() {
+        assert_eq!(
+            parse(&["capture", "--x11-wait-ms", "500"]).unwrap(),
+            Command::Capture {
+                x11_wait_ms: Some(500)
+            }
+        );
+        assert!(parse(&["capture", "--x11-wait-ms", "soon"]).is_err());
+        // The flag is a test hook, not a setting: `capture --help` must not
+        // offer it.
+        let help = |args: &[&str]| match parse(args) {
+            Err(e) => e.to_string(),
+            Ok(c) => panic!("{args:?} parsed as {c:?}"),
+        };
+        assert!(!help(&["capture", "--help"]).contains("x11-wait"));
     }
 
     #[test]
