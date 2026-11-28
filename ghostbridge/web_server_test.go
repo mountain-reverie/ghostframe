@@ -7,7 +7,10 @@ package main
 // under both tags.
 
 import (
+	"bytes"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -180,5 +183,127 @@ func TestParseCertHashList(t *testing.T) {
 		if _, err := parseCertHashList(bad); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}
+	}
+}
+
+// pipeListener hands out one net.Pipe end per Accept, forever.
+type pipeListener struct{ peers []net.Conn }
+
+func (p *pipeListener) Accept() (net.Conn, error) {
+	a, b := net.Pipe()
+	p.peers = append(p.peers, b)
+	return a, nil
+}
+func (p *pipeListener) Close() error   { return nil }
+func (p *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+// captureLog redirects the standard logger into a buffer for one test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return &buf
+}
+
+// Any tailnet node reaches Accept before the TLS handshake and the access
+// check, so the line it writes must not scale with its connect rate.
+func TestLoggingListenerRateLimitsAccepts(t *testing.T) {
+	buf := captureLog(t)
+	ln := newLoggingListener(&pipeListener{}, ":443")
+	for i := 0; i < 100; i++ {
+		c, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+	if got := strings.Count(buf.String(), "accept from"); got != 1 {
+		t.Fatalf("%d accept lines for 100 accepts, want 1:\n%s", got, buf.String())
+	}
+	if !strings.Contains(buf.String(), ":443 accept from") {
+		t.Fatalf("the surviving line lost its label:\n%s", buf.String())
+	}
+	if ln.lim.suppressed != 99 {
+		t.Fatalf("suppressed = %d, want 99", ln.lim.suppressed)
+	}
+}
+
+// The two listeners must not share a window: a flood on :443 must not hide
+// the first :80 accept.
+func TestLoggingListenersHaveSeparateLimiters(t *testing.T) {
+	buf := captureLog(t)
+	a := newLoggingListener(&pipeListener{}, ":443")
+	b := newLoggingListener(&pipeListener{}, ":80")
+	for _, ln := range []*loggingListener{a, a, b, b} {
+		c, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+	out := buf.String()
+	if strings.Count(out, ":443 accept from") != 1 || strings.Count(out, ":80 accept from") != 1 {
+		t.Fatalf("want one line per listener:\n%s", out)
+	}
+}
+
+func TestRateLimitedWriterSuppressesAndReports(t *testing.T) {
+	var out bytes.Buffer
+	lim := &rateLimitedLog{interval: time.Hour}
+	l := log.New(&rateLimitedWriter{lim: lim, w: &out}, "p: ", 0)
+
+	l.Print("first")
+	l.Print("second")
+	if got := out.String(); got != "p: first\n" {
+		t.Fatalf("inside the interval: %q, want only the first line", got)
+	}
+	lim.last = time.Now().Add(-2 * time.Hour)
+	l.Print("third")
+	want := "p: first\np: third (1 similar suppressed)\n"
+	if got := out.String(); got != want {
+		t.Fatalf("after the interval: %q, want %q", got, want)
+	}
+	// The count resets once reported.
+	lim.last = time.Now().Add(-2 * time.Hour)
+	l.Print("fourth")
+	if got := out.String(); !strings.HasSuffix(got, "p: fourth\n") {
+		t.Fatalf("stale suppressed count: %q", got)
+	}
+}
+
+// A dropped line must still look written, or log.Logger would see a short
+// write for every suppressed handshake error.
+func TestRateLimitedWriterReportsFullWrites(t *testing.T) {
+	w := &rateLimitedWriter{lim: &rateLimitedLog{interval: time.Hour}, w: io.Discard}
+	for i := 0; i < 3; i++ {
+		n, err := w.Write([]byte("line\n"))
+		if n != 5 || err != nil {
+			t.Fatalf("write %d: n=%d err=%v, want 5, nil", i, n, err)
+		}
+	}
+}
+
+// printf shares allow() with the writer; the refactor must keep its report.
+func TestRateLimitedLogPrintfReportsSuppressed(t *testing.T) {
+	buf := captureLog(t)
+	lim := &rateLimitedLog{interval: time.Hour}
+	lim.printf("a %d", 1)
+	lim.printf("a %d", 2)
+	lim.printf("a %d", 3)
+	lim.last = time.Now().Add(-2 * time.Hour)
+	lim.printf("a %d", 4)
+	out := buf.String()
+	if strings.Count(out, "a 1") != 1 || !strings.Contains(out, "a 4 (2 similar suppressed)") {
+		t.Fatalf("log output:\n%s", out)
+	}
+	if lim.suppressed != 0 {
+		t.Fatalf("suppressed not reset: %d", lim.suppressed)
 	}
 }

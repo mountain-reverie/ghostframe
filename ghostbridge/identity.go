@@ -40,6 +40,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -194,20 +195,59 @@ type rateLimitedLog struct {
 
 var lookupFailureLog = &rateLimitedLog{interval: 10 * time.Second}
 
-func (l *rateLimitedLog) printf(format string, args ...any) bool {
+// allow reports whether a line may be written now. When it may, suppressed
+// is how many were dropped since the last one that was, and both are reset;
+// when it may not, the drop is counted. printf and rateLimitedWriter share
+// it, so the two cannot disagree about the window.
+func (l *rateLimitedLog) allow() (ok bool, suppressed int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
 	if !l.last.IsZero() && now.Sub(l.last) < l.interval {
 		l.suppressed++
+		return false, 0
+	}
+	suppressed = l.suppressed
+	l.last, l.suppressed = now, 0
+	return true, suppressed
+}
+
+func (l *rateLimitedLog) printf(format string, args ...any) bool {
+	ok, suppressed := l.allow()
+	if !ok {
 		return false
 	}
-	if l.suppressed > 0 {
-		format += fmt.Sprintf(" (%d similar suppressed)", l.suppressed)
+	if suppressed > 0 {
+		format += fmt.Sprintf(" (%d similar suppressed)", suppressed)
 	}
-	l.last, l.suppressed = now, 0
 	log.Printf(format, args...)
 	return true
+}
+
+// rateLimitedWriter lets a *log.Logger (http.Server.ErrorLog) share a
+// rateLimitedLog. Each Write is one log line: it is passed to w when the
+// limiter allows it, with the count of dropped lines appended before the
+// trailing newline, and dropped otherwise. It always reports the whole line
+// as written, so the logger never sees an error for a line it did not get
+// to print.
+type rateLimitedWriter struct {
+	lim *rateLimitedLog
+	w   io.Writer
+}
+
+func (r *rateLimitedWriter) Write(p []byte) (int, error) {
+	ok, suppressed := r.lim.allow()
+	if !ok {
+		return len(p), nil
+	}
+	if suppressed > 0 {
+		line := strings.TrimSuffix(string(p), "\n")
+		p2 := fmt.Sprintf("%s (%d similar suppressed)\n", line, suppressed)
+		_, _ = io.WriteString(r.w, p2)
+		return len(p), nil
+	}
+	_, _ = r.w.Write(p)
+	return len(p), nil
 }
 
 // copyToCBuf writes s plus a NUL into the caller's buffer.

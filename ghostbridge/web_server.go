@@ -149,9 +149,27 @@ func loadStaticCertFromEnv() (*tls.Certificate, error) {
 // browser that reaches the :443 socket but fails inside Go's TLS handshake
 // (e.g. cert provisioning returns an error and Go sends 'internal_error')
 // is indistinguishable from a browser that never connected at all.
+//
+// The line is written before the TLS handshake and before the peer access
+// check, so any tailnet node, including one the policy refuses, could write
+// one line per TCP connect. It goes through a rateLimitedLog: the first
+// accept in each window still shows the listener was reached, and the next
+// line carries the count of the ones dropped.
 type loggingListener struct {
 	net.Listener
 	label string
+	lim   *rateLimitedLog
+}
+
+// webLogInterval is the window of each web listener's log limiters.
+const webLogInterval = 10 * time.Second
+
+func newLoggingListener(ln net.Listener, label string) *loggingListener {
+	return &loggingListener{
+		Listener: ln,
+		label:    label,
+		lim:      &rateLimitedLog{interval: webLogInterval},
+	}
 }
 
 func (l *loggingListener) Accept() (net.Conn, error) {
@@ -159,7 +177,7 @@ func (l *loggingListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("ghostbridge: %s accept from %s", l.label, c.RemoteAddr())
+	l.lim.printf("ghostbridge: %s accept from %s", l.label, c.RemoteAddr())
 	return c, nil
 }
 
@@ -237,7 +255,15 @@ func startWebListeners(
 	// "TLS handshake error from X: Y" line that's the most direct signal
 	// of a cert-provisioning failure) into our journal with a prefix so
 	// it's easy to spot when triaging connection failures.
-	tlsErrLog := log.New(log.Writer(), "ghostbridge: :443 http: ", log.LstdFlags)
+	//
+	// The "TLS handshake error" lines are rate-limited like the accepts: a
+	// scanner leaving half-open handshakes would otherwise write one each.
+	tlsErrLog := log.New(
+		&rateLimitedWriter{
+			lim: &rateLimitedLog{interval: webLogInterval},
+			w:   log.Writer(),
+		},
+		"ghostbridge: :443 http: ", log.LstdFlags)
 	tlsHandler, redirHandler := newWebHandlers(hashes, who, authz)
 	tlsServer := &http.Server{
 		Handler:           tlsHandler,
@@ -258,8 +284,8 @@ func startWebListeners(
 	// wrap on staticCert mode — the e2e harness already has its own logging
 	// and the extra Accept log would just add noise.)
 	if staticCert == nil {
-		tlsLn = &loggingListener{Listener: tlsLn, label: ":443"}
-		redirLn = &loggingListener{Listener: redirLn, label: ":80"}
+		tlsLn = newLoggingListener(tlsLn, ":443")
+		redirLn = newLoggingListener(redirLn, ":80")
 	}
 	go func() {
 		err := tlsServer.Serve(tlsLn)
