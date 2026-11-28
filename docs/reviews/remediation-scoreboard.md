@@ -303,7 +303,7 @@ plan, section 3.
 | WP-7 | Low | C | `wp/protocol-consistency` 7a/7b/7c (D5) | open |
 | UF-1 | Med | B | `fix/uf-frame-outputs-view` | open |
 | UF-2 | Low | A | `fix/uf-export-drop-leak-on-busy` | pr #343 |
-| UF-3 | Low | A | `fix/uf-gst-download-bounds` | open |
+| UF-3 | Low | A | `fix/uf-gst-download-bounds` | pr #345 |
 | UF-4 | Low | B | `fix/uf-frame-outputs-view` | open |
 | UF-5 | Low | B | `fix/uf-borrowed-fd` | open |
 | UF-6 | Info | A | `fix/uf-openh264-trace-unwind` | pr #337 |
