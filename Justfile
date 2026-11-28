@@ -315,7 +315,8 @@ ci-local:
     cargo check -p ghostframe-client-capi
     git diff --exit-code ghostframe-client-capi/include/ghostframe_client.h
     @echo "=== go vet + build (both tags) ==="
-    cd ghostbridge && go vet ./... && go build ./... && go test ./...
+    # Cargo no longer leaves dist/ in ghostbridge/ (build.rs builds from a mirror in OUT_DIR), and the untagged vet needs it for //go:embed.
+    cd ghostbridge && make sync-dist && go vet ./... && go build ./... && go test ./...
     # The native client's archive; untagged vet never sees web_dist_noweb.go.
     cd ghostbridge && go vet -tags noweb ./... && go build -tags noweb ./... && go test -tags noweb ./...
     @echo "=== ci-local passed ==="

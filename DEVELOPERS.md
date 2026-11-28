@@ -140,14 +140,19 @@ could link, for an SPA it never serves. `ghostframe-tsnet` now has a
 
 | `web-embed` | ghostbridge target | Needs `dist/` | Who |
 | --- | --- | --- | --- |
-| off | `make archive-noweb` (`go build -tags noweb`) | no | `ghostframe-cli`, `ghostframe-client-native`, `ghostframe-client-capi` |
-| on | `make archive` | yes | `ghostframe-lib`, and everything above it |
+| off | `go build -tags noweb` | no | `ghostframe-cli`, `ghostframe-client-native`, `ghostframe-client-capi` |
+| on | `go build` (embeds `dist/`) | yes | `ghostframe-lib`, and everything above it |
 
 `ghostframe-tsnet/build.rs` picks the target from `CARGO_FEATURE_WEB_EMBED`.
-`build.rs` has make write the archive into Cargo's `OUT_DIR` (`make ... OUT=...`),
-so each feature set gets its own `libghostbridge.a` and nothing is written into
-the watched `ghostbridge/` directory. A manual `make archive` still writes
-`ghostbridge/libghostbridge.a`.
+`build.rs` copies the Go sources (and, with `web-embed`, the SPA from
+`ghostframe-web-client/dist/`) into a mirror under Cargo's `OUT_DIR` and runs
+`go build -trimpath -buildvcs=false -mod=readonly -buildmode=c-archive` there, so each feature
+set gets its own `libghostbridge.a`, two cargo processes cannot tear each
+other's SPA copy, and cargo never writes into `ghostbridge/`. It re-runs when
+one of the Go and C toolchain variables it lists (`GOFLAGS`, `GOTOOLCHAIN`, `GOEXPERIMENT`, `CC`, `CGO_CFLAGS` and the like) changes. The Makefile's
+`archive` targets are for manual use and build in place with the same flags;
+`make sync-dist` populates `ghostbridge/dist/` for an untagged `go vet`
+(`just ci-local` does it).
 
 Cargo features are additive, so anything whose dependency graph includes
 `ghostframe-lib` gets `web-embed` — `cargo build --workspace` and `just
