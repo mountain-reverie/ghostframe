@@ -285,6 +285,213 @@ pub(crate) fn check_extent(
     Ok(())
 }
 
+/// Why a driver-reported NV12 layout was refused by [`nv12_plane_spans`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LayoutError {
+    #[error("zero width or height")]
+    ZeroSize,
+    #[error("plane {plane} stride {stride} is narrower than the width {width}")]
+    StrideNarrowerThanWidth { plane: u8, stride: u64, width: u32 },
+    #[error("plane {plane} extends past the {size}-byte buffer (or its extent overflows)")]
+    PlaneOutOfBounds { plane: u8, size: u64 },
+    #[error("the luma plane does not end before the chroma plane starts")]
+    PlanesOverlap,
+}
+
+/// The byte span of each NV12 plane inside a buffer of `size` bytes, checked.
+///
+/// `offsets` and `strides` are what a driver (GStreamer's video meta) reports,
+/// not something this crate computed, so every one of them is hostile. Plane 0
+/// is `height` rows of `width` bytes at `strides[0]`; plane 1 is
+/// `height.div_ceil(2)` rows of `width` bytes at `strides[1]` (interleaved
+/// UV). Each span runs from the plane's offset to one past its last byte,
+/// `offset + stride * (rows - 1) + width`, computed without overflow. A
+/// layout is refused when either span leaves `0..size`, a stride is narrower
+/// than the width, a dimension is zero, or the luma span does not end at or
+/// before the chroma offset (planes that overlap are not NV12).
+///
+/// Backend-neutral and always compiled, so its tests run in every feature set;
+/// the GStreamer download path is its only caller.
+pub fn nv12_plane_spans(
+    width: u32,
+    height: u32,
+    offsets: [u64; 2],
+    strides: [u64; 2],
+    size: u64,
+) -> Result<[std::ops::Range<usize>; 2], LayoutError> {
+    if width == 0 || height == 0 {
+        return Err(LayoutError::ZeroSize);
+    }
+    let rows = [u128::from(height), u128::from(height.div_ceil(2))];
+    let mut spans = [0..0, 0..0];
+    for plane in 0..2 {
+        if strides[plane] < u64::from(width) {
+            return Err(LayoutError::StrideNarrowerThanWidth {
+                plane: plane as u8,
+                stride: strides[plane],
+                width,
+            });
+        }
+        // u128 holds any u64 * u32 + u64 + u32 exactly, so nothing wraps.
+        let end = u128::from(offsets[plane])
+            + u128::from(strides[plane]) * (rows[plane] - 1)
+            + u128::from(width);
+        if end > u128::from(size) {
+            return Err(LayoutError::PlaneOutOfBounds {
+                plane: plane as u8,
+                size,
+            });
+        }
+        // `end <= size`, so both fit a usize unless `size` itself does not.
+        let (Ok(start), Ok(end)) = (usize::try_from(offsets[plane]), usize::try_from(end)) else {
+            return Err(LayoutError::PlaneOutOfBounds {
+                plane: plane as u8,
+                size,
+            });
+        };
+        spans[plane] = start..end;
+    }
+    if spans[0].end > spans[1].start {
+        return Err(LayoutError::PlanesOverlap);
+    }
+    Ok(spans)
+}
+
+#[cfg(test)]
+mod plane_span_tests {
+    use super::*;
+
+    /// The layout, judged the slow obvious way: every row's byte range of
+    /// both planes, in `u128`, against the buffer and against each other.
+    fn oracle(w: u32, h: u32, off: [u64; 2], stride: [u64; 2], size: u64) -> bool {
+        if w == 0 || h == 0 || stride[0] < u64::from(w) || stride[1] < u64::from(w) {
+            return false;
+        }
+        let rows = [h, h.div_ceil(2)];
+        let mut luma_end = 0u128;
+        for plane in 0..2 {
+            for r in 0..rows[plane] {
+                let a = u128::from(off[plane]) + u128::from(stride[plane]) * u128::from(r);
+                let b = a + u128::from(w);
+                if b > u128::from(size) {
+                    return false;
+                }
+                if plane == 0 {
+                    luma_end = luma_end.max(b);
+                }
+            }
+        }
+        luma_end <= u128::from(off[1])
+    }
+
+    /// Mixed alignments, so planes land both side by side and overlapped.
+    const OFFSETS: [u64; 9] = [0, 3, 8, 13, 16, 24, 32, 40, 64];
+
+    #[test]
+    fn plane_spans_match_a_brute_force_oracle() {
+        let (mut ok, mut err, mut chroma_fits_luma_does_not) = (0u32, 0u32, 0u32);
+        for w in 1..=6u32 {
+            for h in 1..=6u32 {
+                for o0 in OFFSETS {
+                    for o1 in OFFSETS {
+                        for s0 in (u64::from(w)..=u64::from(w) + 8).step_by(2) {
+                            for s1 in (u64::from(w)..=u64::from(w) + 8).step_by(2) {
+                                for size in 0..=128u64 {
+                                    let got = nv12_plane_spans(w, h, [o0, o1], [s0, s1], size);
+                                    let want = oracle(w, h, [o0, o1], [s0, s1], size);
+                                    assert_eq!(
+                                        got.is_ok(),
+                                        want,
+                                        "w={w} h={h} off=[{o0},{o1}] stride=[{s0},{s1}] size={size}: {got:?}"
+                                    );
+                                    if let Ok(spans) = &got {
+                                        ok += 1;
+                                        // The spans themselves: inside the buffer,
+                                        // luma strictly before chroma.
+                                        assert!(spans[1].end <= size as usize);
+                                        assert!(spans[0].end <= spans[1].start);
+                                    } else {
+                                        err += 1;
+                                    }
+                                    // The exact bug: the chroma plane fits (the only
+                                    // thing the old check looked at) and luma does not.
+                                    let chroma_end =
+                                        o1 + s1 * u64::from(h.div_ceil(2) - 1) + u64::from(w);
+                                    let luma_end = o0 + s0 * u64::from(h - 1) + u64::from(w);
+                                    if chroma_end <= size && luma_end > size {
+                                        chroma_fits_luma_does_not += 1;
+                                        assert!(got.is_err(), "luma past the buffer was accepted");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The sweep reached both outcomes, and the case the old check missed.
+        assert!(ok > 1000, "{ok}");
+        assert!(err > 1000, "{err}");
+        assert!(
+            chroma_fits_luma_does_not > 100,
+            "{chroma_fits_luma_does_not}"
+        );
+    }
+
+    #[test]
+    fn plane_spans_accept_the_common_layout_and_say_where() {
+        // Y at 0, UV straight after it; the stride is padded past the width.
+        let spans = nv12_plane_spans(6, 4, [0, 32], [8, 8], 48).unwrap();
+        assert_eq!(spans, [0..30, 32..46]);
+    }
+
+    #[test]
+    fn plane_spans_reject_zero_and_narrow_strides() {
+        assert_eq!(
+            nv12_plane_spans(0, 4, [0, 8], [8, 8], 64),
+            Err(LayoutError::ZeroSize)
+        );
+        assert_eq!(
+            nv12_plane_spans(4, 0, [0, 8], [8, 8], 64),
+            Err(LayoutError::ZeroSize)
+        );
+        assert_eq!(
+            nv12_plane_spans(8, 2, [0, 32], [7, 8], 64),
+            Err(LayoutError::StrideNarrowerThanWidth {
+                plane: 0,
+                stride: 7,
+                width: 8
+            })
+        );
+        assert_eq!(
+            nv12_plane_spans(8, 2, [0, 32], [8, 7], 64),
+            Err(LayoutError::StrideNarrowerThanWidth {
+                plane: 1,
+                stride: 7,
+                width: 8
+            })
+        );
+    }
+
+    #[test]
+    fn plane_spans_reject_overflow() {
+        let big = u64::MAX;
+        for (off, stride, size) in [
+            ([big - 4, big], [8, 8], big),
+            ([0, big], [8, 8], big),
+            ([0, 16], [big, 8], big),
+            ([0, 16], [8, big], big),
+            ([big - 3, big - 3], [big, big], big),
+        ] {
+            // More than one row, so the stride multiplication is live.
+            assert!(
+                nv12_plane_spans(8, 6, off, stride, size).is_err(),
+                "{off:?} {stride:?}"
+            );
+        }
+    }
+}
+
 // Every case here builds an `AVDRMFrameDescriptor` by hand, so these are
 // `vaapi`-backend tests, not `DmabufPlanes` tests. The `v4l2` backend's
 // equivalent -- does the layout we derive describe the bytes the driver
