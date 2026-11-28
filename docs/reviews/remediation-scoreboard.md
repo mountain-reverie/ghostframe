@@ -295,7 +295,7 @@ plan, section 3.
 | AV-9 | Low | — | D7 | open (decision) |
 | WP-0 | — | — | 5cd35e7f | stale |
 | WP-1 | Low-Med | B | `wp/seq31` | open |
-| WP-2 | Low | A | `wp/palrle-index-oob` | open |
+| WP-2 | Low | A | `wp/palrle-index-oob` | pr #341 |
 | WP-3 | Low | A | `wp/client-net-connect-bounds` | pr #346 |
 | WP-4 | Low | A | `wp/h264-drop-refcontinuity` | pr #347 |
 | WP-5 | Med | C | `wp/fuzz-nightly` (D4) | open |
