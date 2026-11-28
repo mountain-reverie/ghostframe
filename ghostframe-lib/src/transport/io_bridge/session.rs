@@ -158,6 +158,8 @@ impl IoBridge {
         self.session_epoch += 1;
         self.dirty_tracker.reset();
         self.metrics_tracker.reset();
+        // An error the previous client sent is not the new client's.
+        self.deferred_decode_errors.clear();
         self.classifier.reset();
         // The previous client's send rate and held run limit are not the new
         // client's.
@@ -409,6 +411,8 @@ impl IoBridge {
         if self.last_hello_from == Some(handle) {
             // The live session is going; a frame in flight is its.
             self.session_epoch += 1;
+            // So is an error it left waiting for that frame.
+            self.deferred_decode_errors.clear();
         }
         // The session-scoped instruments describe this connection; quinn
         // reuses handles, so a stale mirror would alias the next one.

@@ -542,6 +542,10 @@ pub struct IoBridge {
     /// Feedback-stream buffers discarded because the sender had not been
     /// HELLO'd (lifetime count; rate-limited warn).
     non_live_feedback_drops: u64,
+    /// Client decode errors dropped because they named a tile the metrics grid
+    /// does not have (lifetime count; rate-limited debug log). The pair is
+    /// wire input; see `handle_decode_error`.
+    decode_errors_out_of_grid: u64,
     /// Inbound datagrams dropped because the sender was not the live
     /// session (lifetime count; rate-limited warn).
     non_live_datagram_drops: u64,
@@ -815,9 +819,11 @@ pub struct IoBridge {
     precomputed_fallback: std::collections::HashMap<(u32, u32), Cdf53Encoded>,
     #[cfg(test)]
     test_commit_dg_size: Option<usize>,
-    /// Client decode errors that named a tile of the frame being committed;
-    /// handled once it is.
-    deferred_decode_errors: Vec<crate::transport::decode_error::DecodeErrorMsg>,
+    /// Tiles a client decode error named while their frame was being
+    /// committed; handled once it is. A set, so a flood of the same error is
+    /// one entry and the size is bounded by the grid. Cleared with the
+    /// session.
+    deferred_decode_errors: std::collections::BTreeSet<(u8, u8)>,
     /// Per-tile-pass coverage map: (frame_seq, tile_x, tile_y, pass_idx) ->
     /// tile metadata for a work item. Populated at emit time; consumed by
     /// dispatch_ack_datagram on incoming ACKs. LRU-bounded by
@@ -1501,6 +1507,7 @@ impl IoBridge {
             close_deadlines: HashMap::new(),
             rechecker: SessionRechecker::new(lib_config.access.recheck_interval),
             non_live_feedback_drops: 0,
+            decode_errors_out_of_grid: 0,
             non_live_datagram_drops: 0,
             has_seen_prior_session: false,
             loop_state: LoopState {
@@ -1589,7 +1596,7 @@ impl IoBridge {
             precomputed_fallback: std::collections::HashMap::new(),
             #[cfg(test)]
             test_commit_dg_size: None,
-            deferred_decode_errors: Vec::new(),
+            deferred_decode_errors: std::collections::BTreeSet::new(),
             fragment_coverage: crate::transport::fragment_coverage::FragmentCoverageMap::new(
                 crate::transport::fragment_coverage::FRAGMENT_COVERAGE_CAPACITY,
             ),
@@ -2307,15 +2314,44 @@ impl IoBridge {
             "client decode error"
         );
 
+        // The tile is a wire-supplied `u8` pair, not a grid coordinate. Check
+        // it against the grid before anything indexes with it or defers it,
+        // for every error code, so the count means one thing. The grid is
+        // empty until the first analysed frame sizes it, so an early error
+        // is dropped too. Clamping instead would act on a tile the client
+        // did not name.
+        let (cols, rows) = (self.metrics_tracker.cols(), self.metrics_tracker.rows());
+        if u32::from(msg.tile_x) >= cols || u32::from(msg.tile_y) >= rows {
+            self.note_decode_error_out_of_grid(msg.tile_x, msg.tile_y);
+            return;
+        }
+
         if msg.error_code == ERR_THIN_UNCACHED_PALETTE {
             // While the frame carrying this tile is being finished its codec
             // state is tentative (the real palette id is assigned at commit),
             // so wait for the commit.
             if self.tile_is_in_flight(msg.tile_x, msg.tile_y) {
-                self.deferred_decode_errors.push(msg);
+                self.deferred_decode_errors.insert((msg.tile_x, msg.tile_y));
                 return;
             }
-            self.recover_from_decode_error(msg);
+            self.recover_from_decode_error(msg.tile_x, msg.tile_y);
+        }
+    }
+
+    /// Count a client decode error for a tile outside the metrics grid. Debug
+    /// log on the first and every 64th, like the other client-driven drops.
+    fn note_decode_error_out_of_grid(&mut self, tile_x: u8, tile_y: u8) {
+        self.decode_errors_out_of_grid = self.decode_errors_out_of_grid.saturating_add(1);
+        if self.decode_errors_out_of_grid == 1 || self.decode_errors_out_of_grid.is_multiple_of(64)
+        {
+            tracing::debug!(
+                tile_x,
+                tile_y,
+                cols = self.metrics_tracker.cols(),
+                rows = self.metrics_tracker.rows(),
+                total = self.decode_errors_out_of_grid,
+                "client decode error names a tile outside the grid; dropped"
+            );
         }
     }
 
@@ -2378,11 +2414,20 @@ impl IoBridge {
 
     /// Recover which palette_id was last emitted for the tile by consulting
     /// `metrics_tracker.codec_state`, and rebundle it.
-    fn recover_from_decode_error(&mut self, msg: crate::transport::decode_error::DecodeErrorMsg) {
+    ///
+    /// `handle_decode_error` has checked the tile against the grid. A deferred
+    /// one is replayed when its frame ends, before another frame can resize
+    /// the grid, so the check here cannot fail in production; it keeps the
+    /// replay total if that ever changes. It is not counted: the client named
+    /// a tile that was in the grid when it sent the error.
+    fn recover_from_decode_error(&mut self, tile_x: u8, tile_y: u8) {
         use crate::tile::CodecState;
-        let m = self
+        let Some(m) = self
             .metrics_tracker
-            .get(msg.tile_x as u32, msg.tile_y as u32);
+            .try_get(u32::from(tile_x), u32::from(tile_y))
+        else {
+            return;
+        };
         if let CodecState::PalRle { palette_id } = m.codec_state {
             self.palette_table.force_rebundle(palette_id);
             tracing::info!(
@@ -3110,6 +3155,10 @@ mod tests;
 #[cfg(test)]
 #[path = "io_bridge/unchanged_oracle_tests.rs"]
 mod unchanged_oracle_tests;
+
+#[cfg(test)]
+#[path = "io_bridge/decode_error_tests.rs"]
+mod decode_error_tests;
 
 #[cfg(test)]
 #[path = "io_bridge/coverage_pin_tests.rs"]

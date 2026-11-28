@@ -52,6 +52,19 @@ impl MetricsTracker {
         &self.metrics[self.idx(tile_x, tile_y)]
     }
 
+    /// The metrics of a tile, or `None` when the grid has no such tile.
+    ///
+    /// For coordinates that come from the wire, which are not grid
+    /// coordinates until checked. [`get`](Self::get) takes server-generated
+    /// ones and only debug-asserts them.
+    pub fn try_get(&self, tile_x: u32, tile_y: u32) -> Option<&TileMetrics> {
+        if tile_x >= self.cols || tile_y >= self.rows {
+            return None;
+        }
+        self.metrics
+            .get(tile_y as usize * self.cols as usize + tile_x as usize)
+    }
+
     pub fn get_mut(&mut self, tile_x: u32, tile_y: u32) -> &mut TileMetrics {
         let i = self.idx(tile_x, tile_y);
         &mut self.metrics[i]
@@ -165,5 +178,18 @@ mod tests {
         for m in t.metrics() {
             assert_eq!(m.idle_frames, 1);
         }
+    }
+
+    #[test]
+    fn try_get_is_none_outside_the_grid_and_never_aliases() {
+        let mut t = MetricsTracker::new(4, 2);
+        t.get_mut(3, 1).idle_frames = 9;
+        assert_eq!(t.try_get(3, 1).map(|m| m.idle_frames), Some(9));
+        // x == cols would be (0, 1) if only the flat index were checked.
+        assert!(t.try_get(4, 0).is_none());
+        assert!(t.try_get(0, 2).is_none());
+        assert!(t.try_get(u32::MAX, u32::MAX).is_none());
+        // An empty grid has no tile (0, 0).
+        assert!(MetricsTracker::new(0, 0).try_get(0, 0).is_none());
     }
 }
