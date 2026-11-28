@@ -284,7 +284,7 @@ plan, section 3.
 
 | Finding | Sev | Wave | PR (branch) | State |
 |---|---|---|---|---|
-| AV-1 | High | A | `fix/av-decode-error-grid-bounds` | open |
+| AV-1 | High | A | `fix/av-decode-error-grid-bounds` | pr #339 |
 | AV-2 | High | A | `fix/av-capture-exit-nonzero` (+ D6 restart policy) | open |
 | AV-3 | Med | B | `fix/av-xtest-worker` | open |
 | AV-4 | Med | B | `fix/av-release-held-input` | open |
