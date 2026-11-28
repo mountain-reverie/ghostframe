@@ -49,12 +49,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // The old xdaemon shares the tailnet state and takes no lock on it.
     if matches!(
         cli.command,
-        Command::Capture | Command::Login { .. } | Command::Logout { .. }
+        Command::Capture { .. } | Command::Login { .. } | Command::Logout { .. }
     ) {
         if let Err(e) = refuse_if_legacy_xdaemon_installed(&cfg) {
             eprintln!("error: {e}");
             // 2: the unit does not restart-loop on it.
-            std::process::exit(if matches!(cli.command, Command::Capture) {
+            std::process::exit(if matches!(cli.command, Command::Capture { .. }) {
                 2
             } else {
                 1
@@ -63,8 +63,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
 
     let result = match cli.command {
-        Command::Capture => {
-            return commands::capture::run(cfg)
+        Command::Capture { x11_wait_ms } => {
+            return commands::capture::run(cfg, commands::capture::x11_wait(x11_wait_ms))
                 .await
                 .map(|never| match never {})
         }
@@ -193,7 +193,7 @@ fn refuse_root_for(command: &Command, euid: u32) -> Result<(), String> {
         Command::Login { .. } => "login",
         Command::Logout { .. } => "logout",
         Command::Uninstall => "uninstall",
-        Command::Install { .. } | Command::Capture => return Ok(()),
+        Command::Install { .. } | Command::Capture { .. } => return Ok(()),
     };
     commands::install::refuse_root(euid, name)
 }
@@ -270,7 +270,7 @@ mod tests {
             assert!(refuse_root_for(&cmd, 1000).is_ok());
         }
         // The e2e container runs capture as root.
-        assert!(refuse_root_for(&Command::Capture, 0).is_ok());
+        assert!(refuse_root_for(&Command::Capture { x11_wait_ms: None }, 0).is_ok());
     }
 
     #[test]
