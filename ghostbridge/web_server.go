@@ -3,11 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -172,6 +174,22 @@ func newLoggingListener(ln net.Listener, label string) *loggingListener {
 	}
 }
 
+// newTLSErrorLog is the :443 server's ErrorLog. Its "TLS handshake error"
+// lines are rate-limited like the accepts: a scanner leaving half-open
+// handshakes would otherwise write one each. Everything else the server logs
+// (a handler panic, an Accept error) is not throttled.
+func newTLSErrorLog(w io.Writer) *log.Logger {
+	return log.New(
+		&rateLimitedWriter{
+			lim: &rateLimitedLog{interval: webLogInterval},
+			w:   w,
+			limited: func(line []byte) bool {
+				return bytes.Contains(line, []byte("TLS handshake error"))
+			},
+		},
+		"ghostbridge: :443 http: ", log.LstdFlags)
+}
+
 func (l *loggingListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err != nil {
@@ -255,15 +273,7 @@ func startWebListeners(
 	// "TLS handshake error from X: Y" line that's the most direct signal
 	// of a cert-provisioning failure) into our journal with a prefix so
 	// it's easy to spot when triaging connection failures.
-	//
-	// The "TLS handshake error" lines are rate-limited like the accepts: a
-	// scanner leaving half-open handshakes would otherwise write one each.
-	tlsErrLog := log.New(
-		&rateLimitedWriter{
-			lim: &rateLimitedLog{interval: webLogInterval},
-			w:   log.Writer(),
-		},
-		"ghostbridge: :443 http: ", log.LstdFlags)
+	tlsErrLog := newTLSErrorLog(log.Writer())
 	tlsHandler, redirHandler := newWebHandlers(hashes, who, authz)
 	tlsServer := &http.Server{
 		Handler:           tlsHandler,
