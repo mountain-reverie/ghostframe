@@ -229,6 +229,13 @@ pub enum GpuError {
         max = ghostframe_client_core::MAX_FRAME_DIMENSION
     )]
     InvalidDimensions { width: u32, height: u32 },
+
+    /// A frame size inside the wire bound that this device cannot hold: one
+    /// axis exceeds the adapter's `max_texture_dimension_2d`. Refused with an
+    /// error rather than left to wgpu's validation, whose default handler
+    /// panics the render thread.
+    #[error("frame dimensions {width}x{height} exceed what this GPU can hold ({max} per axis)")]
+    FrameTooLarge { width: u32, height: u32, max: u32 },
 }
 
 /// `ghostframe-render`'s errors map onto the variants this crate always had, so
