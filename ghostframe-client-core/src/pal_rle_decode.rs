@@ -61,11 +61,20 @@ pub fn prevalidate_pal_rle(
             return Err(DecodeErrorCode::ThinUncachedPalette);
         }
         let indices = payload[2..2 + 512].to_vec();
+        let count = shadow.count(palette_id);
+        // Both nibbles of every byte are pixels; each must name a colour the
+        // palette holds. Without this a stale slot past `count` is painted.
+        if indices
+            .iter()
+            .any(|&b| (b & 0x0F) >= count || (b >> 4) >= count)
+        {
+            return Err(DecodeErrorCode::IndexOob);
+        }
         return Ok(PrevalidatedPalRle {
             wire_flags: flags,
             variant: PalRleVariant::IndicesRaw,
             palette_id,
-            count: shadow.count(palette_id),
+            count,
             indices,
             palette_upsert: None,
         });
@@ -97,8 +106,7 @@ pub fn prevalidate_pal_rle(
         count = shadow.count(palette_id);
     }
 
-    let indices =
-        expand_rle_to_indices(&payload[cursor..]).ok_or(DecodeErrorCode::PayloadTooShort)?;
+    let indices = expand_rle_to_indices(&payload[cursor..], count)?;
 
     Ok(PrevalidatedPalRle {
         wire_flags: flags,
@@ -116,18 +124,27 @@ pub fn prevalidate_pal_rle(
 
 /// Expand nibble-packed RLE bytes `(idx << 4) | (run_len - 1)` into 512
 /// bytes of 4-bit-packed indices (low nibble of byte 0 = pixel 0, high
-/// nibble of byte 0 = pixel 1, etc.). Returns `None` if expansion doesn't
-/// yield exactly 1024 pixels.
-fn expand_rle_to_indices(rle_bytes: &[u8]) -> Option<Vec<u8>> {
+/// nibble of byte 0 = pixel 1, etc.).
+///
+/// Errors, checked per RLE byte in wire order (the order protocol's
+/// `decode_pal_rle` uses, so the two agree on which class a payload with
+/// several defects reports):
+/// - `IndexOob` when `idx >= count`;
+/// - `RleOvershoot` when a run crosses 1024 pixels;
+/// - `RleUndershoot` when the runs end short of 1024 pixels.
+fn expand_rle_to_indices(rle_bytes: &[u8], count: u8) -> Result<Vec<u8>, DecodeErrorCode> {
     let mut indices = vec![0u8; 512];
     let mut pixel_idx: usize = 0;
     for &b in rle_bytes {
         let idx = (b >> 4) & 0x0F;
-        let run_len = (b & 0x0F) + 1;
+        let run_len = ((b & 0x0F) + 1) as usize;
+        if idx >= count {
+            return Err(DecodeErrorCode::IndexOob);
+        }
+        if pixel_idx + run_len > 1024 {
+            return Err(DecodeErrorCode::RleOvershoot);
+        }
         for _ in 0..run_len {
-            if pixel_idx >= 1024 {
-                return None;
-            }
             let byte_idx = pixel_idx >> 1;
             if pixel_idx & 1 == 0 {
                 indices[byte_idx] = (indices[byte_idx] & 0xF0) | idx;
@@ -138,9 +155,9 @@ fn expand_rle_to_indices(rle_bytes: &[u8]) -> Option<Vec<u8>> {
         }
     }
     if pixel_idx != 1024 {
-        return None;
+        return Err(DecodeErrorCode::RleUndershoot);
     }
-    Some(indices)
+    Ok(indices)
 }
 
 /// Full pixel decode: prevalidate, apply any bundled `palette_upsert` to

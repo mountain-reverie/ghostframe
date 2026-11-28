@@ -251,3 +251,430 @@ fn wire_flags_preserves_bits_the_client_does_not_interpret() {
         "the reserved bit must survive; a flags byte rebuilt from `variant` would read 0x02"
     );
 }
+
+// ── WP-2: every expanded index must name a colour the palette holds ──────────
+
+/// `n` RLE bytes of run 16 (`(idx << 4) | 0x0F`), i.e. `16 * n` pixels of `idx`.
+fn runs_of(idx: u8, n: usize) -> Vec<u8> {
+    vec![(idx << 4) | 0x0F; n]
+}
+
+/// A full tile (64 runs of 16) of `fill`, except RLE byte `at` which is `idx`.
+fn tile_runs_with(fill: u8, at: usize, idx: u8) -> Vec<u8> {
+    let mut rle = runs_of(fill, 64);
+    rle[at] = (idx << 4) | 0x0F;
+    rle
+}
+
+#[test]
+fn bundled_rle_index_at_or_past_count_is_index_oob() {
+    let shadow = PaletteShadow::new();
+    // count = 3, one run of index 5 (0x5F) among otherwise valid runs.
+    let r = prevalidate_pal_rle(&bundled_payload(5, 3, &tile_runs_with(0, 10, 5)), &shadow);
+    assert_eq!(r.unwrap_err(), DecodeErrorCode::IndexOob);
+    // The boundary: index == count is out, index == count - 1 is in.
+    let r = prevalidate_pal_rle(&bundled_payload(5, 3, &tile_runs_with(0, 63, 3)), &shadow);
+    assert_eq!(r.unwrap_err(), DecodeErrorCode::IndexOob);
+    let ok = prevalidate_pal_rle(&bundled_payload(5, 3, &tile_runs_with(0, 63, 2)), &shadow);
+    assert!(ok.is_ok(), "index count-1 must pass: {ok:?}");
+}
+
+#[test]
+fn thin_rle_index_at_or_past_the_shadow_count_is_index_oob() {
+    let mut shadow = PaletteShadow::new();
+    shadow.put(7, 2);
+    let r = prevalidate_pal_rle(&thin_payload(7, &tile_runs_with(0, 0, 2)), &shadow);
+    assert_eq!(r.unwrap_err(), DecodeErrorCode::IndexOob);
+    let ok = prevalidate_pal_rle(&thin_payload(7, &tile_runs_with(0, 0, 1)), &shadow);
+    assert!(ok.is_ok(), "index count-1 must pass: {ok:?}");
+}
+
+#[test]
+fn indices_raw_either_nibble_at_or_past_count_is_index_oob() {
+    let mut shadow = PaletteShadow::new();
+    shadow.put(9, 4);
+    // Every position, both nibbles: a check that scans only one nibble, or
+    // only part of the buffer, misses one of these.
+    for pos in [0usize, 1, 255, 510, 511] {
+        for byte in [0xF0u8, 0x0F, 0x40, 0x04] {
+            let mut indices = vec![0x33u8; 512]; // index 3 = count-1: valid
+            indices[pos] = byte;
+            let r = prevalidate_pal_rle(&indices_raw_payload(9, &indices), &shadow);
+            assert_eq!(
+                r.unwrap_err(),
+                DecodeErrorCode::IndexOob,
+                "byte {byte:#04x} at {pos}"
+            );
+        }
+    }
+    let ok = prevalidate_pal_rle(&indices_raw_payload(9, &[0x33u8; 512]), &shadow);
+    assert!(
+        ok.is_ok(),
+        "index count-1 in both nibbles must pass: {ok:?}"
+    );
+}
+
+#[test]
+fn rle_past_1024_pixels_is_overshoot_and_short_of_it_is_undershoot() {
+    let shadow = PaletteShadow::new();
+    // 1025 pixels: 64 full runs, then one run of 1.
+    let mut over = runs_of(0, 64);
+    over.push(0x00);
+    assert_eq!(
+        prevalidate_pal_rle(&bundled_payload(1, 1, &over), &shadow).unwrap_err(),
+        DecodeErrorCode::RleOvershoot
+    );
+    // 1023 pixels: 63 full runs, then one run of 15.
+    let mut under = runs_of(0, 63);
+    under.push(0x0E);
+    assert_eq!(
+        prevalidate_pal_rle(&bundled_payload(1, 1, &under), &shadow).unwrap_err(),
+        DecodeErrorCode::RleUndershoot
+    );
+    // Control: exactly 1024 passes.
+    assert!(prevalidate_pal_rle(&bundled_payload(1, 1, &runs_of(0, 64)), &shadow).is_ok());
+    // No RLE bytes at all is also short.
+    assert_eq!(
+        prevalidate_pal_rle(&bundled_payload(1, 1, &[]), &shadow).unwrap_err(),
+        DecodeErrorCode::RleUndershoot
+    );
+}
+
+#[test]
+fn rejected_bundled_payload_does_not_populate_the_palette() {
+    // `decode_pal_rle_tile` applies the upsert only after prevalidation, so an
+    // out-of-range tile leaves neither the shadow nor the table touched.
+    let mut shadow = PaletteShadow::new();
+    let mut palettes = [[[0u8; 4]; 16]; 256];
+    let r = decode_pal_rle_tile(
+        &bundled_payload(5, 3, &tile_runs_with(0, 10, 5)),
+        &mut shadow,
+        &mut palettes,
+    );
+    assert_eq!(r.unwrap_err(), DecodeErrorCode::IndexOob);
+    assert!(!shadow.has(5));
+    assert_eq!(palettes[5][0], [0u8; 4]);
+}
+
+// ── Differential: the client's accept set equals protocol's decode_pal_rle ───
+
+mod differential {
+    use super::*;
+    use ghostframe_protocol::codec::pal_rle::{
+        decode_pal_rle, PalRleDecodeError, PaletteEntry, MAX_PALETTE_COUNT,
+    };
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+    use std::cell::RefCell;
+
+    /// The class a payload was built to land in. Seven, drawn uniformly, so the
+    /// generator reaches each outcome in about 1/7 of the cases rather than
+    /// almost always producing `Truncated` or `PixelCountMismatch`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Aim {
+        Ok,
+        IndexOob,
+        Overshoot,
+        Undershoot,
+        CountRange,
+        Uncached,
+        Truncated,
+    }
+    const AIMS: [Aim; 7] = [
+        Aim::Ok,
+        Aim::IndexOob,
+        Aim::Overshoot,
+        Aim::Undershoot,
+        Aim::CountRange,
+        Aim::Uncached,
+        Aim::Truncated,
+    ];
+
+    #[derive(Debug, Clone)]
+    struct Case {
+        aim: Aim,
+        palette_id: u8,
+        /// Palette size for the bundled header, or the cached size for thin.
+        count: u8,
+        /// Source of run lengths and indices.
+        runs: Vec<(u8, u8)>,
+        /// Extra random bytes to append (stress the "anything after" paths).
+        junk: Vec<u8>,
+        /// Which RLE byte to corrupt, where the aim needs one.
+        at: usize,
+        bundled: bool,
+    }
+
+    fn case_strategy() -> impl Strategy<Value = Case> {
+        (
+            0usize..AIMS.len(),
+            any::<u8>(),
+            1u8..=16,
+            proptest::collection::vec(any::<(u8, u8)>(), 0..40),
+            proptest::collection::vec(any::<u8>(), 0..6),
+            any::<usize>(),
+            any::<bool>(),
+        )
+            .prop_map(|(aim, palette_id, count, runs, junk, at, bundled)| Case {
+                aim: AIMS[aim],
+                palette_id,
+                count,
+                runs,
+                junk,
+                at,
+                bundled,
+            })
+    }
+
+    /// RLE bytes covering exactly 1024 pixels, every index `< count`.
+    fn valid_rle(runs: &[(u8, u8)], count: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut left = 1024usize;
+        let mut i = 0;
+        while left > 0 {
+            let (a, b) = if runs.is_empty() {
+                (0, 15)
+            } else {
+                runs[i % runs.len()]
+            };
+            i += 1;
+            let run = (((b & 0x0F) as usize) + 1).min(left);
+            out.push(((a % count) << 4) | (run as u8 - 1));
+            left -= run;
+        }
+        out
+    }
+
+    /// Colour of palette entry `i`: distinct per index, alpha opaque, so a
+    /// wrong index in the expansion shows up as a wrong pixel.
+    fn colour(i: usize) -> [u8; 4] {
+        [i as u8 + 1, 0x10 + i as u8, 0x20 + i as u8, 0xFF]
+    }
+
+    /// Build the wire payload and the shadow it is validated against.
+    fn build(c: &Case) -> (Vec<u8>, PaletteShadow, Option<PaletteEntry>) {
+        let mut shadow = PaletteShadow::new();
+        let mut cached = None;
+        // Thin cases need a cache; the Uncached aim leaves it empty.
+        let bundled = match c.aim {
+            Aim::CountRange => true,
+            Aim::Uncached => false,
+            _ => c.bundled,
+        };
+        if !bundled && c.aim != Aim::Uncached {
+            shadow.put(c.palette_id, c.count);
+            let mut entry = PaletteEntry {
+                count: c.count,
+                ..Default::default()
+            };
+            for i in 0..MAX_PALETTE_COUNT {
+                entry.colors[i] = colour(i);
+            }
+            cached = Some(entry);
+        }
+        let mut rle = valid_rle(&c.runs, c.count);
+        match c.aim {
+            Aim::IndexOob if c.count < 16 => {
+                let at = c.at % rle.len();
+                // idx in [count, 15]
+                let bad = c.count + (c.junk.first().copied().unwrap_or(0) % (16 - c.count));
+                rle[at] = (bad << 4) | (rle[at] & 0x0F);
+            }
+            Aim::IndexOob => {
+                // count == 16 cannot be exceeded by a nibble: shrink the
+                // palette instead so the same RLE is out of range.
+                return build(&Case {
+                    count: 8,
+                    ..c.clone()
+                });
+            }
+            Aim::Overshoot => rle.push((c.junk.first().copied().unwrap_or(0) % c.count) << 4),
+            Aim::Undershoot => {
+                let drop = 1 + c.at % 3.min(rle.len());
+                rle.truncate(rle.len() - drop);
+            }
+            _ => {}
+        }
+
+        let mut p = vec![if bundled { 0x01 } else { 0x00 }, c.palette_id];
+        match c.aim {
+            Aim::CountRange => {
+                let bad = [0u8, 17, 18, 100, 255][c.at % 5];
+                p.push(bad);
+                p.extend(std::iter::repeat_n(0xAB, 4 * 16));
+            }
+            Aim::Truncated => {
+                // Header cut short in one of the places it can be.
+                match c.at % 3 {
+                    0 => p.truncate(c.at % 2),         // 0 or 1 bytes: no flags/id
+                    1 => p = vec![0x01, c.palette_id], // bundled, no count byte
+                    _ => {
+                        // bundled, count byte, palette one byte short
+                        p = vec![0x01, c.palette_id, c.count];
+                        p.extend(std::iter::repeat_n(0xCD, 4 * c.count as usize - 1));
+                    }
+                }
+                return (p, shadow, cached);
+            }
+            _ if bundled => {
+                p.push(c.count);
+                for i in 0..c.count as usize {
+                    p.extend_from_slice(&colour(i));
+                }
+            }
+            _ => {}
+        }
+        p.extend_from_slice(&rle);
+        (p, shadow, cached)
+    }
+
+    #[derive(Debug, Default)]
+    struct Hits {
+        total: usize,
+        ok: usize,
+        oob: usize,
+        over: usize,
+        under: usize,
+        count_range: usize,
+        uncached: usize,
+        truncated: usize,
+    }
+
+    fn check(payload: &[u8], shadow: &PaletteShadow, cached: Option<&PaletteEntry>, h: &mut Hits) {
+        let client = prevalidate_pal_rle(payload, shadow);
+        let proto = decode_pal_rle(payload, cached);
+        h.total += 1;
+        match (&client, &proto) {
+            (Ok(v), Ok(d)) => {
+                h.ok += 1;
+                // Same palette upserted, or none.
+                assert_eq!(
+                    v.palette_upsert.is_some(),
+                    d.updated_palette.is_some(),
+                    "{payload:02x?}"
+                );
+                // Same picture: the client's packed indices, looked up in the
+                // palette the payload used, are protocol's pixels. A nibble
+                // order or run-length slip in the expansion fails here.
+                let colours: Vec<[u8; 4]> = match (&v.palette_upsert, cached) {
+                    (Some(up), _) => up
+                        .chunks_exact(4)
+                        .map(|c| [c[0], c[1], c[2], c[3]])
+                        .collect(),
+                    (None, Some(e)) => e.colors.to_vec(),
+                    (None, None) => unreachable!("an Ok thin payload had a cached palette"),
+                };
+                for px in 0..1024usize {
+                    let byte = v.indices[px >> 1];
+                    let idx = if px & 1 == 0 { byte & 0x0F } else { byte >> 4 };
+                    assert_eq!(
+                        &d.pixels[px * 4..px * 4 + 4],
+                        &colours[idx as usize],
+                        "pixel {px}: {payload:02x?}"
+                    );
+                }
+            }
+            (Err(c), Err(p)) => {
+                let want_ok = match p {
+                    PalRleDecodeError::IndexOutOfRange { .. } => {
+                        h.oob += 1;
+                        *c == DecodeErrorCode::IndexOob
+                    }
+                    PalRleDecodeError::PixelCountMismatch { decoded } => {
+                        if *decoded > 1024 {
+                            h.over += 1;
+                            *c == DecodeErrorCode::RleOvershoot
+                        } else {
+                            h.under += 1;
+                            *c == DecodeErrorCode::RleUndershoot
+                        }
+                    }
+                    PalRleDecodeError::PaletteCountOutOfRange(_) => {
+                        h.count_range += 1;
+                        *c == DecodeErrorCode::CountOutOfRange
+                    }
+                    PalRleDecodeError::UncachedPalette(_) => {
+                        h.uncached += 1;
+                        *c == DecodeErrorCode::ThinUncachedPalette
+                    }
+                    // Short of the 2-byte header: PayloadTooShort. Short inside a
+                    // bundled palette (offset >= 2): BundledTruncated.
+                    PalRleDecodeError::Truncated { offset, .. } => {
+                        h.truncated += 1;
+                        if *offset == 0 {
+                            *c == DecodeErrorCode::PayloadTooShort
+                        } else {
+                            *c == DecodeErrorCode::BundledTruncated
+                        }
+                    }
+                };
+                assert!(want_ok, "client {c:?} vs protocol {p:?} on {payload:02x?}");
+            }
+            _ => panic!(
+                "accept sets differ: client {:?} vs protocol {:?} on {payload:02x?}",
+                client.as_ref().map(|_| ()),
+                proto.as_ref().map(|_| ())
+            ),
+        }
+    }
+
+    #[test]
+    fn client_and_protocol_decoders_agree_on_flags_0_and_1() {
+        let hits = RefCell::new(Hits::default());
+        // Fixed seed: the class shares below are a property of the generator,
+        // and a CI run must not be the one that finds them low.
+        let mut runner = TestRunner::new_with_rng(
+            Config {
+                cases: 4000,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[0x5A; 32]),
+        );
+        runner
+            .run(&case_strategy(), |c| {
+                let (payload, shadow, cached) = build(&c);
+                check(&payload, &shadow, cached.as_ref(), &mut hits.borrow_mut());
+                Ok(())
+            })
+            .unwrap();
+        let h = hits.into_inner();
+        for (name, n) in [
+            ("ok", h.ok),
+            ("index oob", h.oob),
+            ("overshoot", h.over),
+            ("undershoot", h.under),
+            ("count out of range", h.count_range),
+            ("uncached", h.uncached),
+            ("truncated", h.truncated),
+        ] {
+            assert!(
+                n * 10 >= h.total,
+                "the generator reached `{name}` in {n} of {} cases (< 10%): {h:?}",
+                h.total
+            );
+        }
+        // Flags 0x00 / 0x01 only: MAX_PALETTE_COUNT is the palette's own bound.
+        assert_eq!(MAX_PALETTE_COUNT, 16);
+    }
+
+    proptest! {
+        /// Unstructured bytes against any cached count: accept sets still agree.
+        #[test]
+        fn random_payloads_agree(
+            flag in 0u8..=1,
+            id in any::<u8>(),
+            cached in 0u8..=16,
+            body in proptest::collection::vec(any::<u8>(), 0..200),
+        ) {
+            let mut payload = vec![flag, id];
+            payload.extend(body);
+            let mut shadow = PaletteShadow::new();
+            let mut entry = None;
+            if cached > 0 {
+                shadow.put(id, cached);
+                entry = Some(PaletteEntry { count: cached, ..Default::default() });
+            }
+            check(&payload, &shadow, entry.as_ref(), &mut Hits::default());
+        }
+    }
+}

@@ -382,3 +382,184 @@ fn before_any_dimensions_tiles_are_not_refused() {
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(solid_dg(2, 100, 60)), 0);
     assert_eq!(tile_ready_count(&evs), 1);
 }
+
+// ---------------------------------------------------------------------------
+// WP-2: a PalRle index past the palette's count is a decode error
+// ---------------------------------------------------------------------------
+
+/// A one-datagram PalRle tile pass at `(x, y)`.
+fn pal_rle_dg(frame_seq: u32, x: u8, y: u8, payload: &[u8]) -> Vec<u8> {
+    fragment_tile(
+        &TileFragmentInputs {
+            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+            tile_x: x,
+            tile_y: y,
+            codec: Codec::PalRle,
+            generation: 1,
+            pass: 0,
+            timestamp_us: 0,
+        },
+        payload,
+        1200,
+    )
+    .remove(0)
+}
+
+/// Bundled payload: palette 0 with `count` red entries, then `rle`.
+fn bundled_pal_rle(count: u8, rle: &[u8]) -> Vec<u8> {
+    let mut p = vec![0x01u8, 0x00, count];
+    for _ in 0..count {
+        p.extend_from_slice(&[0x00, 0x00, 0xFF, 0xFF]);
+    }
+    p.extend_from_slice(rle);
+    p
+}
+
+fn decode_errors(evs: &[Event]) -> Vec<(u8, u8, ghostframe_client_core::DecodeErrorCode)> {
+    evs.iter()
+        .filter_map(|e| match e {
+            Event::DecodeError {
+                tile_x,
+                tile_y,
+                code,
+                ..
+            } => Some((*tile_x, *tile_y, *code)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tiles handed to the consumer: pixels (`Decoded` delivery, the default) or a
+/// validated payload (`Payload` delivery).
+fn tile_payload_count(evs: &[Event]) -> usize {
+    evs.iter()
+        .filter(|e| matches!(e, Event::TilePayload { .. } | Event::TileReady { .. }))
+        .count()
+}
+
+/// Event kinds only: a failed assertion must not print 4 KiB tile bodies.
+fn kinds(evs: &[Event]) -> Vec<String> {
+    evs.iter()
+        .map(|e| format!("{e:?}").chars().take(60).collect())
+        .collect()
+}
+
+#[test]
+fn a_pal_rle_index_past_the_palette_count_is_reported_and_not_delivered() {
+    let mut core = test_core();
+    // Positive control: the same tile with every index in range is delivered
+    // and not reported, so the assertions below can fail.
+    let ok_rle = vec![0x0Fu8; 64]; // index 0, 64 runs of 16
+    let evs = core.handle_datagram(
+        &ghostframe_client_core::frame_one(pal_rle_dg(1, 1, 1, &bundled_pal_rle(1, &ok_rle))),
+        0,
+    );
+    assert_eq!(tile_payload_count(&evs), 1, "control: {:?}", kinds(&evs));
+    assert!(decode_errors(&evs).is_empty(), "control: {:?}", kinds(&evs));
+    while core.poll_transmit(0).is_some() {}
+
+    // Hostile: palette of 1, one run of index 5 (0x5F) in an otherwise valid tile.
+    let mut rle = ok_rle.clone();
+    rle[3] = 0x5F;
+    let evs = core.handle_datagram(
+        &ghostframe_client_core::frame_one(pal_rle_dg(2, 3, 2, &bundled_pal_rle(1, &rle))),
+        0,
+    );
+    assert_eq!(
+        decode_errors(&evs),
+        vec![(3, 2, ghostframe_client_core::DecodeErrorCode::IndexOob)],
+        "{:?}",
+        kinds(&evs)
+    );
+    assert_eq!(tile_payload_count(&evs), 0, "{:?}", kinds(&evs));
+
+    // The server is told, on the feedback stream: [0x04, codec, x, y, code].
+    let mut streams = Vec::new();
+    while let Some(out) = core.poll_transmit(0) {
+        if let PollOutput::Stream(m) = out {
+            streams.push(m);
+        }
+    }
+    assert_eq!(
+        streams,
+        vec![vec![0x04, Codec::PalRle as u8, 3, 2, 5]],
+        "one DECODE_ERROR(IndexOob) for tile (3,2)"
+    );
+}
+
+#[test]
+fn a_rejected_bundled_pal_rle_tile_leaves_its_palette_unpopulated() {
+    // The design point: a rejected bundled payload's upsert is not applied, so
+    // a later thin tile against that palette is ThinUncachedPalette (the case
+    // the server recovers from by re-bundling), not decoded against colours
+    // the server never successfully delivered.
+    //
+    // `Payload` delivery (the browser's): `PaletteUpdated` is only emitted
+    // there; `Decoded` delivery folds the palette into the decoder.
+    let mut core = ClientCore::new(
+        ClientConfig {
+            indices_raw_enabled: true,
+            tile_delivery: ghostframe_client_core::TileDelivery::Payload,
+            ..Default::default()
+        },
+        0,
+    );
+    while core.poll_transmit(0).is_some() {}
+    let mut bad = vec![0x01u8, 0x07, 0x03]; // bundled, palette 7, count 3
+    for _ in 0..3 {
+        bad.extend_from_slice(&[0x00, 0x00, 0xFF, 0xFF]);
+    }
+    let mut rle = vec![0x0Fu8; 64];
+    rle[0] = 0x4F; // index 4 >= count 3
+    bad.extend_from_slice(&rle);
+
+    let evs = core.handle_datagram(
+        &ghostframe_client_core::frame_one(pal_rle_dg(1, 0, 0, &bad)),
+        0,
+    );
+    assert_eq!(
+        decode_errors(&evs),
+        vec![(0, 0, ghostframe_client_core::DecodeErrorCode::IndexOob)],
+        "{:?}",
+        kinds(&evs)
+    );
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, Event::PaletteUpdated { .. })),
+        "a rejected tile must not publish its palette: {:?}",
+        kinds(&evs)
+    );
+
+    // A thin tile against palette 7 now has nothing cached.
+    let mut thin = vec![0x00u8, 0x07];
+    thin.extend(std::iter::repeat_n(0x0Fu8, 64));
+    let evs = core.handle_datagram(
+        &ghostframe_client_core::frame_one(pal_rle_dg(2, 1, 0, &thin)),
+        10_000_000,
+    );
+    assert_eq!(
+        decode_errors(&evs),
+        vec![(
+            1,
+            0,
+            ghostframe_client_core::DecodeErrorCode::ThinUncachedPalette
+        )],
+        "{:?}",
+        kinds(&evs)
+    );
+
+    // Control: the same palette delivered with in-range indices IS published,
+    // so "no PaletteUpdated" above is not just "never published".
+    let mut good = bad.clone();
+    good[3 + 12] = 0x2F; // first RLE byte: index 2 < count 3
+    let evs = core.handle_datagram(
+        &ghostframe_client_core::frame_one(pal_rle_dg(3, 2, 0, &good)),
+        20_000_000,
+    );
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::PaletteUpdated { palette_id: 7, .. })),
+        "control: {:?}",
+        kinds(&evs)
+    );
+}
