@@ -2,10 +2,10 @@ name: Set up Go and pre-warm ghostbridge modules
 description: >
   Installs Go and downloads ghostbridge's module dependencies with retries.
 
-  ghostframe-lib's build.rs shells out to `make -C ghostbridge archive`, which
-  runs `go build`. Go does not retry module downloads, so a transient
-  proxy.golang.org error fails the whole job — observed twice in three days,
-  both times as an HTTP/2 INTERNAL_ERROR mid-stream.
+  ghostframe-tsnet's build.rs runs `go build` on ghostbridge. Go does not
+  retry module downloads, so a transient proxy.golang.org error fails the
+  whole job — observed twice in three days, both times as an HTTP/2
+  INTERNAL_ERROR mid-stream.
 
   This action mitigates the risk in two layers:
 
@@ -25,12 +25,21 @@ runs:
   steps:
     - uses: actions/setup-go@v5
       with:
-        go-version: '1.25'
+        # The version ghostbridge/go.mod asks for, so the runner's Go and
+        # the module agree and nothing is downloaded mid-build.
+        go-version-file: ghostbridge/go.mod
         # Cache ghostbridge's module downloads, keyed on go.sum. Previously
         # set on one job only. A cache hit avoids proxy.golang.org entirely,
         # which is the cleanest defence against the transient fetch failures
         # the retry loop below exists to survive.
         cache-dependency-path: ghostbridge/go.sum
+    - name: Forbid Go toolchain downloads
+      shell: bash
+      # With the default GOTOOLCHAIN=auto, a go.mod (or `toolchain` line)
+      # newer than the installed Go makes the first `go` command download a
+      # toolchain, silently, from inside build.rs. `local` makes that a loud
+      # failure instead.
+      run: echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
     - name: pre-warm ghostbridge Go modules (retrying)
       shell: bash
       working-directory: ghostbridge

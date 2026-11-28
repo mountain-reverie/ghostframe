@@ -3,10 +3,14 @@
 WEB_SRC = ../ghostframe-web-client/dist
 WEB_LOCAL = dist
 
+# For MANUAL use only. Cargo does not call this Makefile any more:
+# ghostframe-tsnet/build.rs mirrors the Go sources and the SPA into its
+# OUT_DIR and runs `go build` there, so a cargo build never writes into this
+# directory. These targets (and `sync-dist`, which `go vet` needs) build in
+# place with build.rs's `go build` flags (it also sets GOWORK=off
+# and CGO_ENABLED=1, which are the defaults unless the environment says otherwise).
+#
 # Where the c-archive (and its .h, which go writes beside it) lands.
-# ghostframe-tsnet/build.rs points this at Cargo's OUT_DIR so the two
-# archive flavours never share a file and the build never writes into the
-# directory Cargo watches. A manual `make archive` keeps the local default.
 OUT ?= libghostbridge.a
 
 check-dist:
@@ -26,18 +30,16 @@ sync-dist: check-dist
 
 # The server archive: embeds the SPA, so it needs dist/ built first.
 archive: sync-dist
-	go build -buildmode=c-archive -o $(OUT) .
+	go build -trimpath -buildvcs=false -mod=readonly -buildmode=c-archive -o $(OUT) .
 	# This also generates libghostbridge.h
 
 # The native-client archive. Same tsnet surface, no //go:embed, so no web
 # build step -- which is the whole point: `cargo build -p ghostframe-cli`
-# used to require a web client build it never serves a byte of. Selected by
-# ghostframe-tsnet/build.rs when the `web-embed` feature is off.
-#
-# build.rs gives each feature set its own OUT, so this and `archive` never
-# overwrite each other's archive.
+# used to require a web client build it never serves a byte of. This is what
+# ghostframe-tsnet/build.rs builds (from its own mirror) when the `web-embed`
+# feature is off.
 archive-noweb:
-	go build -tags noweb -buildmode=c-archive -o $(OUT) .
+	go build -trimpath -buildvcs=false -mod=readonly -tags noweb -buildmode=c-archive -o $(OUT) .
 
 clean:
 	rm -f libghostbridge.a libghostbridge.h

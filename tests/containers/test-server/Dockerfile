@@ -12,9 +12,15 @@ FROM ubuntu:24.04 AS base
 # libva-direct dlopens libva.so.2 and libva-drm.so.2, so ldd cannot show
 # them, and libavcodec60 used to pull them in.
 
-# rsync is required by ghostbridge/Makefile's sync-dist target. It sits in
-# this first apt layer, not in a RUN after the source COPYs: down there it was
-# re-run (apt-get update and a mirror round trip) on every source change.
+# Build tools live in this first apt layer, not in a RUN after the source
+# COPYs: down there it was re-run (apt-get update and a mirror round trip) on
+# every source change.
+#
+# golang-go is Ubuntu 24.04's Go (1.22), older than ghostbridge/go.mod asks
+# for. Go's default GOTOOLCHAIN=auto therefore downloads the module's toolchain
+# the first time `go` runs in ghostbridge/, in the warm-cache layer below; that
+# download is cached there with the module cache. Pinning an official tarball
+# by SHA-256 instead is an owner decision.
 RUN apt-get update -o Acquire::AllowInsecureRepositories=true -o Acquire::Retries=3 && apt-get install -o Acquire::Retries=3 -y --allow-unauthenticated --no-install-recommends \
     build-essential \
     ca-certificates \
@@ -32,7 +38,6 @@ RUN apt-get update -o Acquire::AllowInsecureRepositories=true -o Acquire::Retrie
     libxext-dev \
     libxdamage-dev \
     libdrm-dev \
-    rsync \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Rust
@@ -129,9 +134,11 @@ RUN cargo chef cook --release --recipe-path recipe.json \
 # tailscale and friends) and recompiles it on every source change, and the
 # result lands in the layer that changes every time. `-tags noweb` skips the
 # //go:embed (so no dist/ is needed) and shares every dependency package with
-# the real archive build. This layer is rebuilt only when ghostbridge/ changes.
+# the real archive build. The flags (-trimpath, -buildvcs=false, -mod=readonly) must be
+# build.rs's own, or the cache entries this layer warms are never hit. This
+# layer is rebuilt only when ghostbridge/ changes.
 COPY ghostbridge/ ghostbridge/
-RUN cd ghostbridge && go build -tags noweb -buildmode=c-archive -o /tmp/warm.a . \
+RUN cd ghostbridge && go build -trimpath -buildvcs=false -mod=readonly -tags noweb -buildmode=c-archive -o /tmp/warm.a . \
     && rm -f /tmp/warm.a /tmp/warm.h
 
 # Copy workspace files for dependency caching
@@ -142,7 +149,7 @@ COPY ghostframe-test-pattern/Cargo.toml ghostframe-test-pattern/Cargo.toml
 # ghostframe-lib depends on ghostframe-protocol, so its full source is needed.
 COPY ghostframe-protocol/ ghostframe-protocol/
 # ghostframe-tsnet likewise: ghostframe-lib links the ghostbridge archive
-# through it, and its build.rs is what runs `make archive`.
+# through it, and its build.rs is what runs `go build` on ghostbridge.
 COPY ghostframe-tsnet/ ghostframe-tsnet/
 # Workspace member not built here; Cargo.toml + src/ satisfy manifest resolution.
 COPY ghostframe-client-core/Cargo.toml ghostframe-client-core/Cargo.toml
@@ -193,8 +200,8 @@ COPY ghostframe-server/ ghostframe-server/
 COPY ghostframe-test-pattern/ ghostframe-test-pattern/
 
 # ghostbridge //go:embeds ghostframe-web-client/dist/ at compile time.
-# The Makefile rsyncs from here into ghostbridge/dist/ before `go build`
-# runs (via ghostframe-lib's build.rs → make archive). The dist tree
+# ghostframe-tsnet's build.rs mirrors it into its OUT_DIR before `go build`
+# runs. The dist tree
 # must be prebuilt on the host (CI's web-client job or `just build-web`);
 # this Dockerfile does not install Node.
 COPY ghostframe-web-client/dist/ ghostframe-web-client/dist/

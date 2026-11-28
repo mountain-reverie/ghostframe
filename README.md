@@ -80,12 +80,14 @@ Then, on either distribution:
 - **`just`** runs every build target here: `cargo install just`, or your
   distribution's package (`pacman -S just`, `apt-get install just` on
   24.04+).
-- **Go 1.25+.** `ghostbridge` declares `go 1.25.5`; an older `go` in `PATH`
-  downloads the right toolchain on first build (Go's default
-  `GOTOOLCHAIN=auto`), which needs network access and a few minutes.
-- **`rsync` and `make`** are used by `ghostbridge/Makefile` to stage the
-  browser bundle for embedding. Missing `rsync` fails the build with a bare
-  `rsync: command not found` from inside a build script.
+- **Go.** `ghostbridge/go.mod` names the version (`go 1.27.3`); an older `go`
+  in `PATH` downloads the right toolchain on first build (Go's default
+  `GOTOOLCHAIN=auto`), which needs network access and a few minutes. Set
+  `GOTOOLCHAIN=local` to make that a hard error instead.
+- **`rsync` and `make`** are used only by `ghostbridge/Makefile`'s manual
+  targets (`make sync-dist`, which `just ci-local` runs before `go vet`). A
+  cargo build needs neither: `ghostframe-tsnet/build.rs` stages the sources
+  and the browser bundle itself.
 
 A Tailscale account. `ghostframe-server login` prints a sign-in URL; the
 tailnet user who approves it owns the node, and every device of that user may
@@ -415,7 +417,7 @@ CARGO_BUILD_JOBS=2 just build-client-release
 ```
 
 Go pulls its own toolchain on the first build if your `go` is older than
-`ghostbridge`'s `go 1.25.5`, so the first run needs network access even
+`ghostbridge/go.mod`'s Go version, so the first run needs network access even
 after `git clone`.
 
 ### Use
