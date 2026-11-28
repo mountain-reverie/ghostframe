@@ -200,6 +200,10 @@ var lookupFailureLog = &rateLimitedLog{interval: 10 * time.Second}
 // when it may not, the drop is counted. printf and rateLimitedWriter share
 // it, so the two cannot disagree about the window.
 func (l *rateLimitedLog) allow() (ok bool, suppressed int) {
+	if l == nil {
+		// An unconfigured limiter must not take the accept loop down.
+		return true, 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
@@ -230,20 +234,29 @@ func (l *rateLimitedLog) printf(format string, args ...any) bool {
 // trailing newline, and dropped otherwise. It always reports the whole line
 // as written, so the logger never sees an error for a line it did not get
 // to print.
+//
+// When limited is set, only the lines it accepts count against the window;
+// every other line goes straight to w. http.Server's ErrorLog carries
+// handler panics with their stack as well as handshake noise, and a
+// handshake flood must not eat those.
 type rateLimitedWriter struct {
-	lim *rateLimitedLog
-	w   io.Writer
+	lim     *rateLimitedLog
+	w       io.Writer
+	limited func(line []byte) bool
 }
 
 func (r *rateLimitedWriter) Write(p []byte) (int, error) {
+	if r.limited != nil && !r.limited(p) {
+		_, _ = r.w.Write(p)
+		return len(p), nil
+	}
 	ok, suppressed := r.lim.allow()
 	if !ok {
 		return len(p), nil
 	}
 	if suppressed > 0 {
 		line := strings.TrimSuffix(string(p), "\n")
-		p2 := fmt.Sprintf("%s (%d similar suppressed)\n", line, suppressed)
-		_, _ = io.WriteString(r.w, p2)
+		_, _ = io.WriteString(r.w, fmt.Sprintf("%s (%d similar suppressed)\n", line, suppressed))
 		return len(p), nil
 	}
 	_, _ = r.w.Write(p)

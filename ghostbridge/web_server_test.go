@@ -8,12 +8,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"crypto/ecdsa"
@@ -306,4 +308,88 @@ func TestRateLimitedLogPrintfReportsSuppressed(t *testing.T) {
 	if lim.suppressed != 0 {
 		t.Fatalf("suppressed not reset: %d", lim.suppressed)
 	}
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// The :443 server's ErrorLog, driven by real failed handshakes and a real
+// handler panic: a handshake flood is cut to one line, and the panic (with
+// its stack) is not eaten by that window.
+func TestTLSErrorLogThrottlesHandshakeErrorsOnly(t *testing.T) {
+	certPEM, keyPEM := selfSignedPEM(t)
+	cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out syncBuf
+	srv := &http.Server{
+		ErrorLog: newTLSErrorLog(&out),
+		Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			panic("boom")
+		}),
+	}
+	ln := tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{cert}})
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	// Five plain-text connections to the TLS port: five handshake errors.
+	// The server logs before it closes, so EOF on the client means logged.
+	for i := 0; i < 5; i++ {
+		c, err := net.Dial("tcp", raw.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+		io.Copy(io.Discard, c)
+		c.Close()
+	}
+	// One real request whose handler panics.
+	client := &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}}
+	if resp, err := client.Get("https://" + raw.Addr().String() + "/"); err == nil {
+		resp.Body.Close()
+	}
+
+	got := out.String()
+	if n := strings.Count(got, "TLS handshake error"); n != 1 {
+		t.Fatalf("%d handshake-error lines for 5 failed handshakes, want 1:\n%s", n, got)
+	}
+	if !strings.Contains(got, "http: panic serving") || !strings.Contains(got, "boom") {
+		t.Fatalf("the handler panic was throttled or lost:\n%s", got)
+	}
+	if !strings.Contains(got, "ghostbridge: :443 http: ") {
+		t.Fatalf("prefix lost:\n%s", got)
+	}
+}
+
+// An unconfigured limiter lets the line through; it must not panic the
+// accept loop of a listener built without newLoggingListener.
+func TestLoggingListenerWithoutLimiterDoesNotPanic(t *testing.T) {
+	captureLog(t)
+	ln := &loggingListener{Listener: &pipeListener{}, label: ":80"}
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
 }
