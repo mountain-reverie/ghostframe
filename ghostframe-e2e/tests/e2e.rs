@@ -1165,16 +1165,18 @@ async fn e2e_palrle_exact_pixels() -> Result<()> {
     Ok(())
 }
 
-/// W3/B7 — Verify the GPU shader's OOB-index error detection reaches
-/// the server via the FEEDBACK stream as DECODE_ERROR code 5
-/// (ERR_INDEX_OOB).
+/// W3/B7 — Verify an out-of-range palette index reaches the server via
+/// the FEEDBACK stream as DECODE_ERROR code 5 (ERR_INDEX_OOB).
 ///
 /// The server-side test hook GHOSTFRAME_INJECT_OOB_PALRLE replaces the
 /// next PalRle payload for tile (5, 5) with a hand-built bundled
-/// payload whose single RLE byte references palette index 2 against a
-/// count=1 palette. The client's compute shader detects the OOB,
-/// atomically writes 5 to its per-tile error slot, and the page forwards
-/// the error over the FEEDBACK bidi stream. The server's
+/// payload whose RLE bytes reference palette index 2 against a
+/// count=1 palette. The report originates in the client's CPU
+/// prevalidation (`prevalidate_pal_rle`, in client-core, which the wasm
+/// client runs before dispatching to the GPU); the compute shader's own
+/// `index >= count` check (also code 5) is defence in depth behind it and
+/// no longer sees this payload. The page forwards the error over the
+/// FEEDBACK bidi stream. The server's
 /// handle_decode_error logs the message via tracing::warn — we
 /// substring-match the rendered log line.
 ///
@@ -1209,9 +1211,9 @@ async fn e2e_palrle_oob_index() -> Result<()> {
     )
     .await?;
 
-    // Allow time for: page load → WebGPU init → first frame capture →
-    // OOB injection → shader-side OOB detection → mapAsync readback →
-    // FEEDBACK stream write → server warn-log.
+    // Allow time for: page load → first frame capture → OOB injection →
+    // client-core prevalidation rejects the index → FEEDBACK stream write →
+    // server warn-log.
     tokio::time::sleep(Duration::from_secs(8)).await;
 
     let logs = helpers::read_server_logs_stripped("ghostframe-server");
