@@ -1,22 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Just enough H.264 bitstream reading to answer two questions the decoders
+//! Just enough H.264 bitstream reading to answer one question the decoders
 //! cannot answer for us, plus one rewrite. Backend-independent and pure: no
-//! decoder, no allocation beyond the NAL being looked at.
+//! decoder, and no allocation beyond the NAL being looked at and the list of
+//! NAL spans.
 //!
-//! 1. **Was a reference picture lost?** [`RefContinuity`]. The transport cannot
-//!    tell: `frame_seq` is the server's *capture* counter, which skips every
-//!    unchanged capture, and frame assembly drops an incomplete access unit
-//!    without a trace. The stream itself can: with
-//!    `gaps_in_frame_num_value_allowed_flag == 0`, every reference picture's
-//!    `frame_num` is the previous reference picture's plus one (7.4.3), so a
-//!    jump is a lost reference picture and nothing else. A lost *non*-reference
-//!    picture is invisible here, which is the right answer: nothing predicts
-//!    from it, so the decoder needs no reset.
+//! Loss detection is not done from the bitstream. Whether a reference picture
+//! was lost is the acked-reference gate's job
+//! (`ghostframe_client_core::h264_gate`), which works from the frame headers
+//! the server sent and what this client holds in its reference slots.
 //!
-//! 2. **What does the SPS say?** [`Sps`], parsed through the VUI, because both
-//!    the question above and the rewrite below need fields at its far end.
+//! 1. **What does the SPS say?** [`Sps`], parsed through the VUI, because the
+//!    rewrite below needs fields at its far end.
 //!
-//! 3. **[`low_latency_sps`]**: raise the VUI's `max_dec_frame_buffering` to
+//! 2. **[`low_latency_sps`]**: raise the VUI's `max_dec_frame_buffering` to
 //!    `max_num_ref_frames + 1` on a stream that already declares
 //!    `max_num_reorder_frames == 0`. GStreamer's H.264 base class only bumps a
 //!    picture out early (its low-latency path) while the DPB has an empty slot,
@@ -32,10 +28,7 @@
 //! guessing, and callers treat `None` as "no opinion".
 
 /// NAL unit types this module looks at (Table 7-1).
-const NAL_SLICE_NON_IDR: u8 = 1;
-const NAL_SLICE_IDR: u8 = 5;
 const NAL_SPS: u8 = 7;
-const NAL_PPS: u8 = 8;
 
 /// `profile_idc` values whose SPS carries the chroma/bit-depth/scaling block
 /// (7.3.2.1.1).
@@ -267,6 +260,11 @@ fn parse_sps_rbsp(rbsp: &[u8]) -> Option<Sps> {
     let profile_idc = r.bits(8)? as u8;
     r.bits(16)?; // constraint flags + reserved, level_idc
     let id = r.ue()?;
+    // seq_parameter_set_id is 0..=31 (7.4.2.1.1); anything else is not an SPS
+    // this module understands, and `low_latency_sps` parses untrusted ones.
+    if id > 31 {
+        return None;
+    }
     let mut separate_colour_plane = false;
     if HIGH_PROFILES.contains(&profile_idc) {
         let chroma_format_idc = r.ue()?;
@@ -382,13 +380,6 @@ fn parse_sps_rbsp(rbsp: &[u8]) -> Option<Sps> {
     })
 }
 
-/// `(pps_id, sps_id)` from a PPS NAL (header byte included, still escaped).
-fn parse_pps_ids(nal: &[u8]) -> Option<(u32, u32)> {
-    let rbsp = unescape(nal.get(1..nal.len().min(16))?);
-    let mut r = BitReader::new(&rbsp);
-    Some((r.ue()?, r.ue()?))
-}
-
 /// The DPB size [`low_latency_sps`] raises a stream to, or `None` when the
 /// stream should be left alone: no VUI restriction, a stream that reorders,
 /// or a DPB that already has the spare slot.
@@ -439,126 +430,6 @@ pub fn low_latency_sps(au: &[u8]) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// What [`RefContinuity::observe`] concluded about one access unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Continuity {
-    /// The access unit follows on from the last reference picture.
-    Continuous,
-    /// At least one reference picture between the last one seen and this
-    /// access unit never arrived.
-    Gap { expected: u32, got: u32 },
-    /// No opinion: no IDR or no parameter sets seen yet, a stream that allows
-    /// frame_num gaps, or a slice header this module cannot read.
-    Unknown,
-}
-
-/// Tracks `frame_num` across access units to detect a lost reference picture.
-/// See the module docs for why this, and not `frame_seq`.
-///
-/// Not handled: `memory_management_control_operation == 5`, which resets
-/// `frame_num` without an IDR. An encoder emitting it would read as a gap
-/// here, costing one needless decoder reset at the next keyframe -- the same
-/// cost the detector this replaced paid on every keyframe.
-#[derive(Debug, Default)]
-pub struct RefContinuity {
-    sps: Vec<Sps>,
-    /// `pps_id -> sps_id`.
-    pps: Vec<(u32, u32)>,
-    prev_ref_frame_num: Option<u32>,
-}
-
-impl RefContinuity {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Feed one access unit, in decode order.
-    pub fn observe(&mut self, au: &[u8]) -> Continuity {
-        for span in nal_spans(au) {
-            let nal = &au[span.start..span.end];
-            match span.nal_type(au) {
-                NAL_SPS => {
-                    if let Some(sps) = parse_sps(nal) {
-                        self.sps.retain(|s| s.id != sps.id);
-                        self.sps.push(sps);
-                    }
-                }
-                NAL_PPS => {
-                    if let Some((pps_id, sps_id)) = parse_pps_ids(nal) {
-                        self.pps.retain(|&(p, _)| p != pps_id);
-                        self.pps.push((pps_id, sps_id));
-                    }
-                }
-                t @ (NAL_SLICE_NON_IDR | NAL_SLICE_IDR) => {
-                    // The first slice decides for the whole access unit.
-                    return self.slice(nal, t == NAL_SLICE_IDR);
-                }
-                _ => {}
-            }
-        }
-        Continuity::Unknown
-    }
-
-    fn slice(&mut self, nal: &[u8], idr: bool) -> Continuity {
-        let Some((frame_num, is_ref, gaps_allowed, max)) = self.read_slice(nal) else {
-            return Continuity::Unknown;
-        };
-        if gaps_allowed {
-            self.prev_ref_frame_num = None;
-            return Continuity::Unknown;
-        }
-        let verdict = match (idr, self.prev_ref_frame_num) {
-            (true, _) | (false, None) => {
-                if idr {
-                    Continuity::Continuous
-                } else {
-                    Continuity::Unknown
-                }
-            }
-            (false, Some(prev)) => {
-                let next = (prev + 1) % max;
-                // Equal to `prev` is a second field of a reference pair.
-                if frame_num == next || frame_num == prev {
-                    Continuity::Continuous
-                } else {
-                    Continuity::Gap {
-                        expected: next,
-                        got: frame_num,
-                    }
-                }
-            }
-        };
-        if is_ref {
-            self.prev_ref_frame_num = Some(frame_num);
-        }
-        verdict
-    }
-
-    /// `(frame_num, nal_ref_idc != 0, gaps allowed, MaxFrameNum)`.
-    fn read_slice(&self, nal: &[u8]) -> Option<(u32, bool, bool, u32)> {
-        let is_ref = (nal.first()? >> 5) & 3 != 0;
-        // The fields needed sit within the first few bytes; 32 covers the
-        // worst case (three 32-bit ue codes, a 2-bit field, a 16-bit frame_num).
-        let rbsp = unescape(nal.get(1..nal.len().min(33))?);
-        let mut r = BitReader::new(&rbsp);
-        r.ue()?; // first_mb_in_slice
-        r.ue()?; // slice_type
-        let pps_id = r.ue()?;
-        let sps_id = self.pps.iter().find(|&&(p, _)| p == pps_id)?.1;
-        let sps = self.sps.iter().find(|s| s.id == sps_id)?;
-        if sps.separate_colour_plane {
-            r.bits(2)?;
-        }
-        let frame_num = r.bits(sps.log2_max_frame_num)?;
-        Some((
-            frame_num,
-            is_ref,
-            sps.gaps_in_frame_num_allowed,
-            1 << sps.log2_max_frame_num,
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -584,6 +455,18 @@ mod tests {
         gaps: bool,
         pad_zeros: bool,
     ) -> Vec<u8> {
+        sps_rbsp_with_id(0, log2_max_frame_num, refs, reorder, mdfb, gaps, pad_zeros)
+    }
+
+    fn sps_rbsp_with_id(
+        id: u32,
+        log2_max_frame_num: u32,
+        refs: u32,
+        reorder: u32,
+        mdfb: u32,
+        gaps: bool,
+        pad_zeros: bool,
+    ) -> Vec<u8> {
         let mut w = BitWriter::new();
         for b in [0, 1, 0, 0, 1, 1, 0, 1] {
             w.bit(b); // profile_idc 77
@@ -594,7 +477,7 @@ mod tests {
         for b in [0, 0, 1, 0, 1, 0, 0, 0] {
             w.bit(b); // level_idc 40
         }
-        w.ue(0); // sps id
+        w.ue(id); // sps id
         w.ue(log2_max_frame_num - 4);
         w.ue(2); // poc type 2
         w.ue(refs);
@@ -642,6 +525,7 @@ mod tests {
         w.finish()
     }
 
+    /// A slice's RBSP: only the first few fields.
     fn slice_rbsp(frame_num: u32, log2: u32) -> Vec<u8> {
         let mut w = BitWriter::new();
         w.ue(0); // first_mb
@@ -657,19 +541,17 @@ mod tests {
     const PPS_H: u8 = 0x68;
     const IDR_H: u8 = 0x65;
     const P_REF_H: u8 = 0x41;
-    const P_NONREF_H: u8 = 0x01;
 
     fn idr_au(log2: u32) -> Vec<u8> {
-        au(&[
-            (SPS_H, sps_rbsp(log2, 1, 0, 1, false, false)),
-            (PPS_H, pps_rbsp()),
-            (IDR_H, slice_rbsp(0, log2)),
-        ])
+        idr_au_with(sps_rbsp(log2, 1, 0, 1, false, false))
     }
 
-    fn p_au(frame_num: u32, log2: u32, is_ref: bool) -> Vec<u8> {
-        let h = if is_ref { P_REF_H } else { P_NONREF_H };
-        au(&[(h, slice_rbsp(frame_num, log2))])
+    fn p_au(frame_num: u32, log2: u32) -> Vec<u8> {
+        au(&[(P_REF_H, slice_rbsp(frame_num, log2))])
+    }
+
+    fn idr_au_with(sps: Vec<u8>) -> Vec<u8> {
+        au(&[(SPS_H, sps), (PPS_H, pps_rbsp()), (IDR_H, slice_rbsp(0, 8))])
     }
 
     #[test]
@@ -705,75 +587,6 @@ mod tests {
             (r.max_num_reorder_frames, r.max_dec_frame_buffering),
             (0, 1)
         );
-    }
-
-    #[test]
-    fn a_missing_reference_picture_is_a_gap_and_nothing_else_is() {
-        let mut c = RefContinuity::new();
-        assert_eq!(
-            c.observe(&p_au(3, 4, true)),
-            Continuity::Unknown,
-            "before any IDR"
-        );
-        assert_eq!(c.observe(&idr_au(4)), Continuity::Continuous);
-        assert_eq!(c.observe(&p_au(1, 4, true)), Continuity::Continuous);
-        // A non-reference picture does not advance frame_num, so losing one
-        // must not read as a gap.
-        assert_eq!(c.observe(&p_au(2, 4, false)), Continuity::Continuous);
-        assert_eq!(c.observe(&p_au(2, 4, true)), Continuity::Continuous);
-        // frame_num 3 lost.
-        assert_eq!(
-            c.observe(&p_au(4, 4, true)),
-            Continuity::Gap {
-                expected: 3,
-                got: 4
-            }
-        );
-        // Re-synchronised: one loss is reported once.
-        assert_eq!(c.observe(&p_au(5, 4, true)), Continuity::Continuous);
-    }
-
-    #[test]
-    fn frame_num_wraps_at_max_frame_num() {
-        let mut c = RefContinuity::new();
-        c.observe(&idr_au(4));
-        for n in 1..16 {
-            assert_eq!(
-                c.observe(&p_au(n, 4, true)),
-                Continuity::Continuous,
-                "n={n}"
-            );
-        }
-        assert_eq!(
-            c.observe(&p_au(0, 4, true)),
-            Continuity::Continuous,
-            "16 wraps to 0"
-        );
-        assert_eq!(c.observe(&p_au(1, 4, true)), Continuity::Continuous);
-    }
-
-    #[test]
-    fn an_idr_resynchronises_after_a_gap() {
-        let mut c = RefContinuity::new();
-        c.observe(&idr_au(4));
-        assert!(matches!(
-            c.observe(&p_au(7, 4, true)),
-            Continuity::Gap { .. }
-        ));
-        assert_eq!(c.observe(&idr_au(4)), Continuity::Continuous);
-        assert_eq!(c.observe(&p_au(1, 4, true)), Continuity::Continuous);
-    }
-
-    #[test]
-    fn a_stream_allowing_frame_num_gaps_gets_no_opinion() {
-        let mut c = RefContinuity::new();
-        let idr = au(&[
-            (SPS_H, sps_rbsp(4, 1, 0, 1, true, false)),
-            (PPS_H, pps_rbsp()),
-            (IDR_H, slice_rbsp(0, 4)),
-        ]);
-        assert_eq!(c.observe(&idr), Continuity::Unknown);
-        assert_eq!(c.observe(&p_au(9, 4, true)), Continuity::Unknown);
     }
 
     #[test]
@@ -813,10 +626,6 @@ mod tests {
         }
     }
 
-    fn idr_au_with(sps: Vec<u8>) -> Vec<u8> {
-        au(&[(SPS_H, sps), (PPS_H, pps_rbsp()), (IDR_H, slice_rbsp(0, 8))])
-    }
-
     #[test]
     fn low_latency_sps_leaves_reordering_and_already_spare_streams_alone() {
         assert_eq!(
@@ -827,16 +636,43 @@ mod tests {
             low_latency_sps(&idr_au_with(sps_rbsp(8, 1, 0, 2, false, false))),
             None
         );
-        assert_eq!(low_latency_sps(&p_au(1, 8, true)), None, "no SPS, no copy");
+        assert_eq!(low_latency_sps(&p_au(1, 8)), None, "no SPS, no copy");
     }
 
     #[test]
     fn truncated_input_is_no_opinion_not_a_panic() {
         let full = idr_au(4);
         for cut in 0..full.len() {
-            let mut c = RefContinuity::new();
-            let _ = c.observe(&full[..cut]);
             let _ = low_latency_sps(&full[..cut]);
+            for span in nal_spans(&full[..cut]) {
+                let _ = parse_sps(&full[span.start..span.end]);
+            }
+        }
+    }
+
+    /// `seq_parameter_set_id` is 0..=31. The parser is handed untrusted SPS
+    /// NALs (`low_latency_sps` on the GStreamer path), so an id outside the
+    /// range is not an SPS it understands: no `Sps`, and no rewrite.
+    ///
+    /// Id 31 is the control: with everything else equal it parses, and the
+    /// stream (no reorder, no spare DPB slot) is rewritten, so the `None`s
+    /// for id 32 and beyond cannot be "this SPS never parsed".
+    #[test]
+    fn parse_sps_rejects_out_of_range_id() {
+        let nal = |id: u32| {
+            let a = au(&[(SPS_H, sps_rbsp_with_id(id, 8, 1, 0, 1, false, false))]);
+            (a.clone(), a[4..].to_vec())
+        };
+        let (au31, nal31) = nal(31);
+        assert_eq!(parse_sps(&nal31).expect("id 31 is valid").id, 31);
+        assert!(
+            low_latency_sps(&au31).is_some(),
+            "control: id 31 is rewritten"
+        );
+        for id in [32, 33, 255, 1 << 20] {
+            let (a, n) = nal(id);
+            assert_eq!(parse_sps(&n), None, "id {id}");
+            assert_eq!(low_latency_sps(&a), None, "id {id}");
         }
     }
 }
