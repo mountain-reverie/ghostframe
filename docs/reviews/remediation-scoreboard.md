@@ -287,7 +287,7 @@ plan, section 3.
 | AV-1 | High | A | `fix/av-decode-error-grid-bounds` | pr #339 |
 | AV-2 | High | A | `fix/av-capture-exit-nonzero` (+ D6 restart policy) | pr #340 |
 | AV-3 | Med | B | `fix/av-xtest-worker` | pr #354 |
-| AV-4 | Med | B | `fix/av-release-held-input` | open |
+| AV-4 | Med | B | `fix/av-release-held-input` | pr #360 |
 | AV-5 | Med | A/B | `fix/av-x11-wait-retryable`, `feat/av-install-records-display` (D6 decided 2026-11-25) | part 1 pr #344; part 2 pr #358 |
 | AV-6 | Low | B | `fix/av-xtest-worker` | pr #354 |
 | AV-7 | Low | A/B | `fix/av-ghostbridge-log-rate-limit`, `fix/av-log-rate-limits` | Go half: pr #338; Rust half open |
