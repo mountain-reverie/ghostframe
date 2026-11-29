@@ -320,14 +320,14 @@ plan, section 3.
 | LD-9 | Low | D | `ld/bridge-clock` | open |
 | LD-10 | Low | D | `ld/comments-*` | open |
 | LD-11 | Med | C | `ld/h264-syntax-crate` (D1 approved) | open |
-| NC-1 | High | B | `fix/native-thread-supervision` | open |
+| NC-1 | High | B | `fix/native-thread-supervision` | pr #353 |
 | NC-2 | High | A/B | `fix/native-texture-limits`, `fix/native-gpu-errors` | in-review: steps 1-2 (texture limit, `FrameTooLarge`) pr #342; steps 3-8 open |
 | NC-3 | Med | B | `fix/native-event-queue-bounds` | open |
-| NC-4 | Med | B | `fix/native-thread-supervision` | open |
+| NC-4 | Med | B | `fix/native-thread-supervision` | pr #353 |
 | NC-5 | Med | C | `feat/capi-abi-v1` (D10), `refactor/client-gpu-options` | open |
 | NC-6 | Med/Low | C | `refactor/client-gpu-options` | open |
 | NC-7 | Low/Med | C | `fix/native-gpu-errors`, `chore/client-hygiene` | open |
-| NC-8 | Low | B/C | `fix/native-thread-supervision`, `chore/client-hygiene` (D9) | open |
+| NC-8 | Low | B/C | `fix/native-thread-supervision`, `chore/client-hygiene` (D9) | in-review: `WakeFd`, `RenderThreadArgs` pr #353; rest open |
 | NC-9 | — | — | shared via `ghostframe-render` | stale |
 | NC-10 | Med | C | `fix/cli-state-dir` (D1 approved) | open |
 | EC-1 | High | B | `ec/test-feature-isolation` | open |
