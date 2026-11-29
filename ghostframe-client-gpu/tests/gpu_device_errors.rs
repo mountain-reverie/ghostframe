@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What the GPU context does with errors, and the export-path limits that used
-//! to end in a wgpu validation panic. (A lost device cannot be provoked here:
-//! `Device::destroy` neither fails a later poll nor a later submit on this
-//! stack, so that path is covered by `ring::poll_tests` and the render thread's
-//! `a_lost_device_ends_the_render_thread_with_a_gpu_failure`.) Needs a
-//! real GPU, so not named in any CI workflow (same rule as the other `gpu_*.rs`
-//! files). Review 2026-11-25, NC-2 steps 4-6 and the NC-C extras.
+//! to end in a wgpu validation panic. A lost device cannot be provoked here
+//! (`Device::destroy` neither fails a later poll nor a later submit on this
+//! stack), so that path is covered by `wgpu_ctx::tests` (a poll that panics, as
+//! wgpu's does for a lost device, is `DeviceLost`) and by the render thread's
+//! `a_lost_device_ends_the_render_thread_with_a_gpu_failure`.
+//!
+//! Needs a real GPU, so not named in any CI workflow (same rule as the other
+//! `gpu_*.rs` files). Review 2026-11-25, NC-2 steps 4-6 and the NC-C extras.
 
 use ghostframe_client_gpu::framebuffer::Framebuffer;
 use ghostframe_client_gpu::ring::{CopyPath, ExportRing};

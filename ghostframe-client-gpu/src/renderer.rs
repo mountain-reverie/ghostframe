@@ -569,7 +569,7 @@ impl Renderer {
             // Fires the completion callbacks of earlier submits, so slots they
             // read are retired even when nothing else polls the device (a
             // flush that did not publish waits for nothing).
-            let _ = ctx.device.poll(wgpu::PollType::Poll);
+            ctx.poll(wgpu::PollType::Poll)?;
         }
         self.slots.begin_flush();
         let mut encoder = ctx
@@ -1333,7 +1333,7 @@ fn wait_for_submission(ctx: &WgpuContext, submission: wgpu::SubmissionIndex, fra
         reason = "measuring a real GPU wait, not a virtual-clock path"
     )]
     let start = std::time::Instant::now();
-    match ctx.device.poll(wgpu::PollType::Wait {
+    match ctx.poll(wgpu::PollType::Wait {
         submission_index: Some(submission),
         // No timeout: a draw that never completes means the GPU is wedged, and
         // continuing would corrupt the next frame rather than recover. An

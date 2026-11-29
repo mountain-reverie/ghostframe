@@ -208,15 +208,6 @@ pub struct ExportRing {
     host_visible: bool,
 }
 
-/// A wait on the device that did not finish is the device gone, not a bug to
-/// panic on: [`GpuError::DeviceLost`], which the render thread treats as the
-/// end of the session.
-fn poll_to_result(polled: Result<wgpu::PollStatus, wgpu::PollError>) -> Result<(), GpuError> {
-    polled
-        .map(|_| ())
-        .map_err(|e| GpuError::DeviceLost(format!("poll after export publish: {e}")))
-}
-
 impl ExportRing {
     pub fn new(
         ctx: &WgpuContext,
@@ -371,11 +362,7 @@ impl ExportRing {
         crate::submit::submit(&ctx.queue, encoder);
         let slice = readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        if ctx
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .is_err()
-        {
+        if ctx.poll(wgpu::PollType::wait_indefinitely()).is_err() {
             return false;
         }
         // The export is BGRA, the framebuffer pixel RGBA.
@@ -642,10 +629,9 @@ impl ExportRing {
             if self.publish_is_synced(ctx, buffer_id) {
                 // Fires the completion callbacks of finished submits (upload
                 // slab recycling) without waiting for any.
-                let _ = ctx.device.poll(wgpu::PollType::Poll);
-                Ok(())
+                ctx.poll(wgpu::PollType::Poll).map(|_| ())
             } else {
-                self.wait_for_gpu(&ctx.device)
+                self.wait_for_gpu(ctx)
             }
         } else {
             Ok(())
@@ -749,8 +735,9 @@ impl ExportRing {
     }
 
     /// Block until the GPU has finished everything submitted so far. A device
-    /// that cannot be waited on is lost: [`GpuError::DeviceLost`], not a panic.
-    fn wait_for_gpu(&self, device: &wgpu::Device) -> Result<(), GpuError> {
+    /// that is lost is [`GpuError::DeviceLost`] (see [`WgpuContext::poll`]),
+    /// not a panic.
+    fn wait_for_gpu(&self, ctx: &WgpuContext) -> Result<(), GpuError> {
         // Timed at `debug` level so M2's pacing measurement (design doc §5)
         // can isolate this stall from everything else `publish` does,
         // without adding an unconditional cost to the hot path -- off by
@@ -760,7 +747,7 @@ impl ExportRing {
             reason = "measuring a real GPU stall for M2 §5's pacing decision, not a virtual-clock path"
         )]
         let poll_start = std::time::Instant::now();
-        poll_to_result(device.poll(wgpu::PollType::wait_indefinitely()))?;
+        ctx.poll(wgpu::PollType::wait_indefinitely())?;
         #[allow(
             clippy::disallowed_methods,
             reason = "measuring a real GPU stall for M2 §5's pacing decision, not a virtual-clock path"
@@ -889,25 +876,4 @@ impl ExportRing {
 
 fn tile_grid(width: u32, height: u32) -> (u32, u32) {
     (width.div_ceil(TILE_SIZE), height.div_ceil(TILE_SIZE))
-}
-
-#[cfg(test)]
-mod poll_tests {
-    use super::poll_to_result;
-    use crate::GpuError;
-
-    #[test]
-    fn a_poll_that_fails_is_a_lost_device_and_one_that_finishes_is_not() {
-        assert!(poll_to_result(Ok(wgpu::PollStatus::QueueEmpty)).is_ok());
-        assert!(poll_to_result(Ok(wgpu::PollStatus::WaitSucceeded)).is_ok());
-        for e in [
-            wgpu::PollError::Timeout,
-            wgpu::PollError::WrongSubmissionIndex(2, 1),
-        ] {
-            match poll_to_result(Err(e)) {
-                Err(GpuError::DeviceLost(why)) => assert!(why.contains("poll"), "{why}"),
-                other => panic!("expected DeviceLost, got {other:?}"),
-            }
-        }
-    }
 }

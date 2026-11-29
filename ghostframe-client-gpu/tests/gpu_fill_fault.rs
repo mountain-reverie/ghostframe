@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The export copy's start-up self-test fills a framebuffer. When that fails the
-//! kernel cannot be trusted and the ring uses the blit: it must not panic.
+//! ring must not panic; it uses the blit. (The test shows "no panic", and that
+//! the ring still builds without the kernel. A fill that is ignored rather than
+//! checked would also end in the blit, since the unfilled framebuffer fails the
+//! self-test's pixel check.) Skips on a device that never takes the kernel,
+//! which includes the RX 480 this was written on.
 //! In a binary of its own because the fault switch is process-wide. Needs a real
 //! GPU, so not named in any CI workflow. Review 2026-11-25, NC-7.
 
