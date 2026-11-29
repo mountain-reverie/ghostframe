@@ -29,14 +29,14 @@ use ghostframe_client_core::{Event as CoreEvent, TileData};
 
 use crate::render_thread::RenderMsg;
 
-/// The decode backlog, in payload bytes, past which the net thread ends the
+/// The decode backlog, in queued bytes (see [`Weigh`]), past which the net thread ends the
 /// session instead of queueing more. Several seconds of 8K CDF 5/3.
 pub(crate) const BACKLOG_CEILING_BYTES: usize = 256 << 20;
 
-/// What a decoded tile in an upload slab counts for: its pixels.
-const TILE_BYTES: usize = 32 * 32 * 4;
-
-/// How much one queued message holds, approximately: its payload bytes.
+/// How much one queued message holds, approximately: the message itself plus
+/// the bytes its payload owns on the heap. Counting the message too matters for
+/// the many small ones (a solid tile is four bytes of payload), which would
+/// otherwise let the queue grow to several times the ceiling.
 pub(crate) trait Weigh {
     /// `None` for a message that is not part of the measured flow.
     fn weight(&self) -> Option<usize>;
@@ -44,20 +44,23 @@ pub(crate) trait Weigh {
 
 impl Weigh for CoreEvent {
     fn weight(&self) -> Option<usize> {
-        Some(match self {
-            CoreEvent::TileReady { rgba, .. } => rgba.len(),
-            CoreEvent::NeedsH264 { payload, .. } => payload.len(),
-            CoreEvent::TilePayload { data, .. } => match data {
-                TileData::Solid(_) => 4,
-                TileData::PalRle { indices, .. } => indices.len(),
-                TileData::Cdf53 { bit_planes, .. } => bit_planes.len(),
-                TileData::Cdf53Wire { streams, .. } => streams.len(),
-            },
-            CoreEvent::PaletteUpdated { colors, .. } => colors.len() * 4,
-            CoreEvent::FrameDimensions { .. }
-            | CoreEvent::DecodeError { .. }
-            | CoreEvent::Evicted { .. } => 0,
-        })
+        Some(
+            std::mem::size_of::<CoreEvent>()
+                + match self {
+                    CoreEvent::TileReady { rgba, .. } => rgba.len(),
+                    CoreEvent::NeedsH264 { payload, .. } => payload.len(),
+                    CoreEvent::TilePayload { data, .. } => match data {
+                        TileData::Solid(_) => 4,
+                        TileData::PalRle { indices, .. } => indices.len(),
+                        TileData::Cdf53 { bit_planes, .. } => bit_planes.len(),
+                        TileData::Cdf53Wire { streams, .. } => streams.len(),
+                    },
+                    CoreEvent::PaletteUpdated { colors, .. } => colors.len() * 4,
+                    CoreEvent::FrameDimensions { .. }
+                    | CoreEvent::DecodeError { .. }
+                    | CoreEvent::Evicted { .. } => 0,
+                },
+        )
     }
 }
 
@@ -65,7 +68,9 @@ impl Weigh for RenderMsg {
     fn weight(&self) -> Option<usize> {
         match self {
             RenderMsg::Core(ev) => ev.weight(),
-            RenderMsg::SlabTile { .. } => Some(TILE_BYTES),
+            // The pixels are in the render thread's upload slab, which exists
+            // whether or not anything is queued: the message alone is new.
+            RenderMsg::SlabTile { .. } => Some(std::mem::size_of::<RenderMsg>()),
             // The host's and the decoder's own messages: not decode output.
             RenderMsg::Release(_)
             | RenderMsg::DebugMapFrame(..)
@@ -242,24 +247,33 @@ mod tests {
         }
     }
 
+    fn w(len: usize) -> usize {
+        tile(len).weight().unwrap()
+    }
+
     #[test]
     fn what_the_sender_adds_the_receiver_takes_off() {
         let (tx, rx) = counted::<CoreEvent>();
+        let (big, small) = (w(100), w(50));
+        assert!(
+            big > small && small > 50,
+            "premise: the message itself is counted"
+        );
         tx.send(tile(100)).unwrap();
         tx.send(tile(50)).unwrap();
         let r = tx.backlog().take_reading();
-        assert_eq!((r.events, r.bytes), (2, 150));
-        assert_eq!((r.peak_events, r.peak_bytes), (2, 150));
+        assert_eq!((r.events, r.bytes), (2, big + small));
+        assert_eq!((r.peak_events, r.peak_bytes), (2, big + small));
 
         rx.try_recv().unwrap();
         let r = rx.backlog().take_reading();
-        assert_eq!((r.events, r.bytes), (1, 50));
+        assert_eq!((r.events, r.bytes), (1, small));
         // The peak since the last reading restarted from what was queued then.
-        assert_eq!((r.peak_events, r.peak_bytes), (2, 150));
+        assert_eq!((r.peak_events, r.peak_bytes), (2, big + small));
         rx.recv().unwrap();
         let r = rx.backlog().take_reading();
         assert_eq!((r.events, r.bytes), (0, 0));
-        assert_eq!((r.peak_events, r.peak_bytes), (1, 50));
+        assert_eq!((r.peak_events, r.peak_bytes), (1, small));
     }
 
     #[test]

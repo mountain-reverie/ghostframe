@@ -73,8 +73,10 @@ fn concurrent_pushes_are_all_delivered() {
         let q = Arc::clone(&q);
         handles.push(std::thread::spawn(move || {
             for i in 0..250u32 {
-                q.push(ClientEvent::FrameReady {
-                    frame_id: t * 1000 + i,
+                // Not `FrameReady`: those are coalesced to the newest by design.
+                q.push(ClientEvent::Resized {
+                    width: t * 1000 + i,
+                    height: 1,
                 });
             }
         }));
@@ -83,11 +85,14 @@ fn concurrent_pushes_are_all_delivered() {
         h.join().expect("thread");
     }
 
-    let mut n = 0;
-    while q.pop().is_some() {
-        n += 1;
+    let mut widths = std::collections::BTreeSet::new();
+    while let Some(ev) = q.pop() {
+        match ev {
+            ClientEvent::Resized { width, .. } => assert!(widths.insert(width), "duplicate"),
+            other => panic!("unexpected {other:?}"),
+        }
     }
-    assert_eq!(n, 1000, "lost events under concurrent push");
+    assert_eq!(widths.len(), 1000, "lost events under concurrent push");
     assert!(!fd_is_readable(q.as_raw_fd()));
 }
 

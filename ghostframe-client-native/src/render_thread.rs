@@ -936,8 +936,8 @@ fn run_with_context(
                 }
                 if let Err(e) = &flushed {
                     // E.g. device loss while waiting on the GPU. Report it
-                    // (once: the queue is unbounded and a lost device fails
-                    // every later flush) and skip this publish rather than
+                    // (once: a device that keeps failing would otherwise push
+                    // one error per frame) and skip this publish rather than
                     // panic the thread.
                     if !flush_error_reported {
                         flush_error_reported = true;
