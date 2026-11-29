@@ -91,6 +91,14 @@ ffmpeg-sys-next = { workspace = true, optional = true }
 cbindgen = { workspace = true }
 
 [dev-dependencies]
+# ghostframe-lib's own tests (and `clippy --all-targets`) run with the harness
+# features on, as they always have: the unit tests need them (`BridgeStream`,
+# the loss-injection hooks, tokio's test-util). They used to arrive by accident,
+# through the dev-dependency on ghostframe-test-pattern -> ghostframe-bench ->
+# ghostframe-e2e, which EC-1 removed. A dev-dependency's features apply only to
+# test/example/bench units, never to a plain `cargo build` of the daemon
+# (ci/check-release-features.sh resolves normal and build edges only).
+ghostframe-lib = { path = ".", features = ["test-loss-injection", "browserless-harness"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 serde_json = "1"

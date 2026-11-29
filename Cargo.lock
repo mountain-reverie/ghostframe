@@ -2076,6 +2076,7 @@ dependencies = [
  "ffmpeg-sys-next",
  "futures",
  "ghostframe-client-core",
+ "ghostframe-lib",
  "ghostframe-protocol",
  "ghostframe-test-pattern",
  "ghostframe-tsnet",
