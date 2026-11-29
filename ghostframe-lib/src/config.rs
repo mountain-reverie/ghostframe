@@ -251,6 +251,10 @@ pub struct TransportConfig {
     /// as [`H264_DEFAULT_FPS`]. The encoder's per-frame budget is the rate
     /// divided by it.
     pub capture_fps: u32,
+    /// The reliable emitter's retransmission-timer knob. Copied into each
+    /// `ReliableTileEmitter` at construction, so two emitters in one process
+    /// can differ.
+    pub emitter: EmitterConfig,
 }
 
 /// The FEC v2 mode. The daemon always runs [`FecMode::Adaptive`]; there is no
@@ -541,6 +545,7 @@ impl TransportConfig {
             h264_backend: H264BackendChoice::parse(get("GHOSTFRAME_H264_BACKEND").as_deref()),
             openh264_lib: openh264_lib_from_lookup(&get),
             capture_fps: 0,
+            emitter: EmitterConfig::from_lookup(&get),
         }
     }
 
@@ -685,6 +690,27 @@ pub struct DiagnosticsConfig {
     /// signal (`.is_ok()` semantics). Only
     /// consumed under the `cdf53-diag` feature.
     pub cdf53_dump_pending: bool,
+    /// From `GHOSTFRAME_RTO_PROBE=1`: one line per loss-path retransmission
+    /// (`retx`, with its cause), per ledger verdict (`lost_ws`, with its rule),
+    /// per acknowledgement (`ack`) and per late acknowledgement (`late_ack`),
+    /// for offline histogramming. The variable keeps its name from the
+    /// per-pass RTO timer.
+    pub rto_probe: bool,
+    /// From `GHOSTFRAME_ACK_ORDER_PROBE=1`: log the `wire_seq` of every
+    /// acknowledgement entry in arrival order (target `ghostframe::ackorder`).
+    /// Replaying an RFC 9002 packet-threshold rule against that order says
+    /// whether ordering-based loss inference is usable on a path: the rule
+    /// declares a transmission lost once 3 later ones are acknowledged, so it
+    /// is only safe where reordering stays shallow in sequence-number terms.
+    pub ack_order_probe: bool,
+    /// From `GHOSTFRAME_NO_RTO=1`: disable the loss path's and the probe
+    /// timeout's retransmissions, leaving the cache and NACK path untouched,
+    /// so a test can attribute a repair to one mechanism.
+    ///
+    /// Test builds only: a release daemon must not let its environment turn
+    /// off loss recovery, so the field does not exist there.
+    #[cfg(any(test, feature = "test-loss-injection"))]
+    pub no_rto: bool,
 }
 
 impl DiagnosticsConfig {
@@ -733,6 +759,10 @@ impl DiagnosticsConfig {
             cdf53_dump_pending: get("GHOSTFRAME_CDF53_DUMP_PENDING").is_some(),
             #[cfg(not(feature = "cdf53-diag"))]
             cdf53_dump_pending: false,
+            rto_probe: get("GHOSTFRAME_RTO_PROBE").is_some_and(|v| v == "1"),
+            ack_order_probe: get("GHOSTFRAME_ACK_ORDER_PROBE").is_some_and(|v| v == "1"),
+            #[cfg(any(test, feature = "test-loss-injection"))]
+            no_rto: get("GHOSTFRAME_NO_RTO").is_some_and(|v| v == "1"),
         }
     }
 
@@ -887,7 +917,7 @@ impl LibConfig {
 
 // ── Transport knobs read here, not at the consumption site ───────────────
 //
-// These four live here for the reason this module exists: `cargo test` runs
+// These live here for the reason this module exists: `cargo test` runs
 // tests as threads in one process, so a call-time `env::var` is a
 // process-global read that races other tests. CI enforces it -- grep for
 // `env::var` outside this file fails the build.
@@ -895,15 +925,14 @@ impl LibConfig {
 /// Reliable-emitter retransmission-timer knob: the backoff ceiling.
 ///
 /// The deadline itself is measured, not configured: an RFC 9002 probe timeout
-/// from the departure-based RTT estimator (`pto::pto_for_attempt`). The
+/// from the departure-based RTT estimator (`pto::pto_for_attempt_with`). The
 /// `ACK_DEADLINE_FLOOR/COLD_START/CEILING` constants and their environment
 /// overrides went with the p95 x 2 formula they bounded. The default is the
 /// compiled-in constant in `transport/reliable_emitter/pto.rs`, so an unset
 /// environment changes nothing.
 ///
-/// `pto_for_attempt` reads the process-wide copy returned by
-/// `emitter_config()` (parsed once, like `no_rto()`); `pto_for_attempt_with`
-/// takes an explicit config and is what the tests drive.
+/// Each `ReliableTileEmitter` holds its own copy, taken at construction from
+/// `TransportConfig::emitter`; `pto::pto_for_attempt_with` takes it explicitly.
 ///
 /// There is deliberately no cache-capacity field: `RetransmitCache` is
 /// unbounded by design (an un-ACKed tile-pass is never dropped) and has no
@@ -942,13 +971,6 @@ impl EmitterConfig {
     pub fn from_env() -> Self {
         Self::from_lookup(|k| std::env::var(k).ok())
     }
-}
-
-/// Process-wide `EmitterConfig`, parsed once. Cached for the same reason as
-/// `no_rto()`: `pto_for_attempt` runs on the scheduler tick.
-pub(crate) fn emitter_config() -> &'static EmitterConfig {
-    static CFG: std::sync::OnceLock<EmitterConfig> = std::sync::OnceLock::new();
-    CFG.get_or_init(EmitterConfig::from_env)
 }
 
 /// `GHOSTFRAME_VAAPI_DEVICE`: VA-API render node the H.264 encoders open,
@@ -995,42 +1017,6 @@ pub fn datagram_send_buffer_bytes() -> usize {
         None
     }
     override_bytes().unwrap_or(DEFAULT)
-}
-
-/// `GHOSTFRAME_ACK_ORDER_PROBE=1` — emit one line per ACK batch for offline
-/// reorder histogramming. Cached: a probe flag that changed mid-process would
-/// make its own output uninterpretable.
-pub(crate) fn ack_order_probe_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GHOSTFRAME_ACK_ORDER_PROBE").is_ok_and(|v| v == "1"))
-}
-
-/// `GHOSTFRAME_RTO_PROBE=1` — one line per loss-path retransmission and per
-/// acknowledgement (the variable keeps its name from the per-pass RTO timer).
-pub(crate) fn rto_probe_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GHOSTFRAME_RTO_PROBE").is_ok_and(|v| v == "1"))
-}
-
-/// `GHOSTFRAME_NO_RTO=1` — disable the loss path's and the probe timeout's
-/// retransmissions, leaving the cache and NACK path untouched, so a test can attribute a repair to one mechanism.
-///
-/// Cached, unlike the buffer size above. This gates the retransmission
-/// path, which runs on every scheduler tick; it previously read the environment on each
-/// call, which is both a guard violation and a syscall-shaped cost in a hot
-/// path.
-///
-/// Test builds only (`cfg(any(test, feature = "test-loss-injection"))`): a
-/// release daemon must not let its environment turn off loss recovery.
-#[cfg(any(test, feature = "test-loss-injection"))]
-pub(crate) fn no_rto() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GHOSTFRAME_NO_RTO").is_ok_and(|v| v == "1"))
-}
-
-#[cfg(not(any(test, feature = "test-loss-injection")))]
-pub(crate) fn no_rto() -> bool {
-    false
 }
 
 /// Whether this build of `ghostframe-lib` was compiled with its test knobs
@@ -1278,6 +1264,37 @@ mod tests {
             ("GHOSTFRAME_REFINEMENT_BIAS_US", "5"),
         ]));
         assert_eq!(c, ClassifierConfig::default());
+    }
+
+    /// The probes and `NO_RTO` are fields of `DiagnosticsConfig`, and the
+    /// backoff ceiling of `TransportConfig`, parsed from the lookup like the
+    /// rest: no process-global cache behind them.
+    #[test]
+    fn the_probes_and_the_emitter_knob_are_config_fields() {
+        let off = DiagnosticsConfig::from_lookup(lookup(&[]));
+        assert!(!off.rto_probe && !off.ack_order_probe && !off.no_rto);
+        let on = DiagnosticsConfig::from_lookup(lookup(&[
+            ("GHOSTFRAME_RTO_PROBE", "1"),
+            ("GHOSTFRAME_ACK_ORDER_PROBE", "1"),
+            ("GHOSTFRAME_NO_RTO", "1"),
+        ]));
+        assert!(on.rto_probe && on.ack_order_probe && on.no_rto);
+        // Only the exact value `1` turns a probe on, as before.
+        let wrong = DiagnosticsConfig::from_lookup(lookup(&[
+            ("GHOSTFRAME_RTO_PROBE", "true"),
+            ("GHOSTFRAME_NO_RTO", "0"),
+        ]));
+        assert!(!wrong.rto_probe && !wrong.no_rto);
+
+        let t = TransportConfig::from_lookup(lookup(&[("GHOSTFRAME_RTO_BACKOFF_MAX_MS", "1234")]));
+        assert_eq!(
+            t.emitter.rto_backoff_max,
+            std::time::Duration::from_millis(1234)
+        );
+        assert_eq!(
+            TransportConfig::from_lookup(lookup(&[])).emitter,
+            EmitterConfig::default()
+        );
     }
 
     #[test]

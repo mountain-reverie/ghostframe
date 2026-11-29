@@ -310,7 +310,7 @@ impl IoBridge {
                         if !self.pending_losses.is_empty() {
                             self.late_acked.insert(id);
                         }
-                        if crate::transport::reliable_emitter::rto_probe_enabled() {
+                        if self.diagnostics.rto_probe {
                             eprintln!(
                                 "RTOPROBE late_ack ws={} age_us={}",
                                 id,
@@ -323,7 +323,7 @@ impl IoBridge {
                     }
                     None => None,
                 };
-                if r.is_none() && crate::transport::reliable_emitter::rto_probe_enabled() {
+                if r.is_none() && self.diagnostics.rto_probe {
                     eprintln!("RTOPROBE resolve_miss ws={}", id);
                 }
                 r
@@ -343,7 +343,7 @@ impl IoBridge {
         resolved: &[ResolvedAck],
         now_for_samples: std::time::Instant,
     ) {
-        if crate::transport::reliable_emitter::ack_order_probe_enabled() {
+        if self.diagnostics.ack_order_probe {
             // One line per batch, entries in arrival order. Kept
             // compact: a real session produces thousands. Gated
             // independently of the RTO probe -- these answer different
@@ -355,7 +355,7 @@ impl IoBridge {
                 seqs.join(",")
             );
         }
-        if crate::transport::reliable_emitter::rto_probe_enabled() {
+        if self.diagnostics.rto_probe {
             let ack_us = self.reliable_emitter.emit_us(now_for_samples) as i64;
             for (tx, _, _) in resolved.iter() {
                 for (_, c) in tx.records() {
