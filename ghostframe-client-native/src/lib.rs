@@ -431,8 +431,7 @@ impl Client {
                 result_sink,
                 self_tx: render_self_tx,
                 frame_interval: frame_clock::DEFAULT_FRAME_INTERVAL,
-            });
-            Ok(())
+            })
         })
         .map_err(ClientError::Io)?;
         threads.add(Role::Render, render_handle);

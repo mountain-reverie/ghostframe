@@ -221,6 +221,12 @@ pub enum GpuError {
     #[error("gpu device: {0}")]
     Device(String),
 
+    /// The device is lost: it reported so, or a wait on it failed. Terminal for
+    /// the session, and distinct from [`GpuError::Device`] so the render thread
+    /// can tell "stop" from "report and carry on".
+    #[error("gpu device lost: {0}")]
+    DeviceLost(String),
+
     /// A frame size outside `1..=MAX_FRAME_DIMENSION` per axis. The value
     /// originates on the network, so it is refused before any texture,
     /// buffer or export image is sized from it.

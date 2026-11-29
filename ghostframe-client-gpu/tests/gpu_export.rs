@@ -356,12 +356,12 @@ fn ring_partial_update_preserves_untouched_regions() {
     // Frame 1: whole surface red, into buffer A.
     fb.debug_fill(&ctx.device, &ctx.queue, [0xFF, 0x00, 0x00, 0xFF]);
     ring.mark_dirty_all();
-    let a = ring.publish(&ctx, &fb).expect("publish 1");
+    let a = ring.publish(&ctx, &fb).unwrap().expect("publish 1");
 
     // Frame 2: paint ONLY tile (1,0) green, publish into a different buffer.
     fb.debug_fill_tile(&ctx.device, &ctx.queue, 1, 0, [0x00, 0xFF, 0x00, 0xFF]);
     ring.mark_dirty(1, 0);
-    let b = ring.publish(&ctx, &fb).expect("publish 2");
+    let b = ring.publish(&ctx, &fb).unwrap().expect("publish 2");
     assert_ne!(
         a.buffer_id, b.buffer_id,
         "must not reuse a buffer still held"
@@ -397,12 +397,12 @@ fn publish_returns_none_when_every_buffer_is_held() {
     let fb = Framebuffer::new(&ctx.device, 64, 64);
     let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true).expect("ring");
     ring.mark_dirty_all();
-    assert!(ring.publish(&ctx, &fb).is_some());
+    assert!(ring.publish(&ctx, &fb).unwrap().is_some());
     ring.mark_dirty_all();
-    assert!(ring.publish(&ctx, &fb).is_some());
+    assert!(ring.publish(&ctx, &fb).unwrap().is_some());
     ring.mark_dirty_all();
     // Nothing free: the library keeps decoding privately, it does not stall.
-    assert!(ring.publish(&ctx, &fb).is_none());
+    assert!(ring.publish(&ctx, &fb).unwrap().is_none());
 }
 
 #[test]
@@ -411,13 +411,13 @@ fn released_buffers_are_recycled() {
     let fb = Framebuffer::new(&ctx.device, 64, 64);
     let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true).expect("ring");
     ring.mark_dirty_all();
-    let a = ring.publish(&ctx, &fb).expect("a");
+    let a = ring.publish(&ctx, &fb).unwrap().expect("a");
     ring.mark_dirty_all();
-    let b = ring.publish(&ctx, &fb).expect("b");
+    let b = ring.publish(&ctx, &fb).unwrap().expect("b");
     ring.release(a.frame_id);
     ring.release(b.frame_id);
     ring.mark_dirty_all();
-    let c = ring.publish(&ctx, &fb).expect("c");
+    let c = ring.publish(&ctx, &fb).unwrap().expect("c");
     assert!(c.buffer_id == a.buffer_id || c.buffer_id == b.buffer_id);
 }
 
@@ -445,7 +445,7 @@ fn recycled_buffer_receives_only_its_damage_and_keeps_the_rest() {
     // Frame 1: whole surface red, full blit into the only buffer.
     fb.debug_fill(&ctx.device, &ctx.queue, [0xFF, 0x00, 0x00, 0xFF]);
     ring.mark_dirty_all();
-    let a = ring.publish(&ctx, &fb).expect("publish 1");
+    let a = ring.publish(&ctx, &fb).unwrap().expect("publish 1");
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
@@ -455,7 +455,7 @@ fn recycled_buffer_receives_only_its_damage_and_keeps_the_rest() {
     // be a PARTIAL blit of just that tile.
     fb.debug_fill_tile(&ctx.device, &ctx.queue, 1, 0, [0x00, 0xFF, 0x00, 0xFF]);
     ring.mark_dirty(1, 0);
-    let b = ring.publish(&ctx, &fb).expect("publish 2");
+    let b = ring.publish(&ctx, &fb).unwrap().expect("publish 2");
     assert_eq!(a.buffer_id, b.buffer_id, "one-buffer ring must recycle");
 
     // Damage must be the single tile, not the whole surface. This is what
@@ -552,7 +552,7 @@ fn scattered_damage_reaches_exactly_the_damaged_tiles(w: u32, h: u32, dirty: &[(
 
     write_pattern(&ctx, &fb, 0);
     ring.mark_dirty_all();
-    let first = ring.publish(&ctx, &fb).expect("publish 1");
+    let first = ring.publish(&ctx, &fb).unwrap().expect("publish 1");
     assert_eq!(
         ring.last_copy_path(),
         Some(CopyPath::Blit),
@@ -567,7 +567,7 @@ fn scattered_damage_reaches_exactly_the_damaged_tiles(w: u32, h: u32, dirty: &[(
     for &(tx, ty) in dirty {
         ring.mark_dirty(tx, ty);
     }
-    let second = ring.publish(&ctx, &fb).expect("publish 2");
+    let second = ring.publish(&ctx, &fb).unwrap().expect("publish 2");
     #[cfg(feature = "gles")]
     assert_eq!(
         ring.last_copy_path(),
@@ -640,7 +640,7 @@ fn switching_between_blit_and_kernel_keeps_every_tile_exact() {
             ring.mark_dirty(tx, ty);
             owner[ty as usize][tx as usize] = frame;
         }
-        let published = ring.publish(&ctx, &fb).expect("publish");
+        let published = ring.publish(&ctx, &fb).unwrap().expect("publish");
         ctx.device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");
@@ -709,7 +709,7 @@ fn resize_while_a_frame_is_held_keeps_its_fd_open_until_release() {
     let fb = Framebuffer::new(&ctx.device, 64, 64);
     let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false).expect("ring");
     ring.mark_dirty_all();
-    let held = ring.publish(&ctx, &fb).expect("publish");
+    let held = ring.publish(&ctx, &fb).unwrap().expect("publish");
     let identity = dev_ino(held.fd);
 
     ring.resize(&ctx, 128, 96).expect("resize");
@@ -728,7 +728,7 @@ fn resize_while_a_frame_is_held_keeps_its_fd_open_until_release() {
     // the C shim keys its damage list by frame_id.
     let fb2 = Framebuffer::new(&ctx.device, 128, 96);
     ring.mark_dirty_all();
-    let fresh = ring.publish(&ctx, &fb2).expect("publish 2");
+    let fresh = ring.publish(&ctx, &fb2).unwrap().expect("publish 2");
     assert_ne!(
         fresh.frame_id, held.frame_id,
         "frame_id reused across resize"
@@ -762,7 +762,7 @@ fn a_repeated_frame_dimensions_does_not_retire_held_buffers() {
     let fb = Framebuffer::new(&ctx.device, 64, 64);
     let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false).expect("ring");
     ring.mark_dirty_all();
-    let held = ring.publish(&ctx, &fb).expect("publish");
+    let held = ring.publish(&ctx, &fb).unwrap().expect("publish");
     let identity = dev_ino(held.fd);
     for _ in 0..10 {
         ring.resize(&ctx, 64, 64).expect("resize");
@@ -780,14 +780,14 @@ fn since_previous_is_relative_to_the_previous_publish_not_the_buffer() {
 
     // The first frame has no predecessor to be relative to.
     ring.mark_dirty_all();
-    let a = ring.publish(&ctx, &fb).expect("a");
+    let a = ring.publish(&ctx, &fb).unwrap().expect("a");
     assert!(a.since_previous.is_none());
 
     // Second frame goes into the other (never filled) buffer, so its own
     // damage is the whole surface -- but against frame `a` only tile (2,0)
     // changed, and that is what the window needs.
     ring.mark_dirty(2, 0);
-    let b = ring.publish(&ctx, &fb).expect("b");
+    let b = ring.publish(&ctx, &fb).unwrap().expect("b");
     assert_eq!(b.damage.len(), 1);
     assert_eq!((b.damage[0].w, b.damage[0].h), (128, 64));
     let sp = b.since_previous.expect("b follows a");
@@ -806,10 +806,10 @@ fn since_previous_is_relative_to_the_previous_publish_not_the_buffer() {
     // Both buffers are held: this publish fails, but its damage must still
     // be carried into the next successful one.
     ring.mark_dirty(0, 1);
-    assert!(ring.publish(&ctx, &fb).is_none());
+    assert!(ring.publish(&ctx, &fb).unwrap().is_none());
     ring.release(a.frame_id);
     ring.mark_dirty(3, 1);
-    let c = ring.publish(&ctx, &fb).expect("c");
+    let c = ring.publish(&ctx, &fb).unwrap().expect("c");
     let sp = c.since_previous.expect("c follows b");
     assert_eq!(sp.frame_id, b.frame_id);
     let mut tiles: Vec<(u32, u32)> = sp.damage.iter().map(|r| (r.x / 32, r.y / 32)).collect();
@@ -823,13 +823,13 @@ fn since_previous_is_none_after_a_resize() {
     let fb = Framebuffer::new(&ctx.device, 64, 64);
     let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true).expect("ring");
     ring.mark_dirty_all();
-    let a = ring.publish(&ctx, &fb).expect("a");
+    let a = ring.publish(&ctx, &fb).unwrap().expect("a");
     ring.release(a.frame_id);
 
     ring.resize(&ctx, 96, 64).expect("resize");
     let fb = Framebuffer::new(&ctx.device, 96, 64);
     ring.mark_dirty_all();
-    let b = ring.publish(&ctx, &fb).expect("b");
+    let b = ring.publish(&ctx, &fb).unwrap().expect("b");
     // The history was reset, so the pre-resize frame is not a baseline: an
     // empty delta here would mean "nothing changed" and leave stale pixels.
     assert!(b.since_previous.is_none());
@@ -873,7 +873,7 @@ fn publish_behind_queued_work(
             ring.mark_dirty_all();
             &[(0, 0), (W - 1, H - 1), (W / 2, H / 3), (7, H - 2)]
         };
-        let frame = ring.publish(ctx, &fb).expect("publish");
+        let frame = ring.publish(ctx, &fb).unwrap().expect("publish");
         if scattered && i >= 2 {
             #[cfg(feature = "gles")]
             assert_eq!(ring.last_copy_path(), Some(CopyPath::Kernel), "round {i}");

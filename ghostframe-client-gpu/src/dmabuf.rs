@@ -202,7 +202,7 @@ pub fn dma_buf_wait_write_idle(fd: i32, timeout_ms: i32) -> Result<bool, GpuErro
         let ret = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
         match ret {
             0 => return Ok(false),
-            1 => return Ok(true),
+            1 => return write_idle_from_revents(pfd.revents),
             _ => {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() == Some(libc::EINTR) {
@@ -212,6 +212,20 @@ pub fn dma_buf_wait_write_idle(fd: i32, timeout_ms: i32) -> Result<bool, GpuErro
             }
         }
     }
+}
+
+/// What a `poll` that returned ready says about the dmabuf. `POLLIN` is "every
+/// write fence has signalled". `POLLERR` and `POLLNVAL` also make `poll`
+/// return, and they mean the opposite of idle: a closed or broken fd tells
+/// nothing about the GPU, and treating it as idle would let the caller free
+/// memory the GPU may still be writing.
+fn write_idle_from_revents(revents: libc::c_short) -> Result<bool, GpuError> {
+    if revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+        return Err(GpuError::Io(std::io::Error::other(format!(
+            "poll on a dmabuf reported an error condition (revents {revents:#x})"
+        ))));
+    }
+    Ok(revents & libc::POLLIN != 0)
 }
 
 /// Whether the GPU is still writing the dmabuf `fd`, right now.
@@ -267,6 +281,43 @@ pub fn cpu_access_hooks_are_noops(driver: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ready poll is idle only for `POLLIN`; the error bits are never idle,
+    /// whatever else is set with them.
+    #[test]
+    fn poll_error_bits_are_errors_not_idle() {
+        assert!(matches!(write_idle_from_revents(libc::POLLIN), Ok(true)));
+        assert!(matches!(write_idle_from_revents(0), Ok(false)));
+        for bad in [libc::POLLERR, libc::POLLNVAL] {
+            assert!(write_idle_from_revents(bad).is_err());
+            assert!(write_idle_from_revents(bad | libc::POLLIN).is_err());
+        }
+    }
+
+    /// End to end through `poll`: an fd that is not open makes `poll` return
+    /// ready with `POLLNVAL`, which used to read as "the GPU is idle". The
+    /// control, a pipe holding a byte, proves the same call still says idle for
+    /// a pollable fd that is ready.
+    #[test]
+    fn an_fd_that_is_not_open_is_an_error_and_a_ready_fd_is_idle() {
+        // Far above any descriptor this process (or its limit) can hold.
+        let bogus = 1_000_000;
+        assert!(dma_buf_wait_write_idle(bogus, 0).is_err());
+        assert!(dma_buf_write_pending(bogus));
+
+        let mut fds = [0i32; 2];
+        // SAFETY: `fds` has room for the two descriptors `pipe` writes.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: `fds[1]` is the pipe's open write end and the buffer is one byte.
+        assert_eq!(unsafe { libc::write(fds[1], [1u8].as_ptr().cast(), 1) }, 1);
+        let ready = dma_buf_wait_write_idle(fds[0], 0);
+        // SAFETY: both are the open descriptors made above.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        assert!(matches!(ready, Ok(true)));
+    }
 
     #[test]
     fn only_exporters_known_to_have_no_cpu_access_hooks_skip_the_ioctls() {

@@ -31,6 +31,13 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 
+[features]
+# `Framebuffer::debug_fill`, `debug_fill_tile` and `debug_read`: panicking
+# wrappers over the fallible `fill` and `read_blocking`, for tests. Off by
+# default so a release build carries no `expect` on a device error in its
+# public API; `ghostframe-client-gpu` enables it for its own tests.
+test-support = []
+
 [dev-dependencies]
 proptest = "1"
 serde_json = "1"

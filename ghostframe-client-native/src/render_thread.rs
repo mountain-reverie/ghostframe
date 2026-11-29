@@ -26,13 +26,14 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use ghostframe_client_core::Event as CoreEvent;
-use ghostframe_client_gpu::renderer::Renderer;
+use ghostframe_client_gpu::renderer::{frame_fits, Renderer};
 use ghostframe_client_gpu::ring::PublishedFrame;
 use ghostframe_client_gpu::upload_pool::{SlotAllocator, SlotRef, UploadPool};
 use ghostframe_client_gpu::wgpu_ctx::WgpuContext;
 
 use crate::event::{ClientEvent, EventQueue};
 use crate::frame_clock::{FrameClock, Pace};
+use crate::supervise::ThreadFailure;
 use crate::DebugFrameBytes;
 
 /// Default export-ring buffer count used when [`crate::Config::n_export_buffers`]
@@ -169,8 +170,18 @@ fn handle_core_event(
     } = *env;
     // A bigger frame needs a bigger pool. Before the renderer sees the event:
     // the decode thread has already been decoding the new size's tiles.
+    //
+    // Not for a size the renderer is about to refuse (outside the wire bound or
+    // beyond this GPU's texture limit): the slabs would be grown, and their
+    // failure warned about, for a picture that is then turned down.
     if let (CoreEvent::FrameDimensions { width, height }, Some(pool)) = (&ev, pool) {
-        if let Err(e) = pool.ensure_for(ctx, *width, *height) {
+        if !frame_fits(*width, *height, ctx.max_frame_dimension()) {
+            tracing::debug!(
+                width,
+                height,
+                "frame size refused below; upload pool left alone"
+            );
+        } else if let Err(e) = pool.ensure_for(ctx, *width, *height) {
             tracing::warn!(error = %e, "could not grow the upload pool; extra tiles use Vecs");
         }
     }
@@ -262,6 +273,43 @@ fn handle_slab_tile(
         }
     }
     taken
+}
+
+/// Why the render thread must stop for the GPU's sake, if it must: the device
+/// reported its loss (`lost`, from [`WgpuContext::lost`]), or the flush failed
+/// with [`ghostframe_client_gpu::GpuError::DeviceLost`]. Anything else is an
+/// error to report and carry on from.
+fn gpu_failure(
+    lost: Option<String>,
+    flushed: Result<(), &ghostframe_client_gpu::GpuError>,
+) -> Option<String> {
+    if lost.is_some() {
+        return lost;
+    }
+    match flushed {
+        Err(ghostframe_client_gpu::GpuError::DeviceLost(why)) => Some(why.clone()),
+        _ => None,
+    }
+}
+
+/// The message for the uncaptured wgpu errors since `reported` of them were
+/// last passed on, out of `total`: the first one not yet reported, as far as
+/// the device kept it (`kept` holds the first few only). `None` when there is
+/// nothing new.
+fn uncaptured_report(total: u64, reported: u64, kept: &[String]) -> Option<String> {
+    if total <= reported {
+        return None;
+    }
+    let new = total - reported;
+    let first_new = kept
+        .get(reported as usize)
+        .or(kept.last())
+        .map_or("(message not kept)", String::as_str);
+    Some(if new == 1 {
+        format!("gpu error: {first_new}")
+    } else {
+        format!("gpu error: {first_new} (and {} more)", new - 1)
+    })
 }
 
 /// Answer [`RenderMsg::Redraw`]: re-damage everything. `true` when a publish
@@ -594,7 +642,23 @@ pub(crate) struct RenderThreadArgs {
     pub frame_interval: std::time::Duration,
 }
 
-pub(crate) fn run(args: RenderThreadArgs) {
+/// `Err` is a failure the supervisor reports as the session's end: the GPU
+/// device was lost. A normal end (shutdown, every sender gone) is `Ok`, and so
+/// is a context that never came up: that reaches `connect` through `ready`.
+pub(crate) fn run(args: RenderThreadArgs) -> Result<(), ThreadFailure> {
+    // On this thread, which is the one that will own it (see
+    // `WgpuContext::assert_render_thread`).
+    let ctx = WgpuContext::new();
+    run_with_context(args, ctx)
+}
+
+/// [`run`] with the GPU context already made, or the error making it gave.
+/// Split out so a test can hand the loop a device in a state `new` never
+/// produces (one that has already reported its loss).
+fn run_with_context(
+    args: RenderThreadArgs,
+    ctx: Result<WgpuContext, ghostframe_client_gpu::GpuError>,
+) -> Result<(), ThreadFailure> {
     let RenderThreadArgs {
         ready,
         rx,
@@ -608,11 +672,11 @@ pub(crate) fn run(args: RenderThreadArgs) {
         self_tx,
         frame_interval,
     } = args;
-    let ctx = match WgpuContext::new() {
+    let ctx = match ctx {
         Ok(ctx) => ctx,
         Err(e) => {
             let _ = ready.send(Err(crate::ClientError::Gpu(e)));
-            return;
+            return Ok(());
         }
     };
     // The upload slabs. They belong to the GPU context, not to a session's
@@ -648,6 +712,8 @@ pub(crate) fn run(args: RenderThreadArgs) {
     let mut tally = EventTally::new();
     let mut export_dumps: u64 = 0;
     let mut flush_error_reported = false;
+    // Uncaptured wgpu errors already passed on to the host.
+    let mut uncaptured_reported: u64 = 0;
     // A publish was due but every export buffer was held. Nothing will make
     // the host's picture current on a quiet screen until a buffer comes back,
     // so the next `Release` must trigger the publish that was skipped.
@@ -852,6 +918,12 @@ pub(crate) fn run(args: RenderThreadArgs) {
                 // Flush and publish in one GPU submit: the export blit is
                 // recorded into the flush's own command encoder.
                 let flushed = r.flush_and_publish(&ctx);
+                // A lost device is the one GPU error that ends the session:
+                // every later poll and submit fails. Before the generic report
+                // below, which would otherwise name it a flush error and go on.
+                if let Some(why) = gpu_failure(ctx.lost(), flushed.as_ref().map(|_| ())) {
+                    return Err(ThreadFailure::Gpu(why));
+                }
                 if let Err(e) = &flushed {
                     // E.g. device loss while waiting on the GPU. Report it
                     // (once: the queue is unbounded and a lost device fails
@@ -942,6 +1014,18 @@ pub(crate) fn run(args: RenderThreadArgs) {
                     "render thread: cdf53 grid, 1s summary"
                 );
             }
+            // wgpu's own errors that no scope caught. They used to panic this
+            // thread; now they are reported, once per second at most, and the
+            // session goes on (only a lost device is terminal).
+            let health = ctx.health();
+            if let Some(message) = uncaptured_report(
+                health.uncaptured_count(),
+                uncaptured_reported,
+                &health.uncaptured_messages(),
+            ) {
+                uncaptured_reported = health.uncaptured_count();
+                queue.push(ClientEvent::Error { message });
+            }
             tally.flush_log();
             last_summary = now;
         }
@@ -950,6 +1034,7 @@ pub(crate) fn run(args: RenderThreadArgs) {
             break;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1081,6 +1166,7 @@ mod tests {
                     self_tx,
                     frame_interval: Duration::ZERO,
                 })
+                .expect("the render loop ended without a GPU failure")
             })
         };
         if ready_rx.recv().expect("ready").is_err() {
@@ -1177,6 +1263,7 @@ mod tests {
                     self_tx,
                     frame_interval: interval,
                 })
+                .expect("the render loop ended without a GPU failure")
             })
         };
         if ready_rx.recv().expect("ready").is_err() {
@@ -1383,5 +1470,181 @@ mod tests {
         tx.send(RenderMsg::Shutdown).unwrap();
         handle.join().unwrap();
         assert!(Instant::now().saturating_duration_since(t0) < Duration::from_secs(5));
+    }
+
+    // ---- GPU failure handling (review 2026-11-25, NC-2 steps 6-7) ----------
+
+    #[test]
+    fn only_a_lost_device_stops_the_render_thread() {
+        use ghostframe_client_gpu::GpuError;
+        let lost = "device lost (Unknown): hang".to_string();
+        // The device said so.
+        assert_eq!(gpu_failure(Some(lost.clone()), Ok(())), Some(lost.clone()));
+        // A wait on it failed.
+        let e = GpuError::DeviceLost("poll failed".into());
+        assert_eq!(gpu_failure(None, Err(&e)), Some("poll failed".into()));
+        // Everything else is reported by the caller and survived.
+        assert_eq!(gpu_failure(None, Ok(())), None);
+        for e in [
+            GpuError::Device("map failed".into()),
+            GpuError::InvalidDimensions {
+                width: 0,
+                height: 0,
+            },
+            GpuError::FrameTooLarge {
+                width: 9000,
+                height: 1,
+                max: 8192,
+            },
+        ] {
+            assert_eq!(gpu_failure(None, Err(&e)), None, "{e}");
+        }
+    }
+
+    #[test]
+    fn uncaptured_errors_are_passed_on_once_per_new_error() {
+        let kept: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        assert_eq!(uncaptured_report(0, 0, &[]), None);
+        assert_eq!(uncaptured_report(3, 3, &kept), None);
+        assert_eq!(
+            uncaptured_report(1, 0, &kept[..1]),
+            Some("gpu error: a".into())
+        );
+        // Two new ones: the first of them, and how many followed.
+        assert_eq!(
+            uncaptured_report(3, 1, &kept),
+            Some("gpu error: b (and 1 more)".into())
+        );
+        // More errors than the device keeps messages for: the last kept one
+        // stands in, and the count is still right.
+        assert_eq!(
+            uncaptured_report(40, 3, &kept),
+            Some("gpu error: c (and 36 more)".into())
+        );
+        // Nothing kept at all is not a panic.
+        assert_eq!(
+            uncaptured_report(2, 0, &[]),
+            Some("gpu error: (message not kept) (and 1 more)".into())
+        );
+    }
+
+    /// A device that has lost itself ends the loop with `ThreadFailure::Gpu`
+    /// and publishes nothing, instead of reporting "flush failed" forever on a
+    /// session that can no longer draw.
+    #[test]
+    fn a_lost_device_ends_the_render_thread_with_a_gpu_failure() {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let queue = Arc::new(EventQueue::new().expect("event queue"));
+        let published = Arc::new(Mutex::new(None));
+        let handle = {
+            let (queue, published, self_tx) =
+                (Arc::clone(&queue), Arc::clone(&published), tx.clone());
+            std::thread::spawn(move || {
+                let ctx = WgpuContext::new();
+                if let Ok(ctx) = &ctx {
+                    ctx.health().record_loss("test loss");
+                }
+                run_with_context(
+                    RenderThreadArgs {
+                        ready: ready_tx,
+                        rx,
+                        queue,
+                        published,
+                        export_buffers: 2,
+                        host_visible: false,
+                        preferred_modifiers: vec![],
+                        open_h264_eagerly: false,
+                        result_sink: Box::new(|_, _| {}),
+                        self_tx,
+                        frame_interval: Duration::ZERO,
+                    },
+                    ctx,
+                )
+            })
+        };
+        if ready_rx.recv().expect("ready").is_err() {
+            eprintln!("SKIP: no GPU adapter that can export dmabufs");
+            let _ = handle.join();
+            return;
+        }
+        tx.send(RenderMsg::Core(CoreEvent::FrameDimensions {
+            width: 128,
+            height: 128,
+        }))
+        .unwrap();
+        // The loop ends by itself; the shutdown is only so a mutant that does
+        // not end it fails on the assertion below rather than hanging.
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = tx.send(RenderMsg::Shutdown);
+        match handle.join().expect("the render thread did not panic") {
+            Err(ThreadFailure::Gpu(why)) => {
+                assert!(why.contains("test loss"), "{why}");
+            }
+            other => panic!("expected a GPU failure, got {other:?}"),
+        }
+        assert!(published.lock().unwrap().is_none(), "nothing was published");
+    }
+
+    /// A picture the renderer is about to refuse must not first grow the upload
+    /// pool: the slabs would be built, and a failure to build them warned
+    /// about, for a size that is then turned down.
+    #[test]
+    fn a_refused_frame_size_does_not_grow_the_upload_pool() {
+        let Ok(ctx) = WgpuContext::new_with_texture_limit(2048) else {
+            eprintln!("SKIP: no GPU");
+            return;
+        };
+        let (pool, _alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
+        let queue = EventQueue::new().expect("event queue");
+        let published = Mutex::new(None);
+        let (self_tx, _self_rx) = std::sync::mpsc::channel();
+        let env = CoreEventEnv {
+            ctx: &ctx,
+            queue: &queue,
+            published: &published,
+            export_buffers: 2,
+            host_visible: false,
+            preferred_modifiers: &[],
+            open_h264_eagerly: false,
+            self_tx: &self_tx,
+            pool: Some(&pool),
+        };
+        let mut renderer = None;
+        let mut cdf53 = None;
+
+        // Premise: a size that fits but needs more than the one slab does grow
+        // the pool, so that "unchanged" below means something.
+        let before = pool.slab_count();
+        assert!(handle_core_event(
+            &env,
+            &mut renderer,
+            &mut cdf53,
+            CoreEvent::FrameDimensions {
+                width: 2048,
+                height: 2048
+            },
+        ));
+        let grown = pool.slab_count();
+        assert!(grown > before, "premise: 2048x2048 grows {before} slabs");
+
+        // Past the device's limit (but inside the wire bound): refused, and the
+        // pool is left as it was.
+        assert!(!handle_core_event(
+            &env,
+            &mut renderer,
+            &mut cdf53,
+            CoreEvent::FrameDimensions {
+                width: 4096,
+                height: 4096
+            },
+        ));
+        assert_eq!(pool.slab_count(), grown, "the pool grew for a refused size");
+        match queue.pop() {
+            Some(ClientEvent::Error { message }) => {
+                assert!(message.contains("exceed"), "{message}")
+            }
+            other => panic!("expected the refusal as an Error, got {other:?}"),
+        }
     }
 }

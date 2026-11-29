@@ -319,7 +319,7 @@ fn run_decode_and_publish_timing(paced: bool) {
         // thread produces: one publish per decoded frame, interleaved with
         // decode work, not decode work run in isolation from it.
         renderer.flush(&ctx).expect("gpu ok");
-        if let Some(pf) = renderer.publish(&ctx) {
+        if let Some(pf) = renderer.publish(&ctx).unwrap() {
             renderer.release(pf.frame_id);
         }
     }
@@ -619,7 +619,7 @@ fn drive_clip(renderer: &mut Renderer, ctx: &WgpuContext, clip: &[Vec<u8>], star
             )
             .expect("gpu ok");
         renderer.flush(ctx).expect("gpu ok");
-        if let Some(pf) = renderer.publish(ctx) {
+        if let Some(pf) = renderer.publish(ctx).unwrap() {
             renderer.release(pf.frame_id);
         }
         seq = seq.wrapping_add(1);

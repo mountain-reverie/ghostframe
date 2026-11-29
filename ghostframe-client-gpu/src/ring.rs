@@ -23,7 +23,7 @@
 use crate::coalesce::{coalesce, Rect};
 use crate::dirty::DirtyHistory;
 use crate::export::{ExportedImage, PlaneLayout};
-use crate::export_copy::{prefers_blit, ExportCopy};
+use crate::export_copy::ExportCopy;
 #[cfg(feature = "vulkan")]
 use crate::fence::ExportFence;
 use crate::framebuffer::Framebuffer;
@@ -175,7 +175,7 @@ pub struct ExportRing {
     /// image and nothing asked for the render-pass blit. `None` means every
     /// publish takes the blit.
     copy: Option<ExportCopy>,
-    /// Take the kernel even for damage [`prefers_blit`] would send to the
+    /// Take the kernel even for damage [`crate::export_copy::prefers_blit`] would send to the
     /// blit. Benchmarks only.
     always_compute: bool,
     /// What the most recent publish that recorded a copy used.
@@ -206,6 +206,15 @@ pub struct ExportRing {
     /// consumer preference the ring was constructed with.
     preferred_modifiers: Vec<u64>,
     host_visible: bool,
+}
+
+/// A wait on the device that did not finish is the device gone, not a bug to
+/// panic on: [`GpuError::DeviceLost`], which the render thread treats as the
+/// end of the session.
+fn poll_to_result(polled: Result<wgpu::PollStatus, wgpu::PollError>) -> Result<(), GpuError> {
+    polled
+        .map(|_| ())
+        .map_err(|e| GpuError::DeviceLost(format!("poll after export publish: {e}")))
 }
 
 impl ExportRing {
@@ -317,7 +326,13 @@ impl ExportRing {
             return false;
         };
         let mut fb = Framebuffer::new(&ctx.device, width.min(32), height.min(32));
-        fb.debug_fill(&ctx.device, &ctx.queue, [0x11, 0x22, 0x33, 0x44]);
+        // A device that cannot be waited on cannot vouch for the kernel.
+        if fb
+            .fill(&ctx.device, &ctx.queue, [0x11, 0x22, 0x33, 0x44])
+            .is_err()
+        {
+            return false;
+        }
         let readback = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ghostframe-export-copy-selftest"),
             size: 4,
@@ -404,8 +419,17 @@ impl ExportRing {
     /// keeps decoding into its private framebuffer; nothing stalls and
     /// nothing is lost, because damage accumulates in the history and the
     /// next released buffer picks up everything since it was written.
-    pub fn publish(&mut self, ctx: &WgpuContext, fb: &Framebuffer) -> Option<PublishedFrame> {
-        let plan = self.plan_publish(fb)?;
+    ///
+    /// `Err` only when the device could not be waited on (it was lost); nothing
+    /// is published then.
+    pub fn publish(
+        &mut self,
+        ctx: &WgpuContext,
+        fb: &Framebuffer,
+    ) -> Result<Option<PublishedFrame>, GpuError> {
+        let Some(plan) = self.plan_publish(fb) else {
+            return Ok(None);
+        };
         let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -416,7 +440,7 @@ impl ExportRing {
             self.arm_fence(ctx);
             crate::submit::submit(&ctx.queue, encoder);
         }
-        Some(self.finish_publish(ctx, plan, recorded))
+        self.finish_publish(ctx, plan, recorded).map(Some)
     }
 
     /// First half of a publish: seal the generation and choose the buffer and
@@ -508,8 +532,11 @@ impl ExportRing {
     ) -> bool {
         let id = plan.buffer_id as usize;
         let buf = &self.buffers[id];
-        let kernel =
-            !(plan.tiles.is_empty() || (!self.always_compute && prefers_blit(&plan.tiles)));
+        let kernel = crate::export_copy::use_kernel(
+            &plan.tiles,
+            self.always_compute,
+            device.limits().max_compute_workgroups_per_dimension,
+        );
         if let (true, Some(copy), Some((alias, view))) = (kernel, &mut self.copy, &buf.storage) {
             let recorded = copy.encode(device, queue, encoder, fb, (id, view), &plan.tiles);
             if recorded {
@@ -596,7 +623,7 @@ impl ExportRing {
         ctx: &WgpuContext,
         plan: PublishPlan,
         submitted: bool,
-    ) -> PublishedFrame {
+    ) -> Result<PublishedFrame, GpuError> {
         let PublishPlan {
             buffer_id,
             gen,
@@ -604,26 +631,34 @@ impl ExportRing {
             since_previous,
             ..
         } = plan;
-        {
-            let buf = &mut self.buffers[buffer_id as usize];
-            buf.filled_at_gen = Some(gen);
-            buf.in_flight = true;
-        }
 
         // Nothing was submitted, so nothing new is being written: whatever
         // last wrote this buffer is already in its reservation.
-        if submitted {
+        //
+        // Before the bookkeeping, so a device that cannot be waited on leaves
+        // the buffer free and the ring as it was: the damage is still in the
+        // history, and nothing names a buffer the GPU may not have written.
+        let waited = if submitted {
             if self.publish_is_synced(ctx, buffer_id) {
                 // Fires the completion callbacks of finished submits (upload
                 // slab recycling) without waiting for any.
                 let _ = ctx.device.poll(wgpu::PollType::Poll);
+                Ok(())
             } else {
-                self.wait_for_gpu(&ctx.device);
+                self.wait_for_gpu(&ctx.device)
             }
-        }
+        } else {
+            Ok(())
+        };
         #[cfg(feature = "vulkan")]
         {
             self.fence_armed = false;
+        }
+        waited?;
+        {
+            let buf = &mut self.buffers[buffer_id as usize];
+            buf.filled_at_gen = Some(gen);
+            buf.in_flight = true;
         }
 
         let frame_id = self.next_frame_id;
@@ -632,7 +667,7 @@ impl ExportRing {
         self.last_publish = Some((frame_id, gen));
 
         let exported = &self.buffers[buffer_id as usize].exported;
-        PublishedFrame {
+        Ok(PublishedFrame {
             frame_id,
             buffer_id,
             damage: pixel_rects,
@@ -642,7 +677,7 @@ impl ExportRing {
             modifier: exported.modifier,
             fd: exported.raw_fd(),
             planes: exported.planes.clone(),
-        }
+        })
     }
 
     /// Whether the buffer just submitted is safe to read without this thread
@@ -713,8 +748,9 @@ impl ExportRing {
         }
     }
 
-    /// Block until the GPU has finished everything submitted so far.
-    fn wait_for_gpu(&self, device: &wgpu::Device) {
+    /// Block until the GPU has finished everything submitted so far. A device
+    /// that cannot be waited on is lost: [`GpuError::DeviceLost`], not a panic.
+    fn wait_for_gpu(&self, device: &wgpu::Device) -> Result<(), GpuError> {
         // Timed at `debug` level so M2's pacing measurement (design doc §5)
         // can isolate this stall from everything else `publish` does,
         // without adding an unconditional cost to the hot path -- off by
@@ -724,15 +760,14 @@ impl ExportRing {
             reason = "measuring a real GPU stall for M2 §5's pacing decision, not a virtual-clock path"
         )]
         let poll_start = std::time::Instant::now();
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll after export publish");
+        poll_to_result(device.poll(wgpu::PollType::wait_indefinitely()))?;
         #[allow(
             clippy::disallowed_methods,
             reason = "measuring a real GPU stall for M2 §5's pacing decision, not a virtual-clock path"
         )]
         let poll_us = poll_start.elapsed().as_micros() as u64;
         tracing::debug!(poll_us, "publish: device.poll stall");
+        Ok(())
     }
 
     /// Make every publish from here on wait for the GPU, as it does where no
@@ -854,4 +889,25 @@ impl ExportRing {
 
 fn tile_grid(width: u32, height: u32) -> (u32, u32) {
     (width.div_ceil(TILE_SIZE), height.div_ceil(TILE_SIZE))
+}
+
+#[cfg(test)]
+mod poll_tests {
+    use super::poll_to_result;
+    use crate::GpuError;
+
+    #[test]
+    fn a_poll_that_fails_is_a_lost_device_and_one_that_finishes_is_not() {
+        assert!(poll_to_result(Ok(wgpu::PollStatus::QueueEmpty)).is_ok());
+        assert!(poll_to_result(Ok(wgpu::PollStatus::WaitSucceeded)).is_ok());
+        for e in [
+            wgpu::PollError::Timeout,
+            wgpu::PollError::WrongSubmissionIndex(2, 1),
+        ] {
+            match poll_to_result(Err(e)) {
+                Err(GpuError::DeviceLost(why)) => assert!(why.contains("poll"), "{why}"),
+                other => panic!("expected DeviceLost, got {other:?}"),
+            }
+        }
+    }
 }

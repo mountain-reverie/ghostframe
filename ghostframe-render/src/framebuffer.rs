@@ -245,8 +245,19 @@ impl Framebuffer {
         true
     }
 
-    /// Fill the whole framebuffer with one RGBA colour. Test use only.
-    pub fn debug_fill(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4]) {
+    /// Fill the whole framebuffer with one RGBA colour, and wait until the GPU
+    /// has taken it, so a following read-back or blit sees it. An error means
+    /// the device could not be waited on (it was lost).
+    pub fn fill(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgba: [u8; 4],
+    ) -> Result<(), crate::GpuError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if inject::FAIL_FILL.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::GpuError::Device("injected fill failure".into()));
+        }
         let pixel_count = self.width as usize * self.height as usize;
         let mut data = Vec::with_capacity(pixel_count * 4);
         for _ in 0..pixel_count {
@@ -267,17 +278,24 @@ impl Framebuffer {
                 depth_or_array_layers: 1,
             },
         );
-        // Make the write visible to a subsequent debug_read/blit in the
-        // same test without requiring the caller to poll first.
         device
             .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll after debug_fill");
+            .map_err(|e| crate::GpuError::Device(format!("poll after fill: {e}")))?;
+        Ok(())
+    }
+
+    /// [`Framebuffer::fill`], panicking if the device cannot be waited on. For
+    /// tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn debug_fill(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4]) {
+        self.fill(device, queue, rgba).expect("debug_fill");
     }
 
     /// Fill one 32x32 tile at tile coordinates `(tile_x, tile_y)` with one
     /// RGBA colour. Test use only. Clamped to the framebuffer edge, mirroring
     /// [`crate::coalesce::Rect::to_pixels`]'s clamp for a non-tile-aligned
     /// bottom/right edge.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn debug_fill_tile(
         &mut self,
         device: &wgpu::Device,
@@ -338,12 +356,33 @@ impl Framebuffer {
             .await
     }
 
-    /// [`Framebuffer::read_rgba`], blocking. Native only; test use.
+    /// [`Framebuffer::read_rgba`], blocking. Native only. An error means the
+    /// readback failed or the device could not be waited on (it was lost).
     #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_blocking(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Vec<u8>, crate::GpuError> {
+        crate::readback::try_block_on_device(device, self.read_rgba(device, queue))?
+    }
+
+    /// [`Framebuffer::read_blocking`], panicking on failure. For tests.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
     pub fn debug_read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
-        crate::readback::block_on_device(device, self.read_rgba(device, queue))
+        self.read_blocking(device, queue)
             .expect("framebuffer readback")
     }
+}
+
+/// Fault switches for tests of the callers of the fallible methods.
+#[cfg(any(test, feature = "test-support"))]
+pub mod inject {
+    use std::sync::atomic::AtomicBool;
+
+    /// While set, [`super::Framebuffer::fill`] fails. Process-wide: a test that
+    /// sets it belongs in a test binary of its own, and resets it.
+    pub static FAIL_FILL: AtomicBool = AtomicBool::new(false);
 }
 
 impl BlitPipeline {

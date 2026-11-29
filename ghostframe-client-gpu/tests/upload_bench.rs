@@ -652,7 +652,7 @@ fn export_copy_blit_against_compute() {
                 "mode did not take"
             );
             ring.mark_dirty_all();
-            let f = ring.publish(&ctx, &fb).expect("first publish");
+            let f = ring.publish(&ctx, &fb).unwrap().expect("first publish");
             ctx.device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("poll");
@@ -665,7 +665,7 @@ fn export_copy_blit_against_compute() {
                     ring.mark_dirty(tx, ty);
                 }
                 let t0 = Instant::now();
-                let f = ring.publish(&ctx, &fb).expect("publish");
+                let f = ring.publish(&ctx, &fb).unwrap().expect("publish");
                 let submitted = Instant::now();
                 ctx.device
                     .poll(wgpu::PollType::wait_indefinitely())

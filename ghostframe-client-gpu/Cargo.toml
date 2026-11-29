@@ -65,6 +65,10 @@ ghostframe-client-h264 = { path = "../ghostframe-client-h264", default-features 
     "test-support",
 ] }
 proptest = "1"
+# The panicking `debug_fill` / `debug_read` wrappers the GPU tests use. A
+# dev-dependency feature applies to test and example builds only, never to a
+# build of the library itself.
+ghostframe-render = { path = "../ghostframe-render", features = ["test-support"] }
 # So `tests/gpu_h264_render.rs` can print which import path
 # (`blit_h264_frame`'s `tracing::info!`) actually ran -- with no subscriber
 # installed those events go nowhere, not even under `--nocapture`.
