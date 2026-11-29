@@ -294,6 +294,10 @@ fn now_std_impl() -> std::time::Instant {
 /// Shortest gap between two IDRs requested by client reset requests.
 const RESET_REQUEST_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// A client-triggered warn that keeps repeating is also let through once this
+/// long after the last one (see `IoBridge::warn_due`).
+const LOG_WARN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Scratch buffer size for quinn-proto's `endpoint.handle` / `conn.poll_transmit`.
 /// Sized above a 1500-byte MTU with headroom for ECN/padding; quinn-proto may
 /// write a full datagram into this buffer in a single call.
@@ -546,6 +550,19 @@ pub struct IoBridge {
     /// does not have (lifetime count; rate-limited debug log). The pair is
     /// wire input; see `handle_decode_error`.
     decode_errors_out_of_grid: u64,
+    /// Client DECODE_ERRORs received, whatever they named (lifetime count).
+    /// Drives the warn on `ghostframe::bench`: the first and every 64th warn,
+    /// the rest log the same line at debug (the bench counts every one).
+    decode_errors_received: u64,
+    /// INPUT messages with a sub-kind this build does not know (lifetime
+    /// count; rate-limited warns).
+    unknown_input_subkinds: u64,
+    /// Feedback messages of an unknown type (lifetime count; rate-limited warn).
+    unknown_feedback_types: u64,
+    /// When each of the three counters above last warned (see `warn_due`).
+    decode_error_warned_at: Option<std::time::Instant>,
+    input_subkind_warned_at: Option<std::time::Instant>,
+    feedback_type_warned_at: Option<std::time::Instant>,
     /// Inbound datagrams dropped because the sender was not the live
     /// session (lifetime count; rate-limited warn).
     non_live_datagram_drops: u64,
@@ -1518,6 +1535,12 @@ impl IoBridge {
             rechecker: SessionRechecker::new(lib_config.access.recheck_interval),
             non_live_feedback_drops: 0,
             decode_errors_out_of_grid: 0,
+            decode_errors_received: 0,
+            unknown_input_subkinds: 0,
+            unknown_feedback_types: 0,
+            decode_error_warned_at: None,
+            input_subkind_warned_at: None,
+            feedback_type_warned_at: None,
             non_live_datagram_drops: 0,
             has_seen_prior_session: false,
             loop_state: LoopState {
@@ -2181,7 +2204,7 @@ impl IoBridge {
                     let required =
                         crate::transport::input_inject::required_len(sub_kind).unwrap_or(0);
                     if required == 0 {
-                        tracing::warn!(sub_kind, "unknown INPUT sub-kind; clearing feedback buf");
+                        self.note_unknown_input_subkind(sub_kind);
                         discard_tail = true;
                         break;
                     }
@@ -2211,10 +2234,21 @@ impl IoBridge {
                     }
                 }
                 unknown => {
-                    tracing::warn!(
-                        msg_type = unknown,
-                        "unknown feedback-stream message type; dropping rest of buffer"
-                    );
+                    self.unknown_feedback_types = self.unknown_feedback_types.saturating_add(1);
+                    let total = self.unknown_feedback_types;
+                    if Self::warn_due(total, &mut self.feedback_type_warned_at) {
+                        tracing::warn!(
+                            msg_type = unknown,
+                            total,
+                            "unknown feedback-stream message type; dropping rest of buffer"
+                        );
+                    } else {
+                        tracing::debug!(
+                            msg_type = unknown,
+                            total,
+                            "unknown feedback-stream message type; dropping rest of buffer"
+                        );
+                    }
                     discard_tail = true;
                     break;
                 }
@@ -2328,14 +2362,34 @@ impl IoBridge {
     ) {
         use crate::transport::decode_error::{ERR_INDEX_OOB, ERR_THIN_UNCACHED_PALETTE};
 
-        tracing::warn!(
-            target: "ghostframe::bench",
-            codec = msg.codec,
-            tile_x = msg.tile_x,
-            tile_y = msg.tile_y,
-            error_code = msg.error_code,
-            "client decode error"
-        );
+        // The bench and the e2e harness count this line (`decode_error_count`),
+        // so every error logs it with this exact message: at warn on the
+        // first and every 64th, at debug otherwise. They run at debug and
+        // still see all of them; a stock deploy (`ghostframe=info`) gets 1
+        // line in 64 from a client that floods.
+        self.decode_errors_received = self.decode_errors_received.saturating_add(1);
+        let total = self.decode_errors_received;
+        if Self::warn_due(total, &mut self.decode_error_warned_at) {
+            tracing::warn!(
+                target: "ghostframe::bench",
+                codec = msg.codec,
+                tile_x = msg.tile_x,
+                tile_y = msg.tile_y,
+                error_code = msg.error_code,
+                total,
+                "client decode error"
+            );
+        } else {
+            tracing::debug!(
+                target: "ghostframe::bench",
+                codec = msg.codec,
+                tile_x = msg.tile_x,
+                tile_y = msg.tile_y,
+                error_code = msg.error_code,
+                total,
+                "client decode error"
+            );
+        }
 
         // The tile is a wire-supplied `u8` pair, not a grid coordinate. Check
         // it against the grid before anything indexes with it or defers it,
@@ -2366,6 +2420,41 @@ impl IoBridge {
                 return;
             }
             self.recover_from_decode_error(msg.tile_x, msg.tile_y);
+        }
+    }
+
+    /// Whether the `total`-th occurrence of a client-triggered line is warned
+    /// about: the first, every 64th, and (so that sporadic ones on a daemon
+    /// that has run for days stay visible) any that comes 10 s or more after
+    /// the last warn. A flood is still about one warn in 64.
+    fn warn_due(total: u64, warned_at: &mut Option<std::time::Instant>) -> bool {
+        let now = std::time::Instant::now();
+        let due = total == 1
+            || total.is_multiple_of(64)
+            || warned_at.is_none_or(|t| now.saturating_duration_since(t) >= LOG_WARN_INTERVAL);
+        if due {
+            *warned_at = Some(now);
+        }
+        due
+    }
+
+    /// Count an INPUT message with a sub-kind this build does not know. Warn
+    /// when `warn_due`, debug otherwise: a client sends these at wire speed.
+    fn note_unknown_input_subkind(&mut self, sub_kind: u8) {
+        self.unknown_input_subkinds = self.unknown_input_subkinds.saturating_add(1);
+        let total = self.unknown_input_subkinds;
+        if Self::warn_due(total, &mut self.input_subkind_warned_at) {
+            tracing::warn!(
+                sub_kind,
+                total,
+                "unknown INPUT sub-kind; clearing feedback buf"
+            );
+        } else {
+            tracing::debug!(
+                sub_kind,
+                total,
+                "unknown INPUT sub-kind; clearing feedback buf"
+            );
         }
     }
 
@@ -3208,6 +3297,9 @@ mod display_ceiling_tests;
 #[cfg(test)]
 #[path = "io_bridge/held_input_tests.rs"]
 mod held_input_tests;
+#[cfg(test)]
+#[path = "io_bridge/log_rate_tests.rs"]
+mod log_rate_tests;
 #[cfg(test)]
 #[path = "io_bridge/repair_status_tests.rs"]
 mod repair_status_tests;
