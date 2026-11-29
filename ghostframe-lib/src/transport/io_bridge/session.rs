@@ -286,6 +286,14 @@ impl IoBridge {
             }
             self.last_takeover_at = Some(now);
         }
+        // The incumbent's session ends here, but `last_hello_from` is about
+        // to name the newcomer, so `forget_session` will no longer see the
+        // incumbent as live when the eviction below reaches it. Release what
+        // the incumbent holds now. After the rate-limit return above: a
+        // refused takeover releases nothing.
+        if incumbent.is_some_and(|i| i != from) {
+            self.release_held_input();
+        }
         self.last_hello_from = Some(from);
         // The HELLO arrived: the never-HELLO deadline no longer applies.
         self.close_deadlines.remove(&from);
@@ -404,11 +412,32 @@ impl IoBridge {
         }
     }
 
+    /// Release every key and button the live session still holds down
+    /// through the input injector, once per session end. Never logs which
+    /// (the keysyms are what the operator typed: see the INPUT arm of
+    /// `dispatch_feedback_bytes`).
+    pub(super) fn release_held_input(&mut self) {
+        if self.held_input.is_empty() {
+            return;
+        }
+        let Some(injector) = self.input_injector.as_ref() else {
+            return;
+        };
+        let released = self.held_input.release_all(injector.as_ref());
+        tracing::info!(
+            target: LOG_TARGET,
+            released,
+            "session ended with input held; released it"
+        );
+    }
+
     /// Forget everything keyed by a connection handle. Every site that drops
     /// a session must go through here: quinn reuses handles from a slab, so
     /// a forgotten entry can alias a future connection.
     pub(super) fn forget_session(&mut self, handle: ConnectionHandle) {
         if self.last_hello_from == Some(handle) {
+            // The live session is going: what it holds down is released.
+            self.release_held_input();
             // The live session is going; a frame in flight is its.
             self.session_epoch += 1;
             // So is an error it left waiting for that frame.
