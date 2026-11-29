@@ -18,7 +18,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-forbidden='test-loss-injection|browserless-harness|cdf53-diag|allow-software-vulkan|gpu-bench'
+forbidden='test-loss-injection|browserless-harness|ffmpeg-oracle|cdf53-diag|allow-software-vulkan|gpu-bench'
 # "" is the root manifest's default-members.
 for sel in "-p ghostframe-server" "" "--workspace --exclude ghostframe-e2e"; do
     # shellcheck disable=SC2086

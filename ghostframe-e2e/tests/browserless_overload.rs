@@ -18,7 +18,7 @@
 //!
 //! Every number prints as `OVERLOAD ...` before any assert.
 //!
-//! Run: `cargo test --release --test browserless_overload -- --nocapture
+//! Run: `cargo test --release -p ghostframe-e2e --test browserless_overload -- --nocapture
 //! --test-threads=1`
 
 use std::time::Duration;

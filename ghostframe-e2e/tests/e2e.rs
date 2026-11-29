@@ -5496,7 +5496,7 @@ async fn e2e_tailnet_listed_user_is_admitted() -> Result<()> {
 /// and mode:
 ///
 ///   GF_BENCH_MODE=4096x2160 GF_BENCH_SECS=30 \
-///     cargo test --test e2e e2e_bench_web_paint_us -- --ignored --exact --nocapture
+///     cargo test -p ghostframe-e2e --test e2e e2e_bench_web_paint_us -- --ignored --exact --nocapture
 ///
 /// Prints (1) the spec's `__ghostframe_framePaints` latency, `raf - first
 /// receipt` per frame, from the two globals `codec_report` reads (so it works

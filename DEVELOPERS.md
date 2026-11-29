@@ -187,7 +187,7 @@ Two things the client recipes deliberately leave out:
 Unit tests:
 
 ```bash
-cargo test --lib
+cargo test --workspace --lib
 # or:
 just test-unit
 ```
@@ -306,7 +306,7 @@ README's [Who can connect](README.md#who-can-connect). The split:
 ## Lint and format
 
 ```bash
-just lint        # cargo clippy -- -D warnings
+just lint        # cargo clippy --workspace --all-targets -- -D warnings
 just fmt-check   # cargo fmt -- --check
 just fmt         # cargo fmt
 just test-web-renderer  # the browser renderer's host and headless-Chrome tests

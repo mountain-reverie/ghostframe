@@ -237,7 +237,7 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
 
     // CRITICAL: this list must stay in sync with the env vars set by the
     // bench sweep dispatches in
-    // `ghostframe-bench/src/bin/codec_report/main.rs`. Adding a new env
+    // `ghostframe-e2e/src/bin/codec_report/main.rs`. Adding a new env
     // var to a sweep dispatch without adding it here causes the sweep
     // to silently run with production defaults (no error). This is the
     // exact bug that caused the M3.7a v4 "near-identical mode_switch

@@ -62,7 +62,8 @@ which = "6"
 time = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-# codec_report needs fs on top of the workspace tokio feature set.
+# `fs` is on top of the workspace tokio feature set (codec_report, per the
+# EC-1 plan).
 tokio = { workspace = true, features = ["fs"] }
 bytes = { workspace = true }
 libc = { workspace = true }

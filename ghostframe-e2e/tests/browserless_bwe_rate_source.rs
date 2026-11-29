@@ -23,7 +23,7 @@
 //! Every scene prints its numbers as `P6 <scene> <name> <value>` before it
 //! asserts, so a failing run on an unfixed tree still reports the baseline.
 //!
-//! Run: `cargo test --test browserless_bwe_rate_source -- --nocapture
+//! Run: `cargo test -p ghostframe-e2e --test browserless_bwe_rate_source -- --nocapture
 //! --test-threads=1`
 
 use ghostframe_e2e::harness::browserless::{
