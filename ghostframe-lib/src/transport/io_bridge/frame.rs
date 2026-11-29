@@ -910,8 +910,8 @@ impl IoBridge {
         // Decode errors that named a tile of the frame that was being committed
         // wait for the commit, so they see the tile's real codec state.
         if self.in_flight.is_none() && !self.deferred_decode_errors.is_empty() {
-            for (x, y, code) in std::mem::take(&mut self.deferred_decode_errors) {
-                self.recover_from_decode_error(x, y, code);
+            for (x, y) in std::mem::take(&mut self.deferred_decode_errors) {
+                self.recover_from_decode_error(x, y);
             }
         }
     }

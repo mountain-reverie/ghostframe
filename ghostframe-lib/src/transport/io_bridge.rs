@@ -823,7 +823,7 @@ pub struct IoBridge {
     /// committed; handled once it is. A set, so a flood of the same error is
     /// one entry and the size is bounded by the grid. Cleared with the
     /// session.
-    deferred_decode_errors: std::collections::BTreeSet<(u8, u8, u8)>,
+    deferred_decode_errors: std::collections::BTreeSet<(u8, u8)>,
     /// Per-tile-pass coverage map: (frame_seq, tile_x, tile_y, pass_idx) ->
     /// tile metadata for a work item. Populated at emit time; consumed by
     /// dispatch_ack_datagram on incoming ACKs. LRU-bounded by
@@ -2299,11 +2299,16 @@ impl IoBridge {
     /// log-only in M3.2b; code 3 (ERR_THIN_UNCACHED_PALETTE) triggers
     /// `force_rebundle` so the next emission for that palette includes
     /// the palette block again. Code 5 (ERR_INDEX_OOB) does the same and also
-    /// re-encodes the tile: the client's prevalidation drops a PalRle tile
-    /// whose index is at or past its palette's count, which a correct server
-    /// reaches when the client's palette shadow is stale (a bundled payload
-    /// ACKed but never applied, a late thin tile after its slot was reused).
-    /// The tile keeps its old pixels until it is sent again.
+    /// re-encodes the tile at once ([`Self::reencode_tile_fresh`]): the
+    /// client's prevalidation drops a PalRle tile whose index is at or past
+    /// its palette's count, which a correct server reaches when the client's
+    /// palette shadow is stale (a bundled payload ACKed but never applied, a
+    /// late thin tile after its slot was reused). The tile keeps its old
+    /// pixels until it is sent again. The re-encode does not check that the
+    /// tile is still a PalRle tile here: a rebundle for a tile whose state
+    /// moved on is a no-op, but a dropped tile is not repaired by a later
+    /// emission the client may also have refused, and the repaint is one
+    /// baseline invalidation however many errors arrive in a frame.
     pub(crate) fn handle_decode_error(
         &mut self,
         msg: crate::transport::decode_error::DecodeErrorMsg,
@@ -2331,16 +2336,23 @@ impl IoBridge {
             return;
         }
 
+        if msg.error_code == ERR_INDEX_OOB {
+            // The client dropped the tile, so it must be sent again. Nothing
+            // here reads the tile's codec state, so it does not wait for a
+            // commit: waiting would cancel the passes the commit has just
+            // admitted for the tile, and the cancel is what keeps a stale
+            // pass from being retransmitted after the fresh one.
+            self.reencode_tile_fresh(msg.tile_x, msg.tile_y);
+        }
         if msg.error_code == ERR_THIN_UNCACHED_PALETTE || msg.error_code == ERR_INDEX_OOB {
             // While the frame carrying this tile is being finished its codec
             // state is tentative (the real palette id is assigned at commit),
-            // so wait for the commit.
+            // so wait for the commit to rebundle.
             if self.tile_is_in_flight(msg.tile_x, msg.tile_y) {
-                self.deferred_decode_errors
-                    .insert((msg.tile_x, msg.tile_y, msg.error_code));
+                self.deferred_decode_errors.insert((msg.tile_x, msg.tile_y));
                 return;
             }
-            self.recover_from_decode_error(msg.tile_x, msg.tile_y, msg.error_code);
+            self.recover_from_decode_error(msg.tile_x, msg.tile_y);
         }
     }
 
@@ -2426,15 +2438,8 @@ impl IoBridge {
     /// the grid, so the check here cannot fail in production; it keeps the
     /// replay total if that ever changes. It is not counted: the client named
     /// a tile that was in the grid when it sent the error.
-    ///
-    /// `error_code` is `ERR_THIN_UNCACHED_PALETTE` or `ERR_INDEX_OOB`. Both
-    /// rebundle the palette; the second also re-encodes the tile, by the path
-    /// a CONTENT_REJECTED tile takes ([`Self::reencode_tile_fresh`]), because
-    /// the client dropped the tile and there is nothing a rebundle alone
-    /// would send.
-    fn recover_from_decode_error(&mut self, tile_x: u8, tile_y: u8, error_code: u8) {
+    fn recover_from_decode_error(&mut self, tile_x: u8, tile_y: u8) {
         use crate::tile::CodecState;
-        use crate::transport::decode_error::ERR_INDEX_OOB;
         let Some(m) = self
             .metrics_tracker
             .try_get(u32::from(tile_x), u32::from(tile_y))
@@ -2447,9 +2452,6 @@ impl IoBridge {
                 palette_id,
                 "force_rebundle: next emission for palette will include bundled palette block"
             );
-        }
-        if error_code == ERR_INDEX_OOB {
-            self.reencode_tile_fresh(tile_x, tile_y);
         }
     }
 
