@@ -198,6 +198,7 @@ fn a_late_frame_is_drawn_by_poll_h264_without_another_access_unit() {
                 ref_frame_seq: u32::MAX,
                 flags: 0,
                 slots: 0,
+                reset_decoder: true,
                 payload: clip[0].clone(),
             },
         )

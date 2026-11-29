@@ -463,11 +463,16 @@ fn a_tile_outside_the_plane_store_is_not_drawn() {
 fn an_oversized_grid_is_refused_and_leaves_the_grid_unusable() {
     let mut rig = Rig::new(32, 32);
     assert!(rig.grid.is_usable());
-    // 256 x 256 tiles (the 8192 px limit) is 352 MB of planes.
+    // 256 x 256 tiles (the 8192 px limit) is 352 MB of planes, which a desktop
+    // adapter's storage binding limit (2 GiB on RADV) holds, so pretend the
+    // device has a GLES-sized one (128 MiB, below that).
+    const LIMIT: u64 = 128 << 20;
+    rig.grid.set_limit_for_test(Some(LIMIT));
     let err = rig
         .grid
         .resize(&rig.ctx.device, 256, 256)
-        .expect_err("larger than any binding limit this test GPU has");
+        .expect_err("larger than the pretended binding limit");
+    assert_eq!(err.limit, LIMIT);
     assert!(err.bytes > err.limit);
     assert!(!rig.grid.is_usable());
     // Recording on an unusable grid does nothing and does not panic.
