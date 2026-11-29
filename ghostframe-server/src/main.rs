@@ -82,7 +82,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Command::Install {
             force,
             max_resolution,
-        } => install(&cfg, force, max_resolution),
+            display,
+        } => install(&cfg, force, max_resolution, display.as_deref()),
         Command::Uninstall => uninstall(&cfg),
     };
     if let Err(e) = result {
@@ -105,6 +106,7 @@ fn install(
     cfg: &config::ServerConfig,
     force: bool,
     max_resolution: Option<cli::MaxResolution>,
+    display: Option<&str>,
 ) -> Result<(), String> {
     util::ignore_sighup();
     let (home, pw) = checked_home(cfg)?;
@@ -122,18 +124,24 @@ fn install(
         commands::install::copy_binary(&exe, &paths.bin, force)?;
     }
     // The detached copy's output goes to a journal nobody is watching: decide
-    // the cap here, print it where the terminal is (once the hand-off has
-    // succeeded), and pass it on explicitly so the copy writes what was
-    // printed.
+    // the cap and the display here (the transient unit's environment is the
+    // manager's, and this shell is the old headless session, whose DISPLAY is
+    // about to be removed with it), print them where the terminal is (once
+    // the hand-off has succeeded), and pass them on explicitly so the copy
+    // writes what was printed.
     let (args, cap_line) = if detaching {
         let (args, line) = commands::install::detach_install_args(
             force,
             max_resolution,
+            display,
             &paths.unit_dir.join(commands::install::UNIT_NAME),
         );
         (args, Some(line))
     } else {
-        (commands::install::install_args(force, max_resolution), None)
+        (
+            commands::install::install_args(force, max_resolution, display),
+            None,
+        )
     };
     if commands::install::maybe_detach(
         &mut commands::install::RealSystemctl,
@@ -166,11 +174,13 @@ fn install(
         username: &username,
         euid: util::euid(),
         shell_wayland: cfg.wayland_display.as_deref(),
+        shell_display: cfg.display.as_deref(),
     };
     commands::install::install(
         &ctx,
         force,
         max_resolution,
+        display,
         &mut commands::install::RealSystemctl,
         &mut std::io::stdout(),
     )

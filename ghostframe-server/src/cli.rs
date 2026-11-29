@@ -31,6 +31,12 @@ pub enum Command {
         /// install uses 1920x1080.
         #[arg(long, value_name = "WxH|none", value_parser = parse_max_resolution)]
         max_resolution: Option<MaxResolution>,
+        /// The X display the service captures, a local `:N` or `:N.S`.
+        /// Without it `install` records this shell's DISPLAY (run it from
+        /// your desktop session); failing that a reinstall keeps the
+        /// installed unit's, and a first install uses :0.
+        #[arg(long, value_name = ":N", value_parser = parse_display)]
+        display: Option<String>,
     },
     /// Remove what `install` wrote. Keeps the tailnet state (see `logout`).
     Uninstall,
@@ -87,6 +93,16 @@ pub fn parse_max_resolution(s: &str) -> Result<MaxResolution, String> {
         return Err(bad());
     }
     Ok(MaxResolution::Limit(w, h))
+}
+
+/// A local X display, `:N` or `:N.S`. The value goes into the unit file, so
+/// anything else (a host, whitespace, a newline) is refused here.
+pub fn parse_display(s: &str) -> Result<String, String> {
+    if crate::commands::install::is_local_display(s) {
+        Ok(s.to_string())
+    } else {
+        Err(format!("{s:?} is not a local X display (`:N` or `:N.S`)"))
+    }
 }
 
 #[cfg(test)]
@@ -161,17 +177,52 @@ mod tests {
             parse(&["install"]).unwrap(),
             Command::Install {
                 force: false,
-                max_resolution: None
+                max_resolution: None,
+                display: None
             }
         );
         assert_eq!(
             parse(&["install", "--force", "--max-resolution", "none"]).unwrap(),
             Command::Install {
                 force: true,
-                max_resolution: Some(MaxResolution::Unlimited)
+                max_resolution: Some(MaxResolution::Unlimited),
+                display: None
             }
         );
         assert_eq!(parse(&["uninstall"]).unwrap(), Command::Uninstall);
+    }
+
+    #[test]
+    fn install_takes_a_local_display_and_refuses_anything_else() {
+        assert_eq!(
+            parse(&["install", "--display", ":1"]).unwrap(),
+            Command::Install {
+                force: false,
+                max_resolution: None,
+                display: Some(":1".into())
+            }
+        );
+        assert_eq!(parse_display(":0.1"), Ok(":0.1".to_string()));
+        // The value is written into the unit: a remote display, a space or a
+        // newline (a second directive) must never get that far.
+        for bad in [
+            "",
+            ":",
+            "0",
+            ":x",
+            ":0.",
+            "host:0",
+            "localhost:10.0",
+            ":0 ",
+            " :0",
+            ":0\nExecStart=/bin/sh",
+            ":0\n",
+            ":0;",
+            ":0%h",
+        ] {
+            assert!(parse_display(bad).is_err(), "{bad:?} accepted");
+            assert!(parse(&["install", "--display", bad]).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

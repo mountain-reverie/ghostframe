@@ -88,8 +88,8 @@ fn capture_without_login_exits_2_and_says_to_log_in() {
 
 #[test]
 fn capture_refuses_a_wayland_session_with_or_without_display() {
-    // The second case is what the installed unit produces: it hard-codes
-    // DISPLAY=:0, so DISPLAY is set on a Wayland session too.
+    // The second case is what the installed unit produces: it always sets
+    // DISPLAY, so DISPLAY is set on a Wayland session too.
     for display in [None, Some(Path::new(":0"))] {
         let state = private_dir();
         let mut env = vec![
@@ -189,6 +189,28 @@ fn help_lists_every_command() {
     for cmd in ["install", "uninstall", "login", "logout", "capture"] {
         assert!(text.contains(cmd), "{cmd} missing from:\n{text}");
     }
+}
+
+#[test]
+fn install_refuses_a_display_that_is_not_local_before_touching_anything() {
+    // The value goes into the unit file, so `host:0` and a newline carrying a
+    // second directive are refused while the arguments are parsed. A private
+    // HOME proves nothing was written even if the guard regresses.
+    let home = tempfile::tempdir().unwrap();
+    for bad in ["host:0", "localhost:10.0", ":0\nExecStart=/bin/sh", ""] {
+        let out = run(&["install", "--display", bad], &[("HOME", home.path())]);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("is not a local X display"),
+            "{bad:?}: {}",
+            stderr(&out)
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(home.path()).unwrap().count(),
+        0,
+        "install wrote into HOME"
+    );
 }
 
 #[test]
