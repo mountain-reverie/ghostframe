@@ -129,26 +129,44 @@ fn withdraw_unacquired(published: &Mutex<Option<PublishedFrame>>, renderer: &mut
     }
 }
 
+/// What [`handle_core_event`] reads but never changes: the thread's context
+/// and the settings `Renderer::new` is built from. Built once, before the
+/// loop, from locals of [`run`] that are dropped in their own order (this holds
+/// only shared references, so it changes none of that).
+struct CoreEventEnv<'a> {
+    ctx: &'a WgpuContext,
+    queue: &'a EventQueue,
+    published: &'a Mutex<Option<PublishedFrame>>,
+    export_buffers: usize,
+    host_visible: bool,
+    preferred_modifiers: &'a [u64],
+    open_h264_eagerly: bool,
+    self_tx: &'a Sender<RenderMsg>,
+    pool: Option<&'a UploadPool>,
+}
+
 /// Route one core event to the renderer, lazily constructing it on the
 /// first `FrameDimensions` (the earliest point at which a size is known --
 /// see the design doc's "Allocation timing" note). Returns whether a
 /// render-worthy change happened, i.e. whether `flush`+`publish` are worth
 /// running this batch.
-#[allow(clippy::too_many_arguments)]
 fn handle_core_event(
-    ctx: &WgpuContext,
+    env: &CoreEventEnv<'_>,
     renderer: &mut Option<Renderer>,
-    ev: CoreEvent,
-    queue: &EventQueue,
-    published: &Mutex<Option<PublishedFrame>>,
-    export_buffers: usize,
-    host_visible: bool,
-    preferred_modifiers: &[u64],
-    open_h264_eagerly: bool,
-    self_tx: &Sender<RenderMsg>,
-    pool: Option<&UploadPool>,
     cdf53_gpu: &mut Option<Cdf53Setup>,
+    ev: CoreEvent,
 ) -> bool {
+    let CoreEventEnv {
+        ctx,
+        queue,
+        published,
+        export_buffers,
+        host_visible,
+        preferred_modifiers,
+        open_h264_eagerly,
+        self_tx,
+        pool,
+    } = *env;
     // A bigger frame needs a bigger pool. Before the renderer sees the event:
     // the decode thread has already been decoding the new size's tiles.
     if let (CoreEvent::FrameDimensions { width, height }, Some(pool)) = (&ev, pool) {
@@ -543,20 +561,38 @@ fn choose_cdf53_decode(ctx: &WgpuContext) -> Option<Cdf53Setup> {
 /// the caller built it in the first place. The caller blocks on it, so the
 /// error surfaces from `connect` exactly as before; only the thread it is
 /// built on changed.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run(
-    ready: std::sync::mpsc::Sender<Result<GpuReady, crate::ClientError>>,
-    rx: Receiver<RenderMsg>,
-    queue: Arc<EventQueue>,
-    published: Arc<Mutex<Option<PublishedFrame>>>,
-    export_buffers: u32,
-    host_visible: bool,
-    preferred_modifiers: Vec<u64>,
-    open_h264_eagerly: bool,
-    result_sink: ResultSink,
-    self_tx: Sender<RenderMsg>,
-    frame_interval: std::time::Duration,
-) {
+/// Everything [`run`] is started with.
+pub(crate) struct RenderThreadArgs {
+    /// Carries the GPU construction result back to `Client::connect`.
+    pub ready: std::sync::mpsc::Sender<Result<GpuReady, crate::ClientError>>,
+    pub rx: Receiver<RenderMsg>,
+    pub queue: Arc<EventQueue>,
+    pub published: Arc<Mutex<Option<PublishedFrame>>>,
+    /// `0` means "the embedder didn't specify a count".
+    pub export_buffers: u32,
+    pub host_visible: bool,
+    pub preferred_modifiers: Vec<u64>,
+    pub open_h264_eagerly: bool,
+    pub result_sink: ResultSink,
+    /// A `Sender` into `rx`, for the H.264 decoder's notify.
+    pub self_tx: Sender<RenderMsg>,
+    pub frame_interval: std::time::Duration,
+}
+
+pub(crate) fn run(args: RenderThreadArgs) {
+    let RenderThreadArgs {
+        ready,
+        rx,
+        queue,
+        published,
+        export_buffers,
+        host_visible,
+        preferred_modifiers,
+        open_h264_eagerly,
+        result_sink,
+        self_tx,
+        frame_interval,
+    } = args;
     let ctx = match WgpuContext::new() {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -614,6 +650,17 @@ pub(crate) fn run(
     } else {
         export_buffers as usize
     };
+    let env = CoreEventEnv {
+        ctx: &ctx,
+        queue: &queue,
+        published: &published,
+        export_buffers,
+        host_visible,
+        preferred_modifiers: &preferred_modifiers,
+        open_h264_eagerly,
+        self_tx: &self_tx,
+        pool: upload_pool.as_ref(),
+    };
 
     loop {
         // While a render is deferred, wake at its deadline even if nothing
@@ -648,20 +695,7 @@ pub(crate) fn run(
                 }
                 RenderMsg::Core(ev) => {
                     tally.record(&ev);
-                    got_event |= handle_core_event(
-                        &ctx,
-                        &mut renderer,
-                        ev,
-                        &queue,
-                        &published,
-                        export_buffers,
-                        host_visible,
-                        &preferred_modifiers,
-                        open_h264_eagerly,
-                        &self_tx,
-                        upload_pool.as_ref(),
-                        &mut cdf53_gpu,
-                    );
+                    got_event |= handle_core_event(&env, &mut renderer, &mut cdf53_gpu, ev);
                 }
                 RenderMsg::SlabTile {
                     frame_seq,
@@ -732,20 +766,7 @@ pub(crate) fn run(
                 }
                 Ok(RenderMsg::Core(ev)) => {
                     tally.record(&ev);
-                    got_event |= handle_core_event(
-                        &ctx,
-                        &mut renderer,
-                        ev,
-                        &queue,
-                        &published,
-                        export_buffers,
-                        host_visible,
-                        &preferred_modifiers,
-                        open_h264_eagerly,
-                        &self_tx,
-                        upload_pool.as_ref(),
-                        &mut cdf53_gpu,
-                    );
+                    got_event |= handle_core_event(&env, &mut renderer, &mut cdf53_gpu, ev);
                 }
                 Ok(RenderMsg::SlabTile {
                     frame_seq,
@@ -994,19 +1015,19 @@ mod tests {
             let (queue, published, self_tx) =
                 (Arc::clone(&queue), Arc::clone(&published), tx.clone());
             std::thread::spawn(move || {
-                run(
-                    ready_tx,
+                run(RenderThreadArgs {
+                    ready: ready_tx,
                     rx,
                     queue,
                     published,
-                    2,
-                    false,
-                    vec![],
-                    false,
-                    Box::new(|_, _| {}),
+                    export_buffers: 2,
+                    host_visible: false,
+                    preferred_modifiers: vec![],
+                    open_h264_eagerly: false,
+                    result_sink: Box::new(|_, _| {}),
                     self_tx,
-                    Duration::ZERO,
-                )
+                    frame_interval: Duration::ZERO,
+                })
             })
         };
         if ready_rx.recv().expect("ready").is_err() {
@@ -1086,19 +1107,19 @@ mod tests {
             let (queue, published, self_tx) =
                 (Arc::clone(&queue), Arc::clone(&published), tx.clone());
             std::thread::spawn(move || {
-                run(
-                    ready_tx,
+                run(RenderThreadArgs {
+                    ready: ready_tx,
                     rx,
                     queue,
                     published,
-                    buffers,
-                    false,
-                    vec![],
-                    false,
-                    Box::new(|_, _| {}),
+                    export_buffers: buffers,
+                    host_visible: false,
+                    preferred_modifiers: vec![],
+                    open_h264_eagerly: false,
+                    result_sink: Box::new(|_, _| {}),
                     self_tx,
-                    interval,
-                )
+                    frame_interval: interval,
+                })
             })
         };
         if ready_rx.recv().expect("ready").is_err() {

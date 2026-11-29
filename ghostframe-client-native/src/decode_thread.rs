@@ -22,6 +22,7 @@ use ghostframe_client_core::{
 use ghostframe_client_gpu::upload_pool::{SlotAllocator, SlotRef};
 
 use crate::render_thread::RenderMsg;
+use crate::supervise::ThreadFailure;
 
 /// Most messages held back before they are sent regardless. See [`Outbox`].
 const OUTBOX_MAX: usize = 32;
@@ -138,9 +139,9 @@ fn release_outbox(
     render_gone: &mut bool,
 ) {
     if !outbox.release(slots, render_tx) {
-        // Keep draining so the net thread never blocks or errors on us;
-        // its ACK/NACK timing must keep running until it is told to stop.
-        tracing::warn!("render thread channel closed; dropping decoded events");
+        // The caller ends the thread with `ThreadFailure::RenderGone`, which
+        // the supervisor reports (or, during teardown, stays quiet about).
+        tracing::debug!("render thread channel closed; ending the decode thread");
         *render_gone = true;
     }
 }
@@ -330,6 +331,14 @@ impl Pump {
 
 /// Decode until the net thread drops its end of `rx`.
 ///
+/// Ends with `Err(ThreadFailure::RenderGone)` if the render thread's channel
+/// closes first. The net thread acknowledges datagrams on receipt, so a decode
+/// thread that kept draining for a render thread that is gone would let the
+/// transport go on acknowledging a picture nobody paints; ending it makes the
+/// net thread see a closed channel and the supervisor report the session over
+/// (see `supervise`). A normal teardown stops the net thread first, so this
+/// is only reported when it was not asked for.
+///
 /// `slots` is the write side of the render thread's upload slabs, if it made
 /// any. With it, tiles are decoded straight into slab memory and travel as
 /// [`RenderMsg::SlabTile`]; without it, or whenever every slab is busy, they
@@ -346,7 +355,7 @@ pub(crate) fn run(
     render_tx: Sender<RenderMsg>,
     slots: Option<SlotAllocator>,
     cdf53_on_gpu: bool,
-) {
+) -> Result<(), ThreadFailure> {
     run_batched(rx, render_tx, slots, BATCH_MAX, cdf53_on_gpu)
 }
 
@@ -357,7 +366,7 @@ fn run_batched(
     slots: Option<SlotAllocator>,
     batch_max: usize,
     cdf53_on_gpu: bool,
-) {
+) -> Result<(), ThreadFailure> {
     let mut pump = Pump {
         decoder: TileDecoder::new().with_cdf53_passthrough(cdf53_on_gpu),
         outbox: Outbox::default(),
@@ -389,6 +398,9 @@ fn run_batched(
                 stats.count(&first);
                 pump.handle(first, Instant::now());
                 stats.tick(&pump.decoder);
+                if pump.render_gone {
+                    return Err(ThreadFailure::RenderGone);
+                }
             }
             Err(TryRecvError::Disconnected) => {
                 pump.handle(first, Instant::now());
@@ -410,12 +422,19 @@ fn run_batched(
                 let first_out = pump.handle_batch(&mut batch, &mut Instant::now);
                 stats.first_out(first_out);
                 stats.tick(&pump.decoder);
+                if pump.render_gone {
+                    return Err(ThreadFailure::RenderGone);
+                }
             }
         }
     }
     if !pump.render_gone {
         pump.release_if_held();
     }
+    if pump.render_gone {
+        return Err(ThreadFailure::RenderGone);
+    }
+    Ok(())
 }
 
 /// Once-a-second debug line on how much the decode thread coalesced.
@@ -592,7 +611,7 @@ mod tests {
             }
         }
         drop(tx);
-        run(rx, render_tx, Some(alloc), false);
+        run(rx, render_tx, Some(alloc), false).expect("decode");
         assert_eq!(drain(&render_rx), want);
         // The measurement was not vacuous: both kinds occurred.
         assert!(want.iter().any(|s| matches!(s, Seen::Slab(_))));
@@ -675,12 +694,76 @@ mod tests {
             tx.send(solid(seq)).unwrap();
         }
         drop(tx);
-        run(rx, render_tx, Some(alloc), false);
+        assert!(matches!(
+            run(rx, render_tx, Some(alloc), false),
+            Err(ThreadFailure::RenderGone)
+        ));
         // The first release (on the cap, or the age if the machine is slow)
         // fails; every event after it is drained undecoded.
         let issued = pool.stats().slabs[0].0 as usize;
         assert!(0 < issued && issued <= OUTBOX_MAX, "issued {issued}");
         assert!(issued < 100);
+    }
+
+    /// Run the decode loop on its own thread with the render receiver already
+    /// dropped and the net thread's sender KEPT ALIVE (returned), so that only
+    /// the loop's own decision can end it: an input that closed would end it
+    /// too and prove nothing. `None` if it did not end within the bound.
+    fn run_with_render_gone(
+        pre_queued: usize,
+    ) -> (Option<Result<(), ThreadFailure>>, mpsc::Sender<CoreEvent>) {
+        let (tx, rx) = mpsc::channel();
+        let (render_tx, render_rx) = mpsc::channel();
+        drop(render_rx);
+        for seq in 0..pre_queued as u32 {
+            tx.send(solid(seq)).unwrap();
+        }
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(run_batched(rx, render_tx, None, BATCH_MAX, false));
+        });
+        // The loop blocks in `recv` until an event arrives; give it one if none
+        // was queued, which is the steady-state shape.
+        if pre_queued == 0 {
+            tx.send(solid(0)).unwrap();
+        }
+        // A liveness bound, not a performance one.
+        (done_rx.recv_timeout(Duration::from_secs(5)).ok(), tx)
+    }
+
+    /// A decode thread whose render thread is gone must END, with an error,
+    /// not drain forever: the net thread keeps acknowledging what it sends.
+    #[test]
+    fn render_gone_ends_the_thread_with_an_error() {
+        let (res, _tx) = run_with_render_gone(0);
+        assert!(
+            matches!(res, Some(Err(ThreadFailure::RenderGone))),
+            "one event, render gone: {res:?}"
+        );
+    }
+
+    /// The same through the batched path (several events already queued).
+    #[test]
+    fn render_gone_ends_the_batched_thread_with_an_error() {
+        let (res, _tx) = run_with_render_gone(8);
+        assert!(
+            matches!(res, Some(Err(ThreadFailure::RenderGone))),
+            "a backlog, render gone: {res:?}"
+        );
+    }
+
+    /// A normal end (the net thread dropped its sender, the render thread is
+    /// still there) is not a failure.
+    #[test]
+    fn a_closed_input_with_a_live_render_thread_is_a_clean_end() {
+        let (tx, rx) = mpsc::channel();
+        let (render_tx, render_rx) = mpsc::channel();
+        for seq in 0..3 {
+            tx.send(solid(seq)).unwrap();
+        }
+        drop(tx);
+        assert!(run_batched(rx, render_tx, None, BATCH_MAX, false).is_ok());
+        assert_eq!(drain(&render_rx).len(), 3);
     }
 
     /// Without a pool every tile is a `Vec`, as before slabs existed.
@@ -692,7 +775,7 @@ mod tests {
             tx.send(solid(seq)).unwrap();
         }
         drop(tx);
-        run(rx, render_tx, None, false);
+        run(rx, render_tx, None, false).expect("decode");
         assert_eq!(drain(&render_rx), (0..5).map(Seen::Vec).collect::<Vec<_>>());
     }
 
@@ -888,7 +971,7 @@ mod tests {
                     tx.send(ev).unwrap();
                 }
                 drop(tx);
-                run_batched(rx, render_tx, None, bound, false);
+                run_batched(rx, render_tx, None, bound, false).expect("decode");
                 vec_tiles(&render_rx)
             };
             let (want, got) = (pictures(false), pictures(true));
@@ -925,7 +1008,7 @@ mod tests {
             tx.send(ev).unwrap();
         }
         drop(tx);
-        run(rx, render_tx, None, false);
+        run(rx, render_tx, None, false).expect("decode");
         let batched = vec_tiles(&render_rx);
         let mut xs: Vec<u8> = batched.iter().map(|(x, _)| *x).collect();
         xs.sort();
@@ -958,7 +1041,7 @@ mod tests {
             tx.send(ev).unwrap();
         }
         drop(tx);
-        run_batched(rx, render_tx, None, bound, false);
+        run_batched(rx, render_tx, None, bound, false).expect("decode");
         let got = vec_tiles(&render_rx);
         // A tile drawn twice means the bound split it across batches (one
         // batch would draw each once); coalescing still beat one at a time.
@@ -987,7 +1070,7 @@ mod tests {
             tx.send(ev).unwrap();
         }
         drop(tx);
-        run(rx, render_tx, Some(alloc), false);
+        run(rx, render_tx, Some(alloc), false).expect("decode");
         let slabs = render_rx.try_iter().count();
         assert_eq!(slabs, 4);
         assert_eq!(pool.stats().slabs[0].0, 4, "four slots issued");
@@ -1266,7 +1349,7 @@ mod tests {
             let wall = Instant::now();
             let decode = std::thread::spawn(move || {
                 let c0 = thread_cpu_ns();
-                run(rx, render_tx, Some(alloc), gpu);
+                run(rx, render_tx, Some(alloc), gpu).expect("decode");
                 thread_cpu_ns() - c0
             });
             let c0 = thread_cpu_ns();
