@@ -51,7 +51,9 @@ use smithay_client_toolkit::reexports::protocols::wp::linux_dmabuf::zv1::client:
 };
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym};
-use smithay_client_toolkit::seat::pointer::{self, PointerEvent, PointerEventKind, PointerHandler};
+use smithay_client_toolkit::seat::pointer::{
+    self, AxisScroll, PointerEvent, PointerEventKind, PointerHandler,
+};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
@@ -178,6 +180,9 @@ struct AppData {
     configured: bool,
     /// Drained by `poll_events`.
     events: Vec<WindowEvent>,
+    /// The fraction of a wheel notch each axis has scrolled but not yet
+    /// sent (see [`notches`]).
+    wheel: WheelAccum,
     buffers: HashMap<u32, CachedBuffer>,
     feedback: Option<DmabufFeedback>,
 }
@@ -270,6 +275,7 @@ impl WaylandBackend {
             height: 0,
             configured: false,
             events: Vec::new(),
+            wheel: WheelAccum::default(),
             buffers: HashMap::new(),
             feedback: None,
         };
@@ -680,21 +686,70 @@ impl PointerHandler for AppData {
                     vertical,
                     ..
                 } => {
-                    self.events.push(WindowEvent::Wheel {
-                        dx: axis_delta(horizontal.absolute),
-                        dy: axis_delta(vertical.absolute),
-                    });
+                    let dx = notches(&mut self.wheel, 0, &horizontal);
+                    let dy = notches(&mut self.wheel, 1, &vertical);
+                    // A frame that rounds to no whole notch sends nothing:
+                    // the remainder waits in `self.wheel` for the next one.
+                    if dx != 0 || dy != 0 {
+                        self.events.push(WindowEvent::Wheel { dx, dy });
+                    }
                 }
             }
         }
     }
 }
 
-/// Round and clamp a `wl_pointer` axis delta (pixels) into the wire's
-/// `i16`. Saturates rather than wraps: a pathological scroll burst must
-/// not turn into a delta of the opposite sign.
-fn axis_delta(v: f64) -> i16 {
-    v.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16
+/// Pixels of continuous scrolling (a touchpad) that make one wheel notch.
+/// The libinput / mutter convention. A mouse wheel notch is about 10-15 px
+/// in `absolute`, so sending `absolute` as notches (as this did) turned one
+/// detent into 10-15 wheel clicks on the remote desktop.
+const PX_PER_NOTCH: f64 = 10.0;
+
+/// The most notches one event reports. The server clamps again
+/// (`MAX_WHEEL_NOTCHES_PER_EVENT` in ghostframe-lib), so this only keeps a
+/// pathological compositor event from becoming a wire message of 30 000.
+const MAX_NOTCHES_PER_EVENT: i32 = 16;
+
+/// What each scroll axis (0 horizontal, 1 vertical) has scrolled and not yet
+/// been sent as a whole notch.
+#[derive(Default, Debug)]
+struct WheelAccum {
+    /// High-resolution units, 120 to a notch.
+    v120: [i32; 2],
+    /// Pixels of continuous scrolling.
+    px: [f64; 2],
+}
+
+/// Whole wheel notches (the wire unit: +-1 per detent) for one axis event,
+/// keeping the remainder in `acc` for the next.
+///
+/// Prefers `value120` (a wheel's high-resolution count), then the deprecated
+/// `discrete` step count, then `absolute` pixels (a touchpad, which reports
+/// neither). A `stop` drops the remainder: the gesture is over, and a stale
+/// fraction must not tip the next one into a notch.
+fn notches(acc: &mut WheelAccum, axis: usize, s: &AxisScroll) -> i16 {
+    if s.stop {
+        acc.v120[axis] = 0;
+        acc.px[axis] = 0.0;
+    }
+    let n = if s.value120 != 0 {
+        acc.v120[axis] = acc.v120[axis].saturating_add(s.value120);
+        let n = acc.v120[axis] / 120;
+        acc.v120[axis] -= n * 120;
+        n
+    } else if s.discrete != 0 {
+        s.discrete
+    } else if s.absolute.is_finite() && s.absolute != 0.0 {
+        acc.px[axis] += s.absolute;
+        let n = (acc.px[axis] / PX_PER_NOTCH).trunc();
+        acc.px[axis] -= n * PX_PER_NOTCH;
+        // `trunc` of a finite value this large is exact enough; the clamp
+        // below bounds what leaves.
+        n.clamp(-1e6, 1e6) as i32
+    } else {
+        0
+    };
+    n.clamp(-MAX_NOTCHES_PER_EVENT, MAX_NOTCHES_PER_EVENT) as i16
 }
 
 impl DmabufHandler for AppData {
@@ -823,12 +878,74 @@ mod tests {
         assert_eq!(map_evdev_button(0xdead), None);
     }
 
+    fn scroll(absolute: f64, discrete: i32, value120: i32, stop: bool) -> AxisScroll {
+        AxisScroll {
+            absolute,
+            discrete,
+            value120,
+            relative_direction: None,
+            stop,
+        }
+    }
+
     #[test]
-    fn axis_delta_saturates_rather_than_wraps() {
-        assert_eq!(axis_delta(1_000_000.0), i16::MAX);
-        assert_eq!(axis_delta(-1_000_000.0), i16::MIN);
-        assert_eq!(axis_delta(3.4), 3);
-        assert_eq!(axis_delta(-3.6), -4);
+    fn notches_from_value120_keep_the_remainder() {
+        let mut acc = WheelAccum::default();
+        let s = scroll(0.0, 0, 40, false);
+        let got: Vec<i16> = (0..3).map(|_| notches(&mut acc, 1, &s)).collect();
+        assert_eq!(got, [0, 0, 1]);
+        // Opposite direction: the remainder is signed.
+        let s = scroll(0.0, 0, -240, false);
+        assert_eq!(notches(&mut acc, 1, &s), -2);
+    }
+
+    #[test]
+    fn pixel_scroll_becomes_notches() {
+        let mut acc = WheelAccum::default();
+        assert_eq!(notches(&mut acc, 1, &scroll(25.0, 0, 0, false)), 2);
+        assert_eq!(notches(&mut acc, 1, &scroll(5.0, 0, 0, false)), 1);
+        // A mouse detent worth ~15 px is one or two notches, not fifteen.
+        assert!(notches(&mut acc, 0, &scroll(15.0, 0, 0, false)).abs() <= 2);
+    }
+
+    #[test]
+    fn discrete_is_the_fallback_when_there_is_no_value120() {
+        let mut acc = WheelAccum::default();
+        assert_eq!(notches(&mut acc, 1, &scroll(15.0, 1, 0, false)), 1);
+        assert_eq!(notches(&mut acc, 1, &scroll(-30.0, -3, 0, false)), -3);
+    }
+
+    #[test]
+    fn stop_resets_the_remainder() {
+        let mut acc = WheelAccum::default();
+        assert_eq!(notches(&mut acc, 1, &scroll(8.0, 0, 0, false)), 0);
+        assert_eq!(notches(&mut acc, 1, &scroll(0.0, 0, 0, true)), 0);
+        // Without the reset this 8 px would have joined the 8 above.
+        assert_eq!(notches(&mut acc, 1, &scroll(8.0, 0, 0, false)), 0);
+        let mut acc = WheelAccum::default();
+        assert_eq!(notches(&mut acc, 1, &scroll(0.0, 0, 90, false)), 0);
+        assert_eq!(notches(&mut acc, 1, &scroll(0.0, 0, 0, true)), 0);
+        assert_eq!(notches(&mut acc, 1, &scroll(0.0, 0, 90, false)), 0);
+    }
+
+    #[test]
+    fn the_axes_do_not_share_a_remainder() {
+        let mut acc = WheelAccum::default();
+        assert_eq!(notches(&mut acc, 0, &scroll(6.0, 0, 0, false)), 0);
+        assert_eq!(notches(&mut acc, 1, &scroll(6.0, 0, 0, false)), 0);
+    }
+
+    #[test]
+    fn a_pathological_scroll_is_capped_and_keeps_its_sign() {
+        let mut acc = WheelAccum::default();
+        let up = notches(&mut acc, 1, &scroll(-1.0e9, 0, 0, false));
+        assert_eq!(up, -(MAX_NOTCHES_PER_EVENT as i16));
+        let down = notches(&mut acc, 1, &scroll(f64::INFINITY, 0, 0, false));
+        assert_eq!(down, 0, "a non-finite delta is ignored, not saturated");
+        let big = notches(&mut acc, 0, &scroll(0.0, i32::MAX, 0, false));
+        assert_eq!(big, MAX_NOTCHES_PER_EVENT as i16);
+        let big = notches(&mut acc, 0, &scroll(0.0, 0, i32::MAX, false));
+        assert_eq!(big, MAX_NOTCHES_PER_EVENT as i16);
     }
 
     #[test]
