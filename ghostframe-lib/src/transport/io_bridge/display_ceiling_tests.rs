@@ -83,7 +83,8 @@ async fn display_mode_requests_query_the_ceiling_once_per_apply() {
         "premise: the requests were stored, not dropped"
     );
 
-    bridge.on_timeout(DISPLAY_MODE_DEBOUNCE_US * 10);
+    // Any time past the deadline: the real clock stamped it at dispatch.
+    bridge.on_timeout(u64::MAX);
 
     assert_eq!(
         ctl.ceiling_calls.load(Ordering::SeqCst),

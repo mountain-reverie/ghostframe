@@ -726,12 +726,9 @@ struct WheelAccum {
 /// Prefers `value120` (a wheel's high-resolution count), then the deprecated
 /// `discrete` step count, then `absolute` pixels (a touchpad, which reports
 /// neither). A `stop` drops the remainder: the gesture is over, and a stale
-/// fraction must not tip the next one into a notch.
+/// fraction must not tip the next one into a notch. (A stop frame's own
+/// delta, if a compositor sends one, still counts.)
 fn notches(acc: &mut WheelAccum, axis: usize, s: &AxisScroll) -> i16 {
-    if s.stop {
-        acc.v120[axis] = 0;
-        acc.px[axis] = 0.0;
-    }
     let n = if s.value120 != 0 {
         acc.v120[axis] = acc.v120[axis].saturating_add(s.value120);
         let n = acc.v120[axis] / 120;
@@ -749,6 +746,10 @@ fn notches(acc: &mut WheelAccum, axis: usize, s: &AxisScroll) -> i16 {
     } else {
         0
     };
+    if s.stop {
+        acc.v120[axis] = 0;
+        acc.px[axis] = 0.0;
+    }
     n.clamp(-MAX_NOTCHES_PER_EVENT, MAX_NOTCHES_PER_EVENT) as i16
 }
 
@@ -926,6 +927,16 @@ mod tests {
         assert_eq!(notches(&mut acc, 1, &scroll(0.0, 0, 90, false)), 0);
         assert_eq!(notches(&mut acc, 1, &scroll(0.0, 0, 0, true)), 0);
         assert_eq!(notches(&mut acc, 1, &scroll(0.0, 0, 90, false)), 0);
+    }
+
+    #[test]
+    fn a_stop_frames_own_delta_still_counts_and_leaves_no_remainder() {
+        let mut acc = WheelAccum::default();
+        assert_eq!(notches(&mut acc, 1, &scroll(8.0, 0, 0, false)), 0);
+        // 8 + 8 = 16 px: one notch, and the 6 left over is dropped by stop.
+        assert_eq!(notches(&mut acc, 1, &scroll(8.0, 0, 0, true)), 1);
+        assert_eq!(notches(&mut acc, 1, &scroll(5.0, 0, 0, false)), 0);
+        assert_eq!(notches(&mut acc, 1, &scroll(5.0, 0, 0, false)), 1);
     }
 
     #[test]

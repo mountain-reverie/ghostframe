@@ -156,6 +156,7 @@ impl XTestInjector {
             root,
             keymap: Keymap::default(),
             pressed: HashMap::new(),
+            held_keycodes: [false; 256],
             counters: Arc::clone(&counters),
             #[cfg(test)]
             syncs: Vec::new(),
@@ -191,7 +192,7 @@ impl XTestInjector {
         let queued = self.counters.queued.fetch_add(1, Ordering::Relaxed);
         if is_move && queued >= MOVE_QUEUE_LIMIT {
             self.counters.queued.fetch_sub(1, Ordering::Relaxed);
-            self.counters.dropped_moves.fetch_add(1, Ordering::Relaxed);
+            self.note_dropped_move();
             return;
         }
         match tx.try_send(cmd) {
@@ -199,9 +200,7 @@ impl XTestInjector {
             Err(err) => {
                 self.counters.queued.fetch_sub(1, Ordering::Relaxed);
                 match err {
-                    TrySendError::Full(Cmd::Move(..)) => {
-                        self.counters.dropped_moves.fetch_add(1, Ordering::Relaxed);
-                    }
+                    TrySendError::Full(Cmd::Move(..)) => self.note_dropped_move(),
                     TrySendError::Full(cmd) => {
                         let n = self.counters.dropped_other.fetch_add(1, Ordering::Relaxed) + 1;
                         if should_log(n) {
@@ -225,6 +224,19 @@ impl XTestInjector {
                     }
                 }
             }
+        }
+    }
+
+    /// A pointer move the queue had no room for. The next move supersedes
+    /// it, so this is only worth a line (rate-limited) as the sign that the X
+    /// server has stopped reading.
+    fn note_dropped_move(&self) {
+        let n = self.counters.dropped_moves.fetch_add(1, Ordering::Relaxed) + 1;
+        if should_log(n) {
+            tracing::warn!(
+                total = n,
+                "xtest-inject queue backed up; pointer moves dropped"
+            );
         }
     }
 
@@ -375,6 +387,12 @@ struct Worker {
     /// switch between a key-down and its key-up must not send the release to
     /// a different keycode and leave the first one held.
     pressed: HashMap<u32, u8>,
+    /// Keycodes this worker has pressed and not released: what is really
+    /// down on the X server. `pressed` is keyed by keysym and can be stale
+    /// (a client's Shift+a goes down as `A` and comes up as `a`), so a repeat
+    /// of a key-down reuses a keycode from it only while this says the
+    /// keycode is still held.
+    held_keycodes: [bool; 256],
     counters: Arc<Counters>,
     /// Test only: `Cmd::Sync` replies, released once the batch is flushed and
     /// its events are read.
@@ -496,7 +514,14 @@ impl Worker {
                 // A release goes to the keycode the press used, whatever the
                 // keymap says now.
                 let keycode = if down {
-                    self.keymap.lookup(&self.conn, keysym)
+                    // An auto-repeat is another key-down for a key already
+                    // held: keep its keycode even if the layout switched
+                    // since, or the key-up would release only the new one.
+                    self.pressed
+                        .get(&keysym)
+                        .copied()
+                        .filter(|&kc| self.held_keycodes[usize::from(kc)])
+                        .or_else(|| self.keymap.lookup(&self.conn, keysym))
                 } else {
                     self.pressed
                         .get(&keysym)
@@ -520,9 +545,11 @@ impl Worker {
                 };
                 let event = if down {
                     self.pressed.insert(keysym, keycode);
+                    self.held_keycodes[usize::from(keycode)] = true;
                     KEY_PRESS_EVENT
                 } else {
                     self.pressed.remove(&keysym);
+                    self.held_keycodes[usize::from(keycode)] = false;
                     KEY_RELEASE_EVENT
                 };
                 self.fake(event, keycode, 0, 0)
@@ -659,10 +686,8 @@ mod tests {
             });
             done_rx
         };
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "a wall-clock bound on real threads: virtual time cannot see a thread blocked on a stopped process"
-        )]
+        // A wall-clock bound on real threads: virtual time cannot see a
+        // thread blocked on a stopped process.
         let returned = flood.recv_timeout(BOUND);
 
         // SAFETY: as above. Resume before asserting, so a failure does not
@@ -802,15 +827,56 @@ mod tests {
         bind(&obs, a, 0);
         bind(&obs, b, s);
 
-        // `bind` round-tripped, so the server has already sent MappingNotify
-        // to the injector. The worker reads it before the next batch, so the
-        // very next key follows the new mapping: no retry.
-        inj.key(s, true);
-        assert!(inj.sync(BOUND));
+        // `bind` round-tripped, but the server writes each client's pending
+        // events in its own flush pass, so the injector may not have the
+        // MappingNotify yet. Retry (releasing a stale press) until the new
+        // mapping is seen: a worker that never reads it never gets there.
+        for _ in 0..100 {
+            inj.key(s, true);
+            assert!(inj.sync(BOUND));
+            if key_down(&obs, b) {
+                break;
+            }
+            inj.key(s, false);
+            assert!(inj.sync(BOUND));
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(key_down(&obs, b), "S moved to keycode B");
         assert!(!key_down(&obs, a), "and A must not be pressed");
         inj.key(s, false);
         assert!(inj.sync(BOUND));
+        assert!(!key_down(&obs, b));
+    }
+
+    /// An auto-repeat is another key-down for a key already held. A layout
+    /// switch between the first and the repeat must not move the key to the
+    /// new keycode, or its key-up releases only that one and the first
+    /// stays held.
+    #[test]
+    fn a_repeated_key_down_after_a_layout_switch_keeps_the_pressed_keycode() {
+        let x = xvfb();
+        let (obs, _) = observer(&x);
+        let (a, b, s) = spare(&obs);
+        bind(&obs, a, s);
+
+        let inj = injector(&x);
+        inj.key(s, true);
+        assert!(inj.sync(BOUND));
+        assert!(key_down(&obs, a), "premise: S is held on keycode A");
+
+        bind(&obs, a, 0);
+        bind(&obs, b, s);
+        // Let the server deliver the MappingNotify, so the worker holds the
+        // new map when the repeat arrives (the mutation this guards needs it).
+        std::thread::sleep(Duration::from_millis(100));
+        inj.sync(BOUND);
+
+        inj.key(s, true);
+        assert!(inj.sync(BOUND));
+        assert!(!key_down(&obs, b), "the repeat stays on keycode A");
+        inj.key(s, false);
+        assert!(inj.sync(BOUND));
+        assert!(!key_down(&obs, a), "the key-up releases A");
         assert!(!key_down(&obs, b));
     }
 
