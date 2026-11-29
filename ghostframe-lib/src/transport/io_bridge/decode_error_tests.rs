@@ -8,6 +8,7 @@
 use super::*;
 use crate::tile::CodecState;
 use crate::transport::decode_error::{DecodeErrorMsg, ERR_INDEX_OOB, ERR_THIN_UNCACHED_PALETTE};
+use crate::transport::reliable_emitter::EmitKey;
 use tokio::net::UnixStream;
 
 const PALETTE: u8 = 5;
@@ -245,4 +246,194 @@ async fn a_deferred_error_replayed_into_a_smaller_grid_acts_on_nothing() {
         bridge.palette_table.delivered.contains(PALETTE),
         "the replay acted on no tile"
     );
+}
+
+// --- code 5 (ERR_INDEX_OOB): the client dropped the tile -------------------
+//
+// The client's prevalidation rejects a PalRle index at or past the palette
+// count. A correct server reaches it when the client's palette shadow is
+// stale, and the tile then keeps its old pixels. The server must rebundle
+// the palette AND send the tile again.
+
+fn index_oob(x: u8, y: u8) -> DecodeErrorMsg {
+    DecodeErrorMsg {
+        codec: 2,
+        tile_x: x,
+        tile_y: y,
+        error_code: ERR_INDEX_OOB,
+    }
+}
+
+/// A frame backend that never runs: it lets the bridge own a frame pipeline
+/// so the controls it queues for the worker can be read from
+/// `pending_controls`. Nothing here sends the worker a frame.
+struct IdleBackend;
+
+impl frame_backend::FrameBackend for IdleBackend {
+    fn apply(&mut self, _control: frame_backend::Control) {}
+    fn analyse(
+        &mut self,
+        _frame: &FrameSubmission,
+        _escalation: &[u32],
+        _want_diag: bool,
+    ) -> Result<frame_backend::Analysed, frame_backend::AnalyseError> {
+        unreachable!("no frame is sent")
+    }
+    fn finish_tile(
+        &mut self,
+        _frame: &FrameSubmission,
+        _req: &frame_backend::TileRequest<'_>,
+    ) -> frame_backend::TileOut {
+        unreachable!("no frame is sent")
+    }
+    fn finish_discard(&mut self) {}
+    fn forward_cdf53_tiles(&mut self, _tiles: &[&[u8]]) -> Result<Vec<i16>, String> {
+        unreachable!("no frame is sent")
+    }
+}
+
+/// A bridge with a 4x4 grid whose tile (1, 2) is a PalRle tile on `PALETTE`,
+/// with a pass for that tile (and one for tile (3, 3)) in the retransmit
+/// cache, a delivered palette, and a frame pipeline to queue controls on.
+fn oob_bridge() -> (IoBridge, UnixStream) {
+    let (mut bridge, peer) = bridge();
+    bridge.set_frame_backend(Box::new(IdleBackend));
+    bridge.metrics_tracker.resize(4, 4);
+    bridge.metrics_tracker.get_mut(1, 2).codec_state = CodecState::PalRle {
+        palette_id: PALETTE,
+    };
+    bridge.palette_table.delivered.insert(PALETTE);
+    let now = now_std();
+    for (seq, x, y) in [(1u32, 1u8, 2u8), (2, 3, 3)] {
+        bridge.reliable_emitter.submit_one(
+            EmitKey::new(seq, x, y, 0),
+            bytes::Bytes::from(vec![0u8; 20]),
+            now,
+            None,
+            now,
+        );
+    }
+    (bridge, peer)
+}
+
+/// Premises of `oob_bridge`, so the assertions below cannot pass on a bridge
+/// that never had anything to recover.
+fn assert_oob_premises(bridge: &IoBridge) {
+    assert!(bridge.palette_table.delivered.contains(PALETTE));
+    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
+    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(3, 3));
+    assert_eq!(bridge.classifier.repaint_grace_until_us(), None);
+    assert!(bridge.pending_controls.is_empty());
+}
+
+/// Code 5 on an in-grid PalRle tile rebundles its palette (as code 3 does)
+/// and re-encodes the tile the way a CONTENT_REJECTED tile is: its passes in
+/// flight are cancelled, the baseline is invalidated so the next frame sends
+/// it whole, and the repaint is not read as demand. Another tile is left
+/// alone.
+#[tokio::test]
+async fn index_oob_rebundles_the_palette_and_reencodes_the_tile() {
+    let (mut bridge, _peer) = oob_bridge();
+    assert_oob_premises(&bridge);
+
+    bridge.handle_decode_error(index_oob(1, 2));
+
+    assert!(
+        !bridge.palette_table.delivered.contains(PALETTE),
+        "the palette is bundled again with its next emission"
+    );
+    assert!(
+        !bridge.reliable_emitter.has_cache_entries_for_tile(1, 2),
+        "a pass for the dropped tile is not retransmitted after the fresh one"
+    );
+    assert!(
+        bridge.reliable_emitter.has_cache_entries_for_tile(3, 3),
+        "another tile's pass is untouched"
+    );
+    assert_eq!(
+        bridge.pending_controls,
+        vec![frame_backend::Control::InvalidateBaseline(1)],
+        "the next frame is a full repaint"
+    );
+    assert!(
+        bridge.classifier.repaint_grace_until_us().is_some(),
+        "the repaint is not demand"
+    );
+    assert_eq!(bridge.decode_errors_out_of_grid, 0);
+}
+
+/// Code 3 stays a rebundle only: no tile is cancelled, no repaint is queued.
+/// (The client did not drop a tile that has a fresh copy coming; it asked for
+/// the palette.)
+#[tokio::test]
+async fn thin_uncached_still_only_rebundles() {
+    let (mut bridge, _peer) = oob_bridge();
+    assert_oob_premises(&bridge);
+
+    bridge.handle_decode_error(thin_uncached(1, 2));
+
+    assert!(!bridge.palette_table.delivered.contains(PALETTE));
+    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
+    assert!(bridge.pending_controls.is_empty());
+    assert_eq!(bridge.classifier.repaint_grace_until_us(), None);
+}
+
+/// An out-of-grid code 5 is dropped like every other out-of-grid code: it
+/// acts on no tile, queues no repaint, and is counted.
+#[tokio::test]
+async fn an_out_of_grid_index_oob_acts_on_nothing() {
+    let (mut bridge, _peer) = oob_bridge();
+    assert_oob_premises(&bridge);
+
+    for (x, y) in [(4u8, 2u8), (1, 4), (255, 255), (17, 2)] {
+        bridge.handle_decode_error(index_oob(x, y));
+    }
+
+    assert_eq!(bridge.decode_errors_out_of_grid, 4);
+    assert!(bridge.palette_table.delivered.contains(PALETTE));
+    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
+    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(3, 3));
+    assert!(bridge.pending_controls.is_empty());
+    assert_eq!(bridge.classifier.repaint_grace_until_us(), None);
+}
+
+/// A code 5 for a tile whose frame is being finished waits for the commit,
+/// like code 3, and the replay does both halves of the recovery. The two
+/// codes for one tile are two entries: one does not swallow the other.
+#[tokio::test]
+async fn a_deferred_index_oob_replays_both_halves_after_the_commit() {
+    let (mut bridge, _peer) = oob_bridge();
+    bridge.in_flight = Some(finishing_tile(vec![(1, 2)]));
+    assert_oob_premises(&bridge);
+
+    for _ in 0..100 {
+        bridge.handle_decode_error(index_oob(1, 2));
+    }
+    bridge.handle_decode_error(thin_uncached(1, 2));
+    assert_eq!(
+        bridge.deferred_decode_errors.len(),
+        2,
+        "one entry per code, not one per message"
+    );
+    assert!(
+        bridge.palette_table.delivered.contains(PALETTE),
+        "nothing acts on tentative codec state"
+    );
+    assert!(bridge.pending_controls.is_empty());
+
+    bridge.in_flight = Some(frame::InFlight {
+        stage: frame::InFlightStage::FinishingDiscard,
+        ..finishing_tile(Vec::new())
+    });
+    bridge.on_frame_worker_message(FromWorker::Discarded { seq: 1 });
+
+    assert!(bridge.deferred_decode_errors.is_empty(), "the replay ran");
+    assert!(!bridge.palette_table.delivered.contains(PALETTE));
+    assert!(!bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
+    assert_eq!(
+        bridge.pending_controls,
+        vec![frame_backend::Control::InvalidateBaseline(1)],
+        "queued once, however many errors named the tile"
+    );
+    assert!(bridge.classifier.repaint_grace_until_us().is_some());
 }

@@ -2846,7 +2846,7 @@ async fn decode_error_3_triggers_force_rebundle() {
 async fn decode_error_other_codes_no_op_on_palette_table() {
     use crate::encoder::pal_rle::PaletteEntry;
     use crate::tile::CodecState;
-    use crate::transport::decode_error::{DecodeErrorMsg, ERR_INDEX_OOB};
+    use crate::transport::decode_error::{DecodeErrorMsg, ERR_RLE_OVERSHOOT};
 
     let mut bridge = make_bridge_for_test().await;
     let pal = PaletteEntry {
@@ -2862,14 +2862,15 @@ async fn decode_error_other_codes_no_op_on_palette_table() {
         codec: 2,
         tile_x: 3,
         tile_y: 4,
-        error_code: ERR_INDEX_OOB,
+        error_code: ERR_RLE_OVERSHOOT,
     };
     bridge.handle_decode_error(msg);
 
-    // Code 5 is log-only in M3.2b — delivered must remain set.
+    // Code 6 is log-only — delivered must remain set. (Code 5 recovers; see
+    // `decode_error_tests::index_oob_rebundles_the_palette_and_reencodes_the_tile`.)
     assert!(
         bridge.palette_table.delivered.contains(5),
-        "ERR_INDEX_OOB should not clear delivered bit (M3.2b leaves it as a future hook)"
+        "ERR_RLE_OVERSHOOT should not clear delivered bit (log-only)"
     );
 }
 

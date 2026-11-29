@@ -14,7 +14,7 @@
 //!   2 = count out of range (not 1..16) (CPU pre-validation)
 //!   3 = thin payload references uncached palette_id (CPU pre-validation)
 //!   4 = bundled payload truncated mid-palette (CPU pre-validation)
-//!   5 = palette index ≥ count (GPU shader)
+//!   5 = palette index ≥ count (CPU pre-validation; the GPU shader checks too)
 //!   6 = RLE expansion overshot 1024 pixels (GPU shader)
 //!   7 = RLE expansion undershot 1024 pixels (GPU shader)
 
