@@ -68,6 +68,7 @@ impl StreamParams {
     /// What the stream Mesa emits carries: the same except that its PPS has
     /// `deblocking_filter_control_present_flag = 0`. Use it to parse emitted
     /// access units.
+    #[cfg(test)]
     pub(crate) fn emitted() -> Self {
         Self {
             deblocking_control_present: false,
@@ -308,6 +309,7 @@ pub(crate) const NAL_SLICE: u8 = 1;
 pub(crate) const NAL_IDR: u8 = 5;
 
 /// Insert emulation-prevention bytes into an RBSP.
+#[cfg(any(test, feature = "browserless-harness"))]
 pub(crate) fn escape_rbsp(rbsp: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rbsp.len() + 4);
     let mut zeros = 0;
@@ -933,6 +935,7 @@ pub(crate) struct Effective {
 
 impl Effective {
     /// True when the slice really predicts from the picture `seq`.
+    #[cfg(test)]
     pub(crate) fn references(&self, seq: u32) -> bool {
         self.reference == Some(RefPic::Real(seq))
     }
@@ -993,6 +996,7 @@ impl DecoderModel {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn with_gap_mode(mut self, gap_mode: GapMode) -> Self {
         self.gap_mode = gap_mode;
         self
@@ -1004,6 +1008,7 @@ impl DecoderModel {
     }
 
     /// The picture resident in long-term slot `idx`.
+    #[cfg(test)]
     pub(crate) fn long_term(&self, idx: u32) -> Option<RefPic> {
         self.pics
             .iter()
@@ -1012,6 +1017,7 @@ impl DecoderModel {
     }
 
     /// Short-term pictures, newest first by the order they were added.
+    #[cfg(test)]
     pub(crate) fn short_term(&self) -> Vec<RefPic> {
         self.pics
             .iter()
@@ -1020,6 +1026,7 @@ impl DecoderModel {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn dpb_len(&self) -> usize {
         self.pics.len()
     }

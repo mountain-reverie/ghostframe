@@ -303,10 +303,6 @@ pub struct LedgerStats {
 
 #[derive(Debug, Clone)]
 struct Record {
-    /// When the ledger was told of it (enqueue). Identity and capacity order
-    /// only: loss is judged on departure (`departed`, `dep_idx`).
-    #[allow(dead_code)]
-    recorded_at: Instant,
     /// When it left quinn's FIFO. `None` until then.
     departed: Option<Instant>,
     /// The delivery-rate mark taken at departure (D1 PR-6b). Observability.
@@ -545,7 +541,10 @@ impl TransmissionLedger {
     /// Recording is identity only. The transmission is in no departure order until
     /// [`Self::mark_departed`]: a transmission still queued in the emitter or
     /// in quinn's FIFO has not been sent, so it cannot have been lost.
-    pub fn record(&mut self, wire_seq: u32, at: Instant, tx: Transmission) {
+    ///
+    /// `_at` (the enqueue time) is no longer stored: nothing read it. It stays
+    /// in the signature until the io_bridge callers can drop it.
+    pub fn record(&mut self, wire_seq: u32, _at: Instant, tx: Transmission) {
         if self
             .newest_recorded
             .is_none_or(|n| (wire_seq.wrapping_sub(n) as i32) > 0)
@@ -553,7 +552,6 @@ impl TransmissionLedger {
             self.newest_recorded = Some(wire_seq);
         }
         let rec = Record {
-            recorded_at: at,
             departed: None,
             rate: None,
             tx: Transmission {

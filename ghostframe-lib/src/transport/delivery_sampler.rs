@@ -136,10 +136,6 @@ pub struct DeliverySampler {
     /// [`Self::end_ack`].
     pending: Vec<SentPacket>,
     pacer_flags: Vec<(u64, bool)>,
-    /// Departure time of the most recent send. Read only by the mutation
-    /// that reproduces quinn BBR's sampling (see the unit tests).
-    #[allow(dead_code)]
-    last_sent_at: Option<Instant>,
     max: WindowedMax,
     max_unpaced: WindowedMax,
     /// The `pacer_limited` of the newest transmission folded in this batch.
@@ -153,7 +149,6 @@ impl DeliverySampler {
             est: DeliveryRateEstimator::new(now),
             pending: Vec::new(),
             pacer_flags: Vec::new(),
-            last_sent_at: None,
             max: WindowedMax::default(),
             max_unpaced: WindowedMax::default(),
             batch_pacer_limited: false,
@@ -189,7 +184,6 @@ impl DeliverySampler {
             rate_sample_state: RateSamplePacketState::default(),
         };
         self.est.on_packet_sent(&mut p, bytes_in_flight, 0);
-        self.last_sent_at = Some(at);
         self.stats.marked += 1;
         self.stats.app_limited_marks += u64::from(p.rate_sample_state.is_app_limited);
         RateMark {

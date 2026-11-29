@@ -11,7 +11,7 @@
 //! long-term index and the marked frame with a seed), so no property here may
 //! depend on where the library puts a mark.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use ghostframe_client_core::{H264Gate, Verdict};
@@ -20,7 +20,7 @@ use proptest::prelude::*;
 
 use super::backend::BackendFeedback;
 use super::openh264_sim::{
-    fn_before, MarkShape, Openh264Sim, SimFrame, SimKind, SimPolicy, SimStats, MARK_PERIOD,
+    fn_before, MarkShape, Openh264Sim, SimFrame, SimPolicy, SimStats, MARK_PERIOD,
 };
 use super::refs::*;
 use super::syntax::{DecoderModel, StreamParams};
@@ -143,7 +143,6 @@ pub(super) struct Run {
     client: DecoderModel,
     gate: H264Gate,
     queue: Vec<(usize, Ev)>,
-    base: Instant,
 }
 
 /// Mutations of the manager's behaviour are made in the manager under test;
@@ -167,7 +166,6 @@ pub(super) fn run_with(sc: Script, engine: Box<dyn LoopEngine>) -> Run {
         client: DecoderModel::new(super::openh264_sim::sim_params()),
         gate: H264Gate::new(),
         queue: Vec::new(),
-        base,
     };
     let mut seq = 100u32;
     // (idr_pic_id, marked_fn) of the marks fed back, and the carriers' frames
@@ -396,37 +394,8 @@ impl Run {
         ));
     }
 
-    /// Longest run of consecutive frames (in the order made) the client did
-    /// not feed, and the step it ended at.
-    pub(super) fn longest_unfed_run(&self) -> usize {
-        let mut best = 0;
-        let mut cur = 0;
-        for l in &self.log {
-            if l.fed == Some(false) || l.lost {
-                cur += 1;
-                best = best.max(cur);
-            } else if l.fed == Some(true) {
-                cur = 0;
-            }
-        }
-        best
-    }
-
     pub(super) fn idr_headers(&self) -> usize {
         self.log.iter().filter(|l| l.sim.header.idr).count()
-    }
-
-    pub(super) fn kinds(&self) -> BTreeMap<&'static str, usize> {
-        let mut m = BTreeMap::new();
-        for l in &self.log {
-            let k = match l.sim.kind {
-                SimKind::Idr => "idr",
-                SimKind::Chain => "chain",
-                SimKind::FromLt => "from_lt",
-            };
-            *m.entry(k).or_insert(0) += 1;
-        }
-        m
     }
 }
 

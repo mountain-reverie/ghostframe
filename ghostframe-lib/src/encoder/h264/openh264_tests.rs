@@ -718,10 +718,6 @@ fn openh264_recovery_request_rules() {
 }
 
 /// Test 4: rate changes, the probe-raise pattern, and a heavy scene.
-fn bytes_of(rig: &Rig, range: std::ops::Range<usize>) -> usize {
-    rig.aus[range].iter().map(|a| a.payload.len()).sum()
-}
-
 #[test]
 fn openh264_set_rate_takes_effect_without_an_idr() {
     let (w, h) = (1280, 720);

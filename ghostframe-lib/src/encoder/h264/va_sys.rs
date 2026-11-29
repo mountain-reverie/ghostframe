@@ -133,7 +133,6 @@ pub(crate) mod seq_bits {
     pub(crate) const FRAME_MBS_ONLY: u32 = 2;
     pub(crate) const DIRECT_8X8_INFERENCE: u32 = 5;
     pub(crate) const LOG2_MAX_FRAME_NUM_MINUS4: u32 = 6;
-    pub(crate) const POC_TYPE: u32 = 10;
     pub(crate) const LOG2_MAX_POC_LSB_MINUS4: u32 = 12;
 }
 
