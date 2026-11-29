@@ -330,7 +330,7 @@ plan, section 3.
 | NC-8 | Low | B/C | `fix/native-thread-supervision`, `chore/client-hygiene` (D9) | in-review: `WakeFd`, `RenderThreadArgs` pr #353; rest open |
 | NC-9 | — | — | shared via `ghostframe-render` | stale |
 | NC-10 | Med | C | `fix/cli-state-dir` (D1 approved) | open |
-| EC-1 | High | B | `ec/test-feature-isolation` | open |
+| EC-1 | High | B | `ec/test-feature-isolation` | pr #356 |
 | EC-2 | Med | B | `ec/crypto-single-provider` | open |
 | EC-3 | Med | B | `ec/cargo-deny` (D3) | open |
 | EC-4 | Med | C/D | `ec/lints-table`, `ec/lints-<crate>`, `ec/edition-2024-<crate>` | open |
