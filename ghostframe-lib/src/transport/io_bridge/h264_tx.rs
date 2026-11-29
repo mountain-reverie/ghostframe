@@ -26,6 +26,7 @@ use crate::encoder::h264::tracker::{FragAck, TRACKER_RING};
 use crate::transport::fec_tx::block_table::{LostCause, VerdictAction};
 use crate::transport::reliable_emitter::Content;
 use crate::transport::transmission_ledger::Transmission;
+use ghostframe_protocol::seq;
 
 /// Floor of the in-flight bound for `h264_stalled` (a): unresolved frames
 /// beyond `max(this, ceil(2 * srtt / frame interval) + 8)` mean the path has
@@ -310,12 +311,20 @@ impl FrameTracker {
     /// The frames the stall flag counts as in flight: sent, not fully
     /// acknowledged, not judged lost, at or after `floor` (older ones are
     /// superseded by an IDR or abandoned with H.264 mode). A scan of the ring,
-    /// once per frame decision, not per datagram.
-    pub(super) fn unresolved(&self, floor: u32) -> u32 {
+    /// once per frame decision, not per datagram. `floor` is a 31-bit serial
+    /// number (`None`: every frame counts), so it is only ever ordered with
+    /// [`seq::is_newer`]; the process-wide counter can be anywhere in the
+    /// space when a session starts.
+    pub(super) fn unresolved(&self, floor: Option<u32>) -> u32 {
         self.ring
             .iter()
             .flatten()
-            .filter(|f| f.frame_seq >= floor && !f.suspect && !f.resolved && !f.complete())
+            .filter(|f| {
+                floor.is_none_or(|fl| !seq::is_newer(fl, f.frame_seq))
+                    && !f.suspect
+                    && !f.resolved
+                    && !f.complete()
+            })
             .count() as u32
     }
 
@@ -372,7 +381,8 @@ pub(super) struct H264Tx {
     pub(super) stats: H264Stats,
     /// Frames older than this are not in flight as far as the stall flag is
     /// concerned (set when the session leaves H.264 mode).
-    pub(super) ignore_before: u32,
+    /// `None` until the session leaves H.264 mode. A 31-bit serial number.
+    pub(super) ignore_before: Option<u32>,
     /// When an H.264 fragment was last acknowledged.
     pub(super) last_ack_progress: Option<std::time::Instant>,
     /// When the last [`STALL_RESET_COUNT`] client reset requests were
@@ -450,13 +460,23 @@ pub(super) struct H264Tx {
 }
 
 impl H264Tx {
+    /// The oldest frame the stall flag counts as in flight: the newer of the
+    /// newest IDR sent and the point H.264 mode was left, in 31-bit serial
+    /// order. `None` while neither is set (every frame counts).
+    pub(super) fn in_flight_floor(&self) -> Option<u32> {
+        match (self.ignore_before, self.last_idr_seq) {
+            (Some(a), Some(b)) => Some(seq::newer_of(a, b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Forget the session's state (tracker, stall bookkeeping, rate policy).
     /// Quinn reuses connection handles and the next session starts with an
     /// IDR, so none of this may carry over.
     pub(super) fn reset_session(&mut self) {
         self.tracker.clear();
         self.last_idr_seq = None;
-        self.ignore_before = 0;
+        self.ignore_before = None;
         self.last_ack_progress = None;
         self.honoured_resets.clear();
         self.reset_storm_until = None;
@@ -739,11 +759,7 @@ impl IoBridge {
     /// requests within [`STALL_RESET_WINDOW`] (see
     /// [`Self::note_h264_reset_honoured`]).
     pub(super) fn update_h264_stall(&mut self, now: std::time::Instant) -> bool {
-        let floor = self
-            .h264
-            .ignore_before
-            .max(self.h264.last_idr_seq.unwrap_or(0));
-        let in_flight = self.h264.tracker.unresolved(floor);
+        let in_flight = self.h264.tracker.unresolved(self.h264.in_flight_floor());
         let bound = stall_inflight_bound(self.adaptation_context.smoothed_rtt_us);
         let over_bound = in_flight > bound;
         // Frames were sent since the client last decoded one, and it has not
@@ -820,7 +836,11 @@ impl IoBridge {
     /// and bytes-in-flight, and the client is no longer decoding them), and
     /// any P hold ends. Retransmissions already with quinn are left alone.
     pub(super) fn abandon_h264_inflight(&mut self, frame_seq: u32, now: std::time::Instant) {
-        self.h264.ignore_before = self.h264.ignore_before.max(frame_seq);
+        self.h264.ignore_before = Some(
+            self.h264
+                .ignore_before
+                .map_or(frame_seq, |b| seq::newer_of(b, frame_seq)),
+        );
         self.supersede_h264_before(frame_seq, now);
         // An IDR that was still being delivered is gone with the purge: the
         // manager sends it again at the return, not after its timeout.

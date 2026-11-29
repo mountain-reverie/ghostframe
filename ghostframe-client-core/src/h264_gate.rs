@@ -49,6 +49,7 @@ use ghostframe_protocol::protocol::{
     FrameAck, FrameHeader, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
     FRAME_FLAG_TARGET_IS_LT, REF_FRAME_NONE,
 };
+use ghostframe_protocol::seq;
 
 /// Reset requests of one reason are at least this far apart: the server honours
 /// one per 2 s, so a retry sent exactly one window later could land inside it.
@@ -79,9 +80,9 @@ const GOOD_CAP: usize = 128;
 const LT_SLOTS: usize = 2;
 
 /// Wrap-safe "is `a` newer than `b`" on the 31-bit `frame_seq`.
+#[inline]
 pub fn seq_after(a: u32, b: u32) -> bool {
-    let forward = a.wrapping_sub(b) & 0x7FFF_FFFF;
-    forward != 0 && forward < (1 << 30)
+    seq::is_newer(a, b)
 }
 
 /// What the gate decided about one completed access unit.
@@ -391,8 +392,6 @@ pub struct FrameAckWindow {
     last_sent_us: Option<u64>,
 }
 
-const SEQ_MASK: u32 = 0x7FFF_FFFF;
-
 impl FrameAckWindow {
     pub fn new() -> Self {
         Self::default()
@@ -409,7 +408,7 @@ impl FrameAckWindow {
                 self.set(0, decoded);
             }
             Some(newest) => {
-                let forward = seq.wrapping_sub(newest) & SEQ_MASK;
+                let forward = seq::forward(seq, newest);
                 if forward == 0 {
                     self.set(0, decoded);
                 } else if forward < (1 << 30) {
@@ -424,7 +423,7 @@ impl FrameAckWindow {
                     self.newest = Some(seq);
                     self.set(0, decoded);
                 } else {
-                    let back = newest.wrapping_sub(seq) & SEQ_MASK;
+                    let back = seq::forward(newest, seq);
                     if back >= 64 {
                         return; // fell off the window; nothing to report
                     }

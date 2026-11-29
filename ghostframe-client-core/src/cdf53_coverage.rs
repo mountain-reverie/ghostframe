@@ -4,6 +4,7 @@
 //! Per-(tile, generation) CDF53 pass-coverage bookkeeping. Holds the
 //! client's view of which passes have been successfully received and
 //! which have been NACKed.
+use ghostframe_protocol::seq::{self, forward, FRAME_SEQ_MASK};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CoverageEntry {
@@ -106,14 +107,11 @@ pub fn generation_is_newer(candidate: u8, current: u8) -> bool {
     forward != 0 && forward < 8
 }
 
-/// `frame_seq` is 31 bits on the wire (bit 31 is `TILE_DATAGRAM_FLAG`).
-const FRAME_SEQ_MASK: u32 = 0x7FFF_FFFF;
-
 /// Is label `a` strictly newer than label `b`? RFC 1982 serial arithmetic on
 /// the 31-bit `frame_seq`, so a wrap is safe.
+#[inline]
 pub fn frame_seq_is_newer(a: u32, b: u32) -> bool {
-    let forward = a.wrapping_sub(b) & FRAME_SEQ_MASK;
-    forward != 0 && forward < (1 << 30)
+    seq::is_newer(a, b)
 }
 
 /// How an arrival relates to the generation a tile currently holds.
@@ -148,10 +146,6 @@ pub const LABEL_WINDOW: u32 = 1 << 12;
 /// inversion (provided some datagram is received in the interval, which a
 /// live session does), and no live session's current content is that old.
 pub const LABEL_EXPIRY: u32 = 1 << 29;
-
-fn forward(a: u32, b: u32) -> u32 {
-    (a & FRAME_SEQ_MASK).wrapping_sub(b & FRAME_SEQ_MASK) & FRAME_SEQ_MASK
-}
 
 /// Is `label` implausibly far ahead of `newest_received`, the newest label
 /// seen on a datagram that came off the wire?

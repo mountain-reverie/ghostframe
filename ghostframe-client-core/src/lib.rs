@@ -225,7 +225,11 @@ pub struct ClientCore {
     pub(crate) latest_frame_seq: u32,
     /// H.264 frame-level reassembly state (keyed by `frame_seq`).
     pub(crate) frame_assemblies: HashMap<u32, FrameAssembly>,
-    pub(crate) latest_full_frame_seq: u32,
+    /// Newest H.264 `frame_seq` accepted into assembly; `None` until the first
+    /// one. The server's counter is process-wide, so the first number of a
+    /// session can be anywhere in the 31-bit space and must not be measured
+    /// against a 0 (see `ghostframe_protocol::seq`).
+    pub(crate) latest_full_frame_seq: Option<u32>,
     /// Decides which completed access units reach the decoder (design 7.1).
     pub(crate) h264_gate: H264Gate,
     /// Outcome of the newest handled H.264 frames, reported in frame acks.
@@ -285,7 +289,7 @@ impl ClientCore {
             newest_received_label: None,
             latest_frame_seq: 0,
             frame_assemblies: HashMap::new(),
-            latest_full_frame_seq: 0,
+            latest_full_frame_seq: None,
             h264_gate: H264Gate::new(),
             frame_acks: h264_gate::FrameAckWindow::new(),
             send_frame_acks: config.h264_acked_ref,
@@ -387,7 +391,7 @@ impl ClientCore {
         let before_boundary = self.decoder_broken
             || self
                 .decoder_epoch_start
-                .is_some_and(|e| h264_gate::seq_after(e, frame_seq));
+                .is_some_and(|e| ghostframe_protocol::seq::is_newer(e, frame_seq));
         match outcome {
             H264Outcome::Decoded if !before_boundary => {
                 self.h264_not_output_streak = 0;

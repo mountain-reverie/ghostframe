@@ -767,7 +767,7 @@ impl ReliableTileEmitter {
     /// be neither acknowledged nor lost).
     pub fn supersede_h264_before(&mut self, frame_seq: u32) -> Vec<u32> {
         self.stats.h264_cache_dropped += self.h264.drop_before(frame_seq) as u64;
-        self.purge_queued_h264(|f| f < frame_seq)
+        self.purge_queued_h264(|f| ghostframe_protocol::seq::is_newer(frame_seq, f))
     }
 
     /// Remove the queued frame datagrams (fragments and resends) of

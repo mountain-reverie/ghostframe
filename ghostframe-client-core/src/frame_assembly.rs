@@ -7,12 +7,14 @@
 //! per `frame_seq`). Uses `FrameHeader` (22 bytes, v2) instead of `TileHeader`.
 //!
 //! Safety: nothing here may panic on malformed/truncated/hostile input;
-//! all arithmetic on sequence numbers saturates; the assembly map is
+//! every ordering of sequence numbers is 31-bit serial arithmetic
+//! (`ghostframe_protocol::seq`), never a plain `<`; the assembly map is
 //! bounded by the same `latest - 2` eviction window used by the tile
 //! pipeline, so it cannot grow unboundedly under a flood of distinct
 //! `frame_seq` values.
 
 use ghostframe_protocol::protocol::{decode_frame_datagram, FrameHeader, FRAME_FLAG_PAD};
+use ghostframe_protocol::seq;
 
 use crate::event::Event;
 use crate::h264_gate::{RefuseCause, Verdict};
@@ -77,19 +79,24 @@ impl ClientCore {
             && self
                 .h264_gate
                 .last_fed()
-                .is_some_and(|last| fh.frame_seq <= last)
+                .is_some_and(|last| !seq::is_newer(fh.frame_seq, last))
         {
             return;
         }
         // Drop datagrams for frames older than the eviction window, except the
         // fragments of an IDR that may still complete (see `IDR_EXEMPT_US`).
-        if fh.frame_seq < self.latest_full_frame_seq.saturating_sub(2)
+        if self
+            .latest_full_frame_seq
+            .is_some_and(|latest| seq::older_than_window(fh.frame_seq, latest, 2))
             && !self.idr_fragment_is_exempt(&fh, now_us)
         {
             return;
         }
-        if fh.frame_seq > self.latest_full_frame_seq {
-            self.latest_full_frame_seq = fh.frame_seq;
+        if self
+            .latest_full_frame_seq
+            .is_none_or(|latest| seq::is_newer(fh.frame_seq, latest))
+        {
+            self.latest_full_frame_seq = Some(fh.frame_seq);
         }
 
         self.evict_stale_frame_assemblies(now_us);
@@ -145,7 +152,7 @@ impl ClientCore {
             .iter()
             .filter(|(_, a)| a.header.is_keyframe())
             .map(|(&s, _)| s)
-            .max()
+            .max_by(|a, b| seq::cmp(*a, *b))
     }
 
     /// Evict in-progress assemblies older than `latest - 2`, except the newest
@@ -154,14 +161,15 @@ impl ClientCore {
     /// fragments with fresh frame numbers (each claiming 16 K fragments) hold
     /// memory for the exemption's length.
     fn evict_stale_frame_assemblies(&mut self, now_us: u64) {
-        let threshold = self.latest_full_frame_seq.saturating_sub(2);
+        let latest = self.latest_full_frame_seq;
         let keep = self.newest_idr_assembly().filter(|seq| {
             self.frame_assemblies
                 .get(seq)
                 .is_some_and(|a| now_us.saturating_sub(a.created_us) < IDR_EXEMPT_US)
         });
-        self.frame_assemblies
-            .retain(|&seq, _| seq >= threshold || Some(seq) == keep);
+        self.frame_assemblies.retain(|&s, _| {
+            !latest.is_some_and(|l| seq::older_than_window(s, l, 2)) || Some(s) == keep
+        });
     }
 
     /// Whether a fragment older than the window may still be taken: it belongs
@@ -178,7 +186,7 @@ impl ClientCore {
             }
             None => self
                 .newest_idr_assembly()
-                .is_none_or(|newest| fh.frame_seq > newest),
+                .is_none_or(|newest| seq::is_newer(fh.frame_seq, newest)),
         }
     }
 
