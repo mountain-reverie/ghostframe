@@ -21,13 +21,14 @@
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ghostframe_client_net::{ClientNet, ClientNetEvent};
 use ghostframe_tsnet::MAX_FRAME_LEN;
 
+use crate::backlog::{CountedTx, BACKLOG_CEILING_BYTES};
 use crate::event::ClientEvent;
 use crate::supervise::{Role, SessionCtl, ThreadFailure};
 
@@ -326,7 +327,7 @@ pub(crate) struct NetThreadArgs {
     pub cmd_rx: Receiver<NetCommand>,
     /// Core events, tiles still undecoded, for the decode thread (see
     /// `decode_thread`).
-    pub decode_tx: Sender<ghostframe_client_core::Event>,
+    pub decode_tx: CountedTx<ghostframe_client_core::Event>,
     pub base: Instant,
     /// The single peer address quinn-proto was told about in
     /// `ClientNet::connect`. Every inbound datagram is attributed to this,
@@ -352,7 +353,7 @@ pub(crate) struct NetThreadArgs {
 /// Extracted from the thread loop so it can be tested without a network.
 pub(crate) fn route_net_events(
     events: impl IntoIterator<Item = ClientNetEvent>,
-    decode_tx: &Sender<ghostframe_client_core::Event>,
+    decode_tx: &CountedTx<ghostframe_client_core::Event>,
     ctl: &SessionCtl,
 ) -> ControlFlow<ThreadFailure> {
     for ev in events {
@@ -373,6 +374,18 @@ pub(crate) fn route_net_events(
                 }
                 if decode_tx.send(core_ev).is_err() {
                     return ControlFlow::Break(ThreadFailure::DecodeGone);
+                }
+                // Tiles queued here were acknowledged on receipt and cannot be
+                // dropped, so a decode thread that falls this far behind is
+                // ended loudly instead of growing until the OOM killer picks.
+                let queued = decode_tx.backlog().bytes();
+                if queued > BACKLOG_CEILING_BYTES {
+                    return ControlFlow::Break(ThreadFailure::Net(format!(
+                        "decode backlog exceeded {} MiB ({} MiB queued): the client cannot \
+                         decode as fast as the server sends",
+                        BACKLOG_CEILING_BYTES >> 20,
+                        queued >> 20,
+                    )));
                 }
             }
         }
@@ -416,7 +429,7 @@ struct Loop<'a> {
     udp_raw: RawFd,
     ctl: &'a SessionCtl,
     cmd_rx: &'a Receiver<NetCommand>,
-    decode_tx: &'a Sender<ghostframe_client_core::Event>,
+    decode_tx: &'a CountedTx<ghostframe_client_core::Event>,
     base: Instant,
     peer_addr: SocketAddr,
     frame_buf: &'a mut Vec<u8>,
@@ -964,7 +977,7 @@ mod tests {
     #[test]
     fn closed_decode_channel_is_fatal() {
         let (queue, ctl) = session();
-        let (decode_tx, decode_rx) = std::sync::mpsc::channel();
+        let (decode_tx, decode_rx) = crate::backlog::counted();
         drop(decode_rx);
         let flow = route_net_events([dims(640)], &decode_tx, &ctl);
         assert!(
@@ -981,10 +994,43 @@ mod tests {
         );
     }
 
+    fn a_tile(len: usize) -> ClientNetEvent {
+        ClientNetEvent::Core(Event::TileReady {
+            frame_seq: 0,
+            tile_x: 0,
+            tile_y: 0,
+            rgba: vec![0; len],
+        })
+    }
+
+    /// Tiles queued for decode were acknowledged on receipt and cannot be
+    /// dropped, so a backlog past the ceiling ends the net thread with a
+    /// message that says so, instead of growing until the process is killed.
+    #[test]
+    fn backlog_ceiling_is_fatal() {
+        let (_queue, ctl) = session();
+        let (decode_tx, _decode_rx) = crate::backlog::counted();
+
+        // Premise: a backlog just under the ceiling is not fatal.
+        decode_tx.backlog().sent(BACKLOG_CEILING_BYTES - 100);
+        assert!(matches!(
+            route_net_events([a_tile(64)], &decode_tx, &ctl),
+            ControlFlow::Continue(())
+        ));
+
+        // The tile that tips it over is.
+        match route_net_events([a_tile(64), a_tile(64)], &decode_tx, &ctl) {
+            ControlFlow::Break(ThreadFailure::Net(why)) => {
+                assert!(why.contains("decode backlog exceeded"), "{why}");
+            }
+            other => panic!("expected the backlog to be fatal, got {other:?}"),
+        }
+    }
+
     #[test]
     fn a_live_decode_channel_receives_every_core_event_in_order() {
         let (_queue, ctl) = session();
-        let (decode_tx, decode_rx) = std::sync::mpsc::channel();
+        let (decode_tx, decode_rx) = crate::backlog::counted();
         let flow = route_net_events([dims(1), dims(2), dims(3)], &decode_tx, &ctl);
         assert!(matches!(flow, ControlFlow::Continue(())));
         let got: Vec<u32> = decode_rx
@@ -1002,7 +1048,7 @@ mod tests {
     #[test]
     fn eviction_then_connection_lost_is_one_disconnect() {
         let (queue, ctl) = session();
-        let (decode_tx, _decode_rx) = std::sync::mpsc::channel();
+        let (decode_tx, _decode_rx) = crate::backlog::counted();
         let events = [
             ClientNetEvent::Core(Event::Evicted {
                 reason: EvictionReason::DisplacedByNewSession,
@@ -1045,7 +1091,7 @@ mod tests {
         let (mut client_net, base) = connecting_client();
         // Only what the thread itself sends is of interest.
         while client_net.poll_transmit().is_some() {}
-        let (decode_tx, decode_rx) = std::sync::mpsc::channel();
+        let (decode_tx, decode_rx) = crate::backlog::counted();
         // Keep the decode side alive for the whole test.
         std::mem::forget(decode_rx);
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();

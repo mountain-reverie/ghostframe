@@ -22,7 +22,7 @@
 //! as they arrive, but the expensive half runs at most once per display
 //! interval, and the loop wakes at the deadline on its own.
 
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use ghostframe_client_core::Event as CoreEvent;
@@ -31,6 +31,7 @@ use ghostframe_client_gpu::ring::PublishedFrame;
 use ghostframe_client_gpu::upload_pool::{SlotAllocator, SlotRef, UploadPool};
 use ghostframe_client_gpu::wgpu_ctx::WgpuContext;
 
+use crate::backlog::{CountedRx, CountedTx};
 use crate::event::{ClientEvent, EventQueue};
 use crate::frame_clock::{FrameClock, Pace};
 use crate::supervise::ThreadFailure;
@@ -142,7 +143,7 @@ struct CoreEventEnv<'a> {
     host_visible: bool,
     preferred_modifiers: &'a [u64],
     open_h264_eagerly: bool,
-    self_tx: &'a Sender<RenderMsg>,
+    self_tx: &'a CountedTx<RenderMsg>,
     pool: Option<&'a UploadPool>,
 }
 
@@ -630,7 +631,7 @@ impl Drop for ClearPublishedOnExit {
 pub(crate) struct RenderThreadArgs {
     /// Carries the GPU construction result back to `Client::connect`.
     pub ready: std::sync::mpsc::Sender<Result<GpuReady, crate::ClientError>>,
-    pub rx: Receiver<RenderMsg>,
+    pub rx: CountedRx<RenderMsg>,
     pub queue: Arc<EventQueue>,
     pub published: Arc<Mutex<Option<PublishedFrame>>>,
     /// `0` means "the embedder didn't specify a count".
@@ -640,7 +641,7 @@ pub(crate) struct RenderThreadArgs {
     pub open_h264_eagerly: bool,
     pub result_sink: ResultSink,
     /// A `Sender` into `rx`, for the H.264 decoder's notify.
-    pub self_tx: Sender<RenderMsg>,
+    pub self_tx: CountedTx<RenderMsg>,
     pub frame_interval: std::time::Duration,
 }
 
@@ -1038,6 +1039,17 @@ fn run_with_context(
                 uncaptured_reported = health.uncaptured_count();
                 queue.push(ClientEvent::Error { message });
             }
+            // What waited on the decode thread's channel this second.
+            let queued = rx.backlog().take_reading();
+            if queued.peak_events > 0 {
+                tracing::debug!(
+                    depth = queued.events,
+                    depth_max = queued.peak_events,
+                    bytes = queued.bytes,
+                    bytes_max = queued.peak_bytes,
+                    "render thread: input queue"
+                );
+            }
             tally.flush_log();
             last_summary = now;
         }
@@ -1158,7 +1170,7 @@ mod tests {
     #[test]
     fn overwriting_an_unacquired_frame_releases_its_buffer() {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = crate::backlog::counted();
         let queue = Arc::new(EventQueue::new().expect("event queue"));
         let published = Arc::new(Mutex::new(None));
         let handle = {
@@ -1234,7 +1246,7 @@ mod tests {
     fn spawn_render_thread(
         buffers: u32,
     ) -> Option<(
-        Sender<RenderMsg>,
+        CountedTx<RenderMsg>,
         Arc<EventQueue>,
         Arc<Mutex<Option<PublishedFrame>>>,
         std::thread::JoinHandle<()>,
@@ -1249,13 +1261,13 @@ mod tests {
         buffers: u32,
         interval: Duration,
     ) -> Option<(
-        Sender<RenderMsg>,
+        CountedTx<RenderMsg>,
         Arc<EventQueue>,
         Arc<Mutex<Option<PublishedFrame>>>,
         std::thread::JoinHandle<()>,
     )> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = crate::backlog::counted();
         let queue = Arc::new(EventQueue::new().expect("event queue"));
         let published = Arc::new(Mutex::new(None));
         let handle = {
@@ -1358,7 +1370,7 @@ mod tests {
     /// Count `FrameReady`s arriving within `window`, releasing each so the ring
     /// never starves, and acquiring it so the host is never "behind".
     fn count_frames(
-        tx: &Sender<RenderMsg>,
+        tx: &CountedTx<RenderMsg>,
         queue: &EventQueue,
         published: &Mutex<Option<PublishedFrame>>,
         window: Duration,
@@ -1547,7 +1559,7 @@ mod tests {
         messages: Vec<RenderMsg>,
     ) -> Option<(Result<(), ThreadFailure>, Arc<EventQueue>)> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = crate::backlog::counted();
         let queue = Arc::new(EventQueue::new().expect("event queue"));
         let published = Arc::new(Mutex::new(None));
         let handle = {
@@ -1646,7 +1658,7 @@ mod tests {
         let (pool, _alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
         let queue = EventQueue::new().expect("event queue");
         let published = Mutex::new(None);
-        let (self_tx, _self_rx) = std::sync::mpsc::channel();
+        let (self_tx, _self_rx) = crate::backlog::counted();
         let env = CoreEventEnv {
             ctx: &ctx,
             queue: &queue,

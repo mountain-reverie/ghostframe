@@ -1973,6 +1973,7 @@ dependencies = [
  "ghostframe-protocol",
  "ghostframe-tsnet",
  "libc",
+ "proptest",
  "thiserror 2.0.18",
  "tracing",
 ]

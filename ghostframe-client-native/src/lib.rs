@@ -17,6 +17,7 @@
 //!   library threads, in pipeline order. See their module docs for why the
 //!   split is deliberate, not incidental.
 
+mod backlog;
 pub mod bootstrap;
 mod decode_thread;
 pub mod event;
@@ -179,7 +180,7 @@ pub struct Client {
     /// [`supervise`]): `None` when not connected.
     threads: Option<ThreadSet>,
     net_cmd_tx: Option<mpsc::Sender<NetCommand>>,
-    render_tx: Option<mpsc::Sender<RenderMsg>>,
+    render_tx: Option<backlog::CountedTx<RenderMsg>>,
     /// This session's shared state. Its wake fd wakes the net thread's
     /// `epoll_wait` for a queued `NetCommand`, a shutdown request or another
     /// thread's failure; an `Arc` because the threads and the render thread's
@@ -380,7 +381,7 @@ impl Client {
         let ctl = SessionCtl::new(Arc::clone(&self.queue))?;
 
         let (net_cmd_tx, net_cmd_rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (render_tx, render_rx) = backlog::counted::<RenderMsg>();
 
         let render_queue = Arc::clone(&self.queue);
         let published = Arc::clone(&self.published);
@@ -461,7 +462,7 @@ impl Client {
             }
         };
 
-        let (decode_tx, decode_rx) = mpsc::channel();
+        let (decode_tx, decode_rx) = backlog::counted::<ghostframe_client_core::Event>();
         let decode_render_tx = render_tx.clone();
         let decode_handle = spawn_supervised(Role::Decode, Arc::clone(&ctl), move || {
             decode_thread::run(decode_rx, decode_render_tx, slot_allocator, cdf53_on_gpu)
