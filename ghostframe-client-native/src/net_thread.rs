@@ -451,7 +451,7 @@ pub(crate) fn run(args: NetThreadArgs) -> Result<(), ThreadFailure> {
     // thread that failed, when one did, so the server's log says why. Not
     // when the socket itself failed: there is nobody to tell.
     let (own_failure, socket_dead) = match &outcome {
-        Err(exit) => (Some(Role::Net), exit.socket_dead),
+        Err(exit) => (Some(exit.failure.culprit(Role::Net)), exit.socket_dead),
         Ok(()) => (None, false),
     };
     if !socket_dead {
@@ -553,7 +553,9 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
                 if let Err(e) = polled {
                     return Err(NetExit {
                         failure: ThreadFailure::Net(format!("tsnet udp fd read failed: {e}")),
-                        socket_dead: true,
+                        // Bad framing leaves the socket writable, so the
+                        // server can still be told; EOF and errno cannot.
+                        socket_dead: e.kind() != std::io::ErrorKind::InvalidData,
                     });
                 }
             } else if fd == timer_fd.as_raw_fd() {
@@ -1040,7 +1042,9 @@ mod tests {
         before_spawn(&ctl);
         ctl.go_live();
         let (ours, theirs) = socketpair();
-        let (client_net, base) = connecting_client();
+        let (mut client_net, base) = connecting_client();
+        // Only what the thread itself sends is of interest.
+        while client_net.poll_transmit().is_some() {}
         let (decode_tx, decode_rx) = std::sync::mpsc::channel();
         // Keep the decode side alive for the whole test.
         std::mem::forget(decode_rx);
@@ -1112,7 +1116,8 @@ mod tests {
         // Exactly the one report from the failing thread, none from this one.
         assert_eq!(evs.len(), 2, "{evs:?}");
         assert!(matches!(&evs[0], ClientEvent::Error { message } if message.contains("gf-render")));
-        // The close frame reached the socket.
+        // The close frame reached the socket. (The Initial was drained in
+        // `spawn_net`, so these bytes can only be the CONNECTION_CLOSE.)
         let mut got = [0u8; 8];
         // SAFETY: valid fd and buffer.
         let n = unsafe { libc::read(theirs, got.as_mut_ptr().cast(), got.len()) };
@@ -1137,6 +1142,31 @@ mod tests {
         unsafe { libc::close(theirs) };
     }
 
+    /// Bad framing on the tsnet socket fails the thread, but the socket still
+    /// works, so the server is still told: a close goes out.
+    #[test]
+    fn a_framing_error_fails_the_thread_and_still_closes_the_connection() {
+        let (queue, _ctl, h, _cmd_tx, theirs) = spawn_net(true, |_| {});
+        // A total_len far beyond MAX_FRAME_LEN.
+        let bad = [0xffu8; 8];
+        // SAFETY: valid fd and buffer.
+        let w = unsafe { libc::write(theirs, bad.as_ptr().cast(), bad.len()) };
+        assert_eq!(w, 8);
+        join_within(h);
+        let evs = popped(&queue);
+        assert_eq!(evs.len(), 2, "{evs:?}");
+        assert!(
+            matches!(&evs[0], ClientEvent::Error { message } if message.contains("out of range")),
+            "{evs:?}"
+        );
+        let mut got = [0u8; 8];
+        // SAFETY: valid fd and buffer.
+        let n = unsafe { libc::read(theirs, got.as_mut_ptr().cast(), got.len()) };
+        assert!(n > 0, "the server must still be told the client is leaving");
+        // SAFETY: fd from socketpair.
+        unsafe { libc::close(theirs) };
+    }
+
     /// A deliberate shutdown ends the thread and reports nothing.
     #[test]
     fn a_shutdown_command_ends_the_net_thread_quietly() {
@@ -1150,22 +1180,37 @@ mod tests {
         unsafe { libc::close(theirs) };
     }
 
+    static SIGPIPES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    extern "C" fn count_sigpipe(_: libc::c_int) {
+        SIGPIPES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Writing the closing packet to a peer that has gone must not raise
-    /// SIGPIPE, which would kill a host that did not ignore it.
+    /// SIGPIPE, whose default action kills the embedding process. A handler
+    /// that counts, not the default disposition, so a regression fails this
+    /// test instead of killing the whole test binary (and any test beside it).
     #[test]
     fn writing_to_a_closed_peer_is_an_error_not_a_signal() {
         let (rd, wr) = socketpair();
         // SAFETY: fd from socketpair.
         unsafe { libc::close(rd) };
-        // Default disposition: a SIGPIPE here would terminate the test binary.
-        // SAFETY: a documented, process-wide signal call.
-        let old = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        // SAFETY: installing a handler that only touches an atomic.
+        let old = unsafe {
+            libc::signal(
+                libc::SIGPIPE,
+                count_sigpipe as *const () as libc::sighandler_t,
+            )
+        };
+        let before = SIGPIPES.load(std::sync::atomic::Ordering::SeqCst);
         let n = send_nosignal(wr, b"x");
+        let after = SIGPIPES.load(std::sync::atomic::Ordering::SeqCst);
         // SAFETY: restore what was there; fd from socketpair.
         unsafe {
             libc::signal(libc::SIGPIPE, old);
             libc::close(wr);
         }
         assert!(n < 0, "the write must fail with EPIPE");
+        assert_eq!(before, after, "the write raised SIGPIPE");
     }
 }

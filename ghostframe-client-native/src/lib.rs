@@ -452,9 +452,13 @@ impl Client {
             Ok(Ok(ready)) => ready,
             Ok(Err(e)) => return Err(e),
             Err(_) => {
-                return Err(ClientError::Io(std::io::Error::other(
-                    "render thread exited before reporting GPU readiness",
-                )))
+                // The thread is on its way out (the reply channel closes as
+                // it unwinds); once joined, its supervisor has recorded why.
+                threads.join_role(Role::Render);
+                let why = ctl.recorded_failure().unwrap_or_else(|| {
+                    "render thread exited before reporting GPU readiness".into()
+                });
+                return Err(ClientError::Io(std::io::Error::other(why)));
             }
         };
 

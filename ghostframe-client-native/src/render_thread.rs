@@ -561,6 +561,21 @@ fn choose_cdf53_decode(ctx: &WgpuContext) -> Option<Cdf53Setup> {
 /// the caller built it in the first place. The caller blocks on it, so the
 /// error surfaces from `connect` exactly as before; only the thread it is
 /// built on changed.
+/// Empties the `published` slot when the render loop ends, however it ends.
+///
+/// The slot holds a `PublishedFrame` naming a dmabuf fd the renderer's export
+/// ring owns. When the render thread dies (a panic unwinds it, dropping the
+/// ring and closing every fd) a host that still has a `FrameReady` queued
+/// would `acquire_frame` a dead -- or already reused -- fd number. Declared
+/// after the renderer, so it drops, and clears, first.
+struct ClearPublishedOnExit(Arc<Mutex<Option<PublishedFrame>>>);
+
+impl Drop for ClearPublishedOnExit {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
 /// Everything [`run`] is started with.
 pub(crate) struct RenderThreadArgs {
     /// Carries the GPU construction result back to `Client::connect`.
@@ -627,6 +642,9 @@ pub(crate) fn run(args: RenderThreadArgs) {
         cdf53_on_gpu,
     }));
     let mut renderer: Option<Renderer> = None;
+    // AFTER `renderer`: locals drop in reverse order, so this clears the slot
+    // before the renderer closes the fds it names.
+    let _clear_published = ClearPublishedOnExit(Arc::clone(&published));
     let mut tally = EventTally::new();
     let mut export_dumps: u64 = 0;
     let mut flush_error_reported = false;
@@ -938,6 +956,41 @@ pub(crate) fn run(args: RenderThreadArgs) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    fn a_published_frame() -> PublishedFrame {
+        PublishedFrame {
+            frame_id: 1,
+            buffer_id: 0,
+            damage: vec![],
+            since_previous: None,
+            width: 8,
+            height: 8,
+            modifier: 0,
+            fd: -1,
+            planes: vec![],
+        }
+    }
+
+    /// The slot must not outlive the renderer whose fds its frame names.
+    #[test]
+    fn the_published_slot_is_emptied_when_the_render_loop_ends() {
+        let published = Arc::new(Mutex::new(Some(a_published_frame())));
+        drop(ClearPublishedOnExit(Arc::clone(&published)));
+        assert!(published.lock().unwrap().is_none());
+    }
+
+    /// Including when the loop ends by panicking.
+    #[test]
+    fn the_published_slot_is_emptied_when_the_render_loop_panics() {
+        let published = Arc::new(Mutex::new(Some(a_published_frame())));
+        let p2 = Arc::clone(&published);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = ClearPublishedOnExit(p2);
+            panic!("render loop died");
+        }));
+        assert!(r.is_err());
+        assert!(published.lock().unwrap().is_none());
+    }
 
     #[test]
     fn nonblack_scan_runs_only_when_enabled() {

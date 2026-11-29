@@ -64,12 +64,24 @@ impl ThreadFailure {
     fn is_consequence(&self) -> bool {
         matches!(self, Self::DecodeGone | Self::RenderGone)
     }
+
+    /// The thread whose failure this really is: a closed channel names the
+    /// neighbour that closed it, anything else is `own`'s.
+    pub(crate) fn culprit(&self, own: Role) -> Role {
+        match self {
+            Self::DecodeGone => Role::Decode,
+            Self::RenderGone => Role::Render,
+            Self::Panic(_) | Self::Net(_) => own,
+        }
+    }
 }
 
 /// Which library thread.
 ///
-/// The declaration order is the shutdown order: the net thread stops first
-/// (it owns the transport and closes the connection), then decode, then render.
+/// The declaration order is the order [`ThreadSet`] stops and joins them in:
+/// net, decode, render. (Every stop message is sent before the first join, so
+/// the order is for determinism, not for protecting the threads from each
+/// other: teardown stays quiet because the supervisor is quieted first.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Role {
     Net,
@@ -260,6 +272,15 @@ impl SessionCtl {
         });
     }
 
+    /// The failure recorded so far, as the host would be told, if any. Also
+    /// held while the session is still `Starting`.
+    pub(crate) fn recorded_failure(&self) -> Option<String> {
+        let st = self.lock();
+        st.fatal
+            .as_ref()
+            .map(|(role, why)| format!("{} thread failed: {why}", role.thread_name()))
+    }
+
     /// A thread failed and the net thread should leave its loop.
     pub(crate) fn fatal_pending(&self) -> bool {
         let st = self.lock();
@@ -351,6 +372,16 @@ impl ThreadSet {
 
     pub(crate) fn add(&mut self, role: Role, handle: JoinHandle<()>) {
         self.joins.push((role, handle));
+    }
+
+    /// Wait for `role`'s thread to end (a no-op if it was never added or was
+    /// joined). Its supervisor has recorded any failure by the time this
+    /// returns. Only for a thread already known to be on its way out.
+    pub(crate) fn join_role(&mut self, role: Role) {
+        if let Some(i) = self.joins.iter().position(|(r, _)| *r == role) {
+            let (_, handle) = self.joins.remove(i);
+            let _ = handle.join();
+        }
     }
 
     /// Quiet the supervisor, ask every thread to stop, then join them, in
@@ -551,6 +582,42 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_failure_while_starting_can_be_read_back_for_connects_error() {
+        let (_queue, ctl) = ctl();
+        assert_eq!(ctl.recorded_failure(), None);
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let mut set = ThreadSet::new(Arc::clone(&ctl));
+        let h = spawn_supervised(Role::Render, Arc::clone(&ctl), move || {
+            let _closes_on_unwind = done_tx;
+            panic!("no adapter blew up")
+        })
+        .expect("spawn");
+        set.add(Role::Render, h);
+        // `connect` sees the channel close during the unwind, then joins.
+        let _ = done_rx.recv_timeout(WAIT);
+        set.join_role(Role::Render);
+        let why = ctl.recorded_failure().expect("recorded by join time");
+        assert!(
+            why.contains("gf-render") && why.contains("no adapter blew up"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn culprit_names_the_neighbour_for_a_closed_channel() {
+        assert_eq!(ThreadFailure::DecodeGone.culprit(Role::Net), Role::Decode);
+        assert_eq!(
+            ThreadFailure::RenderGone.culprit(Role::Decode),
+            Role::Render
+        );
+        assert_eq!(ThreadFailure::Net("x".into()).culprit(Role::Net), Role::Net);
+        assert_eq!(
+            ThreadFailure::Panic("x".into()).culprit(Role::Decode),
+            Role::Decode
+        );
     }
 
     #[test]
