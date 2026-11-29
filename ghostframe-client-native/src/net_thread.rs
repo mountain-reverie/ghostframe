@@ -1011,8 +1011,19 @@ mod tests {
         let (_queue, ctl) = session();
         let (decode_tx, _decode_rx) = crate::backlog::counted();
 
-        // Premise: a backlog just under the ceiling is not fatal.
-        decode_tx.backlog().sent(BACKLOG_CEILING_BYTES - 100);
+        // One tile's weight, so that the first of two lands on the right side
+        // of the ceiling and the second on the wrong one.
+        let one = crate::backlog::Weigh::weight(&Event::TileReady {
+            frame_seq: 0,
+            tile_x: 0,
+            tile_y: 0,
+            rgba: vec![0; 64],
+        })
+        .unwrap();
+        // Premise: a backlog under the ceiling is not fatal.
+        decode_tx
+            .backlog()
+            .sent(BACKLOG_CEILING_BYTES - 2 * one + 1);
         assert!(matches!(
             route_net_events([a_tile(64)], &decode_tx, &ctl),
             ControlFlow::Continue(())

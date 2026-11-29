@@ -62,7 +62,8 @@ pub enum ClientEvent {
 /// The most events the queue holds. A host that stops draining it cannot grow
 /// it without bound: past this, the oldest event that is not
 /// [`ClientEvent::Disconnected`] is dropped to make room (and counted, see
-/// [`EventQueue::dropped_events`]).
+/// [`EventQueue::dropped_events`]). A `Disconnected` is never dropped, so only a
+/// queue of more than this many of them (a session ends once) is longer.
 pub const MAX_QUEUED_EVENTS: usize = 1024;
 
 /// A thread-safe queue whose eventfd the host can put in its own poll set.
@@ -362,6 +363,32 @@ mod tests {
         assert_eq!(all.last(), Some(&disconnected()));
     }
 
+    /// The corner the cap cannot resolve: nothing queued may be dropped. The
+    /// terminal events are all kept (so the queue is longer than the cap), and
+    /// anything else is refused and counted.
+    #[test]
+    fn a_queue_of_nothing_but_disconnects_keeps_them_and_refuses_the_rest() {
+        let q = EventQueue::new().unwrap();
+        for _ in 0..MAX_QUEUED_EVENTS + 5 {
+            q.push(disconnected());
+        }
+        assert_eq!(
+            q.len(),
+            MAX_QUEUED_EVENTS + 5,
+            "a Disconnected is never dropped"
+        );
+        assert_eq!(q.dropped_events(), 0);
+        q.push(error("late"));
+        q.push(ClientEvent::Connected);
+        assert_eq!(
+            q.len(),
+            MAX_QUEUED_EVENTS + 5,
+            "refused: nothing could make room"
+        );
+        assert_eq!(q.dropped_events(), 2);
+        assert!(std::iter::from_fn(|| q.pop()).all(|e| e == disconnected()));
+    }
+
     /// One step of a random run.
     #[derive(Debug, Clone)]
     enum Op {
@@ -379,7 +406,7 @@ mod tests {
             3 => (0u8..4).prop_map(Op::Error),
             6 => any::<u32>().prop_map(Op::Resized),
             1 => Just(Op::Disconnected),
-            4 => Just(Op::Pop),
+            2 => Just(Op::Pop),
         ]
     }
 
@@ -402,12 +429,17 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
         /// The fd is readable exactly while the queue is non-empty, through
-        /// coalescing, deduplication and the cap.
+        /// coalescing, deduplication and the cap. The queue starts at its cap,
+        /// so the cap's branches are what the random operations run against.
         #[test]
         fn fd_readable_iff_nonempty_after_coalescing(
             ops in proptest::collection::vec(op(), 0..400)
         ) {
             let q = EventQueue::new().unwrap();
+            for i in 0..MAX_QUEUED_EVENTS as u32 {
+                q.push(ClientEvent::Resized { width: i, height: 1 });
+            }
+            prop_assert_eq!(q.len(), MAX_QUEUED_EVENTS, "premise: the queue is full");
             for op in &ops {
                 apply(&q, op);
                 prop_assert_eq!(fd_is_readable(q.as_raw_fd()), !q.is_empty(), "after {:?}", op);
@@ -438,12 +470,20 @@ mod tests {
                 prop_assert!(q.len() <= MAX_QUEUED_EVENTS);
             }
             let rest: Vec<_> = std::iter::from_fn(|| q.pop()).collect();
-            prop_assert!(rest.contains(&disconnected()), "the disconnect was dropped");
-            // Order among the survivors is the order pushed: the disconnect is
-            // behind everything pushed before it.
-            let at = rest.iter().position(|e| e == &disconnected()).unwrap();
-            let is_disconnect = |e: &ClientEvent| matches!(e, ClientEvent::Disconnected { .. });
-            prop_assert!(rest[..at].iter().all(|e| !is_disconnect(e)));
+            let at = rest.iter().position(|e| e == &disconnected());
+            prop_assert!(at.is_some(), "the disconnect was dropped");
+            let at = at.unwrap();
+            // The survivors are in the order they were pushed: the `Resized`
+            // events carry their push index, so it must rise, and the ones
+            // before the disconnect are exactly those pushed before it.
+            let mut last = None;
+            for (pos, e) in rest.iter().enumerate() {
+                if let ClientEvent::Resized { width, .. } = e {
+                    prop_assert!(last.is_none_or(|l| *width > l), "survivors out of order");
+                    last = Some(*width);
+                    prop_assert_eq!(pos < at, (*width as usize) < before);
+                }
+            }
         }
     }
 }
