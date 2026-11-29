@@ -1738,12 +1738,11 @@ impl IoBridge {
             last_cumulative_emit_log_frame: 0,
             color_histogram_accumulator: UniqueColorHistogram::default(),
             bump_count_accumulator: BumpCountAccumulator::default(),
-            reliable_emitter:
-                crate::transport::reliable_emitter::ReliableTileEmitter::with_config(
-                    now_std(),
-                    lib_config.transport.emitter,
-                    &lib_config.diagnostics,
-                ),
+            reliable_emitter: crate::transport::reliable_emitter::ReliableTileEmitter::with_config(
+                now_std(),
+                lib_config.transport.emitter,
+                &lib_config.diagnostics,
+            ),
             bwe_samples_at_session_reset: 0,
             bwe_samples_buffer: Vec::with_capacity(BWE_SAMPLES_BUFFER_CAPACITY),
             bwe,
@@ -3311,6 +3310,10 @@ mod decode_error_tests;
 mod feedback_codec_tests;
 
 #[cfg(test)]
+#[path = "io_bridge/config_threading_tests.rs"]
+mod config_threading_tests;
+
+#[cfg(test)]
 #[path = "io_bridge/coverage_pin_tests.rs"]
 mod coverage_pin_tests;
 #[cfg(test)]
@@ -3328,9 +3331,6 @@ mod log_rate_tests;
 #[cfg(test)]
 #[path = "io_bridge/repair_status_tests.rs"]
 mod repair_status_tests;
-#[cfg(test)]
-#[path = "io_bridge/config_threading_tests.rs"]
-mod config_threading_tests;
 #[cfg(test)]
 #[path = "io_bridge/session_start_tests.rs"]
 mod session_start_tests;
