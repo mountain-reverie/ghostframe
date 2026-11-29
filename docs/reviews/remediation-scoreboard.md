@@ -322,7 +322,7 @@ plan, section 3.
 | LD-11 | Med | C | `ld/h264-syntax-crate` (D1 approved) | open |
 | NC-1 | High | B | `fix/native-thread-supervision` | pr #353 |
 | NC-2 | High | A/B | `fix/native-texture-limits`, `fix/native-gpu-errors` | in-review: steps 1-2 (texture limit, `FrameTooLarge`) pr #342; steps 4-8 pr #357 (step 3 deferred) |
-| NC-3 | Med | B | `fix/native-event-queue-bounds` | open |
+| NC-3 | Med | B | `fix/native-event-queue-bounds` | pr #359 |
 | NC-4 | Med | B | `fix/native-thread-supervision` | pr #353 |
 | NC-5 | Med | C | `feat/capi-abi-v1` (D10), `refactor/client-gpu-options` | open |
 | NC-6 | Med/Low | C | `refactor/client-gpu-options` | open |
