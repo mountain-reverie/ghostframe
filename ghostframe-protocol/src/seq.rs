@@ -50,7 +50,8 @@ pub const fn is_newer(a: u32, b: u32) -> bool {
 /// Serial order, for `max_by` / `min_by` / sorting a set that spans less than
 /// 2^30. `Equal` only when the two are equal modulo 2^31.
 ///
-/// Not a total order over the whole space (serial order is not transitive
+/// Two numbers exactly 2^30 apart each read as older than the other, so a
+/// window must be narrower than that. Not a total order over the whole space (serial order is not transitive
 /// across half-range distances); over a window it is, and that is all a
 /// receiver or a cache ever holds.
 pub fn cmp(a: u32, b: u32) -> Ordering {
@@ -140,7 +141,7 @@ mod tests {
         #[test]
         fn is_newer_matches_the_reference_model(
             base in 0u32..=FRAME_SEQ_MASK,
-            delta in -((1i64 << 30) - 1)..((1i64 << 30)),
+            delta in -((1i64 << 30) - 1)..(1i64 << 30),
             flag_a in any::<bool>(),
             flag_b in any::<bool>(),
         ) {
