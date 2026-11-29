@@ -252,6 +252,7 @@ mod tests {
 
     use crate::{frame_one, ClientConfig, ClientCore};
     use ghostframe_protocol::protocol::{fragment_frame_ref, FrameRefInfo};
+    use ghostframe_protocol::seq;
 
     fn core() -> ClientCore {
         let mut core = ClientCore::new(
@@ -269,7 +270,7 @@ mod tests {
         let info = if idr {
             FrameRefInfo::IDR
         } else {
-            FrameRefInfo::predicted(seq.wrapping_sub(1))
+            FrameRefInfo::predicted(seq::forward(seq, 1))
         };
         let dgs = fragment_frame_ref(seq, 0, info, &[3u8; 20], 10);
         assert_eq!(dgs.len(), 2);
@@ -280,7 +281,7 @@ mod tests {
         let dgs = fragment_frame_ref(
             seq,
             0,
-            FrameRefInfo::predicted(seq.wrapping_sub(1)),
+            FrameRefInfo::predicted(seq::forward(seq, 1)),
             &[1],
             10,
         );

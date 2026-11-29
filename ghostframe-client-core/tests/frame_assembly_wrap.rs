@@ -79,33 +79,26 @@ fn a_session_may_start_anywhere_in_the_space() {
 }
 
 #[test]
-fn a_late_fragment_of_a_frame_before_the_wrap_is_still_stale_after_it() {
+fn a_late_fragment_of_an_idr_before_the_wrap_is_stale_once_its_exemption_ends() {
     let mut core = test_core();
-    // Frame A (0x7FFF_FFFE) arrives with only its first of two fragments.
-    let a = fragment_frame_ref(
-        0x7FFF_FFFE,
-        0,
-        FrameRefInfo::predicted(0x7FFF_FFFD),
-        &[1u8; 20],
-        10,
-    );
+    // An IDR before the wrap with only its first fragment held.
+    let a = fragment_frame_ref(0x7FFF_FFFE, 0, FrameRefInfo::IDR, &[1u8; 20], 10);
     assert_eq!(a.len(), 2);
-    // The stream before it: an IDR, so the gate has a reference.
-    assert_eq!(feed(&mut core, 0x7FFF_FFFD, true, 0), [0x7FFF_FFFD]);
     assert!(core
         .handle_datagram(&ghostframe_client_core::frame_one(&a[0]), 0)
         .is_empty());
-    // Frames 0x7FFF_FFFF, 0, 1, 2 advance the newest past the wrap.
-    let mut prev = 0x7FFF_FFFD;
-    let mut s = 0x7FFF_FFFF;
-    for _ in 0..4 {
-        let _ = feed(&mut core, s, false, prev);
-        prev = s;
-        s = seq::next(s);
+    // The stream moves past the wrap (first fragments only, so the gate has
+    // fed nothing and the "already fed" check cannot be what drops A later).
+    for s in [0x7FFF_FFFF, 0, 1, 2, 3] {
+        let p = fragment_frame_ref(s, 0, FrameRefInfo::predicted(0), &[2u8; 20], 10);
+        assert!(core
+            .handle_datagram(&ghostframe_client_core::frame_one(&p[0]), 0)
+            .is_empty());
     }
-    // A's second fragment now arrives, more than 2 frames behind: dropped,
-    // and (the property) it must not complete the frame.
-    let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&a[1]), 0);
+    // A's second fragment arrives after the IDR exemption: more than 2
+    // frames behind the newest, it is dropped and must not complete A.
+    let late = 10_000_000;
+    let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&a[1]), late);
     assert!(evs.is_empty(), "stale across the wrap: {evs:?}");
 }
 
