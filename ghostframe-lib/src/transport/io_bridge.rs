@@ -68,8 +68,8 @@ mod session;
 use session::{CloseDeadline, DEFAULT_SCALE_MILLI};
 #[cfg(test)]
 use session::{
-    CLOSE_CODE_EVICTED, CLOSE_CODE_NO_HELLO, CLOSE_CODE_TAKEOVER_RATE_LIMITED, EVICT_CLOSE_GRACE,
-    HELLO_DEADLINE, TAKEOVER_MIN_INTERVAL,
+    CLOSE_CODE_EVICTED, CLOSE_CODE_NO_HELLO, CLOSE_CODE_SESSION_START_RATE_LIMITED,
+    CLOSE_CODE_TAKEOVER_RATE_LIMITED, EVICT_CLOSE_GRACE, HELLO_DEADLINE, TAKEOVER_MIN_INTERVAL,
 };
 
 #[path = "io_bridge/bundle_tx.rs"]
@@ -768,6 +768,12 @@ pub struct IoBridge {
     last_disconnect_at: Option<std::time::Instant>,
     /// When a HELLO last displaced a live incumbent; see `TAKEOVER_MIN_INTERVAL`.
     last_takeover_at: Option<std::time::Instant>,
+    /// Session starts still allowed in this burst; see `StartBucket`.
+    session_starts: session::StartBucket,
+    /// HELLOs refused by `session_starts`, for the rate-limited warn.
+    session_start_refusals: u64,
+    /// When the refusal was last warned about (the warn is time-limited).
+    session_start_refusal_warned_at: Option<std::time::Instant>,
     /// Persistent palette table for PalRLE codec emission. M3.2a single-client
     /// invariant — flat server-wide state.
     pub(crate) palette_table: crate::encoder::pal_rle::PaletteTable,
@@ -1586,6 +1592,9 @@ impl IoBridge {
             stats_capture_for_test: None,
             last_disconnect_at: None,
             last_takeover_at: None,
+            session_starts: session::StartBucket::default(),
+            session_start_refusals: 0,
+            session_start_refusal_warned_at: None,
             palette_table: crate::encoder::pal_rle::PaletteTable::new(),
             client_caps: crate::transport::client_caps::ClientCapabilities::default(),
             adaptation_context: crate::tile::classifier::AdaptationContext::default(),
@@ -3202,6 +3211,9 @@ mod held_input_tests;
 #[cfg(test)]
 #[path = "io_bridge/repair_status_tests.rs"]
 mod repair_status_tests;
+#[cfg(test)]
+#[path = "io_bridge/session_start_tests.rs"]
+mod session_start_tests;
 
 #[cfg(test)]
 #[path = "io_bridge/block_h264_tests.rs"]

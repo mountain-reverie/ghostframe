@@ -50,6 +50,10 @@ pub(super) const CLOSE_CODE_TAKEOVER_RATE_LIMITED: u32 = 0x6703;
 /// The peer no longer passes the access rule (see `transport::peer_auth`).
 pub(super) const CLOSE_CODE_ACCESS_REVOKED: u32 = 0x6704;
 
+/// A HELLO that would start a session, refused because sessions have been
+/// starting too fast (see [`StartBucket`]).
+pub(super) const CLOSE_CODE_SESSION_START_RATE_LIMITED: u32 = 0x6705;
+
 /// Grace before the QUIC close of a revoked session: none. Unlike an
 /// eviction there is no notice to flush to a peer that is no longer allowed.
 const REVOKE_CLOSE_GRACE: std::time::Duration = std::time::Duration::ZERO;
@@ -61,6 +65,61 @@ const REVOKE_CLOSE_GRACE: std::time::Duration = std::time::Duration::ZERO;
 /// A refused newcomer is closed; the incumbent is untouched. A reconnect
 /// after the incumbent has gone is not a takeover and is never limited.
 pub(super) const TAKEOVER_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Session starts the server accepts in a burst. Every start after the first
+/// ever runs `fire_session_reset` (palette, classifier, scheduler, an IDR and
+/// about 20 frames of full-screen encode), whether or not it displaced
+/// anyone, so a connect, HELLO, close loop costs the same as a takeover loop
+/// that `TAKEOVER_MIN_INTERVAL` already limits. A few in a row must still
+/// work: a person reloading the page is a close followed by a connect.
+pub(super) const SESSION_START_BURST: u32 = 4;
+
+/// The warn for refused session starts repeats at most this often.
+const SESSION_START_WARN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One session start is earned back this often.
+pub(super) const SESSION_START_REFILL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A token bucket over session starts: [`SESSION_START_BURST`] at most,
+/// refilled at one per [`SESSION_START_REFILL`]. Pure, so it is tested with
+/// explicit `Instant`s.
+#[derive(Debug)]
+pub(super) struct StartBucket {
+    tokens: f64,
+    at: Option<std::time::Instant>,
+}
+
+impl Default for StartBucket {
+    fn default() -> Self {
+        Self {
+            tokens: f64::from(SESSION_START_BURST),
+            at: None,
+        }
+    }
+}
+
+impl StartBucket {
+    /// Refill for the time since the last call, then take one token. `false`
+    /// when none is left (nothing is taken).
+    pub(super) fn take(&mut self, now: std::time::Instant) -> bool {
+        // Time only moves forward here: an earlier `now` neither credits
+        // tokens nor moves the reference point back (which would credit the
+        // same interval twice on the next call).
+        if let Some(at) = self.at {
+            let elapsed = now.saturating_duration_since(at);
+            self.tokens = (self.tokens
+                + elapsed.as_secs_f64() / SESSION_START_REFILL.as_secs_f64())
+            .min(f64::from(SESSION_START_BURST));
+        }
+        self.at = Some(self.at.map_or(now, |at| at.max(now)));
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// A pending server-initiated close of one connection.
 #[derive(Clone, Copy, Debug)]
@@ -261,29 +320,79 @@ impl IoBridge {
         if !self.wt_sessions.contains_key(&from) {
             return;
         }
+        // Already refused and waiting for its close: every further HELLO in
+        // its buffer (2 bytes each, so thousands to a read) would otherwise
+        // run the checks below, spend nothing, and log. The refusal stands.
+        if self
+            .close_deadlines
+            .get(&from)
+            .is_some_and(|d| d.code == CLOSE_CODE_SESSION_START_RATE_LIMITED)
+        {
+            return;
+        }
         // Capture the previous value before overwriting it: the eviction
         // check below needs to know who held the session *before* this
         // HELLO, not `from` itself.
         let incumbent = self.last_hello_from;
-        if incumbent.is_some_and(|i| i != from) {
-            let now = now_std();
-            if self.takeover_rate_limited(now) {
+        let now = now_std();
+        let takeover = incumbent.is_some_and(|i| i != from);
+        if takeover && self.takeover_rate_limited(now) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                ?from,
+                ?incumbent,
+                "HELLO would displace the live session again within {:?}; closing the newcomer",
+                TAKEOVER_MIN_INTERVAL
+            );
+            self.close_deadlines.insert(
+                from,
+                CloseDeadline {
+                    at: now,
+                    code: CLOSE_CODE_TAKEOVER_RATE_LIMITED,
+                },
+            );
+            return;
+        }
+        // Exactly the HELLOs that will run `fire_session_reset` below: a new
+        // live session after the first ever. After the takeover check, so a
+        // refused takeover spends no token, and before anything changes, so a
+        // refused start releases nothing and displaces nobody.
+        if incumbent != Some(from) && self.has_seen_prior_session && !self.session_starts.take(now)
+        {
+            self.session_start_refusals = self.session_start_refusals.saturating_add(1);
+            // A warn the first time and then at most every 10 s, whatever the
+            // count: a refusal days after the first must still be visible.
+            let warn_due = self
+                .session_start_refusal_warned_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= SESSION_START_WARN_INTERVAL);
+            if warn_due {
+                self.session_start_refusal_warned_at = Some(now);
                 tracing::warn!(
                     target: LOG_TARGET,
                     ?from,
-                    ?incumbent,
-                    "HELLO would displace the live session again within {:?}; closing the newcomer",
-                    TAKEOVER_MIN_INTERVAL
+                    total = self.session_start_refusals,
+                    "sessions are starting faster than {} per {:?}; closing the newcomer",
+                    SESSION_START_BURST,
+                    SESSION_START_REFILL * SESSION_START_BURST
                 );
-                self.close_deadlines.insert(
-                    from,
-                    CloseDeadline {
-                        at: now,
-                        code: CLOSE_CODE_TAKEOVER_RATE_LIMITED,
-                    },
+            } else {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    ?from,
+                    total = self.session_start_refusals,
+                    "session start refused"
                 );
-                return;
             }
+            self.close_deadlines.insert(
+                from,
+                CloseDeadline {
+                    at: now,
+                    code: CLOSE_CODE_SESSION_START_RATE_LIMITED,
+                },
+            );
+            return;
+        }
+        if takeover {
             self.last_takeover_at = Some(now);
         }
         // The incumbent's session ends here, but `last_hello_from` is about
@@ -764,6 +873,7 @@ impl IoBridge {
                     CLOSE_CODE_EVICTED => b"evicted",
                     CLOSE_CODE_NO_HELLO => b"no HELLO before deadline",
                     CLOSE_CODE_TAKEOVER_RATE_LIMITED => b"session takeover rate limit",
+                    CLOSE_CODE_SESSION_START_RATE_LIMITED => b"session start rate limit",
                     CLOSE_CODE_ACCESS_REVOKED => b"access revoked",
                     _ => b"closed",
                 };
