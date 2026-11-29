@@ -336,8 +336,9 @@ impl Pump {
 /// thread that kept draining for a render thread that is gone would let the
 /// transport go on acknowledging a picture nobody paints; ending it makes the
 /// net thread see a closed channel and the supervisor report the session over
-/// (see `supervise`). A normal teardown stops the net thread first, so this
-/// is only reported when it was not asked for.
+/// (see `supervise`). During a requested teardown the render thread also goes
+/// away first, but the supervisor is quieted before anything is stopped, so
+/// this is only reported when it was not asked for.
 ///
 /// `slots` is the write side of the render thread's upload slabs, if it made
 /// any. With it, tiles are decoded straight into slab memory and travel as
@@ -383,6 +384,10 @@ fn run_batched(
             Err(TryRecvError::Empty) => {
                 // About to wait: nothing more is coming to batch with.
                 pump.release_if_held();
+                if pump.render_gone {
+                    // The release just now found the render thread gone.
+                    return Err(ThreadFailure::RenderGone);
+                }
                 match rx.recv() {
                     Ok(ev) => ev,
                     Err(_) => break,
@@ -729,6 +734,33 @@ mod tests {
         }
         // A liveness bound, not a performance one.
         (done_rx.recv_timeout(Duration::from_secs(5)).ok(), tx)
+    }
+
+    /// The slab path: a slab tile is HELD in the outbox, so the release that
+    /// finds the render thread gone happens when the input runs dry, not when
+    /// the event is handled. The loop must notice there too, not block in
+    /// `recv` (the first release sends nothing until then).
+    #[test]
+    fn render_gone_found_by_the_idle_release_ends_the_thread() {
+        let Ok(ctx) = WgpuContext::new() else {
+            eprintln!("SKIP: no GPU");
+            return;
+        };
+        let (_pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
+        let (tx, rx) = mpsc::channel();
+        let (render_tx, render_rx) = mpsc::channel();
+        drop(render_rx);
+        tx.send(solid(0)).unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(run_batched(rx, render_tx, Some(alloc), BATCH_MAX, false));
+        });
+        let res = done_rx.recv_timeout(Duration::from_secs(5)).ok();
+        drop(tx);
+        assert!(
+            matches!(res, Some(Err(ThreadFailure::RenderGone))),
+            "a held slab tile, render gone, input idle: {res:?}"
+        );
     }
 
     /// A decode thread whose render thread is gone must END, with an error,
