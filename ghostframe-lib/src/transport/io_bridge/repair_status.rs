@@ -252,12 +252,7 @@ impl IoBridge {
         match content {
             Content::Tile(key) => {
                 self.fec_in.content_rejected_tile += 1;
-                self.cancel_in_flight_for_tile(key.tile_x, key.tile_y);
-                self.ensure_baseline_invalidated();
-                // The whole baseline is gone: the repaint is not demand
-                // (as on the oversize path, `retire_oversize_contents`).
-                let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
-                self.classifier.note_repaint(now_us);
+                self.reencode_tile_fresh(key.tile_x, key.tile_y);
             }
             Content::H264Frag { frame_seq, .. } => {
                 if self.h264_refs_content_rejected(frame_seq, now_std()) {

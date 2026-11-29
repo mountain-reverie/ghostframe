@@ -1001,6 +1001,20 @@ impl IoBridge {
         self.fragment_coverage.drop_cdf53_for_tile(tile_x, tile_y);
     }
 
+    /// Re-encode a tile fresh: cancel what is in flight for it and invalidate
+    /// the baseline, so the next frame sends it whole. The oversize path and a
+    /// CONTENT_REJECTED tile take it, and so does a PalRle index error.
+    ///
+    /// The whole baseline is gone, so the repaint is not demand (as on the
+    /// oversize path, `retire_oversize_contents`). The invalidation is queued
+    /// at most once per frame however many tiles ask.
+    pub(super) fn reencode_tile_fresh(&mut self, tile_x: u8, tile_y: u8) {
+        self.cancel_in_flight_for_tile(tile_x, tile_y);
+        self.ensure_baseline_invalidated();
+        let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
+        self.classifier.note_repaint(now_us);
+    }
+
     /// Enqueue an injected frame's tile work into the scheduler, then
     /// attempt to drain it to the wire. Used by both the `run()` select
     /// arm and the `drain_injection_for_test` test accessor, so the two

@@ -910,8 +910,8 @@ impl IoBridge {
         // Decode errors that named a tile of the frame that was being committed
         // wait for the commit, so they see the tile's real codec state.
         if self.in_flight.is_none() && !self.deferred_decode_errors.is_empty() {
-            for (x, y) in std::mem::take(&mut self.deferred_decode_errors) {
-                self.recover_from_decode_error(x, y);
+            for (x, y, code) in std::mem::take(&mut self.deferred_decode_errors) {
+                self.recover_from_decode_error(x, y, code);
             }
         }
     }
@@ -3048,9 +3048,11 @@ impl IoBridge {
     /// `inject_at` is an optional cfg-gated test hook: when the tile at the
     /// matching `(tile_x, tile_y)` is encoded, its payload is replaced with a
     /// hand-built bundled payload whose single RLE byte references palette
-    /// index 2 against a count=1 palette. The client GPU shader detects the
-    /// OOB and writes `error_code = 5 (ERR_INDEX_OOB)` to its per-tile error
-    /// slot. The wire format is documented in `palrle-codec-design.md`.
+    /// index 2 against a count=1 palette. The client's CPU prevalidation
+    /// (`prevalidate_pal_rle`) rejects the index and reports
+    /// `error_code = 5 (ERR_INDEX_OOB)`; the GPU shader's own check for the
+    /// same condition is behind it and never sees this payload. The wire
+    /// format is documented in `palrle-codec-design.md`.
     pub(crate) fn phase_b_encode_payloads_with_caps(
         preps: &[PalRleTileWorkPrep],
         caps: &crate::transport::client_caps::ClientCapabilities,
@@ -3085,10 +3087,11 @@ impl IoBridge {
                         // Hand-built bundled payload: flags=0x01 (bundled),
                         // palette_id=0, count=1, one BGRA red entry, then 64
                         // RLE bytes of 0x2F (index=2, run_len=16) covering
-                        // all 1024 tile pixels. Passes client prevalidation
-                        // (which insists on exactly 1024 pixels) so the GPU
-                        // compute shader actually runs and detects the OOB
-                        // (color_idx=2 >= count=1), writing error_code=5.
+                        // all 1024 tile pixels. The run lengths are right
+                        // (prevalidation insists on exactly 1024 pixels) but
+                        // the index is not: client prevalidation rejects
+                        // color_idx=2 >= count=1 and reports error_code=5
+                        // without dispatching to the GPU.
                         let mut p_inj = Vec::with_capacity(7 + 64);
                         p_inj.extend_from_slice(&[0x01u8, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xFF]);
                         p_inj.extend(std::iter::repeat_n(0x2Fu8, 64));
