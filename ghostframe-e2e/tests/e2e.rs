@@ -1226,6 +1226,16 @@ async fn e2e_palrle_oob_index() -> Result<()> {
         logs.contains("error_code=5"),
         "expected 'error_code=5' in server logs (DECODE_ERROR for ERR_INDEX_OOB); got:\n{logs}"
     );
+    // The server recovers from it: the tile is a PalRle one, so its palette is
+    // bundled again with the next emission (and the tile is re-encoded).
+    let after_error = logs
+        .split_once("error_code=5")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    assert!(
+        after_error.contains("force_rebundle"),
+        "expected the server to rebundle the palette after the code-5 error; got:\n{logs}"
+    );
 
     Ok(())
 }

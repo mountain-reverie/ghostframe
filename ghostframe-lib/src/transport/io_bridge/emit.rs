@@ -1002,8 +1002,9 @@ impl IoBridge {
     }
 
     /// Re-encode a tile fresh: cancel what is in flight for it and invalidate
-    /// the baseline, so the next frame sends it whole. The oversize path and a
-    /// CONTENT_REJECTED tile take it, and so does a PalRle index error.
+    /// the baseline, so the next frame sends it whole. A CONTENT_REJECTED tile
+    /// and a PalRle index error take it; the oversize path
+    /// (`retire_oversize_contents`) does the same three steps inline.
     ///
     /// The whole baseline is gone, so the repaint is not demand (as on the
     /// oversize path, `retire_oversize_contents`). The invalidation is queued

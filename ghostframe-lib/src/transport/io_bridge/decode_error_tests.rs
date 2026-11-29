@@ -397,11 +397,12 @@ async fn an_out_of_grid_index_oob_acts_on_nothing() {
     assert_eq!(bridge.classifier.repaint_grace_until_us(), None);
 }
 
-/// A code 5 for a tile whose frame is being finished waits for the commit,
-/// like code 3, and the replay does both halves of the recovery. The two
-/// codes for one tile are two entries: one does not swallow the other.
+/// A code 5 for a tile whose frame is being finished: the re-encode is not
+/// deferred (it reads no codec state, and deferring it would cancel the
+/// passes the commit admits for the tile), the rebundle is (it reads the
+/// tile's real palette id, assigned at commit).
 #[tokio::test]
-async fn a_deferred_index_oob_replays_both_halves_after_the_commit() {
+async fn a_deferred_index_oob_reencodes_now_and_rebundles_after_the_commit() {
     let (mut bridge, _peer) = oob_bridge();
     bridge.in_flight = Some(finishing_tile(vec![(1, 2)]));
     assert_oob_premises(&bridge);
@@ -412,15 +413,34 @@ async fn a_deferred_index_oob_replays_both_halves_after_the_commit() {
     bridge.handle_decode_error(thin_uncached(1, 2));
     assert_eq!(
         bridge.deferred_decode_errors.len(),
-        2,
-        "one entry per code, not one per message"
+        1,
+        "one deferred rebundle per tile, not one per message"
     );
     assert!(
         bridge.palette_table.delivered.contains(PALETTE),
-        "nothing acts on tentative codec state"
+        "nothing reads tentative codec state"
     );
-    assert!(bridge.pending_controls.is_empty());
+    assert!(
+        !bridge.reliable_emitter.has_cache_entries_for_tile(1, 2),
+        "the re-encode did not wait"
+    );
+    assert_eq!(
+        bridge.pending_controls,
+        vec![frame_backend::Control::InvalidateBaseline(1)],
+        "queued once, however many errors named the tile"
+    );
+    assert!(bridge.classifier.repaint_grace_until_us().is_some());
 
+    // The commit admits a fresh pass for the tile. The replay must not cancel
+    // it.
+    let now = now_std();
+    bridge.reliable_emitter.submit_one(
+        EmitKey::new(9, 1, 2, 0),
+        bytes::Bytes::from(vec![0u8; 20]),
+        now,
+        None,
+        now,
+    );
     bridge.in_flight = Some(frame::InFlight {
         stage: frame::InFlightStage::FinishingDiscard,
         ..finishing_tile(Vec::new())
@@ -429,11 +449,13 @@ async fn a_deferred_index_oob_replays_both_halves_after_the_commit() {
 
     assert!(bridge.deferred_decode_errors.is_empty(), "the replay ran");
     assert!(!bridge.palette_table.delivered.contains(PALETTE));
-    assert!(!bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
+    assert!(
+        bridge.reliable_emitter.has_cache_entries_for_tile(1, 2),
+        "the replay left the commit's fresh pass alone"
+    );
     assert_eq!(
         bridge.pending_controls,
         vec![frame_backend::Control::InvalidateBaseline(1)],
-        "queued once, however many errors named the tile"
+        "the replay queued nothing more"
     );
-    assert!(bridge.classifier.repaint_grace_until_us().is_some());
 }
