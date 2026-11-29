@@ -53,8 +53,9 @@ allow-software-vulkan = []
 
 [dependencies]
 ghostframe-protocol = { path = "../ghostframe-protocol" }
-# aws-lc-rs for X25519MLKEM768 (see `transport::quic::pq_provider`). `ring` stays
-# on rustls only because ghostframe-e2e's harness names `rustls::crypto::ring`.
+# aws-lc-rs is the daemon's only crypto provider, for X25519MLKEM768 (see
+# `transport::quic::pq_provider`); ci/check-release-features.sh fails if ring
+# reaches the daemon's normal graph.
 quinn-proto = { workspace = true, features = ["rustls-aws-lc-rs"] }
 tokio = { workspace = true }
 bytes = { workspace = true }
@@ -65,7 +66,7 @@ thiserror = { workspace = true }
 # it here is what keeps `ghostframe-server` serving a real client.
 ghostframe-tsnet = { path = "../ghostframe-tsnet", features = ["web-embed"] }
 tracing = { workspace = true }
-rustls = { workspace = true, features = ["aws_lc_rs", "ring"] }
+rustls = { workspace = true, features = ["aws_lc_rs"] }
 rcgen = { workspace = true }
 rayon = "1.10"
 # Standalone Rust port of libwebrtc's Google Congestion Control, used for the
