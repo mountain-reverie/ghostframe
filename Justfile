@@ -9,7 +9,7 @@ build-release: build-web
     ci/check-release-binary.sh
 
 # --bins is not redundant: it is the only thing that runs the tests in binary
-# crates (ghostframe-server, codec_report). `--lib` skips them silently.
+# crates (ghostframe-server, ghostframe-e2e's codec_report). `--lib` skips them silently.
 test-unit:
     cargo test --workspace --lib
     cargo test --workspace --bins
@@ -214,7 +214,7 @@ e2e-isolated := "e2e_mode_switch_chromium e2e_multi_pattern e2e_progressive_refi
 
 # Full e2e suite: the sweep, then the contention-sensitive tests alone.
 test-e2e: build-web containers-build
-    cargo test --test e2e -- --test-threads=1 \
+    cargo test -p ghostframe-e2e --test e2e -- --test-threads=1 \
         --skip e2e_mode_switch_chromium \
         --skip e2e_multi_pattern \
         --skip e2e_progressive_refinement_chromium
@@ -227,14 +227,14 @@ test-e2e-isolated: containers-build
     for t in {{ e2e-isolated }}; do
         echo "=== $t (isolated run)"
         docker rm -f ghostframe-server headscale >/dev/null 2>&1 || true
-        cargo test --test e2e -- "$t" --exact --test-threads=1
+        cargo test -p ghostframe-e2e --test e2e -- "$t" --exact --test-threads=1
     done
 
 # The stats panel e2e alone: rebuilds the web client and both images first
 # (the client is embedded in the daemon, and e2e runs the image, not the tree).
 test-e2e-stats: build-web containers-build
     docker rm -f ghostframe-server headscale >/dev/null 2>&1 || true
-    cargo test --test e2e e2e_stats_panel_subscribe_samples_unsubscribe -- --exact --test-threads=1 --nocapture
+    cargo test -p ghostframe-e2e --test e2e e2e_stats_panel_subscribe_samples_unsubscribe -- --exact --test-threads=1 --nocapture
 
 # Builds both e2e images. The server binaries are compiled inside the image
 # (matching the Ubuntu runtime's glibc/ffmpeg), so no host cargo build is
@@ -305,8 +305,7 @@ ci-local:
     @echo "=== release build ==="
     cargo build --workspace --release --exclude ghostframe-e2e
     @echo "=== release daemon carries no test-only feature ==="
-    # The workspace build above unifies ghostframe-e2e's test features (via ghostframe-bench) into the daemon, so rebuild it alone (ghostframe-lib is recompiled without them) and check that one.
-    cargo build --release -p ghostframe-server
+    # ghostframe-e2e is excluded, so the daemon the workspace build produced has no test feature (ci/check-release-features.sh holds that); check that binary.
     if grep -aq 'software Vulkan permitted (test build)' target/release/ghostframe-server; then echo "release ghostframe-server contains the software-Vulkan test-build literal: a test-only feature leaked into a release build" >&2; exit 1; fi
     ci/check-release-binary.sh
     @echo "=== cbindgen headers up-to-date ==="
@@ -332,4 +331,4 @@ e2e-firefox-doctor:
 
 # Run only the Firefox slice of the e2e suite.
 e2e-firefox: containers-build
-    cargo test --test e2e -- _firefox --test-threads=1
+    cargo test -p ghostframe-e2e --test e2e -- _firefox --test-threads=1

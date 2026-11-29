@@ -26,7 +26,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: e2e
-      - run: cargo test --test loopback_h3
+      - run: cargo test -p ghostframe-e2e --test loopback_h3
 
   browserless:
     name: browserless
@@ -55,7 +55,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: e2e
-      - run: cargo test --test browserless
+      - run: cargo test -p ghostframe-e2e --test browserless
       # client-net's own tests live here rather than in client-core.yml:
       # its dev-dependencies reach ghostframe-lib, which needs the ffmpeg dev
       # libraries only this workflow installs.
@@ -127,34 +127,34 @@ jobs:
       # exactly. Concurrent mode (browserless_loop_stall) is not reproducible.
       # Stepped is also latently broken by goog_cc's AlrDetector wall-clock
       # read until the separate goog_cc patch lands.
-      - run: cargo test --test netsim --test netsim_pump --test netsim_burst --test scene_tiles --test framebuffer --test loss_detector_replay
-      - run: cargo test --test browserless_runner -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test netsim --test netsim_pump --test netsim_burst --test scene_tiles --test framebuffer --test loss_detector_replay
+      - run: cargo test -p ghostframe-e2e --test browserless_runner -- --test-threads=1
       # Split out of browserless_runner: two 20s bottleneck scenes that both
       # pass in isolation and flaked ~1 run in 9 inside a 22-test sequential
       # binary. Named explicitly because this workflow lists targets one by
       # one -- a tests/*.rs that nothing names simply never runs.
-      - run: cargo test --test browserless_bwe_capacity -- --test-threads=1
-      - run: cargo test --test browserless_determinism -- --test-threads=1
-      - run: cargo test --test browserless_queue_latency -- --test-threads=1
-      - run: cargo test --test browserless_overload -- --test-threads=1
-      - run: cargo test --test browserless_blocked_path -- --test-threads=1
-      - run: cargo test --test browserless_loop_stall -- --test-threads=1
-      - run: cargo test --test browserless_fec_framing -- --test-threads=1
-      - run: cargo test --test browserless_fec_blocks -- --test-threads=1
-      - run: cargo test --test browserless_fec_adapt -- --test-threads=1
-      - run: cargo test --test browserless_fec_rate -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_bwe_capacity -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_determinism -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_queue_latency -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_overload -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_blocked_path -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_loop_stall -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_fec_framing -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_fec_blocks -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_fec_adapt -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_fec_rate -- --test-threads=1
       # The frame notch (R6-e2 S3): one 150 Mbit/s cell and the one-block
       # equivalence run here; the grid is behind GHOSTFRAME_FEC_SWEEP=full.
-      - run: cargo test --test browserless_fec_frame_notch -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_fec_frame_notch -- --test-threads=1
       # H.264 in the transport (design PR A3): ledger accounting, lost-IDR
       # repair, acknowledgement stalls, frame skip. A scripted encoder over the
       # real bridge and client; named here because nothing else lists it.
-      - run: cargo test --test browserless_h264 -- --test-threads=1
-      - run: cargo test --test c2_frame_off_loop -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_h264 -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test c2_frame_off_loop -- --test-threads=1
       # Stats panel PR 1: the server half of the stats stream, end to end with
       # no UI (subscribe, schema, 1 Hz samples with live RTT and estimate,
       # unsubscribe, repeated subscribe).
-      - run: cargo test --test browserless_stats -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_stats -- --test-threads=1
 
   # The congestion-control scenes: about 25 minutes of the browserless
   # wall clock (browserless_model_controller alone is ~13). In the one job
@@ -176,20 +176,20 @@ jobs:
       # Report-only instrument (asserts premises, not timing); the scenes run
       # over-driven load on a constrained link and can hit the harness's
       # load-dependent stall bail, so they must not gate merges.
-      - run: cargo test --test browserless_nested_cc -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_nested_cc -- --test-threads=1
         continue-on-error: true
-      - run: cargo test --test browserless_burst_loss -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_burst_loss -- --test-threads=1
       # D1 PR-6 gates: the first probe ladder is never capped (both key
       # exchanges), the estimate follows 20 s capacity steps, settles at the
       # link on a CoDel path over five seeds, and is not clamped to an
       # application-limited sender's own rate. The full startup map is the
       # target's #[ignore]d test, run by hand at PR-0, PR-7 and PR-10.
-      - run: cargo test --test browserless_bwe_rate_source -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_bwe_rate_source -- --test-threads=1
       # D1 PR-8 gates (design A, the model controller): probe clusters fill,
       # the settled estimate and the queue the window allows, a feedback
       # blackout, and a capacity drop during an idle. The model controller is
       # the only controller; there is no Cubic arm any more.
-      - run: cargo test --test browserless_model_controller -- --test-threads=1
+      - run: cargo test -p ghostframe-e2e --test browserless_model_controller -- --test-threads=1
 
   harness-smoke:
     name: harness-smoke
@@ -203,7 +203,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: e2e
-      - run: cargo test --test harness_smoke
+      - run: cargo test -p ghostframe-e2e --test harness_smoke
 
   e2e:
     name: e2e
@@ -401,7 +401,7 @@ jobs:
       - name: Probe Chromium codec support (via chromiumoxide)
         run: |
           set -o pipefail
-          cargo test --test chromium_probe -- --nocapture 2>&1 \
+          cargo test -p ghostframe-e2e --test chromium_probe -- --nocapture 2>&1 \
             | tee /tmp/ghostframe-probe/chromium-codecs.log
 
       # This job only ever invokes `--test e2e`, below. `ghostframe-e2e`
@@ -419,7 +419,7 @@ jobs:
       - name: Run e2e tests (VKMS-gated subset skipped)
         run: |
           set -o pipefail
-          cargo test --test e2e -- \
+          cargo test -p ghostframe-e2e --test e2e -- \
             --test-threads=1 \
             ${{ steps.skip-args.outputs.args }} \
             2>&1 | tee /tmp/ghostframe-cargo-test.log

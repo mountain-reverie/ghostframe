@@ -15,7 +15,7 @@ Runs on every pull request and every push to `master`. Seven parallel jobs:
 | `fmt` | `cargo fmt --all -- --check` | `just fmt-check` |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, plus a grep asserting `ghostframe-lib` reads `std::env` only in `config.rs` | `just lint` |
 | `unit` | `cargo test --workspace --lib` | `just test-unit` |
-| `build-release` | `cargo build --workspace --release --exclude ghostframe-e2e` | `cargo build --release` |
+| `build-release` | `cargo build --workspace --release --exclude ghostframe-e2e` | `just build-release` (daemon only) |
 | `web-client` | `ci/build-web.sh`, then the wasm size gate (`ci/check-wasm-size.sh`) | `just build-web` |
 | `cbindgen-check` | `cargo check -p ghostframe-lib` + `git diff --exit-code ghostframe-lib/include/ghostframe.h` | `cargo check -p ghostframe-lib && git status` |
 | `go-vet` | `go vet ./... && go build ./...` in `ghostbridge/` | `cd ghostbridge && go vet ./... && go build ./...` |
@@ -30,10 +30,10 @@ Runs on every pull request and every push to `master`. Four jobs:
 
 | Job | What it runs |
 |---|---|
-| `loopback-h3` | `cargo test --test loopback_h3` (sans-IO QUIC/H3) |
-| `browserless` | `cargo test --test browserless` (in-process server + headless client over the netsim) |
-| `harness-smoke` | `cargo test --test harness_smoke` |
-| `e2e` | full `cargo test --test e2e` suite minus the VKMS-gated subset |
+| `loopback-h3` | `cargo test -p ghostframe-e2e --test loopback_h3` (sans-IO QUIC/H3) |
+| `browserless` | `cargo test -p ghostframe-e2e --test browserless` (in-process server + headless client over the netsim) |
+| `harness-smoke` | `cargo test -p ghostframe-e2e --test harness_smoke` |
+| `e2e` | full `cargo test -p ghostframe-e2e --test e2e` suite minus the VKMS-gated subset |
 
 All four are required for merge. `browserless` needs no Docker, GPU, or
 kernel modules — it runs the real server against a headless Rust client in

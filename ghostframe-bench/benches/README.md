@@ -32,8 +32,10 @@ cargo bench -p ghostframe-lib --features gpu-bench
 
 Not a Criterion bench: a Docker + VKMS + Chromium scene, driven by an example in
 `ghostframe-e2e` (it needs `ghostframe-test-pattern`'s renderer for reference
-frames, and `ghostframe-test-pattern -> ghostframe-bench -> ghostframe-e2e`
-forbids a normal dependency the other way).
+frames; a normal dependency from `ghostframe-test-pattern` on `ghostframe-e2e`
+would pull the whole harness into the test-pattern build). `codec_report`, the
+Layer B report driver, is in `ghostframe-e2e` for the same reason: `cargo run
+-p ghostframe-e2e --bin codec_report`.
 
 Stimulus: `ghostframe-test-pattern --x11-sink --scroll-text` scrolls a
 procedural text document at `--scroll-rows-per-frame` (default 3) rows per frame,

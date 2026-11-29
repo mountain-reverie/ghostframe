@@ -24,12 +24,12 @@ just containers-build > "$out/$label-containers.log" 2>&1 || { echo "containers 
 for mode in 1920x1080 4096x2160; do
   for n in 1 2 3; do
     GF_BENCH_MODE=$mode GF_BENCH_SECS=30 "${GPU_RUN[@]}" \
-      cargo test --test e2e e2e_bench_web_paint_us -- --ignored --exact --nocapture > "$out/$label-$mode-$n.log" 2>&1
+      cargo test -p ghostframe-e2e --test e2e e2e_bench_web_paint_us -- --ignored --exact --nocapture > "$out/$label-$mode-$n.log" 2>&1
     grep -ah "^BENCH" "$out/$label-$mode-$n.log" || echo "$label $mode run $n: NO RESULT"
   done
 done
 for n in 1 2 3; do
-  "${GPU_RUN[@]}" cargo run --release -p ghostframe-bench --bin codec_report -- \
+  "${GPU_RUN[@]}" cargo run --release -p ghostframe-e2e --bin codec_report -- \
     --scenes photo,motion,mode_switch --scene-duration 20s --output "$out/$label-report-$n.md" \
     > "$out/$label-report-$n.log" 2>&1 || echo "$label codec_report run $n failed"
 done

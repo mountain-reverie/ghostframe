@@ -15,6 +15,14 @@ license = "AGPL-3.0-or-later"
 [lib]
 path = "src/lib.rs"
 
+# The codec bench report driver. It lives here, not in ghostframe-bench, because
+# it needs this crate's harness and a normal dependency on it would unify the
+# harness's test-loss-injection / browserless-harness features into every build
+# that selects ghostframe-bench or ghostframe-test-pattern (EC-1).
+[[bin]]
+name = "codec_report"
+path = "src/bin/codec_report/main.rs"
+
 [dependencies]
 # Use ghostframe-lib with `test-loss-injection` enabled so the harness's
 # GHOSTFRAME_OUTBOUND_LOSS_* / GHOSTFRAME_INBOUND_LOSS_* env vars take effect.
@@ -54,9 +62,13 @@ which = "6"
 time = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-tokio = { workspace = true }
+# codec_report needs fs on top of the workspace tokio feature set.
+tokio = { workspace = true, features = ["fs"] }
 bytes = { workspace = true }
 libc = { workspace = true }
+# codec_report (the codec bench report driver): CLI and timestamps.
+clap = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Reached from FirefoxSession::new to install the rustls 0.23 crypto provider
 # (ring) before fantoccini's hyper-rustls runs its first TLS handshake.
 rustls = { workspace = true }
