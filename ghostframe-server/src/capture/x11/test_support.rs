@@ -41,6 +41,12 @@ impl PrivateXvfb {
         }
     }
 
+    /// The server's process id, for a test that stops and resumes it
+    /// (`SIGSTOP` / `SIGCONT`).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// `":N"`, for `x11rb::connect(Some(..))`.
     pub fn display(&self) -> &str {
         &self.display

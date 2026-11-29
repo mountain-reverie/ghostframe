@@ -48,6 +48,10 @@ pub enum InputMsg {
         button: u8,
         down: bool,
     },
+    /// Scroll, in **notches** (one detent of a wheel is 1). Positive `dy`
+    /// scrolls down and positive `dx` right. Never pixels: a backend turns
+    /// each notch into one wheel click. The decoder keeps whatever the wire
+    /// carried; [`apply_input`] clamps it to `MAX_WHEEL_NOTCHES_PER_EVENT`.
     Wheel {
         dx: i16,
         dy: i16,
@@ -126,16 +130,29 @@ pub fn decode_input_msg(data: &[u8]) -> Option<(InputMsg, usize)> {
     }
 }
 
+/// Largest wheel magnitude, in notches, that one INPUT message may ask a
+/// backend for, per axis. A wire value is a client's claim: `i16::MIN` is
+/// 32768 clicks, and each click is a request pair on the operator's X server.
+/// `pub(crate)` on purpose: a `pub const` lands in the generated C header.
+pub(crate) const MAX_WHEEL_NOTCHES_PER_EVENT: i16 = 16;
+
 /// Routes an `InputMsg` to the matching `InputInjector` trait method.
 /// Kept separate from `decode_input_msg` so the parser and the
 /// dispatcher can be tested independently.
+///
+/// A wheel event is clamped to `MAX_WHEEL_NOTCHES_PER_EVENT` per axis here,
+/// at the library boundary, so every backend (the XTest worker, a C-API
+/// embedder's callback) is protected without each re-implementing it.
 pub fn apply_input(injector: &dyn InputInjector, msg: &InputMsg) {
     match *msg {
         InputMsg::PointerMove { x, y } => injector.pointer_move(x, y),
         InputMsg::PointerButton { x, y, button, down } => {
             injector.pointer_button(x, y, button, down)
         }
-        InputMsg::Wheel { dx, dy } => injector.wheel(dx, dy),
+        InputMsg::Wheel { dx, dy } => injector.wheel(
+            dx.clamp(-MAX_WHEEL_NOTCHES_PER_EVENT, MAX_WHEEL_NOTCHES_PER_EVENT),
+            dy.clamp(-MAX_WHEEL_NOTCHES_PER_EVENT, MAX_WHEEL_NOTCHES_PER_EVENT),
+        ),
         InputMsg::KeyDown { keysym } => injector.key(keysym, true),
         InputMsg::KeyUp { keysym } => injector.key(keysym, false),
     }
@@ -331,6 +348,47 @@ mod tests {
         let m = MockInjector::new();
         apply_input(&m, &InputMsg::Wheel { dx: 0, dy: -3 });
         assert_eq!(m.calls(), vec![MockCall::Wheel(0, -3)]);
+    }
+
+    #[test]
+    fn wheel_is_clamped_to_the_notch_cap() {
+        let m = MockInjector::new();
+        apply_input(
+            &m,
+            &InputMsg::Wheel {
+                dx: i16::MIN,
+                dy: i16::MAX,
+            },
+        );
+        assert_eq!(
+            m.calls(),
+            vec![MockCall::Wheel(
+                -MAX_WHEEL_NOTCHES_PER_EVENT,
+                MAX_WHEEL_NOTCHES_PER_EVENT
+            )]
+        );
+
+        // The property, over every wire value on both axes: bounded, and the
+        // direction survives (a clamp that flipped or zeroed a small scroll
+        // would pass the extremes above).
+        let mut checked = 0u32;
+        for v in i16::MIN..=i16::MAX {
+            let m = MockInjector::new();
+            apply_input(&m, &InputMsg::Wheel { dx: v, dy: v });
+            let calls = m.calls();
+            let [MockCall::Wheel(dx, dy)] = calls.as_slice() else {
+                panic!("one wheel call for {v}, got {calls:?}");
+            };
+            for got in [*dx, *dy] {
+                assert!(got.abs() <= MAX_WHEEL_NOTCHES_PER_EVENT, "{v} became {got}");
+                assert_eq!(got.signum(), v.signum(), "{v} became {got}");
+                if v.unsigned_abs() <= MAX_WHEEL_NOTCHES_PER_EVENT.unsigned_abs() {
+                    assert_eq!(got, v, "an in-range scroll passes through unchanged");
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 65536, "every i16 was swept");
     }
 
     #[test]

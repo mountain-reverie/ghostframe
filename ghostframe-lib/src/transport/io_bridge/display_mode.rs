@@ -32,11 +32,11 @@ pub(super) const MIN_MODE_WIDTH: u16 = 320;
 
 pub(super) const MIN_MODE_HEIGHT: u16 = 240;
 
-/// A `DisplayMode` request awaiting the debounce deadline. Stores the
-/// already-clamped/aligned/floored size (see `clamp_and_align_mode`) so
-/// `on_timeout` only has to compare a deadline and call `set_output` --
-/// the decision of *what* to apply was made at dispatch time, `when` is
-/// decided here.
+/// A `DisplayMode` request awaiting the debounce deadline. Stores the size
+/// **as the client asked for it**: `on_timeout` clamps, aligns and floors it
+/// (see `clamp_and_align_mode`) when the deadline passes, so the controller's
+/// `ceiling()` -- a synchronous round trip to the X server -- is queried once
+/// per applied mode, not once per message of a resize drag.
 pub(super) struct PendingDisplayMode {
     pub(super) width: u16,
     pub(super) height: u16,
@@ -88,15 +88,22 @@ impl IoBridge {
         if now_us < pending.deadline_us {
             return;
         }
-        let PendingDisplayMode { width, height, .. } = self
+        let PendingDisplayMode {
+            width: requested_w,
+            height: requested_h,
+            ..
+        } = self
             .pending_display_mode
             .take()
             .expect("checked Some above");
         if let Some(ctl) = self.display_controller.as_ref() {
+            let (width, height) = clamp_and_align_mode(requested_w, requested_h, ctl.ceiling());
             match ctl.set_output(width, height, self.display_scale_milli) {
                 Ok(()) => {
                     tracing::info!(
                         target: LOG_TARGET,
+                        requested_w,
+                        requested_h,
                         width,
                         height,
                         scale_milli = self.display_scale_milli,

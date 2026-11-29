@@ -59,7 +59,7 @@ const LOG_TARGET: &str = "ghostframe_lib::transport::io_bridge";
 
 #[path = "io_bridge/display_mode.rs"]
 mod display_mode;
-use display_mode::{clamp_and_align_mode, PendingDisplayMode, DISPLAY_MODE_DEBOUNCE_US};
+use display_mode::{PendingDisplayMode, DISPLAY_MODE_DEBOUNCE_US};
 #[cfg(test)]
 use display_mode::{MIN_MODE_HEIGHT, MIN_MODE_WIDTH};
 
@@ -2121,26 +2121,24 @@ impl IoBridge {
                         break;
                     }
                     if let Some(msg) = DisplayModeMsg::decode(&buf[offset..]) {
-                        // Clamp/align/floor now (the decision of *what* to
-                        // apply); only the *when* is deferred to the
-                        // debounce deadline below. A controller-less bridge
-                        // (X backend not wired in yet -- Task 4) has no
-                        // ceiling to clamp against, so the request is
-                        // dropped rather than guessed at.
-                        if let Some(ctl) = self.display_controller.as_ref() {
-                            let ceiling = ctl.ceiling();
-                            let (w, h) = clamp_and_align_mode(msg.width, msg.height, ceiling);
+                        // Store the request as the client sent it; the clamp
+                        // against the controller's ceiling happens once, when
+                        // the debounce fires (`on_timeout`). `ceiling()` is a
+                        // synchronous X round trip, and a resize drag sends a
+                        // message per pixel row. A controller-less bridge (X
+                        // backend not wired in yet -- Task 4) has no ceiling
+                        // to clamp against, so the request is dropped rather
+                        // than guessed at.
+                        if self.display_controller.is_some() {
                             let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
                             tracing::debug!(
                                 requested_w = msg.width,
                                 requested_h = msg.height,
-                                applied_w = w,
-                                applied_h = h,
                                 "display mode requested; debounced"
                             );
                             self.pending_display_mode = Some(PendingDisplayMode {
-                                width: w,
-                                height: h,
+                                width: msg.width,
+                                height: msg.height,
                                 deadline_us: now_us + DISPLAY_MODE_DEBOUNCE_US,
                             });
                         }
@@ -3181,6 +3179,9 @@ mod decode_error_tests;
 #[cfg(test)]
 #[path = "io_bridge/coverage_pin_tests.rs"]
 mod coverage_pin_tests;
+#[cfg(test)]
+#[path = "io_bridge/display_ceiling_tests.rs"]
+mod display_ceiling_tests;
 #[cfg(test)]
 #[path = "io_bridge/repair_status_tests.rs"]
 mod repair_status_tests;
