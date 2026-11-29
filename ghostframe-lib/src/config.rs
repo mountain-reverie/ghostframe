@@ -967,10 +967,6 @@ impl EmitterConfig {
             rto_backoff_max: ms("GHOSTFRAME_RTO_BACKOFF_MAX_MS", d.rto_backoff_max),
         }
     }
-
-    pub fn from_env() -> Self {
-        Self::from_lookup(|k| std::env::var(k).ok())
-    }
 }
 
 /// `GHOSTFRAME_VAAPI_DEVICE`: VA-API render node the H.264 encoders open,

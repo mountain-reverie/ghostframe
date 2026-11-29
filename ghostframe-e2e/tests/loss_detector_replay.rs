@@ -131,7 +131,7 @@ fn replay_shaped(
     batch_us: u64,
 ) -> Replay {
     let t0 = Instant::now();
-    let mut ledger = TransmissionLedger::new(65_536);
+    let mut ledger = TransmissionLedger::with_rto_probe(65_536, false);
     if freeze {
         ledger.freeze_k_pkt();
     }

@@ -111,7 +111,11 @@ fn one_frame(cols: u32, rows: u32, payload_len: usize) -> Stage {
             );
         }
     }
-    let mut emitter = ReliableTileEmitter::new(now);
+    let mut emitter = ReliableTileEmitter::with_config(
+        now,
+        ghostframe_lib::config::EmitterConfig::default(),
+        &ghostframe_lib::config::DiagnosticsConfig::default(),
+    );
     let mut sender = WtLikeSender {
         sent: Vec::with_capacity(cols as usize * rows as usize * 2),
         wire_bytes: 0,

@@ -32,12 +32,27 @@ impl IoBridge {
     /// in a production build.
     ///
     /// Defaults to `LibConfig::default()` — every transport/diagnostics
-    /// knob production-inert — so existing call sites are unaffected. Tests
+    /// knob production-inert — except the three loss-path diagnostics, which
+    /// read their environment switches (see the body). Tests
     /// that need a specific config should call
     /// `new_with_lib_config_for_test` instead.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn new_with_stream_for_test(stream: TokioUnixStream, server: QuicServer) -> Self {
-        Self::new_with_lib_config_for_test(stream, server, crate::config::LibConfig::default())
+        // The three loss-path diagnostics keep their environment switches in
+        // the harness (`GHOSTFRAME_RTO_PROBE`, `_ACK_ORDER_PROBE`, `_NO_RTO`:
+        // the browserless tests' documented way to diagnose or mutate a run),
+        // as when they were process-wide. Everything else stays inert.
+        let env = crate::config::DiagnosticsConfig::from_env();
+        let lib_config = crate::config::LibConfig {
+            diagnostics: crate::config::DiagnosticsConfig {
+                rto_probe: env.rto_probe,
+                ack_order_probe: env.ack_order_probe,
+                no_rto: env.no_rto,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Self::new_with_lib_config_for_test(stream, server, lib_config)
     }
 
     /// Test-only constructor taking a full `LibConfig`, for tests that need
