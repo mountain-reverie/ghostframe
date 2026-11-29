@@ -244,3 +244,87 @@ impl ClientCore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The assembly map's bound is `latest - 2`, in 31-bit serial order: what
+    //! is held across the wrap (what no event can show).
+
+    use crate::{frame_one, ClientConfig, ClientCore};
+    use ghostframe_protocol::protocol::{fragment_frame_ref, FrameRefInfo};
+
+    fn core() -> ClientCore {
+        let mut core = ClientCore::new(
+            ClientConfig {
+                supports_h264: true,
+                ..Default::default()
+            },
+            0,
+        );
+        while core.poll_transmit(0).is_some() {}
+        core
+    }
+
+    fn two_fragments(seq: u32, idr: bool) -> Vec<Vec<u8>> {
+        let info = if idr {
+            FrameRefInfo::IDR
+        } else {
+            FrameRefInfo::predicted(seq.wrapping_sub(1))
+        };
+        let dgs = fragment_frame_ref(seq, 0, info, &[3u8; 20], 10);
+        assert_eq!(dgs.len(), 2);
+        dgs
+    }
+
+    fn whole(core: &mut ClientCore, seq: u32) {
+        let dgs = fragment_frame_ref(
+            seq,
+            0,
+            FrameRefInfo::predicted(seq.wrapping_sub(1)),
+            &[1],
+            10,
+        );
+        core.handle_datagram(&frame_one(&dgs[0]), 0);
+    }
+
+    #[test]
+    fn an_incomplete_frame_before_the_wrap_is_evicted_once_the_stream_is_past_it() {
+        let mut c = core();
+        let a = two_fragments(0x7FFF_FFFE, false);
+        c.handle_datagram(&frame_one(&a[0]), 0);
+        assert!(c.frame_assemblies.contains_key(&0x7FFF_FFFE), "premise");
+        // 0x7FFF_FFFF, 0, 1: A is 3 behind the newest.
+        for s in [0x7FFF_FFFF, 0, 1] {
+            whole(&mut c, s);
+        }
+        assert!(
+            !c.frame_assemblies.contains_key(&0x7FFF_FFFE),
+            "held: {:x?}",
+            c.frame_assemblies.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_late_idr_newer_than_the_held_one_is_exempt_across_the_wrap() {
+        let mut c = core();
+        // An older IDR holds an assembly (inside its exemption).
+        let held = two_fragments(0x7FFF_FFF0, true);
+        c.handle_datagram(&frame_one(&held[0]), 0);
+        // The stream is now past the wrap...
+        whole(&mut c, 5);
+        assert!(c.frame_assemblies.contains_key(&0x7FFF_FFF0), "premise");
+        // ...and an IDR from before it, still newer than the held one though
+        // the smaller number, starts late: outside the window, but it is the
+        // newest IDR, so it is taken.
+        let late = two_fragments(1, true);
+        c.handle_datagram(&frame_one(&late[0]), 0);
+        assert!(
+            c.frame_assemblies.contains_key(&1),
+            "the newest IDR is exempt from the window"
+        );
+        // Not exempt if it were older than the held one.
+        let older = two_fragments(0x7FFF_FFE0, true);
+        c.handle_datagram(&frame_one(&older[0]), 0);
+        assert!(!c.frame_assemblies.contains_key(&0x7FFF_FFE0));
+    }
+}

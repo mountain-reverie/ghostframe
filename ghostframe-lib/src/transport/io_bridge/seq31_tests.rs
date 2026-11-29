@@ -113,6 +113,24 @@ fn a_session_can_start_anywhere_in_the_space() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn leaving_h264_mode_keeps_the_serially_newest_abandon_point() {
+    let (ours, _peer) = UnixStream::pair().expect("pair");
+    let server = QuicServer::new().expect("server");
+    let mut b = IoBridge::new_with_stream_for_test(ours, server);
+    let now = std::time::Instant::now();
+    assert_eq!(b.h264.ignore_before, None);
+    b.abandon_h264_inflight(0x7FFF_FFFF, now);
+    assert_eq!(b.h264.ignore_before, Some(0x7FFF_FFFF));
+    // A later abandon past the wrap moves the point forward, though 1 is the
+    // smaller number...
+    b.abandon_h264_inflight(1, now);
+    assert_eq!(b.h264.ignore_before, Some(1));
+    // ...and an older one never moves it back.
+    b.abandon_h264_inflight(0x7FFF_FFFF, now);
+    assert_eq!(b.h264.ignore_before, Some(1));
+}
+
 /// The server's probe cache and emission queue order frames serially too.
 mod cache {
     use crate::transport::reliable_emitter::cache::CacheEntry;
