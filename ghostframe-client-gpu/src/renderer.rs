@@ -617,11 +617,14 @@ impl Renderer {
         self.tiles.finish_flush(&ctx.device, &ctx.queue)?;
         self.flushes = self.flushes.saturating_add(1);
         self.maybe_dump_framebuffer(ctx);
-        Ok(plan.map(|plan| self.ring.finish_publish(ctx, plan, recorded)))
+        plan.map(|plan| self.ring.finish_publish(ctx, plan, recorded))
+            .transpose()
     }
 
-    /// Seal a generation and hand out an export buffer, if one is free.
-    pub fn publish(&mut self, ctx: &WgpuContext) -> Option<PublishedFrame> {
+    /// Seal a generation and hand out an export buffer, if one is free. `Err`
+    /// when the device could not be waited on (it was lost); nothing is
+    /// published then.
+    pub fn publish(&mut self, ctx: &WgpuContext) -> Result<Option<PublishedFrame>, GpuError> {
         self.ring.publish(ctx, self.tiles.fb())
     }
     /// Write the framebuffer to binary PPM files when
@@ -671,7 +674,13 @@ impl Renderer {
         self.dumps_written += 1;
 
         let (w, h) = (self.tiles.fb().width, self.tiles.fb().height);
-        let rgba = self.tiles.fb().debug_read(&ctx.device, &ctx.queue);
+        let rgba = match self.tiles.fb().read_blocking(&ctx.device, &ctx.queue) {
+            Ok(rgba) => rgba,
+            Err(e) => {
+                tracing::warn!(error = %e, "framebuffer dump skipped: the readback failed");
+                return;
+            }
+        };
 
         // "I dumped a frame" is not the useful fact; "the frame was entirely
         // black" is, and it saves opening the file to find out.
@@ -735,7 +744,10 @@ impl Renderer {
     }
 
     pub fn debug_read_framebuffer(&self, ctx: &WgpuContext) -> Vec<u8> {
-        self.tiles.fb().debug_read(&ctx.device, &ctx.queue)
+        self.tiles
+            .fb()
+            .read_blocking(&ctx.device, &ctx.queue)
+            .expect("framebuffer readback")
     }
     /// Decode one access unit and blit every frame the decoder has ready.
     /// Frames that finish later are collected by [`Renderer::poll_h264`].

@@ -47,6 +47,27 @@ pub(crate) fn prefers_blit(tiles: &[(u32, u32)]) -> bool {
     tiles.len() as u64 * 20 >= bbox * 17
 }
 
+/// Whether `tiles` fit one dispatch. The kernel runs one workgroup column of
+/// the dispatch's x dimension per tile, and a dimension holds at most the
+/// device's `max_compute_workgroups_per_dimension` (65535 on every portable
+/// device): a full 8192x8192 frame is 65536 tiles, one more than that. wgpu
+/// validates it as an error that, unhandled, is a panic; the ring uses the blit
+/// for a list that does not fit.
+pub(crate) fn fits_one_dispatch(tiles: usize, max_workgroups_per_dimension: u32) -> bool {
+    tiles <= max_workgroups_per_dimension as usize
+}
+
+/// Whether a publish copies `tiles` with the kernel rather than the blit: there
+/// is something to copy, it fits one dispatch, and either the caller forces the
+/// kernel (`always`, for benchmarks) or the damage is sparse enough that it
+/// beats the blit. A list too long for one dispatch takes the blit even when
+/// forced: there is no launch to make of it.
+pub(crate) fn use_kernel(tiles: &[(u32, u32)], always: bool, max_workgroups: u32) -> bool {
+    !tiles.is_empty()
+        && fits_one_dispatch(tiles.len(), max_workgroups)
+        && (always || !prefers_blit(tiles))
+}
+
 /// A bind group and the things it holds that can be replaced under it.
 struct Cached {
     /// [`Framebuffer::epoch`] of the view it holds.
@@ -187,7 +208,47 @@ impl ExportCopy {
 
 #[cfg(test)]
 mod tests {
-    use super::prefers_blit;
+    use super::{fits_one_dispatch, prefers_blit, use_kernel};
+
+    #[test]
+    fn the_kernel_is_chosen_only_for_a_list_that_fits_one_dispatch() {
+        let rect = |w: u32, h: u32| -> Vec<(u32, u32)> {
+            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).collect()
+        };
+        let limit = 65535;
+        // Nothing to copy: no kernel, forced or not.
+        assert!(!use_kernel(&[], true, limit));
+        assert!(!use_kernel(&[], false, limit));
+        // Sparse damage takes the kernel; dense damage the blit unless forced.
+        let sparse = [(0, 0), (59, 33)];
+        assert!(use_kernel(&sparse, false, limit));
+        assert!(!use_kernel(&rect(8, 8), false, limit));
+        assert!(use_kernel(&rect(8, 8), true, limit));
+        // A full 8192x8192 frame: 65536 tiles is one past a dispatch dimension.
+        // Forced, it still takes the blit; one tile fewer takes the kernel.
+        let full = rect(256, 256);
+        assert_eq!(full.len(), 65536);
+        assert!(!use_kernel(&full, true, limit));
+        assert!(use_kernel(&full[..65535], true, limit));
+        assert!(
+            use_kernel(&full, true, 1 << 20),
+            "a device with room takes it"
+        );
+    }
+
+    #[test]
+    fn a_tile_list_longer_than_a_dispatch_dimension_does_not_fit() {
+        // The boundary, from both sides, at the portable limit.
+        assert!(fits_one_dispatch(0, 65535));
+        assert!(fits_one_dispatch(65535, 65535));
+        assert!(!fits_one_dispatch(65536, 65535));
+        // A full 8192x8192 frame is exactly the first list that does not fit.
+        let full = (8192usize / 32) * (8192 / 32);
+        assert_eq!(full, 65536);
+        assert!(!fits_one_dispatch(full, 65535));
+        // A device that offers more takes it.
+        assert!(fits_one_dispatch(full, 1 << 20));
+    }
 
     #[test]
     fn dense_damage_takes_the_blit_and_sparse_damage_the_kernel() {

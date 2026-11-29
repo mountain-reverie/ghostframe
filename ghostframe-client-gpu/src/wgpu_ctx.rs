@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::GpuError;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 // Both backends cache call-invariant lookups here: `ash` function tables and
 // memory properties on Vulkan, EGL/GL entry points on GLES.
 #[cfg(any(feature = "vulkan", feature = "gles"))]
@@ -28,6 +30,97 @@ pub struct EglCtx<'a> {
     /// `EGL_NO_CONTEXT` is null; a real context is non-null. Passed straight
     /// through to `eglCreateImageKHR`.
     pub context: *mut std::ffi::c_void,
+}
+
+/// What the device has reported about itself, from callbacks wgpu runs on
+/// whatever thread polls it.
+///
+/// wgpu's default uncaptured-error handler panics, and a lost device fails every
+/// later poll and submit, so without this one validation error in a diagnostic
+/// path ends the render thread and a lost device surfaces only as a `poll`
+/// error somewhere deep in a publish. Here both are recorded instead: the render
+/// thread reads them once a frame (`lost`) and once a second (the error count).
+/// Only a lost device is terminal; a validation error is reported and the
+/// session carries on.
+#[derive(Default)]
+pub struct DeviceHealth {
+    uncaptured: AtomicU64,
+    first: Mutex<Vec<String>>,
+    lost: Mutex<Option<String>>,
+}
+
+impl DeviceHealth {
+    /// How many uncaptured-error messages are kept; the count goes on past it.
+    pub const KEPT_MESSAGES: usize = 16;
+
+    /// An error wgpu could not hand to a scope. Logged, counted, and the first
+    /// [`Self::KEPT_MESSAGES`] kept. Never panics.
+    pub fn record_uncaptured(&self, message: String) {
+        tracing::error!(%message, "wgpu uncaptured error");
+        self.uncaptured.fetch_add(1, Ordering::Relaxed);
+        let mut first = self.first.lock().unwrap_or_else(|e| e.into_inner());
+        if first.len() < Self::KEPT_MESSAGES {
+            first.push(message);
+        }
+    }
+
+    /// The device was lost. `Destroyed` is our own teardown, not a failure, and
+    /// is ignored. The first loss is the one kept.
+    pub fn record_lost(&self, reason: wgpu::DeviceLostReason, message: &str) {
+        if reason == wgpu::DeviceLostReason::Destroyed {
+            return;
+        }
+        self.record_loss(&format!("device lost ({reason:?}): {message}"));
+    }
+
+    /// Record that the device is lost, for whatever `why`. The first loss is
+    /// the one kept.
+    pub fn record_loss(&self, why: &str) {
+        tracing::error!(%why, "wgpu device lost");
+        let mut lost = self.lost.lock().unwrap_or_else(|e| e.into_inner());
+        if lost.is_none() {
+            *lost = Some(why.to_string());
+        }
+    }
+
+    /// How many uncaptured errors there have been.
+    pub fn uncaptured_count(&self) -> u64 {
+        self.uncaptured.load(Ordering::Relaxed)
+    }
+
+    /// The first uncaptured error's message, if there has been one.
+    pub fn first_uncaptured(&self) -> Option<String> {
+        self.first
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .first()
+            .cloned()
+    }
+
+    /// Every kept uncaptured-error message (at most [`Self::KEPT_MESSAGES`]).
+    pub fn uncaptured_messages(&self) -> Vec<String> {
+        self.first.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Why the device is lost, if it is.
+    pub fn lost(&self) -> Option<String> {
+        self.lost.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Install the handlers on `device`. The closures hold only this record,
+    /// never the device, so they make no cycle.
+    fn install(device: &wgpu::Device) -> Arc<Self> {
+        let health = Arc::new(Self::default());
+        let sink = Arc::clone(&health);
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            sink.record_uncaptured(e.to_string());
+        }));
+        let sink = Arc::clone(&health);
+        device.set_device_lost_callback(move |reason, message| {
+            sink.record_lost(reason, &message);
+        });
+        health
+    }
 }
 
 /// A wgpu device that can export its images as dmabufs.
@@ -70,6 +163,10 @@ pub struct WgpuContext {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// What the device has reported: uncaptured errors and its loss. Installed
+    /// when the device is opened, so wgpu's panicking default handler never
+    /// runs.
+    health: Arc<DeviceHealth>,
     /// Exported images may use an explicitly negotiated tiling rather than
     /// being forced to `DRM_FORMAT_MOD_LINEAR`.
     ///
@@ -155,6 +252,17 @@ impl WgpuContext {
     pub fn max_frame_dimension(&self) -> u32 {
         ghostframe_client_core::MAX_FRAME_DIMENSION
             .min(self.device.limits().max_texture_dimension_2d)
+    }
+
+    /// Why the device is lost, if it is. A lost device is terminal: every later
+    /// poll and submit fails.
+    pub fn lost(&self) -> Option<String> {
+        self.health.lost()
+    }
+
+    /// What the device has reported about itself.
+    pub fn health(&self) -> &DeviceHealth {
+        &self.health
     }
 
     /// Whether the device runs on the GL/GLES backend (panfrost and kin),
@@ -271,11 +379,13 @@ impl WgpuContext {
                 .map_err(|e| GpuError::Vulkan(format!("request_device: {e}")))?,
         };
 
+        let health = DeviceHealth::install(&device);
         Ok(WgpuContext {
             instance,
             adapter,
             device,
             queue,
+            health,
             explicit_modifiers,
             #[cfg(feature = "vulkan")]
             ext_memory_fd: OnceLock::new(),
@@ -506,11 +616,13 @@ impl WgpuContext {
         }))
         .map_err(|e| GpuError::Egl(format!("request_device: {e}")))?;
 
+        let health = DeviceHealth::install(&device);
         Ok(WgpuContext {
             instance,
             adapter,
             device,
             queue,
+            health,
             explicit_modifiers,
             egl_image_fns: OnceLock::new(),
             gl_tex_fns: OnceLock::new(),
@@ -689,7 +801,39 @@ impl WgpuContext {
 
 #[cfg(test)]
 mod tests {
-    use super::WgpuContext;
+    use super::{DeviceHealth, WgpuContext};
+
+    #[test]
+    fn uncaptured_errors_are_counted_and_only_the_first_few_are_kept() {
+        let h = DeviceHealth::default();
+        assert_eq!((h.uncaptured_count(), h.first_uncaptured()), (0, None));
+        let n = DeviceHealth::KEPT_MESSAGES + 5;
+        for i in 0..n {
+            h.record_uncaptured(format!("error {i}"));
+        }
+        // Counted past the cap...
+        assert_eq!(h.uncaptured_count(), n as u64);
+        // ...but only the first ones are kept, in order.
+        let kept = h.uncaptured_messages();
+        assert_eq!(kept.len(), DeviceHealth::KEPT_MESSAGES);
+        assert_eq!(kept[0], "error 0");
+        assert_eq!(kept[DeviceHealth::KEPT_MESSAGES - 1], "error 15");
+        assert_eq!(h.first_uncaptured().as_deref(), Some("error 0"));
+        // An uncaptured error is not a loss.
+        assert_eq!(h.lost(), None);
+    }
+
+    #[test]
+    fn our_own_teardown_is_not_a_loss_and_the_first_loss_is_kept() {
+        let h = DeviceHealth::default();
+        h.record_lost(wgpu::DeviceLostReason::Destroyed, "destroyed by us");
+        assert_eq!(h.lost(), None, "destroy() is not a failure");
+        h.record_lost(wgpu::DeviceLostReason::Unknown, "gpu hang");
+        let first = h.lost().expect("a loss");
+        assert!(first.contains("gpu hang"), "{first}");
+        h.record_lost(wgpu::DeviceLostReason::Unknown, "a later one");
+        assert_eq!(h.lost().as_deref(), Some(first.as_str()));
+    }
 
     #[test]
     fn size_limits_follow_the_adapter_and_shader_limits_do_not() {

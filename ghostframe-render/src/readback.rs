@@ -189,15 +189,26 @@ pub async fn read_texture_rgba8(
 /// complete.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn block_on_device<F: Future>(device: &wgpu::Device, fut: F) -> F::Output {
+    try_block_on_device(device, fut).expect("polling the device for a pending GPU callback")
+}
+
+/// [`block_on_device`] that reports a device which cannot be polled (it was
+/// lost) as [`crate::GpuError::Device`] instead of panicking. For the paths a
+/// running session takes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn try_block_on_device<F: Future>(
+    device: &wgpu::Device,
+    fut: F,
+) -> Result<F::Output, crate::GpuError> {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
         if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
-            return value;
+            return Ok(value);
         }
         device
             .poll(wgpu::PollType::wait_indefinitely())
-            .expect("polling the device for a pending GPU callback");
+            .map_err(|e| crate::GpuError::Device(format!("polling for a pending callback: {e}")))?;
     }
 }
 

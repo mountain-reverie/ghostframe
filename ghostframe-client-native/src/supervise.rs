@@ -57,6 +57,9 @@ pub(crate) enum ThreadFailure {
     /// The render thread's channel closed under the decode thread.
     #[error("the render thread is gone")]
     RenderGone,
+    /// The GPU device is lost, so nothing more can be drawn or published.
+    #[error("{0}")]
+    Gpu(String),
 }
 
 impl ThreadFailure {
@@ -71,7 +74,7 @@ impl ThreadFailure {
         match self {
             Self::DecodeGone => Role::Decode,
             Self::RenderGone => Role::Render,
-            Self::Panic(_) | Self::Net(_) => own,
+            Self::Panic(_) | Self::Net(_) | Self::Gpu(_) => own,
         }
     }
 }

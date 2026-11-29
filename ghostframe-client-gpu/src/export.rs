@@ -90,6 +90,14 @@ pub struct ExportedImage {
     // exposed: callers reach the device through `WgpuContext` for
     // everything else.
     device: ash::Device,
+    /// A reference to the wgpu device `device` was taken from. `ash::Device` is
+    /// a table of function pointers and owns nothing, so without this an image
+    /// that outlived its `WgpuContext` (the ring and the host's published frames
+    /// can) would call `vkDestroyImage` on a `VkDevice` wgpu had already
+    /// destroyed. Declared last: `Drop::drop` runs before any field drops, so
+    /// the device outlives the destroy calls. `None` only between creation and
+    /// the end of [`ExportedImage::new`].
+    keepalive: Option<wgpu::Device>,
 }
 
 impl std::fmt::Debug for ExportedImage {
@@ -165,7 +173,7 @@ impl ExportedImage {
                     )
                 }
             };
-            match make(bgra_storage) {
+            let made = match make(bgra_storage) {
                 Ok(image) => Ok(image),
                 // A driver that passed every query and still refuses the image
                 // with STORAGE must not cost a machine that ran on the blit its
@@ -180,7 +188,11 @@ impl ExportedImage {
                     make(false)
                 }
                 Err(why) => Err(why),
-            }
+            };
+            made.map(|mut image| {
+                image.keepalive = Some(ctx.device.clone());
+                image
+            })
         })
         .ok_or_else(|| GpuError::Vulkan("wgpu is not running on the Vulkan backend".to_string()))?
     }
@@ -854,6 +866,7 @@ impl ExportedImage {
             storage: false,
             fd,
             device: device.clone(),
+            keepalive: None,
         })
     }
 
