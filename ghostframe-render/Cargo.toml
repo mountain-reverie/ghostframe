@@ -1,7 +1,10 @@
 [package]
 name = "ghostframe-render"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
 license = "MIT OR Apache-2.0"
 
 # The portable tile renderer: the framebuffer, the Solid / PalRLE / RGBA /
