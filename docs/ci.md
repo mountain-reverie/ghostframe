@@ -8,11 +8,12 @@ nightly-sweep issues.
 
 ### `ci.yml` — fast tier
 
-Runs on every pull request and every push to `master`. Seven parallel jobs:
+Runs on every pull request and every push to `master`. Eight parallel jobs:
 
 | Job | What it runs | Local equivalent |
 |---|---|---|
 | `fmt` | `cargo fmt --all -- --check` | `just fmt-check` |
+| `cargo-deny` | `cargo deny check bans sources` (blocking), then `check advisories` (warns only on a PR: `continue-on-error`). Policy in `deny.toml`; licences stay `ci/check-licenses.py`'s | `just deny` (network) or `just deny-offline` |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, plus a grep asserting `ghostframe-lib` reads `std::env` only in `config.rs` | `just lint` |
 | `unit` | `cargo test --workspace --lib` | `just test-unit` |
 | `build-release` | `cargo build --workspace --release --exclude ghostframe-e2e` | `cargo build --release` |
@@ -20,7 +21,7 @@ Runs on every pull request and every push to `master`. Seven parallel jobs:
 | `cbindgen-check` | `cargo check -p ghostframe-lib` + `git diff --exit-code ghostframe-lib/include/ghostframe.h` | `cargo check -p ghostframe-lib && git status` |
 | `go-vet` | `go vet ./... && go build ./...` in `ghostbridge/` | `cd ghostbridge && go vet ./... && go build ./...` |
 
-All seven are required for merge.
+All eight run on every PR; make `cargo-deny` a required check after a week green (EC-3). Its advisories step only warns on a PR by design (owner decision D3): the scheduled run below fails on them.
 
 To run the whole fast tier locally in one shot: `just ci-local`.
 
@@ -72,6 +73,12 @@ Developers on a machine with VKMS loaded run the full suite locally with
 Runs at 03:00 UTC daily and on `workflow_dispatch`. Same skip list as
 `e2e.yml`, but uses `cargo-nextest run --retries 2` so flaky tests are
 re-attempted before failing the run.
+
+The same workflow runs `cargo deny check advisories` as `deny-advisories`: a new
+advisory against an unchanged `Cargo.lock` surfaces here without waiting for a
+pull request. It opens (or comments on) its own issue, "cargo-deny found a
+security advisory". Triage: bump the crate, or add an `ignore` entry to
+`deny.toml` with the advisory ID, a reason and a revisit date.
 
 On failure, the workflow opens (or comments on) an issue labeled
 `nightly-failure`. The nightly is **not required for merge** — it's a
