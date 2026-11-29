@@ -73,9 +73,10 @@ pub async fn run(
     cfg: ServerConfig,
     x11_wait: Duration,
 ) -> Result<std::convert::Infallible, Box<dyn std::error::Error + Send + Sync>> {
-    // Checked first, and regardless of DISPLAY: the installed unit hard-codes
-    // DISPLAY=:0, so on a Wayland session DISPLAY is always set and, without
-    // this, capture would stream the XWayland root without saying so.
+    // Checked first, and regardless of DISPLAY: the installed unit always
+    // sets DISPLAY (the one `install` was run from, `:0` failing that), so on
+    // a Wayland session DISPLAY is always set and, without this, capture
+    // would stream the XWayland root without saying so.
     if let Some(w) = cfg.wayland_display.as_deref() {
         eprintln!(
             "error: Wayland sessions are not supported yet: ghostframe-server captures \

@@ -44,6 +44,11 @@ just build-release
 `login` stops being a hand-off: once joined it enables and starts the installed
 unit itself (stop the service first, since it holds the state lock).
 
+`install` writes the `DISPLAY` of the shell it runs in into the unit
+(`Environment=DISPLAY=`), so run it from the desktop session you want captured.
+`--display :N` overrides it. Over ssh (no local `DISPLAY`) a reinstall keeps the
+installed unit's value; a first install with neither writes `:0` and warns.
+
 `install --force` replaces the binary and restarts `ghostframe-server.service`
 when the node has joined. `just build-release` builds `-p ghostframe-server`
 only.
