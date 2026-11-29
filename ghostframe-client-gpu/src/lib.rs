@@ -221,7 +221,8 @@ pub enum GpuError {
     #[error("gpu device: {0}")]
     Device(String),
 
-    /// The device is lost: it reported so, or a wait on it failed. Terminal for
+    /// The device is lost: it reported so, or a poll of it panicked inside wgpu
+    /// (which is how wgpu reports a lost device from `poll`). Terminal for
     /// the session, and distinct from [`GpuError::Device`] so the render thread
     /// can tell "stop" from "report and carry on".
     #[error("gpu device lost: {0}")]

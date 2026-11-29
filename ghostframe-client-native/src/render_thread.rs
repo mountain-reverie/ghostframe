@@ -301,10 +301,12 @@ fn uncaptured_report(total: u64, reported: u64, kept: &[String]) -> Option<Strin
         return None;
     }
     let new = total - reported;
-    let first_new = kept
-        .get(reported as usize)
-        .or(kept.last())
-        .map_or("(message not kept)", String::as_str);
+    // The device keeps only its first few messages. Past them there is no
+    // message for this error; saying so beats naming an older, different one.
+    let first_new = kept.get(reported as usize).map_or(
+        "(details not kept; see the log at debug level)",
+        String::as_str,
+    );
     Some(if new == 1 {
         format!("gpu error: {first_new}")
     } else {
@@ -763,6 +765,13 @@ fn run_with_context(
                 Err(_) => break,
             },
         };
+        // The device reported its loss (a failed poll records it, so does the
+        // driver's own callback). Checked here, before any message is handled,
+        // so it ends the session even while there is no renderer to flush and
+        // while the pace clock keeps deferring one.
+        if let Some(why) = gpu_failure(ctx.lost(), Ok(())) {
+            return Err(ThreadFailure::Gpu(why));
+        }
         let mut got_event = false;
         let mut released = false;
         let mut shutdown = false;
@@ -1018,6 +1027,9 @@ fn run_with_context(
             // thread; now they are reported, once per second at most, and the
             // session goes on (only a lost device is terminal).
             let health = ctx.health();
+            // The CLI ends its session on any `ClientEvent::Error`, so for it an
+            // uncaptured error is as fatal as the panic it replaced; an
+            // embedder that wants to carry on can read it as a warning.
             if let Some(message) = uncaptured_report(
                 health.uncaptured_count(),
                 uncaptured_reported,
@@ -1515,24 +1527,25 @@ mod tests {
             uncaptured_report(3, 1, &kept),
             Some("gpu error: b (and 1 more)".into())
         );
-        // More errors than the device keeps messages for: the last kept one
-        // stands in, and the count is still right.
+        // Errors past the ones the device keeps messages for are counted, but
+        // not given another error's message.
         assert_eq!(
             uncaptured_report(40, 3, &kept),
-            Some("gpu error: c (and 36 more)".into())
+            Some("gpu error: (details not kept; see the log at debug level) (and 36 more)".into())
         );
         // Nothing kept at all is not a panic.
         assert_eq!(
             uncaptured_report(2, 0, &[]),
-            Some("gpu error: (message not kept) (and 1 more)".into())
+            Some("gpu error: (details not kept; see the log at debug level) (and 1 more)".into())
         );
     }
 
-    /// A device that has lost itself ends the loop with `ThreadFailure::Gpu`
-    /// and publishes nothing, instead of reporting "flush failed" forever on a
-    /// session that can no longer draw.
-    #[test]
-    fn a_lost_device_ends_the_render_thread_with_a_gpu_failure() {
+    /// Run the render loop on a device that has already reported its loss, send
+    /// it `messages`, and give back how it ended and what it queued. `None`
+    /// when there is no GPU.
+    fn run_on_a_lost_device(
+        messages: Vec<RenderMsg>,
+    ) -> Option<(Result<(), ThreadFailure>, Arc<EventQueue>)> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (tx, rx) = std::sync::mpsc::channel();
         let queue = Arc::new(EventQueue::new().expect("event queue"));
@@ -1566,24 +1579,59 @@ mod tests {
         if ready_rx.recv().expect("ready").is_err() {
             eprintln!("SKIP: no GPU adapter that can export dmabufs");
             let _ = handle.join();
-            return;
+            return None;
         }
-        tx.send(RenderMsg::Core(CoreEvent::FrameDimensions {
-            width: 128,
-            height: 128,
-        }))
-        .unwrap();
+        for m in messages {
+            tx.send(m).unwrap();
+        }
         // The loop ends by itself; the shutdown is only so a mutant that does
-        // not end it fails on the assertion below rather than hanging.
+        // not end it fails on the assertions rather than hanging.
         std::thread::sleep(Duration::from_millis(300));
         let _ = tx.send(RenderMsg::Shutdown);
-        match handle.join().expect("the render thread did not panic") {
-            Err(ThreadFailure::Gpu(why)) => {
-                assert!(why.contains("test loss"), "{why}");
-            }
+        let ended = handle.join().expect("the render thread did not panic");
+        Some((ended, queue))
+    }
+
+    fn assert_a_gpu_failure_and_no_frame(ended: Result<(), ThreadFailure>, queue: &EventQueue) {
+        match ended {
+            Err(ThreadFailure::Gpu(why)) => assert!(why.contains("test loss"), "{why}"),
             other => panic!("expected a GPU failure, got {other:?}"),
         }
-        assert!(published.lock().unwrap().is_none(), "nothing was published");
+        // `ClearPublishedOnExit` empties the slot whatever happened, so the
+        // queue is what shows that nothing was published.
+        while let Some(ev) = queue.pop() {
+            assert!(
+                !matches!(ev, ClientEvent::FrameReady { .. }),
+                "a frame was published on a device that had already been lost"
+            );
+        }
+    }
+
+    /// A device that has lost itself ends the loop with `ThreadFailure::Gpu`
+    /// and publishes nothing, instead of reporting "flush failed" forever on a
+    /// session that can no longer draw.
+    #[test]
+    fn a_lost_device_ends_the_render_thread_with_a_gpu_failure() {
+        let Some((ended, queue)) =
+            run_on_a_lost_device(vec![RenderMsg::Core(CoreEvent::FrameDimensions {
+                width: 128,
+                height: 128,
+            })])
+        else {
+            return;
+        };
+        assert_a_gpu_failure_and_no_frame(ended, &queue);
+    }
+
+    /// The loss ends the session even when there is nothing to flush: no
+    /// renderer exists, and the message only asks for a redraw of nothing. A
+    /// check that ran only after a flush would never run.
+    #[test]
+    fn a_lost_device_ends_the_render_thread_with_nothing_to_render() {
+        let Some((ended, queue)) = run_on_a_lost_device(vec![RenderMsg::Redraw]) else {
+            return;
+        };
+        assert_a_gpu_failure_and_no_frame(ended, &queue);
     }
 
     /// A picture the renderer is about to refuse must not first grow the upload
