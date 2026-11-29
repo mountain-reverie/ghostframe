@@ -916,6 +916,10 @@ pub struct IoBridge {
     /// is `None`.
     pub(crate) input_injector:
         Option<std::sync::Arc<dyn crate::transport::input_inject::InputInjector>>,
+    /// What the live session holds down, so the session's end can release it
+    /// (AV-4; see `session.rs`, `release_held_input`). Only events applied to
+    /// an injector are noted.
+    held_input: crate::transport::input_inject::HeldInput,
     /// Production handle for server-side display control (X RandR; see
     /// `transport::display::DisplayController`). `None` until a later M4b
     /// task wires `XrandrDisplay` in -- the `DISPLAY_MODE_MSG_TYPE` dispatch
@@ -1633,6 +1637,7 @@ impl IoBridge {
             connected_session_count: watch::Sender::new(0),
             was_idle: true,
             input_injector: None,
+            held_input: crate::transport::input_inject::HeldInput::default(),
             display_controller: None,
             feedback: None,
             display_scale_milli: DEFAULT_SCALE_MILLI,
@@ -2185,6 +2190,7 @@ impl IoBridge {
                         tracing::trace!(?msg, injected, "input event dispatched");
                         if let Some(injector) = self.input_injector.as_ref() {
                             apply_input(injector.as_ref(), &msg);
+                            self.held_input.note(&msg);
                         }
                         offset += consumed;
                     } else {
@@ -2459,6 +2465,14 @@ impl IoBridge {
     /// browserless harness, which calls `turn` itself once per step of
     /// virtual time, run the same body.
     pub async fn run(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let result = self.run_turns().await;
+        // The loop is over, however it ended: no session-end hook will run
+        // again, so release what the live session still holds down.
+        self.release_held_input();
+        result
+    }
+
+    async fn run_turns(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         loop {
             if let TurnEnd::Eof = self.turn().await? {
                 return Ok(());
@@ -3182,6 +3196,9 @@ mod coverage_pin_tests;
 #[cfg(test)]
 #[path = "io_bridge/display_ceiling_tests.rs"]
 mod display_ceiling_tests;
+#[cfg(test)]
+#[path = "io_bridge/held_input_tests.rs"]
+mod held_input_tests;
 #[cfg(test)]
 #[path = "io_bridge/repair_status_tests.rs"]
 mod repair_status_tests;

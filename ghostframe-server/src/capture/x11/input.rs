@@ -114,6 +114,11 @@ struct Counters {
     /// Commands in the queue (sent, not yet taken by the worker). Bounds what
     /// pointer moves may occupy (`MOVE_QUEUE_LIMIT`).
     queued: AtomicUsize,
+    /// Keys and buttons the worker released on its way out because they were
+    /// still held (the AV-4 shutdown release).
+    released_at_exit: AtomicU64,
+    /// Key-ups skipped because this worker had not pressed that key.
+    skipped_unheld_ups: AtomicU64,
     /// Set once the worker is gone, so the disconnect is warned about once.
     worker_gone_warned: AtomicBool,
 }
@@ -157,6 +162,7 @@ impl XTestInjector {
             keymap: Keymap::default(),
             pressed: HashMap::new(),
             held_keycodes: [false; 256],
+            held_buttons: [false; 256],
             counters: Arc::clone(&counters),
             #[cfg(test)]
             syncs: Vec::new(),
@@ -238,6 +244,12 @@ impl XTestInjector {
                 "xtest-inject queue backed up; pointer moves dropped"
             );
         }
+    }
+
+    /// Test only: what the worker released at shutdown (valid after `Drop`).
+    #[cfg(test)]
+    fn released_at_exit(counters: &Counters) -> u64 {
+        counters.released_at_exit.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -393,6 +405,9 @@ struct Worker {
     /// of a key-down reuses a keycode from it only while this says the
     /// keycode is still held.
     held_keycodes: [bool; 256],
+    /// Pointer buttons this worker has pressed and not released (the wheel's
+    /// press/release pairs are not tracked: they never stay down).
+    held_buttons: [bool; 256],
     counters: Arc<Counters>,
     /// Test only: `Cmd::Sync` replies, released once the batch is flushed and
     /// its events are read.
@@ -430,6 +445,12 @@ impl Worker {
             #[cfg(test)]
             self.answer_syncs();
         }
+        // The worker is ending: its channel closed (the bridge was dropped or
+        // its loop ended) or the X connection failed. No session-end hook will
+        // run for what is still down, and XTest presses are not released when
+        // this connection closes, so release what this worker pressed. (A
+        // daemon killed outright, by SIGTERM, runs none of this.)
+        self.release_held();
         // Whatever the exit, one last flush and a round trip -- the server has
         // then processed everything we sent -- and a look at the events, then
         // tell a waiting `Drop`. A wedged server blocks the round trip, and
@@ -438,6 +459,35 @@ impl Worker {
         let _ = self.conn.get_input_focus().map(|c| c.reply());
         self.drain_events();
         let _ = done_tx.send(());
+    }
+
+    /// Release every keycode and button this worker holds down. Errors are
+    /// ignored: this runs on the way out, possibly on a broken connection.
+    fn release_held(&mut self) {
+        use x11rb::protocol::xproto::{BUTTON_RELEASE_EVENT, KEY_RELEASE_EVENT};
+        let mut released = 0u32;
+        for kc in 0..=255u8 {
+            if std::mem::take(&mut self.held_keycodes[usize::from(kc)]) {
+                let _ = self.fake(KEY_RELEASE_EVENT, kc, 0, 0);
+                released += 1;
+            }
+        }
+        for button in 0..=255u8 {
+            if std::mem::take(&mut self.held_buttons[usize::from(button)]) {
+                let _ = self.fake(BUTTON_RELEASE_EVENT, button, 0, 0);
+                released += 1;
+            }
+        }
+        self.pressed.clear();
+        self.counters
+            .released_at_exit
+            .fetch_add(u64::from(released), Ordering::Relaxed);
+        if released > 0 {
+            tracing::info!(
+                released,
+                "xtest-inject: released input still held at shutdown"
+            );
+        }
     }
 
     /// Test only. A reply means the X server has *processed* every request of
@@ -480,6 +530,7 @@ impl Worker {
                 // Move first so the click lands where the user expects, in
                 // case a `pointermove` got coalesced away client-side.
                 self.fake(MOTION_NOTIFY_EVENT, 0, x, y)?;
+                self.held_buttons[usize::from(button)] = down;
                 let event = if down {
                     BUTTON_PRESS_EVENT
                 } else {
@@ -528,6 +579,20 @@ impl Worker {
                         .copied()
                         .or_else(|| self.keymap.lookup(&self.conn, keysym))
                 };
+                // An up for a keycode this worker has not pressed is not ours
+                // to send: nothing of the remote's is down there, and the key
+                // may be one the operator is holding. (A shifted key's up can
+                // arrive under another keysym, and a client can send a stray
+                // up.)
+                if let Some(kc) = keycode {
+                    if !down && !self.held_keycodes[usize::from(kc)] {
+                        self.pressed.remove(&keysym);
+                        self.counters
+                            .skipped_unheld_ups
+                            .fetch_add(1, Ordering::Relaxed);
+                        return Ok(());
+                    }
+                }
                 let Some(keycode) = keycode else {
                     let n = self
                         .counters
@@ -846,6 +911,96 @@ mod tests {
         inj.key(s, false);
         assert!(inj.sync(BOUND));
         assert!(!key_down(&obs, b));
+    }
+
+    /// XTest presses are not released when the injecting connection closes,
+    /// and a channel that closes means no session-end hook will run (the
+    /// daemon is exiting): the worker releases what it pressed.
+    #[test]
+    fn dropping_the_injector_releases_pressed_keys() {
+        let x = xvfb();
+        let (obs, _) = observer(&x);
+        let (a, _b, s) = spare(&obs);
+        bind(&obs, a, s);
+
+        let inj = injector(&x);
+        inj.key(s, true);
+        assert!(inj.sync(BOUND));
+        assert!(key_down(&obs, a), "premise: the key is held");
+
+        let counters = inj.counters.clone();
+        drop(inj); // waits for the worker's final flush
+
+        assert!(!key_down(&obs, a), "the key was released on drop");
+        assert_eq!(XTestInjector::released_at_exit(&counters), 1);
+    }
+
+    #[test]
+    fn dropping_the_injector_releases_a_pressed_button() {
+        use x11rb::protocol::xproto::KeyButMask;
+        let x = xvfb();
+        let (obs, root) = observer(&x);
+        let button1_down = |obs: &RustConnection| {
+            let reply = obs.query_pointer(root).unwrap().reply().unwrap();
+            reply.mask.contains(KeyButMask::BUTTON1)
+        };
+
+        let inj = injector(&x);
+        inj.pointer_button(10, 10, 1, true);
+        assert!(inj.sync(BOUND));
+        assert!(button1_down(&obs), "premise: button 1 is held");
+
+        drop(inj);
+
+        assert!(!button1_down(&obs), "button 1 was released on drop");
+    }
+
+    /// A key that was released normally is not released again on drop, and a
+    /// drop with nothing held sends nothing.
+    #[test]
+    fn dropping_the_injector_after_a_release_sends_no_spurious_release() {
+        let x = xvfb();
+        let (obs, _) = observer(&x);
+        let (a, _b, s) = spare(&obs);
+        bind(&obs, a, s);
+
+        let inj = injector(&x);
+        inj.key(s, true);
+        inj.key(s, false);
+        assert!(inj.sync(BOUND));
+        let counters = inj.counters.clone();
+        drop(inj);
+        assert_eq!(
+            XTestInjector::released_at_exit(&counters),
+            0,
+            "nothing is held after the key-up, so nothing is released"
+        );
+    }
+
+    /// A key-up for a key this worker never pressed (a client's stray up, or
+    /// the session-end release of a shifted key tracked under its other
+    /// keysym) is not sent: nothing of the remote's is down there.
+    #[test]
+    fn a_key_up_for_a_key_never_pressed_is_not_sent() {
+        let x = xvfb();
+        let (obs, _) = observer(&x);
+        let (a, _b, s) = spare(&obs);
+        bind(&obs, a, s);
+
+        let inj = injector(&x);
+        let skipped = |inj: &XTestInjector| inj.counters.skipped_unheld_ups.load(Ordering::Relaxed);
+        inj.key(s, false);
+        assert!(inj.sync(BOUND));
+        assert_eq!(skipped(&inj), 1, "a stray up is skipped");
+
+        // A press and its release are both sent.
+        inj.key(s, true);
+        assert!(inj.sync(BOUND));
+        assert!(key_down(&obs, a));
+        inj.key(s, false);
+        assert!(inj.sync(BOUND));
+        assert!(!key_down(&obs, a));
+        assert_eq!(skipped(&inj), 1, "a matched up is not skipped");
     }
 
     /// An auto-repeat is another key-down for a key already held. A layout
