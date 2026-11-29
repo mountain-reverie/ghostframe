@@ -273,9 +273,10 @@ README's [Who can connect](README.md#who-can-connect). The split:
 - **Fail closed.** `QuicServer::new()` refuses everyone until a gate is
   installed. `IoBridge::new` installs the WhoIs gate, and refuses to start if
   the node cannot report its own identity. There is no switch to disable the
-  check, in any build: note that `just build-release` builds the whole
-  workspace, so features such as `browserless-harness` are compiled into a
-  release daemon through feature unification. A test-only feature is not a
+  check, in any build: a build that selects `ghostframe-e2e` (`--workspace`,
+  `-p ghostframe-e2e`) compiles `browserless-harness` into the daemon through
+  feature unification, and `cargo build --release --all-targets` does the same
+  through ghostframe-lib's own dev-dependency. A test-only feature is not a
   safe place for a bypass.
 - **Tests without a tailnet** (unit tests, the browserless harness,
   `ghostframe-client-net`'s handshake tests) still go through the gate and

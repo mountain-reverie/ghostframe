@@ -123,7 +123,9 @@ e2e out), nor does `--workspace --exclude ghostframe-e2e`, and
 Consequence: at the root, `cargo test --test e2e` finds no such target; name
 the package, `cargo test -p ghostframe-e2e --test e2e`. Build a daemon you will
 install with `just build-release` (`-p ghostframe-server`, the smallest build),
-not by hand.
+not by hand: a root release build with test targets (`--all-targets`, `--tests`)
+also turns the harness features on, through ghostframe-lib's dev-dependency on
+itself, and the guard reads normal and build edges only.
 
 **`cargo build` does not rebuild the web client, and the client is embedded at
 compile time.** `ghostbridge/web_server.go` does `//go:embed all:dist`, so the
