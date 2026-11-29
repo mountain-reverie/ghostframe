@@ -71,8 +71,10 @@ libc = { workspace = true }
 clap = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Reached from FirefoxSession::new to install the rustls 0.23 crypto provider
-# (ring) before fantoccini's hyper-rustls runs its first TLS handshake.
-rustls = { workspace = true }
+# (ring) before fantoccini's hyper-rustls runs its first TLS handshake, and by
+# tests/loopback_h3.rs. The daemon does not link ring (ghostframe-lib asks rustls
+# for aws_lc_rs only); the harness does, so it asks for ring itself.
+rustls = { workspace = true, features = ["ring"] }
 
 [dev-dependencies]
 # Used by tests/e2e.rs test code only (not by the harness library).

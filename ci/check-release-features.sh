@@ -40,3 +40,18 @@ if cargo tree -p ghostframe-server -e normal | grep -q 'ffmpeg'; then
     echo "::error::the daemon's normal dependency tree names ffmpeg (dev-only: the harness decoder oracle; see ci/check-release-features.sh)"
     exit 1
 fi
+
+# aws-lc-rs is the daemon's only crypto provider (X25519MLKEM768 needs it). ring
+# belongs to the e2e harness's graph and to client-net on wasm32, never to the
+# daemon: a second provider is ~1 MB of extra C and assembly and a second RNG
+# stack. List the tree rather than using `cargo tree -i ring`: `-i` resolves the
+# name over the whole lockfile and fails as ambiguous once two ring versions are
+# locked, which a `2>/dev/null` would turn into a silent pass.
+for sel in "-p ghostframe-server" "" "--workspace --exclude ghostframe-e2e"; do
+    # shellcheck disable=SC2086
+    tree=$(cargo tree $sel -e normal --prefix none -f '{p}')
+    if grep -Eq '^ring v' <<<"$tree"; then
+        echo "::error::'cargo build ${sel:-(default-members)}' links ring; aws-lc-rs is the daemon's only provider (see ci/check-release-features.sh)"
+        exit 1
+    fi
+done
