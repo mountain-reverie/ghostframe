@@ -679,13 +679,18 @@ mod tests {
         Stop,
     }
 
-    fn self_feeding_thread(ctl: &Arc<SessionCtl>) -> (mpsc::Sender<Msg>, JoinHandle<()>) {
+    /// `exited` is signalled as the thread's last act.
+    fn self_feeding_thread(
+        ctl: &Arc<SessionCtl>,
+        exited: mpsc::Sender<()>,
+    ) -> (mpsc::Sender<Msg>, JoinHandle<()>) {
         let (tx, rx) = mpsc::channel();
         let keep_alive = tx.clone();
         let h = spawn_supervised(Role::Render, Arc::clone(ctl), move || {
             let _keep_alive = keep_alive;
             // Ends on `Stop`, and only on `Stop`: `rx` never disconnects.
             let Msg::Stop = rx.recv().expect("a sender is alive");
+            let _ = exited.send(());
             Ok(())
         })
         .expect("spawn");
@@ -695,7 +700,8 @@ mod tests {
     #[test]
     fn dropping_the_thread_set_stops_a_self_feeding_thread() {
         let (_queue, ctl) = ctl();
-        let (tx, h) = self_feeding_thread(&ctl);
+        let (exited_tx, exited_rx) = mpsc::channel();
+        let (tx, h) = self_feeding_thread(&ctl, exited_tx);
         let mut set = ThreadSet::new(Arc::clone(&ctl));
         set.add(Role::Render, h);
         set.on_stop(Role::Render, move || {
@@ -710,7 +716,12 @@ mod tests {
         });
         done_rx
             .recv_timeout(WAIT)
-            .expect("dropping the set must stop and join the thread");
+            .expect("dropping the set must return");
+        // And the thread really ended: dropping a `JoinHandle` detaches, so
+        // returning proves nothing by itself.
+        exited_rx
+            .recv_timeout(WAIT)
+            .expect("dropping the set must stop the thread");
     }
 
     #[test]
