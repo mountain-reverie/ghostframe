@@ -43,7 +43,7 @@ Testing:
 | Crate | Purpose |
 | --- | --- |
 | `ghostframe-test-pattern` | Deterministic test-pattern generator used by the e2e harness. |
-| `ghostframe-e2e` | End-to-end test harness driving Chromium against a containerised server over a local headscale tailnet. |
+| `ghostframe-e2e` | End-to-end test harness driving Chromium against a containerised server over a local headscale tailnet. Also hosts the `codec_report` binary. Not a default workspace member. |
 | `ghostframe-bench` | Codec micro-benchmarks (see `docs/specs/m3-codec-bench-results.md`). |
 
 For the full protocol design, see
@@ -192,6 +192,12 @@ cargo test --lib
 just test-unit
 ```
 
+`ghostframe-e2e` is not a default member of the workspace (its test features
+must not reach a plain `cargo build`; see AGENTS.md), so a bare `cargo test`
+at the root does not run it, and `cargo test --test browserless` fails with
+"no test target named". Name the package: `cargo test -p ghostframe-e2e --test
+browserless`. `--workspace` (as `just test-unit` and CI use) selects it.
+
 End-to-end tests bring up a containerised server with a virtual X server and
 a local headscale, then drive Chromium against it:
 
@@ -202,7 +208,7 @@ just test-e2e
 That target builds the web client, builds the two container images
 (`ghostframe/test-server`, `ghostframe/test-headscale`; the server binaries are
 compiled inside the image, with a persistent BuildKit cache), then runs
-`cargo test --test e2e`.
+`cargo test -p ghostframe-e2e --test e2e`.
 
 The test patterns draw into the container's Xorg with `--x11-sink`, so the e2e
 tests exercise the server's real capture path. The GPU setups still run that

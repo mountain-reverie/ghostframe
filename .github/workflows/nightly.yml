@@ -53,6 +53,7 @@ jobs:
           expr="$(./ci/skip-list-to-nextest-expr.sh)"
           echo "Filter expression: $expr"
           cargo nextest run \
+            -p ghostframe-e2e \
             --test e2e \
             --no-fail-fast \
             --retries 2 \

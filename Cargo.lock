@@ -1874,23 +1874,15 @@ dependencies = [
 name = "ghostframe-bench"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "bytes",
- "chrono",
- "clap",
  "criterion",
  "dssim-core",
- "ghostframe-e2e",
  "ghostframe-lib",
  "iai-callgrind",
- "libc",
  "lz4_flex",
  "rgb",
  "serde",
  "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2038,6 +2030,8 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chromiumoxide",
+ "chrono",
+ "clap",
  "fantoccini",
  "futures",
  "ghostframe-cli",

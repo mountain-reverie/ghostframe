@@ -19,6 +19,29 @@ members = [
     "ghostframe-e2e",
     "ghostframe-bench",
 ]
+# Everything except the e2e harness. Its normal dependency turns on
+# ghostframe-lib's test-loss-injection + browserless-harness, which would unify
+# into the daemon of a plain `cargo build`. Select it explicitly (-p
+# ghostframe-e2e, or --workspace); ci/check-release-features.sh guards both
+# selections.
+default-members = [
+    "ghostframe-protocol",
+    "ghostframe-tsnet",
+    "ghostframe-client-core",
+    "ghostframe-render",
+    "ghostframe-client-net",
+    "ghostframe-client-wasm",
+    "ghostframe-web-ui",
+    "ghostframe-client-gpu",
+    "ghostframe-client-native",
+    "ghostframe-client-capi",
+    "ghostframe-client-h264",
+    "ghostframe-cli",
+    "ghostframe-lib",
+    "ghostframe-server",
+    "ghostframe-test-pattern",
+    "ghostframe-bench",
+]
 
 [workspace.package]
 edition = "2021"

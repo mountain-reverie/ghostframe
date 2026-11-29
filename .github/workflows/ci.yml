@@ -177,11 +177,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-release
+      # ghostframe-e2e is excluded, so no test feature reaches the daemon built
+      # here (ci/check-release-features.sh, in the clippy job, holds that
+      # structure). Mirrors `just ci-local`.
       - run: cargo build --workspace --release --exclude ghostframe-e2e
-      # The workspace build unifies ghostframe-e2e's test features (via
-      # ghostframe-bench) into the daemon, so rebuild it alone, as
-      # `just build-release` does, and check that one. Mirrors `just ci-local`.
-      - run: cargo build --release -p ghostframe-server
       - name: release daemon carries no test-only feature
         run: |
           if grep -aq 'software Vulkan permitted (test build)' target/release/ghostframe-server; then echo "::error::release ghostframe-server contains the software-Vulkan test-build literal"; exit 1; fi

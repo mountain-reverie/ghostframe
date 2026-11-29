@@ -113,15 +113,17 @@ to run alone.
 
 ## Traps
 
-**A workspace-wide release build ships test code.** Cargo unifies features
-over every package in one build, and `ghostframe-bench` depends on
-`ghostframe-e2e`, which turns on ghostframe-lib's `test-loss-injection` and
-`browserless-harness`. So `cargo build --release` at the root (and even
-`--workspace --exclude ghostframe-e2e`) compiles the daemon with them.
-`just build-release` builds `-p ghostframe-server` only and runs
-`ci/check-release-features.sh`, which fails if the daemon's resolved feature
-set contains a test-only feature. Build a daemon you will install with that
-recipe, not by hand.
+**A build that selects `ghostframe-e2e` ships test code.** Cargo unifies
+features over every package in one build, and `ghostframe-e2e` depends on
+ghostframe-lib with `test-loss-injection` and `browserless-harness`, so
+`--workspace` or `-p ghostframe-e2e` compiles the daemon with them. A plain
+`cargo build` no longer does (the root manifest's `default-members` leaves
+e2e out), nor does `--workspace --exclude ghostframe-e2e`, and
+`ci/check-release-features.sh` checks both and `-p ghostframe-server`.
+Consequence: at the root, `cargo test --test e2e` finds no such target; name
+the package, `cargo test -p ghostframe-e2e --test e2e`. Build a daemon you will
+install with `just build-release` (`-p ghostframe-server`, the smallest build),
+not by hand.
 
 **`cargo build` does not rebuild the web client, and the client is embedded at
 compile time.** `ghostbridge/web_server.go` does `//go:embed all:dist`, so the
@@ -439,7 +441,7 @@ it received; both move only while the stats panel is open.
 The browser renderer is Rust (`WebRenderer`, `ghostframe-client-wasm/src/web/`);
 the page URL steers it: `?cdf53=cpu` decodes CDF 5/3 on the CPU without trying
 the grid (the e2e run that proves the fallback:
-`GHOSTFRAME_E2E_URL_QUERY_EXTRA='&cdf53=cpu' cargo test --test e2e
+`GHOSTFRAME_E2E_URL_QUERY_EXTRA='&cdf53=cpu' cargo test -p ghostframe-e2e --test e2e
 e2e_lossless_golden_png -- --exact`). Under `?e2e`,
 `window.__ghostframePaintUs()` returns `[count, p50, p99, max]` microseconds of
 the painted ticks since the last call. The console line `CDF 5/3 decode on the

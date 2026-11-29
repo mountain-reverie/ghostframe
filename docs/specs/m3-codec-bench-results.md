@@ -8,7 +8,7 @@
 **dssim-core version:** 3.4.0
 **Constants version:** `post-M3.5b + cdf53-midpoint-fix`
 
-This report is the M3.5b artifact: bench measurements + analyst decisions that drove the post-tune classifier `CostModel` constants and escalation L1 set. Sections 1-3 are populated by the `codec_report` binary from runtime telemetry; sections 4-6 from the criterion side-channel JSON; sections 7-8 are analyst narrative. Lineage of the report file in git history:
+This report is the M3.5b artifact: bench measurements + analyst decisions that drove the post-tune classifier `CostModel` constants and escalation L1 set. Sections 1-3 are populated by the `codec_report` binary (moved from `ghostframe-bench` to `ghostframe-e2e` on 2026-11-28, EC-1) from runtime telemetry; sections 4-6 from the criterion side-channel JSON; sections 7-8 are analyst narrative. Lineage of the report file in git history:
 
 - `2fbb494` — pre-tune snapshot per spec §M3.5b Step 5's two-commit pattern (constants version `pre-M3.5b`)
 - `6fff6a9` — post-tune regeneration after commits `2f32797` (CostModel retune) and `ef734bf` (escalation L1 prune); constants version flipped to `post-M3.5b`

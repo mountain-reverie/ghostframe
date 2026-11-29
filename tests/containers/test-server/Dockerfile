@@ -3,9 +3,11 @@
 FROM ubuntu:24.04 AS base
 
 # The ffmpeg development packages (and clang, for ffmpeg-sys-next's bindgen) are
-# a BUILD dependency only: ghostframe-test-pattern reaches ghostframe-lib's
-# browserless harness through ghostframe-bench, and the harness links ffmpeg
-# as its independent decoder oracle. The daemon has no ffmpeg dependency
+# a BUILD dependency only: the browserless harness links ffmpeg as its
+# independent decoder oracle. Neither binary built here reaches the harness
+# any more (ghostframe-test-pattern's path to ghostframe-e2e through
+# ghostframe-bench is gone), so these packages may become unnecessary: see
+# docs/reviews/2026-11-25-remediation/EC.md, EC-1 step 8. The daemon has no ffmpeg dependency
 # (ci/check-release-features.sh), and neither binary needs libav* or x264 at
 # run time: the runtime stage below carries none of them.
 # libva2 and libva-drm2 are listed in the runtime stage on their own:
