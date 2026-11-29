@@ -69,6 +69,48 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # A new advisory against an unchanged lockfile must surface without waiting
+  # for a pull request (D3: advisories only warn on PRs, so this is where they
+  # fail). deny.toml has the policy.
+  deny-advisories:
+    name: deny-advisories
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+          arguments: --workspace
+      - name: Open or comment on the advisory issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="cargo-deny found a security advisory"
+          # The label may not exist yet; gh issue create fails on an unknown one.
+          gh label create nightly-failure --description "A scheduled workflow failed" --color B60205 2>/dev/null || true
+          existing="$(gh issue list \
+            --label nightly-failure \
+            --state open \
+            --search "$title in:title" \
+            --json number \
+            --jq '.[0].number // empty')"
+          body="The scheduled cargo-deny advisories check failed.
+
+          Run: $RUN_URL
+          Commit: ${{ github.sha }}
+          Triggered by: ${{ github.event_name }}"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create \
+              --title "$title" \
+              --label nightly-failure \
+              --body "$body"
+          fi
+
   report-failure:
     name: report-failure
     needs: e2e-sweep

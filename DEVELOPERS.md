@@ -67,6 +67,11 @@ are building):
   `target/web-tools/`. The browser tests (`just test-web-renderer`,
   `just test-web-ui`) also need **`wasm-pack`** 0.15.0 and Chrome or Chromium.
   There is no Node.
+- **`cargo-deny`** (optional; `cargo install cargo-deny --locked`, 0.22.2 when
+  `deny.toml` was written) for `just deny` and the supply-chain step of
+  `just ci-local`, which is skipped with a message when it is not installed.
+  `deny.toml` checks advisories, bans and sources; licences stay with
+  `ci/check-licenses.py`.
 - **ffmpeg development libraries** (`libavcodec-dev` and friends) to build the
   test tree: `ffmpeg-next` is the harness's independent libavcodec **decoder**
   oracle (`ffmpeg-oracle`, implied by `browserless-harness`; a dev-dependency
@@ -312,6 +317,7 @@ just fmt-check   # cargo fmt -- --check
 just fmt         # cargo fmt
 just test-web-renderer  # the browser renderer's host and headless-Chrome tests
 just lint-web        # clippy for the wasm32-only code (the workspace clippy never compiles it)
+just deny        # cargo-deny: advisories, bans, sources (needs the network)
 just ci-local    # run the fast CI tier in the order CI runs it
 ```
 

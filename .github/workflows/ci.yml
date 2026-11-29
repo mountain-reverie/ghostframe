@@ -23,6 +23,25 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  # Supply chain (deny.toml). bans and sources block. Advisories warn on a pull
+  # request (continue-on-error), because a new advisory against an unchanged
+  # lockfile is not the change's fault; the scheduled run in nightly.yml fails
+  # on them. No Rust build here: cargo-deny reads the lockfile and metadata.
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans sources
+          arguments: --workspace
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        continue-on-error: true
+        with:
+          command: check advisories
+          arguments: --workspace
+
   clippy:
     name: clippy
     runs-on: ubuntu-24.04

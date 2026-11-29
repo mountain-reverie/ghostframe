@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Supply-chain gate: advisories, bans, sources. Licences are NOT checked here:
+# ci/check-licenses.py is the source of truth (AGPL containment direction,
+# SPDX headers), which cargo-deny cannot express. CI runs
+# `cargo deny check advisories bans sources` and never `licenses`.
+#
+# Policy (owner decision D3): bans and sources are blocking everywhere.
+# Advisories warn on pull requests (a new advisory against an unchanged lock is
+# not the PR's fault) and fail the scheduled run (.github/workflows/nightly.yml).
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "wasm32-unknown-unknown",
+]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+# Each ignore needs an ID, a reason and a revisit date.
+ignore = []
+
+[bans]
+multiple-versions = "warn"      # EC-10 drives these down; never "deny" (e2e churn)
+wildcards = "deny"
+allow-wildcard-paths = true     # path deps of publish = false crates (EC-7)
+highlight = "all"
+deny = [
+    { crate = "openssl-sys", reason = "rustls/aws-lc-rs only; no OpenSSL link" },
+    { crate = "openssl", reason = "rustls/aws-lc-rs only" },
+]
+# The daemon-has-no-ring rule lives in ci/check-release-features.sh (EC-2):
+# cargo-deny bans are graph-wide and e2e/wasm legitimately use ring.
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# [patch.crates-io] goog_cc: ALR caller-clock fix, see the root Cargo.toml.
+allow-git = ["https://github.com/Bluebugs/goog_cc"]

@@ -267,6 +267,19 @@ fmt-check:
 fmt:
     cargo fmt --all
 
+# Supply chain (deny.toml): advisories, bans, sources. Fetches the advisory
+# database, so it needs the network. Licences are ci/check-licenses.py's job.
+deny:
+    cargo deny --workspace check advisories bans sources
+
+# The ci-local variant. bans and sources need no network and block. Advisories
+# read the last-fetched database (~/.cargo/advisory-dbs; `just deny` refreshes
+# it) and only warn here, as on pull requests: a leading `-` keeps their exit
+# status out of the recipe, so a missing database or a finding never fails it.
+deny-offline:
+    cargo deny --workspace --offline check bans sources
+    -cargo deny --workspace --offline check advisories
+
 # Run the fast CI tier (everything in .github/workflows/ci.yml) locally,
 # in the same order. Also covers client-core.yml's stats panel and web renderer
 # jobs, which need wasm-pack 0.15.0 and Chrome. Does NOT run e2e — use `just test-e2e` for that.
@@ -283,6 +296,8 @@ ci-local:
     ci/check-licenses.py
     @echo "=== release daemon has no test-only features ==="
     ci/check-release-features.sh
+    @echo "=== supply chain: bans and sources (cargo-deny) ==="
+    if command -v cargo-deny >/dev/null; then just deny-offline; else echo "cargo-deny not installed, skipping: cargo install cargo-deny --locked"; fi
     @echo "=== clippy ==="
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p ghostframe-lib --all-targets --features cdf53-diag -- -D warnings
