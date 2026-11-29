@@ -18,7 +18,7 @@ just ci-local           # the real gate: fmt, env-read guard, clippy --workspace
                         # unit tests, web build, release build,
                         # cbindgen header diff, go vet
 just lint               # clippy --workspace --all-targets -- -D warnings
-just test-unit          # cargo test --lib
+just test-unit          # cargo test --workspace --lib (and --bins)
 just test-e2e           # containers + Chromium over a local headscale
 just containers-build   # REQUIRED after any ghostframe-lib/ghostframe-server change,
                         # or e2e silently runs the stale image

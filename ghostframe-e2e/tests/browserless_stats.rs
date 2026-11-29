@@ -3,7 +3,7 @@
 //! `ClientNet` subscribes on the feedback stream, the real `IoBridge` answers
 //! on its return half, and the numbers are decoded with the protocol crate.
 //!
-//! Run: `cargo test --test browserless_stats -- --test-threads=1`
+//! Run: `cargo test -p ghostframe-e2e --test browserless_stats -- --test-threads=1`
 
 use ghostframe_e2e::harness::browserless::{
     run_browserless_with_options, BrowserlessResult, BrowserlessScene, LinkOverrides, RunOptions,

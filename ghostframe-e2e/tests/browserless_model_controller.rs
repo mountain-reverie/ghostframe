@@ -17,7 +17,7 @@
 //! * **P8d, capacity drop during an idle.** 20 -> 2 Mbit/s inside an 8 s idle.
 //!   No spurious retransmission, and the queue the restart builds is bounded.
 //!
-//! Run: `cargo test --test browserless_model_controller -- --nocapture
+//! Run: `cargo test -p ghostframe-e2e --test browserless_model_controller -- --nocapture
 //! --test-threads=1`
 
 use ghostframe_e2e::harness::browserless::{

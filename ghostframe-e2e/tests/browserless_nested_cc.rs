@@ -21,7 +21,7 @@
 //! The metric definitions live in `ghostframe_e2e::harness::cc_probe`, as
 //! pure functions with unit tests over synthetic series.
 //!
-//! Run: `cargo test --test browserless_nested_cc -- --nocapture --test-threads=1`
+//! Run: `cargo test -p ghostframe-e2e --test browserless_nested_cc -- --nocapture --test-threads=1`
 //!
 //! The harness is not seed-reproducible end to end, so loop a scene and look
 //! at the spread rather than trusting one run.
@@ -860,7 +860,7 @@ impl Drop for GuardReset {
 /// the cells before the other. Loss is `window_loss_pct`, an approximation.
 ///
 /// Run on demand (about 15 minutes):
-/// `cargo test --release --test browserless_nested_cc s4c -- --ignored --nocapture --test-threads=1`
+/// `cargo test --release -p ghostframe-e2e --test browserless_nested_cc s4c -- --ignored --nocapture --test-threads=1`
 #[tokio::test(start_paused = true)]
 #[ignore = "report-only comparison, ~15 min; run on demand"]
 async fn s4c_shallow_droptail_steady_congestion_loss_guard_off_vs_on() {

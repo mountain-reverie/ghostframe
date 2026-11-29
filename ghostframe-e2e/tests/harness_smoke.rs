@@ -10,7 +10,7 @@ use ghostframe_e2e::harness::{run_scene, FrameMode, SceneSpec};
 use std::time::Duration;
 
 #[tokio::test]
-#[ignore = "requires Docker + GPU; run with `cargo test --test e2e -- --ignored harness_smoke`"]
+#[ignore = "requires Docker + GPU; run with `cargo test -p ghostframe-e2e --test e2e -- --ignored harness_smoke`"]
 async fn harness_smoke_solid_1s() {
     let spec = SceneSpec {
         name: "smoke_solid",

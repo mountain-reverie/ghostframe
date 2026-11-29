@@ -14,7 +14,7 @@
 //! Intentionally NOT `#[ignore]`'d: the e2e workflow runs this as its own
 //! cargo invocation before the main e2e suite so the CI log records what
 //! codecs the runner's Chromium actually supports in each mode. Run
-//! locally with: `cargo test --test chromium_probe -- --nocapture`.
+//! locally with: `cargo test -p ghostframe-e2e --test chromium_probe -- --nocapture`.
 
 use anyhow::Result;
 use chromiumoxide::{Browser, BrowserConfig};
