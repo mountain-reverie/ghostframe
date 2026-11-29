@@ -1105,13 +1105,17 @@ mod tests {
             }
             seen += 1;
         }
-        tx.send(RenderMsg::Shutdown).unwrap();
-        handle.join().unwrap();
+        // Taken BEFORE the shutdown: the loop empties the slot when it ends
+        // (see `ClearPublishedOnExit`), and nothing publishes after the last
+        // `FrameReady` seen above.
+        //
         // Every publish after the first superseded a frame the host never saw,
         // so the host's picture is older than any one buffer's watermark. Its
         // damage must therefore cover the whole surface, not just the single
         // tile this frame changed.
         let last = published.lock().unwrap().take().expect("a published frame");
+        tx.send(RenderMsg::Shutdown).unwrap();
+        handle.join().unwrap();
         let damaged: u64 = last.damage.iter().map(|r| r.w as u64 * r.h as u64).sum();
         assert_eq!(
             damaged,
