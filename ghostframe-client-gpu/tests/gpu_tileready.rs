@@ -786,6 +786,7 @@ fn a_flush_that_does_not_publish_retires_every_slot_after_the_gpu_is_done() {
 /// Sync calls made by writing one tile and closing the window, on a one-slab
 /// pool for `driver`, with the slab first made busy (an announced, unconsumed
 /// slot) when `busy`.
+#[cfg(feature = "gles")]
 fn sync_calls_for(driver: &str, busy: bool) -> u64 {
     let ctx = WgpuContext::new().expect("wgpu context");
     let (pool, mut alloc) = UploadPool::with_config(&ctx, 16, 1, Some(driver)).expect("pool");
@@ -800,6 +801,10 @@ fn sync_calls_for(driver: &str, busy: bool) -> u64 {
     pool.stats().sync_calls - before
 }
 
+// GLES only: the Vulkan slabs are host-coherent device memory, not dma-bufs
+// (`SlabSource::needs_cpu_sync` is `false`), so there is no ioctl to count.
+// The driver table itself is unit-tested in `dmabuf.rs`, on every backend.
+#[cfg(feature = "gles")]
 #[test]
 fn drivers_without_cpu_access_hooks_skip_the_sync_ioctls_and_others_keep_them() {
     // panfrost/panthor exporters have no begin/end_cpu_access hooks (START only
