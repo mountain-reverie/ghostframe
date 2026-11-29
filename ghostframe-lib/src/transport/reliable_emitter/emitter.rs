@@ -2,12 +2,12 @@
 //! Central facade that ties cache, emission queue, allocator, the loss-path queue and the probe timer into one struct.
 //! Per-session.
 
+use crate::config::{DiagnosticsConfig, EmitterConfig};
 use crate::transport::reliable_emitter::cache::{CacheEntry, ProbeTag, RetransmitCache};
 use crate::transport::reliable_emitter::emission_queue::{Emission, EmissionQueue, WireClass};
 use crate::transport::reliable_emitter::h264::{
     H264Cache, H264Submit, PadEntry, PadRing, H264_CACHE_FRAMES,
 };
-use crate::config::{DiagnosticsConfig, EmitterConfig};
 use crate::transport::reliable_emitter::pto::pto_for_attempt_with;
 use crate::transport::reliable_emitter::traits::{DatagramSender, SendOutcome};
 use crate::transport::reliable_emitter::wire_seq::WireSeqAllocator;
