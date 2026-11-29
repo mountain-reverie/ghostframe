@@ -1,7 +1,10 @@
 [package]
 name = "ghostframe-bench"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
 license = "AGPL-3.0-or-later"
 
 # Empty library — this crate exists to host benchmarks in `benches/`.
@@ -28,7 +31,7 @@ ghostframe-lib = { path = "../ghostframe-lib" }
 ghostframe-e2e = { path = "../ghostframe-e2e" }
 libc = { workspace = true }
 lz4_flex = "0.13"
-clap = { version = "4", features = ["derive"] }
+clap = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "process", "time", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

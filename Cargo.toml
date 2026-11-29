@@ -20,32 +20,60 @@ members = [
     "ghostframe-bench",
 ]
 
+[workspace.package]
+edition = "2021"
+# Equals rust-toolchain.toml's channel (minor); bump the two together.
+rust-version = "1.96"
+repository = "https://github.com/mountain-reverie/ghostframe"
+# Nothing here is published to crates.io. It also makes `bans.wildcards` in
+# cargo-deny accept the path dependencies between members.
+publish = false
+# The licence stays per crate: there are two (see AGENTS.md "Licensing"), so
+# there is no single value to inherit.
+
+# Version policy: a caret requirement by default (`"1.2"`, `"0.10.9"`).
+# Cargo.lock is what pins a build, and Dependabot moves it; an exact `=` pin
+# only where a documented coupling needs one, with the reason in the comment
+# above the entry. The `=` pins in this table are quinn-proto, rustls,
+# rusty_erasure, cbindgen, wgpu, wgpu-hal, khronos-egl, ffmpeg-next,
+# ffmpeg-sys-next, goog_cc and naga. Outside it: web-time (tracks quinn-proto),
+# leptos (a pre-release) and wasm-bindgen-test (must match the wasm-bindgen
+# CLI). A new `=` needs its reason written down here.
 [workspace.dependencies]
 # quinn-proto 0.11.14 — latest 0.11.x as of 2026-04-15
 # No provider feature here: each consumer picks its own, so the wasm build of
 # ghostframe-client-net never links a C crypto library (aws-lc-sys has no wasm
 # support). Server (ghostframe-lib) and native client (client-net, non-wasm)
 # use aws-lc-rs, the only rustls provider with the hybrid X25519MLKEM768 group.
+#
+# Pinned `=`: client-net mirrors quinn-proto's own wasm-vs-native `Instant`
+# type (and pins web-time to the version quinn-proto resolves), and the
+# hybrid ML-KEM key-exchange behaviour is version-sensitive.
 quinn-proto = { version = "=0.11.14", default-features = false }
 
 # rustls 0.23.38 — providers are always passed explicitly via
 # `builder_with_provider`, never `install_default`.
+#
+# Pinned `=` (owner decision D8): the ML-KEM hybrid group name
+# (X25519MLKEM768) and its provider wiring are version-sensitive, so a rustls
+# bump is a deliberate PR that re-runs the handshake tests, not a lockfile
+# refresh.
 rustls = { version = "=0.23.38", default-features = false, features = ["std", "tls12"] }
 
-# rcgen 0.14.7 — latest; NOTE: field renamed key_pair -> signing_key in 0.14.x
-rcgen = { version = "=0.14.7", default-features = false, features = ["crypto", "ring"] }
+# rcgen 0.14 — NOTE: field renamed key_pair -> signing_key in 0.14.x
+rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "ring"] }
 
-# web-transport-proto 0.6.0 — latest; provides Settings/ConnectRequest/ConnectResponse
-web-transport-proto = { version = "=0.6.0" }
+# web-transport-proto 0.6 — provides Settings/ConnectRequest/ConnectResponse
+web-transport-proto = { version = "0.6.0" }
 
-# tokio 1.52.0 — latest stable 1.x as of 2026-04-15
-tokio = { version = "=1.52.0", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
+# tokio 1.52
+tokio = { version = "1.52.0", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
 
-# bytes 1.11.1 — latest stable 1.x
-bytes = { version = "=1.11.1" }
+# bytes 1.11
+bytes = { version = "1.11.1" }
 
-# thiserror 2.0.18 — latest stable 2.x
-thiserror = { version = "=2.0.18" }
+# thiserror 2.0
+thiserror = { version = "2.0.18" }
 
 # rusty_erasure 0.4.3 — GF(2^8) Reed-Solomon (ISA-L port, MIT OR Apache-2.0).
 # Pinned: owner decision 2026-11-07 (docs/specs/fec-v2/fec-v2-rev6.md §8 item 1).
@@ -53,24 +81,26 @@ thiserror = { version = "=2.0.18" }
 # differential check that it still computes our code.
 rusty_erasure = { version = "=0.4.3" }
 
-# tracing 0.1.44 — latest stable 0.1.x
-tracing = { version = "=0.1.44" }
+# tracing 0.1
+tracing = { version = "0.1.44" }
 
-# tracing-subscriber 0.3.23 — latest stable 0.3.x
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt", "json"] }
+# tracing-subscriber 0.3
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json"] }
 
-# libc 0.2.185 — latest stable 0.2.x
-libc = { version = "=0.2.185" }
+# libc 0.2
+libc = { version = "0.2.185" }
 
-# cbindgen 0.29.2 — latest stable 0.x
+# cbindgen 0.29.2 — pinned `=`: CI diffs its output against the tracked C
+# headers (ghostframe.h, the capi header), so a minor bump rewrites them.
 cbindgen = { version = "=0.29.2" }
 
-# sha2 0.10.9 — pinned to 0.10.x to avoid duplicate-version conflicts with
-# other RustCrypto crates in the rustls/quinn tree (0.11.x is a major bump).
-sha2 = { version = "=0.10.9" }
+# sha2 0.10 — stay on 0.10.x to avoid duplicate-version conflicts with other
+# RustCrypto crates in the rustls/quinn tree (0.11.x is a major bump); the
+# caret requirement already excludes it.
+sha2 = { version = "0.10.9" }
 
-# hex 0.4.3 — latest stable 0.4.x
-hex = { version = "=0.4.3" }
+# hex 0.4
+hex = { version = "0.4.3" }
 
 # time — used by rcgen for cert validity; re-exported to set not_before/not_after
 time = { version = "0.3" }
@@ -105,6 +135,13 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["wgsl"] }
 # has to match the version wgpu-hal itself resolves (see `khronos-egl` below).
 wgpu-hal = { version = "=30.0.1", default-features = false }
 
+# naga — parses `shaders/client/*.wgsl` in ghostframe-client-gpu's
+# src/shader_validation.rs, so the test uses the same frontend
+# `create_shader_module` does. Pinned `=` to the version `wgpu` itself resolves
+# (`cargo tree -p ghostframe-client-gpu -i naga`), so the two cannot drift.
+# `wgsl-in` is required explicitly: naga's default features are empty.
+naga = { version = "=30.0.1", features = ["wgsl-in"] }
+
 # khronos-egl 6 — EGL bindings for the GLES backend's dmabuf export/import.
 #
 # `wgpu_hal::gles::AdapterContext::egl_instance()` returns
@@ -119,18 +156,25 @@ wgpu-hal = { version = "=30.0.1", default-features = false }
 # pointers. See `export.rs`'s GLES path.
 khronos-egl = { version = "=6.0.0", default-features = false, features = ["dynamic"] }
 
-# pollster 1.0.1 — latest stable 1.x. wgpu's request_adapter/request_device
+# pollster 1.0 — wgpu's request_adapter/request_device
 # are async but this crate has no async runtime (and doesn't want tokio
 # just to block on two futures at startup); pollster's block_on spins the
 # calling thread to completion with zero transitive deps.
-pollster = { version = "=1.0.1" }
+pollster = { version = "1.0.1" }
+
+# goog_cc 0.1.4 — standalone Rust port of libwebrtc's Google Congestion Control
+# (delay-gradient + loss bandwidth estimate; see ghostframe-lib's bwe module).
+# Pinned `=`: the [patch.crates-io] fork below is 0.1.4 plus one commit, so a
+# newer release must be re-forked, not picked up silently.
+goog_cc = { version = "=0.1.4" }
 
 # ffmpeg-next 9.0.0 — Rust bindings for FFmpeg (libavcodec, libavutil, libswscale)
+# Pinned `=`: the major must match the host's libavcodec/libav* ABI.
 ffmpeg-next = { version = "=9.0.0" }
 
 # ffmpeg-sys-next 9.0.0 — raw FFmpeg bindings, for the unsafe hwdevice/hwframe
 # calls ffmpeg-next doesn't expose (VA-API device/frame context setup). Pinned
-# like every other entry in this table; must match ffmpeg-next's version.
+# `=` for the same reason as ffmpeg-next, and must match its version.
 ffmpeg-sys-next = { version = "=9.0.0" }
 
 # GStreamer 0.25 — H.264 decode for the ARM client, where there is no VA-API
@@ -154,9 +198,9 @@ gstreamer-app = { version = "0.25", features = ["v1_24"] }
 gstreamer-video = { version = "0.25", features = ["v1_24"] }
 gstreamer-allocators = { version = "0.25", features = ["v1_24"] }
 
-# clap 4.6.7 — latest stable 4.x as of 2026-09-22; derive-based CLI parsing
-# for ghostframe-cli.
-clap = { version = "=4.6.7", features = ["derive"] }
+# clap 4.6 — derive-based CLI parsing (ghostframe-cli, ghostframe-server,
+# ghostframe-test-pattern, ghostframe-bench).
+clap = { version = "4.6.7", features = ["derive"] }
 
 # Tests run the full production data path — QUIC AEAD crypto, the CDF53
 # codec, tile reassembly — so an unoptimized build is dominated by it. The
