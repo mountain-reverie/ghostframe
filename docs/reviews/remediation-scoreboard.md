@@ -336,7 +336,7 @@ plan, section 3.
 | EC-4 | Med | C/D | `ec/lints-table`, `ec/lints-<crate>`, `ec/edition-2024-<crate>` | open |
 | EC-5 | Med | A/B | `ec/go-hermetic` | pr #336 |
 | EC-6 | Med | D | folded into `ld/c-api` (D2 decided 2026-11-25: keep, move to `ghostframe-server-capi`) | open |
-| EC-7 | Low/Med | B | `ec/manifest-policy` (D8) | open |
+| EC-7 | Low/Med | B | `ec/manifest-policy` (D8) | pr #350 |
 | EC-8 | Low/Med | C | `ec/ci-single-source` (R5) | open |
 | EC-9 | Low | C | `ec/spirv-gate` | open |
 | EC-10 | Low | C | `ec/e2e-dedupe` | open |
