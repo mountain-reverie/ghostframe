@@ -591,12 +591,16 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let mut set = ThreadSet::new(Arc::clone(&ctl));
         let h = spawn_supervised(Role::Render, Arc::clone(&ctl), move || {
-            let _closes_on_unwind = done_tx;
+            // The reply channel closes first, as it does when `run` unwinds...
+            drop(done_tx);
+            // ...and the supervisor records the failure a moment later.
+            std::thread::sleep(Duration::from_millis(150));
             panic!("no adapter blew up")
         })
         .expect("spawn");
         set.add(Role::Render, h);
-        // `connect` sees the channel close during the unwind, then joins.
+        // `connect` sees the channel close, and must not read the failure
+        // before the thread has ended: it joins first.
         let _ = done_rx.recv_timeout(WAIT);
         set.join_role(Role::Render);
         let why = ctl.recorded_failure().expect("recorded by join time");
