@@ -291,7 +291,7 @@ plan, section 3.
 | AV-5 | Med | A/B | `fix/av-x11-wait-retryable`, `feat/av-install-records-display` (D6 decided 2026-11-25) | part 1 pr #344; part 2 pr #358 |
 | AV-6 | Low | B | `fix/av-xtest-worker` | pr #354 |
 | AV-7 | Low | A/B | `fix/av-ghostbridge-log-rate-limit`, `fix/av-log-rate-limits` | Go half: pr #338; Rust half open |
-| AV-8 | Low | B | `fix/av-session-start-bucket` | open |
+| AV-8 | Low | B | `fix/av-session-start-bucket` | pr #361 |
 | AV-9 | Low | — | D7 | open (decision) |
 | WP-0 | — | — | 5cd35e7f | stale |
 | WP-1 | Low-Med | B | `wp/seq31` | open |
