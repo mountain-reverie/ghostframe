@@ -35,10 +35,6 @@ pub(crate) enum BackendError {
     /// The encoder produced bytes that do not parse as an access unit.
     #[error("h264 backend emitted an unparsable access unit")]
     Malformed,
-    /// Not a fault: the encoder has taken the picture and has no output for
-    /// it yet.
-    #[error("h264 backend buffered the picture")]
-    Buffered,
     #[error("h264 backend failed earlier")]
     Failed,
 }
@@ -48,10 +44,17 @@ pub(crate) enum RcMode {
     /// Rate-capped VBR: `bit_rate == max rate`. The only rate mode the
     /// stream model uses (CBR stuffs a static screen, S2 a).
     Vbr,
-    /// Constant QP. For tests and for drivers without VBR.
+    /// Constant QP. For tests and for drivers without VBR; only the tests
+    /// build one today.
+    #[cfg_attr(not(test), allow(dead_code))]
     Cqp { qp: u8 },
 }
 
+// LD-4 deferred: nothing calls `H264Backend::caps`, but the test backend in
+// `io_bridge/frame_backend.rs` still implements it, and that file belongs to
+// the io_bridge track. Delete the method, this struct and the `caps()` impls
+// (`harness.rs`, `openh264.rs`, `vaapi_direct.rs`, and that test one) together.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BackendCaps {
     /// The backend executes the plan's references, marking and list
@@ -245,6 +248,8 @@ pub(crate) trait H264Backend: Send {
     /// What the `h264 stats` line calls this backend.
     fn name(&self) -> &'static str;
 
+    // LD-4 deferred, see `BackendCaps`.
+    #[allow(dead_code)]
     fn caps(&self) -> BackendCaps;
 
     fn open(&mut self, cfg: &StreamConfig) -> Result<(), BackendError>;

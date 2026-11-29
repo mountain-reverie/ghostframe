@@ -500,6 +500,7 @@ impl RefManager {
         self.stats
     }
 
+    #[cfg(test)]
     pub(crate) fn is_healthy(&self) -> bool {
         matches!(self.chain, Chain::Healthy)
     }
@@ -1484,7 +1485,7 @@ impl RefManager {
                 self.slots[k] = Slot::EMPTY;
             }
         }
-        let mut rec = FrameRec::new(seq, eff.kind, frags_total, now, self.sent_count);
+        let mut rec = FrameRec::new(seq, eff.kind, frags_total, now);
         rec.target = eff.ref_frame_seq();
         rec.reference = au.nal_ref_idc != 0;
         rec.mark_slot = obs.mark.map(|m| m.slot);
@@ -1632,7 +1633,7 @@ impl RefManager {
         let usable = matched && fate == Fate::Sent;
         let mark = self.apply_au(seq, au);
 
-        let mut rec = FrameRec::new(seq, plan.kind, frags_total, now, self.sent_count);
+        let mut rec = FrameRec::new(seq, plan.kind, frags_total, now);
         rec.target = plan.ref_frame_seq();
         rec.reference = au.nal_ref_idc != 0;
         rec.mark_slot = mark;

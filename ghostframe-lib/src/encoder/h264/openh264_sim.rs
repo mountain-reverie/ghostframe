@@ -223,10 +223,6 @@ impl Openh264Sim {
         }
     }
 
-    pub(crate) fn current_idr_pic_id(&self) -> u32 {
-        self.idr_pic_id
-    }
-
     fn rand(&mut self) -> u64 {
         let mut x = self.rng;
         x ^= x << 13;

@@ -58,21 +58,13 @@ pub(crate) struct FrameRec {
     pub mark_slot: Option<u8>,
     pub state: FrameState,
     pub sent_at: Instant,
-    /// Position in the sequence of H.264 frames sent.
-    pub send_idx: u64,
     frags_total: u16,
     acked: Vec<u64>,
     acked_count: u16,
 }
 
 impl FrameRec {
-    pub(crate) fn new(
-        seq: u32,
-        kind: PicKind,
-        frags_total: u16,
-        sent_at: Instant,
-        send_idx: u64,
-    ) -> Self {
+    pub(crate) fn new(seq: u32, kind: PicKind, frags_total: u16, sent_at: Instant) -> Self {
         Self {
             seq,
             kind,
@@ -82,7 +74,6 @@ impl FrameRec {
             mark_slot: None,
             state: FrameState::Sent,
             sent_at,
-            send_idx,
             frags_total,
             acked: vec![0; usize::from(frags_total).div_ceil(64)],
             acked_count: 0,
@@ -282,7 +273,7 @@ mod tests {
     use std::time::Duration;
 
     fn rec(seq: u32, dep: Option<u32>, t: Instant) -> FrameRec {
-        let mut r = FrameRec::new(seq, PicKind::Healthy, 3, t, u64::from(seq));
+        let mut r = FrameRec::new(seq, PicKind::Healthy, 3, t);
         r.dep = dep;
         r.target = dep;
         r

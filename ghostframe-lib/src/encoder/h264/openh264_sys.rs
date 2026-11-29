@@ -48,6 +48,7 @@ pub(crate) const CAMERA_VIDEO_REAL_TIME: c_int = 0;
 pub(crate) const RC_BITRATE_MODE: c_int = 1;
 // ECOMPLEXITY_MODE
 pub(crate) const LOW_COMPLEXITY: c_int = 0;
+#[cfg(test)]
 pub(crate) const MEDIUM_COMPLEXITY: c_int = 1;
 // EParameterSetStrategy
 pub(crate) const CONSTANT_ID: c_int = 0;
