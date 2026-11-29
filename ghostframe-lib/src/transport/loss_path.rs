@@ -304,7 +304,6 @@ mod tests {
 mod deferred_tests {
     use super::*;
     use crate::transport::reliable_emitter::emitter::LOSS_RETX_MAX_ATTEMPTS;
-    use crate::transport::reliable_emitter::pto::pto_for_attempt;
     use crate::transport::reliable_emitter::EmitKey;
     use crate::transport::transmission_ledger::Transmission;
     use bytes::Bytes;
@@ -392,7 +391,7 @@ mod deferred_tests {
             "premise: nothing outstanding for the probe to find"
         );
         let sent_at = e.cache.get(&key).unwrap().last_sent_at;
-        let first_interval = pto_for_attempt(&e.rtt, LOSS_RETX_MAX_ATTEMPTS);
+        let first_interval = e.pto_at(LOSS_RETX_MAX_ATTEMPTS);
         let due = e.next_deferred_due().expect("deferred");
         assert_eq!(due, sent_at + first_interval);
 

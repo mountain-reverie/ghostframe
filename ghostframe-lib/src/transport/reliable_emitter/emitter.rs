@@ -7,7 +7,8 @@ use crate::transport::reliable_emitter::emission_queue::{Emission, EmissionQueue
 use crate::transport::reliable_emitter::h264::{
     H264Cache, H264Submit, PadEntry, PadRing, H264_CACHE_FRAMES,
 };
-use crate::transport::reliable_emitter::pto::pto_for_attempt;
+use crate::config::{DiagnosticsConfig, EmitterConfig};
+use crate::transport::reliable_emitter::pto::pto_for_attempt_with;
 use crate::transport::reliable_emitter::traits::{DatagramSender, SendOutcome};
 use crate::transport::reliable_emitter::wire_seq::WireSeqAllocator;
 use crate::transport::reliable_emitter::{Content, EmitKey};
@@ -49,7 +50,7 @@ pub struct ReliableTileEmitter {
     /// (`loss_path_resends_superseded`). Measurement only.
     latest_tile_generation: HashMap<(u8, u8), u8>,
     /// RFC 9002 RTT estimator, fed by `IoBridge` with one departure-based
-    /// sample per acknowledged `wire_seq`. [`pto_for_attempt`] derives every
+    /// sample per acknowledged `wire_seq`. [`pto_for_attempt_with`] derives every
     /// retransmission deadline from it (D1 F4).
     pub(crate) rtt: RttEstimator,
     /// When the newest acknowledgement of any tile transmission was received.
@@ -110,6 +111,15 @@ pub struct ReliableTileEmitter {
     /// WebTransport framing), added to what `tick_budgeted` bills. Zero
     /// unless the transport sets it.
     wire_overhead: usize,
+    /// The probe timeout's knob, copied from `TransportConfig::emitter`.
+    cfg: EmitterConfig,
+    /// `GHOSTFRAME_RTO_PROBE`: one diagnostic line per cache probe and NACK
+    /// outcome (see `DiagnosticsConfig::rto_probe`).
+    rto_probe: bool,
+    /// `GHOSTFRAME_NO_RTO`: the loss path's and the probe timeout's
+    /// retransmissions are off. The field exists only where the knob does.
+    #[cfg(any(test, feature = "test-loss-injection"))]
+    no_rto: bool,
     pub stats: EmitterStats,
 }
 
@@ -371,7 +381,17 @@ impl ReliableTileEmitter {
     /// the same clock source they'll later pass to `submit_one` / `tick` /
     /// etc. (`now_std()` in production) so the stamps stay self-consistent
     /// under a paused tokio clock.
+    ///
+    /// Default knobs and probes off: what the unit tests build. A daemon
+    /// builds with [`Self::with_config`] from its `LibConfig`.
+    #[cfg(test)]
     pub fn new(now: Instant) -> Self {
+        Self::with_config(now, EmitterConfig::default(), &DiagnosticsConfig::default())
+    }
+
+    /// [`Self::new`] with this emitter's own retransmission-timer knob and the
+    /// diagnostics that gate its probe output and `NO_RTO`.
+    pub fn with_config(now: Instant, cfg: EmitterConfig, diag: &DiagnosticsConfig) -> Self {
         Self {
             cache: RetransmitCache::new(),
             h264: H264Cache::new(),
@@ -392,6 +412,10 @@ impl ReliableTileEmitter {
             pending_loss_set: HashSet::new(),
             deferred: BinaryHeap::new(),
             wire_overhead: 0,
+            cfg,
+            rto_probe: diag.rto_probe,
+            #[cfg(any(test, feature = "test-loss-injection"))]
+            no_rto: diag.no_rto,
             stats: EmitterStats::default(),
         }
     }
@@ -434,7 +458,7 @@ impl ReliableTileEmitter {
             .flatten()
             .fold(departed, Instant::max);
         let backoff = self.rtt.pto_count().min(8) as u8;
-        Some(base + pto_for_attempt(&self.rtt, backoff))
+        Some(base + self.pto_at(backoff))
     }
 
     pub fn pto_due(&self, now: Instant) -> bool {
@@ -452,7 +476,13 @@ impl ReliableTileEmitter {
     /// The probe timeout of a first transmission: what the scheduler's
     /// priority retry waits for, so the system has one notion of "overdue".
     pub fn pto(&self) -> Duration {
-        pto_for_attempt(&self.rtt, 0)
+        self.pto_at(0)
+    }
+
+    /// The probe timeout after `attempts` backoff steps, under this emitter's
+    /// own `EmitterConfig`.
+    pub(crate) fn pto_at(&self, attempts: u8) -> Duration {
+        pto_for_attempt_with(&self.cfg, &self.rtt, attempts)
     }
 
     /// Submit one tile-pass with a single payload buffer. The buffer is
@@ -1066,7 +1096,7 @@ impl ReliableTileEmitter {
                 continue;
             }
             // [RTO-PROBE] temporary instrumentation.
-            if crate::transport::reliable_emitter::rto_probe_enabled() {
+            if self.rto_probe {
                 let probe_codec = entry
                     .datagram
                     .get(18)
@@ -1261,12 +1291,12 @@ impl ReliableTileEmitter {
             };
             if self.cache.get(&key).is_none() {
                 self.stats.nack_miss += 1;
-                if crate::transport::reliable_emitter::rto_probe_enabled() {
+                if self.rto_probe {
                     eprintln!("RTOPROBE nack_miss");
                 }
                 continue;
             }
-            if crate::transport::reliable_emitter::rto_probe_enabled() {
+            if self.rto_probe {
                 eprintln!("RTOPROBE nack_hit");
             }
             if !self.pending_nack_set.insert(key) {
@@ -1453,7 +1483,7 @@ impl ReliableTileEmitter {
         let Some((_, loss_attempts, last_sent_at)) = self.entry_view(&content) else {
             return;
         };
-        let due = last_sent_at + pto_for_attempt(&self.rtt, loss_attempts);
+        let due = last_sent_at + self.pto_at(loss_attempts);
         self.deferred.push(Reverse(DeferredPass {
             key: content,
             judged_ws,
@@ -1491,7 +1521,11 @@ impl ReliableTileEmitter {
         wire_seq: u32,
         cause: RetxCause,
     ) -> RetxRequest {
-        self.request_retransmit_with(content, wire_seq, cause, crate::config::no_rto())
+        #[cfg(any(test, feature = "test-loss-injection"))]
+        let no_rto = self.no_rto;
+        #[cfg(not(any(test, feature = "test-loss-injection")))]
+        let no_rto = false;
+        self.request_retransmit_with(content, wire_seq, cause, no_rto)
     }
 
     /// [`Self::request_retransmit`] with `GHOSTFRAME_NO_RTO` as an argument.
@@ -3033,7 +3067,7 @@ mod tests {
         let t0 = Instant::now();
         let mut e = ReliableTileEmitter::new(t0);
         e.rtt.on_sample(Duration::from_millis(40));
-        let base = pto_for_attempt(&e.rtt, 0);
+        let base = e.pto_at(0);
         e.note_ack(t0);
         e.on_departed(1, t0);
         e.note_pto_fire(t0);
@@ -3058,7 +3092,7 @@ mod tests {
         e.submit_one(key, fake_source(2, 0, 0), t1, None, t1);
         let ws = e.take_transmissions()[0].wire_seq;
         e.on_departed(ws, t1);
-        let initial = pto_for_attempt(&RttEstimator::new(), 0);
+        let initial = pto_for_attempt_with(&EmitterConfig::default(), &RttEstimator::new(), 0);
         assert_eq!(e.pto_deadline(), Some(t1 + initial));
         assert!(initial > base * 3, "premise: the two estimates differ");
     }

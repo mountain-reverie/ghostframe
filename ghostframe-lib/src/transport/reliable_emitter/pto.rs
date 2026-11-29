@@ -33,11 +33,6 @@ pub const RTO_BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// queue. The constants it rested on (`ACK_DEADLINE_FLOOR`, `_COLD_START`,
 /// `_CEILING`) were fitted to a live session's 103 ms maximum; a measured
 /// estimator with a variance term needs no fitted floor. See D1 F4.
-pub fn pto_for_attempt(rtt: &RttEstimator, attempts: u8) -> Duration {
-    pto_for_attempt_with(crate::config::emitter_config(), rtt, attempts)
-}
-
-/// [`pto_for_attempt`] against an explicit `EmitterConfig`.
 pub fn pto_for_attempt_with(cfg: &EmitterConfig, rtt: &RttEstimator, attempts: u8) -> Duration {
     rtt.pto_interval((attempts as u32).min(8))
         .min(cfg.rto_backoff_max)
@@ -48,6 +43,11 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    /// The default-configured interval: what the tests below pin.
+    fn pto_for_attempt(rtt: &RttEstimator, attempts: u8) -> Duration {
+        pto_for_attempt_with(&EmitterConfig::default(), rtt, attempts)
+    }
 
     fn est(sample_ms: u64) -> RttEstimator {
         let mut e = RttEstimator::new();

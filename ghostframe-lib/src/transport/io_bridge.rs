@@ -167,6 +167,19 @@ enum BridgeStream {
     Mem(MemStream),
 }
 
+/// The daemon's socket as the bridge's stream. A conversion with the harness
+/// types in the build; the identity without them, where `.into()` would be a
+/// useless conversion.
+#[cfg(not(any(test, feature = "browserless-harness")))]
+fn bridge_stream(stream: TokioUnixStream) -> BridgeStream {
+    stream
+}
+
+#[cfg(any(test, feature = "browserless-harness"))]
+fn bridge_stream(stream: TokioUnixStream) -> BridgeStream {
+    stream.into()
+}
+
 #[cfg(test)]
 impl BridgeStream {
     /// Readiness of the underlying socket, for the unit tests that wait on
@@ -1712,9 +1725,11 @@ impl IoBridge {
             pending_losses: Vec::new(),
             late_acked: std::collections::HashSet::new(),
             pending_losses_retracted: 0,
-            transmission_ledger: crate::transport::transmission_ledger::TransmissionLedger::new(
-                TRANSMISSION_LEDGER_CAPACITY,
-            ),
+            transmission_ledger:
+                crate::transport::transmission_ledger::TransmissionLedger::with_rto_probe(
+                    TRANSMISSION_LEDGER_CAPACITY,
+                    lib_config.diagnostics.rto_probe,
+                ),
             delivery_sampler: crate::transport::delivery_sampler::DeliverySampler::new(now_std()),
             last_admission_term: crate::transport::instruments::BudgetTerm::Floor,
             loss_window: crate::transport::loss_window::LossWindow::new(),
@@ -1723,9 +1738,12 @@ impl IoBridge {
             last_cumulative_emit_log_frame: 0,
             color_histogram_accumulator: UniqueColorHistogram::default(),
             bump_count_accumulator: BumpCountAccumulator::default(),
-            reliable_emitter: crate::transport::reliable_emitter::ReliableTileEmitter::new(
-                now_std(),
-            ),
+            reliable_emitter:
+                crate::transport::reliable_emitter::ReliableTileEmitter::with_config(
+                    now_std(),
+                    lib_config.transport.emitter,
+                    &lib_config.diagnostics,
+                ),
             bwe_samples_at_session_reset: 0,
             bwe_samples_buffer: Vec::with_capacity(BWE_SAMPLES_BUFFER_CAPACITY),
             bwe,
@@ -1889,7 +1907,7 @@ impl IoBridge {
             "WebTransport CONNECT admits these browser origins (and none-sending native clients)"
         );
         let mut bridge = Self::base(
-            stream.into(),
+            bridge_stream(stream),
             server,
             lib_config,
             BaseDiffs {
@@ -3310,6 +3328,9 @@ mod log_rate_tests;
 #[cfg(test)]
 #[path = "io_bridge/repair_status_tests.rs"]
 mod repair_status_tests;
+#[cfg(test)]
+#[path = "io_bridge/config_threading_tests.rs"]
+mod config_threading_tests;
 #[cfg(test)]
 #[path = "io_bridge/session_start_tests.rs"]
 mod session_start_tests;

@@ -323,6 +323,8 @@ const MAX_PROBE_WINDOWS: usize = 64;
 const PATIENT_SCAN_LIMIT: usize = 2048;
 
 pub struct TransmissionLedger {
+    /// `DiagnosticsConfig::rto_probe`, fixed at construction.
+    rto_probe: bool,
     records: HashMap<u32, Record>,
     /// Recording order, for the capacity cap: the oldest record goes first.
     /// Resolved entries are skipped lazily.
@@ -395,8 +397,18 @@ pub struct TransmissionLedger {
 }
 
 impl TransmissionLedger {
+    /// Probe output off: what the unit tests build. A daemon builds with
+    /// [`Self::with_rto_probe`] from its `DiagnosticsConfig`.
+    #[cfg(test)]
     pub fn new(capacity: usize) -> Self {
+        Self::with_rto_probe(capacity, false)
+    }
+
+    /// `rto_probe` is `DiagnosticsConfig::rto_probe`: print one `RTOPROBE`
+    /// line per loss verdict.
+    pub fn with_rto_probe(capacity: usize, rto_probe: bool) -> Self {
         Self {
+            rto_probe,
             records: HashMap::new(),
             order: VecDeque::new(),
             departed_order: VecDeque::new(),
@@ -1326,7 +1338,7 @@ impl TransmissionLedger {
             LossReason::Time => self.stats.lost_time_threshold += 1,
             LossReason::Pto => self.stats.lost_pto += 1,
         }
-        if crate::transport::reliable_emitter::rto_probe_enabled() {
+        if self.rto_probe {
             eprintln!("RTOPROBE lost_ws ws={} reason={:?}", wire_seq, reason);
         }
         let tx = rec.tx;
