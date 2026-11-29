@@ -24,9 +24,11 @@ mod frame_clock;
 pub mod input;
 mod net_thread;
 mod render_thread;
+mod supervise;
+mod wake;
 
 use std::net::SocketAddr;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -41,7 +43,8 @@ use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
 pub use event::ClientEvent;
 use event::EventQueue;
 use net_thread::{NetCommand, NetThreadArgs};
-use render_thread::RenderMsg;
+use render_thread::{RenderMsg, RenderThreadArgs};
+use supervise::{spawn_supervised, Role, SessionCtl, ThreadSet};
 
 /// Errors surfaced by this crate's public API.
 #[derive(Debug, thiserror::Error)]
@@ -172,19 +175,17 @@ pub struct Client {
 
     // `Some` only between a successful `connect` and `disconnect`/`Drop`.
     bridge: Option<std::sync::Arc<GhostbridgeHandle>>,
-    net_thread: Option<std::thread::JoinHandle<()>>,
-    /// Exits on its own once the net thread (its only sender) has.
-    decode_thread: Option<std::thread::JoinHandle<()>>,
-    render_thread: Option<std::thread::JoinHandle<()>>,
+    /// The three library threads of the session, supervised (see
+    /// [`supervise`]): `None` when not connected.
+    threads: Option<ThreadSet>,
     net_cmd_tx: Option<mpsc::Sender<NetCommand>>,
     render_tx: Option<mpsc::Sender<RenderMsg>>,
-    /// Shared with the net thread: writing `1` here wakes its `epoll_wait`
-    /// for a queued `NetCommand` or a shutdown request. An `Arc` (rather
-    /// than handing the net thread sole ownership) because both this
-    /// struct and the net thread need the fd to stay open for as long as
-    /// either might use it, and only a write -- never exclusive access --
-    /// is needed from this side.
-    wake_fd: Option<Arc<OwnedFd>>,
+    /// This session's shared state. Its wake fd wakes the net thread's
+    /// `epoll_wait` for a queued `NetCommand`, a shutdown request or another
+    /// thread's failure; an `Arc` because the threads and the render thread's
+    /// H.264 result sink hold it too, and only a write -- never exclusive
+    /// access -- is needed from this side.
+    ctl: Option<Arc<SessionCtl>>,
     /// The render thread's latest published frame, if the host hasn't
     /// acquired it yet. A `Mutex` rather than a channel because
     /// `acquire_frame` only ever wants the *latest* frame, not a queue of
@@ -238,12 +239,10 @@ impl Client {
             config,
             queue,
             bridge: None,
-            net_thread: None,
-            decode_thread: None,
-            render_thread: None,
+            threads: None,
             net_cmd_tx: None,
             render_tx: None,
-            wake_fd: None,
+            ctl: None,
             published: Arc::new(Mutex::new(None)),
             effective_h264,
         })
@@ -298,7 +297,7 @@ impl Client {
     }
 
     pub fn connect(&mut self, host: &str, port: u16) -> Result<(), ClientError> {
-        if self.net_thread.is_some() {
+        if self.threads.is_some() {
             return Err(ClientError::Connect("already connected".into()));
         }
 
@@ -377,14 +376,8 @@ impl Client {
             payload_delivery(ClientNet::new(net_config, 0)?.with_extra_cert_pins(cert_hashes));
         client_net.connect(remote, 0)?;
 
-        // SAFETY: eventfd(2) with documented flags; the return value is
-        // checked below.
-        let wake_raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if wake_raw < 0 {
-            return Err(ClientError::Io(std::io::Error::last_os_error()));
-        }
-        // SAFETY: `wake_raw` was just created and is owned by nothing else.
-        let wake_fd = Arc::new(unsafe { OwnedFd::from_raw_fd(wake_raw) });
+        // One per `connect`: the session's shared state, wake fd included.
+        let ctl = SessionCtl::new(Arc::clone(&self.queue))?;
 
         let (net_cmd_tx, net_cmd_rx) = mpsc::channel();
         let (render_tx, render_rx) = mpsc::channel();
@@ -407,44 +400,46 @@ impl Client {
         // input path uses.
         let result_sink: render_thread::ResultSink = {
             let tx = net_cmd_tx.clone();
-            let wake = Arc::clone(&wake_fd);
+            let ctl = Arc::clone(&ctl);
             Box::new(move |frame_seq, outcome| {
                 if tx
                     .send(NetCommand::H264Result { frame_seq, outcome })
                     .is_ok()
                 {
-                    let one: u64 = 1;
-                    // SAFETY: `wake` is a live eventfd owned by the Arc; the
-                    // write is 8 bytes from a valid u64.
-                    unsafe {
-                        let _ = libc::write(
-                            wake.as_raw_fd(),
-                            &one as *const u64 as *const libc::c_void,
-                            std::mem::size_of::<u64>(),
-                        );
-                    }
+                    ctl.wake().signal();
                 }
             })
         };
+
+        // From here on a failed `connect` must stop what it started: the
+        // render thread holds a `Sender` into its own channel, so it would
+        // otherwise block in `recv` forever, holding the GPU device. The set
+        // stops and joins its threads when dropped.
+        let mut threads = ThreadSet::new(Arc::clone(&ctl));
+
         let render_self_tx = render_tx.clone();
-        let render_handle = std::thread::Builder::new()
-            .name("gf-render".into())
-            .spawn(move || {
-                render_thread::run(
-                    gpu_ready_tx,
-                    render_rx,
-                    render_queue,
-                    published,
-                    export_buffers,
-                    host_visible,
-                    preferred_modifiers,
-                    open_h264_eagerly,
-                    result_sink,
-                    render_self_tx,
-                    frame_clock::DEFAULT_FRAME_INTERVAL,
-                )
-            })
-            .map_err(ClientError::Io)?;
+        let render_handle = spawn_supervised(Role::Render, Arc::clone(&ctl), move || {
+            render_thread::run(RenderThreadArgs {
+                ready: gpu_ready_tx,
+                rx: render_rx,
+                queue: render_queue,
+                published,
+                export_buffers,
+                host_visible,
+                preferred_modifiers,
+                open_h264_eagerly,
+                result_sink,
+                self_tx: render_self_tx,
+                frame_interval: frame_clock::DEFAULT_FRAME_INTERVAL,
+            });
+            Ok(())
+        })
+        .map_err(ClientError::Io)?;
+        threads.add(Role::Render, render_handle);
+        let stop_render_tx = render_tx.clone();
+        threads.on_stop(Role::Render, move || {
+            let _ = stop_render_tx.send(RenderMsg::Shutdown);
+        });
 
         // Block until the render thread has a GPU context, so `connect`
         // still fails synchronously on an unusable adapter. A closed channel
@@ -465,38 +460,40 @@ impl Client {
 
         let (decode_tx, decode_rx) = mpsc::channel();
         let decode_render_tx = render_tx.clone();
-        let decode_handle = std::thread::Builder::new()
-            .name("gf-decode".into())
-            .spawn(move || {
-                decode_thread::run(decode_rx, decode_render_tx, slot_allocator, cdf53_on_gpu)
-            })
-            .map_err(ClientError::Io)?;
+        let decode_handle = spawn_supervised(Role::Decode, Arc::clone(&ctl), move || {
+            decode_thread::run(decode_rx, decode_render_tx, slot_allocator, cdf53_on_gpu)
+        })
+        .map_err(ClientError::Io)?;
+        threads.add(Role::Decode, decode_handle);
 
-        let net_queue = Arc::clone(&self.queue);
-        let net_wake_fd = Arc::clone(&wake_fd);
-        let net_handle = std::thread::Builder::new()
-            .name("gf-net".into())
-            .spawn(move || {
-                net_thread::run(NetThreadArgs {
-                    client_net,
-                    udp_fd,
-                    wake_fd: net_wake_fd,
-                    cmd_rx: net_cmd_rx,
-                    decode_tx,
-                    queue: net_queue,
-                    base,
-                    peer_addr: remote,
-                })
+        let net_ctl = Arc::clone(&ctl);
+        let net_handle = spawn_supervised(Role::Net, Arc::clone(&ctl), move || {
+            net_thread::run(NetThreadArgs {
+                client_net,
+                udp_fd,
+                ctl: net_ctl,
+                cmd_rx: net_cmd_rx,
+                decode_tx,
+                base,
+                peer_addr: remote,
             })
-            .map_err(ClientError::Io)?;
+        })
+        .map_err(ClientError::Io)?;
+        threads.add(Role::Net, net_handle);
+        let (stop_net_tx, stop_ctl) = (net_cmd_tx.clone(), Arc::clone(&ctl));
+        threads.on_stop(Role::Net, move || {
+            let _ = stop_net_tx.send(NetCommand::Shutdown);
+            stop_ctl.wake().signal();
+        });
 
         self.bridge = Some(bridge);
-        self.net_thread = Some(net_handle);
-        self.decode_thread = Some(decode_handle);
-        self.render_thread = Some(render_handle);
+        self.threads = Some(threads);
         self.net_cmd_tx = Some(net_cmd_tx);
         self.render_tx = Some(render_tx);
-        self.wake_fd = Some(wake_fd);
+        self.ctl = Some(Arc::clone(&ctl));
+        // Last: a thread that failed while this ran is reported now, and not
+        // at all when `connect` returned an error above.
+        ctl.go_live();
 
         Ok(())
     }
@@ -511,36 +508,14 @@ impl Client {
     }
 
     fn shutdown_threads(&mut self) {
-        if let Some(tx) = self.net_cmd_tx.take() {
-            let _ = tx.send(NetCommand::Shutdown);
+        // Drop this side's senders; the threads' stop messages come from the
+        // set, which also quiets the supervisor before sending any.
+        self.net_cmd_tx = None;
+        self.render_tx = None;
+        if let Some(mut threads) = self.threads.take() {
+            threads.shutdown();
         }
-        if let Some(wake) = &self.wake_fd {
-            let one: u64 = 1;
-            // SAFETY: `wake` is a valid, open eventfd for as long as this
-            // `Arc` (shared with the net thread) is alive; `&one` is 8
-            // valid bytes. Failure just means the counter was already
-            // saturated, which is harmless -- the fd is already readable.
-            unsafe {
-                let _ = libc::write(
-                    wake.as_raw_fd(),
-                    &one as *const u64 as *const libc::c_void,
-                    std::mem::size_of::<u64>(),
-                );
-            }
-        }
-        if let Some(tx) = self.render_tx.take() {
-            let _ = tx.send(RenderMsg::Shutdown);
-        }
-        if let Some(h) = self.net_thread.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.decode_thread.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.render_thread.take() {
-            let _ = h.join();
-        }
-        self.wake_fd = None;
+        self.ctl = None;
         // The render thread is joined, so nothing can republish: whatever is
         // still in the slot names a buffer whose dmabuf fd was closed when
         // the renderer dropped. Handing it out would give the host a dead (or
@@ -665,22 +640,19 @@ impl Client {
         let (reply_tx, reply_rx) = mpsc::channel();
         tx.send(NetCommand::Cdf53Coverage(reply_tx))
             .map_err(|_| ClientError::Cdf53Coverage("net thread is not running".into()))?;
-        if let Some(wake) = &self.wake_fd {
-            let one: u64 = 1;
-            // SAFETY: see `shutdown_threads`'s identical write.
-            unsafe {
-                let _ = libc::write(
-                    wake.as_raw_fd(),
-                    &one as *const u64 as *const libc::c_void,
-                    std::mem::size_of::<u64>(),
-                );
-            }
-        }
+        self.wake_net_thread();
         reply_rx.recv_timeout(CDF53_COVERAGE_TIMEOUT).map_err(|_| {
             ClientError::Cdf53Coverage(format!(
                 "net thread did not reply within {CDF53_COVERAGE_TIMEOUT:?} (wedged net thread?)"
             ))
         })
+    }
+
+    /// Wake the net thread's `epoll_wait`, if a session is up.
+    fn wake_net_thread(&self) {
+        if let Some(ctl) = &self.ctl {
+            ctl.wake().signal();
+        }
     }
 
     /// Send one `NetCommand` to the net thread and wake its `epoll_wait`,
@@ -697,17 +669,7 @@ impl Client {
         if tx.send(cmd).is_err() {
             return false;
         }
-        if let Some(wake) = &self.wake_fd {
-            let one: u64 = 1;
-            // SAFETY: see `shutdown_threads`'s identical write.
-            unsafe {
-                let _ = libc::write(
-                    wake.as_raw_fd(),
-                    &one as *const u64 as *const libc::c_void,
-                    std::mem::size_of::<u64>(),
-                );
-            }
-        }
+        self.wake_net_thread();
         true
     }
 
@@ -763,7 +725,7 @@ impl Drop for Client {
         // would keep driving a session nobody can interact with, and an
         // FFI consumer expects `gf_client_destroy` to actually stop
         // things. Always tear down cleanly, connected or not (this is a
-        // no-op when `net_thread`/`render_thread` are already `None`).
+        // no-op when there are no threads).
         self.shutdown_threads();
     }
 }

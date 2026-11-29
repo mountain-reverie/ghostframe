@@ -19,15 +19,17 @@
 //! non-blocking fd that may hand back a frame in more than one piece.
 
 use std::net::SocketAddr;
+use std::ops::ControlFlow;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ghostframe_client_net::{ClientNet, ClientNetEvent};
 use ghostframe_tsnet::MAX_FRAME_LEN;
 
-use crate::event::{ClientEvent, EventQueue};
+use crate::event::ClientEvent;
+use crate::supervise::{Role, SessionCtl, ThreadFailure};
 
 /// Commands the owning `Client` sends to the net thread through the wake
 /// eventfd + this channel pair.
@@ -148,6 +150,24 @@ impl FrameReader {
     }
 }
 
+/// `write(2)` to the tsnet socketpair without `SIGPIPE`.
+///
+/// The peer (ghostbridge) can close its end while this thread is still
+/// writing, notably on the flush that follows a failure. A plain `write` then
+/// raises `SIGPIPE`, whose default action kills the whole embedding process;
+/// `MSG_NOSIGNAL` turns it into an `EPIPE` error this thread handles.
+fn send_nosignal(fd: RawFd, bytes: &[u8]) -> isize {
+    // SAFETY: `fd` is valid and open; the slice is valid for its length.
+    unsafe {
+        libc::send(
+            fd,
+            bytes.as_ptr().cast::<libc::c_void>(),
+            bytes.len(),
+            libc::MSG_NOSIGNAL,
+        )
+    }
+}
+
 /// Write one framed packet to the tsnet fd, looping past `WouldBlock` with
 /// a blocking `poll(2)` for `POLLOUT`. `dial_udp`'s destination is fixed at
 /// dial time and ghostbridge ignores the address on every write (see
@@ -164,14 +184,7 @@ fn write_frame(
     ghostframe_tsnet::encode_frame_into(frame, payload, destination);
     let mut off = 0;
     while off < frame.len() {
-        // SAFETY: `fd` is valid and open; the slice is valid for its length.
-        let n = unsafe {
-            libc::write(
-                fd,
-                frame[off..].as_ptr() as *const libc::c_void,
-                frame.len() - off,
-            )
-        };
+        let n = send_nosignal(fd, &frame[off..]);
         if n > 0 {
             off += n as usize;
             continue;
@@ -251,15 +264,6 @@ fn arm_timer(timer_fd: RawFd, deadline_us: Option<u64>, base: Instant) {
     }
 }
 
-fn drain_eventfd(fd: RawFd) {
-    let mut buf: u64 = 0;
-    // SAFETY: fd is a valid open eventfd; buf is 8 valid writable bytes.
-    // Nonblocking EAGAIN (nothing to drain) is fine and ignored.
-    unsafe {
-        let _ = libc::read(fd, &mut buf as *mut u64 as *mut libc::c_void, 8);
-    }
-}
-
 /// Core events that the host embedder needs to see, as `ClientEvent`s.
 /// `None` for events that only concern the render thread.
 ///
@@ -315,12 +319,14 @@ pub(crate) fn host_event_for_connection_lost(reason: String) -> ClientEvent {
 pub(crate) struct NetThreadArgs {
     pub client_net: ClientNet,
     pub udp_fd: OwnedFd,
-    pub wake_fd: Arc<OwnedFd>,
+    /// The session's shared state: its wake fd (the one this thread waits on
+    /// for commands, shutdown and another thread's failure), the host queue
+    /// and the once-only terminal event.
+    pub ctl: Arc<SessionCtl>,
     pub cmd_rx: Receiver<NetCommand>,
     /// Core events, tiles still undecoded, for the decode thread (see
     /// `decode_thread`).
-    pub decode_tx: std::sync::mpsc::Sender<ghostframe_client_core::Event>,
-    pub queue: Arc<EventQueue>,
+    pub decode_tx: Sender<ghostframe_client_core::Event>,
     pub base: Instant,
     /// The single peer address quinn-proto was told about in
     /// `ClientNet::connect`. Every inbound datagram is attributed to this,
@@ -331,27 +337,158 @@ pub(crate) struct NetThreadArgs {
     pub(crate) peer_addr: std::net::SocketAddr,
 }
 
-pub(crate) fn run(args: NetThreadArgs) {
+/// Hand what `ClientNet` produced to the host and to the decode thread.
+///
+/// `Break` means this thread cannot go on: the decode thread's channel is
+/// closed. Acknowledgements are produced here, on receipt and before decode,
+/// so a net thread that kept running would keep telling the server that
+/// tiles arrived while nothing was drawing them. (The old code warned once
+/// per event and carried on.)
+///
+/// The session's terminal events (a transport loss, an eviction) go through
+/// [`SessionCtl::end`], so a session that ends in one of those and then
+/// loses a thread is still reported once.
+///
+/// Extracted from the thread loop so it can be tested without a network.
+pub(crate) fn route_net_events(
+    events: impl IntoIterator<Item = ClientNetEvent>,
+    decode_tx: &Sender<ghostframe_client_core::Event>,
+    ctl: &SessionCtl,
+) -> ControlFlow<ThreadFailure> {
+    for ev in events {
+        match ev {
+            ClientNetEvent::Connected => {
+                // QUIC handshake done, but the WebTransport session is
+                // not yet accepted -- nothing host-visible yet.
+            }
+            ClientNetEvent::SessionReady => {
+                ctl.queue().push(ClientEvent::Connected);
+            }
+            ClientNetEvent::ConnectionLost { reason } => {
+                push_host_event(ctl, host_event_for_connection_lost(reason));
+            }
+            ClientNetEvent::Core(core_ev) => {
+                if let Some(host_ev) = host_event_for(&core_ev) {
+                    push_host_event(ctl, host_ev);
+                }
+                if decode_tx.send(core_ev).is_err() {
+                    return ControlFlow::Break(ThreadFailure::DecodeGone);
+                }
+            }
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// A host event from the transport; the terminal one is sent at most once.
+fn push_host_event(ctl: &SessionCtl, ev: ClientEvent) {
+    match ev {
+        ClientEvent::Disconnected { reason, expected } => {
+            ctl.end(reason, expected);
+        }
+        other => ctl.queue().push(other),
+    }
+}
+
+/// Why the loop ended abnormally.
+struct NetExit {
+    failure: ThreadFailure,
+    /// The tsnet socket itself failed, so a closing packet cannot be sent
+    /// (and would only raise `EPIPE`).
+    socket_dead: bool,
+}
+
+impl NetExit {
+    fn syscall(what: &str) -> Self {
+        Self {
+            failure: ThreadFailure::Net(format!(
+                "{what} failed: {}",
+                std::io::Error::last_os_error()
+            )),
+            socket_dead: false,
+        }
+    }
+}
+
+/// What [`run_loop`] works on, bundled to keep its signature short.
+struct Loop<'a> {
+    client_net: &'a mut ClientNet,
+    udp_raw: RawFd,
+    ctl: &'a SessionCtl,
+    cmd_rx: &'a Receiver<NetCommand>,
+    decode_tx: &'a Sender<ghostframe_client_core::Event>,
+    base: Instant,
+    peer_addr: SocketAddr,
+    frame_buf: &'a mut Vec<u8>,
+}
+
+pub(crate) fn run(args: NetThreadArgs) -> Result<(), ThreadFailure> {
     let NetThreadArgs {
         mut client_net,
         udp_fd,
-        wake_fd,
+        ctl,
         cmd_rx,
         decode_tx,
-        queue,
         base,
         peer_addr,
     } = args;
-
     let udp_raw = udp_fd.as_raw_fd();
-    let wake_raw = wake_fd.as_raw_fd();
+    let mut frame_buf: Vec<u8> = Vec::new();
+
+    let outcome = run_loop(Loop {
+        client_net: &mut client_net,
+        udp_raw,
+        ctl: &ctl,
+        cmd_rx: &cmd_rx,
+        decode_tx: &decode_tx,
+        base,
+        peer_addr,
+        frame_buf: &mut frame_buf,
+    });
+
+    // Tell the server we are leaving, however we are: it then forgets the
+    // session at once instead of at its idle timeout. The reason names the
+    // thread that failed, when one did, so the server's log says why. Not
+    // when the socket itself failed: there is nobody to tell.
+    let (own_failure, socket_dead) = match &outcome {
+        Err(exit) => (Some(Role::Net), exit.socket_dead),
+        Ok(()) => (None, false),
+    };
+    if !socket_dead {
+        let reason = ctl.close_reason(own_failure);
+        close_and_flush(
+            &mut client_net,
+            udp_raw,
+            &mut frame_buf,
+            base,
+            CLOSE_FLUSH_BUDGET,
+            reason,
+        );
+    }
+    outcome.map_err(|exit| exit.failure)
+}
+
+/// The epoll loop. `Ok` is an ordinary end (told to shut down, or another
+/// thread failed and this one was asked to close the connection); `Err` is
+/// this thread failing.
+fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
+    let Loop {
+        client_net,
+        udp_raw,
+        ctl,
+        cmd_rx,
+        decode_tx,
+        base,
+        peer_addr,
+        frame_buf,
+    } = l;
+    let wake_raw = ctl.wake().as_raw_fd();
 
     // SAFETY: epoll_create1 with no flags beyond CLOEXEC is a documented,
     // checked call.
     let epfd_raw = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
     if epfd_raw < 0 {
-        tracing::error!(error = %std::io::Error::last_os_error(), "epoll_create1 failed");
-        return;
+        return Err(NetExit::syscall("epoll_create1"));
     }
     // SAFETY: epfd_raw was just created and is owned by nothing else.
     let epfd = unsafe { OwnedFd::from_raw_fd(epfd_raw) };
@@ -364,27 +501,28 @@ pub(crate) fn run(args: NetThreadArgs) {
         )
     };
     if timer_raw < 0 {
-        tracing::error!(error = %std::io::Error::last_os_error(), "timerfd_create failed");
-        return;
+        return Err(NetExit::syscall("timerfd_create"));
     }
     // SAFETY: timer_raw was just created and is owned by nothing else.
     let timer_fd = unsafe { OwnedFd::from_raw_fd(timer_raw) };
 
-    if epoll_add(epfd.as_raw_fd(), udp_raw).is_err()
-        || epoll_add(epfd.as_raw_fd(), wake_raw).is_err()
-        || epoll_add(epfd.as_raw_fd(), timer_fd.as_raw_fd()).is_err()
-    {
-        tracing::error!(error = %std::io::Error::last_os_error(), "epoll_ctl(ADD) failed");
-        return;
+    for fd in [udp_raw, wake_raw, timer_fd.as_raw_fd()] {
+        if epoll_add(epfd.as_raw_fd(), fd).is_err() {
+            return Err(NetExit::syscall("epoll_ctl(ADD)"));
+        }
     }
 
     arm_timer(timer_fd.as_raw_fd(), client_net.poll_timeout(), base);
 
     let mut reader = FrameReader::new();
-    let mut frame_buf: Vec<u8> = Vec::new();
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 8];
 
-    'outer: loop {
+    // No separate check for a thread that failed before this one started: the
+    // wake fd is level-triggered and `SessionCtl::fail` signals it after
+    // recording, so the first `epoll_wait` returns at once and the wake branch
+    // below sees it.
+
+    loop {
         // SAFETY: `events` is a valid buffer of the given capacity;
         // `epfd` is a valid open epoll fd. A wait timeout of -1 is
         // documented as "block until an event or a signal".
@@ -401,8 +539,7 @@ pub(crate) fn run(args: NetThreadArgs) {
             if e.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
-            tracing::error!(error = %e, "epoll_wait failed");
-            break;
+            return Err(NetExit::syscall("epoll_wait"));
         }
 
         for ev in &events[..n as usize] {
@@ -414,8 +551,10 @@ pub(crate) fn run(args: NetThreadArgs) {
                     client_net.handle_udp(payload, peer_addr, now_us);
                 });
                 if let Err(e) = polled {
-                    tracing::error!(error = %e, "tsnet udp fd read failed; net thread exiting");
-                    break 'outer;
+                    return Err(NetExit {
+                        failure: ThreadFailure::Net(format!("tsnet udp fd read failed: {e}")),
+                        socket_dead: true,
+                    });
                 }
             } else if fd == timer_fd.as_raw_fd() {
                 let mut buf: u64 = 0;
@@ -426,7 +565,11 @@ pub(crate) fn run(args: NetThreadArgs) {
                 let now_us = Instant::now().duration_since(base).as_micros() as u64;
                 client_net.on_timeout(now_us);
             } else if fd == wake_raw {
-                drain_eventfd(wake_raw);
+                ctl.wake().drain();
+                // Another thread failed: leave, and close the connection.
+                if ctl.fatal_pending() {
+                    return Ok(());
+                }
                 loop {
                     match cmd_rx.try_recv() {
                         Ok(NetCommand::SendInput(bytes)) => {
@@ -450,56 +593,31 @@ pub(crate) fn run(args: NetThreadArgs) {
                                 incomplete,
                             });
                         }
-                        Ok(NetCommand::Shutdown) => break 'outer,
+                        Ok(NetCommand::Shutdown) => return Ok(()),
                         Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => break 'outer,
+                        Err(TryRecvError::Disconnected) => return Ok(()),
                     }
                 }
             }
         }
 
-        for ev in client_net.take_events() {
-            match ev {
-                ClientNetEvent::Connected => {
-                    // QUIC handshake done, but the WebTransport session is
-                    // not yet accepted -- nothing host-visible yet.
-                }
-                ClientNetEvent::SessionReady => {
-                    queue.push(ClientEvent::Connected);
-                }
-                ClientNetEvent::ConnectionLost { reason } => {
-                    queue.push(host_event_for_connection_lost(reason));
-                }
-                ClientNetEvent::Core(core_ev) => {
-                    if let Some(host_ev) = host_event_for(&core_ev) {
-                        queue.push(host_ev);
-                    }
-                    if decode_tx.send(core_ev).is_err() {
-                        // Decode thread is gone; nothing more this thread
-                        // can usefully do with core events, but ACK/NACK
-                        // timing must keep running until told to stop.
-                        tracing::warn!("decode thread channel closed; dropping core event");
-                    }
-                }
-            }
+        if let ControlFlow::Break(failure) =
+            route_net_events(client_net.take_events(), decode_tx, ctl)
+        {
+            return Err(NetExit {
+                failure,
+                socket_dead: false,
+            });
         }
 
         while let Some(out) = client_net.poll_transmit() {
-            if let Err(e) = write_frame(udp_raw, &mut frame_buf, &out.payload, &out.destination) {
+            if let Err(e) = write_frame(udp_raw, frame_buf, &out.payload, &out.destination) {
                 tracing::warn!(error = %e, "udp frame write failed");
             }
         }
 
         arm_timer(timer_fd.as_raw_fd(), client_net.poll_timeout(), base);
     }
-
-    close_and_flush(
-        &mut client_net,
-        udp_raw,
-        &mut frame_buf,
-        base,
-        CLOSE_FLUSH_BUDGET,
-    );
 }
 
 /// Total time the closing packet may spend waiting for the tsnet socket.
@@ -517,10 +635,11 @@ fn close_and_flush(
     frame: &mut Vec<u8>,
     base: Instant,
     budget: Duration,
+    reason: &'static [u8],
 ) {
     client_net.close(
         ghostframe_client_net::CLOSE_CODE_CLIENT_GONE,
-        b"client closed",
+        reason,
         Instant::now().duration_since(base).as_micros() as u64,
     );
     let give_up = Instant::now() + budget;
@@ -538,14 +657,7 @@ fn close_and_flush(
 fn write_all_until(fd: RawFd, buf: &[u8], give_up: Instant) -> bool {
     let mut off = 0;
     while off < buf.len() {
-        // SAFETY: `fd` is valid and open; the slice is valid for its length.
-        let n = unsafe {
-            libc::write(
-                fd,
-                buf[off..].as_ptr() as *const libc::c_void,
-                buf.len() - off,
-            )
-        };
+        let n = send_nosignal(fd, &buf[off..]);
         if n > 0 {
             off += n as usize;
             continue;
@@ -576,6 +688,7 @@ fn write_all_until(fd: RawFd, buf: &[u8], give_up: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::supervise::CLOSE_REASON_NORMAL;
     use ghostframe_client_core::Event;
     use ghostframe_protocol::eviction::EvictionReason;
 
@@ -771,7 +884,14 @@ mod tests {
         // Drop the Initial so only what close_and_flush emits is counted.
         while c.poll_transmit().is_some() {}
         let mut buf = Vec::new();
-        close_and_flush(&mut c, wr, &mut buf, base, Duration::from_millis(100));
+        close_and_flush(
+            &mut c,
+            wr,
+            &mut buf,
+            base,
+            Duration::from_millis(100),
+            CLOSE_REASON_NORMAL,
+        );
         let mut got = [0u8; 8];
         // SAFETY: valid fd and buffer.
         let n = unsafe { libc::read(rd, got.as_mut_ptr().cast(), got.len()) };
@@ -798,7 +918,14 @@ mod tests {
         let (mut c, base) = connecting_client();
         let mut buf = Vec::new();
         let t = Instant::now();
-        close_and_flush(&mut c, wr, &mut buf, base, Duration::from_millis(100));
+        close_and_flush(
+            &mut c,
+            wr,
+            &mut buf,
+            base,
+            Duration::from_millis(100),
+            CLOSE_REASON_NORMAL,
+        );
         assert!(
             Instant::now().duration_since(t) < Duration::from_millis(500),
             "{:?}",
@@ -809,5 +936,236 @@ mod tests {
             libc::close(rd);
             libc::close(wr);
         }
+    }
+
+    // ---- supervision ----------------------------------------------------
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn session() -> (Arc<crate::event::EventQueue>, Arc<SessionCtl>) {
+        let queue = Arc::new(crate::event::EventQueue::new().expect("queue"));
+        let ctl = SessionCtl::new(Arc::clone(&queue)).expect("ctl");
+        (queue, ctl)
+    }
+
+    fn popped(queue: &crate::event::EventQueue) -> Vec<ClientEvent> {
+        std::iter::from_fn(|| queue.pop()).collect()
+    }
+
+    fn dims(width: u32) -> ClientNetEvent {
+        ClientNetEvent::Core(Event::FrameDimensions { width, height: 8 })
+    }
+
+    /// The decode thread's channel closing is fatal to the net thread: it
+    /// acknowledges on receipt, so carrying on would keep telling the server
+    /// tiles arrived while nothing draws them.
+    #[test]
+    fn closed_decode_channel_is_fatal() {
+        let (queue, ctl) = session();
+        let (decode_tx, decode_rx) = std::sync::mpsc::channel();
+        drop(decode_rx);
+        let flow = route_net_events([dims(640)], &decode_tx, &ctl);
+        assert!(
+            matches!(flow, ControlFlow::Break(ThreadFailure::DecodeGone)),
+            "{flow:?}"
+        );
+        // The host still learned of the resize before the thread gave up.
+        assert_eq!(
+            popped(&queue),
+            vec![ClientEvent::Resized {
+                width: 640,
+                height: 8
+            }]
+        );
+    }
+
+    #[test]
+    fn a_live_decode_channel_receives_every_core_event_in_order() {
+        let (_queue, ctl) = session();
+        let (decode_tx, decode_rx) = std::sync::mpsc::channel();
+        let flow = route_net_events([dims(1), dims(2), dims(3)], &decode_tx, &ctl);
+        assert!(matches!(flow, ControlFlow::Continue(())));
+        let got: Vec<u32> = decode_rx
+            .try_iter()
+            .map(|e| match e {
+                Event::FrameDimensions { width, .. } => width,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(got, [1, 2, 3]);
+    }
+
+    /// An eviction is followed by the transport closing: the host must see one
+    /// terminal event, and it is the eviction (the cause, `expected`).
+    #[test]
+    fn eviction_then_connection_lost_is_one_disconnect() {
+        let (queue, ctl) = session();
+        let (decode_tx, _decode_rx) = std::sync::mpsc::channel();
+        let events = [
+            ClientNetEvent::Core(Event::Evicted {
+                reason: EvictionReason::DisplacedByNewSession,
+            }),
+            ClientNetEvent::ConnectionLost {
+                reason: "closed by peer".into(),
+            },
+        ];
+        assert!(matches!(
+            route_net_events(events, &decode_tx, &ctl),
+            ControlFlow::Continue(())
+        ));
+        let evs = popped(&queue);
+        assert_eq!(evs.len(), 1, "{evs:?}");
+        assert!(
+            matches!(&evs[0], ClientEvent::Disconnected { expected: true, reason }
+                if reason.contains("DisplacedByNewSession")),
+            "{evs:?}"
+        );
+    }
+
+    /// Spawn `run` under the supervisor on a socketpair; the other end is
+    /// returned. The session is live.
+    #[allow(clippy::type_complexity)]
+    fn spawn_net(
+        peer_open: bool,
+        before_spawn: impl FnOnce(&SessionCtl),
+    ) -> (
+        Arc<crate::event::EventQueue>,
+        Arc<SessionCtl>,
+        std::thread::JoinHandle<()>,
+        std::sync::mpsc::Sender<NetCommand>,
+        RawFd,
+    ) {
+        use std::os::fd::FromRawFd;
+        let (queue, ctl) = session();
+        before_spawn(&ctl);
+        ctl.go_live();
+        let (ours, theirs) = socketpair();
+        let (client_net, base) = connecting_client();
+        let (decode_tx, decode_rx) = std::sync::mpsc::channel();
+        // Keep the decode side alive for the whole test.
+        std::mem::forget(decode_rx);
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        if !peer_open {
+            // SAFETY: fd from socketpair, closed once.
+            unsafe { libc::close(theirs) };
+        }
+        let args = NetThreadArgs {
+            client_net,
+            // SAFETY: `ours` is a fresh fd this thread now owns.
+            udp_fd: unsafe { OwnedFd::from_raw_fd(ours) },
+            ctl: Arc::clone(&ctl),
+            cmd_rx,
+            decode_tx,
+            base,
+            peer_addr: "[::1]:443".parse().unwrap(),
+        };
+        let h = crate::supervise::spawn_supervised(Role::Net, Arc::clone(&ctl), move || run(args))
+            .expect("spawn");
+        (queue, ctl, h, cmd_tx, theirs)
+    }
+
+    fn join_within(h: std::thread::JoinHandle<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(h.join());
+        });
+        rx.recv_timeout(WAIT)
+            .expect("the net thread did not end")
+            .expect("no unwind past the supervisor");
+    }
+
+    /// The tsnet socket's peer going away is the net thread failing, and the
+    /// host is told, instead of a logged line and a thread that just ended.
+    #[test]
+    fn udp_eof_is_a_net_failure_the_host_hears_about() {
+        let (queue, _ctl, h, _cmd_tx, _theirs) = spawn_net(false, |_| {});
+        join_within(h);
+        let evs = popped(&queue);
+        assert_eq!(evs.len(), 2, "{evs:?}");
+        assert!(
+            matches!(&evs[0], ClientEvent::Error { message } if message.contains("gf-net")),
+            "{evs:?}"
+        );
+        assert!(
+            matches!(
+                &evs[1],
+                ClientEvent::Disconnected {
+                    expected: false,
+                    ..
+                }
+            ),
+            "{evs:?}"
+        );
+    }
+
+    /// Another thread failing wakes the net thread, which leaves its loop
+    /// (and closes the connection) rather than carrying on acknowledging.
+    #[test]
+    fn a_failure_elsewhere_ends_the_net_thread() {
+        let (queue, ctl, h, _cmd_tx, theirs) = spawn_net(true, |_| {});
+        // Long enough for the thread to be blocked in `epoll_wait`: only the
+        // wake-up can end it now.
+        std::thread::sleep(Duration::from_millis(150));
+        ctl.fail(Role::Render, &ThreadFailure::Panic("gpu".into()));
+        join_within(h);
+        let evs = popped(&queue);
+        // Exactly the one report from the failing thread, none from this one.
+        assert_eq!(evs.len(), 2, "{evs:?}");
+        assert!(matches!(&evs[0], ClientEvent::Error { message } if message.contains("gf-render")));
+        // The close frame reached the socket.
+        let mut got = [0u8; 8];
+        // SAFETY: valid fd and buffer.
+        let n = unsafe { libc::read(theirs, got.as_mut_ptr().cast(), got.len()) };
+        assert!(n > 0, "the connection must be closed toward the server");
+        // SAFETY: fd from socketpair.
+        unsafe { libc::close(theirs) };
+    }
+
+    /// A thread that failed while `connect` was still starting the net thread
+    /// is not forgotten: the wake it signalled is still pending when the net
+    /// thread first waits.
+    #[test]
+    fn a_failure_before_the_net_thread_started_still_ends_it() {
+        let (queue, _ctl, h, _cmd_tx, theirs) = spawn_net(true, |ctl| {
+            ctl.fail(Role::Render, &ThreadFailure::Panic("early".into()));
+        });
+        join_within(h);
+        let evs = popped(&queue);
+        assert_eq!(evs.len(), 2, "{evs:?}");
+        assert!(matches!(&evs[0], ClientEvent::Error { message } if message.contains("early")));
+        // SAFETY: fd from socketpair.
+        unsafe { libc::close(theirs) };
+    }
+
+    /// A deliberate shutdown ends the thread and reports nothing.
+    #[test]
+    fn a_shutdown_command_ends_the_net_thread_quietly() {
+        let (queue, ctl, h, cmd_tx, theirs) = spawn_net(true, |_| {});
+        ctl.begin_shutdown();
+        cmd_tx.send(NetCommand::Shutdown).unwrap();
+        ctl.wake().signal();
+        join_within(h);
+        assert!(popped(&queue).is_empty());
+        // SAFETY: fd from socketpair.
+        unsafe { libc::close(theirs) };
+    }
+
+    /// Writing the closing packet to a peer that has gone must not raise
+    /// SIGPIPE, which would kill a host that did not ignore it.
+    #[test]
+    fn writing_to_a_closed_peer_is_an_error_not_a_signal() {
+        let (rd, wr) = socketpair();
+        // SAFETY: fd from socketpair.
+        unsafe { libc::close(rd) };
+        // Default disposition: a SIGPIPE here would terminate the test binary.
+        // SAFETY: a documented, process-wide signal call.
+        let old = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        let n = send_nosignal(wr, b"x");
+        // SAFETY: restore what was there; fd from socketpair.
+        unsafe {
+            libc::signal(libc::SIGPIPE, old);
+            libc::close(wr);
+        }
+        assert!(n < 0, "the write must fail with EPIPE");
     }
 }
