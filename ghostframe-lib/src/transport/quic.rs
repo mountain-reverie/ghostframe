@@ -61,6 +61,23 @@ pub fn pq_provider() -> rustls::crypto::CryptoProvider {
     provider
 }
 
+/// The generated key as a rustls key; malformed DER is a `Config` error.
+fn private_key_der(
+    der: Vec<u8>,
+) -> Result<rustls::pki_types::PrivateKeyDer<'static>, QuicSetupError> {
+    rustls::pki_types::PrivateKeyDer::try_from(der)
+        .map_err(|e| QuicSetupError::Config(format!("invalid private key: {e}")))
+}
+
+/// Wrap a rustls server config for quinn; no usable initial cipher suite is
+/// a `Crypto` error.
+fn quic_crypto(
+    tls_config: rustls::ServerConfig,
+) -> Result<quinn_proto::crypto::rustls::QuicServerConfig, QuicSetupError> {
+    quinn_proto::crypto::rustls::QuicServerConfig::try_from(tls_config)
+        .map_err(|e| QuicSetupError::Crypto(e.to_string()))
+}
+
 pub struct QuicServer {
     /// The quinn-proto endpoint state machine.
     pub(crate) endpoint: Endpoint,
@@ -309,10 +326,29 @@ impl std::fmt::Debug for CertSchedule {
     }
 }
 
-type BoxErr = Box<dyn std::error::Error + Send + Sync>;
+/// Why a [`QuicServer`] (or its certificate schedule) could not be built.
+///
+/// One variant per source, so a caller can match instead of reading text. All
+/// variants are `Send + Sync` and name what failed first in their message.
+#[derive(Debug, thiserror::Error)]
+pub enum QuicSetupError {
+    /// Generating or signing the self-signed certificate failed.
+    #[error("certificate generation failed: {0}")]
+    Cert(#[from] rcgen::Error),
+    /// rustls refused the key or the protocol configuration.
+    #[error("TLS configuration failed: {0}")]
+    Tls(#[from] rustls::Error),
+    /// quinn's rustls adapter found no usable initial cipher suite
+    /// (`NoInitialCipherSuite`).
+    #[error("QUIC crypto setup failed: {0}")]
+    Crypto(String),
+    /// A value the setup needs was malformed (the generated private key).
+    #[error("QUIC configuration invalid: {0}")]
+    Config(String),
+}
 
 impl CertSchedule {
-    pub fn new(clock: CertClock) -> Result<Self, BoxErr> {
+    pub fn new(clock: CertClock) -> Result<Self, QuicSetupError> {
         let now = clock();
         let current = Self::make_slot(now)?;
         let next = Self::make_slot(now + CERT_SERVE_PERIOD)?;
@@ -324,7 +360,7 @@ impl CertSchedule {
     }
 
     /// Generate a cert that starts being served at `serve_from`.
-    fn make_slot(serve_from: time::OffsetDateTime) -> Result<CertSlot, BoxErr> {
+    fn make_slot(serve_from: time::OffsetDateTime) -> Result<CertSlot, QuicSetupError> {
         // SANs include both "localhost" (DNS) and "127.0.0.1" (IP) so that
         // Chromium's cert-hash pinning works when the E2E forwarder is bound
         // to 127.0.0.1.
@@ -339,8 +375,7 @@ impl CertSchedule {
             use sha2::{Digest, Sha256};
             hex::encode(Sha256::digest(&der))
         };
-        let key = rustls::pki_types::PrivateKeyDer::try_from(key_pair.serialize_der())
-            .map_err(|e| format!("invalid private key: {e}"))?;
+        let key = private_key_der(key_pair.serialize_der())?;
         let signing_key = pq_provider().key_provider.load_private_key(key)?;
         let certified = rustls::sign::CertifiedKey::new(
             vec![rustls::pki_types::CertificateDer::from(der)],
@@ -459,7 +494,7 @@ impl QuicServer {
     ///
     /// Returns `Err` if TLS configuration fails (cert generation, key parsing,
     /// cipher-suite negotiation, etc.).
-    pub fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn new() -> Result<Self, QuicSetupError> {
         Self::new_with_datagram_send_buffer(datagram_send_buffer_bytes())
     }
 
@@ -471,7 +506,7 @@ impl QuicServer {
     /// would race between scenes rather than configure one.
     pub fn new_with_datagram_send_buffer(
         datagram_send_buffer: usize,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Self, QuicSetupError> {
         Self::build(datagram_send_buffer, None, None)
     }
 
@@ -486,16 +521,14 @@ impl QuicServer {
     pub fn new_with_rng_seed(
         datagram_send_buffer: usize,
         rng_seed: [u8; 32],
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Self, QuicSetupError> {
         Self::build(datagram_send_buffer, Some(rng_seed), None)
     }
 
     /// `new`, with the certificate clock injected, so a test can move the
     /// rotation schedule without sleeping. Harmless in production: it only
     /// decides when this process rotates its own certificate.
-    pub fn new_with_cert_clock(
-        clock: CertClock,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn new_with_cert_clock(clock: CertClock) -> Result<Self, QuicSetupError> {
         Self::build(datagram_send_buffer_bytes(), None, Some(clock))
     }
 
@@ -503,7 +536,7 @@ impl QuicServer {
         datagram_send_buffer: usize,
         rng_seed: Option<[u8; 32]>,
         clock: Option<CertClock>,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Self, QuicSetupError> {
         // --- 1. Self-signed certs, rotated in-process (see `CertSchedule`) ---
         // The schedule is also the rustls certificate resolver, so the cert is
         // chosen per handshake from the clock and never goes stale on a
@@ -524,9 +557,7 @@ impl QuicServer {
         tls_config.alpn_protocols = vec![b"h3".to_vec()];
 
         // --- 4. Wrap in quinn-proto's rustls adapter ---
-        let quic_tls = Arc::new(quinn_proto::crypto::rustls::QuicServerConfig::try_from(
-            tls_config,
-        )?);
+        let quic_tls = Arc::new(quic_crypto(tls_config)?);
 
         // --- 5/6. Transport config (datagrams) and ServerConfig ---
         let server_config = Self::server_config(quic_tls.clone(), datagram_send_buffer, None);
@@ -1025,6 +1056,82 @@ mod tests {
 
     const HOUR: i64 = 3600;
     const DAY: i64 = 24 * HOUR;
+
+    fn assert_send_sync<T: Send + Sync + 'static>() {}
+
+    #[test]
+    fn setup_errors_are_typed_and_keep_their_cause() {
+        use std::error::Error;
+        assert_send_sync::<QuicSetupError>();
+
+        let tls: QuicSetupError = rustls::Error::General("boom".into()).into();
+        assert!(matches!(tls, QuicSetupError::Tls(_)), "{tls:?}");
+        assert!(tls.to_string().contains("boom"), "{tls}");
+        assert!(
+            tls.source().is_some(),
+            "the cause is chained, not flattened"
+        );
+
+        let cert: QuicSetupError = rcgen::Error::CouldNotParseCertificate.into();
+        assert!(matches!(cert, QuicSetupError::Cert(_)), "{cert:?}");
+        assert!(cert.source().is_some());
+
+        let config = QuicSetupError::Config("bad".into());
+        assert!(matches!(config, QuicSetupError::Config(_)));
+    }
+
+    #[test]
+    fn a_malformed_private_key_is_a_config_error() {
+        let err = private_key_der(vec![0x01, 0x02, 0x03]).expect_err("not a key");
+        assert!(matches!(err, QuicSetupError::Config(_)), "{err:?}");
+        assert!(err.to_string().contains("invalid private key"), "{err}");
+        // A real generated key passes through.
+        let kp = rcgen::KeyPair::generate().unwrap();
+        private_key_der(kp.serialize_der()).expect("a generated key parses");
+    }
+
+    #[test]
+    fn no_initial_cipher_suite_is_a_crypto_error() {
+        let mut provider = pq_provider();
+        // TLS 1.2 suites only: rustls accepts the config, QUIC (TLS 1.3
+        // only) has no initial suite in it.
+        provider
+            .cipher_suites
+            .retain(|s| matches!(s, rustls::SupportedCipherSuite::Tls12(_)));
+        assert!(!provider.cipher_suites.is_empty());
+        let schedule = Arc::new(CertSchedule::new(system_clock()).unwrap());
+        let tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .expect("a TLS 1.2 suite satisfies the builder")
+            .with_no_client_auth()
+            .with_cert_resolver(schedule);
+        let err = quic_crypto(tls_config).err().expect("no suite, no QUIC");
+        assert!(matches!(err, QuicSetupError::Crypto(_)), "{err:?}");
+
+        // Control: the real provider wraps.
+        let schedule = Arc::new(CertSchedule::new(system_clock()).unwrap());
+        let ok = rustls::ServerConfig::builder_with_provider(Arc::new(pq_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(schedule);
+        quic_crypto(ok).expect("the real provider has initial suites");
+    }
+
+    /// The constructors name the typed error, and it still widens into the
+    /// boxed errors the bridge's `?` returns.
+    #[test]
+    fn constructors_return_the_typed_error_and_widen_into_a_box() {
+        fn build() -> Result<QuicServer, QuicSetupError> {
+            QuicServer::new()
+        }
+        fn widened() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            QuicServer::new_with_datagram_send_buffer(65536)?;
+            Ok(())
+        }
+        build().expect("a default server builds");
+        widened().expect("and widens through `?`");
+    }
 
     #[test]
     fn served_cert_is_valid_at_every_moment_of_a_long_run() {
