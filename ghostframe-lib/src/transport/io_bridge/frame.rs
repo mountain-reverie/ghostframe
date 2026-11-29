@@ -328,7 +328,7 @@ impl IoBridge {
     /// runtime path: production has no software encoder.
     #[cfg(test)]
     fn process_frame_cpu(&mut self, frame: FrameSubmission) {
-        self.frame_seq = self.frame_seq.wrapping_add(1);
+        self.frame_seq = ghostframe_protocol::seq::next(self.frame_seq);
         let seq = self.frame_seq;
         self.process_frame_cpu_at(frame, seq, true);
     }
@@ -756,7 +756,7 @@ impl IoBridge {
     fn begin_gpu_frame(&mut self, frame: FrameSubmission) {
         debug_assert!(self.in_flight.is_none(), "one frame in flight at a time");
         let mut lap = Lap::new(stage_trace_enabled());
-        self.frame_seq = self.frame_seq.wrapping_add(1);
+        self.frame_seq = ghostframe_protocol::seq::next(self.frame_seq);
         let seq = self.frame_seq;
 
         let max_dg_size = match self.compute_max_datagram_size() {

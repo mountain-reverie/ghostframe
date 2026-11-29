@@ -21,5 +21,6 @@ pub mod fec;
 pub mod feedback;
 pub mod feedback_stream;
 pub mod protocol;
+pub mod seq;
 pub mod stats;
 pub mod tile;

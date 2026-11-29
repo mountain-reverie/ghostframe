@@ -421,7 +421,7 @@ pub fn is_tile_datagram(data: &[u8]) -> bool {
 
 // ---------------------------------------------------------------------------
 // FrameHeader v2 (22 bytes)
-//   [0..4]   frame_seq:     u32 BE (bit 31 always 0)
+//   [0..4]   frame_seq:     u32 BE (bit 31 always 0: `seq::FRAME_SEQ_MASK`)
 //   [4..6]   frag_idx:      u16 BE
 //   [6..8]   frag_total:    u16 BE
 //   [8..12]  wire_seq:      u32 BE (`NO_ACK` = not tracked by the ledger)
@@ -574,6 +574,11 @@ pub fn fragment_frame(
 }
 
 /// As [`fragment_frame`], with the frame's reference description given.
+///
+/// `frame_seq` is a 31-bit number ([`crate::seq`]); one with bit 31 set is a
+/// caller bug (debug builds assert). The header never carries bit 31 either
+/// way, because a frame record with it set would be routed to the tile path
+/// by every receiver ([`is_tile_datagram`]).
 pub fn fragment_frame_ref(
     frame_seq: u32,
     timestamp_us: u32,
@@ -581,6 +586,25 @@ pub fn fragment_frame_ref(
     payload: &[u8],
     max_fragment_payload: usize,
 ) -> Vec<Vec<u8>> {
+    debug_assert_eq!(
+        frame_seq & TILE_DATAGRAM_FLAG,
+        0,
+        "frame_seq {frame_seq:#x} has the tile flag (bit 31) set"
+    );
+    fragment_frame_masked(frame_seq, timestamp_us, info, payload, max_fragment_payload)
+}
+
+/// [`fragment_frame_ref`] without its debug assertion: writes
+/// `frame_seq & FRAME_SEQ_MASK`, so no input can make a frame header
+/// classify as a tile.
+fn fragment_frame_masked(
+    frame_seq: u32,
+    timestamp_us: u32,
+    info: FrameRefInfo,
+    payload: &[u8],
+    max_fragment_payload: usize,
+) -> Vec<Vec<u8>> {
+    let frame_seq = frame_seq & crate::seq::FRAME_SEQ_MASK;
     assert!(
         max_fragment_payload > 0,
         "max_fragment_payload must be > 0; got 0 (datagram size too small to fit headers)"
@@ -811,7 +835,7 @@ impl FrameAck {
 
     fn bit(&self, mask: u64, seq: u32) -> bool {
         // 31-bit serial order, as frame_seq is everywhere else.
-        let back = self.newest_seq.wrapping_sub(seq) & 0x7FFF_FFFF;
+        let back = crate::seq::forward(self.newest_seq, seq);
         back < 64 && (mask >> back) & 1 == 1
     }
 }
@@ -1296,6 +1320,31 @@ mod tests {
             InboundKind::Unknown,
             "0x09 stays free"
         );
+    }
+
+    /// The producer of frame numbers is 31-bit, and so is what it writes:
+    /// whatever `frame_seq` a caller hands in, no frame header is classified
+    /// as a tile by the receiver's discriminator.
+    #[test]
+    fn fragment_frame_never_sets_tile_flag() {
+        for seq in [0, 1, 0x7FFF_FFFF, 0x8000_0000, 0x8000_0001, u32::MAX] {
+            let dgs = fragment_frame_masked(seq, 0, FrameRefInfo::IDR, &[7u8; 50], 20);
+            assert!(dgs.len() > 1, "the case must cover every fragment");
+            for dg in &dgs {
+                assert!(!is_tile_datagram(dg), "seq {seq:#x} classified as a tile");
+                let (fh, _) = decode_frame_datagram(dg).unwrap();
+                assert_eq!(fh.frame_seq, seq & crate::seq::FRAME_SEQ_MASK);
+            }
+        }
+    }
+
+    /// The public entry refuses a flagged number in a debug build, so a
+    /// producer that forgot to mask is found by its own tests.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "tile flag")]
+    fn fragment_frame_ref_asserts_on_a_flagged_seq() {
+        fragment_frame_ref(TILE_DATAGRAM_FLAG | 5, 0, FrameRefInfo::IDR, &[1], 8);
     }
 
     #[test]

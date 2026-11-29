@@ -3311,6 +3311,9 @@ mod log_rate_tests;
 #[path = "io_bridge/repair_status_tests.rs"]
 mod repair_status_tests;
 #[cfg(test)]
+#[path = "io_bridge/seq31_tests.rs"]
+mod seq31_tests;
+#[cfg(test)]
 #[path = "io_bridge/session_start_tests.rs"]
 mod session_start_tests;
 

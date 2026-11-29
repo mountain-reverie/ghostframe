@@ -16,6 +16,7 @@
 //! verdict: a recovery IDR replaces the picture instead.
 
 use crate::transport::reliable_emitter::cache::CacheEntry;
+use ghostframe_protocol::seq;
 use std::collections::{BTreeMap, HashMap};
 
 /// Most frames the cache holds. Bounds the memory of a stalled
@@ -120,17 +121,29 @@ impl H264Cache {
 
     /// Forget every frame older than `frame_seq`: an IDR at `frame_seq`
     /// supersedes them. Returns the fragments dropped.
+    ///
+    /// "Older" is 31-bit serial order, not the map's `u32` order: the key
+    /// space wraps, so a frame just past the wrap sorts first in the map and
+    /// is the newest. The map holds at most [`H264_CACHE_FRAMES`] frames
+    /// (`trim_to`), so the scan is cheap.
     pub fn drop_before(&mut self, frame_seq: u32) -> usize {
-        let keep = self.frames.split_off(&frame_seq);
-        let old = std::mem::replace(&mut self.frames, keep);
+        self.drop_where(|f| seq::is_newer(frame_seq, f))
+    }
+
+    /// Remove every frame `doomed` names; returns the fragments dropped.
+    fn drop_where(&mut self, doomed: impl Fn(u32) -> bool) -> usize {
         let mut dropped = 0;
-        for f in old.into_values() {
-            for e in f.frags.into_values() {
-                dropped += 1;
-                self.bytes -= e.datagram.len();
+        let mut freed = 0;
+        self.frames.retain(|&seq, f| {
+            if !doomed(seq) {
+                return true;
             }
-        }
+            dropped += f.frags.len();
+            freed += f.frags.values().map(|e| e.datagram.len()).sum::<usize>();
+            false
+        });
         self.entries -= dropped;
+        self.bytes -= freed;
         dropped
     }
 
@@ -151,17 +164,9 @@ impl H264Cache {
     /// Forget every frame from `frame_seq` on: they chain from a frame that
     /// will not be decoded, so nothing of them is worth probing. Returns the
     /// fragments dropped.
+    /// Serial order, as for [`Self::drop_before`].
     pub fn drop_from(&mut self, frame_seq: u32) -> usize {
-        let gone = self.frames.split_off(&frame_seq);
-        let mut dropped = 0;
-        for f in gone.into_values() {
-            for e in f.frags.into_values() {
-                dropped += 1;
-                self.bytes -= e.datagram.len();
-            }
-        }
-        self.entries -= dropped;
-        dropped
+        self.drop_where(|f| !seq::is_newer(frame_seq, f))
     }
 
     /// Keep only the newest `max_frames` frames. Returns the fragments dropped.
@@ -174,13 +179,22 @@ impl H264Cache {
             self.clear();
             return dropped;
         }
-        let cut = *self
+        // The newest `max_frames` in serial order: rank every frame by its
+        // distance behind the newest and cut at the `max_frames`-th.
+        let newest = self
             .frames
             .keys()
-            .rev()
-            .nth(max_frames - 1)
+            .copied()
+            .max_by(|a, b| seq::cmp(*a, *b))
             .expect("more frames than max_frames");
-        self.drop_before(cut)
+        let mut ages: Vec<u32> = self
+            .frames
+            .keys()
+            .map(|&f| seq::forward(newest, f))
+            .collect();
+        ages.sort_unstable();
+        let cut_age = ages[max_frames - 1];
+        self.drop_where(|f| seq::forward(newest, f) > cut_age)
     }
 
     pub fn clear(&mut self) {

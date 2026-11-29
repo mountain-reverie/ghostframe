@@ -430,6 +430,11 @@
 #define FRAME_ACK_SIZE (((1 + 4) + 8) + 8)
 
 /**
+ * Mask of the frame number: the low 31 bits (bit 31 is the tile flag).
+ */
+#define FRAME_SEQ_MASK 2147483647
+
+/**
  * Server-to-client frame type: the metric list.
  */
 #define SERVER_MSG_STATS_SCHEMA 1
