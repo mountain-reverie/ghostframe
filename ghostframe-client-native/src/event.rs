@@ -19,6 +19,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::wake::WakeFd;
@@ -41,13 +42,28 @@ pub enum ClientEvent {
         width: u32,
         height: u32,
     },
+    /// A new frame is published. **Coalesced:** at most one is queued at a
+    /// time, always the newest. [`crate::Client::acquire_frame`] returns the
+    /// latest published frame whatever id this carries, and a frame the host
+    /// did not take is released as soon as the next one is published, so an
+    /// older queued `FrameReady` would name a frame that no longer exists. A
+    /// host must not count these events as a frame counter: a slow host sees
+    /// fewer of them than frames were published.
     FrameReady {
         frame_id: u32,
     },
+    /// Something failed. An identical message directly after one still queued is
+    /// not queued again.
     Error {
         message: String,
     },
 }
+
+/// The most events the queue holds. A host that stops draining it cannot grow
+/// it without bound: past this, the oldest event that is not
+/// [`ClientEvent::Disconnected`] is dropped to make room (and counted, see
+/// [`EventQueue::dropped_events`]).
+pub const MAX_QUEUED_EVENTS: usize = 1024;
 
 /// A thread-safe queue whose eventfd the host can put in its own poll set.
 ///
@@ -97,6 +113,8 @@ pub enum ClientEvent {
 pub struct EventQueue {
     queue: Mutex<VecDeque<ClientEvent>>,
     fd: WakeFd,
+    /// Events thrown away to stay within [`MAX_QUEUED_EVENTS`].
+    dropped: AtomicU64,
 }
 
 impl EventQueue {
@@ -123,6 +141,7 @@ impl EventQueue {
         Ok(Self {
             queue: Mutex::new(VecDeque::new()),
             fd,
+            dropped: AtomicU64::new(0),
         })
     }
 
@@ -130,14 +149,87 @@ impl EventQueue {
     ///
     /// Safe to call concurrently from multiple threads (e.g. the net
     /// thread and the render thread).
+    ///
+    /// Three rules keep the queue small, all under the one lock so the
+    /// ordering argument above is unchanged (the queue is never emptied here,
+    /// so "non-empty implies readable" holds throughout):
+    ///
+    /// - a [`ClientEvent::FrameReady`] replaces any `FrameReady` still queued;
+    /// - an [`ClientEvent::Error`] equal to the newest queued event, if that
+    ///   is also an `Error`, is dropped;
+    /// - at [`MAX_QUEUED_EVENTS`] the oldest event that is not a
+    ///   [`ClientEvent::Disconnected`] makes room (and is counted).
     pub fn push(&self, ev: ClientEvent) {
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            match &ev {
+                ClientEvent::FrameReady { .. } => {
+                    if let Some(i) = q
+                        .iter()
+                        .position(|e| matches!(e, ClientEvent::FrameReady { .. }))
+                    {
+                        q.remove(i);
+                    }
+                }
+                ClientEvent::Error { message } => {
+                    if matches!(q.back(), Some(ClientEvent::Error { message: m }) if m == message) {
+                        // The queue is non-empty, so the fd is already readable.
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            if q.len() >= MAX_QUEUED_EVENTS {
+                let droppable = q
+                    .iter()
+                    .position(|e| !matches!(e, ClientEvent::Disconnected { .. }));
+                match droppable {
+                    Some(i) => {
+                        q.remove(i);
+                    }
+                    // Nothing queued may be dropped. The newcomer is dropped
+                    // instead, unless it is itself terminal.
+                    None if !matches!(ev, ClientEvent::Disconnected { .. }) => {
+                        self.note_dropped();
+                        return;
+                    }
+                    None => {}
+                }
+                if droppable.is_some() {
+                    self.note_dropped();
+                }
+            }
             q.push_back(ev);
         }
         // Signal *after* the event is visible in the queue -- see the
         // ordering argument on the struct doc above.
         self.fd.signal();
+    }
+
+    fn note_dropped(&self) {
+        let n = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || n.is_multiple_of(MAX_QUEUED_EVENTS as u64) {
+            tracing::warn!(
+                dropped = n,
+                cap = MAX_QUEUED_EVENTS,
+                "the host is not draining the event queue; dropping the oldest events"
+            );
+        }
+    }
+
+    /// How many events were dropped to stay within [`MAX_QUEUED_EVENTS`].
+    pub fn dropped_events(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// How many events are queued now.
+    pub fn len(&self) -> usize {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Whether no event is queued.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Pop the oldest event off the queue, if any.
@@ -162,5 +254,196 @@ impl EventQueue {
     /// is non-empty.
     pub fn as_raw_fd(&self) -> RawFd {
         self.fd.as_raw_fd()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn fd_is_readable(fd: RawFd) -> bool {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` is one valid pollfd for the duration of the call.
+        unsafe { libc::poll(&mut pfd, 1, 0) > 0 }
+    }
+
+    fn frame(id: u32) -> ClientEvent {
+        ClientEvent::FrameReady { frame_id: id }
+    }
+
+    fn error(m: &str) -> ClientEvent {
+        ClientEvent::Error { message: m.into() }
+    }
+
+    fn disconnected() -> ClientEvent {
+        ClientEvent::Disconnected {
+            reason: "bye".into(),
+            expected: false,
+        }
+    }
+
+    #[test]
+    fn frame_ready_is_coalesced_to_the_latest() {
+        let q = EventQueue::new().unwrap();
+        q.push(frame(1));
+        q.push(ClientEvent::Resized {
+            width: 10,
+            height: 10,
+        });
+        q.push(frame(2));
+        q.push(frame(3));
+        // Premise: the queue is not simply empty or one long.
+        assert_eq!(q.len(), 2, "FR1 and FR2 were replaced by FR3");
+        // The newest goes to the back, behind the Resized.
+        assert!(matches!(q.pop(), Some(ClientEvent::Resized { .. })));
+        assert_eq!(q.pop(), Some(frame(3)));
+        assert_eq!(q.pop(), None);
+        assert!(!fd_is_readable(q.as_raw_fd()), "drained queue, readable fd");
+    }
+
+    #[test]
+    fn an_error_repeating_the_newest_queued_event_is_not_queued_again() {
+        let q = EventQueue::new().unwrap();
+        q.push(error("a"));
+        q.push(error("a"));
+        q.push(error("b"));
+        q.push(error("a"));
+        q.push(ClientEvent::Connected);
+        q.push(error("a"));
+        let popped: Vec<_> = std::iter::from_fn(|| q.pop()).collect();
+        assert_eq!(
+            popped,
+            vec![
+                error("a"),
+                error("b"),
+                error("a"),
+                ClientEvent::Connected,
+                error("a")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_queue_drops_the_oldest_event_and_counts_it() {
+        let q = EventQueue::new().unwrap();
+        for i in 0..MAX_QUEUED_EVENTS + 10 {
+            q.push(error(&format!("e{i}")));
+        }
+        assert_eq!(q.len(), MAX_QUEUED_EVENTS);
+        assert_eq!(q.dropped_events(), 10);
+        // The oldest went: the first one left is the eleventh pushed.
+        assert_eq!(q.pop(), Some(error("e10")));
+    }
+
+    #[test]
+    fn a_disconnect_is_kept_when_the_queue_is_full_and_when_it_arrives_last() {
+        let q = EventQueue::new().unwrap();
+        q.push(disconnected());
+        for i in 0..MAX_QUEUED_EVENTS * 2 {
+            q.push(error(&format!("e{i}")));
+        }
+        assert_eq!(q.len(), MAX_QUEUED_EVENTS);
+        // The oldest of all, and the only one that must not go.
+        assert_eq!(q.pop(), Some(disconnected()));
+
+        // Arriving at a full queue, it still gets in.
+        let q = EventQueue::new().unwrap();
+        for i in 0..MAX_QUEUED_EVENTS {
+            q.push(error(&format!("e{i}")));
+        }
+        q.push(disconnected());
+        assert_eq!(q.len(), MAX_QUEUED_EVENTS);
+        let all: Vec<_> = std::iter::from_fn(|| q.pop()).collect();
+        assert_eq!(all.last(), Some(&disconnected()));
+    }
+
+    /// One step of a random run.
+    #[derive(Debug, Clone)]
+    enum Op {
+        Frame(u32),
+        /// An error; the number picks the message, so repeats are common.
+        Error(u8),
+        Resized(u32),
+        Disconnected,
+        Pop,
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => any::<u32>().prop_map(Op::Frame),
+            3 => (0u8..4).prop_map(Op::Error),
+            6 => any::<u32>().prop_map(Op::Resized),
+            1 => Just(Op::Disconnected),
+            4 => Just(Op::Pop),
+        ]
+    }
+
+    fn apply(q: &EventQueue, op: &Op) {
+        match op {
+            Op::Frame(id) => q.push(frame(*id)),
+            Op::Error(n) => q.push(error(&format!("error {n}"))),
+            Op::Resized(w) => q.push(ClientEvent::Resized {
+                width: *w,
+                height: 1,
+            }),
+            Op::Disconnected => q.push(disconnected()),
+            Op::Pop => {
+                q.pop();
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// The fd is readable exactly while the queue is non-empty, through
+        /// coalescing, deduplication and the cap.
+        #[test]
+        fn fd_readable_iff_nonempty_after_coalescing(
+            ops in proptest::collection::vec(op(), 0..400)
+        ) {
+            let q = EventQueue::new().unwrap();
+            for op in &ops {
+                apply(&q, op);
+                prop_assert_eq!(fd_is_readable(q.as_raw_fd()), !q.is_empty(), "after {:?}", op);
+            }
+        }
+
+        /// However many events a host leaves undrained, the queue stays within
+        /// its cap and the terminal event, once pushed, is still there.
+        #[test]
+        fn cap_never_drops_disconnected(
+            before in 0usize..2500,
+            after in 0usize..2500,
+            kinds in proptest::collection::vec(0u8..3, 5000),
+        ) {
+            let q = EventQueue::new().unwrap();
+            let push = |i: usize| match kinds[i] {
+                0 => q.push(ClientEvent::Resized { width: i as u32, height: 1 }),
+                1 => q.push(error(&format!("e{i}"))),
+                _ => q.push(frame(i as u32)),
+            };
+            for i in 0..before {
+                push(i);
+                prop_assert!(q.len() <= MAX_QUEUED_EVENTS);
+            }
+            q.push(disconnected());
+            for i in before..before + after {
+                push(i);
+                prop_assert!(q.len() <= MAX_QUEUED_EVENTS);
+            }
+            let rest: Vec<_> = std::iter::from_fn(|| q.pop()).collect();
+            prop_assert!(rest.contains(&disconnected()), "the disconnect was dropped");
+            // Order among the survivors is the order pushed: the disconnect is
+            // behind everything pushed before it.
+            let at = rest.iter().position(|e| e == &disconnected()).unwrap();
+            let is_disconnect = |e: &ClientEvent| matches!(e, ClientEvent::Disconnected { .. });
+            prop_assert!(rest[..at].iter().all(|e| !is_disconnect(e)));
+        }
     }
 }

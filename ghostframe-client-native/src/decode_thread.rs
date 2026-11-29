@@ -13,7 +13,7 @@
 //! between tiles and H.264 frames depends on it). `TileDecoder` is stateful
 //! and must see all of them in order anyway.
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use ghostframe_client_core::{
@@ -21,6 +21,7 @@ use ghostframe_client_core::{
 };
 use ghostframe_client_gpu::upload_pool::{SlotAllocator, SlotRef};
 
+use crate::backlog::{Backlog, CountedRx, CountedTx};
 use crate::render_thread::RenderMsg;
 use crate::supervise::ThreadFailure;
 
@@ -90,7 +91,7 @@ impl Outbox {
 
     /// Close the write window, then send everything held, in order.
     /// `false` once the render thread is gone.
-    fn release(&mut self, slots: Option<&mut SlotAllocator>, tx: &Sender<RenderMsg>) -> bool {
+    fn release(&mut self, slots: Option<&mut SlotAllocator>, tx: &CountedTx<RenderMsg>) -> bool {
         if let Some(slots) = slots {
             slots.end_cpu_writes();
         }
@@ -105,7 +106,7 @@ struct Pump {
     decoder: TileDecoder,
     outbox: Outbox,
     slots: Option<SlotAllocator>,
-    render_tx: Sender<RenderMsg>,
+    render_tx: CountedTx<RenderMsg>,
     render_gone: bool,
     /// CDF 5/3 passes travel to the render thread as expanded planes (its GPU
     /// grid reconstructs them from those), so none is "heavy" here -- the
@@ -135,7 +136,7 @@ fn render_msg(decoded: Decoded<SlotRef>) -> RenderMsg {
 fn release_outbox(
     outbox: &mut Outbox,
     slots: Option<&mut SlotAllocator>,
-    render_tx: &Sender<RenderMsg>,
+    render_tx: &CountedTx<RenderMsg>,
     render_gone: &mut bool,
 ) {
     if !outbox.release(slots, render_tx) {
@@ -150,7 +151,7 @@ fn release_outbox(
 fn deliver(
     outbox: &mut Outbox,
     slots: Option<&mut SlotAllocator>,
-    render_tx: &Sender<RenderMsg>,
+    render_tx: &CountedTx<RenderMsg>,
     render_gone: &mut bool,
     decoded: Decoded<SlotRef>,
     now: Instant,
@@ -352,8 +353,8 @@ impl Pump {
 /// start-up by the render thread's self-test). Everything else decodes here
 /// as before.
 pub(crate) fn run(
-    rx: Receiver<CoreEvent>,
-    render_tx: Sender<RenderMsg>,
+    rx: CountedRx<CoreEvent>,
+    render_tx: CountedTx<RenderMsg>,
     slots: Option<SlotAllocator>,
     cdf53_on_gpu: bool,
 ) -> Result<(), ThreadFailure> {
@@ -362,8 +363,8 @@ pub(crate) fn run(
 
 /// [`run`] with the batch bound chosen, so that a test can cross it cheaply.
 fn run_batched(
-    rx: Receiver<CoreEvent>,
-    render_tx: Sender<RenderMsg>,
+    rx: CountedRx<CoreEvent>,
+    render_tx: CountedTx<RenderMsg>,
     slots: Option<SlotAllocator>,
     batch_max: usize,
     cdf53_on_gpu: bool,
@@ -402,7 +403,7 @@ fn run_batched(
             Err(TryRecvError::Empty) => {
                 stats.count(&first);
                 pump.handle(first, Instant::now());
-                stats.tick(&pump.decoder);
+                stats.tick(&pump.decoder, rx.backlog());
                 if pump.render_gone {
                     return Err(ThreadFailure::RenderGone);
                 }
@@ -426,7 +427,7 @@ fn run_batched(
                 stats.batched(batch.len());
                 let first_out = pump.handle_batch(&mut batch, &mut Instant::now);
                 stats.first_out(first_out);
-                stats.tick(&pump.decoder);
+                stats.tick(&pump.decoder, rx.backlog());
                 if pump.render_gone {
                     return Err(ThreadFailure::RenderGone);
                 }
@@ -493,9 +494,21 @@ impl Stats {
         self.batched_events += len as u64;
     }
 
-    fn tick(&mut self, decoder: &TileDecoder) {
+    fn tick(&mut self, decoder: &TileDecoder, input: &Backlog) {
         if Instant::now().saturating_duration_since(self.since) < Duration::from_secs(1) {
             return;
+        }
+        // What waited on the net thread's channel this second. Always taken,
+        // so the peaks are for this second and not for the whole session.
+        let queued = input.take_reading();
+        if queued.peak_events > 0 {
+            tracing::debug!(
+                depth = queued.events,
+                depth_max = queued.peak_events,
+                bytes = queued.bytes,
+                bytes_max = queued.peak_bytes,
+                "decode thread: input queue"
+            );
         }
         let coalesced = decoder.cdf53_coalesced();
         let wire_failed = decoder.cdf53_wire_failed();
@@ -535,6 +548,7 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backlog::counted;
     use ghostframe_client_gpu::upload_pool::UploadPool;
 
     /// `UploadPool::with_slabs` makes 1024-slot slabs.
@@ -568,7 +582,7 @@ mod tests {
         Marker(u32),
     }
 
-    fn drain(rx: &mpsc::Receiver<RenderMsg>) -> Vec<Seen> {
+    fn drain(rx: &CountedRx<RenderMsg>) -> Vec<Seen> {
         let mut seen = Vec::new();
         while let Ok(m) = rx.try_recv() {
             seen.push(match m {
@@ -596,8 +610,8 @@ mod tests {
             return;
         };
         let (_pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
 
         // A marker between every few tiles, across the point where the slab
         // runs out (tile SLOTS_PER_SLAB is the first Vec one).
@@ -638,7 +652,7 @@ mod tests {
             o.due_at(t0 + OUTBOX_MAX_AGE),
             "the oldest has waited long enough"
         );
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = counted();
         assert!(o.release(None, &tx));
         assert!(o.since.is_none() && o.held.is_empty());
         for _ in 0..OUTBOX_MAX - 1 {
@@ -659,7 +673,7 @@ mod tests {
             return;
         };
         let (_pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
-        let (render_tx, render_rx) = mpsc::channel();
+        let (render_tx, render_rx) = counted();
         let mut pump = Pump {
             decoder: TileDecoder::new(),
             outbox: Outbox::default(),
@@ -692,8 +706,8 @@ mod tests {
             return;
         };
         let (pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
         drop(render_rx);
         for seq in 0..100 {
             tx.send(solid(seq)).unwrap();
@@ -716,9 +730,9 @@ mod tests {
     /// too and prove nothing. `None` if it did not end within the bound.
     fn run_with_render_gone(
         pre_queued: usize,
-    ) -> (Option<Result<(), ThreadFailure>>, mpsc::Sender<CoreEvent>) {
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+    ) -> (Option<Result<(), ThreadFailure>>, CountedTx<CoreEvent>) {
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
         drop(render_rx);
         for seq in 0..pre_queued as u32 {
             tx.send(solid(seq)).unwrap();
@@ -747,8 +761,8 @@ mod tests {
             return;
         };
         let (_pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
         drop(render_rx);
         tx.send(solid(0)).unwrap();
         let (done_tx, done_rx) = mpsc::channel();
@@ -788,8 +802,8 @@ mod tests {
     /// still there) is not a failure.
     #[test]
     fn a_closed_input_with_a_live_render_thread_is_a_clean_end() {
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
         for seq in 0..3 {
             tx.send(solid(seq)).unwrap();
         }
@@ -801,8 +815,8 @@ mod tests {
     /// Without a pool every tile is a `Vec`, as before slabs existed.
     #[test]
     fn without_slabs_every_tile_is_a_vec() {
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
         for seq in 0..5 {
             tx.send(solid(seq)).unwrap();
         }
@@ -876,7 +890,7 @@ mod tests {
     }
 
     /// (tile_x, pixels) of every tile that reached the render channel as a `Vec`.
-    fn vec_tiles(rx: &mpsc::Receiver<RenderMsg>) -> Vec<(u8, Vec<u8>)> {
+    fn vec_tiles(rx: &CountedRx<RenderMsg>) -> Vec<(u8, Vec<u8>)> {
         let mut out = Vec::new();
         while let Ok(m) = rx.try_recv() {
             match m {
@@ -907,7 +921,7 @@ mod tests {
                 _ => unreachable!(),
             })
             .collect();
-        let passes = |rx: &mpsc::Receiver<RenderMsg>| -> Vec<(u8, u8)> {
+        let passes = |rx: &CountedRx<RenderMsg>| -> Vec<(u8, u8)> {
             let mut out = Vec::new();
             while let Ok(m) = rx.try_recv() {
                 match m {
@@ -922,7 +936,7 @@ mod tests {
             out
         };
         for batched in [false, true] {
-            let (render_tx, render_rx) = mpsc::channel();
+            let (render_tx, render_rx) = counted();
             let mut pump = Pump {
                 decoder: TileDecoder::new().with_cdf53_passthrough(true),
                 outbox: Outbox::default(),
@@ -961,7 +975,7 @@ mod tests {
         )));
         for batched in [false, true] {
             let run_one = |events: &[CoreEvent]| -> Vec<CoreEvent> {
-                let (render_tx, render_rx) = mpsc::channel();
+                let (render_tx, render_rx) = counted();
                 let mut pump = Pump {
                     decoder: TileDecoder::new().with_cdf53_passthrough(true),
                     outbox: Outbox::default(),
@@ -997,8 +1011,8 @@ mod tests {
     fn with_the_cpu_decode_wire_passes_give_the_same_pictures() {
         for bound in [1usize, 64] {
             let pictures = |wire: bool| {
-                let (tx, rx) = mpsc::channel();
-                let (render_tx, render_rx) = mpsc::channel();
+                let (tx, rx) = counted();
+                let (render_tx, render_rx) = counted();
                 for ev in cdf_burst_as(4, wire) {
                     tx.send(ev).unwrap();
                 }
@@ -1019,7 +1033,7 @@ mod tests {
         let events = cdf_burst(4);
         assert!(events.len() > 4 * 3 && events.len() <= BATCH_MAX);
 
-        let (render_tx, render_rx) = mpsc::channel();
+        let (render_tx, render_rx) = counted();
         let mut one_by_one = Pump {
             decoder: TileDecoder::new(),
             outbox: Outbox::default(),
@@ -1034,8 +1048,8 @@ mod tests {
         let single = vec_tiles(&render_rx);
         assert!(single.len() > 4, "one at a time draws every version");
 
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
         for ev in events {
             tx.send(ev).unwrap();
         }
@@ -1067,8 +1081,8 @@ mod tests {
                 one_at_a_time += 1;
             }
         }
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
         for ev in events.iter().cloned() {
             tx.send(ev).unwrap();
         }
@@ -1096,8 +1110,8 @@ mod tests {
             return;
         };
         let (pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
-        let (tx, rx) = mpsc::channel();
-        let (render_tx, render_rx) = mpsc::channel();
+        let (tx, rx) = counted();
+        let (render_tx, render_rx) = counted();
         for ev in cdf_burst(4) {
             tx.send(ev).unwrap();
         }
@@ -1119,7 +1133,7 @@ mod tests {
             return;
         };
         let (_pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
-        let (render_tx, render_rx) = mpsc::channel();
+        let (render_tx, render_rx) = counted();
         let mut pump = Pump {
             decoder: TileDecoder::new(),
             outbox: Outbox::default(),
@@ -1188,7 +1202,7 @@ mod tests {
             return;
         };
         let (_pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
-        let (render_tx, render_rx) = mpsc::channel();
+        let (render_tx, render_rx) = counted();
         let mut pump = Pump {
             decoder: TileDecoder::new(),
             outbox: Outbox::default(),
@@ -1226,7 +1240,7 @@ mod tests {
             return;
         };
         let (_pool, alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
-        let (render_tx, render_rx) = mpsc::channel();
+        let (render_tx, render_rx) = counted();
         let mut pump = Pump {
             decoder: TileDecoder::new(),
             outbox: Outbox::default(),
@@ -1372,8 +1386,8 @@ mod tests {
             if gpu {
                 r.enable_cdf53_gpu(&ctx);
             }
-            let (tx, rx) = mpsc::channel();
-            let (render_tx, render_rx) = mpsc::channel();
+            let (tx, rx) = counted();
+            let (render_tx, render_rx) = counted();
             for ev in if wire { &wire_events } else { events }.iter().cloned() {
                 tx.send(ev).unwrap();
             }

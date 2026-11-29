@@ -44,3 +44,7 @@ decode-gstreamer = [
     "ghostframe-client-gpu/decode-gstreamer",
     "ghostframe-client-h264/gstreamer-backend",
 ]
+
+[dev-dependencies]
+# The event queue's cap and fd invariants are properties over random sequences.
+proptest = "1"
