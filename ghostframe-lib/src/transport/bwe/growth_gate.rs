@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(g.step(S, 1_800_000, sat, true), (1_800_000, Passed));
         // Unsaturated, the climb back to the raw that was never published is
         // not free.
-        let (p, o) = g.step(2 * S, 3_000_000, Saturation::No, true);
+        let (p, o) = g.step(2 * S, 3_000_000, No, true);
         assert!(p < 3_000_000 && o == Limited, "{p} {o:?}");
     }
 

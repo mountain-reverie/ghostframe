@@ -181,7 +181,7 @@ impl ModelControllerFactory {
 }
 
 impl ControllerFactory for ModelControllerFactory {
-    fn build(self: Arc<Self>, _now: std::time::Instant, current_mtu: u16) -> Box<dyn Controller> {
+    fn build(self: Arc<Self>, _now: Instant, current_mtu: u16) -> Box<dyn Controller> {
         Box::new(ModelController {
             cell: self.cell.clone(),
             mtu: u64::from(current_mtu),
@@ -200,7 +200,7 @@ pub struct ModelController {
     /// quinn's minimum round trip, once it has a sample.
     min_rtt: Option<Duration>,
     /// Minimum smoothed round trip, as two buckets of `RTT_WINDOW / 2`.
-    rtt_cur: Option<(std::time::Instant, Duration)>,
+    rtt_cur: Option<(Instant, Duration)>,
     rtt_prev: Option<Duration>,
     /// The feedback epoch a persistent-congestion event collapsed the window
     /// in. The window stays at the floor while the cell is still in it.
@@ -212,7 +212,7 @@ pub const RTT_WINDOW: Duration = Duration::from_secs(3);
 
 impl ModelController {
     /// Fold one smoothed-round-trip reading into the windowed minimum.
-    fn note_rtt(&mut self, now: std::time::Instant, srtt: Duration) {
+    fn note_rtt(&mut self, now: Instant, srtt: Duration) {
         match self.rtt_cur {
             Some((start, _)) if now.saturating_duration_since(start) >= RTT_WINDOW / 2 => {
                 self.rtt_prev = self.rtt_cur.map(|(_, m)| m);
@@ -253,8 +253,8 @@ impl ModelController {
 impl Controller for ModelController {
     fn on_ack(
         &mut self,
-        now: std::time::Instant,
-        _sent: std::time::Instant,
+        now: Instant,
+        _sent: Instant,
         _bytes: u64,
         _app_limited: bool,
         rtt: &RttEstimator,
@@ -267,8 +267,8 @@ impl Controller for ModelController {
 
     fn on_congestion_event(
         &mut self,
-        _now: std::time::Instant,
-        _sent: std::time::Instant,
+        _now: Instant,
+        _sent: Instant,
         is_persistent_congestion: bool,
         _lost_bytes: u64,
     ) {
@@ -501,7 +501,7 @@ mod tests {
     fn the_base_round_trip_rises_after_the_window() {
         let cell = ModelCell::new(1_000_000, 2.0);
         let mut c = controller(&cell);
-        let t0 = std::time::Instant::now();
+        let t0 = Instant::now();
         let ms = Duration::from_millis;
         let w = RTT_WINDOW.as_millis() as u64;
         c.note_rtt(t0, ms(10));
@@ -596,7 +596,7 @@ mod tests {
     fn persistent_congestion_collapses_the_window_until_the_next_feedback() {
         let cell = ModelCell::new(2_500_000, 2.0);
         let mut c = controller(&cell);
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         let before = c.window();
         assert!(before > 4 * MTU, "premise: the window is above the floor");
 
@@ -634,7 +634,7 @@ mod tests {
         let cell = ModelCell::new(2_500_000, 2.0);
         let mut a = controller(&cell);
         let b = controller(&cell);
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         a.on_congestion_event(now, now, true, 0);
         assert_eq!(a.window(), 4 * MTU);
         assert!(b.window() > 4 * MTU, "the other connection is untouched");

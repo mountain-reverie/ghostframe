@@ -13,8 +13,8 @@ fn cdf53_states(n: u32) -> Vec<CodecState> {
 }
 
 /// A context with a known estimate, for tests that exercise the bandwidth rule.
-fn known(estimate_bps: u64) -> crate::tile::classifier::AdaptationContext {
-    crate::tile::classifier::AdaptationContext {
+fn known(estimate_bps: u64) -> AdaptationContext {
+    AdaptationContext {
         supports_h264: true,
         bwe_estimate_bps: estimate_bps,
         estimate_known: true,
@@ -1689,11 +1689,7 @@ mod bandwidth_fit {
         let n = tiles_at_bps(12_500_000).len() as u64;
         let quarter = (PRIOR_BYTES[2] / 4.0).round() as u64;
         for _ in 0..400 {
-            c.observe_first_pass(
-                crate::tile::first_pass::FirstPassKind::Cdf53,
-                n * quarter,
-                n as u32,
-            );
+            c.observe_first_pass(FirstPassKind::Cdf53, n * quarter, n as u32);
         }
         let mut prev = FrameMode::TileCodec;
         let mut flips = Vec::new();
@@ -1712,7 +1708,7 @@ mod bandwidth_fit {
     fn calibration_survives_a_session_reset() {
         let mut c = classifier(15_000_000);
         for _ in 0..400 {
-            c.observe_first_pass(crate::tile::first_pass::FirstPassKind::Cdf53, 40 * 60, 40);
+            c.observe_first_pass(FirstPassKind::Cdf53, 40 * 60, 40);
         }
         let learned = c.first_pass().state_bytes(CDF53);
         assert!(

@@ -490,7 +490,7 @@ mod tests {
     /// reacts to: a delivery-rate estimator sees steady bytes and holds.
     #[test]
     fn wrapper_backs_off_on_rising_delay() {
-        let t0 = std::time::Instant::now();
+        let t0 = Instant::now();
         let mut w = BweWrapper::new(4_000_000, t0);
 
         let mut last = w.snapshot().bitrate_bps;
@@ -513,7 +513,7 @@ mod tests {
                 .update(
                     &batch,
                     &[],
-                    t0 + std::time::Duration::from_millis(20 * step as u64),
+                    t0 + Duration::from_millis(20 * step as u64),
                     batch.iter().map(|r| r.size_bytes as usize).sum(),
                 )
                 .bitrate_bps;
@@ -530,7 +530,7 @@ mod tests {
     /// that simply decays toward zero would satisfy the back-off test.
     #[test]
     fn wrapper_rises_on_a_clean_link() {
-        let t0 = std::time::Instant::now();
+        let t0 = Instant::now();
         let mut w = BweWrapper::new(4_000_000, t0);
 
         let mut last = w.snapshot().bitrate_bps;
@@ -552,7 +552,7 @@ mod tests {
                 .update(
                     &batch,
                     &[],
-                    t0 + std::time::Duration::from_millis(20 * step as u64),
+                    t0 + Duration::from_millis(20 * step as u64),
                     batch.iter().map(|r| r.size_bytes as usize).sum(),
                 )
                 .bitrate_bps;

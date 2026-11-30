@@ -37,7 +37,14 @@
 //! against a header can compare with the macro. `GF_VERSION_MAJOR/MINOR/PATCH`
 //! in the header are the crate's version, for display.
 
-#![allow(non_camel_case_types)] // `gf_client` follows C naming, not Rust's.
+#![allow(
+    non_camel_case_types,
+    reason = "`gf_client` follows C naming, not Rust's"
+)]
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
+)]
 
 pub(crate) mod abi;
 pub mod types;
@@ -413,7 +420,9 @@ pub unsafe extern "C" fn gf_client_connect(
         if c.is_null() || host.is_null() {
             return gf_result::GF_ERR_INVALID;
         }
-        let Some(host) = cstr_to_string(host) else {
+        // SAFETY: `host` is non-null (checked above); the caller promises a
+        // NUL-terminated string valid for the call.
+        let Some(host) = (unsafe { cstr_to_string(host) }) else {
             return gf_result::GF_ERR_INVALID;
         };
         // SAFETY: non-null; a shared reference, as every call but destroy
@@ -766,15 +775,18 @@ pub unsafe extern "C" fn gf_result_str(r: u32) -> *const libc::c_char {
 /// the strings NUL-terminated, `preferred_modifiers` readable for
 /// `n_preferred_modifiers` `u64`s.
 unsafe fn config_from_c(cfg: &gf_client_config) -> Result<Config, gf_result> {
-    let hostname = match cstr_to_string(cfg.hostname) {
+    // SAFETY: every C string field of `cfg` is null or NUL-terminated (this
+    // function's `# Safety`), and `cstr_to_string` accepts null.
+    let cstr = |p: *const libc::c_char| unsafe { cstr_to_string(p) };
+    let hostname = match cstr(cfg.hostname) {
         Some(s) => s,
         None => return Err(gf_result::GF_ERR_INVALID),
     };
-    let state_dir = match cstr_to_string(cfg.state_dir) {
+    let state_dir = match cstr(cfg.state_dir) {
         Some(s) => s,
         None => return Err(gf_result::GF_ERR_INVALID),
     };
-    let authkey = match cstr_to_string(cfg.authkey) {
+    let authkey = match cstr(cfg.authkey) {
         Some(s) => s,
         None => return Err(gf_result::GF_ERR_INVALID),
     };
@@ -782,7 +794,7 @@ unsafe fn config_from_c(cfg: &gf_client_config) -> Result<Config, gf_result> {
     let control_url = if cfg.control_url.is_null() {
         None
     } else {
-        match cstr_to_string(cfg.control_url) {
+        match cstr(cfg.control_url) {
             Some(s) if s.is_empty() => None,
             Some(s) => Some(s),
             None => return Err(gf_result::GF_ERR_INVALID),
@@ -798,7 +810,7 @@ unsafe fn config_from_c(cfg: &gf_client_config) -> Result<Config, gf_result> {
     let preferred_modifiers = if cfg.n_preferred_modifiers == 0 {
         Vec::new()
     } else if cfg.preferred_modifiers.is_null()
-        || !(cfg.preferred_modifiers as usize).is_multiple_of(std::mem::align_of::<u64>())
+        || !(cfg.preferred_modifiers as usize).is_multiple_of(align_of::<u64>())
     {
         return Err(gf_result::GF_ERR_INVALID);
     } else {
@@ -917,11 +929,7 @@ mod tests {
     }
 
     /// A config the library accepts, with every pointer valid for the test.
-    fn config(
-        host: &std::ffi::CStr,
-        dir: &std::ffi::CStr,
-        key: &std::ffi::CStr,
-    ) -> gf_client_config {
+    fn config(host: &CStr, dir: &CStr, key: &CStr) -> gf_client_config {
         // SAFETY: every field is an integer or a pointer; zero is valid.
         let mut cfg: gf_client_config = unsafe { std::mem::zeroed() };
         cfg.struct_size = GF_CLIENT_CONFIG_SIZE_V1 as u32;
@@ -951,7 +959,7 @@ mod tests {
             cfg: config(h, d, k),
             future: [0; 16],
         };
-        n.cfg.struct_size = std::mem::size_of::<Newer>() as u32;
+        n.cfg.struct_size = size_of::<Newer>() as u32;
         let p = std::ptr::addr_of!(n.cfg);
         let mut out: *mut gf_client = std::ptr::null_mut();
         // SAFETY: `n` is `struct_size` bytes.
@@ -1114,7 +1122,7 @@ mod tests {
         // SAFETY: all-zero is a valid gf_event; the canary is plain bytes.
         let mut w: Wrapper = unsafe { std::mem::zeroed() };
         w.canary = [0xAA; 64];
-        w.ev.struct_size = std::mem::size_of::<Wrapper>() as u32;
+        w.ev.struct_size = size_of::<Wrapper>() as u32;
         // SAFETY: `w` is `struct_size` bytes.
         let r = unsafe { gf_client_next_event(c, &mut w.ev) };
         assert_eq!(r, gf_result::GF_OK);
@@ -1122,7 +1130,7 @@ mod tests {
         assert_eq!(w.ev.kind, gf_event_type::GF_EVENT_RESIZED);
         assert_eq!(
             w.ev.struct_size as usize,
-            std::mem::size_of::<gf_event>(),
+            size_of::<gf_event>(),
             "struct_size says how many bytes were written"
         );
         assert_eq!(
@@ -1148,19 +1156,16 @@ mod tests {
             std::ptr::write_bytes(
                 aligned.as_mut_ptr().cast::<u8>(),
                 0xAA,
-                std::mem::size_of::<gf_event>(),
+                size_of::<gf_event>(),
             )
         };
         let ev = aligned.as_mut_ptr();
         // SAFETY: a `u32` write inside the struct.
-        unsafe {
-            std::ptr::addr_of_mut!((*ev).struct_size).write(std::mem::size_of::<gf_event>() as u32)
-        };
+        unsafe { std::ptr::addr_of_mut!((*ev).struct_size).write(size_of::<gf_event>() as u32) };
         // SAFETY: `ev` is a writable gf_event-sized, aligned allocation.
         assert_eq!(unsafe { gf_client_next_event(c, ev) }, gf_result::GF_OK);
         // SAFETY: the library wrote the whole struct.
-        let bytes =
-            unsafe { std::slice::from_raw_parts(ev.cast::<u8>(), std::mem::size_of::<gf_event>()) };
+        let bytes = unsafe { std::slice::from_raw_parts(ev.cast::<u8>(), size_of::<gf_event>()) };
         // Tail padding after `disconnect_expected` (offset 276, 1 byte).
         assert!(
             bytes[277..].iter().all(|b| *b == 0),

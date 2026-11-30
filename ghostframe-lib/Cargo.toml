@@ -51,6 +51,9 @@ cdf53-diag = []
 # the release binary does not contain its log literal.
 allow-software-vulkan = []
 
+[lints]
+workspace = true
+
 [dependencies]
 ghostframe-h264-syntax = { path = "../ghostframe-h264-syntax" }
 ghostframe-protocol = { path = "../ghostframe-protocol" }

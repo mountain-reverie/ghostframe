@@ -32,7 +32,7 @@ const DELAY: usize = 2;
 fn config() -> RefConfig {
     RefConfig {
         // Replaced by the stream's own at its first IDR.
-        params: super::syntax::StreamParams::writer(),
+        params: StreamParams::writer(),
         frame_interval: STEP,
         initial_srtt: STEP * 4,
         observed: false,

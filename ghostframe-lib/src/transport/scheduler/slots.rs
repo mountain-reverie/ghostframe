@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn handles_are_stored_and_retrieved_per_pass() {
         let mut map = SlotMap::new(1, 1);
-        let h = crate::transport::scheduler::Handle {
+        let h = Handle {
             index: 7,
             version: 1,
         };

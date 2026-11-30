@@ -134,7 +134,7 @@ pub unsafe fn build_compute_pipeline(
     push_constant_size: u32,
     shader_module: vk::ShaderModule,
 ) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), GpuError> {
-    let layout_bindings: Vec<vk::DescriptorSetLayoutBinding> = bindings
+    let layout_bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = bindings
         .iter()
         .map(|b| {
             vk::DescriptorSetLayoutBinding::default()

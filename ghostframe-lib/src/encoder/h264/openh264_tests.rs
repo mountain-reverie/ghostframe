@@ -598,9 +598,7 @@ fn openh264_recovery_from_a_confirmed_long_term_picture() {
     let rp = &good.rig.aus[41].header;
     assert!(rp.nal_ref_idc != 0 && !rp.idr);
     assert!(
-        rp.rplm
-            .iter()
-            .any(|r| matches!(r, super::syntax::Rplm::Long(_))),
+        rp.rplm.iter().any(|r| matches!(r, Rplm::Long(_))),
         "the recovery P names the long-term picture: {rp:?}"
     );
 

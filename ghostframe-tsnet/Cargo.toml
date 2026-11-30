@@ -33,6 +33,9 @@ default = []
 # `startWebListeners` refuses to bind when the embed is absent and says so.
 web-embed = []
 
+[lints]
+workspace = true
+
 [dependencies]
 libc = { workspace = true }
 thiserror = { workspace = true }

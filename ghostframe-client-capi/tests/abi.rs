@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
+)]
+
 use ghostframe_client::*; // crate lib name is ghostframe_client
 
 #[test]
@@ -63,7 +68,7 @@ fn create_and_destroy_without_connecting_is_clean() {
     let dir = std::ffi::CString::new("/tmp/gf-capi-test").unwrap();
     let key = std::ffi::CString::new("").unwrap();
     let mut cfg: gf_client_config = unsafe { std::mem::zeroed() };
-    cfg.struct_size = std::mem::size_of::<gf_client_config>() as u32;
+    cfg.struct_size = size_of::<gf_client_config>() as u32;
     cfg.hostname = host.as_ptr();
     cfg.state_dir = dir.as_ptr();
     cfg.authkey = key.as_ptr();
@@ -75,7 +80,7 @@ fn create_and_destroy_without_connecting_is_clean() {
         assert!(gf_client_event_fd(out) >= 0);
         // Draining an idle client must report GF_AGAIN, not block or error.
         let mut ev: gf_event = std::mem::zeroed();
-        ev.struct_size = std::mem::size_of::<gf_event>() as u32;
+        ev.struct_size = size_of::<gf_event>() as u32;
         assert_eq!(gf_client_next_event(out, &mut ev), gf_result::GF_AGAIN);
         gf_client_destroy(out);
     }
@@ -97,7 +102,7 @@ fn make_client() -> *mut gf_client {
     let dir = std::ffi::CString::new("/tmp/gf-capi-test").unwrap();
     let key = std::ffi::CString::new("").unwrap();
     let mut cfg: gf_client_config = unsafe { std::mem::zeroed() };
-    cfg.struct_size = std::mem::size_of::<gf_client_config>() as u32;
+    cfg.struct_size = size_of::<gf_client_config>() as u32;
     cfg.hostname = host.as_ptr();
     cfg.state_dir = dir.as_ptr();
     cfg.authkey = key.as_ptr();
@@ -135,7 +140,7 @@ fn oversized_and_misaligned_config_arrays_are_rejected() {
     let key = std::ffi::CString::new("").unwrap();
     let mods = [0u64; 4];
     let mut cfg: gf_client_config = unsafe { std::mem::zeroed() };
-    cfg.struct_size = std::mem::size_of::<gf_client_config>() as u32;
+    cfg.struct_size = size_of::<gf_client_config>() as u32;
     cfg.hostname = host.as_ptr();
     cfg.state_dir = dir.as_ptr();
     cfg.authkey = key.as_ptr();
@@ -202,10 +207,10 @@ fn calls_from_many_threads_on_one_handle_are_safe() {
                 for i in 0..500u32 {
                     unsafe {
                         let mut ev: gf_event = std::mem::zeroed();
-                        ev.struct_size = std::mem::size_of::<gf_event>() as u32;
+                        ev.struct_size = size_of::<gf_event>() as u32;
                         assert_eq!(gf_client_next_event(p.0, &mut ev), gf_result::GF_AGAIN);
                         let mut fr: gf_frame = std::mem::zeroed();
-                        fr.struct_size = std::mem::size_of::<gf_frame>() as u32;
+                        fr.struct_size = size_of::<gf_frame>() as u32;
                         assert_eq!(gf_client_acquire_frame(p.0, &mut fr), gf_result::GF_AGAIN);
                         gf_client_release_frame(p.0, i);
                         assert_eq!(gf_client_event_fd(p.0), fd);

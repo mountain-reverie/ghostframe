@@ -21,7 +21,7 @@ pub const LOCK_FILE: &str = ".lock";
 /// is refused rather than repaired, since its contents may already have been
 /// read. A symlink is refused too (`symlink_metadata`), so a planted link
 /// cannot redirect the keys.
-pub fn ensure_private_dir(path: &std::path::Path) -> Result<(), String> {
+pub fn ensure_private_dir(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -127,7 +127,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    fn tmp(label: &str) -> std::path::PathBuf {
+    fn tmp(label: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("gf-statedir-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
@@ -139,7 +139,7 @@ mod tests {
         let root = tmp("create");
         let d = root.join("a/b/ghostframe");
         ensure_private_dir(&d).unwrap();
-        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&d), 0o700);
         ensure_private_dir(&d).expect("idempotent on an existing 0700 dir");
         std::fs::remove_dir_all(&root).ok();
@@ -176,7 +176,7 @@ mod tests {
     fn refuses_dir_owned_by_another_user() {
         // /proc/1 is root-owned; when not root the ownership branch trips.
         if unsafe { libc::geteuid() } != 0 {
-            let e = ensure_private_dir(std::path::Path::new("/proc/1")).unwrap_err();
+            let e = ensure_private_dir(Path::new("/proc/1")).unwrap_err();
             assert!(e.contains("owned by uid") || e.contains("mode"), "{e}");
         }
     }
