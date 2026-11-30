@@ -3179,9 +3179,10 @@ impl GpuFrameProcessor {
 
 /// What `record_frame` recorded: the command buffer and the descriptor-set
 /// guards that must stay alive until `wait_for_fences` returns. Fields are
-/// declared in REVERSE creation order, so dropping the struct frees the sets
-/// newest first, as the locals did; `process_frame_with_imported` destructures
-/// it in creation order for the same reason.
+/// declared in REVERSE creation order, so dropping the struct whole frees the
+/// sets newest first, as the locals did. `process_frame_with_imported`
+/// destructures it at once, in creation order, so each local then unwinds
+/// newest first.
 struct RecordedFrame<'a> {
     guards: SharedStageGuards<'a>,
     analysis_ds_guard: ScopedDescriptorSets<'a>,
