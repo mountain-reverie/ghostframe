@@ -7,13 +7,13 @@ use ghostframe_e2e::harness::SceneResult;
 
 use crate::cli::Cli;
 
-pub struct ReportState {
+pub(crate) struct ReportState {
     pub args: Cli,
     pub scenes: BTreeMap<String, SceneSummary>,
 }
 
 #[derive(Debug, Default)]
-pub struct SceneSummary {
+pub(crate) struct SceneSummary {
     pub server_interval_min_ns: u64,
     pub server_interval_p10_ns: u64,
     pub server_interval_median_ns: u64,
@@ -28,7 +28,10 @@ pub struct SceneSummary {
     pub rss_max_mb: f64,
     pub vmhwm_max_mb: f64,
     // Populated for downstream JSON readers; never read internally.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "populated for downstream JSON readers; never read internally"
+    )]
     pub codec_wire_bytes: BTreeMap<String, u64>,
 
     // M3.6c additions
@@ -41,7 +44,7 @@ pub struct SceneSummary {
     /// Count of mode.decision events per reason.
     /// Keys: "bandwidth_short", "bandwidth_fits", "estimate_unknown",
     /// "headroom_guard", "loss_override", "suspension", "hysteresis_clamp".
-    pub mode_decision_counts: std::collections::BTreeMap<String, u32>,
+    pub mode_decision_counts: BTreeMap<String, u32>,
 
     // M3.7a additions
     pub pixelperfect_count: u32,
@@ -52,14 +55,14 @@ pub struct SceneSummary {
 }
 
 impl ReportState {
-    pub fn new(args: &Cli) -> Self {
+    pub(crate) fn new(args: &Cli) -> Self {
         Self {
             args: args.clone(),
             scenes: BTreeMap::new(),
         }
     }
 
-    pub fn record_scene(&mut self, name: &str, r: &SceneResult) {
+    pub(crate) fn record_scene(&mut self, name: &str, r: &SceneResult) {
         let server_intervals_ns: Vec<u64> = r
             .server_telemetry
             .iter()
@@ -83,6 +86,7 @@ impl ReportState {
 
         // CPU%: total ticks delta over scene duration windows.
         let clock_tick = {
+            // SAFETY: `sysconf` takes an integer name and has no memory preconditions.
             let raw = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
             if raw > 0 {
                 raw as f64
@@ -142,8 +146,7 @@ impl ReportState {
         }
 
         // M3.6c: mode.decision events per reason.
-        let mut mode_decision_counts: std::collections::BTreeMap<String, u32> =
-            std::collections::BTreeMap::new();
+        let mut mode_decision_counts: BTreeMap<String, u32> = BTreeMap::new();
         for d in &r.mode_decisions {
             *mode_decision_counts.entry(d.reason.clone()).or_default() += 1;
         }

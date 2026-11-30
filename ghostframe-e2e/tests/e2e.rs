@@ -218,7 +218,10 @@ impl E2eSetup {
 /// Firefox equivalent of `E2eSetup`. Holds the same server-side state but
 /// drives the browser through geckodriver / fantoccini instead of CDP.
 struct E2eFirefoxSetup {
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "held for its Drop: the containers and the failure log dump live as long as this setup"
+    )]
     server: helpers::E2eServerSetup,
     browser: helpers::FirefoxSession,
 }
@@ -380,7 +383,7 @@ async fn setup_e2e_firefox_inner(
     };
     let mut browser = helpers::FirefoxSession::new(cfg).await?;
     browser.new_page(&server.page_url).await?;
-    helpers::wait_for_frames(&mut browser, std::time::Duration::from_secs(30)).await?;
+    helpers::wait_for_frames(&mut browser, Duration::from_secs(30)).await?;
     Ok(E2eFirefoxSetup { server, browser })
 }
 

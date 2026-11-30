@@ -10,6 +10,11 @@
 //! The M3.5 codec_report binary ingests this file via the
 //! `--reuse-criterion-json` CLI flag.
 
+#![allow(
+    dead_code,
+    reason = "a support module: each bench that includes it uses part of it, and its own [[bench]] target uses none"
+)]
+
 use std::fs::File;
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
@@ -17,7 +22,7 @@ use std::sync::{Mutex, OnceLock};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
-pub struct CompressedBytesEntry {
+pub(crate) struct CompressedBytesEntry {
     pub codec: String,
     pub class: String,
     pub lz4: bool,
@@ -25,7 +30,7 @@ pub struct CompressedBytesEntry {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct SsimEntry {
+pub(crate) struct SsimEntry {
     pub codec: String,
     pub class: String,
     pub passes_kept: Option<u8>, // Some(K) for Cdf53PerPass; None for full-encode
@@ -33,7 +38,7 @@ pub struct SsimEntry {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct BytesToLosslessEntry {
+pub(crate) struct BytesToLosslessEntry {
     pub codec: String, // always "cdf53" for now
     pub class: String,
     pub bytes_per_pass: Vec<usize>, // length 9
@@ -41,7 +46,7 @@ pub struct BytesToLosslessEntry {
 }
 
 #[derive(Default, Serialize)]
-pub struct SideChannel {
+pub(crate) struct SideChannel {
     pub compressed_bytes: Vec<CompressedBytesEntry>,
     pub ssim: Vec<SsimEntry>,
     pub bytes_to_lossless: Vec<BytesToLosslessEntry>,
@@ -53,7 +58,7 @@ fn slot() -> &'static Mutex<SideChannel> {
     SIDE_CHANNEL.get_or_init(|| Mutex::new(SideChannel::default()))
 }
 
-pub fn record_compressed_bytes(codec: &str, class: &str, lz4: bool, bytes: usize) {
+pub(crate) fn record_compressed_bytes(codec: &str, class: &str, lz4: bool, bytes: usize) {
     slot()
         .lock()
         .unwrap()
@@ -66,7 +71,7 @@ pub fn record_compressed_bytes(codec: &str, class: &str, lz4: bool, bytes: usize
         });
 }
 
-pub fn record_ssim(codec: &str, class: &str, passes_kept: Option<u8>, ssim: f64) {
+pub(crate) fn record_ssim(codec: &str, class: &str, passes_kept: Option<u8>, ssim: f64) {
     slot().lock().unwrap().ssim.push(SsimEntry {
         codec: codec.into(),
         class: class.into(),
@@ -75,7 +80,7 @@ pub fn record_ssim(codec: &str, class: &str, passes_kept: Option<u8>, ssim: f64)
     });
 }
 
-pub fn record_bytes_to_lossless(class: &str, bytes_per_pass: Vec<usize>) {
+pub(crate) fn record_bytes_to_lossless(class: &str, bytes_per_pass: Vec<usize>) {
     let total: usize = bytes_per_pass.iter().sum();
     slot()
         .lock()
@@ -92,7 +97,7 @@ pub fn record_bytes_to_lossless(class: &str, bytes_per_pass: Vec<usize>) {
 /// Flush the side channel to JSON. Called from `criterion_main!`-adjacent
 /// code at the end of `run_codecs`. Idempotent — second call writes the
 /// same data (which is fine if it doesn't change between calls).
-pub fn flush() -> std::io::Result<()> {
+pub(crate) fn flush() -> std::io::Result<()> {
     let data = slot().lock().unwrap();
     let path = std::path::Path::new("target/criterion/m3-codec-side-channel.json");
     if let Some(parent) = path.parent() {
@@ -106,7 +111,7 @@ pub fn flush() -> std::io::Result<()> {
 
 /// Compute SSIM between an original BGRA tile and a reconstructed BGRA tile
 /// using dssim-core. Returns a value where 1.0 = identical, < 1.0 = different.
-pub fn compute_ssim(original_bgra: &[u8], reconstructed_bgra: &[u8], w: u32, h: u32) -> f64 {
+pub(crate) fn compute_ssim(original_bgra: &[u8], reconstructed_bgra: &[u8], w: u32, h: u32) -> f64 {
     use dssim_core::Dssim;
 
     // Convert BGRA bytes to rgb::RGBA<u8> (R, G, B, A order).
@@ -137,5 +142,8 @@ pub fn compute_ssim(original_bgra: &[u8], reconstructed_bgra: &[u8], w: u32, h: 
 // Bench harness entry point (no-op). This file is used as a support module
 // via `#[path = "side_channel.rs"] mod side_channel;` in other benches;
 // the `[[bench]]` entry exists solely so `cargo check --benches` compiles it.
-#[allow(dead_code)] // unused when this file is a module of another bench
+#[allow(
+    dead_code,
+    reason = "unused when this file is a module of another bench"
+)]
 fn main() {}

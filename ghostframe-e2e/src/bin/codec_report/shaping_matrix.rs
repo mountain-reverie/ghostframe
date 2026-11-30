@@ -7,14 +7,14 @@
 //! realistically. The harness forwards SHAPE_* to the container; the
 //! container entrypoint (M3.7b Task 10) applies the qdisc on eth0.
 
-pub struct ShapingPoint {
+pub(crate) struct ShapingPoint {
     pub label: &'static str,
     pub bandwidth_kbps: u32,
     pub delay_ms: u32,
     pub loss_pct: u32,
 }
 
-pub const SHAPING_POINTS: &[ShapingPoint] = &[
+pub(crate) const SHAPING_POINTS: &[ShapingPoint] = &[
     // 1 Mbps satellite / heavily-congested. 300 ms RTT + 15% loss is
     // worst-realistic; QUIC cwnd should settle below the headroom floor.
     ShapingPoint {

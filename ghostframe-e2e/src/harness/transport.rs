@@ -61,7 +61,7 @@ pub async fn start_forwarder(local_bind: &str, dial: UdpDialer) -> Result<Socket
 /// dropped and a new port is drawn.
 pub async fn start_forwarder_pair(
     dial: UdpDialer,
-    test_node: std::sync::Arc<crate::harness::containers::TestNode>,
+    test_node: Arc<crate::harness::containers::TestNode>,
     remote: String,
 ) -> Result<SocketAddr> {
     const ATTEMPTS: usize = 32;
@@ -169,7 +169,7 @@ pub async fn start_static_server(dir: impl AsRef<Path>) -> Result<SocketAddr> {
 /// Returns the bound `SocketAddr` the browser should connect to.
 pub async fn start_tcp_forwarder(
     local_bind: &str,
-    test_node: std::sync::Arc<crate::harness::containers::TestNode>,
+    test_node: Arc<crate::harness::containers::TestNode>,
     remote: String,
 ) -> Result<SocketAddr> {
     let listener = TcpListener::bind(local_bind).await?;
@@ -180,7 +180,7 @@ pub async fn start_tcp_forwarder(
 
 fn serve_tcp(
     listener: TcpListener,
-    test_node: std::sync::Arc<crate::harness::containers::TestNode>,
+    test_node: Arc<crate::harness::containers::TestNode>,
     remote: String,
 ) {
     tokio::spawn(async move {

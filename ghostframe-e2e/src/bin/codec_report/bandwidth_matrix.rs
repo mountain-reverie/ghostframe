@@ -6,7 +6,7 @@
 //! thresholds so the M3.6b headroom_guard + loss_override paths
 //! actually fire under bench traffic.
 
-pub struct BandwidthPoint {
+pub(crate) struct BandwidthPoint {
     pub label: &'static str,
     pub bytes_per_sec: u64,
     /// Inbound loss probability passed to the test-server container via
@@ -15,7 +15,7 @@ pub struct BandwidthPoint {
     pub loss_probability: f32,
 }
 
-pub const BANDWIDTH_POINTS: &[BandwidthPoint] = &[
+pub(crate) const BANDWIDTH_POINTS: &[BandwidthPoint] = &[
     // 1 Mbps mobile/satellite edge — below HEADROOM_MIN_BYTES_PER_US
     // (0.25 B/µs ≈ 2 Mbps). Combined with 15% loss this is the
     // worst-realistic case where both headroom_guard and loss_override

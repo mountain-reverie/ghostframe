@@ -201,7 +201,7 @@ const RECOVERY_US: u64 = 3 * RTT_US + VERDICT_US;
 /// timing, not by how much was lost, so a slower recovery cannot raise it.
 /// The worst of the three seeds is 300 ms (bursts).
 fn gap_bound_us() -> u64 {
-    2 * RECOVERY_US + FREEZE_GAP_FRAMES * ghostframe_e2e::harness::browserless::DEFAULT_CADENCE_US
+    2 * RECOVERY_US + FREEZE_GAP_FRAMES * DEFAULT_CADENCE_US
 }
 
 /// The most time beyond the freeze allowance a loss scene may spend frozen,
@@ -690,13 +690,13 @@ async fn openh264_scene_6_the_library_follows_the_estimate_down() {
         assert!(
             ratio <= 1.2,
             "{ctx}: coded {ratio:.2} x {} x the estimate in the 1 s from {at}",
-            super::refs_scenes::RATE_SHARE
+            refs_scenes::RATE_SHARE
         );
         assert!(
             mean >= 0.6,
             "{ctx}: coded only {mean:.2} x {} x the estimate after the fall: the library does \
              not spend the rate it was told",
-            super::refs_scenes::RATE_SHARE
+            refs_scenes::RATE_SHARE
         );
         assert!(
             latency <= 600_000 + 1_000_000,

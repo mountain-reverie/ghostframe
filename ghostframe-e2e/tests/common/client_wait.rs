@@ -26,7 +26,7 @@ use ghostframe_client_native::{Client, ClientEvent, PublishedFrame};
 /// that explain a stall -- so this drains events first on every iteration,
 /// and panics eagerly on `ClientEvent::Error` rather than waiting out the
 /// full timeout, since that event means the library has already given up.
-pub fn wait_for_frame(client: &mut Client, timeout: Duration) -> Option<PublishedFrame> {
+pub(crate) fn wait_for_frame(client: &mut Client, timeout: Duration) -> Option<PublishedFrame> {
     let deadline = Instant::now() + timeout;
     loop {
         while let Some(ev) = client.next_event() {
