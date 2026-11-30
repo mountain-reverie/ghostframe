@@ -329,7 +329,7 @@ plan, section 3.
 | NC-7 | Low/Med | C | `fix/native-gpu-errors`, `chore/client-hygiene` | in-review: `fill`, `read_blocking` pr #357; `testdata` gate open |
 | NC-8 | Low | B/C | `fix/native-thread-supervision`, `chore/client-hygiene` (D9) | in-review: `WakeFd`, `RenderThreadArgs` pr #353; rest open |
 | NC-9 | — | — | shared via `ghostframe-render` | stale |
-| NC-10 | Med | C | `fix/cli-state-dir` (D1 approved) | open |
+| NC-10 | Med | C | `fix/cli-state-dir` (D1 approved) | in-review: pr #384 |
 | EC-1 | High | B | `ec/test-feature-isolation` | pr #356 |
 | EC-2 | Med | B | `ec/crypto-single-provider` | pr #362 |
 | EC-3 | Med | B | `ec/cargo-deny` (D3) | pr #363 |
