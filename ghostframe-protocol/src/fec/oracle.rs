@@ -3,7 +3,6 @@
 //! `rusty_erasure`: its own GF(2^8)/0x11d tables, its own coefficient, a
 //! byte-loop encode and a Gauss-Jordan decode. Production code must agree
 //! with it byte for byte; see `codec` tests.
-// Index loops mirror the textbook algebra on purpose: this is the reference.
 #![allow(
     clippy::needless_range_loop,
     reason = "the reference mirrors the textbook algebra with index loops"

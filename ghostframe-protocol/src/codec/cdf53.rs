@@ -8,7 +8,6 @@
 //!   - M3.3b's WGSL inverse compute shader is ported from this reference
 //!     (NOT compiled to WASM — WebGPU compute is the deployed path).
 
-// Wavelet quadrant packing reads more naturally with indexed loops.
 #![allow(
     clippy::needless_range_loop,
     reason = "wavelet quadrant packing reads more naturally with indexed loops"
