@@ -673,10 +673,10 @@ impl GpuFrameProcessor {
         let nv12 = self.nv12_buffer.as_ref().unwrap();
         let nv12_layout = Nv12OutputLayout::from_buffer(nv12);
         let Nv12OutputLayout {
-            buffer: nv12_buffer,
             y_stride: nv12_y_stride,
             uv_offset: nv12_uv_offset,
             uv_stride: nv12_uv_stride,
+            ..
         } = nv12_layout;
 
         // --- First frame: no SAD (no prev to compare), mark all dirty, run
@@ -697,62 +697,170 @@ impl GpuFrameProcessor {
         // state — so tile_analysis populated is sufficient for the classifier
         // to pick Solid/PalRle. ---
         if self.prev_image.is_none() {
-            let all_dirty: Vec<u32> = (0..tile_count).collect();
-
-            // Session-reset cushion: while the counter is > 0, run all stages
-            // but DO NOT snapshot the current frame as the new baseline.
-            // prev_image stays None so the next frame hits this branch again
-            // and re-emits all tiles dirty. Mirrors the CPU path's
-            // `force_dirty_frames` no-commit semantics — datagrams dropped
-            // during QUIC slow-start re-surface as dirty until a real
-            // commit-frame snapshot lands.
-            let no_commit = self.force_all_dirty_remaining > 0;
-            let snapshot = if no_commit {
-                None
-            } else {
-                // Allocate the owned snapshot image once. It persists for the
-                // lifetime of the processor (until resolution changes).
-                Some(self.allocate_owned_image(width, height)?)
-            };
-
-            // Run NV12 conversion + tile_analysis + snapshot copy in one cmd
-            // buffer. The snapshot is what we will compare future frames
-            // against.
-            if let Err(e) = self.run_first_frame_passes(
-                current,
-                snapshot.as_ref(),
-                geom,
-                nv12_layout,
-                escalation_count,
-            ) {
-                // The snapshot is not stored yet; nobody else will free it.
-                if let Some(snap) = snapshot {
-                    self.destroy_prev_frame(snap);
-                }
-                return Err(e);
-            }
-
-            if let Some(mut snap) = snapshot {
-                snap.layout = vk::ImageLayout::GENERAL;
-                self.prev_image = Some(snap);
-            }
-            if no_commit {
-                self.force_all_dirty_remaining -= 1;
-            }
-
-            return Ok(FrameAnalysis {
-                dirty_tiles: all_dirty,
-                nv12_width: width,
-                nv12_height: height,
-                nv12_y_stride,
-                nv12_uv_stride,
-                nv12_uv_offset,
-                tile_analysis_len: cols * rows,
-                palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
-                frame_palette_set_count: *self.frame_palette_count.ptr,
-                token: self.frame_token(escalation_count),
-            });
+            return self.process_first_frame(current, geom, nv12_layout, escalation_count);
         }
+
+        let RecordedFrame {
+            cmd,
+            sad_ds_guard,
+            nv12_ds_guard,
+            analysis_ds_guard,
+            guards,
+        } = self.record_frame(current, geom, nv12_layout, escalation_count, runs)?;
+
+        // 6. Submit and wait on the persistent fence.
+        self.submit_frame_cmd_and_wait(cmd)?;
+
+        let dirty = self.read_back_dirty_tiles(tile_count);
+
+        // 8. Per-frame descriptor sets are freed when their RAII guards drop
+        //    at end of scope. We touch the
+        //    guards here to keep them alive past the `wait_for_fences` above.
+        //    sad_ds_guard, nv12_ds_guard, analysis_ds_guard,
+        //    palrle_compact_ds_guard, palrle_indirect_args_ds_guard,
+        //    cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard,
+        //    cdf53_forward_ds_guard, cdf53_escalation_ds_guard,
+        //    palette_fold_ds_guard, palette_subset_fold_init_ds_guard,
+        //    palette_subset_fold_ds_guard, and pal_rle_index_ds_guard are
+        //    dropped explicitly before step 9 to
+        //    release the immutable borrows on self (all are returned from helper
+        //    methods whose lifetimes are tied to &self) before the mutable
+        //    self.prev_image borrow.
+        //    GPU-safety: these drops must NOT move above the `wait_for_fences` at
+        //    step 6 — releasing descriptor sets while the GPU is still using them
+        //    is undefined behaviour (use-after-free in the descriptor pool).
+        let _ = (&nv12_ds_guard, &analysis_ds_guard, &guards);
+        drop(sad_ds_guard);
+        drop(nv12_ds_guard);
+        drop(analysis_ds_guard);
+        guards.release_forward();
+
+        // 9. prev_image is persistent (own-allocated, always GENERAL). It now
+        // holds THIS frame's pixels for the tiles committed above and the old
+        // reference for every other tile. The imported `current` is destroyed
+        // by the caller (process_frame_inner).
+        if let Some(prev_mut) = self.prev_image.as_mut() {
+            prev_mut.layout = vk::ImageLayout::GENERAL;
+        }
+
+        Ok(FrameAnalysis {
+            dirty_tiles: dirty,
+            nv12_width: width,
+            nv12_height: height,
+            nv12_y_stride,
+            nv12_uv_stride,
+            nv12_uv_offset,
+            tile_analysis_len: cols * rows,
+            palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
+            frame_palette_set_count: *self.frame_palette_count.ptr,
+            token: self.frame_token(escalation_count),
+        })
+    }
+
+    /// The first frame (no `prev_image` yet): NV12 + tile_analysis + the
+    /// snapshot, every tile dirty. Split from `process_frame_with_imported`.
+    unsafe fn process_first_frame(
+        &mut self,
+        current: &PrevFrame,
+        geom: FrameGeometry,
+        nv12_layout: Nv12OutputLayout,
+        escalation_count: u32,
+    ) -> Result<FrameAnalysis, GpuError> {
+        let FrameGeometry {
+            width,
+            height,
+            cols,
+            rows,
+        } = geom;
+        let tile_count = geom.tile_count();
+        let Nv12OutputLayout {
+            y_stride: nv12_y_stride,
+            uv_offset: nv12_uv_offset,
+            uv_stride: nv12_uv_stride,
+            ..
+        } = nv12_layout;
+        let all_dirty: Vec<u32> = (0..tile_count).collect();
+
+        // Session-reset cushion: while the counter is > 0, run all stages
+        // but DO NOT snapshot the current frame as the new baseline.
+        // prev_image stays None so the next frame hits this branch again
+        // and re-emits all tiles dirty. Mirrors the CPU path's
+        // `force_dirty_frames` no-commit semantics — datagrams dropped
+        // during QUIC slow-start re-surface as dirty until a real
+        // commit-frame snapshot lands.
+        let no_commit = self.force_all_dirty_remaining > 0;
+        let snapshot = if no_commit {
+            None
+        } else {
+            // Allocate the owned snapshot image once. It persists for the
+            // lifetime of the processor (until resolution changes).
+            Some(self.allocate_owned_image(width, height)?)
+        };
+
+        // Run NV12 conversion + tile_analysis + snapshot copy in one cmd
+        // buffer. The snapshot is what we will compare future frames
+        // against.
+        if let Err(e) = self.run_first_frame_passes(
+            current,
+            snapshot.as_ref(),
+            geom,
+            nv12_layout,
+            escalation_count,
+        ) {
+            // The snapshot is not stored yet; nobody else will free it.
+            if let Some(snap) = snapshot {
+                self.destroy_prev_frame(snap);
+            }
+            return Err(e);
+        }
+
+        if let Some(mut snap) = snapshot {
+            snap.layout = vk::ImageLayout::GENERAL;
+            self.prev_image = Some(snap);
+        }
+        if no_commit {
+            self.force_all_dirty_remaining -= 1;
+        }
+
+        Ok(FrameAnalysis {
+            dirty_tiles: all_dirty,
+            nv12_width: width,
+            nv12_height: height,
+            nv12_y_stride,
+            nv12_uv_stride,
+            nv12_uv_offset,
+            tile_analysis_len: cols * rows,
+            palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
+            frame_palette_set_count: *self.frame_palette_count.ptr,
+            token: self.frame_token(escalation_count),
+        })
+    }
+
+    /// Every later frame: the SAD, NV12 and analysis dispatches, the shared
+    /// stages and the host-readback barriers, recorded into the frame's
+    /// command buffer (ended, not yet submitted). The returned guards must
+    /// outlive the fence wait.
+    unsafe fn record_frame<'a>(
+        &'a self,
+        current: &PrevFrame,
+        geom: FrameGeometry,
+        nv12_layout: Nv12OutputLayout,
+        escalation_count: u32,
+        runs: Option<&[RowRun]>,
+    ) -> Result<RecordedFrame<'a>, GpuError> {
+        let FrameGeometry {
+            width,
+            height,
+            cols,
+            rows,
+        } = geom;
+        let tile_count = geom.tile_count();
+        let Nv12OutputLayout {
+            buffer: nv12_buffer,
+            y_stride: nv12_y_stride,
+            uv_offset: nv12_uv_offset,
+            uv_stride: nv12_uv_stride,
+        } = nv12_layout;
 
         // --- Subsequent frames: both SAD and NV12 in one command buffer ---
         // Pull the fields we need from prev_image up-front so we don't hold a
@@ -945,9 +1053,17 @@ impl GpuFrameProcessor {
 
         self.device.end_command_buffer(cmd)?;
 
-        // 6. Submit and wait on the persistent fence.
-        self.submit_frame_cmd_and_wait(cmd)?;
+        Ok(RecordedFrame {
+            cmd,
+            sad_ds_guard,
+            nv12_ds_guard,
+            analysis_ds_guard,
+            guards,
+        })
+    }
 
+    /// Step 7: the tiles whose SAD crossed the threshold.
+    unsafe fn read_back_dirty_tiles(&self, tile_count: u32) -> Vec<u32> {
         // 7. Read SAD values
         let sad_slice = std::slice::from_raw_parts(self.sad_buf.ptr, tile_count as usize);
         let dirty: Vec<u32> = (0..tile_count)
@@ -969,49 +1085,7 @@ impl GpuFrameProcessor {
                 "SAD pass complete"
             );
         }
-
-        // 8. Per-frame descriptor sets are freed when their RAII guards drop
-        //    at end of scope. We touch the
-        //    guards here to keep them alive past the `wait_for_fences` above.
-        //    sad_ds_guard, nv12_ds_guard, analysis_ds_guard,
-        //    palrle_compact_ds_guard, palrle_indirect_args_ds_guard,
-        //    cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard,
-        //    cdf53_forward_ds_guard, cdf53_escalation_ds_guard,
-        //    palette_fold_ds_guard, palette_subset_fold_init_ds_guard,
-        //    palette_subset_fold_ds_guard, and pal_rle_index_ds_guard are
-        //    dropped explicitly before step 9 to
-        //    release the immutable borrows on self (all are returned from helper
-        //    methods whose lifetimes are tied to &self) before the mutable
-        //    self.prev_image borrow.
-        //    GPU-safety: these drops must NOT move above the `wait_for_fences` at
-        //    step 6 — releasing descriptor sets while the GPU is still using them
-        //    is undefined behaviour (use-after-free in the descriptor pool).
-        let _ = (&nv12_ds_guard, &analysis_ds_guard, &guards);
-        drop(sad_ds_guard);
-        drop(nv12_ds_guard);
-        drop(analysis_ds_guard);
-        guards.release_forward();
-
-        // 9. prev_image is persistent (own-allocated, always GENERAL). It now
-        // holds THIS frame's pixels for the tiles committed above and the old
-        // reference for every other tile. The imported `current` is destroyed
-        // by the caller (process_frame_inner).
-        if let Some(prev_mut) = self.prev_image.as_mut() {
-            prev_mut.layout = vk::ImageLayout::GENERAL;
-        }
-
-        Ok(FrameAnalysis {
-            dirty_tiles: dirty,
-            nv12_width: width,
-            nv12_height: height,
-            nv12_y_stride,
-            nv12_uv_stride,
-            nv12_uv_offset,
-            tile_analysis_len: cols * rows,
-            palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
-            frame_palette_set_count: *self.frame_palette_count.ptr,
-            token: self.frame_token(escalation_count),
-        })
+        dirty
     }
 
     /// First-frame helper: NV12 conversion + tile_analysis + snapshot copy.
@@ -2597,6 +2671,47 @@ impl GpuFrameProcessor {
         rows: u32,
         escalation_count: u32,
     ) -> Result<SharedStageGuards<'a>, GpuError> {
+        let (palrle_compact_ds_guard, palrle_indirect_args_ds_guard) =
+            self.record_compact_scan(cmd, cols, rows)?;
+        let (cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard) =
+            self.record_cdf53_compact(cmd, cols, rows)?;
+        let (cdf53_forward_ds_guard, cdf53_escalation_ds_guard) =
+            self.record_cdf53_forward(cmd, current_view, cols, rows, escalation_count)?;
+        let (
+            palette_fold_ds_guard,
+            palette_subset_fold_init_ds_guard,
+            palette_subset_fold_ds_guard,
+            pal_id_bytes,
+        ) = self.record_palette_fold(cmd)?;
+        let pal_rle_index_ds_guard = self.record_palrle_index(cmd, current_view, cols)?;
+
+        Ok(SharedStageGuards {
+            palrle_compact_ds_guard,
+            palrle_indirect_args_ds_guard,
+            cdf53_compact_ds_guard,
+            cdf53_indirect_args_ds_guard,
+            cdf53_forward_ds_guard,
+            cdf53_escalation_ds_guard,
+            palette_fold_ds_guard,
+            palette_subset_fold_init_ds_guard,
+            palette_subset_fold_ds_guard,
+            pal_rle_index_ds_guard,
+            pal_id_bytes,
+        })
+    }
+
+    /// Stage 1.5a/b: zero the palrle_compact count, scan the tiles, and
+    /// write the indirect arguments.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::record_shared_stages`].
+    unsafe fn record_compact_scan<'a>(
+        &'a self,
+        cmd: vk::CommandBuffer,
+        cols: u32,
+        rows: u32,
+    ) -> Result<(ScopedDescriptorSets<'a>, ScopedDescriptorSets<'a>), GpuError> {
         // Stage 1.5: zero compact_count, dispatch compact scan, dispatch indirect-args writer.
         self.device
             .cmd_fill_buffer(cmd, self.palrle_compact_count.buffer, 0, 4, 0);
@@ -2661,6 +2776,20 @@ impl GpuFrameProcessor {
             &[],
         );
 
+        Ok((palrle_compact_ds_guard, palrle_indirect_args_ds_guard))
+    }
+
+    /// Stage 4a/4b: the cdf53 compact scan and its indirect-args writer.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::record_shared_stages`].
+    unsafe fn record_cdf53_compact<'a>(
+        &'a self,
+        cmd: vk::CommandBuffer,
+        cols: u32,
+        rows: u32,
+    ) -> Result<(ScopedDescriptorSets<'a>, ScopedDescriptorSets<'a>), GpuError> {
         // Stage 4a: cdf53_compact dispatch.
         // Zero the atomic count, then dispatch one workgroup per tile.
         // Reads sad_buffer + analysis_buffer (both already visible via the
@@ -2746,6 +2875,23 @@ impl GpuFrameProcessor {
             &[],
         );
 
+        Ok((cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard))
+    }
+
+    /// Stage 4c/4d: the CDF 5/3 forward wavelet and, when there are
+    /// idle-escalation candidates, its escalation pass.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::record_shared_stages`].
+    unsafe fn record_cdf53_forward<'a>(
+        &'a self,
+        cmd: vk::CommandBuffer,
+        current_view: vk::ImageView,
+        cols: u32,
+        rows: u32,
+        escalation_count: u32,
+    ) -> Result<(ScopedDescriptorSets<'a>, Option<ScopedDescriptorSets<'a>>), GpuError> {
         // ============================================================
         // Stage 4c: cdf53_forward, all three levels in one dispatch
         // ============================================================
@@ -2810,6 +2956,27 @@ impl GpuFrameProcessor {
             None
         };
 
+        Ok((cdf53_forward_ds_guard, cdf53_escalation_ds_guard))
+    }
+
+    /// Stage 2a/2b: palette fold, then the subset fold. Returns the guards
+    /// and the per-tile palette-id buffer size the final barrier reuses.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::record_shared_stages`].
+    unsafe fn record_palette_fold<'a>(
+        &'a self,
+        cmd: vk::CommandBuffer,
+    ) -> Result<
+        (
+            ScopedDescriptorSets<'a>,
+            ScopedDescriptorSets<'a>,
+            ScopedDescriptorSets<'a>,
+            vk::DeviceSize,
+        ),
+        GpuError,
+    > {
         // ============================================================
         // Stage 2a: palette_fold (intra-frame palette dedup)
         // ============================================================
@@ -2963,6 +3130,25 @@ impl GpuFrameProcessor {
             &[],
         );
 
+        Ok((
+            palette_fold_ds_guard,
+            palette_subset_fold_init_ds_guard,
+            palette_subset_fold_ds_guard,
+            pal_id_bytes,
+        ))
+    }
+
+    /// Stage 3: pal_rle_index.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::record_shared_stages`].
+    unsafe fn record_palrle_index<'a>(
+        &'a self,
+        cmd: vk::CommandBuffer,
+        current_view: vk::ImageView,
+        cols: u32,
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         // ============================================================
         // Stage 3: pal_rle_index — per-pixel binary search → 4-bit index stream
         // ============================================================
@@ -2987,20 +3173,21 @@ impl GpuFrameProcessor {
         let pal_rle_index_ds_guard =
             self.run_pal_rle_index_stage(cmd, current_view, &pal_rle_index_push)?;
 
-        Ok(SharedStageGuards {
-            palrle_compact_ds_guard,
-            palrle_indirect_args_ds_guard,
-            cdf53_compact_ds_guard,
-            cdf53_indirect_args_ds_guard,
-            cdf53_forward_ds_guard,
-            cdf53_escalation_ds_guard,
-            palette_fold_ds_guard,
-            palette_subset_fold_init_ds_guard,
-            palette_subset_fold_ds_guard,
-            pal_rle_index_ds_guard,
-            pal_id_bytes,
-        })
+        Ok(pal_rle_index_ds_guard)
     }
+}
+
+/// What `record_frame` recorded: the command buffer and the descriptor-set
+/// guards that must stay alive until `wait_for_fences` returns. Fields are
+/// declared in REVERSE creation order, so dropping the struct frees the sets
+/// newest first, as the locals did; `process_frame_with_imported` destructures
+/// it in creation order for the same reason.
+struct RecordedFrame<'a> {
+    guards: SharedStageGuards<'a>,
+    analysis_ds_guard: ScopedDescriptorSets<'a>,
+    nv12_ds_guard: ScopedDescriptorSets<'a>,
+    sad_ds_guard: ScopedDescriptorSets<'a>,
+    cmd: vk::CommandBuffer,
 }
 
 /// Descriptor-set guards of the stages recorded by `record_shared_stages`,
