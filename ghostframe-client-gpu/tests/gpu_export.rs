@@ -690,7 +690,10 @@ fn checkerboard_damage_is_copied_exactly() {
 /// what catches the actual defect: a closed fd number silently reused by
 /// another open.
 fn fd_names(fd: i32, expect_dev_ino: (u64, u64)) -> bool {
+    // SAFETY: `libc::stat` is a plain C struct of integers; all-zero is valid.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a live, writable `stat`; `fstat` on any integer is sound
+    // (a bad fd returns an error).
     if unsafe { libc::fstat(fd, &mut st) } != 0 {
         return false;
     }
@@ -698,7 +701,10 @@ fn fd_names(fd: i32, expect_dev_ino: (u64, u64)) -> bool {
 }
 
 fn dev_ino(fd: i32) -> (u64, u64) {
+    // SAFETY: `libc::stat` is a plain C struct of integers; all-zero is valid.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a live, writable `stat`; `fstat` on any integer is sound
+    // (a bad fd returns an error).
     assert_eq!(unsafe { libc::fstat(fd, &mut st) }, 0, "fstat on live fd");
     (st.st_dev as u64, st.st_ino as u64)
 }

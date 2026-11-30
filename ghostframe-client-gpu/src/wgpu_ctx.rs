@@ -483,9 +483,9 @@ impl WgpuContext {
             ash::khr::external_semaphore::NAME,
             ash::khr::external_semaphore_fd::NAME,
         ];
-        // SAFETY: the borrowed hal adapter lives to the end of this block; it
-        // is only read, and used to open one device.
         let open = {
+            // SAFETY: the borrowed hal adapter lives to the end of this block; it
+            // is only read, and used to open one device.
             let hal_adapter = unsafe { adapter.as_hal::<wgpu_hal::api::Vulkan>() }?;
             let instance = hal_adapter.shared_instance().raw_instance();
             // SAFETY: a read-only query on the adapter's own physical device.
@@ -834,6 +834,7 @@ impl WgpuContext {
         // clone past this call, and a `wgpu::Device` clone alongside it so the
         // VkDevice stays alive for as long as that clone is used.)
         let hal_inst = unsafe { self.instance.as_hal::<wgpu_hal::api::Vulkan>() }?;
+        // SAFETY: as above, for the device: borrowed for this call only.
         let hal_dev = unsafe { self.device.as_hal::<wgpu_hal::api::Vulkan>() }?;
         Some(f(
             hal_inst.shared_instance().raw_instance(),

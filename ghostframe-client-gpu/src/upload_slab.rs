@@ -98,6 +98,8 @@ pub(crate) struct SlabMap {
 // keeps alive; it is plain memory any thread may address. Who writes which
 // bytes when is the pool's slot protocol.
 unsafe impl Send for SlabMap {}
+// SAFETY: as for `Send`: a shared `&SlabMap` only reads `ptr`, `len` and
+// `stride`; the pool's slot protocol decides who touches the bytes.
 unsafe impl Sync for SlabMap {}
 
 impl SlabMap {

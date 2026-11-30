@@ -17,6 +17,9 @@ license = "MIT OR Apache-2.0"
 # so a divergence between that model and the shipped WGSL is invisible to
 # it. Closing that gap is this crate's reason to exist.
 
+[lints]
+workspace = true
+
 [dependencies]
 ghostframe-protocol = { path = "../ghostframe-protocol" }
 ghostframe-client-core = { path = "../ghostframe-client-core" }

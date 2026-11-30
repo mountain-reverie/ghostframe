@@ -335,7 +335,7 @@ pub(crate) struct NetThreadArgs {
     /// point-to-point and ghostbridge's dialedPacketConn ignores the
     /// destination on send, so the address is a label. Feeding quinn a
     /// different source than it was told to expect reads as path migration.
-    pub(crate) peer_addr: std::net::SocketAddr,
+    pub(crate) peer_addr: SocketAddr,
 }
 
 /// Hand what `ClientNet` produced to the host and to the decode thread.
@@ -645,7 +645,7 @@ const CLOSE_FLUSH_BUDGET: Duration = Duration::from_millis(100);
 /// write gives up silently after `budget`, because `disconnect()` joins this
 /// thread before it drops the bridge, and a stalled reader must not hang it.
 fn close_and_flush(
-    client_net: &mut ghostframe_client_net::ClientNet,
+    client_net: &mut ClientNet,
     fd: RawFd,
     frame: &mut Vec<u8>,
     base: Instant,
@@ -734,6 +734,8 @@ mod tests {
         }
         let cut = stream.len() - 7; // inside the 5th frame
         let put = |bytes: &[u8]| {
+            // SAFETY: `bytes` is a live slice of `bytes.len()` readable bytes and
+            // `wr` is the open write end of the socketpair made above.
             let n = unsafe { libc::write(wr, bytes.as_ptr() as *const libc::c_void, bytes.len()) };
             assert_eq!(n as usize, bytes.len());
         };
@@ -750,6 +752,7 @@ mod tests {
         r.poll(rd, |p| second.push(p.to_vec())).unwrap();
         assert_eq!(second, vec![vec![4u8; 14]]);
         assert!(r.buf.is_empty());
+        // SAFETY: both fds come from the socketpair above and are closed once.
         unsafe {
             libc::close(rd);
             libc::close(wr);
@@ -776,12 +779,15 @@ mod tests {
         let mut frame = ghostframe_tsnet::encode_frame(&[1u8; 10], &addr);
         let too_long = frame.len() as u32;
         frame[4..8].copy_from_slice(&too_long.to_be_bytes());
+        // SAFETY: `frame` is a live buffer of `frame.len()` readable bytes and
+        // `wr` is the open write end of the socketpair made above.
         let n = unsafe { libc::write(wr, frame.as_ptr() as *const libc::c_void, frame.len()) };
         assert_eq!(n as usize, frame.len());
         let mut seen = 0;
         let err = FrameReader::new().poll(rd, |_| seen += 1).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(seen, 0);
+        // SAFETY: both fds come from the socketpair above and are closed once.
         unsafe {
             libc::close(rd);
             libc::close(wr);
@@ -879,7 +885,7 @@ mod tests {
         (fds[0], fds[1])
     }
 
-    fn connecting_client() -> (ghostframe_client_net::ClientNet, Instant) {
+    fn connecting_client() -> (ClientNet, Instant) {
         let cfg = ghostframe_client_net::ClientNetConfig {
             server_name: "localhost".into(),
             server_cert_sha256: [0; 32],
@@ -887,7 +893,7 @@ mod tests {
             supports_h264: false,
             display: None,
         };
-        let mut c = ghostframe_client_net::ClientNet::new(cfg, 0).unwrap();
+        let mut c = ClientNet::new(cfg, 0).unwrap();
         c.connect("[::1]:443".parse().unwrap(), 0).unwrap();
         (c, Instant::now())
     }
@@ -1083,7 +1089,10 @@ mod tests {
 
     /// Spawn `run` under the supervisor on a socketpair; the other end is
     /// returned. The session is live.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "a test helper returning every handle its caller drives; a struct would be used once"
+    )]
     fn spawn_net(
         peer_open: bool,
         before_spawn: impl FnOnce(&SessionCtl),
@@ -1104,6 +1113,10 @@ mod tests {
         while client_net.poll_transmit().is_some() {}
         let (decode_tx, decode_rx) = crate::backlog::counted();
         // Keep the decode side alive for the whole test.
+        #[expect(
+            clippy::mem_forget,
+            reason = "leaking the receiver keeps the decode side alive for the whole test, with no owner to drop it"
+        )]
         std::mem::forget(decode_rx);
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
         if !peer_open {

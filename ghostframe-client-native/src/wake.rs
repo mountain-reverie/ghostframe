@@ -39,7 +39,7 @@ impl WakeFd {
             let _ = libc::write(
                 self.0.as_raw_fd(),
                 (&one as *const u64).cast::<libc::c_void>(),
-                std::mem::size_of::<u64>(),
+                size_of::<u64>(),
             );
         }
     }
@@ -53,7 +53,7 @@ impl WakeFd {
             let _ = libc::read(
                 self.0.as_raw_fd(),
                 (&mut buf as *mut u64).cast::<libc::c_void>(),
-                std::mem::size_of::<u64>(),
+                size_of::<u64>(),
             );
         }
     }

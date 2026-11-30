@@ -63,7 +63,10 @@ pub const G_COEFF: [f32; 3] = [1.0, -0.343695, -0.714169];
 // round-trips through f32 identically -- it does -- but spelling it
 // differently here than in the WGSL defeats that safety net for no
 // benefit.
-#[allow(clippy::excessive_precision)]
+#[allow(
+    clippy::excessive_precision,
+    reason = "kept digit-for-digit identical to the WGSL constant, so a diff against the shader stays empty"
+)]
 pub const B_COEFF: [f32; 3] = [1.0, 1.772160, 0.000990];
 
 /// Convert one already-selected NV12 sample triple to the fragment shader's
