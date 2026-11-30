@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Construction of [`GpuFrameProcessor`].
 //!
-//! Holds the giant `unsafe fn new_inner` that allocates the Vulkan device,
-//! the descriptor pool, all 9 compute pipelines, and the persistent buffers
-//! used across frames. Helpers for individual buffers and pipelines live in
-//! [`super::super::pipeline_builder`].
+//! `new_inner` assembles the processor from four stages: `create_context`
+//! (the Vulkan device and its command pool), `create_pipelines` (every shader
+//! module and compute pipeline), `create_descriptor_pool` and `create_buffers`
+//! (the persistent buffers used across frames). Helpers for individual buffers
+//! and pipelines live in [`super::super::pipeline_builder`].
 
 use ash::vk;
 use std::ffi::CStr;
