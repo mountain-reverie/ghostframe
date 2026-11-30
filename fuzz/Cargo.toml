@@ -1,0 +1,85 @@
+[package]
+name = "ghostframe-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Never depends on ghostframe-lib (AGPL; Vulkan, VA-API and ghostbridge's Go
+# build): every parser the fuzzers need lives in a permissive crate.
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+ghostframe-protocol = { path = "../ghostframe-protocol" }
+ghostframe-client-core = { path = "../ghostframe-client-core" }
+ghostframe-client-net = { path = "../ghostframe-client-net" }
+
+[[bin]]
+name = "gen_corpus"
+path = "src/bin/gen_corpus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_tile_payload"
+path = "fuzz_targets/decode_tile_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handle_udp"
+path = "fuzz_targets/handle_udp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fec_frame"
+path = "fuzz_targets/fec_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_core_stateful"
+path = "fuzz_targets/client_core_stateful.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_inbound_datagram"
+path = "fuzz_targets/server_inbound_datagram.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feedback_stream"
+path = "fuzz_targets/feedback_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "repair_status_stream"
+path = "fuzz_targets/repair_status_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stats_wire"
+path = "fuzz_targets/stats_wire.rs"
+test = false
+doc = false
+bench = false
+
+# Outside the root workspace on purpose: cargo-fuzz wants its own lockfile and
+# nightly flags, and the workspace build must never compile libFuzzer.
+[workspace]

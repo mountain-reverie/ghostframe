@@ -14,6 +14,28 @@ test-unit:
     cargo test --workspace --lib
     cargo test --workspace --bins
 
+# --- Fuzzing ------------------------------------------------------------
+#
+# One cargo-fuzz crate at `fuzz/`, outside the workspace (DEVELOPERS.md,
+# "Fuzzing"). cargo-fuzz needs a nightly: rust-toolchain.toml pins stable, and
+# an explicit `+toolchain` overrides it. Keep this in step with FUZZ_NIGHTLY in
+# .github/workflows/nightly.yml.
+fuzz-nightly := "nightly-2026-06-08"
+
+# Fuzz one target for `secs` seconds: `just fuzz fec_frame 300`. The targets are
+# the `[[bin]]` names in fuzz/Cargo.toml.
+fuzz target secs="60":
+    cargo +{{fuzz-nightly}} fuzz run {{target}} -- -max_total_time={{secs}} -rss_limit_mb=2048
+
+# Seed fuzz/corpus/<target>/ from the protocol and client-core encoders. The
+# corpus is not checked in.
+fuzz-corpus:
+    cargo run --manifest-path fuzz/Cargo.toml --bin gen_corpus -- fuzz/corpus
+
+# The fuzz targets still compile (stable; what the PR-time CI job runs).
+fuzz-check:
+    cargo check --locked --manifest-path fuzz/Cargo.toml --bins
+
 # The openh264 lib tests and browserless scenes against ONE libopenh264, named
 # by its absolute path (GHOSTFRAME_H264_OPENH264_LIB, which the tests and the
 # scenes read as the daemon does). Without a path they use the system's. CI runs
