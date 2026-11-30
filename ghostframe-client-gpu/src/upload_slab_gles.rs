@@ -131,7 +131,12 @@ struct GbmShared {
 // render thread) and destroyed once, in `Drop`; libgbm's device is usable from
 // any thread for these calls.
 unsafe impl Send for GbmShared {}
-// SAFETY: as for `Send`: the handle is only used to create bos and destroyed in `Drop`.
+// SAFETY: `Sync` is needed because `Arc<GbmShared>` rides in `SlabOwned`, which
+// wgpu's `Send + Sync` drop callback holds. Through `&GbmShared` the render
+// thread creates bos (`gbm_bo_create`) and wgpu's cleanup thread destroys them
+// (`gbm_bo_destroy`) with the device kept alive by the `Arc`; both rest on the
+// `Send` claim above that libgbm's device is usable from any thread for these
+// calls. `Drop` runs once, on the last `Arc`.
 unsafe impl Sync for GbmShared {}
 
 impl Drop for GbmShared {

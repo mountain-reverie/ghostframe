@@ -1259,7 +1259,7 @@ mod tests {
     /// machine cannot export dmabufs.
     #[allow(
         clippy::type_complexity,
-        reason = "a test helper returning every handle its caller drives; a struct would be used once"
+        reason = "a test helper's return tuple, unpacked at each call site"
     )]
     fn spawn_render_thread(
         buffers: u32,
@@ -1276,7 +1276,7 @@ mod tests {
     /// The older tests use zero (no pacing) so each event publishes on its own.
     #[allow(
         clippy::type_complexity,
-        reason = "a test helper returning every handle its caller drives; a struct would be used once"
+        reason = "a test helper's return tuple, unpacked at each call site"
     )]
     fn spawn_paced_render_thread(
         buffers: u32,
