@@ -634,7 +634,8 @@ impl GpuFrameProcessor {
             alloc_host_readback_buffer_mapped::<FramePaletteEntryRaw>(
                 &device,
                 &mem_props,
-                FRAME_PALETTE_SET_BYTES,
+                (caps.frame_palette_set * std::mem::size_of::<FramePaletteEntryRaw>())
+                    as vk::DeviceSize,
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "frame_palette_set buffer",
             )?;
@@ -739,7 +740,7 @@ impl GpuFrameProcessor {
             alloc_host_readback_buffer_mapped::<u32>(
                 &device,
                 &mem_props,
-                PALETTE_SLOT_U32_BYTES,
+                (caps.folded_into * 4) as vk::DeviceSize,
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "folded_into buffer",
             )?;
