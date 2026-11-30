@@ -133,7 +133,7 @@ pub unsafe fn build_compute_pipeline(
     bindings: &[BindingSpec],
     push_constant_size: u32,
     shader_module: vk::ShaderModule,
-) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), vk::Result> {
+) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), GpuError> {
     let layout_bindings: Vec<vk::DescriptorSetLayoutBinding> = bindings
         .iter()
         .map(|b| {
@@ -147,6 +147,9 @@ pub unsafe fn build_compute_pipeline(
 
     let dsl_ci = vk::DescriptorSetLayoutCreateInfo::default().bindings(&layout_bindings);
     let descriptor_set_layout = device.create_descriptor_set_layout(&dsl_ci, None)?;
+    let dsl_guard =
+        Defer::new(|| device.destroy_descriptor_set_layout(descriptor_set_layout, None));
+    fail_point("build_compute_pipeline:layout")?;
 
     let push_ranges: [vk::PushConstantRange; 1] = [vk::PushConstantRange::default()
         .stage_flags(vk::ShaderStageFlags::COMPUTE)
@@ -159,6 +162,8 @@ pub unsafe fn build_compute_pipeline(
         layout_ci = layout_ci.push_constant_ranges(&push_ranges);
     }
     let pipeline_layout = device.create_pipeline_layout(&layout_ci, None)?;
+    let layout_guard = Defer::new(|| device.destroy_pipeline_layout(pipeline_layout, None));
+    fail_point("build_compute_pipeline:pipeline")?;
 
     let entry_name = c"main";
     let stage = vk::PipelineShaderStageCreateInfo::default()
@@ -176,6 +181,8 @@ pub unsafe fn build_compute_pipeline(
         .create_compute_pipelines(vk::PipelineCache::null(), &[compute_ci], None)
         .map_err(|(_, e)| e)?;
 
+    dsl_guard.disarm();
+    layout_guard.disarm();
     Ok((descriptor_set_layout, pipeline_layout, pipelines[0]))
 }
 
