@@ -376,7 +376,7 @@ impl ExportedImage {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
     )]
     fn create_linear(
         host_visible: bool,
@@ -447,7 +447,7 @@ impl ExportedImage {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
     )]
     fn create_explicit(
         host_visible: bool,
@@ -712,7 +712,7 @@ impl ExportedImage {
     /// never leak a partially-constructed export on the error path.
     #[allow(
         clippy::too_many_arguments,
-        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
     )]
     fn finish_export(
         host_visible: bool,
@@ -748,7 +748,7 @@ impl ExportedImage {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
     )]
     fn finish_export_inner(
         host_visible: bool,
@@ -827,7 +827,7 @@ impl ExportedImage {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
     )]
     fn bind_and_export(
         instance: &ash::Instance,

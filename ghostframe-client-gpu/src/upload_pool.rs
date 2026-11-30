@@ -646,8 +646,9 @@ impl TileSink for SlotAllocator {
         // which belong to neighbouring slots the GPU may be reading, are never
         // covered by a reference.
         let base = unsafe { NonNull::new_unchecked(shared.map.base().add(offset)) };
-        // SAFETY: `base` is the slot's first row inside the mapping and the 32
-        // rows at `stride` were bounds-checked above; the aliasing argument is
+        // SAFETY: `base` is the slot's first row inside the mapping; the 32 rows
+        // at `stride` were bounds-checked above, `stride` holds a full slab row
+        // (checked when the slab was allocated), and the aliasing argument is
         // the one made for `base`.
         Some(unsafe { TileOut::from_raw(base, stride) })
     }

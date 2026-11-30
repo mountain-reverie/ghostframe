@@ -1091,7 +1091,7 @@ mod tests {
     /// returned. The session is live.
     #[allow(
         clippy::type_complexity,
-        reason = "a test helper returning every handle its caller drives; a struct would be used once"
+        reason = "a test helper's return tuple, unpacked at each call site"
     )]
     fn spawn_net(
         peer_open: bool,

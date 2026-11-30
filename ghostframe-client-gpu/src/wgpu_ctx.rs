@@ -861,7 +861,7 @@ impl WgpuContext {
         // clone past this call, and a `wgpu::Device` clone alongside it so the
         // VkDevice stays alive for as long as that clone is used.)
         let hal_inst = unsafe { self.instance.as_hal::<wgpu_hal::api::Vulkan>() }?;
-        // SAFETY: as above, for the device: borrowed for this call only.
+        // SAFETY: as above, for the device: we only borrow it and never destroy it.
         let hal_dev = unsafe { self.device.as_hal::<wgpu_hal::api::Vulkan>() }?;
         Some(f(
             hal_inst.shared_instance().raw_instance(),

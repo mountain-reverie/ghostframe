@@ -19,10 +19,6 @@ const TILE_PIXELS: usize = TILE_DIM * TILE_DIM;
 const TILE_BYTES: usize = TILE_PIXELS * 4;
 const MTU_PAYLOAD: usize = 900;
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one argument per header field of a tile datagram, plus payload and MTU"
-)]
 fn tile_datagrams(
     frame_seq: u32,
     x: u8,
