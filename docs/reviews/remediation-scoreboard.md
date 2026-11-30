@@ -305,7 +305,7 @@ plan, section 3.
 | UF-2 | Low | A | `fix/uf-export-drop-leak-on-busy` | pr #343 |
 | UF-3 | Low | A | `fix/uf-gst-download-bounds` | pr #345 |
 | UF-4 | Low | B | `fix/uf-frame-outputs-view` | pr #367 |
-| UF-5 | Low | B | `fix/uf-borrowed-fd` | open |
+| UF-5 | Low | B | `fix/uf-borrowed-fd` | pr #369 |
 | UF-6 | Info | A | `fix/uf-openh264-trace-unwind` | pr #337 |
 | UF-7 | Info | C | `refactor/client-gpu-options` (R1) | in-review: pr #376 |
 | UF-8 | Med | C/D | `chore/uf-unsafe-lints-*` 7a–7f, 8a–8d | open |
