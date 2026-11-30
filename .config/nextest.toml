@@ -1,0 +1,10 @@
+# Only the `miri` profile is defined here: the nightly e2e sweep and local runs
+# keep nextest's defaults.
+
+# Miri runs the protocol and client-core tests about 100 times slower than
+# native, and a few (CDF 5/3 reconstruction over a whole tile, long proptests)
+# are minutes each. A test that exceeds the limit fails the run, so it has to
+# carry `#[cfg_attr(miri, ignore = "...")]` instead of hanging the job.
+[profile.miri]
+slow-timeout = { period = "60s", terminate-after = 2 }
+fail-fast = false
