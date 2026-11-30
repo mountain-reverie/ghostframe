@@ -140,7 +140,7 @@ pub(crate) fn shuttle(
 /// that also needs the WebTransport layer goes through `pump_with_wt` /
 /// `connected_session` instead), so it's dead code from the point of view
 /// of any test binary that doesn't use it -- hence the `allow`.
-#[allow(dead_code, reason = "only handshake.rs calls it directly")]
+#[allow(dead_code, reason = "not every test binary calls it")]
 pub(crate) fn pump(
     client: &mut ClientNet,
     server: &mut QuicServer,
