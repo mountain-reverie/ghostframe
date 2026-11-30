@@ -42,7 +42,7 @@ use std::os::fd::AsFd;
 
 use crate::capture::dmabuf::ReadbackFrame;
 use crate::capture::gpu_pipeline::{
-    FrameAnalysis, FramePaletteEntryRaw, GpuFrameProcessor, TileAnalysis, UnchangedRefused,
+    FrameAnalysis, FramePaletteEntryRaw, GpuError, GpuFrameProcessor, TileAnalysis,
 };
 use crate::config::H264BackendChoice;
 use crate::encoder::h264::backend::{
@@ -258,6 +258,30 @@ pub enum AnalyseError {
     Refused(String),
     /// The GPU stage failed; the loop logs it and counts it.
     Failed(String),
+}
+
+/// An unchanged tick the processor refused is the producer's claim, not a GPU
+/// fault; every other error is a failure of the stage.
+impl From<GpuError> for AnalyseError {
+    fn from(e: GpuError) -> Self {
+        match e {
+            GpuError::UnchangedRefused(why) => Self::Refused(why),
+            // Listed, not `_`: a new `GpuError` variant must be placed here
+            // on purpose (a refusal quietly counted as a failure, or the
+            // reverse, is the bug this seam exists to prevent).
+            e @ (GpuError::Vk(_)
+            | GpuError::Loader(_)
+            | GpuError::NoDevice(_)
+            | GpuError::NoMemoryType { .. }
+            | GpuError::NoMemory(_)
+            | GpuError::TooManyTiles { .. }
+            | GpuError::Io(_)
+            | GpuError::Geometry(_)
+            | GpuError::Import(_)) => Self::Failed(e.to_string()),
+            #[cfg(test)]
+            e @ GpuError::Injected(_) => Self::Failed(e.to_string()),
+        }
+    }
 }
 
 impl From<String> for AnalyseError {
@@ -499,10 +523,7 @@ impl FrameBackend for GpuBackend {
                 &frame.damage,
             ),
         };
-        let analysis = result.map_err(|e| match e.downcast_ref::<UnchangedRefused>() {
-            Some(r) => AnalyseError::Refused(r.to_string()),
-            None => AnalyseError::Failed(e.to_string()),
-        })?;
+        let analysis = result?;
         // The view ends with `diag` below; `held` keeps only the plain analysis.
         let view = self.processor.outputs(&analysis).map_err(|e| {
             debug_assert!(false, "a frame's own analysis is stale: {e}");

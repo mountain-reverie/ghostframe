@@ -2569,12 +2569,18 @@ mod error_path_cleanup {
         }
     }
 
+    /// The error is the injected one: a cleanup path that failed on a real
+    /// Vulkan error before reaching the fail point must not pass these tests.
+    fn was_injected<T>(r: Result<T, GpuError>) -> bool {
+        matches!(r, Err(GpuError::Injected(_)))
+    }
+
     #[test]
     fn dmabuf_real_allocate_owned_image_releases_image_and_memory_when_it_fails_after_allocating() {
         let p = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
         let before = released_count();
         inject_failure("allocate_owned_image:bind");
-        assert!(unsafe { p.allocate_owned_image(64, 64) }.is_err());
+        assert!(was_injected(unsafe { p.allocate_owned_image(64, 64) }));
         assert_eq!(released_count() - before, 2, "image + memory");
         // The failure was consumed: the same call now succeeds and releases nothing.
         let ok = unsafe { p.allocate_owned_image(64, 64) }.expect("second call");
@@ -2588,7 +2594,7 @@ mod error_path_cleanup {
         let px = vec![0x40u8; 64 * 64 * 4];
         let before = released_count();
         inject_failure("import_pixels:map");
-        assert!(unsafe { p.import_pixels(&px, 64, 64, 256) }.is_err());
+        assert!(was_injected(unsafe { p.import_pixels(&px, 64, 64, 256) }));
         assert_eq!(released_count() - before, 2, "image + memory");
     }
 
@@ -2599,14 +2605,15 @@ mod error_path_cleanup {
         let usage = vk::BufferUsageFlags::STORAGE_BUFFER;
         let before = released_count();
         inject_failure("alloc_host_buffer:bind");
-        assert!(unsafe { alloc_host_buffer(&p.device, &props, 4096, usage, "t") }.is_err());
+        assert!(was_injected(unsafe {
+            alloc_host_buffer(&p.device, &props, 4096, usage, "t")
+        }));
         assert_eq!(released_count() - before, 2, "buffer + memory");
         let before = released_count();
         inject_failure("alloc_host_buffer:map");
-        assert!(
-            unsafe { alloc_host_buffer_mapped::<u32>(&p.device, &props, 4096, usage, "t") }
-                .is_err()
-        );
+        assert!(was_injected(unsafe {
+            alloc_host_buffer_mapped::<u32>(&p.device, &props, 4096, usage, "t")
+        }));
         assert_eq!(released_count() - before, 2, "buffer + memory");
     }
 
@@ -2616,7 +2623,7 @@ mod error_path_cleanup {
         let px = vec![0x40u8; 64 * 64 * 4];
         let before = released_count();
         inject_failure("run_first_frame_passes");
-        assert!(p.process_frame_from_pixels(&px, 64, 64, 256).is_err());
+        assert!(was_injected(p.process_frame_from_pixels(&px, 64, 64, 256)));
         // The snapshot, plus the transient `current` image (that one was
         // already freed on this path).
         assert_eq!(released_count() - before, 2, "snapshot + current");

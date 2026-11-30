@@ -21,6 +21,8 @@
 use crate::frame_damage::FrameDamage;
 use ash::vk;
 
+pub use error::GpuError;
+
 // ---------------------------------------------------------------------------
 // Pipeline-wide constants
 // ---------------------------------------------------------------------------
@@ -819,18 +821,6 @@ pub(super) struct DamageProbe {
     pub(super) dispatched_tile_rows: u32,
 }
 
-/// An unchanged tick the processor cannot honour; not a GPU fault.
-#[derive(Debug)]
-pub struct UnchangedRefused(pub String);
-
-impl std::fmt::Display for UnchangedRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for UnchangedRefused {}
-
 /// The persistent from-pixels upload image and its host mapping.
 struct UploadImage {
     frame: PrevFrame,
@@ -897,7 +887,7 @@ unsafe impl Send for GpuFrameProcessor {}
 
 impl GpuFrameProcessor {
     /// Create a new `GpuFrameProcessor` capable of tracking up to `max_tiles` tiles.
-    pub fn new(max_tiles: u32) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(max_tiles: u32) -> Result<Self, GpuError> {
         // Test builds: GPU use is mutually exclusive with the VA-API encoder
         // tests, per call (never for the processor's lifetime: tests move
         // processors between threads and tasks).
@@ -1012,7 +1002,7 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
         stride: u32,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         // SAFETY: `process_frame_inner` is `unsafe` for its Vulkan calls and
         // its private helpers take the fd as a number; the only fd it is
         // given is this borrowed one, open for the whole call.
@@ -1031,7 +1021,7 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
         stride: u32,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         unsafe { self.process_frame_inner_from_pixels(pixels, width, height, stride) }
     }
 
@@ -1048,21 +1038,21 @@ impl GpuFrameProcessor {
         height: u32,
         stride: u32,
         damage: &FrameDamage,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         unsafe {
             self.process_frame_inner_from_pixels_damaged(pixels, width, height, stride, damage)
         }
     }
 
     /// A tick on which nothing changed ([`crate::Content::Unchanged`]); see
-    /// `process_frame_inner_unchanged`. Refuses with [`UnchangedRefused`] when
+    /// `process_frame_inner_unchanged`. Refuses with [`GpuError::UnchangedRefused`] when
     /// the persistent upload image is not a consistent `width` x `height`
     /// screen, or there is no reference to compare against.
     pub fn process_frame_unchanged(
         &mut self,
         width: u32,
         height: u32,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         unsafe { self.process_frame_inner_unchanged(width, height) }
     }
 
@@ -1089,7 +1079,7 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
         stride: u32,
-    ) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+    ) -> Result<Vec<u32>, GpuError> {
         let analysis = self.process_frame(fd, width, height, stride)?;
         Ok(analysis.dirty_tiles)
     }
@@ -1297,6 +1287,7 @@ impl Drop for GpuFrameProcessor {
     }
 }
 
+mod error;
 mod frame;
 mod setup;
 
