@@ -45,7 +45,7 @@ pub(crate) trait Weigh {
 impl Weigh for CoreEvent {
     fn weight(&self) -> Option<usize> {
         Some(
-            std::mem::size_of::<CoreEvent>()
+            size_of::<CoreEvent>()
                 + match self {
                     CoreEvent::TileReady { rgba, .. } => rgba.len(),
                     CoreEvent::NeedsH264 { payload, .. } => payload.len(),
@@ -70,7 +70,7 @@ impl Weigh for RenderMsg {
             RenderMsg::Core(ev) => ev.weight(),
             // The pixels are in the render thread's upload slab, which exists
             // whether or not anything is queued: the message alone is new.
-            RenderMsg::SlabTile { .. } => Some(std::mem::size_of::<RenderMsg>()),
+            RenderMsg::SlabTile { .. } => Some(size_of::<RenderMsg>()),
             // The host's and the decoder's own messages: not decode output.
             RenderMsg::Release(_)
             | RenderMsg::DebugMapFrame(..)

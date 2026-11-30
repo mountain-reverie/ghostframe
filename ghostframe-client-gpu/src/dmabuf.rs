@@ -96,7 +96,7 @@ const fn dma_buf_iow(nr: u64, size: u64) -> libc::Ioctl {
 
 /// `DMA_BUF_IOCTL_SYNC`: `_IOW('b', 0, struct dma_buf_sync)`, a single
 /// `__u64 flags` field (8 bytes).
-const DMA_BUF_IOCTL_SYNC: libc::Ioctl = dma_buf_iow(0, std::mem::size_of::<DmaBufSync>() as u64);
+const DMA_BUF_IOCTL_SYNC: libc::Ioctl = dma_buf_iow(0, size_of::<DmaBufSync>() as u64);
 
 /// Issue `DMA_BUF_IOCTL_SYNC` with the given flags.
 ///
@@ -137,7 +137,7 @@ struct DmaBufImportSyncFile {
 /// `DMA_BUF_IOCTL_IMPORT_SYNC_FILE`: `_IOW('b', 3, struct
 /// dma_buf_import_sync_file)` (Linux 6.0+).
 const DMA_BUF_IOCTL_IMPORT_SYNC_FILE: libc::Ioctl =
-    dma_buf_iow(3, std::mem::size_of::<DmaBufImportSyncFile>() as u64);
+    dma_buf_iow(3, size_of::<DmaBufImportSyncFile>() as u64);
 
 /// Attach `sync_file` to the dmabuf `fd` as a fence an implicit-sync consumer
 /// will wait for before it touches the buffer.

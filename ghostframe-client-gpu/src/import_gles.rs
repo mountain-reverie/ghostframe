@@ -117,6 +117,7 @@ struct PlaneOwned {
 // `release` takes `self` by value — the handles can only be released once, by
 // whichever thread owns the callback, with no shared-reference path to them.
 unsafe impl Send for PlaneOwned {}
+// SAFETY: `Sync`: `release` takes `self`, so there is no shared-reference path to the handles (above).
 unsafe impl Sync for PlaneOwned {}
 
 impl PlaneOwned {

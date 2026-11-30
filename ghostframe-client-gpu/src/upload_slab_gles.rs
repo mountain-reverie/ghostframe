@@ -75,6 +75,7 @@ pub(crate) struct SlabMap {
 // once, in `Drop`. The mapping is plain memory that any thread may address;
 // who writes which bytes when is the pool's slot protocol, not this type's.
 unsafe impl Send for SlabMap {}
+// SAFETY: as for `Send`: the mapping is plain memory; the pool's slot protocol orders the writes.
 unsafe impl Sync for SlabMap {}
 
 impl SlabMap {
@@ -130,6 +131,7 @@ struct GbmShared {
 // render thread) and destroyed once, in `Drop`; libgbm's device is usable from
 // any thread for these calls.
 unsafe impl Send for GbmShared {}
+// SAFETY: as for `Send`: the handle is only used to create bos and destroyed in `Drop`.
 unsafe impl Sync for GbmShared {}
 
 impl Drop for GbmShared {
@@ -158,6 +160,7 @@ struct SlabOwned {
 // by whoever owns the drop callback; `Sync` because the callback type demands
 // it and `release` takes `self`, leaving no shared-reference path.
 unsafe impl Send for SlabOwned {}
+// SAFETY: as for `Send`: `release` takes `self`, so there is no shared-reference path.
 unsafe impl Sync for SlabOwned {}
 
 impl SlabOwned {

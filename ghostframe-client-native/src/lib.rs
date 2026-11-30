@@ -123,7 +123,7 @@ pub struct Config {
     /// `DisplayInfo` is sent and the server falls back to whatever it did
     /// before display negotiation existed. Forwarded to
     /// `ClientNetConfig::display` at `connect`.
-    pub display: Option<ghostframe_client_core::ClientDisplay>,
+    pub display: Option<ClientDisplay>,
     /// The tailnet control server to join, e.g. a headscale. `None` means
     /// tsnet's default: the `TS_CONTROL_URL` environment variable as the
     /// process started with it (the Go runtime takes its own copy at load
@@ -186,7 +186,7 @@ pub struct Client {
     queue: Arc<EventQueue>,
 
     // `Some` only between a successful `connect` and `disconnect`/`Drop`.
-    bridge: Option<std::sync::Arc<GhostbridgeHandle>>,
+    bridge: Option<Arc<GhostbridgeHandle>>,
     /// The three library threads of the session, supervised (see
     /// [`supervise`]): `None` when not connected.
     threads: Option<ThreadSet>,
@@ -304,7 +304,7 @@ impl Client {
     /// for its forwarders, and running a second `tsnet.Server` in the same
     /// process was observed not to converge a working peer datapath even
     /// though both nodes logged in to the control plane successfully.
-    pub fn attach_bridge(&mut self, bridge: std::sync::Arc<GhostbridgeHandle>) {
+    pub fn attach_bridge(&mut self, bridge: Arc<GhostbridgeHandle>) {
         self.bridge = Some(bridge);
     }
 
@@ -329,7 +329,7 @@ impl Client {
                 // Empty tells ghostbridge to leave `ControlURL` unset, which
                 // tsnet resolves itself (`TS_CONTROL_URL`, else the default).
                 let control_url = self.config.control_url.clone().unwrap_or_default();
-                let b = std::sync::Arc::new(GhostbridgeHandle::connect(&GhostbridgeConfig {
+                let b = Arc::new(GhostbridgeHandle::connect(&GhostbridgeConfig {
                     hostname: self.config.hostname.clone(),
                     authkey: self.config.authkey.clone(),
                     state_dir: self.config.state_dir.to_string_lossy().into_owned(),
