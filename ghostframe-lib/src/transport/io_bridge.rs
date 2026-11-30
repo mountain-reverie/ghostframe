@@ -34,7 +34,6 @@ use smallvec::smallvec;
 use crate::capture::gpu_pipeline::GpuFrameProcessor;
 use crate::server::FrameSubmission;
 use crate::tile::{DirtyTracker, TileGrid};
-use crate::transport::feedback::ReceiverFeedback;
 use crate::transport::ghostbridge::{
     encode_frame, encode_frame_append, parse_frame_rest, GhostbridgeConfig, GhostbridgeHandle,
     MAX_FRAME_LEN,
@@ -970,7 +969,8 @@ pub struct IoBridge {
     ///
     /// Keyed by sender: one connection's partial message must never be
     /// completed by another connection's bytes. Removed in `forget_session`.
-    feedback_recv_bufs: HashMap<ConnectionHandle, Vec<u8>>,
+    feedback_recv_bufs:
+        HashMap<ConnectionHandle, ghostframe_protocol::feedback_stream::FeedbackStreamReader>,
     /// One reader per repair-status stream (FEC v2 rev 6), keyed by the
     /// connection and the stream. Removed in `forget_session`.
     status_streams: HashMap<(ConnectionHandle, quinn_proto::StreamId), repair_status::StatusStream>,
@@ -2030,37 +2030,21 @@ impl IoBridge {
     /// (we can't safely advance past an unknown variable-length message).
     /// Future message types must extend this dispatcher.
     pub(crate) fn dispatch_feedback_bytes(&mut self, from: ConnectionHandle, data: &[u8]) {
-        use crate::transport::client_caps::{HelloMsg, HELLO_MSG_TYPE, HELLO_SIZE};
-        use crate::transport::decode_error::{
-            DecodeErrorMsg, DECODE_ERROR_MSG_TYPE, DECODE_ERROR_SIZE,
-        };
-        use crate::transport::display::{
-            DisplayInfoMsg, DisplayModeMsg, DISPLAY_INFO_MSG_TYPE, DISPLAY_INFO_SIZE,
-            DISPLAY_MODE_MSG_TYPE, DISPLAY_MODE_SIZE,
-        };
-        use crate::transport::feedback::{FEEDBACK_MSG_TYPE, FEEDBACK_SIZE};
-        use ghostframe_protocol::feedback_stream::{
-            ResetRequest, RESET_REQUEST_MSG_TYPE, RESET_REQUEST_SIZE, STATS_SUBSCRIBE_MSG_TYPE,
-            STATS_SUBSCRIBE_SIZE,
-        };
-        use ghostframe_protocol::stats::StatsSubscribe;
+        use crate::transport::client_caps::HELLO_MSG_TYPE;
+        use crate::transport::input_inject::apply_input;
+        use ghostframe_protocol::feedback_stream::{FeedbackMsg, Garbage, Next, FEEDBACK_TAIL_MAX};
 
-        // Append the new chunk to our accumulator. QUIC stream reads can
+        // Append the new chunk to the sender's reader. QUIC stream reads can
         // split a single browser-side write across multiple deliveries
-        // (e.g. an 8-byte PointerButton arriving as 6 + 2 bytes), so we
-        // can't dispatch directly off `data` — we need to walk a
-        // contiguous view that includes any leftover tail from the
-        // previous call.
+        // (e.g. an 8-byte PointerButton arriving as 6 + 2 bytes), so the
+        // reader keeps any leftover tail from the previous call.
         //
-        // The accumulator is per sender: bytes from one connection must
-        // never complete a partial message from another.
-        let mut buf = self.feedback_recv_bufs.remove(&from).unwrap_or_default();
-        buf.extend_from_slice(data);
-        let mut offset = 0;
-        let mut discard_tail = false;
+        // The reader is per sender: bytes from one connection must never
+        // complete a partial message from another.
+        let mut reader = self.feedback_recv_bufs.remove(&from).unwrap_or_default();
+        reader.push(data);
 
-        while offset < buf.len() {
-            let msg_type = buf[offset];
+        while let Some(msg_type) = reader.peek_type() {
             // Authorisation, re-evaluated per message: HELLO is the only
             // message a connection may send before it is the live session,
             // and a HELLO earlier in this same buffer can make it live for
@@ -2078,159 +2062,16 @@ impl IoBridge {
                          discarded (rate-limited)"
                     );
                 }
-                discard_tail = true;
+                reader.discard();
                 break;
             }
-            match msg_type {
-                FEEDBACK_MSG_TYPE => {
-                    if buf.len() - offset < FEEDBACK_SIZE {
-                        break;
-                    }
-                    if let Some(fb) = ReceiverFeedback::decode(&buf[offset..]) {
-                        tracing::debug!(
-                            received = fb.datagrams_received,
-                            recovered_fec = fb.datagrams_recovered_fec,
-                            "receiver feedback"
-                        );
-                        self.ingest_feedback_for_adaptation(fb);
-                    }
-                    offset += FEEDBACK_SIZE;
+            match reader.next() {
+                Next::NeedMore => break,
+                Next::Garbage(Garbage::UnknownInputSubKind(sub_kind)) => {
+                    self.note_unknown_input_subkind(sub_kind);
+                    break;
                 }
-                HELLO_MSG_TYPE => {
-                    if buf.len() - offset < HELLO_SIZE {
-                        break;
-                    }
-                    if let Some(msg) = HelloMsg::decode(&buf[offset..]) {
-                        self.apply_hello(from, msg);
-                    }
-                    offset += HELLO_SIZE;
-                }
-                DECODE_ERROR_MSG_TYPE => {
-                    if buf.len() - offset < DECODE_ERROR_SIZE {
-                        break;
-                    }
-                    if let Some(msg) = DecodeErrorMsg::decode(&buf[offset..]) {
-                        self.handle_decode_error(msg);
-                    }
-                    offset += DECODE_ERROR_SIZE;
-                }
-                RESET_REQUEST_MSG_TYPE => {
-                    if buf.len() - offset < RESET_REQUEST_SIZE {
-                        break;
-                    }
-                    match ResetRequest::decode(&buf[offset..]) {
-                        Some(msg) => self.handle_reset_request(msg, now_std()),
-                        None => {
-                            // An undefined reason is a protocol violation, but the
-                            // message has a fixed length, so the stream stays in step.
-                            tracing::debug!("reset request with an undefined reason; ignored");
-                        }
-                    }
-                    offset += RESET_REQUEST_SIZE;
-                }
-                DISPLAY_INFO_MSG_TYPE => {
-                    if buf.len() - offset < DISPLAY_INFO_SIZE {
-                        break;
-                    }
-                    if let Some(msg) = DisplayInfoMsg::decode(&buf[offset..]) {
-                        // `mm_width`/`mm_height` are advisory-only (M4b design
-                        // §4.1, §7): logging them here is the ONLY thing
-                        // permitted to read them -- no decision below this
-                        // line may branch on them. `scale_milli` is the
-                        // authoritative DPI signal and is the only field
-                        // carried into `display_scale_milli`.
-                        tracing::debug!(
-                            max_width = msg.max_width,
-                            max_height = msg.max_height,
-                            scale_milli = msg.scale_milli,
-                            mm_width = msg.mm_width,
-                            mm_height = msg.mm_height,
-                            "display info"
-                        );
-                        self.display_scale_milli = msg.scale_milli;
-                    }
-                    offset += DISPLAY_INFO_SIZE;
-                }
-                DISPLAY_MODE_MSG_TYPE => {
-                    if buf.len() - offset < DISPLAY_MODE_SIZE {
-                        break;
-                    }
-                    if let Some(msg) = DisplayModeMsg::decode(&buf[offset..]) {
-                        // Store the request as the client sent it; the clamp
-                        // against the controller's ceiling happens once, when
-                        // the debounce fires (`on_timeout`). `ceiling()` is a
-                        // synchronous X round trip, and a resize drag sends a
-                        // message per pixel row. A controller-less bridge (X
-                        // backend not wired in yet -- Task 4) has no ceiling
-                        // to clamp against, so the request is dropped rather
-                        // than guessed at.
-                        if self.display_controller.is_some() {
-                            let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
-                            tracing::debug!(
-                                requested_w = msg.width,
-                                requested_h = msg.height,
-                                "display mode requested; debounced"
-                            );
-                            self.pending_display_mode = Some(PendingDisplayMode {
-                                width: msg.width,
-                                height: msg.height,
-                                deadline_us: now_us + DISPLAY_MODE_DEBOUNCE_US,
-                            });
-                        }
-                    }
-                    offset += DISPLAY_MODE_SIZE;
-                }
-                STATS_SUBSCRIBE_MSG_TYPE => {
-                    if buf.len() - offset < STATS_SUBSCRIBE_SIZE {
-                        break;
-                    }
-                    match StatsSubscribe::decode(&buf[offset..]) {
-                        Ok(msg) => self.apply_stats_subscribe(from, msg.on),
-                        // Fixed length: the stream stays in step, so the
-                        // message is skipped and the next one still parses.
-                        Err(_) => self.note_malformed_stats_subscribe(from),
-                    }
-                    offset += STATS_SUBSCRIBE_SIZE;
-                }
-                crate::transport::input_inject::INPUT_MSG_TYPE => {
-                    use crate::transport::input_inject::{apply_input, InputMsg};
-                    // Need at least the kind byte to know the message size.
-                    if buf.len() - offset < 2 {
-                        break;
-                    }
-                    let sub_kind = buf[offset + 1];
-                    let required = InputMsg::required_len(sub_kind).unwrap_or(0);
-                    if required == 0 {
-                        self.note_unknown_input_subkind(sub_kind);
-                        discard_tail = true;
-                        break;
-                    }
-                    if buf.len() - offset < required {
-                        // Tail is a complete header + partial payload; keep
-                        // it and wait for the next stream-read to extend.
-                        break;
-                    }
-                    if let Some((msg, consumed)) = InputMsg::decode(&buf[offset..]) {
-                        let injected = self.input_injector.is_some();
-                        // `trace`, not `debug`: `?msg` carries the key codes, and at
-                        // the default `ghostframe=debug` filter a debug line would
-                        // write every keystroke into the journal. The input e2e
-                        // reads this line from a trace-level container log.
-                        tracing::trace!(?msg, injected, "input event dispatched");
-                        if let Some(injector) = self.input_injector.as_ref() {
-                            apply_input(injector.as_ref(), &msg);
-                            self.held_input.note(&msg);
-                        }
-                        offset += consumed;
-                    } else {
-                        // Pre-check guarantees this branch is unreachable;
-                        // belt-and-braces in case InputMsg::decode evolves.
-                        tracing::warn!(sub_kind, "InputMsg::decode failed after size check");
-                        discard_tail = true;
-                        break;
-                    }
-                }
-                unknown => {
+                Next::Garbage(Garbage::UnknownType(unknown)) => {
                     self.unknown_feedback_types = self.unknown_feedback_types.saturating_add(1);
                     let total = self.unknown_feedback_types;
                     if Self::warn_due(total, &mut self.feedback_type_warned_at) {
@@ -2246,22 +2087,97 @@ impl IoBridge {
                             "unknown feedback-stream message type; dropping rest of buffer"
                         );
                     }
-                    discard_tail = true;
                     break;
+                }
+                Next::Msg(FeedbackMsg::Feedback(fb)) => {
+                    tracing::debug!(
+                        received = fb.datagrams_received,
+                        recovered_fec = fb.datagrams_recovered_fec,
+                        "receiver feedback"
+                    );
+                    self.ingest_feedback_for_adaptation(fb);
+                }
+                Next::Msg(FeedbackMsg::Hello(msg)) => self.apply_hello(from, msg),
+                Next::Msg(FeedbackMsg::DecodeError(msg)) => self.handle_decode_error(msg),
+                Next::Msg(FeedbackMsg::ResetRequest(msg)) => match msg {
+                    Some(msg) => self.handle_reset_request(msg, now_std()),
+                    None => {
+                        // An undefined reason is a protocol violation, but the
+                        // message has a fixed length, so the stream stays in step.
+                        tracing::debug!("reset request with an undefined reason; ignored");
+                    }
+                },
+                Next::Msg(FeedbackMsg::DisplayInfo(msg)) => {
+                    // `mm_width`/`mm_height` are advisory-only (M4b design
+                    // §4.1, §7): logging them here is the ONLY thing
+                    // permitted to read them -- no decision below this
+                    // line may branch on them. `scale_milli` is the
+                    // authoritative DPI signal and is the only field
+                    // carried into `display_scale_milli`.
+                    tracing::debug!(
+                        max_width = msg.max_width,
+                        max_height = msg.max_height,
+                        scale_milli = msg.scale_milli,
+                        mm_width = msg.mm_width,
+                        mm_height = msg.mm_height,
+                        "display info"
+                    );
+                    self.display_scale_milli = msg.scale_milli;
+                }
+                Next::Msg(FeedbackMsg::DisplayMode(msg)) => {
+                    // Store the request as the client sent it; the clamp
+                    // against the controller's ceiling happens once, when
+                    // the debounce fires (`on_timeout`). `ceiling()` is a
+                    // synchronous X round trip, and a resize drag sends a
+                    // message per pixel row. A controller-less bridge (X
+                    // backend not wired in yet -- Task 4) has no ceiling
+                    // to clamp against, so the request is dropped rather
+                    // than guessed at.
+                    if self.display_controller.is_some() {
+                        let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
+                        tracing::debug!(
+                            requested_w = msg.width,
+                            requested_h = msg.height,
+                            "display mode requested; debounced"
+                        );
+                        self.pending_display_mode = Some(PendingDisplayMode {
+                            width: msg.width,
+                            height: msg.height,
+                            deadline_us: now_us + DISPLAY_MODE_DEBOUNCE_US,
+                        });
+                    }
+                }
+                Next::Msg(FeedbackMsg::StatsSubscribe(msg)) => match msg {
+                    Ok(msg) => self.apply_stats_subscribe(from, msg.on),
+                    // Fixed length: the stream stays in step, so the
+                    // message is skipped and the next one still parses.
+                    Err(_) => self.note_malformed_stats_subscribe(from),
+                },
+                Next::Msg(FeedbackMsg::Input(msg)) => {
+                    let injected = self.input_injector.is_some();
+                    // `trace`, not `debug`: `?msg` carries the key codes, and at
+                    // the default `ghostframe=debug` filter a debug line would
+                    // write every keystroke into the journal. The input e2e
+                    // reads this line from a trace-level container log.
+                    tracing::trace!(?msg, injected, "input event dispatched");
+                    if let Some(injector) = self.input_injector.as_ref() {
+                        apply_input(injector.as_ref(), &msg);
+                        self.held_input.note(&msg);
+                    }
                 }
             }
         }
 
         // Retain any unconsumed tail for next call (partial-message case).
-        // Garbage paths (`discard_tail = true`) intentionally drop the tail
-        // so a corrupt byte doesn't wedge the dispatcher.
-        if !discard_tail && offset < buf.len() {
+        // The garbage paths leave the reader empty, so a corrupt byte
+        // doesn't wedge the dispatcher.
+        if reader.pending_len() > 0 {
             debug_assert!(
-                buf.len() - offset < 64,
+                reader.pending_len() < FEEDBACK_TAIL_MAX,
                 "retained feedback tail must be a partial message, not {} bytes",
-                buf.len() - offset
+                reader.pending_len()
             );
-            self.feedback_recv_bufs.insert(from, buf.split_off(offset));
+            self.feedback_recv_bufs.insert(from, reader);
         }
     }
 
