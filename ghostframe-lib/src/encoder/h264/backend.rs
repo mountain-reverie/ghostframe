@@ -2,7 +2,7 @@
 //! The H.264 encoder backend trait (design 4.1).
 //!
 //! A backend turns one NV12 picture and one [`FramePlan`] into one access
-//! unit. Backends with `explicit_refs` (libva-direct) execute the plan:
+//! unit. A backend that executes the plan (libva-direct) does what it says:
 //! the reference picture, the marking and the list modification are exactly
 //! what the plan says, and the AU they return is parsed so the caller can
 //! check it (`RefManager::frame_sent`). openh264 has its own reference

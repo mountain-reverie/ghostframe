@@ -3,8 +3,8 @@
 //! [`H264Backend`], loaded at run time.
 //!
 //! openh264 runs its own reference structure (an LTR cycle it marks and
-//! recovers on feedback) and the plan is only observed: `explicit_refs` is
-//! `false`, only an IDR is asked for, and the access unit that comes back is
+//! recovers on feedback) and the plan is only observed: only an IDR is
+//! asked for, and the access unit that comes back is
 //! parsed for the reference manager to read what the library actually did.
 //!
 //! Settings that matter, each learned the hard way (see `docs/design/
