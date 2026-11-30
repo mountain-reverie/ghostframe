@@ -2558,7 +2558,8 @@ fn sad_buffer_can_be_the_destination_of_cmd_fill_buffer() {
 
 mod error_path_cleanup {
     use super::super::super::pipeline_builder::{
-        alloc_host_buffer, alloc_host_buffer_mapped, inject_failure, released_count,
+        alloc_host_buffer, alloc_host_buffer_mapped, build_compute_pipeline, inject_failure,
+        released_count, BindingSpec,
     };
     use super::*;
 
@@ -2615,6 +2616,106 @@ mod error_path_cleanup {
             alloc_host_buffer_mapped::<u32>(&p.device, &props, 4096, usage, "t")
         }));
         assert_eq!(released_count() - before, 2, "buffer + memory");
+    }
+
+    // What `GpuFrameProcessor::new_inner` has registered with its `SetupGuard`
+    // when each fail point is reached, counted from the stages' own contents
+    // (not from the guard): the context makes an instance, a device and a
+    // command pool; every shader module is one object and every compute
+    // pipeline three (set layout, pipeline layout, pipeline); the descriptor
+    // pool is one; every host buffer is two (buffer, memory).
+    const CONTEXT: usize = 3;
+    const MODULES: usize = 12;
+    const PIPELINES: usize = 12;
+    const POOL: usize = 1;
+    const BUFFERS: usize = 19;
+    /// The fence `new_inner` makes after the buffers.
+    const FENCE: usize = 1;
+    const PIPELINES_DONE: usize = MODULES + 3 * PIPELINES;
+    const BUFFERS_DONE: usize = 2 * BUFFERS;
+
+    /// Build a processor with `point` forced to fail; the number of objects
+    /// the error path released.
+    fn released_by_a_failed_setup(point: &'static str) -> usize {
+        let before = released_count();
+        inject_failure(point);
+        match GpuFrameProcessor::new(256) {
+            Err(GpuError::Injected(p)) => assert_eq!(p, point),
+            Err(e) => panic!("setup failed on something other than {point}: {e}"),
+            Ok(_) => panic!("{point} did not fail the setup"),
+        }
+        released_count() - before
+    }
+
+    #[test]
+    fn dmabuf_real_setup_releases_every_stage_it_finished_when_a_later_one_fails() {
+        // Probe first: a machine with no usable GPU fails the setup for real.
+        drop(GpuFrameProcessor::new(256).expect(NEEDS_GPU));
+        let stages = [
+            ("setup.pipelines", CONTEXT),
+            ("setup.pool", CONTEXT + PIPELINES_DONE),
+            ("setup.buffers", CONTEXT + PIPELINES_DONE + POOL),
+            (
+                "setup.frame_sync",
+                CONTEXT + PIPELINES_DONE + POOL + BUFFERS_DONE,
+            ),
+            (
+                "setup.done",
+                CONTEXT + PIPELINES_DONE + POOL + BUFFERS_DONE + FENCE,
+            ),
+        ];
+        for (point, expected) in stages {
+            assert_eq!(released_by_a_failed_setup(point), expected, "{point}");
+        }
+    }
+
+    /// A failure in the middle of a stage releases what that stage had made.
+    #[test]
+    fn dmabuf_real_setup_releases_a_half_built_stage() {
+        drop(GpuFrameProcessor::new(256).expect(NEEDS_GPU));
+        // Three shader modules and the first three pipelines.
+        assert_eq!(
+            released_by_a_failed_setup("setup.pipelines.mid"),
+            CONTEXT + 3 + 3 * 3
+        );
+        // The first five buffers.
+        assert_eq!(
+            released_by_a_failed_setup("setup.buffers.mid"),
+            CONTEXT + PIPELINES_DONE + POOL + 2 * 5
+        );
+    }
+
+    /// A processor that failed to build leaves the device in a state the next
+    /// attempt can use (the failure was consumed, nothing is half-held).
+    #[test]
+    fn dmabuf_real_setup_works_again_after_a_failed_attempt() {
+        drop(GpuFrameProcessor::new(256).expect(NEEDS_GPU));
+        assert_eq!(
+            released_by_a_failed_setup("setup.buffers"),
+            CONTEXT + PIPELINES_DONE + POOL
+        );
+        let mut p = GpuFrameProcessor::new(256).expect("setup after a failed one");
+        let px = vec![0x40u8; 64 * 64 * 4];
+        let a = p
+            .process_frame_from_pixels(&px, 64, 64, 256)
+            .expect("frame after a failed setup");
+        assert_eq!(a.dirty_tiles.len(), 4);
+    }
+
+    #[test]
+    fn dmabuf_real_build_compute_pipeline_releases_its_layouts_when_it_fails() {
+        let p = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+        let bindings = [BindingSpec::storage_buffer(0)];
+        for (point, released) in [
+            ("build_compute_pipeline:layout", 1),
+            ("build_compute_pipeline:pipeline", 2),
+        ] {
+            let before = released_count();
+            inject_failure(point);
+            let r = unsafe { build_compute_pipeline(&p.device, &bindings, 0, p.sad.module) };
+            assert!(was_injected(r), "{point}");
+            assert_eq!(released_count() - before, released, "{point}");
+        }
     }
 
     #[test]

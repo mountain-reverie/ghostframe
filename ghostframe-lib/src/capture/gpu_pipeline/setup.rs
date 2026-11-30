@@ -257,10 +257,138 @@ struct Buffers {
     fb_coeff_ptr: *mut i32,
 }
 
+/// One Vulkan object `new_inner` made, in the order it was made.
+enum Owned {
+    CommandPool(vk::CommandPool),
+    ShaderModule(vk::ShaderModule),
+    DescriptorSetLayout(vk::DescriptorSetLayout),
+    PipelineLayout(vk::PipelineLayout),
+    Pipeline(vk::Pipeline),
+    DescriptorPool(vk::DescriptorPool),
+    Buffer(vk::Buffer),
+    Memory {
+        memory: vk::DeviceMemory,
+        mapped: bool,
+    },
+    Fence(vk::Fence),
+}
+
+/// What [`GpuFrameProcessor::new_inner`] has built so far. Each stage
+/// registers an object the moment it exists; dropping the guard releases them
+/// newest first (the order the dependencies need: a pipeline before its
+/// layout, a buffer before its memory, everything before the device, the
+/// device before the instance). [`SetupGuard::disarm`] hands them over once
+/// the processor owns them and its own `Drop` takes charge.
+///
+/// Nothing has been submitted to the device while this lives, so the release
+/// needs no `device_wait_idle`.
+#[derive(Default)]
+struct SetupGuard {
+    owned: Vec<Owned>,
+    /// Set once the logical device exists; every device-level object needs it.
+    /// Destroyed after everything `owned` holds.
+    device: Option<ash::Device>,
+    /// Destroyed last of the Vulkan objects.
+    instance: Option<ash::Instance>,
+    /// Keeps the loader library mapped until the instance is destroyed, even
+    /// when a stage returns early and drops its own `Entry`.
+    entry: Option<ash::Entry>,
+}
+
+impl SetupGuard {
+    fn entry(&mut self, entry: ash::Entry) {
+        self.entry = Some(entry);
+    }
+    fn instance(&mut self, instance: &ash::Instance) {
+        self.instance = Some(instance.clone());
+    }
+    fn device(&mut self, device: &ash::Device) {
+        self.device = Some(device.clone());
+    }
+    fn command_pool(&mut self, pool: vk::CommandPool) {
+        self.owned.push(Owned::CommandPool(pool));
+    }
+    fn module(&mut self, module: vk::ShaderModule) {
+        self.owned.push(Owned::ShaderModule(module));
+    }
+    fn pipeline(
+        &mut self,
+        dsl: vk::DescriptorSetLayout,
+        layout: vk::PipelineLayout,
+        pipeline: vk::Pipeline,
+    ) {
+        self.owned.push(Owned::DescriptorSetLayout(dsl));
+        self.owned.push(Owned::PipelineLayout(layout));
+        self.owned.push(Owned::Pipeline(pipeline));
+    }
+    fn descriptor_pool(&mut self, pool: vk::DescriptorPool) {
+        self.owned.push(Owned::DescriptorPool(pool));
+    }
+    fn buffer(&mut self, buffer: vk::Buffer, memory: vk::DeviceMemory, mapped: bool) {
+        // Memory first, so the buffer is destroyed before it is freed.
+        self.owned.push(Owned::Memory { memory, mapped });
+        self.owned.push(Owned::Buffer(buffer));
+    }
+    fn fence(&mut self, fence: vk::Fence) {
+        self.owned.push(Owned::Fence(fence));
+    }
+    /// The processor owns everything now; release nothing.
+    fn disarm(mut self) {
+        self.owned.clear();
+        self.device = None;
+        self.instance = None;
+    }
+}
+
+impl Drop for SetupGuard {
+    fn drop(&mut self) {
+        while let Some(o) = self.owned.pop() {
+            pipeline_builder::note_released();
+            // SAFETY: each object was created from `self.device`, is still live because `disarm` was not called, and was never
+            // handed to the GPU: setup submits no work.
+            unsafe {
+                match (o, self.device.as_ref()) {
+                    (Owned::CommandPool(p), Some(d)) => d.destroy_command_pool(p, None),
+                    (Owned::ShaderModule(m), Some(d)) => d.destroy_shader_module(m, None),
+                    (Owned::DescriptorSetLayout(l), Some(d)) => {
+                        d.destroy_descriptor_set_layout(l, None)
+                    }
+                    (Owned::PipelineLayout(l), Some(d)) => d.destroy_pipeline_layout(l, None),
+                    (Owned::Pipeline(p), Some(d)) => d.destroy_pipeline(p, None),
+                    (Owned::DescriptorPool(p), Some(d)) => d.destroy_descriptor_pool(p, None),
+                    (Owned::Buffer(b), Some(d)) => d.destroy_buffer(b, None),
+                    (Owned::Memory { memory, mapped }, Some(d)) => {
+                        if mapped {
+                            d.unmap_memory(memory);
+                        }
+                        d.free_memory(memory, None);
+                    }
+                    (Owned::Fence(f), Some(d)) => d.destroy_fence(f, None),
+                    // Registered before the device existed: unreachable.
+                    (_, None) => {}
+                }
+            }
+        }
+        // SAFETY: as above; the device is destroyed after every object made
+        // from it, and the instance after the device.
+        unsafe {
+            if let Some(d) = self.device.take() {
+                pipeline_builder::note_released();
+                d.destroy_device(None);
+            }
+            if let Some(i) = self.instance.take() {
+                pipeline_builder::note_released();
+                i.destroy_instance(None);
+            }
+        }
+        // `self.entry` drops after the instance is gone.
+    }
+}
+
 impl GpuFrameProcessor {
     /// Stage 1: the loader, the instance, the chosen device, its queue and
     /// the command pool.
-    unsafe fn create_context() -> Result<VkContext, GpuError> {
+    unsafe fn create_context(g: &mut SetupGuard) -> Result<VkContext, GpuError> {
         // --- Entry ---
         let entry = ash::Entry::load()?;
 
@@ -272,7 +400,9 @@ impl GpuFrameProcessor {
             .api_version(vk::make_api_version(0, 1, 1, 0));
 
         let instance_ci = vk::InstanceCreateInfo::default().application_info(&app_info);
+        g.entry(entry.clone());
         let instance = entry.create_instance(&instance_ci, None)?;
+        g.instance(&instance);
 
         // --- Physical device ---
         let phys_devices = instance.enumerate_physical_devices()?;
@@ -364,6 +494,7 @@ impl GpuFrameProcessor {
             .enabled_extension_names(&ext_names_raw);
 
         let device = instance.create_device(physical_device, &device_ci, None)?;
+        g.device(&device);
         let queue = device.get_device_queue(queue_family_index, 0);
 
         // --- Command pool ---
@@ -371,6 +502,7 @@ impl GpuFrameProcessor {
             .queue_family_index(queue_family_index)
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
         let command_pool = device.create_command_pool(&pool_ci, None)?;
+        g.command_pool(command_pool);
 
         Ok(VkContext {
             entry,
@@ -384,18 +516,23 @@ impl GpuFrameProcessor {
     }
 
     /// Stage 2: every shader module and compute pipeline.
-    unsafe fn create_pipelines(device: ash::Device) -> Result<Pipelines, GpuError> {
+    unsafe fn create_pipelines(
+        device: ash::Device,
+        g: &mut SetupGuard,
+    ) -> Result<Pipelines, GpuError> {
         // --- SAD Shader module ---
         let sad_spv = include_bytes!("../shaders/tile_sad.spv");
         let sad_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(sad_spv.as_slice()))?;
         let shader_module_ci = vk::ShaderModuleCreateInfo::default().code(&sad_spv_words);
         let shader_module = device.create_shader_module(&shader_module_ci, None)?;
+        g.module(shader_module);
 
         // --- NV12 Shader module ---
         let nv12_spv = include_bytes!("../shaders/bgra_to_nv12.spv");
         let nv12_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(nv12_spv.as_slice()))?;
         let nv12_shader_ci = vk::ShaderModuleCreateInfo::default().code(&nv12_spv_words);
         let nv12_shader_module = device.create_shader_module(&nv12_shader_ci, None)?;
+        g.module(nv12_shader_module);
 
         // --- Analysis Shader module ---
         let analysis_spv = include_bytes!("../shaders/tile_analysis.spv");
@@ -403,6 +540,7 @@ impl GpuFrameProcessor {
             ash::util::read_spv(&mut std::io::Cursor::new(analysis_spv.as_slice()))?;
         let analysis_shader_ci = vk::ShaderModuleCreateInfo::default().code(&analysis_spv_words);
         let analysis_shader_module = device.create_shader_module(&analysis_shader_ci, None)?;
+        g.module(analysis_shader_module);
 
         // --- SAD compute pipeline ---
         // Bindings:
@@ -412,6 +550,7 @@ impl GpuFrameProcessor {
         // Push constants: 4 × u32 = 16 bytes (frame_width, frame_height, cols, threshold).
         let (descriptor_set_layout, pipeline_layout, pipeline) =
             pipeline_builder::build_compute_pipeline(&device, &SAD_BINDINGS, 16, shader_module)?;
+        g.pipeline(descriptor_set_layout, pipeline_layout, pipeline);
 
         // --- NV12 compute pipeline ---
         // Bindings:
@@ -425,6 +564,11 @@ impl GpuFrameProcessor {
                 20,
                 nv12_shader_module,
             )?;
+        g.pipeline(
+            nv12_descriptor_set_layout,
+            nv12_pipeline_layout,
+            nv12_pipeline,
+        );
 
         // --- Analysis compute pipeline ---
         // Bindings:
@@ -440,6 +584,12 @@ impl GpuFrameProcessor {
                 12,
                 analysis_shader_module,
             )?;
+        g.pipeline(
+            analysis_descriptor_set_layout,
+            analysis_pipeline_layout,
+            analysis_pipeline,
+        );
+        pipeline_builder::fail_point("setup.pipelines.mid")?;
 
         // --- PalRLE compact shader module ---
         let palrle_compact_spv = include_bytes!("../shaders/palrle_compact.spv");
@@ -449,6 +599,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&palrle_compact_spv_words);
         let palrle_compact_shader_module =
             device.create_shader_module(&palrle_compact_shader_ci, None)?;
+        g.module(palrle_compact_shader_module);
 
         // --- PalRLE compact compute pipeline ---
         // Bindings:
@@ -467,6 +618,11 @@ impl GpuFrameProcessor {
             12,
             palrle_compact_shader_module,
         )?;
+        g.pipeline(
+            palrle_compact_descriptor_set_layout,
+            palrle_compact_pipeline_layout,
+            palrle_compact_pipeline,
+        );
 
         // --- Cdf53 compact shader module (Stage 4a) ---
         let cdf53_compact_spv = include_bytes!("../shaders/cdf53_compact.spv");
@@ -476,6 +632,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&cdf53_compact_spv_words);
         let cdf53_compact_shader_module =
             device.create_shader_module(&cdf53_compact_shader_ci, None)?;
+        g.module(cdf53_compact_shader_module);
 
         // --- Cdf53 compact compute pipeline ---
         // Bindings:
@@ -495,6 +652,11 @@ impl GpuFrameProcessor {
             16,
             cdf53_compact_shader_module,
         )?;
+        g.pipeline(
+            cdf53_compact_descriptor_set_layout,
+            cdf53_compact_pipeline_layout,
+            cdf53_compact_pipeline,
+        );
 
         // --- PalRLE indirect-args shader module ---
         let palrle_indirect_args_spv = include_bytes!("../shaders/palrle_indirect_args.spv");
@@ -505,6 +667,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&palrle_indirect_args_spv_words);
         let palrle_indirect_args_shader_module =
             device.create_shader_module(&palrle_indirect_args_shader_ci, None)?;
+        g.module(palrle_indirect_args_shader_module);
 
         // --- PalRLE indirect-args compute pipeline (no push constants) ---
         // Bindings:
@@ -520,6 +683,11 @@ impl GpuFrameProcessor {
             0,
             palrle_indirect_args_shader_module,
         )?;
+        g.pipeline(
+            palrle_indirect_args_descriptor_set_layout,
+            palrle_indirect_args_pipeline_layout,
+            palrle_indirect_args_pipeline,
+        );
 
         // --- pal_rle_index shader module (Stage 3) ---
         let pal_rle_index_spv = include_bytes!("../shaders/pal_rle_index.spv");
@@ -529,6 +697,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&pal_rle_index_spv_words);
         let pal_rle_index_shader_module =
             device.create_shader_module(&pal_rle_index_shader_ci, None)?;
+        g.module(pal_rle_index_shader_module);
 
         // --- pal_rle_index compute pipeline ---
         // Bindings:
@@ -549,6 +718,11 @@ impl GpuFrameProcessor {
             4,
             pal_rle_index_shader_module,
         )?;
+        g.pipeline(
+            pal_rle_index_descriptor_set_layout,
+            pal_rle_index_pipeline_layout,
+            pal_rle_index_pipeline,
+        );
 
         // --- Cdf53 forward (Stage 4c): all three levels, one dispatch ---
         // `cdf53_encode.comp` built with CDF53_FORWARD_ONLY=1 (`just shaders-cdf53`).
@@ -559,6 +733,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&cdf53_forward_spv_words);
         let cdf53_forward_shader_module =
             device.create_shader_module(&cdf53_forward_shader_ci, None)?;
+        g.module(cdf53_forward_shader_module);
 
         // Bindings:
         //   0: STORAGE_IMAGE  (current_frame, read-only)
@@ -575,6 +750,11 @@ impl GpuFrameProcessor {
             8,
             cdf53_forward_shader_module,
         )?;
+        g.pipeline(
+            cdf53_forward_descriptor_set_layout,
+            cdf53_forward_pipeline_layout,
+            cdf53_forward_pipeline,
+        );
 
         // --- Cdf53 indirect-args shader module (Stage 4b) ---
         let cdf53_indirect_args_spv = include_bytes!("../shaders/cdf53_indirect_args.spv");
@@ -585,6 +765,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&cdf53_indirect_args_spv_words);
         let cdf53_indirect_args_shader_module =
             device.create_shader_module(&cdf53_indirect_args_shader_ci, None)?;
+        g.module(cdf53_indirect_args_shader_module);
 
         // --- Cdf53 indirect-args compute pipeline (no push constants) ---
         // Bindings:
@@ -600,6 +781,11 @@ impl GpuFrameProcessor {
             0,
             cdf53_indirect_args_shader_module,
         )?;
+        g.pipeline(
+            cdf53_indirect_args_descriptor_set_layout,
+            cdf53_indirect_args_pipeline_layout,
+            cdf53_indirect_args_pipeline,
+        );
 
         // --- palette_fold shader module ---
         let palette_fold_spv = include_bytes!("../shaders/palette_fold.spv");
@@ -609,6 +795,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&palette_fold_spv_words);
         let palette_fold_shader_module =
             device.create_shader_module(&palette_fold_shader_ci, None)?;
+        g.module(palette_fold_shader_module);
 
         // --- palette_fold compute pipeline (no push constants) ---
         // Bindings:
@@ -628,6 +815,11 @@ impl GpuFrameProcessor {
             0,
             palette_fold_shader_module,
         )?;
+        g.pipeline(
+            palette_fold_descriptor_set_layout,
+            palette_fold_pipeline_layout,
+            palette_fold_pipeline,
+        );
 
         // --- palette_subset_fold_init shader module ---
         let palette_subset_fold_init_spv =
@@ -639,6 +831,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_init_spv_words);
         let palette_subset_fold_init_shader_module =
             device.create_shader_module(&palette_subset_fold_init_shader_ci, None)?;
+        g.module(palette_subset_fold_init_shader_module);
 
         // --- palette_subset_fold_init compute pipeline (no push constants) ---
         // Bindings:
@@ -653,6 +846,11 @@ impl GpuFrameProcessor {
             0,
             palette_subset_fold_init_shader_module,
         )?;
+        g.pipeline(
+            palette_subset_fold_init_descriptor_set_layout,
+            palette_subset_fold_init_pipeline_layout,
+            palette_subset_fold_init_pipeline,
+        );
 
         // --- palette_subset_fold shader module ---
         let palette_subset_fold_spv = include_bytes!("../shaders/palette_subset_fold.spv");
@@ -663,6 +861,7 @@ impl GpuFrameProcessor {
             vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_spv_words);
         let palette_subset_fold_shader_module =
             device.create_shader_module(&palette_subset_fold_shader_ci, None)?;
+        g.module(palette_subset_fold_shader_module);
 
         // --- palette_subset_fold compute pipeline (no push constants) ---
         // Bindings:
@@ -678,6 +877,11 @@ impl GpuFrameProcessor {
             0,
             palette_subset_fold_shader_module,
         )?;
+        g.pipeline(
+            palette_subset_fold_descriptor_set_layout,
+            palette_subset_fold_pipeline_layout,
+            palette_subset_fold_pipeline,
+        );
 
         Ok(Pipelines {
             shader_module,
@@ -732,7 +936,10 @@ impl GpuFrameProcessor {
     }
 
     /// Stage 3: the descriptor pool, sized from the stage binding tables.
-    unsafe fn create_descriptor_pool(device: ash::Device) -> Result<vk::DescriptorPool, GpuError> {
+    unsafe fn create_descriptor_pool(
+        device: ash::Device,
+        g: &mut SetupGuard,
+    ) -> Result<vk::DescriptorPool, GpuError> {
         // --- Descriptor pool ---
         // Sized from the per-stage binding tables (STAGE_POOL_USES): the same
         // specs that build each stage's layout. See POOL_*_HEADROOM for the
@@ -752,12 +959,14 @@ impl GpuFrameProcessor {
             .max_sets(POOL_MAX_SETS)
             .pool_sizes(&pool_sizes);
         let descriptor_pool = device.create_descriptor_pool(&dp_ci, None)?;
+        g.descriptor_pool(descriptor_pool);
 
         Ok(descriptor_pool)
     }
 
     /// Stage 4: every host buffer, sized from `max_tiles`.
     unsafe fn create_buffers(
+        g: &mut SetupGuard,
         device: ash::Device,
         instance: ash::Instance,
         physical_device: vk::PhysicalDevice,
@@ -773,6 +982,7 @@ impl GpuFrameProcessor {
             SAD_BUFFER_USAGE,
             "SAD buffer",
         )?;
+        g.buffer(sad_buffer, sad_memory, true);
 
         // --- Analysis output buffer ---
         // Every output buffer below is sized from `caps`, which `outputs` also
@@ -788,6 +998,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "analysis buffer",
             )?;
+        g.buffer(analysis_buffer, analysis_memory, true);
 
         // --- PalRLE compact list buffer ---
         // One u32 per tile slot. HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER.
@@ -800,6 +1011,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "palrle compact list buffer",
             )?;
+        g.buffer(palrle_compact_list_buffer, palrle_compact_list_memory, true);
 
         // --- PalRLE compact count buffer ---
         // 4 bytes (one u32). HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
@@ -812,6 +1024,11 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "palrle compact count buffer",
             )?;
+        g.buffer(
+            palrle_compact_count_buffer,
+            palrle_compact_count_memory,
+            true,
+        );
 
         // --- Cdf53 compact list buffer (Stage 4a) ---
         // One u32 per tile slot. HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER.
@@ -824,6 +1041,8 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "cdf53 compact list buffer",
             )?;
+        g.buffer(cdf53_compact_list_buffer, cdf53_compact_list_memory, true);
+        pipeline_builder::fail_point("setup.buffers.mid")?;
 
         // --- Cdf53 compact count buffer (Stage 4a) ---
         // 4 bytes (one u32). HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
@@ -836,6 +1055,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "cdf53 compact count buffer",
             )?;
+        g.buffer(cdf53_compact_count_buffer, cdf53_compact_count_memory, true);
 
         // --- PalRLE indirect args buffer ---
         // 12 bytes (3 u32s: group_count_x/y/z). Written by shader, read as
@@ -853,6 +1073,11 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER,
                 "palrle indirect args buffer",
             )?;
+        g.buffer(
+            palrle_indirect_args_buffer,
+            palrle_indirect_args_memory,
+            true,
+        );
         // Initialize to (0, 1, 1) so a stale dispatch is a safe no-op.
         init_ptr.write(0);
         init_ptr.add(1).write(1);
@@ -874,6 +1099,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER,
                 "cdf53 dispatch args buffer",
             )?;
+        g.buffer(cdf53_dispatch_args_buffer, cdf53_dispatch_args_memory, true);
         // Initialize to (0, 1, 1) so a stale dispatch is a safe no-op.
         cdf53_init_ptr.write(0);
         cdf53_init_ptr.add(1).write(1);
@@ -894,6 +1120,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "frame_palette_set buffer",
             )?;
+        g.buffer(frame_palette_set_buffer, frame_palette_set_memory, true);
 
         // --- frame_palette_count buffer ---
         // 4 bytes. HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST (for cmd_fill_buffer zero between frames).
@@ -906,6 +1133,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "frame_palette_count buffer",
             )?;
+        g.buffer(frame_palette_count_buffer, frame_palette_count_memory, true);
 
         // --- hash_table buffer ---
         // 256 slots × 4 bytes = 1024 bytes. HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST.
@@ -917,6 +1145,7 @@ impl GpuFrameProcessor {
             vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
             "hash_table buffer",
         )?;
+        g.buffer(hash_table_buffer, hash_table_memory, false);
 
         // --- per_tile_frame_palette_id buffer ---
         // (max_tiles + 3) / 4 * 4 bytes (round up to u32 alignment).
@@ -933,6 +1162,11 @@ impl GpuFrameProcessor {
             vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
             "per_tile_frame_palette_id buffer",
         )?;
+        g.buffer(
+            per_tile_frame_palette_id_buffer,
+            per_tile_frame_palette_id_memory,
+            true,
+        );
 
         // --- folded_into buffer ---
         // folded_into_buffer: each frame is reset by palette_subset_fold_init.comp
@@ -949,6 +1183,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "folded_into buffer",
             )?;
+        g.buffer(folded_into_buffer, folded_into_memory, true);
 
         // --- index_buffer (Stage 3 output) ---
         // max_tiles * 512 bytes: each tile has 128 u32 entries of packed 4-bit indices.
@@ -962,6 +1197,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "index buffer",
             )?;
+        g.buffer(index_buffer, index_buffer_memory, true);
 
         // --- Cdf53 coefficient buffer (Stage 4c) ---
         // max_tiles * 3 channels * 1024 i32 = max_tiles * 12 KiB.
@@ -979,6 +1215,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "cdf53 coefficients buffer",
             )?;
+        g.buffer(cdf53_coefficients_buffer, cdf53_coefficients_memory, true);
         let cdf53_coefficients_ptr = cdf53_coefficients_ptr_mut as *const i32;
 
         // --- M3.3c escalation list buffer ---
@@ -994,6 +1231,11 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "cdf53 escalation list buffer",
             )?;
+        g.buffer(
+            cdf53_escalation_list_buffer,
+            cdf53_escalation_list_memory,
+            true,
+        );
 
         // --- M3.3c escalation coefficients buffer ---
         // K * CDF53_TOTAL_COEFFS * size_of::<i32>() = 512 * 3072 * 4 = 6 MiB.
@@ -1012,6 +1254,11 @@ impl GpuFrameProcessor {
             vk::BufferUsageFlags::STORAGE_BUFFER,
             "cdf53 escalation coefficients buffer",
         )?;
+        g.buffer(
+            cdf53_escalation_coefficients_buffer,
+            cdf53_escalation_coefficients_memory,
+            true,
+        );
         let cdf53_escalation_coefficients_ptr = cdf53_escalation_coefficients_ptr_mut as *const i32;
 
         // --- CDF 5/3 fallback buffers (see `forward_cdf53_tiles`): same sizes
@@ -1023,6 +1270,7 @@ impl GpuFrameProcessor {
             vk::BufferUsageFlags::STORAGE_BUFFER,
             "cdf53 fallback list buffer",
         )?;
+        g.buffer(fb_list_buffer, fb_list_memory, true);
         let (fb_coeff_buffer, fb_coeff_memory, fb_coeff_ptr) =
             alloc_host_readback_buffer_mapped::<i32>(
                 &device,
@@ -1031,6 +1279,7 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "cdf53 fallback coefficients buffer",
             )?;
+        g.buffer(fb_coeff_buffer, fb_coeff_memory, true);
 
         Ok(Buffers {
             sad_buffer,
@@ -1092,6 +1341,9 @@ impl GpuFrameProcessor {
     }
 
     pub(super) unsafe fn new_inner(max_tiles: u32) -> Result<Self, GpuError> {
+        // Every Vulkan object made below is registered here the moment it
+        // exists, so a `?` anywhere releases them all, newest first.
+        let mut g = SetupGuard::default();
         let VkContext {
             entry,
             instance,
@@ -1100,7 +1352,8 @@ impl GpuFrameProcessor {
             device,
             queue,
             command_pool,
-        } = Self::create_context()?;
+        } = Self::create_context(&mut g)?;
+        pipeline_builder::fail_point("setup.pipelines")?;
         let Pipelines {
             shader_module,
             nv12_shader_module,
@@ -1150,8 +1403,10 @@ impl GpuFrameProcessor {
             palette_subset_fold_descriptor_set_layout,
             palette_subset_fold_pipeline_layout,
             palette_subset_fold_pipeline,
-        } = Self::create_pipelines(device.clone())?;
-        let descriptor_pool = Self::create_descriptor_pool(device.clone())?;
+        } = Self::create_pipelines(device.clone(), &mut g)?;
+        pipeline_builder::fail_point("setup.pool")?;
+        let descriptor_pool = Self::create_descriptor_pool(device.clone(), &mut g)?;
+        pipeline_builder::fail_point("setup.buffers")?;
         let Buffers {
             sad_buffer,
             sad_memory,
@@ -1208,7 +1463,14 @@ impl GpuFrameProcessor {
             fb_coeff_buffer,
             fb_coeff_memory,
             fb_coeff_ptr,
-        } = Self::create_buffers(device.clone(), instance.clone(), physical_device, max_tiles)?;
+        } = Self::create_buffers(
+            &mut g,
+            device.clone(),
+            instance.clone(),
+            physical_device,
+            max_tiles,
+        )?;
+        pipeline_builder::fail_point("setup.frame_sync")?;
 
         // Persistent per-frame command buffer + fence (see begin_frame_cmd).
         let frame_cmd = device.allocate_command_buffers(
@@ -1218,8 +1480,10 @@ impl GpuFrameProcessor {
                 .command_buffer_count(1),
         )?[0];
         let frame_fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
+        g.fence(frame_fence);
+        pipeline_builder::fail_point("setup.done")?;
 
-        Ok(Self {
+        let this = Self {
             id: NEXT_PROCESSOR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             generation: 0,
             caps,
@@ -1405,7 +1669,10 @@ impl GpuFrameProcessor {
             force_all_dirty_remaining: 0,
             last_ingest: None,
             staged_escalation_count: 0,
-        })
+        };
+        // Ownership of every object above has moved into `this`.
+        g.disarm();
+        Ok(this)
     }
 }
 
