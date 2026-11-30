@@ -22,6 +22,8 @@
 
 use ash::vk;
 
+use crate::capture::gpu_pipeline::GpuError;
+
 // ---------------------------------------------------------------------------
 // Error-path cleanup
 // ---------------------------------------------------------------------------
@@ -79,11 +81,11 @@ pub(super) fn inject_failure(name: &'static str) {
 /// created, to exercise the cleanup of everything made so far. Compiles to
 /// `Ok(())` outside test builds.
 #[inline]
-pub(super) fn fail_point(name: &'static str) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn fail_point(name: &'static str) -> Result<(), GpuError> {
     #[cfg(test)]
     if FAIL_AT.with(|c| c.get()) == Some(name) {
         FAIL_AT.with(|c| c.set(None));
-        return Err(format!("injected failure at {name}").into());
+        return Err(GpuError::Injected(name));
     }
     let _ = name;
     Ok(())
@@ -199,7 +201,7 @@ pub unsafe fn alloc_host_buffer(
     size: vk::DeviceSize,
     usage: vk::BufferUsageFlags,
     label: &str,
-) -> Result<(vk::Buffer, vk::DeviceMemory), Box<dyn std::error::Error>> {
+) -> Result<(vk::Buffer, vk::DeviceMemory), GpuError> {
     alloc_host_buffer_inner(device, mem_props, size, usage, label, false)
 }
 
@@ -216,7 +218,7 @@ unsafe fn alloc_host_buffer_inner(
     usage: vk::BufferUsageFlags,
     label: &str,
     prefer_cached: bool,
-) -> Result<(vk::Buffer, vk::DeviceMemory), Box<dyn std::error::Error>> {
+) -> Result<(vk::Buffer, vk::DeviceMemory), GpuError> {
     let buf_ci = vk::BufferCreateInfo::default()
         .size(size)
         .usage(usage)
@@ -225,7 +227,9 @@ unsafe fn alloc_host_buffer_inner(
     let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
     let reqs = device.get_buffer_memory_requirements(buffer);
     let mem_type = choose_host_memory_type(mem_props, reqs.memory_type_bits, prefer_cached)
-        .ok_or_else(|| format!("no host-visible memory type for {label}"))?;
+        .ok_or_else(|| GpuError::NoMemoryType {
+            label: label.to_string(),
+        })?;
     let alloc_ci = vk::MemoryAllocateInfo::default()
         .allocation_size(reqs.size)
         .memory_type_index(mem_type);
@@ -257,7 +261,7 @@ pub unsafe fn alloc_host_buffer_mapped<T>(
     size: vk::DeviceSize,
     usage: vk::BufferUsageFlags,
     label: &str,
-) -> Result<(vk::Buffer, vk::DeviceMemory, *mut T), Box<dyn std::error::Error>> {
+) -> Result<(vk::Buffer, vk::DeviceMemory, *mut T), GpuError> {
     let (buffer, memory) = alloc_host_buffer(device, mem_props, size, usage, label)?;
     let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
     let memory_guard = Defer::new(|| device.free_memory(memory, None));
@@ -280,7 +284,7 @@ pub unsafe fn alloc_host_readback_buffer_mapped<T>(
     size: vk::DeviceSize,
     usage: vk::BufferUsageFlags,
     label: &str,
-) -> Result<(vk::Buffer, vk::DeviceMemory, *mut T), Box<dyn std::error::Error>> {
+) -> Result<(vk::Buffer, vk::DeviceMemory, *mut T), GpuError> {
     let (buffer, memory) = alloc_host_buffer_inner(device, mem_props, size, usage, label, true)?;
     let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
     let memory_guard = Defer::new(|| device.free_memory(memory, None));

@@ -135,7 +135,7 @@ const POOL_STORAGE_BUFFERS: u32 = POOL_NEED.1;
 const POOL_MAX_SETS: u32 = POOL_NEED.2 + POOL_SET_HEADROOM;
 
 impl GpuFrameProcessor {
-    pub(super) unsafe fn new_inner(max_tiles: u32) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(super) unsafe fn new_inner(max_tiles: u32) -> Result<Self, GpuError> {
         // --- Entry ---
         let entry = ash::Entry::load()?;
 
@@ -152,7 +152,9 @@ impl GpuFrameProcessor {
         // --- Physical device ---
         let phys_devices = instance.enumerate_physical_devices()?;
         if phys_devices.is_empty() {
-            return Err("no Vulkan physical devices found".into());
+            return Err(GpuError::NoDevice(
+                "no Vulkan physical devices found".into(),
+            ));
         }
 
         let required_device_exts: [&CStr; 2] = [
@@ -194,11 +196,11 @@ impl GpuFrameProcessor {
             .optimal_tiling_features
             .contains(vk::FormatFeatureFlags::STORAGE_IMAGE)
         {
-            return Err(
+            return Err(GpuError::NoDevice(
                 "Vulkan device lacks STORAGE_IMAGE support for B8G8R8A8_UNORM \
                         (needed by the tile_sad reference commit)"
                     .into(),
-            );
+            ));
         }
         tracing::info!(
             device = %candidates[chosen_idx].name,
@@ -220,7 +222,8 @@ impl GpuFrameProcessor {
                     .iter()
                     .position(|qf| qf.queue_flags.contains(vk::QueueFlags::COMPUTE))
             })
-            .ok_or("no compute-capable queue family")? as u32;
+            .ok_or_else(|| GpuError::NoDevice("no compute-capable queue family".into()))?
+            as u32;
 
         // --- Logical device ---
         let queue_priorities = [1.0_f32];
@@ -1060,7 +1063,7 @@ pub(super) struct DeviceCandidate {
 /// refused even if it advertises the extensions: the server has no software
 /// path by decision, and a CPU Vulkan device would be one at runtime, silently.
 /// The error names what was found, so a host with only llvmpipe says so.
-pub(super) fn choose_device(candidates: &[DeviceCandidate]) -> Result<usize, String> {
+pub(super) fn choose_device(candidates: &[DeviceCandidate]) -> Result<usize, GpuError> {
     if let Some(i) = candidates
         .iter()
         .position(|c| c.has_dmabuf_import && c.device_type != vk::PhysicalDeviceType::CPU)
@@ -1087,16 +1090,16 @@ pub(super) fn choose_device(candidates: &[DeviceCandidate]) -> Result<usize, Str
         .map(|c| c.name.as_str())
         .collect();
     if !software.is_empty() {
-        return Err(format!(
+        return Err(GpuError::NoDevice(format!(
             "only a software Vulkan device was found ({}); a real GPU is required",
             software.join(", ")
-        ));
+        )));
     }
     let found: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
-    Err(format!(
+    Err(GpuError::NoDevice(format!(
         "no Vulkan device supports DMA-BUF import (found: {})",
         found.join(", ")
-    ))
+    )))
 }
 
 #[cfg(test)]
@@ -1115,7 +1118,7 @@ mod choose_device_tests {
 
     #[test]
     fn a_real_gpu_with_dmabuf_import_is_chosen() {
-        assert_eq!(choose_device(&[dev("RX 480", GPU, true)]), Ok(0));
+        assert_eq!(choose_device(&[dev("RX 480", GPU, true)]).ok(), Some(0));
     }
 
     /// The case that mattered: llvmpipe advertises the DMA-BUF extensions, so
@@ -1125,6 +1128,8 @@ mod choose_device_tests {
     fn llvmpipe_is_refused_even_though_it_has_the_extensions() {
         let err = choose_device(&[dev("llvmpipe (LLVM 20.1.2, 256 bits)", CPU, true)])
             .expect_err("a CPU device must not be chosen");
+        assert!(matches!(err, GpuError::NoDevice(_)), "{err:?}");
+        let err = err.to_string();
         assert!(err.contains("software"), "{err}");
         assert!(
             err.contains("llvmpipe"),
@@ -1138,12 +1143,12 @@ mod choose_device_tests {
     #[test]
     fn llvmpipe_is_accepted_only_as_a_last_resort() {
         assert_eq!(
-            choose_device(&[dev("llvmpipe (LLVM 20.1.2, 256 bits)", CPU, true)]),
-            Ok(0)
+            choose_device(&[dev("llvmpipe (LLVM 20.1.2, 256 bits)", CPU, true)]).ok(),
+            Some(0)
         );
         assert_eq!(
-            choose_device(&[dev("llvmpipe", CPU, true), dev("RX 480", GPU, true)]),
-            Ok(1)
+            choose_device(&[dev("llvmpipe", CPU, true), dev("RX 480", GPU, true)]).ok(),
+            Some(1)
         );
         // Still needs the DMA-BUF extensions.
         assert!(choose_device(&[dev("llvmpipe", CPU, false)]).is_err());
@@ -1152,12 +1157,14 @@ mod choose_device_tests {
     #[test]
     fn a_real_gpu_is_preferred_over_an_earlier_software_device() {
         let c = [dev("llvmpipe", CPU, true), dev("RX 480", GPU, true)];
-        assert_eq!(choose_device(&c), Ok(1));
+        assert_eq!(choose_device(&c).ok(), Some(1));
     }
 
     #[test]
     fn a_gpu_without_dmabuf_import_is_not_chosen() {
         let err = choose_device(&[dev("old gpu", GPU, false)]).expect_err("no import");
+        assert!(matches!(err, GpuError::NoDevice(_)), "{err:?}");
+        let err = err.to_string();
         assert!(err.contains("DMA-BUF"), "{err}");
         assert!(err.contains("old gpu"), "{err}");
     }

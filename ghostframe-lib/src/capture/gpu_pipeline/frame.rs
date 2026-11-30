@@ -123,9 +123,7 @@ impl GpuFrameProcessor {
     /// that is signalled (normal case) or unsignalled (previous frame failed
     /// before/at submit) is legal as long as it is not attached to a pending
     /// submission, which the wait above rules out.
-    pub(super) unsafe fn begin_frame_cmd(
-        &self,
-    ) -> Result<vk::CommandBuffer, Box<dyn std::error::Error>> {
+    pub(super) unsafe fn begin_frame_cmd(&self) -> Result<vk::CommandBuffer, GpuError> {
         if self.frame_fence_pending.get() {
             self.device
                 .wait_for_fences(&[self.frame_fence], true, u64::MAX)?;
@@ -142,7 +140,7 @@ impl GpuFrameProcessor {
     pub(super) unsafe fn submit_frame_cmd_and_wait(
         &self,
         cmd: vk::CommandBuffer,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), GpuError> {
         let cmds = [cmd];
         let submit_info = vk::SubmitInfo::default().command_buffers(&cmds);
         self.device
@@ -162,11 +160,7 @@ impl GpuFrameProcessor {
 
 impl GpuFrameProcessor {
     /// Allocate (or re-allocate) the HOST_VISIBLE NV12 output buffer.
-    unsafe fn ensure_nv12_buffer(
-        &mut self,
-        width: u32,
-        height: u32,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    unsafe fn ensure_nv12_buffer(&mut self, width: u32, height: u32) -> Result<(), GpuError> {
         // Check if already correctly sized.
         if let Some(ref b) = self.nv12_buffer {
             if b.width == width && b.height == height {
@@ -245,29 +239,22 @@ pub(super) fn merge_runs(runs: &[RowRun], max: usize) -> Vec<RowRun> {
     out
 }
 
-fn check_pixels(
-    pixels: &[u8],
-    width: u32,
-    height: u32,
-    stride: u32,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn check_pixels(pixels: &[u8], width: u32, height: u32, stride: u32) -> Result<(), GpuError> {
     // A stride below one row of pixels would leave the tail of every GPU
     // row uninitialised and the frame would be garbage, not an error.
     if (stride as u64) < (width as u64) * 4 {
-        return Err(format!(
+        return Err(GpuError::Geometry(format!(
             "import_pixels: stride {stride} < width*4 = {}",
             (width as u64) * 4
-        )
-        .into());
+        )));
     }
     let required = (stride as usize) * (height as usize);
     if pixels.len() < required {
-        return Err(format!(
+        return Err(GpuError::Geometry(format!(
             "import_pixels: pixels.len()={} < stride*height={}",
             pixels.len(),
             required
-        )
-        .into());
+        )));
     }
     Ok(())
 }
@@ -332,7 +319,7 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
         stride: u32,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
         self.begin_frame();
@@ -352,12 +339,10 @@ impl GpuFrameProcessor {
         let geom = FrameGeometry::from_dims(width, height);
 
         if geom.tile_count() > self.max_tiles {
-            return Err(format!(
-                "tile_count {} exceeds max_tiles {}",
-                geom.tile_count(),
-                self.max_tiles
-            )
-            .into());
+            return Err(GpuError::TooManyTiles {
+                count: geom.tile_count(),
+                max: self.max_tiles,
+            });
         }
 
         // Drop prev_image if resolution changed
@@ -422,7 +407,7 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
         stride: u32,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         self.process_frame_inner_from_pixels_damaged(
             pixels,
             width,
@@ -445,7 +430,7 @@ impl GpuFrameProcessor {
         height: u32,
         stride: u32,
         damage: &FrameDamage,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
         self.begin_frame();
@@ -456,7 +441,9 @@ impl GpuFrameProcessor {
         // count, NV12 buffer, upload image). The baseline flag is already
         // cleared above, so a rejected frame costs one whole-frame compare.
         if width == 0 || height == 0 {
-            return Err(format!("from-pixels frame has a zero dimension: {width}x{height}").into());
+            return Err(GpuError::Geometry(format!(
+                "from-pixels frame has a zero dimension: {width}x{height}"
+            )));
         }
         // The row copies below read `stride * height` bytes unchecked.
         check_pixels(pixels, width, height, stride)?;
@@ -467,12 +454,10 @@ impl GpuFrameProcessor {
         let geom = FrameGeometry::from_dims(width, height);
 
         if geom.tile_count() > self.max_tiles {
-            return Err(format!(
-                "tile_count {} exceeds max_tiles {}",
-                geom.tile_count(),
-                self.max_tiles
-            )
-            .into());
+            return Err(GpuError::TooManyTiles {
+                count: geom.tile_count(),
+                max: self.max_tiles,
+            });
         }
 
         if width != self.last_width || height != self.last_height {
@@ -567,7 +552,7 @@ impl GpuFrameProcessor {
     /// stages read the persistent image and the persistent NV12 and analysis
     /// buffers exactly as they do after a full compare of an identical frame.
     ///
-    /// Refused ([`UnchangedRefused`], nothing else touched) when the upload
+    /// Refused ([`GpuError::UnchangedRefused`], nothing else touched) when the upload
     /// image cannot stand in for the screen: the last from-pixels frame did
     /// not leave it consistent, or it has another size (the baseline flag is
     /// cleared, so the next pixels frame goes through whole). Also refused
@@ -579,7 +564,7 @@ impl GpuFrameProcessor {
         &mut self,
         width: u32,
         height: u32,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
         self.begin_frame();
@@ -589,17 +574,17 @@ impl GpuFrameProcessor {
             || width != self.last_width
             || height != self.last_height
         {
-            return Err(Box::new(UnchangedRefused(format!(
+            return Err(GpuError::UnchangedRefused(format!(
                 "unchanged tick for {width}x{height} but the upload image is not a consistent {}x{} screen",
                 self.last_width, self.last_height
-            ))));
+            )));
         }
         if self.prev_image.is_none() {
             // The upload image is still the screen: keep trusting it.
             self.damage_baseline = true;
-            return Err(Box::new(UnchangedRefused(
+            return Err(GpuError::UnchangedRefused(
                 "unchanged tick with no SAD reference (reset cushion)".into(),
-            )));
+            ));
         }
         let escalation_count_this_frame = self.staged_escalation_count;
         self.staged_escalation_count = 0;
@@ -642,11 +627,7 @@ impl GpuFrameProcessor {
     }
 
     /// Allocate and map the persistent upload image for `width` x `height`.
-    unsafe fn create_upload(
-        &self,
-        width: u32,
-        height: u32,
-    ) -> Result<UploadImage, Box<dyn std::error::Error>> {
+    unsafe fn create_upload(&self, width: u32, height: u32) -> Result<UploadImage, GpuError> {
         let (frame, offset, row_pitch) = self.create_linear_image(width, height)?;
         let frame_guard = Defer::new(|| self.free_linear_image(&frame));
         let map =
@@ -681,7 +662,7 @@ impl GpuFrameProcessor {
         geom: FrameGeometry,
         escalation_count: u32,
         runs: Option<&[RowRun]>,
-    ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+    ) -> Result<FrameAnalysis, GpuError> {
         let FrameGeometry {
             width,
             height,
@@ -1057,7 +1038,7 @@ impl GpuFrameProcessor {
         geom: FrameGeometry,
         nv12: Nv12OutputLayout,
         escalation_count: u32,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), GpuError> {
         let FrameGeometry {
             width,
             height,
@@ -1251,7 +1232,7 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
         stride: u32,
-    ) -> Result<PrevFrame, Box<dyn std::error::Error>> {
+    ) -> Result<PrevFrame, GpuError> {
         use std::os::fd::{AsRawFd, IntoRawFd};
         let raw_fd = fd.as_raw_fd();
 
@@ -1259,23 +1240,24 @@ impl GpuFrameProcessor {
         if !stride.is_multiple_of(4) {
             // bufferRowLength is in texels; a stride that is not a whole
             // number of texels cannot be expressed to the copy.
-            return Err(format!("dma-buf import: stride {stride} is not a multiple of 4").into());
+            return Err(GpuError::Import(format!(
+                "dma-buf import: stride {stride} is not a multiple of 4"
+            )));
         }
 
         let fd_size = libc::lseek(raw_fd, 0, libc::SEEK_END);
         if fd_size < 0 {
-            return Err(format!(
+            return Err(GpuError::Import(format!(
                 "dma-buf import: cannot size fd: {}",
                 io::Error::last_os_error()
-            )
-            .into());
+            )));
         }
         // Leave the offset where a dma-buf mmap/read expects it.
         libc::lseek(raw_fd, 0, libc::SEEK_SET);
         if need > fd_size as u64 {
-            return Err(
-                format!("dma-buf import: frame needs {need} bytes, fd has {fd_size}").into(),
-            );
+            return Err(GpuError::Import(format!(
+                "dma-buf import: frame needs {need} bytes, fd has {fd_size}"
+            )));
         }
 
         // --- Does the driver import dma-buf memory as a buffer at all? ---
@@ -1293,7 +1275,9 @@ impl GpuFrameProcessor {
             .external_memory_properties
             .external_memory_features;
         if !feats.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {
-            return Err("dma-buf import: driver does not import dma-buf as a buffer".into());
+            return Err(GpuError::Import(
+                "dma-buf import: driver does not import dma-buf as a buffer".into(),
+            ));
         }
         let dedicated_only = feats.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY);
 
@@ -1305,7 +1289,11 @@ impl GpuFrameProcessor {
             raw_fd,
             &mut fd_props,
         )
-        .map_err(|e| format!("dma-buf import: vkGetMemoryFdProperties: {e:?} (not a dma-buf?)"))?;
+        .map_err(|e| {
+            GpuError::Import(format!(
+                "dma-buf import: vkGetMemoryFdProperties: {e:?} (not a dma-buf?)"
+            ))
+        })?;
 
         // Owns the fd until Vulkan accepts it; owns each object until the
         // PrevFrame is built. Drop order is reverse of creation.
@@ -1351,22 +1339,20 @@ impl GpuFrameProcessor {
         p.buffer = self.device.create_buffer(&buf_ci, None)?;
         let buf_reqs = self.device.get_buffer_memory_requirements(p.buffer);
         if buf_reqs.size > fd_size as u64 {
-            return Err(format!(
+            return Err(GpuError::Import(format!(
                 "dma-buf import: driver needs {} bytes for the buffer, fd has {fd_size}",
                 buf_reqs.size
-            )
-            .into());
+            )));
         }
         // The memory type comes from the fd, intersected with what the buffer
         // can live in. No DEVICE_LOCAL preference: an import is whatever the
         // exporter's memory is.
         let usable = fd_props.memory_type_bits & buf_reqs.memory_type_bits;
         if usable == 0 {
-            return Err(format!(
+            return Err(GpuError::Import(format!(
                 "dma-buf import: no common memory type (fd {:#x}, buffer {:#x})",
                 fd_props.memory_type_bits, buf_reqs.memory_type_bits
-            )
-            .into());
+            )));
         }
         let buf_mem_type = usable.trailing_zeros();
 
@@ -1425,7 +1411,9 @@ impl GpuFrameProcessor {
                 vk::MemoryPropertyFlags::empty(),
             )
         })
-        .ok_or("no memory type for the dma-buf ingest image")?;
+        .ok_or(GpuError::NoMemory(
+            "no memory type for the dma-buf ingest image",
+        ))?;
         let img_alloc = vk::MemoryAllocateInfo::default()
             .allocation_size(img_reqs.size)
             .memory_type_index(img_mem_type);
@@ -1584,7 +1572,7 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
         stride: u32,
-    ) -> Result<PrevFrame, Box<dyn std::error::Error>> {
+    ) -> Result<PrevFrame, GpuError> {
         check_pixels(pixels, width, height, stride)?;
         let (frame, gpu_offset, gpu_row_pitch) = self.create_linear_image(width, height)?;
         // Every `?` below releases what exists so far (disarmed on success).
@@ -1623,7 +1611,7 @@ impl GpuFrameProcessor {
         &self,
         width: u32,
         height: u32,
-    ) -> Result<(PrevFrame, usize, usize), Box<dyn std::error::Error>> {
+    ) -> Result<(PrevFrame, usize, usize), GpuError> {
         // Create LINEAR STORAGE image first so we can query its real row pitch.
         let image_ci = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -1654,7 +1642,9 @@ impl GpuFrameProcessor {
             mem_reqs.memory_type_bits,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )
-        .ok_or("no HOST_VISIBLE+HOST_COHERENT memory type for LINEAR STORAGE image")?;
+        .ok_or(GpuError::NoMemory(
+            "no HOST_VISIBLE+HOST_COHERENT memory type for LINEAR STORAGE image",
+        ))?;
 
         let alloc_info = vk::MemoryAllocateInfo::default()
             .allocation_size(mem_reqs.size)
@@ -1724,7 +1714,7 @@ impl GpuFrameProcessor {
         &self,
         width: u32,
         height: u32,
-    ) -> Result<PrevFrame, Box<dyn std::error::Error>> {
+    ) -> Result<PrevFrame, GpuError> {
         // STORAGE so SAD shader can imageLoad; TRANSFER_DST so we can
         // cmdCopyImage from the imported DMA-BUF into it; OPTIMAL tiling
         // for best read perf (we never CPU-map this image).
@@ -1767,7 +1757,9 @@ impl GpuFrameProcessor {
                 vk::MemoryPropertyFlags::empty(),
             )
         })
-        .ok_or("no suitable memory type for owned snapshot image")?;
+        .ok_or(GpuError::NoMemory(
+            "no suitable memory type for owned snapshot image",
+        ))?;
 
         let alloc_info = vk::MemoryAllocateInfo::default()
             .allocation_size(mem_reqs.size)
@@ -1827,7 +1819,7 @@ impl GpuFrameProcessor {
         bindings: &[StageBinding],
         push: &[u32],
         dispatch: StageDispatch<'_>,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         debug_assert!(bindings.len() <= MAX_STAGE_BINDINGS);
         // Allocate one descriptor set from the pool. The returned guard frees
         // it on drop, ensuring the bounded pool doesn't leak on early-exit.
@@ -1946,7 +1938,7 @@ impl GpuFrameProcessor {
         prev_view: vk::ImageView,
         push_constants: &[u32],
         dispatch: StageDispatch<'_>,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         self.record_stage(
             cmd,
             &self.sad,
@@ -1988,7 +1980,7 @@ impl GpuFrameProcessor {
         nv12_buffer: vk::Buffer,
         push_constants: &[u32],
         dispatch: StageDispatch<'_>,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         // NV12 shader: workgroup = 2x2 pixels, dispatch = (width/2, height/2, 1)
         self.record_stage(
             cmd,
@@ -2026,7 +2018,7 @@ impl GpuFrameProcessor {
         current_view: vk::ImageView,
         push_constants: &[u32],
         dispatch: StageDispatch<'_>,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         self.record_stage(
             cmd,
             &self.analysis,
@@ -2064,7 +2056,7 @@ impl GpuFrameProcessor {
         cmd: vk::CommandBuffer,
         push_constants: &[u32],
         workgroups: (u32, u32, u32),
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         self.record_stage(
             cmd,
             &self.palrle_compact,
@@ -2091,7 +2083,7 @@ impl GpuFrameProcessor {
         cmd: vk::CommandBuffer,
         push_constants: &[u32],
         workgroups: (u32, u32, u32),
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         self.record_stage(
             cmd,
             &self.cdf53_compact,
@@ -2128,7 +2120,7 @@ impl GpuFrameProcessor {
     unsafe fn run_palrle_indirect_args_stage<'a>(
         &'a self,
         cmd: vk::CommandBuffer,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         self.record_stage(
             cmd,
             &self.palrle_indirect_args,
@@ -2161,7 +2153,7 @@ impl GpuFrameProcessor {
     unsafe fn run_cdf53_indirect_args_stage<'a>(
         &'a self,
         cmd: vk::CommandBuffer,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         self.record_stage(
             cmd,
             &self.cdf53_indirect_args,
@@ -2206,7 +2198,7 @@ impl GpuFrameProcessor {
     unsafe fn run_palette_fold_stage<'a>(
         &'a self,
         cmd: vk::CommandBuffer,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         // palrle_indirect_args_buffer already barriered for INDIRECT_COMMAND_READ
         // by the Stage 1.5b barrier in the orchestrator.
         self.record_stage(
@@ -2248,7 +2240,7 @@ impl GpuFrameProcessor {
         &'a self,
         cmd: vk::CommandBuffer,
         workgroups: (u32, u32, u32),
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         self.record_stage(
             cmd,
             &self.palette_subset_fold_init,
@@ -2278,7 +2270,7 @@ impl GpuFrameProcessor {
     unsafe fn run_palette_subset_fold_stage<'a>(
         &'a self,
         cmd: vk::CommandBuffer,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         // One workgroup per palette slot so each slot evaluates its own row.
         self.record_stage(
             cmd,
@@ -2320,7 +2312,7 @@ impl GpuFrameProcessor {
         cmd: vk::CommandBuffer,
         current_view: vk::ImageView,
         push_constants: &[u32],
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         // palrle_indirect_args_buffer already barriered for INDIRECT_COMMAND_READ
         // by the preceding palrle_indirect_args stage barrier in the orchestrator.
         self.record_stage(
@@ -2365,7 +2357,7 @@ impl GpuFrameProcessor {
         list_buffer: vk::Buffer,
         coeff_buffer: vk::Buffer,
         dispatch: StageDispatch<'_>,
-    ) -> Result<ScopedDescriptorSets<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         self.record_stage(
             cmd,
             &self.cdf53_forward,
@@ -2604,7 +2596,7 @@ impl GpuFrameProcessor {
         cols: u32,
         rows: u32,
         escalation_count: u32,
-    ) -> Result<SharedStageGuards<'a>, Box<dyn std::error::Error>> {
+    ) -> Result<SharedStageGuards<'a>, GpuError> {
         // Stage 1.5: zero compact_count, dispatch compact scan, dispatch indirect-args writer.
         self.device
             .cmd_fill_buffer(cmd, self.palrle_compact_count.buffer, 0, 4, 0);
@@ -3100,14 +3092,18 @@ fn read_dmabuf_tight(
     width: u32,
     height: u32,
     stride: u32,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+) -> Result<Vec<u8>, GpuError> {
     let row = u64::from(width) * 4;
     if width == 0 || height == 0 || u64::from(stride) < row {
-        return Err(format!("dma-buf mmap: bad geometry {width}x{height} stride {stride}").into());
+        return Err(GpuError::Geometry(format!(
+            "dma-buf mmap: bad geometry {width}x{height} stride {stride}"
+        )));
     }
     let need = u64::from(height - 1) * u64::from(stride) + row;
     if row * u64::from(height) > u64::from(u32::MAX) {
-        return Err(format!("dma-buf mmap: {width}x{height} is too large").into());
+        return Err(GpuError::Geometry(format!(
+            "dma-buf mmap: {width}x{height} is too large"
+        )));
     }
     // `fd` is borrowed for the whole call, so the number below names an fd that
     // stays open for it.
@@ -3119,7 +3115,9 @@ fn read_dmabuf_tight(
         let fd_size = libc::lseek(fd, 0, libc::SEEK_END);
         libc::lseek(fd, 0, libc::SEEK_SET);
         if fd_size < 0 || need > fd_size as u64 {
-            return Err(format!("dma-buf mmap: frame needs {need} bytes, fd has {fd_size}").into());
+            return Err(GpuError::Import(format!(
+                "dma-buf mmap: frame needs {need} bytes, fd has {fd_size}"
+            )));
         }
         let len = need as usize;
         let ptr = libc::mmap(
@@ -3131,7 +3129,10 @@ fn read_dmabuf_tight(
             0,
         );
         if ptr == libc::MAP_FAILED {
-            return Err(format!("dma-buf mmap: {}", io::Error::last_os_error()).into());
+            return Err(GpuError::Import(format!(
+                "dma-buf mmap: {}",
+                io::Error::last_os_error()
+            )));
         }
         // _IOW('b', 0, struct dma_buf_sync{u64 flags}); READ = 1, END = 4.
         // Ignored on failure: memfds (ENOTTY) and some exporters have no sync.
@@ -3157,17 +3158,17 @@ fn read_dmabuf_tight(
 
 /// Bytes a `width` x `height` BGRA frame occupies at `stride`: the last row
 /// need not be padded. Computed in u64 (`stride * height` wraps u32 at 4 GiB).
-fn dmabuf_frame_bytes(
-    width: u32,
-    height: u32,
-    stride: u32,
-) -> Result<u64, Box<dyn std::error::Error>> {
+fn dmabuf_frame_bytes(width: u32, height: u32, stride: u32) -> Result<u64, GpuError> {
     if width == 0 || height == 0 {
-        return Err(format!("dma-buf: empty frame {width}x{height}").into());
+        return Err(GpuError::Geometry(format!(
+            "dma-buf: empty frame {width}x{height}"
+        )));
     }
     let row = u64::from(width) * 4;
     if u64::from(stride) < row {
-        return Err(format!("dma-buf: stride {stride} < width*4 {row}").into());
+        return Err(GpuError::Geometry(format!(
+            "dma-buf: stride {stride} < width*4 {row}"
+        )));
     }
     Ok(u64::from(height - 1) * u64::from(stride) + row)
 }
@@ -3190,14 +3191,13 @@ impl GpuFrameProcessor {
     /// the layout `cdf53::encode_passes_sparse` takes. Must not be called
     /// while a frame is in flight; the fallback buffers are separate from the
     /// escalation ones so the frame's escalation readback is unaffected.
-    pub fn forward_cdf53_tiles(
-        &mut self,
-        tiles: &[&[u8]],
-    ) -> Result<Vec<i16>, Box<dyn std::error::Error>> {
+    pub fn forward_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<i16>, GpuError> {
         use crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
         const TILE_BYTES: usize = 32 * 32 * 4;
         if let Some(i) = tiles.iter().position(|t| t.len() != TILE_BYTES) {
-            return Err(format!("forward_cdf53_tiles: tile {i} is not {TILE_BYTES} bytes").into());
+            return Err(GpuError::Geometry(format!(
+                "forward_cdf53_tiles: tile {i} is not {TILE_BYTES} bytes"
+            )));
         }
         let mut out: Vec<i16> = Vec::with_capacity(tiles.len() * CDF53_TOTAL_COEFFS);
         for chunk in tiles.chunks(MAX_ESCALATION_PER_FRAME) {
@@ -3213,7 +3213,7 @@ impl GpuFrameProcessor {
         &mut self,
         chunk: &[&[u8]],
         out: &mut Vec<i16>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), GpuError> {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
         use crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
@@ -3234,7 +3234,7 @@ impl GpuFrameProcessor {
             *self.cdf53_fallback_list.ptr.add(i) = i as u32;
         }
         let current = self.import_pixels(&pixels, w, h, stride)?;
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let result = (|| -> Result<(), GpuError> {
             let cmd = self.begin_frame_cmd()?;
             self.device.begin_command_buffer(
                 cmd,
