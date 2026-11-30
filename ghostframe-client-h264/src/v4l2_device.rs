@@ -39,10 +39,8 @@ const V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE: u32 = 10;
 /// aarch64 and x86-64 agree on the encoding (dir 2 bits at 30, size 14 bits at
 /// 16, type at 8, nr at 0) and on `size_of::<v4l2_fmtdesc>() == 64`, so one
 /// constant covers both. `_IOC_READ | _IOC_WRITE` is `3 << 30`.
-const VIDIOC_ENUM_FMT: c_ulong = (3 << 30)
-    | ((std::mem::size_of::<V4l2Fmtdesc>() as c_ulong) << 16)
-    | ((b'V' as c_ulong) << 8)
-    | 2;
+const VIDIOC_ENUM_FMT: c_ulong =
+    (3 << 30) | ((size_of::<V4l2Fmtdesc>() as c_ulong) << 16) | ((b'V' as c_ulong) << 8) | 2;
 
 const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
@@ -156,7 +154,7 @@ mod tests {
     /// 0xc0405602.
     #[test]
     fn enum_fmt_ioctl_matches_the_kernel_header() {
-        assert_eq!(std::mem::size_of::<V4l2Fmtdesc>(), 64);
+        assert_eq!(size_of::<V4l2Fmtdesc>(), 64);
         assert_eq!(VIDIOC_ENUM_FMT, 0xc040_5602);
     }
 

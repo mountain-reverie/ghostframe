@@ -222,7 +222,7 @@ pub struct BitstreamRestriction {
     mdfb_bit: usize,
 }
 
-fn skip_scaling_list(r: &mut BitReader, size: usize) -> Option<()> {
+fn skip_scaling_list(r: &mut BitReader<'_>, size: usize) -> Option<()> {
     let (mut last, mut next) = (8i32, 8i32);
     for _ in 0..size {
         if next != 0 {
@@ -235,7 +235,7 @@ fn skip_scaling_list(r: &mut BitReader, size: usize) -> Option<()> {
     Some(())
 }
 
-fn skip_hrd(r: &mut BitReader) -> Option<()> {
+fn skip_hrd(r: &mut BitReader<'_>) -> Option<()> {
     let cpb_cnt = r.ue()? + 1;
     if cpb_cnt > 32 {
         return None;
