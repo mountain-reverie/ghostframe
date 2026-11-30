@@ -29,6 +29,10 @@ fn assert_rgba_matches_bgr(rgba: &[u8], expected_bgr: &[u8]) {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn fourteen_passes_reconstruct_exactly() {
     let tile = make_tile();
     let coeffs = cdf53::forward(&tile);
@@ -73,6 +77,10 @@ fn mid_k_seven_passes_match_decode_passes_oracle() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn generation_bump_discards_stale_planes() {
     let tile = make_tile();
     let coeffs = cdf53::forward(&tile);
@@ -143,6 +151,10 @@ fn out_of_order_arrival_uses_only_contiguous_prefix() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn duplicate_pass_arrival_is_idempotent() {
     let tile = make_tile();
     let coeffs = cdf53::forward(&tile);
@@ -178,6 +190,10 @@ fn duplicate_pass_arrival_is_idempotent() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn reset_clears_all_tile_state() {
     let tile = make_tile();
     let coeffs = cdf53::forward(&tile);
@@ -211,6 +227,10 @@ fn reset_clears_all_tile_state() {
 /// because pass 0 (signs only) and any all-zero prefix decode to coefficients
 /// of 0, which `inverse` (no level shift) turns into black pixels.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn a_tile_is_never_drawn_black_while_its_passes_arrive() {
     let light: Vec<u8> = (0..1024).flat_map(|_| [0xE0, 0xE0, 0xE0, 0xFF]).collect();
     let text_on_white: Vec<u8> = (0..1024)

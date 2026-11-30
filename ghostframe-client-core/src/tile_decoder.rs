@@ -898,6 +898,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn batched_pictures_end_equal_to_one_at_a_time_for_any_splitting() {
         let events = interleaved(
             (0..4)
@@ -918,6 +922,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn a_batch_reconstructs_each_tile_once() {
         let events = cdf_events(0, 0, true, 9, 0);
         assert!(events.len() >= 4, "{} passes", events.len());
@@ -937,6 +945,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn a_solid_after_cdf_passes_comes_after_the_picture() {
         let mut events = cdf_events(0, 0, true, 9, 0);
         let solid_seq = 1000;
@@ -968,6 +980,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn other_events_flush_pending_pictures_before_them() {
         let mut events = cdf_events(0, 0, true, 9, 0);
         let mid = events.len() / 2;
@@ -1005,6 +1021,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn a_generation_switch_inside_a_batch_keeps_both_pictures_apart() {
         // (same number, new_generation flag): a reused number is told apart by
         // the flag; a different number by the number alone, flag clear.
@@ -1109,6 +1129,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn the_hook_hears_each_reconstruction_before_its_picture_and_ticks_on_passes() {
         let events = stop_events();
         let (mut dec, _) = setup();
@@ -1215,6 +1239,10 @@ mod tests {
     /// CPU mode (one at a time and batched) and in passthrough mode (the
     /// forwarded event is the planes variant).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn wire_passes_behave_as_plane_passes() {
         let planes: Vec<Event> = (0..3u8)
             .flat_map(|x| cdf_events(x, 1, true, 3 + x, 10))

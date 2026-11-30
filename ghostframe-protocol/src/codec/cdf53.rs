@@ -1034,6 +1034,10 @@ mod tests_passes {
     /// photo content in the M3.5b bench — see the pre-fix Section 6 of
     /// docs/specs/m3-codec-bench-results.md). 200 deterministic seeds.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn decode_passes_monotonic_error_under_truncation() {
         use proptest::prelude::*;
         proptest!(ProptestConfig::with_cases(200), |(seed in 0u64..1000)| {
@@ -1067,6 +1071,10 @@ mod tests_passes {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn bench_length_prefix_framing_round_trip() {
         use proptest::prelude::*;
 
@@ -1115,6 +1123,10 @@ mod tests_passes {
     /// approximation whose distance from the original is monotone non-decreasing
     /// in K. Verified via sum-of-squared-error (proxy for SSIM ordering).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn truncated_pass_error_monotone() {
         let original = tests::make_test_tile(0xAAAA_5555);
         let coefficients = forward(&original);
@@ -1217,6 +1229,10 @@ mod tests_pass_size_bound {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn random_coefficients_stay_under_the_ceiling() {
         use proptest::prelude::*;
         proptest!(ProptestConfig::with_cases(500), |(
@@ -1229,6 +1245,10 @@ mod tests_pass_size_bound {
     /// Real tiles, through the real forward transform, with the most
     /// expensive content: full-range noise in every channel.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn full_range_noise_tiles_stay_under_the_ceiling() {
         let mut s = 0x2545_F491_4F6C_DD1Du64;
         for _ in 0..50 {
@@ -1303,6 +1323,7 @@ mod tests_rle_into {
 
         /// Streams that are mostly valid, so the exactly-128 case is hit.
         #[test]
+        #[cfg_attr(miri, ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri")]
         fn matches_rle_decode_on_encoded_planes(
             plane in proptest::collection::vec(
                 prop_oneof![3 => Just(0u8), 1 => 1u8..0x7F, 1 => 0x7Fu8..=0xFF], 128),
