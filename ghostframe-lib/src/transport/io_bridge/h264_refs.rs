@@ -640,6 +640,8 @@ impl IoBridge {
         if au.meta.encode_us > 0 {
             self.h264.encode_us.record(u64::from(au.meta.encode_us));
         }
+        self.note_frame_cap(seq, len);
+        self.note_raised_sent(seq, len, now);
         let frags = self.send_h264_frame(
             H264Out {
                 payload: au.payload,
@@ -652,13 +654,12 @@ impl IoBridge {
         );
         if frags == 0 {
             // `send_h264_frame` could not fragment it (counted there): the
-            // encoder's chain has the frame and the client never will.
+            // encoder's chain has the frame and the client never will. The cap
+            // and raise notes above were made before the send, as they always
+            // were.
             self.h264_refs_unfragmentable(plan, &header, now);
             return false;
         }
-        // Only a frame that went out is held to its cap and counted as raised.
-        self.note_frame_cap(seq, len);
-        self.note_raised_sent(seq, len, now);
         let mut faulted = false;
         if let Some(st) = self.h264.refs.as_mut() {
             let before = st.mgr.pending_idr();
@@ -913,6 +914,10 @@ impl IoBridge {
             return;
         };
         st.mgr.frame_dropped(plan, header, now);
+        // It was noted as raised before the send (that order is not to be
+        // moved: two browserless_fec_adapt scenes are knife-edge to it), but
+        // it will never be acknowledged or judged: forget it.
+        st.raised.retain(|r| r.frame_seq != plan.frame_seq);
         self.publish_refs_counters();
     }
 
