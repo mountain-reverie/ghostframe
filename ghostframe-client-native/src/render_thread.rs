@@ -1089,6 +1089,7 @@ mod tests {
             width: 8,
             height: 8,
             modifier: 0,
+            drm_format: 0,
             fd: -1,
             planes: vec![],
         }

@@ -164,7 +164,7 @@ fn input_and_display_mode_before_connect_report_state_error() {
             gf_client_request_display_mode(c, 1280, 720),
             gf_result::GF_ERR_STATE
         );
-        assert_eq!(gf_client_push_key(c, 65, true), gf_result::GF_ERR_STATE);
+        assert_eq!(gf_client_push_key(c, 65, 1), gf_result::GF_ERR_STATE);
         assert_eq!(gf_client_push_wheel(c, 0, 1), gf_result::GF_ERR_STATE);
         assert_eq!(
             gf_client_request_display_mode(std::ptr::null(), 1, 1),
@@ -209,7 +209,7 @@ fn calls_from_many_threads_on_one_handle_are_safe() {
                         assert_eq!(gf_client_acquire_frame(p.0, &mut fr), gf_result::GF_AGAIN);
                         gf_client_release_frame(p.0, i);
                         assert_eq!(gf_client_event_fd(p.0), fd);
-                        assert_eq!(gf_client_push_key(p.0, i, true), gf_result::GF_ERR_STATE);
+                        assert_eq!(gf_client_push_key(p.0, i, 1), gf_result::GF_ERR_STATE);
                     }
                 }
             })

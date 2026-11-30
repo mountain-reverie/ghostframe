@@ -152,6 +152,8 @@ ci-client: build-client
     @echo "=== cbindgen header up-to-date ==="
     cargo check -p ghostframe-client-capi
     git diff --exit-code ghostframe-client-capi/include/ghostframe_client.h
+    @echo "=== the C header compiles (C99, C++11, -fshort-enums) and its layout holds ==="
+    ci/check-c-header.sh
     @echo "=== GLES backend still compiles ==="
     just check-gles
     @echo "=== GStreamer decode backend still compiles ==="
@@ -329,6 +331,7 @@ ci-local:
     git diff --exit-code ghostframe-lib/include/ghostframe.h
     cargo check -p ghostframe-client-capi
     git diff --exit-code ghostframe-client-capi/include/ghostframe_client.h
+    ci/check-c-header.sh
     @echo "=== go vet + build (both tags) ==="
     # Cargo no longer leaves dist/ in ghostbridge/ (build.rs builds from a mirror in OUT_DIR), and the untagged vet needs it for //go:embed.
     cd ghostbridge && make sync-dist && go vet ./... && go build ./... && go test ./...

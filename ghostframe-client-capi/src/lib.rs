@@ -20,17 +20,26 @@
 //! ## `struct_size`
 //!
 //! [`gf_client_config`], [`gf_event`] and [`gf_frame`] all start with a
-//! `struct_size` field the caller must set to `sizeof(...)` of the type it
-//! was built against. This revision accepts EXACTLY the size it was built
-//! with and rejects anything else with `GF_ERR_INVALID`: it does not read or
-//! write a shorter or longer struct. The field exists so a future revision
-//! can recognise an older caller and handle it; no such handling exists yet.
-//! The field is read through a raw pointer before any reference to the
-//! struct is formed, so a wrong size never causes a reference to memory the
-//! caller did not promise.
+//! `struct_size` field the caller sets to `sizeof(...)` of the type it was
+//! built against. Any size from revision 1's up to a sanity bound is accepted,
+//! so a program built against a NEWER header keeps working with an older
+//! library, and one built against an older header with a newer library; the
+//! library works on the part both know. The rules, and why they cannot read or
+//! write past what the caller promised, are in [`abi`]. A size below revision
+//! 1's, a null or misaligned pointer, or (for an input) a nonzero field this
+//! library does not know, is `GF_ERR_INVALID`.
+//!
+//! ## ABI revision
+//!
+//! [`GF_ABI_VERSION`] counts incompatible revisions of this surface; it is 1
+//! now and only a break of the rules above would raise it. `gf_abi_version()`
+//! returns the revision of the library actually loaded, which a host built
+//! against a header can compare with the macro. `GF_VERSION_MAJOR/MINOR/PATCH`
+//! in the header are the crate's version, for display.
 
 #![allow(non_camel_case_types)] // `gf_client` follows C naming, not Rust's.
 
+pub(crate) mod abi;
 pub mod types;
 
 pub use types::*;
@@ -40,6 +49,12 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, RwLock, RwLockReadGuard, TryLockError};
+
+/// The revision of this C ABI: struct layouts, enum widths and the
+/// `struct_size` rules. The one deliberately exported constant (cbindgen writes
+/// it into the header as a `#define`), so a host can build against it and ask
+/// the library it loaded for [`gf_abi_version`].
+pub const GF_ABI_VERSION: u32 = 1;
 
 /// Most export buffers a host may ask for. Each is a GPU allocation; an
 /// unchecked `u32` here is a remote-sized allocation loop.
@@ -175,7 +190,8 @@ unsafe fn fill_message(dst: *mut [libc::c_char; 256], msg: &str) {
 /// Create a client. Does not touch the network or the GPU; see
 /// `gf_client_connect`.
 ///
-/// `cfg->struct_size` must be `sizeof(gf_client_config)`. `*out` is written
+/// `cfg->struct_size` must be `sizeof(gf_client_config)` (or, from an older
+/// header, no less than revision 1's). `*out` is written
 /// only on `GF_OK`. `n_export_buffers` above 16 and `n_preferred_modifiers`
 /// above 256 are rejected with `GF_ERR_INVALID`.
 ///
@@ -191,71 +207,19 @@ pub unsafe extern "C" fn gf_client_create(
         if cfg.is_null() || out.is_null() {
             return gf_result::GF_ERR_INVALID;
         }
-        // SAFETY: non-null; reads one `u32` through a raw pointer, forming
-        // no reference to a struct whose size is not yet established.
-        let claimed = unsafe { std::ptr::addr_of!((*cfg).struct_size).read() };
-        if claimed as usize != std::mem::size_of::<gf_client_config>() {
-            return gf_result::GF_ERR_INVALID;
-        }
-        // SAFETY: size verified above; validity of the pointee is the
-        // caller's contract (documented on this function).
-        let cfg = unsafe { &*cfg };
-
-        let hostname = match cstr_to_string(cfg.hostname) {
-            Some(s) => s,
-            None => return gf_result::GF_ERR_INVALID,
-        };
-        let state_dir = match cstr_to_string(cfg.state_dir) {
-            Some(s) => s,
-            None => return gf_result::GF_ERR_INVALID,
-        };
-        let authkey = match cstr_to_string(cfg.authkey) {
-            Some(s) => s,
-            None => return gf_result::GF_ERR_INVALID,
+        // SAFETY: the caller's contract is a readable `gf_client_config` of
+        // the size its `struct_size` says; `read_in` checks the pointer and
+        // the size before reading and copies the common prefix.
+        let cfg = match unsafe { abi::read_in(cfg, GF_CLIENT_CONFIG_SIZE_V1) } {
+            Ok(cfg) => cfg,
+            Err(e) => return e,
         };
 
-        if cfg.n_export_buffers > MAX_EXPORT_BUFFERS
-            || cfg.n_preferred_modifiers > MAX_PREFERRED_MODIFIERS
-        {
-            return gf_result::GF_ERR_INVALID;
-        }
-        let preferred_modifiers = if cfg.n_preferred_modifiers == 0 {
-            Vec::new()
-        } else if cfg.preferred_modifiers.is_null()
-            || !(cfg.preferred_modifiers as usize).is_multiple_of(std::mem::align_of::<u64>())
-        {
-            return gf_result::GF_ERR_INVALID;
-        } else {
-            // SAFETY: non-null and aligned per the check above, count is
-            // capped; the caller's contract is that `preferred_modifiers`
-            // points to at least `n_preferred_modifiers` readable `u64`s.
-            unsafe {
-                std::slice::from_raw_parts(
-                    cfg.preferred_modifiers,
-                    cfg.n_preferred_modifiers as usize,
-                )
-            }
-            .to_vec()
-        };
-
-        let config = Config {
-            hostname,
-            authkey,
-            state_dir: state_dir.into(),
-            supports_h264: cfg.supports_h264,
-            indices_raw: cfg.indices_raw,
-            n_export_buffers: cfg.n_export_buffers,
-            preferred_modifiers,
-            // The C ABI never exposes debug_map_frame, so a C consumer has
-            // no use for CPU-mappable exports -- and paying for them would
-            // pin every buffer to a small BAR aperture.
-            debug_map_frames: false,
-            display: None,
-            control_url: None,
-            // The diagnostic knobs work for a C embedder, but a library
-            // linked into an arbitrary host never writes files to a path the
-            // environment names: no dumps.
-            gpu: ghostframe_client_native::GpuOptions::for_embedded_library_from_env(),
+        // SAFETY: the pointers inside `cfg` are the caller's, under the
+        // contract documented on this function.
+        let config = match unsafe { config_from_c(&cfg) } {
+            Ok(c) => c,
+            Err(e) => return e,
         };
 
         let client = match Client::new(config) {
@@ -359,21 +323,24 @@ pub unsafe extern "C" fn gf_client_next_event(
         if c.is_null() || out.is_null() {
             return gf_result::GF_ERR_INVALID;
         }
-        // SAFETY: non-null; a raw `u32` read, no reference formed.
-        let claimed = unsafe { std::ptr::addr_of!((*out).struct_size).read() };
-        if claimed as usize != std::mem::size_of::<gf_event>() {
-            return gf_result::GF_ERR_INVALID;
-        }
+        // SAFETY: the caller's contract is `size_of` bytes of writable memory
+        // behind `out`, as its `struct_size` says; `claimed_out_size` checks
+        // the pointer and the size before anything is written.
+        let claimed = match unsafe { abi::claimed_out_size(out, GF_EVENT_SIZE_V1) } {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         // SAFETY: non-null per the checks above; validity is the caller's.
         let handle = unsafe { &*c };
         let Some(ev) = handle.events.pop() else {
             return gf_result::GF_AGAIN;
         };
 
-        // Every field is written through a raw pointer: the caller's memory
-        // may be uninitialised (a `malloc`ed `gf_event`), and a `&mut`
-        // over a Rust enum / `bool` that holds garbage is already UB.
-        let o = out;
+        // Built in a zeroed local and copied out as a whole (up to the size
+        // the caller promised): the caller's memory may be uninitialised, and
+        // a local never leaks a padding byte of this stack into it.
+        let mut local = std::mem::MaybeUninit::<gf_event>::zeroed();
+        let o = local.as_mut_ptr();
         let (kind, width, height, frame_id, expected, message): (_, u32, u32, u32, bool, &str) =
             match &ev {
                 ClientEvent::Connected => (gf_event_type::GF_EVENT_CONNECTED, 0, 0, 0, false, ""),
@@ -410,8 +377,8 @@ pub unsafe extern "C" fn gf_client_next_event(
                     message.as_str(),
                 ),
             };
-        // SAFETY: `o` is non-null and points at a `gf_event` of the size
-        // the caller promised.
+        // SAFETY: `o` points at the zeroed local; `out` was validated above for
+        // `claimed` bytes.
         unsafe {
             std::ptr::addr_of_mut!((*o).kind).write(kind);
             std::ptr::addr_of_mut!((*o).width).write(width);
@@ -419,6 +386,7 @@ pub unsafe extern "C" fn gf_client_next_event(
             std::ptr::addr_of_mut!((*o).frame_id).write(frame_id);
             std::ptr::addr_of_mut!((*o).disconnect_expected).write(expected);
             fill_message(std::ptr::addr_of_mut!((*o).message), message);
+            abi::write_out(out, claimed, &mut local);
         }
         gf_result::GF_OK
     })
@@ -512,11 +480,11 @@ pub unsafe extern "C" fn gf_client_acquire_frame(
         if c.is_null() || out.is_null() {
             return gf_result::GF_ERR_INVALID;
         }
-        // SAFETY: non-null; a raw `u32` read, no reference formed.
-        let claimed = unsafe { std::ptr::addr_of!((*out).struct_size).read() };
-        if claimed as usize != std::mem::size_of::<gf_frame>() {
-            return gf_result::GF_ERR_INVALID;
-        }
+        // SAFETY: as in `gf_client_next_event`.
+        let claimed = match unsafe { abi::claimed_out_size(out, GF_FRAME_SIZE_V1) } {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         // SAFETY: non-null; validity is the caller's contract.
         let handle = unsafe { &*c };
         let Some(guard) = handle.read() else {
@@ -575,21 +543,26 @@ pub unsafe extern "C" fn gf_client_acquire_frame(
             }
         };
 
-        // SAFETY: `out` is non-null and points at a `gf_frame` of the size
-        // the caller promised; written field by field because its memory
-        // may be uninitialised.
+        // Built in a zeroed local and copied out up to the size the caller
+        // promised, as in `gf_client_next_event`.
+        let mut local = std::mem::MaybeUninit::<gf_frame>::zeroed();
+        let o = local.as_mut_ptr();
+        // SAFETY: `o` points at the zeroed local; `out` was validated above for
+        // `claimed` bytes.
         unsafe {
-            std::ptr::addr_of_mut!((*out).frame_id).write(pf.frame_id);
-            std::ptr::addr_of_mut!((*out).buffer_id).write(pf.buffer_id);
-            std::ptr::addr_of_mut!((*out).handle_type).write(gf_handle_type::GF_HANDLE_DMABUF);
-            std::ptr::addr_of_mut!((*out).width).write(pf.width);
-            std::ptr::addr_of_mut!((*out).height).write(pf.height);
-            std::ptr::addr_of_mut!((*out).drm_modifier).write(pf.modifier);
-            std::ptr::addr_of_mut!((*out).n_planes).write(n_planes as u32);
-            std::ptr::addr_of_mut!((*out).planes).write(planes);
-            std::ptr::addr_of_mut!((*out).acquire_fence_fd).write(-1);
-            std::ptr::addr_of_mut!((*out).n_damage).write(n_damage);
-            std::ptr::addr_of_mut!((*out).damage).write(damage_ptr);
+            std::ptr::addr_of_mut!((*o).frame_id).write(pf.frame_id);
+            std::ptr::addr_of_mut!((*o).buffer_id).write(pf.buffer_id);
+            std::ptr::addr_of_mut!((*o).handle_type).write(gf_handle_type::GF_HANDLE_DMABUF);
+            std::ptr::addr_of_mut!((*o).width).write(pf.width);
+            std::ptr::addr_of_mut!((*o).height).write(pf.height);
+            std::ptr::addr_of_mut!((*o).drm_modifier).write(pf.modifier);
+            std::ptr::addr_of_mut!((*o).drm_format).write(pf.drm_format);
+            std::ptr::addr_of_mut!((*o).n_planes).write(n_planes as u32);
+            std::ptr::addr_of_mut!((*o).planes).write(planes);
+            std::ptr::addr_of_mut!((*o).acquire_fence_fd).write(-1);
+            std::ptr::addr_of_mut!((*o).n_damage).write(n_damage);
+            std::ptr::addr_of_mut!((*o).damage).write(damage_ptr);
+            abi::write_out(out, claimed, &mut local);
         }
 
         gf_result::GF_OK
@@ -686,8 +659,8 @@ pub unsafe extern "C" fn gf_client_push_pointer_motion(
     with_connected_client(c, |cl| cl.push_pointer_motion(x, y))
 }
 
-/// Send a pointer button press or release. `GF_ERR_STATE` before connect
-/// or after disconnect.
+/// Send a pointer button press (`down` nonzero) or release. `GF_ERR_STATE`
+/// before connect or after disconnect.
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
@@ -697,9 +670,9 @@ pub unsafe extern "C" fn gf_client_push_pointer_button(
     x: i16,
     y: i16,
     button: u8,
-    down: bool,
+    down: u8,
 ) -> gf_result {
-    with_connected_client(c, |cl| cl.push_pointer_button(x, y, button, down))
+    with_connected_client(c, |cl| cl.push_pointer_button(x, y, button, down != 0))
 }
 
 /// Send a wheel scroll. `GF_ERR_STATE` before connect or after disconnect.
@@ -711,8 +684,8 @@ pub unsafe extern "C" fn gf_client_push_wheel(c: *const gf_client, dx: i16, dy: 
     with_connected_client(c, |cl| cl.push_wheel(dx, dy))
 }
 
-/// Send a key press or release (X11 keysym). `GF_ERR_STATE` before connect
-/// or after disconnect.
+/// Send a key press (`down` nonzero) or release (X11 keysym). `GF_ERR_STATE`
+/// before connect or after disconnect.
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
@@ -720,9 +693,9 @@ pub unsafe extern "C" fn gf_client_push_wheel(c: *const gf_client, dx: i16, dy: 
 pub unsafe extern "C" fn gf_client_push_key(
     c: *const gf_client,
     keysym: u32,
-    down: bool,
+    down: u8,
 ) -> gf_result {
-    with_connected_client(c, |cl| cl.push_key(keysym, down))
+    with_connected_client(c, |cl| cl.push_key(keysym, down != 0))
 }
 
 /// Library version. Any pointer may be null.
@@ -754,6 +727,14 @@ pub unsafe extern "C" fn gf_version(major: *mut u32, minor: *mut u32, patch: *mu
     });
 }
 
+/// The revision of the C ABI of the library actually loaded: compare with
+/// `GF_ABI_VERSION` from the header the host was built against. A different
+/// number means the layouts or rules this header describes do not hold.
+#[no_mangle]
+pub extern "C" fn gf_abi_version() -> u32 {
+    GF_ABI_VERSION
+}
+
 /// A static, NUL-terminated name for a `gf_result` value, e.g. `"GF_OK"`.
 /// Takes the raw integer so a value that is not a valid `gf_result` (from a
 /// newer library, or corrupt) yields `"GF_ERR_UNKNOWN"` instead of
@@ -774,6 +755,102 @@ pub unsafe extern "C" fn gf_result_str(r: u32) -> *const libc::c_char {
         _ => b"GF_ERR_UNKNOWN\0",
     };
     s.as_ptr().cast()
+}
+
+/// The native client's [`Config`] for a validated-by-copy C config: every
+/// pointer decoded, every size and count checked. Split from `gf_client_create`
+/// so a test can read back what each C field became.
+///
+/// # Safety
+/// Every pointer in `cfg` must be null or valid as `gf_client_create` documents:
+/// the strings NUL-terminated, `preferred_modifiers` readable for
+/// `n_preferred_modifiers` `u64`s.
+unsafe fn config_from_c(cfg: &gf_client_config) -> Result<Config, gf_result> {
+    let hostname = match cstr_to_string(cfg.hostname) {
+        Some(s) => s,
+        None => return Err(gf_result::GF_ERR_INVALID),
+    };
+    let state_dir = match cstr_to_string(cfg.state_dir) {
+        Some(s) => s,
+        None => return Err(gf_result::GF_ERR_INVALID),
+    };
+    let authkey = match cstr_to_string(cfg.authkey) {
+        Some(s) => s,
+        None => return Err(gf_result::GF_ERR_INVALID),
+    };
+    // Null or empty: tsnet's own default. Anything else must be UTF-8.
+    let control_url = if cfg.control_url.is_null() {
+        None
+    } else {
+        match cstr_to_string(cfg.control_url) {
+            Some(s) if s.is_empty() => None,
+            Some(s) => Some(s),
+            None => return Err(gf_result::GF_ERR_INVALID),
+        }
+    };
+    let display = display_from_c(&cfg.display)?;
+
+    if cfg.n_export_buffers > MAX_EXPORT_BUFFERS
+        || cfg.n_preferred_modifiers > MAX_PREFERRED_MODIFIERS
+    {
+        return Err(gf_result::GF_ERR_INVALID);
+    }
+    let preferred_modifiers = if cfg.n_preferred_modifiers == 0 {
+        Vec::new()
+    } else if cfg.preferred_modifiers.is_null()
+        || !(cfg.preferred_modifiers as usize).is_multiple_of(std::mem::align_of::<u64>())
+    {
+        return Err(gf_result::GF_ERR_INVALID);
+    } else {
+        // SAFETY: non-null and aligned per the check above, count is
+        // capped; the caller's contract is that `preferred_modifiers`
+        // points to at least `n_preferred_modifiers` readable `u64`s.
+        unsafe {
+            std::slice::from_raw_parts(cfg.preferred_modifiers, cfg.n_preferred_modifiers as usize)
+        }
+        .to_vec()
+    };
+
+    Ok(Config {
+        hostname,
+        authkey,
+        state_dir: state_dir.into(),
+        supports_h264: cfg.supports_h264 != 0,
+        indices_raw: cfg.indices_raw != 0,
+        n_export_buffers: cfg.n_export_buffers,
+        preferred_modifiers,
+        // The C ABI never exposes debug_map_frame, so a C consumer has
+        // no use for CPU-mappable exports -- and paying for them would
+        // pin every buffer to a small BAR aperture.
+        debug_map_frames: false,
+        display,
+        control_url,
+        // The diagnostic knobs work for a C embedder, but a library
+        // linked into an arbitrary host never writes files to a path the
+        // environment names: no dumps.
+        gpu: ghostframe_client_native::GpuOptions::for_embedded_library_from_env(),
+    })
+}
+
+/// The display of a config: `max_width` or `max_height` of 0 means none was
+/// given. A given display needs a nonzero scale (the server stores it unchecked
+/// and divides by it).
+fn display_from_c(
+    d: &gf_display,
+) -> Result<Option<ghostframe_client_native::ClientDisplay>, gf_result> {
+    if d.max_width == 0 || d.max_height == 0 {
+        return Ok(None);
+    }
+    if d.scale_milli == 0 {
+        return Err(gf_result::GF_ERR_INVALID);
+    }
+    Ok(Some(ghostframe_client_native::ClientDisplay {
+        max_width: d.max_width,
+        max_height: d.max_height,
+        scale_milli: d.scale_milli,
+        mm_width: d.mm_width,
+        mm_height: d.mm_height,
+    }))
 }
 
 /// # Safety
@@ -837,5 +914,308 @@ mod tests {
             map_client_error(&E::Io(std::io::Error::other("x"))),
             gf_result::GF_ERR_IO
         );
+    }
+
+    /// A config the library accepts, with every pointer valid for the test.
+    fn config(
+        host: &std::ffi::CStr,
+        dir: &std::ffi::CStr,
+        key: &std::ffi::CStr,
+    ) -> gf_client_config {
+        // SAFETY: every field is an integer or a pointer; zero is valid.
+        let mut cfg: gf_client_config = unsafe { std::mem::zeroed() };
+        cfg.struct_size = GF_CLIENT_CONFIG_SIZE_V1 as u32;
+        cfg.hostname = host.as_ptr();
+        cfg.state_dir = dir.as_ptr();
+        cfg.authkey = key.as_ptr();
+        cfg
+    }
+
+    fn created(cfg: &gf_client_config) -> (gf_result, *mut gf_client) {
+        let mut out: *mut gf_client = std::ptr::null_mut();
+        // SAFETY: `cfg` is a live config of the size it claims.
+        let r = unsafe { gf_client_create(cfg, &mut out) };
+        (r, out)
+    }
+
+    #[test]
+    fn a_config_from_a_newer_header_is_accepted_only_with_a_zero_tail() {
+        let (h, d, k) = (c"t", c"/tmp/gf-capi-abi", c"");
+        // The config followed by revision "2" fields this library does not know.
+        #[repr(C)]
+        struct Newer {
+            cfg: gf_client_config,
+            future: [u8; 16],
+        }
+        let mut n = Newer {
+            cfg: config(h, d, k),
+            future: [0; 16],
+        };
+        n.cfg.struct_size = std::mem::size_of::<Newer>() as u32;
+        let p = std::ptr::addr_of!(n.cfg);
+        let mut out: *mut gf_client = std::ptr::null_mut();
+        // SAFETY: `n` is `struct_size` bytes.
+        assert_eq!(unsafe { gf_client_create(p, &mut out) }, gf_result::GF_OK);
+        // SAFETY: created just above.
+        unsafe { gf_client_destroy(out) };
+        n.future[3] = 1;
+        let p = std::ptr::addr_of!(n.cfg);
+        let mut out: *mut gf_client = std::ptr::null_mut();
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { gf_client_create(p, &mut out) },
+            gf_result::GF_ERR_INVALID,
+            "a nonzero field this library does not know must be refused, not ignored"
+        );
+        assert!(out.is_null());
+    }
+
+    #[test]
+    fn display_and_control_url_reach_the_config_and_are_validated() {
+        let (h, d, k) = (c"t", c"/tmp/gf-capi-abi", c"");
+        let mut cfg = config(h, d, k);
+        let url = c"http://127.0.0.1:18080";
+        cfg.control_url = url.as_ptr();
+        cfg.display = gf_display {
+            max_width: 1920,
+            max_height: 1080,
+            scale_milli: 1000,
+            mm_width: 0,
+            mm_height: 0,
+        };
+        let (r, c) = created(&cfg);
+        assert_eq!(r, gf_result::GF_OK);
+        // SAFETY: created just above.
+        unsafe { gf_client_destroy(c) };
+
+        // A known display with a zero scale would divide by zero server-side.
+        cfg.display.scale_milli = 0;
+        assert_eq!(created(&cfg).0, gf_result::GF_ERR_INVALID);
+        // No display (zero size) needs no scale.
+        cfg.display = gf_display {
+            max_width: 0,
+            max_height: 0,
+            scale_milli: 0,
+            mm_width: 0,
+            mm_height: 0,
+        };
+        let (r, c) = created(&cfg);
+        assert_eq!(r, gf_result::GF_OK);
+        // SAFETY: created just above.
+        unsafe { gf_client_destroy(c) };
+        // A control URL that is not UTF-8 is refused, not guessed at.
+        let bad = [0xffu8, 0xfe, 0];
+        cfg.control_url = bad.as_ptr().cast();
+        assert_eq!(created(&cfg).0, gf_result::GF_ERR_INVALID);
+    }
+
+    /// What the host wrote in each field is what the native client is configured
+    /// with: the previous test only sees that a config is accepted or refused.
+    #[test]
+    fn every_c_field_reaches_the_native_config() {
+        let (h, d, k) = (c"host-1", c"/tmp/gf-capi-abi", c"tskey");
+        let mods = [7u64, 9];
+        let mut cfg = config(h, d, k);
+        cfg.control_url = c"http://127.0.0.1:18080".as_ptr();
+        cfg.supports_h264 = 1;
+        cfg.indices_raw = 1;
+        cfg.n_export_buffers = 5;
+        cfg.n_preferred_modifiers = 2;
+        cfg.preferred_modifiers = mods.as_ptr();
+        cfg.display = gf_display {
+            max_width: 2560,
+            max_height: 1440,
+            scale_milli: 2000,
+            mm_width: 700,
+            mm_height: 400,
+        };
+        // SAFETY: every pointer in `cfg` is live for this test.
+        let got = unsafe { config_from_c(&cfg) }.expect("valid");
+        assert_eq!(got.hostname, "host-1");
+        assert_eq!(got.authkey, "tskey");
+        assert_eq!(got.control_url.as_deref(), Some("http://127.0.0.1:18080"));
+        assert!(got.supports_h264 && got.indices_raw);
+        assert_eq!(got.n_export_buffers, 5);
+        assert_eq!(got.preferred_modifiers, vec![7, 9]);
+        let disp = got.display.expect("a display");
+        assert_eq!(
+            (disp.max_width, disp.max_height, disp.scale_milli),
+            (2560, 1440, 2000)
+        );
+        assert!(!got.debug_map_frames);
+        assert_eq!(
+            got.gpu.dump,
+            ghostframe_client_native::GpuOptions::for_embedded_library(|_| None).dump,
+            "a C embedder never gets the dumps"
+        );
+
+        // Null and empty both mean tsnet's default.
+        cfg.control_url = std::ptr::null();
+        // SAFETY: as above.
+        assert_eq!(unsafe { config_from_c(&cfg) }.unwrap().control_url, None);
+        cfg.control_url = c"".as_ptr();
+        // SAFETY: as above.
+        assert_eq!(unsafe { config_from_c(&cfg) }.unwrap().control_url, None);
+    }
+
+    #[test]
+    fn the_display_maps_field_for_field() {
+        let got = display_from_c(&gf_display {
+            max_width: 3840,
+            max_height: 2160,
+            scale_milli: 1500,
+            mm_width: 600,
+            mm_height: 340,
+        })
+        .unwrap()
+        .expect("a display");
+        assert_eq!(
+            (
+                got.max_width,
+                got.max_height,
+                got.scale_milli,
+                got.mm_width,
+                got.mm_height
+            ),
+            (3840, 2160, 1500, 600, 340)
+        );
+    }
+
+    #[test]
+    fn a_flag_byte_other_than_zero_or_one_is_a_flag_not_undefined_behaviour() {
+        let (h, d, k) = (c"t", c"/tmp/gf-capi-abi", c"");
+        let mut cfg = config(h, d, k);
+        cfg.supports_h264 = 0xA5;
+        cfg.indices_raw = 2;
+        let (r, c) = created(&cfg);
+        assert_eq!(r, gf_result::GF_OK);
+        // SAFETY: created just above.
+        unsafe { gf_client_destroy(c) };
+    }
+
+    /// A caller whose `gf_event` is bigger than this library's (a newer header)
+    /// gets the part this library knows, and nothing beyond it is touched.
+    #[test]
+    fn an_event_struct_from_a_newer_header_gets_only_the_known_prefix() {
+        #[repr(C)]
+        struct Wrapper {
+            ev: gf_event,
+            canary: [u8; 64],
+        }
+        let (h, d, k) = (c"t", c"/tmp/gf-capi-abi", c"");
+        let (r, c) = created(&config(h, d, k));
+        assert_eq!(r, gf_result::GF_OK);
+        // SAFETY: `c` is live until destroyed below.
+        let handle = unsafe { &*c };
+        handle.events.push(ClientEvent::Resized {
+            width: 640,
+            height: 480,
+        });
+        // SAFETY: all-zero is a valid gf_event; the canary is plain bytes.
+        let mut w: Wrapper = unsafe { std::mem::zeroed() };
+        w.canary = [0xAA; 64];
+        w.ev.struct_size = std::mem::size_of::<Wrapper>() as u32;
+        // SAFETY: `w` is `struct_size` bytes.
+        let r = unsafe { gf_client_next_event(c, &mut w.ev) };
+        assert_eq!(r, gf_result::GF_OK);
+        assert_eq!((w.ev.width, w.ev.height), (640, 480));
+        assert_eq!(w.ev.kind, gf_event_type::GF_EVENT_RESIZED);
+        assert_eq!(
+            w.ev.struct_size as usize,
+            std::mem::size_of::<gf_event>(),
+            "struct_size says how many bytes were written"
+        );
+        assert_eq!(
+            w.canary, [0xAA; 64],
+            "bytes past the known struct were written"
+        );
+        // SAFETY: last call on `c`.
+        unsafe { gf_client_destroy(c) };
+    }
+
+    /// The padding of a `gf_event` is the library's zeroed local, not a stack
+    /// leak: fill the caller's memory with 0xAA first and look at what is left.
+    #[test]
+    fn an_event_leaves_no_uninitialised_padding_behind() {
+        let (h, d, k) = (c"t", c"/tmp/gf-capi-abi", c"");
+        let (r, c) = created(&config(h, d, k));
+        assert_eq!(r, gf_result::GF_OK);
+        // SAFETY: `c` is live until destroyed below.
+        unsafe { &*c }.events.push(ClientEvent::Connected);
+        let mut aligned = std::mem::MaybeUninit::<gf_event>::uninit();
+        // SAFETY: filling the whole struct with a pattern.
+        unsafe {
+            std::ptr::write_bytes(
+                aligned.as_mut_ptr().cast::<u8>(),
+                0xAA,
+                std::mem::size_of::<gf_event>(),
+            )
+        };
+        let ev = aligned.as_mut_ptr();
+        // SAFETY: a `u32` write inside the struct.
+        unsafe {
+            std::ptr::addr_of_mut!((*ev).struct_size).write(std::mem::size_of::<gf_event>() as u32)
+        };
+        // SAFETY: `ev` is a writable gf_event-sized, aligned allocation.
+        assert_eq!(unsafe { gf_client_next_event(c, ev) }, gf_result::GF_OK);
+        // SAFETY: the library wrote the whole struct.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(ev.cast::<u8>(), std::mem::size_of::<gf_event>()) };
+        // Tail padding after `disconnect_expected` (offset 276, 1 byte).
+        assert!(
+            bytes[277..].iter().all(|b| *b == 0),
+            "padding bytes of the library's stack reached the caller: {:?}",
+            &bytes[277..]
+        );
+        // SAFETY: last call on `c`.
+        unsafe { gf_client_destroy(c) };
+    }
+
+    #[test]
+    fn the_layout_is_pinned() {
+        use std::mem::{offset_of, size_of};
+        // The C check (ci/c-header-layout.c) pins the same numbers against the
+        // generated header; these hold the Rust definitions to them.
+        assert_eq!(size_of::<gf_frame>(), 104);
+        assert_eq!(offset_of!(gf_frame, drm_modifier), 24);
+        assert_eq!(offset_of!(gf_frame, drm_format), 32);
+        assert_eq!(offset_of!(gf_frame, planes), 40);
+        assert_eq!(offset_of!(gf_frame, damage), 96);
+        assert_eq!(size_of::<gf_event>(), 280);
+        assert_eq!(offset_of!(gf_event, width), 8);
+        assert_eq!(size_of::<gf_client_config>(), 80);
+        assert_eq!(offset_of!(gf_client_config, control_url), 56);
+        assert_eq!(offset_of!(gf_client_config, display), 64);
+        assert_eq!(size_of::<gf_result>(), 4);
+        assert_eq!(size_of::<gf_event_type>(), 4);
+        assert_eq!(size_of::<gf_handle_type>(), 4);
+    }
+
+    /// The version macros of the generated header are the crate's version, and
+    /// `GF_ABI_VERSION` there is the constant the library reports.
+    #[test]
+    fn the_header_macros_match_the_library() {
+        let header = include_str!("../include/ghostframe_client.h");
+        let define = |name: &str| -> u32 {
+            header
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("#define {name} ")))
+                .unwrap_or_else(|| panic!("{name} is not defined in the header"))
+                .trim()
+                .parse()
+                .expect("a number")
+        };
+        let (mut a, mut b, mut c) = (0u32, 0u32, 0u32);
+        // SAFETY: three writable u32.
+        unsafe { gf_version(&mut a, &mut b, &mut c) };
+        assert_eq!(
+            (
+                define("GF_VERSION_MAJOR"),
+                define("GF_VERSION_MINOR"),
+                define("GF_VERSION_PATCH")
+            ),
+            (a, b, c)
+        );
+        assert_eq!(define("GF_ABI_VERSION"), gf_abi_version());
     }
 }

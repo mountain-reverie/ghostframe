@@ -5,13 +5,42 @@
 //! padding are whatever cbindgen chose, not necessarily this file's
 //! declaration order after alignment).
 //!
+//! ## ABI rules (revision 1, [`crate::GF_ABI_VERSION`])
+//!
+//! - Enums are `#[repr(u32)]`: cbindgen emits `typedef uint32_t X;` plus
+//!   constants, so a struct field has a fixed 32-bit width whatever
+//!   `-fshort-enums` says. An enum never appears as a field the CALLER fills in
+//!   (an out-of-range value in a Rust enum is undefined behaviour); an input
+//!   that selects among values would be a plain `u32` here.
+//! - Structs that cross the boundary start with `uint32_t struct_size` and only
+//!   ever grow at the end. See `crate::abi` for how it is checked.
+//! - A flag the caller fills in is a `u8` (nonzero means true), not `bool`: a
+//!   `bool` byte other than 0 or 1 is undefined behaviour to read in Rust. The
+//!   same goes for a flag parameter (`gf_client_push_key`'s `down`).
+//! - A later revision adds fields at or after the `sizeof` of the previous
+//!   revision, never in the tail padding of this one: padding is not
+//!   initialised by a caller that did not zero its struct, and a field there
+//!   would be read as garbage (or, by an older library, ignored without the
+//!   zero-tail check noticing). The layout check `ci/c-header-layout.c` pins
+//!   today's sizes for that reason.
+//! - A caller zeroes the whole struct before filling an input struct
+//!   (`memset`, or `= {0}`), so a newer header's unknown tail is zero.
+//! - `struct_size` is at least revision 1's and at most 4096 bytes in every
+//!   struct, a bound that is part of the ABI: a larger claim is refused as an
+//!   uninitialised size rather than read.
+//! - An output struct's `struct_size` is rewritten with the number of bytes the
+//!   library wrote (the smaller of the caller's size and this revision's), so a
+//!   caller reusing the struct in a loop needs no reset. It is not rewritten
+//!   when the call returns `GF_AGAIN` or an error. It is the size of what was
+//!   written, not of the caller's allocation.
+//!
 //! Names follow C convention (`gf_result`, `GF_OK`, ...), not Rust's --
 //! that's the point of this module, so `non_camel_case_types` is silenced
 //! wholesale rather than per item.
 #![allow(non_camel_case_types)]
 
 /// Result code returned by every fallible `gf_*` call.
-#[repr(C)]
+#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum gf_result {
     GF_OK = 0,
@@ -33,7 +62,7 @@ pub enum gf_result {
 }
 
 /// How to interpret [`gf_frame::planes`].
-#[repr(C)]
+#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum gf_handle_type {
     /// Linux dmabuf: `gf_plane::fd` is a PRIME fd. The only type produced
@@ -102,6 +131,11 @@ pub struct gf_frame {
     pub width: u32,
     pub height: u32,
     pub drm_modifier: u64,
+    /// DRM fourcc of the pixels in every plane: `DRM_FORMAT_ARGB8888`
+    /// (`0x34325241`) in this revision. The alpha channel is meaningless (an
+    /// opaque desktop), so import it as XRGB or ignore alpha; blending as ARGB
+    /// would show whatever is behind the window.
+    pub drm_format: u32,
     pub n_planes: u32,
     pub planes: [gf_plane; 4],
     pub acquire_fence_fd: i32,
@@ -109,35 +143,75 @@ pub struct gf_frame {
     pub damage: *const gf_rect,
 }
 
+/// What the client knows about its own display, so the server can negotiate a
+/// mode that fits. Part of [`gf_client_config`]; `max_width == 0` or
+/// `max_height == 0` means "not known" and nothing is sent.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct gf_display {
+    /// Largest picture the display can show, in pixels.
+    pub max_width: u16,
+    pub max_height: u16,
+    /// Thousandths: 1000 is 1.0x. Must be nonzero when the display is known.
+    pub scale_milli: u16,
+    /// Physical size in millimetres. Advisory; 0 means unknown.
+    pub mm_width: u16,
+    pub mm_height: u16,
+}
+
 /// Configuration for [`crate::gf_client_create`].
 ///
-/// `struct_size` MUST be set to `sizeof(gf_client_config)` by the caller.
-/// This revision accepts exactly that size and rejects any other with
-/// `GF_ERR_INVALID`; the field lets a future revision recognise callers
-/// built against an older header.
+/// `struct_size` MUST be set to `sizeof(gf_client_config)` by the caller. A
+/// struct from an older header (smaller, but at least the size of revision 1)
+/// is accepted and its missing trailing fields read as zero; a struct from a
+/// newer header is accepted if the fields this library does not know are all
+/// zero. Anything else is `GF_ERR_INVALID`. Zero the whole struct (`memset`, or
+/// `= {0}`) before filling it, so fields a newer header adds read as unset. A
+/// `struct_size` above 4096 is refused as an uninitialised one.
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct gf_client_config {
     pub struct_size: u32,
     pub hostname: *const libc::c_char,
     pub state_dir: *const libc::c_char,
     pub authkey: *const libc::c_char,
     /// A *request*, not an assertion: whether the host wants H.264 decode if
-    /// this machine can do it. `gf_client_supports_h264` returns the answer
-    /// -- a host that asks for H.264 on a machine without VA-API gets
-    /// `false` there and a working session on the tile codecs, not a
-    /// failure.
-    pub supports_h264: bool,
-    pub indices_raw: bool,
+    /// this machine can do it (nonzero means yes). `gf_client_supports_h264`
+    /// returns the answer -- a host that asks for H.264 on a machine without
+    /// VA-API gets `false` there and a working session on the tile codecs, not
+    /// a failure.
+    pub supports_h264: u8,
+    /// Nonzero: deliver palette indices raw.
+    pub indices_raw: u8,
     /// `0` means "use the library's default" (currently 3).
     pub n_export_buffers: u32,
     pub n_preferred_modifiers: u32,
     /// Array of `n_preferred_modifiers` `u64`s, most-preferred first. May
     /// be null when `n_preferred_modifiers == 0`.
     pub preferred_modifiers: *const u64,
+    /// The tailnet control server to join (e.g. a headscale), a NUL-terminated
+    /// URL. Null or empty means tsnet's default: the `TS_CONTROL_URL`
+    /// environment variable as the process started with it, else the public
+    /// Tailscale control plane.
+    pub control_url: *const libc::c_char,
+    /// The display this client shows the picture on; see [`gf_display`].
+    pub display: gf_display,
 }
 
-#[repr(C)]
+// SAFETY: every field is an integer or a raw pointer, so every bit pattern is a
+// valid value, which is what `abi::read_in` needs of a struct it fills by byte
+// copy.
+unsafe impl crate::abi::Pod for gf_client_config {}
+
+/// Size of revision 1 of [`gf_client_config`], the least a caller may claim.
+/// Not exported to C (`pub(crate)`).
+pub(crate) const GF_CLIENT_CONFIG_SIZE_V1: usize = std::mem::size_of::<gf_client_config>();
+/// Size of revision 1 of [`gf_event`].
+pub(crate) const GF_EVENT_SIZE_V1: usize = std::mem::size_of::<gf_event>();
+/// Size of revision 1 of [`gf_frame`].
+pub(crate) const GF_FRAME_SIZE_V1: usize = std::mem::size_of::<gf_frame>();
+
+#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum gf_event_type {
     GF_EVENT_CONNECTED = 0,
@@ -149,8 +223,28 @@ pub enum gf_event_type {
 
 /// One event popped by [`crate::gf_client_next_event`].
 ///
-/// `struct_size` MUST be set to `sizeof(gf_event)` by the caller before
-/// the call; any other value is rejected with `GF_ERR_INVALID`.
+/// `struct_size` MUST be set to `sizeof(gf_event)` by the caller before the
+/// call, and is rewritten with the number of bytes the library wrote (not when
+/// the call returns `GF_AGAIN` or an error). It is the size of what was
+/// written, not of the caller's allocation. A struct from a newer header is
+/// accepted and only the part this revision knows is written. At most 4096.
+///
+/// ## The queue is bounded and lossy
+///
+/// Events are not a log. A host that is slow sees fewer events than the library
+/// produced:
+///
+/// - `GF_EVENT_FRAME_READY` **coalesces**. At most one is queued: a new one
+///   replaces the one still waiting and goes to the back of the queue, behind
+///   anything queued since. Its `frame_id` is the newest published frame, and
+///   `gf_client_acquire_frame` returns the latest frame whatever id the event
+///   carries, so FRAME_READY events are not a frame counter: several frames
+///   published, one event seen.
+/// - A directly repeated identical `GF_EVENT_ERROR` is collapsed into one.
+/// - The queue holds at most 1024 events. Past that the oldest event that is not
+///   `GF_EVENT_DISCONNECTED` is dropped, so a host that stops draining can lose
+///   a `GF_EVENT_RESIZED` or `GF_EVENT_CONNECTED` too; read the size from the
+///   frame (`gf_frame::width`/`height`), not only from RESIZED.
 #[repr(C)]
 #[derive(Debug)]
 pub struct gf_event {
