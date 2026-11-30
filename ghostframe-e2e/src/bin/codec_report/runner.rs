@@ -7,7 +7,7 @@ use ghostframe_e2e::harness::{FrameMode, SceneSpec};
 
 use crate::aggregate::ReportState;
 
-pub fn resolve_scenes(names: &[String], duration: Duration) -> Vec<SceneSpec> {
+pub(crate) fn resolve_scenes(names: &[String], duration: Duration) -> Vec<SceneSpec> {
     let mut out = Vec::new();
     for name in names {
         let spec = match name.as_str() {
@@ -63,7 +63,7 @@ pub fn resolve_scenes(names: &[String], duration: Duration) -> Vec<SceneSpec> {
     out
 }
 
-pub async fn run_one_scene(spec: &SceneSpec, state: &mut ReportState) -> anyhow::Result<()> {
+pub(crate) async fn run_one_scene(spec: &SceneSpec, state: &mut ReportState) -> anyhow::Result<()> {
     let result = ghostframe_e2e::harness::run_scene(spec).await?;
     state.record_scene(spec.name, &result);
     Ok(())

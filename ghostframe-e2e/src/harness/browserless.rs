@@ -128,9 +128,11 @@ pub struct FrameScript {
 }
 
 /// Where a scene's frames come from.
-// One value per scene: the H.264 load carries the whole PCM rate model, and
-// boxing it would touch every scene's construction for no gain.
-#[allow(clippy::large_enum_variant)]
+// One value per scene: the H.264 load carries the whole PCM rate model.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one value per scene: boxing the H.264 load would touch every scene's construction for no gain"
+)]
 pub enum SceneLoad {
     /// An explicit list, drained in order. Right for small deterministic
     /// scenes that assert on specific pixels.
@@ -1461,7 +1463,10 @@ async fn run_inner(
 ///
 /// Returns the accumulated client events, bytes delivered, and bytes
 /// dropped across both directions.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the session driver threads the whole harness state (link, bridge, clocks, counters) through one loop"
+)]
 async fn drive_session(
     cfg: ClientNetConfig,
     mut bridge: Option<&mut IoBridge>,
@@ -2163,7 +2168,10 @@ pub struct ClientProbe {
 /// fails loudly naming the offending coordinate instead of silently
 /// dropping the tile the way `IoBridge::apply_injected_frame` does for a
 /// mis-sized harness grid.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one frame injection takes its scene, script, cadence and sinks as independent inputs"
+)]
 async fn inject_frame(
     scene: &BrowserlessScene,
     frame_idx: usize,
@@ -2387,7 +2395,10 @@ fn rule_inner(
 /// datagram comes due in the same pass, which is most of the time — and
 /// stamping them all with `now` would erase the arrival spread the
 /// bottleneck model exists to produce.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the delivery step threads the link, the client and each direction's byte counters"
+)]
 async fn flush_due(
     in_flight: &mut BinaryHeap<InFlight>,
     now: u64,

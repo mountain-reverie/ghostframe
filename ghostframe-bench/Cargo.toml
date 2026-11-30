@@ -26,6 +26,9 @@ gpu-bench = ["ghostframe-lib/gpu-bench"]
 # flip on as each codec lands in M3.
 m3 = ["ghostframe-lib/m3"]
 
+[lints]
+workspace = true
+
 [dependencies]
 ghostframe-lib = { path = "../ghostframe-lib" }
 lz4_flex = "0.13"

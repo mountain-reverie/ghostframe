@@ -5,20 +5,16 @@
 //! module (or a sibling file) — no changes needed in the bench files
 //! themselves.
 
-// Not all items are used under every feature combination; suppress noise.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "not every item is used under every feature combination or by every bench"
+)]
 
-#[allow(dead_code)]
 pub mod flat_ui;
-#[allow(dead_code)]
 pub mod gradient;
-#[allow(dead_code)]
 pub mod motion;
-#[allow(dead_code)]
 pub mod photo;
-#[allow(dead_code)]
 pub mod solid;
-#[allow(dead_code)]
 pub mod text;
 
 /// Edge length of a single tile, in pixels. Mirrors `ghostframe_lib::tile::TILE_SIZE`.

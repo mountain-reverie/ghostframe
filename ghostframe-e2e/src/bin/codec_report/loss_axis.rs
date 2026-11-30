@@ -6,12 +6,12 @@
 //! make, and the loss axis varies how often loss_override fires vs
 //! the bandwidth rule.
 
-pub struct LossPoint {
+pub(crate) struct LossPoint {
     pub label: &'static str,
     pub probability: f32,
 }
 
-pub const LOSS_VALUES: &[LossPoint] = &[
+pub(crate) const LOSS_VALUES: &[LossPoint] = &[
     LossPoint {
         label: "loss_2pct",
         probability: 0.02,
@@ -43,6 +43,6 @@ pub const LOSS_VALUES: &[LossPoint] = &[
 /// loss_override path triggers independently), but longer scenes give
 /// more opportunities for the smoothed loss_rate to cross the threshold
 /// across different content phases.
-pub const DEFAULT_SCENE_NAME: &str = "mode_switch_12s";
-pub const DEFAULT_TEST_PATTERN_ARGS: &[&str] = &["--mode-switch-cycle", "12"];
-pub const DEFAULT_BANDWIDTH_BYTES_PER_SEC: u64 = 3_750_000; // 30 mbps_cable
+pub(crate) const DEFAULT_SCENE_NAME: &str = "mode_switch_12s";
+pub(crate) const DEFAULT_TEST_PATTERN_ARGS: &[&str] = &["--mode-switch-cycle", "12"];
+pub(crate) const DEFAULT_BANDWIDTH_BYTES_PER_SEC: u64 = 3_750_000; // 30 mbps_cable

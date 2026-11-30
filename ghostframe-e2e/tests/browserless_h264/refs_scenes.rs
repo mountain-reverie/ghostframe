@@ -171,11 +171,7 @@ fn assert_bounded(ctx: &str, o: &H264Outcome) {
         o.refs_to_undisplayed,
         o.made
     );
-    let bound = o.freeze_bound_us(
-        RTT_US,
-        VERDICT_US,
-        ghostframe_e2e::harness::browserless::DEFAULT_CADENCE_US,
-    );
+    let bound = o.freeze_bound_us(RTT_US, VERDICT_US, DEFAULT_CADENCE_US);
     assert!(
         o.max_gap_us <= bound,
         "{ctx}: gap {} us beyond the bound {bound} us (longest lost run {})",
@@ -845,7 +841,7 @@ async fn refs_probing_works_without_a_periodic_idr() {
         let (r, o) = run_on(
             seed,
             20,
-            super::bottleneck_net(super::CapTimeline::constant(500_000), 20_000, 0, 600),
+            bottleneck_net(CapTimeline::constant(500_000), 20_000, 0, 600),
             Pattern::Clean,
             l,
             DropPlan::default(),
@@ -1042,15 +1038,15 @@ impl DropRun {
         jitter_us: u64,
         tweak: impl FnOnce(&mut H264Load),
     ) -> Self {
-        let net = super::bottleneck_net(
-            super::CapTimeline {
+        let net = bottleneck_net(
+            CapTimeline {
                 points: points.to_vec(),
             },
             20_000,
             jitter_us,
             600,
         );
-        let mut l = super::refs_cbr_load();
+        let mut l = refs_cbr_load();
         tweak(&mut l);
         let (r, _) = run_on(
             seed,

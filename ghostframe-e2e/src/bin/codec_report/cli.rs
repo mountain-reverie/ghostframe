@@ -12,7 +12,7 @@ use clap::Parser;
     name = "codec_report",
     about = "M3.5 Layer B bench: run scenes, emit markdown report."
 )]
-pub struct Cli {
+pub(crate) struct Cli {
     /// Output markdown path. Default writes to the spec location.
     #[arg(long, default_value = "docs/specs/m3-codec-bench-results.md")]
     pub output: PathBuf,

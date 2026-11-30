@@ -220,7 +220,7 @@ pub enum ChromiumDisplayMode {
 pub struct ChromiumLaunch {
     pub mode: ChromiumDisplayMode,
     pub spki_b64: String,
-    pub user_data_dir: std::path::PathBuf,
+    pub user_data_dir: PathBuf,
 }
 
 pub struct ChromiumSession {
