@@ -35,7 +35,7 @@ fn send(c: &mut ClientCore, seq: u32, idr: bool, reference: u32, now_us: u64) ->
         FrameRefInfo::predicted(reference)
     };
     let mut fed = false;
-    for mut dg in fragment_frame_ref(seq, 0, info, &[seq as u8; 600], 1200) {
+    for mut dg in fragment_frame_ref(seq, 0, info, &[seq as u8; 600], 1200).unwrap() {
         dg[8..12].copy_from_slice(&seq.to_be_bytes());
         fed |= c
             .handle_datagram(&ghostframe_client_core::frame_one(&dg), now_us)
@@ -64,7 +64,7 @@ fn resets(c: &mut ClientCore) -> Vec<(ResetReason, u32)> {
     let mut out = Vec::new();
     while let Some(o) = c.poll_transmit(0) {
         if let PollOutput::Stream(b) = o {
-            if let Some(r) = ResetRequest::decode(&b) {
+            if let Ok(r) = ResetRequest::decode(&b) {
                 out.push((r.reason, r.frame_seq));
             }
         }
@@ -268,7 +268,7 @@ fn an_idr_event_tells_the_decoder_to_reset_and_a_p_frame_does_not() {
         } else {
             FrameRefInfo::predicted(r)
         };
-        for dg in fragment_frame_ref(seq, 0, info, &[1u8; 50], 1200) {
+        for dg in fragment_frame_ref(seq, 0, info, &[1u8; 50], 1200).unwrap() {
             for e in c.handle_datagram(&ghostframe_client_core::frame_one(&dg), 0) {
                 if let Event::NeedsH264 { reset_decoder, .. } = e {
                     flags.push(reset_decoder);

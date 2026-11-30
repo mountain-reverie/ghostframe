@@ -45,6 +45,7 @@ fn tile_dgs(frame_seq: u32, x: u8, y: u8, pass: u8, payload: &[u8], mtu: usize) 
         payload,
         mtu,
     )
+    .unwrap()
 }
 
 /// Overwrite the `frag_total` field of an already-built datagram, as a
@@ -160,7 +161,8 @@ fn the_largest_cdf53_pass_is_one_datagram_and_completes() {
         },
         &payload,
         ghostframe_protocol::protocol::MAX_TILE_PAYLOAD,
-    );
+    )
+    .unwrap();
     assert_eq!(dgs.len(), 1, "it must not need fragmenting");
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&dgs[0]), 0);
     assert!(
@@ -226,7 +228,9 @@ fn accepted_tile_is_not_rejected_but_refused_ones_are() {
 #[test]
 fn h264_frag_total_above_cap_allocates_nothing() {
     let mut core = test_core();
-    let mut dg = fragment_frame(7, 0, true, &[1u8; 64], 64).remove(0);
+    let mut dg = fragment_frame(7, 0, true, &[1u8; 64], 64)
+        .unwrap()
+        .remove(0);
     forge_frag_total(&mut dg, u16::MAX);
     core.handle_datagram(&ghostframe_client_core::frame_one(&dg), 0);
     assert_eq!(stats(&core).frame_assemblies, 0);
@@ -238,7 +242,9 @@ fn h264_frag_total_above_cap_allocates_nothing() {
 #[test]
 fn h264_frag_total_at_cap_is_accepted() {
     let mut core = test_core();
-    let mut dg = fragment_frame(7, 0, true, &[1u8; 64], 64).remove(0);
+    let mut dg = fragment_frame(7, 0, true, &[1u8; 64], 64)
+        .unwrap()
+        .remove(0);
     forge_frag_total(&mut dg, MAX_FRAME_FRAGMENTS);
     core.handle_datagram(&ghostframe_client_core::frame_one(&dg), 0);
     assert_eq!(stats(&core).frame_assemblies, 1);
@@ -249,8 +255,9 @@ fn h264_frag_total_at_cap_is_accepted() {
 // ---------------------------------------------------------------------------
 
 fn frame_fragment(frame_seq: u32, idx: u16, total: u16, payload_len: usize) -> Vec<u8> {
-    let mut dg =
-        fragment_frame(frame_seq, 0, false, &vec![0xAB; payload_len], payload_len).remove(0);
+    let mut dg = fragment_frame(frame_seq, 0, false, &vec![0xAB; payload_len], payload_len)
+        .unwrap()
+        .remove(0);
     forge_frag_idx(&mut dg, idx);
     forge_frag_total(&mut dg, total);
     dg
@@ -402,6 +409,7 @@ fn pal_rle_dg(frame_seq: u32, x: u8, y: u8, payload: &[u8]) -> Vec<u8> {
         payload,
         1200,
     )
+    .unwrap()
     .remove(0)
 }
 

@@ -24,7 +24,7 @@ fn solid_tile_datagram_becomes_tile_ready() {
         pass: 0,
         timestamp_us: 0,
     };
-    let datagrams = ghostframe_protocol::protocol::fragment_tile(&inputs, &payload, 1000);
+    let datagrams = ghostframe_protocol::protocol::fragment_tile(&inputs, &payload, 1000).unwrap();
 
     {
         let conn = server.connections.values_mut().next().unwrap();

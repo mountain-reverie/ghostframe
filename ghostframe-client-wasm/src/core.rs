@@ -152,6 +152,7 @@ mod moved_from_vitest {
             payload,
             max_fragment,
         )
+        .unwrap()
     }
 
     fn drain(core: &mut ClientCore, now_us: u64) -> Vec<PollOutput> {

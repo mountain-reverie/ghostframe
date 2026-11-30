@@ -41,6 +41,7 @@ fn tile_datagrams(
         payload,
         mtu_payload,
     )
+    .unwrap()
 }
 
 /// A CDF53 pass payload whose three channels each RLE-decode to 128 zero

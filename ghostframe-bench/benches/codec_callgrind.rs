@@ -81,13 +81,13 @@ fn fragment_tile_4kb() {
         pass: 0,
         timestamp_us: 0,
     };
-    std::hint::black_box(fragment_tile(&inputs, &payload, max));
+    std::hint::black_box(fragment_tile(&inputs, &payload, max).unwrap());
 }
 
 #[library_benchmark]
 fn fragment_frame_64kb() {
     let payload = vec![0u8; 65536];
-    std::hint::black_box(fragment_frame(0u32, 0u32, false, &payload, 1186));
+    std::hint::black_box(fragment_frame(0u32, 0u32, false, &payload, 1186).unwrap());
 }
 
 library_benchmark_group!(
