@@ -15,7 +15,7 @@
 //! integration tests, so it depends on `libc` only.
 #![allow(dead_code)]
 
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 const PAGE: usize = 4096;
 
@@ -32,8 +32,9 @@ pub struct TestDmabuf {
 }
 
 impl TestDmabuf {
-    pub fn raw(&self) -> RawFd {
-        self.fd.as_raw_fd()
+    /// The dma-buf as the borrowed descriptor the pipeline's entry points take.
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 }
 
