@@ -855,9 +855,16 @@ async fn run(
         });
     }
 
-    JsFuture::from(transport.ready())
-        .await
-        .map_err(|e| js_message(&e))?;
+    // A server that does not speak this page's wire epoch answers the CONNECT
+    // with 400, which the browser reports as a failed handshake without the
+    // status. A stale cached bundle is the usual cause, so say what to do.
+    JsFuture::from(transport.ready()).await.map_err(|e| {
+        format!(
+            "{} (the server refused the connection: if it was updated, reload the page \
+             to get the matching client)",
+            js_message(&e)
+        )
+    })?;
     log.line("Connected!");
     log.status("Connected");
 

@@ -37,6 +37,11 @@
 #define CACHE_CAPACITY 32768
 
 /**
+ * The wire revision this build speaks; see the module docs. Starts at 1.
+ */
+#define WIRE_EPOCH 1
+
+/**
  * Maximum number of *fresh* entries the client packs into one batch
  * before flushing.
  */
