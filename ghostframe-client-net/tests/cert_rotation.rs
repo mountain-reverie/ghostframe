@@ -6,7 +6,7 @@
 //! presents the scheduled certificate: a server built with a single fixed
 //! cert passes all of them. Only a handshake does.
 
-#[allow(dead_code)] // shared helpers; this binary uses only some
+#[allow(dead_code, reason = "shared helpers; this binary uses only some")]
 mod common;
 
 use common::pump;
