@@ -3,7 +3,7 @@
 
 use ghostframe_client_gpu::{
     framebuffer::Framebuffer,
-    pipelines::{palrle::PalRlePipeline, solid::SolidPipeline},
+    pipelines::{palrle::PalRlePipeline, rgba::RgbaPipeline, solid::SolidPipeline},
     wgpu_ctx::WgpuContext,
 };
 
@@ -329,4 +329,115 @@ fn palrle_take_errors_after_device_loss_is_an_error_not_a_panic() {
         Ok(res) => assert!(res.is_err(), "expected Err, got {res:?}"),
         Err(_) => panic!("take_errors panicked on a destroyed device"),
     }
+}
+
+// --- batches longer than one dispatch may carry ------------------------------
+//
+// A tile pipeline dispatches one workgroup column per tile, and a dimension
+// holds at most 65535 (and an RGBA batch's pixel buffer has a size limit of its
+// own): an 8192x8192 repaint is 65536 tiles. The pipelines split such a batch
+// into chunks with buffers of their own. The tests force a small chunk, so a
+// 16-tile batch takes four, and compare with the same batch in one dispatch.
+// Review 2026-11-25, NC-C follow-up.
+
+/// 4x4 tiles, tile `i` painted with a colour of its own.
+fn tile_colour(i: usize) -> [u8; 4] {
+    [
+        (i * 15 + 10) as u8,
+        (i * 7 + 3) as u8,
+        (255 - i * 11) as u8,
+        0xFF,
+    ]
+}
+
+fn rgba_frame(ctx: &WgpuContext, max_tiles: Option<usize>) -> Vec<u8> {
+    let mut fb = Framebuffer::new(&ctx.device, 128, 128);
+    fb.debug_fill(&ctx.device, &ctx.queue, [0, 0, 0, 0xFF]);
+    let mut pipe = RgbaPipeline::new(&ctx.device);
+    pipe.set_max_tiles_per_dispatch(max_tiles);
+    let pixels: Vec<Vec<u8>> = (0..16).map(|i| tile_colour(i).repeat(32 * 32)).collect();
+    let tiles: Vec<(u32, u32, &[u8])> = (0..16)
+        .map(|i| ((i % 4) as u32, (i / 4) as u32, &pixels[i][..]))
+        .collect();
+    pipe.draw(&ctx.device, &ctx.queue, &fb, &tiles);
+    ctx.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    fb.debug_read(&ctx.device, &ctx.queue)
+}
+
+#[test]
+fn an_rgba_batch_split_into_chunks_draws_what_one_dispatch_draws() {
+    let ctx = WgpuContext::new().expect("wgpu context");
+    let whole = rgba_frame(&ctx, None);
+    // The premise: the batch painted something, and each tile its own colour.
+    let centre =
+        |b: &[u8], i: usize| px(b, 128, (i % 4) as u32 * 32 + 16, (i / 4) as u32 * 32 + 16);
+    let colours: std::collections::HashSet<_> = (0..16).map(|i| centre(&whole, i)).collect();
+    assert_eq!(
+        colours.len(),
+        16,
+        "the unsplit draw did not paint 16 distinct tiles"
+    );
+    assert!(!colours.contains(&[0, 0, 0, 0xFF]), "a tile stayed black");
+
+    // 16 tiles in chunks of 5: 5, 5, 5, 1.
+    let split = rgba_frame(&ctx, Some(5));
+    assert_eq!(split, whole, "a split batch drew something else");
+}
+
+fn palrle_frame(ctx: &WgpuContext, max_tiles: Option<usize>) -> (Vec<u8>, Vec<(u32, u32)>) {
+    let mut fb = Framebuffer::new(&ctx.device, 128, 128);
+    fb.debug_fill(&ctx.device, &ctx.queue, [0, 0, 0, 0xFF]);
+    let mut pipe = PalRlePipeline::new(&ctx.device);
+    pipe.set_max_tiles_per_dispatch(max_tiles);
+    for i in 0..16usize {
+        let mut palette = [[0u8; 4]; 16];
+        palette[0] = tile_colour(i);
+        pipe.upload_palette(&ctx.queue, i as u8, &palette);
+    }
+    // Tile 11 names palette entry 7 of a one-entry palette: an error, which
+    // the readback must report at the batch's index 11, not at its chunk's.
+    let tiles: Vec<(u8, u8, u8, u8, Vec<u8>)> = (0..16usize)
+        .map(|i| {
+            let fill = if i == 11 { 0x77 } else { 0x00 };
+            ((i % 4) as u8, (i / 4) as u8, i as u8, 1u8, vec![fill; 512])
+        })
+        .collect();
+    pipe.decode(&ctx.device, &ctx.queue, &fb, &tiles);
+    ctx.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    let errors = pipe.take_errors(&ctx.device, &ctx.queue).expect("gpu ok");
+    (fb.debug_read(&ctx.device, &ctx.queue), errors)
+}
+
+#[test]
+fn a_palrle_batch_split_into_chunks_draws_and_reports_what_one_dispatch_does() {
+    let ctx = WgpuContext::new().expect("wgpu context");
+    let (whole, whole_errors) = palrle_frame(&ctx, None);
+    assert_eq!(
+        whole_errors,
+        vec![(11, 5)],
+        "premise: the bad tile is reported"
+    );
+    let colours: std::collections::HashSet<_> = (0..16usize)
+        .filter(|&i| i != 11)
+        .map(|i| {
+            px(
+                &whole,
+                128,
+                (i % 4) as u32 * 32 + 16,
+                (i / 4) as u32 * 32 + 16,
+            )
+        })
+        .collect();
+    assert_eq!(
+        colours.len(),
+        15,
+        "the unsplit draw did not paint 15 distinct tiles"
+    );
+
+    let (split, split_errors) = palrle_frame(&ctx, Some(5));
+    assert_eq!(split, whole, "a split batch drew something else");
+    assert_eq!(
+        split_errors, whole_errors,
+        "an error in a later chunk must keep its place in the batch"
+    );
 }

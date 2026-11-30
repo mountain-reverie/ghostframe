@@ -228,7 +228,9 @@ impl Cdf53GridState {
             floor_epoch: 1,
             cost_scale: 1.0,
             budget_us,
-            max_tiles: max_tiles.max(1),
+            // Never more than one dispatch dimension holds, however many the
+            // caller asks for (see `MAX_TILES_PER_FRAME`).
+            max_tiles: max_tiles.clamp(1, super::cdf53_grid::MAX_TILES_PER_FRAME),
             stats: Cdf53Stats::default(),
         }
     }
@@ -519,6 +521,21 @@ mod tests {
 
     fn plane(tag: u8) -> Vec<u8> {
         vec![tag; 384]
+    }
+
+    /// A caller may ask for any tile budget; the state never plans a frame the
+    /// grid's dispatches could not hold (14 planes a tile, one dimension of 65535).
+    #[test]
+    fn the_tile_budget_is_capped_at_what_one_dispatch_holds() {
+        let s = Cdf53GridState::with_budget(u32::MAX, usize::MAX);
+        assert_eq!(s.max_tiles, super::super::cdf53_grid::MAX_TILES_PER_FRAME);
+        assert!(
+            s.max_tiles * 14 <= 65535,
+            "{} tiles of 14 planes",
+            s.max_tiles
+        );
+        let s = Cdf53GridState::with_budget(5000, 0);
+        assert_eq!(s.max_tiles, 1, "zero still plans one");
     }
 
     /// Feed pass `p` with a recognisable plane; pass 0 carries `present`.
