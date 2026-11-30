@@ -2673,6 +2673,9 @@ mod error_path_cleanup {
     #[test]
     fn dmabuf_real_setup_releases_a_half_built_stage() {
         drop(GpuFrameProcessor::new(256).expect(NEEDS_GPU));
+        // Only the instance exists (the loader's `Entry` is already gone from
+        // the stage; the guard keeps the library mapped until it is destroyed).
+        assert_eq!(released_by_a_failed_setup("setup.context.instance"), 1);
         // Three shader modules and the first three pipelines.
         assert_eq!(
             released_by_a_failed_setup("setup.pipelines.mid"),
