@@ -323,9 +323,10 @@ pub struct FrameOutputs<'p> {
 /// length.
 ///
 /// # Safety
-/// A non-null `ptr` must be aligned, point at `len` initialised values of `T`
-/// for which every bit pattern is valid, nothing may write them for `'a`, and
-/// the allocation must outlive `'a`.
+/// A non-null `ptr` must be aligned and point at `len` values of `T` inside one
+/// live allocation, `T` must be a type for which every bit pattern is valid (the
+/// bytes may be anything the GPU, or nothing yet, wrote there), nothing may write
+/// them for `'a`, and the allocation must outlive `'a`.
 unsafe fn mapped<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
     if ptr.is_null() || len == 0 {
         &[]
@@ -956,7 +957,9 @@ impl GpuFrameProcessor {
         //   has finished writing, and `&self` excludes the next submit (they all
         //   take `&mut self`) for as long as the returned view lives;
         // - validity of the values: each element type is a `#[repr(C)]`
-        //   aggregate of integers, so every bit pattern is valid;
+        //   aggregate of integers, so every bit pattern is valid (bytes no pass
+        //   has written yet are arbitrary, not uninitialised host memory: the
+        //   mapping is device-allocated);
         // - lifetime: the mappings live until `Drop`, which needs `&mut`.
         let backing = unsafe {
             OutputBacking {
@@ -995,9 +998,9 @@ impl GpuFrameProcessor {
 
     /// Process a frame: run SAD dirty detection AND BGRA→NV12 conversion.
     ///
-    /// Returns [`FrameAnalysis`] with dirty tile indices and a pointer to the
-    /// NV12 data in HOST_VISIBLE GPU memory. The pointer is valid until the
-    /// next call to `process_frame`.
+    /// Returns [`FrameAnalysis`] with the dirty tile indices; the NV12 image
+    /// and the other outputs in HOST_VISIBLE GPU memory are lent by
+    /// [`outputs`](Self::outputs) until the next frame.
     ///
     /// On the first call (no previous frame), all tiles are returned as dirty.
     /// The `fd` is **not** consumed; this function dups it internally.

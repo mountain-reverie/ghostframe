@@ -74,8 +74,8 @@ fn expected(px: &[u8], idx: u32) -> (u16, Vec<(u8, Vec<u8>)>) {
 }
 
 /// Frame 1 dispatches three candidates, frame 2 two others: the two slots of
-/// frame 2 carry frame 2's tiles, not frame 1's, and a read of the buffer as
-/// frame 1 left it would hand back its third slot's data.
+/// frame 2 carry frame 2's tiles, not what frame 1 left in those slots. (The
+/// slot frame 2 did not dispatch is the next test's.)
 #[test]
 fn gpu_backend_pre_encodes_the_escalation_slots_of_this_frame_only() {
     let _gpu = crate::gpu_test_lock::lock();
@@ -154,5 +154,49 @@ fn gpu_backend_pre_encodes_only_what_was_dispatched_and_a_debug_build_says_so() 
             escalation: &slots,
             fallback: &[],
         },
+    );
+}
+
+/// A slot the frame did not dispatch holds the previous frame's coefficients
+/// (here frame 1's third candidate), and `finish_tile` must not encode them:
+/// that slot comes back `None`. A debug build stops earlier, on the assert the
+/// test above pins, so this one runs only where debug assertions are off
+/// (`CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false`, or `--release`).
+#[cfg(not(debug_assertions))]
+#[test]
+fn gpu_backend_pre_encodes_nothing_for_a_slot_the_gpu_did_not_dispatch() {
+    let _gpu = crate::gpu_test_lock::lock();
+    let mut b = backend();
+    let (px1, px2) = (pixels(1), pixels(2));
+    let f1 = submission(&px1);
+    b.analyse(&f1, &[0, 1, 2], false).expect("analyse 1");
+    let slots1 = [stranded(0), stranded(1), stranded(2)];
+    let _ = b.finish_tile(
+        &f1,
+        &TileRequest {
+            cols: COLS,
+            rows: ROWS,
+            escalation: &slots1,
+            fallback: &[],
+        },
+    );
+    // Frame 2 dispatches two; the third buffer slot still holds frame 1's tile 2.
+    let f2 = submission(&px2);
+    b.analyse(&f2, &[5, 7], false).expect("analyse 2");
+    let slots2 = [stranded(5), stranded(7), stranded(2)];
+    let out = b.finish_tile(
+        &f2,
+        &TileRequest {
+            cols: COLS,
+            rows: ROWS,
+            escalation: &slots2,
+            fallback: &[],
+        },
+    );
+    assert_eq!(out.cdf53_escalation.len(), 3);
+    assert!(out.cdf53_escalation[0].is_some() && out.cdf53_escalation[1].is_some());
+    assert!(
+        out.cdf53_escalation[2].is_none(),
+        "the undispatched slot must not hand back the previous frame's data"
     );
 }
