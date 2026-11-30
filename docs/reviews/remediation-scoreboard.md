@@ -324,7 +324,7 @@ plan, section 3.
 | NC-2 | High | A/B | `fix/native-texture-limits`, `fix/native-gpu-errors` | in-review: steps 1-2 (texture limit, `FrameTooLarge`) pr #342; steps 4-8 pr #357 (step 3 deferred) |
 | NC-3 | Med | B | `fix/native-event-queue-bounds` | pr #359 |
 | NC-4 | Med | B | `fix/native-thread-supervision` | pr #353 |
-| NC-5 | Med | C | `feat/capi-abi-v1` (D10), `refactor/client-gpu-options` | in-review: step 5 (`control_url`) pr #376; ABI steps open |
+| NC-5 | Med | C | `feat/capi-abi-v1` (D10), `refactor/client-gpu-options` | in-review: step 5 (`control_url`) pr #376; ABI pr #378 |
 | NC-6 | Med/Low | C | `refactor/client-gpu-options` | in-review: pr #376 |
 | NC-7 | Low/Med | C | `fix/native-gpu-errors`, `chore/client-hygiene` | in-review: `fill`, `read_blocking` pr #357; `testdata` gate open |
 | NC-8 | Low | B/C | `fix/native-thread-supervision`, `chore/client-hygiene` (D9) | in-review: `WakeFd`, `RenderThreadArgs` pr #353; rest open |
