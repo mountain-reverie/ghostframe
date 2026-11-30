@@ -21,7 +21,9 @@
 //! reuses a byte value that means something else here (0x05); that is
 //! harmless only because the channels never share a dispatcher. Never route a byte from one channel through the other's.
 
+use crate::feedback::{ReceiverFeedback, FEEDBACK_SIZE};
 use crate::protocol::ProtocolError;
+use crate::stats::{StatsSubscribe, StatsWireError};
 
 /// Receiver loss/suspension report (see [`crate::feedback::ReceiverFeedback`]).
 pub const FEEDBACK_MSG_TYPE: u8 = 0x01;
@@ -597,6 +599,194 @@ pub const FEEDBACK_STREAM_MSG_TYPES: [u8; 8] = [
     STATS_SUBSCRIBE_MSG_TYPE,
 ];
 
+// ---------------------------------------------------------------------------
+// The framing loop
+// ---------------------------------------------------------------------------
+//
+// The server used to walk the feedback stream inside `IoBridge`
+// (`dispatch_feedback_bytes`), which made the largest hand-written parser on
+// the server impossible to fuzz without linking the AGPL lib. The framing --
+// which type byte means how many bytes, what is a partial message, what
+// poisons the rest of the buffer -- lives here; the lib keeps the policy (the
+// per-message HELLO gate and the handlers).
+
+/// The most bytes the reader holds back after [`Next::NeedMore`]. A partial
+/// message is shorter than the longest message, [`FEEDBACK_SIZE`] (18); 64 is
+/// the bound the server has always asserted and leaves room to grow.
+pub const FEEDBACK_TAIL_MAX: usize = 64;
+
+/// One message read off the feedback stream.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FeedbackMsg {
+    Feedback(ReceiverFeedback),
+    Hello(HelloMsg),
+    DecodeError(DecodeErrorMsg),
+    /// `None`: the reason byte is undefined. The message has a fixed length,
+    /// so the stream stays in step and the next message still parses.
+    ResetRequest(Option<ResetRequest>),
+    DisplayInfo(DisplayInfoMsg),
+    DisplayMode(DisplayModeMsg),
+    /// `Err`: the `on` byte is neither 0 nor 1. Fixed length, as above.
+    StatsSubscribe(Result<StatsSubscribe, StatsWireError>),
+    Input(InputMsg),
+}
+
+/// Why the reader gave up on the rest of its buffer. It cannot tell where the
+/// next message starts, so everything after the offending byte is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Garbage {
+    /// A first byte that is no feedback-stream message type.
+    UnknownType(u8),
+    /// An INPUT message with a sub-kind byte this build does not know, so its
+    /// length is unknown.
+    UnknownInputSubKind(u8),
+}
+
+/// What [`FeedbackStreamReader::next`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Next {
+    /// A complete message; the reader moved past it.
+    Msg(FeedbackMsg),
+    /// The buffer is empty or ends inside a message. Push more bytes.
+    NeedMore,
+    /// The rest of the buffer is dropped (the reader is empty again).
+    Garbage(Garbage),
+}
+
+/// Reassembles feedback-stream messages from the byte chunks a QUIC stream
+/// delivers. A stream read can split one write across several deliveries
+/// (an 8-byte `PointerButton` arriving as 6 + 2), so the unread tail of one
+/// push is kept for the next. One reader per sender: bytes from one connection
+/// must never complete a partial message from another.
+///
+/// The caller drives it message by message so it can apply policy between
+/// them: [`peek_type`](Self::peek_type) is the first unread byte (the HELLO
+/// gate reads it before each [`next`](Self::next)), and
+/// [`discard`](Self::discard) drops the rest of the buffer.
+#[derive(Debug, Default)]
+pub struct FeedbackStreamReader {
+    buf: Vec<u8>,
+    off: usize,
+}
+
+impl FeedbackStreamReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Append a chunk read from the stream.
+    pub fn push(&mut self, bytes: &[u8]) {
+        if self.off > 0 {
+            // Only a short tail is ever left behind, so this is cheap.
+            self.buf.drain(..self.off);
+            self.off = 0;
+        }
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// The type byte of the next unread message, if any byte is unread.
+    pub fn peek_type(&self) -> Option<u8> {
+        self.buf.get(self.off).copied()
+    }
+
+    /// Unread bytes. Under [`FEEDBACK_TAIL_MAX`] after any [`Next::NeedMore`].
+    pub fn pending_len(&self) -> usize {
+        self.buf.len() - self.off
+    }
+
+    /// Drop every unread byte.
+    pub fn discard(&mut self) {
+        self.buf.clear();
+        self.off = 0;
+    }
+
+    /// Read one message. A message is consumed only when it is complete.
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "not an Iterator: it ends with NeedMore, not None, and resumes after a push"
+    )]
+    pub fn next(&mut self) -> Next {
+        let data = &self.buf[self.off..];
+        let Some(&msg_type) = data.first() else {
+            return Next::NeedMore;
+        };
+        // Fixed-length messages: wait for all the bytes, decode, step past.
+        let (size, decoded) = match msg_type {
+            FEEDBACK_MSG_TYPE => (
+                FEEDBACK_SIZE,
+                ReceiverFeedback::decode(data).map(FeedbackMsg::Feedback),
+            ),
+            HELLO_MSG_TYPE => (HELLO_SIZE, HelloMsg::decode(data).map(FeedbackMsg::Hello)),
+            DECODE_ERROR_MSG_TYPE => (
+                DECODE_ERROR_SIZE,
+                DecodeErrorMsg::decode(data).map(FeedbackMsg::DecodeError),
+            ),
+            RESET_REQUEST_MSG_TYPE => (
+                RESET_REQUEST_SIZE,
+                Some(FeedbackMsg::ResetRequest(ResetRequest::decode(data))),
+            ),
+            DISPLAY_INFO_MSG_TYPE => (
+                DISPLAY_INFO_SIZE,
+                DisplayInfoMsg::decode(data).map(FeedbackMsg::DisplayInfo),
+            ),
+            DISPLAY_MODE_MSG_TYPE => (
+                DISPLAY_MODE_SIZE,
+                DisplayModeMsg::decode(data).map(FeedbackMsg::DisplayMode),
+            ),
+            STATS_SUBSCRIBE_MSG_TYPE => (
+                STATS_SUBSCRIBE_SIZE,
+                Some(FeedbackMsg::StatsSubscribe(StatsSubscribe::decode(data))),
+            ),
+            INPUT_MSG_TYPE => return self.next_input(),
+            unknown => {
+                self.discard();
+                return Next::Garbage(Garbage::UnknownType(unknown));
+            }
+        };
+        if data.len() < size {
+            return Next::NeedMore;
+        }
+        self.off += size;
+        match decoded {
+            Some(msg) => Next::Msg(msg),
+            // Unreachable: each decoder above fails only on a short buffer or
+            // a wrong type byte, and both were checked. Treat a decoder that
+            // later learns another way to fail as a poisoned stream.
+            None => {
+                self.discard();
+                Next::Garbage(Garbage::UnknownType(msg_type))
+            }
+        }
+    }
+
+    fn next_input(&mut self) -> Next {
+        let data = &self.buf[self.off..];
+        // The sub-kind byte says how long the message is.
+        let Some(&sub_kind) = data.get(1) else {
+            return Next::NeedMore;
+        };
+        let Some(required) = InputMsg::required_len(sub_kind) else {
+            self.discard();
+            return Next::Garbage(Garbage::UnknownInputSubKind(sub_kind));
+        };
+        if data.len() < required {
+            return Next::NeedMore;
+        }
+        match InputMsg::decode(data) {
+            Some((msg, consumed)) => {
+                self.off += consumed;
+                Next::Msg(FeedbackMsg::Input(msg))
+            }
+            // `required_len` and `decode` agree (pinned by a test), so this is
+            // unreachable; do not loop on bytes that will not decode.
+            None => {
+                self.discard();
+                Next::Garbage(Garbage::UnknownInputSubKind(sub_kind))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1062,5 +1252,264 @@ mod tests {
                 let _ = InputMsg::decode(&data);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn encode_all(msgs: &[FeedbackMsg]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for m in msgs {
+            match m {
+                FeedbackMsg::Feedback(f) => f.encode(&mut out),
+                FeedbackMsg::Hello(h) => h.encode(&mut out),
+                FeedbackMsg::DecodeError(d) => d.encode(&mut out),
+                FeedbackMsg::ResetRequest(Some(r)) => r.encode(&mut out),
+                FeedbackMsg::ResetRequest(None) => {
+                    out.extend_from_slice(&[RESET_REQUEST_MSG_TYPE, 0xEE, 0, 0, 0, 0])
+                }
+                FeedbackMsg::DisplayInfo(d) => d.encode(&mut out),
+                FeedbackMsg::DisplayMode(d) => d.encode(&mut out),
+                FeedbackMsg::StatsSubscribe(Ok(s)) => out.extend_from_slice(&s.encode()),
+                FeedbackMsg::StatsSubscribe(Err(_)) => {
+                    out.extend_from_slice(&[STATS_SUBSCRIBE_MSG_TYPE, 9])
+                }
+                FeedbackMsg::Input(i) => i.encode(&mut out),
+            }
+        }
+        out
+    }
+
+    /// Drain `reader` the way the server's loop does: until it needs more or
+    /// gives up.
+    fn drain(reader: &mut FeedbackStreamReader, out: &mut Vec<FeedbackMsg>) -> Option<Garbage> {
+        loop {
+            match reader.next() {
+                Next::Msg(m) => out.push(m),
+                Next::NeedMore => {
+                    assert!(
+                        reader.pending_len() < FEEDBACK_TAIL_MAX,
+                        "retained {} bytes",
+                        reader.pending_len()
+                    );
+                    return None;
+                }
+                Next::Garbage(g) => {
+                    assert_eq!(reader.pending_len(), 0, "garbage leaves nothing behind");
+                    return Some(g);
+                }
+            }
+        }
+    }
+
+    fn msg() -> impl Strategy<Value = FeedbackMsg> {
+        prop_oneof![
+            (any::<u64>(), any::<u32>(), any::<u32>(), any::<bool>()).prop_map(|(t, a, b, s)| {
+                FeedbackMsg::Feedback(ReceiverFeedback {
+                    timestamp_ns: t,
+                    datagrams_received: a,
+                    datagrams_recovered_fec: b,
+                    suspension_detected: s,
+                })
+            }),
+            (any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(a, b, c)| {
+                FeedbackMsg::Hello(HelloMsg {
+                    caps: ClientCapabilities {
+                        indices_raw_enabled: a,
+                        supports_h264: b,
+                        h264_acked_ref: c,
+                    },
+                })
+            }),
+            (any::<u8>(), any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(a, b, c, d)| {
+                FeedbackMsg::DecodeError(DecodeErrorMsg {
+                    codec: a,
+                    tile_x: b,
+                    tile_y: c,
+                    error_code: d,
+                })
+            }),
+            (1u8..=4, any::<u32>()).prop_map(|(r, f)| {
+                FeedbackMsg::ResetRequest(Some(ResetRequest {
+                    reason: ResetReason::from_u8(r).unwrap(),
+                    frame_seq: f,
+                }))
+            }),
+            Just(FeedbackMsg::ResetRequest(None)),
+            (
+                any::<u16>(),
+                any::<u16>(),
+                any::<u16>(),
+                any::<u16>(),
+                any::<u16>()
+            )
+                .prop_map(|(a, b, c, d, e)| {
+                    FeedbackMsg::DisplayInfo(DisplayInfoMsg {
+                        max_width: a,
+                        max_height: b,
+                        scale_milli: c,
+                        mm_width: d,
+                        mm_height: e,
+                    })
+                }),
+            (any::<u16>(), any::<u16>()).prop_map(|(w, h)| FeedbackMsg::DisplayMode(
+                DisplayModeMsg {
+                    width: w,
+                    height: h
+                }
+            )),
+            any::<bool>().prop_map(|on| FeedbackMsg::StatsSubscribe(Ok(StatsSubscribe { on }))),
+            Just(FeedbackMsg::StatsSubscribe(Err(StatsWireError::BadMessage))),
+            prop_oneof![
+                (any::<i16>(), any::<i16>()).prop_map(|(x, y)| InputMsg::PointerMove { x, y }),
+                (any::<i16>(), any::<i16>(), any::<u8>(), any::<bool>()).prop_map(
+                    |(x, y, button, down)| InputMsg::PointerButton { x, y, button, down }
+                ),
+                (any::<i16>(), any::<i16>()).prop_map(|(dx, dy)| InputMsg::Wheel { dx, dy }),
+                any::<u32>().prop_map(|keysym| InputMsg::KeyDown { keysym }),
+                any::<u32>().prop_map(|keysym| InputMsg::KeyUp { keysym }),
+            ]
+            .prop_map(FeedbackMsg::Input),
+        ]
+    }
+
+    proptest! {
+        /// The message sequence does not depend on how the stream chunks it,
+        /// and a partial message is all that is ever held back.
+        #[test]
+        fn chunking_does_not_change_the_messages(
+            msgs in proptest::collection::vec(msg(), 0..24),
+            cuts in proptest::collection::vec(any::<usize>(), 0..12),
+        ) {
+            let wire = encode_all(&msgs);
+            let mut points: Vec<usize> = cuts.iter().map(|c| c % (wire.len() + 1)).collect();
+            points.sort_unstable();
+            let mut reader = FeedbackStreamReader::new();
+            let mut got = Vec::new();
+            let mut prev = 0;
+            for p in points.into_iter().chain([wire.len()]) {
+                reader.push(&wire[prev..p]);
+                prop_assert_eq!(drain(&mut reader, &mut got), None);
+                prev = p;
+            }
+            prop_assert_eq!(got, msgs);
+            prop_assert_eq!(reader.pending_len(), 0);
+        }
+
+        /// No byte string panics the reader, in any chunking, and it always
+        /// terminates with a bounded tail.
+        #[test]
+        fn arbitrary_bytes_never_panic(
+            data in proptest::collection::vec(any::<u8>(), 0..256),
+            chunk in 1usize..40,
+        ) {
+            let mut reader = FeedbackStreamReader::new();
+            let mut sink = Vec::new();
+            for c in data.chunks(chunk) {
+                reader.push(c);
+                let _ = drain(&mut reader, &mut sink);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_type_drops_the_rest() {
+        let mut reader = FeedbackStreamReader::new();
+        reader.push(&[HELLO_MSG_TYPE, 0x01, 0xFE, 0xAA, 0xBB, HELLO_MSG_TYPE, 0x01]);
+        let mut got = Vec::new();
+        assert_eq!(
+            drain(&mut reader, &mut got),
+            Some(Garbage::UnknownType(0xFE))
+        );
+        assert_eq!(got.len(), 1, "the HELLO before the garbage is delivered");
+        assert_eq!(reader.pending_len(), 0, "the HELLO after it is dropped");
+    }
+
+    #[test]
+    fn an_unknown_input_sub_kind_drops_the_rest_and_names_it() {
+        let mut reader = FeedbackStreamReader::new();
+        reader.push(&[INPUT_MSG_TYPE, 0x7F, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            reader.next(),
+            Next::Garbage(Garbage::UnknownInputSubKind(0x7F))
+        );
+        assert_eq!(reader.pending_len(), 0);
+    }
+
+    #[test]
+    fn input_waits_for_its_sub_kind_byte_then_for_its_length() {
+        let mut wire = Vec::new();
+        InputMsg::PointerButton {
+            x: 1,
+            y: 2,
+            button: 3,
+            down: true,
+        }
+        .encode(&mut wire);
+        let mut reader = FeedbackStreamReader::new();
+        reader.push(&wire[..1]);
+        assert_eq!(reader.next(), Next::NeedMore, "no sub-kind byte yet");
+        reader.push(&wire[1..6]);
+        assert_eq!(reader.next(), Next::NeedMore, "header but not the payload");
+        assert_eq!(reader.pending_len(), 6);
+        reader.push(&wire[6..]);
+        assert!(matches!(reader.next(), Next::Msg(FeedbackMsg::Input(_))));
+    }
+
+    #[test]
+    fn peek_type_sees_the_next_unread_byte_and_discard_empties() {
+        let mut reader = FeedbackStreamReader::new();
+        assert_eq!(reader.peek_type(), None);
+        reader.push(&[HELLO_MSG_TYPE, 0x01, DECODE_ERROR_MSG_TYPE, 1]);
+        assert_eq!(reader.peek_type(), Some(HELLO_MSG_TYPE));
+        assert!(matches!(reader.next(), Next::Msg(FeedbackMsg::Hello(_))));
+        assert_eq!(reader.peek_type(), Some(DECODE_ERROR_MSG_TYPE));
+        assert_eq!(reader.next(), Next::NeedMore);
+        reader.discard();
+        assert_eq!(reader.peek_type(), None);
+        assert_eq!(reader.pending_len(), 0);
+    }
+
+    /// Every feedback-stream type is framed by the reader: a complete message
+    /// of each is never reported as garbage (a new type that forgets the
+    /// reader breaks this, instead of silently dropping the stream).
+    #[test]
+    fn every_stream_message_type_is_framed() {
+        for t in FEEDBACK_STREAM_MSG_TYPES {
+            let mut reader = FeedbackStreamReader::new();
+            let mut bytes = vec![t, 0x01];
+            bytes.resize(32, 0x01);
+            reader.push(&bytes);
+            assert!(
+                !matches!(reader.next(), Next::Garbage(_) | Next::NeedMore),
+                "type {t:#04x} not framed"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_fixed_length_message_is_delivered_and_the_stream_stays_in_step() {
+        let mut reader = FeedbackStreamReader::new();
+        reader.push(&[
+            RESET_REQUEST_MSG_TYPE,
+            0xEE,
+            0,
+            0,
+            0,
+            0,
+            STATS_SUBSCRIBE_MSG_TYPE,
+            9,
+            HELLO_MSG_TYPE,
+            1,
+        ]);
+        assert_eq!(reader.next(), Next::Msg(FeedbackMsg::ResetRequest(None)));
+        assert!(matches!(
+            reader.next(),
+            Next::Msg(FeedbackMsg::StatsSubscribe(Err(_)))
+        ));
+        assert!(matches!(reader.next(), Next::Msg(FeedbackMsg::Hello(_))));
     }
 }
