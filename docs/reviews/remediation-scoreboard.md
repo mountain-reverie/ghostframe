@@ -298,7 +298,7 @@ plan, section 3.
 | WP-2 | Low | A | `wp/palrle-index-oob` | pr #341 |
 | WP-3 | Low | A | `wp/client-net-connect-bounds` | pr #346 |
 | WP-4 | Low | A | `wp/h264-drop-refcontinuity` | pr #347 |
-| WP-5 | Med | C | `wp/fuzz-nightly` (D4) | open |
+| WP-5 | Med | C | `wp/fuzz-nightly` (D4) | pr #389 |
 | WP-6 | Med | C | `wp/feedback-codecs-to-protocol` 5a/5b (D1 approved) | 5a pr #373, 5b pr #381 |
 | WP-7 | Low | C | `wp/protocol-consistency` 7a/7b/7c (D5) | open |
 | UF-1 | Med | B | `fix/uf-frame-outputs-view` | pr #367 |
