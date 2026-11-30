@@ -18,7 +18,7 @@ fn a_failed_self_test_fill_means_no_compute_export_not_a_panic() {
     let ctx = WgpuContext::new().expect("wgpu context");
 
     // Premise: with the fill working, this device takes the compute copy.
-    let ring = ExportRing::new(&ctx, 64, 64, 2, &[], false).expect("ring");
+    let ring = ExportRing::new(&ctx, 64, 64, 2, &[], false, &Default::default()).expect("ring");
     if !ring.uses_compute_copy() {
         eprintln!("skipped: this device exports with the blit only");
         return;
@@ -26,7 +26,7 @@ fn a_failed_self_test_fill_means_no_compute_export_not_a_panic() {
     drop(ring);
 
     FAIL_FILL.store(true, Ordering::Relaxed);
-    let ring = ExportRing::new(&ctx, 64, 64, 2, &[], false);
+    let ring = ExportRing::new(&ctx, 64, 64, 2, &[], false, &Default::default());
     FAIL_FILL.store(false, Ordering::Relaxed);
 
     let ring = ring.expect("a failed fill does not fail the ring");

@@ -37,6 +37,7 @@ use std::time::Instant;
 pub use ghostframe_client_core::ClientDisplay;
 use ghostframe_client_core::TileDelivery;
 pub use ghostframe_client_gpu::coalesce::Rect;
+pub use ghostframe_client_gpu::config::{DumpConfig, GpuOptions};
 pub use ghostframe_client_gpu::ring::{PublishedFrame, SincePrevious};
 use ghostframe_client_net::{ClientNet, ClientNetConfig};
 use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
@@ -123,6 +124,15 @@ pub struct Config {
     /// before display negotiation existed. Forwarded to
     /// `ClientNetConfig::display` at `connect`.
     pub display: Option<ghostframe_client_core::ClientDisplay>,
+    /// The tailnet control server to join, e.g. a headscale. `None` means
+    /// tsnet's default: the `TS_CONTROL_URL` environment variable if the
+    /// process has one (tsnet reads it itself), else the public Tailscale
+    /// control plane. This crate never reads the environment.
+    pub control_url: Option<String>,
+    /// The GPU diagnostic knobs: dumps, the CDF 5/3 decode path, upload slabs
+    /// and the publish path. Parsed by the embedder (`GpuOptions::from_env` or
+    /// by hand); `GpuOptions::default()` turns every one off.
+    pub gpu: GpuOptions,
 }
 
 /// A published frame's exported dmabuf, mapped and copied out as plain
@@ -311,21 +321,13 @@ impl Client {
             .parse()
             .unwrap_or_else(|_| SocketAddr::from(([192, 0, 2, 1], port)));
 
-        // `TS_CONTROL_URL` mirrors `ghostframe-server`'s own
-        // `env::var("TS_CONTROL_URL").unwrap_or_default()` (see
-        // `ghostframe-server/src/config.rs`): unset means "join the real
-        // Tailscale network" (ghostbridge's `gbridge_new` treats an empty
-        // string as "use tsnet's default `ControlURL`"), set means "join
-        // this custom control plane instead" -- e.g. the e2e harness's
-        // headscale. There is deliberately no `Config` field for this: a
-        // production embedder always wants the real tailnet, and the one
-        // consumer that doesn't (this crate's own e2e test) is exactly the
-        // kind of test-only override an env var is for.
         let bridge = match self.bridge.clone() {
             // Supplied by the embedder via `attach_bridge`; already up.
             Some(existing) => existing,
             None => {
-                let control_url = std::env::var("TS_CONTROL_URL").unwrap_or_default();
+                // Empty tells ghostbridge to leave `ControlURL` unset, which
+                // tsnet resolves itself (`TS_CONTROL_URL`, else the default).
+                let control_url = self.config.control_url.clone().unwrap_or_default();
                 let b = std::sync::Arc::new(GhostbridgeHandle::connect(&GhostbridgeConfig {
                     hostname: self.config.hostname.clone(),
                     authkey: self.config.authkey.clone(),
@@ -396,6 +398,7 @@ impl Client {
         // request and the local VA-API probe (see its own doc), so a client
         // that never advertised the capability never pays this at all.
         let open_h264_eagerly = self.effective_h264;
+        let gpu = self.config.gpu.clone();
         // The render thread reports what the decoder did with each H.264
         // access unit through the same command channel + wake eventfd the
         // input path uses.
@@ -432,6 +435,7 @@ impl Client {
                 result_sink,
                 self_tx: render_self_tx,
                 frame_interval: frame_clock::DEFAULT_FRAME_INTERVAL,
+                gpu,
             })
         })
         .map_err(ClientError::Io)?;

@@ -640,7 +640,8 @@ fn export_copy_blit_against_compute() {
     eprintln!();
     for (name, dirty) in &scenarios {
         for mode in ["blit", "compute", "auto"] {
-            let mut ring = ExportRing::new(&ctx, W, H, 1, &[], false).expect("ring");
+            let mut ring =
+                ExportRing::new(&ctx, W, H, 1, &[], false, &Default::default()).expect("ring");
             match mode {
                 "blit" => ring.force_render_pass_export(),
                 "compute" => ring.force_compute_export(),

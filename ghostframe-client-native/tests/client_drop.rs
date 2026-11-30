@@ -15,6 +15,9 @@ fn client_drop_without_connect_is_clean() {
         n_export_buffers: 3,
         preferred_modifiers: vec![],
         debug_map_frames: false,
+        // tsnet resolves the control URL itself (`TS_CONTROL_URL`).
+        control_url: None,
+        gpu: ghostframe_client_native::GpuOptions::from_env(),
         display: None,
     };
     match Client::new(cfg) {

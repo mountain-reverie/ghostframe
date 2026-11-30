@@ -35,17 +35,44 @@ if [[ -n "$hits" ]]; then
 fi
 
 # Every ghostframe-client-* crate, same rule. ghostframe-client-gpu's
-# config.rs is the one sanctioned reader (GHOSTFRAME_CLIENT_DUMP_*).
-# ghostframe-client-native/src/lib.rs is exempt for its single TS_CONTROL_URL
-# read, which is a tailscale variable passed through to tsnet rather than a
-# ghostframe knob; tracked for a proper config module in that crate.
+# config.rs is the one sanctioned reader (GHOSTFRAME_CLIENT_DUMP_* and the
+# other GPU knobs, as `GpuOptions`); there is no exemption.
 hits=$(scan 'env::var' ghostframe-client-*/src \
     | drop_e '^ghostframe-client-[a-z0-9]+/src/config\.rs' \
-    | drop '^ghostframe-client-native/src/lib.rs' \
     | code_only)
 if [[ -n "$hits" ]]; then
     echo "$hits"
     fail "ghostframe-client-* crates must read std::env only in config.rs"
+fi
+
+# `GpuOptions::from_env` is the one reader of the GPU knobs; every constructor
+# below it takes the parsed value. A `from_env()` call anywhere else in the
+# GPU crate is a constructor reading the environment again.
+hits=$(scan 'from_env()' ghostframe-client-gpu/src \
+    | drop '^ghostframe-client-gpu/src/config.rs' \
+    | code_only)
+if [[ -n "$hits" ]]; then
+    echo "$hits"
+    fail "ghostframe-client-gpu must call from_env() only in config.rs"
+fi
+
+# ghostframe-render is a library for the web and native clients alike:
+# nothing in it reads the environment.
+hits=$(scan_e 'env::(var|vars|var_os)' ghostframe-render/src | code_only)
+if [[ -n "$hits" ]]; then
+    echo "$hits"
+    fail "ghostframe-render must not read the process environment"
+fi
+
+# Nothing in the client crates or the CLI mutates the environment: set_var
+# races every thread the process has (the Go runtime in ghostframe-tsnet
+# starts its own before main), and is unsafe in edition 2024. Settings travel
+# as values (`ghostframe_client_native::Config`).
+hits=$(scan_e 'env::(set_var|remove_var)' ghostframe-client-*/src ghostframe-cli/src \
+    | code_only)
+if [[ -n "$hits" ]]; then
+    echo "$hits"
+    fail "ghostframe-cli and ghostframe-client-* must not mutate the process environment"
 fi
 
 # ghostframe-server, same rule. tests/ is not scanned: integration tests

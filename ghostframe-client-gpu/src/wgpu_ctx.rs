@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use crate::config::PublishConfig;
 use crate::GpuError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -192,6 +193,9 @@ pub struct WgpuContext {
     /// when the device is opened, so wgpu's panicking default handler never
     /// runs.
     health: Arc<DeviceHealth>,
+    /// The embedder's publish knobs this context was opened with, for the
+    /// export rings built on it ([`WgpuContext::publish_config`]).
+    publish: PublishConfig,
     /// Exported images may use an explicitly negotiated tiling rather than
     /// being forced to `DRM_FORMAT_MOD_LINEAR`.
     ///
@@ -309,6 +313,11 @@ impl WgpuContext {
         outcome
     }
 
+    /// The publish knobs this context was opened with.
+    pub fn publish_config(&self) -> &PublishConfig {
+        &self.publish
+    }
+
     /// Whether the device runs on the GL/GLES backend (panfrost and kin),
     /// where a long submit trips the driver's job watchdog.
     pub fn is_gl(&self) -> bool {
@@ -317,7 +326,15 @@ impl WgpuContext {
 
     #[cfg(feature = "vulkan")]
     pub fn new() -> Result<Self, GpuError> {
-        Self::open(None)
+        Self::new_with(&PublishConfig::default())
+    }
+
+    /// [`WgpuContext::new`] with the embedder's publish knobs. Only
+    /// `plain_device_open` matters to the device; the context does not read
+    /// the environment.
+    #[cfg(feature = "vulkan")]
+    pub fn new_with(publish: &PublishConfig) -> Result<Self, GpuError> {
+        Self::open(None, publish)
     }
 
     /// [`WgpuContext::new`] with the device's 2D texture limit lowered to at
@@ -326,11 +343,11 @@ impl WgpuContext {
     /// reaches (the wire bound is 8192).
     #[cfg(feature = "vulkan")]
     pub fn new_with_texture_limit(max_texture_dimension_2d: u32) -> Result<Self, GpuError> {
-        Self::open(Some(max_texture_dimension_2d))
+        Self::open(Some(max_texture_dimension_2d), &PublishConfig::default())
     }
 
     #[cfg(feature = "vulkan")]
-    fn open(texture_cap: Option<u32>) -> Result<Self, GpuError> {
+    fn open(texture_cap: Option<u32>, publish: &PublishConfig) -> Result<Self, GpuError> {
         // NB: wgpu 30 takes the descriptor by value. `InstanceDescriptor`
         // has no `Default` impl (unlike `DeviceDescriptor`); the
         // constructor for "no display handle" is
@@ -412,7 +429,7 @@ impl WgpuContext {
         // when the driver has it. Any trouble there is not worth refusing to
         // start over: the plain path is what the client ran on before, and the
         // ring falls back to waiting on the GPU without the extension.
-        let custom = if crate::config::PublishConfig::from_env().plain_device_open {
+        let custom = if publish.plain_device_open {
             None
         } else {
             Self::open_with_semaphore_fd(&adapter, &device_desc)
@@ -430,6 +447,7 @@ impl WgpuContext {
             device,
             queue,
             health,
+            publish: publish.clone(),
             explicit_modifiers,
             #[cfg(feature = "vulkan")]
             ext_memory_fd: OnceLock::new(),
@@ -535,7 +553,15 @@ impl WgpuContext {
     /// [`WgpuContext::assert_render_thread`].
     #[cfg(feature = "gles")]
     pub fn new() -> Result<Self, GpuError> {
-        Self::open(None)
+        Self::new_with(&PublishConfig::default())
+    }
+
+    /// [`WgpuContext::new`] with the embedder's publish knobs. Only
+    /// `plain_device_open` matters to the device; the context does not read
+    /// the environment.
+    #[cfg(feature = "gles")]
+    pub fn new_with(publish: &PublishConfig) -> Result<Self, GpuError> {
+        Self::open(None, publish)
     }
 
     /// [`WgpuContext::new`] with the device's 2D texture limit lowered to at
@@ -544,11 +570,11 @@ impl WgpuContext {
     /// reaches (the wire bound is 8192).
     #[cfg(feature = "gles")]
     pub fn new_with_texture_limit(max_texture_dimension_2d: u32) -> Result<Self, GpuError> {
-        Self::open(Some(max_texture_dimension_2d))
+        Self::open(Some(max_texture_dimension_2d), &PublishConfig::default())
     }
 
     #[cfg(feature = "gles")]
-    fn open(texture_cap: Option<u32>) -> Result<Self, GpuError> {
+    fn open(texture_cap: Option<u32>, publish: &PublishConfig) -> Result<Self, GpuError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::GL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -667,6 +693,7 @@ impl WgpuContext {
             device,
             queue,
             health,
+            publish: publish.clone(),
             explicit_modifiers,
             egl_image_fns: OnceLock::new(),
             gl_tex_fns: OnceLock::new(),

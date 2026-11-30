@@ -221,6 +221,9 @@ impl ExportRing {
         // export to a small BAR aperture (256 MiB here, against 7.75 GiB of
         // CPU-invisible VRAM) for a readback a real consumer never performs.
         host_visible: bool,
+        // The embedder's publish knobs (`GpuOptions::publish`); the ring does
+        // not read the environment.
+        publish: &crate::config::PublishConfig,
     ) -> Result<Self, GpuError> {
         let mut buffers = Vec::with_capacity(count);
         for _ in 0..count {
@@ -228,7 +231,7 @@ impl ExportRing {
                 ExportedImage::new(ctx, width, height, preferred_modifiers, host_visible)?;
             buffers.push(ExportBuffer::new(&ctx.device, exported)?);
         }
-        let config = crate::config::PublishConfig::from_env();
+        let config = publish;
         let copy = Self::make_copy(ctx, &buffers, config.render_pass_export, (width, height));
 
         let (cols, rows) = tile_grid(width, height);

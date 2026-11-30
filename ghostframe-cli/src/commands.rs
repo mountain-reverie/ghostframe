@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ghostframe_client_native::{Client, ClientEvent, Config};
+use ghostframe_client_native::{Client, ClientEvent, Config, DumpConfig, GpuOptions};
 use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
 
 use crate::chord::{Chord, ChordAction};
@@ -293,6 +293,28 @@ pub struct ConnectOptions {
     pub duration: Option<Duration>,
 }
 
+/// `base` with the dump settings of `--dump-dir` laid over it: every frame, not
+/// a sample, because the point of a dump directory is a complete record to step
+/// through afterwards. Creates the directory. `None` leaves `base` as it is.
+fn gpu_options(
+    mut base: GpuOptions,
+    dump_dir: Option<&std::path::Path>,
+) -> Result<GpuOptions, CommandError> {
+    let Some(dir) = dump_dir else {
+        return Ok(base);
+    };
+    std::fs::create_dir_all(dir)
+        .map_err(|e| CommandError::Message(format!("creating {}: {e}", dir.display())))?;
+    base.dump = DumpConfig {
+        frame_prefix: Some(dir.join("frame").to_string_lossy().into_owned()),
+        export_prefix: Some(dir.join("export").to_string_lossy().into_owned()),
+        every: 0,
+        count: u64::MAX,
+    };
+    tracing::info!(dir = %dir.display(), "dumping every frame");
+    Ok(base)
+}
+
 pub fn connect(
     host: String,
     port: u16,
@@ -312,22 +334,10 @@ pub fn connect(
         ));
     }
 
-    // Frame dumping is configured through the environment because that is what
-    // the render thread and renderer read (they are libraries; neither takes a
-    // CLI). Set here, before `Client::new` spawns anything, so the write
-    // happens-before every thread that will read it.
-    if let Some(dir) = &opts.dump_dir {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| CommandError::Message(format!("creating {}: {e}", dir.display())))?;
-        // SAFETY (soundness, not `unsafe`): single-threaded at this point --
-        // the client's net and render threads do not exist yet.
-        std::env::set_var("GHOSTFRAME_CLIENT_DUMP_FRAME", dir.join("frame"));
-        std::env::set_var("GHOSTFRAME_CLIENT_DUMP_EXPORT", dir.join("export"));
-        // Every frame, not a sample: the point of a dump directory is a
-        // complete record to step through afterwards.
-        std::env::set_var("GHOSTFRAME_CLIENT_DUMP_COUNT", u64::MAX.to_string());
-        tracing::info!(dir = %dir.display(), "dumping every frame");
-    }
+    // GPU knobs: the environment's diagnostic variables, with `--dump-dir`
+    // laid over the dump settings. Handed to the client as data; nothing here
+    // writes the process environment.
+    let gpu = gpu_options(GpuOptions::from_env(), opts.dump_dir.as_deref())?;
 
     // Open the window BEFORE constructing the `Client`, even though "connect,
     // then show a window" reads as the natural order. `Config::preferred_modifiers`
@@ -373,6 +383,10 @@ pub fn connect(
         preferred_modifiers,
         debug_map_frames: false,
         display,
+        // The control URL is tsnet's to resolve (`TS_CONTROL_URL`, else the
+        // public control plane) until login settings are persisted.
+        control_url: None,
+        gpu,
     };
 
     let mut client = Client::new(config)?;
@@ -773,7 +787,59 @@ pub fn run_window_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::h264_allowed;
+    use super::{gpu_options, h264_allowed, GpuOptions};
+
+    /// `--dump-dir` reaches the client as data, and the process environment is
+    /// left alone (it used to be written with `set_var`, racing every thread
+    /// the Go runtime had already started).
+    #[test]
+    fn dump_dir_sets_gpu_options_not_env() {
+        const VARS: [&str; 3] = [
+            "GHOSTFRAME_CLIENT_DUMP_FRAME",
+            "GHOSTFRAME_CLIENT_DUMP_EXPORT",
+            "GHOSTFRAME_CLIENT_DUMP_COUNT",
+        ];
+        let before: Vec<_> = VARS.iter().map(std::env::var_os).collect();
+        let tmp = std::env::temp_dir().join(format!(
+            "gf-cli-dump-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let dir = tmp.join("dumps");
+        // The base carries a (different) environment-chosen dump, which the
+        // flag must replace, along with another knob it must leave alone.
+        let base = GpuOptions::from_lookup(|k| match k {
+            "GHOSTFRAME_CLIENT_DUMP_FRAME" => Some("/elsewhere/frame".into()),
+            "GHOSTFRAME_BLOCKING_PUBLISH" => Some("1".into()),
+            _ => None,
+        });
+        let got = gpu_options(base, Some(&dir)).expect("options");
+        assert_eq!(
+            got.dump.frame_prefix.as_deref(),
+            Some(dir.join("frame").to_str().unwrap())
+        );
+        assert_eq!(
+            got.dump.export_prefix.as_deref(),
+            Some(dir.join("export").to_str().unwrap())
+        );
+        assert_eq!((got.dump.every, got.dump.count), (0, u64::MAX));
+        assert!(got.publish.blocking, "other knobs survive");
+        assert!(dir.is_dir(), "the dump directory is created");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let after: Vec<_> = VARS.iter().map(std::env::var_os).collect();
+        assert_eq!(before, after, "the environment is untouched");
+    }
+
+    #[test]
+    fn no_dump_dir_leaves_the_options_alone() {
+        let base = GpuOptions::from_lookup(|k| {
+            (k == "GHOSTFRAME_CLIENT_DUMP_FRAME").then(|| "/x/frame".to_string())
+        });
+        let got = gpu_options(base.clone(), None).expect("options");
+        assert_eq!(got, base);
+    }
 
     #[test]
     fn no_h264_withholds_h264_only_when_asked() {

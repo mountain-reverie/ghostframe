@@ -253,8 +253,14 @@ Runtime knobs (`GHOSTFRAME_*`) are parsed once, in a crate's `config.rs`, and
 documented there: [`ghostframe-lib/src/config.rs`](ghostframe-lib/src/config.rs)
 holds the recipe for adding one, and
 [`ghostframe-client-gpu/src/config.rs`](ghostframe-client-gpu/src/config.rs)
-the `GHOSTFRAME_CLIENT_DUMP_*` frame-dump knobs. CI fails if `ghostframe-lib` or
-any `ghostframe-client-*` crate reads `std::env` anywhere else. `ghostframe-server`
+the native client's GPU knobs (`GpuOptions`: the `GHOSTFRAME_CLIENT_DUMP_*`
+frame dumps, `GHOSTFRAME_CDF53_DECODE`, `GHOSTFRAME_NO_UPLOAD_SLABS` and the
+publish switches). `GpuOptions::from_env()` is read by the embedder (the CLI,
+the e2e tests) and handed down as a value; the C API reads it too but never
+enables the dumps, and `ghostframe-cli --dump-dir` sets them as data. CI fails
+if `ghostframe-lib` or any `ghostframe-client-*` crate reads `std::env`
+anywhere else, if the client crates or the CLI call `set_var`, or if
+`ghostframe-render` reads the environment. `ghostframe-server`
 follows the same rule: [`ghostframe-server/src/config.rs`](ghostframe-server/src/config.rs)
 documents every variable it reads. The test pattern and the Go bridge read their
 variables at the point of use.

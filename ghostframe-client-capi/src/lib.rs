@@ -251,6 +251,11 @@ pub unsafe extern "C" fn gf_client_create(
             // pin every buffer to a small BAR aperture.
             debug_map_frames: false,
             display: None,
+            control_url: None,
+            // The diagnostic knobs work for a C embedder, but a library
+            // linked into an arbitrary host never writes files to a path the
+            // environment names: no dumps.
+            gpu: ghostframe_client_native::GpuOptions::for_embedded_library_from_env(),
         };
 
         let client = match Client::new(config) {
