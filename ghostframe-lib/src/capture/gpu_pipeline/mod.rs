@@ -1081,7 +1081,8 @@ impl GpuFrameProcessor {
     /// This is a thin wrapper around [`process_frame`][Self::process_frame]
     /// that discards the NV12 output.
     ///
-    /// The `fd` is borrowed for the call and dup'ed internally.
+    /// The `fd` is borrowed for the call (dup'ed for the GPU import, read
+    /// directly on the CPU-mmap tier).
     pub fn diff(
         &mut self,
         fd: std::os::fd::BorrowedFd<'_>,

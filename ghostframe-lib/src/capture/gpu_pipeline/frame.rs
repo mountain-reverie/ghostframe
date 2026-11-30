@@ -3110,8 +3110,9 @@ fn read_dmabuf_tight(
         return Err(format!("dma-buf mmap: {width}x{height} is too large").into());
     }
     // `fd` is borrowed for the whole call, so the number below names an fd that
-    // stays open; the helpers called with it are private to this module.
-    let fd = std::os::fd::AsRawFd::as_raw_fd(&fd);
+    // stays open for it.
+    let borrowed = fd;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&borrowed);
     // SAFETY: plain libc calls on an fd the caller keeps open; the mapping is
     // read only within `need` bytes, which is checked against the fd size first.
     unsafe {
@@ -3134,7 +3135,7 @@ fn read_dmabuf_tight(
         }
         // _IOW('b', 0, struct dma_buf_sync{u64 flags}); READ = 1, END = 4.
         // Ignored on failure: memfds (ENOTTY) and some exporters have no sync.
-        let sync = |end: bool| super::super::dmabuf::dmabuf_sync_read(fd, end);
+        let sync = |end: bool| super::super::dmabuf::dmabuf_sync_read(borrowed, end);
         // No END after a failed START (memfds and some exporters have no sync).
         let started = sync(false);
         let mut out = vec![0u8; (row as usize) * height as usize];

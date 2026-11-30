@@ -195,8 +195,8 @@ pub(crate) fn retry_on_eintr(mut call: impl FnMut() -> libc::c_int) -> libc::c_i
 
 /// `DMA_BUF_IOCTL_SYNC` with START/END + READ, for the CPU-read fallback.
 /// Best effort, EINTR retried; memfds (ENOTTY) and some exporters have no sync.
-pub(crate) fn dmabuf_sync_read(fd: RawFd, end: bool) -> bool {
-    dmabuf_sync(fd, end)
+pub(crate) fn dmabuf_sync_read(fd: BorrowedFd<'_>, end: bool) -> bool {
+    dmabuf_sync(fd.as_raw_fd(), end)
 }
 
 /// `(key, size, cacheable)`. A file that reports `st_size == 0` is not
@@ -384,7 +384,7 @@ fn readback_impl(
 /// An integer is not a file descriptor: passing a raw number does not compile,
 /// so a safe caller cannot hand in an fd it does not hold open.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0308
 /// let _ = ghostframe_lib::capture::dmabuf::readback_dmabuf(3, 1, 1, 4);
 /// ```
 ///
@@ -1135,9 +1135,10 @@ mod tests {
         assert!(*f != a.bytes()[..FRAME], "precondition: shortcut taken");
         drop(f);
 
-        // A failed readback (a pipe is far smaller than the frame it is asked
-        // for: rejected on its size, before any mapping work). A closed or
-        // invalid fd cannot be expressed any more: `BorrowedFd` rules it out.
+        // A failed readback (a pipe has no size to map: the mapping fails, which
+        // still breaks continuity because the sequence number is bumped first).
+        // A closed or invalid fd cannot be expressed any more: `BorrowedFd` rules
+        // it out, so the old EBADF-on-fstat case is gone.
         poke(&mut a, &[], &canary, 2);
         let mut pipe = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
@@ -1147,7 +1148,7 @@ mod tests {
             libc::close(pipe[1]);
         }
         let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
-        assert!(*f == a.bytes()[..FRAME], "after fstat failure");
+        assert!(*f == a.bytes()[..FRAME], "after a failed readback");
         drop(f);
 
         // Absurd geometry, rejected by the st_size check.

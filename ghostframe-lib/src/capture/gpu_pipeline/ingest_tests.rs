@@ -159,9 +159,10 @@ fn dmabuf_real_ingest_rejects_bad_input_without_leaking_fds() {
     }
     let mut p = processor();
     let good = udmabuf_frame(64, 64, 256, 0, pat);
-    let short = udmabuf_frame(64, 32, 256, 0, pat); // half the bytes
-                                                    // SAFETY (both): `memfd_create` returned a fresh descriptor that nothing
-                                                    // else owns, so the `OwnedFd` is its only owner and closes it.
+    // Half the bytes.
+    let short = udmabuf_frame(64, 32, 256, 0, pat);
+    // SAFETY (both): `memfd_create` returned a fresh descriptor that nothing
+    // else owns, so the `OwnedFd` is its only owner and closes it.
     let memfd = unsafe {
         let m = libc::memfd_create(c"m".as_ptr(), 0);
         assert!(m >= 0, "memfd_create");
