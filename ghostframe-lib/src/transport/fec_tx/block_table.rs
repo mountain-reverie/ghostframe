@@ -2366,8 +2366,8 @@ mod tests {
             let ks = [2 + rnd(5) as u8, 2 + rnd(5) as u8];
             let h264 = [rnd(2) == 0, rnd(2) == 0];
             let nr = 1 + rnd(2) as u8;
-            let mut released: std::collections::HashMap<u32, u32> = Default::default();
-            let note = |acts: &[Action], released: &mut std::collections::HashMap<u32, u32>| {
+            let mut released: HashMap<u32, u32> = Default::default();
+            let note = |acts: &[Action], released: &mut HashMap<u32, u32>| {
                 for a in acts {
                     match a {
                         Action::HandOffTile { records, .. } => {

@@ -11,6 +11,9 @@ license = "MIT OR Apache-2.0"
 name = "ghostframe_client"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[lints]
+workspace = true
+
 [dependencies]
 ghostframe-client-native = { path = "../ghostframe-client-native", default-features = false }
 libc = { workspace = true }

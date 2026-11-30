@@ -22,6 +22,11 @@
 //! [`encode_frame`] are shared between the sync and async paths so there's
 //! exactly one implementation of the wire format.
 
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
+)]
+
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -74,7 +79,10 @@ pub(crate) const WEB_STATUS_OK: c_int = 0;
 /// caller cannot produce a bad handle (it always comes from `connect`), so
 /// this constant is only here to document the wire ABI — `start_web_server`
 /// routes it through `WebServerError::Other` if it ever surfaces.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "documents the wire ABI; the Rust caller cannot produce it"
+)]
 pub(crate) const WEB_STATUS_INVALID_HANDLE: c_int = -1;
 pub(crate) const WEB_STATUS_INVALID_ARG: c_int = -20;
 pub(crate) const WEB_STATUS_HTTPS_CERTS_DISABLED: c_int = -21;
@@ -185,10 +193,7 @@ impl GhostbridgeHandle {
     /// remote TCP connection. `tokio::io::copy_bidirectional` over the
     /// returned `UnixStream` is the typical consumer (used by the E2E
     /// harness's start_tcp_forwarder).
-    pub fn dial_tcp(
-        &self,
-        remote: &str,
-    ) -> Result<std::os::unix::net::UnixStream, GhostbridgeError> {
+    pub fn dial_tcp(&self, remote: &str) -> Result<UnixStream, GhostbridgeError> {
         let c_remote = CString::new(remote)?;
         let mut fd: c_int = -1;
         let rc = unsafe { gbridge_dial_tcp(self.sd, c_remote.as_ptr(), &mut fd) };
@@ -197,9 +202,7 @@ impl GhostbridgeHandle {
         }
         // Safety: fd is freshly returned, owned by this caller. O_NONBLOCK
         // already set on the Go side.
-        Ok(unsafe {
-            <std::os::unix::net::UnixStream as std::os::unix::io::FromRawFd>::from_raw_fd(fd)
-        })
+        Ok(unsafe { <UnixStream as FromRawFd>::from_raw_fd(fd) })
     }
 
     pub fn get_ips(&self) -> Result<Vec<IpAddr>, GhostbridgeError> {
@@ -565,8 +568,8 @@ mod tests {
     #[test]
     fn login_status_codes_match_ghostbridge() {
         // ghostbridge/main.go gbridgeUpStatusNeedsLogin / gbridgeLoginStatusMachineAuth.
-        assert_eq!(super::UP_NEEDS_LOGIN_RC, -7);
-        assert_eq!(super::LOGIN_URL_MACHINE_AUTH_RC, -8);
+        assert_eq!(UP_NEEDS_LOGIN_RC, -7);
+        assert_eq!(LOGIN_URL_MACHINE_AUTH_RC, -8);
     }
 
     #[test]
@@ -574,10 +577,10 @@ mod tests {
         // Sanity check the status-code constants match ghostbridge/main.go.
         // If ghostbridge renumbers, this test fails loudly instead of the
         // Rust caller silently treating "HTTPS certs disabled" as success.
-        assert_eq!(super::WEB_STATUS_OK, 0);
-        assert_eq!(super::WEB_STATUS_INVALID_HANDLE, -1);
-        assert_eq!(super::WEB_STATUS_INVALID_ARG, -20);
-        assert_eq!(super::WEB_STATUS_HTTPS_CERTS_DISABLED, -21);
-        assert_eq!(super::WEB_STATUS_LISTEN_FAILED, -22);
+        assert_eq!(WEB_STATUS_OK, 0);
+        assert_eq!(WEB_STATUS_INVALID_HANDLE, -1);
+        assert_eq!(WEB_STATUS_INVALID_ARG, -20);
+        assert_eq!(WEB_STATUS_HTTPS_CERTS_DISABLED, -21);
+        assert_eq!(WEB_STATUS_LISTEN_FAILED, -22);
     }
 }

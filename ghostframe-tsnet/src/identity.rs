@@ -32,12 +32,21 @@ extern "C" {
 // are matched on; every other code is a failed lookup. The rest are here to
 // document the ABI, and the test pins them all.
 pub(crate) const IDENTITY_STATUS_OK: c_int = 0;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "documents the C ABI; only OK and NOT_FOUND are matched on"
+)]
 pub(crate) const IDENTITY_STATUS_INVALID_HANDLE: c_int = -1;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "documents the C ABI; only OK and NOT_FOUND are matched on"
+)]
 pub(crate) const IDENTITY_STATUS_BUFFER_TOO_SMALL: c_int = -5;
 pub(crate) const WHOIS_STATUS_NOT_FOUND: c_int = -30;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "documents the C ABI; only OK and NOT_FOUND are matched on"
+)]
 pub(crate) const WHOIS_STATUS_FAILED: c_int = -31;
 
 /// Room for a record: a login name and a node FQDN are each bounded well
@@ -157,10 +166,12 @@ pub type PeerAuthorizerFn =
 /// cannot be read is never treated as empty: an unreadable tag list read as
 /// "no tags" would turn a tagged peer into an untagged one.
 unsafe fn c_field<'a>(p: *const c_char) -> Option<&'a str> {
-    if p.is_null() {
-        None
-    } else {
-        CStr::from_ptr(p).to_str().ok()
+    unsafe {
+        if p.is_null() {
+            None
+        } else {
+            CStr::from_ptr(p).to_str().ok()
+        }
     }
 }
 
@@ -175,38 +186,40 @@ unsafe extern "C" fn peer_authorizer_trampoline(
     node_name: *const c_char,
     tags_csv: *const c_char,
 ) -> i32 {
-    let verdict = catch_unwind(AssertUnwindSafe(|| {
-        if ctx.is_null() || peer_addr.is_null() {
-            return false;
-        }
-        // SAFETY: ctx is the `Box<Box<PeerAuthorizerFn>>` leaked by
-        // `set_peer_authorizer`, never freed.
-        let f = &*(ctx as *const Box<PeerAuthorizerFn>);
-        let Ok(peer) = CStr::from_ptr(peer_addr).to_str() else {
-            return false;
-        };
-        let lookup = match lookup_status {
-            IDENTITY_STATUS_OK => {
-                match (c_field(login_name), c_field(node_name), c_field(tags_csv)) {
-                    (Some(login), Some(node), Some(tags)) => Ok(PeerIdentity {
-                        user_id,
-                        login_name: login.to_owned(),
-                        node_name: node.to_owned(),
-                        tags: if tags.is_empty() {
-                            Vec::new()
-                        } else {
-                            tags.split(',').map(str::to_owned).collect()
-                        },
-                    }),
-                    _ => Err(WhoIsError::Failed("unreadable identity field".into())),
-                }
+    unsafe {
+        let verdict = catch_unwind(AssertUnwindSafe(|| {
+            if ctx.is_null() || peer_addr.is_null() {
+                return false;
             }
-            WHOIS_STATUS_NOT_FOUND => Err(WhoIsError::NotFound),
-            other => Err(WhoIsError::Failed(format!("rc={other}"))),
-        };
-        f(peer, lookup)
-    }));
-    i32::from(matches!(verdict, Ok(true)))
+            // SAFETY: ctx is the `Box<Box<PeerAuthorizerFn>>` leaked by
+            // `set_peer_authorizer`, never freed.
+            let f = &*(ctx as *const Box<PeerAuthorizerFn>);
+            let Ok(peer) = CStr::from_ptr(peer_addr).to_str() else {
+                return false;
+            };
+            let lookup = match lookup_status {
+                IDENTITY_STATUS_OK => {
+                    match (c_field(login_name), c_field(node_name), c_field(tags_csv)) {
+                        (Some(login), Some(node), Some(tags)) => Ok(PeerIdentity {
+                            user_id,
+                            login_name: login.to_owned(),
+                            node_name: node.to_owned(),
+                            tags: if tags.is_empty() {
+                                Vec::new()
+                            } else {
+                                tags.split(',').map(str::to_owned).collect()
+                            },
+                        }),
+                        _ => Err(WhoIsError::Failed("unreadable identity field".into())),
+                    }
+                }
+                WHOIS_STATUS_NOT_FOUND => Err(WhoIsError::NotFound),
+                other => Err(WhoIsError::Failed(format!("rc={other}"))),
+            };
+            f(peer, lookup)
+        }));
+        i32::from(matches!(verdict, Ok(true)))
+    }
 }
 
 impl GhostbridgeHandle {

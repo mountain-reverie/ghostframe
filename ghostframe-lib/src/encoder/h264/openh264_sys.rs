@@ -401,6 +401,10 @@ unsafe extern "C" fn trace(_ctx: *mut c_void, level: c_int, msg: *const c_char) 
     })) {
         // Dropping a payload whose `Drop` panics would unwind out of this
         // `extern "C"` frame, so leak it (a custom `panic_any` type at worst).
+        #[expect(
+            clippy::mem_forget,
+            reason = "leaking the payload is the point: its Drop could panic out of this extern \"C\" frame"
+        )]
         std::mem::forget(payload);
     }
 }

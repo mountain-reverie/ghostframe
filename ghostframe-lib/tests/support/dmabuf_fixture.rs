@@ -13,14 +13,21 @@
 //!
 //! This file is shared by `#[path]` between the lib's unit tests and the
 //! integration tests, so it depends on `libc` only.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by #[path] between the lib's unit tests and the integration tests; each uses part"
+)]
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
+)]
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 const PAGE: usize = 4096;
 
 /// A real dma-buf plus the geometry it was built with.
-pub struct TestDmabuf {
+pub(crate) struct TestDmabuf {
     pub fd: OwnedFd,
     pub width: u32,
     pub height: u32,
@@ -33,7 +40,7 @@ pub struct TestDmabuf {
 
 impl TestDmabuf {
     /// The dma-buf as the borrowed descriptor the pipeline's entry points take.
-    pub fn fd(&self) -> BorrowedFd<'_> {
+    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
     }
 }
@@ -48,7 +55,7 @@ fn fail(what: &str, err: impl std::fmt::Display) -> ! {
 
 /// Build the byte image of a frame: `pixel(x, y)` BGRA for x < width, `pad`
 /// in the bytes between `width * 4` and `stride`, and `pad` after the last row.
-pub fn frame_bytes(
+pub(crate) fn frame_bytes(
     width: u32,
     height: u32,
     stride: u32,
@@ -67,7 +74,7 @@ pub fn frame_bytes(
 }
 
 /// Tightly packed copy (`width * 4` per row) of a strided frame.
-pub fn tight(bytes: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
+pub(crate) fn tight(bytes: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height as usize {
         let o = y * stride as usize;
@@ -78,7 +85,7 @@ pub fn tight(bytes: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
 
 /// Create a dma-buf holding `bytes` via udmabuf (a sealed memfd, page
 /// aligned). The dma-buf is `bytes.len()` rounded up to a page.
-pub fn udmabuf_from_bytes(bytes: &[u8], width: u32, height: u32, stride: u32) -> TestDmabuf {
+pub(crate) fn udmabuf_from_bytes(bytes: &[u8], width: u32, height: u32, stride: u32) -> TestDmabuf {
     let size = bytes.len().div_ceil(PAGE) * PAGE;
     unsafe {
         let ud = libc::open(c"/dev/udmabuf".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
@@ -135,7 +142,7 @@ pub fn udmabuf_from_bytes(bytes: &[u8], width: u32, height: u32, stride: u32) ->
 
 /// udmabuf frame with a caller-chosen stride; `pad` fills every byte that is
 /// not a pixel (the pad bytes must never reach the pipeline's output).
-pub fn udmabuf_frame(
+pub(crate) fn udmabuf_frame(
     width: u32,
     height: u32,
     stride: u32,
@@ -147,12 +154,12 @@ pub fn udmabuf_frame(
 }
 
 /// Solid-colour udmabuf frame, tight stride.
-pub fn udmabuf_solid(width: u32, height: u32, px: [u8; 4]) -> TestDmabuf {
+pub(crate) fn udmabuf_solid(width: u32, height: u32, px: [u8; 4]) -> TestDmabuf {
     udmabuf_frame(width, height, width * 4, 0, |_, _| px)
 }
 
 /// udmabuf from tightly packed BGRA pixels, laid out at `stride`.
-pub fn udmabuf_from_tight(
+pub(crate) fn udmabuf_from_tight(
     pixels: &[u8],
     width: u32,
     height: u32,
@@ -169,7 +176,7 @@ pub fn udmabuf_from_tight(
 /// A DRM dumb buffer exported with PRIME (`card` e.g. "/dev/dri/card1"). The
 /// kernel chooses the pitch; the buffer is filled through mmap. Panics if the
 /// card cannot be opened or the buffer cannot be created.
-pub fn dumb_dmabuf(
+pub(crate) fn dumb_dmabuf(
     card: &str,
     width: u32,
     height: u32,

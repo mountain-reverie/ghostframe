@@ -329,7 +329,7 @@ impl Openh264Source {
             self.churn_every,
             &mut self.nv12,
         );
-        super::pcm_writer::canvas_picture(seq, self.scene_change_every)
+        canvas_picture(seq, self.scene_change_every)
     }
 
     /// The NV12 view of the canvas [`paint`](Self::paint) made, and the backend.

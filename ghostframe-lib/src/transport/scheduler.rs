@@ -35,7 +35,7 @@ pub struct ResolvedTileWork {
     pub tile_y: u8,
     pub generation: u8,
     pub pass: u8,
-    pub codec: crate::transport::protocol::Codec,
+    pub codec: Codec,
     /// For `Codec::PalRle`, the persistent palette id (payload byte [1]).
     /// For other codecs, `None`.
     pub palette_id: Option<u8>,
@@ -971,7 +971,10 @@ impl Scheduler {
 
     // `retries` is an observability out-parameter; bundling it with `out` would
     // only move the argument count into a type used once.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the scheduler's per-pass state (queue, budget, clocks, sinks) threaded through one helper"
+    )]
     fn drain_priority_queue(
         work: &mut Slab<TileWork>,
         order: &mut VecDeque<Handle>,
@@ -1125,7 +1128,10 @@ impl Scheduler {
     /// repeated `min()` scan over a flat queue.
     // The drain's state arrives as separate borrows of `Scheduler`'s fields;
     // a bundling struct would be used once.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the scheduler's per-pass state (queue, budget, clocks, sinks) threaded through one helper"
+    )]
     fn drain_refinement_pass_major(
         work: &mut Slab<TileWork>,
         order: &mut [VecDeque<Handle>; PASS_SLOTS],
@@ -1328,7 +1334,10 @@ impl Scheduler {
 
     /// Same as `enqueue_refinement_subset`, but takes the caller's `now`
     /// instead of reading `Instant::now()` internally.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the scheduler's per-pass state (queue, budget, clocks, sinks) threaded through one helper"
+    )]
     pub fn enqueue_refinement_subset_at(
         &mut self,
         tile_x: u8,
@@ -1861,7 +1870,7 @@ mod tests {
             total_passes: 1,
             codec: Codec::PalRle,
             payload: vec![0x01u8, 9, 0, 0, 0, 0],
-            queued_at: std::time::Instant::now(),
+            queued_at: Instant::now(),
             last_sent_at: None,
             state: WorkState::Pending,
         });

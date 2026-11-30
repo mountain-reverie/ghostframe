@@ -427,7 +427,7 @@ mod tests {
             dmabuf_fd: None,
             timestamp_us: 0,
             content: crate::frame_damage::Content::Pixels,
-            damage: crate::frame_damage::FrameDamage::Unknown,
+            damage: FrameDamage::Unknown,
             capture_done_ns: 0,
         };
         assert_eq!(sub.width, 1920);

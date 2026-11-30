@@ -82,7 +82,7 @@ pub(crate) fn rate_refusals() -> u64 {
 }
 
 /// What the backend counted, for tests.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "read only by the tests"))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Openh264Stats {
     pub frames: u64,
@@ -146,7 +146,7 @@ impl OpenH264Backend {
         self
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "read only by the tests"))]
     pub(crate) fn stats(&self) -> Openh264Stats {
         self.session.as_ref().map(|s| s.stats).unwrap_or_default()
     }

@@ -165,6 +165,10 @@ fn guarded<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
             // Leak the payload: its Drop could itself panic, outside the
             // catch. Write via `writeln!` and ignore errors: `eprintln!`
             // panics on a closed stderr.
+            #[expect(
+                clippy::mem_forget,
+                reason = "leaking the payload is the point: its Drop could itself panic, outside the catch"
+            )]
             std::mem::forget(payload);
             let _ = writeln!(
                 std::io::stderr(),

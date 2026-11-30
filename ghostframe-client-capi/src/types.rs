@@ -37,7 +37,10 @@
 //! Names follow C convention (`gf_result`, `GF_OK`, ...), not Rust's --
 //! that's the point of this module, so `non_camel_case_types` is silenced
 //! wholesale rather than per item.
-#![allow(non_camel_case_types)]
+#![allow(
+    non_camel_case_types,
+    reason = "names follow C convention (gf_result, GF_OK, ...)"
+)]
 
 /// Result code returned by every fallible `gf_*` call.
 #[repr(u32)]
@@ -205,11 +208,11 @@ unsafe impl crate::abi::Pod for gf_client_config {}
 
 /// Size of revision 1 of [`gf_client_config`], the least a caller may claim.
 /// Not exported to C (`pub(crate)`).
-pub(crate) const GF_CLIENT_CONFIG_SIZE_V1: usize = std::mem::size_of::<gf_client_config>();
+pub(crate) const GF_CLIENT_CONFIG_SIZE_V1: usize = size_of::<gf_client_config>();
 /// Size of revision 1 of [`gf_event`].
-pub(crate) const GF_EVENT_SIZE_V1: usize = std::mem::size_of::<gf_event>();
+pub(crate) const GF_EVENT_SIZE_V1: usize = size_of::<gf_event>();
 /// Size of revision 1 of [`gf_frame`].
-pub(crate) const GF_FRAME_SIZE_V1: usize = std::mem::size_of::<gf_frame>();
+pub(crate) const GF_FRAME_SIZE_V1: usize = size_of::<gf_frame>();
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
