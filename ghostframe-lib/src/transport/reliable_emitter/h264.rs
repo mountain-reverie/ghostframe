@@ -402,6 +402,7 @@ mod emitter_tests {
     /// builds them (every one `NO_ACK` until the emitter stamps it).
     fn frame(frame_seq: u32, is_idr: bool, n: usize) -> Vec<Bytes> {
         fragment_frame(frame_seq, 0, is_idr, &vec![0xAB; FRAG * n], FRAG)
+            .unwrap()
             .into_iter()
             .map(Bytes::from)
             .collect()

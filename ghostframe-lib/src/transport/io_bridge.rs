@@ -3263,6 +3263,9 @@ mod block_tx_tests;
 #[cfg(test)]
 #[path = "io_bridge/bundle_tx_tests.rs"]
 mod bundle_tx_tests;
+#[cfg(test)]
+#[path = "io_bridge/unfragmentable_tests.rs"]
+mod unfragmentable_tests;
 
 #[cfg(test)]
 mod write_batched_tests {

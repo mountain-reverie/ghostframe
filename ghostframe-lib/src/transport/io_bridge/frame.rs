@@ -26,7 +26,7 @@ use super::*;
 /// to fragment sizes (dropping these 3 bytes flipped four of them at once,
 /// with no change in the scenes). Remove it on its own, with those gates
 /// re-measured.
-const H264_FRAGMENT_RESERVE: usize = 3;
+pub(super) const H264_FRAGMENT_RESERVE: usize = 3;
 
 /// Which Phase B path started a Cdf53 generation; selects the bump
 /// counter and the `source` field of the `cdf53.emit` log line.
@@ -1684,6 +1684,33 @@ impl IoBridge {
         }
     }
 
+    /// An encoded frame that [`fragment_frame_ref`] refused (it needs more
+    /// fragments than the protocol allows, which the client would refuse to
+    /// assemble anyway): count it and warn, at most once a second.
+    fn note_h264_unfragmentable(
+        &mut self,
+        seq: u32,
+        bytes: usize,
+        err: &ghostframe_protocol::protocol::ProtocolError,
+    ) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAST_WARN_SECS: AtomicU64 = AtomicU64::new(0);
+        self.h264.stats.frames_unfragmentable += 1;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if LAST_WARN_SECS.swap(now, Ordering::Relaxed) != now {
+            tracing::warn!(
+                target: "ghostframe::h264",
+                frame_seq = seq,
+                bytes,
+                total = self.h264.stats.frames_unfragmentable,
+                error = %err,
+                "an encoded H.264 frame cannot be fragmented; dropped, the stream recovers"
+            );
+        }
+    }
+
     /// H.264 arm: fragment the frame the worker encoded from the GPU's NV12
     /// output and hand every fragment to the reliable emitter, which gives it a
     /// `wire_seq` and a ledger record, caches it for the loss path and the
@@ -1694,7 +1721,9 @@ impl IoBridge {
     /// fragments are dropped. The `RefManager` holds the P frames behind it
     /// (`Plan::Hold`) until its own fragments are acknowledged. There is no
     /// XOR parity: an acked-reference stream repairs from its anchor (design
-    /// D2). Returns the number of fragments.
+    /// D2). Returns the number of fragments, or 0 when the frame needs more
+    /// than the protocol allows ([`fragment_frame_ref`] refused it): nothing is
+    /// sent or recorded, and the caller tells the manager (`h264_refs_commit`).
     pub(super) fn send_h264_frame(
         &mut self,
         encoded: H264Out,
@@ -1709,13 +1738,19 @@ impl IoBridge {
         // header), not the raw datagram size, otherwise the on-wire
         // datagram (header + chunk) overshoots the MTU and WebTransport
         // returns TooLarge, dropping every H.264 datagram silently.
-        let datagrams = fragment_frame_ref(
+        let datagrams = match fragment_frame_ref(
             seq,
             frame.timestamp_us,
             described.info,
             &encoded.payload,
             max_frame_fragment_payload(max_dg_size).saturating_sub(H264_FRAGMENT_RESERVE),
-        );
+        ) {
+            Ok(datagrams) => datagrams,
+            Err(e) => {
+                self.note_h264_unfragmentable(seq, encoded.payload.len(), &e);
+                return 0;
+            }
+        };
 
         let is_idr = encoded.is_keyframe;
         self.note_h264_encoded_as(is_idr, described.idr_cause);
@@ -2746,6 +2781,7 @@ impl IoBridge {
                     idr_fragments_resent = em.h264_idr_resends,
                     probe_fragments_resent = em.h264_probe_resends,
                     frames_skipped_hold = h.frames_skipped_hold,
+                    frames_unfragmentable = h.frames_unfragmentable,
                     frames_skipped_backpressure = h.frames_skipped_backpressure,
                     queue_purged = h.queue_purged,
                     h264_stalled_ms = h.h264_stalled_ms,

@@ -9531,7 +9531,8 @@ async fn the_raise_opens_no_window_after_a_cut_behind_a_backlog_or_on_a_reorderi
             "cut" => b.h264.last_cut_at = Some(now_std()),
             "backlog" => {
                 let dgs =
-                    crate::transport::protocol::fragment_frame(99, 0, false, &[1u8; 800], 1200);
+                    crate::transport::protocol::fragment_frame(99, 0, false, &[1u8; 800], 1200)
+                        .unwrap();
                 b.reliable_emitter.submit_h264_fragment(
                     crate::transport::reliable_emitter::h264::H264Submit {
                         frame_seq: 99,

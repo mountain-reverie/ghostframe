@@ -140,7 +140,8 @@ fn one_frame(cols: u32, rows: u32, payload_len: usize) -> Stage {
             },
             &work.payload,
             MAX_FRAG,
-        );
+        )
+        .unwrap();
         let key = EmitKey::new(seq, work.tile_x, work.tile_y, work.pass_idx);
         for dg in dgs {
             items.push((key, Bytes::from(dg), work.queued_at, None));

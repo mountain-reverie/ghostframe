@@ -53,6 +53,29 @@ pub enum ProtocolError {
     /// (`field` says which enum).
     #[error("undefined value {value} for {field}")]
     UndefinedValue { field: &'static str, value: u8 },
+
+    /// The first byte of a message is another message's type.
+    #[error("wrong message type: expected {expected:#04x}, got {got:#04x}")]
+    WrongType { expected: u8, got: u8 },
+
+    /// An INPUT message with a sub-kind byte this build does not know, so its
+    /// length is unknown too.
+    #[error("unknown input sub-kind {0:#04x}")]
+    UnknownSubKind(u8),
+
+    /// A payload that would need more fragments than the protocol allows
+    /// ([`MAX_FRAME_FRAGMENTS`]); the fragment count is a u16 on the wire.
+    #[error("payload needs {needed} fragments, more than the {max} the protocol allows")]
+    TooManyFragments { needed: usize, max: u16 },
+
+    /// An H.264 access unit over [`MAX_H264_ACCESS_UNIT_BYTES`]: the client
+    /// abandons one that large, so sending it is wasted bandwidth.
+    #[error("access unit of {len} bytes exceeds the {max}-byte limit")]
+    AccessUnitTooLarge { len: usize, max: usize },
+
+    /// A tile payload longer than [`MAX_TILE_PAYLOAD`]: a tile is one datagram.
+    #[error("tile payload of {len} bytes exceeds the {max}-byte limit of one datagram")]
+    TilePayloadTooLong { len: usize, max: usize },
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +245,17 @@ impl TileHeader {
 // fragment_tile
 // ---------------------------------------------------------------------------
 
+/// Most source fragments one H.264 access unit may claim.
+///
+/// [`MAX_H264_ACCESS_UNIT_BYTES`] at the smallest fragment worth sending
+/// (~1 KiB) is 16384; the largest legitimate access unit (an 8K keyframe at
+/// ~1.18 KiB per fragment) needs ~14k. The server refuses to send a frame that
+/// needs more ([`fragment_frame_ref`]) and the client refuses to assemble one.
+pub const MAX_FRAME_FRAGMENTS: u16 = 16_384;
+
+/// Most payload bytes one H.264 access unit may buffer before it is dropped.
+pub const MAX_H264_ACCESS_UNIT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Identifying inputs that get stamped into every fragment of one tile.
 ///
 /// Bundles the per-tile fields that fill in the [`DatagramHeader`] (minus
@@ -242,15 +276,27 @@ pub struct TileFragmentInputs {
 ///
 /// Each datagram = [DatagramHeader (12 B)][TileHeader (8 B)][payload_fragment].
 /// Empty payload (e.g. Skip codec) → single datagram with no payload bytes.
+///
+/// # Errors
+/// [`ProtocolError::TilePayloadTooLong`] for a payload over [`MAX_TILE_PAYLOAD`]
+/// (a tile is one datagram, and the client treats more as hostile), and
+/// [`ProtocolError::TooManyFragments`] if the chunk count does not fit the
+/// header's u16.
 pub fn fragment_tile(
     inputs: &TileFragmentInputs,
     payload: &[u8],
     max_fragment_payload: usize,
-) -> Vec<Vec<u8>> {
+) -> Result<Vec<Vec<u8>>, ProtocolError> {
     assert!(
         max_fragment_payload > 0,
         "max_fragment_payload must be > 0; got 0 (datagram size too small to fit headers)"
     );
+    if payload.len() > MAX_TILE_PAYLOAD {
+        return Err(ProtocolError::TilePayloadTooLong {
+            len: payload.len(),
+            max: MAX_TILE_PAYLOAD,
+        });
+    }
 
     // Determine fragments: at least one, even for empty payload.
     let chunks: Vec<&[u8]> = if payload.is_empty() {
@@ -259,14 +305,18 @@ pub fn fragment_tile(
         payload.chunks(max_fragment_payload).collect()
     };
 
-    let frag_total = chunks.len() as u16;
+    let frag_total = u16::try_from(chunks.len()).map_err(|_| ProtocolError::TooManyFragments {
+        needed: chunks.len(),
+        max: u16::MAX,
+    })?;
 
-    chunks
+    Ok(chunks
         .into_iter()
         .enumerate()
         .map(|(idx, chunk)| {
             let dh = DatagramHeader {
                 frame_seq: inputs.frame_seq,
+                // idx < frag_total, which fits a u16.
                 frag_idx: idx as u16,
                 frag_total,
                 // Emitter stamps the real value at submit time.
@@ -288,7 +338,7 @@ pub fn fragment_tile(
             buf.extend_from_slice(chunk);
             buf
         })
-        .collect()
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -326,9 +376,12 @@ pub const MAX_TILE_PAYLOAD: usize = {
 
 /// Encode one tile pass as a single datagram (`frag_idx` 0 of 1). The caller
 /// has checked `payload.len() <= max_fragment_payload(path datagram size)`;
-/// that a payload fits is the caller's invariant, not split here.
+/// that a payload fits is the caller's invariant, not split here: it must also
+/// be at most [`MAX_TILE_PAYLOAD`], or this panics (`fragment_tile` refuses it).
 pub fn encode_tile_datagram(inputs: &TileFragmentInputs, payload: &[u8]) -> Vec<u8> {
-    fragment_tile(inputs, payload, payload.len().max(1)).remove(0)
+    fragment_tile(inputs, payload, payload.len().max(1))
+        .expect("the caller checked the payload against MAX_TILE_PAYLOAD")
+        .remove(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -397,7 +450,8 @@ pub fn build_frame_dimensions_datagram(
         pass: 0,
         timestamp_us,
     };
-    let datagrams = fragment_tile(&inputs, &payload, /* max_fragment_payload */ 8);
+    let datagrams = fragment_tile(&inputs, &payload, /* max_fragment_payload */ 8)
+        .expect("an 8-byte payload is within MAX_TILE_PAYLOAD");
     debug_assert_eq!(datagrams.len(), 1, "frame dimensions must fit one datagram");
     datagrams.into_iter().next().unwrap()
 }
@@ -557,14 +611,15 @@ impl FrameHeader {
 /// carries `wire_seq = NO_ACK`. A keyframe is described as an IDR; a delta
 /// frame as a P frame with an unknown reference. Use [`fragment_frame_ref`]
 /// to state the reference.
-/// Empty payload -> single datagram with no payload bytes.
+/// Empty payload -> single datagram with no payload bytes. Errors as
+/// [`fragment_frame_ref`] does.
 pub fn fragment_frame(
     frame_seq: u32,
     timestamp_us: u32,
     is_keyframe: bool,
     payload: &[u8],
     max_fragment_payload: usize,
-) -> Vec<Vec<u8>> {
+) -> Result<Vec<Vec<u8>>, ProtocolError> {
     let info = if is_keyframe {
         FrameRefInfo::IDR
     } else {
@@ -579,13 +634,20 @@ pub fn fragment_frame(
 /// caller bug (debug builds assert). The header never carries bit 31 either
 /// way, because a frame record with it set would be routed to the tile path
 /// by every receiver ([`is_tile_datagram`]).
+///
+/// # Errors
+/// [`ProtocolError::TooManyFragments`] when the payload needs more than
+/// [`MAX_FRAME_FRAGMENTS`] fragments: the client refuses such a frame, and the
+/// count is a u16 on the wire, so past 65 535 it would wrap.
+/// [`ProtocolError::AccessUnitTooLarge`] over [`MAX_H264_ACCESS_UNIT_BYTES`],
+/// which the client abandons.
 pub fn fragment_frame_ref(
     frame_seq: u32,
     timestamp_us: u32,
     info: FrameRefInfo,
     payload: &[u8],
     max_fragment_payload: usize,
-) -> Vec<Vec<u8>> {
+) -> Result<Vec<Vec<u8>>, ProtocolError> {
     debug_assert_eq!(
         frame_seq & TILE_DATAGRAM_FLAG,
         0,
@@ -603,27 +665,43 @@ fn fragment_frame_masked(
     info: FrameRefInfo,
     payload: &[u8],
     max_fragment_payload: usize,
-) -> Vec<Vec<u8>> {
+) -> Result<Vec<Vec<u8>>, ProtocolError> {
     let frame_seq = frame_seq & crate::seq::FRAME_SEQ_MASK;
     assert!(
         max_fragment_payload > 0,
         "max_fragment_payload must be > 0; got 0 (datagram size too small to fit headers)"
     );
 
+    // Checked before anything is built: an oversize frame allocates nothing.
+    if payload.len() > MAX_H264_ACCESS_UNIT_BYTES {
+        return Err(ProtocolError::AccessUnitTooLarge {
+            len: payload.len(),
+            max: MAX_H264_ACCESS_UNIT_BYTES,
+        });
+    }
+    let needed = payload.len().div_ceil(max_fragment_payload).max(1);
+    let frag_total = match u16::try_from(needed) {
+        Ok(n) if n <= MAX_FRAME_FRAGMENTS => n,
+        Ok(_) | Err(_) => {
+            return Err(ProtocolError::TooManyFragments {
+                needed,
+                max: MAX_FRAME_FRAGMENTS,
+            })
+        }
+    };
     let chunks: Vec<&[u8]> = if payload.is_empty() {
         vec![&[]]
     } else {
         payload.chunks(max_fragment_payload).collect()
     };
 
-    let frag_total = chunks.len() as u16;
-
-    chunks
+    Ok(chunks
         .into_iter()
         .enumerate()
         .map(|(idx, chunk)| {
             let fh = FrameHeader {
                 frame_seq,
+                // idx < frag_total, which fits a u16.
                 frag_idx: idx as u16,
                 frag_total,
                 wire_seq: NO_ACK,
@@ -637,7 +715,7 @@ fn fragment_frame_masked(
             buf.extend_from_slice(chunk);
             buf
         })
-        .collect()
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -1082,7 +1160,8 @@ mod tests {
             },
             &payload,
             1200,
-        );
+        )
+        .unwrap();
         assert_eq!(datagrams.len(), 1);
 
         let dg = &datagrams[0];
@@ -1103,8 +1182,12 @@ mod tests {
 
     #[test]
     fn fragment_tile_multiple_fragments() {
-        let payload: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
-        let max_frag = 1200;
+        // A tile is at most MAX_TILE_PAYLOAD bytes; a small fragment size
+        // still splits it.
+        let payload: Vec<u8> = (0u8..=255).cycle().take(MAX_TILE_PAYLOAD).collect();
+        let max_frag = MAX_TILE_PAYLOAD / 3 + 1;
+        let frags = MAX_TILE_PAYLOAD.div_ceil(max_frag);
+        assert_eq!(frags, 3, "premise");
         let datagrams = fragment_tile(
             &TileFragmentInputs {
                 frame_seq: 7,
@@ -1117,18 +1200,18 @@ mod tests {
             },
             &payload,
             max_frag,
-        );
+        )
+        .unwrap();
 
-        // ceil(4096 / 1200) = 4
-        assert_eq!(datagrams.len(), 4);
+        assert_eq!(datagrams.len(), frags);
 
         // Verify each datagram has the right frag_idx and frag_total.
         for (i, dg) in datagrams.iter().enumerate() {
             let (dh, th, _) = decode_tile_datagram(dg).unwrap();
             assert_eq!(dh.frame_seq, 7);
             assert_eq!(dh.frag_idx, i as u16);
-            assert_eq!(dh.frag_total, 4);
-            assert_eq!(th.payload_len, 4096);
+            assert_eq!(dh.frag_total, frags as u16);
+            assert_eq!(th.payload_len as usize, MAX_TILE_PAYLOAD);
         }
 
         // Reassemble and verify matches original.
@@ -1154,7 +1237,8 @@ mod tests {
             },
             &[],
             1200,
-        );
+        )
+        .unwrap();
         assert_eq!(datagrams.len(), 1);
 
         let (dh, th, frag_payload) = decode_tile_datagram(&datagrams[0]).unwrap();
@@ -1229,7 +1313,7 @@ mod tests {
 
     #[test]
     fn fragment_frame_stamps_no_ack_and_reference_info() {
-        let dgs = fragment_frame(5, 1, true, &[7u8; 300], 100);
+        let dgs = fragment_frame(5, 1, true, &[7u8; 300], 100).unwrap();
         assert_eq!(dgs.len(), 3);
         for dg in &dgs {
             let (fh, _) = decode_frame_datagram(dg).unwrap();
@@ -1237,7 +1321,7 @@ mod tests {
             assert_eq!(fh.flags, FRAME_FLAG_IDR);
             assert_eq!(fh.ref_frame_seq, REF_FRAME_NONE);
         }
-        let dgs = fragment_frame_ref(6, 1, FrameRefInfo::predicted(5), &[7u8; 10], 100);
+        let dgs = fragment_frame_ref(6, 1, FrameRefInfo::predicted(5), &[7u8; 10], 100).unwrap();
         let (fh, _) = decode_frame_datagram(&dgs[0]).unwrap();
         assert!(!fh.is_keyframe());
         assert_eq!(fh.ref_frame_seq, 5);
@@ -1388,7 +1472,7 @@ mod tests {
     #[test]
     fn fragment_frame_single() {
         let payload = vec![0xCDu8; 500];
-        let datagrams = fragment_frame(10, 8000, true, &payload, 1200);
+        let datagrams = fragment_frame(10, 8000, true, &payload, 1200).unwrap();
         assert_eq!(datagrams.len(), 1);
 
         let (fh, frag_payload) = decode_frame_datagram(&datagrams[0]).unwrap();
@@ -1404,7 +1488,7 @@ mod tests {
     fn fragment_frame_multiple() {
         let payload: Vec<u8> = (0u8..=255).cycle().take(5000).collect();
         let max_frag = 1200;
-        let datagrams = fragment_frame(99, 12345, false, &payload, max_frag);
+        let datagrams = fragment_frame(99, 12345, false, &payload, max_frag).unwrap();
 
         // ceil(5000 / 1200) = 5
         assert_eq!(datagrams.len(), 5);
@@ -1678,6 +1762,98 @@ mod tests {
         let (dh, _th, body) = decode_tile_datagram(&dg).unwrap();
         assert_eq!((dh.frag_idx, dh.frag_total), (0, 1));
         assert_eq!(body, payload.as_slice());
-        assert_eq!(fragment_tile(&inputs, &payload, FLOOR_PAYLOAD).len(), 1);
+        assert_eq!(
+            fragment_tile(&inputs, &payload, FLOOR_PAYLOAD)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    // ── Checked fragment counts (WP-7, 7b) ───────────────────────────────────
+
+    fn frame_info() -> FrameRefInfo {
+        FrameRefInfo::predicted(REF_FRAME_NONE)
+    }
+
+    #[test]
+    fn a_frame_of_exactly_the_most_fragments_is_fragmented() {
+        const FRAG: usize = 4;
+        let payload = vec![0xA5u8; usize::from(MAX_FRAME_FRAGMENTS) * FRAG];
+        let dgs = fragment_frame_ref(1, 0, frame_info(), &payload, FRAG).unwrap();
+        assert_eq!(dgs.len(), usize::from(MAX_FRAME_FRAGMENTS));
+        let (fh, _) = decode_frame_datagram(dgs.last().unwrap()).unwrap();
+        assert_eq!(fh.frag_total, MAX_FRAME_FRAGMENTS);
+        assert_eq!(fh.frag_idx, MAX_FRAME_FRAGMENTS - 1);
+    }
+
+    #[test]
+    fn a_frame_of_one_fragment_too_many_is_refused() {
+        const FRAG: usize = 4;
+        let payload = vec![0u8; (usize::from(MAX_FRAME_FRAGMENTS) + 1) * FRAG];
+        assert_eq!(
+            fragment_frame_ref(1, 0, frame_info(), &payload, FRAG),
+            Err(ProtocolError::TooManyFragments {
+                needed: usize::from(MAX_FRAME_FRAGMENTS) + 1,
+                max: MAX_FRAME_FRAGMENTS
+            })
+        );
+    }
+
+    #[test]
+    fn a_frame_past_the_u16_wrap_is_refused_not_wrapped() {
+        // 65 537 fragments would have wrapped to a frag_total of 1.
+        const FRAG: usize = 1;
+        let payload = vec![0u8; usize::from(u16::MAX) + 2];
+        assert!(matches!(
+            fragment_frame_ref(1, 0, frame_info(), &payload, FRAG),
+            Err(ProtocolError::TooManyFragments { needed: 65_537, .. })
+        ));
+        assert!(matches!(
+            fragment_frame(1, 0, true, &payload, FRAG),
+            Err(ProtocolError::TooManyFragments { .. })
+        ));
+    }
+
+    #[test]
+    fn an_access_unit_over_the_clients_byte_limit_is_refused() {
+        // Few enough fragments (large ones), but more bytes than the client
+        // would ever assemble.
+        let payload = vec![0u8; MAX_H264_ACCESS_UNIT_BYTES + 1];
+        assert_eq!(
+            fragment_frame_ref(1, 0, frame_info(), &payload, 1 << 20),
+            Err(ProtocolError::AccessUnitTooLarge {
+                len: MAX_H264_ACCESS_UNIT_BYTES + 1,
+                max: MAX_H264_ACCESS_UNIT_BYTES
+            })
+        );
+        let at_limit = vec![0u8; MAX_H264_ACCESS_UNIT_BYTES];
+        assert!(fragment_frame_ref(1, 0, frame_info(), &at_limit, 1 << 20).is_ok());
+    }
+
+    fn tile_inputs() -> TileFragmentInputs {
+        TileFragmentInputs {
+            frame_seq: 1,
+            tile_x: 0,
+            tile_y: 0,
+            codec: Codec::Cdf53,
+            generation: 0,
+            pass: 0,
+            timestamp_us: 0,
+        }
+    }
+
+    #[test]
+    fn a_tile_is_one_datagram_at_most_max_tile_payload() {
+        let at_limit = vec![0u8; MAX_TILE_PAYLOAD];
+        assert!(fragment_tile(&tile_inputs(), &at_limit, MAX_TILE_PAYLOAD).is_ok());
+        let over = vec![0u8; MAX_TILE_PAYLOAD + 1];
+        assert_eq!(
+            fragment_tile(&tile_inputs(), &over, MAX_TILE_PAYLOAD + 1),
+            Err(ProtocolError::TilePayloadTooLong {
+                len: MAX_TILE_PAYLOAD + 1,
+                max: MAX_TILE_PAYLOAD
+            })
+        );
     }
 }

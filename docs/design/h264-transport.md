@@ -508,7 +508,7 @@ cadence as `cumulative emit`; `io_bridge/frame.rs`). Fields:
 | rate and probing | `rate_target_bps`, `app_probes`, `probe_padding_windows`, `probe_padding_bytes`, `frames_skipped_pad` |
 | verdicts | `verdicts_idr_frag`, `verdicts_p_frag`, `verdicts_already_acked` |
 | resends | `idr_fragments_resent`, `probe_fragments_resent` |
-| skips | `frames_skipped_hold`, `frames_skipped_backpressure`, `queue_purged`, `queued_bytes`, `cache_fragments` |
+| skips | `frames_skipped_hold`, `frames_skipped_backpressure`, `frames_unfragmentable` (an encoded frame that needed more fragments than the protocol allows: dropped, the manager told), `queue_purged`, `queued_bytes`, `cache_fragments` |
 | stall | `h264_stalled_ms`, `stalls_inflight`, `stalls_no_progress`, `stalls_reset` |
 | ledger | `tx_recorded`, `tx_acked_live`, `tx_judged_lost`, `tx_forgotten`, `tx_acked_late`, `bwe_samples_seen` |
 | plan budget | `frame_cap_bytes`, `idr_cap_bytes`, `frames_over_cap`, `max_cap_ratio_pct` (section 10) |

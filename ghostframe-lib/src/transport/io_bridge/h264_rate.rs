@@ -1045,7 +1045,8 @@ mod tests {
         tokio::time::advance(APP_PROBE_INTERVAL).await;
         let t = now_std();
         // A backlog: an H.264 fragment of another frame still queued.
-        let dgs = crate::transport::protocol::fragment_frame(9, 0, false, &[1u8; 800], 1200);
+        let dgs =
+            crate::transport::protocol::fragment_frame(9, 0, false, &[1u8; 800], 1200).unwrap();
         b.reliable_emitter.submit_h264_fragment(
             crate::transport::reliable_emitter::h264::H264Submit {
                 frame_seq: 9,

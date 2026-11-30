@@ -769,7 +769,9 @@ impl IoBridge {
                 self.scheduler.frame_label(work.tile_x, work.tile_y, seq) | TILE_DATAGRAM_FLAG;
             // A tile pass is one datagram: no payload exceeds `MAX_TILE_PAYLOAD`
             // and frame dispatch refuses a path too small for that, so this
-            // check is a backstop for a caller that skipped it.
+            // check is a backstop for a caller that skipped it. It also bounds
+            // `encode_tile_datagram`, which refuses more than `MAX_TILE_PAYLOAD`.
+            let max_frag = max_frag.min(MAX_TILE_PAYLOAD);
             if work.payload.len() > max_frag {
                 tracing::error!(
                     target: LOG_TARGET,

@@ -82,15 +82,7 @@ const FEEDBACK_INTERVAL_US: u64 = 100_000;
 /// clamp against this same value as belt and braces.
 pub const MAX_FRAME_DIMENSION: u32 = 8192;
 
-/// Most source fragments one H.264 access unit may claim.
-///
-/// [`MAX_H264_ACCESS_UNIT_BYTES`] at the smallest fragment worth sending
-/// (~1 KiB) is 16384; the largest legitimate access unit (an 8K keyframe at
-/// ~1.18 KiB per fragment) needs ~14k.
-pub const MAX_FRAME_FRAGMENTS: u16 = 16_384;
-
-/// Most payload bytes one H.264 access unit may buffer before it is dropped.
-pub const MAX_H264_ACCESS_UNIT_BYTES: usize = 16 * 1024 * 1024;
+pub use ghostframe_protocol::protocol::{MAX_FRAME_FRAGMENTS, MAX_H264_ACCESS_UNIT_BYTES};
 
 /// Snapshot of reassembly occupancy, for diagnostics and tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

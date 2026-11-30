@@ -38,6 +38,38 @@ pub mod seq;
 pub mod stats;
 pub mod tile;
 
+/// Any error the wire layers of this crate can return, for a caller that
+/// handles them alike (the fuzz harness, a log line) and has no need to match
+/// the layers apart. The layers keep their own types: their structured fields
+/// feed counters, and a flat enum would give up their exhaustive matches.
+#[derive(Debug, thiserror::Error)]
+pub enum WireError {
+    /// Tile, frame and feedback-stream messages, and fragmentation.
+    #[error(transparent)]
+    Protocol(#[from] protocol::ProtocolError),
+    /// FEC v2 frames (SOURCE / REPAIR / PLAIN).
+    #[error(transparent)]
+    Frame(#[from] fec::frame::FrameError),
+    /// The Reed-Solomon codec.
+    #[error(transparent)]
+    Fec(#[from] fec::codec::FecError),
+    /// Client feedback datagrams (ACK v4, LOSS_REPORT, REPAIR_REQUEST).
+    #[error(transparent)]
+    Feedback(#[from] fec::feedback::FeedbackError),
+    /// The repair-status stream.
+    #[error(transparent)]
+    Status(#[from] fec::repair_status::StatusError),
+    /// The stats stream.
+    #[error(transparent)]
+    Stats(#[from] stats::StatsWireError),
+    /// A Solid tile payload.
+    #[error(transparent)]
+    Solid(#[from] codec::solid::SolidDecodeError),
+    /// A PalRle tile payload.
+    #[error(transparent)]
+    PalRle(#[from] codec::pal_rle::PalRleDecodeError),
+}
+
 /// The wire revision this build speaks; see the module docs. Starts at 1.
 pub const WIRE_EPOCH: u16 = 1;
 
@@ -52,6 +84,19 @@ pub fn epoch_query() -> String {
 #[cfg(test)]
 mod epoch_tests {
     use super::*;
+
+    #[test]
+    fn every_layer_error_converts_into_wire_error() {
+        // One value per layer, built with the layer's own constructor of an
+        // error, so a layer added without a `From` breaks this at compile time.
+        let _: WireError = protocol::ProtocolError::InvalidLength.into();
+        let _: WireError = fec::frame::FrameError::Empty.into();
+        let _: WireError = stats::StatsWireError::Truncated.into();
+        let _: WireError = fec::frame::parse(&[]).unwrap_err().into();
+        let _: WireError = codec::solid::decode_solid(&[]).unwrap_err().into();
+        let e: WireError = protocol::ProtocolError::UnknownSubKind(9).into();
+        assert_eq!(e.to_string(), "unknown input sub-kind 0x09");
+    }
 
     #[test]
     fn the_query_names_this_builds_epoch() {
