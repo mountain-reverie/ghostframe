@@ -242,6 +242,47 @@ The next `containers-build` then recompiles the workspace from scratch.
 E2e tests use `--test-threads=1` and depend on the Docker daemon being
 reachable by the current user.
 
+## Fuzzing
+
+`fuzz/` is a [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) crate
+(`cargo install cargo-fuzz --locked`), outside the workspace, with its own
+`Cargo.lock`. It depends on `ghostframe-protocol`, `ghostframe-client-core` and
+`ghostframe-client-net` and never on `ghostframe-lib`, so it stays MIT OR
+Apache-2.0 and builds without Vulkan, VA-API or the Go toolchain. A parser the
+server runs on client bytes therefore has to live in `ghostframe-protocol` to be
+fuzzable; that is why the feedback-stream codecs and `FeedbackStreamReader` are
+there.
+
+| Target | Drives |
+| --- | --- |
+| `decode_tile_payload` | the tile decoders (Solid, CDF 5/3, PalRle), and the client's PalRle prevalidation against the protocol crate's decoder |
+| `handle_udp` | `ClientNet::handle_udp` (cheap: quinn drops what it cannot place) |
+| `fec_frame` | `fec::frame::parse` / `records` / `source_from_symbol`, with an encode round trip |
+| `client_core_stateful` | a whole `ClientCore` through a sequence of datagrams, stream bytes, timeouts and H.264 results |
+| `server_inbound_datagram` | `classify_inbound` and the decoder each client->server datagram goes to |
+| `feedback_stream` | `FeedbackStreamReader`, in arbitrary chunkings |
+| `repair_status_stream` | `StatusReader`, in arbitrary chunkings |
+| `stats_wire` | the stats stream's frames, schema and samples |
+
+```bash
+just fuzz-corpus            # seed fuzz/corpus/<target>/ from the encoders
+just fuzz fec_frame 300     # five minutes on one target
+just fuzz-check             # compile every target on stable (a PR-time CI job does this)
+```
+
+The corpus is not checked in. `fuzz-corpus` writes `seed-*` files from the real
+encoders and decodes each one first, so a seed a wire change left behind fails
+loudly. A crash lands in `fuzz/artifacts/<target>/`; `cargo +nightly-2026-06-08
+fuzz run <target> <artifact>` reproduces it. Fuzzing runs nightly in CI
+(`.github/workflows/nightly.yml`, five minutes a target, corpus cached), on a
+dated nightly pinned there and in the `Justfile`. The same workflow runs Miri
+over `ghostframe-protocol` and `ghostframe-client-core` with `PROPTEST_CASES=8`;
+a test Miri cannot run carries `#[cfg_attr(miri, ignore = "reason")]`.
+
+A new parser of untrusted bytes gets a target, or a line in one. A target that
+cannot fail is worse than none: check that it reaches its code
+(`cargo fuzz coverage <target>`) and that breaking the parser makes it crash.
+
 ## Manual smoke test against a real tailnet
 
 See [docs/m0-manual-smoke-test.md](docs/m0-manual-smoke-test.md) for the

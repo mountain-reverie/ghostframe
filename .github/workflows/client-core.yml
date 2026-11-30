@@ -20,6 +20,16 @@ jobs:
       - run: cargo test -p ghostframe-protocol -p ghostframe-client-core -p ghostframe-render -p ghostframe-web-ui
       - run: cargo build -p ghostframe-protocol -p ghostframe-client-core -p ghostframe-render -p ghostframe-client-net -p ghostframe-client-wasm -p ghostframe-web-ui --target wasm32-unknown-unknown
 
+  # The fuzz targets (fuzz/, outside the workspace) must keep compiling; the
+  # nightly runs them. Stable is enough to type-check them (libFuzzer's C++ is
+  # built by the runner's compiler); only `cargo fuzz run` needs a nightly.
+  fuzz-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo check --locked --manifest-path fuzz/Cargo.toml --bins
+
   web-ui:
     runs-on: ubuntu-latest
     steps:
