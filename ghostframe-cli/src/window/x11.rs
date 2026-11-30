@@ -208,6 +208,22 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> xproto::Rectangle {
 
 /// More damage rectangles than this and the region costs more to build than
 /// the copy it saves; present the whole pixmap instead.
+/// `DRM_FORMAT_ARGB8888`, the one format DRI3 can be told about (depth 32,
+/// bpp 32): its `PixmapFromBuffers` carries no fourcc, so a frame in any other
+/// format would render with its channels exchanged and nothing would say so.
+const DRI3_DRM_FORMAT: u32 = 0x3432_5241;
+
+/// Refuse a frame whose pixel format DRI3 cannot describe.
+fn check_dri3_format(drm_format: u32) -> Result<(), WindowError> {
+    if drm_format == DRI3_DRM_FORMAT {
+        Ok(())
+    } else {
+        Err(WindowError::X11(format!(
+            "frame format {drm_format:#010x} is not ARGB8888; DRI3 cannot import it"
+        )))
+    }
+}
+
 const MAX_UPDATE_RECTS: usize = 64;
 
 /// Most presents tracked as unconfirmed before the chain gives up and the
@@ -768,6 +784,7 @@ impl X11Backend {
             }
         }
 
+        check_dri3_format(frame.drm_format)?;
         let plane0 = frame
             .planes
             .first()
@@ -1188,6 +1205,14 @@ mod tests {
     /// `xproto::Rectangle` has no `PartialEq`; compare as tuples.
     fn flat(r: Option<Vec<xproto::Rectangle>>) -> Option<Vec<(i16, i16, u16, u16)>> {
         r.map(|v| v.iter().map(|r| (r.x, r.y, r.width, r.height)).collect())
+    }
+
+    #[test]
+    fn only_argb8888_frames_are_imported() {
+        assert!(check_dri3_format(0x3432_5241).is_ok());
+        // `DRM_FORMAT_ABGR8888`: what the export produced before it moved to BGRA.
+        assert!(check_dri3_format(0x3432_4241).is_err());
+        assert!(check_dri3_format(0).is_err());
     }
 
     #[test]

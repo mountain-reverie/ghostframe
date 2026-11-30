@@ -106,6 +106,10 @@ pub struct PublishedFrame {
     pub width: u32,
     pub height: u32,
     pub modifier: u64,
+    /// The DRM fourcc of every plane's pixels: `DRM_FORMAT_ARGB8888`
+    /// (`0x34325241`) today, on both backends. The alpha is meaningless (an
+    /// opaque desktop), so a consumer should import it as XRGB or ignore alpha.
+    pub drm_format: u32,
     /// The dmabuf fd backing this buffer. Owned by the library's
     /// `ExportedImage`, not by this struct -- do not close it. Valid until
     /// this frame is released or the ring is dropped.
@@ -664,6 +668,7 @@ impl ExportRing {
             width: exported.width,
             height: exported.height,
             modifier: exported.modifier,
+            drm_format: crate::export::EXPORT_DRM_FORMAT,
             fd: exported.raw_fd(),
             planes: exported.planes.clone(),
         })

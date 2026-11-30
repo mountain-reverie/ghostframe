@@ -56,6 +56,12 @@ pub use crate::dmabuf::PlaneLayout;
 // as XRGB8888 at depth 24 / bpp 32, and there is no depth meaning RGBA.
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 
+/// The fourcc of [`FORMAT`]: `DRM_FORMAT_ARGB8888`, `fourcc_code('A','R','2','4')`,
+/// a 32-bit word of 0xAARRGGBB (bytes B,G,R,A in memory). Published to hosts as
+/// `PublishedFrame::drm_format`; it must name the same layout as `FORMAT`. The
+/// alpha channel is meaningless: the pixels are an opaque desktop.
+pub(crate) const EXPORT_DRM_FORMAT: u32 = 0x3432_5241;
+
 /// `FORMAT` expressed as the wgpu-facing type, for [`ExportedImage::as_wgpu_texture`].
 /// Must name the same format as `FORMAT` -- there is deliberately only one
 /// `const` for the Vulkan side and one for the wgpu side rather than a

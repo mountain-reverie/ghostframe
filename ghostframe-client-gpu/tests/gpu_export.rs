@@ -1006,3 +1006,21 @@ fn a_renderer_dumps_only_after_set_dump() {
     assert!(written.starts_with(b"P6\n64 64\n255\n"), "not a 64x64 PPM");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A published frame says what its pixels are: `DRM_FORMAT_ARGB8888`
+/// (`fourcc_code('A','R','2','4')`), on either backend. A host that imports the
+/// dmabuf takes the format from the frame instead of assuming it.
+#[test]
+fn frame_format_is_argb8888() {
+    let ctx = WgpuContext::new().expect("wgpu context");
+    let fb = Framebuffer::new(&ctx.device, 64, 64);
+    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false, &Default::default()).expect("ring");
+    ring.mark_dirty_all();
+    let frame = ring.publish(&ctx, &fb).unwrap().expect("a frame");
+    let fourcc = u32::from(b'A')
+        | (u32::from(b'R') << 8)
+        | (u32::from(b'2') << 16)
+        | (u32::from(b'4') << 24);
+    assert_eq!(frame.drm_format, fourcc);
+    assert_eq!(frame.drm_format, 0x3432_5241);
+}

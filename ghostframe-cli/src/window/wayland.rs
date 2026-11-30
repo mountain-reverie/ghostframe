@@ -74,18 +74,18 @@ use ghostframe_client_native::PublishedFrame;
 use crate::geometry::Placement;
 use crate::window::{Backend, WindowError, WindowEvent};
 
-/// `DRM_FORMAT_ARGB8888` (fourcc `'AR24'`, i.e. `0x34325241`): a 32-bit word
-/// of `0xAARRGGBB`, so bytes B,G,R,A in memory.
-///
-/// That is exactly what `ghostframe-client-gpu`'s export produces --
-/// `VK_FORMAT_B8G8R8A8_UNORM` / `wgpu::TextureFormat::Bgra8Unorm` (see
-/// `export.rs`'s `FORMAT`) -- so this is the one fourcc this backend needs.
+/// `DRM_FORMAT_ARGB8888` (fourcc `'AR24'`, i.e. `0x34325241`), what
+/// `ghostframe-client-gpu`'s export produces. The import takes
+/// `PublishedFrame::drm_format` from the frame itself; this copy only documents
+/// the value and is checked against its definition by the test below. What
+/// holds the export to it is `frame_format_is_argb8888` in
+/// `ghostframe-client-gpu/tests/gpu_export.rs` (a GPU test, local only).
 ///
 /// It was `ABGR8888` until the export moved to BGRA. Wayland takes an explicit
 /// fourcc and so was correct either way; X11/DRI3 does not -- it infers the
 /// layout from depth and bpp through Mesa's fixed table, and no depth means
-/// RGBA, so an RGBA export rendered with red and blue exchanged. The export
-/// format is shared, so this constant follows it.
+/// RGBA, so an RGBA export rendered with red and blue exchanged.
+#[cfg(test)]
 const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241;
 
 /// One cached `wl_buffer` import for a ring `buffer_id`, plus enough of the
@@ -152,7 +152,7 @@ fn import_dmabuf(
     let (buffer, _params_proxy) = params.create_immed(
         frame.width as i32,
         frame.height as i32,
-        DRM_FORMAT_ARGB8888,
+        frame.drm_format,
         zwp_linux_buffer_params_v1::Flags::empty(),
         qh,
     );

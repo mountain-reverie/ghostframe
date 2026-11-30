@@ -10,10 +10,27 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#define GF_VERSION_MAJOR 0
+#define GF_VERSION_MINOR 1
+#define GF_VERSION_PATCH 0
+
+
+/**
+ * The revision of this C ABI: struct layouts, enum widths and the
+ * `struct_size` rules. The one deliberately exported constant (cbindgen writes
+ * it into the header as a `#define`), so a host can build against it and ask
+ * the library it loaded for [`gf_abi_version`].
+ */
+#define GF_ABI_VERSION 1
+
 /**
  * Result code returned by every fallible `gf_*` call.
  */
-typedef enum gf_result {
+enum gf_result
+#ifdef __cplusplus
+  : uint32_t
+#endif // __cplusplus
+ {
   GF_OK = 0,
   /**
    * Nothing is available right now (no queued event, no ready frame).
@@ -40,20 +57,34 @@ typedef enum gf_result {
    * No usable GPU, or a GPU operation failed.
    */
   GF_ERR_GPU = 5,
-} gf_result;
+};
+#ifndef __cplusplus
+typedef uint32_t gf_result;
+#endif // __cplusplus
 
-typedef enum gf_event_type {
+enum gf_event_type
+#ifdef __cplusplus
+  : uint32_t
+#endif // __cplusplus
+ {
   GF_EVENT_CONNECTED = 0,
   GF_EVENT_DISCONNECTED = 1,
   GF_EVENT_RESIZED = 2,
   GF_EVENT_FRAME_READY = 3,
   GF_EVENT_ERROR = 4,
-} gf_event_type;
+};
+#ifndef __cplusplus
+typedef uint32_t gf_event_type;
+#endif // __cplusplus
 
 /**
  * How to interpret [`gf_frame::planes`].
  */
-typedef enum gf_handle_type {
+enum gf_handle_type
+#ifdef __cplusplus
+  : uint32_t
+#endif // __cplusplus
+ {
   /**
    * Linux dmabuf: `gf_plane::fd` is a PRIME fd. The only type produced
    * today; the others are reserved.
@@ -62,7 +93,10 @@ typedef enum gf_handle_type {
   GF_HANDLE_WIN32_NT = 1,
   GF_HANDLE_IOSURFACE = 2,
   GF_HANDLE_CPU = 3,
-} gf_handle_type;
+};
+#ifndef __cplusplus
+typedef uint32_t gf_handle_type;
+#endif // __cplusplus
 
 /**
  * An embedded ghostframe session.
@@ -96,12 +130,37 @@ typedef enum gf_handle_type {
 typedef struct gf_client gf_client;
 
 /**
+ * What the client knows about its own display, so the server can negotiate a
+ * mode that fits. Part of [`gf_client_config`]; `max_width == 0` or
+ * `max_height == 0` means "not known" and nothing is sent.
+ */
+typedef struct gf_display {
+  /**
+   * Largest picture the display can show, in pixels.
+   */
+  uint16_t max_width;
+  uint16_t max_height;
+  /**
+   * Thousandths: 1000 is 1.0x. Must be nonzero when the display is known.
+   */
+  uint16_t scale_milli;
+  /**
+   * Physical size in millimetres. Advisory; 0 means unknown.
+   */
+  uint16_t mm_width;
+  uint16_t mm_height;
+} gf_display;
+
+/**
  * Configuration for [`crate::gf_client_create`].
  *
- * `struct_size` MUST be set to `sizeof(gf_client_config)` by the caller.
- * This revision accepts exactly that size and rejects any other with
- * `GF_ERR_INVALID`; the field lets a future revision recognise callers
- * built against an older header.
+ * `struct_size` MUST be set to `sizeof(gf_client_config)` by the caller. A
+ * struct from an older header (smaller, but at least the size of revision 1)
+ * is accepted and its missing trailing fields read as zero; a struct from a
+ * newer header is accepted if the fields this library does not know are all
+ * zero. Anything else is `GF_ERR_INVALID`. Zero the whole struct (`memset`, or
+ * `= {0}`) before filling it, so fields a newer header adds read as unset. A
+ * `struct_size` above 4096 is refused as an uninitialised one.
  */
 typedef struct gf_client_config {
   uint32_t struct_size;
@@ -110,13 +169,16 @@ typedef struct gf_client_config {
   const char *authkey;
   /**
    * A *request*, not an assertion: whether the host wants H.264 decode if
-   * this machine can do it. `gf_client_supports_h264` returns the answer
-   * -- a host that asks for H.264 on a machine without VA-API gets
-   * `false` there and a working session on the tile codecs, not a
-   * failure.
+   * this machine can do it (nonzero means yes). `gf_client_supports_h264`
+   * returns the answer -- a host that asks for H.264 on a machine without
+   * VA-API gets `false` there and a working session on the tile codecs, not
+   * a failure.
    */
-  bool supports_h264;
-  bool indices_raw;
+  uint8_t supports_h264;
+  /**
+   * Nonzero: deliver palette indices raw.
+   */
+  uint8_t indices_raw;
   /**
    * `0` means "use the library's default" (currently 3).
    */
@@ -127,17 +189,48 @@ typedef struct gf_client_config {
    * be null when `n_preferred_modifiers == 0`.
    */
   const uint64_t *preferred_modifiers;
+  /**
+   * The tailnet control server to join (e.g. a headscale), a NUL-terminated
+   * URL. Null or empty means tsnet's default: the `TS_CONTROL_URL`
+   * environment variable as the process started with it, else the public
+   * Tailscale control plane.
+   */
+  const char *control_url;
+  /**
+   * The display this client shows the picture on; see [`gf_display`].
+   */
+  struct gf_display display;
 } gf_client_config;
 
 /**
  * One event popped by [`crate::gf_client_next_event`].
  *
- * `struct_size` MUST be set to `sizeof(gf_event)` by the caller before
- * the call; any other value is rejected with `GF_ERR_INVALID`.
+ * `struct_size` MUST be set to `sizeof(gf_event)` by the caller before the
+ * call, and is rewritten with the number of bytes the library wrote (not when
+ * the call returns `GF_AGAIN` or an error). It is the size of what was
+ * written, not of the caller's allocation. A struct from a newer header is
+ * accepted and only the part this revision knows is written. At most 4096.
+ *
+ * ## The queue is bounded and lossy
+ *
+ * Events are not a log. A host that is slow sees fewer events than the library
+ * produced:
+ *
+ * - `GF_EVENT_FRAME_READY` **coalesces**. At most one is queued: a new one
+ *   replaces the one still waiting and goes to the back of the queue, behind
+ *   anything queued since. Its `frame_id` is the newest published frame, and
+ *   `gf_client_acquire_frame` returns the latest frame whatever id the event
+ *   carries, so FRAME_READY events are not a frame counter: several frames
+ *   published, one event seen.
+ * - A directly repeated identical `GF_EVENT_ERROR` is collapsed into one.
+ * - The queue holds at most 1024 events. Past that the oldest event that is not
+ *   `GF_EVENT_DISCONNECTED` is dropped, so a host that stops draining can lose
+ *   a `GF_EVENT_RESIZED` or `GF_EVENT_CONNECTED` too; read the size from the
+ *   frame (`gf_frame::width`/`height`), not only from RESIZED.
  */
 typedef struct gf_event {
   uint32_t struct_size;
-  enum gf_event_type kind;
+  gf_event_type kind;
   /**
    * Valid for `GF_EVENT_RESIZED`.
    */
@@ -224,10 +317,17 @@ typedef struct gf_frame {
   uint32_t struct_size;
   uint32_t frame_id;
   uint32_t buffer_id;
-  enum gf_handle_type handle_type;
+  gf_handle_type handle_type;
   uint32_t width;
   uint32_t height;
   uint64_t drm_modifier;
+  /**
+   * DRM fourcc of the pixels in every plane: `DRM_FORMAT_ARGB8888`
+   * (`0x34325241`) in this revision. The alpha channel is meaningless (an
+   * opaque desktop), so import it as XRGB or ignore alpha; blending as ARGB
+   * would show whatever is behind the window.
+   */
+  uint32_t drm_format;
   uint32_t n_planes;
   struct gf_plane planes[4];
   int32_t acquire_fence_fd;
@@ -243,7 +343,8 @@ extern "C" {
  * Create a client. Does not touch the network or the GPU; see
  * `gf_client_connect`.
  *
- * `cfg->struct_size` must be `sizeof(gf_client_config)`. `*out` is written
+ * `cfg->struct_size` must be `sizeof(gf_client_config)` (or, from an older
+ * header, no less than revision 1's). `*out` is written
  * only on `GF_OK`. `n_export_buffers` above 16 and `n_preferred_modifiers`
  * above 256 are rejected with `GF_ERR_INVALID`.
  *
@@ -251,7 +352,7 @@ extern "C" {
  * `cfg` must be null or point to a valid, readable `gf_client_config`.
  * `out` must be null or point to a valid, writable `*mut gf_client`.
  */
-enum gf_result gf_client_create(const struct gf_client_config *cfg, struct gf_client **out);
+gf_result gf_client_create(const struct gf_client_config *cfg, struct gf_client **out);
 
 /**
  * Destroy a client: disconnects if connected, closes every fd handed out
@@ -299,7 +400,7 @@ bool gf_client_supports_h264(const struct gf_client *c);
  * `c` and `out` must each be null or point to valid memory as documented
  * on their types.
  */
-enum gf_result gf_client_next_event(const struct gf_client *c, struct gf_event *out);
+gf_result gf_client_next_event(const struct gf_client *c, struct gf_event *out);
 
 /**
  * Bring the session up: join the tailnet, open the transport, start the
@@ -314,7 +415,7 @@ enum gf_result gf_client_next_event(const struct gf_client *c, struct gf_event *
  * `c` and `host` must each be null or point to valid memory as documented
  * on their types; `host` must be NUL-terminated.
  */
-enum gf_result gf_client_connect(struct gf_client *c, const char *host, uint16_t port);
+gf_result gf_client_connect(struct gf_client *c, const char *host, uint16_t port);
 
 /**
  * Tear the session down: stop the library's threads and close the
@@ -327,7 +428,7 @@ enum gf_result gf_client_connect(struct gf_client *c, const char *host, uint16_t
  * # Safety
  * `c` must be null or a valid, live `gf_client` pointer.
  */
-enum gf_result gf_client_disconnect(struct gf_client *c);
+gf_result gf_client_disconnect(struct gf_client *c);
 
 /**
  * Take the newest ready frame. Never blocks. Returns `GF_AGAIN` when no
@@ -342,7 +443,7 @@ enum gf_result gf_client_disconnect(struct gf_client *c);
  * `c` and `out` must each be null or point to valid memory as documented
  * on their types.
  */
-enum gf_result gf_client_acquire_frame(const struct gf_client *c, struct gf_frame *out);
+gf_result gf_client_acquire_frame(const struct gf_client *c, struct gf_frame *out);
 
 /**
  * Return a frame to the library. Releasing a `frame_id` that was not
@@ -365,9 +466,9 @@ void gf_client_release_frame(const struct gf_client *c, uint32_t frame_id);
  * # Safety
  * `c` must be null or a valid, live `gf_client` pointer.
  */
-enum gf_result gf_client_request_display_mode(const struct gf_client *c,
-                                              uint16_t width,
-                                              uint16_t height);
+gf_result gf_client_request_display_mode(const struct gf_client *c,
+                                         uint16_t width,
+                                         uint16_t height);
 
 /**
  * Send a pointer motion. `GF_ERR_STATE` before connect or after disconnect.
@@ -375,20 +476,20 @@ enum gf_result gf_client_request_display_mode(const struct gf_client *c,
  * # Safety
  * `c` must be null or a valid, live `gf_client` pointer.
  */
-enum gf_result gf_client_push_pointer_motion(const struct gf_client *c, int16_t x, int16_t y);
+gf_result gf_client_push_pointer_motion(const struct gf_client *c, int16_t x, int16_t y);
 
 /**
- * Send a pointer button press or release. `GF_ERR_STATE` before connect
- * or after disconnect.
+ * Send a pointer button press (`down` nonzero) or release. `GF_ERR_STATE`
+ * before connect or after disconnect.
  *
  * # Safety
  * `c` must be null or a valid, live `gf_client` pointer.
  */
-enum gf_result gf_client_push_pointer_button(const struct gf_client *c,
-                                             int16_t x,
-                                             int16_t y,
-                                             uint8_t button,
-                                             bool down);
+gf_result gf_client_push_pointer_button(const struct gf_client *c,
+                                        int16_t x,
+                                        int16_t y,
+                                        uint8_t button,
+                                        uint8_t down);
 
 /**
  * Send a wheel scroll. `GF_ERR_STATE` before connect or after disconnect.
@@ -396,16 +497,16 @@ enum gf_result gf_client_push_pointer_button(const struct gf_client *c,
  * # Safety
  * `c` must be null or a valid, live `gf_client` pointer.
  */
-enum gf_result gf_client_push_wheel(const struct gf_client *c, int16_t dx, int16_t dy);
+gf_result gf_client_push_wheel(const struct gf_client *c, int16_t dx, int16_t dy);
 
 /**
- * Send a key press or release (X11 keysym). `GF_ERR_STATE` before connect
- * or after disconnect.
+ * Send a key press (`down` nonzero) or release (X11 keysym). `GF_ERR_STATE`
+ * before connect or after disconnect.
  *
  * # Safety
  * `c` must be null or a valid, live `gf_client` pointer.
  */
-enum gf_result gf_client_push_key(const struct gf_client *c, uint32_t keysym, bool down);
+gf_result gf_client_push_key(const struct gf_client *c, uint32_t keysym, uint8_t down);
 
 /**
  * Library version. Any pointer may be null.
@@ -415,6 +516,13 @@ enum gf_result gf_client_push_key(const struct gf_client *c, uint32_t keysym, bo
  * `u32` pointer.
  */
 void gf_version(uint32_t *major, uint32_t *minor, uint32_t *patch);
+
+/**
+ * The revision of the C ABI of the library actually loaded: compare with
+ * `GF_ABI_VERSION` from the header the host was built against. A different
+ * number means the layouts or rules this header describes do not hold.
+ */
+uint32_t gf_abi_version(void);
 
 /**
  * A static, NUL-terminated name for a `gf_result` value, e.g. `"GF_OK"`.
