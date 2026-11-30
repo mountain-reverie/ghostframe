@@ -343,29 +343,31 @@ impl SetupGuard {
 impl Drop for SetupGuard {
     fn drop(&mut self) {
         while let Some(o) = self.owned.pop() {
+            // Only the instance precedes the device, and it is not in `owned`.
+            let Some(d) = self.device.as_ref() else {
+                debug_assert!(false, "an object was registered before the device");
+                continue;
+            };
             pipeline_builder::note_released();
-            // SAFETY: each object was created from `self.device`, is still live because `disarm` was not called, and was never
-            // handed to the GPU: setup submits no work.
+            // SAFETY: each object was created from `d`, is still live because
+            // `disarm` was not called, and was never handed to the GPU: setup
+            // submits no work.
             unsafe {
-                match (o, self.device.as_ref()) {
-                    (Owned::CommandPool(p), Some(d)) => d.destroy_command_pool(p, None),
-                    (Owned::ShaderModule(m), Some(d)) => d.destroy_shader_module(m, None),
-                    (Owned::DescriptorSetLayout(l), Some(d)) => {
-                        d.destroy_descriptor_set_layout(l, None)
-                    }
-                    (Owned::PipelineLayout(l), Some(d)) => d.destroy_pipeline_layout(l, None),
-                    (Owned::Pipeline(p), Some(d)) => d.destroy_pipeline(p, None),
-                    (Owned::DescriptorPool(p), Some(d)) => d.destroy_descriptor_pool(p, None),
-                    (Owned::Buffer(b), Some(d)) => d.destroy_buffer(b, None),
-                    (Owned::Memory { memory, mapped }, Some(d)) => {
+                match o {
+                    Owned::CommandPool(p) => d.destroy_command_pool(p, None),
+                    Owned::ShaderModule(m) => d.destroy_shader_module(m, None),
+                    Owned::DescriptorSetLayout(l) => d.destroy_descriptor_set_layout(l, None),
+                    Owned::PipelineLayout(l) => d.destroy_pipeline_layout(l, None),
+                    Owned::Pipeline(p) => d.destroy_pipeline(p, None),
+                    Owned::DescriptorPool(p) => d.destroy_descriptor_pool(p, None),
+                    Owned::Buffer(b) => d.destroy_buffer(b, None),
+                    Owned::Memory { memory, mapped } => {
                         if mapped {
                             d.unmap_memory(memory);
                         }
                         d.free_memory(memory, None);
                     }
-                    (Owned::Fence(f), Some(d)) => d.destroy_fence(f, None),
-                    // Registered before the device existed: unreachable.
-                    (_, None) => {}
+                    Owned::Fence(f) => d.destroy_fence(f, None),
                 }
             }
         }
@@ -403,6 +405,7 @@ impl GpuFrameProcessor {
         g.entry(entry.clone());
         let instance = entry.create_instance(&instance_ci, None)?;
         g.instance(&instance);
+        pipeline_builder::fail_point("setup.context.instance")?;
 
         // --- Physical device ---
         let phys_devices = instance.enumerate_physical_devices()?;
