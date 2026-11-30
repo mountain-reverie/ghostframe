@@ -580,7 +580,9 @@ fn choose_cdf53_decode(
 ) -> Option<Cdf53Setup> {
     use ghostframe_client_gpu::config::Cdf53Decode;
     if mode == Cdf53Decode::Cpu {
-        tracing::info!("CDF 5/3 decode on the CPU (GHOSTFRAME_CDF53_DECODE=cpu)");
+        tracing::info!(
+            "CDF 5/3 decode on the CPU (the embedder asked for it; GHOSTFRAME_CDF53_DECODE=cpu)"
+        );
         return None;
     }
     match ghostframe_client_gpu::pipelines::cdf53_grid::probe(&ctx.device, &ctx.queue) {
@@ -698,7 +700,9 @@ fn run_with_context(
     // A backend that cannot make them is not an error -- tiles then travel as
     // `Vec`s, exactly as before.
     let (upload_pool, slot_allocator) = if gpu.upload.slabs_disabled {
-        tracing::info!("upload slabs disabled by GHOSTFRAME_NO_UPLOAD_SLABS");
+        tracing::info!(
+            "upload slabs disabled (the embedder asked for it; GHOSTFRAME_NO_UPLOAD_SLABS)"
+        );
         (None, None)
     } else {
         match UploadPool::new(&ctx) {
@@ -1709,6 +1713,75 @@ mod tests {
             "the renderer built by the loop did not take the dump settings"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Start the render thread the way `connect` does (through `run`, which
+    /// opens the device from `gpu.publish`), take its readiness report and end
+    /// it. `None` when there is no GPU.
+    fn readiness_with(gpu: ghostframe_client_gpu::config::GpuOptions) -> Option<GpuReady> {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (tx, rx) = crate::backlog::counted();
+        let queue = Arc::new(EventQueue::new().expect("event queue"));
+        let published = Arc::new(Mutex::new(None));
+        let self_tx = tx.clone();
+        let handle = std::thread::spawn(move || {
+            run(RenderThreadArgs {
+                ready: ready_tx,
+                rx,
+                queue,
+                published,
+                export_buffers: 2,
+                host_visible: false,
+                preferred_modifiers: vec![],
+                open_h264_eagerly: false,
+                result_sink: Box::new(|_, _| {}),
+                self_tx,
+                frame_interval: Duration::ZERO,
+                gpu,
+            })
+        });
+        let ready = ready_rx
+            .recv()
+            .expect("the render thread reports readiness");
+        let _ = tx.send(RenderMsg::Shutdown);
+        handle
+            .join()
+            .expect("the render thread did not panic")
+            .expect("a normal end");
+        match ready {
+            Ok(ready) => Some(ready),
+            Err(_) => {
+                eprintln!("SKIP: no GPU adapter that can export dmabufs");
+                None
+            }
+        }
+    }
+
+    /// The embedder's `GpuOptions` are what the render thread acts on: asking
+    /// for the CPU's CDF 5/3 and no upload slabs is honoured, and the default
+    /// (which asks for neither) is not the same outcome, so the first half is
+    /// not a device that merely cannot do either.
+    #[test]
+    fn the_embedders_gpu_options_reach_the_render_thread() {
+        use ghostframe_client_gpu::config::{Cdf53Decode, GpuOptions, UploadConfig};
+        let Some(default) = readiness_with(GpuOptions::default()) else {
+            return;
+        };
+        assert!(
+            default.slots.is_some() || default.cdf53_on_gpu,
+            "the default options enable neither the slabs nor the GPU CDF 5/3 on this device, \
+             so this test cannot tell the options apart"
+        );
+        let off = readiness_with(GpuOptions {
+            upload: UploadConfig {
+                slabs_disabled: true,
+            },
+            cdf53: Cdf53Decode::Cpu,
+            ..GpuOptions::default()
+        })
+        .expect("the same device again");
+        assert!(off.slots.is_none(), "slabs_disabled was not honoured");
+        assert!(!off.cdf53_on_gpu, "Cdf53Decode::Cpu was not honoured");
     }
 
     /// A picture the renderer is about to refuse must not first grow the upload

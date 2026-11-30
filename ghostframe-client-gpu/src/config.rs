@@ -205,7 +205,9 @@ impl PublishConfig {
 ///   driver miscompiles the shader in a way the self-test does not see.
 ///
 /// Anything else reads as the default; [`Cdf53Decode::from_env`] says so in the
-/// log, once per call (the native client calls it once).
+/// log, once per call. The embedders reach it through [`GpuOptions::from_env`]
+/// (and the C library through `GpuOptions::for_embedded_library_from_env`),
+/// once at start-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Cdf53Decode {
     #[default]

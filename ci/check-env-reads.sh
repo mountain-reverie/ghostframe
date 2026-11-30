@@ -59,6 +59,17 @@ if [[ -n "$hits" ]]; then
     fail "ghostframe-client-gpu and ghostframe-client-native must not call from_env outside client-gpu's config.rs"
 fi
 
+# The C library never takes its dump paths from the environment: a shipped
+# library must not write files to a path the host process's environment names.
+# It builds its options with `GpuOptions::for_embedded_library_from_env`, which
+# clears the dumps; the plain `from_env` constructors would bring them back.
+hits=$(scan_e '(GpuOptions|DumpConfig)::from_(env|lookup)\b' ghostframe-client-capi/src \
+    | code_only)
+if [[ -n "$hits" ]]; then
+    echo "$hits"
+    fail "ghostframe-client-capi must build its GPU options with for_embedded_library_from_env (no dumps from the environment)"
+fi
+
 # ghostframe-render is a library for the web and native clients alike:
 # nothing in it reads the environment.
 hits=$(scan_e 'env::(var|vars|var_os)' ghostframe-render/src | code_only)
@@ -71,7 +82,7 @@ fi
 # races every thread the process has (the Go runtime in ghostframe-tsnet
 # starts its own before main), and is unsafe in edition 2024. Settings travel
 # as values (`ghostframe_client_native::Config`).
-hits=$(scan_e 'env::(set_var|remove_var)' ghostframe-client-*/src ghostframe-cli/src \
+hits=$(scan_e 'env::(set_var|remove_var)' ghostframe-client-*/src ghostframe-cli/src ghostframe-render/src \
     | code_only)
 if [[ -n "$hits" ]]; then
     echo "$hits"
