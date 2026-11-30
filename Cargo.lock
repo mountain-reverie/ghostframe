@@ -1894,6 +1894,7 @@ dependencies = [
  "ghostframe-client-native",
  "ghostframe-tsnet",
  "libc",
+ "serde_json",
  "smithay-client-toolkit",
  "thiserror 2.0.18",
  "tracing",
@@ -2135,6 +2136,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "ghostframe-lib",
+ "ghostframe-tsnet",
  "image",
  "libc",
  "serde_json",
@@ -2159,6 +2161,7 @@ dependencies = [
 name = "ghostframe-tsnet"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "thiserror 2.0.18",
  "tracing",
 ]

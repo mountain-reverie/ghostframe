@@ -7,12 +7,11 @@
 //! stopped a `login` from running against the state the service was using.
 
 use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// The lock file's name inside the state directory.
-pub const LOCK_FILE: &str = ".lock";
+pub use ghostframe_tsnet::state_dir::LOCK_FILE;
 
 /// Written once a join has completed (`login` after `up()` returned, or
 /// `capture` after an auth-key join). Its absence means "never joined".
@@ -225,36 +224,24 @@ impl std::fmt::Display for LockError {
 impl std::error::Error for LockError {}
 
 /// Held for as long as this process uses the state directory; dropping it,
-/// or exiting, releases it.
+/// or exiting, releases it. The lock itself is `ghostframe-tsnet`'s, shared
+/// with the native client's CLI; only the error wording (it names the systemd
+/// service) is the server's.
 #[derive(Debug)]
 pub struct StateLock {
-    _file: File,
+    _lock: ghostframe_tsnet::state_dir::StateLock,
 }
 
 impl StateLock {
     /// Take the lock, or fail at once with [`LockError::Busy`].
     pub fn acquire(state_dir: &Path) -> Result<Self, LockError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(state_dir.join(LOCK_FILE))
-            .map_err(LockError::Io)?;
-        // SAFETY: flock on a descriptor this function owns; LOCK_NB makes it
-        // fail instead of waiting.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let e = std::io::Error::last_os_error();
-            return Err(if e.kind() == std::io::ErrorKind::WouldBlock {
-                LockError::Busy {
-                    path: state_dir.join(LOCK_FILE),
-                }
-            } else {
-                LockError::Io(e)
-            });
-        }
-        Ok(Self { _file: file })
+        use ghostframe_tsnet::state_dir::{LockError as Theirs, StateLock as Lock};
+        Lock::acquire(state_dir)
+            .map(|_lock| Self { _lock })
+            .map_err(|e| match e {
+                Theirs::Busy { path } => LockError::Busy { path },
+                Theirs::Io(e) => LockError::Io(e),
+            })
     }
 }
 
