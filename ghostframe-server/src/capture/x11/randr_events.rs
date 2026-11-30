@@ -19,7 +19,7 @@ use x11rb::rust_connection::RustConnection;
 
 /// One notification, reduced to the fields a window manager acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RandrEvent {
+pub(crate) enum RandrEvent {
     Screen {
         width: u16,
         height: u16,
@@ -50,13 +50,13 @@ pub enum RandrEvent {
 }
 
 /// A second X client that listens to root's RandR and structure events.
-pub struct Recorder {
+pub(crate) struct Recorder {
     conn: RustConnection,
 }
 
 impl Recorder {
     /// Connect to `display` (`None` = `$DISPLAY`) and subscribe.
-    pub fn connect(display: Option<&str>) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn connect(display: Option<&str>) -> Result<Self, Box<dyn std::error::Error>> {
         let (conn, screen_num) = x11rb::connect(display)?;
         let root = conn.setup().roots[screen_num].root;
         // RandR 1.2+ notifications are only sent to a client that negotiated
@@ -80,7 +80,7 @@ impl Recorder {
 
     /// Collect events until `quiet` passes without one, or `max` elapses.
     /// Each event carries its offset from the call.
-    pub fn collect(
+    pub(crate) fn collect(
         &self,
         quiet: Duration,
         max: Duration,
@@ -105,7 +105,7 @@ impl Recorder {
 }
 
 /// The events this module records; everything else is `None`.
-pub fn classify(ev: &Event) -> Option<RandrEvent> {
+pub(crate) fn classify(ev: &Event) -> Option<RandrEvent> {
     match ev {
         Event::RandrScreenChangeNotify(e) => Some(RandrEvent::Screen {
             width: e.width,
@@ -149,7 +149,7 @@ pub fn classify(ev: &Event) -> Option<RandrEvent> {
 
 /// The event stream with ids and timing dropped, one line per event: the
 /// form two recordings are compared in.
-pub fn shape(events: &[(Duration, RandrEvent)]) -> Vec<String> {
+pub(crate) fn shape(events: &[(Duration, RandrEvent)]) -> Vec<String> {
     events
         .iter()
         .map(|(_, e)| match *e {

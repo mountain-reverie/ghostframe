@@ -15,6 +15,9 @@ path = "src/lib.rs"
 name = "ghostframe"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 ghostframe-client-native = { path = "../ghostframe-client-native", default-features = false }
 ghostframe-tsnet = { path = "../ghostframe-tsnet" }

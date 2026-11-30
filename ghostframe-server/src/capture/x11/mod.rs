@@ -3,14 +3,14 @@
 
 #[cfg(test)]
 mod band_tests;
-pub mod bands;
+pub(crate) mod bands;
 #[cfg(test)]
 pub(crate) mod baseline;
-pub mod cvt;
-pub mod damage;
-pub mod display;
-pub mod frames;
-pub mod input;
+pub(crate) mod cvt;
+pub(crate) mod damage;
+pub(crate) mod display;
+pub(crate) mod frames;
+pub(crate) mod input;
 #[cfg(test)]
 pub(crate) mod randr_events;
 #[cfg(test)]
@@ -30,7 +30,7 @@ use crate::capture::{Damage, TileBitmap};
 use crate::config::ServerConfig;
 
 /// The X11 desktop on `$DISPLAY`.
-pub struct X11Backend {
+pub(crate) struct X11Backend {
     frames: frames::X11Frames,
     damage: Option<damage::XDamageMonitor>,
     input: Option<Arc<dyn InputInjector>>,
@@ -77,7 +77,7 @@ impl X11Backend {
     /// Let a believed tick with nothing to show go out as
     /// [`ghostframe_lib::Content::Unchanged`], with no grab and no frame slot
     /// (`damage_mode = on`).
-    pub fn set_allow_unchanged(&mut self, on: bool) {
+    pub(crate) fn set_allow_unchanged(&mut self, on: bool) {
         self.frames.set_allow_unchanged(on);
     }
 
@@ -88,7 +88,7 @@ impl X11Backend {
     /// An error of kind `Unsupported` means the session can never be
     /// captured (see `frames::check_pixel_format`); every other kind may be
     /// transient. `capture` exits 2 on the first and 1 on the rest.
-    pub fn new(cfg: &ServerConfig) -> io::Result<Self> {
+    pub(crate) fn new(cfg: &ServerConfig) -> io::Result<Self> {
         let frames =
             frames::X11Frames::connect(cfg.display.as_deref(), cfg.dump_first_frame.clone())?;
 
@@ -283,7 +283,7 @@ fn merge_cursor_damage(
 /// session will accept a new client. Without this gate the server would bring
 /// up tsnet (a ~5 s operation) against an X server it cannot talk to, and the
 /// only symptom downstream would be "no frames".
-pub fn wait_for_x11(timeout: Duration, display: Option<&str>) -> Result<(), String> {
+pub(crate) fn wait_for_x11(timeout: Duration, display: Option<&str>) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     let mut attempt: u32 = 0;
     let last_err = loop {
@@ -456,7 +456,7 @@ mod tests {
         next: Vec<Rectangle>,
     }
 
-    impl crate::capture::Backend for DrawsAfterGrab {
+    impl Backend for DrawsAfterGrab {
         fn input_injector(&self) -> Option<Arc<dyn InputInjector>> {
             None
         }

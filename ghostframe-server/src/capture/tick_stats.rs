@@ -10,7 +10,7 @@
 
 /// What one capture tick copied and allocated at the counted sites.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct TickStats {
+pub(crate) struct TickStats {
     /// Bytes memcpy'd or read into freshly allocated buffers by the capture
     /// path: the cursor image, and the whole root on the `GetImage` fallback
     /// (the reply buffer). The MIT-SHM grab writes into a pooled slot and
@@ -30,18 +30,18 @@ pub struct TickStats {
 
 impl TickStats {
     /// Record one allocation of `bytes` filled by a copy.
-    pub fn alloc_copy(&mut self, bytes: usize) {
+    pub(crate) fn alloc_copy(&mut self, bytes: usize) {
         self.bytes_copied += bytes as u64;
         self.allocs += 1;
     }
 
     /// Record one allocation whose bytes are not part of `bytes_copied`.
-    pub fn alloc(&mut self) {
+    pub(crate) fn alloc(&mut self) {
         self.allocs += 1;
     }
 
     /// Fold `other` into `self`.
-    pub fn add(&mut self, other: TickStats) {
+    pub(crate) fn add(&mut self, other: TickStats) {
         self.bytes_copied += other.bytes_copied;
         self.allocs += other.allocs;
         self.bytes_grabbed += other.bytes_grabbed;
@@ -51,7 +51,7 @@ impl TickStats {
 
 /// CPU time (user + system) consumed by the calling thread, in microseconds.
 /// Only meaningful as a difference between two calls on the same thread.
-pub fn thread_cpu_us() -> u64 {
+pub(crate) fn thread_cpu_us() -> u64 {
     // SAFETY: `rusage` is plain C data for which all-zero is valid;
     // `getrusage` only writes through the pointer to that local, and
     // RUSAGE_THREAD is Linux-specific (this crate targets Linux).

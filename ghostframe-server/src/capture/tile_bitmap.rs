@@ -8,7 +8,7 @@
 use ghostframe_lib::tile::TILE_SIZE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TileBitmap {
+pub(crate) struct TileBitmap {
     /// The screen size in pixels this bitmap was built for. Compared exactly:
     /// 1920x1080 and 1910x1070 share a 60x34 tile grid but are different
     /// screens.
@@ -20,7 +20,7 @@ pub struct TileBitmap {
 
 impl TileBitmap {
     /// An empty bitmap for a `width` x `height` pixel screen.
-    pub fn new(width: u32, height: u32) -> Self {
+    pub(crate) fn new(width: u32, height: u32) -> Self {
         let tiles_w = width.div_ceil(TILE_SIZE);
         let tiles_h = height.div_ceil(TILE_SIZE);
         let n = (tiles_w as usize) * (tiles_h as usize);
@@ -34,7 +34,7 @@ impl TileBitmap {
 
     /// A bitmap with no grid and no allocation; `matches` nothing but a
     /// zero-sized screen.
-    pub fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             px: (0, 0),
             tiles_w: 0,
@@ -44,13 +44,13 @@ impl TileBitmap {
     }
 
     /// Clear every bit, keeping the allocation.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.bits.fill(0);
     }
 
     /// Mark every tile. Bits past the grid stay clear so `count` and `iter`
     /// agree.
-    pub fn set_all(&mut self) {
+    pub(crate) fn set_all(&mut self) {
         let total = (self.tiles_w as usize) * (self.tiles_h as usize);
         self.bits.fill(u64::MAX);
         let n = self.bits.len();
@@ -64,7 +64,7 @@ impl TileBitmap {
 
     /// Mark the tile rows `lo..hi` (clipped to the grid). Rows are contiguous
     /// in the row-major bit order, so this fills a bit range word by word.
-    pub fn set_rows(&mut self, lo: u32, hi: u32) {
+    pub(crate) fn set_rows(&mut self, lo: u32, hi: u32) {
         let hi = hi.min(self.tiles_h);
         if lo >= hi {
             return;
@@ -85,7 +85,7 @@ impl TileBitmap {
     }
 
     /// `self |= other`; a bitmap of another screen size is ignored.
-    pub fn or_with(&mut self, other: &TileBitmap) {
+    pub(crate) fn or_with(&mut self, other: &TileBitmap) {
         if self.px == other.px {
             for (a, b) in self.bits.iter_mut().zip(&other.bits) {
                 *a |= *b;
@@ -95,7 +95,7 @@ impl TileBitmap {
 
     #[cfg(test)]
     /// `self &= !other`; a bitmap of another screen size is ignored.
-    pub fn clear_bits_of(&mut self, other: &TileBitmap) {
+    pub(crate) fn clear_bits_of(&mut self, other: &TileBitmap) {
         if self.px == other.px {
             for (a, b) in self.bits.iter_mut().zip(&other.bits) {
                 *a &= !*b;
@@ -104,7 +104,7 @@ impl TileBitmap {
     }
 
     /// Become a copy of `other`, reusing the allocation when the size matches.
-    pub fn copy_from(&mut self, other: &TileBitmap) {
+    pub(crate) fn copy_from(&mut self, other: &TileBitmap) {
         if self.px == other.px {
             self.bits.copy_from_slice(&other.bits);
         } else {
@@ -114,7 +114,7 @@ impl TileBitmap {
 
     /// Become the bitmap of `words` for a `width` x `height` screen, reusing
     /// the allocation; `false` when the word count does not fit.
-    pub fn load_words(&mut self, width: u32, height: u32, words: &[u64]) -> bool {
+    pub(crate) fn load_words(&mut self, width: u32, height: u32, words: &[u64]) -> bool {
         if !self.matches(width, height) {
             *self = Self::new(width, height);
         }
@@ -135,30 +135,30 @@ impl TileBitmap {
 
     /// [`TileBitmap::load_words`] into a fresh bitmap.
     #[cfg(test)]
-    pub fn from_words(width: u32, height: u32, words: &[u64]) -> Option<Self> {
+    pub(crate) fn from_words(width: u32, height: u32, words: &[u64]) -> Option<Self> {
         let mut b = Self::new(width, height);
         b.load_words(width, height, words).then_some(b)
     }
 
     /// The bits, one per tile, row-major, `ceil(tiles / 64)` words.
-    pub fn words(&self) -> &[u64] {
+    pub(crate) fn words(&self) -> &[u64] {
         &self.bits
     }
 
     /// The screen size in pixels this bitmap was built for.
-    pub fn px(&self) -> (u32, u32) {
+    pub(crate) fn px(&self) -> (u32, u32) {
         self.px
     }
 
     /// Grid size in tiles.
-    pub fn grid(&self) -> (u32, u32) {
+    pub(crate) fn grid(&self) -> (u32, u32) {
         (self.tiles_w, self.tiles_h)
     }
 
     /// Whether this bitmap was built for exactly a `width` x `height` pixel
     /// screen. A hint for another size says nothing about this one, even when
     /// the tile grid is the same.
-    pub fn matches(&self, width: u32, height: u32) -> bool {
+    pub(crate) fn matches(&self, width: u32, height: u32) -> bool {
         self.px == (width, height)
     }
 
@@ -169,13 +169,13 @@ impl TileBitmap {
 
     /// Mark one tile. Off-grid coordinates are ignored (only on-screen tiles
     /// exist).
-    pub fn set(&mut self, tx: u32, ty: u32) {
+    pub(crate) fn set(&mut self, tx: u32, ty: u32) {
         if let Some(i) = self.index(tx, ty) {
             self.bits[i / 64] |= 1 << (i % 64);
         }
     }
 
-    pub fn get(&self, tx: u32, ty: u32) -> bool {
+    pub(crate) fn get(&self, tx: u32, ty: u32) -> bool {
         self.index(tx, ty)
             .is_some_and(|i| self.bits[i / 64] >> (i % 64) & 1 == 1)
     }
@@ -186,7 +186,7 @@ impl TileBitmap {
     /// rectangle straddling the screen edge over-approximates by the clipped
     /// amount. Over-approximating costs a redundant tile; under-approximating
     /// would drop a changed tile.
-    pub fn set_rect(&mut self, x: i16, y: i16, width: u16, height: u16) {
+    pub(crate) fn set_rect(&mut self, x: i16, y: i16, width: u16, height: u16) {
         let x = x.max(0) as u32;
         let y = y.max(0) as u32;
         let tx_end = (x + u32::from(width)).div_ceil(TILE_SIZE).min(self.tiles_w);
@@ -203,22 +203,22 @@ impl TileBitmap {
     /// The inverse of [`TileBitmap::set_rect`]: clear every tile the
     /// rectangle touches. Tests inject lost damage with it.
     #[cfg(test)]
-    pub fn clear_rect(&mut self, x: i16, y: i16, width: u16, height: u16) {
+    pub(crate) fn clear_rect(&mut self, x: i16, y: i16, width: u16, height: u16) {
         let mut cleared = TileBitmap::new(self.px.0, self.px.1);
         cleared.set_rect(x, y, width, height);
         self.clear_bits_of(&cleared);
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.bits.iter().all(|&w| w == 0)
     }
 
-    pub fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.bits.iter().map(|w| w.count_ones() as usize).sum()
     }
 
     /// Set tiles in row-major order.
-    pub fn iter(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         let w = self.tiles_w;
         let total = (self.tiles_w as usize) * (self.tiles_h as usize);
         self.bits

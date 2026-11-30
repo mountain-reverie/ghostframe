@@ -26,38 +26,38 @@ use ghostframe_lib::{FeedbackKind, FrameFeedback};
 use super::{Damage, TileBitmap};
 
 /// Sweep slices: the screen's tile rows are divided into this many parts.
-pub const SWEEP_SLICES: u32 = 12;
+pub(crate) const SWEEP_SLICES: u32 = 12;
 /// A slice is due every this many ticks: with [`SWEEP_SLICES`] a full sweep is
 /// 60 ticks, 2 s at 30 fps.
-pub const SWEEP_EVERY: u32 = 5;
+pub(crate) const SWEEP_EVERY: u32 = 5;
 /// Seconds of full-cost capture after a confirmed correction.
-pub const DISTRUST_SECS: u64 = 10;
+pub(crate) const DISTRUST_SECS: u64 = 10;
 /// Ticks of damage and slice remembered: the frame pool (4) plus the
 /// confirmation tick plus the pipeline's lag in feedback.
 const HISTORY: usize = 16;
 
 /// Whether damage hints may be believed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Trust {
+pub(crate) enum Trust {
     Trusted,
     Distrusted,
 }
 
 /// A run of whole tile rows, `lo..hi`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Slice {
+pub(crate) struct Slice {
     pub lo: u32,
     pub hi: u32,
 }
 
 impl Slice {
-    pub fn covers_row(&self, ty: u32) -> bool {
+    pub(crate) fn covers_row(&self, ty: u32) -> bool {
         (self.lo..self.hi).contains(&ty)
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct NetConfig {
+pub(crate) struct NetConfig {
     pub every: u32,
     pub slices: u32,
     pub distrust_ticks: u64,
@@ -71,7 +71,7 @@ pub struct NetConfig {
 
 impl NetConfig {
     /// The defaults for a capture rate of `fps`.
-    pub fn for_fps(fps: u64) -> Self {
+    pub(crate) fn for_fps(fps: u64) -> Self {
         Self {
             every: SWEEP_EVERY,
             slices: SWEEP_SLICES,
@@ -108,7 +108,7 @@ impl NetConfig {
 
 /// What the net did, cumulatively. All tile counts are tiles, not frames.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Counters {
+pub(crate) struct Counters {
     pub ticks: u64,
     /// Ticks whose damage was `Unknown` (or for another screen size).
     pub unknown_ticks: u64,
@@ -167,7 +167,7 @@ struct TickRec {
 }
 
 #[derive(Debug)]
-pub struct SafetyNet {
+pub(crate) struct SafetyNet {
     cfg: NetConfig,
     /// The tick number the next `begin_tick` assigns.
     tick: u64,
@@ -188,7 +188,7 @@ pub struct SafetyNet {
 }
 
 impl SafetyNet {
-    pub fn new(cfg: NetConfig) -> Self {
+    pub(crate) fn new(cfg: NetConfig) -> Self {
         Self {
             cfg,
             tick: 0,
@@ -206,7 +206,7 @@ impl SafetyNet {
     /// The slice due at `tick` for a screen of `rows` tile rows: slice number
     /// `(tick / every) % slices` on every `every`-th tick. Pure arithmetic;
     /// its cost does not depend on the tick, the screen or the damage.
-    pub fn slice_for(cfg: &NetConfig, tick: u64, rows: u32) -> Option<Slice> {
+    pub(crate) fn slice_for(cfg: &NetConfig, tick: u64, rows: u32) -> Option<Slice> {
         if !cfg.sweep_on() || !tick.is_multiple_of(u64::from(cfg.every)) {
             return None;
         }
@@ -219,7 +219,7 @@ impl SafetyNet {
 
     /// Whether hints may be believed this tick. An unarmed damage monitor is
     /// `Distrusted` whatever the history says.
-    pub fn trust(&self, armed: bool) -> Trust {
+    pub(crate) fn trust(&self, armed: bool) -> Trust {
         if armed {
             self.trust
         } else {
@@ -228,13 +228,13 @@ impl SafetyNet {
     }
 
     #[cfg(test)]
-    pub fn counters(&self) -> &Counters {
+    pub(crate) fn counters(&self) -> &Counters {
         &self.counters
     }
 
     /// Forget the stream (a client left): history, unjudged feedback and the
     /// drift set. Trust and counters stay.
-    pub fn reset_stream(&mut self) {
+    pub(crate) fn reset_stream(&mut self) {
         self.ring.iter_mut().for_each(|r| *r = None);
         self.unjudged.clear();
         self.touched = TileBitmap::empty();
@@ -242,14 +242,14 @@ impl SafetyNet {
     }
 
     /// The library's verdict on an earlier frame.
-    pub fn ingest(&mut self, fb: FrameFeedback) {
+    pub(crate) fn ingest(&mut self, fb: FrameFeedback) {
         self.unjudged.push_back(fb);
     }
 
     /// Start a tick: record its `damage` and sweep slice, judge whatever
     /// feedback is now judgeable, and say what a consumer would grab.
     /// `width` x `height` is the frame this tick grabbed.
-    pub fn begin_tick(
+    pub(crate) fn begin_tick(
         &mut self,
         ts: u32,
         damage: &Damage,
@@ -342,7 +342,7 @@ impl SafetyNet {
     /// tick, i.e. the would-have-been misses a consumer would have shown
     /// stale until the sweep came round. `would_grab_tiles` against
     /// `total_tiles` is what a consumer would have saved.
-    pub fn log_counters(&self, mode: crate::config::DamageMode, armed: bool) {
+    pub(crate) fn log_counters(&self, mode: crate::config::DamageMode, armed: bool) {
         let c = &self.counters;
         tracing::info!(
             target: "ghostframe::server::damage",
@@ -502,7 +502,7 @@ fn ring_rec(ring: &[Option<TickRec>], tick: u64) -> Option<&TickRec> {
 
 /// What a consumer of the net would do this tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Plan {
+pub(crate) struct Plan {
     pub tick: u64,
     /// The sweep slice due, to add to the grab set and the compare mask.
     pub slice: Option<Slice>,

@@ -24,7 +24,7 @@ pub enum CommandError {
     #[error("client: {0}")]
     Client(#[from] ghostframe_client_native::ClientError),
     #[error("window: {0}")]
-    Window(#[from] crate::window::WindowError),
+    Window(#[from] window::WindowError),
     #[error("{0}")]
     Message(String),
 }
@@ -468,7 +468,7 @@ pub struct ConnectOptions {
     /// Skip opening a window. See `Command::Connect`'s `--headless`.
     pub headless: bool,
     /// Write every frame here as binary PPM.
-    pub dump_dir: Option<std::path::PathBuf>,
+    pub dump_dir: Option<PathBuf>,
     /// Stop this long after the session is established.
     pub duration: Option<Duration>,
 }

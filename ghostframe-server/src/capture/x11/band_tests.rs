@@ -74,11 +74,11 @@ pub(crate) struct TickOut {
 }
 
 impl Rig {
-    pub fn new(mutation: Mutation) -> Self {
+    pub(super) fn new(mutation: Mutation) -> Self {
         Self::with_size(mutation, W, H)
     }
 
-    pub fn with_size(mutation: Mutation, w: u16, h: u16) -> Self {
+    pub(super) fn with_size(mutation: Mutation, w: u16, h: u16) -> Self {
         let x = PrivateXvfb::spawn(&["-screen", "0", &format!("{w}x{h}x24")]);
         let d = x.display().to_string();
         let mut backend = X11Backend {
@@ -114,7 +114,7 @@ impl Rig {
         }
     }
 
-    pub fn fill(&self, r: Rectangle, color: u32) {
+    pub(super) fn fill(&self, r: Rectangle, color: u32) {
         self.conn
             .change_gc(self.gc, &ChangeGCAux::new().foreground(color))
             .unwrap();
@@ -124,7 +124,7 @@ impl Rig {
         self.conn.get_input_focus().unwrap().reply().unwrap();
     }
 
-    pub fn warp(&self, x: i16, y: i16) {
+    pub(super) fn warp(&self, x: i16, y: i16) {
         self.conn
             .warp_pointer(x11rb::NONE, self.root, 0, 0, 0, 0, x, y)
             .unwrap();
@@ -133,7 +133,7 @@ impl Rig {
 
     /// One tick in `on` mode with `Unchanged` allowed, and the frame as it
     /// came: no property check.
-    pub fn tick_raw(&mut self) -> ghostframe_lib::FrameSubmission {
+    pub(super) fn tick_raw(&mut self) -> ghostframe_lib::FrameSubmission {
         self.ts += 33_333;
         self.backend.frames.last_grab = None;
         let (_, frame) = damage_plan_grab(&mut self.backend, &mut self.net, self.ts);
@@ -141,7 +141,7 @@ impl Rig {
     }
 
     /// A fresh whole-root grab (cursor blended), by the reference connection.
-    pub fn fresh(&mut self) -> Vec<u8> {
+    pub(super) fn fresh(&mut self) -> Vec<u8> {
         self.reference
             .capture(self.ts)
             .expect("reference grab")
@@ -150,11 +150,11 @@ impl Rig {
     }
 
     /// One tick of the capture loop in `on` mode, then the property check.
-    pub fn tick(&mut self) -> TickOut {
+    pub(super) fn tick(&mut self) -> TickOut {
         self.try_tick().expect("grab")
     }
 
-    pub fn try_tick(&mut self) -> io::Result<TickOut> {
+    pub(super) fn try_tick(&mut self) -> io::Result<TickOut> {
         self.ts += 33_333;
         let (_, frame) = damage_plan_grab(&mut self.backend, &mut self.net, self.ts);
         let frame = frame?;
@@ -208,7 +208,7 @@ impl Rig {
     }
 
     /// Resize the root the way `xrandr --fb` does.
-    pub fn resize(&mut self, w: u16, h: u16) {
+    pub(super) fn resize(&mut self, w: u16, h: u16) {
         self.prev = None;
         use x11rb::protocol::randr::{self, ConnectionExt as _};
         let res = self
@@ -245,7 +245,7 @@ impl Rig {
     /// Install a 16x16 cursor with translucent pixels (premultiplied ARGB,
     /// alpha 0x80 on the left half, opaque on the right), so blending it twice
     /// differs from blending it once.
-    pub fn use_translucent_cursor(&self) {
+    pub(super) fn use_translucent_cursor(&self) {
         use x11rb::protocol::render::{self, ConnectionExt as _, PictType};
         use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ImageFormat};
         let formats = self
@@ -765,7 +765,7 @@ fn run_unchanged_property(mutation: Mutation, ticks: u32, seed: u64) -> Result<(
     let mut model: Vec<u8> = Vec::new();
     let (mut unchanged, mut pixels, mut refreshed) = (0u32, 0u32, 0u32);
     // The pipeline holds a frame for three ticks, so the slots rotate.
-    let mut held: std::collections::VecDeque<(u32, ghostframe_lib::FrameBuf)> = Default::default();
+    let mut held: VecDeque<(u32, FrameBuf)> = Default::default();
     for t in 0..ticks {
         // Bursts of painting between long idle runs.
         let busy = (t / 12) % 3 == 0;

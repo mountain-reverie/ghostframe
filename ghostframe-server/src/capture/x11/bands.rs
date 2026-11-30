@@ -14,11 +14,11 @@ use crate::capture::TileBitmap;
 
 /// Bands whose gap is at most this many tile rows are merged: the rows
 /// between are grabbed too (cheap, contiguous) and a request is saved.
-pub const MERGE_GAP_TILE_ROWS: u32 = 2;
+pub(crate) const MERGE_GAP_TILE_ROWS: u32 = 2;
 
 /// Most requests one tick sends. All are pipelined, but each is work for the
 /// X server and a reply to read; beyond this the smallest gaps are merged.
-pub const MAX_BANDS: usize = 16;
+pub(crate) const MAX_BANDS: usize = 16;
 
 /// Above this share of the screen's rows (percent) one full grab replaces the
 /// bands.
@@ -27,24 +27,24 @@ pub const MAX_BANDS: usize = 16;
 /// request each, and a full grab is atomic where separate band requests can
 /// tear (design 3.1, M1). Typing, a cursor and the sweep slice (1/12 of the
 /// rows) stay far below it; scrolling and video sit above it.
-pub const FULL_GRAB_ABOVE_PCT: u32 = 50;
+pub(crate) const FULL_GRAB_ABOVE_PCT: u32 = 50;
 
 /// A run of pixel rows `y0..y1`, full width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Band {
+pub(crate) struct Band {
     pub y0: u32,
     pub y1: u32,
 }
 
 impl Band {
-    pub fn rows(&self) -> u32 {
+    pub(crate) fn rows(&self) -> u32 {
         self.y1 - self.y0
     }
 }
 
 /// What to grab into a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Grab {
+pub(crate) enum Grab {
     /// The whole root, one request.
     Full,
     /// These bands (possibly none: the slot is already current).
@@ -53,7 +53,7 @@ pub enum Grab {
 
 /// Up to [`MAX_BANDS`] bands, inline: no allocation per tick.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Bands {
+pub(crate) struct Bands {
     spans: [Band; MAX_BANDS],
     n: usize,
 }
@@ -65,18 +65,18 @@ impl std::fmt::Debug for Bands {
 }
 
 impl Bands {
-    pub fn as_slice(&self) -> &[Band] {
+    pub(crate) fn as_slice(&self) -> &[Band] {
         &self.spans[..self.n]
     }
 
     /// Pixel rows covered.
-    pub fn rows(&self) -> u32 {
+    pub(crate) fn rows(&self) -> u32 {
         self.as_slice().iter().map(Band::rows).sum()
     }
 }
 
 /// The bands that cover `mask` on a screen `height` pixels tall.
-pub fn plan(mask: &TileBitmap, height: u32) -> Grab {
+pub(crate) fn plan(mask: &TileBitmap, height: u32) -> Grab {
     // Runs of tile rows with a set tile. `iter` is row-major, so rows come in
     // order and the scan costs the words of the bitmap plus its set tiles.
     let mut runs = [(0u32, 0u32); MAX_BANDS + 1];

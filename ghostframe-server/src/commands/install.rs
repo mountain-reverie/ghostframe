@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 use crate::cli::MaxResolution;
 use crate::state;
 
-pub const BINARY_NAME: &str = "ghostframe-server";
-pub const UNIT_NAME: &str = "ghostframe-server.service";
-pub const AUTOSTART_NAME: &str = "ghostframe-server.desktop";
+pub(crate) const BINARY_NAME: &str = "ghostframe-server";
+pub(crate) const UNIT_NAME: &str = "ghostframe-server.service";
+pub(crate) const AUTOSTART_NAME: &str = "ghostframe-server.desktop";
 
 const UNIT_TEMPLATE: &str = include_str!("../../templates/ghostframe-server.service.in");
 const AUTOSTART_TEMPLATE: &str = include_str!("../../templates/ghostframe-server.desktop");
@@ -60,7 +60,7 @@ fn is_legacy_unit(name: &str) -> bool {
 
 /// Where `install` writes, derived from the home directory alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstallPaths {
+pub(crate) struct InstallPaths {
     /// `~/.local/bin/ghostframe-server`; the unit's `%h/.local/bin/...`.
     pub bin: PathBuf,
     /// `~/.config/systemd/user`.
@@ -70,7 +70,7 @@ pub struct InstallPaths {
 }
 
 impl InstallPaths {
-    pub fn new(home: &Path) -> Self {
+    pub(crate) fn new(home: &Path) -> Self {
         Self {
             bin: home.join(".local/bin").join(BINARY_NAME),
             unit_dir: home.join(".config/systemd/user"),
@@ -80,7 +80,7 @@ impl InstallPaths {
 }
 
 /// Everything about the machine `install` needs, gathered by the caller.
-pub struct InstallContext<'a> {
+pub(crate) struct InstallContext<'a> {
     pub paths: &'a InstallPaths,
     /// The running executable, copied to `paths.bin`.
     pub current_exe: &'a Path,
@@ -103,7 +103,7 @@ pub struct InstallContext<'a> {
 
 /// `systemctl --user` (and `systemd-run`), behind a trait so tests can
 /// record the calls.
-pub trait Systemctl {
+pub(crate) trait Systemctl {
     /// Run `systemctl --user <args>` and return its stdout; `Err` carries the
     /// reason.
     fn user_output(&mut self, args: &[&str]) -> Result<String, String>;
@@ -120,12 +120,12 @@ pub trait Systemctl {
 /// Whether a failed `systemctl --user <args>` that exited with `code` counts
 /// as success: `stop` of a unit the manager has not loaded exits 5 ("Unit …
 /// not loaded"), and there is nothing to stop. Nothing else is forgiven.
-pub fn stop_ok(args: &[&str], code: Option<i32>) -> bool {
+pub(crate) fn stop_ok(args: &[&str], code: Option<i32>) -> bool {
     args.first() == Some(&"stop") && code == Some(5)
 }
 
 /// The real `systemctl`. `LC_ALL=C` keeps its messages stable.
-pub struct RealSystemctl;
+pub(crate) struct RealSystemctl;
 
 impl Systemctl for RealSystemctl {
     fn user_output(&mut self, args: &[&str]) -> Result<String, String> {
@@ -176,7 +176,7 @@ impl Systemctl for RealSystemctl {
 /// stopping those kills it. Lines are `hierarchy:controllers:path` (cgroup v2
 /// has one `0::path` line; v1 or hybrid has several, one of them
 /// `name=systemd`).
-pub fn in_legacy_headless_cgroup(cgroup: &str) -> bool {
+pub(crate) fn in_legacy_headless_cgroup(cgroup: &str) -> bool {
     cgroup.lines().any(|line| {
         let mut parts = line.splitn(3, ':');
         let path = parts.nth(2).unwrap_or("");
@@ -192,7 +192,11 @@ fn is_headless_session_unit(component: &str) -> bool {
 /// The `install` arguments to repeat in the transient unit.
 /// The flag is repeated only when it was given: the re-exec'd copy then
 /// resolves an absent one against the installed unit itself.
-pub fn install_args(force: bool, max: Option<MaxResolution>, display: Option<&str>) -> Vec<String> {
+pub(crate) fn install_args(
+    force: bool,
+    max: Option<MaxResolution>,
+    display: Option<&str>,
+) -> Vec<String> {
     let mut a = vec!["install".to_string()];
     if force {
         a.push("--force".into());
@@ -217,7 +221,7 @@ pub fn install_args(force: bool, max: Option<MaxResolution>, display: Option<&st
 /// exits. `exe` is the installed copy (`~/.local/bin/ghostframe-server`), so
 /// the unit does not depend on a path that may vanish. `detached` is true in
 /// the re-exec'd copy, which never re-execs again.
-pub fn maybe_detach(
+pub(crate) fn maybe_detach(
     sys: &mut dyn Systemctl,
     cgroup: &str,
     detached: bool,
@@ -265,7 +269,7 @@ pub fn maybe_detach(
 /// --value <unit>`: space-separated `KEY=value` words, a word containing
 /// spaces wrapped in double quotes. Specifiers (`%S`) are already expanded.
 /// Only an absolute path is accepted.
-pub fn ts_state_dir_from_environment(env_line: &str) -> Option<PathBuf> {
+pub(crate) fn ts_state_dir_from_environment(env_line: &str) -> Option<PathBuf> {
     let mut words = Vec::new();
     let (mut cur, mut quoted, mut chars) = (String::new(), false, env_line.trim().chars());
     while let Some(c) = chars.next() {
@@ -294,7 +298,7 @@ pub fn ts_state_dir_from_environment(env_line: &str) -> Option<PathBuf> {
 /// Refuse `login`, `logout` and `capture` while the old installer's xdaemon is still
 /// installed or running: it shares the tailnet state directory and takes no
 /// lock on it. `active` is asked only when the file check passes.
-pub fn refuse_if_legacy_xdaemon(
+pub(crate) fn refuse_if_legacy_xdaemon(
     home: Option<&Path>,
     active: impl FnOnce() -> bool,
 ) -> Result<(), String> {
@@ -324,7 +328,7 @@ pub fn refuse_if_legacy_xdaemon(
 /// A local X display, `:N` or `:N.S` with decimal numbers (at most five
 /// digits each). Nothing else: the value is written into the unit file, so a
 /// host name, whitespace, a newline or a `%` specifier must never pass.
-pub fn is_local_display(s: &str) -> bool {
+pub(crate) fn is_local_display(s: &str) -> bool {
     let digits = |t: &str| t.len() <= 5 && !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
     let Some(rest) = s.strip_prefix(':') else {
         return false;
@@ -337,7 +341,7 @@ pub fn is_local_display(s: &str) -> bool {
 
 /// What `install` writes as `DISPLAY`, why, and whether it is a guess.
 #[derive(Debug, PartialEq, Eq)]
-pub struct ResolvedDisplay {
+pub(crate) struct ResolvedDisplay {
     pub display: String,
     pub note: String,
     /// Nothing named a display: `:0` is a default, and `install` warns.
@@ -366,7 +370,7 @@ fn display_of_unit(text: &str) -> Option<String> {
 /// over ssh keeps it), else `:0`, flagged as a default. A shell `DISPLAY` that
 /// is not local (`localhost:10.0` over ssh X forwarding) is ignored, and the
 /// note says so.
-pub fn resolve_display(
+pub(crate) fn resolve_display(
     requested: Option<&str>,
     shell: Option<&str>,
     unit: &Path,
@@ -407,7 +411,7 @@ pub fn resolve_display(
 
 /// The "display" line `install` prints, with a warning under it when the
 /// value is only a default.
-pub fn display_line(d: &ResolvedDisplay) -> String {
+pub(crate) fn display_line(d: &ResolvedDisplay) -> String {
     let line = format!(
         "display: {} ({}); change it with `ghostframe-server install --display :N`",
         d.display, d.note
@@ -430,7 +434,7 @@ pub fn display_line(d: &ResolvedDisplay) -> String {
 /// If `display` is not a local display ([`is_local_display`]): it is written
 /// into the file, so a value with a newline or a space could add a directive.
 /// Every caller gets it from [`resolve_display`], which only returns one.
-pub fn render_unit(max: MaxResolution, display: &str) -> String {
+pub(crate) fn render_unit(max: MaxResolution, display: &str) -> String {
     assert!(
         is_local_display(display),
         "refusing to write DISPLAY={display:?} into the unit"
@@ -457,7 +461,7 @@ pub fn render_unit(max: MaxResolution, display: &str) -> String {
 /// `capture` runs under the user manager, so its environment decides; the
 /// shell's is checked too because it usually mirrors the session. `manager_env`
 /// is the output of `systemctl --user show-environment`.
-pub fn wayland_warning(manager_env: &str, shell: Option<&str>) -> Option<String> {
+pub(crate) fn wayland_warning(manager_env: &str, shell: Option<&str>) -> Option<String> {
     let manager = manager_env
         .lines()
         .find_map(|l| l.strip_prefix("WAYLAND_DISPLAY="))
@@ -482,7 +486,7 @@ pub fn wayland_warning(manager_env: &str, shell: Option<&str>) -> Option<String>
 /// installed unit, so the shell's `TS_STATE_DIR` and `XDG_STATE_HOME` were
 /// both compared. Otherwise it was derived from `HOME` and the shell's
 /// `XDG_STATE_HOME`, which both sides share: only `TS_STATE_DIR` can differ.
-pub fn state_dir_mismatch_warning(
+pub(crate) fn state_dir_mismatch_warning(
     login_dir: &Path,
     unit_dir: &Path,
     from_manager: bool,
@@ -510,14 +514,14 @@ pub fn state_dir_mismatch_warning(
 
 /// The `TS_STATE_DIR` the user manager reports for the installed unit, as
 /// `install` and `login` both need it. `None` when it cannot be read.
-pub fn manager_unit_state_dir(sys: &mut dyn Systemctl) -> Option<PathBuf> {
+pub(crate) fn manager_unit_state_dir(sys: &mut dyn Systemctl) -> Option<PathBuf> {
     sys.user_output(&["show", "-p", "Environment", "--value", UNIT_NAME])
         .ok()
         .and_then(|o| ts_state_dir_from_environment(&o))
 }
 
 /// The "max resolution" line `install` prints.
-pub fn max_resolution_line(max: &ResolvedMax) -> String {
+pub(crate) fn max_resolution_line(max: &ResolvedMax) -> String {
     format!(
         "max resolution: {} ({}); change it with `ghostframe-server install --max-resolution \
          WxH|none`",
@@ -539,7 +543,7 @@ pub fn max_resolution_line(max: &ResolvedMax) -> String {
 /// about to stop and delete; recording it would point the new unit at a
 /// display that is gone. The display comes from `--display`, else the
 /// installed unit, else `:0` with the warning.
-pub fn detach_install_args(
+pub(crate) fn detach_install_args(
     force: bool,
     requested: Option<MaxResolution>,
     requested_display: Option<&str>,
@@ -560,7 +564,7 @@ pub fn detach_install_args(
 /// What `install` writes as the resolution cap, and why, for the line it
 /// prints.
 #[derive(Debug, PartialEq, Eq)]
-pub struct ResolvedMax {
+pub(crate) struct ResolvedMax {
     pub max: MaxResolution,
     pub note: String,
 }
@@ -599,7 +603,7 @@ fn max_resolution_of_unit(text: &str) -> Option<MaxResolution> {
 /// An explicit `--max-resolution` wins. Without one, a reinstall keeps what
 /// the installed unit says, and a first install, or a unit that cannot be
 /// read back, gets 1920x1080.
-pub fn resolve_max_resolution(requested: Option<MaxResolution>, unit: &Path) -> ResolvedMax {
+pub(crate) fn resolve_max_resolution(requested: Option<MaxResolution>, unit: &Path) -> ResolvedMax {
     const DEFAULT: MaxResolution = MaxResolution::Limit(1920, 1080);
     if let Some(max) = requested {
         return ResolvedMax {
@@ -633,7 +637,7 @@ pub fn resolve_max_resolution(requested: Option<MaxResolution>, unit: &Path) -> 
 }
 
 /// The XDG autostart entry.
-pub fn render_autostart() -> &'static str {
+pub(crate) fn render_autostart() -> &'static str {
     AUTOSTART_TEMPLATE
 }
 
@@ -657,7 +661,7 @@ fn finish_hint(e: String) -> String {
 /// resolves to the passwd entry's home, so `HOME` must be absolute and equal
 /// to it (the same directory, symlinks resolved), or the files written would
 /// not be the ones the unit points at. The passwd spelling is returned.
-pub fn validated_home(
+pub(crate) fn validated_home(
     env_home: Option<&str>,
     passwd_home: Option<&str>,
 ) -> Result<PathBuf, String> {
@@ -685,7 +689,7 @@ pub fn validated_home(
 /// `install`, its detach step, `uninstall`, `login` and `logout` refuse root
 /// first: each acts on one user's files or tailnet state. `capture` does not
 /// (the e2e container runs it as root).
-pub fn refuse_root(euid: u32, command: &str) -> Result<(), String> {
+pub(crate) fn refuse_root(euid: u32, command: &str) -> Result<(), String> {
     if euid == 0 {
         return Err(format!(
             "refusing to {command} as root: run `ghostframe-server {command}` as the \
@@ -711,8 +715,8 @@ pub fn refuse_root(euid: u32, command: &str) -> Result<(), String> {
 /// 6. Only now, with the old xdaemon confirmed stopped, read its state and
 ///    adopt a registration that predates the marker.
 /// 7. Last: start the new service, if the node has joined.
-pub fn install(
-    ctx: &InstallContext,
+pub(crate) fn install(
+    ctx: &InstallContext<'_>,
     force: bool,
     max: Option<MaxResolution>,
     display: Option<&str>,
@@ -880,7 +884,7 @@ pub fn install(
 
 /// `uninstall`: remove what `install` wrote. The tailnet state stays; that is
 /// `logout`'s to remove.
-pub fn uninstall(
+pub(crate) fn uninstall(
     paths: &InstallPaths,
     sys: &mut dyn Systemctl,
     out: &mut dyn Write,
@@ -936,7 +940,7 @@ pub fn uninstall(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum CopyOutcome {
+pub(crate) enum CopyOutcome {
     AlreadyRunningFromTarget,
     Unchanged,
     Copied,
@@ -945,7 +949,7 @@ pub enum CopyOutcome {
 /// Copy `exe` to `target`, refusing to replace a different binary without
 /// `force`. Writes beside the target and renames over it, so a running copy
 /// of the old binary is never written into.
-pub fn copy_binary(exe: &Path, target: &Path, force: bool) -> Result<CopyOutcome, String> {
+pub(crate) fn copy_binary(exe: &Path, target: &Path, force: bool) -> Result<CopyOutcome, String> {
     if target.exists() {
         let same_file = match (exe.canonicalize(), target.canonicalize()) {
             (Ok(a), Ok(b)) => a == b,

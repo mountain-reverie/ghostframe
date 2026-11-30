@@ -46,7 +46,7 @@ const X11_WAIT_MIN: Duration = Duration::from_millis(100);
 /// The X wait for `--x11-wait-ms` (`None`: [`X11_WAIT`]). The flag is hidden
 /// and the unit never passes it: it exists so a test can see the timeout
 /// without a 30 s wait.
-pub fn x11_wait(x11_wait_ms: Option<u64>) -> Duration {
+pub(crate) fn x11_wait(x11_wait_ms: Option<u64>) -> Duration {
     x11_wait_ms.map_or(X11_WAIT, |ms| Duration::from_millis(ms).max(X11_WAIT_MIN))
 }
 
@@ -69,7 +69,7 @@ fn x11_wait_exit_code() -> i32 {
 /// code 0, and `Restart=on-failure` does not restart a clean exit, so the
 /// daemon stayed down until someone started it by hand. Any return is now an
 /// `Err`, so the process exits 1 and the unit restarts it.
-pub async fn run(
+pub(crate) async fn run(
     cfg: ServerConfig,
     x11_wait: Duration,
 ) -> Result<std::convert::Infallible, Box<dyn std::error::Error + Send + Sync>> {
@@ -344,7 +344,7 @@ pub async fn run(
                     // A slot held by something that outlives a dead bridge
                     // would otherwise strand this wait, and the daemon with it.
                     _ = server.closed() => break 'capture LoopEnd::ServerGone("frame slot"),
-                    () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                    () = tokio::time::sleep(Duration::from_secs(5)) => {
                         waited += 5;
                         tracing::warn!(
                             waited_s = waited,
