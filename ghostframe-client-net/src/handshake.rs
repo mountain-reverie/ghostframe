@@ -352,7 +352,7 @@ mod tests {
     /// final byte must flip it to `Accepted`.
     #[test]
     fn response_split_across_arbitrary_chunks_still_decodes() {
-        let mut encoded = bytes::BytesMut::new();
+        let mut encoded = BytesMut::new();
         ConnectResponse::OK.encode(&mut encoded).expect("encode");
         assert!(
             encoded.len() > 1,
@@ -383,7 +383,7 @@ mod tests {
     /// A well-formed non-200 response is a rejection, not a stall.
     #[test]
     fn non_200_response_is_rejected_not_pending() {
-        let mut encoded = bytes::BytesMut::new();
+        let mut encoded = BytesMut::new();
         ConnectResponse::new(web_transport_proto::http::StatusCode::FORBIDDEN)
             .encode(&mut encoded)
             .expect("encode");
@@ -403,7 +403,7 @@ mod tests {
     }
 
     fn ok_response() -> Vec<u8> {
-        let mut encoded = bytes::BytesMut::new();
+        let mut encoded = BytesMut::new();
         ConnectResponse::OK.encode(&mut encoded).expect("encode");
         encoded.to_vec()
     }
@@ -497,7 +497,7 @@ mod tests {
     /// Same for a rejection: reported once, then silent.
     #[test]
     fn rejection_is_reported_once() {
-        let mut encoded = bytes::BytesMut::new();
+        let mut encoded = BytesMut::new();
         ConnectResponse::new(web_transport_proto::http::StatusCode::FORBIDDEN)
             .encode(&mut encoded)
             .expect("encode");
@@ -556,7 +556,7 @@ mod tests {
         assert!(matches!(hs.on_read_error("reset"), ConnectOutcome::Pending));
 
         // A 403 already reported, then the peer resets the stream.
-        let mut encoded = bytes::BytesMut::new();
+        let mut encoded = BytesMut::new();
         ConnectResponse::new(web_transport_proto::http::StatusCode::FORBIDDEN)
             .encode(&mut encoded)
             .expect("encode");
