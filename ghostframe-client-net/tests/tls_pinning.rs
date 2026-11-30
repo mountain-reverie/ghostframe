@@ -34,7 +34,7 @@ fn accepts_the_pinned_cert_and_rejects_others() {
 fn rejects_empty_der() {
     // Edge case: empty DER payload should not match any reasonable expected hash.
     // SHA256(empty) = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-    let empty_der_hash: [u8; 32] = sha2::Sha256::digest(b"").as_slice().try_into().unwrap();
+    let empty_der_hash: [u8; 32] = Sha256::digest(b"").as_slice().try_into().unwrap();
 
     // An unrelated expected hash should reject empty DER
     let other_hash = [0x11u8; 32];

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 /// The identity every in-memory test client has: a user who owns the
 /// server. `shuttle` sends from `[::1]:5000`.
-pub fn owner_identity() -> PeerIdentity {
+pub(crate) fn owner_identity() -> PeerIdentity {
     PeerIdentity {
         user_id: 1,
         login_name: "owner@test".into(),
@@ -35,8 +35,8 @@ pub fn owner_identity() -> PeerIdentity {
 }
 
 /// The client address `shuttle` uses.
-#[allow(dead_code)] // not every test binary asks
-pub fn client_ip() -> IpAddr {
+#[allow(dead_code, reason = "not every test binary asks")]
+pub(crate) fn client_ip() -> IpAddr {
     Ipv6Addr::LOCALHOST.into()
 }
 
@@ -44,7 +44,7 @@ pub fn client_ip() -> IpAddr {
 /// `QuicServer::new()` admits nobody: production installs a tsnet WhoIs
 /// gate, and these in-memory tests install the same rule over a fixed
 /// identity table. `answer` is what the table says about the client.
-pub fn install_gate(server: &mut QuicServer, answer: PeerLookup, immediate: bool) {
+pub(crate) fn install_gate(server: &mut QuicServer, answer: PeerLookup, immediate: bool) {
     struct Fixed(PeerLookup, bool);
     impl PeerIdentitySource for Fixed {
         fn lookup(&self, _: IpAddr) -> PeerLookup {
@@ -63,14 +63,14 @@ pub fn install_gate(server: &mut QuicServer, answer: PeerLookup, immediate: bool
 }
 
 /// A server that admits `shuttle`'s client.
-pub fn admitting_server() -> QuicServer {
+pub(crate) fn admitting_server() -> QuicServer {
     let mut server = QuicServer::new().expect("QuicServer::new");
     install_gate(&mut server, Ok(owner_identity()), true);
     server
 }
 
 /// The server's cert hash, as the client pins it.
-pub fn pinned_hash(server: &QuicServer) -> [u8; 32] {
+pub(crate) fn pinned_hash(server: &QuicServer) -> [u8; 32] {
     let mut hash = [0u8; 32];
     hex::decode_to_slice(&server.cert_info().sha256_hex, &mut hash).expect("cert hash hex");
     hash
@@ -85,7 +85,12 @@ pub fn pinned_hash(server: &QuicServer) -> [u8; 32] {
 /// `drain_endpoint_events`), so no test-only helpers are needed for the
 /// QUIC layer itself. Shared by `pump` and `pump_with_wt` so the two tests
 /// don't duplicate this body.
-pub fn shuttle(client: &mut ClientNet, server: &mut QuicServer, now: Instant, now_us: u64) -> bool {
+pub(crate) fn shuttle(
+    client: &mut ClientNet,
+    server: &mut QuicServer,
+    now: Instant,
+    now_us: u64,
+) -> bool {
     let server_addr = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 443);
     let client_addr = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 5000);
     let mut buf = Vec::with_capacity(2048);
@@ -135,8 +140,8 @@ pub fn shuttle(client: &mut ClientNet, server: &mut QuicServer, now: Instant, no
 /// that also needs the WebTransport layer goes through `pump_with_wt` /
 /// `connected_session` instead), so it's dead code from the point of view
 /// of any test binary that doesn't use it -- hence the `allow`.
-#[allow(dead_code)]
-pub fn pump(
+#[allow(dead_code, reason = "only handshake.rs calls it directly")]
+pub(crate) fn pump(
     client: &mut ClientNet,
     server: &mut QuicServer,
     base: Instant,
@@ -158,7 +163,7 @@ pub fn pump(
 /// events as they're polled off the connection, and force-reads every known
 /// stream each round as a backstop against data that arrived without a
 /// separate `Readable` event (mirrors `ghostframe-e2e/tests/loopback_h3.rs:475-495`).
-pub fn pump_with_wt(
+pub(crate) fn pump_with_wt(
     client: &mut ClientNet,
     server: &mut QuicServer,
     wt: &mut WebTransportServer,
@@ -218,7 +223,7 @@ pub fn pump_with_wt(
 /// handshake, so `webtransport_session_becomes_ready` in `handshake.rs` and
 /// `solid_tile_datagram_becomes_tile_ready` in `datagram.rs` don't each
 /// reimplement session setup.
-pub fn connected_session() -> (ClientNet, QuicServer, WebTransportServer, u64, Instant) {
+pub(crate) fn connected_session() -> (ClientNet, QuicServer, WebTransportServer, u64, Instant) {
     let mut server = admitting_server();
     let mut wt = WebTransportServer::new();
     let cfg = ClientNetConfig {
