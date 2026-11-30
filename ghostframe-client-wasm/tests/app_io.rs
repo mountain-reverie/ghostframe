@@ -152,7 +152,7 @@ async fn bootstrap_opens_a_same_origin_low_latency_transport_with_the_pin() {
     let host = web_sys::window().unwrap().location().host().unwrap();
     assert_eq!(
         stubs.eval("__wts[0][0]").as_string().unwrap(),
-        format!("https://{host}/")
+        format!("https://{host}/?{}", ghostframe_protocol::epoch_query())
     );
     assert_eq!(
         stubs

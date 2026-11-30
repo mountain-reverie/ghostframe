@@ -192,6 +192,13 @@ fails CI.
 `ghostframe-client-wasm` (the JS boundary). The wasm one is easy to miss
 because per-crate test runs never touch it.
 
+**A wire change bumps `ghostframe_protocol::WIRE_EPOCH`.** Both clients put it
+in the CONNECT URL (`?gf_epoch=N`) and the server answers 400 to any other, so
+a stale cached bundle or an old client is refused with a log line instead of
+producing a NACK storm. Any change to a message layout, type byte, framing or a
+protocol constant both sides read counts. After one, `just build-release` (the
+bundle embedded in the daemon carries the epoch) and `just containers-build`.
+
 ## Reading a live session
 
 The daemon logs to the journal; its default filter is `ghostframe=info`
