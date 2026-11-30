@@ -125,8 +125,9 @@ pub struct Config {
     /// `ClientNetConfig::display` at `connect`.
     pub display: Option<ghostframe_client_core::ClientDisplay>,
     /// The tailnet control server to join, e.g. a headscale. `None` means
-    /// tsnet's default: the `TS_CONTROL_URL` environment variable if the
-    /// process has one (tsnet reads it itself), else the public Tailscale
+    /// tsnet's default: the `TS_CONTROL_URL` environment variable as the
+    /// process started with it (the Go runtime takes its own copy at load
+    /// time, so a later `setenv` is not seen), else the public Tailscale
     /// control plane. This crate never reads the environment.
     pub control_url: Option<String>,
     /// The GPU diagnostic knobs: dumps, the CDF 5/3 decode path, upload slabs

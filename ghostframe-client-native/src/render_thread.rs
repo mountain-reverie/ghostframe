@@ -1659,6 +1659,58 @@ mod tests {
         assert_a_gpu_failure_and_no_frame(ended, &queue);
     }
 
+    /// The dump settings the loop was handed reach the renderer it builds: they
+    /// are no longer read from the environment where the renderer is made.
+    #[test]
+    fn a_new_renderer_gets_the_dump_settings_of_its_env() {
+        let Ok(ctx) = WgpuContext::new() else {
+            eprintln!("SKIP: no GPU");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("gf-rt-dump-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dump = ghostframe_client_gpu::config::DumpConfig {
+            frame_prefix: Some(dir.join("frame").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let queue = EventQueue::new().expect("event queue");
+        let published = Mutex::new(None);
+        let (self_tx, _self_rx) = crate::backlog::counted();
+        let env = CoreEventEnv {
+            ctx: &ctx,
+            queue: &queue,
+            published: &published,
+            export_buffers: 2,
+            host_visible: false,
+            preferred_modifiers: &[],
+            open_h264_eagerly: false,
+            self_tx: &self_tx,
+            pool: None,
+            dump: &dump,
+        };
+        let mut renderer = None;
+        let mut cdf53 = None;
+        assert!(handle_core_event(
+            &env,
+            &mut renderer,
+            &mut cdf53,
+            CoreEvent::FrameDimensions {
+                width: 64,
+                height: 64
+            },
+        ));
+        renderer
+            .as_mut()
+            .expect("renderer")
+            .flush(&ctx)
+            .expect("flush");
+        assert!(
+            dir.join("frame.0.ppm").exists(),
+            "the renderer built by the loop did not take the dump settings"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A picture the renderer is about to refuse must not first grow the upload
     /// pool: the slabs would be built, and a failure to build them warned
     /// about, for a size that is then turned down.

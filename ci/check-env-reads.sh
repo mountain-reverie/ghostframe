@@ -46,14 +46,17 @@ if [[ -n "$hits" ]]; then
 fi
 
 # `GpuOptions::from_env` is the one reader of the GPU knobs; every constructor
-# below it takes the parsed value. A `from_env()` call anywhere else in the
-# GPU crate is a constructor reading the environment again.
-hits=$(scan 'from_env()' ghostframe-client-gpu/src \
+# and thread below it takes the parsed value. A `from_env` anywhere else in the
+# GPU crate or the native client (a call, or a path like
+# `.unwrap_or_else(DumpConfig::from_env)`) is a constructor reading the
+# environment again. The embedders (ghostframe-cli, ghostframe-client-capi)
+# are the legitimate callers.
+hits=$(scan_e 'from_env\b' ghostframe-client-gpu/src ghostframe-client-native/src \
     | drop '^ghostframe-client-gpu/src/config.rs' \
     | code_only)
 if [[ -n "$hits" ]]; then
     echo "$hits"
-    fail "ghostframe-client-gpu must call from_env() only in config.rs"
+    fail "ghostframe-client-gpu and ghostframe-client-native must not call from_env outside client-gpu's config.rs"
 fi
 
 # ghostframe-render is a library for the web and native clients alike:

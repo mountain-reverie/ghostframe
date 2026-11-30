@@ -1003,6 +1003,12 @@ impl Renderer {
         any_blitted
     }
 
+    /// Whether a publish returns without waiting for the GPU. See
+    /// [`ExportRing::publish_is_nonblocking`].
+    pub fn publish_is_nonblocking(&self) -> bool {
+        self.ring.publish_is_nonblocking()
+    }
+
     /// Choose which framebuffer dumps this renderer writes, and where. A new
     /// renderer dumps nothing: the embedder says so explicitly (a setter,
     /// because `Renderer::new` already has a long argument list).
