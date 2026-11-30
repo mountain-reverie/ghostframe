@@ -88,7 +88,8 @@ fn solid_datagram(frame_seq: u32, x: u8) -> Vec<u8> {
         },
         &[0x11, 0x22, 0x33, 0xFF],
         1200,
-    );
+    )
+    .unwrap();
     assert_eq!(dgs.len(), 1);
     dgs.remove(0)
 }

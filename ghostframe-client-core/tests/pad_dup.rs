@@ -31,9 +31,9 @@ fn needs(evs: &[Event]) -> Vec<u32> {
 /// IDR 1, P 2 and P 3 delivered; a copy of P 2's only fragment follows.
 fn delivered_three() -> (ClientCore, Vec<u8>) {
     let mut c = core();
-    let idr = fragment_frame(1, 0, true, &[1u8; 900], 1200);
-    let p2 = fragment_frame(2, 0, false, &[2u8; 900], 1200);
-    let p3 = fragment_frame(3, 0, false, &[3u8; 900], 1200);
+    let idr = fragment_frame(1, 0, true, &[1u8; 900], 1200).unwrap();
+    let p2 = fragment_frame(2, 0, false, &[2u8; 900], 1200).unwrap();
+    let p3 = fragment_frame(3, 0, false, &[3u8; 900], 1200).unwrap();
     assert_eq!(p2.len(), 1, "premise: a single-fragment P frame");
     let mut n = 0;
     for dg in idr.iter().chain(&p2).chain(&p3) {
@@ -78,11 +78,11 @@ fn a_flagged_pad_is_acknowledged_and_touches_nothing() {
     // Side (a): the pad flag. Use a frame that is NOT yet delivered: a pad copy
     // of a fragment of frame 4 must neither start nor complete it.
     let mut c = core();
-    let idr = fragment_frame(1, 0, true, &[1u8; 900], 1200);
+    let idr = fragment_frame(1, 0, true, &[1u8; 900], 1200).unwrap();
     for dg in &idr {
         c.handle_datagram(&ghostframe_client_core::frame_one(dg), 0);
     }
-    let p4 = fragment_frame(4, 0, false, &[4u8; 900], 1200);
+    let p4 = fragment_frame(4, 0, false, &[4u8; 900], 1200).unwrap();
     let mut pad = p4[0].clone();
     pad[8..12].copy_from_slice(&778u32.to_be_bytes());
     pad[16] |= FRAME_FLAG_PAD;
@@ -115,7 +115,7 @@ fn a_pad_is_acknowledged_even_when_it_is_discarded() {
 #[test]
 fn a_duplicate_of_the_newest_delivered_idr_is_not_decoded_again() {
     let mut c = core();
-    let idr = fragment_frame(1, 0, true, &[1u8; 900], 1200);
+    let idr = fragment_frame(1, 0, true, &[1u8; 900], 1200).unwrap();
     assert_eq!(
         needs(&c.handle_datagram(&ghostframe_client_core::frame_one(&idr[0]), 0)),
         vec![1]

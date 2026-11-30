@@ -75,6 +75,24 @@ pub const HELLO_CAP_H264_ACKED_REF: u8 = 0x04;
 /// HELLO capability bits that must be zero today; the server ignores them.
 pub const HELLO_CAPS_RESERVED_MASK: u8 = 0xF8;
 
+/// `Ok` when `data` holds at least `size` bytes and leads with `msg_type`.
+/// Length is checked first, so an empty buffer is [`ProtocolError::TooShort`].
+fn check_message(data: &[u8], msg_type: u8, size: usize) -> Result<(), ProtocolError> {
+    if data.len() < size {
+        return Err(ProtocolError::TooShort {
+            expected: size,
+            got: data.len(),
+        });
+    }
+    if data[0] != msg_type {
+        return Err(ProtocolError::WrongType {
+            expected: msg_type,
+            got: data[0],
+        });
+    }
+    Ok(())
+}
+
 /// Why a client asks for a new IDR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -116,16 +134,19 @@ impl ResetRequest {
         buf.extend_from_slice(&self.frame_seq.to_le_bytes());
     }
 
-    /// `None` for a short buffer, a wrong type byte or an unknown reason. The
-    /// stream is length-framed by message type, so bytes past
-    /// [`RESET_REQUEST_SIZE`] belong to the next message and are not examined.
-    pub fn decode(data: &[u8]) -> Option<Self> {
-        if data.len() < RESET_REQUEST_SIZE || data[0] != RESET_REQUEST_MSG_TYPE {
-            return None;
-        }
-        Some(Self {
-            reason: ResetReason::from_u8(data[1])?,
-            frame_seq: u32::from_le_bytes(data[2..6].try_into().ok()?),
+    /// [`ProtocolError::TooShort`] for a short buffer, [`ProtocolError::WrongType`]
+    /// for another message's type byte, [`ProtocolError::UndefinedValue`] for an
+    /// unknown reason. The stream is length-framed by message type, so bytes
+    /// past [`RESET_REQUEST_SIZE`] belong to the next message and are not
+    /// examined.
+    pub fn decode(data: &[u8]) -> Result<Self, ProtocolError> {
+        check_message(data, RESET_REQUEST_MSG_TYPE, RESET_REQUEST_SIZE)?;
+        Ok(Self {
+            reason: ResetReason::from_u8(data[1]).ok_or(ProtocolError::UndefinedValue {
+                field: "reset reason",
+                value: data[1],
+            })?,
+            frame_seq: u32::from_le_bytes([data[2], data[3], data[4], data[5]]),
         })
     }
 }
@@ -232,16 +253,11 @@ impl DecodeErrorMsg {
         DecodeErrorCode::try_from(self.error_code).ok()
     }
 
-    /// `None` for a short buffer or a wrong type byte. Bytes past
+    /// [`ProtocolError::TooShort`] or [`ProtocolError::WrongType`]. Bytes past
     /// [`DECODE_ERROR_SIZE`] belong to the next message.
-    pub fn decode(data: &[u8]) -> Option<Self> {
-        if data.len() < DECODE_ERROR_SIZE {
-            return None;
-        }
-        if data[0] != DECODE_ERROR_MSG_TYPE {
-            return None;
-        }
-        Some(Self {
+    pub fn decode(data: &[u8]) -> Result<Self, ProtocolError> {
+        check_message(data, DECODE_ERROR_MSG_TYPE, DECODE_ERROR_SIZE)?;
+        Ok(Self {
             codec: data[1],
             tile_x: data[2],
             tile_y: data[3],
@@ -286,16 +302,12 @@ pub struct HelloMsg {
 }
 
 impl HelloMsg {
-    /// `None` for a short buffer or a wrong type byte.
-    pub fn decode(data: &[u8]) -> Option<Self> {
-        if data.len() < HELLO_SIZE {
-            return None;
-        }
-        if data[0] != HELLO_MSG_TYPE {
-            return None;
-        }
+    /// [`ProtocolError::TooShort`] or [`ProtocolError::WrongType`]. Reserved
+    /// capability bits are ignored.
+    pub fn decode(data: &[u8]) -> Result<Self, ProtocolError> {
+        check_message(data, HELLO_MSG_TYPE, HELLO_SIZE)?;
         let caps_byte = data[1];
-        Some(Self {
+        Ok(Self {
             caps: ClientCapabilities {
                 indices_raw_enabled: (caps_byte & HELLO_CAP_INDICES_RAW) != 0,
                 supports_h264: (caps_byte & HELLO_CAP_SUPPORTS_H264) != 0,
@@ -359,15 +371,10 @@ pub struct DisplayInfoMsg {
 }
 
 impl DisplayInfoMsg {
-    /// `None` for a short buffer or a wrong type byte.
-    pub fn decode(data: &[u8]) -> Option<Self> {
-        if data.len() < DISPLAY_INFO_SIZE {
-            return None;
-        }
-        if data[0] != DISPLAY_INFO_MSG_TYPE {
-            return None;
-        }
-        Some(Self {
+    /// [`ProtocolError::TooShort`] or [`ProtocolError::WrongType`].
+    pub fn decode(data: &[u8]) -> Result<Self, ProtocolError> {
+        check_message(data, DISPLAY_INFO_MSG_TYPE, DISPLAY_INFO_SIZE)?;
+        Ok(Self {
             max_width: u16::from_be_bytes([data[1], data[2]]),
             max_height: u16::from_be_bytes([data[3], data[4]]),
             scale_milli: u16::from_be_bytes([data[5], data[6]]),
@@ -395,15 +402,10 @@ pub struct DisplayModeMsg {
 }
 
 impl DisplayModeMsg {
-    /// `None` for a short buffer or a wrong type byte.
-    pub fn decode(data: &[u8]) -> Option<Self> {
-        if data.len() < DISPLAY_MODE_SIZE {
-            return None;
-        }
-        if data[0] != DISPLAY_MODE_MSG_TYPE {
-            return None;
-        }
-        Some(Self {
+    /// [`ProtocolError::TooShort`] or [`ProtocolError::WrongType`].
+    pub fn decode(data: &[u8]) -> Result<Self, ProtocolError> {
+        check_message(data, DISPLAY_MODE_MSG_TYPE, DISPLAY_MODE_SIZE)?;
+        Ok(Self {
             width: u16::from_be_bytes([data[1], data[2]]),
             height: u16::from_be_bytes([data[3], data[4]]),
         })
@@ -487,58 +489,48 @@ impl InputMsg {
         }
     }
 
-    /// Returns `Some((msg, consumed_bytes))` on success, `None` on:
-    ///   - empty input
-    ///   - byte[0] != [`INPUT_MSG_TYPE`]
-    ///   - unknown sub-kind (byte[1] not in {0x01..0x05})
-    ///   - short buffer (insufficient bytes for the sub-kind)
-    pub fn decode(data: &[u8]) -> Option<(Self, usize)> {
-        if data.len() < 2 || data[0] != INPUT_MSG_TYPE {
-            return None;
+    /// `Ok((msg, consumed_bytes))`, or:
+    ///   - [`ProtocolError::TooShort`] for fewer than two bytes, or fewer than
+    ///     the sub-kind needs;
+    ///   - [`ProtocolError::WrongType`] when byte 0 is not [`INPUT_MSG_TYPE`];
+    ///   - [`ProtocolError::UnknownSubKind`] for a sub-kind outside 0x01..=0x05.
+    pub fn decode(data: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        check_message(data, INPUT_MSG_TYPE, 2)?;
+        let sub_kind = data[1];
+        let required =
+            Self::required_len(sub_kind).ok_or(ProtocolError::UnknownSubKind(sub_kind))?;
+        if data.len() < required {
+            return Err(ProtocolError::TooShort {
+                expected: required,
+                got: data.len(),
+            });
         }
-        match data[1] {
-            SUB_POINTER_MOVE => {
-                if data.len() < 6 {
-                    return None;
-                }
-                let x = i16::from_be_bytes([data[2], data[3]]);
-                let y = i16::from_be_bytes([data[4], data[5]]);
-                Some((InputMsg::PointerMove { x, y }, 6))
-            }
-            SUB_POINTER_BUTTON => {
-                if data.len() < 8 {
-                    return None;
-                }
-                let x = i16::from_be_bytes([data[2], data[3]]);
-                let y = i16::from_be_bytes([data[4], data[5]]);
-                let button = data[6];
-                let down = data[7] != 0;
-                Some((InputMsg::PointerButton { x, y, button, down }, 8))
-            }
-            SUB_WHEEL => {
-                if data.len() < 6 {
-                    return None;
-                }
-                let dx = i16::from_be_bytes([data[2], data[3]]);
-                let dy = i16::from_be_bytes([data[4], data[5]]);
-                Some((InputMsg::Wheel { dx, dy }, 6))
-            }
-            SUB_KEY_DOWN => {
-                if data.len() < 6 {
-                    return None;
-                }
-                let keysym = u32::from_be_bytes([data[2], data[3], data[4], data[5]]);
-                Some((InputMsg::KeyDown { keysym }, 6))
-            }
-            SUB_KEY_UP => {
-                if data.len() < 6 {
-                    return None;
-                }
-                let keysym = u32::from_be_bytes([data[2], data[3], data[4], data[5]]);
-                Some((InputMsg::KeyUp { keysym }, 6))
-            }
-            _ => None,
-        }
+        let msg = match sub_kind {
+            SUB_POINTER_MOVE => InputMsg::PointerMove {
+                x: i16::from_be_bytes([data[2], data[3]]),
+                y: i16::from_be_bytes([data[4], data[5]]),
+            },
+            SUB_POINTER_BUTTON => InputMsg::PointerButton {
+                x: i16::from_be_bytes([data[2], data[3]]),
+                y: i16::from_be_bytes([data[4], data[5]]),
+                button: data[6],
+                down: data[7] != 0,
+            },
+            SUB_WHEEL => InputMsg::Wheel {
+                dx: i16::from_be_bytes([data[2], data[3]]),
+                dy: i16::from_be_bytes([data[4], data[5]]),
+            },
+            SUB_KEY_DOWN => InputMsg::KeyDown {
+                keysym: u32::from_be_bytes([data[2], data[3], data[4], data[5]]),
+            },
+            SUB_KEY_UP => InputMsg::KeyUp {
+                keysym: u32::from_be_bytes([data[2], data[3], data[4], data[5]]),
+            },
+            // `required_len` answered `Some` above, so the sub-kind is one of
+            // the five; fail like an unknown one rather than panic.
+            other => return Err(ProtocolError::UnknownSubKind(other)),
+        };
+        Ok((msg, required))
     }
 
     /// Write the message into `out` and return its length (`out[..len]` is
@@ -731,12 +723,22 @@ impl FeedbackStreamReader {
             return Next::NeedMore;
         }
         let decoded = match msg_type {
-            FEEDBACK_MSG_TYPE => ReceiverFeedback::decode(data).map(FeedbackMsg::Feedback),
-            HELLO_MSG_TYPE => HelloMsg::decode(data).map(FeedbackMsg::Hello),
-            DECODE_ERROR_MSG_TYPE => DecodeErrorMsg::decode(data).map(FeedbackMsg::DecodeError),
-            RESET_REQUEST_MSG_TYPE => Some(FeedbackMsg::ResetRequest(ResetRequest::decode(data))),
-            DISPLAY_INFO_MSG_TYPE => DisplayInfoMsg::decode(data).map(FeedbackMsg::DisplayInfo),
-            DISPLAY_MODE_MSG_TYPE => DisplayModeMsg::decode(data).map(FeedbackMsg::DisplayMode),
+            FEEDBACK_MSG_TYPE => ReceiverFeedback::decode(data)
+                .ok()
+                .map(FeedbackMsg::Feedback),
+            HELLO_MSG_TYPE => HelloMsg::decode(data).ok().map(FeedbackMsg::Hello),
+            DECODE_ERROR_MSG_TYPE => DecodeErrorMsg::decode(data)
+                .ok()
+                .map(FeedbackMsg::DecodeError),
+            RESET_REQUEST_MSG_TYPE => {
+                Some(FeedbackMsg::ResetRequest(ResetRequest::decode(data).ok()))
+            }
+            DISPLAY_INFO_MSG_TYPE => DisplayInfoMsg::decode(data)
+                .ok()
+                .map(FeedbackMsg::DisplayInfo),
+            DISPLAY_MODE_MSG_TYPE => DisplayModeMsg::decode(data)
+                .ok()
+                .map(FeedbackMsg::DisplayMode),
             _ => Some(FeedbackMsg::StatsSubscribe(StatsSubscribe::decode(data))),
         };
         self.off += size;
@@ -766,13 +768,13 @@ impl FeedbackStreamReader {
             return Next::NeedMore;
         }
         match InputMsg::decode(data) {
-            Some((msg, consumed)) => {
+            Ok((msg, consumed)) => {
                 self.off += consumed;
                 Next::Msg(FeedbackMsg::Input(msg))
             }
             // `required_len` and `decode` agree (pinned by a test), so this is
             // unreachable; do not loop on bytes that will not decode.
-            None => {
+            Err(_) => {
                 self.discard();
                 Next::Garbage(Garbage::UnknownInputSubKind(sub_kind))
             }
@@ -830,7 +832,7 @@ mod tests {
             assert_eq!(buf.len(), RESET_REQUEST_SIZE);
             assert_eq!(buf[0], 0x09);
             assert_eq!(&buf[2..], &[4, 3, 2, 1], "little-endian");
-            assert_eq!(ResetRequest::decode(&buf), Some(r));
+            assert_eq!(ResetRequest::decode(&buf), Ok(r));
         }
     }
 
@@ -843,21 +845,41 @@ mod tests {
         }
         .encode(&mut good);
         for len in 0..RESET_REQUEST_SIZE {
-            assert_eq!(ResetRequest::decode(&good[..len]), None, "len {len}");
+            assert_eq!(
+                ResetRequest::decode(&good[..len]),
+                Err(ProtocolError::TooShort {
+                    expected: RESET_REQUEST_SIZE,
+                    got: len
+                }),
+                "len {len}"
+            );
         }
         // Reason 0 and every undefined reason are refused.
         for reason in [0u8, 5, 0x7F, 0xFF] {
             let mut bad = good.clone();
             bad[1] = reason;
-            assert_eq!(ResetRequest::decode(&bad), None, "reason {reason}");
+            assert_eq!(
+                ResetRequest::decode(&bad),
+                Err(ProtocolError::UndefinedValue {
+                    field: "reset reason",
+                    value: reason
+                }),
+                "reason {reason}"
+            );
         }
         let mut wrong = good.clone();
         wrong[0] = DISPLAY_MODE_MSG_TYPE;
-        assert_eq!(ResetRequest::decode(&wrong), None);
+        assert_eq!(
+            ResetRequest::decode(&wrong),
+            Err(ProtocolError::WrongType {
+                expected: RESET_REQUEST_MSG_TYPE,
+                got: DISPLAY_MODE_MSG_TYPE
+            })
+        );
         // Bytes after the message are the next message's, not an error.
         let mut longer = good.clone();
         longer.extend_from_slice(&[0xAA; 32]);
-        assert!(ResetRequest::decode(&longer).is_some());
+        assert!(ResetRequest::decode(&longer).is_ok());
     }
 
     #[test]
@@ -980,10 +1002,22 @@ mod tests {
         let mut buf = Vec::new();
         m.encode(&mut buf);
         assert_eq!(buf, [0x04, 2, 30, 60, 5]);
-        assert_eq!(DecodeErrorMsg::decode(&buf), Some(m));
+        assert_eq!(DecodeErrorMsg::decode(&buf), Ok(m));
         assert_eq!(m.code(), Some(DecodeErrorCode::IndexOob));
-        assert_eq!(DecodeErrorMsg::decode(&buf[..4]), None);
-        assert_eq!(DecodeErrorMsg::decode(&[0x05, 2, 7, 13, 3]), None);
+        assert_eq!(
+            DecodeErrorMsg::decode(&buf[..4]),
+            Err(ProtocolError::TooShort {
+                expected: DECODE_ERROR_SIZE,
+                got: 4
+            })
+        );
+        assert_eq!(
+            DecodeErrorMsg::decode(&[0x05, 2, 7, 13, 3]),
+            Err(ProtocolError::WrongType {
+                expected: DECODE_ERROR_MSG_TYPE,
+                got: 0x05
+            })
+        );
         let odd = DecodeErrorMsg {
             error_code: 200,
             ..m
@@ -1023,13 +1057,25 @@ mod tests {
             let mut buf = Vec::new();
             msg.encode(&mut buf);
             assert_eq!(buf, [0x03, byte]);
-            assert_eq!(HelloMsg::decode(&buf), Some(msg));
+            assert_eq!(HelloMsg::decode(&buf), Ok(msg));
         }
         // Reserved bits are ignored; a short or mistyped message is refused.
         let m = HelloMsg::decode(&[HELLO_MSG_TYPE, HELLO_CAPS_RESERVED_MASK]).unwrap();
         assert_eq!(m.caps, ClientCapabilities::default());
-        assert_eq!(HelloMsg::decode(&[HELLO_MSG_TYPE]), None);
-        assert_eq!(HelloMsg::decode(&[0x01, 0x01]), None);
+        assert_eq!(
+            HelloMsg::decode(&[HELLO_MSG_TYPE]),
+            Err(ProtocolError::TooShort {
+                expected: HELLO_SIZE,
+                got: 1
+            })
+        );
+        assert_eq!(
+            HelloMsg::decode(&[0x01, 0x01]),
+            Err(ProtocolError::WrongType {
+                expected: HELLO_MSG_TYPE,
+                got: 0x01
+            })
+        );
     }
 
     #[test]
@@ -1066,9 +1112,16 @@ mod tests {
             buf,
             [0x07, 0x0A, 0x00, 0x05, 0xA0, 0x05, 0xDC, 0x02, 0x55, 0x01, 0x50]
         );
-        assert_eq!(DisplayInfoMsg::decode(&buf), Some(info));
+        assert_eq!(DisplayInfoMsg::decode(&buf), Ok(info));
         for n in 0..buf.len() {
-            assert_eq!(DisplayInfoMsg::decode(&buf[..n]), None, "prefix {n}");
+            assert_eq!(
+                DisplayInfoMsg::decode(&buf[..n]),
+                Err(ProtocolError::TooShort {
+                    expected: DISPLAY_INFO_SIZE,
+                    got: n
+                }),
+                "prefix {n}"
+            );
         }
         let mode = DisplayModeMsg {
             width: 1280,
@@ -1077,11 +1130,24 @@ mod tests {
         buf.clear();
         mode.encode(&mut buf);
         assert_eq!(buf, [0x08, 0x05, 0x00, 0x03, 0x20]);
-        assert_eq!(DisplayModeMsg::decode(&buf), Some(mode));
+        assert_eq!(DisplayModeMsg::decode(&buf), Ok(mode));
         for n in 0..buf.len() {
-            assert_eq!(DisplayModeMsg::decode(&buf[..n]), None, "prefix {n}");
+            assert_eq!(
+                DisplayModeMsg::decode(&buf[..n]),
+                Err(ProtocolError::TooShort {
+                    expected: DISPLAY_MODE_SIZE,
+                    got: n
+                }),
+                "prefix {n}"
+            );
         }
-        assert_eq!(DisplayModeMsg::decode(&[0x07, 0, 0, 0, 0]), None);
+        assert_eq!(
+            DisplayModeMsg::decode(&[0x07, 0, 0, 0, 0]),
+            Err(ProtocolError::WrongType {
+                expected: DISPLAY_MODE_MSG_TYPE,
+                got: 0x07
+            })
+        );
     }
 
     #[test]
@@ -1125,13 +1191,40 @@ mod tests {
             let mut buf = Vec::new();
             msg.encode(&mut buf);
             assert_eq!(buf, bytes, "{msg:?}");
-            assert_eq!(InputMsg::decode(bytes), Some((msg, bytes.len())));
-            assert!(InputMsg::decode(&bytes[..bytes.len() - 1]).is_none());
+            assert_eq!(InputMsg::decode(bytes), Ok((msg, bytes.len())));
+            assert_eq!(
+                InputMsg::decode(&bytes[..bytes.len() - 1]),
+                Err(ProtocolError::TooShort {
+                    expected: bytes.len(),
+                    got: bytes.len() - 1
+                })
+            );
         }
-        assert_eq!(InputMsg::decode(&[0x04, 0x01, 0, 0, 0, 0]), None);
-        assert_eq!(InputMsg::decode(&[0x05, 0xfe, 0, 0, 0, 0]), None);
-        assert_eq!(InputMsg::decode(&[]), None);
-        assert_eq!(InputMsg::decode(&[0x05]), None);
+        assert_eq!(
+            InputMsg::decode(&[0x04, 0x01, 0, 0, 0, 0]),
+            Err(ProtocolError::WrongType {
+                expected: INPUT_MSG_TYPE,
+                got: 0x04
+            })
+        );
+        assert_eq!(
+            InputMsg::decode(&[0x05, 0xfe, 0, 0, 0, 0]),
+            Err(ProtocolError::UnknownSubKind(0xfe))
+        );
+        assert_eq!(
+            InputMsg::decode(&[]),
+            Err(ProtocolError::TooShort {
+                expected: 2,
+                got: 0
+            })
+        );
+        assert_eq!(
+            InputMsg::decode(&[0x05]),
+            Err(ProtocolError::TooShort {
+                expected: 2,
+                got: 1
+            })
+        );
     }
 
     /// For every sub-kind the dispatcher pre-sizes with `required_len`, a
@@ -1149,17 +1242,22 @@ mod tests {
                     buf[0] = INPUT_MSG_TYPE;
                     buf[1] = sub_kind;
                     let (_, consumed) = InputMsg::decode(&buf)
-                        .unwrap_or_else(|| panic!("sub-kind {sub_kind:#04x} must decode"));
+                        .unwrap_or_else(|e| panic!("sub-kind {sub_kind:#04x} must decode: {e}"));
                     assert_eq!(consumed, n, "sub-kind {sub_kind:#04x}");
-                    assert!(
-                        InputMsg::decode(&buf[..n - 1]).is_none(),
+                    assert_eq!(
+                        InputMsg::decode(&buf[..n - 1]),
+                        Err(ProtocolError::TooShort {
+                            expected: n,
+                            got: n - 1
+                        }),
                         "sub-kind {sub_kind:#04x}: one byte short must not decode"
                     );
                 }
                 None => {
                     let buf = [INPUT_MSG_TYPE, sub_kind, 0, 0, 0, 0, 0, 0, 0, 0];
-                    assert!(
-                        InputMsg::decode(&buf).is_none(),
+                    assert_eq!(
+                        InputMsg::decode(&buf),
+                        Err(ProtocolError::UnknownSubKind(sub_kind)),
                         "sub-kind {sub_kind:#04x} has no length so must not decode"
                     );
                 }
@@ -1202,7 +1300,7 @@ mod tests {
                 let len = buf.len();
                 // Bytes after the message are the next message's.
                 buf.extend_from_slice(&tail);
-                prop_assert_eq!(InputMsg::decode(&buf), Some((m, len)));
+                prop_assert_eq!(InputMsg::decode(&buf), Ok((m, len)));
             }
 
             #[test]
@@ -1211,7 +1309,7 @@ mod tests {
                 let mut buf = Vec::new();
                 m.encode(&mut buf);
                 prop_assert_eq!(buf.len(), DECODE_ERROR_SIZE);
-                prop_assert_eq!(DecodeErrorMsg::decode(&buf), Some(m));
+                prop_assert_eq!(DecodeErrorMsg::decode(&buf), Ok(m));
             }
 
             #[test]
@@ -1220,7 +1318,7 @@ mod tests {
                     indices_raw_enabled: a, supports_h264: b, h264_acked_ref: c } };
                 let mut buf = Vec::new();
                 m.encode(&mut buf);
-                prop_assert_eq!(HelloMsg::decode(&buf), Some(m));
+                prop_assert_eq!(HelloMsg::decode(&buf), Ok(m));
             }
 
             #[test]
@@ -1228,11 +1326,11 @@ mod tests {
                 let i = DisplayInfoMsg { max_width: a, max_height: b, scale_milli: c, mm_width: d, mm_height: e };
                 let mut buf = Vec::new();
                 i.encode(&mut buf);
-                prop_assert_eq!(DisplayInfoMsg::decode(&buf), Some(i));
+                prop_assert_eq!(DisplayInfoMsg::decode(&buf), Ok(i));
                 let m = DisplayModeMsg { width: a, height: b };
                 buf.clear();
                 m.encode(&mut buf);
-                prop_assert_eq!(DisplayModeMsg::decode(&buf), Some(m));
+                prop_assert_eq!(DisplayModeMsg::decode(&buf), Ok(m));
             }
 
             /// No byte string panics any decoder.

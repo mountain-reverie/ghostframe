@@ -45,6 +45,7 @@ fn tile_datagrams(
         payload,
         mtu_payload,
     )
+    .unwrap()
 }
 
 /// A CDF53 pass payload whose three channels each RLE-decode to 128 zero
@@ -304,7 +305,7 @@ fn datagram_counts_split_tile_and_frame_as_the_dispatch_does() {
         "every tile datagram counts on the tile side, and none on the frame side"
     );
 
-    let frame = fragment_frame(7, 0, true, &[0x41u8; 3000], 1200);
+    let frame = fragment_frame(7, 0, true, &[0x41u8; 3000], 1200).unwrap();
     assert!(
         frame.len() > 1,
         "frame payload should span multiple datagrams"

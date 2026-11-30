@@ -118,7 +118,8 @@ async fn datagrams_reach_the_renderer_without_their_bytes_reaching_js() {
         },
         &RED, // a Solid payload is one BGRA quad
         1200,
-    );
+    )
+    .unwrap();
     let mut core = new_client_core(client_config(true, false, true), 0);
     let mut r = new_renderer("auto").await;
     r.apply(dims(64, 64)).unwrap();

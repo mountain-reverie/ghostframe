@@ -49,7 +49,8 @@ fn valid_cdf53_datagram() -> Vec<u8> {
         },
         &valid_cdf53_payload(),
         1200,
-    );
+    )
+    .unwrap();
     dgs.into_iter().next().unwrap()
 }
 

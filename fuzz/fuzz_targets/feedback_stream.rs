@@ -55,25 +55,25 @@ fn run<'a>(chunks: impl Iterator<Item = &'a [u8]>) -> (Vec<FeedbackMsg>, Option<
 
 fn decoders(bytes: &[u8]) {
     let first = bytes.first().copied();
-    if HelloMsg::decode(bytes).is_some() {
+    if HelloMsg::decode(bytes).is_ok() {
         assert_eq!(first, Some(HELLO_MSG_TYPE));
     }
-    if DecodeErrorMsg::decode(bytes).is_some() {
+    if DecodeErrorMsg::decode(bytes).is_ok() {
         assert_eq!(first, Some(DECODE_ERROR_MSG_TYPE));
     }
-    if DisplayInfoMsg::decode(bytes).is_some() {
+    if DisplayInfoMsg::decode(bytes).is_ok() {
         assert_eq!(first, Some(DISPLAY_INFO_MSG_TYPE));
     }
-    if DisplayModeMsg::decode(bytes).is_some() {
+    if DisplayModeMsg::decode(bytes).is_ok() {
         assert_eq!(first, Some(DISPLAY_MODE_MSG_TYPE));
     }
-    if ResetRequest::decode(bytes).is_some() {
+    if ResetRequest::decode(bytes).is_ok() {
         assert_eq!(first, Some(RESET_REQUEST_MSG_TYPE));
     }
-    if ReceiverFeedback::decode(bytes).is_some() {
+    if ReceiverFeedback::decode(bytes).is_ok() {
         assert_eq!(first, Some(FEEDBACK_MSG_TYPE));
     }
-    if let Some((_, consumed)) = InputMsg::decode(bytes) {
+    if let Ok((_, consumed)) = InputMsg::decode(bytes) {
         assert_eq!(first, Some(INPUT_MSG_TYPE));
         assert!(consumed <= bytes.len());
     }

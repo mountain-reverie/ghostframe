@@ -539,7 +539,7 @@ mod h264_tests {
         let mut l = TransmissionLedger::new(4096);
         let mut sent = Vec::new();
         for f in 1..=frames {
-            let dgs = fragment_frame(f, 0, f == 1, &vec![7u8; FRAG * frags], FRAG);
+            let dgs = fragment_frame(f, 0, f == 1, &vec![7u8; FRAG * frags], FRAG).unwrap();
             for (i, dg) in dgs.into_iter().enumerate() {
                 e.submit_h264_fragment(
                     H264Submit {

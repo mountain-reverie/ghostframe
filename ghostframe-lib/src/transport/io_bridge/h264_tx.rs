@@ -177,6 +177,9 @@ pub struct H264Stats {
     /// Frames not encoded, by why.
     pub frames_skipped_hold: u64,
     pub frames_skipped_backpressure: u64,
+    /// Encoded frames that needed more fragments than the protocol allows
+    /// (`fragment_frame_ref` refused them): dropped, and the manager told.
+    pub frames_unfragmentable: u64,
     /// Datagrams quinn refused as larger than the connection's current
     /// maximum (the path MTU fell after they were built).
     pub send_too_large: u64,

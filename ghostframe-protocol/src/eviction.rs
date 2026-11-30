@@ -71,7 +71,8 @@ pub fn build_eviction_datagram(reason: EvictionReason) -> Vec<u8> {
         pass: 0,
         timestamp_us: 0,
     };
-    let datagrams = fragment_tile(&inputs, &payload, payload.len());
+    let datagrams = fragment_tile(&inputs, &payload, payload.len())
+        .expect("a one-byte payload is within MAX_TILE_PAYLOAD");
     // Not `debug_assert!`: in release this condition failing would silently
     // emit fragment 0 of N with `frag_total = N`, and the receiver would
     // wait forever for fragments that are never sent -- a swallowed
@@ -133,6 +134,7 @@ mod tests {
             timestamp_us: 0,
         };
         let dg = fragment_tile(&inputs, &[0u8; 4], 4)
+            .unwrap()
             .into_iter()
             .next()
             .unwrap();
@@ -188,7 +190,11 @@ mod tests {
             pass: 0,
             timestamp_us: 0,
         };
-        let dg = fragment_tile(&inputs, &[], 1).into_iter().next().unwrap();
+        let dg = fragment_tile(&inputs, &[], 1)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(parse_eviction(&dg), Some(EvictionReason::Unknown(0)));
     }
 }

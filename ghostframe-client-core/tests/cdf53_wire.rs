@@ -43,7 +43,8 @@ fn datagram(frame_seq: u32, generation: u8, pass: u8, payload: &[u8]) -> Vec<u8>
         },
         payload,
         1200,
-    );
+    )
+    .unwrap();
     assert_eq!(v.len(), 1, "one datagram per pass");
     v.remove(0)
 }
@@ -366,7 +367,8 @@ fn net_side_cost() {
                 },
                 p,
                 1200,
-            );
+            )
+            .unwrap();
             v.remove(0)
         })
         .collect();

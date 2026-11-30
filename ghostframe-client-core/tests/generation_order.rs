@@ -142,7 +142,8 @@ fn raw_datagram(
         },
         payload,
         1200,
-    );
+    )
+    .unwrap();
     assert_eq!(frags.len(), 1, "one datagram per pass");
     let mut bytes = frags.into_iter().next().unwrap();
     bytes[8..12].copy_from_slice(&wire_seq.to_be_bytes());

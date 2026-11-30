@@ -144,6 +144,7 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
         &[0, 0, 255, 255],
         1200,
     )
+    .unwrap()
     .remove(0);
     tile[8..12].copy_from_slice(&4242u32.to_be_bytes());
     // Every datagram the core accepts is a rev 6 frame; the ACK names the

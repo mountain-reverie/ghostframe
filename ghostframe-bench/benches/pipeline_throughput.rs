@@ -72,7 +72,7 @@ fn bench_fragment_tile(c: &mut Criterion) {
                 timestamp_us: 0,
             };
             b.iter(|| {
-                black_box(fragment_tile(&inputs, p, max_payload));
+                black_box(fragment_tile(&inputs, p, max_payload).unwrap());
             });
         });
     }
@@ -87,7 +87,7 @@ fn bench_fragment_frame(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(n as u64));
         group.bench_with_input(BenchmarkId::from_parameter(n), &payload, |b, p| {
             b.iter(|| {
-                black_box(fragment_frame(0u32, 0u32, false, p, 1186));
+                black_box(fragment_frame(0u32, 0u32, false, p, 1186).unwrap());
             });
         });
     }

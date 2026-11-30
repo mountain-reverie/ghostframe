@@ -42,6 +42,7 @@ fn tile_datagrams(
         payload,
         mtu_payload,
     )
+    .unwrap()
 }
 
 /// Feed every fragment of one tile, in order, and collect the events

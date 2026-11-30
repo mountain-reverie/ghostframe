@@ -139,7 +139,8 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
                 pass: *pass,
                 timestamp_us: 0,
             };
-            fragment_tile(&inputs, &payload[..payload.len().min(1024)], 512)
+            // A payload over MAX_TILE_PAYLOAD is refused: no datagrams.
+            fragment_tile(&inputs, &payload[..payload.len().min(1024)], 512).unwrap_or_default()
         }
         Record::FrameRef {
             frame_seq,
@@ -162,6 +163,7 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
                 &payload[..payload.len().min(4096)],
                 size,
             )
+            .unwrap_or_default()
         }
         Record::Dimensions {
             frame_seq,

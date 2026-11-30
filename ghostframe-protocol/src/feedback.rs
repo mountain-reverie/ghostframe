@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 pub use crate::feedback_stream::FEEDBACK_MSG_TYPE;
+use crate::protocol::ProtocolError;
 pub const FEEDBACK_SIZE: usize = 18;
 
 /// Loss / suspension report sent from the receiver back to the sender.
@@ -29,21 +30,28 @@ impl ReceiverFeedback {
         buf.push(flags);
     }
 
-    /// Decode from a byte slice. Returns `None` if the slice is too short or
-    /// the message-type byte does not match [`FEEDBACK_MSG_TYPE`].
-    pub fn decode(data: &[u8]) -> Option<Self> {
+    /// Decode from a byte slice: [`ProtocolError::TooShort`] if it is shorter
+    /// than [`FEEDBACK_SIZE`], [`ProtocolError::WrongType`] if the message-type
+    /// byte is not [`FEEDBACK_MSG_TYPE`].
+    pub fn decode(data: &[u8]) -> Result<Self, ProtocolError> {
         if data.len() < FEEDBACK_SIZE {
-            return None;
+            return Err(ProtocolError::TooShort {
+                expected: FEEDBACK_SIZE,
+                got: data.len(),
+            });
         }
         if data[0] != FEEDBACK_MSG_TYPE {
-            return None;
+            return Err(ProtocolError::WrongType {
+                expected: FEEDBACK_MSG_TYPE,
+                got: data[0],
+            });
         }
-        let timestamp_ns = u64::from_be_bytes(data[1..9].try_into().ok()?);
-        let datagrams_received = u32::from_be_bytes(data[9..13].try_into().ok()?);
-        let datagrams_recovered_fec = u32::from_be_bytes(data[13..17].try_into().ok()?);
+        let timestamp_ns = u64::from_be_bytes(data[1..9].try_into().expect("8 bytes"));
+        let datagrams_received = u32::from_be_bytes(data[9..13].try_into().expect("4 bytes"));
+        let datagrams_recovered_fec = u32::from_be_bytes(data[13..17].try_into().expect("4 bytes"));
         let flags = data[17];
         let suspension_detected = (flags & 0x01) != 0;
-        Some(Self {
+        Ok(Self {
             timestamp_ns,
             datagrams_received,
             datagrams_recovered_fec,
@@ -90,7 +98,13 @@ mod tests {
     #[test]
     fn decode_too_short() {
         let data = vec![FEEDBACK_MSG_TYPE, 0x00, 0x01];
-        assert!(ReceiverFeedback::decode(&data).is_none());
+        assert_eq!(
+            ReceiverFeedback::decode(&data),
+            Err(ProtocolError::TooShort {
+                expected: FEEDBACK_SIZE,
+                got: 3
+            })
+        );
     }
 
     #[test]
@@ -104,6 +118,12 @@ mod tests {
         let mut buf = Vec::new();
         fb.encode(&mut buf);
         buf[0] = 0x02; // wrong message type
-        assert!(ReceiverFeedback::decode(&buf).is_none());
+        assert_eq!(
+            ReceiverFeedback::decode(&buf),
+            Err(ProtocolError::WrongType {
+                expected: FEEDBACK_MSG_TYPE,
+                got: 0x02
+            })
+        );
     }
 }

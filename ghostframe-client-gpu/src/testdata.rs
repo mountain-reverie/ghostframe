@@ -41,6 +41,7 @@ fn tile_datagrams(
         payload,
         MTU_PAYLOAD,
     )
+    .unwrap()
 }
 
 /// BGRA pixel buffer for a solid-colour 32x32 tile.

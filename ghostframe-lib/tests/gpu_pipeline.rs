@@ -164,7 +164,7 @@ fn dmabuf_real_gpu_pipeline_end_to_end() {
     //    header bytes) and read the first datagram's header back.
     let nv12 = nv12_view.to_vec();
     let max_payload = 1200usize.saturating_sub(14);
-    let datagrams = fragment_frame(1, 0, true, &nv12, max_payload);
+    let datagrams = fragment_frame(1, 0, true, &nv12, max_payload).unwrap();
     assert!(
         !datagrams.is_empty(),
         "fragmentation should produce at least one datagram"

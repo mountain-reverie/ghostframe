@@ -324,6 +324,21 @@
 #define UNSTAMPED_WIRE_SEQ 0
 
 /**
+ * Most source fragments one H.264 access unit may claim.
+ *
+ * [`MAX_H264_ACCESS_UNIT_BYTES`] at the smallest fragment worth sending
+ * (~1 KiB) is 16384; the largest legitimate access unit (an 8K keyframe at
+ * ~1.18 KiB per fragment) needs ~14k. The server refuses to send a frame that
+ * needs more ([`fragment_frame_ref`]) and the client refuses to assemble one.
+ */
+#define MAX_FRAME_FRAGMENTS 16384
+
+/**
+ * Most payload bytes one H.264 access unit may buffer before it is dropped.
+ */
+#define MAX_H264_ACCESS_UNIT_BYTES ((16 * 1024) * 1024)
+
+/**
  * Registry of sentinel tile coordinates allocated for control messages.
  * Tile coords are `u8`; each allocation below is structurally impossible
  * as a real tile at any sensible resolution, so the receiver routes on it

@@ -37,7 +37,8 @@ fn tile(frame_seq: u32, x: u8, y: u8, codec: Codec, payload: &[u8]) -> Vec<u8> {
         },
         payload,
         1200,
-    );
+    )
+    .unwrap();
     assert_eq!(v.len(), 1);
     v.remove(0)
 }
@@ -253,7 +254,8 @@ fn tile_pass(frame_seq: u32, x: u8, y: u8, pass: u8, payload: &[u8]) -> Vec<u8> 
         },
         payload,
         1200,
-    );
+    )
+    .unwrap();
     v.remove(0)
 }
 
@@ -305,7 +307,9 @@ fn out_of_grid_tile_in_a_source_is_content_rejected() {
 
 #[test]
 fn h264_fragment_under_framing_is_acked_once_in_v4_only() {
-    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200).remove(0);
+    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200)
+        .unwrap()
+        .remove(0);
     dg[8..12].copy_from_slice(&5u32.to_be_bytes()); // a tracked wire_seq
     let mut c = core();
     c.handle_datagram(&source(60, 1, 0, true, &records(&[&dg])).encode(), 1_000);
@@ -316,7 +320,9 @@ fn h264_fragment_under_framing_is_acked_once_in_v4_only() {
 
 #[test]
 fn h264_fragment_with_bad_index_in_a_source_is_content_rejected() {
-    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200).remove(0);
+    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200)
+        .unwrap()
+        .remove(0);
     dg[4..6].copy_from_slice(&1u16.to_be_bytes()); // frag_idx 1 >= frag_total 1
     let mut c = core();
     c.handle_datagram(&source(70, 2, 0, true, &records(&[&dg])).encode(), 1_000);
@@ -329,7 +335,9 @@ fn h264_fragment_with_bad_index_in_a_source_is_content_rejected() {
 #[test]
 fn h264_fragment_dropped_after_the_ack_point_is_not_rejected() {
     // A probe pad is acknowledged and then ignored: not a refusal.
-    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200).remove(0);
+    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200)
+        .unwrap()
+        .remove(0);
     dg[16] |= 0x10; // FRAME_FLAG_PAD
     let mut c = core();
     c.handle_datagram(&source(71, 2, 0, true, &records(&[&dg])).encode(), 1_000);

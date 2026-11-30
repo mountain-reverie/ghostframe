@@ -62,6 +62,7 @@ fn tile_datagrams(
         payload,
         mtu_payload,
     )
+    .unwrap()
 }
 
 /// One tile's role in the synthetic test frame.
