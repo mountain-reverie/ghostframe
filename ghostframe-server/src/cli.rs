@@ -13,13 +13,13 @@
         Cisco's patent grant covers only the binary Cisco distributes; a distribution-built \
         library carries none, and patent licensing is the operator's. See NOTICE."
 )]
-pub struct Cli {
+pub(crate) struct Cli {
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Debug, PartialEq, Eq, clap::Subcommand)]
-pub enum Command {
+pub(crate) enum Command {
     /// Install this binary, its systemd user unit and an autostart entry
     /// for the current user, and remove what the old root installer left.
     Install {
@@ -72,7 +72,7 @@ pub enum Command {
 
 /// The ceiling `install` writes into the unit as `GHOSTFRAME_MAX_RESOLUTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MaxResolution {
+pub(crate) enum MaxResolution {
     Limit(u16, u16),
     Unlimited,
 }
@@ -80,7 +80,7 @@ pub enum MaxResolution {
 /// `WIDTHxHEIGHT` (both non-zero) or `none`. Unlike the runtime parser in
 /// `capture::x11::display`, which ignores a bad value rather than stop a
 /// running service, `install` rejects one before writing anything.
-pub fn parse_max_resolution(s: &str) -> Result<MaxResolution, String> {
+pub(crate) fn parse_max_resolution(s: &str) -> Result<MaxResolution, String> {
     let t = s.trim();
     if t.eq_ignore_ascii_case("none") {
         return Ok(MaxResolution::Unlimited);
@@ -97,7 +97,7 @@ pub fn parse_max_resolution(s: &str) -> Result<MaxResolution, String> {
 
 /// A local X display, `:N` or `:N.S`. The value goes into the unit file, so
 /// anything else (a host, whitespace, a newline) is refused here.
-pub fn parse_display(s: &str) -> Result<String, String> {
+pub(crate) fn parse_display(s: &str) -> Result<String, String> {
     if crate::commands::install::is_local_display(s) {
         Ok(s.to_string())
     } else {

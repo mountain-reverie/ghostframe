@@ -45,7 +45,7 @@
 /// A full modeline: everything RandR's `CreateMode` needs beyond width and
 /// height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Timing {
+pub(crate) struct Timing {
     pub pixel_clock_khz: u32,
     pub h_active: u16,
     pub h_sync_start: u16,
@@ -72,7 +72,7 @@ pub struct Timing {
 /// refresh before this ever runs — so this is documented rather than
 /// guarded. Revisit if this function stops being fed only pre-validated
 /// input.
-pub fn reduced_blanking(width: u16, height: u16, refresh_hz: u16) -> Timing {
+pub(crate) fn reduced_blanking(width: u16, height: u16, refresh_hz: u16) -> Timing {
     // --- Fixed CVT-RB v1 parameters (VESA CVT 1.2, reduced blanking) ---
     // Horizontal granularity: h_active is rounded to a multiple of this.
     const H_GRANULARITY: u64 = 8;

@@ -50,7 +50,7 @@ const GEOMETRY_SETTLE_TICKS: u8 = 2;
 /// Disarming is invisible to every other X client: a Damage object is a
 /// per-client server resource, so tearing ours down does not affect the
 /// compositor's or any application's.
-pub struct XDamageMonitor {
+pub(crate) struct XDamageMonitor {
     conn: RustConnection,
     /// Drawable damage is reported for. Production always passes the root
     /// window; the X11 tests retarget it to a scratch pixmap so they can
@@ -96,7 +96,7 @@ impl XDamageMonitor {
     /// leak this type exists to avoid. Call [`arm`] when a client attaches.
     ///
     /// [`arm`]: XDamageMonitor::arm
-    pub fn new(display: Option<&str>, report: DamageReport) -> Option<Self> {
+    pub(crate) fn new(display: Option<&str>, report: DamageReport) -> Option<Self> {
         let (conn, screen_num) = RustConnection::connect(display).ok()?;
 
         // Query the damage extension. This also registers extension info so
@@ -138,13 +138,13 @@ impl XDamageMonitor {
     }
 
     /// Heap allocations the drains made since the last call; resets.
-    pub fn take_allocs(&mut self) -> u32 {
+    pub(crate) fn take_allocs(&mut self) -> u32 {
         std::mem::take(&mut self.allocs)
     }
 
     /// The next drain reports `Unknown`. Called when a frame was lost after
     /// its damage was already consumed.
-    pub fn distrust_next_drain(&mut self) {
+    pub(crate) fn distrust_next_drain(&mut self) {
         self.force_unknown = true;
     }
 
@@ -154,12 +154,12 @@ impl XDamageMonitor {
     /// reports `Unknown`, the capture loop compares every frame in full, and
     /// every frame is still *correct* -- just more expensive, with nothing to
     /// say why. This is what makes that visible.
-    pub fn is_armed(&self) -> bool {
+    pub(crate) fn is_armed(&self) -> bool {
         self.armed
     }
 
     /// The report level in effect (after any fallback).
-    pub fn report_level(&self) -> DamageReport {
+    pub(crate) fn report_level(&self) -> DamageReport {
         self.report
     }
 
@@ -174,7 +174,7 @@ impl XDamageMonitor {
         self.conn.sync().expect("sync with the X server");
     }
 
-    pub fn arm(&mut self) {
+    pub(crate) fn arm(&mut self) {
         if self.armed {
             return;
         }
@@ -205,7 +205,7 @@ impl XDamageMonitor {
     }
 
     /// Stop reporting damage and discard anything already queued. Idempotent.
-    pub fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         if !self.armed {
             return;
         }
@@ -236,7 +236,7 @@ impl XDamageMonitor {
     ///   from this frame: lost. `damage_then_grab` fixes that order and
     ///   `x11_a_draw_after_the_grab_is_reported_next_tick` holds it.
     ///
-    pub fn drain_damage(&mut self, width: u32, height: u32) -> Damage {
+    pub(crate) fn drain_damage(&mut self, width: u32, height: u32) -> Damage {
         self.drain_inner(width, height)
     }
 

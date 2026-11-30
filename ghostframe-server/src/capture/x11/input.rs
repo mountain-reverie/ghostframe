@@ -123,7 +123,7 @@ struct Counters {
     worker_gone_warned: AtomicBool,
 }
 
-pub struct XTestInjector {
+pub(crate) struct XTestInjector {
     /// `None` only inside `Drop`, which closes the channel first.
     tx: Option<SyncSender<Cmd>>,
     counters: Arc<Counters>,
@@ -137,7 +137,7 @@ impl XTestInjector {
     /// present and start the worker. Errors if no DISPLAY or XTEST is
     /// missing -- the caller (`X11Backend::new`) logs and continues with no
     /// injector.
-    pub fn new(display: Option<&str>) -> Result<Self> {
+    pub(crate) fn new(display: Option<&str>) -> Result<Self> {
         let display_env = display.unwrap_or("$DISPLAY").to_string();
         let (conn, screen_num) =
             x11rb::connect(display).map_err(|e| anyhow!("x11rb::connect: {e}"))?;

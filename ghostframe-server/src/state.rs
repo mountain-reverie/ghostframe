@@ -11,11 +11,11 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// The lock file's name inside the state directory.
-pub use ghostframe_tsnet::state_dir::LOCK_FILE;
+pub(crate) use ghostframe_tsnet::state_dir::LOCK_FILE;
 
 /// Written once a join has completed (`login` after `up()` returned, or
 /// `capture` after an auth-key join). Its absence means "never joined".
-pub const JOINED_FILE: &str = ".joined";
+pub(crate) const JOINED_FILE: &str = ".joined";
 
 /// True once this directory's node has been registered (once: key expiry or
 /// removal in the admin console later does not clear it; `capture` fails
@@ -34,13 +34,13 @@ pub const JOINED_FILE: &str = ".joined";
 ///   (`Config.NodeID`, `UserProfile.LoginName`, both empty until control has
 ///   answered; ipn/ipnlocal/profiles.go `SetPrefs`), to adopt state that
 ///   predates the marker.
-pub fn state_dir_seeded(state_dir: &Path) -> bool {
+pub(crate) fn state_dir_seeded(state_dir: &Path) -> bool {
     state_dir.join(JOINED_FILE).exists()
 }
 
 /// Record that a join completed. Durable before it returns: the marker is
 /// what keeps `capture` from starting an interactive tsnet.
-pub fn mark_joined(state_dir: &Path) -> std::io::Result<()> {
+pub(crate) fn mark_joined(state_dir: &Path) -> std::io::Result<()> {
     let f = OpenOptions::new()
         .write(true)
         .create(true)
@@ -64,7 +64,7 @@ pub fn mark_joined(state_dir: &Path) -> std::io::Result<()> {
 /// as `Config`, `LoggedOut`), types/persist/persist.go (`NodeID`,
 /// `UserProfile`), tailcfg.UserProfile (`LoginName`), ipn/store.go
 /// (`_current-profile`, whose value is the state key itself).
-pub fn state_is_registered(state_dir: &Path) -> bool {
+pub(crate) fn state_is_registered(state_dir: &Path) -> bool {
     use base64::Engine;
     fn inner(state_dir: &Path) -> Option<bool> {
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -92,7 +92,7 @@ pub fn state_is_registered(state_dir: &Path) -> bool {
 /// True when the state is certainly from a node that never registered: no
 /// marker, and `tailscaled.state` holds nothing beyond the machine key (or is
 /// absent or unreadable as JSON object).
-pub fn never_joined(state_dir: &Path) -> bool {
+pub(crate) fn never_joined(state_dir: &Path) -> bool {
     if state_dir_seeded(state_dir) {
         return false;
     }
@@ -135,7 +135,7 @@ fn is_known_entry(name: &str, ft: std::fs::FileType) -> bool {
 /// The entries to delete, or the unknown ones. Deletes nothing: `logout`
 /// calls this BEFORE deregistering, so a foreign file refuses the whole
 /// command while the node is still registered and still marked joined.
-pub fn plan_removal(state_dir: &Path) -> Result<Vec<PathBuf>, RemoveError> {
+pub(crate) fn plan_removal(state_dir: &Path) -> Result<Vec<PathBuf>, RemoveError> {
     let mut entries = Vec::new();
     let mut unknown = Vec::new();
     for e in std::fs::read_dir(state_dir).map_err(RemoveError::Io)? {
@@ -158,7 +158,7 @@ pub fn plan_removal(state_dir: &Path) -> Result<Vec<PathBuf>, RemoveError> {
 
 /// Delete the marker (absent is fine) and make that durable: a crash must not
 /// bring back a marker for a node that has been deregistered.
-pub fn remove_marker(state_dir: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_marker(state_dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(state_dir.join(JOINED_FILE)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -171,7 +171,7 @@ pub fn remove_marker(state_dir: &Path) -> std::io::Result<()> {
 /// path is user-supplied (`TS_STATE_DIR`); a recursive delete of whatever it
 /// names would wipe a home directory. `.joined` goes first, so that if
 /// anything after it fails the directory no longer claims a completed join.
-pub fn remove_state_dir(state_dir: &Path) -> Result<(), RemoveError> {
+pub(crate) fn remove_state_dir(state_dir: &Path) -> Result<(), RemoveError> {
     let mut entries = plan_removal(state_dir)?;
     // First, and before anything that can fail part-way.
     remove_marker(state_dir).map_err(RemoveError::Io)?;
@@ -191,14 +191,14 @@ pub fn remove_state_dir(state_dir: &Path) -> Result<(), RemoveError> {
 }
 
 #[derive(Debug)]
-pub enum RemoveError {
+pub(crate) enum RemoveError {
     /// Entries ghostframe did not create.
     Unknown(Vec<String>),
     Io(std::io::Error),
 }
 
 #[derive(Debug)]
-pub enum LockError {
+pub(crate) enum LockError {
     /// Another process holds the lock; `path` is the lock file.
     Busy { path: PathBuf },
     /// The lock file could not be opened or locked.
@@ -228,13 +228,13 @@ impl std::error::Error for LockError {}
 /// with the native client's CLI; only the error wording (it names the systemd
 /// service) is the server's.
 #[derive(Debug)]
-pub struct StateLock {
+pub(crate) struct StateLock {
     _lock: ghostframe_tsnet::state_dir::StateLock,
 }
 
 impl StateLock {
     /// Take the lock, or fail at once with [`LockError::Busy`].
-    pub fn acquire(state_dir: &Path) -> Result<Self, LockError> {
+    pub(crate) fn acquire(state_dir: &Path) -> Result<Self, LockError> {
         use ghostframe_tsnet::state_dir::{LockError as Theirs, StateLock as Lock};
         Lock::acquire(state_dir)
             .map(|_lock| Self { _lock })

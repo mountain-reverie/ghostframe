@@ -42,7 +42,7 @@ const SHM_RETRY_FRAMES: u32 = 300;
 
 /// Frame slots: 2 queued in the submit channel + 1 in the bridge + 1 being
 /// grabbed (design: damage-driven-encoding-design.md, section 3.1).
-pub const POOL_SLOTS: usize = 4;
+pub(crate) const POOL_SLOTS: usize = 4;
 
 /// Count a pending retry down by one frame; true when it is due now.
 fn retry_due(counter: &mut Option<u32>) -> bool {
@@ -61,7 +61,7 @@ fn retry_due(counter: &mut Option<u32>) -> bool {
 
 /// Which request fills a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrabPath {
+pub(crate) enum GrabPath {
     /// `ShmGetImage` into a shared segment.
     Shm,
     /// `GetImage(root)`: the pixels travel over the X socket.
@@ -175,7 +175,7 @@ impl Drop for ShmSegment {
 }
 
 /// Captures full-root frames from one X display.
-pub struct X11Frames {
+pub(crate) struct X11Frames {
     conn: RustConnection,
     root: u32,
     width: u16,
@@ -356,7 +356,10 @@ fn cursor_tiles_into(out: &mut TileBitmap, r: CursorRect) {
 
 impl X11Frames {
     /// Connect to `display` (`None` = `$DISPLAY`).
-    pub fn connect(display: Option<&str>, dump_first_frame: Option<String>) -> io::Result<Self> {
+    pub(crate) fn connect(
+        display: Option<&str>,
+        dump_first_frame: Option<String>,
+    ) -> io::Result<Self> {
         let (conn, screen_num) = x11rb::connect(display)
             .map_err(|e| io::Error::new(io::ErrorKind::ConnectionRefused, e))?;
         let screen = &conn.setup().roots[screen_num];
@@ -410,7 +413,7 @@ impl X11Frames {
     }
 
     /// How frames are grabbed right now.
-    pub fn path(&self) -> GrabPath {
+    pub(crate) fn path(&self) -> GrabPath {
         if self.shm_len.is_some() {
             GrabPath::Shm
         } else {
@@ -677,7 +680,7 @@ impl X11Frames {
     }
 
     /// The pool the frames come from, for a producer loop that waits on it.
-    pub fn pool(&self) -> FramePool {
+    pub(crate) fn pool(&self) -> FramePool {
         self.pool.clone()
     }
 
@@ -694,12 +697,12 @@ impl X11Frames {
     }
 
     /// Copies and allocations since the last call; resets them.
-    pub fn take_stats(&mut self) -> crate::capture::tick_stats::TickStats {
+    pub(crate) fn take_stats(&mut self) -> crate::capture::tick_stats::TickStats {
         std::mem::take(&mut self.stats)
     }
 
     /// Root size in pixels as of the last capture (or connect).
-    pub fn size(&self) -> (u32, u32) {
+    pub(crate) fn size(&self) -> (u32, u32) {
         (u32::from(self.width), u32::from(self.height))
     }
 
@@ -707,7 +710,7 @@ impl X11Frames {
     /// movement or image change dirtied (see [`cursor_dirty_tiles`]).
     ///
     /// Diffs against where the cursor was last drawn, not last polled.
-    pub fn poll_cursor(&mut self) -> Vec<(u32, u32)> {
+    pub(crate) fn poll_cursor(&mut self) -> Vec<(u32, u32)> {
         let cursor = self.query_cursor();
         let cur = cursor.as_ref().map(CursorRect::of);
         // Same rectangle and same image as the one already drawn: nothing to
@@ -737,7 +740,7 @@ impl X11Frames {
     /// `slice` the sweep slice due this tick; `trusted` false when hints must
     /// not be believed. Without a call a capture grabs the whole root, so a
     /// caller that does not consume damage changes nothing.
-    pub fn plan_grab(&mut self, damage: &Damage, slice: Option<Slice>, trusted: bool) {
+    pub(crate) fn plan_grab(&mut self, damage: &Damage, slice: Option<Slice>, trusted: bool) {
         let (w, h) = (u32::from(self.width), u32::from(self.height));
         if !self.plan_mask.matches(w, h) {
             self.plan_mask = TileBitmap::new(w, h);
@@ -875,13 +878,13 @@ impl X11Frames {
     }
 
     /// The library dropped a frame: send a whole one next (no `Unchanged`).
-    pub fn frame_dropped(&mut self) {
+    pub(crate) fn frame_dropped(&mut self) {
         self.last_sent = None;
     }
 
     /// Say whether a content-free tick may be sent as
     /// [`Content::Unchanged`] (the consumer of damage turns this on).
-    pub fn set_allow_unchanged(&mut self, on: bool) {
+    pub(crate) fn set_allow_unchanged(&mut self, on: bool) {
         self.allow_unchanged = on;
     }
 
@@ -916,7 +919,10 @@ impl X11Frames {
             }
             // The library compares the rows of the damage and of the slice,
             // whatever the grab refreshed beyond them for buffer age.
-            #[allow(unused_mut)]
+            #[allow(
+                unused_mut,
+                reason = "only the test-only mutation arm below mutates them"
+            )]
             let (mut hint_words, mut verify_words) = (
                 self.plan_mask.words().to_vec(),
                 self.verify_mask.words().to_vec(),
@@ -986,7 +992,7 @@ impl X11Frames {
     }
 
     /// Capture a single frame: root, then the cursor on top.
-    pub fn capture(&mut self, timestamp_us: u32) -> io::Result<FrameSubmission> {
+    pub(crate) fn capture(&mut self, timestamp_us: u32) -> io::Result<FrameSubmission> {
         self.refresh_geometry()?;
         if retry_due(&mut self.shm_retry_in) {
             self.ensure_segment();

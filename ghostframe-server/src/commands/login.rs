@@ -22,7 +22,7 @@ use crate::config::ServerConfig;
 use crate::state::{self, RemoveError, StateLock};
 
 /// The slice of `GhostbridgeHandle` these commands use.
-pub trait Tailnet {
+pub(crate) trait Tailnet {
     fn up(&self) -> Result<(), GhostbridgeError>;
     fn login_url(&self) -> Result<Option<String>, GhostbridgeError>;
     fn logout(&self) -> Result<(), GhostbridgeError>;
@@ -57,7 +57,7 @@ fn tailnet_err(e: GhostbridgeError) -> String {
     }
 }
 
-pub fn login(
+pub(crate) fn login(
     cfg: &ServerConfig,
     hostname: Option<String>,
     control_url: Option<String>,
@@ -74,7 +74,7 @@ pub fn login(
     )
 }
 
-pub fn logout(
+pub(crate) fn logout(
     cfg: &ServerConfig,
     hostname: Option<String>,
     control_url: Option<String>,
@@ -114,7 +114,7 @@ fn bridge_config(
 /// lock released, enable and start the installed service: `install` leaves
 /// it stopped for a node that had not joined, and nothing else would start
 /// it on a desktop that never activates `graphical-session.target`.
-pub fn login_with<T: Tailnet>(
+pub(crate) fn login_with<T: Tailnet>(
     cfg: &ServerConfig,
     hostname: Option<String>,
     control_url: Option<String>,
@@ -319,7 +319,7 @@ fn join<T: Tailnet>(
 
 /// Deregister the node from the control server, then delete the state
 /// directory (known entries only: see [`state::remove_state_dir`]).
-pub fn logout_with<T: Tailnet>(
+pub(crate) fn logout_with<T: Tailnet>(
     cfg: &ServerConfig,
     hostname: Option<String>,
     control_url: Option<String>,

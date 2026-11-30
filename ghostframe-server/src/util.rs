@@ -5,7 +5,7 @@
 ///
 /// Stamps capture completion for the bench telemetry; both capture backends
 /// must use the same clock for the numbers to be comparable.
-pub fn monotonic_now_ns() -> u64 {
+pub(crate) fn monotonic_now_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -19,7 +19,7 @@ pub fn monotonic_now_ns() -> u64 {
 }
 
 /// This machine's host name, for the default tsnet node name.
-pub fn system_hostname() -> Option<String> {
+pub(crate) fn system_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
     if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
@@ -31,14 +31,14 @@ pub fn system_hostname() -> Option<String> {
 }
 
 /// The effective user's passwd entry: login name and home directory.
-pub struct Passwd {
+pub(crate) struct Passwd {
     pub name: String,
     pub home: String,
 }
 
 /// The effective user's passwd entry. Used to check `HOME` and to name the
 /// user; never to derive a path to write under.
-pub fn current_passwd() -> Option<Passwd> {
+pub(crate) fn current_passwd() -> Option<Passwd> {
     // SAFETY: getpwuid returns NULL or a pointer to static storage that stays
     // valid until the next getpw* call; both strings are copied out before any.
     unsafe {
@@ -56,7 +56,7 @@ pub fn current_passwd() -> Option<Passwd> {
 
 /// Ignore SIGHUP for the rest of the process: `install` may stop the very
 /// session it was started from.
-pub fn ignore_sighup() {
+pub(crate) fn ignore_sighup() {
     // SAFETY: installing SIG_IGN for a standard signal has no preconditions.
     unsafe {
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
@@ -64,14 +64,14 @@ pub fn ignore_sighup() {
 }
 
 /// The effective uid.
-pub fn euid() -> u32 {
+pub(crate) fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
 
 /// Create (mode 0700) or validate the tsnet state directory. Lives in
 /// `ghostframe-tsnet` so the native client's CLI applies the same check.
-pub use ghostframe_tsnet::state_dir::ensure_private_dir;
+pub(crate) use ghostframe_tsnet::state_dir::ensure_private_dir;
 
 #[cfg(test)]
 mod tests {
