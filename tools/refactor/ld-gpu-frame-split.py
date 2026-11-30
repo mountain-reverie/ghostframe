@@ -271,9 +271,10 @@ def build(text):
     recorded = (
         "/// What `record_frame` recorded: the command buffer and the descriptor-set\n"
         "/// guards that must stay alive until `wait_for_fences` returns. Fields are\n"
-        "/// declared in REVERSE creation order, so dropping the struct frees the sets\n"
-        "/// newest first, as the locals did; `process_frame_with_imported` destructures\n"
-        "/// it in creation order for the same reason.\n"
+        "/// declared in REVERSE creation order, so dropping the struct whole frees the\n"
+        "/// sets newest first, as the locals did. `process_frame_with_imported`\n"
+        "/// destructures it at once, in creation order, so each local then unwinds\n"
+        "/// newest first.\n"
         "struct RecordedFrame<'a> {\n"
         "    guards: SharedStageGuards<'a>,\n"
         "    analysis_ds_guard: ScopedDescriptorSets<'a>,\n"
