@@ -204,6 +204,10 @@ fn a_keyframe_older_than_a_delivered_frame_is_not_delivered() {
 /// 16 K fragments, keeps the assembly map to the window plus the one newest
 /// IDR, whether the sequence numbers climb with the window or sit behind it.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "a long randomised or whole-frame run, over two minutes under Miri"
+)]
 fn a_stream_of_idr_fragments_with_fresh_frame_numbers_keeps_assemblies_bounded() {
     let mut c = core();
     let hostile = |seq: u32| {
