@@ -32,18 +32,161 @@ pub enum CommandError {
 /// `$XDG_STATE_HOME/ghostframe/tsnet`, falling back to
 /// `$HOME/.local/state/ghostframe/tsnet`.
 pub fn state_dir() -> Result<PathBuf, CommandError> {
-    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
-        if !xdg.is_empty() {
+    state_dir_from(|k| std::env::var(k).ok())
+}
+
+/// [`state_dir`] over a lookup, so a test needs no environment. The XDG base
+/// directory specification says a relative `XDG_STATE_HOME` must be ignored (it
+/// would put the node's keys under whatever directory the shell happens to be
+/// in), so it falls through to `HOME`; a relative `HOME` has nothing to fall
+/// back to and is an error.
+fn state_dir_from(get: impl Fn(&str) -> Option<String>) -> Result<PathBuf, CommandError> {
+    if let Some(xdg) = get("XDG_STATE_HOME") {
+        if std::path::Path::new(&xdg).is_absolute() {
             return Ok(PathBuf::from(xdg).join("ghostframe").join("tsnet"));
         }
     }
-    let home = std::env::var("HOME")
-        .map_err(|_| CommandError::Message("neither XDG_STATE_HOME nor HOME is set".to_string()))?;
+    let home = get("HOME").ok_or_else(|| {
+        CommandError::Message("neither XDG_STATE_HOME nor HOME is set".to_string())
+    })?;
+    if !std::path::Path::new(&home).is_absolute() {
+        return Err(CommandError::Message(format!(
+            "HOME is {home:?}, not an absolute path, and XDG_STATE_HOME is not an absolute path \
+             either: cannot place the state directory"
+        )));
+    }
     Ok(PathBuf::from(home)
         .join(".local")
         .join("state")
         .join("ghostframe")
         .join("tsnet"))
+}
+
+/// What `login` was given, kept next to the node's keys so `connect` and
+/// `logout` use the same control server and host name. tsnet re-applies both
+/// on every start, so a `connect` that did not know them would rename the node
+/// and point it at the default control plane.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoginSettings {
+    /// `--login-server`; `None` is tsnet's default (`TS_CONTROL_URL`, else the
+    /// public control plane).
+    pub control_url: Option<String>,
+    /// The node name `login` registered.
+    pub hostname: Option<String>,
+}
+
+/// The settings file's name inside the state directory.
+const LOGIN_SETTINGS_FILE: &str = "ghostframe-login.json";
+
+impl LoginSettings {
+    /// Write to `dir` (mode 0600), through a temporary file and a rename so a
+    /// crash leaves the old file or the new one, never half of one.
+    pub fn write(&self, dir: &std::path::Path) -> Result<(), CommandError> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let msg = |what: &str, e: std::io::Error| {
+            CommandError::Message(format!("{what} {}: {e}", dir.display()))
+        };
+        let json = serde_json::json!({
+            "control_url": self.control_url,
+            "hostname": self.hostname,
+        });
+        let tmp = dir.join(format!("{LOGIN_SETTINGS_FILE}.tmp"));
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| msg("writing the login settings in", e))?;
+        f.write_all(json.to_string().as_bytes())
+            .and_then(|()| f.sync_all())
+            .map_err(|e| msg("writing the login settings in", e))?;
+        std::fs::rename(&tmp, dir.join(LOGIN_SETTINGS_FILE))
+            .map_err(|e| msg("saving the login settings in", e))?;
+        // The rename itself must survive a crash, or `connect` falls back to
+        // the defaults it exists to avoid.
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| msg("saving the login settings in", e))
+    }
+
+    /// `Ok(None)` when there is no file (a state directory from before the file
+    /// existed); an error when there is one that cannot be read.
+    pub fn read(dir: &std::path::Path) -> Result<Option<Self>, CommandError> {
+        let path = dir.join(LOGIN_SETTINGS_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(CommandError::Message(format!("{}: {e}", path.display())));
+            }
+        };
+        let bad = |why: &str| {
+            CommandError::Message(format!(
+                "{} is not valid ({why}); run 'ghostframe login' again",
+                path.display()
+            ))
+        };
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| bad(&e.to_string()))?;
+        if !v.is_object() {
+            return Err(bad("not a JSON object"));
+        }
+        let field = |name: &str| -> Result<Option<String>, CommandError> {
+            match v.get(name) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::String(s)) if s.is_empty() => Ok(None),
+                Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(bad(&format!("{name} is not a string"))),
+            }
+        };
+        Ok(Some(Self {
+            control_url: field("control_url")?,
+            hostname: field("hostname")?,
+        }))
+    }
+
+    /// The settings of the node in `dir`, or the defaults with a note when it
+    /// was logged in before this file existed.
+    fn read_or_default(dir: &std::path::Path) -> Result<Self, CommandError> {
+        match Self::read(dir)? {
+            Some(s) => Ok(s),
+            None => {
+                tracing::info!(
+                    "no login settings saved in {}; using the default node name and control server",
+                    dir.display()
+                );
+                Ok(Self::default())
+            }
+        }
+    }
+}
+
+/// Make sure `dir` is a private directory (creating it when `create`) and take
+/// the state lock, which the caller holds for as long as it uses the node. Two
+/// processes on one state directory would be two tsnet nodes sharing keys.
+fn open_state_dir(
+    dir: &std::path::Path,
+    create: bool,
+) -> Result<ghostframe_tsnet::state_dir::StateLock, CommandError> {
+    if !create && !dir.exists() {
+        // Validate only: a directory that is missing is "not logged in", and
+        // must not be created here.
+        return Err(CommandError::Message(
+            "not logged in: run 'ghostframe login' first".to_string(),
+        ));
+    }
+    ghostframe_tsnet::state_dir::ensure_private_dir(dir).map_err(CommandError::Message)?;
+    ghostframe_tsnet::state_dir::StateLock::acquire(dir).map_err(|e| match e {
+        ghostframe_tsnet::state_dir::LockError::Busy { path } => CommandError::Message(format!(
+            "another ghostframe login, connect or logout is using {} (lock: {}; \
+             `fuser {}` shows the holder)",
+            dir.display(),
+            path.display(),
+            path.display()
+        )),
+        e => CommandError::Message(e.to_string()),
+    })
 }
 
 /// The environment variable that stops this client advertising H.264.
@@ -90,11 +233,15 @@ pub fn login(
     hostname: Option<String>,
 ) -> Result<(), CommandError> {
     let dir = state_dir()?;
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| CommandError::Message(format!("creating state dir {}: {e}", dir.display())))?;
+    let _lock = open_state_dir(&dir, true)?;
 
+    let hostname = hostname.unwrap_or_else(default_hostname);
+    let settings = LoginSettings {
+        control_url: login_server.clone().filter(|u| !u.is_empty()),
+        hostname: Some(hostname.clone()),
+    };
     let config = GhostbridgeConfig {
-        hostname: hostname.unwrap_or_else(default_hostname),
+        hostname,
         authkey: authkey.clone().unwrap_or_default(),
         state_dir: dir.to_string_lossy().into_owned(),
         control_url: login_server.unwrap_or_default(),
@@ -122,14 +269,52 @@ pub fn login(
                 // reaches Running -- `None` means the latter already
                 // happened, so there is nothing to wait for.
                 println!("already authorised.");
+                // tsnet applied these flags on this start, so they are what
+                // `connect` must use too.
+                settings.write(&dir)?;
                 print_ips(&bridge)?;
                 return Ok(());
             }
         }
     }
 
+    // Only once the node is up: a login that failed or was interrupted must not
+    // overwrite the settings of the node that is already registered.
+    settings.write(&dir)?;
     print_ips(&bridge)?;
     Ok(())
+}
+
+/// What `logout` starts tsnet with: the node name and control server `login`
+/// saved, or the defaults for a state directory that predates them.
+fn logout_config(dir: &std::path::Path) -> Result<GhostbridgeConfig, CommandError> {
+    let settings = LoginSettings::read_or_default(dir)?;
+    Ok(GhostbridgeConfig {
+        hostname: settings.hostname.unwrap_or_else(default_hostname),
+        authkey: String::new(),
+        state_dir: dir.to_string_lossy().into_owned(),
+        control_url: settings.control_url.unwrap_or_default(),
+        quiet: false,
+        non_interactive: false,
+        redact_auth_urls: false,
+    })
+}
+
+/// Remove the state directory with the lock file last, so a `login` started
+/// meanwhile is still refused until nothing else is left to race with.
+fn remove_state_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == ghostframe_tsnet::state_dir::LOCK_FILE {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    std::fs::remove_dir_all(dir)
 }
 
 pub fn logout() -> Result<(), CommandError> {
@@ -138,16 +323,11 @@ pub fn logout() -> Result<(), CommandError> {
         println!("not logged in; nothing to do.");
         return Ok(());
     }
+    let _lock = open_state_dir(&dir, false)?;
 
-    let config = GhostbridgeConfig {
-        hostname: default_hostname(),
-        authkey: String::new(),
-        state_dir: dir.to_string_lossy().into_owned(),
-        control_url: String::new(),
-        quiet: false,
-        non_interactive: false,
-        redact_auth_urls: false,
-    };
+    // The node name and control server `login` used: tsnet applies both on
+    // start, and the logout must reach the control server that knows the node.
+    let config = logout_config(&dir)?;
     let bridge = GhostbridgeHandle::connect(&config)?;
 
     // logout() BEFORE removing state: it needs the credentials in the
@@ -158,7 +338,7 @@ pub fn logout() -> Result<(), CommandError> {
     // outcome, since it discards the user's only means to retry.
     bridge.logout()?;
 
-    std::fs::remove_dir_all(&dir)
+    remove_state_dir(&dir)
         .map_err(|e| CommandError::Message(format!("removing state dir {}: {e}", dir.display())))?;
     println!("logged out.");
     Ok(())
@@ -315,6 +495,42 @@ fn gpu_options(
     Ok(base)
 }
 
+/// What `connect` learns from the machine it runs on, as opposed to from the
+/// state directory.
+pub struct ConnectInputs {
+    pub supports_h264: bool,
+    pub preferred_modifiers: Vec<u64>,
+    pub display: Option<ghostframe_client_native::ClientDisplay>,
+    pub gpu: GpuOptions,
+}
+
+/// The client's configuration: the node name and control server `login`
+/// saved (the defaults for a state directory that predates the file), and what
+/// this machine reports. Pure, so the choice is testable without a session.
+pub fn connect_config(dir: PathBuf, settings: LoginSettings, inputs: ConnectInputs) -> Config {
+    Config {
+        hostname: settings.hostname.unwrap_or_else(default_hostname),
+        authkey: String::new(),
+        state_dir: dir,
+        supports_h264: inputs.supports_h264,
+        indices_raw: false,
+        n_export_buffers: 3,
+        preferred_modifiers: inputs.preferred_modifiers,
+        debug_map_frames: false,
+        display: inputs.display,
+        // `None` is tsnet's to resolve (`TS_CONTROL_URL`, else the public
+        // control plane); a `login --login-server` is saved and wins.
+        control_url: settings.control_url,
+        gpu: inputs.gpu,
+    }
+}
+
+/// [`connect_config`] with the settings `login` saved in `dir`.
+fn saved_connect_config(dir: PathBuf, inputs: ConnectInputs) -> Result<Config, CommandError> {
+    let settings = LoginSettings::read_or_default(&dir)?;
+    Ok(connect_config(dir, settings, inputs))
+}
+
 pub fn connect(
     host: String,
     port: u16,
@@ -333,6 +549,8 @@ pub fn connect(
             "not logged in: run 'ghostframe login' first".to_string(),
         ));
     }
+    // Held until the session ends (declared first, so dropped last).
+    let _lock = open_state_dir(&dir, false)?;
 
     // GPU knobs: the environment's diagnostic variables, with `--dump-dir`
     // laid over the dump settings. Handed to the client as data; nothing here
@@ -373,21 +591,15 @@ pub fn connect(
         tracing::info!("{NO_H264_ENV} set: not advertising H.264; the server will use tile codecs");
     }
 
-    let config = Config {
-        hostname: default_hostname(),
-        authkey: String::new(),
-        state_dir: dir,
-        supports_h264,
-        indices_raw: false,
-        n_export_buffers: 3,
-        preferred_modifiers,
-        debug_map_frames: false,
-        display,
-        // The control URL is tsnet's to resolve (`TS_CONTROL_URL`, else the
-        // public control plane) until login settings are persisted.
-        control_url: None,
-        gpu,
-    };
+    let config = saved_connect_config(
+        dir,
+        ConnectInputs {
+            supports_h264,
+            preferred_modifiers,
+            display,
+            gpu,
+        },
+    )?;
 
     let mut client = Client::new(config)?;
     client.connect(&host, port)?;
@@ -787,7 +999,202 @@ pub fn run_window_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{gpu_options, h264_allowed, GpuOptions};
+    use super::{
+        connect_config, gpu_options, h264_allowed, open_state_dir, state_dir_from, ConnectInputs,
+        GpuOptions, LoginSettings,
+    };
+    use std::path::{Path, PathBuf};
+
+    fn scratch(label: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("gf-cli-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn state_dir_ignores_relative_xdg_state_home() {
+        // The XDG spec: a relative base directory is invalid and ignored.
+        let got = state_dir_from(lookup(&[("XDG_STATE_HOME", "state"), ("HOME", "/srv/u")]));
+        assert_eq!(
+            got.unwrap(),
+            Path::new("/srv/u/.local/state/ghostframe/tsnet")
+        );
+        // An empty one too (it used to be the only case skipped).
+        let got = state_dir_from(lookup(&[("XDG_STATE_HOME", ""), ("HOME", "/srv/u")]));
+        assert_eq!(
+            got.unwrap(),
+            Path::new("/srv/u/.local/state/ghostframe/tsnet")
+        );
+        // An absolute one is used.
+        let got = state_dir_from(lookup(&[("XDG_STATE_HOME", "/x/state"), ("HOME", "/h")]));
+        assert_eq!(got.unwrap(), Path::new("/x/state/ghostframe/tsnet"));
+    }
+
+    #[test]
+    fn a_relative_home_is_refused_not_used() {
+        let e = state_dir_from(lookup(&[("HOME", "home/u")])).unwrap_err();
+        assert!(e.to_string().contains("not an absolute path"), "{e}");
+        let e = state_dir_from(lookup(&[("XDG_STATE_HOME", "rel")])).unwrap_err();
+        assert!(e.to_string().contains("HOME"), "{e}");
+    }
+
+    #[test]
+    fn login_settings_round_trip_and_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("settings");
+        assert_eq!(LoginSettings::read(&dir).unwrap(), None, "no file yet");
+        let want = LoginSettings {
+            control_url: Some("https://hs.example".into()),
+            hostname: Some("foo".into()),
+        };
+        want.write(&dir).unwrap();
+        assert_eq!(LoginSettings::read(&dir).unwrap(), Some(want));
+        let mode = std::fs::metadata(dir.join("ghostframe-login.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        // The temporary file of the atomic write is gone.
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["ghostframe-login.json"]);
+        // No control URL is saved as absent, not as an empty string.
+        let d = LoginSettings {
+            control_url: None,
+            hostname: Some("n".into()),
+        };
+        d.write(&dir).unwrap();
+        assert_eq!(LoginSettings::read(&dir).unwrap(), Some(d));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_damaged_settings_file_is_an_error_that_says_what_to_do() {
+        let dir = scratch("settings-bad");
+        for bad in ["{", "[]", r#"{"hostname": 3}"#] {
+            std::fs::write(dir.join("ghostframe-login.json"), bad).unwrap();
+            let e = LoginSettings::read(&dir).unwrap_err().to_string();
+            assert!(e.contains("ghostframe login"), "{bad}: {e}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn inputs() -> ConnectInputs {
+        ConnectInputs {
+            supports_h264: true,
+            preferred_modifiers: vec![0],
+            display: None,
+            gpu: GpuOptions::default(),
+        }
+    }
+
+    #[test]
+    fn connect_uses_persisted_control_url_and_hostname() {
+        let cfg = connect_config(
+            PathBuf::from("/s"),
+            LoginSettings {
+                control_url: Some("https://hs.example".into()),
+                hostname: Some("foo".into()),
+            },
+            inputs(),
+        );
+        assert_eq!(cfg.control_url.as_deref(), Some("https://hs.example"));
+        assert_eq!(cfg.hostname, "foo");
+        // Without the file: tsnet's default control server, and the machine's name.
+        let cfg = connect_config(PathBuf::from("/s"), LoginSettings::default(), inputs());
+        assert_eq!(cfg.control_url, None);
+        assert!(cfg.hostname.starts_with("ghostframe-"), "{}", cfg.hostname);
+    }
+
+    /// The call sites, not just the pure functions: what `login` saved in the
+    /// directory is what `connect` and `logout` start tsnet with.
+    #[test]
+    fn connect_and_logout_read_what_login_saved() {
+        let dir = scratch("saved");
+        LoginSettings {
+            control_url: Some("https://hs.example".into()),
+            hostname: Some("foo".into()),
+        }
+        .write(&dir)
+        .unwrap();
+        let cfg = super::saved_connect_config(dir.clone(), inputs()).unwrap();
+        assert_eq!(cfg.control_url.as_deref(), Some("https://hs.example"));
+        assert_eq!(cfg.hostname, "foo");
+        let lo = super::logout_config(&dir).unwrap();
+        assert_eq!(lo.control_url, "https://hs.example");
+        assert_eq!(lo.hostname, "foo");
+        // A directory from before the file: today's defaults, not an error.
+        std::fs::remove_file(dir.join("ghostframe-login.json")).unwrap();
+        let cfg = super::saved_connect_config(dir.clone(), inputs()).unwrap();
+        assert_eq!(cfg.control_url, None);
+        assert_eq!(super::logout_config(&dir).unwrap().control_url, "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn logout_removes_everything_and_the_lock_goes_last() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("logout-rm");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.join("tailscaled.state"), b"{}").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/x"), b"x").unwrap();
+        let _lock = open_state_dir(&dir, false).unwrap();
+        super::remove_state_dir(&dir).unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_loose_state_dir_is_refused_with_the_chmod_to_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("loose");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for create in [true, false] {
+            let e = open_state_dir(&dir, create).expect_err("refused");
+            assert!(e.to_string().contains("chmod 700"), "{e}");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_second_process_on_the_state_dir_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("busy");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let first = open_state_dir(&dir, true).expect("first");
+        let e = open_state_dir(&dir, false).expect_err("second is refused");
+        assert!(
+            e.to_string()
+                .contains("another ghostframe login, connect or logout"),
+            "{e}"
+        );
+        drop(first);
+        open_state_dir(&dir, false).expect("free again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_missing_state_dir_is_not_created_by_connect_or_logout() {
+        let dir = scratch("missing").join("nope");
+        let e = open_state_dir(&dir, false).expect_err("refused");
+        assert!(e.to_string().contains("not logged in"), "{e}");
+        assert!(!dir.exists(), "validate-only must not create the directory");
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
 
     /// `--dump-dir` reaches the client as data, and the process environment is
     /// left alone (it used to be written with `set_var`, racing every thread

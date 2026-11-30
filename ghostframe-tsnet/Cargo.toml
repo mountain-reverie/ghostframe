@@ -34,5 +34,6 @@ default = []
 web-embed = []
 
 [dependencies]
+libc = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
