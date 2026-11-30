@@ -321,7 +321,7 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
         .submit_h264_pad(&template, probe, now_std());
     b.drain_reliable_emitter(now_std());
     b.emit_frame_dimensions(3, 0, 160, 96);
-    b.send_pong_framed(H, &[0x05, 1, 2, 3]);
+    b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     assert!(b.flush_bundles());
     assert!(
         kinds(&b.sent_frames_for_test).iter().all(|k| *k == "P"),

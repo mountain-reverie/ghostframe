@@ -7,8 +7,7 @@
 //! `dispatch_ack_datagram` (decoding an ACK batch and applying it to the
 //! retransmit cache, transmission ledger, fragment coverage, palette table and
 //! the `bwe_samples_buffer`), `dispatch_tile_nack_datagram` (tile NACKs into
-//! the reliable emitter) and the `handle_datagram_payload` ping reply. The
-//! fields themselves stay on `IoBridge`.
+//! the reliable emitter). The fields themselves stay on `IoBridge`.
 //!
 //! Must not: run the per-tick pacing or scheduler logic, or interpret
 //! FEEDBACK-stream messages (`dispatch_feedback_bytes` stays in `io_bridge.rs`);
@@ -18,18 +17,6 @@ use super::*;
 use crate::transport::reliable_emitter::Content;
 use crate::transport::transmission_ledger::Transmission;
 use smallvec::SmallVec;
-
-/// Dispatch a raw WebTransport datagram payload.
-///
-/// Returns `Some(response)` when a reply should be sent, or `None` for
-/// unknown payloads (which the caller logs at trace level).
-pub(crate) fn handle_datagram_payload(payload: &[u8]) -> Option<&'static [u8]> {
-    if payload == PING_PAYLOAD {
-        Some(PONG_PAYLOAD)
-    } else {
-        None
-    }
-}
 
 /// One resolved ACK entry: the transmission (which carries its records' content),
 /// the client arrival stamp, and whether it was already reported lost (so no
@@ -491,7 +478,7 @@ impl IoBridge {
             // first record only, though a bundle may carry several; the
             // queueing samples above cover every record, and the tier and the
             // cache read follow the plan's decision 6.
-            // A lone control bundle (frame dimensions, a pong) has no record
+            // A lone control bundle (frame dimensions) has no record
             // and no cache entry, but it was sent and it is acknowledged: it
             // is a sample like any other (it is reported lost otherwise, and
             // a delivery that goes unreported against it skews the estimate).
@@ -735,7 +722,7 @@ impl IoBridge {
         }
     }
 
-    /// Route one inbound (non-ping) datagram from `from`.
+    /// Route one inbound datagram from `from`.
     ///
     /// Only the HELLO'd session's datagrams are honoured: an ACK or NACK
     /// from anyone else would let an unauthenticated peer release the

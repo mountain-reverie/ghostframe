@@ -283,12 +283,6 @@ A new parser of untrusted bytes gets a target, or a line in one. A target that
 cannot fail is worse than none: check that it reaches its code
 (`cargo fuzz coverage <target>`) and that breaking the parser makes it crash.
 
-## Manual smoke test against a real tailnet
-
-See [docs/m0-manual-smoke-test.md](docs/m0-manual-smoke-test.md) for the
-ping/pong smoke test that exercises `ghostframe-server` + the web client
-against a real Tailscale tailnet.
-
 ## Environment variables
 
 Runtime knobs (`GHOSTFRAME_*`) are parsed once, in a crate's `config.rs`, and
