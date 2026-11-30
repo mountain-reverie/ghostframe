@@ -19,6 +19,7 @@ gstreamer = { workspace = true, optional = true }
 gstreamer-app = { workspace = true, optional = true }
 gstreamer-video = { workspace = true, optional = true }
 gstreamer-allocators = { workspace = true, optional = true }
+ghostframe-h264-syntax = { path = "../ghostframe-h264-syntax" }
 libc = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

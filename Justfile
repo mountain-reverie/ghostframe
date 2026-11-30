@@ -41,8 +41,8 @@ test-openh264 lib="":
 # drags in the whole server (and, through it, the embedded SPA). Run
 # `cargo test -p ghostframe-client-net` separately when you have the
 # headroom for that.
-client-build-crates := "-p ghostframe-cli -p ghostframe-client-native -p ghostframe-client-gpu -p ghostframe-render -p ghostframe-client-h264 -p ghostframe-client-core -p ghostframe-client-net -p ghostframe-client-capi -p ghostframe-protocol -p ghostframe-tsnet"
-client-test-crates := "-p ghostframe-cli -p ghostframe-client-native -p ghostframe-client-gpu -p ghostframe-render -p ghostframe-client-h264 -p ghostframe-client-core -p ghostframe-client-capi -p ghostframe-protocol -p ghostframe-tsnet"
+client-build-crates := "-p ghostframe-cli -p ghostframe-client-native -p ghostframe-client-gpu -p ghostframe-render -p ghostframe-client-h264 -p ghostframe-h264-syntax -p ghostframe-client-core -p ghostframe-client-net -p ghostframe-client-capi -p ghostframe-protocol -p ghostframe-tsnet"
+client-test-crates := "-p ghostframe-cli -p ghostframe-client-native -p ghostframe-client-gpu -p ghostframe-render -p ghostframe-client-h264 -p ghostframe-h264-syntax -p ghostframe-client-core -p ghostframe-client-capi -p ghostframe-protocol -p ghostframe-tsnet"
 
 # Build the `ghostframe` native client (debug). No server, no web client.
 build-client:

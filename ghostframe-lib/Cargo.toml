@@ -52,6 +52,7 @@ cdf53-diag = []
 allow-software-vulkan = []
 
 [dependencies]
+ghostframe-h264-syntax = { path = "../ghostframe-h264-syntax" }
 ghostframe-protocol = { path = "../ghostframe-protocol" }
 # aws-lc-rs is the daemon's only crypto provider, for X25519MLKEM768 (see
 # `transport::quic::pq_provider`); ci/check-release-features.sh fails if ring

@@ -198,172 +198,16 @@ impl SliceHeader {
 
 // ---------------------------------------------------------------- bit I/O
 
-/// MSB-first bit writer.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct BitWriter {
-    bytes: Vec<u8>,
-    bit_len: usize,
-}
-
-impl BitWriter {
-    pub(crate) fn put_bit(&mut self, bit: bool) {
-        if self.bit_len.is_multiple_of(8) {
-            self.bytes.push(0);
-        }
-        if bit {
-            let last = self.bytes.len() - 1;
-            self.bytes[last] |= 0x80 >> (self.bit_len % 8);
-        }
-        self.bit_len += 1;
-    }
-
-    pub(crate) fn put_bits(&mut self, value: u64, n: u32) {
-        for i in (0..n).rev() {
-            self.put_bit((value >> i) & 1 == 1);
-        }
-    }
-
-    pub(crate) fn put_ue(&mut self, value: u32) {
-        let x = u64::from(value) + 1;
-        let len = 64 - x.leading_zeros();
-        self.put_bits(0, len - 1);
-        self.put_bits(x, len);
-    }
-
-    pub(crate) fn put_se(&mut self, value: i32) {
-        assert!(value != i32::MIN, "se(v) cannot code i32::MIN");
-        let mapped = if value > 0 {
-            (value as u32) * 2 - 1
-        } else {
-            value.unsigned_abs() * 2
-        };
-        self.put_ue(mapped);
-    }
-
-    pub(crate) fn bit_len(&self) -> usize {
-        self.bit_len
-    }
-
-    /// The bits written, the last byte zero-padded.
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ParseError {
-    /// Ran out of bits.
-    Truncated,
-    /// Not a coded slice NAL (type 1 or 5).
-    NotASlice,
-    /// A syntax element outside what this module models (B/SP/SI slices,
-    /// weighted prediction, a malformed `ue(v)`).
-    Unsupported(&'static str),
-}
-
-struct BitReader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> BitReader<'a> {
-    fn bit(&mut self) -> Result<bool, ParseError> {
-        let byte = self.bytes.get(self.pos / 8).ok_or(ParseError::Truncated)?;
-        let bit = byte & (0x80 >> (self.pos % 8)) != 0;
-        self.pos += 1;
-        Ok(bit)
-    }
-
-    fn bits(&mut self, n: u32) -> Result<u64, ParseError> {
-        let mut v = 0u64;
-        for _ in 0..n {
-            v = (v << 1) | u64::from(self.bit()?);
-        }
-        Ok(v)
-    }
-
-    fn ue(&mut self) -> Result<u32, ParseError> {
-        let mut zeros = 0;
-        while !self.bit()? {
-            zeros += 1;
-            if zeros > 32 {
-                return Err(ParseError::Unsupported("ue(v) longer than 32 bits"));
-            }
-        }
-        let rest = self.bits(zeros)?;
-        u32::try_from((1u64 << zeros) - 1 + rest)
-            .map_err(|_| ParseError::Unsupported("ue(v) overflows u32"))
-    }
-
-    fn se(&mut self) -> Result<i32, ParseError> {
-        let k = self.ue()?;
-        let magnitude = i32::try_from(k.div_ceil(2))
-            .map_err(|_| ParseError::Unsupported("se(v) overflows i32"))?;
-        Ok(if k % 2 == 1 { magnitude } else { -magnitude })
-    }
-}
-
-// ------------------------------------------------------------- NAL helpers
-
-pub(crate) const NAL_SLICE: u8 = 1;
-pub(crate) const NAL_IDR: u8 = 5;
-
-/// Insert emulation-prevention bytes into an RBSP.
+// The bit reader and writer, `ParseError` and the NAL framing helpers are the
+// shared `ghostframe-h264-syntax` crate's (MIT OR Apache-2.0: the client links
+// it too; relicensed from this file with the owner's approval, campaign
+// 2026-11-25 decision D1).
 #[cfg(any(test, feature = "browserless-harness"))]
-pub(crate) fn escape_rbsp(rbsp: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rbsp.len() + 4);
-    let mut zeros = 0;
-    for &b in rbsp {
-        if zeros >= 2 && b <= 3 {
-            out.push(3);
-            zeros = 0;
-        }
-        out.push(b);
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-    }
-    out
-}
-
-/// Remove emulation-prevention bytes.
-pub(crate) fn unescape_nal(nal: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(nal.len());
-    let mut zeros = 0;
-    for &b in nal {
-        if zeros >= 2 && b == 3 {
-            zeros = 0;
-            continue;
-        }
-        out.push(b);
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-    }
-    out
-}
-
-/// Split an Annex-B stream into NAL units (start codes removed, trailing
-/// zero bytes of a unit trimmed).
-pub(crate) fn split_annexb(data: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= data.len() {
-        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    let mut nals = Vec::new();
-    for (n, &s) in starts.iter().enumerate() {
-        let mut end = starts.get(n + 1).map_or(data.len(), |&next| next - 3);
-        while end > s && data[end - 1] == 0 {
-            end -= 1;
-        }
-        if end > s {
-            nals.push(&data[s..end]);
-        }
-    }
-    nals
-}
+pub(crate) use ghostframe_h264_syntax::escape_rbsp;
+pub(crate) use ghostframe_h264_syntax::{
+    split_annexb, unescape_nal, BitReader, BitWriter, ParseError, NAL_IDR, NAL_PPS, NAL_SLICE,
+    NAL_SPS,
+};
 
 // ------------------------------------------------------------------ writer
 
@@ -513,10 +357,7 @@ pub(crate) fn parse_slice_header(
         _ => return Err(ParseError::NotASlice),
     };
     let rbsp = unescape_nal(&nal[1..]);
-    let mut r = BitReader {
-        bytes: &rbsp,
-        pos: 0,
-    };
+    let mut r = BitReader::new(&rbsp);
     let first_mb_in_slice = r.ue()?;
     let slice_type = match r.ue()? {
         0 | 5 => SliceType::P,
@@ -629,7 +470,7 @@ pub(crate) fn parse_slice_header(
             slice_qp_delta,
             deblock,
         },
-        r.pos,
+        r.bit_pos(),
     ))
 }
 
@@ -651,6 +492,9 @@ pub(crate) fn parse_access_unit(
 
 /// The SPS fields the slice-header syntax and the DPB model depend on, plus
 /// what a test or a log line wants to know about the stream.
+///
+/// The syntax is `ghostframe_h264_syntax::parse_sps`'s; this is the part of it
+/// this encoder's model supports (see [`parse_sps`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sps {
     pub profile_idc: u8,
@@ -669,174 +513,39 @@ pub(crate) struct Sps {
 }
 
 /// The PPS fields the slice-header syntax depends on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Pps {
-    pub pps_id: u32,
-    pub sps_id: u32,
-    pub cabac: bool,
-    pub bottom_field_pic_order_in_frame_present: bool,
-    pub num_ref_idx_l0_default: u32,
-    pub weighted_pred: bool,
-    pub deblocking_control_present: bool,
-    pub redundant_pic_cnt_present: bool,
-}
+pub(crate) use ghostframe_h264_syntax::parse_pps;
 
-pub(crate) const NAL_SPS: u8 = 7;
-pub(crate) const NAL_PPS: u8 = 8;
-
-/// Skip one `scaling_list()` of `size` entries (7.3.2.1.1.1).
-fn skip_scaling_list(r: &mut BitReader<'_>, size: usize) -> Result<(), ParseError> {
-    let (mut last, mut next) = (8i32, 8i32);
-    for _ in 0..size {
-        if next != 0 {
-            next = (last + r.se()? + 256).rem_euclid(256);
-        }
-        if next != 0 {
-            last = next;
-        }
-    }
-    Ok(())
-}
-
-/// Parse an SPS NAL unit (header byte, escaped RBSP, no start code).
+/// Parse an SPS NAL unit (header byte, escaped RBSP, no start code) and
+/// refuse what this module's model does not cover: chroma other than 4:2:0
+/// (separate colour planes included), POC type 1 and interlaced coding. The shared
+/// parser reads all of those; the policy is this encoder's.
 pub(crate) fn parse_sps(nal: &[u8]) -> Result<Sps, ParseError> {
-    match nal.first() {
-        None => return Err(ParseError::Truncated),
-        Some(b) if b & 0x1f != NAL_SPS => return Err(ParseError::Unsupported("not an SPS")),
-        Some(_) => {}
-    }
-    let rbsp = unescape_nal(&nal[1..]);
-    let mut r = BitReader {
-        bytes: &rbsp,
-        pos: 0,
-    };
-    let profile_idc = r.bits(8)? as u8;
-    r.bits(8)?; // constraint flags and reserved bits
-    let level_idc = r.bits(8)? as u8;
-    let sps_id = r.ue()?;
-    let mut chroma_format_idc = 1;
-    if matches!(
-        profile_idc,
-        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
-    ) {
-        chroma_format_idc = r.ue()?;
-        if chroma_format_idc == 3 && r.bit()? {
-            return Err(ParseError::Unsupported("separate colour planes"));
-        }
-        r.ue()?; // bit_depth_luma_minus8
-        r.ue()?; // bit_depth_chroma_minus8
-        r.bit()?; // qpprime_y_zero_transform_bypass_flag
-        if r.bit()? {
-            let lists = if chroma_format_idc == 3 { 12 } else { 8 };
-            for i in 0..lists {
-                if r.bit()? {
-                    skip_scaling_list(&mut r, if i < 6 { 16 } else { 64 })?;
-                }
-            }
-        }
-    }
-    if chroma_format_idc != 1 {
+    let sps = ghostframe_h264_syntax::parse_sps(nal)?;
+    // 4:2:0 only. Separate colour planes need chroma_format_idc 3, so this
+    // refuses them too.
+    if sps.chroma_format_idc != 1 {
         return Err(ParseError::Unsupported("chroma format other than 4:2:0"));
     }
-    let log2_max_frame_num = r
-        .ue()?
-        .checked_add(4)
-        .filter(|&n| n <= 16)
-        .ok_or(ParseError::Unsupported("log2_max_frame_num_minus4"))?;
-    let poc_type = match r.ue()? {
-        0 => 0,
-        2 => 2,
-        _ => return Err(ParseError::Unsupported("pic_order_cnt_type")),
-    };
-    let mut log2_max_poc_lsb = 0;
-    if poc_type == 0 {
-        log2_max_poc_lsb = r
-            .ue()?
-            .checked_add(4)
-            .filter(|&n| n <= 16)
-            .ok_or(ParseError::Unsupported("log2_max_pic_order_cnt_lsb_minus4"))?;
+    if sps.poc_type == 1 {
+        return Err(ParseError::Unsupported("pic_order_cnt_type"));
     }
-    let max_num_ref_frames = r.ue()?;
-    let gaps_in_frame_num_allowed = r.bit()?;
-    let mb_w = r.ue()?.saturating_add(1);
-    let map_units_h = r.ue()?.saturating_add(1);
-    if !r.bit()? {
+    if !sps.frame_mbs_only {
         return Err(ParseError::Unsupported("interlaced coding"));
     }
-    r.bit()?; // direct_8x8_inference_flag
-    let (mut left, mut right, mut top, mut bottom) = (0u32, 0u32, 0u32, 0u32);
-    if r.bit()? {
-        left = r.ue()?;
-        right = r.ue()?;
-        top = r.ue()?;
-        bottom = r.ue()?;
-    }
-    // 4:2:0, frame_mbs_only: the crop unit is two luma samples both ways.
-    let crop = |lo: u32, hi: u32, total: u32| {
-        lo.checked_add(hi)
-            .and_then(|c| c.checked_mul(2))
-            .and_then(|c| total.checked_sub(c))
-            .ok_or(ParseError::Unsupported(
-                "frame cropping larger than the picture",
-            ))
-    };
-    let width = crop(left, right, mb_w.saturating_mul(16))?;
-    let height = crop(top, bottom, map_units_h.saturating_mul(16))?;
+    let (width, height) = sps.visible_size().ok_or(ParseError::Unsupported(
+        "frame cropping larger than the picture",
+    ))?;
     Ok(Sps {
-        profile_idc,
-        level_idc,
-        sps_id,
-        log2_max_frame_num,
-        poc_type,
-        log2_max_poc_lsb,
-        max_num_ref_frames,
-        gaps_in_frame_num_allowed,
+        profile_idc: sps.profile_idc,
+        level_idc: sps.level_idc,
+        sps_id: sps.id,
+        log2_max_frame_num: sps.log2_max_frame_num,
+        poc_type: sps.poc_type,
+        log2_max_poc_lsb: sps.log2_max_poc_lsb,
+        max_num_ref_frames: sps.max_num_ref_frames,
+        gaps_in_frame_num_allowed: sps.gaps_in_frame_num_allowed,
         width,
         height,
-    })
-}
-
-/// Parse a PPS NAL unit (header byte, escaped RBSP, no start code).
-pub(crate) fn parse_pps(nal: &[u8]) -> Result<Pps, ParseError> {
-    match nal.first() {
-        None => return Err(ParseError::Truncated),
-        Some(b) if b & 0x1f != NAL_PPS => return Err(ParseError::Unsupported("not a PPS")),
-        Some(_) => {}
-    }
-    let rbsp = unescape_nal(&nal[1..]);
-    let mut r = BitReader {
-        bytes: &rbsp,
-        pos: 0,
-    };
-    let pps_id = r.ue()?;
-    let sps_id = r.ue()?;
-    let cabac = r.bit()?;
-    let bottom_field_pic_order_in_frame_present = r.bit()?;
-    if r.ue()? != 0 {
-        return Err(ParseError::Unsupported("slice groups"));
-    }
-    let num_ref_idx_l0_default = r
-        .ue()?
-        .checked_add(1)
-        .ok_or(ParseError::Unsupported("num_ref_idx_l0_default_active"))?;
-    r.ue()?; // num_ref_idx_l1_default_active_minus1
-    let weighted_pred = r.bit()?;
-    r.bits(2)?; // weighted_bipred_idc
-    r.se()?; // pic_init_qp_minus26
-    r.se()?; // pic_init_qs_minus26
-    r.se()?; // chroma_qp_index_offset
-    let deblocking_control_present = r.bit()?;
-    r.bit()?; // constrained_intra_pred_flag
-    let redundant_pic_cnt_present = r.bit()?;
-    Ok(Pps {
-        pps_id,
-        sps_id,
-        cabac,
-        bottom_field_pic_order_in_frame_present,
-        num_ref_idx_l0_default,
-        weighted_pred,
-        deblocking_control_present,
-        redundant_pic_cnt_present,
     })
 }
 
@@ -1357,7 +1066,7 @@ mod tests {
             w.put_se(s);
             w.put_bits(0b101, 3);
             let bytes = w.into_bytes();
-            let mut r = BitReader { bytes: &bytes, pos: 0 };
+            let mut r = BitReader::new(&bytes);
             prop_assert_eq!(r.ue().unwrap(), u);
             prop_assert_eq!(r.se().unwrap(), s);
             prop_assert_eq!(r.bits(3).unwrap(), 0b101);
@@ -1646,6 +1355,109 @@ mod tests {
             parse_slice_header(&p, &b),
             Err(ParseError::Unsupported(_))
         ));
+    }
+
+    /// An SPS NAL for the policy tests: High profile, 1920x1088, VUI-less.
+    /// `poc_type` 0, 1 or 2; `chroma` is `chroma_format_idc`.
+    fn policy_sps(
+        chroma: u32,
+        separate_planes: bool,
+        poc_type: u32,
+        frame_mbs_only: bool,
+    ) -> Vec<u8> {
+        let mut w = BitWriter::default();
+        w.put_bits(100, 8);
+        w.put_bits(0, 8);
+        w.put_bits(40, 8);
+        w.put_ue(0); // sps id
+        w.put_ue(chroma);
+        if chroma == 3 {
+            w.put_bit(separate_planes);
+        }
+        w.put_ue(0);
+        w.put_ue(0);
+        w.put_bit(false);
+        w.put_bit(false); // no scaling matrix
+        w.put_ue(3); // log2_max_frame_num_minus4
+        w.put_ue(poc_type);
+        match poc_type {
+            0 => w.put_ue(4),
+            1 => {
+                w.put_bit(false);
+                w.put_se(0);
+                w.put_se(0);
+                w.put_ue(1);
+                w.put_se(1);
+            }
+            _ => {}
+        }
+        w.put_ue(2); // max_num_ref_frames
+        w.put_bit(false);
+        w.put_ue(119);
+        w.put_ue(67);
+        w.put_bit(frame_mbs_only);
+        if !frame_mbs_only {
+            w.put_bit(false);
+        }
+        w.put_bit(true);
+        w.put_bit(false); // no cropping
+        w.put_bit(false); // no VUI
+        let mut nal = vec![0x67];
+        nal.extend(escape_rbsp(&w.finish_rbsp()));
+        nal
+    }
+
+    /// The shared parser reads POC type 1, interlaced coding, 4:2:2 and
+    /// separate colour planes; this module's model covers none of them, so
+    /// `parse_sps` (and so `StreamParams::from_sps_pps`) must still refuse
+    /// them. The control is the SPS that differs only in being supported.
+    #[test]
+    fn what_the_model_does_not_cover_is_refused_after_the_shared_parse() {
+        let pps = {
+            let mut w = BitWriter::default();
+            w.put_ue(0);
+            w.put_ue(0);
+            w.put_bit(true);
+            w.put_bit(false);
+            w.put_ue(0);
+            w.put_ue(0);
+            w.put_ue(0);
+            w.put_bit(false);
+            w.put_bits(0, 2);
+            for _ in 0..3 {
+                w.put_se(0);
+            }
+            w.put_bit(true);
+            w.put_bit(false);
+            w.put_bit(false);
+            let mut nal = vec![0x68];
+            nal.extend(escape_rbsp(&w.finish_rbsp()));
+            nal
+        };
+        const CHROMA: &str = "chroma format other than 4:2:0";
+        let ok = policy_sps(1, false, 2, true);
+        let sps = parse_sps(&ok).expect("control: 4:2:0, frame coding, POC type 2");
+        assert_eq!((sps.width, sps.height, sps.poc_type), (1920, 1088, 2));
+        assert!(StreamParams::from_sps_pps(&ok, &pps).is_ok());
+        assert!(StreamParams::from_sps_pps(&policy_sps(1, false, 0, true), &pps).is_ok());
+        for (name, nal, why) in [
+            (
+                "POC type 1",
+                policy_sps(1, false, 1, true),
+                "pic_order_cnt_type",
+            ),
+            (
+                "interlaced",
+                policy_sps(1, false, 2, false),
+                "interlaced coding",
+            ),
+            ("4:2:2", policy_sps(2, false, 2, true), CHROMA),
+            ("4:4:4", policy_sps(3, false, 2, true), CHROMA),
+            ("separate planes", policy_sps(3, true, 2, true), CHROMA),
+        ] {
+            assert_eq!(parse_sps(&nal), Err(ParseError::Unsupported(why)), "{name}");
+            assert!(StreamParams::from_sps_pps(&nal, &pps).is_err(), "{name}");
+        }
     }
 
     #[test]

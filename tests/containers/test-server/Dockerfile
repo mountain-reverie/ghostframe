@@ -150,6 +150,9 @@ COPY ghostframe-server/Cargo.toml ghostframe-server/Cargo.toml
 COPY ghostframe-test-pattern/Cargo.toml ghostframe-test-pattern/Cargo.toml
 # ghostframe-lib depends on ghostframe-protocol, so its full source is needed.
 COPY ghostframe-protocol/ ghostframe-protocol/
+# And on ghostframe-h264-syntax (the H.264 bit I/O and SPS/PPS parsers it shares
+# with the native client): a path dependency, so its full source is needed too.
+COPY ghostframe-h264-syntax/ ghostframe-h264-syntax/
 # ghostframe-tsnet likewise: ghostframe-lib links the ghostbridge archive
 # through it, and its build.rs is what runs `go build` on ghostbridge.
 COPY ghostframe-tsnet/ ghostframe-tsnet/
