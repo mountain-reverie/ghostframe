@@ -10,6 +10,9 @@ license = "MIT OR Apache-2.0"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[lints]
+workspace = true
+
 [dependencies]
 ghostframe-client-core = { path = "../ghostframe-client-core" }
 ghostframe-protocol = { path = "../ghostframe-protocol" }

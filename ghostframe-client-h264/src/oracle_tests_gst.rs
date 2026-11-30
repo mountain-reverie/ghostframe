@@ -271,6 +271,7 @@ fn read_chroma_one_row_late(frame: &crate::decoder::HwFrame) -> Option<Vec<u8>> 
     for row in 0..chroma_rows {
         // SAFETY: bounds checked above against `len`.
         let p = unsafe { (base as *const u8).add(shifted + row * pitch) };
+        // SAFETY: `p` points at `W` readable bytes: the bounds check above covers the row.
         wrong.extend_from_slice(unsafe { std::slice::from_raw_parts(p, W as usize) });
     }
     // SAFETY: the pair returned by the `mmap` above.

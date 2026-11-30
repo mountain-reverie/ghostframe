@@ -505,6 +505,8 @@ mod tests {
     /// Build a descriptor by hand in the shape VA-API uses for NV12: one
     /// object, one layer, two planes.
     fn one_object_two_planes() -> ffi::AVDRMFrameDescriptor {
+        // SAFETY: `AVDRMFrameDescriptor` is a plain C struct of integers and
+        // fixed arrays of them; all-zero is a valid value.
         let mut d: ffi::AVDRMFrameDescriptor = unsafe { std::mem::zeroed() };
         d.nb_objects = 1;
         d.objects[0].fd = 7;
@@ -524,6 +526,8 @@ mod tests {
 
     /// The other shape drivers use: two layers of one plane each.
     fn two_layers_one_plane_each() -> ffi::AVDRMFrameDescriptor {
+        // SAFETY: `AVDRMFrameDescriptor` is a plain C struct of integers and
+        // fixed arrays of them; all-zero is a valid value.
         let mut d: ffi::AVDRMFrameDescriptor = unsafe { std::mem::zeroed() };
         d.nb_objects = 1;
         d.objects[0].fd = 9;
@@ -669,6 +673,8 @@ mod tests {
     /// silently mistaken for the NV12 pair.
     #[test]
     fn rejects_a_three_layer_descriptor() {
+        // SAFETY: `AVDRMFrameDescriptor` is a plain C struct of integers and
+        // fixed arrays of them; all-zero is a valid value.
         let mut d: ffi::AVDRMFrameDescriptor = unsafe { std::mem::zeroed() };
         d.nb_objects = 1;
         d.objects[0].fd = 5;
