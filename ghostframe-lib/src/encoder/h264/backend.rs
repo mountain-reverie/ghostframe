@@ -50,23 +50,6 @@ pub(crate) enum RcMode {
     Cqp { qp: u8 },
 }
 
-// LD-4 deferred: nothing calls `H264Backend::caps`, but the test backend in
-// `io_bridge/frame_backend.rs` still implements it, and that file belongs to
-// the io_bridge track. Delete the method, this struct and the `caps()` impls
-// (`harness.rs`, `openh264.rs`, `vaapi_direct.rs`, and that test one) together.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BackendCaps {
-    /// The backend executes the plan's references, marking and list
-    /// modification. `false`: it runs on its own GOP and the plan is only
-    /// observed.
-    pub explicit_refs: bool,
-    /// Long-term slots it can mark into.
-    pub max_lt: u8,
-    pub max_ref_frames: u8,
-    pub vbr: bool,
-}
-
 /// A P frame may be this many average frames big (design 4.3).
 pub(crate) const FRAME_CAP_FRAMES: u32 = 3;
 /// The P-frame VBV holds at least this long at the rate.
@@ -247,10 +230,6 @@ pub(crate) enum BackendFeedback {
 pub(crate) trait H264Backend: Send {
     /// What the `h264 stats` line calls this backend.
     fn name(&self) -> &'static str;
-
-    // LD-4 deferred, see `BackendCaps`.
-    #[allow(dead_code)]
-    fn caps(&self) -> BackendCaps;
 
     fn open(&mut self, cfg: &StreamConfig) -> Result<(), BackendError>;
 

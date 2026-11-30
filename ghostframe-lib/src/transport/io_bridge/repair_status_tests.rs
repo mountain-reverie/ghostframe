@@ -73,7 +73,7 @@ struct Effects {
     ledger_tombstones: usize,
     ledger_unknown_acks: u64,
     ledger_acked_after_lost: u64,
-    bwe_samples: Vec<(u32, u16, u16, bool)>,
+    bwe_samples: Vec<(u32, u16, bool)>,
     srtt_samples: u64,
     pending_losses: usize,
 }
@@ -90,14 +90,7 @@ fn effects(b: &IoBridge) -> Effects {
         bwe_samples: b
             .bwe_samples_buffer
             .iter()
-            .map(|s| {
-                (
-                    s.size_bytes,
-                    s.client_arrival_ms_lo16,
-                    s.owd_ms_lo16,
-                    s.probe.is_some(),
-                )
-            })
+            .map(|s| (s.size_bytes, s.client_arrival_ms_lo16, s.probe.is_some()))
             .collect(),
         srtt_samples: b.reliable_emitter.rtt.samples(),
         pending_losses: b.pending_losses.len(),

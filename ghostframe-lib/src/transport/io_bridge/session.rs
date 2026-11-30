@@ -474,7 +474,7 @@ impl IoBridge {
     /// Which session most recently sent HELLO. `None` until the first HELLO
     /// arrives. Eviction (`apply_hello`) reads the `last_hello_from` field
     /// directly rather than through this accessor, which exists for tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn last_hello_from(&self) -> Option<ConnectionHandle> {
         self.last_hello_from
     }

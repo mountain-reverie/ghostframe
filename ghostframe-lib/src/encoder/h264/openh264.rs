@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::backend::{
-    AuMeta, BackendCaps, BackendError, BackendFeedback, EncodedAu, H264Backend, Nv12View,
-    RateTarget, StreamConfig,
+    AuMeta, BackendError, BackendFeedback, EncodedAu, H264Backend, Nv12View, RateTarget,
+    StreamConfig,
 };
 use super::openh264_sys::{
     Encoder, FrameBs, Lib, SBitrateInfo, SEncParamExt, SLtrMarkingFeedback, SLtrRecoverRequest,
@@ -296,15 +296,6 @@ pub(crate) fn nv12_to_i420(src: &Nv12View<'_>, dst: &mut Vec<u8>) {
 impl H264Backend for OpenH264Backend {
     fn name(&self) -> &'static str {
         "openh264"
-    }
-
-    fn caps(&self) -> BackendCaps {
-        BackendCaps {
-            explicit_refs: false,
-            max_lt: 2,
-            max_ref_frames: 3,
-            vbr: true,
-        }
     }
 
     fn open(&mut self, cfg: &StreamConfig) -> Result<(), BackendError> {
