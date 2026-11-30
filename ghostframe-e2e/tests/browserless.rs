@@ -79,7 +79,7 @@ mod recheck_wiring {
                     Arc::new(DenialLog::new()),
                 );
 
-                let (ours, peer) = tokio::net::UnixStream::pair().unwrap();
+                let (ours, peer) = UnixStream::pair().unwrap();
                 let server = QuicServer::new_with_rng_seed(
                     ghostframe_lib::config::datagram_send_buffer_bytes(),
                     [7; 32],
@@ -118,9 +118,8 @@ mod recheck_wiring {
                 // owns one dup of the socket and forwards what arrives.
                 let std_peer = peer.into_std().unwrap();
                 let std_rd = std_peer.try_clone().unwrap();
-                let mut pump =
-                    SocketPairPump::new(tokio::net::UnixStream::from_std(std_peer).unwrap());
-                let mut rd = SocketPairPump::new(tokio::net::UnixStream::from_std(std_rd).unwrap());
+                let mut pump = SocketPairPump::new(UnixStream::from_std(std_peer).unwrap());
+                let mut rd = SocketPairPump::new(UnixStream::from_std(std_rd).unwrap());
                 let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel();
                 tokio::task::spawn_local(async move {
                     while let Ok(pk) = rd.recv().await {

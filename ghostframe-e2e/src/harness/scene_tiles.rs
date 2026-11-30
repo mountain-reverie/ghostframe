@@ -100,7 +100,6 @@ pub fn encode_tile(spec: &TileSpec, tile_x: u8, tile_y: u8, generation: u8) -> V
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn work_item(
     tile_x: u8,
     tile_y: u8,

@@ -141,7 +141,7 @@ pub(crate) struct ScenarioStack {
     /// CDP event-loop task.
     _browser_handle: tokio::task::JoinHandle<()>,
     /// TestNode + forwarders kept alive.
-    _test_node: std::sync::Arc<crate::harness::containers::TestNode>,
+    _test_node: Arc<crate::harness::containers::TestNode>,
     /// Bound address of the loopback UDP forwarder (not used after setup,
     /// but kept alive so the socket isn't dropped).
     _forwarder: std::net::SocketAddr,
@@ -289,9 +289,8 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
 
     // --- TestNode + forwarders ---
     let client_control_url = format!("http://127.0.0.1:{HEADSCALE_HOST_PORT}");
-    let test_node = std::sync::Arc::new(
-        crate::harness::containers::TestNode::join(client_key, client_control_url).await?,
-    );
+    let test_node =
+        Arc::new(crate::harness::containers::TestNode::join(client_key, client_control_url).await?);
     // The TCP and UDP forwarders share one loopback port number: Chrome's
     // WebTransport connection lands on the same `host:port` as the HTTPS
     // page load.

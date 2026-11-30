@@ -21,11 +21,7 @@ use std::time::Duration;
 
 /// Run a sustained production-cadence scene over a queueing bottleneck of a
 /// given capacity, and report what the estimator made of it.
-async fn run_bottleneck_scene(
-    seed: u64,
-    cap: CapTimeline,
-    secs: u64,
-) -> ghostframe_e2e::harness::browserless::BrowserlessResult {
+async fn run_bottleneck_scene(seed: u64, cap: CapTimeline, secs: u64) -> BrowserlessResult {
     let scene = BrowserlessScene {
         seed,
         tick_budget_floor_bytes: None,
@@ -50,10 +46,7 @@ async fn run_bottleneck_scene(
 }
 
 /// The estimate samples (bps) from the last `window_us` of the scene.
-fn estimate_tail(
-    r: &ghostframe_e2e::harness::browserless::BrowserlessResult,
-    window_us: u64,
-) -> Vec<u64> {
+fn estimate_tail(r: &BrowserlessResult, window_us: u64) -> Vec<u64> {
     let end = r.bwe_estimate_samples.last().map_or(0, |s| s.0);
     r.bwe_estimate_samples
         .iter()

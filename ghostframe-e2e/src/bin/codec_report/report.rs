@@ -6,13 +6,13 @@ use std::path::Path;
 
 use crate::aggregate::{ReportState, SceneSummary};
 
-pub fn load_criterion(path: &Path) -> anyhow::Result<serde_json::Value> {
+pub(crate) fn load_criterion(path: &Path) -> anyhow::Result<serde_json::Value> {
     let text = std::fs::read_to_string(path)?;
     let val: serde_json::Value = serde_json::from_str(&text)?;
     Ok(val)
 }
 
-pub fn write(
+pub(crate) fn write(
     f: &mut dyn Write,
     state: &ReportState,
     criterion: Option<&serde_json::Value>,
@@ -664,7 +664,7 @@ mod tests {
     #[test]
     fn write_emits_sections_13_and_14_when_sweep_labels_present() {
         use std::collections::BTreeMap;
-        let cli = crate::cli::Cli {
+        let cli = Cli {
             output: "/tmp/dummy.md".into(),
             scene_duration: std::time::Duration::from_secs(1),
             scenes: vec!["dummy".into()],

@@ -26,14 +26,20 @@ use fixtures::{ContentClass, Lz4Wrapper, TILE_BYTES};
 // ── M3 placeholders ─────────────────────────────────────────────────────────
 
 #[cfg(feature = "m3")]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used only when the gpu-bench feature is on as well as m3"
+)]
 struct PalRleEncoder {
     palette_table: ghostframe_lib::encoder::pal_rle::PaletteTable,
 }
 
 #[cfg(feature = "m3")]
 impl PalRleEncoder {
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "used only when the gpu-bench feature is on as well as m3"
+    )]
     fn new() -> Self {
         Self {
             palette_table: ghostframe_lib::encoder::pal_rle::PaletteTable::new(),
@@ -95,7 +101,10 @@ impl BenchEncoder for PalRleEncoder {
 // ── Solid encoder ────────────────────────────────────────────────────────────
 
 #[cfg(feature = "m3")]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used only when the gpu-bench feature is on as well as m3"
+)]
 struct SolidEncoder;
 
 #[cfg(feature = "m3")]
@@ -116,7 +125,10 @@ impl BenchEncoder for SolidEncoder {
 // ── CDF 5/3 encoder ──────────────────────────────────────────────────────────
 
 #[cfg(feature = "m3")]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used only when the gpu-bench feature is on as well as m3"
+)]
 struct Cdf53Encoder;
 
 #[cfg(feature = "m3")]
@@ -146,7 +158,10 @@ impl BenchEncoder for Cdf53Encoder {
 // ── CDF 5/3 per-pass encoder ─────────────────────────────────────────────────
 
 #[cfg(feature = "m3")]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used only when the gpu-bench feature is on as well as m3"
+)]
 struct Cdf53PerPassEncoder {
     passes_kept: u8,
 }

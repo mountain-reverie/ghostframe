@@ -63,7 +63,7 @@ impl tracing::field::Visit for V {
         self.u.push((f.name(), v));
     }
 }
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Rec {
+impl<S: tracing::Subscriber> Layer<S> for Rec {
     fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         if e.metadata().target() != "ghostframe::io_bridge::diag" {
             return;

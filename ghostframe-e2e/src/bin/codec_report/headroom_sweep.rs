@@ -8,12 +8,12 @@
 //! `--mode-switch-cycle 12` (proven content that produces PixelPerfect
 //! reliably; see M3.7a final bench results).
 
-pub struct HeadroomPoint {
+pub(crate) struct HeadroomPoint {
     pub label: &'static str,
     pub value_bpus: f32,
 }
 
-pub const HEADROOM_VALUES_BPUS: &[HeadroomPoint] = &[
+pub(crate) const HEADROOM_VALUES_BPUS: &[HeadroomPoint] = &[
     HeadroomPoint {
         label: "headroom_0.10",
         value_bpus: 0.10,
@@ -32,14 +32,14 @@ pub const HEADROOM_VALUES_BPUS: &[HeadroomPoint] = &[
     },
 ];
 
-pub struct HeadroomShapingPoint {
+pub(crate) struct HeadroomShapingPoint {
     pub label: &'static str,
     pub bandwidth_kbps: u32,
     pub delay_ms: u32,
     pub loss_pct: u32,
 }
 
-pub const HEADROOM_SHAPING_POINTS: &[HeadroomShapingPoint] = &[
+pub(crate) const HEADROOM_SHAPING_POINTS: &[HeadroomShapingPoint] = &[
     HeadroomShapingPoint {
         label: "1mbps",
         bandwidth_kbps: 1_000,
@@ -60,7 +60,9 @@ pub const HEADROOM_SHAPING_POINTS: &[HeadroomShapingPoint] = &[
     },
 ];
 
-// Kept symmetric with the loss_axis module even when not directly referenced.
-#[allow(dead_code)]
-pub const DEFAULT_SCENE_NAME: &str = "mode_switch_12s";
-pub const DEFAULT_TEST_PATTERN_ARGS: &[&str] = &["--mode-switch-cycle", "12"];
+#[allow(
+    dead_code,
+    reason = "kept symmetric with the loss_axis module even when not directly referenced"
+)]
+pub(crate) const DEFAULT_SCENE_NAME: &str = "mode_switch_12s";
+pub(crate) const DEFAULT_TEST_PATTERN_ARGS: &[&str] = &["--mode-switch-cycle", "12"];
