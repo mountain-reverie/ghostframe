@@ -146,8 +146,11 @@ impl WebTransportHandshake {
             .streams()
             .open(Dir::Bi)
             .ok_or_else(|| ClientNetError::Handshake("stream limit reached (bidi)".into()))?;
-        let url = Url::parse(&format!("https://{server_name}/.well-known/webtransport"))
-            .map_err(|e| ClientNetError::Handshake(format!("CONNECT url: {e}")))?;
+        let url = Url::parse(&format!(
+            "https://{server_name}/.well-known/webtransport?{}",
+            ghostframe_protocol::epoch_query()
+        ))
+        .map_err(|e| ClientNetError::Handshake(format!("CONNECT url: {e}")))?;
         let connect = ConnectRequest::new(url);
         let mut connect_buf = BytesMut::new();
         connect
