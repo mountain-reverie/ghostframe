@@ -300,7 +300,7 @@ plan, section 3.
 | WP-4 | Low | A | `wp/h264-drop-refcontinuity` | pr #347 |
 | WP-5 | Med | C | `wp/fuzz-nightly` (D4) | pr #389 |
 | WP-6 | Med | C | `wp/feedback-codecs-to-protocol` 5a/5b (D1 approved) | 5a pr #373, 5b pr #381 |
-| WP-7 | Low | C | `wp/protocol-consistency` 7a/7b/7c (D5) | 7a pr #391, 7b pr #392, 7c open |
+| WP-7 | Low | C | `wp/protocol-consistency` 7a/7b/7c (D5) | 7a pr #391, 7b pr #392, 7c pr #393 |
 | UF-1 | Med | B | `fix/uf-frame-outputs-view` | pr #367 |
 | UF-2 | Low | A | `fix/uf-export-drop-leak-on-busy` | pr #343 |
 | UF-3 | Low | A | `fix/uf-gst-download-bounds` | pr #345 |
