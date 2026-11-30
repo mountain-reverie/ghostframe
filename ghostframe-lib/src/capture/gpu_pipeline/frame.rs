@@ -328,7 +328,7 @@ impl UploadImage {
 impl GpuFrameProcessor {
     pub(super) unsafe fn process_frame_inner(
         &mut self,
-        fd: std::os::unix::io::RawFd,
+        fd: std::os::fd::BorrowedFd<'_>,
         width: u32,
         height: u32,
         stride: u32,
@@ -1247,12 +1247,13 @@ impl GpuFrameProcessor {
     /// buffer requirements exceed the fd. Nothing is ever analysed unvalidated.
     pub(super) unsafe fn import_dmabuf(
         &self,
-        fd: std::os::unix::io::RawFd,
+        fd: std::os::fd::BorrowedFd<'_>,
         width: u32,
         height: u32,
         stride: u32,
     ) -> Result<PrevFrame, Box<dyn std::error::Error>> {
-        use std::os::fd::{BorrowedFd, IntoRawFd};
+        use std::os::fd::{AsRawFd, IntoRawFd};
+        let raw_fd = fd.as_raw_fd();
 
         let need = dmabuf_frame_bytes(width, height, stride)?;
         if !stride.is_multiple_of(4) {
@@ -1261,7 +1262,7 @@ impl GpuFrameProcessor {
             return Err(format!("dma-buf import: stride {stride} is not a multiple of 4").into());
         }
 
-        let fd_size = libc::lseek(fd, 0, libc::SEEK_END);
+        let fd_size = libc::lseek(raw_fd, 0, libc::SEEK_END);
         if fd_size < 0 {
             return Err(format!(
                 "dma-buf import: cannot size fd: {}",
@@ -1270,7 +1271,7 @@ impl GpuFrameProcessor {
             .into());
         }
         // Leave the offset where a dma-buf mmap/read expects it.
-        libc::lseek(fd, 0, libc::SEEK_SET);
+        libc::lseek(raw_fd, 0, libc::SEEK_SET);
         if need > fd_size as u64 {
             return Err(
                 format!("dma-buf import: frame needs {need} bytes, fd has {fd_size}").into(),
@@ -1301,7 +1302,7 @@ impl GpuFrameProcessor {
         let mut fd_props = vk::MemoryFdPropertiesKHR::default();
         efd.get_memory_fd_properties(
             vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
-            fd,
+            raw_fd,
             &mut fd_props,
         )
         .map_err(|e| format!("dma-buf import: vkGetMemoryFdProperties: {e:?} (not a dma-buf?)"))?;
@@ -1331,7 +1332,7 @@ impl GpuFrameProcessor {
         }
         let mut p = Pending {
             dev: &self.device,
-            fd: Some(BorrowedFd::borrow_raw(fd).try_clone_to_owned()?),
+            fd: Some(fd.try_clone_to_owned()?),
             buffer: vk::Buffer::null(),
             buf_mem: vk::DeviceMemory::null(),
             image: vk::Image::null(),
@@ -3095,7 +3096,7 @@ impl SharedStageGuards<'_> {
 /// the fd's size first: mapping past the end of a dma-buf is a SIGBUS, not an
 /// error.
 fn read_dmabuf_tight(
-    fd: std::os::unix::io::RawFd,
+    fd: std::os::fd::BorrowedFd<'_>,
     width: u32,
     height: u32,
     stride: u32,
@@ -3108,8 +3109,11 @@ fn read_dmabuf_tight(
     if row * u64::from(height) > u64::from(u32::MAX) {
         return Err(format!("dma-buf mmap: {width}x{height} is too large").into());
     }
-    // SAFETY: plain libc calls on a caller-owned fd; the mapping is read only
-    // within `need` bytes, which is checked against the fd size first.
+    // `fd` is borrowed for the whole call, so the number below names an fd that
+    // stays open; the helpers called with it are private to this module.
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&fd);
+    // SAFETY: plain libc calls on an fd the caller keeps open; the mapping is
+    // read only within `need` bytes, which is checked against the fd size first.
     unsafe {
         let fd_size = libc::lseek(fd, 0, libc::SEEK_END);
         libc::lseek(fd, 0, libc::SEEK_SET);

@@ -38,7 +38,7 @@
 //! loop is tokio's clock; a worker thread would read a different one under the
 //! paused browserless harness.
 
-use std::os::unix::io::AsRawFd;
+use std::os::fd::AsFd;
 
 use crate::capture::dmabuf::ReadbackFrame;
 use crate::capture::gpu_pipeline::{
@@ -483,8 +483,8 @@ impl FrameBackend for GpuBackend {
     ) -> Result<Analysed, AnalyseError> {
         self.held = None;
         self.processor.set_escalation_candidates(escalation);
-        let raw_fd = frame.dmabuf_fd.as_ref().map(|fd| fd.as_raw_fd());
-        let result = match raw_fd {
+        let borrowed_fd = frame.dmabuf_fd.as_ref().map(|fd| fd.as_fd());
+        let result = match borrowed_fd {
             _ if frame.content == crate::frame_damage::Content::Unchanged => self
                 .processor
                 .process_frame_unchanged(frame.width, frame.height),
@@ -629,7 +629,7 @@ impl FrameBackend for GpuBackend {
         } else {
             match frame.dmabuf_fd.as_ref() {
                 Some(fd) => match crate::capture::dmabuf::readback_dmabuf(
-                    fd.as_raw_fd(),
+                    fd.as_fd(),
                     frame.width,
                     frame.height,
                     frame.stride,

@@ -6,6 +6,7 @@
 
 use std::io;
 use std::ops::{Deref, Range};
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::io::RawFd;
 use std::sync::{Mutex, MutexGuard};
 
@@ -374,18 +375,35 @@ fn readback_impl(
 /// Read pixels from a DMA-BUF file descriptor via mmap.
 ///
 /// Returns a [`ReadbackFrame`] (derefs to `[u8]`) of BGRA pixel data,
-/// exactly `stride * height` bytes. The caller is responsible for the fd's
-/// lifetime (this function does not close it), but note that a process-wide
+/// exactly `stride * height` bytes. The fd is borrowed, not consumed: its
+/// owner closes it, but note that a process-wide
 /// cache keeps the mapping, and with it the dma-buf, alive until a different
 /// buffer is read or [`release_cached_mapping`] is called. Every read is bracketed by
 /// `DMA_BUF_IOCTL_SYNC` (START|READ .. END|READ).
+///
+/// An integer is not a file descriptor: passing a raw number does not compile,
+/// so a safe caller cannot hand in an fd it does not hold open.
+///
+/// ```compile_fail
+/// let _ = ghostframe_lib::capture::dmabuf::readback_dmabuf(3, 1, 1, 4);
+/// ```
+///
+/// The same call with a descriptor the process really holds compiles (it
+/// fails at run time, stdin is not a dma-buf, so the twin is only compiled):
+///
+/// ```no_run
+/// use std::os::fd::AsFd;
+/// let _ = ghostframe_lib::capture::dmabuf::readback_dmabuf(std::io::stdin().as_fd(), 1, 1, 4);
+/// ```
 pub fn readback_dmabuf(
-    fd: RawFd,
+    fd: BorrowedFd<'_>,
     _width: u32,
     height: u32,
     stride: u32,
 ) -> io::Result<ReadbackFrame> {
-    readback_impl(fd, height, stride, None)
+    // The private helpers below take the number: they are reached only from
+    // here and `readback_dmabuf_rows`, which hold `fd` borrowed for the call.
+    readback_impl(fd.as_raw_fd(), height, stride, None)
 }
 
 /// Like [`readback_dmabuf`], but copies only `rows` (half-open pixel-row
@@ -409,13 +427,14 @@ pub fn readback_dmabuf(
 /// Failed readbacks and key changes invalidate automatically; rows the caller
 /// did not list are NOT refreshed, even if they changed.
 pub fn readback_dmabuf_rows(
-    fd: RawFd,
+    fd: BorrowedFd<'_>,
     _width: u32,
     height: u32,
     stride: u32,
     rows: &[Range<u32>],
 ) -> io::Result<ReadbackFrame> {
-    readback_impl(fd, height, stride, Some(rows))
+    // As in `readback_dmabuf`: `fd` stays borrowed for the whole call.
+    readback_impl(fd.as_raw_fd(), height, stride, Some(rows))
 }
 
 #[cfg(test)]
@@ -490,7 +509,7 @@ mod tests {
         }
         unsafe { libc::munmap(ptr, size) };
 
-        let pixels = readback_dmabuf(fd, width, height, stride).unwrap();
+        let pixels = readback_dmabuf(borrowed(fd), width, height, stride).unwrap();
         assert_eq!(pixels.len(), size);
         assert_eq!(pixels[0], 0); // B
         assert_eq!(pixels[2], 255); // R
@@ -520,6 +539,18 @@ mod tests {
         fn bytes_mut(&mut self) -> &mut [u8] {
             unsafe { std::slice::from_raw_parts_mut(self.map, self.size) }
         }
+        fn fd(&self) -> BorrowedFd<'_> {
+            // SAFETY: `self` owns `fd` and closes it only in `Drop` (or the
+            // reuse test below closes it on purpose and forgets `self`), so
+            // it is open for as long as this borrow of `self` lives.
+            unsafe { BorrowedFd::borrow_raw(self.fd) }
+        }
+    }
+
+    /// An fd this test made and has not closed, as a `BorrowedFd`.
+    fn borrowed<'a>(fd: RawFd) -> BorrowedFd<'a> {
+        // SAFETY: only called on fds the test itself holds open across the call.
+        unsafe { BorrowedFd::borrow_raw(fd) }
     }
 
     impl Drop for TestBuf {
@@ -649,9 +680,9 @@ mod tests {
             }
             let t0 = std::time::Instant::now();
             let p = if rows_mode {
-                readback_dmabuf_rows(buf.fd, w, h, stride, &ranges).unwrap()
+                readback_dmabuf_rows(buf.fd(), w, h, stride, &ranges).unwrap()
             } else {
-                readback_dmabuf(buf.fd, w, h, stride).unwrap()
+                readback_dmabuf(buf.fd(), w, h, stride).unwrap()
             };
             us.push(std::time::Instant::now().duration_since(t0).as_secs_f64() * 1e6);
             sink += p[(f * 4099) % p.len()] as usize;
@@ -707,7 +738,7 @@ mod tests {
         let _g = serial();
         each_buf(FRAME, |name, buf| {
             buf.fill(pattern(1));
-            let f = readback_dmabuf(buf.fd, W, H, STRIDE).unwrap();
+            let f = readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap();
             assert_eq!(f.len(), FRAME, "{name}");
             assert!(*f == buf.bytes()[..FRAME], "{name}: bytes differ");
         });
@@ -720,10 +751,10 @@ mod tests {
         let b = new_memfd(FRAME);
         a.fill(pattern(1));
         b.fill(pattern(2));
-        assert!(*readback_dmabuf(a.fd, W, H, STRIDE).unwrap() == a.bytes()[..FRAME]);
-        assert!(*readback_dmabuf(b.fd, W, H, STRIDE).unwrap() == b.bytes()[..FRAME]);
+        assert!(*readback_dmabuf(a.fd(), W, H, STRIDE).unwrap() == a.bytes()[..FRAME]);
+        assert!(*readback_dmabuf(b.fd(), W, H, STRIDE).unwrap() == b.bytes()[..FRAME]);
         // ...and back again.
-        assert!(*readback_dmabuf(a.fd, W, H, STRIDE).unwrap() == a.bytes()[..FRAME]);
+        assert!(*readback_dmabuf(a.fd(), W, H, STRIDE).unwrap() == a.bytes()[..FRAME]);
     }
 
     #[test]
@@ -734,11 +765,11 @@ mod tests {
         a.fill(pattern(1));
         b.fill(pattern(2));
         let fd = a.fd;
-        assert!(*readback_dmabuf(fd, W, H, STRIDE).unwrap() == a.bytes()[..FRAME]);
+        assert!(*readback_dmabuf(borrowed(fd), W, H, STRIDE).unwrap() == a.bytes()[..FRAME]);
         // dup2: the same fd number now names B's file.
         assert!(unsafe { libc::dup2(b.fd, fd) } == fd);
         assert!(
-            *readback_dmabuf(fd, W, H, STRIDE).unwrap() == b.bytes()[..FRAME],
+            *readback_dmabuf(borrowed(fd), W, H, STRIDE).unwrap() == b.bytes()[..FRAME],
             "fd number reused for a different buffer must not hit the cache"
         );
         // Close-and-reopen flavour: free the number, let a new memfd take it.
@@ -746,7 +777,7 @@ mod tests {
         let c = new_memfd(FRAME);
         c.fill(pattern(3));
         // Whatever number c got, reading it yields c.
-        assert!(*readback_dmabuf(c.fd, W, H, STRIDE).unwrap() == c.bytes()[..FRAME]);
+        assert!(*readback_dmabuf(c.fd(), W, H, STRIDE).unwrap() == c.bytes()[..FRAME]);
         // `a` still owns fd number `fd` in its Drop; it is already closed or
         // reused, so leak the double close by forgetting the wrapper.
         unsafe { libc::munmap(a.map as *mut libc::c_void, a.size) };
@@ -758,17 +789,17 @@ mod tests {
         let _g = serial();
         each_buf(FRAME, |name, buf| {
             buf.fill(pattern(5));
-            let full = readback_dmabuf(buf.fd, W, H, STRIDE).unwrap();
+            let full = readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap();
             assert_eq!(full.len(), FRAME, "{name}");
-            let half = readback_dmabuf(buf.fd, W / 2, H / 2, STRIDE / 2).unwrap();
+            let half = readback_dmabuf(buf.fd(), W / 2, H / 2, STRIDE / 2).unwrap();
             assert_eq!(half.len(), (STRIDE / 2 * (H / 2)) as usize, "{name}");
             assert!(*half == buf.bytes()[..half.len()], "{name}: half");
             // Same size, different shape: still a fresh key.
-            let tall = readback_dmabuf(buf.fd, W / 2, H * 2, STRIDE / 2).unwrap();
+            let tall = readback_dmabuf(buf.fd(), W / 2, H * 2, STRIDE / 2).unwrap();
             assert_eq!(tall.len(), FRAME, "{name}");
             assert!(*tall == buf.bytes()[..FRAME], "{name}: tall");
             drop((full, half, tall));
-            let again = readback_dmabuf(buf.fd, W, H, STRIDE).unwrap();
+            let again = readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap();
             assert!(*again == buf.bytes()[..FRAME], "{name}: again");
         });
     }
@@ -790,7 +821,7 @@ mod tests {
                 }
                 let o = (n * 200_000) % (FRAME - 4096);
                 buf.bytes_mut()[o..o + 4096].fill(n as u8);
-                let f = readback_dmabuf(buf.fd, W, H, STRIDE).unwrap();
+                let f = readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap();
                 assert!(*f == buf.bytes()[..FRAME], "{name}: stale at frame {n}");
             }
         });
@@ -801,13 +832,13 @@ mod tests {
         let _g = serial();
         let buf = new_memfd(FRAME);
         buf.fill(pattern(9));
-        let f1 = readback_dmabuf(buf.fd, W, H, STRIDE).unwrap();
+        let f1 = readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap();
         let p1 = f1.as_ptr();
         drop(f1);
-        let f2 = readback_dmabuf(buf.fd, W, H, STRIDE).unwrap();
+        let f2 = readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap();
         assert_eq!(f2.as_ptr(), p1, "dropped frame's allocation is reused");
         // A frame still held is never handed out again.
-        let f3 = readback_dmabuf(buf.fd, W, H, STRIDE).unwrap();
+        let f3 = readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap();
         assert_ne!(f3.as_ptr(), f2.as_ptr());
         assert!(*f2 == *f3);
     }
@@ -817,23 +848,23 @@ mod tests {
         let _g = serial();
         let buf = new_memfd(FRAME);
         buf.fill(pattern(1));
-        assert!(readback_dmabuf(buf.fd, 0, 0, 0).unwrap().is_empty());
-        assert!(readback_dmabuf(buf.fd, W, 0, STRIDE).unwrap().is_empty());
+        assert!(readback_dmabuf(buf.fd(), 0, 0, 0).unwrap().is_empty());
+        assert!(readback_dmabuf(buf.fd(), W, 0, STRIDE).unwrap().is_empty());
         // u32 product wraps to a small number; must be rejected, not read.
-        let e = readback_dmabuf(buf.fd, 0, 65_537, 65_536);
+        let e = readback_dmabuf(buf.fd(), 0, 65_537, 65_536);
         assert!(e.is_err(), "stride*height > file size must fail");
-        assert!(readback_dmabuf(buf.fd, 0, u32::MAX, u32::MAX).is_err());
+        assert!(readback_dmabuf(buf.fd(), 0, u32::MAX, u32::MAX).is_err());
         // mmap failure (a pipe cannot be mapped) errs without disturbing
         // later reads.
-        assert!(readback_dmabuf(buf.fd, W, H, STRIDE).is_ok());
+        assert!(readback_dmabuf(buf.fd(), W, H, STRIDE).is_ok());
         let mut fds = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        assert!(readback_dmabuf(fds[0], 0, 16, 16).is_err());
+        assert!(readback_dmabuf(borrowed(fds[0]), 0, 16, 16).is_err());
         unsafe {
             libc::close(fds[0]);
             libc::close(fds[1]);
         }
-        assert!(*readback_dmabuf(buf.fd, W, H, STRIDE).unwrap() == buf.bytes()[..FRAME]);
+        assert!(*readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap() == buf.bytes()[..FRAME]);
     }
 
     /// Mutate `rows` of the producer and also the unlisted `canary` rows.
@@ -868,7 +899,7 @@ mod tests {
         each_buf(FRAME, |name, mut buf| {
             invalidate();
             buf.fill(pattern(11));
-            let f0 = readback_dmabuf_rows(buf.fd, W, H, STRIDE, &[]).unwrap();
+            let f0 = readback_dmabuf_rows(buf.fd(), W, H, STRIDE, &[]).unwrap();
             assert!(*f0 == buf.bytes()[..FRAME], "{name}: first call is full");
             drop(f0);
             // (rows changed, unlisted neighbour row that must stay stale,
@@ -893,7 +924,7 @@ mod tests {
             for (n, (rows, canary, ranges)) in cases.iter().enumerate() {
                 let before = buf.bytes()[..FRAME].to_vec();
                 poke(&mut buf, rows, canary, 0x40 + n as u8);
-                let f = readback_dmabuf_rows(buf.fd, W, H, STRIDE, ranges).unwrap();
+                let f = readback_dmabuf_rows(buf.fd(), W, H, STRIDE, ranges).unwrap();
                 assert_rows_eq(
                     &f,
                     &buf.bytes()[..FRAME],
@@ -905,7 +936,7 @@ mod tests {
                 // The canary rows were not refreshed; list them now, as a
                 // caller whose dirty set included them would.
                 let ranges: Vec<Range<u32>> = canary.iter().map(|&r| r..r + 1).collect();
-                let f = readback_dmabuf_rows(buf.fd, W, H, STRIDE, &ranges).unwrap();
+                let f = readback_dmabuf_rows(buf.fd(), W, H, STRIDE, &ranges).unwrap();
                 assert!(*f == buf.bytes()[..FRAME], "{name} case {n}: catch-up");
             }
         });
@@ -923,54 +954,54 @@ mod tests {
 
         // Prime with a full frame, then show the shortcut IS taken (row stale).
         invalidate();
-        drop(readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap());
+        drop(readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap());
         poke(&mut a, &[], &canary, 1);
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f != a.bytes()[..FRAME], "precondition: shortcut taken");
         drop(f);
 
         // 1. invalidate(): the unlisted row now shows up.
         invalidate();
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f == a.bytes()[..FRAME], "after invalidate()");
         drop(f);
 
         // 2. different mapping key (other inode): full copy of B.
         poke(&mut a, &[], &canary, 2);
-        let f = readback_dmabuf_rows(b.fd, W, H, STRIDE, &[]).unwrap();
+        let f = readback_dmabuf_rows(b.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f == b.bytes()[..FRAME], "other inode");
         drop(f);
         // ...and switching back is also unproven for A.
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f == a.bytes()[..FRAME], "back to A");
         drop(f);
 
         // 3. different geometry on the same fd.
         poke(&mut a, &[], &canary, 3);
-        let f = readback_dmabuf_rows(a.fd, W / 2, H * 2, STRIDE / 2, &[]).unwrap();
+        let f = readback_dmabuf_rows(a.fd(), W / 2, H * 2, STRIDE / 2, &[]).unwrap();
         assert!(*f == a.bytes()[..FRAME], "other geometry");
         drop(f);
 
         // 4. the previous frame is still held: its buffer is not reusable.
-        let held = readback_dmabuf_rows(a.fd, W / 2, H * 2, STRIDE / 2, &[]).unwrap();
+        let held = readback_dmabuf_rows(a.fd(), W / 2, H * 2, STRIDE / 2, &[]).unwrap();
         poke(&mut a, &[], &canary, 4);
-        let f = readback_dmabuf_rows(a.fd, W / 2, H * 2, STRIDE / 2, &[]).unwrap();
+        let f = readback_dmabuf_rows(a.fd(), W / 2, H * 2, STRIDE / 2, &[]).unwrap();
         assert!(*f == a.bytes()[..FRAME], "held previous frame");
         assert!(*held != *f);
         drop((held, f));
 
         // 5. a failed readback in between (pipe: mmap fails).
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         drop(f);
         let mut p = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
-        assert!(readback_dmabuf_rows(p[0], 0, 16, 16, &[]).is_err());
+        assert!(readback_dmabuf_rows(borrowed(p[0]), 0, 16, 16, &[]).is_err());
         unsafe {
             libc::close(p[0]);
             libc::close(p[1]);
         }
         poke(&mut a, &[], &canary, 5);
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f == a.bytes()[..FRAME], "after failed readback");
     }
 
@@ -994,12 +1025,12 @@ mod tests {
         let fd = buf.fd;
         // Read on one thread, drop on another: Send, and the allocation goes
         // back to the one process-wide pool.
-        let f = std::thread::spawn(move || readback_dmabuf(fd, W, H, STRIDE).unwrap())
+        let f = std::thread::spawn(move || readback_dmabuf(borrowed(fd), W, H, STRIDE).unwrap())
             .join()
             .unwrap();
         let p = f.as_ptr();
         std::thread::spawn(move || drop(f)).join().unwrap();
-        let g = readback_dmabuf(fd, W, H, STRIDE).unwrap();
+        let g = readback_dmabuf(borrowed(fd), W, H, STRIDE).unwrap();
         assert_eq!(g.as_ptr(), p, "pool is not per thread");
         assert!(*g == buf.bytes()[..FRAME]);
         assert!(cached_key().is_some());
@@ -1010,12 +1041,12 @@ mod tests {
         let _g = serial();
         let buf = new_memfd(FRAME);
         buf.fill(pattern(22));
-        drop(readback_dmabuf(buf.fd, W, H, STRIDE).unwrap());
+        drop(readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap());
         assert!(cached_key().is_some());
         release_cached_mapping();
         assert!(cached_key().is_none());
         assert!(lock_state().pool.is_empty());
-        assert!(*readback_dmabuf(buf.fd, W, H, STRIDE).unwrap() == buf.bytes()[..FRAME]);
+        assert!(*readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap() == buf.bytes()[..FRAME]);
         assert!(cached_key().is_some());
     }
 
@@ -1026,7 +1057,7 @@ mod tests {
         let _g = serial();
         let buf = new_memfd(FRAME);
         buf.fill(pattern(23));
-        drop(readback_dmabuf(buf.fd, W, H, STRIDE).unwrap());
+        drop(readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap());
         let before = cached_key();
         assert!(before.is_some());
         let path = std::ffi::CString::new("/dev/zero").unwrap();
@@ -1035,7 +1066,7 @@ mod tests {
             eprintln!("/dev/zero unavailable: skipping");
             return;
         }
-        let f = readback_dmabuf(z, 0, 16, 4096).unwrap();
+        let f = readback_dmabuf(borrowed(z), 0, 16, 4096).unwrap();
         assert_eq!(f.len(), 16 * 4096);
         assert!(f.iter().all(|&b| b == 0));
         unsafe { libc::close(z) };
@@ -1062,10 +1093,10 @@ mod tests {
             // persist on it between its two calls.
             sc.spawn(move || {
                 invalidate();
-                drop(readback_dmabuf_rows(fd, W, H, STRIDE, &[]).unwrap());
+                drop(readback_dmabuf_rows(borrowed(fd), W, H, STRIDE, &[]).unwrap());
                 a_done.send(None).unwrap();
                 a_rx.recv().unwrap();
-                let f = readback_dmabuf_rows(fd, W, H, STRIDE, &[]).unwrap();
+                let f = readback_dmabuf_rows(borrowed(fd), W, H, STRIDE, &[]).unwrap();
                 a_done.send(Some(f.to_vec())).unwrap();
             });
             assert!(from_a.recv().unwrap().is_none());
@@ -1074,7 +1105,7 @@ mod tests {
                 poke(&mut a, &[r], &[], 0x50 + n as u8);
                 // Thread B.
                 sc.spawn(move || {
-                    drop(readback_dmabuf_rows(fd, W, H, STRIDE, &[r..r + 1]).unwrap());
+                    drop(readback_dmabuf_rows(borrowed(fd), W, H, STRIDE, &[r..r + 1]).unwrap());
                 })
                 .join()
                 .unwrap();
@@ -1097,31 +1128,39 @@ mod tests {
         a.fill(pattern(41));
         let canary = [200u32];
         invalidate();
-        drop(readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap());
+        drop(readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap());
         poke(&mut a, &[], &canary, 1);
         // Precondition: the shortcut is taken (the unlisted row stays stale).
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f != a.bytes()[..FRAME], "precondition: shortcut taken");
         drop(f);
 
-        // Bad fd: fstat fails with EBADF before any mapping work.
+        // A failed readback (a pipe is far smaller than the frame it is asked
+        // for: rejected on its size, before any mapping work). A closed or
+        // invalid fd cannot be expressed any more: `BorrowedFd` rules it out.
         poke(&mut a, &[], &canary, 2);
-        assert!(readback_dmabuf_rows(-1, W, H, STRIDE, &[]).is_err());
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        let mut pipe = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        assert!(readback_dmabuf_rows(borrowed(pipe[0]), W, H, STRIDE, &[]).is_err());
+        unsafe {
+            libc::close(pipe[0]);
+            libc::close(pipe[1]);
+        }
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f == a.bytes()[..FRAME], "after fstat failure");
         drop(f);
 
         // Absurd geometry, rejected by the st_size check.
         poke(&mut a, &[], &canary, 3);
-        assert!(readback_dmabuf_rows(a.fd, 0, u32::MAX, u32::MAX, &[]).is_err());
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        assert!(readback_dmabuf_rows(a.fd(), 0, u32::MAX, u32::MAX, &[]).is_err());
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f == a.bytes()[..FRAME], "after size rejection");
         drop(f);
 
         // st_size rejection (file smaller than stride * height).
         poke(&mut a, &[], &canary, 4);
-        assert!(readback_dmabuf_rows(a.fd, 0, 65_537, 65_536, &[]).is_err());
-        let f = readback_dmabuf_rows(a.fd, W, H, STRIDE, &[]).unwrap();
+        assert!(readback_dmabuf_rows(a.fd(), 0, 65_537, 65_536, &[]).is_err());
+        let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         assert!(*f == a.bytes()[..FRAME], "after st_size rejection");
     }
 }

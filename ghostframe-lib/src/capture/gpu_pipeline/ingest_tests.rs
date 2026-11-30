@@ -8,6 +8,7 @@
 
 use super::dmabuf_fixture::*;
 use super::*;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 /// Position-dependent pixel: a row shift, a column shift or a pad byte leaking
 /// in changes the output. Alpha is 255 (the pipeline forces it anyway).
@@ -92,7 +93,7 @@ fn check(w: u32, h: u32, stride: u32, pad: u8) -> IngestTier {
     let want = reference(&tight_px, w, h);
     let mut p = processor();
     let a = p
-        .process_frame(d.raw(), w, h, stride)
+        .process_frame(d.fd(), w, h, stride)
         .expect("process_frame failed");
     let got = collect(&p, &a);
     assert_same(&got, &want, &format!("{w}x{h} stride {stride}"));
@@ -159,15 +160,19 @@ fn dmabuf_real_ingest_rejects_bad_input_without_leaking_fds() {
     let mut p = processor();
     let good = udmabuf_frame(64, 64, 256, 0, pat);
     let short = udmabuf_frame(64, 32, 256, 0, pat); // half the bytes
+                                                    // SAFETY (both): `memfd_create` returned a fresh descriptor that nothing
+                                                    // else owns, so the `OwnedFd` is its only owner and closes it.
     let memfd = unsafe {
         let m = libc::memfd_create(c"m".as_ptr(), 0);
+        assert!(m >= 0, "memfd_create");
         libc::ftruncate(m, 64 * 256);
-        m
+        OwnedFd::from_raw_fd(m)
     };
     let small_memfd = unsafe {
         let m = libc::memfd_create(c"s".as_ptr(), 0);
+        assert!(m >= 0, "memfd_create");
         libc::ftruncate(m, 64 * 256 / 2);
-        m
+        OwnedFd::from_raw_fd(m)
     };
     let before = fds();
     // Tolerance: other tests in this binary create and drop dma-bufs on other
@@ -175,18 +180,19 @@ fn dmabuf_real_ingest_rejects_bad_input_without_leaking_fds() {
     let slack = 100;
     for _ in 0..200 {
         // zero dims, stride < width*4, fd too small, u32 wrap of stride*height
-        assert!(p.process_frame(good.raw(), 0, 64, 256).is_err());
-        assert!(p.process_frame(good.raw(), 64, 0, 256).is_err());
-        assert!(p.process_frame(good.raw(), 64, 64, 128).is_err());
-        assert!(p.process_frame(short.raw(), 64, 64, 256).is_err());
+        assert!(p.process_frame(good.fd(), 0, 64, 256).is_err());
+        assert!(p.process_frame(good.fd(), 64, 0, 256).is_err());
+        assert!(p.process_frame(good.fd(), 64, 64, 128).is_err());
+        assert!(p.process_frame(short.fd(), 64, 64, 256).is_err());
         // height 5: 4 * 0x4000_0000 wraps to 0 in u32, so a u32
         // implementation would compute a tiny frame and accept it.
-        assert!(p.process_frame(good.raw(), 64, 5, 0x4000_0000).is_err());
-        assert!(p.process_frame(good.raw(), 64, 4, 0x4000_0000).is_err());
+        assert!(p.process_frame(good.fd(), 64, 5, 0x4000_0000).is_err());
+        assert!(p.process_frame(good.fd(), 64, 4, 0x4000_0000).is_err());
         // memfd smaller than the frame claims: the CPU-mmap tier's own size
         // check is the only thing between this and a SIGBUS.
-        assert!(p.process_frame(small_memfd, 64, 64, 256).is_err());
-        assert!(p.process_frame(-1, 64, 64, 256).is_err());
+        assert!(p.process_frame(small_memfd.as_fd(), 64, 64, 256).is_err());
+        // (An invalid descriptor such as -1 used to be tried here: a
+        // `BorrowedFd` cannot hold one, so the type now rules the case out.)
     }
     assert!(
         fds() <= before + slack,
@@ -197,20 +203,17 @@ fn dmabuf_real_ingest_rejects_bad_input_without_leaking_fds() {
     // A memfd is not a dma-buf: the GPU import refuses it and the CPU-mmap
     // tier takes over, correctly.
     let a = p
-        .process_frame(memfd, 64, 64, 256)
+        .process_frame(memfd.as_fd(), 64, 64, 256)
         .expect("memfd via CPU-mmap tier");
     assert_eq!(a.dirty_tiles.len(), 4, "first frame is fully dirty");
     assert_eq!(p.last_ingest_tier(), Some(IngestTier::CpuMmap));
-    unsafe {
-        libc::close(memfd);
-        libc::close(small_memfd);
-    }
+    drop((memfd, small_memfd));
     // Accepted imports must not leak either.
     let mut p2 = processor();
-    p2.process_frame(good.raw(), 64, 64, 256).unwrap();
+    p2.process_frame(good.fd(), 64, 64, 256).unwrap();
     let before = fds();
     for _ in 0..400 {
-        p2.process_frame(good.raw(), 64, 64, 256).unwrap();
+        p2.process_frame(good.fd(), 64, 64, 256).unwrap();
     }
     assert!(
         fds() <= before + slack,
@@ -234,7 +237,7 @@ fn dmabuf_real_ingest_second_frame_after_resize_and_reuse() {
         let d = udmabuf_frame(w, h, stride, 0xA5, pat);
         let tight_px = tight(&frame_bytes(w, h, stride, 0xA5, pat), w, h, stride);
         let want = reference(&tight_px, w, h);
-        let a = p.process_frame(d.raw(), w, h, stride).unwrap();
+        let a = p.process_frame(d.fd(), w, h, stride).unwrap();
         assert_same(&collect(&p, &a), &want, &format!("{w}x{h}"));
         assert_eq!(p.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     }
@@ -273,7 +276,7 @@ fn dmabuf_real_ingest_drm_dumb_buffer_sources() {
                         d.size,
                         libc::PROT_READ,
                         libc::MAP_SHARED,
-                        d.raw(),
+                        d.fd.as_raw_fd(),
                         0,
                     );
                     assert_ne!(ptr, libc::MAP_FAILED);
@@ -284,7 +287,7 @@ fn dmabuf_real_ingest_drm_dumb_buffer_sources() {
             };
             let want = reference(&tight(&bytes, w, h, d.stride), w, h);
             let mut p = processor();
-            let a = p.process_frame(d.raw(), w, h, d.stride).unwrap();
+            let a = p.process_frame(d.fd(), w, h, d.stride).unwrap();
             assert_same(
                 &collect(&p, &a),
                 &want,
@@ -324,7 +327,7 @@ fn dmabuf_real_bench_ingest_cost() {
     unsafe {
         for _ in 0..200 {
             let t = Instant::now();
-            let cur = p.import_dmabuf(d.raw(), w, h, w * 4).unwrap();
+            let cur = p.import_dmabuf(d.fd(), w, h, w * 4).unwrap();
             imp.push(t.elapsed().as_secs_f64() * 1e3);
             let alloc = vk::CommandBufferAllocateInfo::default()
                 .command_pool(p.command_pool)
@@ -360,7 +363,7 @@ fn dmabuf_real_bench_ingest_cost() {
     let (mut full_b, mut full_c) = (vec![], vec![]);
     for _ in 0..100 {
         let t = Instant::now();
-        p.process_frame(d.raw(), w, h, w * 4).unwrap();
+        p.process_frame(d.fd(), w, h, w * 4).unwrap();
         full_b.push(t.elapsed().as_secs_f64() * 1e3);
         let t = Instant::now();
         p.process_frame_from_pixels(&tight_px, w, h, w * 4).unwrap();

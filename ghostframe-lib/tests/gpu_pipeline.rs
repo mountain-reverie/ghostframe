@@ -74,7 +74,7 @@ fn dmabuf_real_gpu_pipeline_dirty_detection() {
     // Frame 1: solid blue
     let d1 = create_solid_dmabuf(width, height, 255, 0, 0); // B=255, G=0, R=0
     let first = tracker
-        .diff(d1.raw(), width, height, stride)
+        .diff(d1.fd(), width, height, stride)
         .expect("diff on a real dma-buf failed");
     assert_eq!(tracker.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
 
@@ -88,7 +88,7 @@ fn dmabuf_real_gpu_pipeline_dirty_detection() {
     // Frame 2: identical solid blue — no dirty tiles expected
     let d2 = create_solid_dmabuf(width, height, 255, 0, 0);
     let second = tracker
-        .diff(d2.raw(), width, height, stride)
+        .diff(d2.fd(), width, height, stride)
         .expect("second diff on a real dma-buf failed");
 
     assert_eq!(
@@ -107,7 +107,7 @@ fn dmabuf_real_gpu_pipeline_dirty_detection() {
         change: BgraColor { b: 0, g: 0, r: 255 }, // red (B=0, G=0, R=255 in BGRA)
     });
     let third = tracker
-        .diff(d3.raw(), width, height, stride)
+        .diff(d3.fd(), width, height, stride)
         .expect("third diff on a real dma-buf failed");
 
     // Tile index 1 = col=1, row=0 → 0*4 + 1 = 1
@@ -147,7 +147,7 @@ fn dmabuf_real_gpu_pipeline_end_to_end() {
 
     // 2. process_frame → dirty tiles + NV12 data
     let analysis = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -179,7 +179,7 @@ fn dmabuf_real_gpu_pipeline_end_to_end() {
 
     // 4. Second frame: same content → no dirty tiles expected
     let analysis2 = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("second process_frame failed");
     assert!(
         analysis2.dirty_tiles.is_empty(),
@@ -202,7 +202,7 @@ fn dmabuf_real_gpu_pipeline_end_to_end() {
     });
 
     let analysis3 = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("third process_frame failed");
     assert!(
         !analysis3.dirty_tiles.is_empty(),
@@ -229,7 +229,7 @@ fn dmabuf_real_gpu_pipeline_nv12_conversion() {
     let d = create_solid_dmabuf(width, height, 255, 0, 0);
 
     let analysis = processor
-        .process_frame(d.raw(), width, height, stride)
+        .process_frame(d.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
 
@@ -265,7 +265,7 @@ fn dmabuf_real_gpu_pipeline_nv12_conversion() {
     // diff() wrapper should still work (returns only dirty tiles)
     let d2 = create_solid_dmabuf(width, height, 255, 0, 0); // same content
     let dirty = processor
-        .diff(d2.raw(), width, height, stride)
+        .diff(d2.fd(), width, height, stride)
         .expect("diff() wrapper failed on a real dma-buf");
 
     assert!(
@@ -292,7 +292,7 @@ fn dmabuf_real_tile_analysis_populated_on_subsequent_frame() {
     // (M3.2c), so it is already populated on the first frame.
     let d1 = create_solid_dmabuf(width, height, /*B=*/ 0, /*G=*/ 0, /*R=*/ 255);
     let first = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -308,7 +308,7 @@ fn dmabuf_real_tile_analysis_populated_on_subsequent_frame() {
     // Second frame: same opaque red. Now the analysis pipeline dispatches.
     let d2 = create_solid_dmabuf(width, height, 0, 0, 255);
     let second = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     assert!(

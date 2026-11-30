@@ -1003,14 +1003,19 @@ impl GpuFrameProcessor {
     /// [`outputs`](Self::outputs) until the next frame.
     ///
     /// On the first call (no previous frame), all tiles are returned as dirty.
-    /// The `fd` is **not** consumed; this function dups it internally.
+    /// The `fd` is borrowed for the call and dup'ed internally for the GPU
+    /// import; the process-wide mapping cache of the CPU path (see
+    /// [`readback_dmabuf`](crate::capture::dmabuf::readback_dmabuf)) is not used here.
     pub fn process_frame(
         &mut self,
-        fd: std::os::unix::io::RawFd,
+        fd: std::os::fd::BorrowedFd<'_>,
         width: u32,
         height: u32,
         stride: u32,
     ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
+        // SAFETY: `process_frame_inner` is `unsafe` for its Vulkan calls and
+        // its private helpers take the fd as a number; the only fd it is
+        // given is this borrowed one, open for the whole call.
         unsafe { self.process_frame_inner(fd, width, height, stride) }
     }
 
@@ -1076,10 +1081,10 @@ impl GpuFrameProcessor {
     /// This is a thin wrapper around [`process_frame`][Self::process_frame]
     /// that discards the NV12 output.
     ///
-    /// The `fd` is **not** consumed; this function dups it internally.
+    /// The `fd` is borrowed for the call and dup'ed internally.
     pub fn diff(
         &mut self,
-        fd: std::os::unix::io::RawFd,
+        fd: std::os::fd::BorrowedFd<'_>,
         width: u32,
         height: u32,
         stride: u32,

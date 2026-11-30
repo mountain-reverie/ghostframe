@@ -308,7 +308,7 @@ ci-local:
     @echo "=== unit tests ==="
     cargo test --workspace --lib
     cargo test --workspace --bins
-    cargo test -p ghostframe-lib --doc gpu_pipeline
+    cargo test -p ghostframe-lib --doc capture::
     cargo test -p ghostframe-server --test commands
     @echo "=== stats panel (host tests + headless Chrome) ==="
     just test-web-ui

@@ -30,7 +30,7 @@ fn dmabuf_real_identical_frames_produce_no_dirty_tiles() {
     // First call: establishes prev, returns all tiles dirty.
     let d1 = udmabuf_solid(width, height, pixel);
     let first = tracker
-        .diff(d1.raw(), width, height, stride)
+        .diff(d1.fd(), width, height, stride)
         .expect("diff on a real dma-buf failed");
     assert_eq!(tracker.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
 
@@ -40,7 +40,7 @@ fn dmabuf_real_identical_frames_produce_no_dirty_tiles() {
     // Second call with identical content: should have no dirty tiles
     let d2 = udmabuf_solid(width, height, pixel);
     let second = tracker
-        .diff(d2.raw(), width, height, stride)
+        .diff(d2.fd(), width, height, stride)
         .expect("second diff on a real dma-buf failed");
 
     assert_eq!(
@@ -62,7 +62,7 @@ fn dmabuf_real_changed_pixel_detected() {
     let black: [u8; 4] = [0, 0, 0, 255];
     let d1 = udmabuf_solid(width, height, black);
     let first = tracker
-        .diff(d1.raw(), width, height, stride)
+        .diff(d1.fd(), width, height, stride)
         .expect("diff on a real dma-buf failed");
     assert_eq!(tracker.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert_eq!(first.len(), 4, "first frame: all tiles dirty");
@@ -76,7 +76,7 @@ fn dmabuf_real_changed_pixel_detected() {
         }
     });
     let second = tracker
-        .diff(d2.raw(), width, height, stride)
+        .diff(d2.fd(), width, height, stride)
         .expect("second diff on a real dma-buf failed");
 
     // Only tile index 1 (col=1, row=0 → 0*2+1 = 1) should be dirty
@@ -101,7 +101,7 @@ fn dmabuf_real_process_frame_returns_nv12_data() {
 
     let d = udmabuf_solid(width, height, pixel);
     let analysis = processor
-        .process_frame(d.raw(), width, height, stride)
+        .process_frame(d.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
 
@@ -236,7 +236,7 @@ fn dmabuf_real_process_frame_returns_tile_analysis_for_solid_red() {
     // classification (solid/PalRLE).
     let d1 = udmabuf_solid(width, height, pixel);
     let first = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -259,7 +259,7 @@ fn dmabuf_real_process_frame_returns_tile_analysis_for_solid_red() {
     // Second frame: same content. Pipeline runs end-to-end.
     let d2 = udmabuf_solid(width, height, pixel);
     let analysis = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     assert!(
@@ -310,7 +310,7 @@ fn dmabuf_real_process_frame_tile_analysis_checkerboard() {
     // verify first-frame slice is populated.
     let d1 = make();
     let first = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -326,7 +326,7 @@ fn dmabuf_real_process_frame_tile_analysis_checkerboard() {
     // Second frame: same content. Now the analysis pipeline dispatches.
     let d2 = make();
     let analysis = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     let entry = &processor.outputs(&analysis).unwrap().tile_analysis_slice()[0];
@@ -402,7 +402,7 @@ fn dmabuf_real_process_frame_tile_analysis_overflow_at_17_colors() {
     // confirm slice is populated.
     let d1 = make();
     let first = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -418,7 +418,7 @@ fn dmabuf_real_process_frame_tile_analysis_overflow_at_17_colors() {
     // Second frame: same content. Now the analysis pipeline dispatches.
     let d2 = make();
     let analysis = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     let entry = &processor.outputs(&analysis).unwrap().tile_analysis_slice()[0];
@@ -468,7 +468,7 @@ fn dmabuf_real_process_frame_tile_analysis_frame_edge_denominator() {
     // confirm slice is populated.
     let d1 = make();
     let first = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -484,7 +484,7 @@ fn dmabuf_real_process_frame_tile_analysis_frame_edge_denominator() {
     // Second frame: same content. Now the analysis pipeline dispatches.
     let d2 = make();
     let analysis = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     let slice = processor.outputs(&analysis).unwrap().tile_analysis_slice();
@@ -519,7 +519,7 @@ fn dmabuf_real_process_frame_tile_analysis_xor_mask_handles_zero_bgra() {
     // confirm slice is populated.
     let d1 = udmabuf_solid(width, height, pixel);
     let first = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -535,7 +535,7 @@ fn dmabuf_real_process_frame_tile_analysis_xor_mask_handles_zero_bgra() {
     // Second frame: same content. Now the analysis pipeline dispatches.
     let d2 = udmabuf_solid(width, height, pixel);
     let analysis = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     let entry = &processor.outputs(&analysis).unwrap().tile_analysis_slice()[0];
@@ -596,7 +596,7 @@ fn dmabuf_real_process_frame_tile_analysis_multi_tile_independence() {
     // confirm slice is populated.
     let d1 = make();
     let first = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -612,7 +612,7 @@ fn dmabuf_real_process_frame_tile_analysis_multi_tile_independence() {
     // Second frame: same content. Now the analysis pipeline dispatches.
     let d2 = make();
     let analysis = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     let slice = processor.outputs(&analysis).unwrap().tile_analysis_slice();
@@ -679,7 +679,7 @@ fn dmabuf_real_tile_analysis_colors_are_canonical_sorted() {
     // but the slice must still be populated.
     let d1 = make(false);
     let first = processor
-        .process_frame(d1.raw(), width, height, stride)
+        .process_frame(d1.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -695,7 +695,7 @@ fn dmabuf_real_tile_analysis_colors_are_canonical_sorted() {
     // Second frame: real content — triggers tile_analysis dispatch.
     let d2 = make(true);
     let analysis = processor
-        .process_frame(d2.raw(), width, height, stride)
+        .process_frame(d2.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     let slice = processor.outputs(&analysis).unwrap().tile_analysis_slice();
@@ -749,7 +749,7 @@ fn dmabuf_real_process_frame_returns_palrle_compact_list_for_text_tiles() {
     // --- Build the seed frame (all zeros) ---
     let d_seed = udmabuf_solid(width, height, [0, 0, 0, 0]);
     let first = processor
-        .process_frame(d_seed.raw(), width, height, stride)
+        .process_frame(d_seed.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     // First frame: tile_analysis and compact_list are both populated
@@ -793,7 +793,7 @@ fn dmabuf_real_process_frame_returns_palrle_compact_list_for_text_tiles() {
     });
 
     let analysis = processor
-        .process_frame(d_real.raw(), width, height, stride)
+        .process_frame(d_real.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     // Sanity-check that tile_analysis ran.
@@ -856,7 +856,7 @@ fn dmabuf_real_process_frame_dedups_identical_palettes_within_frame() {
     // --- Seed frame: all zeros ---
     let d_seed = udmabuf_solid(width, height, [0, 0, 0, 0]);
     let first = proc
-        .process_frame(d_seed.raw(), width, height, stride)
+        .process_frame(d_seed.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(proc.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     // First frame: frame_palette_set is now populated.
@@ -881,7 +881,7 @@ fn dmabuf_real_process_frame_dedups_identical_palettes_within_frame() {
     });
 
     let analysis = proc
-        .process_frame(d_real.raw(), width, height, stride)
+        .process_frame(d_real.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     // 4 tiles, all feasible (count=2 each).
@@ -931,7 +931,7 @@ fn dmabuf_real_process_frame_folds_subset_palette() {
     // Seed frame: all zeros (to initialize prev_image).
     let d_seed = udmabuf_solid(width, height, [0, 0, 0, 0]);
     let first = proc
-        .process_frame(d_seed.raw(), width, height, stride)
+        .process_frame(d_seed.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(proc.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     // First frame: folded_into is now populated.
@@ -963,7 +963,7 @@ fn dmabuf_real_process_frame_folds_subset_palette() {
         }
     });
     let analysis = proc
-        .process_frame(d_real.raw(), width, height, stride)
+        .process_frame(d_real.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     // Both tiles must be PalRLE-feasible (count <= 16).
@@ -1040,7 +1040,7 @@ fn dmabuf_real_process_frame_emits_correct_indices_for_two_color_tile() {
     // Seed frame: all zeros (to initialize prev_image).
     let d_seed = udmabuf_solid(width, height, [0, 0, 0, 0]);
     let first = proc
-        .process_frame(d_seed.raw(), width, height, stride)
+        .process_frame(d_seed.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(proc.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     // First frame: index_buffer is now populated.
@@ -1058,7 +1058,7 @@ fn dmabuf_real_process_frame_emits_correct_indices_for_two_color_tile() {
         }
     });
     let analysis = proc
-        .process_frame(d_real.raw(), width, height, stride)
+        .process_frame(d_real.fd(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
     // The 32×32 tile has exactly 2 colors → palrle_compact_count == 1.
@@ -1142,7 +1142,7 @@ fn dmabuf_real_invalidate_baseline_drops_prev_image_and_sets_counter() {
     let pixel: [u8; 4] = [0, 0, 255, 255];
     let d = udmabuf_solid(width, height, pixel);
     processor
-        .diff(d.raw(), width, height, stride)
+        .diff(d.fd(), width, height, stride)
         .expect("diff on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
@@ -1173,7 +1173,7 @@ fn dmabuf_real_invalidate_baseline_cushion_keeps_all_dirty_and_prev_image_none()
     // Prime: first frame populates prev_image and reports all dirty.
     let d = udmabuf_solid(width, height, pixel);
     let dirty = processor
-        .diff(d.raw(), width, height, stride)
+        .diff(d.fd(), width, height, stride)
         .expect("diff on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert_eq!(dirty.len() as u32, tile_count, "first frame: all dirty");
@@ -1184,7 +1184,7 @@ fn dmabuf_real_invalidate_baseline_cushion_keeps_all_dirty_and_prev_image_none()
 
     // Sanity: second identical frame produces 0 dirty.
     let d = udmabuf_solid(width, height, pixel);
-    let dirty = processor.diff(d.raw(), width, height, stride).unwrap();
+    let dirty = processor.diff(d.fd(), width, height, stride).unwrap();
     assert_eq!(dirty.len(), 0, "identical content: SAD reports 0 dirty");
 
     // Engage the cushion.
@@ -1194,7 +1194,7 @@ fn dmabuf_real_invalidate_baseline_cushion_keeps_all_dirty_and_prev_image_none()
     // Cushion frames 1..=3: all dirty, prev_image stays None.
     for i in 1..=3 {
         let d = udmabuf_solid(width, height, pixel);
-        let dirty = processor.diff(d.raw(), width, height, stride).unwrap();
+        let dirty = processor.diff(d.fd(), width, height, stride).unwrap();
         assert_eq!(
             dirty.len() as u32,
             tile_count,
@@ -1210,7 +1210,7 @@ fn dmabuf_real_invalidate_baseline_cushion_keeps_all_dirty_and_prev_image_none()
     // Frame 4: counter is 0, prev_image is still None → first-frame-with-snapshot.
     // All dirty AND prev_image becomes Some.
     let d = udmabuf_solid(width, height, pixel);
-    let dirty = processor.diff(d.raw(), width, height, stride).unwrap();
+    let dirty = processor.diff(d.fd(), width, height, stride).unwrap();
     assert_eq!(
         dirty.len() as u32,
         tile_count,
@@ -1223,7 +1223,7 @@ fn dmabuf_real_invalidate_baseline_cushion_keeps_all_dirty_and_prev_image_none()
 
     // Frame 5: normal SAD against the just-committed snapshot.
     let d = udmabuf_solid(width, height, pixel);
-    let dirty = processor.diff(d.raw(), width, height, stride).unwrap();
+    let dirty = processor.diff(d.fd(), width, height, stride).unwrap();
     assert_eq!(
         dirty.len(),
         0,
@@ -1262,7 +1262,7 @@ fn dmabuf_real_cdf53_compact_filters_high_color_tiles_only() {
 
     let d = udmabuf_from_tight(&pixels, width, height, stride, 0);
     processor
-        .process_frame(d.raw(), width, height, stride)
+        .process_frame(d.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
 
@@ -1324,7 +1324,7 @@ fn dmabuf_real_cdf53_forward_gpu_matches_cpu_reference() {
     // Run GPU pipeline.
     let d = udmabuf_from_tight(&pixels, width, height, stride, 0);
     processor
-        .process_frame(d.raw(), width, height, stride)
+        .process_frame(d.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
 
