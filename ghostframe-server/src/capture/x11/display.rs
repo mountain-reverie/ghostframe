@@ -64,7 +64,6 @@ pub(crate) struct XrandrDisplay {
     /// What the last read-back found when the desktop had overridden the
     /// request, `None` while the request stuck. Shared with the worker; the
     /// tests observe it.
-    #[cfg_attr(not(test), allow(dead_code, reason = "read only by the tests"))]
     overridden: Arc<Mutex<Option<Overridden>>>,
     /// Read-backs that reached a verdict (tests prove the worker ran).
     #[cfg_attr(not(test), allow(dead_code, reason = "read only by the tests"))]
