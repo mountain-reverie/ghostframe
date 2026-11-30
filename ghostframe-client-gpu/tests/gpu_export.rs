@@ -951,3 +951,58 @@ fn blocking_publish_returns_a_finished_buffer() {
         "a blocking publish returned with the GPU still writing: {busy:?}"
     );
 }
+
+/// The ring a renderer builds follows the publish knobs its context was opened
+/// with: the knobs travel as a value now, so nothing but this wiring says
+/// `blocking` reaches the ring.
+#[test]
+fn the_renderer_builds_its_ring_from_the_contexts_publish_knobs() {
+    use ghostframe_client_gpu::config::PublishConfig;
+    use ghostframe_client_gpu::renderer::Renderer;
+    let ctx = WgpuContext::new().expect("wgpu context");
+    let renderer = Renderer::new(&ctx, 64, 64, 2, &[], false, false).expect("renderer");
+    if !renderer.publish_is_nonblocking() {
+        eprintln!("skipped: this device has no export fence, so every publish blocks");
+        return;
+    }
+    let blocking = WgpuContext::new_with(&PublishConfig {
+        blocking: true,
+        ..PublishConfig::default()
+    })
+    .expect("wgpu context");
+    let renderer = Renderer::new(&blocking, 64, 64, 2, &[], false, false).expect("renderer");
+    assert!(
+        !renderer.publish_is_nonblocking(),
+        "the context asked for blocking publishes and the ring still does not wait"
+    );
+}
+
+/// A renderer dumps nothing until it is told to, and then dumps where it was
+/// told: the dump settings are data handed to `set_dump`, not an environment
+/// the renderer reads for itself.
+#[test]
+fn a_renderer_dumps_only_after_set_dump() {
+    use ghostframe_client_gpu::config::DumpConfig;
+    use ghostframe_client_gpu::renderer::Renderer;
+    let dir = std::env::temp_dir().join(format!("gf-dump-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let prefix = dir.join("frame");
+    let first = dir.join("frame.0.ppm");
+    let ctx = WgpuContext::new().expect("wgpu context");
+    let mut renderer = Renderer::new(&ctx, 64, 64, 2, &[], false, false).expect("renderer");
+
+    renderer.flush(&ctx).expect("flush");
+    assert!(
+        !first.exists(),
+        "a new renderer dumped without being told to"
+    );
+
+    renderer.set_dump(DumpConfig {
+        frame_prefix: Some(prefix.to_string_lossy().into_owned()),
+        ..DumpConfig::default()
+    });
+    renderer.flush(&ctx).expect("flush");
+    let written = std::fs::read(&first).expect("the dump after set_dump");
+    assert!(written.starts_with(b"P6\n64 64\n255\n"), "not a 64x64 PPM");
+    let _ = std::fs::remove_dir_all(&dir);
+}

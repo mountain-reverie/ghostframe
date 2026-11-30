@@ -64,11 +64,12 @@ impl GpuOptions {
     }
 
     /// [`GpuOptions::for_embedded_library`] over the process environment.
+    /// The function the C API calls, so the property the pure one is tested
+    /// for is the one that ships.
     pub fn for_embedded_library_from_env() -> Self {
-        Self {
-            dump: DumpConfig::default(),
-            ..Self::from_env()
-        }
+        let get = |k: &str| std::env::var(k).ok();
+        Cdf53Decode::warn_if_unrecognised(get);
+        Self::for_embedded_library(get)
     }
 }
 
@@ -229,14 +230,19 @@ impl Cdf53Decode {
         })
     }
 
-    pub fn from_env() -> Self {
-        let get = |k: &str| std::env::var(k).ok();
+    /// Say so, in the log, when `get` holds a value this knows nothing about.
+    pub(crate) fn warn_if_unrecognised(get: impl Fn(&str) -> Option<String>) {
         if let Some(v) = Self::is_unrecognised(get) {
             tracing::warn!(
                 value = %v,
                 "GHOSTFRAME_CDF53_DECODE: unrecognised value, expected `cpu`, `gpu` or `auto`; using auto"
             );
         }
+    }
+
+    pub fn from_env() -> Self {
+        let get = |k: &str| std::env::var(k).ok();
+        Self::warn_if_unrecognised(get);
         Self::from_lookup(get)
     }
 }
