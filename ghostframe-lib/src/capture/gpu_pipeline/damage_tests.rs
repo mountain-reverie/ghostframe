@@ -34,10 +34,9 @@ struct Snap {
 fn step(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32, d: &FrameDamage) -> Snap {
     let a = unsafe { gpu.process_frame_inner_from_pixels_damaged(px, w, h, w * 4, d) }
         .expect("process_frame");
-    let uv = (a.nv12_uv_stride * h.div_ceil(2)) as usize;
-    let nv12 =
-        unsafe { std::slice::from_raw_parts(a.nv12_data, a.nv12_uv_offset as usize + uv).to_vec() };
-    let ta = a.tile_analysis_slice();
+    let view = gpu.outputs(&a).expect("the frame just processed");
+    let nv12 = view.nv12().expect("the frame's NV12 image").to_vec();
+    let ta = view.tile_analysis_slice();
     let analysis = a
         .dirty_tiles
         .iter()
@@ -691,10 +690,12 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
             let a = unsafe { unch.process_frame_inner_unchanged(w, h) }.expect("unchanged tick");
             let got = {
                 // Same readback as `step`, from the analysis just made.
-                let uv = (a.nv12_uv_stride * h.div_ceil(2)) as usize;
-                let nv12 = unsafe {
-                    std::slice::from_raw_parts(a.nv12_data, a.nv12_uv_offset as usize + uv).to_vec()
-                };
+                let nv12 = unch
+                    .outputs(&a)
+                    .unwrap()
+                    .nv12()
+                    .expect("the frame's NV12 image")
+                    .to_vec();
                 (a.dirty_tiles.clone(), nv12)
             };
             assert!(
@@ -785,9 +786,7 @@ fn an_unchanged_tick_in_the_reset_cushion_is_refused_and_keeps_the_baseline() {
     let f0 = noise_frame(w, h, 8);
     step(&mut gpu, &f0, w, h, &FrameDamage::Unknown);
     gpu.invalidate_baseline(2);
-    let e = unsafe { gpu.process_frame_inner_unchanged(w, h) }
-        .err()
-        .expect("refused");
+    let e = unsafe { gpu.process_frame_inner_unchanged(w, h) }.expect_err("refused");
     assert!(e.downcast_ref::<UnchangedRefused>().is_some(), "{e}");
     // Not a fault, and the upload image is still the screen.
     let got = step(&mut gpu, &f0, w, h, &tiles_damage(w, h, &[], &[]));

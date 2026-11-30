@@ -154,18 +154,15 @@ fn dmabuf_real_gpu_pipeline_end_to_end() {
         !analysis.dirty_tiles.is_empty(),
         "first frame: some tiles must be dirty"
     );
-    assert!(
-        !analysis.nv12_data.is_null(),
-        "NV12 data should not be null"
-    );
+    let nv12_view = processor
+        .outputs(&analysis)
+        .expect("the frame just processed")
+        .nv12()
+        .expect("NV12 data should be lendable");
 
     // 3. Fragment the NV12 bytes (MTU = 1200, max_fragment_payload = 1200 - 14
     //    header bytes) and read the first datagram's header back.
-    let nv12_len = (analysis.nv12_uv_offset as usize)
-        + analysis.nv12_uv_stride as usize * (analysis.nv12_height as usize).div_ceil(2);
-    // SAFETY: the pointer and strides are the GPU stage's, valid until the next
-    // `process_frame`.
-    let nv12 = unsafe { std::slice::from_raw_parts(analysis.nv12_data, nv12_len) }.to_vec();
+    let nv12 = nv12_view.to_vec();
     let max_payload = 1200usize.saturating_sub(14);
     let datagrams = fragment_frame(1, 0, true, &nv12, max_payload);
     assert!(
@@ -243,8 +240,12 @@ fn dmabuf_real_gpu_pipeline_nv12_conversion() {
         "first frame: all tiles should be dirty"
     );
 
-    // NV12 pointer must not be null
-    assert!(!analysis.nv12_data.is_null());
+    // The NV12 image must be lendable
+    let nv12 = processor
+        .outputs(&analysis)
+        .expect("the frame just processed")
+        .nv12()
+        .expect("NV12 data should be lendable");
     assert_eq!(analysis.nv12_width, width);
     assert_eq!(analysis.nv12_height, height);
     assert_eq!(analysis.nv12_y_stride, width);
@@ -252,8 +253,7 @@ fn dmabuf_real_gpu_pipeline_nv12_conversion() {
     assert_eq!(analysis.nv12_uv_offset, width * height);
 
     // Check Y plane average for solid blue
-    let y_slice =
-        unsafe { std::slice::from_raw_parts(analysis.nv12_data, (width * height) as usize) };
+    let y_slice = &nv12[..(width * height) as usize];
     let y_sum: u64 = y_slice.iter().map(|&b| b as u64).sum();
     let y_avg = y_sum / y_slice.len() as u64;
     // BT.601 pure blue Y ≈ 29; allow generous tolerance for GPU rounding
@@ -296,7 +296,11 @@ fn dmabuf_real_tile_analysis_populated_on_subsequent_frame() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated (tile_analysis runs without a prev_image)"
     );
     assert_eq!(first.tile_analysis_len, 1, "32x32 frame → 1 tile");
@@ -308,11 +312,15 @@ fn dmabuf_real_tile_analysis_populated_on_subsequent_frame() {
         .expect("second process_frame on a real dma-buf failed");
 
     assert!(
-        !second.tile_analysis.is_null(),
-        "second-frame analysis non-null"
+        !processor
+            .outputs(&second)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
+        "second-frame analysis non-empty"
     );
     assert_eq!(second.tile_analysis_len, 1, "32x32 frame → 1 tile");
-    let slice = second.tile_analysis_slice();
+    let slice = processor.outputs(&second).unwrap().tile_analysis_slice();
     assert_eq!(slice.len(), 1);
     assert_eq!(slice[0].count, 1, "solid tile → count=1");
     assert_eq!(slice[0].colors[0], 0xFFFF0000u32);

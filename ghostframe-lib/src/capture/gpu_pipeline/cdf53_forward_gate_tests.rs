@@ -104,9 +104,12 @@ fn a_full_noise_frame_matches_the_cpu_forward_on_every_listed_tile() {
             [s as u8, (s >> 8) as u8, (s >> 16) as u8, 255]
         })
         .collect();
-    gpu.process_frame_from_pixels(&px, w, h, w * 4)
+    let analysis = gpu
+        .process_frame_from_pixels(&px, w, h, w * 4)
         .expect("process_frame_from_pixels");
-    let count = unsafe { *gpu.cdf53_compact_count_ptr } as usize;
+    let out = gpu.outputs(&analysis).expect("the frame just processed");
+    let list = out.cdf53_compact_list();
+    let count = list.len();
     // Noise has far more than 16 colours per tile, so nearly every tile is
     // listed. The exact count is the classifier's business; the gate is
     // that every listed tile is exact, and that the list is not tiny.
@@ -115,8 +118,6 @@ fn a_full_noise_frame_matches_the_cpu_forward_on_every_listed_tile() {
         "compact list holds {count} of {} tiles",
         cols * rows
     );
-    let list = unsafe { std::slice::from_raw_parts(gpu.cdf53_compact_list_ptr, count) };
-    let n = cdf53::CDF53_TOTAL_COEFFS;
     let mut bad = 0usize;
     for (slot, &t) in list.iter().enumerate() {
         let (tx, ty) = (t % cols, t / cols);
@@ -125,8 +126,9 @@ fn a_full_noise_frame_matches_the_cpu_forward_on_every_listed_tile() {
             let src = (((ty * 32 + r) * w + tx * 32) * 4) as usize;
             tile[(r * 128) as usize..(r * 128 + 128) as usize].copy_from_slice(&px[src..src + 128]);
         }
-        let have =
-            unsafe { std::slice::from_raw_parts(gpu.cdf53_coefficients_ptr.add(slot * n), n) };
+        let have = out
+            .cdf53_coefficients_for(slot)
+            .expect("a listed slot has coefficients");
         let want = cdf53::forward(&tile);
         if have.iter().zip(&want).any(|(&g, &c)| g as i16 != c) {
             bad += 1;

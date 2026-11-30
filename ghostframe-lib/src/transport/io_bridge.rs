@@ -135,8 +135,6 @@ pub use transport_probe::{FecAdaptProbe, TransportProbe};
 
 #[path = "io_bridge/frame.rs"]
 mod frame;
-#[cfg(test)]
-use frame::palrle_index_slice;
 use frame::InFlight;
 #[cfg(test)]
 use frame::{
@@ -3294,6 +3292,9 @@ mod coverage_pin_tests;
 #[cfg(test)]
 #[path = "io_bridge/display_ceiling_tests.rs"]
 mod display_ceiling_tests;
+#[cfg(test)]
+#[path = "io_bridge/frame_outputs_tests.rs"]
+mod frame_outputs_tests;
 #[cfg(test)]
 #[path = "io_bridge/held_input_tests.rs"]
 mod held_input_tests;

@@ -467,8 +467,11 @@ impl GpuFrameProcessor {
         )?;
 
         // --- Analysis output buffer ---
+        // Every output buffer below is sized from `caps`, which `outputs` also
+        // bounds its slices by: the one place the two agree.
+        let caps = OutputCaps::for_max_tiles(max_tiles);
         let analysis_entry_bytes = std::mem::size_of::<TileAnalysis>() as vk::DeviceSize;
-        let analysis_buf_size = (max_tiles as vk::DeviceSize) * analysis_entry_bytes;
+        let analysis_buf_size = (caps.tile_analysis as vk::DeviceSize) * analysis_entry_bytes;
         let (analysis_buffer, analysis_memory, analysis_ptr) =
             alloc_host_readback_buffer_mapped::<TileAnalysis>(
                 &device,
@@ -480,7 +483,7 @@ impl GpuFrameProcessor {
 
         // --- PalRLE compact list buffer ---
         // One u32 per tile slot. HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER.
-        let palrle_compact_list_size = (max_tiles * 4) as vk::DeviceSize;
+        let palrle_compact_list_size = (caps.palrle_compact_list * 4) as vk::DeviceSize;
         let (palrle_compact_list_buffer, palrle_compact_list_memory, palrle_compact_list_ptr) =
             alloc_host_readback_buffer_mapped::<u32>(
                 &device,
@@ -504,7 +507,7 @@ impl GpuFrameProcessor {
 
         // --- Cdf53 compact list buffer (Stage 4a) ---
         // One u32 per tile slot. HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER.
-        let cdf53_compact_list_size = (max_tiles * 4) as vk::DeviceSize;
+        let cdf53_compact_list_size = (caps.cdf53_compact_list * 4) as vk::DeviceSize;
         let (cdf53_compact_list_buffer, cdf53_compact_list_memory, cdf53_compact_list_ptr) =
             alloc_host_readback_buffer_mapped::<u32>(
                 &device,
@@ -662,7 +665,7 @@ impl GpuFrameProcessor {
         // --- per_tile_frame_palette_id buffer ---
         // (max_tiles + 3) / 4 * 4 bytes (round up to u32 alignment).
         // HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST, STORAGE_BUFFER.
-        let per_tile_id_size = ((max_tiles.div_ceil(4) * 4) as vk::DeviceSize).max(4);
+        let per_tile_id_size = caps.per_tile_frame_palette_id as vk::DeviceSize;
         let (
             per_tile_frame_palette_id_buffer,
             per_tile_frame_palette_id_memory,
@@ -744,8 +747,7 @@ impl GpuFrameProcessor {
         // --- index_buffer (Stage 3 output) ---
         // max_tiles * 512 bytes: each tile has 128 u32 entries of packed 4-bit indices.
         // HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER, persistently mapped.
-        let index_buffer_size =
-            ((max_tiles as vk::DeviceSize) * PER_TILE_INDEX_BYTES).max(PER_TILE_INDEX_BYTES);
+        let index_buffer_size = caps.index_bytes as vk::DeviceSize;
         let (index_buffer, index_buffer_memory, index_buffer_ptr) =
             alloc_host_readback_buffer_mapped::<u8>(
                 &device,
@@ -762,8 +764,7 @@ impl GpuFrameProcessor {
         // casts to i16 via `v as i16` (truncates high 16 bits, which are
         // always sign-extension of a 16-bit wavelet coefficient).
         // Minimum size: 1 slot * 3 * 1024 * 4 = 12288 bytes.
-        let cdf53_coefficients_size =
-            ((max_tiles as vk::DeviceSize) * 3 * 1024 * 4).max(3 * 1024 * 4);
+        let cdf53_coefficients_size = (caps.cdf53_coefficients * 4) as vk::DeviceSize;
         let (cdf53_coefficients_buffer, cdf53_coefficients_memory, cdf53_coefficients_ptr_mut) =
             alloc_host_readback_buffer_mapped::<i32>(
                 &device,
@@ -793,9 +794,7 @@ impl GpuFrameProcessor {
         // HOST_VISIBLE | HOST_COHERENT, persistently mapped for post-fence readback.
         // CPU reads escalation forward output after fence via *const i32 ptr.
         let cdf53_escalation_coefficients_size =
-            (crate::capture::gpu_pipeline::MAX_ESCALATION_PER_FRAME as vk::DeviceSize)
-                * (crate::encoder::cdf53::CDF53_TOTAL_COEFFS as vk::DeviceSize)
-                * 4;
+            (caps.escalation_coefficients * 4) as vk::DeviceSize;
         let (
             cdf53_escalation_coefficients_buffer,
             cdf53_escalation_coefficients_memory,
@@ -837,6 +836,9 @@ impl GpuFrameProcessor {
         let frame_fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
 
         Ok(Self {
+            id: NEXT_PROCESSOR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            generation: 0,
+            caps,
             _entry: entry,
             instance,
             physical_device,
