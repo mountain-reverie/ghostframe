@@ -711,32 +711,16 @@ impl FeedbackStreamReader {
             return Next::NeedMore;
         };
         // Fixed-length messages: wait for all the bytes, decode, step past.
-        let (size, decoded) = match msg_type {
-            FEEDBACK_MSG_TYPE => (
-                FEEDBACK_SIZE,
-                ReceiverFeedback::decode(data).map(FeedbackMsg::Feedback),
-            ),
-            HELLO_MSG_TYPE => (HELLO_SIZE, HelloMsg::decode(data).map(FeedbackMsg::Hello)),
-            DECODE_ERROR_MSG_TYPE => (
-                DECODE_ERROR_SIZE,
-                DecodeErrorMsg::decode(data).map(FeedbackMsg::DecodeError),
-            ),
-            RESET_REQUEST_MSG_TYPE => (
-                RESET_REQUEST_SIZE,
-                Some(FeedbackMsg::ResetRequest(ResetRequest::decode(data))),
-            ),
-            DISPLAY_INFO_MSG_TYPE => (
-                DISPLAY_INFO_SIZE,
-                DisplayInfoMsg::decode(data).map(FeedbackMsg::DisplayInfo),
-            ),
-            DISPLAY_MODE_MSG_TYPE => (
-                DISPLAY_MODE_SIZE,
-                DisplayModeMsg::decode(data).map(FeedbackMsg::DisplayMode),
-            ),
-            STATS_SUBSCRIBE_MSG_TYPE => (
-                STATS_SUBSCRIBE_SIZE,
-                Some(FeedbackMsg::StatsSubscribe(StatsSubscribe::decode(data))),
-            ),
+        // The length is checked here, before any decoder runs, so a partial
+        // message costs nothing and no decoder sees a short buffer.
+        let size = match msg_type {
+            FEEDBACK_MSG_TYPE => FEEDBACK_SIZE,
+            HELLO_MSG_TYPE => HELLO_SIZE,
+            DECODE_ERROR_MSG_TYPE => DECODE_ERROR_SIZE,
+            RESET_REQUEST_MSG_TYPE => RESET_REQUEST_SIZE,
+            DISPLAY_INFO_MSG_TYPE => DISPLAY_INFO_SIZE,
+            DISPLAY_MODE_MSG_TYPE => DISPLAY_MODE_SIZE,
+            STATS_SUBSCRIBE_MSG_TYPE => STATS_SUBSCRIBE_SIZE,
             INPUT_MSG_TYPE => return self.next_input(),
             unknown => {
                 self.discard();
@@ -746,6 +730,15 @@ impl FeedbackStreamReader {
         if data.len() < size {
             return Next::NeedMore;
         }
+        let decoded = match msg_type {
+            FEEDBACK_MSG_TYPE => ReceiverFeedback::decode(data).map(FeedbackMsg::Feedback),
+            HELLO_MSG_TYPE => HelloMsg::decode(data).map(FeedbackMsg::Hello),
+            DECODE_ERROR_MSG_TYPE => DecodeErrorMsg::decode(data).map(FeedbackMsg::DecodeError),
+            RESET_REQUEST_MSG_TYPE => Some(FeedbackMsg::ResetRequest(ResetRequest::decode(data))),
+            DISPLAY_INFO_MSG_TYPE => DisplayInfoMsg::decode(data).map(FeedbackMsg::DisplayInfo),
+            DISPLAY_MODE_MSG_TYPE => DisplayModeMsg::decode(data).map(FeedbackMsg::DisplayMode),
+            _ => Some(FeedbackMsg::StatsSubscribe(StatsSubscribe::decode(data))),
+        };
         self.off += size;
         match decoded {
             Some(msg) => Next::Msg(msg),
