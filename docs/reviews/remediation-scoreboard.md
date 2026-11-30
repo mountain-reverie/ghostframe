@@ -310,7 +310,7 @@ plan, section 3.
 | UF-7 | Info | C | `refactor/client-gpu-options` (R1) | in-review: pr #376 |
 | UF-8 | Med | C/D | `chore/uf-unsafe-lints-*` 7a–7f, 8a–8d | open |
 | LD-1 | High | D | LD-C #17–#25 | open |
-| LD-2 | High | B/C/D | `ld/quic-errors`, `ld/gpu-error`, `ld/bridge-error` | 2b pr #355 |
+| LD-2 | High | B/C/D | `ld/quic-errors`, `ld/gpu-error`, `ld/bridge-error` | 2a pr #379, 2b pr #355 |
 | LD-3 | High | D | `ld/harness-snapshot`, `ld/harness-hooks`, `ld/harness-cfg-arms` | open |
 | LD-4 | Med | B | `ld/dead-code` | pr #352, #368 (io_bridge remainder) |
 | LD-5 | Med | D | `ld/tile-coord` (D11, R6) | open |
