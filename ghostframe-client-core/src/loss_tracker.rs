@@ -5,8 +5,8 @@
 
 use ghostframe_protocol::feedback::ReceiverFeedback;
 use ghostframe_protocol::feedback_stream::{
-    ResetReason, ResetRequest, HELLO_CAP_H264_ACKED_REF, HELLO_CAP_INDICES_RAW,
-    HELLO_CAP_SUPPORTS_H264, RESET_REQUEST_SIZE,
+    ClientCapabilities, DisplayInfoMsg, DisplayModeMsg, HelloMsg, ResetReason, ResetRequest,
+    DISPLAY_INFO_SIZE, DISPLAY_MODE_SIZE, RESET_REQUEST_SIZE,
 };
 
 /// Suspension threshold: how much longer a datagram may take to arrive
@@ -138,17 +138,16 @@ impl Default for LossTracker {
 /// bit0 = indices_raw, bit1 = h264, bit2 = sends the v2 H.264 feedback (reset
 /// requests; it does not gate H.264, bit1 does).
 pub fn encode_hello(indices_raw: bool, supports_h264: bool, h264_acked_ref: bool) -> Vec<u8> {
-    let mut caps = 0u8;
-    if indices_raw {
-        caps |= HELLO_CAP_INDICES_RAW;
+    let mut buf = Vec::with_capacity(HELLO_SIZE);
+    HelloMsg {
+        caps: ClientCapabilities {
+            indices_raw_enabled: indices_raw,
+            supports_h264,
+            h264_acked_ref,
+        },
     }
-    if supports_h264 {
-        caps |= HELLO_CAP_SUPPORTS_H264;
-    }
-    if h264_acked_ref {
-        caps |= HELLO_CAP_H264_ACKED_REF;
-    }
-    vec![HELLO_MSG_TYPE, caps]
+    .encode(&mut buf);
+    buf
 }
 
 /// Encode a reset request (feedback stream 0x09): the client asks the server
@@ -177,21 +176,21 @@ pub fn encode_display_info(
     mm_width: u16,
     mm_height: u16,
 ) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(11);
-    buf.push(DISPLAY_INFO_MSG_TYPE);
-    buf.extend_from_slice(&max_width.to_be_bytes());
-    buf.extend_from_slice(&max_height.to_be_bytes());
-    buf.extend_from_slice(&scale_milli.to_be_bytes());
-    buf.extend_from_slice(&mm_width.to_be_bytes());
-    buf.extend_from_slice(&mm_height.to_be_bytes());
+    let mut buf = Vec::with_capacity(DISPLAY_INFO_SIZE);
+    DisplayInfoMsg {
+        max_width,
+        max_height,
+        scale_milli,
+        mm_width,
+        mm_height,
+    }
+    .encode(&mut buf);
     buf
 }
 
 /// Encode a DisplayMode message: `[0x08][w:u16][h:u16]`, big-endian.
 pub fn encode_display_mode(width: u16, height: u16) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(5);
-    buf.push(DISPLAY_MODE_MSG_TYPE);
-    buf.extend_from_slice(&width.to_be_bytes());
-    buf.extend_from_slice(&height.to_be_bytes());
+    let mut buf = Vec::with_capacity(DISPLAY_MODE_SIZE);
+    DisplayModeMsg { width, height }.encode(&mut buf);
     buf
 }

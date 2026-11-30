@@ -9,20 +9,9 @@ pub struct TileKey {
     pub pass_idx: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum DecodeErrorCode {
-    PayloadTooShort = 1,
-    CountOutOfRange = 2,
-    ThinUncachedPalette = 3,
-    BundledTruncated = 4,
-    IndexOob = 5,
-    RleOvershoot = 6,
-    RleUndershoot = 7,
-    Cdf53BadPass = 8,
-    Cdf53Truncated = 9,
-    Cdf53RleLength = 10,
-}
+/// Why a client could not decode a tile. Defined once, in
+/// `ghostframe_protocol::feedback_stream`, with `TryFrom<u8>`.
+pub use ghostframe_protocol::feedback_stream::DecodeErrorCode;
 
 /// What a completed tile actually hands the GPU.
 ///

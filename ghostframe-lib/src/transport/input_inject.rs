@@ -1,68 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Browser → server input forwarding.
+//! Browser → server input forwarding: the server's side.
 //!
-//! New `INPUT_MSG_TYPE = 0x05` on the bidi feedback stream. Sub-kind byte
-//! after the message-type selects pointer-move / pointer-button / wheel /
-//! key-down / key-up. KeySyms (not scan codes) on the wire so layout
-//! mismatches between browser host and guest desktop don't silently
-//! corrupt characters.
+//! The wire message ([`InputMsg`], its sub-kinds, `decode`, `required_len`
+//! and `encode`) lives in `ghostframe_protocol::feedback_stream`, shared with
+//! the client (review 2026-11-25, WP-6). This module keeps what only a
+//! server does with it: the [`InputInjector`] seam, the wheel clamp in
+//! [`apply_input`], and the held-key bookkeeping.
 //!
 //! See `docs/superpowers/specs/2026-06-13-input-forwarding-design.md`.
 
-/// Top-level feedback message type for input events. Routed by the first
-/// byte in `IoBridge::dispatch_feedback_bytes`. Sub-kind byte at offset 1
-/// selects the specific event (see `decode_input_msg`).
-pub use ghostframe_protocol::feedback_stream::INPUT_MSG_TYPE;
-
-const SUB_POINTER_MOVE: u8 = 0x01;
-const SUB_POINTER_BUTTON: u8 = 0x02;
-const SUB_WHEEL: u8 = 0x03;
-const SUB_KEY_DOWN: u8 = 0x04;
-const SUB_KEY_UP: u8 = 0x05;
-
-/// Wire size in bytes of an INPUT message with this sub-kind byte, or `None`
-/// for a sub-kind this build does not know.
-///
-/// The feedback-stream dispatcher needs the size *before* it has a complete
-/// message (to decide between "wait for more bytes" and "drop the buffer"),
-/// so the sizes live here, next to the decoder that consumes them, rather
-/// than as a second hard-coded table in `IoBridge::dispatch_feedback_bytes`.
-/// `required_len_matches_decoder_consumed_length` pins the two together.
-pub(crate) fn required_len(sub_kind: u8) -> Option<usize> {
-    match sub_kind {
-        SUB_POINTER_MOVE | SUB_WHEEL | SUB_KEY_DOWN | SUB_KEY_UP => Some(6),
-        SUB_POINTER_BUTTON => Some(8),
-        _ => None,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputMsg {
-    PointerMove {
-        x: i16,
-        y: i16,
-    },
-    PointerButton {
-        x: i16,
-        y: i16,
-        button: u8,
-        down: bool,
-    },
-    /// Scroll, in **notches** (one detent of a wheel is 1). Positive `dy`
-    /// scrolls down and positive `dx` right. Never pixels: a backend turns
-    /// each notch into one wheel click. The decoder keeps whatever the wire
-    /// carried; [`apply_input`] clamps it to `MAX_WHEEL_NOTCHES_PER_EVENT`.
-    Wheel {
-        dx: i16,
-        dy: i16,
-    },
-    KeyDown {
-        keysym: u32,
-    },
-    KeyUp {
-        keysym: u32,
-    },
-}
+pub use ghostframe_protocol::feedback_stream::{InputMsg, INPUT_MSG_TYPE};
 
 /// Abstract handle the I/O layer uses to inject events into a windowing
 /// system. Production impl lives in `ghostframe-server` (X11 via
@@ -74,62 +21,6 @@ pub trait InputInjector: Send + Sync {
     fn key(&self, keysym: u32, down: bool);
 }
 
-/// Returns `Some((msg, consumed_bytes))` on success, `None` on:
-///   - empty input
-///   - byte[0] != INPUT_MSG_TYPE
-///   - unknown sub-kind (byte[1] not in {0x01..0x05})
-///   - short buffer (insufficient bytes for the sub-kind)
-///
-/// All multi-byte fields are big-endian, matching FEEDBACK/HELLO/DECODE_ERROR.
-pub fn decode_input_msg(data: &[u8]) -> Option<(InputMsg, usize)> {
-    if data.len() < 2 || data[0] != INPUT_MSG_TYPE {
-        return None;
-    }
-    match data[1] {
-        SUB_POINTER_MOVE => {
-            if data.len() < 6 {
-                return None;
-            }
-            let x = i16::from_be_bytes([data[2], data[3]]);
-            let y = i16::from_be_bytes([data[4], data[5]]);
-            Some((InputMsg::PointerMove { x, y }, 6))
-        }
-        SUB_POINTER_BUTTON => {
-            if data.len() < 8 {
-                return None;
-            }
-            let x = i16::from_be_bytes([data[2], data[3]]);
-            let y = i16::from_be_bytes([data[4], data[5]]);
-            let button = data[6];
-            let down = data[7] != 0;
-            Some((InputMsg::PointerButton { x, y, button, down }, 8))
-        }
-        SUB_WHEEL => {
-            if data.len() < 6 {
-                return None;
-            }
-            let dx = i16::from_be_bytes([data[2], data[3]]);
-            let dy = i16::from_be_bytes([data[4], data[5]]);
-            Some((InputMsg::Wheel { dx, dy }, 6))
-        }
-        SUB_KEY_DOWN => {
-            if data.len() < 6 {
-                return None;
-            }
-            let keysym = u32::from_be_bytes([data[2], data[3], data[4], data[5]]);
-            Some((InputMsg::KeyDown { keysym }, 6))
-        }
-        SUB_KEY_UP => {
-            if data.len() < 6 {
-                return None;
-            }
-            let keysym = u32::from_be_bytes([data[2], data[3], data[4], data[5]]);
-            Some((InputMsg::KeyUp { keysym }, 6))
-        }
-        _ => None,
-    }
-}
-
 /// Largest wheel magnitude, in notches, that one INPUT message may ask a
 /// backend for, per axis. A wire value is a client's claim: `i16::MIN` is
 /// 32768 clicks, and each click is a request pair on the operator's X server.
@@ -137,7 +28,7 @@ pub fn decode_input_msg(data: &[u8]) -> Option<(InputMsg, usize)> {
 pub(crate) const MAX_WHEEL_NOTCHES_PER_EVENT: i16 = 16;
 
 /// Routes an `InputMsg` to the matching `InputInjector` trait method.
-/// Kept separate from `decode_input_msg` so the parser and the
+/// Kept separate from `InputMsg::decode` so the parser and the
 /// dispatcher can be tested independently.
 ///
 /// A wheel event is clamped to `MAX_WHEEL_NOTCHES_PER_EVENT` per axis here,
@@ -277,124 +168,6 @@ fn other_case(keysym: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// For every sub-kind the dispatcher pre-sizes with `required_len`, a
-    /// buffer of exactly that length must decode and consume exactly that
-    /// many bytes; one byte fewer must not decode. An unknown sub-kind has
-    /// no length and does not decode.
-    #[test]
-    fn required_len_matches_decoder_consumed_length() {
-        let mut known = 0;
-        for sub_kind in 0u8..=255 {
-            match required_len(sub_kind) {
-                Some(n) => {
-                    known += 1;
-                    let mut buf = vec![0u8; n];
-                    buf[0] = INPUT_MSG_TYPE;
-                    buf[1] = sub_kind;
-                    let (_, consumed) = decode_input_msg(&buf)
-                        .unwrap_or_else(|| panic!("sub-kind {sub_kind:#04x} must decode"));
-                    assert_eq!(consumed, n, "sub-kind {sub_kind:#04x}");
-                    assert!(
-                        decode_input_msg(&buf[..n - 1]).is_none(),
-                        "sub-kind {sub_kind:#04x}: one byte short must not decode"
-                    );
-                }
-                None => {
-                    let buf = [INPUT_MSG_TYPE, sub_kind, 0, 0, 0, 0, 0, 0, 0, 0];
-                    assert!(
-                        decode_input_msg(&buf).is_none(),
-                        "sub-kind {sub_kind:#04x} has no length so must not decode"
-                    );
-                }
-            }
-        }
-        assert_eq!(known, 5, "the five INPUT sub-kinds");
-    }
-
-    #[test]
-    fn decode_pointer_move() {
-        let bytes = [0x05, 0x01, 0x01, 0x90, 0xff, 0xfe]; // x=400, y=-2
-        let (msg, consumed) = decode_input_msg(&bytes).unwrap();
-        assert_eq!(consumed, 6);
-        assert_eq!(msg, InputMsg::PointerMove { x: 400, y: -2 });
-    }
-
-    #[test]
-    fn decode_pointer_button() {
-        let bytes = [0x05, 0x02, 0x00, 0x05, 0x00, 0x0a, 0x01, 0x01];
-        let (msg, consumed) = decode_input_msg(&bytes).unwrap();
-        assert_eq!(consumed, 8);
-        assert_eq!(
-            msg,
-            InputMsg::PointerButton {
-                x: 5,
-                y: 10,
-                button: 1,
-                down: true
-            }
-        );
-    }
-
-    #[test]
-    fn decode_pointer_button_up() {
-        let bytes = [0x05, 0x02, 0x00, 0x05, 0x00, 0x0a, 0x03, 0x00];
-        let (msg, _) = decode_input_msg(&bytes).unwrap();
-        assert_eq!(
-            msg,
-            InputMsg::PointerButton {
-                x: 5,
-                y: 10,
-                button: 3,
-                down: false
-            }
-        );
-    }
-
-    #[test]
-    fn decode_wheel() {
-        let bytes = [0x05, 0x03, 0x00, 0x00, 0x00, 0x01];
-        let (msg, consumed) = decode_input_msg(&bytes).unwrap();
-        assert_eq!(consumed, 6);
-        assert_eq!(msg, InputMsg::Wheel { dx: 0, dy: 1 });
-    }
-
-    #[test]
-    fn decode_key_down() {
-        // 'a' = 0x61
-        let bytes = [0x05, 0x04, 0x00, 0x00, 0x00, 0x61];
-        let (msg, consumed) = decode_input_msg(&bytes).unwrap();
-        assert_eq!(consumed, 6);
-        assert_eq!(msg, InputMsg::KeyDown { keysym: 0x61 });
-    }
-
-    #[test]
-    fn decode_key_up() {
-        // XK_Return = 0xff0d
-        let bytes = [0x05, 0x05, 0x00, 0x00, 0xff, 0x0d];
-        let (msg, consumed) = decode_input_msg(&bytes).unwrap();
-        assert_eq!(consumed, 6);
-        assert_eq!(msg, InputMsg::KeyUp { keysym: 0xff0d });
-    }
-
-    #[test]
-    fn decode_rejects_wrong_msg_type() {
-        let bytes = [0x04, 0x01, 0, 0, 0, 0];
-        assert_eq!(decode_input_msg(&bytes), None);
-    }
-
-    #[test]
-    fn decode_rejects_unknown_subkind() {
-        let bytes = [0x05, 0xfe, 0, 0, 0, 0];
-        assert_eq!(decode_input_msg(&bytes), None);
-    }
-
-    #[test]
-    fn decode_rejects_short_buffer() {
-        assert_eq!(decode_input_msg(&[0x05, 0x01, 0, 0]), None);
-        assert_eq!(decode_input_msg(&[]), None);
-        assert_eq!(decode_input_msg(&[0x05]), None);
-    }
 
     /// Records every trait call as a typed event. Used to verify that
     /// `apply_input` routes each `InputMsg` variant to the right method

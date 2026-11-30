@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::tile::CodecState;
-use crate::transport::decode_error::{DecodeErrorMsg, ERR_INDEX_OOB, ERR_THIN_UNCACHED_PALETTE};
+use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
 use crate::transport::reliable_emitter::EmitKey;
 use tokio::net::UnixStream;
 
@@ -24,7 +24,7 @@ fn thin_uncached(x: u8, y: u8) -> DecodeErrorMsg {
         codec: 2,
         tile_x: x,
         tile_y: y,
-        error_code: ERR_THIN_UNCACHED_PALETTE,
+        error_code: DecodeErrorCode::ThinUncachedPalette as u8,
     }
 }
 
@@ -143,14 +143,14 @@ async fn an_out_of_grid_error_is_counted_whatever_its_code() {
         codec: 2,
         tile_x: 4,
         tile_y: 0,
-        error_code: ERR_INDEX_OOB,
+        error_code: DecodeErrorCode::IndexOob as u8,
     });
     assert_eq!(bridge.decode_errors_out_of_grid, 1);
     bridge.handle_decode_error(DecodeErrorMsg {
         codec: 2,
         tile_x: 3,
         tile_y: 3,
-        error_code: ERR_INDEX_OOB,
+        error_code: DecodeErrorCode::IndexOob as u8,
     });
     assert_eq!(bridge.decode_errors_out_of_grid, 1, "tile (3, 3) exists");
 }
@@ -260,7 +260,7 @@ fn index_oob(x: u8, y: u8) -> DecodeErrorMsg {
         codec: 2,
         tile_x: x,
         tile_y: y,
-        error_code: ERR_INDEX_OOB,
+        error_code: DecodeErrorCode::IndexOob as u8,
     }
 }
 

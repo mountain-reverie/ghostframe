@@ -48,6 +48,11 @@ pub enum ProtocolError {
 
     #[error("invalid length field: count would exceed the protocol maximum")]
     InvalidLength,
+
+    /// A byte that names an enum value this build does not define
+    /// (`field` says which enum).
+    #[error("undefined value {value} for {field}")]
+    UndefinedValue { field: &'static str, value: u8 },
 }
 
 // ---------------------------------------------------------------------------

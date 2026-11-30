@@ -42,20 +42,7 @@ fn codec_from_u8(v: u8) -> Option<ghostframe_protocol::protocol::Codec> {
 }
 
 fn decode_error_code_from_u8(v: u8) -> Option<ghostframe_client_core::DecodeErrorCode> {
-    use ghostframe_client_core::DecodeErrorCode::*;
-    Some(match v {
-        1 => PayloadTooShort,
-        2 => CountOutOfRange,
-        3 => ThinUncachedPalette,
-        4 => BundledTruncated,
-        5 => IndexOob,
-        6 => RleOvershoot,
-        7 => RleUndershoot,
-        8 => Cdf53BadPass,
-        9 => Cdf53Truncated,
-        10 => Cdf53RleLength,
-        _ => return None,
-    })
+    ghostframe_client_core::DecodeErrorCode::try_from(v).ok()
 }
 
 thread_local! {

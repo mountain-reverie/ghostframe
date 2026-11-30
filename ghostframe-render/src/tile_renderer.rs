@@ -215,19 +215,9 @@ pub struct GpuDecodeError {
 /// Map a shader error code to the wire enum. `None` for a code the shader
 /// does not define.
 fn decode_error_code(code: u32) -> Option<DecodeErrorCode> {
-    Some(match code {
-        1 => DecodeErrorCode::PayloadTooShort,
-        2 => DecodeErrorCode::CountOutOfRange,
-        3 => DecodeErrorCode::ThinUncachedPalette,
-        4 => DecodeErrorCode::BundledTruncated,
-        5 => DecodeErrorCode::IndexOob,
-        6 => DecodeErrorCode::RleOvershoot,
-        7 => DecodeErrorCode::RleUndershoot,
-        8 => DecodeErrorCode::Cdf53BadPass,
-        9 => DecodeErrorCode::Cdf53Truncated,
-        10 => DecodeErrorCode::Cdf53RleLength,
-        _ => return None,
-    })
+    u8::try_from(code)
+        .ok()
+        .and_then(|c| DecodeErrorCode::try_from(c).ok())
 }
 
 /// The GPU CDF 5/3 decoder and the host state that schedules it.
