@@ -134,8 +134,132 @@ const POOL_STORAGE_IMAGES: u32 = POOL_NEED.0 + POOL_IMAGE_HEADROOM;
 const POOL_STORAGE_BUFFERS: u32 = POOL_NEED.1;
 const POOL_MAX_SETS: u32 = POOL_NEED.2 + POOL_SET_HEADROOM;
 
+/// The Vulkan objects every later stage builds on.
+struct VkContext {
+    entry: ash::Entry,
+    instance: ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    queue_family_index: u32,
+    device: ash::Device,
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
+}
+
+/// Every shader module and compute pipeline, with the layouts they were built from.
+struct Pipelines {
+    shader_module: vk::ShaderModule,
+    nv12_shader_module: vk::ShaderModule,
+    analysis_shader_module: vk::ShaderModule,
+    descriptor_set_layout: vk::DescriptorSetLayout,
+    pipeline_layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
+    nv12_descriptor_set_layout: vk::DescriptorSetLayout,
+    nv12_pipeline_layout: vk::PipelineLayout,
+    nv12_pipeline: vk::Pipeline,
+    analysis_descriptor_set_layout: vk::DescriptorSetLayout,
+    analysis_pipeline_layout: vk::PipelineLayout,
+    analysis_pipeline: vk::Pipeline,
+    palrle_compact_shader_module: vk::ShaderModule,
+    palrle_compact_descriptor_set_layout: vk::DescriptorSetLayout,
+    palrle_compact_pipeline_layout: vk::PipelineLayout,
+    palrle_compact_pipeline: vk::Pipeline,
+    cdf53_compact_shader_module: vk::ShaderModule,
+    cdf53_compact_descriptor_set_layout: vk::DescriptorSetLayout,
+    cdf53_compact_pipeline_layout: vk::PipelineLayout,
+    cdf53_compact_pipeline: vk::Pipeline,
+    palrle_indirect_args_shader_module: vk::ShaderModule,
+    palrle_indirect_args_descriptor_set_layout: vk::DescriptorSetLayout,
+    palrle_indirect_args_pipeline_layout: vk::PipelineLayout,
+    palrle_indirect_args_pipeline: vk::Pipeline,
+    pal_rle_index_shader_module: vk::ShaderModule,
+    pal_rle_index_descriptor_set_layout: vk::DescriptorSetLayout,
+    pal_rle_index_pipeline_layout: vk::PipelineLayout,
+    pal_rle_index_pipeline: vk::Pipeline,
+    cdf53_forward_shader_module: vk::ShaderModule,
+    cdf53_forward_descriptor_set_layout: vk::DescriptorSetLayout,
+    cdf53_forward_pipeline_layout: vk::PipelineLayout,
+    cdf53_forward_pipeline: vk::Pipeline,
+    cdf53_indirect_args_shader_module: vk::ShaderModule,
+    cdf53_indirect_args_descriptor_set_layout: vk::DescriptorSetLayout,
+    cdf53_indirect_args_pipeline_layout: vk::PipelineLayout,
+    cdf53_indirect_args_pipeline: vk::Pipeline,
+    palette_fold_shader_module: vk::ShaderModule,
+    palette_fold_descriptor_set_layout: vk::DescriptorSetLayout,
+    palette_fold_pipeline_layout: vk::PipelineLayout,
+    palette_fold_pipeline: vk::Pipeline,
+    palette_subset_fold_init_shader_module: vk::ShaderModule,
+    palette_subset_fold_init_descriptor_set_layout: vk::DescriptorSetLayout,
+    palette_subset_fold_init_pipeline_layout: vk::PipelineLayout,
+    palette_subset_fold_init_pipeline: vk::Pipeline,
+    palette_subset_fold_shader_module: vk::ShaderModule,
+    palette_subset_fold_descriptor_set_layout: vk::DescriptorSetLayout,
+    palette_subset_fold_pipeline_layout: vk::PipelineLayout,
+    palette_subset_fold_pipeline: vk::Pipeline,
+}
+
+/// Every host-visible buffer, its memory and its mapping.
+struct Buffers {
+    sad_buffer: vk::Buffer,
+    sad_memory: vk::DeviceMemory,
+    sad_ptr: *mut u32,
+    caps: OutputCaps,
+    analysis_buffer: vk::Buffer,
+    analysis_memory: vk::DeviceMemory,
+    analysis_ptr: *mut TileAnalysis,
+    palrle_compact_list_buffer: vk::Buffer,
+    palrle_compact_list_memory: vk::DeviceMemory,
+    palrle_compact_list_ptr: *mut u32,
+    palrle_compact_count_buffer: vk::Buffer,
+    palrle_compact_count_memory: vk::DeviceMemory,
+    palrle_compact_count_ptr: *mut u32,
+    cdf53_compact_list_buffer: vk::Buffer,
+    cdf53_compact_list_memory: vk::DeviceMemory,
+    cdf53_compact_list_ptr: *mut u32,
+    cdf53_compact_count_buffer: vk::Buffer,
+    cdf53_compact_count_memory: vk::DeviceMemory,
+    cdf53_compact_count_ptr: *mut u32,
+    palrle_indirect_args_buffer: vk::Buffer,
+    palrle_indirect_args_memory: vk::DeviceMemory,
+    cdf53_dispatch_args_buffer: vk::Buffer,
+    cdf53_dispatch_args_memory: vk::DeviceMemory,
+    frame_palette_set_buffer: vk::Buffer,
+    frame_palette_set_memory: vk::DeviceMemory,
+    frame_palette_set_ptr: *mut FramePaletteEntryRaw,
+    frame_palette_count_buffer: vk::Buffer,
+    frame_palette_count_memory: vk::DeviceMemory,
+    frame_palette_count_ptr: *mut u32,
+    hash_table_buffer: vk::Buffer,
+    hash_table_memory: vk::DeviceMemory,
+    per_tile_frame_palette_id_buffer: vk::Buffer,
+    per_tile_frame_palette_id_memory: vk::DeviceMemory,
+    per_tile_frame_palette_id_ptr: *mut u8,
+    folded_into_buffer: vk::Buffer,
+    folded_into_memory: vk::DeviceMemory,
+    folded_into_ptr: *mut u32,
+    index_buffer: vk::Buffer,
+    index_buffer_memory: vk::DeviceMemory,
+    index_buffer_ptr: *mut u8,
+    cdf53_coefficients_buffer: vk::Buffer,
+    cdf53_coefficients_memory: vk::DeviceMemory,
+    cdf53_coefficients_ptr: *const i32,
+    cdf53_escalation_list_buffer: vk::Buffer,
+    cdf53_escalation_list_memory: vk::DeviceMemory,
+    cdf53_escalation_list_ptr: *mut u32,
+    cdf53_escalation_coefficients_buffer: vk::Buffer,
+    cdf53_escalation_coefficients_memory: vk::DeviceMemory,
+    cdf53_escalation_coefficients_ptr: *const i32,
+    fb_list_buffer: vk::Buffer,
+    fb_list_memory: vk::DeviceMemory,
+    fb_list_ptr: *mut u32,
+    fb_coeff_buffer: vk::Buffer,
+    fb_coeff_memory: vk::DeviceMemory,
+    fb_coeff_ptr: *mut i32,
+}
+
 impl GpuFrameProcessor {
-    pub(super) unsafe fn new_inner(max_tiles: u32) -> Result<Self, GpuError> {
+    /// Stage 1: the loader, the instance, the chosen device, its queue and
+    /// the command pool.
+    unsafe fn create_context() -> Result<VkContext, GpuError> {
         // --- Entry ---
         let entry = ash::Entry::load()?;
 
@@ -247,6 +371,19 @@ impl GpuFrameProcessor {
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
         let command_pool = device.create_command_pool(&pool_ci, None)?;
 
+        Ok(VkContext {
+            entry,
+            instance,
+            physical_device,
+            queue_family_index,
+            device,
+            queue,
+            command_pool,
+        })
+    }
+
+    /// Stage 2: every shader module and compute pipeline.
+    unsafe fn create_pipelines(device: ash::Device) -> Result<Pipelines, GpuError> {
         // --- SAD Shader module ---
         let sad_spv = include_bytes!("../shaders/tile_sad.spv");
         let sad_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(sad_spv.as_slice()))?;
@@ -438,6 +575,163 @@ impl GpuFrameProcessor {
             cdf53_forward_shader_module,
         )?;
 
+        // --- Cdf53 indirect-args shader module (Stage 4b) ---
+        let cdf53_indirect_args_spv = include_bytes!("../shaders/cdf53_indirect_args.spv");
+        let cdf53_indirect_args_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
+            cdf53_indirect_args_spv.as_slice(),
+        ))?;
+        let cdf53_indirect_args_shader_ci =
+            vk::ShaderModuleCreateInfo::default().code(&cdf53_indirect_args_spv_words);
+        let cdf53_indirect_args_shader_module =
+            device.create_shader_module(&cdf53_indirect_args_shader_ci, None)?;
+
+        // --- Cdf53 indirect-args compute pipeline (no push constants) ---
+        // Bindings:
+        //   0: STORAGE_BUFFER (cdf53_compact_count, read-only)
+        //   1: STORAGE_BUFFER (cdf53_dispatch_args output)
+        let (
+            cdf53_indirect_args_descriptor_set_layout,
+            cdf53_indirect_args_pipeline_layout,
+            cdf53_indirect_args_pipeline,
+        ) = pipeline_builder::build_compute_pipeline(
+            &device,
+            &CDF53_INDIRECT_ARGS_BINDINGS,
+            0,
+            cdf53_indirect_args_shader_module,
+        )?;
+
+        // --- palette_fold shader module ---
+        let palette_fold_spv = include_bytes!("../shaders/palette_fold.spv");
+        let palette_fold_spv_words =
+            ash::util::read_spv(&mut std::io::Cursor::new(palette_fold_spv.as_slice()))?;
+        let palette_fold_shader_ci =
+            vk::ShaderModuleCreateInfo::default().code(&palette_fold_spv_words);
+        let palette_fold_shader_module =
+            device.create_shader_module(&palette_fold_shader_ci, None)?;
+
+        // --- palette_fold compute pipeline (no push constants) ---
+        // Bindings:
+        //   0: STORAGE_BUFFER (tile analysis input, read-only)
+        //   1: STORAGE_BUFFER (compact list input, read-only)
+        //   2: STORAGE_BUFFER (frame_palette_set output)
+        //   3: STORAGE_BUFFER (frame_palette_count output)
+        //   4: STORAGE_BUFFER (hash_table, per-frame scratch)
+        //   5: STORAGE_BUFFER (per_tile_frame_palette_id output)
+        let (
+            palette_fold_descriptor_set_layout,
+            palette_fold_pipeline_layout,
+            palette_fold_pipeline,
+        ) = pipeline_builder::build_compute_pipeline(
+            &device,
+            &PALETTE_FOLD_BINDINGS,
+            0,
+            palette_fold_shader_module,
+        )?;
+
+        // --- palette_subset_fold_init shader module ---
+        let palette_subset_fold_init_spv =
+            include_bytes!("../shaders/palette_subset_fold_init.spv");
+        let palette_subset_fold_init_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
+            palette_subset_fold_init_spv.as_slice(),
+        ))?;
+        let palette_subset_fold_init_shader_ci =
+            vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_init_spv_words);
+        let palette_subset_fold_init_shader_module =
+            device.create_shader_module(&palette_subset_fold_init_shader_ci, None)?;
+
+        // --- palette_subset_fold_init compute pipeline (no push constants) ---
+        // Bindings:
+        //   0: STORAGE_BUFFER (FoldedInto)
+        let (
+            palette_subset_fold_init_descriptor_set_layout,
+            palette_subset_fold_init_pipeline_layout,
+            palette_subset_fold_init_pipeline,
+        ) = pipeline_builder::build_compute_pipeline(
+            &device,
+            &PALETTE_SUBSET_FOLD_INIT_BINDINGS,
+            0,
+            palette_subset_fold_init_shader_module,
+        )?;
+
+        // --- palette_subset_fold shader module ---
+        let palette_subset_fold_spv = include_bytes!("../shaders/palette_subset_fold.spv");
+        let palette_subset_fold_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
+            palette_subset_fold_spv.as_slice(),
+        ))?;
+        let palette_subset_fold_shader_ci =
+            vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_spv_words);
+        let palette_subset_fold_shader_module =
+            device.create_shader_module(&palette_subset_fold_shader_ci, None)?;
+
+        // --- palette_subset_fold compute pipeline (no push constants) ---
+        // Bindings:
+        //   0: STORAGE_BUFFER (FramePaletteSet, read-only)
+        //   1: STORAGE_BUFFER (FoldedInto, read-write)
+        let (
+            palette_subset_fold_descriptor_set_layout,
+            palette_subset_fold_pipeline_layout,
+            palette_subset_fold_pipeline,
+        ) = pipeline_builder::build_compute_pipeline(
+            &device,
+            &PALETTE_SUBSET_FOLD_BINDINGS,
+            0,
+            palette_subset_fold_shader_module,
+        )?;
+
+        Ok(Pipelines {
+            shader_module,
+            nv12_shader_module,
+            analysis_shader_module,
+            descriptor_set_layout,
+            pipeline_layout,
+            pipeline,
+            nv12_descriptor_set_layout,
+            nv12_pipeline_layout,
+            nv12_pipeline,
+            analysis_descriptor_set_layout,
+            analysis_pipeline_layout,
+            analysis_pipeline,
+            palrle_compact_shader_module,
+            palrle_compact_descriptor_set_layout,
+            palrle_compact_pipeline_layout,
+            palrle_compact_pipeline,
+            cdf53_compact_shader_module,
+            cdf53_compact_descriptor_set_layout,
+            cdf53_compact_pipeline_layout,
+            cdf53_compact_pipeline,
+            palrle_indirect_args_shader_module,
+            palrle_indirect_args_descriptor_set_layout,
+            palrle_indirect_args_pipeline_layout,
+            palrle_indirect_args_pipeline,
+            pal_rle_index_shader_module,
+            pal_rle_index_descriptor_set_layout,
+            pal_rle_index_pipeline_layout,
+            pal_rle_index_pipeline,
+            cdf53_forward_shader_module,
+            cdf53_forward_descriptor_set_layout,
+            cdf53_forward_pipeline_layout,
+            cdf53_forward_pipeline,
+            cdf53_indirect_args_shader_module,
+            cdf53_indirect_args_descriptor_set_layout,
+            cdf53_indirect_args_pipeline_layout,
+            cdf53_indirect_args_pipeline,
+            palette_fold_shader_module,
+            palette_fold_descriptor_set_layout,
+            palette_fold_pipeline_layout,
+            palette_fold_pipeline,
+            palette_subset_fold_init_shader_module,
+            palette_subset_fold_init_descriptor_set_layout,
+            palette_subset_fold_init_pipeline_layout,
+            palette_subset_fold_init_pipeline,
+            palette_subset_fold_shader_module,
+            palette_subset_fold_descriptor_set_layout,
+            palette_subset_fold_pipeline_layout,
+            palette_subset_fold_pipeline,
+        })
+    }
+
+    /// Stage 3: the descriptor pool, sized from the stage binding tables.
+    unsafe fn create_descriptor_pool(device: ash::Device) -> Result<vk::DescriptorPool, GpuError> {
         // --- Descriptor pool ---
         // Sized from the per-stage binding tables (STAGE_POOL_USES): the same
         // specs that build each stage's layout. See POOL_*_HEADROOM for the
@@ -458,6 +752,16 @@ impl GpuFrameProcessor {
             .pool_sizes(&pool_sizes);
         let descriptor_pool = device.create_descriptor_pool(&dp_ci, None)?;
 
+        Ok(descriptor_pool)
+    }
+
+    /// Stage 4: every host buffer, sized from `max_tiles`.
+    unsafe fn create_buffers(
+        device: ash::Device,
+        instance: ash::Instance,
+        physical_device: vk::PhysicalDevice,
+        max_tiles: u32,
+    ) -> Result<Buffers, GpuError> {
         // --- SAD output buffer ---
         let sad_buf_size = (max_tiles * 4) as vk::DeviceSize;
         let mem_props = instance.get_physical_device_memory_properties(physical_device);
@@ -575,59 +879,6 @@ impl GpuFrameProcessor {
         cdf53_init_ptr.add(2).write(1);
         device.unmap_memory(cdf53_dispatch_args_memory);
 
-        // --- Cdf53 indirect-args shader module (Stage 4b) ---
-        let cdf53_indirect_args_spv = include_bytes!("../shaders/cdf53_indirect_args.spv");
-        let cdf53_indirect_args_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
-            cdf53_indirect_args_spv.as_slice(),
-        ))?;
-        let cdf53_indirect_args_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&cdf53_indirect_args_spv_words);
-        let cdf53_indirect_args_shader_module =
-            device.create_shader_module(&cdf53_indirect_args_shader_ci, None)?;
-
-        // --- Cdf53 indirect-args compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (cdf53_compact_count, read-only)
-        //   1: STORAGE_BUFFER (cdf53_dispatch_args output)
-        let (
-            cdf53_indirect_args_descriptor_set_layout,
-            cdf53_indirect_args_pipeline_layout,
-            cdf53_indirect_args_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &CDF53_INDIRECT_ARGS_BINDINGS,
-            0,
-            cdf53_indirect_args_shader_module,
-        )?;
-
-        // --- palette_fold shader module ---
-        let palette_fold_spv = include_bytes!("../shaders/palette_fold.spv");
-        let palette_fold_spv_words =
-            ash::util::read_spv(&mut std::io::Cursor::new(palette_fold_spv.as_slice()))?;
-        let palette_fold_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&palette_fold_spv_words);
-        let palette_fold_shader_module =
-            device.create_shader_module(&palette_fold_shader_ci, None)?;
-
-        // --- palette_fold compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (tile analysis input, read-only)
-        //   1: STORAGE_BUFFER (compact list input, read-only)
-        //   2: STORAGE_BUFFER (frame_palette_set output)
-        //   3: STORAGE_BUFFER (frame_palette_count output)
-        //   4: STORAGE_BUFFER (hash_table, per-frame scratch)
-        //   5: STORAGE_BUFFER (per_tile_frame_palette_id output)
-        let (
-            palette_fold_descriptor_set_layout,
-            palette_fold_pipeline_layout,
-            palette_fold_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PALETTE_FOLD_BINDINGS,
-            0,
-            palette_fold_shader_module,
-        )?;
-
         // --- frame_palette_set buffer ---
         // FRAME_PALETTE_SET_BYTES (256 PaletteEntry slots × 80 bytes).
         // HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
@@ -680,56 +931,6 @@ impl GpuFrameProcessor {
             per_tile_id_size,
             vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
             "per_tile_frame_palette_id buffer",
-        )?;
-
-        // --- palette_subset_fold_init shader module ---
-        let palette_subset_fold_init_spv =
-            include_bytes!("../shaders/palette_subset_fold_init.spv");
-        let palette_subset_fold_init_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
-            palette_subset_fold_init_spv.as_slice(),
-        ))?;
-        let palette_subset_fold_init_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_init_spv_words);
-        let palette_subset_fold_init_shader_module =
-            device.create_shader_module(&palette_subset_fold_init_shader_ci, None)?;
-
-        // --- palette_subset_fold_init compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (FoldedInto)
-        let (
-            palette_subset_fold_init_descriptor_set_layout,
-            palette_subset_fold_init_pipeline_layout,
-            palette_subset_fold_init_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PALETTE_SUBSET_FOLD_INIT_BINDINGS,
-            0,
-            palette_subset_fold_init_shader_module,
-        )?;
-
-        // --- palette_subset_fold shader module ---
-        let palette_subset_fold_spv = include_bytes!("../shaders/palette_subset_fold.spv");
-        let palette_subset_fold_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
-            palette_subset_fold_spv.as_slice(),
-        ))?;
-        let palette_subset_fold_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_spv_words);
-        let palette_subset_fold_shader_module =
-            device.create_shader_module(&palette_subset_fold_shader_ci, None)?;
-
-        // --- palette_subset_fold compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (FramePaletteSet, read-only)
-        //   1: STORAGE_BUFFER (FoldedInto, read-write)
-        let (
-            palette_subset_fold_descriptor_set_layout,
-            palette_subset_fold_pipeline_layout,
-            palette_subset_fold_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PALETTE_SUBSET_FOLD_BINDINGS,
-            0,
-            palette_subset_fold_shader_module,
         )?;
 
         // --- folded_into buffer ---
@@ -829,6 +1030,184 @@ impl GpuFrameProcessor {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "cdf53 fallback coefficients buffer",
             )?;
+
+        Ok(Buffers {
+            sad_buffer,
+            sad_memory,
+            sad_ptr,
+            caps,
+            analysis_buffer,
+            analysis_memory,
+            analysis_ptr,
+            palrle_compact_list_buffer,
+            palrle_compact_list_memory,
+            palrle_compact_list_ptr,
+            palrle_compact_count_buffer,
+            palrle_compact_count_memory,
+            palrle_compact_count_ptr,
+            cdf53_compact_list_buffer,
+            cdf53_compact_list_memory,
+            cdf53_compact_list_ptr,
+            cdf53_compact_count_buffer,
+            cdf53_compact_count_memory,
+            cdf53_compact_count_ptr,
+            palrle_indirect_args_buffer,
+            palrle_indirect_args_memory,
+            cdf53_dispatch_args_buffer,
+            cdf53_dispatch_args_memory,
+            frame_palette_set_buffer,
+            frame_palette_set_memory,
+            frame_palette_set_ptr,
+            frame_palette_count_buffer,
+            frame_palette_count_memory,
+            frame_palette_count_ptr,
+            hash_table_buffer,
+            hash_table_memory,
+            per_tile_frame_palette_id_buffer,
+            per_tile_frame_palette_id_memory,
+            per_tile_frame_palette_id_ptr,
+            folded_into_buffer,
+            folded_into_memory,
+            folded_into_ptr,
+            index_buffer,
+            index_buffer_memory,
+            index_buffer_ptr,
+            cdf53_coefficients_buffer,
+            cdf53_coefficients_memory,
+            cdf53_coefficients_ptr,
+            cdf53_escalation_list_buffer,
+            cdf53_escalation_list_memory,
+            cdf53_escalation_list_ptr,
+            cdf53_escalation_coefficients_buffer,
+            cdf53_escalation_coefficients_memory,
+            cdf53_escalation_coefficients_ptr,
+            fb_list_buffer,
+            fb_list_memory,
+            fb_list_ptr,
+            fb_coeff_buffer,
+            fb_coeff_memory,
+            fb_coeff_ptr,
+        })
+    }
+
+    pub(super) unsafe fn new_inner(max_tiles: u32) -> Result<Self, GpuError> {
+        let VkContext {
+            entry,
+            instance,
+            physical_device,
+            queue_family_index,
+            device,
+            queue,
+            command_pool,
+        } = Self::create_context()?;
+        let Pipelines {
+            shader_module,
+            nv12_shader_module,
+            analysis_shader_module,
+            descriptor_set_layout,
+            pipeline_layout,
+            pipeline,
+            nv12_descriptor_set_layout,
+            nv12_pipeline_layout,
+            nv12_pipeline,
+            analysis_descriptor_set_layout,
+            analysis_pipeline_layout,
+            analysis_pipeline,
+            palrle_compact_shader_module,
+            palrle_compact_descriptor_set_layout,
+            palrle_compact_pipeline_layout,
+            palrle_compact_pipeline,
+            cdf53_compact_shader_module,
+            cdf53_compact_descriptor_set_layout,
+            cdf53_compact_pipeline_layout,
+            cdf53_compact_pipeline,
+            palrle_indirect_args_shader_module,
+            palrle_indirect_args_descriptor_set_layout,
+            palrle_indirect_args_pipeline_layout,
+            palrle_indirect_args_pipeline,
+            pal_rle_index_shader_module,
+            pal_rle_index_descriptor_set_layout,
+            pal_rle_index_pipeline_layout,
+            pal_rle_index_pipeline,
+            cdf53_forward_shader_module,
+            cdf53_forward_descriptor_set_layout,
+            cdf53_forward_pipeline_layout,
+            cdf53_forward_pipeline,
+            cdf53_indirect_args_shader_module,
+            cdf53_indirect_args_descriptor_set_layout,
+            cdf53_indirect_args_pipeline_layout,
+            cdf53_indirect_args_pipeline,
+            palette_fold_shader_module,
+            palette_fold_descriptor_set_layout,
+            palette_fold_pipeline_layout,
+            palette_fold_pipeline,
+            palette_subset_fold_init_shader_module,
+            palette_subset_fold_init_descriptor_set_layout,
+            palette_subset_fold_init_pipeline_layout,
+            palette_subset_fold_init_pipeline,
+            palette_subset_fold_shader_module,
+            palette_subset_fold_descriptor_set_layout,
+            palette_subset_fold_pipeline_layout,
+            palette_subset_fold_pipeline,
+        } = Self::create_pipelines(device.clone())?;
+        let descriptor_pool = Self::create_descriptor_pool(device.clone())?;
+        let Buffers {
+            sad_buffer,
+            sad_memory,
+            sad_ptr,
+            caps,
+            analysis_buffer,
+            analysis_memory,
+            analysis_ptr,
+            palrle_compact_list_buffer,
+            palrle_compact_list_memory,
+            palrle_compact_list_ptr,
+            palrle_compact_count_buffer,
+            palrle_compact_count_memory,
+            palrle_compact_count_ptr,
+            cdf53_compact_list_buffer,
+            cdf53_compact_list_memory,
+            cdf53_compact_list_ptr,
+            cdf53_compact_count_buffer,
+            cdf53_compact_count_memory,
+            cdf53_compact_count_ptr,
+            palrle_indirect_args_buffer,
+            palrle_indirect_args_memory,
+            cdf53_dispatch_args_buffer,
+            cdf53_dispatch_args_memory,
+            frame_palette_set_buffer,
+            frame_palette_set_memory,
+            frame_palette_set_ptr,
+            frame_palette_count_buffer,
+            frame_palette_count_memory,
+            frame_palette_count_ptr,
+            hash_table_buffer,
+            hash_table_memory,
+            per_tile_frame_palette_id_buffer,
+            per_tile_frame_palette_id_memory,
+            per_tile_frame_palette_id_ptr,
+            folded_into_buffer,
+            folded_into_memory,
+            folded_into_ptr,
+            index_buffer,
+            index_buffer_memory,
+            index_buffer_ptr,
+            cdf53_coefficients_buffer,
+            cdf53_coefficients_memory,
+            cdf53_coefficients_ptr,
+            cdf53_escalation_list_buffer,
+            cdf53_escalation_list_memory,
+            cdf53_escalation_list_ptr,
+            cdf53_escalation_coefficients_buffer,
+            cdf53_escalation_coefficients_memory,
+            cdf53_escalation_coefficients_ptr,
+            fb_list_buffer,
+            fb_list_memory,
+            fb_list_ptr,
+            fb_coeff_buffer,
+            fb_coeff_memory,
+            fb_coeff_ptr,
+        } = Self::create_buffers(device.clone(), instance.clone(), physical_device, max_tiles)?;
 
         // Persistent per-frame command buffer + fence (see begin_frame_cmd).
         let frame_cmd = device.allocate_command_buffers(
