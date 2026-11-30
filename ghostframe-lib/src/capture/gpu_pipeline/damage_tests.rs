@@ -756,7 +756,7 @@ fn an_unchanged_tick_without_a_consistent_upload_image_is_refused() {
     let refused = |gpu: &mut GpuFrameProcessor, w, h| {
         unsafe { gpu.process_frame_inner_unchanged(w, h) }
             .err()
-            .is_some_and(|e| e.downcast_ref::<UnchangedRefused>().is_some())
+            .is_some_and(|e| matches!(e, GpuError::UnchangedRefused(_)))
     };
     assert!(refused(&mut gpu, w, h));
     let mut r = Rng(5);
@@ -787,7 +787,7 @@ fn an_unchanged_tick_in_the_reset_cushion_is_refused_and_keeps_the_baseline() {
     step(&mut gpu, &f0, w, h, &FrameDamage::Unknown);
     gpu.invalidate_baseline(2);
     let e = unsafe { gpu.process_frame_inner_unchanged(w, h) }.expect_err("refused");
-    assert!(e.downcast_ref::<UnchangedRefused>().is_some(), "{e}");
+    assert!(matches!(e, GpuError::UnchangedRefused(_)), "{e}");
     // Not a fault, and the upload image is still the screen.
     let got = step(&mut gpu, &f0, w, h, &tiles_damage(w, h, &[], &[]));
     let (c, rws) = cols_rows(w, h);
