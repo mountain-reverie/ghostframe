@@ -81,14 +81,8 @@ fn tile_datagrams() -> Vec<Vec<u8>> {
         pass: 0,
         timestamp_us: 100,
     };
-    let mut v = fragment_tile(&inputs, &[1, 2, 3, 4], 512);
-    v.extend(fragment_frame_ref(
-        9,
-        200,
-        FrameRefInfo::IDR,
-        &[0u8; 3000],
-        1000,
-    ));
+    let mut v = fragment_tile(&inputs, &[1, 2, 3, 4], 512).unwrap();
+    v.extend(fragment_frame_ref(9, 200, FrameRefInfo::IDR, &[0u8; 3000], 1000).unwrap());
     v.push(build_frame_dimensions_datagram(1, 0, 1920, 1080));
     v
 }

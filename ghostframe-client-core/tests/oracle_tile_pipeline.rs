@@ -102,7 +102,8 @@ fn passes_for(frame_seq: u32, generation: u8, salt: u32) -> (Vec<Dg>, Vec<Vec<u8
                 },
                 p,
                 1200,
-            );
+            )
+            .unwrap();
             assert_eq!(
                 frags.len(),
                 1,

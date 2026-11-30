@@ -640,8 +640,6 @@ impl IoBridge {
         if au.meta.encode_us > 0 {
             self.h264.encode_us.record(u64::from(au.meta.encode_us));
         }
-        self.note_frame_cap(seq, len);
-        self.note_raised_sent(seq, len, now);
         let frags = self.send_h264_frame(
             H264Out {
                 payload: au.payload,
@@ -652,6 +650,15 @@ impl IoBridge {
             max_dg_size,
             described,
         );
+        if frags == 0 {
+            // `send_h264_frame` could not fragment it (counted there): the
+            // encoder's chain has the frame and the client never will.
+            self.h264_refs_unfragmentable(plan, &header, now);
+            return false;
+        }
+        // Only a frame that went out is held to its cap and counted as raised.
+        self.note_frame_cap(seq, len);
+        self.note_raised_sent(seq, len, now);
         let mut faulted = false;
         if let Some(st) = self.h264.refs.as_mut() {
             let before = st.mgr.pending_idr();
@@ -887,6 +894,26 @@ impl IoBridge {
         }
         st.mgr.session_reset();
         self.ensure_baseline_invalidated();
+    }
+
+    /// A frame that could not be fragmented ([`Self::send_h264_frame`] sent
+    /// nothing) is a frame the client will never get: dead on arrival, as the
+    /// manager treats a coded frame dropped locally. A P frame is then
+    /// re-rooted from the anchor, and an IDR is planned again (counted as a
+    /// re-issue, with its backoff). No session reset: the session is fine, and
+    /// a reset would turn every such P frame into an IDR bigger than the frame
+    /// that failed.
+    fn h264_refs_unfragmentable(
+        &mut self,
+        plan: &FramePlan,
+        header: &crate::encoder::h264::syntax::SliceHeader,
+        now: Instant,
+    ) {
+        let Some(st) = self.h264.refs.as_mut() else {
+            return;
+        };
+        st.mgr.frame_dropped(plan, header, now);
+        self.publish_refs_counters();
     }
 
     /// The client's frame ack (0x0A) on an acked-reference session.

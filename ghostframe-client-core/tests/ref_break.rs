@@ -28,7 +28,7 @@ fn send(c: &mut ClientCore, seq: u32, idr: bool, reference: u32, now_us: u64) ->
         FrameRefInfo::predicted(reference)
     };
     let mut delivered = false;
-    for dg in fragment_frame_ref(seq, 0, info, &[seq as u8; 600], 1200) {
+    for dg in fragment_frame_ref(seq, 0, info, &[seq as u8; 600], 1200).unwrap() {
         delivered |= c
             .handle_datagram(&ghostframe_client_core::frame_one(&dg), now_us)
             .iter()
@@ -42,7 +42,7 @@ fn resets(c: &mut ClientCore) -> Vec<(ResetReason, u32)> {
     let mut out = Vec::new();
     while let Some(o) = c.poll_transmit(0) {
         if let PollOutput::Stream(b) = o {
-            if let Some(r) = ResetRequest::decode(&b) {
+            if let Ok(r) = ResetRequest::decode(&b) {
                 out.push((r.reason, r.frame_seq));
             }
         }
