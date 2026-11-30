@@ -162,8 +162,10 @@ jobs:
       # `FrameAnalysis` compile-fail checks prove the borrow checker keeps a view
       # from outliving the frame it belongs to; each has a `no_run` twin that
       # compiles, so a typo cannot make the compile-fail pass for the wrong reason.
-      # Filtered to this module: the crate's other doc examples are not gated yet.
-      - run: cargo test -p ghostframe-lib --doc gpu_pipeline
+      # Filtered to `capture::` (the gpu_pipeline views and the dma-buf readback
+      # entry points, whose compile-fail checks say an integer is not an fd): the
+      # crate's other doc examples are not gated yet.
+      - run: cargo test -p ghostframe-lib --doc capture::
       # --lib skips binary crates entirely, so ghostframe-server's tests (the
       # display clamp, the capture resize logic) and codec_report's ran nowhere
       # in CI. No hardware needed.
