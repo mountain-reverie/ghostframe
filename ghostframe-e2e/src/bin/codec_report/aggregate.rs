@@ -30,7 +30,7 @@ pub(crate) struct SceneSummary {
     // Populated for downstream JSON readers; never read internally.
     #[allow(
         dead_code,
-        reason = "populated for downstream JSON readers; never read internally"
+        reason = "recorded per scene; no report section reads it yet"
     )]
     pub codec_wire_bytes: BTreeMap<String, u64>,
 

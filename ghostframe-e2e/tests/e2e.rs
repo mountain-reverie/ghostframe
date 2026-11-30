@@ -218,10 +218,6 @@ impl E2eSetup {
 /// Firefox equivalent of `E2eSetup`. Holds the same server-side state but
 /// drives the browser through geckodriver / fantoccini instead of CDP.
 struct E2eFirefoxSetup {
-    #[allow(
-        dead_code,
-        reason = "held for its Drop: the containers and the failure log dump live as long as this setup"
-    )]
     server: helpers::E2eServerSetup,
     browser: helpers::FirefoxSession,
 }
