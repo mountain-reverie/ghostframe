@@ -240,8 +240,8 @@ impl App {
         if len == 0 {
             return;
         }
-        // Every datagram is a rev 6 FEC frame (a pong is one too, and the
-        // core ignores its record): nothing is handled before the core.
+        // Every datagram is a rev 6 FEC frame: nothing is handled before the
+        // core.
         // Queue, don't process: the batch crosses into the core once per rAF
         // tick (or sooner under backlog) instead of once per datagram.
         self.batch

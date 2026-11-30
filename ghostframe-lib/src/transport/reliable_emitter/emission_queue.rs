@@ -26,7 +26,7 @@ pub enum WireClass {
     SchedulerRetry,
     /// H.264 frame fragments.
     H264,
-    /// Datagrams that are no tile pass: frame dimensions, pongs, eviction.
+    /// Datagrams that are no tile pass: frame dimensions, eviction.
     Control,
     /// A FEC REPAIR frame (a bundle with no records), billed whole.
     Repair,

@@ -309,7 +309,7 @@ impl Packer {
         std::mem::take(&mut self.closed)
     }
 
-    /// Frames one control record (pong, eviction) alone, bypassing the open
+    /// Frames one control record (eviction) alone, bypassing the open
     /// bundle: flushes first, then a lone PLAIN. The control record has no
     /// `RecordMeta`, so that bundle's `records` is empty.
     pub(crate) fn lone(

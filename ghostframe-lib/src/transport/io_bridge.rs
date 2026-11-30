@@ -43,8 +43,7 @@ use crate::transport::peer_auth::{
 };
 use crate::transport::protocol::{
     encode_tile_datagram, fragment_frame_ref, max_fragment_payload, max_frame_fragment_payload,
-    Codec, FrameRefInfo, TileFragmentInputs, MAX_TILE_PAYLOAD, PING_PAYLOAD, PONG_PAYLOAD,
-    TILE_DATAGRAM_FLAG,
+    Codec, FrameRefInfo, TileFragmentInputs, MAX_TILE_PAYLOAD, TILE_DATAGRAM_FLAG,
 };
 use crate::transport::quic::QuicServer;
 use crate::transport::reliable_emitter::emission_queue::WireClass;
@@ -83,7 +82,6 @@ mod block_tx;
 mod ack_dispatch;
 #[cfg(test)]
 pub(crate) mod test_ack;
-pub(crate) use ack_dispatch::handle_datagram_payload;
 
 #[path = "io_bridge/bwe_glue.rs"]
 mod bwe_glue;
@@ -3095,28 +3093,17 @@ impl IoBridge {
                 }
 
                 Event::DatagramReceived => {
-                    // First pass: drain all available datagrams from the session,
-                    // also responding to pings inline (since we already hold the
-                    // wt+conn borrows). Defer ACK/etc. dispatch to a second pass
-                    // because dispatch_ack_datagram takes `&mut self`.
+                    // First pass: drain all available datagrams from the
+                    // session. Dispatch is a second pass because
+                    // dispatch_inbound_datagram takes `&mut self`, which the
+                    // wt+conn borrows here forbid.
                     let mut to_dispatch: Vec<Vec<u8>> = Vec::new();
-                    // Pongs to frame.
-                    let mut pongs: Vec<Vec<u8>> = Vec::new();
                     if let Some(wt) = self.wt_sessions.get_mut(&handle) {
                         if let Some(conn) = self.server.connections.get_mut(&handle) {
                             while let Some(payload) = wt.recv_datagram(conn) {
-                                if let Some(response) = handle_datagram_payload(&payload) {
-                                    // Framed after the borrows end, as a
-                                    // lone PLAIN bundle.
-                                    pongs.push(response.to_vec());
-                                } else {
-                                    to_dispatch.push(payload);
-                                }
+                                to_dispatch.push(payload);
                             }
                         }
-                    }
-                    for pong in pongs {
-                        self.send_pong_framed(handle, &pong);
                     }
                     for dg in to_dispatch {
                         self.dispatch_inbound_datagram(handle, &dg);
@@ -3263,6 +3250,9 @@ mod block_tx_tests;
 #[cfg(test)]
 #[path = "io_bridge/bundle_tx_tests.rs"]
 mod bundle_tx_tests;
+#[cfg(test)]
+#[path = "io_bridge/ping_removal_tests.rs"]
+mod ping_removal_tests;
 #[cfg(test)]
 #[path = "io_bridge/unfragmentable_tests.rs"]
 mod unfragmentable_tests;
