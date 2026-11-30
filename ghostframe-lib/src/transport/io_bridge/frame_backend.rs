@@ -820,7 +820,7 @@ mod backend_choice_tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::encoder::h264::backend::{AuMeta, BackendCaps};
+    use crate::encoder::h264::backend::AuMeta;
     use crate::encoder::h264::refs::{FramePlan, IdrCause, Intent};
 
     /// Records the calls a backend gets, in order.
@@ -831,14 +831,6 @@ mod backend_choice_tests {
     impl H264Backend for Recorder {
         fn name(&self) -> &'static str {
             "recorder"
-        }
-        fn caps(&self) -> BackendCaps {
-            BackendCaps {
-                explicit_refs: false,
-                max_lt: 2,
-                max_ref_frames: 3,
-                vbr: true,
-            }
         }
         fn open(&mut self, _cfg: &StreamConfig) -> Result<(), BackendError> {
             Ok(())

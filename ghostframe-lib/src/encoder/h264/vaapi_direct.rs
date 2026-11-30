@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 use super::backend::{
-    AuMeta, BackendCaps, BackendError, BackendFeedback, EncodedAu, H264Backend, Nv12View,
-    RateTarget, RcMode, StreamConfig,
+    AuMeta, BackendError, BackendFeedback, EncodedAu, H264Backend, Nv12View, RateTarget, RcMode,
+    StreamConfig,
 };
 use super::param_sets::{write_pps, write_sps, SeqConfig};
 use super::refs::{FramePlan, Plan, RefConfig, RefManager, RefTarget, ResidentRef};
@@ -1173,18 +1173,6 @@ impl VaapiDirect {
 impl H264Backend for VaapiDirect {
     fn name(&self) -> &'static str {
         "libva-direct"
-    }
-
-    fn caps(&self) -> BackendCaps {
-        BackendCaps {
-            explicit_refs: true,
-            max_lt: 2,
-            max_ref_frames: self
-                .session
-                .as_ref()
-                .map_or(4, |s| s.cfg.params.max_num_ref_frames as u8),
-            vbr: true,
-        }
     }
 
     fn open(&mut self, cfg: &StreamConfig) -> Result<(), BackendError> {

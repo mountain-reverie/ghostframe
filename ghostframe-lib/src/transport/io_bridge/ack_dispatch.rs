@@ -500,13 +500,6 @@ impl IoBridge {
             // content: the tile cache, or the H.264 probe cache.
             let cache_entry = first.and_then(|content| self.cached_queued_at_and_probe(&content));
             let server_emit_us = tx.emit_us;
-            let queued_since_epoch_us = cache_entry
-                .map(|(queued_at, _)| {
-                    queued_at
-                        .saturating_duration_since(self.bwe_epoch)
-                        .as_micros() as u64
-                })
-                .unwrap_or(server_emit_us);
             // A frame fragment is first-send, latency-critical traffic.
             // The most urgent tier among the records (plan decision 6): any
             // non-tile record, or a critical-pass tile, makes it Critical.
@@ -519,17 +512,13 @@ impl IoBridge {
             } else {
                 PassTier::Refinement
             };
-            let emit_lo16 = ((server_emit_us / 1000) & 0xFFFF) as u16;
-            let owd_ms_lo16 = arrival_lo16.wrapping_sub(emit_lo16);
             let probe = cache_entry.and_then(|(_, probe)| probe);
             self.bwe_samples_buffer.push(BweSample {
                 wire_seq: id,
                 tier,
                 server_emit_us,
                 depart_us: tx.depart_us.unwrap_or(server_emit_us),
-                queued_since_epoch_us,
                 client_arrival_ms_lo16: *arrival_lo16,
-                owd_ms_lo16,
                 size_bytes: tx.wire_bytes as u32,
                 probe,
                 received_at: now_for_samples,

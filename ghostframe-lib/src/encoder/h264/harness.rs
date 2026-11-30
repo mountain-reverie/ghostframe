@@ -33,8 +33,8 @@ pub use super::pcm_writer::{
 };
 
 use super::backend::{
-    AuMeta, BackendCaps, BackendError, BackendFeedback, EncodedAu, H264Backend, Nv12View,
-    RateTarget, StreamConfig,
+    AuMeta, BackendError, BackendFeedback, EncodedAu, H264Backend, Nv12View, RateTarget,
+    StreamConfig,
 };
 use super::pcm_rate::RateState;
 use super::pcm_writer::{access_unit, canvas_nv12, parameter_sets, pcm_params, FRAME_BYTES};
@@ -166,15 +166,6 @@ impl PcmBackend {
 impl H264Backend for PcmBackend {
     fn name(&self) -> &'static str {
         "pcm"
-    }
-
-    fn caps(&self) -> BackendCaps {
-        BackendCaps {
-            explicit_refs: true,
-            max_lt: 2,
-            max_ref_frames: self.params.max_num_ref_frames as u8,
-            vbr: true,
-        }
     }
 
     fn open(&mut self, cfg: &StreamConfig) -> Result<(), BackendError> {

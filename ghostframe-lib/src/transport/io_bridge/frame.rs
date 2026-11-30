@@ -3007,11 +3007,11 @@ impl IoBridge {
     /// Phase B: rayon-parallel per-tile encode of PalRle payloads.
     /// Returns a HashMap keyed by (tile_x, tile_y) for Phase C lookup.
     ///
-    /// Legacy entry point — equivalent to `phase_b_encode_payloads_with_caps`
-    /// with default (no-capabilities) client. Kept for callers that haven't
-    /// threaded capabilities through yet.
-    // Kept as a thin wrapper for tests that exercise the no-caps path; production calls phase_b_encode_payloads_with_caps directly.
-    #[allow(dead_code)]
+    /// Equivalent to `phase_b_encode_payloads_with_caps` with a default
+    /// (no-capabilities) client.
+    // A thin wrapper for the tests that exercise the no-caps path; production
+    // calls `phase_b_encode_payloads_with_caps` directly.
+    #[cfg(test)]
     pub(crate) fn phase_b_encode_payloads(
         preps: &[PalRleTileWorkPrep],
     ) -> std::collections::HashMap<(u32, u32), Vec<u8>> {

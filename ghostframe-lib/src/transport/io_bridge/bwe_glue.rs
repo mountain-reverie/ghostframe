@@ -210,11 +210,7 @@ pub(super) struct ActiveProbe {
 /// so clock skew is fine.
 ///
 /// `tier` and `received_at` are consumed at the drain site (`run()`) to
-/// accumulate `TierLatencyStats` (BWE Stage 2.0). `owd_ms_lo16` is still
-/// staged for the Phase 2 controller's delay-gradient input and not read
-/// anywhere yet; kept in the struct so the layout is stable across the
-/// Phase 1 → 2 handoff, hence the remaining `allow(dead_code)`.
-#[allow(dead_code)]
+/// accumulate `TierLatencyStats` (BWE Stage 2.0).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BweSample {
     /// The transmission's id (its ledger key, `wire_seq`): what goog_cc is
@@ -237,23 +233,9 @@ pub(super) struct BweSample {
     /// the transmission was never stamped (a test, or an acknowledgement that
     /// beat the poll).
     pub(super) depart_us: u64,
-    /// When the underlying `TileWork` became available to the scheduler
-    /// (`CacheEntry::queued_at`, ultimately `TileWork::queued_at`), in
-    /// microseconds since the bridge's BWE epoch — same clock and units as
-    /// `server_emit_us`, computed the same way. Unlike `server_emit_us`,
-    /// this does NOT change on retransmit: `queued_at` is copied through
-    /// unchanged by `ReliableTileEmitter::submit_one` regardless of how
-    /// many times a pass is resent, because the work became available
-    /// exactly once. Feeds `queued_at -> ACK` (BWE Stage 2.1), the
-    /// interval scheduler prioritisation actually shortens.
-    pub(super) queued_since_epoch_us: u64,
     /// Low 16 bits of the client's receive time in ms, echoed back via
     /// the ACK envelope's `arrival_time_ms_lo16`.
     pub(super) client_arrival_ms_lo16: u16,
-    /// Modular u16 subtraction of arrival - emit. *Delta-of-deltas* input
-    /// to delay-gradient estimation; the absolute value is meaningless
-    /// because of clock skew.
-    pub(super) owd_ms_lo16: u16,
     /// Wire size of this datagram in bytes, summed over its fragments.
     pub(super) size_bytes: u32,
     /// Probe cluster this pass was tagged with at emit time (BWE Stage
