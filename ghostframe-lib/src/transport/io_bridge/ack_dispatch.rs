@@ -496,9 +496,9 @@ impl IoBridge {
             // is a sample like any other (it is reported lost otherwise, and
             // a delivery that goes unreported against it skews the estimate).
             let first = tx.records.first().map(|&(_, content)| content);
-            // `queued_at` and the probe tag come from whichever cache holds the
-            // content: the tile cache, or the H.264 probe cache.
-            let cache_entry = first.and_then(|content| self.cached_queued_at_and_probe(&content));
+            // The probe tag comes from whichever cache holds the content: the
+            // tile cache, or the H.264 probe cache.
+            let probe = first.and_then(|content| self.probe_tag_of(&content));
             let server_emit_us = tx.emit_us;
             // A frame fragment is first-send, latency-critical traffic.
             // The most urgent tier among the records (plan decision 6): any
@@ -512,7 +512,6 @@ impl IoBridge {
             } else {
                 PassTier::Refinement
             };
-            let probe = cache_entry.and_then(|(_, probe)| probe);
             self.bwe_samples_buffer.push(BweSample {
                 wire_seq: id,
                 tier,

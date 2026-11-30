@@ -204,10 +204,11 @@ pub(super) struct ActiveProbe {
     pub(super) starved: bool,
 }
 
-/// One-way-delay sample observed at ACK time. Used as input to the
-/// per-tier latency histograms and the goog_cc estimator. All timestamps
-/// are u16 wall-clock-ms wrapped; the consumer looks at *relative* deltas,
-/// so clock skew is fine.
+/// One acknowledged transmission, observed at ACK time. Used as input to the
+/// per-tier latency histograms and the goog_cc estimator. The server-side
+/// times are `u64` microseconds on the emitter's clock; the client's arrival
+/// stamp is a wrapped `u16` in ms, and the consumer looks only at *relative*
+/// deltas of it, so clock skew is fine.
 ///
 /// `tier` and `received_at` are consumed at the drain site (`run()`) to
 /// accumulate `TierLatencyStats` (BWE Stage 2.0).
