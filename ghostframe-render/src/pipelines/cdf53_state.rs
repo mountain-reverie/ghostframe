@@ -284,7 +284,7 @@ impl Cdf53GridState {
     /// 4-bit number is unchanged.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the pass's independent inputs; a parameter struct would be a one-use wrapper"
+        reason = "mirrors the fields of `TileData::Cdf53`; the caller destructures the event"
     )]
     pub fn pass(
         &mut self,

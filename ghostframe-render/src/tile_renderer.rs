@@ -963,7 +963,7 @@ impl TileRenderer {
     /// into a `TileReady`-style upload.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the pass's independent inputs; a parameter struct would be a one-use wrapper"
+        reason = "mirrors the fields of `TileData::Cdf53`; the caller destructures the event"
     )]
     fn apply_cdf53_pass(
         &mut self,

@@ -56,9 +56,11 @@ publish = false
 
 # Shared lint policy. A crate opts in with `[lints] workspace = true`; Cargo
 # allows no other key in that table, so a per-crate exception is a crate-root
-# `#![allow(lint, reason = "...")]`, never a manifest edit. Every `warn` is a
-# failure in CI (`cargo clippy ... -D warnings`). Clippy lints reach only
-# clippy runs, rustdoc lints only `cargo doc`. See docs/reviews/2026-11-25-remediation/EC.md, EC-4.
+# `#![allow(lint, reason = "...")]`, never a manifest edit. Every rustc and
+# clippy `warn` fails CI (`cargo clippy ... -D warnings`). Clippy lints reach
+# only clippy runs; rustdoc lints only `cargo doc`, which no job runs yet
+# (EC-8), so the rustdoc entry is advisory until one does. See
+# docs/reviews/2026-11-25-remediation/EC.md, EC-4.
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }   # a group; the lints below override it
 unsafe_op_in_unsafe_fn = "deny"                         # a warning by default only in edition 2024
