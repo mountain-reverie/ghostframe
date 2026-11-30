@@ -150,7 +150,13 @@ impl Drop for ExportFence {
         if let Some(queue) = unsafe { self.queue.as_hal::<wgpu_hal::api::Vulkan>() } {
             queue.remove_signal_semaphore(self.semaphore);
         }
-        let _ = self.keepalive.poll(wgpu::PollType::wait_indefinitely());
+        // A lost device panics in `poll`, and a panic in a destructor aborts the
+        // process when it runs during unwinding: catch it (the loss is reported by
+        // whoever polls next), and destroy the semaphore either way.
+        let _ = ghostframe_render::device_poll::poll_catching(
+            &self.keepalive,
+            wgpu::PollType::wait_indefinitely(),
+        );
         // SAFETY: created in `new`, destroyed once, and `keepalive` holds the
         // device open.
         unsafe { self.device.destroy_semaphore(self.semaphore, None) };

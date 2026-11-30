@@ -16,6 +16,7 @@
 #![cfg_attr(not(test), warn(clippy::wildcard_enum_match_arm))]
 
 pub mod coalesce;
+pub mod device_poll;
 pub mod dirty;
 pub mod errors_readback;
 pub mod framebuffer;
@@ -45,6 +46,11 @@ pub enum GpuError {
     /// surface it instead of panicking.
     #[error("gpu device: {0}")]
     Device(String),
+
+    /// The device is gone: a poll panicked, as wgpu's does for a lost device
+    /// (see [`device_poll`]). Terminal for the session that sees it.
+    #[error("gpu device lost: {0}")]
+    DeviceLost(String),
 
     /// A frame size outside `1..=MAX_FRAME_DIMENSION` per axis. The value
     /// originates on the network, so it is refused before any texture or

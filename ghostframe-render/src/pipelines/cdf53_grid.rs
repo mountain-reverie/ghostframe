@@ -61,7 +61,11 @@
 //!   `record` per queue submit: the upload is a queue write, which runs ahead
 //!   of every command of the next submit, so a second frame recorded into the
 //!   same submit would overwrite the first's tables before either ran.
-//! - at most 65535 listed tiles and planes per frame (one dispatch dimension each).
+//! - at most 65535 listed tiles and at most 65535 planes per frame (one dispatch
+//!   dimension each). [`MAX_TILES_PER_FRAME`] is the tile count that keeps both
+//!   (a tile has at most 14 planes), and `Cdf53GridState` never lists more; a
+//!   `record_*` call that is nevertheless over the bound records nothing and says
+//!   so, rather than ask wgpu to validate a dispatch it rejects.
 
 use std::collections::HashSet;
 
@@ -80,6 +84,15 @@ const MIN_BUFFER: u64 = 4096;
 const HEADER_WORDS: usize = 16;
 /// Most workgroups one dispatch dimension takes.
 const MAX_WORKGROUPS: u32 = 65535;
+
+/// Most tiles a frame may list so that neither its tiles nor its planes (up to
+/// 14 a tile) exceed one dispatch dimension.
+pub const MAX_TILES_PER_FRAME: usize = MAX_WORKGROUPS as usize / 14;
+
+/// Whether `n` workgroups fit one dispatch dimension.
+fn fits_one_dispatch(n: u32) -> bool {
+    n <= MAX_WORKGROUPS
+}
 
 /// Reasons [`Cdf53Grid::resize`] can refuse a grid.
 #[derive(Debug)]
@@ -471,7 +484,13 @@ impl Cdf53Grid {
         if n == 0 || self.planes.is_none() {
             return;
         }
-        debug_assert!(n <= MAX_WORKGROUPS, "{n} planes in one frame");
+        if !fits_one_dispatch(n) {
+            tracing::error!(
+                planes = n,
+                "CDF 5/3 grid: more planes than one dispatch holds; not drawn"
+            );
+            return;
+        }
         let planes = self.planes.as_ref().expect("checked");
         let frame = &self.frame.buffer;
         let layout = self.planes_copy.get_bind_group_layout(0);
@@ -503,7 +522,13 @@ impl Cdf53Grid {
         if n == 0 || self.planes.is_none() {
             return;
         }
-        debug_assert!(n <= MAX_WORKGROUPS, "{n} tiles in one frame");
+        if !fits_one_dispatch(n) {
+            tracing::error!(
+                tiles = n,
+                "CDF 5/3 grid: more tiles than one dispatch holds; not drawn"
+            );
+            return;
+        }
         let planes = self.planes.as_ref().expect("checked");
         if self
             .reconstruct_bind
@@ -554,6 +579,16 @@ impl Cdf53Grid {
         debug_assert!(!self.recorded, "record() twice without begin_frame()");
         let work = self.tile_count() + self.plane_count();
         if work == 0 || self.planes.is_none() {
+            return false;
+        }
+        // Checked before anything is uploaded or dispatched: a refusal in one stage
+        // alone would leave the other running over tables that were never built.
+        if !fits_one_dispatch(self.tile_count()) || !fits_one_dispatch(self.plane_count()) {
+            tracing::error!(
+                tiles = self.tile_count(),
+                planes = self.plane_count(),
+                "CDF 5/3 grid: a frame past one dispatch dimension; not drawn"
+            );
             return false;
         }
         self.recorded = true;
@@ -766,6 +801,16 @@ fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_dispatch_dimension_holds_65535_and_no_more() {
+        assert!(fits_one_dispatch(0));
+        assert!(fits_one_dispatch(65535));
+        assert!(!fits_one_dispatch(65536));
+        // The frame bound keeps both lists inside it.
+        assert!(MAX_TILES_PER_FRAME as u32 <= MAX_WORKGROUPS);
+        assert!(MAX_TILES_PER_FRAME as u32 * 14 <= MAX_WORKGROUPS);
+    }
 
     /// The reconstruct shader writes the 1024 coefficients of a channel into
     /// 1024 work-area slots and reads all 1024 back, never clearing the area:

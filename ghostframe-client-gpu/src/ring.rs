@@ -324,11 +324,13 @@ impl ExportRing {
             return false;
         };
         let mut fb = Framebuffer::new(&ctx.device, width.min(32), height.min(32));
-        // A device that cannot be waited on cannot vouch for the kernel.
-        if fb
-            .fill(&ctx.device, &ctx.queue, [0x11, 0x22, 0x33, 0x44])
-            .is_err()
-        {
+        // A device that cannot be waited on cannot vouch for the kernel. One that
+        // is gone says so to the context too, so the session ends rather than
+        // finding out at the next publish.
+        if let Err(e) = fb.fill(&ctx.device, &ctx.queue, [0x11, 0x22, 0x33, 0x44]) {
+            if let ghostframe_render::GpuError::DeviceLost(why) = &e {
+                ctx.health().record_loss(why);
+            }
             return false;
         }
         let readback = ctx.device.create_buffer(&wgpu::BufferDescriptor {

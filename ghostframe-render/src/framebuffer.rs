@@ -278,9 +278,7 @@ impl Framebuffer {
                 depth_or_array_layers: 1,
             },
         );
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| crate::GpuError::Device(format!("poll after fill: {e}")))?;
+        crate::device_poll::poll_catching(device, wgpu::PollType::wait_indefinitely())?;
         Ok(())
     }
 

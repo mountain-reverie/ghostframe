@@ -374,9 +374,7 @@ impl UploadPool {
             }),
         );
         ctx.queue.submit([encoder.finish()]);
-        ctx.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| GpuError::Device(format!("priming upload slabs: {e}")))?;
+        ctx.poll(wgpu::PollType::wait_indefinitely())?;
 
         self.gpu
             .textures
