@@ -199,7 +199,7 @@ pub fn block_on_device<F: Future>(device: &wgpu::Device, fut: F) -> F::Output {
 pub fn try_block_on_device<F: Future>(
     device: &wgpu::Device,
     fut: F,
-) -> Result<F::Output, crate::GpuError> {
+) -> Result<F::Output, GpuError> {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -208,7 +208,7 @@ pub fn try_block_on_device<F: Future>(
         }
         device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| crate::GpuError::Device(format!("polling for a pending callback: {e}")))?;
+            .map_err(|e| GpuError::Device(format!("polling for a pending callback: {e}")))?;
     }
 }
 

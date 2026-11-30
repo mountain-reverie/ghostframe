@@ -8,6 +8,9 @@ publish.workspace = true
 license = "MIT OR Apache-2.0"
 description = "The browser client's DOM UI (stats panel). The only crate that depends on Leptos."
 
+[lints]
+workspace = true
+
 [dependencies]
 ghostframe-client-core = { path = "../ghostframe-client-core" }
 # Pinned exactly: Leptos 0.9 is a release candidate and moves between

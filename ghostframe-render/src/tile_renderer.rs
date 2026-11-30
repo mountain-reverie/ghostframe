@@ -181,7 +181,7 @@ enum CopySrc<'a> {
     /// framebuffer edge.
     Short(&'a [u8]),
     /// A coalesced rectangle (in tile coordinates) of full tiles.
-    Tiles(crate::coalesce::Rect),
+    Tiles(Rect),
 }
 
 /// The pixel rectangle a short `TileReady` payload covers, clipped to the
@@ -971,7 +971,10 @@ impl TileRenderer {
     /// drawn, noted in the paint-order ledger or marked dirty until a flush
     /// lists the tile. Without it the pass is reconstructed here, on the CPU,
     /// into a `TileReady`-style upload.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pass's independent inputs; a parameter struct would be a one-use wrapper"
+    )]
     fn apply_cdf53_pass(
         &mut self,
         tile_x: u8,
@@ -1368,14 +1371,14 @@ impl TileRenderer {
                 RgbaSrc::Pixels(_) => {}
             }
         }
-        let mut grid = crate::dirty::DirtyGrid::new(cols, rows);
+        let mut grid = DirtyGrid::new(cols, rows);
         for &(tx, ty) in by_tile.keys() {
             grid.set(tx, ty);
         }
 
         // Every copy of the flush, in paint order (short tiles first, as
         // before), each with the pixel rectangle it covers.
-        let mut copies: Vec<Copy> = Vec::new();
+        let mut copies: Vec<Copy<'_>> = Vec::new();
         for &(tx, ty, rgba) in &short {
             if let Some(px) = short_tile_rect(&self.fb, tx, ty, rgba) {
                 copies.push(Copy {
@@ -1385,7 +1388,7 @@ impl TileRenderer {
             }
         }
         let mut scattered: Vec<(u32, u32, &[u8])> = Vec::new();
-        for rect in crate::coalesce::coalesce(&grid) {
+        for rect in coalesce(&grid) {
             if rect.w * rect.h < MIN_TILES_PER_UPLOAD {
                 for ty in rect.y..rect.y + rect.h {
                     for tx in rect.x..rect.x + rect.w {
@@ -1430,7 +1433,7 @@ impl TileRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        copies: &[Copy],
+        copies: &[Copy<'_>],
         by_tile: &std::collections::HashMap<(u32, u32), &[u8]>,
     ) -> bool {
         if copies.is_empty() {

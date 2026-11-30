@@ -20,6 +20,9 @@ license = "MIT OR Apache-2.0"
 # not dependencies, and a new one needs a reason that survives that rule.
 # `ci/check-licenses.py` also keeps this crate off `ghostframe-lib`.
 
+[lints]
+workspace = true
+
 [dependencies]
 ghostframe-protocol = { path = "../ghostframe-protocol" }
 ghostframe-client-core = { path = "../ghostframe-client-core" }

@@ -9,7 +9,10 @@
 //!     (NOT compiled to WASM — WebGPU compute is the deployed path).
 
 // Wavelet quadrant packing reads more naturally with indexed loops.
-#![allow(clippy::needless_range_loop)]
+#![allow(
+    clippy::needless_range_loop,
+    reason = "wavelet quadrant packing reads more naturally with indexed loops"
+)]
 
 /// Number of progressive passes emitted per Cdf53 tile.
 /// = 1 sign-bit-plane + 13 magnitude bit-planes covering worst-case
@@ -776,7 +779,7 @@ mod fixture {
     #[test]
     #[ignore = "fixture writer — run explicitly when the codec changes"]
     fn write_reference_fixture() {
-        let pixels = super::tests::make_test_tile(0x00CD_F53B);
+        let pixels = tests::make_test_tile(0x00CD_F53B);
         let coefficients = forward(&pixels);
         let passes = encode_passes(&coefficients);
 
@@ -879,7 +882,7 @@ mod tests_passes {
 
     #[test]
     fn encode_decode_passes_roundtrip() {
-        let original = super::tests::make_test_tile(0x1234_5678);
+        let original = tests::make_test_tile(0x1234_5678);
         let coefficients = forward(&original);
         let passes = encode_passes(&coefficients);
         assert_eq!(passes.len(), CDF53_PASS_COUNT);
@@ -895,7 +898,7 @@ mod tests_passes {
     fn encode_passes_sparse_matches_encode_passes_on_dense_content() {
         // Whichever passes ARE present must byte-match the dense encoder's
         // corresponding payload (module the 2-byte prefix pass 0 carries).
-        let original = super::tests::make_test_tile(0x1234_5678);
+        let original = tests::make_test_tile(0x1234_5678);
         let coefficients = forward(&original);
         let (present, sparse) = encode_passes_sparse(&coefficients);
         let dense = encode_passes(&coefficients);
@@ -951,7 +954,7 @@ mod tests_passes {
 
     #[test]
     fn encode_passes_sparse_pass0_prefix_carries_the_bitmap() {
-        let original = super::tests::make_test_tile(0xABCD_EF01);
+        let original = tests::make_test_tile(0xABCD_EF01);
         let coefficients = forward(&original);
         let (present, sparse) = encode_passes_sparse(&coefficients);
         let pass0 = &sparse.iter().find(|(p, _)| *p == 0).unwrap().1;
@@ -967,7 +970,7 @@ mod tests_passes {
         // than treating them as a blocking gap (this is what
         // `Cdf53TileState::integrate` does on the client side).
         for seed in [0x1234_5678u32, 0x0BAD_F00D, 0xCAFE_BABE] {
-            let original = super::tests::make_test_tile(seed);
+            let original = tests::make_test_tile(seed);
             let coefficients = forward(&original);
             let (present, sparse) = encode_passes_sparse(&coefficients);
 
@@ -1114,7 +1117,7 @@ mod tests_passes {
     /// in K. Verified via sum-of-squared-error (proxy for SSIM ordering).
     #[test]
     fn truncated_pass_error_monotone() {
-        let original = super::tests::make_test_tile(0xAAAA_5555);
+        let original = tests::make_test_tile(0xAAAA_5555);
         let coefficients = forward(&original);
         let passes = encode_passes(&coefficients);
 

@@ -131,7 +131,7 @@ fn framed_tiles_are_delivered_and_ack_v4_only() {
 fn rebuilt_tile_is_delivered_and_recovered_is_reported() {
     let d: Vec<Vec<u8>> = (0..3).map(|i| solid(i, 0)).collect();
     let recs: Vec<Vec<u8>> = d.iter().map(|x| records(&[x])).collect();
-    let srcs: Vec<SourceFrame> = recs
+    let srcs: Vec<SourceFrame<'_>> = recs
         .iter()
         .enumerate()
         .map(|(i, r)| source(20 + i as u32, 7, i as u8, i == 2, r))
@@ -357,7 +357,7 @@ fn good_cdf53_pass_under_framing_is_neither_v3_acked_nor_rejected() {
 fn late_original_after_a_rebuild_is_acked_but_not_delivered_twice() {
     let d: Vec<Vec<u8>> = (0..3).map(|i| solid(i, 0)).collect();
     let recs: Vec<Vec<u8>> = d.iter().map(|x| records(&[x])).collect();
-    let srcs: Vec<SourceFrame> = recs
+    let srcs: Vec<SourceFrame<'_>> = recs
         .iter()
         .enumerate()
         .map(|(i, r)| source(20 + i as u32, 7, i as u8, i == 2, r))

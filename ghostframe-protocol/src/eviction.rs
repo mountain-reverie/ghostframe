@@ -123,16 +123,16 @@ mod tests {
         // Sentinel coordinates are what route this message. An ordinary tile
         // must not be mistaken for one, or a busy screen would disconnect
         // the client.
-        let inputs = crate::protocol::TileFragmentInputs {
-            frame_seq: 7 | crate::protocol::TILE_DATAGRAM_FLAG,
+        let inputs = TileFragmentInputs {
+            frame_seq: 7 | TILE_DATAGRAM_FLAG,
             tile_x: 3,
             tile_y: 4,
-            codec: crate::protocol::Codec::Solid,
+            codec: Codec::Solid,
             generation: 0,
             pass: 0,
             timestamp_us: 0,
         };
-        let dg = crate::protocol::fragment_tile(&inputs, &[0u8; 4], 4)
+        let dg = fragment_tile(&inputs, &[0u8; 4], 4)
             .into_iter()
             .next()
             .unwrap();
@@ -179,7 +179,7 @@ mod tests {
         // "any other datagram" -- the sentinel coordinates alone say this
         // is an eviction. Untested before this review: `parse_eviction`
         // used to return `None` here, contradicting its own doc comment.
-        let inputs = crate::protocol::TileFragmentInputs {
+        let inputs = TileFragmentInputs {
             frame_seq: TILE_DATAGRAM_FLAG,
             tile_x: EVICTION_SENTINEL_X,
             tile_y: EVICTION_SENTINEL_Y,
@@ -188,10 +188,7 @@ mod tests {
             pass: 0,
             timestamp_us: 0,
         };
-        let dg = crate::protocol::fragment_tile(&inputs, &[], 1)
-            .into_iter()
-            .next()
-            .unwrap();
+        let dg = fragment_tile(&inputs, &[], 1).into_iter().next().unwrap();
         assert_eq!(parse_eviction(&dg), Some(EvictionReason::Unknown(0)));
     }
 }

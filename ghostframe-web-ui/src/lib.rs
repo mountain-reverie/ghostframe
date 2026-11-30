@@ -38,7 +38,7 @@ pub fn mount_stats_panel(
     container: web_sys::HtmlElement,
     backend: Rc<dyn PanelBackend>,
 ) -> Result<(), JsValue> {
-    let handle = leptos::mount::mount_to(container, move || {
+    let handle = mount_to(container, move || {
         view! { <components::StatsPanel backend=backend /> }
     });
     handle.forget();

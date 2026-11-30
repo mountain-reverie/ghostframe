@@ -282,7 +282,10 @@ impl Cdf53GridState {
     /// Feed one pass of a tile, as `TileData::Cdf53` carries it. `new_generation`
     /// is the core's word that this pass starts a new generation even if the
     /// 4-bit number is unchanged.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pass's independent inputs; a parameter struct would be a one-use wrapper"
+    )]
     pub fn pass(
         &mut self,
         tile_x: u8,
