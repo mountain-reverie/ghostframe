@@ -14,6 +14,27 @@
 //! `#[allow]` with a reason, so every exception is a decision on the record.
 #![cfg_attr(not(test), warn(clippy::wildcard_enum_match_arm))]
 
+//! ## Byte order
+//!
+//! The wire mixes big- and little-endian, by when each message family was
+//! written. The rule for anything new: **little-endian** (the FEC v2
+//! convention); the existing big-endian layouts stay, since changing one would
+//! be a lockstep wire break (and an epoch bump) for no gain.
+//!
+//! | Family | Byte order |
+//! | --- | --- |
+//! | Tile datagram and tile headers (`DatagramHeader`, `TileHeader`), and the frame-dimensions payload | big-endian |
+//! | H.264 frame datagram header (`FrameHeader`, including `ref_frame_seq`) | big-endian |
+//! | Feedback stream: FEEDBACK (`ReceiverFeedback`), DISPLAY_INFO / DISPLAY_MODE, INPUT | big-endian |
+//! | Feedback stream: RESET_REQUEST (`frame_seq`) | little-endian |
+//! | Datagram feedback: TILE_NACK, FRAME_ACK | little-endian |
+//! | FEC v2: SOURCE / REPAIR / PLAIN frames, ACK v4, LOSS_REPORT, REPAIR_REQUEST, the repair-status stream | little-endian |
+//! | Stats stream (`stats`) | little-endian |
+//!
+//! Messages made only of single-byte fields (HELLO, DECODE_ERROR,
+//! STATS_SUBSCRIBE) have no byte order, and the tile codecs' payloads (Solid, PalRle, CDF 5/3) have layouts
+//! of their own, documented with each codec.
+
 //! ## Wire epoch
 //!
 //! [`WIRE_EPOCH`] says which revision of the wire a build speaks. A client

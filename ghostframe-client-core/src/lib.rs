@@ -654,8 +654,7 @@ impl ClientCore {
     ///
     /// The split is the one `handle_datagram` actually dispatches on, so the
     /// counts cannot disagree with the path a datagram took. Deliberately
-    /// excluded: ping/pong (not protocol), datagrams too short to carry a
-    /// header, and NACK envelopes.
+    /// excluded: datagrams too short to carry a header, and NACK envelopes.
     ///
     /// This exists because `window.__ghostframeStats` was fed by the
     /// TypeScript receive loop that the wasm cutover deleted. `main.ts` kept

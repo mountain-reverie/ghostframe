@@ -6,17 +6,8 @@
 //! [DatagramHeader: 16 bytes][TileHeader: 8 bytes][payload: variable]
 //! ```
 //! The receiver reassembles fragments keyed on `(frame_seq, tile_x, tile_y)`.
-//!
-//! M0 ping/pong constants are retained for backward compatibility.
 
 use thiserror::Error;
-
-// ---------------------------------------------------------------------------
-// M0 constants (kept for io_bridge.rs compatibility)
-// ---------------------------------------------------------------------------
-
-pub const PING_PAYLOAD: &[u8; 4] = b"ping";
-pub const PONG_PAYLOAD: &[u8; 4] = b"pong";
 
 // ---------------------------------------------------------------------------
 // Header size constants

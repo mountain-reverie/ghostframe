@@ -775,13 +775,6 @@ async fn run_survives_malformed_frame() {
 }
 
 #[test]
-fn ping_produces_pong() {
-    assert_eq!(handle_datagram_payload(b"ping"), Some(&b"pong"[..]));
-    assert_eq!(handle_datagram_payload(b"not ping"), None);
-    assert_eq!(handle_datagram_payload(b""), None);
-}
-
-#[test]
 fn parse_listen_port_accepts_bare_port() {
     assert_eq!(parse_listen_port(":443").unwrap(), 443);
     assert_eq!(parse_listen_port("0.0.0.0:443").unwrap(), 443);

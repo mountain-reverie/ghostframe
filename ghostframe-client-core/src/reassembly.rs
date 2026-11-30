@@ -194,7 +194,7 @@ impl ClientCore {
             return events;
         }
 
-        // 2. Ping/pong (< 20 bytes) -> ignore.
+        // 2. Shorter than every header below -> ignore.
         if bytes.len() < 20 {
             return events;
         }

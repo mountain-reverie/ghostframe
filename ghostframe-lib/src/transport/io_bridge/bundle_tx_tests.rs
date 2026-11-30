@@ -191,7 +191,7 @@ async fn offered_bytes_equal_what_quinn_accepted_under_framing() {
     b.reliable_emitter.submit_h264_pad(&template, probe, now);
     send_all(&mut b);
     b.emit_frame_dimensions(1, 0, 160, 96);
-    b.send_pong_framed(H, &[0x05, 1, 2, 3]);
+    b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     b.flush_bundles();
 
     let cum = b.test_wire.as_ref().unwrap().cum;
@@ -218,7 +218,7 @@ async fn offered_bytes_equal_what_quinn_accepted_under_framing() {
 }
 
 #[tokio::test]
-async fn frame_dimensions_and_a_pong_leave_as_lone_plain_frames() {
+async fn frame_dimensions_and_a_lone_datagram_leave_as_lone_plain_frames() {
     let mut b = framed_bridge();
     submit_tiles(&mut b, 2);
     b.drain_reliable_emitter(now_std());
@@ -236,11 +236,11 @@ async fn frame_dimensions_and_a_pong_leave_as_lone_plain_frames() {
     assert_eq!(frame_records(&frames[0]).len(), 2);
     assert_eq!(frame_records(&frames[1]), vec![dims.to_vec()]);
 
-    let pong = [0x05u8, 9, 9, 9];
-    b.send_pong_framed(H, &pong);
+    let lone = [0x05u8, 9, 9, 9];
+    b.send_lone_datagram_for_test(H, &lone);
     let frames = b.sent_frames_for_test.clone();
     assert_eq!(frames.len(), 3);
-    assert_eq!(frame_records(&frames[2]), vec![pong.to_vec()]);
+    assert_eq!(frame_records(&frames[2]), vec![lone.to_vec()]);
     // Bundle sequence numbers are one run across all of them.
     let seqs: Vec<u32> = frames.iter().map(|f| frame_seq(f)).collect();
     assert_eq!(seqs, vec![seqs[0], seqs[0] + 1, seqs[0] + 2]);
@@ -580,7 +580,7 @@ async fn a_record_without_parked_meta_is_ledgered_from_its_header() {
     );
 }
 
-/// A lone control bundle (frame dimensions, a pong) carries no record, but its
+/// A lone control bundle (frame dimensions) carries no record, but its
 /// acknowledgement is still a delivery: one Critical sample, no probe.
 #[tokio::test(start_paused = true)]
 async fn an_acknowledged_lone_control_bundle_is_a_bwe_sample() {
@@ -788,7 +788,7 @@ async fn fec_off_sent_frames_match_the_r6c_golden() {
     submit_tiles(&mut b, 4);
     send_all(&mut b);
     b.emit_frame_dimensions(3, 0, 160, 96);
-    b.send_pong_framed(H, &[0x05, 1, 2, 3]);
+    b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
     let (n, digest) = frames_digest(&b.sent_frames_for_test);
@@ -815,13 +815,13 @@ async fn the_run_limit_counts_only_protected_source_bundles() {
     submit_tiles(&mut b, 4);
     send_all(&mut b);
     b.emit_frame_dimensions(3, 0, 160, 96);
-    b.send_pong_framed(H, &[0x05, 1, 2, 3]);
+    b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
     let n = b.sent_frames_for_test.len() as u64;
     let counted = b.fec_adapt.as_ref().unwrap().sent_for_test();
     assert!(counted > 0, "premise: tile bundles were counted");
-    // The scene sealed a pad bundle, a frame-dimensions frame and a pong
+    // The scene sealed a pad bundle, a frame-dimensions frame and a lone datagram
     // besides the tiles: none of them is a source.
     assert!(counted + 3 <= n, "counted {counted} of {n} frames");
     // A new session starts the tracker over.
@@ -848,7 +848,7 @@ async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
     submit_tiles(&mut b, 4);
     send_all(&mut b);
     b.emit_frame_dimensions(3, 0, 160, 96);
-    b.send_pong_framed(H, &[0x05, 1, 2, 3]);
+    b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
     let (n, digest) = frames_digest(&b.sent_frames_for_test);
@@ -894,7 +894,7 @@ async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
     submit_tiles(&mut b, 4);
     send_all(&mut b);
     b.emit_frame_dimensions(3, 0, 160, 96);
-    b.send_pong_framed(H, &[0x05, 1, 2, 3]);
+    b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
     let (n, digest) = frames_digest(&b.sent_frames_for_test);

@@ -285,21 +285,23 @@ impl IoBridge {
         SendOutcome::Sent
     }
 
-    /// A pong, framed as a lone PLAIN bundle (never inside a bundle of
-    /// records, so a ping's answer is not held behind a frame's tail). The live
-    /// session's goes through its packer and the ordinary bundle path; any
-    /// other connection's is framed by a throwaway packer and sent
-    /// unbilled, as eviction notices to it are.
-    pub(super) fn send_pong_framed(&mut self, handle: ConnectionHandle, pong: &[u8]) {
+    /// Test seam: `dg` framed as a lone PLAIN bundle and sent the way a
+    /// one-record datagram goes. The live session's goes through its packer
+    /// and the ordinary bundle path; any other connection's is framed by a
+    /// throwaway packer and sent unbilled, as eviction notices to it are.
+    #[cfg(test)]
+    pub(super) fn send_lone_datagram_for_test(&mut self, handle: ConnectionHandle, dg: &[u8]) {
         if self.last_hello_from == Some(handle) && self.framed_sink_present() {
-            self.send_counted_framed(pong, WireClass::Control, None);
+            self.send_counted_framed(dg, WireClass::Control, None);
             return;
         }
-        self.send_scratch_lone(handle, pong);
+        self.send_scratch_lone(handle, dg);
     }
 
     /// Frame `dg` alone with a packer of its own (sequence 0) and offer it to
-    /// `handle`'s connection. Returns whether quinn took it.
+    /// `handle`'s connection. Returns whether quinn took it. Only the test seam
+    /// above uses it since the ping reply, its one production caller, went.
+    #[cfg(test)]
     pub(super) fn send_scratch_lone(&mut self, handle: ConnectionHandle, dg: &[u8]) -> bool {
         let (Some(wt), Some(conn)) = (
             self.wt_sessions.get_mut(&handle),

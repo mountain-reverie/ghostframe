@@ -193,7 +193,7 @@ async fn e2e_quic_ping_pong_over_tailscale() -> Result<()> {
         } else if tokio::time::Instant::now() >= deadline {
             let content = page.content().await.unwrap_or_default();
             println!("page content:\n{content}");
-            panic!("timed out waiting for pong; evaluate kept failing");
+            panic!("timed out waiting for the connection; evaluate kept failing");
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
