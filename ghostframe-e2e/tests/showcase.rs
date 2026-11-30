@@ -141,6 +141,9 @@ async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
         n_export_buffers: 3,
         preferred_modifiers,
         debug_map_frames: false,
+        // tsnet resolves the control URL itself (`TS_CONTROL_URL`).
+        control_url: None,
+        gpu: ghostframe_client_native::GpuOptions::from_env(),
         display: None,
     })
     .expect("create client");
@@ -385,6 +388,9 @@ async fn measure_publish_frame_pacing() {
         n_export_buffers: 3,
         preferred_modifiers,
         debug_map_frames: false,
+        // tsnet resolves the control URL itself (`TS_CONTROL_URL`).
+        control_url: None,
+        gpu: ghostframe_client_native::GpuOptions::from_env(),
         display: None,
     })
     .expect("create client");

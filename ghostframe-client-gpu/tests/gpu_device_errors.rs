@@ -62,7 +62,7 @@ fn a_tile_list_too_long_for_one_dispatch_is_blitted() {
     }
     let (w, h) = (8192, 8192);
     let fb = Framebuffer::new(&ctx.device, w, h);
-    let mut ring = ExportRing::new(&ctx, w, h, 1, &[], false).expect("ring");
+    let mut ring = ExportRing::new(&ctx, w, h, 1, &[], false, &Default::default()).expect("ring");
     if !ring.uses_compute_copy() {
         eprintln!("skipped: this device exports with the blit only");
         return;
@@ -84,7 +84,8 @@ fn a_tile_list_too_long_for_one_dispatch_is_blitted() {
 fn a_tile_list_that_fits_still_takes_the_kernel_when_forced() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, 256, 256);
-    let mut ring = ExportRing::new(&ctx, 256, 256, 1, &[], false).expect("ring");
+    let mut ring =
+        ExportRing::new(&ctx, 256, 256, 1, &[], false, &Default::default()).expect("ring");
     if !ring.uses_compute_copy() {
         eprintln!("skipped: this device exports with the blit only");
         return;

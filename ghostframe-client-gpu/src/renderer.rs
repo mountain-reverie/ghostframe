@@ -138,7 +138,8 @@ pub struct Renderer {
     /// `GHOSTFRAME_CLIENT_DUMP_COUNT`. Counts attempts, not successes -- see
     /// `maybe_dump_framebuffer`.
     dumps_written: u64,
-    /// Dump sampling, read from the environment once at construction.
+    /// Dump sampling. Off until the embedder says otherwise: see
+    /// [`Renderer::set_dump`].
     dump: crate::config::DumpConfig,
     /// Completed `flush` calls, so the dump can be deferred past a server's
     /// opening burst.
@@ -266,6 +267,7 @@ impl Renderer {
             export_buffers,
             preferred_modifiers,
             host_visible,
+            ctx.publish_config(),
         )?;
         // `open_h264_eagerly == false` behaves exactly as before this
         // task: lazy open on the first `NeedsH264` event, see `decode_h264`.
@@ -307,7 +309,7 @@ impl Renderer {
             slots: SlotState::default(),
             last_flush_submits: 0,
             dumps_written: 0,
-            dump: crate::config::DumpConfig::from_env(),
+            dump: crate::config::DumpConfig::default(),
             flushes: 0,
             h264_decoder,
             h264_pipeline: None,
@@ -999,6 +1001,13 @@ impl Renderer {
             self.ring.mark_dirty_all();
         }
         any_blitted
+    }
+
+    /// Choose which framebuffer dumps this renderer writes, and where. A new
+    /// renderer dumps nothing: the embedder says so explicitly (a setter,
+    /// because `Renderer::new` already has a long argument list).
+    pub fn set_dump(&mut self, dump: crate::config::DumpConfig) {
+        self.dump = dump;
     }
 
     /// Install the callback the H.264 decoder runs when a frame finishes

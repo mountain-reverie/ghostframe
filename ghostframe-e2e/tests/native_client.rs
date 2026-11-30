@@ -113,6 +113,9 @@ async fn native_client_renders_the_test_pattern_into_an_exported_dmabuf() {
         preferred_modifiers: vec![],
         // Diagnostic readback: this test asserts on dmabuf contents.
         debug_map_frames: true,
+        // tsnet resolves the control URL itself (`TS_CONTROL_URL`).
+        control_url: None,
+        gpu: ghostframe_client_native::GpuOptions::from_env(),
         display: None,
     })
     .expect("create client");
@@ -300,6 +303,9 @@ async fn native_client_converges_at_production_scale_under_loss() {
         preferred_modifiers: vec![],
         // Diagnostic readback: this test asserts on dmabuf contents.
         debug_map_frames: true,
+        // tsnet resolves the control URL itself (`TS_CONTROL_URL`).
+        control_url: None,
+        gpu: ghostframe_client_native::GpuOptions::from_env(),
         display: None,
     })
     .expect("create client");

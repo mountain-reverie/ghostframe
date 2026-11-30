@@ -115,6 +115,9 @@ fn make_client(hostname: &str, state_dir: &std::path::Path) -> Client {
         n_export_buffers: 3,
         preferred_modifiers: vec![],
         debug_map_frames: false,
+        // tsnet resolves the control URL itself (`TS_CONTROL_URL`).
+        control_url: None,
+        gpu: ghostframe_client_native::GpuOptions::from_env(),
         display: Some(ClientDisplay {
             max_width: 2560,
             max_height: 1440,

@@ -5,10 +5,72 @@
 //! `env::var` call outside `config.rs` fails the build; the same guard now
 //! covers every `ghostframe-client-*` crate.
 //!
+//! Nothing below this module reads the environment. The embedder (the CLI,
+//! the C API) builds a [`GpuOptions`], from [`GpuOptions::from_env`] or by
+//! hand, and passes it down; [`GpuOptions::default`] has every knob off.
+//!
 //! Holds the `GHOSTFRAME_CLIENT_DUMP_*` sampling knobs, which the framebuffer
 //! dump (`Renderer`) and the export-buffer dump (`ghostframe-client-native`'s
 //! render thread) both honour. They used to parse the three variables
 //! independently, so the two dumps could drift apart on defaults.
+
+/// Every GPU diagnostic knob of one client, resolved by the embedder.
+///
+/// `Default` means every knob off: no dumps, the GPU CDF 5/3 decode when its
+/// self-test passes, upload slabs on, the non-blocking publish.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GpuOptions {
+    /// Device open and export copy path.
+    pub publish: PublishConfig,
+    /// Upload slabs.
+    pub upload: UploadConfig,
+    /// Where CDF 5/3 tiles are reconstructed.
+    pub cdf53: Cdf53Decode,
+    /// Framebuffer and export dumps.
+    pub dump: DumpConfig,
+}
+
+impl GpuOptions {
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            publish: PublishConfig::from_lookup(&get),
+            upload: UploadConfig::from_lookup(&get),
+            cdf53: Cdf53Decode::from_lookup(&get),
+            dump: DumpConfig::from_lookup(&get),
+        }
+    }
+
+    /// Every knob from the process environment. The one place the options are
+    /// read from it; an unrecognised `GHOSTFRAME_CDF53_DECODE` is logged.
+    pub fn from_env() -> Self {
+        Self {
+            publish: PublishConfig::from_env(),
+            upload: UploadConfig::from_env(),
+            cdf53: Cdf53Decode::from_env(),
+            dump: DumpConfig::from_env(),
+        }
+    }
+
+    /// The profile of a shipped library linked into an arbitrary host (the C
+    /// API): the diagnostic knobs keep working as operator tools, but nothing
+    /// the environment says makes the process write a file. `lookup` is
+    /// injectable so the property is testable without touching the
+    /// environment.
+    pub fn for_embedded_library(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            dump: DumpConfig::default(),
+            ..Self::from_lookup(get)
+        }
+    }
+
+    /// [`GpuOptions::for_embedded_library`] over the process environment.
+    pub fn for_embedded_library_from_env() -> Self {
+        Self {
+            dump: DumpConfig::default(),
+            ..Self::from_env()
+        }
+    }
+}
 
 /// Which frames of a session to dump to disk, and where.
 ///
@@ -21,7 +83,7 @@
 ///   `<prefix>.latest.ppm` -- for comparing a settled session rather than the
 ///   opening paint.
 /// - otherwise the first `GHOSTFRAME_CLIENT_DUMP_COUNT` (default 1).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DumpConfig {
     /// `GHOSTFRAME_CLIENT_DUMP_FRAME`.
     pub frame_prefix: Option<String>,
@@ -32,6 +94,13 @@ pub struct DumpConfig {
     pub every: u64,
     /// `GHOSTFRAME_CLIENT_DUMP_COUNT`; default 1. Unparseable values read as 1.
     pub count: u64,
+}
+
+impl Default for DumpConfig {
+    /// Dumps off, and the same sampling an empty environment gives.
+    fn default() -> Self {
+        Self::from_lookup(|_| None)
+    }
 }
 
 impl DumpConfig {
@@ -265,6 +334,42 @@ mod tests {
         assert_eq!(odd("GPU"), None);
         assert_eq!(odd("Cpu"), None);
         assert_eq!(odd(""), None);
+    }
+
+    #[test]
+    fn defaults_turn_every_knob_off() {
+        let o = GpuOptions::default();
+        assert_eq!(o.publish, PublishConfig::default());
+        assert!(
+            !o.publish.blocking && !o.publish.plain_device_open && !o.publish.render_pass_export
+        );
+        assert!(!o.upload.slabs_disabled);
+        assert_eq!(o.cdf53, Cdf53Decode::Auto);
+        assert_eq!(o.dump.frame_prefix, None);
+        assert_eq!(o.dump.export_prefix, None);
+        // And the empty environment parses to exactly the default.
+        assert_eq!(GpuOptions::from_lookup(lookup(&[])), o);
+    }
+
+    #[test]
+    fn embedded_library_profile_never_dumps() {
+        let env: &'static [(&str, &str)] = &[
+            ("GHOSTFRAME_CLIENT_DUMP_FRAME", "/tmp/f"),
+            ("GHOSTFRAME_CLIENT_DUMP_EXPORT", "/tmp/e"),
+            ("GHOSTFRAME_CLIENT_DUMP_EVERY", "2"),
+            ("GHOSTFRAME_BLOCKING_PUBLISH", "1"),
+            ("GHOSTFRAME_CDF53_DECODE", "cpu"),
+        ];
+        // The lookup does set the dump variables: the plain parse sees them.
+        let plain = GpuOptions::from_lookup(lookup(env));
+        assert_eq!(plain.dump.frame_prefix.as_deref(), Some("/tmp/f"));
+        // The embedded profile ignores them, but keeps the other knobs.
+        let embedded = GpuOptions::for_embedded_library(lookup(env));
+        assert_eq!(embedded.dump, DumpConfig::default());
+        assert_eq!(embedded.dump.frame_prefix, None);
+        assert_eq!(embedded.dump.export_prefix, None);
+        assert!(embedded.publish.blocking);
+        assert_eq!(embedded.cdf53, Cdf53Decode::Cpu);
     }
 
     #[test]

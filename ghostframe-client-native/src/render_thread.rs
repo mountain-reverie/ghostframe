@@ -145,6 +145,8 @@ struct CoreEventEnv<'a> {
     open_h264_eagerly: bool,
     self_tx: &'a CountedTx<RenderMsg>,
     pool: Option<&'a UploadPool>,
+    /// Framebuffer dump settings handed to each new renderer.
+    dump: &'a ghostframe_client_gpu::config::DumpConfig,
 }
 
 /// Route one core event to the renderer, lazily constructing it on the
@@ -168,6 +170,7 @@ fn handle_core_event(
         open_h264_eagerly,
         self_tx,
         pool,
+        dump,
     } = *env;
     // A bigger frame needs a bigger pool. Before the renderer sees the event:
     // the decode thread has already been decoding the new size's tiles.
@@ -205,6 +208,7 @@ fn handle_core_event(
             open_h264_eagerly,
         ) {
             Ok(mut r) => {
+                r.set_dump(dump.clone());
                 // A Sender into this thread's own channel, held by the decoder,
                 // so `rx.recv()` cannot end by every Sender dropping while the
                 // renderer lives. It does not need to: the loop ends on the
@@ -570,9 +574,12 @@ pub(crate) struct Cdf53Setup {
 /// The cap on tiles per submit is a watchdog matter: panfrost/GL kills a job
 /// after ~500 ms, so GL keeps the 1000-tile cap; Vulkan drivers need none
 /// below the dispatch limit.
-fn choose_cdf53_decode(ctx: &WgpuContext) -> Option<Cdf53Setup> {
+fn choose_cdf53_decode(
+    ctx: &WgpuContext,
+    mode: ghostframe_client_gpu::config::Cdf53Decode,
+) -> Option<Cdf53Setup> {
     use ghostframe_client_gpu::config::Cdf53Decode;
-    if Cdf53Decode::from_env() == Cdf53Decode::Cpu {
+    if mode == Cdf53Decode::Cpu {
         tracing::info!("CDF 5/3 decode on the CPU (GHOSTFRAME_CDF53_DECODE=cpu)");
         return None;
     }
@@ -643,6 +650,8 @@ pub(crate) struct RenderThreadArgs {
     /// A `Sender` into `rx`, for the H.264 decoder's notify.
     pub self_tx: CountedTx<RenderMsg>,
     pub frame_interval: std::time::Duration,
+    /// The embedder's GPU knobs. This thread reads no environment.
+    pub gpu: ghostframe_client_gpu::config::GpuOptions,
 }
 
 /// `Err` is a failure the supervisor reports as the session's end: the GPU
@@ -651,7 +660,7 @@ pub(crate) struct RenderThreadArgs {
 pub(crate) fn run(args: RenderThreadArgs) -> Result<(), ThreadFailure> {
     // On this thread, which is the one that will own it (see
     // `WgpuContext::assert_render_thread`).
-    let ctx = WgpuContext::new();
+    let ctx = WgpuContext::new_with(&args.gpu.publish);
     run_with_context(args, ctx)
 }
 
@@ -674,6 +683,7 @@ fn run_with_context(
         result_sink,
         self_tx,
         frame_interval,
+        gpu,
     } = args;
     let ctx = match ctx {
         Ok(ctx) => ctx,
@@ -687,20 +697,19 @@ fn run_with_context(
     // pool; the decode thread gets the write side with the readiness message.
     // A backend that cannot make them is not an error -- tiles then travel as
     // `Vec`s, exactly as before.
-    let (upload_pool, slot_allocator) =
-        if ghostframe_client_gpu::config::UploadConfig::from_env().slabs_disabled {
-            tracing::info!("upload slabs disabled by GHOSTFRAME_NO_UPLOAD_SLABS");
-            (None, None)
-        } else {
-            match UploadPool::new(&ctx) {
-                Ok((pool, alloc)) => (Some(pool), Some(alloc)),
-                Err(e) => {
-                    tracing::warn!(error = %e, "upload slabs unavailable; tiles travel as Vecs");
-                    (None, None)
-                }
+    let (upload_pool, slot_allocator) = if gpu.upload.slabs_disabled {
+        tracing::info!("upload slabs disabled by GHOSTFRAME_NO_UPLOAD_SLABS");
+        (None, None)
+    } else {
+        match UploadPool::new(&ctx) {
+            Ok((pool, alloc)) => (Some(pool), Some(alloc)),
+            Err(e) => {
+                tracing::warn!(error = %e, "upload slabs unavailable; tiles travel as Vecs");
+                (None, None)
             }
-        };
-    let mut cdf53_gpu = choose_cdf53_decode(&ctx);
+        }
+    };
+    let mut cdf53_gpu = choose_cdf53_decode(&ctx, gpu.cdf53);
     let cdf53_on_gpu = cdf53_gpu.is_some();
     // Ignore a send failure: it only means `connect` gave up first, and there
     // is nothing useful to do about it here.
@@ -726,7 +735,7 @@ fn run_with_context(
     // have not run for them yet because the clock said wait.
     let mut render_due = false;
     let mut wake_at: Option<std::time::Instant> = None;
-    let dump_cfg = ghostframe_client_gpu::config::DumpConfig::from_env();
+    let dump_cfg = gpu.dump;
     let mut last_summary = std::time::Instant::now();
     // `0` means "the embedder didn't specify a count"; a `Renderer` with
     // zero export buffers is a rejected config (it could never publish a
@@ -747,6 +756,7 @@ fn run_with_context(
         open_h264_eagerly,
         self_tx: &self_tx,
         pool: upload_pool.as_ref(),
+        dump: &dump_cfg,
     };
 
     loop {
@@ -1189,6 +1199,7 @@ mod tests {
                     result_sink: Box::new(|_, _| {}),
                     self_tx,
                     frame_interval: Duration::ZERO,
+                    gpu: Default::default(),
                 })
                 .expect("the render loop ended without a GPU failure")
             })
@@ -1286,6 +1297,7 @@ mod tests {
                     result_sink: Box::new(|_, _| {}),
                     self_tx,
                     frame_interval: interval,
+                    gpu: Default::default(),
                 })
                 .expect("the render loop ended without a GPU failure")
             })
@@ -1583,6 +1595,7 @@ mod tests {
                         result_sink: Box::new(|_, _| {}),
                         self_tx,
                         frame_interval: Duration::ZERO,
+                        gpu: Default::default(),
                     },
                     ctx,
                 )
@@ -1669,6 +1682,7 @@ mod tests {
             open_h264_eagerly: false,
             self_tx: &self_tx,
             pool: Some(&pool),
+            dump: &Default::default(),
         };
         let mut renderer = None;
         let mut cdf53 = None;

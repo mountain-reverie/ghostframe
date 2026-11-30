@@ -351,7 +351,7 @@ use ghostframe_client_gpu::ring::ExportRing;
 fn ring_partial_update_preserves_untouched_regions() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let mut fb = Framebuffer::new(&ctx.device, 64, 64);
-    let mut ring = ExportRing::new(&ctx, 64, 64, 3, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 3, &[], true, &Default::default()).expect("ring");
 
     // Frame 1: whole surface red, into buffer A.
     fb.debug_fill(&ctx.device, &ctx.queue, [0xFF, 0x00, 0x00, 0xFF]);
@@ -395,7 +395,7 @@ fn ring_partial_update_preserves_untouched_regions() {
 fn publish_returns_none_when_every_buffer_is_held() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, 64, 64);
-    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true, &Default::default()).expect("ring");
     ring.mark_dirty_all();
     assert!(ring.publish(&ctx, &fb).unwrap().is_some());
     ring.mark_dirty_all();
@@ -409,7 +409,7 @@ fn publish_returns_none_when_every_buffer_is_held() {
 fn released_buffers_are_recycled() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, 64, 64);
-    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true, &Default::default()).expect("ring");
     ring.mark_dirty_all();
     let a = ring.publish(&ctx, &fb).unwrap().expect("a");
     ring.mark_dirty_all();
@@ -424,7 +424,7 @@ fn released_buffers_are_recycled() {
 #[test]
 fn releasing_an_unknown_frame_id_is_ignored() {
     let ctx = WgpuContext::new().expect("wgpu context");
-    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true, &Default::default()).expect("ring");
     ring.release(4242); // must not panic
 }
 
@@ -440,7 +440,7 @@ fn recycled_buffer_receives_only_its_damage_and_keeps_the_rest() {
     // therefore takes the `union_since(Some(gen)) -> coalesce` branch.
     let ctx = WgpuContext::new().expect("wgpu context");
     let mut fb = Framebuffer::new(&ctx.device, 64, 64);
-    let mut ring = ExportRing::new(&ctx, 64, 64, 1, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 1, &[], true, &Default::default()).expect("ring");
 
     // Frame 1: whole surface red, full blit into the only buffer.
     fb.debug_fill(&ctx.device, &ctx.queue, [0xFF, 0x00, 0x00, 0xFF]);
@@ -543,7 +543,7 @@ fn write_pattern(ctx: &WgpuContext, fb: &Framebuffer, frame: u8) {
 fn scattered_damage_reaches_exactly_the_damaged_tiles(w: u32, h: u32, dirty: &[(u32, u32)]) {
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, w, h);
-    let mut ring = ExportRing::new(&ctx, w, h, 1, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, w, h, 1, &[], true, &Default::default()).expect("ring");
     #[cfg(feature = "gles")]
     assert!(
         ring.uses_compute_copy(),
@@ -613,7 +613,7 @@ fn switching_between_blit_and_kernel_keeps_every_tile_exact() {
     const H: u32 = 70;
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, W, H);
-    let mut ring = ExportRing::new(&ctx, W, H, 1, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, W, H, 1, &[], true, &Default::default()).expect("ring");
     let all: Vec<(u32, u32)> = (0..3)
         .flat_map(|ty| (0..4).map(move |tx| (tx, ty)))
         .collect();
@@ -707,7 +707,7 @@ fn dev_ino(fd: i32) -> (u64, u64) {
 fn resize_while_a_frame_is_held_keeps_its_fd_open_until_release() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, 64, 64);
-    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false, &Default::default()).expect("ring");
     ring.mark_dirty_all();
     let held = ring.publish(&ctx, &fb).unwrap().expect("publish");
     let identity = dev_ino(held.fd);
@@ -749,7 +749,7 @@ fn resize_while_a_frame_is_held_keeps_its_fd_open_until_release() {
 #[test]
 fn resize_with_nothing_held_retires_nothing() {
     let ctx = WgpuContext::new().expect("wgpu context");
-    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false, &Default::default()).expect("ring");
     ring.resize(&ctx, 96, 96).expect("resize");
     assert_eq!(ring.retired_in_flight(), 0);
 }
@@ -760,7 +760,7 @@ fn a_repeated_frame_dimensions_does_not_retire_held_buffers() {
     // size change may touch the buffers the host is presenting.
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, 64, 64);
-    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], false, &Default::default()).expect("ring");
     ring.mark_dirty_all();
     let held = ring.publish(&ctx, &fb).unwrap().expect("publish");
     let identity = dev_ino(held.fd);
@@ -776,7 +776,7 @@ fn a_repeated_frame_dimensions_does_not_retire_held_buffers() {
 fn since_previous_is_relative_to_the_previous_publish_not_the_buffer() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, 128, 64);
-    let mut ring = ExportRing::new(&ctx, 128, 64, 2, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 128, 64, 2, &[], true, &Default::default()).expect("ring");
 
     // The first frame has no predecessor to be relative to.
     ring.mark_dirty_all();
@@ -821,7 +821,7 @@ fn since_previous_is_relative_to_the_previous_publish_not_the_buffer() {
 fn since_previous_is_none_after_a_resize() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let fb = Framebuffer::new(&ctx.device, 64, 64);
-    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true).expect("ring");
+    let mut ring = ExportRing::new(&ctx, 64, 64, 2, &[], true, &Default::default()).expect("ring");
     ring.mark_dirty_all();
     let a = ring.publish(&ctx, &fb).unwrap().expect("a");
     ring.release(a.frame_id);
@@ -905,7 +905,8 @@ fn publish_behind_queued_work(
 #[test]
 fn publish_does_not_block_and_a_cpu_read_still_sees_the_frame() {
     let ctx = WgpuContext::new().expect("wgpu context");
-    let mut ring = ExportRing::new(&ctx, 1920, 1080, 2, &[], true).expect("ring");
+    let mut ring =
+        ExportRing::new(&ctx, 1920, 1080, 2, &[], true, &Default::default()).expect("ring");
     let busy = publish_behind_queued_work(&mut ring, &ctx, 8, false);
     eprintln!("GPU still writing right after publish, per round: {busy:?}");
     if ring.publish_is_nonblocking() {
@@ -923,7 +924,8 @@ fn publish_does_not_block_and_a_cpu_read_still_sees_the_frame() {
 #[test]
 fn kernel_publish_does_not_block_and_a_cpu_read_still_sees_the_frame() {
     let ctx = WgpuContext::new().expect("wgpu context");
-    let mut ring = ExportRing::new(&ctx, 1920, 1080, 2, &[], true).expect("ring");
+    let mut ring =
+        ExportRing::new(&ctx, 1920, 1080, 2, &[], true, &Default::default()).expect("ring");
     let busy = publish_behind_queued_work(&mut ring, &ctx, 8, true);
     eprintln!("GPU still writing right after a kernel publish, per round: {busy:?}");
     if ring.publish_is_nonblocking() {
@@ -939,7 +941,8 @@ fn kernel_publish_does_not_block_and_a_cpu_read_still_sees_the_frame() {
 #[test]
 fn blocking_publish_returns_a_finished_buffer() {
     let ctx = WgpuContext::new().expect("wgpu context");
-    let mut ring = ExportRing::new(&ctx, 1920, 1080, 2, &[], true).expect("ring");
+    let mut ring =
+        ExportRing::new(&ctx, 1920, 1080, 2, &[], true, &Default::default()).expect("ring");
     ring.force_blocking_publish();
     assert!(!ring.publish_is_nonblocking());
     let busy = publish_behind_queued_work(&mut ring, &ctx, 8, false);

@@ -146,6 +146,9 @@ async fn h264_frames_from_the_server_render_into_the_dmabuf() {
         preferred_modifiers: vec![],
         // Diagnostic readback: this test asserts on dmabuf contents.
         debug_map_frames: true,
+        // tsnet resolves the control URL itself (`TS_CONTROL_URL`).
+        control_url: None,
+        gpu: ghostframe_client_native::GpuOptions::from_env(),
         display: None,
     })
     .expect("create client");
