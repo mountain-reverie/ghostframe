@@ -51,10 +51,9 @@ pub(crate) struct EglImageFns {
 
 impl EglImageFns {
     pub(crate) fn load(egl_ctx: &EglCtx<'_>) -> Result<Self, GpuError> {
-        // SAFETY of the transmutes: each name is transmuted to the signature
-        // the extension spec gives for that exact entry point. A driver that
-        // exports the name with a different signature would be non-conformant.
-        // `get_proc_address` returning None is handled as an error rather than
+        // A driver that exports a name with a different signature than the
+        // extension spec gives would be non-conformant (see the SAFETY comment
+        // on the transmutes below). `get_proc_address` returning None is handled as an error rather than
         // unwrapped -- `WgpuContext::new` checked the extension string, but a
         // driver that advertises an extension and then fails to resolve one of
         // its functions is a real (if broken) configuration, and a clear error
