@@ -7,6 +7,9 @@ repository.workspace = true
 publish.workspace = true
 license = "MIT OR Apache-2.0"
 
+[lints]
+workspace = true
+
 [dependencies]
 # ffmpeg is the `vaapi` backend's decoder AND the `test-support` clip
 # generator / software golden. Those are separate reasons, so it is enabled by

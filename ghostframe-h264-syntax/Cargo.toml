@@ -10,6 +10,9 @@ publish.workspace = true
 license = "MIT OR Apache-2.0"
 description = "H.264 bit-level syntax shared by the server and the native client: bit I/O, NAL framing, SPS and PPS parsing"
 
+[lints]
+workspace = true
+
 [dependencies]
 thiserror = { workspace = true }
 
