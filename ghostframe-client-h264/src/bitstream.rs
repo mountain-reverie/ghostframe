@@ -10,7 +10,9 @@
 //! the server sent and what this client holds in its reference slots.
 //!
 //! 1. **What does the SPS say?** [`Sps`], parsed through the VUI, because the
-//!    rewrite below needs fields at its far end.
+//!    rewrite below needs fields at its far end. The parser is
+//!    `ghostframe-h264-syntax`'s, shared with the server; this module maps its
+//!    errors to `None`.
 //!
 //! 2. **[`low_latency_sps`]**: raise the VUI's `max_dec_frame_buffering` to
 //!    `max_num_ref_frames + 1` on a stream that already declares
@@ -27,357 +29,14 @@
 //! Every parser returns `None` on anything it does not understand rather than
 //! guessing, and callers treat `None` as "no opinion".
 
-/// NAL unit types this module looks at (Table 7-1).
-const NAL_SPS: u8 = 7;
-
-/// `profile_idc` values whose SPS carries the chroma/bit-depth/scaling block
-/// (7.3.2.1.1).
-const HIGH_PROFILES: [u8; 13] = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
-
-/// One NAL unit of an Annex-B access unit: its byte range in the access unit,
-/// header byte included, start code and trailing zero bytes excluded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NalSpan {
-    pub start: usize,
-    pub end: usize,
-}
-
-impl NalSpan {
-    fn nal_type(&self, au: &[u8]) -> u8 {
-        au[self.start] & 0x1F
-    }
-}
-
-/// Split an Annex-B access unit into its NAL units.
-pub fn nal_spans(au: &[u8]) -> Vec<NalSpan> {
-    // Payload starts: the byte after every `00 00 01`.
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= au.len() {
-        if au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    let mut spans = Vec::with_capacity(starts.len());
-    for (k, &start) in starts.iter().enumerate() {
-        // Up to the next start code, then back over the zeros before it: the
-        // leading zero of a 4-byte start code, or trailing_zero_8bits. Neither
-        // is NAL content.
-        let mut end = starts.get(k + 1).map_or(au.len(), |&next| next - 3);
-        while end > start && au[end - 1] == 0 {
-            end -= 1;
-        }
-        if end > start {
-            spans.push(NalSpan { start, end });
-        }
-    }
-    spans
-}
-
-/// Strip emulation-prevention bytes: every `00 00 03` becomes `00 00`.
-fn unescape(nal: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(nal.len());
-    let mut zeros = 0;
-    for &b in nal {
-        if zeros >= 2 && b == 3 {
-            zeros = 0;
-            continue;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        out.push(b);
-    }
-    out
-}
-
-/// Insert emulation-prevention bytes so no `00 00 0x` (x <= 3) appears.
-fn escape(rbsp: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rbsp.len() + rbsp.len() / 64 + 1);
-    let mut zeros = 0;
-    for &b in rbsp {
-        if zeros >= 2 && b <= 3 {
-            out.push(3);
-            zeros = 0;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        out.push(b);
-    }
-    out
-}
-
-struct BitReader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
-    }
-
-    fn bit(&mut self) -> Option<u32> {
-        let byte = *self.data.get(self.pos / 8)?;
-        let b = (byte >> (7 - self.pos % 8)) & 1;
-        self.pos += 1;
-        Some(u32::from(b))
-    }
-
-    fn bits(&mut self, n: u32) -> Option<u32> {
-        debug_assert!(n <= 32);
-        let mut v: u64 = 0;
-        for _ in 0..n {
-            v = (v << 1) | u64::from(self.bit()?);
-        }
-        u32::try_from(v).ok()
-    }
-
-    fn flag(&mut self) -> Option<bool> {
-        Some(self.bit()? == 1)
-    }
-
-    /// ue(v). Refuses codes longer than 32 bits: no syntax element read here
-    /// can legally be that large, so one is corruption.
-    fn ue(&mut self) -> Option<u32> {
-        let mut leading = 0;
-        while self.bit()? == 0 {
-            leading += 1;
-            if leading > 31 {
-                return None;
-            }
-        }
-        let rest = self.bits(leading)?;
-        u32::try_from((1u64 << leading) - 1 + u64::from(rest)).ok()
-    }
-
-    fn se(&mut self) -> Option<i32> {
-        let k = self.ue()?;
-        let mag = i32::try_from(k.div_ceil(2)).ok()?;
-        Some(if k % 2 == 1 { mag } else { -mag })
-    }
-}
-
-struct BitWriter {
-    out: Vec<u8>,
-    used: u32,
-}
-
-impl BitWriter {
-    fn new() -> Self {
-        Self {
-            out: Vec::new(),
-            used: 0,
-        }
-    }
-
-    fn bit(&mut self, b: u32) {
-        if self.used.is_multiple_of(8) {
-            self.out.push(0);
-        }
-        if b != 0 {
-            let last = self.out.len() - 1;
-            self.out[last] |= 1 << (7 - self.used % 8);
-        }
-        self.used += 1;
-    }
-
-    fn ue(&mut self, v: u32) {
-        let v1 = u64::from(v) + 1;
-        let len = 64 - v1.leading_zeros();
-        for _ in 1..len {
-            self.bit(0);
-        }
-        for i in (0..len).rev() {
-            self.bit(((v1 >> i) & 1) as u32);
-        }
-    }
-
-    /// rbsp_trailing_bits: a stop bit, then zeros to the byte boundary.
-    fn finish(mut self) -> Vec<u8> {
-        self.bit(1);
-        self.out
-    }
-}
-
-/// The SPS fields this crate needs (7.3.2.1.1 and E.1.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sps {
-    pub id: u32,
-    pub separate_colour_plane: bool,
-    pub log2_max_frame_num: u32,
-    pub max_num_ref_frames: u32,
-    pub gaps_in_frame_num_allowed: bool,
-    /// VUI `bitstream_restriction`, when present.
-    pub restriction: Option<BitstreamRestriction>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BitstreamRestriction {
-    pub max_num_reorder_frames: u32,
-    pub max_dec_frame_buffering: u32,
-    /// Bit offset, in the RBSP, of the `max_dec_frame_buffering` code.
-    /// Nothing but rbsp_trailing_bits follows it, which is what makes
-    /// rewriting it a prefix copy.
-    mdfb_bit: usize,
-}
-
-fn skip_scaling_list(r: &mut BitReader, size: usize) -> Option<()> {
-    let (mut last, mut next) = (8i32, 8i32);
-    for _ in 0..size {
-        if next != 0 {
-            next = (last + r.se()? + 256) % 256;
-        }
-        if next != 0 {
-            last = next;
-        }
-    }
-    Some(())
-}
-
-fn skip_hrd(r: &mut BitReader) -> Option<()> {
-    let cpb_cnt = r.ue()? + 1;
-    if cpb_cnt > 32 {
-        return None;
-    }
-    r.bits(8)?; // bit_rate_scale, cpb_size_scale
-    for _ in 0..cpb_cnt {
-        r.ue()?;
-        r.ue()?;
-        r.flag()?;
-    }
-    r.bits(20)?; // four 5-bit length fields
-    Some(())
-}
+use ghostframe_h264_syntax::{
+    escape_rbsp, parse_sps_rbsp, unescape_nal, BitReader, BitWriter, NAL_SPS,
+};
+pub use ghostframe_h264_syntax::{nal_spans, BitstreamRestriction, NalSpan, Sps};
 
 /// Parse an SPS NAL (header byte included, still escaped).
 pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
-    parse_sps_rbsp(&unescape(nal.get(1..)?))
-}
-
-fn parse_sps_rbsp(rbsp: &[u8]) -> Option<Sps> {
-    let mut r = BitReader::new(rbsp);
-    let profile_idc = r.bits(8)? as u8;
-    r.bits(16)?; // constraint flags + reserved, level_idc
-    let id = r.ue()?;
-    // seq_parameter_set_id is 0..=31 (7.4.2.1.1); anything else is not an SPS
-    // this module understands, and `low_latency_sps` parses untrusted ones.
-    if id > 31 {
-        return None;
-    }
-    let mut separate_colour_plane = false;
-    if HIGH_PROFILES.contains(&profile_idc) {
-        let chroma_format_idc = r.ue()?;
-        if chroma_format_idc == 3 {
-            separate_colour_plane = r.flag()?;
-        }
-        r.ue()?; // bit_depth_luma_minus8
-        r.ue()?; // bit_depth_chroma_minus8
-        r.flag()?; // qpprime_y_zero_transform_bypass_flag
-        if r.flag()? {
-            let lists = if chroma_format_idc == 3 { 12 } else { 8 };
-            for i in 0..lists {
-                if r.flag()? {
-                    skip_scaling_list(&mut r, if i < 6 { 16 } else { 64 })?;
-                }
-            }
-        }
-    }
-    let log2_max_frame_num = r.ue()? + 4;
-    if log2_max_frame_num > 16 {
-        return None;
-    }
-    match r.ue()? {
-        0 => {
-            r.ue()?;
-        }
-        1 => {
-            r.flag()?;
-            r.se()?;
-            r.se()?;
-            let cycle = r.ue()?;
-            if cycle > 255 {
-                return None;
-            }
-            for _ in 0..cycle {
-                r.se()?;
-            }
-        }
-        2 => {}
-        _ => return None,
-    }
-    let max_num_ref_frames = r.ue()?;
-    let gaps_in_frame_num_allowed = r.flag()?;
-    r.ue()?; // pic_width_in_mbs_minus1
-    r.ue()?; // pic_height_in_map_units_minus1
-    if !r.flag()? {
-        r.flag()?; // mb_adaptive_frame_field_flag
-    }
-    r.flag()?; // direct_8x8_inference_flag
-    if r.flag()? {
-        for _ in 0..4 {
-            r.ue()?;
-        }
-    }
-    let mut restriction = None;
-    if r.flag()? {
-        // vui_parameters()
-        if r.flag()? && r.bits(8)? == 255 {
-            r.bits(32)?; // sar_width, sar_height
-        }
-        if r.flag()? {
-            r.flag()?;
-        }
-        if r.flag()? {
-            r.bits(4)?; // video_format, video_full_range_flag
-            if r.flag()? {
-                r.bits(24)?;
-            }
-        }
-        if r.flag()? {
-            r.ue()?;
-            r.ue()?;
-        }
-        if r.flag()? {
-            r.bits(32)?;
-            r.bits(32)?;
-            r.flag()?;
-        }
-        let nal_hrd = r.flag()?;
-        if nal_hrd {
-            skip_hrd(&mut r)?;
-        }
-        let vcl_hrd = r.flag()?;
-        if vcl_hrd {
-            skip_hrd(&mut r)?;
-        }
-        if nal_hrd || vcl_hrd {
-            r.flag()?; // low_delay_hrd_flag
-        }
-        r.flag()?; // pic_struct_present_flag
-        if r.flag()? {
-            r.flag()?; // motion_vectors_over_pic_boundaries_flag
-            for _ in 0..4 {
-                r.ue()?;
-            }
-            let max_num_reorder_frames = r.ue()?;
-            let mdfb_bit = r.pos;
-            let max_dec_frame_buffering = r.ue()?;
-            restriction = Some(BitstreamRestriction {
-                max_num_reorder_frames,
-                max_dec_frame_buffering,
-                mdfb_bit,
-            });
-        }
-    }
-    Some(Sps {
-        id,
-        separate_colour_plane,
-        log2_max_frame_num,
-        max_num_ref_frames,
-        gaps_in_frame_num_allowed,
-        restriction,
-    })
+    ghostframe_h264_syntax::parse_sps(nal).ok()
 }
 
 /// The DPB size [`low_latency_sps`] raises a stream to, or `None` when the
@@ -403,22 +62,22 @@ pub fn low_latency_sps(au: &[u8]) -> Option<Vec<u8>> {
             continue;
         }
         let nal = &au[span.start..span.end];
-        let rbsp = unescape(&nal[1..]);
-        let Some(sps) = parse_sps_rbsp(&rbsp) else {
+        let rbsp = unescape_nal(&nal[1..]);
+        let Ok(sps) = parse_sps_rbsp(&rbsp) else {
             continue;
         };
         let Some(dpb) = low_latency_dpb(&sps) else {
             continue;
         };
         let mdfb_bit = sps.restriction.expect("low_latency_dpb checked").mdfb_bit;
-        let mut w = BitWriter::new();
+        let mut w = BitWriter::default();
         let mut r = BitReader::new(&rbsp);
         for _ in 0..mdfb_bit {
-            w.bit(r.bit().expect("bits before an already-parsed field"));
+            w.put_bit(r.bit().expect("bits before an already-parsed field"));
         }
-        w.ue(dpb);
+        w.put_ue(dpb);
         let mut new_nal = vec![nal[0]];
-        new_nal.extend_from_slice(&escape(&w.finish()));
+        new_nal.extend_from_slice(&escape_rbsp(&w.finish_rbsp()));
 
         let buf = out.get_or_insert_with(|| Vec::with_capacity(au.len() + 4));
         buf.extend_from_slice(&au[copied_to..span.start]);
@@ -433,6 +92,27 @@ pub fn low_latency_sps(au: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ghostframe_h264_syntax::escape_rbsp as escape;
+
+    /// The writer's old shape, so the SPS builders below read as they did
+    /// when this module had a writer of its own.
+    trait BitWriterExt {
+        fn bit(&mut self, b: u32);
+        fn ue(&mut self, v: u32);
+        fn finish(self) -> Vec<u8>;
+    }
+
+    impl BitWriterExt for BitWriter {
+        fn bit(&mut self, b: u32) {
+            self.put_bit(b != 0);
+        }
+        fn ue(&mut self, v: u32) {
+            self.put_ue(v);
+        }
+        fn finish(self) -> Vec<u8> {
+            self.finish_rbsp()
+        }
+    }
 
     /// Build an Annex-B access unit from RBSPs, each with its NAL header byte.
     fn au(nals: &[(u8, Vec<u8>)]) -> Vec<u8> {
@@ -467,7 +147,7 @@ mod tests {
         gaps: bool,
         pad_zeros: bool,
     ) -> Vec<u8> {
-        let mut w = BitWriter::new();
+        let mut w = BitWriter::default();
         for b in [0, 1, 0, 0, 1, 1, 0, 1] {
             w.bit(b); // profile_idc 77
         }
@@ -519,7 +199,7 @@ mod tests {
     }
 
     fn pps_rbsp() -> Vec<u8> {
-        let mut w = BitWriter::new();
+        let mut w = BitWriter::default();
         w.ue(0);
         w.ue(0);
         w.finish()
@@ -527,7 +207,7 @@ mod tests {
 
     /// A slice's RBSP: only the first few fields.
     fn slice_rbsp(frame_num: u32, log2: u32) -> Vec<u8> {
-        let mut w = BitWriter::new();
+        let mut w = BitWriter::default();
         w.ue(0); // first_mb
         w.ue(0); // slice_type
         w.ue(0); // pps id
@@ -552,27 +232,6 @@ mod tests {
 
     fn idr_au_with(sps: Vec<u8>) -> Vec<u8> {
         au(&[(SPS_H, sps), (PPS_H, pps_rbsp()), (IDR_H, slice_rbsp(0, 8))])
-    }
-
-    #[test]
-    fn escape_round_trips_and_removes_start_code_emulation() {
-        let raw = [0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 7];
-        let esc = escape(&raw);
-        assert!(
-            !esc.windows(3).any(|w| w[0] == 0 && w[1] == 0 && w[2] <= 2),
-            "escaped stream still emulates a start code: {esc:?}"
-        );
-        assert_eq!(unescape(&esc), raw);
-    }
-
-    #[test]
-    fn nal_spans_handles_three_and_four_byte_start_codes() {
-        let data = [
-            0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x68, 8, 0, 0, 0, 0, 1, 0x65, 7,
-        ];
-        let spans = nal_spans(&data);
-        let bodies: Vec<&[u8]> = spans.iter().map(|s| &data[s.start..s.end]).collect();
-        assert_eq!(bodies, [&[0x67, 9][..], &[0x68, 8], &[0x65, 7]]);
     }
 
     #[test]
@@ -611,7 +270,7 @@ mod tests {
             assert_eq!(
                 Sps {
                     restriction: None,
-                    ..after.clone()
+                    ..after
                 },
                 Sps {
                     restriction: None,

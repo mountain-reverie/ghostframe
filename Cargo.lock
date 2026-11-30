@@ -1953,6 +1953,7 @@ version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
  "ffmpeg-sys-next",
+ "ghostframe-h264-syntax",
  "gstreamer",
  "gstreamer-allocators",
  "gstreamer-app",
@@ -2067,6 +2068,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghostframe-h264-syntax"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "ghostframe-lib"
 version = "0.1.0"
 dependencies = [
@@ -2078,6 +2087,7 @@ dependencies = [
  "ffmpeg-sys-next",
  "futures",
  "ghostframe-client-core",
+ "ghostframe-h264-syntax",
  "ghostframe-lib",
  "ghostframe-protocol",
  "ghostframe-test-pattern",

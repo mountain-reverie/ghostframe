@@ -1,0 +1,17 @@
+[package]
+name = "ghostframe-h264-syntax"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Permissive on purpose: ghostframe-client-h264 links it (AGENTS.md, Licensing,
+# rule 1). The server crate (AGPL) links it too, which is the allowed direction.
+license = "MIT OR Apache-2.0"
+description = "H.264 bit-level syntax shared by the server and the native client: bit I/O, NAL framing, SPS and PPS parsing"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"
