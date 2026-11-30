@@ -270,6 +270,12 @@ jobs:
             exit 1
           fi
 
+      # A C embedder compiles that header: it must parse as C99 and C++11 with
+      # warnings as errors, and its layout (enum widths, struct offsets) must
+      # hold with and without -fshort-enums. Syntax checks only.
+      - name: the client C API header compiles and its layout holds
+        run: ci/check-c-header.sh
+
   go-vet:
     name: go-vet
     runs-on: ubuntu-24.04

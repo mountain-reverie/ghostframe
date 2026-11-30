@@ -148,13 +148,17 @@ pub(crate) const GBM_BO_USE_RENDERING: u32 = 1 << 2;
 /// `GBM_BO_USE_LINEAR` -- the whole point. Without it panfrost picks AFBC.
 pub(crate) const GBM_BO_USE_LINEAR: u32 = 1 << 4;
 
-/// `DRM_FORMAT_ARGB8888`, `fourcc_code('A','R','2','4')`.
+/// The fourcc every export buffer carries: `DRM_FORMAT_ARGB8888`,
+/// `fourcc_code('A','R','2','4')`. Published to hosts as `PublishedFrame::drm_format`.
+///
+/// The alpha channel is meaningless: the pixels are an opaque desktop, written as
+/// BGRX in practice.
 ///
 /// This is what [`FORMAT_WGPU`] (`Bgra8Unorm`) maps to -- a 32-bit word of
 /// 0xAARRGGBB, i.e. bytes B,G,R,A in memory. The two must agree: a buffer in
 /// the wrong channel order renders as swapped colours rather than failing,
 /// which is a much worse way to find out.
-const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241;
+pub(crate) const EXPORT_DRM_FORMAT: u32 = 0x3432_5241;
 
 /// The render node GBM allocates from. Matches `ghostframe-client-h264`'s
 /// `RENDER_NODE`; a machine with several GPUs and a client on the wrong one is
@@ -335,7 +339,7 @@ impl ExportedImage {
                 gbm,
                 width,
                 height,
-                DRM_FORMAT_ARGB8888,
+                EXPORT_DRM_FORMAT,
                 GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING,
             )
         };
@@ -404,7 +408,7 @@ impl ExportedImage {
             EGL_HEIGHT,
             height as i32,
             EGL_LINUX_DRM_FOURCC_EXT,
-            DRM_FORMAT_ARGB8888 as i32,
+            EXPORT_DRM_FORMAT as i32,
             EGL_DMA_BUF_PLANE0_FD_EXT,
             fd.as_raw_fd(),
             EGL_DMA_BUF_PLANE0_OFFSET_EXT,
