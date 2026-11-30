@@ -9,6 +9,13 @@ permissions:
   contents: read
   issues: write  # to open/comment on the nightly-failure issue
 
+env:
+  # The first nightly toolchain in the repo, confined to the fuzz and Miri jobs
+  # below (decision D4). rust-toolchain.toml pins stable for everything else,
+  # and an explicit `+toolchain` overrides it. Keep in step with `fuzz-nightly`
+  # in the Justfile.
+  FUZZ_NIGHTLY: nightly-2026-06-08
+
 jobs:
   e2e-sweep:
     name: e2e-sweep
@@ -98,6 +105,119 @@ jobs:
             --json number \
             --jq '.[0].number // empty')"
           body="The scheduled cargo-deny advisories check failed.
+
+          Run: $RUN_URL
+          Commit: ${{ github.sha }}
+          Triggered by: ${{ github.event_name }}"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create \
+              --title "$title" \
+              --label nightly-failure \
+              --body "$body"
+          fi
+
+  # Fuzzing (review 2026-11-25, WP-5): every target of fuzz/ for five minutes,
+  # from the encoder-built seeds plus the corpus the previous night grew. A
+  # crash fails the job and uploads the input.
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - decode_tile_payload
+          - handle_udp
+          - fec_frame
+          - client_core_stateful
+          - server_inbound_datagram
+          - feedback_stream
+          - repair_status_stream
+          - stats_wire
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the fuzz nightly
+        run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --component rust-src
+      - name: Cache cargo-fuzz
+        id: cache-cargo-fuzz
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-${{ runner.os }}
+      - name: Install cargo-fuzz
+        if: steps.cache-cargo-fuzz.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      # Restored over whatever the seeds below wrote: the seeds are cheap to
+      # regenerate, the grown corpus is not.
+      - name: Restore the corpus
+        uses: actions/cache@v6
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Seed the corpus from the encoders
+        run: cargo run --manifest-path fuzz/Cargo.toml --bin gen_corpus -- fuzz/corpus
+      - name: Fuzz
+        run: >-
+          cargo +"$FUZZ_NIGHTLY" fuzz run ${{ matrix.target }}
+          -- -max_total_time=300 -rss_limit_mb=2048
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # Miri over the two crates with `unsafe` (`tile_out.rs`'s raw row pointers,
+  # `rusty_erasure` under the FEC). Tests Miri cannot run carry
+  # `#[cfg_attr(miri, ignore = "...")]`; the count is printed so a growing list
+  # is visible.
+  miri:
+    name: miri
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the Miri nightly
+        run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --component miri,rust-src
+      - name: Miri
+        env:
+          PROPTEST_CASES: "8"
+          # proptest reads the working directory for its failure persistence.
+          MIRIFLAGS: -Zmiri-disable-isolation
+        run: |
+          set -o pipefail
+          cargo +"$FUZZ_NIGHTLY" miri test -p ghostframe-protocol -p ghostframe-client-core \
+            --lib --tests --no-fail-fast 2>&1 | tee miri.log
+          echo "Miri ignored $(grep -h '^test result' miri.log | sed -E 's/.* ([0-9]+) ignored.*/\1/' | paste -sd+ | bc) tests"
+
+  report-fuzz-failure:
+    name: report-fuzz-failure
+    needs: [fuzz, miri]
+    if: failure()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open or comment on nightly-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Nightly fuzz or Miri run failed"
+          gh label create nightly-failure --description "A scheduled workflow failed" --color B60205 2>/dev/null || true
+          existing="$(gh issue list \
+            --label nightly-failure \
+            --state open \
+            --search "$title in:title" \
+            --json number \
+            --jq '.[0].number // empty')"
+          body="The nightly fuzz or Miri job failed. A fuzz crash is a finding: the input is in the run's fuzz-artifacts-* artifact.
 
           Run: $RUN_URL
           Commit: ${{ github.sha }}
