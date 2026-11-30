@@ -1622,7 +1622,7 @@ async fn a_frame_with_dirty_tiles_does_not_announce_its_dimensions_at_analysis()
 #[tokio::test]
 async fn a_decode_error_for_a_tile_in_flight_waits_for_the_commit() {
     use crate::tile::CodecState;
-    use crate::transport::decode_error::{DecodeErrorMsg, ERR_THIN_UNCACHED_PALETTE};
+    use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
     let (mut bridge, _peer, _log) = recording_bridge();
     bridge.metrics_tracker.resize(2, 2);
     bridge.metrics_tracker.get_mut(1, 1).codec_state = CodecState::PalRle { palette_id: 5 };
@@ -1639,7 +1639,7 @@ async fn a_decode_error_for_a_tile_in_flight_waits_for_the_commit() {
         codec: 2,
         tile_x: 1,
         tile_y: 1,
-        error_code: ERR_THIN_UNCACHED_PALETTE,
+        error_code: DecodeErrorCode::ThinUncachedPalette as u8,
     });
     assert!(
         bridge.palette_table.delivered.contains(5),
@@ -2744,7 +2744,7 @@ fn phase_b_emits_bundled_when_bundled_regardless_of_caps() {
 async fn feedback_stream_parses_hello_then_feedback_then_decode_error() {
     use crate::encoder::pal_rle::PaletteEntry;
     use crate::transport::client_caps::{ClientCapabilities, HelloMsg};
-    use crate::transport::decode_error::{DecodeErrorMsg, ERR_THIN_UNCACHED_PALETTE};
+    use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
     use crate::transport::feedback::ReceiverFeedback;
 
     let mut bridge = make_bridge_for_test().await;
@@ -2782,7 +2782,7 @@ async fn feedback_stream_parses_hello_then_feedback_then_decode_error() {
         codec: 2,
         tile_x: 3,
         tile_y: 4,
-        error_code: ERR_THIN_UNCACHED_PALETTE,
+        error_code: DecodeErrorCode::ThinUncachedPalette as u8,
     };
 
     let mut buf = Vec::new();
@@ -2810,7 +2810,7 @@ async fn feedback_stream_parses_hello_then_feedback_then_decode_error() {
 async fn decode_error_3_triggers_force_rebundle() {
     use crate::encoder::pal_rle::PaletteEntry;
     use crate::tile::CodecState;
-    use crate::transport::decode_error::{DecodeErrorMsg, ERR_THIN_UNCACHED_PALETTE};
+    use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
 
     let mut bridge = make_bridge_for_test().await;
 
@@ -2831,7 +2831,7 @@ async fn decode_error_3_triggers_force_rebundle() {
         codec: 2,
         tile_x: 3,
         tile_y: 4,
-        error_code: ERR_THIN_UNCACHED_PALETTE,
+        error_code: DecodeErrorCode::ThinUncachedPalette as u8,
     };
     bridge.handle_decode_error(msg);
 
@@ -2846,7 +2846,7 @@ async fn decode_error_3_triggers_force_rebundle() {
 async fn decode_error_other_codes_no_op_on_palette_table() {
     use crate::encoder::pal_rle::PaletteEntry;
     use crate::tile::CodecState;
-    use crate::transport::decode_error::{DecodeErrorMsg, ERR_RLE_OVERSHOOT};
+    use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
 
     let mut bridge = make_bridge_for_test().await;
     let pal = PaletteEntry {
@@ -2862,7 +2862,7 @@ async fn decode_error_other_codes_no_op_on_palette_table() {
         codec: 2,
         tile_x: 3,
         tile_y: 4,
-        error_code: ERR_RLE_OVERSHOOT,
+        error_code: DecodeErrorCode::RleOvershoot as u8,
     };
     bridge.handle_decode_error(msg);
 
@@ -3328,7 +3328,7 @@ async fn dispatch_feedback_bytes_sizes_every_input_kind_and_clears_on_unknown() 
     // `required_len` bytes, must reach the injector once; an unknown sub-kind
     // must discard the buffer (so the garbage tail is not replayed) without
     // injecting, and the next well-formed message must still go through.
-    use crate::transport::input_inject::{required_len, InputInjector};
+    use crate::transport::input_inject::{InputInjector, InputMsg};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -3357,7 +3357,7 @@ async fn dispatch_feedback_bytes_sizes_every_input_kind_and_clears_on_unknown() 
     bridge.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
     for sub_kind in 1u8..=5 {
-        let n = required_len(sub_kind).expect("known sub-kind");
+        let n = InputMsg::required_len(sub_kind).expect("known sub-kind");
         let mut msg = vec![0u8; n];
         msg[0] = 0x05;
         msg[1] = sub_kind;
@@ -4968,7 +4968,7 @@ async fn gate_feedback_only_from_the_live_session() {
 
 #[tokio::test]
 async fn gate_decode_error_only_from_the_live_session() {
-    use crate::transport::decode_error::{DecodeErrorMsg, ERR_THIN_UNCACHED_PALETTE};
+    use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
     let (mut bridge, live, other) = live_and_other().await;
     bridge.palette_table.delivered.insert(7);
     bridge.metrics_tracker.resize(8, 8);
@@ -4979,7 +4979,7 @@ async fn gate_decode_error_only_from_the_live_session() {
         codec: 2,
         tile_x: 3,
         tile_y: 4,
-        error_code: ERR_THIN_UNCACHED_PALETTE,
+        error_code: DecodeErrorCode::ThinUncachedPalette as u8,
     }
     .encode(&mut buf);
 

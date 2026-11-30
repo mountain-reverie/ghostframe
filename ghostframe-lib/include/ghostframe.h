@@ -13,26 +13,6 @@
  */
 #define BweWrapper_INITIAL_BPS 2000000
 
-#define DECODE_ERROR_SIZE 5
-
-#define ERR_PAYLOAD_TOO_SHORT 1
-
-#define ERR_COUNT_OUT_OF_RANGE 2
-
-#define ERR_THIN_UNCACHED_PALETTE 3
-
-#define ERR_BUNDLED_TRUNCATED 4
-
-#define ERR_INDEX_OOB 5
-
-#define ERR_RLE_OVERSHOOT 6
-
-#define ERR_RLE_UNDERSHOOT 7
-
-#define DISPLAY_INFO_SIZE 11
-
-#define DISPLAY_MODE_SIZE 5
-
 /**
  * Inline capacity for the coverage list per key.
  * Sized for typical bundled-PalRle and single-pass-Cdf53 cases without
@@ -298,6 +278,26 @@
  * HELLO capability bits that must be zero today; the server ignores them.
  */
 #define HELLO_CAPS_RESERVED_MASK 248
+
+/**
+ * Encoded length of a DECODE_ERROR message.
+ */
+#define DECODE_ERROR_SIZE 5
+
+/**
+ * Encoded length of a DISPLAY_INFO message.
+ */
+#define DISPLAY_INFO_SIZE 11
+
+/**
+ * Encoded length of a DISPLAY_MODE message.
+ */
+#define DISPLAY_MODE_SIZE 5
+
+/**
+ * The longest INPUT message ([`InputMsg::PointerButton`]), in bytes.
+ */
+#define INPUT_MAX_SIZE 8
 
 #define DATAGRAM_HEADER_SIZE 16
 

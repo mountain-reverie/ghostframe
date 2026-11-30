@@ -14,65 +14,46 @@
 /// Input event message type. Wire layouts are documented at the top of
 /// this module; every encoder below emits this as byte 0.
 pub use ghostframe_protocol::feedback_stream::INPUT_MSG_TYPE;
+use ghostframe_protocol::feedback_stream::{InputMsg, INPUT_MAX_SIZE};
+
+/// Encode `msg` into a fixed array. The wire layout is defined once, in
+/// `ghostframe_protocol::feedback_stream::InputMsg`; `N` is that message's
+/// length and the encoders below name it for their return types.
+fn fixed<const N: usize>(msg: InputMsg) -> [u8; N] {
+    const { assert!(N <= INPUT_MAX_SIZE) };
+    let mut full = [0u8; INPUT_MAX_SIZE];
+    let n = msg.encode_into(&mut full);
+    // Not a debug_assert: a wrong N in a release build would send zero
+    // padding, which the server reads as the start of the next message.
+    assert_eq!(n, N, "{msg:?} is {n} bytes on the wire");
+    let mut out = [0u8; N];
+    out.copy_from_slice(&full[..N]);
+    out
+}
 
 /// Encode a pointer-move event: [0x05, 0x01, x:i16 BE, y:i16 BE]
 pub fn encode_pointer_move(x: i16, y: i16) -> [u8; 6] {
-    [
-        INPUT_MSG_TYPE,
-        0x01,
-        (x >> 8) as u8,
-        x as u8,
-        (y >> 8) as u8,
-        y as u8,
-    ]
+    fixed(InputMsg::PointerMove { x, y })
 }
 
 /// Encode a pointer-button event: [0x05, 0x02, x:i16 BE, y:i16 BE, button:u8, down:u8]
 pub fn encode_pointer_button(x: i16, y: i16, button: u8, down: bool) -> [u8; 8] {
-    [
-        INPUT_MSG_TYPE,
-        0x02,
-        (x >> 8) as u8,
-        x as u8,
-        (y >> 8) as u8,
-        y as u8,
-        button,
-        if down { 1 } else { 0 },
-    ]
+    fixed(InputMsg::PointerButton { x, y, button, down })
 }
 
 /// Encode a wheel event: [0x05, 0x03, dx:i16 BE, dy:i16 BE]
 pub fn encode_wheel(dx: i16, dy: i16) -> [u8; 6] {
-    [
-        INPUT_MSG_TYPE,
-        0x03,
-        (dx >> 8) as u8,
-        dx as u8,
-        (dy >> 8) as u8,
-        dy as u8,
-    ]
+    fixed(InputMsg::Wheel { dx, dy })
 }
 
 /// Encode a key-down event: [0x05, 0x04, keysym:u32 BE]
 pub fn encode_key_down(keysym: u32) -> [u8; 6] {
-    encode_key(0x04, keysym)
+    fixed(InputMsg::KeyDown { keysym })
 }
 
 /// Encode a key-up event: [0x05, 0x05, keysym:u32 BE]
 pub fn encode_key_up(keysym: u32) -> [u8; 6] {
-    encode_key(0x05, keysym)
-}
-
-/// Helper: encode key event with sub-type and keysym: [0x05, sub, keysym:u32 BE]
-fn encode_key(sub: u8, keysym: u32) -> [u8; 6] {
-    [
-        INPUT_MSG_TYPE,
-        sub,
-        (keysym >> 24) as u8,
-        (keysym >> 16) as u8,
-        (keysym >> 8) as u8,
-        keysym as u8,
-    ]
+    fixed(InputMsg::KeyUp { keysym })
 }
 
 // X11 KeySym translation for browser KeyboardEvent.key values.

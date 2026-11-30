@@ -2193,14 +2193,13 @@ impl IoBridge {
                     offset += STATS_SUBSCRIBE_SIZE;
                 }
                 crate::transport::input_inject::INPUT_MSG_TYPE => {
-                    use crate::transport::input_inject::{apply_input, decode_input_msg};
+                    use crate::transport::input_inject::{apply_input, InputMsg};
                     // Need at least the kind byte to know the message size.
                     if buf.len() - offset < 2 {
                         break;
                     }
                     let sub_kind = buf[offset + 1];
-                    let required =
-                        crate::transport::input_inject::required_len(sub_kind).unwrap_or(0);
+                    let required = InputMsg::required_len(sub_kind).unwrap_or(0);
                     if required == 0 {
                         self.note_unknown_input_subkind(sub_kind);
                         discard_tail = true;
@@ -2211,7 +2210,7 @@ impl IoBridge {
                         // it and wait for the next stream-read to extend.
                         break;
                     }
-                    if let Some((msg, consumed)) = decode_input_msg(&buf[offset..]) {
+                    if let Some((msg, consumed)) = InputMsg::decode(&buf[offset..]) {
                         let injected = self.input_injector.is_some();
                         // `trace`, not `debug`: `?msg` carries the key codes, and at
                         // the default `ghostframe=debug` filter a debug line would
@@ -2225,8 +2224,8 @@ impl IoBridge {
                         offset += consumed;
                     } else {
                         // Pre-check guarantees this branch is unreachable;
-                        // belt-and-braces in case decode_input_msg evolves.
-                        tracing::warn!(sub_kind, "decode_input_msg failed after size check");
+                        // belt-and-braces in case InputMsg::decode evolves.
+                        tracing::warn!(sub_kind, "InputMsg::decode failed after size check");
                         discard_tail = true;
                         break;
                     }
@@ -2358,7 +2357,7 @@ impl IoBridge {
         &mut self,
         msg: crate::transport::decode_error::DecodeErrorMsg,
     ) {
-        use crate::transport::decode_error::{ERR_INDEX_OOB, ERR_THIN_UNCACHED_PALETTE};
+        use crate::transport::decode_error::DecodeErrorCode;
 
         // The bench and the e2e harness count this line (`decode_error_count`),
         // so every error logs it with this exact message: at warn on the
@@ -2401,7 +2400,8 @@ impl IoBridge {
             return;
         }
 
-        if msg.error_code == ERR_INDEX_OOB {
+        let code = msg.code();
+        if code == Some(DecodeErrorCode::IndexOob) {
             // The client dropped the tile, so it must be sent again. Nothing
             // here reads the tile's codec state, so it does not wait for a
             // commit: waiting would cancel the passes the commit has just
@@ -2409,7 +2409,9 @@ impl IoBridge {
             // pass from being retransmitted after the fresh one.
             self.reencode_tile_fresh(msg.tile_x, msg.tile_y);
         }
-        if msg.error_code == ERR_THIN_UNCACHED_PALETTE || msg.error_code == ERR_INDEX_OOB {
+        if code == Some(DecodeErrorCode::ThinUncachedPalette)
+            || code == Some(DecodeErrorCode::IndexOob)
+        {
             // While the frame carrying this tile is being finished its codec
             // state is tentative (the real palette id is assigned at commit),
             // so wait for the commit to rebundle.
@@ -3285,6 +3287,10 @@ mod unchanged_oracle_tests;
 #[cfg(test)]
 #[path = "io_bridge/decode_error_tests.rs"]
 mod decode_error_tests;
+
+#[cfg(test)]
+#[path = "io_bridge/feedback_codec_tests.rs"]
+mod feedback_codec_tests;
 
 #[cfg(test)]
 #[path = "io_bridge/coverage_pin_tests.rs"]

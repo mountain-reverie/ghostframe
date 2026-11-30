@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use ghostframe_protocol::feedback_stream::DecodeErrorMsg;
 use ghostframe_protocol::protocol::Codec;
 
 use crate::event::DecodeErrorCode;
@@ -33,7 +34,7 @@ const GLOBAL_CAP: usize = 32;
 pub use ghostframe_protocol::feedback_stream::DECODE_ERROR_MSG_TYPE;
 
 /// Encoded length of a decode-error report.
-pub const DECODE_ERROR_SIZE: usize = 5;
+pub use ghostframe_protocol::feedback_stream::DECODE_ERROR_SIZE;
 
 pub struct DecodeErrorBatcher {
     /// (codec, tile_x, tile_y) -> last-emit timestamp (µs).
@@ -83,13 +84,15 @@ impl DecodeErrorBatcher {
         self.per_key.insert(key, now_us);
         self.recent_emits.push_back(now_us);
 
-        Some(vec![
-            DECODE_ERROR_MSG_TYPE,
-            codec_byte,
+        let mut buf = Vec::with_capacity(DECODE_ERROR_SIZE);
+        DecodeErrorMsg {
+            codec: codec_byte,
             tile_x,
             tile_y,
-            code as u8,
-        ])
+            error_code: code as u8,
+        }
+        .encode(&mut buf);
+        Some(buf)
     }
 }
 

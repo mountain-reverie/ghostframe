@@ -7,7 +7,7 @@
 //! Review 2026-11-25, AV-7 (the Rust half; R8's bench contract).
 
 use super::*;
-use crate::transport::decode_error::{DecodeErrorMsg, ERR_INDEX_OOB};
+use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
 use std::sync::Mutex;
 use tokio::net::UnixStream;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -84,7 +84,7 @@ fn decode_error(i: u16) -> DecodeErrorMsg {
         codec: 2,
         tile_x: (i % 200) as u8,
         tile_y: (i / 200) as u8,
-        error_code: ERR_INDEX_OOB,
+        error_code: DecodeErrorCode::IndexOob as u8,
     }
 }
 
