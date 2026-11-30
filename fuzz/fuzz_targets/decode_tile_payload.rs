@@ -33,14 +33,16 @@ use ghostframe_protocol::codec::solid::decode_solid;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    // First two bytes steer the CDF53 header fields; the rest is payload. A
-    // short input still exercises the "too short" paths, which is why this
-    // does not bail out on len < 2.
+    // Input layout: byte 0 and 1 steer the CDF53 header fields (generation and
+    // pass), byte 2 says what palette the differential's cache holds, and the
+    // rest is the payload. A short input still exercises the "too short" paths,
+    // which is why this does not bail out on len < 3.
     let (generation, pass_idx) = match data {
         [a, b, ..] => (*a & 0x0F, *b & 0x0F),
         _ => (0, 0),
     };
-    let payload = if data.len() > 2 { &data[2..] } else { data };
+    let cached_count = data.get(2).copied().unwrap_or(0);
+    let payload = data.get(3..).unwrap_or(&[]);
 
     // None of these may panic on any input.
     let _ = decode_solid(payload);
@@ -71,7 +73,7 @@ fuzz_target!(|data: &[u8]| {
     let mut palettes = Box::new([[[0u8; 4]; 16]; 256]);
     let _ = decode_pal_rle_tile(payload, &mut shadow, &mut palettes);
 
-    differential(data, payload);
+    differential(cached_count, payload);
 });
 
 /// Colour of palette entry `i`: distinct per index, alpha opaque, so a wrong
@@ -81,15 +83,15 @@ fn colour(i: usize) -> [u8; 4] {
 }
 
 /// The client's PalRle prevalidation against the protocol crate's decoder.
-fn differential(data: &[u8], payload: &[u8]) {
+fn differential(cached_count: u8, payload: &[u8]) {
     // The differential covers the thin (flags 0) and bundled (flags 1) forms;
     // `indices_raw` (flags 2) has no protocol decoder to compare with.
     if payload.len() < 2 || payload[0] > 1 {
         return;
     }
-    // The third input byte picks the palette the cache holds for the payload's
-    // id: 0 or 17+ means "nothing cached".
-    let count = data.get(2).copied().unwrap_or(0) % 20;
+    // The input's third byte picks the palette the cache holds for the
+    // payload's id: 0 or 17+ means "nothing cached".
+    let count = cached_count % 20;
     let mut shadow = PaletteShadow::new();
     let mut cached = None;
     if (1..=16).contains(&count) {

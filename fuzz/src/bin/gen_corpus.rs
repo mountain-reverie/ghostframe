@@ -318,21 +318,24 @@ fn payloads(out: &mut Out) {
     for (i, b) in indices.iter_mut().enumerate() {
         *b = ((i as u8 % 4) << 4) | ((i as u8).wrapping_add(1) % 4);
     }
+    // Target layout: generation, pass, the count of the palette the target's
+    // cache holds (0: none), then the payload. Each seed is decoded as the
+    // target slices it, so a layout slip fails here and not silently.
     for bundled in [true, false] {
         let payload = encode_pal_rle_payload(&indices, &entry, 9, bundled);
-        let cached = (!bundled).then_some(&entry);
+        let mut seed = vec![0, 0, if bundled { 0 } else { entry.count }];
+        seed.extend_from_slice(&payload);
+        let cached = (seed[2] != 0).then_some(&entry);
         assert!(
-            decode_pal_rle(&payload, cached).is_ok(),
+            decode_pal_rle(&seed[3..], cached).is_ok(),
             "a PalRle seed no longer decodes"
         );
-        // Target layout: generation, pass, the cached-palette count, payload.
-        let mut seed = vec![0, 0, if bundled { 0 } else { 4 }];
-        seed.extend_from_slice(&payload);
         out.seed("decode_tile_payload", &seed);
     }
     let raw = encode_pal_rle_payload_indices_raw(&indices, 9);
-    let mut seed = vec![0, 0, 4];
+    let mut seed = vec![0, 0, entry.count];
     seed.extend_from_slice(&raw);
+    assert_eq!(seed[3], 0x02, "the indices_raw flag byte leads the payload");
     out.seed("decode_tile_payload", &seed);
     out.seed("decode_tile_payload", &[0, 0, 0, 10, 20, 30, 255]);
 }
