@@ -267,11 +267,18 @@ fn read_chroma_one_row_late(frame: &crate::decoder::HwFrame) -> Option<Vec<u8>> 
         )
     };
     assert_ne!(base, libc::MAP_FAILED, "mmap of the decoded dmabuf failed");
+    // A row is read as `W` bytes, so the pitch must cover the width; the extent
+    // check above bounds `shifted + pitch * chroma_rows` and says nothing of it.
+    assert!(
+        pitch >= W as usize,
+        "pitch {pitch} is narrower than the width"
+    );
     let mut wrong = Vec::with_capacity(W as usize * chroma_rows);
     for row in 0..chroma_rows {
         // SAFETY: bounds checked above against `len`.
         let p = unsafe { (base as *const u8).add(shifted + row * pitch) };
-        // SAFETY: `p` points at `W` readable bytes: the bounds check above covers the row.
+        // SAFETY: `p` points at `W` readable bytes: the extent check bounds the
+        // row start and the pitch assert above makes `W` bytes fit in the row.
         wrong.extend_from_slice(unsafe { std::slice::from_raw_parts(p, W as usize) });
     }
     // SAFETY: the pair returned by the `mmap` above.
