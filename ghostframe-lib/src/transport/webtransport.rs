@@ -154,6 +154,16 @@ pub struct WebTransportServer {
     feedback_classified: std::collections::HashSet<StreamId>,
 }
 
+/// Why a CONNECT is refused (see `WebTransportServer::connect_refusal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConnectRefusal {
+    Origin,
+    /// `claimed` is the raw `gf_epoch` value, `None` when the URL has none.
+    Epoch {
+        claimed: Option<String>,
+    },
+}
+
 impl WebTransportServer {
     /// Create a fresh, disconnected session handler.
     pub fn new() -> Self {
@@ -189,19 +199,42 @@ impl WebTransportServer {
         }
     }
 
-    /// The response to a decoded CONNECT: 200, or 403 when its `Origin` is
-    /// not one this server serves its client from.
-    fn connect_response(&self, req: &ConnectRequest) -> ConnectResponse {
+    /// Why a CONNECT is refused, if it is: its `Origin` is not one this server
+    /// serves its client from (403), or its `gf_epoch` is missing or not this
+    /// build's [`ghostframe_protocol::WIRE_EPOCH`] (400). The Origin is checked
+    /// first.
+    fn connect_refusal(&self, req: &ConnectRequest) -> Option<ConnectRefusal> {
         let origins: Vec<&[u8]> = req
             .headers
             .get_all(web_transport_proto::http::header::ORIGIN)
             .iter()
             .map(|v| v.as_bytes())
             .collect();
-        if self.origin_policy.permits(&origins) {
-            ConnectResponse::OK
-        } else {
-            ConnectResponse::new(web_transport_proto::http::StatusCode::FORBIDDEN)
+        if !self.origin_policy.permits(&origins) {
+            return Some(ConnectRefusal::Origin);
+        }
+        let claimed = req
+            .url
+            .query_pairs()
+            .find(|(k, _)| k == ghostframe_protocol::WIRE_EPOCH_QUERY_KEY)
+            .map(|(_, v)| v.into_owned());
+        match claimed.as_deref().map(str::parse::<u16>) {
+            Some(Ok(epoch)) if epoch == ghostframe_protocol::WIRE_EPOCH => None,
+            Some(Ok(_)) | Some(Err(_)) | None => Some(ConnectRefusal::Epoch { claimed }),
+        }
+    }
+
+    /// The response to a decoded CONNECT: 200, 403 for an `Origin` we do not
+    /// serve, or 400 for a wire epoch that is not ours.
+    fn connect_response(&self, req: &ConnectRequest) -> ConnectResponse {
+        match self.connect_refusal(req) {
+            None => ConnectResponse::OK,
+            Some(ConnectRefusal::Origin) => {
+                ConnectResponse::new(web_transport_proto::http::StatusCode::FORBIDDEN)
+            }
+            Some(ConnectRefusal::Epoch { .. }) => {
+                ConnectResponse::new(web_transport_proto::http::StatusCode::BAD_REQUEST)
+            }
         }
     }
 
@@ -824,18 +857,29 @@ impl WebTransportServer {
                     "WebTransport CONNECT request received"
                 );
 
-                // 200, or 403 for an Origin we do not serve the client from.
+                // 200, 403 for an Origin we do not serve the client from, or
+                // 400 for a wire epoch that is not ours.
+                let refusal = self.connect_refusal(&req);
                 let response = self.connect_response(&req);
                 let refused = !response.status.is_success();
                 // At most one warning per second: a page retrying in a loop
                 // must not flood the journal.
                 if refused && refusal_log_due() {
-                    tracing::warn!(
-                        stream_id = ?sid,
-                        origin = ?req.headers.get_all(web_transport_proto::http::header::ORIGIN),
-                        allowed = ?self.origin_policy.describe(),
-                        "WebTransport CONNECT refused: Origin not allowed"
-                    );
+                    match &refusal {
+                        Some(ConnectRefusal::Epoch { claimed }) => tracing::warn!(
+                            stream_id = ?sid,
+                            client_epoch = ?claimed,
+                            server_epoch = ghostframe_protocol::WIRE_EPOCH,
+                            "WebTransport CONNECT refused: wire epoch mismatch (a stale \
+                             page or an old client; reload the page or update the client)"
+                        ),
+                        Some(ConnectRefusal::Origin) | None => tracing::warn!(
+                            stream_id = ?sid,
+                            origin = ?req.headers.get_all(web_transport_proto::http::header::ORIGIN),
+                            allowed = ?self.origin_policy.describe(),
+                            "WebTransport CONNECT refused: Origin not allowed"
+                        ),
+                    }
                 }
                 let mut resp_buf = BytesMut::new();
                 if let Err(e) = response.encode(&mut resp_buf) {
@@ -1527,5 +1571,60 @@ mod tests {
             got[0].1,
             "classified when queued, so the end does not undo it"
         );
+    }
+
+    // ── Wire epoch in the CONNECT URL ────────────────────────────────────────
+
+    fn connect_status(url: &str) -> u16 {
+        let req = ConnectRequest::new(url::Url::parse(url).expect("a valid url"));
+        WebTransportServer::new()
+            .connect_response(&req)
+            .status
+            .as_u16()
+    }
+
+    #[test]
+    fn a_connect_is_admitted_only_with_this_builds_wire_epoch() {
+        let epoch = ghostframe_protocol::WIRE_EPOCH;
+        let base = "https://box.example/.well-known/webtransport";
+        // No query, the wrong epoch, an unparsable one and an empty one are
+        // refused with 400; this build's epoch is admitted; other query keys
+        // do not matter.
+        assert_eq!(connect_status(base), 400, "no epoch");
+        assert_eq!(connect_status(&format!("{base}?gf_epoch=0")), 400);
+        assert_eq!(
+            connect_status(&format!("{base}?gf_epoch={}", epoch + 1)),
+            400
+        );
+        assert_eq!(connect_status(&format!("{base}?gf_epoch=x")), 400);
+        assert_eq!(connect_status(&format!("{base}?gf_epoch=")), 400);
+        assert_eq!(connect_status(&format!("{base}?gf_epoch=99999999")), 400);
+        assert_eq!(connect_status(&format!("{base}?gf_epoch={epoch}")), 200);
+        assert_eq!(
+            connect_status(&format!("{base}?a=b&gf_epoch={epoch}&c=d")),
+            200
+        );
+        assert_eq!(
+            connect_status(&format!(
+                "https://box.example/?{}",
+                ghostframe_protocol::epoch_query()
+            )),
+            200,
+            "the browser's URL (path `/`) is admitted too"
+        );
+    }
+
+    #[test]
+    fn a_refused_origin_stays_403_whatever_the_epoch() {
+        use web_transport_proto::http::{header::ORIGIN, HeaderValue};
+        let url = format!(
+            "https://box.example/?{}",
+            ghostframe_protocol::epoch_query()
+        );
+        let req = ConnectRequest::new(url::Url::parse(&url).unwrap())
+            .with_header(ORIGIN, HeaderValue::from_static("https://evil.example"));
+        let policy = Arc::new(OriginPolicy::new("box.example", &[]).0);
+        let wt = WebTransportServer::with_origin_policy(policy);
+        assert_eq!(wt.connect_response(&req).status.as_u16(), 403);
     }
 }

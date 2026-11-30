@@ -459,7 +459,11 @@ fn run_handshake(origin: Option<&str>, policy: OriginPolicy) -> bool {
             .open(Dir::Bi)
             .expect("open bidi stream");
         let mut connect = ConnectRequest::new(
-            url::Url::parse("https://localhost/.well-known/webtransport").unwrap(),
+            url::Url::parse(&format!(
+                "https://localhost/.well-known/webtransport?{}",
+                ghostframe_protocol::epoch_query()
+            ))
+            .unwrap(),
         );
         if let Some(o) = origin {
             connect

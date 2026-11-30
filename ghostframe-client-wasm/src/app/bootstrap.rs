@@ -58,5 +58,9 @@ pub async fn bootstrap() -> Result<WebTransport, String> {
         ("serverCertificateHashes", pins.into()),
     ]);
     let host = window.location().host().map_err(|e| js_message(&e))?;
-    WebTransport::new(&format!("https://{host}/"), &options).map_err(|e| js_message(&e))
+    WebTransport::new(
+        &format!("https://{host}/?{}", ghostframe_protocol::epoch_query()),
+        &options,
+    )
+    .map_err(|e| js_message(&e))
 }
