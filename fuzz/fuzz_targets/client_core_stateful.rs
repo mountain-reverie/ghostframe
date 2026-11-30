@@ -193,7 +193,8 @@ fn pack(records: &[Record]) -> Vec<u8> {
     out
 }
 
-fn check_outputs(core: &mut ClientCore, now_us: u64, floor_us: u64) {
+/// What must hold after every operation.
+fn check_state(core: &ClientCore, floor_us: u64) {
     assert!(
         core.assembly_stats().frame_assemblies <= MAX_FRAME_ASSEMBLIES,
         "{} frame assemblies held",
@@ -206,7 +207,11 @@ fn check_outputs(core: &mut ClientCore, now_us: u64, floor_us: u64) {
         t >= floor_us,
         "poll_timeout {t} is before the last timeout {floor_us}"
     );
-    let _ = now_us;
+}
+
+/// Everything the core queued: each datagram classifies to a known inbound
+/// kind, each stream message starts with a feedback-stream type byte.
+fn check_outputs(core: &mut ClientCore, now_us: u64) {
     while let Some(out) = core.poll_transmit(now_us) {
         match out {
             PollOutput::Datagram(d) => {
@@ -309,9 +314,7 @@ fuzz_target!(|input: Input| {
                 let _ = core.on_timeout(now_us);
                 floor_us = now_us;
             }
-            Op::PollTransmit => {
-                let _ = core.poll_transmit(now_us);
-            }
+            Op::PollTransmit => check_outputs(&mut core, now_us),
             Op::H264Result { frame_seq, outcome } => {
                 let outcome = match outcome % 4 {
                     0 => H264Outcome::Decoded,
@@ -327,6 +330,7 @@ fuzz_target!(|input: Input| {
             }
             Op::SetDisplayMode { width, height } => core.request_display_mode(*width, *height),
         }
-        check_outputs(&mut core, now_us, floor_us);
+        check_state(&core, floor_us);
     }
+    check_outputs(&mut core, now_us);
 });
