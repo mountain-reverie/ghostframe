@@ -299,6 +299,13 @@
  */
 #define INPUT_MAX_SIZE 8
 
+/**
+ * The most bytes the reader holds back after [`Next::NeedMore`]. A partial
+ * message is shorter than the longest message, [`FEEDBACK_SIZE`] (18); 64 is
+ * the bound the server has always asserted and leaves room to grow.
+ */
+#define FEEDBACK_TAIL_MAX 64
+
 #define DATAGRAM_HEADER_SIZE 16
 
 #define TILE_HEADER_SIZE 8
