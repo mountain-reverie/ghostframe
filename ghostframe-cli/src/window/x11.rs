@@ -969,7 +969,7 @@ impl Backend for X11Backend {
                 // Copying costs a blit per frame but makes the buffer ours
                 // again as soon as the copy is done. `commands.rs` holds the
                 // frame until that notify (or its watchdog) before releasing.
-                x11rb::protocol::present::Option::COPY.into(),
+                present::Option::COPY.into(),
                 0, // target_msc
                 0, // divisor
                 0, // remainder: present as soon as possible
@@ -1171,7 +1171,7 @@ impl Backend for X11Backend {
         (self.width, self.height)
     }
 
-    fn event_fd(&self) -> std::os::fd::RawFd {
+    fn event_fd(&self) -> RawFd {
         use std::os::fd::AsRawFd;
         self.conn.as_raw_fd()
     }

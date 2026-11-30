@@ -27,7 +27,7 @@ use crate::capture::{damage_plan_grab, Backend};
 
 /// How the backend grabs in a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     /// `damage_mode = off`: the whole root every tick.
     Off,
     /// `damage_mode = on`: row bands from the damage, the sweep and the cursor.
@@ -40,7 +40,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Mode::Off => "off",
             Mode::On => "on",
@@ -51,7 +51,7 @@ impl Mode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scene {
+pub(crate) enum Scene {
     Idle,
     /// A 30x16 px update at 10 Hz (every third tick of a 30 fps loop).
     Typing,
@@ -62,9 +62,9 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [Scene; 4] = [Scene::Idle, Scene::Typing, Scene::Scrolling, Scene::Video];
+    pub(crate) const ALL: [Scene; 4] = [Scene::Idle, Scene::Typing, Scene::Scrolling, Scene::Video];
 
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Scene::Idle => "idle",
             Scene::Typing => "typing",
@@ -192,7 +192,7 @@ impl Painter {
 
 /// One tick's measurements.
 #[derive(Debug, Clone, Default)]
-pub struct Tick {
+pub(crate) struct Tick {
     pub capture_us: u64,
     pub cpu_us: u64,
     pub bytes_copied: u64,
@@ -215,7 +215,7 @@ pub struct Tick {
 }
 
 #[derive(Debug)]
-pub struct RunReport {
+pub(crate) struct RunReport {
     pub scene: Scene,
     /// Root size in pixels (W*H).
     pub pixels: u64,
@@ -226,26 +226,26 @@ impl RunReport {
     fn mean(&self, f: impl Fn(&Tick) -> u64) -> f64 {
         self.ticks.iter().map(f).sum::<u64>() as f64 / self.ticks.len().max(1) as f64
     }
-    pub fn capture_us(&self) -> f64 {
+    pub(crate) fn capture_us(&self) -> f64 {
         self.mean(|t| t.capture_us)
     }
-    pub fn cpu_us(&self) -> f64 {
+    pub(crate) fn cpu_us(&self) -> f64 {
         self.mean(|t| t.cpu_us)
     }
-    pub fn bytes_copied(&self) -> f64 {
+    pub(crate) fn bytes_copied(&self) -> f64 {
         self.mean(|t| t.bytes_copied)
     }
-    pub fn allocs(&self) -> f64 {
+    pub(crate) fn allocs(&self) -> f64 {
         self.mean(|t| u64::from(t.allocs))
     }
-    pub fn bytes_grabbed(&self) -> f64 {
+    pub(crate) fn bytes_grabbed(&self) -> f64 {
         self.mean(|t| t.bytes_grabbed)
     }
-    pub fn grab_requests(&self) -> f64 {
+    pub(crate) fn grab_requests(&self) -> f64 {
         self.mean(|t| u64::from(t.grab_requests))
     }
     /// The `q` quantile (0..=1) of `capture_us` over the damage ticks.
-    pub fn damage_tick_quantile(&self, q: f64) -> f64 {
+    pub(crate) fn damage_tick_quantile(&self, q: f64) -> f64 {
         let mut v: Vec<u64> = self
             .ticks
             .iter()
@@ -258,17 +258,17 @@ impl RunReport {
         v.sort_unstable();
         v[((v.len() - 1) as f64 * q).round() as usize] as f64
     }
-    pub fn damage_tick_p50(&self) -> f64 {
+    pub(crate) fn damage_tick_p50(&self) -> f64 {
         self.damage_tick_quantile(0.5)
     }
-    pub fn damage_tick_p99(&self) -> f64 {
+    pub(crate) fn damage_tick_p99(&self) -> f64 {
         self.damage_tick_quantile(0.99)
     }
     /// Fraction of ticks sent as `Unchanged` (no grab planned).
-    pub fn unchanged_frac(&self) -> f64 {
+    pub(crate) fn unchanged_frac(&self) -> f64 {
         self.mean(|t| u64::from(t.unchanged))
     }
-    pub fn hint_tiles(&self) -> f64 {
+    pub(crate) fn hint_tiles(&self) -> f64 {
         self.mean(|t| t.hint_tiles as u64)
     }
 
@@ -277,7 +277,7 @@ impl RunReport {
     /// must be non-zero; a counter stuck at zero reads as success otherwise.
     /// Since PR 2 the grab is not copied by this process, so no tick may
     /// carry a full-root copy: that would mean the `to_vec` is back.
-    pub fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.ticks.is_empty() {
             return Err("no ticks measured".into());
         }
@@ -332,7 +332,7 @@ impl RunReport {
 const WARMUP: u32 = 10;
 
 /// [`run_scene_mode`] with `damage_mode = off`.
-pub fn run_scene(scene: Scene, w: u16, h: u16, ticks: u32, seed: u64) -> RunReport {
+pub(crate) fn run_scene(scene: Scene, w: u16, h: u16, ticks: u32, seed: u64) -> RunReport {
     run_scene_mode(scene, w, h, ticks, seed, Mode::Off)
 }
 
@@ -340,7 +340,7 @@ pub fn run_scene(scene: Scene, w: u16, h: u16, ticks: u32, seed: u64) -> RunRepo
 /// warm-up ticks (the first grabs allocate the SHM segments). Three frames
 /// are held, as the pipeline does, so the four slots rotate and ages are
 /// realistic.
-pub fn run_scene_mode(
+pub(crate) fn run_scene_mode(
     scene: Scene,
     w: u16,
     h: u16,
@@ -355,7 +355,7 @@ pub fn run_scene_mode(
 /// ticks before it is returned to the pool. 3 is a backlog (the default of the
 /// tables above); 1 is a pipeline that finishes a frame within a tick, as the
 /// library does when it keeps up.
-pub fn run_scene_held(
+pub(crate) fn run_scene_held(
     scene: Scene,
     w: u16,
     h: u16,

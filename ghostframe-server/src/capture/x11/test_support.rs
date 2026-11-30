@@ -10,7 +10,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
-pub struct PrivateXvfb {
+pub(crate) struct PrivateXvfb {
     child: Child,
     display: String,
 }
@@ -19,7 +19,7 @@ impl PrivateXvfb {
     /// Start `Xvfb -displayfd 1 -nolisten tcp -noreset <args>` and wait until
     /// it reports its display number. `-noreset`: Xvfb otherwise resets, and
     /// clears root, whenever its last client disconnects.
-    pub fn spawn(args: &[&str]) -> Self {
+    pub(crate) fn spawn(args: &[&str]) -> Self {
         let mut child = Command::new("Xvfb")
             .args(["-displayfd", "1", "-nolisten", "tcp", "-noreset"])
             .args(args)
@@ -43,12 +43,12 @@ impl PrivateXvfb {
 
     /// The server's process id, for a test that stops and resumes it
     /// (`SIGSTOP` / `SIGCONT`).
-    pub fn pid(&self) -> u32 {
+    pub(crate) fn pid(&self) -> u32 {
         self.child.id()
     }
 
     /// `":N"`, for `x11rb::connect(Some(..))`.
-    pub fn display(&self) -> &str {
+    pub(crate) fn display(&self) -> &str {
         &self.display
     }
 }

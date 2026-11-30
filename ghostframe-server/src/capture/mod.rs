@@ -6,10 +6,10 @@
 //! X11 is the only one today; a PipeWire/Wayland backend implements the same
 //! trait later (design: `docs/superpowers/specs/2026-10-29-ghostframe-server-x11-design.md`).
 
-pub mod safety_net;
-pub mod tick_stats;
-pub mod tile_bitmap;
-pub mod x11;
+pub(crate) mod safety_net;
+pub(crate) mod tick_stats;
+pub(crate) mod tile_bitmap;
+pub(crate) mod x11;
 
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use ghostframe_lib::transport::display::DisplayController;
 use ghostframe_lib::transport::input_inject::InputInjector;
 use ghostframe_lib::FrameSubmission;
 
-pub use tile_bitmap::TileBitmap;
+pub(crate) use tile_bitmap::TileBitmap;
 
 /// What a backend knows about the pixels that changed since the last
 /// [`Backend::drain_damage`].
@@ -26,7 +26,7 @@ pub use tile_bitmap::TileBitmap;
 /// could know" are different facts and a consumer that skips work on damage
 /// must tell them apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Damage {
+pub(crate) enum Damage {
     /// No knowledge: compare everything. Reported for the first frame after
     /// damage reporting starts, after a resize, after any error or event
     /// flood, and when damage reporting is absent or not armed.
@@ -43,16 +43,16 @@ impl Damage {
     /// and `None` both stay `None` ("compare every tile"). Used by the
     /// baseline harness; the library is told through `FrameSubmission::damage`.
     #[cfg(test)]
-    pub fn into_hint(self) -> Option<Vec<(u32, u32)>> {
+    pub(crate) fn into_hint(self) -> Option<Vec<(u32, u32)>> {
         match self {
             Damage::Tiles(b) => Some(b.iter().collect()),
-            Damage::Unknown | Damage::None => Option::None,
+            Damage::Unknown | Damage::None => None,
         }
     }
 }
 
 /// One desktop to serve.
-pub trait Backend {
+pub(crate) trait Backend {
     /// Input injection, or `None` if the desktop offers none (frames still
     /// stream; input is dropped).
     fn input_injector(&self) -> Option<Arc<dyn InputInjector>>;
@@ -120,7 +120,7 @@ pub trait Backend {
 /// racing the grab is at worst grabbed early and repeated. Reversed, a draw
 /// between the grab and the subtract is consumed by this tick's report while
 /// missing from this tick's pixels, and nothing reports it again.
-pub fn damage_then_grab<B: Backend + ?Sized>(
+pub(crate) fn damage_then_grab<B: Backend + ?Sized>(
     backend: &mut B,
     timestamp_us: u32,
 ) -> (Damage, std::io::Result<FrameSubmission>) {
@@ -136,7 +136,7 @@ pub fn damage_then_grab<B: Backend + ?Sized>(
 /// slice and says whether hints are believed). Falls back to
 /// [`damage_then_grab`] for a backend that cannot report its screen size.
 #[cfg(test)]
-pub fn damage_plan_grab<B: Backend + ?Sized>(
+pub(crate) fn damage_plan_grab<B: Backend + ?Sized>(
     backend: &mut B,
     net: &mut safety_net::SafetyNet,
     timestamp_us: u32,
@@ -148,7 +148,7 @@ pub fn damage_plan_grab<B: Backend + ?Sized>(
 /// false (`shadow`) the net sees the tick before the grab exactly as in `on`,
 /// so both modes count a failed grab's tick the same way, but the backend
 /// still grabs the whole screen.
-pub fn damage_net_grab<B: Backend + ?Sized>(
+pub(crate) fn damage_net_grab<B: Backend + ?Sized>(
     backend: &mut B,
     net: &mut safety_net::SafetyNet,
     timestamp_us: u32,
@@ -175,7 +175,7 @@ pub fn damage_net_grab<B: Backend + ?Sized>(
 /// the dropped ones so it stops sending content-free ticks until it has
 /// delivered a frame (a refused `Unchanged` tick would otherwise repeat until
 /// the next sweep slice).
-pub fn ingest_feedback<B: Backend + ?Sized>(
+pub(crate) fn ingest_feedback<B: Backend + ?Sized>(
     backend: &mut B,
     net: &mut safety_net::SafetyNet,
     records: impl IntoIterator<Item = ghostframe_lib::FrameFeedback>,

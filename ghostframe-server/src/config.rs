@@ -32,7 +32,7 @@
 //! | `XDG_RUNTIME_DIR` | whether a user systemd manager can be asked about the old xdaemon (`login`, `capture`), and whether `login` enables and starts the installed unit | unset |
 //! | `GHOSTFRAME_MAX_RESOLUTION` | `WxH` resolution ceiling, or `none` | none (the unit `install` writes sets `1920x1080`) |
 
-pub const DEFAULT_CAPTURE_FPS: u64 = 30;
+pub(crate) const DEFAULT_CAPTURE_FPS: u64 = 30;
 const DEFAULT_HEARTBEAT_EVERY: u64 = 5;
 /// How long after a mode change the server waits before it checks that the
 /// desktop kept it. It then also waits for 1.5 s without a RandR event, and
@@ -40,12 +40,12 @@ const DEFAULT_HEARTBEAT_EVERY: u64 = 5;
 /// E reverts a change about 1.7 s after it; the patched E defers adopting or
 /// reverting for about 3 s plus its 1 s `hotplug_response`, so about 4 s.
 /// 5 s clears both.
-pub const DEFAULT_RANDR_SETTLE_MS: u64 = 5000;
+pub(crate) const DEFAULT_RANDR_SETTLE_MS: u64 = 5000;
 
 /// Which XDamage report level the X11 backend asks for
 /// (`GHOSTFRAME_DAMAGE_REPORT`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum DamageReport {
+pub(crate) enum DamageReport {
     /// `NonEmpty` + `DamageSubtract(parts)` + `FetchRegion`: at most one event
     /// per tick, the server coalesces the rectangles. The default.
     #[default]
@@ -67,7 +67,7 @@ impl DamageReport {
 
 /// How much of the damage-driven encoding path runs (`GHOSTFRAME_DAMAGE_MODE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum DamageMode {
+pub(crate) enum DamageMode {
     /// Nothing runs: every tick grabs and compares the whole screen.
     Off,
     /// The safety net runs beside the unchanged full path: hints are
@@ -106,13 +106,13 @@ impl DamageMode {
     }
 
     /// Whether the safety net runs at all.
-    pub fn net_runs(self) -> bool {
+    pub(crate) fn net_runs(self) -> bool {
         self != Self::Off
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct ServerConfig {
+pub(crate) struct ServerConfig {
     pub display: Option<String>,
     pub wayland_display: Option<String>,
     pub log_json: bool,
@@ -145,7 +145,7 @@ impl ServerConfig {
     /// `$XDG_STATE_HOME/ghostframe`, else `$HOME/.local/state/ghostframe`.
     /// Never a world-writable location: with none of the variables set there
     /// is no default, and the daemon refuses to start.
-    pub fn state_dir(&self) -> Result<std::path::PathBuf, String> {
+    pub(crate) fn state_dir(&self) -> Result<std::path::PathBuf, String> {
         use std::path::{Path, PathBuf};
         let abs = |what: &str, v: &str| {
             if Path::new(v).is_absolute() {
@@ -167,7 +167,7 @@ impl ServerConfig {
     }
 
     /// `$HOME`, if set and non-empty: where `install` puts everything.
-    pub fn home(&self) -> Option<&str> {
+    pub(crate) fn home(&self) -> Option<&str> {
         self.home.as_deref()
     }
 
@@ -175,7 +175,10 @@ impl ServerConfig {
     /// `TS_STATE_DIR=%S/ghostframe`, i.e. `$XDG_STATE_HOME/ghostframe` or
     /// `<home>/.local/state/ghostframe`. Ignores `TS_STATE_DIR`, which the
     /// unit overrides anyway.
-    pub fn unit_state_dir(&self, home: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    pub(crate) fn unit_state_dir(
+        &self,
+        home: &std::path::Path,
+    ) -> Result<std::path::PathBuf, String> {
         match &self.xdg_state_home {
             Some(x) if std::path::Path::new(x).is_absolute() => {
                 Ok(std::path::Path::new(x).join("ghostframe"))
@@ -186,28 +189,28 @@ impl ServerConfig {
     }
 
     /// Whether this is the re-exec'd copy of `install` (see `GHOSTFRAME_INSTALL_DETACHED`).
-    pub fn install_detached(&self) -> bool {
+    pub(crate) fn install_detached(&self) -> bool {
         self.install_detached
     }
 
     /// Whether a user systemd manager is plausibly reachable (`XDG_RUNTIME_DIR` set).
-    pub fn user_manager_possible(&self) -> bool {
+    pub(crate) fn user_manager_possible(&self) -> bool {
         self.xdg_runtime_dir.is_some()
     }
 
     /// `TS_STATE_DIR` as set in this shell, if any.
-    pub fn ts_state_dir(&self) -> Option<&str> {
+    pub(crate) fn ts_state_dir(&self) -> Option<&str> {
         self.ts_state_dir.as_deref()
     }
 
     /// Read the process environment. Call once, from `main()`.
-    pub fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         Self::from_lookup(|k| std::env::var(k).ok(), crate::util::system_hostname())
     }
 
     /// Build from an arbitrary lookup and host name, so tests need no
     /// process-global state.
-    pub fn from_lookup(
+    pub(crate) fn from_lookup(
         get: impl Fn(&str) -> Option<String>,
         system_hostname: Option<String>,
     ) -> Self {

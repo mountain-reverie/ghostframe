@@ -15,6 +15,9 @@ path = "src/lib.rs"
 name = "ghostframe-test-pattern"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 x11rb = { version = "0.13", features = ["shm"] }
 clap = { workspace = true }

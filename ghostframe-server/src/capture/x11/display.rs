@@ -35,7 +35,7 @@ use super::cvt;
 /// only when a driver's `get_modes` returns zero modes and both VKMS and
 /// amdgpu's `virtual_display` use `drm_add_modes_noedid`. See the M4b
 /// design doc §10.
-pub struct XrandrDisplay {
+pub(crate) struct XrandrDisplay {
     conn: RustConnection,
     root: u32,
     output: randr::Output,
@@ -64,17 +64,17 @@ pub struct XrandrDisplay {
     /// What the last read-back found when the desktop had overridden the
     /// request, `None` while the request stuck. Shared with the worker; the
     /// tests observe it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "read only by the tests"))]
     overridden: Arc<Mutex<Option<Overridden>>>,
     /// Read-backs that reached a verdict (tests prove the worker ran).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "read only by the tests"))]
     completed: Arc<AtomicU64>,
     /// Set by the worker as it exits (tests watch it).
     #[cfg(test)]
     worker_exited: Arc<AtomicBool>,
     /// Test fault: fail the step that sets the target CRTC mode.
     #[cfg(test)]
-    fail_set_crtc: std::sync::atomic::AtomicBool,
+    fail_set_crtc: AtomicBool,
 }
 
 /// When the read-back reports. It reports once ALL of `settle` has passed
@@ -87,14 +87,14 @@ pub struct XrandrDisplay {
 /// quiet period waits out a revert that is still in flight, and the cap
 /// stops a desktop that never goes quiet from holding the verdict forever.
 #[derive(Debug, Clone, Copy)]
-pub struct ReadbackTiming {
+pub(crate) struct ReadbackTiming {
     pub settle: Duration,
     pub quiet: Duration,
     pub cap: Duration,
 }
 
 impl ReadbackTiming {
-    pub fn from_settle(settle: Duration) -> Self {
+    pub(crate) fn from_settle(settle: Duration) -> Self {
         Self {
             settle,
             quiet: Duration::from_millis(1500),
@@ -165,7 +165,7 @@ struct Request {
 
 /// A mode change the desktop undid or altered after we applied it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Overridden {
+pub(crate) struct Overridden {
     pub requested: (u16, u16),
     /// The screen size, which is what capture grabs and the client sees.
     pub screen: (u16, u16),
@@ -180,7 +180,7 @@ impl XrandrDisplay {
     /// Errors if no DISPLAY, RandR is missing, or there is no connected
     /// output -- the caller (ghostframe-server's `main`) logs and continues with no
     /// display controller, exactly like `XTestInjector::new`.
-    pub fn new(
+    pub(crate) fn new(
         display: Option<&str>,
         max_resolution: Option<String>,
         settle: Duration,
@@ -190,7 +190,7 @@ impl XrandrDisplay {
     }
 
     /// [`Self::new`] with the read-back timing spelled out (`None` = off).
-    pub fn with_timing(
+    pub(crate) fn with_timing(
         display: Option<&str>,
         max_resolution: Option<String>,
         timing: Option<ReadbackTiming>,
@@ -314,7 +314,7 @@ impl XrandrDisplay {
             #[cfg(test)]
             worker_exited,
             #[cfg(test)]
-            fail_set_crtc: std::sync::atomic::AtomicBool::new(false),
+            fail_set_crtc: AtomicBool::new(false),
         })
     }
 
@@ -1512,13 +1512,14 @@ mod live_tests {
 
     /// The pid of the X server behind `display`, from the socket's peer.
     fn server_pid(display: &str) -> libc::pid_t {
-        let sock = std::os::unix::net::UnixStream::connect(format!(
+        let sock = UnixStream::connect(format!(
             "/tmp/.X11-unix/X{}",
             display.trim_start_matches(':')
         ))
         .unwrap();
+        // SAFETY: `libc::ucred` is a plain C struct of integers; all-zero is valid.
         let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let mut len = size_of::<libc::ucred>() as libc::socklen_t;
         // SAFETY: `cred` and `len` are valid for the call.
         let r = unsafe {
             libc::getsockopt(
@@ -1722,7 +1723,7 @@ mod live_tests {
         let ctl = with_readback(&x);
         let exited = Arc::clone(&ctl.worker_exited);
         assert!(!exited.load(Ordering::SeqCst));
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             drop(ctl);
             let _ = tx.send(());
@@ -1751,7 +1752,7 @@ mod live_tests {
         unsafe { libc::kill(pid, libc::SIGSTOP) };
         // The read-back falls due at ~150 ms and blocks on the stopped server.
         std::thread::sleep(Duration::from_millis(600));
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let began = Instant::now();
         std::thread::spawn(move || {
             drop(ctl);
