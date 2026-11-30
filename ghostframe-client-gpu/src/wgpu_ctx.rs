@@ -129,26 +129,6 @@ impl DeviceHealth {
     }
 }
 
-/// What a `poll` that may have panicked says. A panic is the device gone (see
-/// [`WgpuContext::poll`]); a timeout or a wrong submission index is an error to
-/// report, not a loss.
-pub(crate) fn poll_outcome(
-    polled: std::thread::Result<Result<wgpu::PollStatus, wgpu::PollError>>,
-) -> Result<wgpu::PollStatus, GpuError> {
-    match polled {
-        Ok(Ok(status)) => Ok(status),
-        Ok(Err(e)) => Err(GpuError::Device(format!("poll: {e}"))),
-        Err(payload) => {
-            let why = payload
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "poll panicked".into());
-            Err(GpuError::DeviceLost(why))
-        }
-    }
-}
-
 /// A wgpu device that can export its images as dmabufs.
 ///
 /// ## Two tiers of capability, and why we only require the lower one
@@ -304,9 +284,8 @@ impl WgpuContext {
     /// hook has already printed the panic message by then; that is the cost of
     /// not being able to ask wgpu whether a poll will fail.
     pub fn poll(&self, poll_type: wgpu::PollType) -> Result<wgpu::PollStatus, GpuError> {
-        let polled =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.device.poll(poll_type)));
-        let outcome = poll_outcome(polled);
+        let outcome = ghostframe_render::device_poll::poll_catching(&self.device, poll_type)
+            .map_err(GpuError::from);
         if let Err(GpuError::DeviceLost(why)) = &outcome {
             self.health.record_loss(why);
         }
@@ -872,33 +851,7 @@ impl WgpuContext {
 
 #[cfg(test)]
 mod tests {
-    use super::{poll_outcome, DeviceHealth, WgpuContext};
-    use crate::GpuError;
-
-    #[test]
-    fn a_poll_that_panics_is_a_lost_device_and_a_timeout_is_not() {
-        // The poll that finishes.
-        assert!(poll_outcome(Ok(Ok(wgpu::PollStatus::QueueEmpty))).is_ok());
-        // What wgpu really does for a lost device: panic, with its message.
-        let panicked = std::panic::catch_unwind(|| -> Result<wgpu::PollStatus, wgpu::PollError> {
-            panic!("Error in Device::poll: device is lost")
-        });
-        match poll_outcome(panicked) {
-            Err(GpuError::DeviceLost(why)) => assert!(why.contains("Device::poll"), "{why}"),
-            other => panic!("expected DeviceLost, got {other:?}"),
-        }
-        // The errors wgpu does return are not a loss: the caller reports them
-        // and the session goes on.
-        for e in [
-            wgpu::PollError::Timeout,
-            wgpu::PollError::WrongSubmissionIndex(2, 1),
-        ] {
-            match poll_outcome(Ok(Err(e))) {
-                Err(GpuError::Device(why)) => assert!(why.contains("poll"), "{why}"),
-                other => panic!("expected Device, got {other:?}"),
-            }
-        }
-    }
+    use super::{DeviceHealth, WgpuContext};
 
     #[test]
     fn uncaptured_errors_are_counted_and_only_the_first_few_are_kept() {

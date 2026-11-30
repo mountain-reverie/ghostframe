@@ -85,7 +85,9 @@ fn calibrate(
     let fixture = &tiles[0];
     grid.resize(device, 16, 16).map_err(|e| e.to_string())?;
     let fb = Framebuffer::new(device, 16 * 32, 16 * 32);
-    let wait = || device.poll(wgpu::PollType::wait_indefinitely());
+    let wait = || {
+        ghostframe_render::device_poll::poll_catching(device, wgpu::PollType::wait_indefinitely())
+    };
     let timed = |f: &mut dyn FnMut() -> Result<(), String>| -> Result<f64, String> {
         let t = Instant::now();
         f()?;

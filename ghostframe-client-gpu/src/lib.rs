@@ -252,6 +252,7 @@ impl From<ghostframe_render::GpuError> for GpuError {
     fn from(e: ghostframe_render::GpuError) -> Self {
         match e {
             ghostframe_render::GpuError::Device(s) => GpuError::Device(s),
+            ghostframe_render::GpuError::DeviceLost(s) => GpuError::DeviceLost(s),
             ghostframe_render::GpuError::InvalidDimensions { width, height } => {
                 GpuError::InvalidDimensions { width, height }
             }

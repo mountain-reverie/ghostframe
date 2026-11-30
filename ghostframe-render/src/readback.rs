@@ -193,7 +193,7 @@ pub fn block_on_device<F: Future>(device: &wgpu::Device, fut: F) -> F::Output {
 }
 
 /// [`block_on_device`] that reports a device which cannot be polled (it was
-/// lost) as [`crate::GpuError::Device`] instead of panicking. For the paths a
+/// lost) as [`crate::GpuError::DeviceLost`] instead of panicking. For the paths a
 /// running session takes.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn try_block_on_device<F: Future>(
@@ -206,9 +206,7 @@ pub fn try_block_on_device<F: Future>(
         if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
             return Ok(value);
         }
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| crate::GpuError::Device(format!("polling for a pending callback: {e}")))?;
+        crate::device_poll::poll_catching(device, wgpu::PollType::wait_indefinitely())?;
     }
 }
 

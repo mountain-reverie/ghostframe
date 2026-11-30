@@ -8,6 +8,7 @@
 
 pub mod cdf53_grid;
 pub mod cdf53_state;
+pub mod dispatch;
 pub mod palrle;
 pub mod rgba;
 pub mod solid;
