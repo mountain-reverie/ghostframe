@@ -114,6 +114,81 @@ pub fn read_authkey_file(path: &std::path::Path) -> Result<String, String> {
     read_authkey_line(&mut std::io::BufReader::new(f))
 }
 
+/// The terminal attributes to put back if a signal ends the process while echo
+/// is off. Read from a signal handler, so it is a plain pointer, not a lock.
+static SAVED_TERMIOS: std::sync::atomic::AtomicPtr<libc::termios> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// The signals that end a process by default and would leave echo off.
+const TERMINAL_SIGNALS: [libc::c_int; 4] =
+    [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+
+extern "C" fn restore_terminal_and_die(sig: libc::c_int) {
+    let saved = SAVED_TERMIOS.load(std::sync::atomic::Ordering::SeqCst);
+    if !saved.is_null() {
+        // SAFETY: `tcsetattr` is async-signal-safe (POSIX); `saved` points at
+        // the guard's boxed copy, which outlives the handler's installation.
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, saved) };
+    }
+    // `SA_RESETHAND` already put the default action back, so this signal,
+    // delivered once the handler returns, ends the process with the status the
+    // user's Ctrl-C would have given it.
+    // SAFETY: `raise` is async-signal-safe.
+    unsafe { libc::raise(sig) };
+}
+
+/// Echo off on stdin for as long as it lives, and back on afterwards, whether
+/// the prompt ends normally, with an error, or by SIGINT/SIGTERM/SIGHUP (the
+/// handler restores the terminal and then lets the signal take its default
+/// action).
+struct TermiosGuard {
+    saved: Box<libc::termios>,
+    previous: [libc::sigaction; 4],
+}
+
+impl TermiosGuard {
+    /// `None` when stdin's attributes cannot be read (not a terminal after all).
+    fn echo_off() -> Option<Self> {
+        // SAFETY: termios and sigaction are plain data; fd 0 is stdin.
+        unsafe {
+            let mut saved: Box<libc::termios> = Box::new(std::mem::zeroed());
+            if libc::tcgetattr(0, &mut *saved) != 0 {
+                return None;
+            }
+            SAVED_TERMIOS.store(&mut *saved, std::sync::atomic::Ordering::SeqCst);
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = restore_terminal_and_die as extern "C" fn(libc::c_int) as usize;
+            // `SA_ONSTACK`: the Go runtime in ghostbridge owns this process's
+            // threads, and a signal can land on one running a small goroutine stack.
+            sa.sa_flags = libc::SA_RESETHAND | libc::SA_ONSTACK;
+            libc::sigemptyset(&mut sa.sa_mask);
+            let mut previous: [libc::sigaction; 4] = std::mem::zeroed();
+            for (sig, old) in TERMINAL_SIGNALS.iter().zip(previous.iter_mut()) {
+                libc::sigaction(*sig, &sa, old);
+            }
+            let mut quiet = *saved;
+            quiet.c_lflag &= !libc::ECHO;
+            libc::tcsetattr(0, libc::TCSANOW, &quiet);
+            Some(Self { saved, previous })
+        }
+    }
+}
+
+impl Drop for TermiosGuard {
+    fn drop(&mut self) {
+        // SAFETY: restoring the attributes and handlers saved in `echo_off`.
+        // The terminal first: a signal between the two steps still finds the
+        // handler, which restores it again; the other order would not.
+        unsafe {
+            libc::tcsetattr(0, libc::TCSANOW, &*self.saved);
+            for (sig, old) in TERMINAL_SIGNALS.iter().zip(self.previous.iter()) {
+                libc::sigaction(*sig, old, std::ptr::null_mut());
+            }
+        }
+        SAVED_TERMIOS.store(std::ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Read the key from stdin. On a terminal, prompt on stderr with echo off.
 pub fn read_authkey_stdin() -> Result<String, String> {
     use std::io::IsTerminal;
@@ -122,22 +197,10 @@ pub fn read_authkey_stdin() -> Result<String, String> {
         return read_authkey_line(&mut stdin.lock());
     }
     eprint!("Auth key: ");
-    // SAFETY: termios is plain data; fd 0 is stdin and a terminal here.
-    let saved = unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(0, &mut t) == 0 {
-            let mut quiet = t;
-            quiet.c_lflag &= !libc::ECHO;
-            libc::tcsetattr(0, libc::TCSANOW, &quiet);
-            Some(t)
-        } else {
-            None
-        }
-    };
+    let guard = TermiosGuard::echo_off();
     let r = read_authkey_line(&mut stdin.lock());
-    if let Some(t) = saved {
-        // SAFETY: restoring the attributes read above.
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
+    if guard.is_some() {
+        drop(guard);
         eprintln!();
     }
     r
