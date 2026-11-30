@@ -67,6 +67,8 @@ impl EglImageFns {
                 ))
             })
         }
+        // SAFETY: each name is transmuted to the signature the EGL extension
+        // spec gives for that exact entry point.
         Ok(unsafe {
             Self {
                 create_image: std::mem::transmute::<extern "system" fn(), PfnEglCreateImageKhr>(
@@ -126,8 +128,8 @@ impl GlTexFns {
                 GpuError::Egl(format!("{name} does not resolve; cannot bind an EGLImage"))
             })
         }
-        // SAFETY of the transmutes: each name is transmuted to the signature
-        // the GL/GLES spec gives for that exact entry point.
+        // SAFETY: each name is transmuted to the signature the GL/GLES spec
+        // gives for that exact entry point.
         Ok(unsafe {
             Self {
                 gen_textures: std::mem::transmute::<extern "system" fn(), PfnGlGenTextures>(get(

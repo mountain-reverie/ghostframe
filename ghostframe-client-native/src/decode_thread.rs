@@ -1419,8 +1419,8 @@ mod tests {
                                 apply(&mut r, &ctx, m);
                                 got += 1;
                             }
-                            Err(mpsc::TryRecvError::Empty) => break,
-                            Err(mpsc::TryRecvError::Disconnected) => open = false,
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => open = false,
                         }
                     }
                 }

@@ -374,7 +374,10 @@ impl ExportedImage {
         Ok(bytes)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+    )]
     fn create_linear(
         host_visible: bool,
         bgra_storage: bool,
@@ -442,7 +445,10 @@ impl ExportedImage {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+    )]
     fn create_explicit(
         host_visible: bool,
         bgra_storage: bool,
@@ -704,7 +710,10 @@ impl ExportedImage {
     /// On any failure after `image` is created, destroys `image` (and frees
     /// memory, if allocation got that far) before returning, so callers
     /// never leak a partially-constructed export on the error path.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+    )]
     fn finish_export(
         host_visible: bool,
         instance: &ash::Instance,
@@ -737,7 +746,10 @@ impl ExportedImage {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+    )]
     fn finish_export_inner(
         host_visible: bool,
         instance: &ash::Instance,
@@ -813,7 +825,10 @@ impl ExportedImage {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the Vulkan create-info fields it fills in; the caller already holds them as locals"
+    )]
     fn bind_and_export(
         instance: &ash::Instance,
         device: &ash::Device,

@@ -365,7 +365,7 @@ fn poll_h264(ctx: &WgpuContext, renderer: &mut Option<Renderer>) -> bool {
 /// `map_read` refuses a tiled or compressed buffer rather than returning
 /// plausible garbage.
 fn maybe_dump_export(
-    renderer: &ghostframe_client_gpu::renderer::Renderer,
+    renderer: &Renderer,
     pf: &PublishedFrame,
     written: &mut u64,
     dump: &ghostframe_client_gpu::config::DumpConfig,
@@ -639,7 +639,7 @@ impl Drop for ClearPublishedOnExit {
 /// Everything [`run`] is started with.
 pub(crate) struct RenderThreadArgs {
     /// Carries the GPU construction result back to `Client::connect`.
-    pub ready: std::sync::mpsc::Sender<Result<GpuReady, crate::ClientError>>,
+    pub ready: Sender<Result<GpuReady, crate::ClientError>>,
     pub rx: CountedRx<RenderMsg>,
     pub queue: Arc<EventQueue>,
     pub published: Arc<Mutex<Option<PublishedFrame>>>,
@@ -1257,7 +1257,10 @@ mod tests {
 
     /// Spawn a render thread with `buffers` export buffers; `None` when this
     /// machine cannot export dmabufs.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "a test helper returning every handle its caller drives; a struct would be used once"
+    )]
     fn spawn_render_thread(
         buffers: u32,
     ) -> Option<(
@@ -1271,7 +1274,10 @@ mod tests {
 
     /// As [`spawn_render_thread`], with the frame clock set to `interval`.
     /// The older tests use zero (no pacing) so each event publishes on its own.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "a test helper returning every handle its caller drives; a struct would be used once"
+    )]
     fn spawn_paced_render_thread(
         buffers: u32,
         interval: Duration,

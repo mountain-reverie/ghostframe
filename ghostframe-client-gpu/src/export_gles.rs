@@ -231,7 +231,9 @@ struct TextureOwned {
 // stronger reason than "the handles are shareable": `release` takes `self` by
 // value, so the handles can only be released once, by whichever thread owns the
 // callback. There is no shared-reference path to them at all.
+// SAFETY: `Send`: the drop callback touches no `!Send` Rust state (above).
 unsafe impl Send for TextureOwned {}
+// SAFETY: `Sync`: `release` takes `self`, so there is no shared-reference path to the handles (above).
 unsafe impl Sync for TextureOwned {}
 
 impl TextureOwned {
