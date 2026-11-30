@@ -335,6 +335,7 @@ impl GpuFrameProcessor {
     ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
+        self.begin_frame();
         // Capture the escalation count staged by set_escalation_candidates
         // (called by io_bridge before this frame), then immediately reset it to 0
         // so a caller that forgets set_escalation_candidates on the next frame
@@ -447,6 +448,7 @@ impl GpuFrameProcessor {
     ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
+        self.begin_frame();
         // Read, then clear: any way out below but the last leaves the
         // baseline unproven, because this frame's rows were not uploaded.
         let mut baseline = std::mem::replace(&mut self.damage_baseline, false);
@@ -580,6 +582,7 @@ impl GpuFrameProcessor {
     ) -> Result<FrameAnalysis, Box<dyn std::error::Error>> {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
+        self.begin_frame();
         let baseline = std::mem::replace(&mut self.damage_baseline, false);
         if !baseline
             || self.upload.is_none()
@@ -694,7 +697,6 @@ impl GpuFrameProcessor {
             uv_offset: nv12_uv_offset,
             uv_stride: nv12_uv_stride,
         } = nv12_layout;
-        let nv12_ptr = nv12.ptr;
 
         // --- First frame: no SAD (no prev to compare), mark all dirty, run
         // NV12 + tile_analysis, copy current → newly-allocated owned snapshot
@@ -759,21 +761,15 @@ impl GpuFrameProcessor {
 
             return Ok(FrameAnalysis {
                 dirty_tiles: all_dirty,
-                nv12_data: nv12_ptr,
                 nv12_width: width,
                 nv12_height: height,
                 nv12_y_stride,
                 nv12_uv_stride,
                 nv12_uv_offset,
-                tile_analysis: self.analysis_buf.ptr as *const TileAnalysis,
                 tile_analysis_len: cols * rows,
-                palrle_compact_list: self.palrle_compact_list.ptr as *const u32,
                 palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
-                frame_palette_set: self.frame_palette_set.ptr as *const FramePaletteEntryRaw,
                 frame_palette_set_count: *self.frame_palette_count.ptr,
-                per_tile_frame_palette_id: self.per_tile_frame_palette_id.ptr as *const u8,
-                folded_into: self.folded_into.ptr as *const u32,
-                index_buffer: self.index.ptr as *const u8,
+                token: self.frame_token(escalation_count),
             });
         }
 
@@ -1025,21 +1021,15 @@ impl GpuFrameProcessor {
 
         Ok(FrameAnalysis {
             dirty_tiles: dirty,
-            nv12_data: nv12_ptr,
             nv12_width: width,
             nv12_height: height,
             nv12_y_stride,
             nv12_uv_stride,
             nv12_uv_offset,
-            tile_analysis: self.analysis_buf.ptr as *const TileAnalysis,
             tile_analysis_len: cols * rows,
-            palrle_compact_list: self.palrle_compact_list.ptr as *const u32,
             palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
-            frame_palette_set: self.frame_palette_set.ptr as *const FramePaletteEntryRaw,
             frame_palette_set_count: *self.frame_palette_count.ptr,
-            per_tile_frame_palette_id: self.per_tile_frame_palette_id.ptr as *const u8,
-            folded_into: self.folded_into.ptr as *const u32,
-            index_buffer: self.index.ptr as *const u8,
+            token: self.frame_token(escalation_count),
         })
     }
 

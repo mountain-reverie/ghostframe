@@ -65,9 +65,9 @@ fn readback_report() {
                 t_proc.push(tp);
                 // analysis, as populate_gpu_metrics walks it
                 let t0 = Instant::now();
+                let out = gpu.outputs(&a).expect("the frame just processed");
                 let mut acc = 0u64;
-                for i in 0..a.tile_analysis_len as usize {
-                    let ta = unsafe { &*a.tile_analysis.add(i) };
+                for ta in out.tile_analysis_slice() {
                     acc += (ta.count + ta.edge_density_thou) as u64;
                 }
                 t_an.push(t0.elapsed().as_secs_f64() * 1e3);
@@ -75,37 +75,28 @@ fn readback_report() {
                 let t0 = Instant::now();
                 npal = a.palrle_compact_count as usize;
                 for c in 0..npal {
-                    let _id = unsafe { *a.per_tile_frame_palette_id.add(c) };
-                    let _t = unsafe { *a.palrle_compact_list.add(c) };
-                    let ix =
-                        unsafe { std::slice::from_raw_parts(a.index_buffer.add(c * 512), 512) };
+                    let _id = out.per_tile_frame_palette_id_slice()[c];
+                    let _t = out.palrle_compact_list_slice()[c];
+                    let ix = out.index_buffer_slice_for(c);
                     acc += ix[0] as u64 + ix[511] as u64;
                 }
-                for s in 0..256usize {
-                    acc += unsafe { (*a.frame_palette_set.add(s)).count } as u64;
+                for entry in out.frame_palette_set_slice() {
+                    acc += entry.count as u64;
                 }
                 t_pal.push(t0.elapsed().as_secs_f64() * 1e3);
                 // cdf53: per-tile 3072 i32 -> i16, as the production Phase B does
                 let t0 = Instant::now();
-                ncdf = unsafe { *gpu.cdf53_compact_count_ptr } as usize;
-                ncdf = ncdf.min(tiles);
+                ncdf = out.cdf53_compact_list().len().min(tiles);
                 let mut keep = 0usize;
                 for slot in 0..ncdf {
-                    let c = unsafe {
-                        std::slice::from_raw_parts(
-                            gpu.cdf53_coefficients_ptr
-                                .add(slot * crate::encoder::cdf53::CDF53_TOTAL_COEFFS),
-                            crate::encoder::cdf53::CDF53_TOTAL_COEFFS,
-                        )
-                    };
+                    let c = out.cdf53_coefficients_for(slot).expect("a listed slot");
                     let v: Vec<i16> = c.iter().map(|&x| x as i16).collect();
                     keep += v.len();
                 }
                 t_cdf.push(t0.elapsed().as_secs_f64() * 1e3);
                 // NV12: a straight copy, as handing it to an encoder would
                 let t0 = Instant::now();
-                let n = (a.nv12_uv_offset + a.nv12_uv_stride * a.nv12_height.div_ceil(2)) as usize;
-                let copy = unsafe { std::slice::from_raw_parts(a.nv12_data, n) }.to_vec();
+                let copy = out.nv12().expect("the frame's NV12 image").to_vec();
                 t_nv12.push(t0.elapsed().as_secs_f64() * 1e3);
                 std::hint::black_box((acc, keep, copy.len()));
             }
@@ -192,8 +183,7 @@ fn palette_demand_report() {
         let a = unsafe { gpu.process_frame_inner_from_pixels(&px, w, h, w * 4) }.unwrap();
         let mut sets = std::collections::HashSet::new();
         let mut small = 0usize;
-        for i in 0..a.tile_analysis_len as usize {
-            let t = unsafe { &*a.tile_analysis.add(i) };
+        for t in gpu.outputs(&a).unwrap().tile_analysis_slice() {
             if (1..=16).contains(&t.count) {
                 small += 1;
                 let mut cs: Vec<u32> = t.colors[..t.count as usize].to_vec();

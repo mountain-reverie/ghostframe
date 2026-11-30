@@ -25,8 +25,10 @@
 //! it did before the seam existed. The point of the seam is that the backend
 //! owns its GPU processor and encoder and hands out only owned data, so it can
 //! later run on its own thread without the loop's state following it. The GPU
-//! outputs (`FrameAnalysis`, the processor's coefficient pointers) are valid
-//! only until the next `analyse`, which is why they never cross the seam.
+//! outputs are lent by the processor (`GpuFrameProcessor::outputs`) and are
+//! valid only until its next frame; the type system holds that line, and the
+//! plain-data `FrameAnalysis` kept in between is refused once it is stale. They
+//! never cross the seam.
 //!
 //! A GPU call that must run between a frame's fence and its tile commit
 //! (`forward_cdf53_tiles`, for tiles the tile encoders cannot carry) is one
@@ -52,7 +54,7 @@ use crate::encoder::h264::tracker::PicKind;
 use crate::encoder::h264::vaapi_direct::VaapiDirect;
 use crate::server::FrameSubmission;
 
-use super::frame::{clamp_gpu_tile_count, palrle_index_slice};
+use super::frame::clamp_gpu_tile_count;
 
 const LOG_TARGET: &str = "ghostframe_lib::transport::io_bridge";
 
@@ -501,14 +503,19 @@ impl FrameBackend for GpuBackend {
             Some(r) => AnalyseError::Refused(r.to_string()),
             None => AnalyseError::Failed(e.to_string()),
         })?;
-        let ta = analysis.tile_analysis_slice();
+        // The view ends with `diag` below; `held` keeps only the plain analysis.
+        let view = self.processor.outputs(&analysis).map_err(|e| {
+            debug_assert!(false, "a frame's own analysis is stale: {e}");
+            AnalyseError::Failed(e.to_string())
+        })?;
+        let ta = view.tile_analysis_slice();
         let dirty_analysis = analysis
             .dirty_tiles
             .iter()
             .map(|&idx| ta.get(idx as usize).copied())
             .collect();
         let diag = want_diag.then(|| GpuDiag {
-            tile_analysis_is_null: analysis.tile_analysis.is_null(),
+            tile_analysis_is_null: ta.is_empty(),
             tile_analysis_len: analysis.tile_analysis_len,
             tile_analysis_slice_len: ta.len(),
             first_nonzero: ta
@@ -568,15 +575,17 @@ impl FrameBackend for GpuBackend {
             }
         }
         let _ = frame;
-        // SAFETY: the pointer and strides are the GPU stage's, valid until the
-        // next `analyse`, which cannot run before this call returns; the span
-        // is the Y plane's rows plus the UV plane's.
-        let data = unsafe {
-            std::slice::from_raw_parts(
-                analysis.nv12_data,
-                analysis.nv12_uv_offset as usize
-                    + analysis.nv12_uv_stride as usize * (dims.1 as usize).div_ceil(2),
-            )
+        // The view borrows the processor only (a disjoint field from `direct`),
+        // for the encode below; nothing can start a frame meanwhile.
+        let out = match self.processor.outputs(&analysis) {
+            Ok(out) => out,
+            Err(e) => {
+                debug_assert!(false, "a held analysis went stale: {e}");
+                return H264Reply::Failed;
+            }
+        };
+        let Some(data) = out.nv12() else {
+            return H264Reply::Failed;
         };
         let view = Nv12View {
             data,
@@ -642,6 +651,16 @@ impl FrameBackend for GpuBackend {
         let Some(analysis) = analysis else {
             return empty(pixels);
         };
+        // The frame's GPU outputs, lent by the processor for the reads below.
+        // The view borrows it shared, so it must be dead before the fallback
+        // forward (`&mut`) further down: the borrow checker enforces that.
+        let out = match self.processor.outputs(&analysis) {
+            Ok(out) => out,
+            Err(e) => {
+                debug_assert!(false, "a held analysis went stale: {e}");
+                return empty(pixels);
+            }
+        };
 
         let tiles = (req.cols * req.rows) as usize;
         let cols = req.cols;
@@ -651,65 +670,49 @@ impl FrameBackend for GpuBackend {
 
         // PalRle inputs, clamped as the in-place reader clamped them.
         let count = clamp_gpu_tile_count(analysis.palrle_compact_count, tiles);
-        let compact = analysis.palrle_compact_list_slice();
-        let ids = analysis.per_tile_frame_palette_id_slice();
+        let compact = out.palrle_compact_list_slice();
+        let ids = out.per_tile_frame_palette_id_slice();
         let palrle = OwnedPalRle {
             compact_list: compact[..count.min(compact.len())].to_vec(),
             palette_ids: ids[..count.min(ids.len())].to_vec(),
-            folded_into: analysis.folded_into_slice().to_vec(),
-            palette_set: analysis.frame_palette_set_slice().to_vec(),
-            index: palrle_index_slice(&analysis, tiles).to_vec(),
+            folded_into: out.folded_into_slice().to_vec(),
+            palette_set: out.frame_palette_set_slice().to_vec(),
+            index: out.palrle_index(tiles).to_vec(),
         };
 
         // Dirty CDF 5/3 tiles: the GPU compact list, read from the
         // coefficient buffer by compact slot.
         let mut cdf53_dirty = Vec::new();
         let mut in_dirty_list = std::collections::HashSet::new();
-        // The count is written by the GPU; clamp it to the list's capacity
-        // (one slot per tile) before it sizes a slice.
-        // SAFETY: the pointers are HOST_VISIBLE | HOST_COHERENT mapped GPU
-        // memory, valid until the next `analyse`, which cannot run before this
-        // call returns.
-        let cdf53_count =
-            clamp_gpu_tile_count(unsafe { *self.processor.cdf53_compact_count_ptr }, tiles);
-        if cdf53_count > 0 {
-            let list = unsafe {
-                std::slice::from_raw_parts(self.processor.cdf53_compact_list_ptr, cdf53_count)
-            };
-            for (slot, &flat_tile_idx) in list.iter().enumerate() {
-                // Also GPU-written: an index off the grid would wrap in the u8
-                // casts below and address the wrong tile.
-                if flat_tile_idx as usize >= tiles {
-                    continue;
-                }
-                let coeffs_i32 = unsafe {
-                    std::slice::from_raw_parts(
-                        self.processor
-                            .cdf53_coefficients_ptr
-                            .add(slot * crate::encoder::cdf53::CDF53_TOTAL_COEFFS),
-                        crate::encoder::cdf53::CDF53_TOTAL_COEFFS,
-                    )
-                };
-                lap.lap_ns();
-                // The GPU writes i32-wide values; the coefficients are i16
-                // (high bits are sign extension).
-                let coeffs_i16: Vec<i16> = coeffs_i32.iter().map(|&v| v as i16).collect();
-                timings.coef_read_ns += lap.lap_ns();
-                let (present_passes, passes) =
-                    crate::encoder::cdf53::encode_passes_sparse(&coeffs_i16);
-                timings.coef_encode_ns += lap.lap_ns();
-                in_dirty_list.insert(flat_tile_idx);
-                cdf53_dirty.push(Cdf53Tile {
-                    tile_x: (flat_tile_idx % cols) as u8,
-                    tile_y: (flat_tile_idx / cols) as u8,
-                    encoded: Cdf53Encoded {
-                        present_passes,
-                        passes,
-                    },
-                    #[cfg(feature = "cdf53-diag")]
-                    coeffs_i16,
-                });
+        // The view clamps the count the GPU wrote to the frame's tile count
+        // before it sizes the list.
+        for (slot, &flat_tile_idx) in out.cdf53_compact_list().iter().take(tiles).enumerate() {
+            // Also GPU-written: an index off the grid would wrap in the u8
+            // casts below and address the wrong tile.
+            if flat_tile_idx as usize >= tiles {
+                continue;
             }
+            let Some(coeffs_i32) = out.cdf53_coefficients_for(slot) else {
+                continue;
+            };
+            lap.lap_ns();
+            // The GPU writes i32-wide values; the coefficients are i16
+            // (high bits are sign extension).
+            let coeffs_i16: Vec<i16> = coeffs_i32.iter().map(|&v| v as i16).collect();
+            timings.coef_read_ns += lap.lap_ns();
+            let (present_passes, passes) = crate::encoder::cdf53::encode_passes_sparse(&coeffs_i16);
+            timings.coef_encode_ns += lap.lap_ns();
+            in_dirty_list.insert(flat_tile_idx);
+            cdf53_dirty.push(Cdf53Tile {
+                tile_x: (flat_tile_idx % cols) as u8,
+                tile_y: (flat_tile_idx / cols) as u8,
+                encoded: Cdf53Encoded {
+                    present_passes,
+                    passes,
+                },
+                #[cfg(feature = "cdf53-diag")]
+                coeffs_i16,
+            });
         }
 
         // Escalation slots: stranded ones always; H.264 escalations unless the
@@ -718,18 +721,25 @@ impl FrameBackend for GpuBackend {
         // coefficients twice. A tile in the dirty list becomes CDF 5/3 when the
         // loop commits it, which is why membership counts as "already".
         let mut cdf53_escalation = Vec::with_capacity(req.escalation.len());
+        // The loop asks for exactly the candidates it handed to `analyse`, and
+        // the GPU dispatched each of them. A slot it did not dispatch holds a
+        // previous frame's coefficients; the view does not lend it (`None`), so
+        // that is skipped like a slot not encoded, and loud in a debug build.
+        debug_assert!(
+            req.escalation.len() <= out.escalation_dispatched(),
+            "{} escalation slots asked for, {} dispatched",
+            req.escalation.len(),
+            out.escalation_dispatched()
+        );
         if !req.escalation.is_empty() {
-            let gpu_coeffs_ptr = self.processor.cdf53_escalation_coefficients_ptr;
             for (slot, s) in req.escalation.iter().enumerate() {
                 if !s.stranded && (s.tile_is_cdf53 || in_dirty_list.contains(&s.tile_idx)) {
                     cdf53_escalation.push(None);
                     continue;
                 }
-                let coeffs_i32 = unsafe {
-                    std::slice::from_raw_parts(
-                        gpu_coeffs_ptr.add(slot * crate::encoder::cdf53::CDF53_TOTAL_COEFFS),
-                        crate::encoder::cdf53::CDF53_TOTAL_COEFFS,
-                    )
+                let Some(coeffs_i32) = out.escalation_coefficients_for(slot) else {
+                    cdf53_escalation.push(None);
+                    continue;
                 };
                 lap.lap_ns();
                 let coeffs_i16: Vec<i16> = coeffs_i32.iter().map(|&v| v as i16).collect();

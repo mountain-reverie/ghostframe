@@ -59,24 +59,6 @@ pub(crate) fn clamp_gpu_tile_count(raw: u32, tiles: usize) -> usize {
     (raw as usize).min(tiles)
 }
 
-/// The PalRle index buffer's valid bytes: 512 per compact slot, at most one
-/// slot per tile. The compact count is written by the GPU, so it is clamped to
-/// `tiles` before it sizes a slice over GPU memory. No bulk helper exists on
-/// `FrameAnalysis` for this buffer (only the per-slot `index_buffer_slice_for`).
-pub(crate) fn palrle_index_slice(
-    analysis: &crate::capture::gpu_pipeline::FrameAnalysis,
-    tiles: usize,
-) -> &[u8] {
-    let count = clamp_gpu_tile_count(analysis.palrle_compact_count, tiles);
-    if count == 0 || analysis.index_buffer.is_null() {
-        return &[];
-    }
-    // SAFETY: the buffer holds one 512-byte slot per tile and `count` is at
-    // most the tile count. Valid until the next process_frame call, which the
-    // returned borrow of `analysis` cannot outlive.
-    unsafe { std::slice::from_raw_parts(analysis.index_buffer, count * 512) }
-}
-
 /// Read CLOCK_MONOTONIC and return nanoseconds since the epoch.
 /// Used for the `frame.last_send` telemetry event (and symmetric to the
 /// capture-side `capture_done_ns` populated by `ghostframe-server`).

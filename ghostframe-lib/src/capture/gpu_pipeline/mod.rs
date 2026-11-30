@@ -6,10 +6,14 @@
 //! 1. `tile_sad` compute: per-tile Sum of Absolute Differences for dirty detection.
 //! 2. `bgra_to_nv12` compute: convert the frame to NV12 into a HOST_VISIBLE buffer.
 //!
-//! After [`process_frame`][GpuFrameProcessor::process_frame] returns,
-//! [`FrameAnalysis::nv12_data`] points directly into GPU-managed system RAM
-//! (HOST_VISIBLE | HOST_COHERENT memory, no DMA-BUF export needed).
-//! The pointer is valid until the next call to `process_frame`.
+//! After [`process_frame`][GpuFrameProcessor::process_frame] returns, the
+//! frame's outputs (the NV12 image, the per-tile analysis, the PalRle inputs,
+//! the CDF 5/3 coefficients) sit in GPU-managed system RAM (HOST_VISIBLE |
+//! HOST_COHERENT memory, no DMA-BUF export needed). A [`FrameAnalysis`] is
+//! plain data and holds no pointer into it; [`GpuFrameProcessor::outputs`]
+//! turns one into a [`FrameOutputs`] view that borrows the processor, so no
+//! later frame can run while the view is alive (the borrow checker, not a
+//! convention), and refuses an analysis the processor has since superseded.
 //!
 //! [`diff`][GpuFrameProcessor::diff] is a thin wrapper that calls `process_frame`
 //! and returns only the dirty tile indices, preserving the old API.
@@ -103,91 +107,284 @@ pub struct FramePaletteEntryRaw {
     pub colors: [u32; 16],
 }
 
-/// Result of [`GpuFrameProcessor::process_frame`].
+/// Result of [`GpuFrameProcessor::process_frame`]: the dirty tiles and the
+/// geometry and counts of the frame's GPU outputs, as plain data.
+///
+/// It holds no pointer into the processor's buffers. The buffers themselves
+/// are read through [`GpuFrameProcessor::outputs`], which refuses an analysis
+/// that is not the processor's latest (see [`StaleAnalysis`]). The counts here
+/// are untrusted (the GPU wrote some of them): `outputs` clamps every one to
+/// the processor's own allocations.
+///
+/// The private token makes a struct literal impossible outside this module, so
+/// an analysis can only come from a processor.
+///
+/// ```compile_fail,E0451
+/// use ghostframe_lib::capture::gpu_pipeline::FrameAnalysis;
+/// let _ = FrameAnalysis {
+///     dirty_tiles: Vec::new(),
+///     nv12_width: 0,
+///     nv12_height: 0,
+///     nv12_y_stride: 0,
+///     nv12_uv_stride: 0,
+///     nv12_uv_offset: 0,
+///     tile_analysis_len: 0,
+///     palrle_compact_count: 0,
+///     frame_palette_set_count: 0,
+///     token: todo!(),
+/// };
+/// ```
+///
+/// Its twin, which compiles: the same import and the same public fields, so the
+/// failure above is the private `token` and nothing else.
+///
+/// ```no_run
+/// use ghostframe_lib::capture::gpu_pipeline::FrameAnalysis;
+/// fn f(a: &FrameAnalysis) -> usize {
+///     (a.nv12_width + a.nv12_height + a.nv12_y_stride + a.nv12_uv_stride + a.nv12_uv_offset
+///         + a.tile_analysis_len + a.palrle_compact_count + a.frame_palette_set_count) as usize
+///         + a.dirty_tiles.len()
+/// }
+/// ```
+#[derive(Debug)]
 pub struct FrameAnalysis {
     /// Flat tile indices of tiles that changed since the previous frame.
     pub dirty_tiles: Vec<u32>,
-    /// Pointer to the NV12 output buffer (Y plane at offset 0, UV at `nv12_uv_offset`).
-    /// Valid until the next call to `process_frame`.
-    pub nv12_data: *const u8,
     pub nv12_width: u32,
     pub nv12_height: u32,
     pub nv12_y_stride: u32,
     pub nv12_uv_stride: u32,
+    /// Byte offset of the UV plane inside the NV12 buffer.
     pub nv12_uv_offset: u32,
-    /// Pointer to the per-tile analysis buffer (one `TileAnalysis` per tile,
-    /// row-major, `tile_y * cols + tile_x`). Valid until the next call to
-    /// `process_frame`.
-    pub tile_analysis: *const TileAnalysis,
-    /// Number of entries reachable via `tile_analysis` (= cols × rows).
+    /// Number of tiles the frame has (= cols × rows): the length of the
+    /// per-tile analysis.
     pub tile_analysis_len: u32,
-    /// Pointer to the compact list of (dirty AND PalRLE-feasible) tile indices.
-    /// Valid until next process_frame call. Read `palrle_compact_count` entries.
-    pub palrle_compact_list: *const u32,
-    /// Number of valid entries in `palrle_compact_list`.
+    /// Number of valid entries in the PalRle compact list (clamped to the tile
+    /// count when the frame was processed, and again by `outputs`).
     pub palrle_compact_count: u32,
-    /// Pointer to the per-frame palette set (Stage 2a output).
-    /// 256 slots of `FramePaletteEntryRaw`; only the hash slots a tile claimed
-    /// (below `frame_palette_set_count`) contain valid data.
-    /// Valid until next process_frame call.
-    pub frame_palette_set: *const FramePaletteEntryRaw,
     /// High-water mark of claimed hash slots (highest claimed slot id + 1),
     /// NOT a count of unique palettes: slots are hash-indexed, so it is
     /// usually larger than the number of distinct palettes. Observability only;
-    /// resolve palettes through `per_tile_frame_palette_id`.
+    /// resolve palettes through [`FrameOutputs::per_tile_frame_palette_id_slice`].
     pub frame_palette_set_count: u32,
-    /// Pointer to per-tile frame palette ID array (Stage 2a output).
-    /// Length = `palrle_compact_count`. Each byte is the frame palette slot
-    /// index for the corresponding compact tile.
-    /// Valid until next process_frame call.
-    pub per_tile_frame_palette_id: *const u8,
-    /// Pointer to the Stage 2b folded_into array (256 entries of u32).
-    /// Each entry encodes the best strict superset found for that palette slot:
-    /// `((255 - count_B) << 8) | id_B`, or `(255 << 8) | self_id` (default-self)
-    /// when no superset was found. Extract the resolved palette id via `entry & 0xFF`.
-    /// Null on the first frame. Valid until next process_frame call.
-    pub folded_into: *const u32,
-    /// Pointer to the Stage 3 index buffer (packed 4-bit palette indices).
-    /// Each compact slot `c` occupies 512 bytes at offset `c * 512`.
-    /// Only slots 0..palrle_compact_count have valid data; other slots retain
-    /// stale bytes from prior frames. Null on the first frame.
-    /// Valid until next process_frame call.
-    pub index_buffer: *const u8,
+    token: FrameToken,
 }
 
-/// A GPU-written compact count is untrusted: the compact lists hold at most
-/// one entry per tile, so anything above the tile count is a corrupt value.
-pub(crate) fn clamp_gpu_count(raw: u32, tile_count: u32) -> u32 {
-    raw.min(tile_count)
+/// Which processor made an analysis, in which of its frames, and how many
+/// idle-escalation candidates that frame dispatched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FrameToken {
+    processor_id: u64,
+    generation: u64,
+    escalation_count: u32,
 }
 
-impl FrameAnalysis {
-    /// `palrle_compact_count` limited to what the compact list can hold.
-    fn compact_len(&self) -> usize {
-        clamp_gpu_count(self.palrle_compact_count, self.tile_analysis_len) as usize
+/// `true` when `got` was issued by the processor identified by `expected`
+/// (`(id, generation)`) in its current frame.
+fn token_matches(expected: (u64, u64), got: &FrameToken) -> bool {
+    (got.processor_id, got.generation) == expected
+}
+
+/// An analysis was handed to a processor other than the one that made it, or
+/// to one that has processed a frame since: the buffers it described have been
+/// rewritten (or freed), so [`GpuFrameProcessor::outputs`] refuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaleAnalysis;
+
+impl std::fmt::Display for StaleAnalysis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the frame analysis belongs to another processor or to a frame it has since superseded",
+        )
+    }
+}
+
+impl std::error::Error for StaleAnalysis {}
+
+/// Process-wide source of [`GpuFrameProcessor::id`]s.
+static NEXT_PROCESSOR_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// How many elements each GPU output buffer holds. One source of truth:
+/// `setup.rs` sizes the allocations from these numbers and `outputs` bounds
+/// every slice by them, so a slice can never be longer than its allocation
+/// whatever a count read back from the GPU says.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OutputCaps {
+    /// `TileAnalysis` entries.
+    pub(super) tile_analysis: usize,
+    /// `u32` entries of the PalRle compact list.
+    pub(super) palrle_compact_list: usize,
+    /// Bytes of the per-compact-tile palette id buffer (a whole number of words).
+    pub(super) per_tile_frame_palette_id: usize,
+    /// `FramePaletteEntryRaw` entries (the hash table).
+    pub(super) frame_palette_set: usize,
+    /// `u32` entries of the Stage 2b folded-into array.
+    pub(super) folded_into: usize,
+    /// Bytes of the PalRle index buffer (512 per compact slot).
+    pub(super) index_bytes: usize,
+    /// `u32` entries of the CDF 5/3 compact list.
+    pub(super) cdf53_compact_list: usize,
+    /// `i32` entries of the CDF 5/3 coefficient buffer.
+    pub(super) cdf53_coefficients: usize,
+    /// `i32` entries of the idle-escalation coefficient buffer.
+    pub(super) escalation_coefficients: usize,
+}
+
+impl OutputCaps {
+    pub(super) fn for_max_tiles(max_tiles: u32) -> Self {
+        let tiles = max_tiles as usize;
+        let slot_coeffs = crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
+        Self {
+            tile_analysis: tiles,
+            palrle_compact_list: tiles,
+            per_tile_frame_palette_id: (tiles.div_ceil(4) * 4).max(4),
+            frame_palette_set: PALETTE_HASH_SLOTS,
+            folded_into: PALETTE_HASH_SLOTS,
+            index_bytes: (tiles * PER_TILE_INDEX_BYTES as usize).max(PER_TILE_INDEX_BYTES as usize),
+            cdf53_compact_list: tiles,
+            cdf53_coefficients: (tiles * slot_coeffs).max(slot_coeffs),
+            escalation_coefficients: MAX_ESCALATION_PER_FRAME * slot_coeffs,
+        }
+    }
+}
+
+/// The whole of each GPU output buffer, as the processor allocated it, before
+/// any count is applied. Safe to build from any slices; [`FrameOutputs::from_backing`]
+/// clamps every count against them, which is what the clamp tests exercise
+/// without a GPU.
+#[derive(Default)]
+pub(crate) struct OutputBacking<'p> {
+    pub(crate) tile_analysis: &'p [TileAnalysis],
+    pub(crate) palrle_compact_list: &'p [u32],
+    pub(crate) per_tile_frame_palette_id: &'p [u8],
+    pub(crate) frame_palette_set: &'p [FramePaletteEntryRaw],
+    pub(crate) folded_into: &'p [u32],
+    pub(crate) index_buffer: &'p [u8],
+    /// The NV12 image: Y plane, then UV plane, exactly the bytes the frame's
+    /// geometry spans. Empty when the processor has no such buffer.
+    pub(crate) nv12: &'p [u8],
+    pub(crate) cdf53_compact_list: &'p [u32],
+    /// The count word the GPU wrote next to the compact list.
+    pub(crate) cdf53_compact_count: u32,
+    pub(crate) cdf53_coefficients: &'p [i32],
+    pub(crate) escalation_coefficients: &'p [i32],
+}
+
+/// A frame's GPU outputs, borrowed from the processor that holds them.
+///
+/// Obtained from [`GpuFrameProcessor::outputs`]. It borrows the processor
+/// shared, so while it is alive no `&mut self` method of the processor (a new
+/// frame, a control, a forward) can run: a view held across a new frame does
+/// not compile.
+///
+/// ```compile_fail,E0502
+/// use ghostframe_lib::capture::gpu_pipeline::GpuFrameProcessor;
+/// fn f(p: &mut GpuFrameProcessor, px: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+///     let a = p.process_frame_from_pixels(px, 32, 32, 128)?;
+///     let o = p.outputs(&a)?;
+///     p.process_frame_from_pixels(px, 32, 32, 128)?;
+///     let _ = o.tile_analysis_slice();
+///     Ok(())
+/// }
+/// ```
+///
+/// The same code with the view's last use moved before the new frame compiles,
+/// which is what makes the `compile_fail` above fail for the borrow and for
+/// nothing else:
+///
+/// ```no_run
+/// use ghostframe_lib::capture::gpu_pipeline::GpuFrameProcessor;
+/// fn f(p: &mut GpuFrameProcessor, px: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+///     let a = p.process_frame_from_pixels(px, 32, 32, 128)?;
+///     let o = p.outputs(&a)?;
+///     let _ = o.tile_analysis_slice();
+///     p.process_frame_from_pixels(px, 32, 32, 128)?;
+///     Ok(())
+/// }
+/// ```
+///
+/// Every element type it hands out (`u8`, `u32`, `i32`, [`TileAnalysis`],
+/// [`FramePaletteEntryRaw`]) is a `#[repr(C)]` aggregate of integers, so any
+/// bit pattern the GPU writes is a valid value.
+pub struct FrameOutputs<'p> {
+    tile_analysis: &'p [TileAnalysis],
+    palrle_compact_list: &'p [u32],
+    per_tile_frame_palette_id: &'p [u8],
+    frame_palette_set: &'p [FramePaletteEntryRaw],
+    folded_into: &'p [u32],
+    index_buffer: &'p [u8],
+    nv12: &'p [u8],
+    cdf53_compact_list: &'p [u32],
+    cdf53_coefficients: &'p [i32],
+    escalation_coefficients: &'p [i32],
+}
+
+/// `len` elements at `ptr`, or an empty slice for a null pointer or a zero
+/// length.
+///
+/// # Safety
+/// A non-null `ptr` must be aligned, point at `len` initialised values of `T`
+/// for which every bit pattern is valid, nothing may write them for `'a`, and
+/// the allocation must outlive `'a`.
+unsafe fn mapped<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's contract, for a non-null pointer and a length it
+        // vouches for.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// `data` cut to `len` elements, or all of it when it is shorter.
+fn upto<T>(data: &[T], len: usize) -> &[T] {
+    &data[..len.min(data.len())]
+}
+
+impl<'p> FrameOutputs<'p> {
+    /// Apply the (untrusted) counts to the processor's buffers: every slice is
+    /// at most as long as its backing, so no count can reach past an
+    /// allocation. Pure and safe; `outputs` is the only caller that builds the
+    /// backing from mapped memory.
+    pub(crate) fn from_backing(
+        b: OutputBacking<'p>,
+        tile_analysis_len: u32,
+        palrle_compact_count: u32,
+        escalation_count: u32,
+    ) -> Self {
+        let tile_analysis = upto(b.tile_analysis, tile_analysis_len as usize);
+        // One compact entry per tile at most; a larger count is a corrupt one.
+        let compact = clamp_gpu_count(palrle_compact_count, tile_analysis.len() as u32) as usize;
+        let slot_bytes = PER_TILE_INDEX_BYTES as usize;
+        let index_slots = b.index_buffer.len() / slot_bytes;
+        let cdf53_count = clamp_gpu_count(b.cdf53_compact_count, tile_analysis.len() as u32);
+        let escalation = (escalation_count as usize).min(MAX_ESCALATION_PER_FRAME);
+        Self {
+            tile_analysis,
+            palrle_compact_list: upto(b.palrle_compact_list, compact),
+            per_tile_frame_palette_id: upto(b.per_tile_frame_palette_id, compact),
+            frame_palette_set: b.frame_palette_set,
+            folded_into: b.folded_into,
+            index_buffer: upto(b.index_buffer, compact.min(index_slots) * slot_bytes),
+            nv12: b.nv12,
+            cdf53_compact_list: upto(b.cdf53_compact_list, cdf53_count as usize),
+            cdf53_coefficients: b.cdf53_coefficients,
+            escalation_coefficients: upto(
+                b.escalation_coefficients,
+                escalation * crate::encoder::cdf53::CDF53_TOTAL_COEFFS,
+            ),
+        }
     }
 
-    pub fn tile_analysis_slice(&self) -> &[TileAnalysis] {
-        if self.tile_analysis.is_null() || self.tile_analysis_len == 0 {
-            return &[];
-        }
-        // SAFETY: pointer is into HOST_VISIBLE mapped GPU memory owned by
-        // GpuFrameProcessor. The borrow checker prevents the returned slice
-        // from outliving the &self borrow; the caller must additionally not
-        // hold this FrameAnalysis across a subsequent process_frame() call,
-        // which may recycle the underlying GPU buffer.
-        unsafe { std::slice::from_raw_parts(self.tile_analysis, self.tile_analysis_len as usize) }
+    /// The per-tile analysis, one entry per tile, row-major (`tile_y * cols +
+    /// tile_x`).
+    pub fn tile_analysis_slice(&self) -> &'p [TileAnalysis] {
+        self.tile_analysis
     }
 
-    pub fn palrle_compact_list_slice(&self) -> &[u32] {
-        if self.palrle_compact_list.is_null() || self.compact_len() == 0 {
-            return &[];
-        }
-        // SAFETY: pointer is into HOST_VISIBLE mapped GPU memory owned by
-        // GpuFrameProcessor. The borrow checker prevents the returned slice
-        // from outliving the &self borrow; the caller must not hold this
-        // FrameAnalysis across a subsequent process_frame() call.
-        unsafe { std::slice::from_raw_parts(self.palrle_compact_list, self.compact_len()) }
+    /// The compact list of (dirty AND PalRLE-feasible) tile indices.
+    pub fn palrle_compact_list_slice(&self) -> &'p [u32] {
+        self.palrle_compact_list
     }
 
     /// Returns the full 256-entry frame palette set buffer (the entire hash
@@ -198,42 +395,24 @@ impl FrameAnalysis {
     ///
     /// Callers must NEVER iterate this slice linearly. Index into it using
     /// values obtained from `per_tile_frame_palette_id_slice()` (Task 12+
-    /// will also consult `folded_into`). The `frame_palette_set_count`
-    /// field is the high-water mark of claimed slot IDs and is informational
+    /// will also consult `folded_into`). `FrameAnalysis::frame_palette_set_count`
+    /// is the high-water mark of claimed slot IDs and is informational
     /// only (useful for stats / observability).
-    pub fn frame_palette_set_slice(&self) -> &[FramePaletteEntryRaw] {
-        if self.frame_palette_set.is_null() {
-            return &[];
-        }
-        // SAFETY: same lifetime contract as tile_analysis_slice. The
-        // PALETTE_HASH_SLOTS entries are the entire allocated hash-table
-        // buffer, owned by GpuFrameProcessor and stable until the next
-        // process_frame call.
-        unsafe { std::slice::from_raw_parts(self.frame_palette_set, PALETTE_HASH_SLOTS) }
+    pub fn frame_palette_set_slice(&self) -> &'p [FramePaletteEntryRaw] {
+        self.frame_palette_set
     }
 
-    pub fn per_tile_frame_palette_id_slice(&self) -> &[u8] {
-        if self.per_tile_frame_palette_id.is_null() || self.compact_len() == 0 {
-            return &[];
-        }
-        // SAFETY: pointer is into HOST_VISIBLE mapped GPU memory owned by
-        // GpuFrameProcessor. The borrow checker prevents the returned slice
-        // from outliving the &self borrow; the caller must not hold this
-        // FrameAnalysis across a subsequent process_frame() call.
-        // Length = palrle_compact_count (one byte per compact slot).
-        unsafe { std::slice::from_raw_parts(self.per_tile_frame_palette_id, self.compact_len()) }
+    /// One byte per compact slot: the frame palette slot of that tile.
+    pub fn per_tile_frame_palette_id_slice(&self) -> &'p [u8] {
+        self.per_tile_frame_palette_id
     }
 
     /// Returns the full `PALETTE_HASH_SLOTS`-entry folded_into array. Each entry is
     /// `((255 - count_B) << 8) | id_B` for a slot that found a strict
     /// superset, or `(255 << 8) | self_id` (default-self) otherwise.
     /// Callers extract the resolved palette id via `entry & 0xFF`.
-    pub fn folded_into_slice(&self) -> &[u32] {
-        if self.folded_into.is_null() {
-            return &[];
-        }
-        // SAFETY: same lifetime as other GPU-pointer slice helpers.
-        unsafe { std::slice::from_raw_parts(self.folded_into, PALETTE_HASH_SLOTS) }
+    pub fn folded_into_slice(&self) -> &'p [u32] {
+        self.folded_into
     }
 
     /// Returns the `PER_TILE_INDEX_BYTES` (512) nibble-packed index bytes for compact slot `c`.
@@ -241,40 +420,95 @@ impl FrameAnalysis {
     /// other slots may contain stale bytes from prior frames.
     ///
     /// Returns an empty slice (rather than panicking) if `c` is at or past
-    /// `palrle_compact_count`. Callers should iterate `0..palrle_compact_count`
+    /// the compact count. Callers should iterate `0..palrle_compact_count`
     /// to get meaningful data.
-    pub fn index_buffer_slice_for(&self, c: usize) -> &[u8] {
-        if self.index_buffer.is_null() {
-            return &[];
-        }
-        if c >= self.compact_len() {
-            return &[];
-        }
-        // SAFETY: same lifetime contract as other slice helpers; c is
-        // bounded by palrle_compact_count which is bounded by max_tiles
-        // by GPU shader contract.
+    pub fn index_buffer_slice_for(&self, c: usize) -> &'p [u8] {
         let stride = PER_TILE_INDEX_BYTES as usize;
-        unsafe { std::slice::from_raw_parts(self.index_buffer.add(c * stride), stride) }
+        c.checked_mul(stride)
+            .and_then(|from| self.index_buffer.get(from..from + stride))
+            .unwrap_or(&[])
+    }
+
+    /// The PalRle index buffer's valid bytes: 512 per compact slot, at most one
+    /// slot per tile. The compact count is written by the GPU, so it was
+    /// clamped to the frame's tile count before it sized this slice, and
+    /// `tiles` clamps it again to the caller's own grid.
+    pub fn palrle_index(&self, tiles: usize) -> &'p [u8] {
+        upto(
+            self.index_buffer,
+            tiles.saturating_mul(PER_TILE_INDEX_BYTES as usize),
+        )
+    }
+
+    /// The frame's NV12 image: the Y plane followed by the UV plane, exactly
+    /// the span `nv12_uv_offset + nv12_uv_stride * ceil(height / 2)` of the
+    /// frame's geometry. `None` when the processor holds no NV12 buffer of
+    /// that geometry.
+    pub fn nv12(&self) -> Option<&'p [u8]> {
+        (!self.nv12.is_empty()).then_some(self.nv12)
+    }
+
+    /// Flat indices of the tiles the GPU classified CDF 5/3 this frame. The
+    /// count word the GPU wrote is clamped to the frame's tile count.
+    pub fn cdf53_compact_list(&self) -> &'p [u32] {
+        self.cdf53_compact_list
+    }
+
+    /// The CDF 5/3 coefficients of compact slot `slot` (a position in
+    /// [`cdf53_compact_list`](Self::cdf53_compact_list)): `CDF53_TOTAL_COEFFS`
+    /// values. `None` for a slot the GPU did not list.
+    pub fn cdf53_coefficients_for(&self, slot: usize) -> Option<&'p [i32]> {
+        if slot >= self.cdf53_compact_list.len() {
+            return None;
+        }
+        Self::slot_coefficients(self.cdf53_coefficients, slot)
+    }
+
+    /// The idle-escalation coefficients of candidate `slot`: `CDF53_TOTAL_COEFFS`
+    /// values. `None` for a slot the GPU did not dispatch this frame: the
+    /// buffer still holds a previous frame's coefficients there.
+    pub fn escalation_coefficients_for(&self, slot: usize) -> Option<&'p [i32]> {
+        Self::slot_coefficients(self.escalation_coefficients, slot)
+    }
+
+    /// How many idle-escalation candidates the GPU dispatched this frame (the
+    /// slots [`escalation_coefficients_for`](Self::escalation_coefficients_for)
+    /// lends).
+    pub fn escalation_dispatched(&self) -> usize {
+        self.escalation_coefficients.len() / crate::encoder::cdf53::CDF53_TOTAL_COEFFS
+    }
+
+    fn slot_coefficients(buf: &'p [i32], slot: usize) -> Option<&'p [i32]> {
+        let n = crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
+        let from = slot.checked_mul(n)?;
+        buf.get(from..from.checked_add(n)?)
     }
 }
 
-// SAFETY: `nv12_data`, `tile_analysis`, `palrle_compact_list`,
-// `frame_palette_set`, `per_tile_frame_palette_id`, `folded_into`, and
-// `index_buffer` are all pointers to GPU-managed HOST_VISIBLE memory owned
-// by `GpuFrameProcessor`. The FrameAnalysis is consumed before the next
-// `process_frame` call so the data is stable. GpuFrameProcessor is used
-// from a single tokio task.
-unsafe impl Send for FrameAnalysis {}
+/// A GPU-written compact count is untrusted: the compact lists hold at most
+/// one entry per tile, so anything above the tile count is a corrupt value.
+pub(crate) fn clamp_gpu_count(raw: u32, tile_count: u32) -> u32 {
+    raw.min(tile_count)
+}
 
 /// Vulkan compute-based dirty tile tracker with integrated NV12 conversion.
 ///
 /// Call [`process_frame`][GpuFrameProcessor::process_frame] each frame with
 /// the DMA-BUF fd, resolution, and stride.  Returns a [`FrameAnalysis`] with
-/// both the dirty tile list and a pointer to the NV12-converted frame data in
-/// HOST_VISIBLE memory.
+/// the dirty tile list; [`outputs`][GpuFrameProcessor::outputs] then lends the
+/// frame's other results (the NV12-converted frame, the per-tile analysis, the
+/// coefficients) from HOST_VISIBLE memory.
 ///
 /// Call [`diff`][GpuFrameProcessor::diff] if you only need the dirty tiles.
 pub struct GpuFrameProcessor {
+    /// Identifies this processor in the [`FrameToken`]s it issues.
+    id: u64,
+    /// Bumped by every entry that can rewrite or free the output buffers
+    /// (`begin_frame`); an analysis issued under an older value is stale.
+    generation: u64,
+    /// How many elements each output buffer holds (`setup.rs` sized them from
+    /// it).
+    caps: OutputCaps,
     _entry: ash::Entry,
     instance: ash::Instance,
     physical_device: vk::PhysicalDevice,
@@ -317,13 +551,13 @@ pub struct GpuFrameProcessor {
     // HOST_VISIBLE | HOST_COHERENT, persistently mapped. One u32 per tile.
     cdf53_compact_list_buffer: vk::Buffer,
     cdf53_compact_list_memory: vk::DeviceMemory,
-    // Phase B in io_bridge reads this to iterate over Cdf53-classified tiles.
-    pub cdf53_compact_list_ptr: *const u32,
+    // `outputs` reads this to iterate over Cdf53-classified tiles.
+    pub(super) cdf53_compact_list_ptr: *const u32,
     // HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST, persistently mapped. 4 bytes.
     cdf53_compact_count_buffer: vk::Buffer,
     cdf53_compact_count_memory: vk::DeviceMemory,
-    // Phase B in io_bridge reads this to know how many Cdf53 tiles to process.
-    pub cdf53_compact_count_ptr: *const u32,
+    // `outputs` reads this to know how many Cdf53 tiles to process.
+    pub(super) cdf53_compact_count_ptr: *const u32,
 
     // Cdf53 indirect-args pipeline (Stage 4b, added M3.3a)
     cdf53_dispatch_args: HostBuffer<u32>,
@@ -338,8 +572,9 @@ pub struct GpuFrameProcessor {
     cdf53_coefficients_memory: vk::DeviceMemory,
     // Persistent CPU mapping of the coefficient buffer.
     // Each compact slot `c` occupies `3 * 1024` i32 entries at
-    // offset `c * 3 * 1024`. Phase B reads and casts each i32 to i16.
-    pub cdf53_coefficients_ptr: *const i32,
+    // offset `c * 3 * 1024`. `FrameOutputs` lends it; the reader casts each
+    // i32 to i16.
+    pub(super) cdf53_coefficients_ptr: *const i32,
 
     // M3.3c — idle-escalation second-dispatch resources. CPU writes the
     // escalation list + count via host-coherent buffer; second invocation of
@@ -352,7 +587,7 @@ pub struct GpuFrameProcessor {
     pub(crate) cdf53_escalation_coefficients_buffer: vk::Buffer,
     pub(crate) cdf53_escalation_coefficients_memory: vk::DeviceMemory,
     /// CPU reads escalation forward coefficients via this pointer post-fence.
-    pub cdf53_escalation_coefficients_ptr: *const i32,
+    pub(super) cdf53_escalation_coefficients_ptr: *const i32,
 
     // CDF 5/3 fallback forward (`forward_cdf53_tiles`): tiles the CPU rejected
     // for PalRle after Phase A. Separate from the escalation buffers so the
@@ -513,7 +748,6 @@ struct NV12Buffer {
     memory: vk::DeviceMemory,
     ptr: *mut u8,
     /// Total byte size of the allocation.
-    #[allow(dead_code)]
     size: usize,
     width: u32,
     height: u32,
@@ -643,8 +877,17 @@ pub enum IngestTier {
     CpuMmap,
 }
 
-// Safety: GpuFrameProcessor is used from a single tokio task; Vulkan objects are
-// not thread-safe on their own but we never share them across threads.
+// SAFETY: a `GpuFrameProcessor` owns every Vulkan object and every mapped
+// allocation it points into, and frees them in `Drop`; nothing else holds a
+// copy of a handle or pointer that it could use after the processor moved.
+// Vulkan handles may be used from any thread provided the use is externally
+// synchronised, and it is: every method that records, submits or frees takes
+// `&mut self`, and the `&self` methods only read mapped memory the GPU has
+// finished with (`outputs`) or are only reached with the frame fence waited
+// on. The type stays `!Sync` (`frame_fence_pending` is a `Cell`, and the
+// mapped pointers are raw), so no two threads can hold a `&GpuFrameProcessor`
+// at once, which is what rules out concurrent access. In production it moves
+// once, into the frame worker's dedicated OS thread, and stays there.
 unsafe impl Send for GpuFrameProcessor {}
 
 // ---------------------------------------------------------------------------
@@ -660,6 +903,94 @@ impl GpuFrameProcessor {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
         unsafe { Self::new_inner(max_tiles) }
+    }
+
+    /// Start of every entry that can rewrite or free the output buffers: a new
+    /// frame (`ensure_nv12_buffer` may free and reallocate the NV12 buffer
+    /// before anything can fail) invalidates every analysis issued before it,
+    /// whether or not the frame then succeeds.
+    pub(super) fn begin_frame(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// The token an analysis of the frame being built now carries.
+    pub(super) fn frame_token(&self, escalation_count: u32) -> FrameToken {
+        FrameToken {
+            processor_id: self.id,
+            generation: self.generation,
+            escalation_count: escalation_count.min(MAX_ESCALATION_PER_FRAME as u32),
+        }
+    }
+
+    /// Lend the GPU outputs of the frame `analysis` describes.
+    ///
+    /// Fails with [`StaleAnalysis`] when `analysis` came from another
+    /// processor, or from a frame this processor has since superseded (a later
+    /// `process_frame*` call, successful or not): its buffers were rewritten
+    /// or freed. The view borrows `self`, so no frame can run while it lives.
+    pub fn outputs(&self, analysis: &FrameAnalysis) -> Result<FrameOutputs<'_>, StaleAnalysis> {
+        if !token_matches((self.id, self.generation), &analysis.token) {
+            return Err(StaleAnalysis);
+        }
+        let caps = &self.caps;
+        // The NV12 span the frame's geometry covers, inside the allocation.
+        let nv12 = self
+            .nv12_buffer
+            .as_ref()
+            .filter(|b| b.width == analysis.nv12_width && b.height == analysis.nv12_height)
+            .map(|b| {
+                let span =
+                    b.uv_offset as usize + b.uv_stride as usize * (b.height as usize).div_ceil(2);
+                (b.ptr as *const u8, span.min(b.size))
+            });
+        // SAFETY (every `mapped` below; each pointer is one of the persistent
+        // mappings `setup.rs` made, or the NV12 buffer's, which `ensure_nv12_buffer`
+        // allocates and the generation check above proves is the one this
+        // frame used):
+        // - allocation and capacity: the length is the buffer's own capacity
+        //   in elements (`caps`, from which `setup.rs` sized the allocation;
+        //   the NV12 length is cut to `NV12Buffer::size`), never a count read
+        //   from the GPU or from `analysis`; `from_backing` only ever shortens;
+        // - initialised and race-free: every `process_frame*` returns only after
+        //   `submit_frame_cmd_and_wait` waited on the frame fence, so the GPU
+        //   has finished writing, and `&self` excludes the next submit (they all
+        //   take `&mut self`) for as long as the returned view lives;
+        // - validity of the values: each element type is a `#[repr(C)]`
+        //   aggregate of integers, so every bit pattern is valid;
+        // - lifetime: the mappings live until `Drop`, which needs `&mut`.
+        let backing = unsafe {
+            OutputBacking {
+                tile_analysis: mapped(self.analysis_buf.ptr, caps.tile_analysis),
+                palrle_compact_list: mapped(self.palrle_compact_list.ptr, caps.palrle_compact_list),
+                per_tile_frame_palette_id: mapped(
+                    self.per_tile_frame_palette_id.ptr,
+                    caps.per_tile_frame_palette_id,
+                ),
+                frame_palette_set: mapped(self.frame_palette_set.ptr, caps.frame_palette_set),
+                folded_into: mapped(self.folded_into.ptr, caps.folded_into),
+                index_buffer: mapped(self.index.ptr, caps.index_bytes),
+                nv12: match nv12 {
+                    Some((ptr, len)) => mapped(ptr, len),
+                    None => &[],
+                },
+                cdf53_compact_list: mapped(self.cdf53_compact_list_ptr, caps.cdf53_compact_list),
+                cdf53_compact_count: mapped(self.cdf53_compact_count_ptr, 1)
+                    .first()
+                    .copied()
+                    .unwrap_or(0),
+                cdf53_coefficients: mapped(self.cdf53_coefficients_ptr, caps.cdf53_coefficients),
+                escalation_coefficients: mapped(
+                    self.cdf53_escalation_coefficients_ptr,
+                    caps.escalation_coefficients,
+                ),
+            }
+        };
+        Ok(FrameOutputs::from_backing(
+            backing,
+            analysis.tile_analysis_len,
+            analysis.palrle_compact_count,
+            analysis.token.escalation_count,
+        ))
     }
 
     /// Process a frame: run SAD dirty detection AND BGRA→NV12 conversion.
@@ -969,6 +1300,9 @@ mod ingest_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod outputs_tests;
 
 #[cfg(test)]
 mod readback_bench;

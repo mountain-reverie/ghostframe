@@ -115,16 +115,16 @@ fn dmabuf_real_process_frame_returns_nv12_data() {
     // First frame: all tiles dirty
     assert_eq!(analysis.dirty_tiles.len(), 4, "first frame: 4 tiles dirty");
 
-    // Pointer must not be null
-    assert!(
-        !analysis.nv12_data.is_null(),
-        "nv12_data pointer should not be null"
-    );
+    // The NV12 image must be lendable
+    let nv12 = processor
+        .outputs(&analysis)
+        .unwrap()
+        .nv12()
+        .expect("the frame's NV12 image");
 
     // Verify Y values for solid red (R=1.0, G=0, B=0):
     // Y = 0.299*1 + 0.587*0 + 0.114*0 = 0.299 → ~76
-    let y_slice =
-        unsafe { std::slice::from_raw_parts(analysis.nv12_data, (width * height) as usize) };
+    let y_slice = &nv12[..(width * height) as usize];
     let y_avg: u32 = y_slice.iter().map(|&b| b as u32).sum::<u32>() / y_slice.len() as u32;
     // Allow generous tolerance for GPU rounding differences
     assert!(
@@ -187,10 +187,10 @@ fn frame_palette_entry_raw_has_expected_layout() {
 }
 
 #[test]
-fn frame_analysis_tile_analysis_slice_returns_correct_range() {
-    // Build a fake FrameAnalysis backed by a heap Vec so we can exercise the
-    // slice helper without spinning up Vulkan.
-    let mut backing = vec![
+fn frame_outputs_tile_analysis_slice_returns_correct_range() {
+    // Heap backing instead of mapped GPU memory, so the same clamp code the
+    // processor runs is exercised without Vulkan.
+    let backing = vec![
         TileAnalysis {
             count: 1,
             edge_density_thou: 100,
@@ -204,25 +204,16 @@ fn frame_analysis_tile_analysis_slice_returns_correct_range() {
             colors: [0xBBBBBBBBu32; 16],
         },
     ];
-    let analysis = FrameAnalysis {
-        dirty_tiles: vec![],
-        nv12_data: std::ptr::null(),
-        nv12_width: 0,
-        nv12_height: 0,
-        nv12_y_stride: 0,
-        nv12_uv_stride: 0,
-        nv12_uv_offset: 0,
-        tile_analysis: backing.as_mut_ptr() as *const TileAnalysis,
-        tile_analysis_len: 2,
-        palrle_compact_list: std::ptr::null(),
-        palrle_compact_count: 0,
-        frame_palette_set: std::ptr::null(),
-        frame_palette_set_count: 0,
-        per_tile_frame_palette_id: std::ptr::null(),
-        folded_into: std::ptr::null(),
-        index_buffer: std::ptr::null(),
-    };
-    let slice = analysis.tile_analysis_slice();
+    let out = FrameOutputs::from_backing(
+        OutputBacking {
+            tile_analysis: &backing,
+            ..OutputBacking::default()
+        },
+        2,
+        0,
+        0,
+    );
+    let slice = out.tile_analysis_slice();
     assert_eq!(slice.len(), 2);
     assert_eq!(slice[0].count, 1);
     assert_eq!(slice[1].edge_density_thou, 200);
@@ -249,11 +240,15 @@ fn dmabuf_real_process_frame_returns_tile_analysis_for_solid_red() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated"
     );
     assert_eq!(first.tile_analysis_len, 1);
-    let first_slice = first.tile_analysis_slice();
+    let first_slice = processor.outputs(&first).unwrap().tile_analysis_slice();
     assert_eq!(first_slice.len(), 1);
     assert_eq!(first_slice[0].count, 1, "solid red tile → 1 unique color");
     assert_eq!(
@@ -268,11 +263,15 @@ fn dmabuf_real_process_frame_returns_tile_analysis_for_solid_red() {
         .expect("second process_frame on a real dma-buf failed");
 
     assert!(
-        !analysis.tile_analysis.is_null(),
+        !processor
+            .outputs(&analysis)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "tile_analysis pointer must not be null"
     );
     assert_eq!(analysis.tile_analysis_len, 1, "32x32 frame → 1 tile");
-    let slice = analysis.tile_analysis_slice();
+    let slice = processor.outputs(&analysis).unwrap().tile_analysis_slice();
     assert_eq!(slice.len(), 1);
     assert_eq!(slice[0].count, 1, "solid tile → count=1");
     assert_eq!(
@@ -315,7 +314,11 @@ fn dmabuf_real_process_frame_tile_analysis_checkerboard() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated"
     );
     assert_eq!(first.tile_analysis_len, 1);
@@ -326,7 +329,7 @@ fn dmabuf_real_process_frame_tile_analysis_checkerboard() {
         .process_frame(d2.raw(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
-    let entry = &analysis.tile_analysis_slice()[0];
+    let entry = &processor.outputs(&analysis).unwrap().tile_analysis_slice()[0];
     assert_eq!(entry.count, 2, "checkerboard → 2 unique colors");
 
     // Both colors must appear; order is slot-traversal, not specified.
@@ -403,7 +406,11 @@ fn dmabuf_real_process_frame_tile_analysis_overflow_at_17_colors() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated"
     );
     assert_eq!(first.tile_analysis_len, 1);
@@ -414,7 +421,7 @@ fn dmabuf_real_process_frame_tile_analysis_overflow_at_17_colors() {
         .process_frame(d2.raw(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
-    let entry = &analysis.tile_analysis_slice()[0];
+    let entry = &processor.outputs(&analysis).unwrap().tile_analysis_slice()[0];
     assert_eq!(entry.count, 17, "17 distinct colors → overflow sentinel");
     // colors[] is undefined per contract — do not assert on it.
 }
@@ -465,7 +472,11 @@ fn dmabuf_real_process_frame_tile_analysis_frame_edge_denominator() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated"
     );
     assert_eq!(first.tile_analysis_len, 4, "40x40 → 2x2 tile grid");
@@ -476,7 +487,7 @@ fn dmabuf_real_process_frame_tile_analysis_frame_edge_denominator() {
         .process_frame(d2.raw(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
-    let slice = analysis.tile_analysis_slice();
+    let slice = processor.outputs(&analysis).unwrap().tile_analysis_slice();
     assert_eq!(analysis.tile_analysis_len, 4, "40x40 → 2x2 tile grid");
 
     // Tile (1,0): row 0, col 1 of a `cols`-wide grid; index = 0*cols + 1 = 1.
@@ -512,7 +523,11 @@ fn dmabuf_real_process_frame_tile_analysis_xor_mask_handles_zero_bgra() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated"
     );
     assert_eq!(first.tile_analysis_len, 1);
@@ -523,7 +538,7 @@ fn dmabuf_real_process_frame_tile_analysis_xor_mask_handles_zero_bgra() {
         .process_frame(d2.raw(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
-    let entry = &analysis.tile_analysis_slice()[0];
+    let entry = &processor.outputs(&analysis).unwrap().tile_analysis_slice()[0];
     assert_eq!(entry.count, 1, "transparent-black tile → count=1");
     assert_eq!(
         entry.colors[0], 0x00000000u32,
@@ -585,7 +600,11 @@ fn dmabuf_real_process_frame_tile_analysis_multi_tile_independence() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated"
     );
     assert_eq!(first.tile_analysis_len, 4);
@@ -596,7 +615,7 @@ fn dmabuf_real_process_frame_tile_analysis_multi_tile_independence() {
         .process_frame(d2.raw(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
-    let slice = analysis.tile_analysis_slice();
+    let slice = processor.outputs(&analysis).unwrap().tile_analysis_slice();
     assert_eq!(analysis.tile_analysis_len, 4);
     // cols = 2; index = y * 2 + x
     assert_eq!(slice[0].count, 1, "tile (0,0) red");
@@ -664,7 +683,11 @@ fn dmabuf_real_tile_analysis_colors_are_canonical_sorted() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated"
     );
     assert_eq!(first.tile_analysis_len, 2, "64x32 frame → 2 tiles");
@@ -675,7 +698,7 @@ fn dmabuf_real_tile_analysis_colors_are_canonical_sorted() {
         .process_frame(d2.raw(), width, height, stride)
         .expect("second process_frame on a real dma-buf failed");
 
-    let slice = analysis.tile_analysis_slice();
+    let slice = processor.outputs(&analysis).unwrap().tile_analysis_slice();
     assert_eq!(slice.len(), 2, "64x32 frame → 2 tiles");
 
     // BGRA packed-u32 ascending order:
@@ -733,13 +756,17 @@ fn dmabuf_real_process_frame_returns_palrle_compact_list_for_text_tiles() {
     //. The seed frame is all-black: 3 tiles each with
     // count=1 (solid black), all PalRLE-feasible.
     assert!(
-        !first.tile_analysis.is_null(),
+        !processor
+            .outputs(&first)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "first-frame analysis must be populated"
     );
     assert_eq!(first.tile_analysis_len, 3, "96x32 → 3 tiles");
     assert!(
-        !first.palrle_compact_list.is_null(),
-        "first-frame compact list is now populated"
+        processor.outputs(&first).is_ok(),
+        "first-frame outputs are lendable"
     );
 
     // --- Build the real frame ---
@@ -771,18 +798,29 @@ fn dmabuf_real_process_frame_returns_palrle_compact_list_for_text_tiles() {
 
     // Sanity-check that tile_analysis ran.
     assert!(
-        !analysis.tile_analysis.is_null(),
+        !processor
+            .outputs(&analysis)
+            .unwrap()
+            .tile_analysis_slice()
+            .is_empty(),
         "second-frame tile_analysis must not be null"
     );
     assert_eq!(analysis.tile_analysis_len, 3, "96x32 → 3 tiles");
 
     // Compact list must be non-null.
     assert!(
-        !analysis.palrle_compact_list.is_null(),
-        "palrle_compact_list must not be null on second frame"
+        !processor
+            .outputs(&analysis)
+            .unwrap()
+            .palrle_compact_list_slice()
+            .is_empty(),
+        "palrle_compact_list must not be empty on second frame"
     );
 
-    let list = analysis.palrle_compact_list_slice();
+    let list = processor
+        .outputs(&analysis)
+        .unwrap()
+        .palrle_compact_list_slice();
 
     // tile 0 (count=1) and tile 1 (count=4) must appear.
     assert!(
@@ -823,7 +861,11 @@ fn dmabuf_real_process_frame_dedups_identical_palettes_within_frame() {
     assert_eq!(proc.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     // First frame: frame_palette_set is now populated.
     assert!(
-        !first.frame_palette_set.is_null(),
+        !proc
+            .outputs(&first)
+            .unwrap()
+            .frame_palette_set_slice()
+            .is_empty(),
         "first-frame frame_palette_set is now populated"
     );
 
@@ -853,7 +895,10 @@ fn dmabuf_real_process_frame_dedups_identical_palettes_within_frame() {
     // `frame_palette_set_count` is NOT that number: it is the high-water mark of
     // claimed hash slots (slot = fnv1a & 0xFF, see palette_fold.comp and the
     // doc on `frame_palette_set_slice`), so count the distinct ids instead.
-    let ids = analysis.per_tile_frame_palette_id_slice();
+    let ids = proc
+        .outputs(&analysis)
+        .unwrap()
+        .per_tile_frame_palette_id_slice();
     assert_eq!(ids.len(), 4, "per_tile_id length must equal compact_count");
     let distinct: std::collections::BTreeSet<u8> = ids.iter().copied().collect();
     assert_eq!(
@@ -891,7 +936,7 @@ fn dmabuf_real_process_frame_folds_subset_palette() {
     assert_eq!(proc.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     // First frame: folded_into is now populated.
     assert!(
-        !first.folded_into.is_null(),
+        !proc.outputs(&first).unwrap().folded_into_slice().is_empty(),
         "first-frame folded_into is now populated"
     );
 
@@ -928,10 +973,13 @@ fn dmabuf_real_process_frame_folds_subset_palette() {
         analysis.palrle_compact_count
     );
 
-    let folded = analysis.folded_into_slice();
+    let folded = proc.outputs(&analysis).unwrap().folded_into_slice();
     assert_eq!(folded.len(), 256, "folded_into must have 256 entries");
 
-    let ids = analysis.per_tile_frame_palette_id_slice();
+    let ids = proc
+        .outputs(&analysis)
+        .unwrap()
+        .per_tile_frame_palette_id_slice();
     assert_eq!(ids.len(), 2, "per_tile_id length must equal compact_count");
 
     let id0 = ids[0];
@@ -951,7 +999,7 @@ fn dmabuf_real_process_frame_folds_subset_palette() {
 
     // Determine which compact slot is the subset vs the superset via
     // palette count. Workgroup execution order is non-deterministic.
-    let palettes = analysis.frame_palette_set_slice();
+    let palettes = proc.outputs(&analysis).unwrap().frame_palette_set_slice();
     let (subset_id, superset_id) = if palettes[id0 as usize].count < palettes[id1 as usize].count {
         (id0, id1)
     } else {
@@ -997,8 +1045,8 @@ fn dmabuf_real_process_frame_emits_correct_indices_for_two_color_tile() {
     assert_eq!(proc.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     // First frame: index_buffer is now populated.
     assert!(
-        !first.index_buffer.is_null(),
-        "first-frame index_buffer is now populated"
+        proc.outputs(&first).is_ok(),
+        "first-frame outputs are lendable"
     );
 
     // Real frame: top half black (y<16), bottom half white (y>=16).
@@ -1020,11 +1068,15 @@ fn dmabuf_real_process_frame_emits_correct_indices_for_two_color_tile() {
         analysis.palrle_compact_count
     );
     assert!(
-        !analysis.index_buffer.is_null(),
-        "index_buffer must not be null after Stage 3 dispatch"
+        !proc
+            .outputs(&analysis)
+            .unwrap()
+            .index_buffer_slice_for(0)
+            .is_empty(),
+        "index_buffer must not be empty after Stage 3 dispatch"
     );
 
-    let indices = analysis.index_buffer_slice_for(0);
+    let indices = proc.outputs(&analysis).unwrap().index_buffer_slice_for(0);
     assert_eq!(
         indices.len(),
         512,
@@ -1721,6 +1773,10 @@ unsafe fn golden_surfaces(
     stats: &mut GoldenStats,
 ) -> Vec<(&'static str, u64)> {
     let mut rows: Vec<(&'static str, u64)> = Vec::new();
+    let out = p
+        .outputs(a)
+        .expect("the golden analysis is the processor's latest");
+    let nv12 = out.nv12().expect("the frame's NV12 buffer");
     let cols = w.div_ceil(32);
     let tiles = (cols * h.div_ceil(32)) as usize;
 
@@ -1736,24 +1792,20 @@ unsafe fn golden_surfaces(
     // NV12: Y rows (w bytes each) then UV rows (2*ceil(w/2) bytes each).
     let mut f = Fnv::new();
     for y in 0..h as usize {
-        f.bytes(std::slice::from_raw_parts(
-            a.nv12_data.add(y * a.nv12_y_stride as usize),
-            w as usize,
-        ));
+        f.bytes(&nv12[y * a.nv12_y_stride as usize..][..w as usize]);
     }
     rows.push(("nv12_y", f.0));
     let mut f = Fnv::new();
     for y in 0..h.div_ceil(2) as usize {
-        f.bytes(std::slice::from_raw_parts(
-            a.nv12_data
-                .add(a.nv12_uv_offset as usize + y * a.nv12_uv_stride as usize),
-            (w.div_ceil(2) * 2) as usize,
-        ));
+        f.bytes(
+            &nv12[a.nv12_uv_offset as usize + y * a.nv12_uv_stride as usize..]
+                [..(w.div_ceil(2) * 2) as usize],
+        );
     }
     rows.push(("nv12_uv", f.0));
 
     // tile_analysis (colors only valid for count 1..=16).
-    let ta = a.tile_analysis_slice();
+    let ta = out.tile_analysis_slice();
     assert_eq!(ta.len(), tiles);
     let mut f = Fnv::new();
     for t in ta {
@@ -1771,10 +1823,10 @@ unsafe fn golden_surfaces(
     // PalRLE compact + palette set + folded_into + index buffer, sorted by tile.
     let n = a.palrle_compact_count as usize;
     stats.palrle_max = stats.palrle_max.max(n);
-    let list = a.palrle_compact_list_slice();
-    let pids = a.per_tile_frame_palette_id_slice();
-    let pset = a.frame_palette_set_slice();
-    let folded = a.folded_into_slice();
+    let list = out.palrle_compact_list_slice();
+    let pids = out.per_tile_frame_palette_id_slice();
+    let pset = out.frame_palette_set_slice();
+    let folded = out.folded_into_slice();
     assert_eq!(list.len(), n);
     assert_eq!(pids.len(), n);
     let pal_hash = |f: &mut Fnv, id: usize| {
@@ -1806,7 +1858,7 @@ unsafe fn golden_surfaces(
             stats.folds += 1;
         }
         f_idx.u32(tile);
-        f_idx.bytes(a.index_buffer_slice_for(c));
+        f_idx.bytes(out.index_buffer_slice_for(c));
     }
     rows.push(("palrle_list", f_list.0));
     rows.push(("palette_set", f_pal.0));
@@ -1814,9 +1866,9 @@ unsafe fn golden_surfaces(
     rows.push(("index_buffer", f_idx.0));
 
     // CDF 5/3 forward (all three levels) for the compact tiles, sorted by tile.
-    let cn = *p.cdf53_compact_count_ptr as usize;
+    let clist = out.cdf53_compact_list();
+    let cn = clist.len();
     stats.cdf_max = stats.cdf_max.max(cn);
-    let clist = std::slice::from_raw_parts(p.cdf53_compact_list_ptr, cn);
     let mut corder: Vec<usize> = (0..cn).collect();
     corder.sort_by_key(|&c| clist[c]);
     let mut f_cl = Fnv::new();
@@ -1825,7 +1877,9 @@ unsafe fn golden_surfaces(
     for &c in &corder {
         f_cl.u32(clist[c]);
         f_cc.u32(clist[c]);
-        let co = std::slice::from_raw_parts(p.cdf53_coefficients_ptr.add(c * 3072), 3072);
+        let co = out
+            .cdf53_coefficients_for(c)
+            .expect("a listed slot has coefficients");
         if co.iter().any(|&v| v != 0) {
             stats.cdf_nonzero_tiles += 1;
         }
@@ -1838,7 +1892,15 @@ unsafe fn golden_surfaces(
     let mut f = Fnv::new();
     f.u32(esc_count as u32);
     if esc_count > 0 {
-        let co = std::slice::from_raw_parts(p.cdf53_escalation_coefficients_ptr, esc_count * 3072);
+        let co: Vec<i32> = (0..esc_count)
+            .flat_map(|slot| {
+                out.escalation_coefficients_for(slot)
+                    .expect("a dispatched slot has coefficients")
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        let co = co.as_slice();
         if co.iter().any(|&v| v != 0) {
             stats.esc_nonzero += 1;
         }
@@ -2302,8 +2364,11 @@ fn nv12_planes(p: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32) -> (Vec<u8>
     let a = p
         .process_frame_from_pixels(px, w, h, w * 4)
         .expect("process_frame_from_pixels failed");
-    let total = a.nv12_uv_offset as usize + a.nv12_uv_stride as usize * h.div_ceil(2) as usize;
-    let raw = unsafe { std::slice::from_raw_parts(a.nv12_data, total) };
+    let raw = p
+        .outputs(&a)
+        .expect("the frame just processed")
+        .nv12()
+        .expect("the frame's NV12 image");
     let mut y_plane = Vec::new();
     for y in 0..h as usize {
         y_plane.extend_from_slice(&raw[y * a.nv12_y_stride as usize..][..w as usize]);
@@ -2415,23 +2480,22 @@ fn dmabuf_real_from_pixels_padded_stride_never_leaks_padding() {
         let a = p
             .process_frame_from_pixels(&padded, w, h, stride)
             .expect("padded from_pixels failed");
+        let got_nv12 = p
+            .outputs(&a)
+            .expect("the frame just processed")
+            .nv12()
+            .expect("the frame's NV12 image");
         let mut got_y = Vec::new();
         for y in 0..h as usize {
-            got_y.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(
-                    a.nv12_data.add(y * a.nv12_y_stride as usize),
-                    w as usize,
-                )
-            });
+            got_y.extend_from_slice(&got_nv12[y * a.nv12_y_stride as usize..][..w as usize]);
         }
         assert_eq!(got_y, want_y, "{w}x{h}+{extra}: Y differs");
         let mut got_uv = Vec::new();
         for y in 0..h.div_ceil(2) as usize {
             for x in 0..(w.div_ceil(2) * 2) as usize {
-                got_uv.push(Some(unsafe {
-                    *a.nv12_data
-                        .add(a.nv12_uv_offset as usize + y * a.nv12_uv_stride as usize + x)
-                }));
+                got_uv.push(Some(
+                    got_nv12[a.nv12_uv_offset as usize + y * a.nv12_uv_stride as usize + x],
+                ));
             }
         }
         assert_eq!(got_uv, want_uv, "{w}x{h}+{extra}: UV differs");
@@ -2568,44 +2632,113 @@ mod error_path_cleanup {
 // G6: GPU-written counts are clamped
 // ---------------------------------------------------------------------------
 
+/// Backing the way the processor allocates it for a 4-tile frame, plus spare
+/// capacity beyond the frame (the processor's buffers are sized for
+/// `max_tiles`, not for the frame), so a count that is not clamped reads on
+/// into backing that exists and the assertion still sees it.
+struct FourTileBacking {
+    ta: Vec<TileAnalysis>,
+    list: Vec<u32>,
+    ids: Vec<u8>,
+    index: Vec<u8>,
+    cdf53_list: Vec<u32>,
+}
+
+impl FourTileBacking {
+    fn new() -> Self {
+        Self {
+            ta: vec![
+                TileAnalysis {
+                    count: 1,
+                    edge_density_thou: 0,
+                    _pad: [0; 2],
+                    colors: [0; 16],
+                };
+                8
+            ],
+            list: vec![7, 8, 9, 10, 11, 12, 13, 14],
+            ids: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            index: vec![0xEE; 8 * 512],
+            cdf53_list: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        }
+    }
+
+    fn view(
+        &self,
+        tile_analysis_len: u32,
+        compact_count: u32,
+        cdf53_count: u32,
+    ) -> FrameOutputs<'_> {
+        FrameOutputs::from_backing(
+            OutputBacking {
+                tile_analysis: &self.ta,
+                palrle_compact_list: &self.list,
+                per_tile_frame_palette_id: &self.ids,
+                index_buffer: &self.index,
+                cdf53_compact_list: &self.cdf53_list,
+                cdf53_compact_count: cdf53_count,
+                ..OutputBacking::default()
+            },
+            tile_analysis_len,
+            compact_count,
+            0,
+        )
+    }
+}
+
 #[test]
-fn frame_analysis_slices_clamp_an_oversized_gpu_count() {
-    // Four tiles' worth of backing memory; the "GPU" claims a billion entries.
-    let list = [7u32, 8, 9, 10];
-    let ids = [1u8, 2, 3, 4];
-    let index = vec![0xEEu8; 4 * 512];
-    let ta = [TileAnalysis {
-        count: 1,
-        edge_density_thou: 0,
-        _pad: [0; 2],
-        colors: [0; 16],
-    }; 4];
-    let analysis = FrameAnalysis {
-        dirty_tiles: vec![],
-        nv12_data: std::ptr::null(),
-        nv12_width: 0,
-        nv12_height: 0,
-        nv12_y_stride: 0,
-        nv12_uv_stride: 0,
-        nv12_uv_offset: 0,
-        tile_analysis: ta.as_ptr(),
-        tile_analysis_len: 4,
-        palrle_compact_list: list.as_ptr(),
-        palrle_compact_count: 1_000_000_000,
-        frame_palette_set: std::ptr::null(),
-        frame_palette_set_count: 0,
-        per_tile_frame_palette_id: ids.as_ptr(),
-        folded_into: std::ptr::null(),
-        index_buffer: index.as_ptr(),
-    };
-    assert_eq!(analysis.palrle_compact_list_slice(), &list);
-    assert_eq!(analysis.per_tile_frame_palette_id_slice(), &ids);
-    assert_eq!(analysis.index_buffer_slice_for(3).len(), 512);
-    // Past the backing memory: empty, not a wild read.
-    assert!(analysis.index_buffer_slice_for(4).is_empty());
-    assert!(analysis.index_buffer_slice_for(900_000_000).is_empty());
+fn frame_outputs_clamp_an_oversized_gpu_count() {
+    // Eight tiles of backing, a four-tile frame, and a "GPU" claiming a
+    // billion entries: every slice stops at the frame's four tiles.
+    let b = FourTileBacking::new();
+    let out = b.view(4, 1_000_000_000, 1_000_000_000);
+    assert_eq!(out.tile_analysis_slice().len(), 4);
+    assert_eq!(out.palrle_compact_list_slice(), &b.list[..4]);
+    assert_eq!(out.per_tile_frame_palette_id_slice(), &b.ids[..4]);
+    assert_eq!(out.index_buffer_slice_for(3).len(), 512);
+    // Past the compact count, though inside the backing: empty, not stale bytes.
+    assert!(out.index_buffer_slice_for(4).is_empty());
+    assert!(out.index_buffer_slice_for(900_000_000).is_empty());
+    assert!(out.index_buffer_slice_for(usize::MAX).is_empty());
+    assert_eq!(out.palrle_index(4).len(), 4 * 512);
+    assert_eq!(
+        out.palrle_index(2).len(),
+        2 * 512,
+        "the caller's grid clamps again"
+    );
+    assert_eq!(out.palrle_index(usize::MAX).len(), 4 * 512);
+    assert_eq!(out.cdf53_compact_list(), &b.cdf53_list[..4]);
     assert_eq!(clamp_gpu_count(u32::MAX, 4), 4);
     assert_eq!(clamp_gpu_count(3, 4), 3);
+}
+
+/// Property: whatever counts the GPU wrote, no accessor's length exceeds its
+/// backing or the frame's tile count, and the index buffer is whole slots.
+#[test]
+fn frame_outputs_never_exceed_the_backing_for_any_count() {
+    let b = FourTileBacking::new();
+    let mut reached_the_cap = false;
+    for tiles in (0..=8u32).chain([u32::MAX]) {
+        for count in (0..=8u32).chain([u32::MAX]) {
+            let out = b.view(tiles, count, count);
+            let t = tiles.min(8) as usize;
+            let c = (count as usize).min(t);
+            assert_eq!(out.tile_analysis_slice().len(), t);
+            assert_eq!(out.palrle_compact_list_slice().len(), c);
+            assert_eq!(out.per_tile_frame_palette_id_slice().len(), c);
+            assert_eq!(out.cdf53_compact_list().len(), c);
+            assert_eq!(out.palrle_index(usize::MAX).len(), c * 512);
+            for slot in 0..10 {
+                let want = if slot < c { 512 } else { 0 };
+                assert_eq!(out.index_buffer_slice_for(slot).len(), want);
+            }
+            reached_the_cap |= count > 8 && c == t && t > 0;
+        }
+    }
+    assert!(
+        reached_the_cap,
+        "the sweep never exercised an oversized count"
+    );
 }
 
 /// A running cushion is never shortened by a later, smaller request: a session

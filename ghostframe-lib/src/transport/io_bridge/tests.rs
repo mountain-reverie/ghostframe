@@ -5701,31 +5701,30 @@ fn a_repeating_gpu_failure_logs_once_per_doubling() {
 /// T3. A PalRle compact count the GPU wrote past the grid must not size the
 /// index-buffer slice. `u32::MAX * 512` overflows `u32` (a panic here, a wrapped
 /// short slice in a release build) and, widened, would read far past the buffer.
+/// The backing is larger than the grid, so only the count's clamp (not running
+/// out of backing) can make the slice the grid's worth.
 #[test]
 fn an_out_of_range_palrle_count_is_clamped_before_it_sizes_the_index_slice() {
+    use crate::capture::gpu_pipeline::{FrameOutputs, OutputBacking};
     let grid = TileGrid::new(64, 64); // 2x2 = 4 tiles
-    let index = vec![0u8; 4 * 512]; // exactly the grid's worth
-    let analysis = crate::capture::gpu_pipeline::FrameAnalysis {
-        dirty_tiles: Vec::new(),
-        nv12_data: std::ptr::null(),
-        nv12_width: 0,
-        nv12_height: 0,
-        nv12_y_stride: 0,
-        nv12_uv_stride: 0,
-        nv12_uv_offset: 0,
-        tile_analysis: std::ptr::null(),
-        tile_analysis_len: 0,
-        palrle_compact_list: std::ptr::null(),
-        palrle_compact_count: u32::MAX,
-        frame_palette_set: std::ptr::null(),
-        frame_palette_set_count: 0,
-        per_tile_frame_palette_id: std::ptr::null(),
-        folded_into: std::ptr::null(),
-        index_buffer: index.as_ptr(),
-    };
-    // The slice Phase A is handed is the grid's worth, not what the GPU claimed.
     let tiles = (grid.cols * grid.rows) as usize;
-    assert_eq!(palrle_index_slice(&analysis, tiles).len(), tiles * 512);
+    let index = vec![0u8; 8 * 512]; // twice the grid's worth
+    let analysis = vec![crate::capture::gpu_pipeline::TileAnalysis::default(); 8];
+    let backing = OutputBacking {
+        tile_analysis: &analysis,
+        index_buffer: &index,
+        ..OutputBacking::default()
+    };
+    // The view believes the frame has eight tiles (its backing's worth); the
+    // caller's grid has four, and the compact count the GPU wrote is absurd.
+    let out = FrameOutputs::from_backing(backing, 8, u32::MAX, 0);
+    assert_eq!(
+        out.index_buffer_slice_for(7).len(),
+        512,
+        "the view reaches eight"
+    );
+    // The slice Phase A is handed is the grid's worth, not what the GPU claimed.
+    assert_eq!(out.palrle_index(tiles).len(), tiles * 512);
 }
 
 /// T11. `already_escalated_this_gen` is what stops the idle-escalation sweep

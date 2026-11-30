@@ -31,10 +31,10 @@ struct Out {
     tiles: Vec<(u32, u32, [u32; 16])>,
 }
 
-fn collect(a: &FrameAnalysis) -> Out {
+fn collect(p: &GpuFrameProcessor, a: &FrameAnalysis) -> Out {
     let (w, h) = (a.nv12_width as usize, a.nv12_height as usize);
-    let total = a.nv12_uv_offset as usize + a.nv12_uv_stride as usize * h.div_ceil(2);
-    let raw = unsafe { std::slice::from_raw_parts(a.nv12_data, total) };
+    let view = p.outputs(a).expect("the frame just processed");
+    let raw = view.nv12().expect("the frame's NV12 image");
     let mut nv12 = Vec::new();
     for y in 0..h {
         nv12.extend_from_slice(&raw[y * a.nv12_y_stride as usize..][..w]);
@@ -44,7 +44,7 @@ fn collect(a: &FrameAnalysis) -> Out {
             &raw[a.nv12_uv_offset as usize + y * a.nv12_uv_stride as usize..][..w.div_ceil(2) * 2],
         );
     }
-    let tiles = a
+    let tiles = view
         .tile_analysis_slice()
         .iter()
         .map(|t| (t.count, t.edge_density_thou, t.colors))
@@ -59,7 +59,7 @@ fn reference(tight_px: &[u8], w: u32, h: u32) -> Out {
     let a = p
         .process_frame_from_pixels(tight_px, w, h, w * 4)
         .expect("from_pixels reference failed");
-    collect(&a)
+    collect(&p, &a)
 }
 
 fn assert_same(got: &Out, want: &Out, what: &str) {
@@ -94,7 +94,7 @@ fn check(w: u32, h: u32, stride: u32, pad: u8) -> IngestTier {
     let a = p
         .process_frame(d.raw(), w, h, stride)
         .expect("process_frame failed");
-    let got = collect(&a);
+    let got = collect(&p, &a);
     assert_same(&got, &want, &format!("{w}x{h} stride {stride}"));
     // The measurement must be non-trivial: the pattern is not flat.
     assert!(
@@ -235,7 +235,7 @@ fn dmabuf_real_ingest_second_frame_after_resize_and_reuse() {
         let tight_px = tight(&frame_bytes(w, h, stride, 0xA5, pat), w, h, stride);
         let want = reference(&tight_px, w, h);
         let a = p.process_frame(d.raw(), w, h, stride).unwrap();
-        assert_same(&collect(&a), &want, &format!("{w}x{h}"));
+        assert_same(&collect(&p, &a), &want, &format!("{w}x{h}"));
         assert_eq!(p.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
     }
 }
@@ -286,7 +286,7 @@ fn dmabuf_real_ingest_drm_dumb_buffer_sources() {
             let mut p = processor();
             let a = p.process_frame(d.raw(), w, h, d.stride).unwrap();
             assert_same(
-                &collect(&a),
+                &collect(&p, &a),
                 &want,
                 &format!("{} {w}x{h} pitch {}", d.source, d.stride),
             );

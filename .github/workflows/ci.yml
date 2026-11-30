@@ -158,6 +158,12 @@ jobs:
       # device (and are local-only like the above); the exemption lives here so
       # a developer with a GPU always sees them run.
       - run: "cargo test --workspace --lib -- --skip dmabuf_real_ --skip gpu_pipeline::fallback_tests:: --skip gpu_pipeline::cdf53_forward_gate_tests:: --skip gpu_backend_pre_encodes_ --skip invalidate_baseline_keeps_the_longer_cushion --skip gpu_pipeline::reference_tests:: --skip gpu_pipeline::damage_tests:: --skip h264_direct_"
+      # Doctests run in no other step (`--lib` skips them). The `FrameOutputs` and
+      # `FrameAnalysis` compile-fail checks prove the borrow checker keeps a view
+      # from outliving the frame it belongs to; each has a `no_run` twin that
+      # compiles, so a typo cannot make the compile-fail pass for the wrong reason.
+      # Filtered to this module: the crate's other doc examples are not gated yet.
+      - run: cargo test -p ghostframe-lib --doc gpu_pipeline
       # --lib skips binary crates entirely, so ghostframe-server's tests (the
       # display clamp, the capture resize logic) and codec_report's ran nowhere
       # in CI. No hardware needed.
