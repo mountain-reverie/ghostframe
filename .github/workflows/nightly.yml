@@ -174,9 +174,10 @@ jobs:
           if-no-files-found: ignore
 
   # Miri over the two crates with `unsafe` (`tile_out.rs`'s raw row pointers,
-  # `rusty_erasure` under the FEC). Tests Miri cannot run carry
-  # `#[cfg_attr(miri, ignore = "...")]`; the count is printed so a growing list
-  # is visible.
+  # `rusty_erasure` under the FEC). nextest runs the tests in parallel and, with
+  # the `miri` profile (.config/nextest.toml), fails any test that exceeds two
+  # minutes: such a test carries `#[cfg_attr(miri, ignore = "...")]` instead.
+  # The summary prints how many tests were skipped, so a growing list shows.
   miri:
     name: miri
     runs-on: ubuntu-24.04
@@ -185,16 +186,18 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install the Miri nightly
         run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --component miri,rust-src
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       - name: Miri
         env:
           PROPTEST_CASES: "8"
           # proptest reads the working directory for its failure persistence.
           MIRIFLAGS: -Zmiri-disable-isolation
-        run: |
-          set -o pipefail
-          cargo +"$FUZZ_NIGHTLY" miri test -p ghostframe-protocol -p ghostframe-client-core \
-            --lib --tests --no-fail-fast 2>&1 | tee miri.log
-          echo "Miri ignored $(grep -h '^test result' miri.log | sed -E 's/.* ([0-9]+) ignored.*/\1/' | paste -sd+ | bc) tests"
+        run: >-
+          cargo +"$FUZZ_NIGHTLY" miri nextest run --profile miri -j 4
+          -p ghostframe-protocol -p ghostframe-client-core
+          --lib --tests --no-fail-fast
 
   report-fuzz-failure:
     name: report-fuzz-failure

@@ -263,6 +263,10 @@ fn a_rejected_pass_gets_the_decode_error_and_no_wire_event() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn the_flag_is_ignored_in_decoded_mode() {
     let dgs = burst();
     let (a, _) = run(core(TileDelivery::Decoded, false), &dgs);

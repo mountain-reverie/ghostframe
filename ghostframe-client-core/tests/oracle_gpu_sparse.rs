@@ -251,6 +251,10 @@ fn compare(name: &str, bgra: &[u8]) -> (i32, u16, u8) {
 /// The Rust decoder is the reference: with every present pass delivered it
 /// reconstructs the tile exactly, for every content class.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn the_rust_decoder_is_exact_once_all_present_passes_arrive() {
     for (name, tile) in [
         ("flat", flat_tile()),
@@ -274,6 +278,10 @@ fn the_rust_decoder_is_exact_once_all_present_passes_arrive() {
 /// case production mostly hits (1300 of 1301 tile-generations measured), and
 /// it is why the defect below stayed invisible.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn the_gpu_model_agrees_when_no_trailing_pass_is_skipped() {
     let (gpu_err, _present, highest) = compare("noisy", &noisy_tile());
     assert_eq!(
@@ -349,6 +357,10 @@ fn the_gpu_is_exact_when_trailing_passes_are_skipped() {
 /// produces a shape where it matters. Recorded here so nobody credits it with
 /// a visual improvement it cannot have caused.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn partial_refinement_is_no_worse_under_the_new_k_rule() {
     let bgra = noisy_tile();
     let coeffs = cdf53::forward(&bgra);

@@ -247,6 +247,10 @@ impl Rig {
 /// (9..=15) and for those it gets right, arriving after the current
 /// generation began. The current generation's passes must all still land.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn a_late_pass_of_an_old_generation_does_not_replace_the_current_one() {
     for k in 1u8..=15 {
         let old = generation(0, 10, 3);
@@ -293,6 +297,10 @@ fn a_late_pass_of_an_old_generation_does_not_replace_the_current_one() {
 /// transmission -- is accepted and acknowledged, even after the generation's
 /// other passes and after a late pass of an older one.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn a_retransmission_of_the_current_generation_is_accepted() {
     let old = generation(3, 10, 3);
     let cur = generation(14, 40, 9); // 11 ahead: 4-bit compare says "older"
@@ -345,6 +353,10 @@ fn deliver_all(rig: &mut Rig, g: &Generation, passes: std::ops::Range<u8>) -> Op
 /// payload is garbage must not become the tile's label: every genuine later
 /// generation would then read as older and never be acknowledged.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn a_garbage_datagram_with_a_far_label_does_not_freeze_the_tile() {
     let g1 = generation(1, 100, 3);
     let g3 = generation(3, 110, 9);
@@ -364,6 +376,10 @@ fn a_garbage_datagram_with_a_far_label_does_not_freeze_the_tile() {
 /// With nothing received yet there is no yardstick: the first datagram of a
 /// session is believed whatever its label.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn the_first_datagram_of_a_session_is_believed_whatever_its_label() {
     let g = generation(4, 1_000_000_000, 3);
     let mut rig = Rig::new();
@@ -375,6 +391,10 @@ fn the_first_datagram_of_a_session_is_believed_whatever_its_label() {
 /// newest received would, past 2^30, compare as *ahead* and reject its next
 /// generation. It expires instead.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn a_held_label_that_has_aged_out_does_not_reject_the_next_generation() {
     let old = generation(2, 100, 3);
     let next_label = 100 + (1u32 << 30) + 10;
@@ -402,6 +422,10 @@ fn a_held_label_that_has_aged_out_does_not_reject_the_next_generation() {
 /// Its coefficients must not mix with the old content's, and the new
 /// generation's gaps must show to NACK bookkeeping.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn an_aliased_generation_with_a_newer_label_renders_the_new_content_exactly() {
     let old = generation(5, 100, 3);
     // Sparse, so it never sends the passes whose planes the old content
@@ -433,6 +457,10 @@ fn an_aliased_generation_with_a_newer_label_renders_the_new_content_exactly() {
 /// 5/3 entry, then CDF 5/3 again: 11 generations on, which the 4-bit compare
 /// reads as 5 behind.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn a_tile_returning_to_cdf53_after_other_codecs_is_accepted() {
     let before = generation(2, 100, 3);
     let after = generation(13, 400, 9);
@@ -458,6 +486,10 @@ fn a_tile_returning_to_cdf53_after_other_codecs_is_accepted() {
 /// `Scheduler::resize` restarts every tile's generation at 0 while the client
 /// keeps the state of tiles still in the grid; labels keep growing.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn generations_restarting_at_zero_after_a_resize_are_accepted() {
     let mut rig = Rig::new();
     // Held generation 7; the restart begins at 0 (9 "ahead" mod 16), then
@@ -485,6 +517,7 @@ proptest! {
     /// pass of the newest generation is ever dropped; and the final pixels are
     /// the newest generation's.
     #[test]
+    #[cfg_attr(miri, ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri")]
     fn newest_generation_always_wins(
         shuffled in Just((0u8..16).collect::<Vec<u8>>()).prop_shuffle(),
         count in 2usize..7,

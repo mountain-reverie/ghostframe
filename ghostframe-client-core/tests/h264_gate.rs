@@ -577,6 +577,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
+    #[cfg_attr(miri, ignore = "a long randomised or whole-frame run, over two minutes under Miri")]
     fn the_gate_never_feeds_a_frame_whose_reference_the_decoder_does_not_hold(
         steps in proptest::collection::vec((step_strategy(), 0u32..4, any::<bool>()), 1..120),
     ) {

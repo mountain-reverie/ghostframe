@@ -619,6 +619,10 @@ mod differential {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+    )]
     fn client_and_protocol_decoders_agree_on_flags_0_and_1() {
         let hits = RefCell::new(Hits::default());
         // Fixed seed: the class shares below are a property of the generator,

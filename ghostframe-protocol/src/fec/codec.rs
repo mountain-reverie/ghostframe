@@ -270,6 +270,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Reed-Solomon over whole blocks (rusty_erasure) takes over two minutes under Miri"
+    )]
     fn exhaustive_small_blocks() {
         for (k, r) in [(1, 1), (2, 1), (4, 2), (5, 1), (10, 2), (10, 4), (12, 3)] {
             exhaustive(k, r);
@@ -277,6 +281,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Reed-Solomon over whole blocks (rusty_erasure) takes over two minutes under Miri"
+    )]
     fn repair_bytes_match_the_oracle() {
         for (k, r) in [
             (1, 1),
@@ -410,6 +418,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Reed-Solomon over whole blocks (rusty_erasure) takes over two minutes under Miri"
+    )]
     fn full_256_symbol_block() {
         let rows: Vec<u8> = (0..128).collect();
         let erase: Vec<usize> = (0..128).collect();
@@ -437,6 +449,7 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(200))]
         #[test]
+        #[cfg_attr(miri, ignore = "Reed-Solomon over whole blocks (rusty_erasure) takes over two minutes under Miri")]
         fn random_erasures_recover_and_agree_with_oracle(
             k in 1usize..=200, extra in 0usize..=8, seed in any::<u64>(), len in 1usize..=1200,
         ) {

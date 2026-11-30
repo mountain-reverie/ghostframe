@@ -1325,6 +1325,7 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
         #[test]
+        #[cfg_attr(miri, ignore = "a long randomised or whole-frame run, over two minutes under Miri")]
         fn random_bytes_never_panic(
             dgs in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..200), 0..40),
             seeds in proptest::collection::vec((0u8..3, any::<u16>(), any::<u8>(), any::<u8>()), 0..40),

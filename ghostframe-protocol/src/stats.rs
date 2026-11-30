@@ -992,6 +992,7 @@ mod proptests {
         #![proptest_config(ProptestConfig::with_cases(500))]
 
         #[test]
+        #[cfg_attr(miri, ignore = "a long randomised run, over two minutes under Miri")]
         fn a_schema_survives_its_own_frame(schema in arb_schema()) {
             let f = schema.try_encode_frame().expect("strategy stays inside the limits");
             prop_assert_eq!(f[0], SERVER_MSG_STATS_SCHEMA);
@@ -999,6 +1000,7 @@ mod proptests {
         }
 
         #[test]
+        #[cfg_attr(miri, ignore = "a long randomised run, over two minutes under Miri")]
         fn a_sample_survives_its_own_frame((schema, sample) in arb_schema_and_sample()) {
             let f = sample.try_encode_frame().expect("strategy stays inside the limits");
             prop_assert_eq!(
@@ -1008,6 +1010,7 @@ mod proptests {
         }
 
         #[test]
+        #[cfg_attr(miri, ignore = "a long randomised run, over two minutes under Miri")]
         fn a_sample_against_a_changed_schema_never_decodes_silently(
             (schema, sample) in arb_schema_and_sample(),
             extra in arb_descriptor(),
@@ -1023,6 +1026,7 @@ mod proptests {
         }
 
         #[test]
+        #[cfg_attr(miri, ignore = "a long randomised run, over two minutes under Miri")]
         fn a_sample_with_one_value_too_many_never_decodes_silently(
             (schema, sample) in arb_schema_and_sample(),
         ) {
@@ -1038,6 +1042,7 @@ mod proptests {
         }
 
         #[test]
+        #[cfg_attr(miri, ignore = "a long randomised run, over two minutes under Miri")]
         fn decoders_never_panic_on_arbitrary_bytes(
             bytes in prop::collection::vec(any::<u8>(), 0..400),
             (schema, _) in arb_schema_and_sample(),
@@ -1057,6 +1062,7 @@ mod proptests {
         }
 
         #[test]
+        #[cfg_attr(miri, ignore = "a long randomised run, over two minutes under Miri")]
         fn the_reader_is_indifferent_to_how_the_stream_is_cut(
             (schema, sample) in arb_schema_and_sample(),
             cuts in prop::collection::vec(1usize..64, 1..40),

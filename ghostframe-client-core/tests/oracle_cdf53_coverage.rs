@@ -557,6 +557,10 @@ fn incomplete_tiles_names_the_tile_and_the_passes_it_is_owed() {
 /// A complete tile must not appear in the incomplete list at all -- a false
 /// positive here would report a healthy session as stuck.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn incomplete_tiles_is_empty_when_every_present_pass_arrived() {
     let mut core = ClientCore::new(
         ClientConfig {

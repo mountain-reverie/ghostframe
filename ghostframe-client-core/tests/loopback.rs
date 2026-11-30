@@ -310,6 +310,10 @@ fn expected_frame() -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn solid_palrle_cdf53_full_frame_converges_pixel_exact() {
     let mut core = test_core();
     let frame_seq = 1u32;
@@ -374,6 +378,10 @@ impl std::fmt::Debug for TileKind {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn loss_with_nack_replay_converges() {
     let mut core = test_core();
     let frame_seq = 2u32;
@@ -545,6 +553,10 @@ impl SplitMix64 {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn duplicated_and_reordered_delivery_is_idempotent() {
     const SEED: u64 = 0x00C0_FFEE_1234_5678;
     eprintln!("duplicated_and_reordered_delivery_is_idempotent seed = {SEED:#018x}");

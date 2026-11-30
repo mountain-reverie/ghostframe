@@ -199,6 +199,10 @@ fn run(schedule: &[Dg]) -> Option<Vec<u8>> {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn in_order_delivery_matches_the_model() {
     let (dgs, payloads) = passes_for(1, 1, 0);
     let got = run(&dgs).expect("tile rendered");
@@ -208,6 +212,10 @@ fn in_order_delivery_matches_the_model() {
 /// The exact shape of the bug this file exists for: a stale pass from
 /// generation 0 lands between generation 1's passes.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
 fn a_stale_pass_between_current_ones_is_inert() {
     let (gen0, p0) = passes_for(1, 0, 0);
     let (gen1, p1) = passes_for(2, 1, 9);
@@ -236,6 +244,7 @@ proptest! {
     /// Relation: permuting one generation's passes does not change the
     /// pixels once all of them have arrived.
     #[test]
+    #[cfg_attr(miri, ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri")]
     fn order_does_not_change_the_result(perm in Just(()).prop_flat_map(|_| {
         Just((0u8..14).collect::<Vec<u8>>()).prop_shuffle()
     })) {
@@ -247,6 +256,7 @@ proptest! {
 
     /// Relation: redelivering datagrams already seen is inert.
     #[test]
+    #[cfg_attr(miri, ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri")]
     fn duplicates_are_inert(dupes in prop::collection::vec(0u8..14, 0..8)) {
         let (dgs, payloads) = passes_for(1, 1, 0);
         let mut schedule = dgs.clone();
@@ -264,6 +274,7 @@ proptest! {
     /// arbitrary stale pass, so this covers the whole family the anchor test
     /// above samples one member of.
     #[test]
+    #[cfg_attr(miri, ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri")]
     fn stale_generation_datagrams_are_inert(
         insert_at in 0usize..15,
         stale_pass in 0u8..14,

@@ -335,6 +335,7 @@ mod tests {
             }
 
             #[test]
+            #[cfg_attr(miri, ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri")]
             fn structured_and_mutated_payloads(
                 s in [stream(), stream(), stream()],
                 prefix in prop_oneof![Just(0x0001u16), Just(0x0000), any::<u16>(), Just(0x3FFF)],
