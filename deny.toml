@@ -23,14 +23,15 @@ ignore = [
     # chrono: unmaintained, no patched release exists. Reached only by
     # ghostframe-e2e (codec_report's report date), never by the daemon or a client.
     # Revisit 2027-03-01: replace with `time` or `jiff`, or the project revives.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fix exists; ghostframe-e2e only (test code)" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fix exists; ghostframe-e2e only (test code); revisit 2027-03-01" },
     # cookie 0.16.2: the advisory is about `PrivateJar::add` nonces repeating
     # after a fork. It comes in through fantoccini -> webdriver (ghostframe-e2e
     # only), which uses cookie's `Cookie` type to (de)serialise WebDriver JSON
-    # and never touches `PrivateJar`; webdriver 0.50 pins the 0.16 line, and
-    # the fix is only in >= 0.18.3 (the 0.18 copy fantoccini itself uses is
-    # bumped in Cargo.lock). Revisit 2027-03-01 (a webdriver release on cookie 0.18).
-    { id = "RUSTSEC-2026-0594", reason = "cookie 0.16.2 via webdriver (e2e only); PrivateJar never used; 0.18.x copy is patched" },
+    # and never touches `PrivateJar` (its `private` feature is off); webdriver
+    # pins the 0.16 line, and the fix is only in >= 0.18.3 (the 0.18 copy fantoccini itself uses is
+    # bumped in Cargo.lock). Every webdriver release up to 0.54 pins cookie 0.16 and
+    # fantoccini moves with it. Revisit 2027-03-01 (a webdriver release on cookie 0.18).
+    { id = "RUSTSEC-2026-0594", reason = "cookie 0.16.2 via webdriver (e2e only); PrivateJar never used; 0.18.x copy is patched; revisit 2027-03-01" },
 ]
 
 [bans]
