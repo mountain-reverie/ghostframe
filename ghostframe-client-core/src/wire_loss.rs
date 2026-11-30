@@ -78,7 +78,7 @@ fn bucket(run: u32) -> usize {
 }
 
 impl WireLossTracker {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         WireLossTracker {
             stats: WireLossStats::default(),
             newest: None,
@@ -88,7 +88,7 @@ impl WireLossTracker {
         }
     }
 
-    pub fn stats(&self) -> WireLossStats {
+    pub(crate) fn stats(&self) -> WireLossStats {
         self.stats
     }
 
@@ -189,7 +189,7 @@ impl WireLossTracker {
     }
 
     /// A datagram with this `wire_seq` arrived off the wire.
-    pub fn on_received(&mut self, seq: u32) {
+    pub(crate) fn on_received(&mut self, seq: u32) {
         let Some(newest) = self.newest else {
             self.newest = Some(seq);
             self.settled_next = seq;
@@ -239,7 +239,7 @@ impl WireLossTracker {
 
     /// A datagram with this `wire_seq` was rebuilt from parity. Real only if it
     /// had not arrived (still unmarked, or already settled as lost).
-    pub fn on_rebuilt(&mut self, seq: u32) -> bool {
+    pub(crate) fn on_rebuilt(&mut self, seq: u32) -> bool {
         let settled = (seq.wrapping_sub(self.settled_next) as i32) < 0;
         let in_window = self.newest.is_some_and(|n| {
             (n.wrapping_sub(seq) as i32) >= 0 && n.wrapping_sub(seq) < RING as u32

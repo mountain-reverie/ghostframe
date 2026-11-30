@@ -227,7 +227,7 @@ pub struct ClientCore {
     pub(crate) frame_assemblies: HashMap<u32, FrameAssembly>,
     pub(crate) latest_full_frame_seq: u32,
     /// Decides which completed access units reach the decoder (design 7.1).
-    pub(crate) h264_gate: h264_gate::H264Gate,
+    pub(crate) h264_gate: H264Gate,
     /// Outcome of the newest handled H.264 frames, reported in frame acks.
     pub(crate) frame_acks: h264_gate::FrameAckWindow,
     /// Whether frame acks (0x0A) are sent: the client said so in HELLO.
@@ -267,7 +267,7 @@ pub struct ClientCore {
     pub(crate) datagrams_tile: u64,
     pub(crate) datagrams_frame: u64,
     /// Connection statistics for the stats panel; see [`stats`].
-    pub(crate) stats: stats::ClientStats,
+    pub(crate) stats: ClientStats,
 }
 
 impl ClientCore {
@@ -286,7 +286,7 @@ impl ClientCore {
             latest_frame_seq: 0,
             frame_assemblies: HashMap::new(),
             latest_full_frame_seq: 0,
-            h264_gate: h264_gate::H264Gate::new(),
+            h264_gate: H264Gate::new(),
             frame_acks: h264_gate::FrameAckWindow::new(),
             send_frame_acks: config.h264_acked_ref,
             decoder_broken: false,
@@ -301,7 +301,7 @@ impl ClientCore {
             cdf53_wire: false,
             datagrams_tile: 0,
             datagrams_frame: 0,
-            stats: stats::ClientStats::new(now_us),
+            stats: ClientStats::new(now_us),
         };
 
         // Construct the Hello message [0x03, caps]
@@ -479,7 +479,7 @@ impl ClientCore {
 
     /// The connection statistics: server metrics from the stats stream and
     /// the client's own measurements.
-    pub fn stats(&self) -> &stats::ClientStats {
+    pub fn stats(&self) -> &ClientStats {
         &self.stats
     }
 
@@ -648,8 +648,8 @@ impl ClientCore {
     /// known (a higher pass arrived) and never repaired. A tile whose final
     /// pass was lost has no gap evidence, so it never asks and never counts as
     /// `gave_up`; only `partial` shows it.
-    pub fn cdf53_coverage_summary(&self) -> crate::cdf53_coverage::Cdf53CoverageSummary {
-        crate::cdf53_coverage::summarize(self.cdf53_coverage.values(), MAX_TAIL_SWEEP_ATTEMPTS)
+    pub fn cdf53_coverage_summary(&self) -> cdf53_coverage::Cdf53CoverageSummary {
+        cdf53_coverage::summarize(self.cdf53_coverage.values(), MAX_TAIL_SWEEP_ATTEMPTS)
     }
 
     /// Protocol records accepted so far as `(tile, frame)`. With FEC framing

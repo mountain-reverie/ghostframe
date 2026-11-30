@@ -35,7 +35,10 @@ fn test_core() -> ClientCore {
     core
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per wire field of a tile datagram, in header order"
+)]
 fn tile_datagrams(
     frame_seq: u32,
     x: u8,

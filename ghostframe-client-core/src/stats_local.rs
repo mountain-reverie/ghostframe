@@ -11,7 +11,7 @@ use crate::stats::{RowView, Series};
 use crate::wire_loss::WireLossStats;
 
 /// Local metrics are sampled this often.
-pub const LOCAL_SAMPLE_INTERVAL_US: u64 = 1_000_000;
+pub(crate) const LOCAL_SAMPLE_INTERVAL_US: u64 = 1_000_000;
 
 /// How a local metric is derived from the raw numbers taken each second.
 #[derive(Debug, Clone, Copy)]

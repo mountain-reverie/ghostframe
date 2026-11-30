@@ -54,6 +54,28 @@ publish = false
 # The licence stays per crate: there are two (see AGENTS.md "Licensing"), so
 # there is no single value to inherit.
 
+# Shared lint policy. A crate opts in with `[lints] workspace = true`; Cargo
+# allows no other key in that table, so a per-crate exception is a crate-root
+# `#![allow(lint, reason = "...")]`, never a manifest edit. Every `warn` is a
+# failure in CI (`cargo clippy ... -D warnings`). Clippy lints reach only
+# clippy runs, rustdoc lints only `cargo doc`. See docs/reviews/2026-11-25-remediation/EC.md, EC-4.
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }   # a group; the lints below override it
+unsafe_op_in_unsafe_fn = "deny"                         # a warning by default only in edition 2024
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+mem_forget = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "warn"
+
 # Version policy: a caret requirement by default (`"1.2"`, `"0.10.9"`).
 # Cargo.lock is what pins a build, and Dependabot moves it; an exact `=` pin
 # only where a documented coupling needs one, with the reason in the comment

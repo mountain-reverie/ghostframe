@@ -377,7 +377,7 @@ fn content_after_an_idle_screen_is_not_reported_as_a_suspension() {
 
     // A frame-dimensions sentinel arriving late carries the capture clock,
     // not an emit stamp, and must not be read as one.
-    let sentinel = ghostframe_protocol::protocol::build_frame_dimensions_datagram(3, 7, 64, 64);
+    let sentinel = build_frame_dimensions_datagram(3, 7, 64, 64);
     core.handle_datagram(&ghostframe_client_core::frame_one(&sentinel), 12_000_000);
     assert!(!suspension_reported(&mut core, 12_050_000));
 

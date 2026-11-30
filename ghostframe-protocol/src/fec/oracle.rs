@@ -4,7 +4,10 @@
 //! byte-loop encode and a Gauss-Jordan decode. Production code must agree
 //! with it byte for byte; see `codec` tests.
 // Index loops mirror the textbook algebra on purpose: this is the reference.
-#![allow(clippy::needless_range_loop)]
+#![allow(
+    clippy::needless_range_loop,
+    reason = "the reference mirrors the textbook algebra with index loops"
+)]
 
 struct Tables {
     exp: [u8; 512],
@@ -33,7 +36,7 @@ fn tables() -> &'static Tables {
     })
 }
 
-pub fn mul(a: u8, b: u8) -> u8 {
+pub(crate) fn mul(a: u8, b: u8) -> u8 {
     if a == 0 || b == 0 {
         return 0;
     }
@@ -41,14 +44,14 @@ pub fn mul(a: u8, b: u8) -> u8 {
     t.exp[t.log[a as usize] as usize + t.log[b as usize] as usize]
 }
 
-pub fn inv(a: u8) -> u8 {
+pub(crate) fn inv(a: u8) -> u8 {
     assert_ne!(a, 0, "oracle inv(0)");
     let t = tables();
     t.exp[255 - t.log[a as usize] as usize]
 }
 
 /// Same definition as `fec::coef::coef`, computed with these tables.
-pub fn coef(i: u8, j: u8) -> u8 {
+pub(crate) fn coef(i: u8, j: u8) -> u8 {
     assert!(u16::from(i) + u16::from(j) <= 254);
     let c = |i: u8, j: u8| inv((255 - i) ^ j);
     mul(c(i, j), inv(c(0, j)))
@@ -61,7 +64,7 @@ fn muladd(dst: &mut [u8], src: &[u8], c: u8) {
 }
 
 /// Repair rows `rows` over `sources`, each zero-padded to the longest.
-pub fn encode(sources: &[&[u8]], rows: &[u8]) -> Vec<Vec<u8>> {
+pub(crate) fn encode(sources: &[&[u8]], rows: &[u8]) -> Vec<Vec<u8>> {
     let len = sources.iter().map(|s| s.len()).max().unwrap_or(0);
     rows.iter()
         .map(|&i| {
@@ -76,7 +79,7 @@ pub fn encode(sources: &[&[u8]], rows: &[u8]) -> Vec<Vec<u8>> {
 
 /// Rebuild missing sources from repairs `(row, bytes)`, all `len` long.
 /// Returns `None` when there are fewer repairs than missing sources.
-pub fn decode(
+pub(crate) fn decode(
     sources: &[Option<&[u8]>],
     repairs: &[(u8, &[u8])],
     len: usize,

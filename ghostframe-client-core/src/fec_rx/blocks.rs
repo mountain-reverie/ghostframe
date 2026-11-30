@@ -1297,9 +1297,7 @@ mod tests {
         for (i, p) in payloads.iter().enumerate() {
             let seq = 1000 + i as u32;
             let mine: Vec<&RxRecord> = out.iter().filter(|r| r.bundle_seq == seq).collect();
-            let want: Vec<Vec<u8>> = ghostframe_protocol::fec::frame::records(p)
-                .map(|r| r.unwrap().to_vec())
-                .collect();
+            let want: Vec<Vec<u8>> = frame::records(p).map(|r| r.unwrap().to_vec()).collect();
             assert_eq!(mine.len(), want.len(), "bundle {seq}");
             for (j, (m, w)) in mine.iter().zip(&want).enumerate() {
                 assert_eq!(m.record_idx as usize, j);

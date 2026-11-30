@@ -10,7 +10,7 @@ use ghostframe_protocol::fec::feedback::{BundleAck, BundleAckBatch};
 
 /// Flush deadline: 5ms in microseconds after the first entry of a pending
 /// batch is queued.
-pub const FLUSH_INTERVAL_US: u64 = 5_000;
+pub(super) const FLUSH_INTERVAL_US: u64 = 5_000;
 
 /// How many recent fresh entries to retain for overlap purposes (4x
 /// `ACK_OVERLAP_COUNT`).

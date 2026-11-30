@@ -27,13 +27,13 @@ pub const LOSS_REPORT_COUNT_TRIGGER: u64 = 128;
 /// arrive after its end: at the 30 datagrams/s floor that is over 2 s. The
 /// server holds a verdict at most 10 s for a report, and 2 s at the least;
 /// this stays well inside both.
-pub const OPEN_RUN_MAX_US: u64 = 1_000_000;
+pub(super) const OPEN_RUN_MAX_US: u64 = 1_000_000;
 /// Nothing arrived for this long: no datagram of the reorder window is still in
 /// flight, so everything through the newest is settled (a gap of 64 or less
 /// followed by a few arrivals on a screen gone static opens no run and would
 /// otherwise wait for traffic that may not come, until the server's verdict
 /// expires).
-pub const QUIET_SETTLE_US: u64 = 1_000_000;
+pub(super) const QUIET_SETTLE_US: u64 = 1_000_000;
 
 fn sat(v: u64) -> u16 {
     v.min(u16::MAX as u64) as u16
