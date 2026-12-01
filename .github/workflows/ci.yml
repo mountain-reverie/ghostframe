@@ -165,7 +165,7 @@ jobs:
       # Filtered to `capture::` (the gpu_pipeline views and the dma-buf readback
       # entry points, whose compile-fail checks say an integer is not an fd): the
       # crate's other doc examples are not gated yet.
-      - run: cargo test -p ghostframe-lib --doc capture::
+      - run: "cargo test -p ghostframe-lib --doc capture::"
       # --lib skips binary crates entirely, so ghostframe-server's tests (the
       # display clamp, the capture resize logic) and codec_report's ran nowhere
       # in CI. No hardware needed.
