@@ -29,7 +29,7 @@ fn feed(core: &mut ClientCore, frame_seq: u32, idr: bool, prev: u32) -> Vec<u32>
     } else {
         FrameRefInfo::predicted(prev)
     };
-    let dgs = fragment_frame_ref(frame_seq, 0, info, &[0xAB; 40], 1200);
+    let dgs = fragment_frame_ref(frame_seq, 0, info, &[0xAB; 40], 1200).unwrap();
     assert_eq!(dgs.len(), 1, "single fragment");
     core.handle_datagram(&ghostframe_client_core::frame_one(&dgs[0]), 0)
         .into_iter()
@@ -82,7 +82,7 @@ fn a_session_may_start_anywhere_in_the_space() {
 fn a_late_fragment_of_an_idr_before_the_wrap_is_stale_once_its_exemption_ends() {
     let mut core = test_core();
     // An IDR before the wrap with only its first fragment held.
-    let a = fragment_frame_ref(0x7FFF_FFFE, 0, FrameRefInfo::IDR, &[1u8; 20], 10);
+    let a = fragment_frame_ref(0x7FFF_FFFE, 0, FrameRefInfo::IDR, &[1u8; 20], 10).unwrap();
     assert_eq!(a.len(), 2);
     assert!(core
         .handle_datagram(&ghostframe_client_core::frame_one(&a[0]), 0)
@@ -90,7 +90,7 @@ fn a_late_fragment_of_an_idr_before_the_wrap_is_stale_once_its_exemption_ends() 
     // The stream moves past the wrap (first fragments only, so the gate has
     // fed nothing and the "already fed" check cannot be what drops A later).
     for s in [0x7FFF_FFFF, 0, 1, 2, 3] {
-        let p = fragment_frame_ref(s, 0, FrameRefInfo::predicted(0), &[2u8; 20], 10);
+        let p = fragment_frame_ref(s, 0, FrameRefInfo::predicted(0), &[2u8; 20], 10).unwrap();
         assert!(core
             .handle_datagram(&ghostframe_client_core::frame_one(&p[0]), 0)
             .is_empty());
@@ -118,7 +118,7 @@ fn a_copy_of_a_frame_already_fed_is_not_decoded_again_after_the_wrap() {
 #[test]
 fn the_newest_idr_across_the_wrap_keeps_its_exemption() {
     let mut core = test_core();
-    let idr = |seq: u32| fragment_frame_ref(seq, 0, FrameRefInfo::IDR, &[5u8; 20], 10);
+    let idr = |seq: u32| fragment_frame_ref(seq, 0, FrameRefInfo::IDR, &[5u8; 20], 10).unwrap();
     let (a, b) = (idr(0x7FFF_FFFF), idr(1));
     assert!(a.len() == 2 && b.len() == 2);
     // Two IDRs, each with only its first fragment, on either side of the wrap.

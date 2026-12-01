@@ -1403,7 +1403,7 @@ mod tests {
     #[test]
     fn fragment_frame_never_sets_tile_flag() {
         for seq in [0, 1, 0x7FFF_FFFF, 0x8000_0000, 0x8000_0001, u32::MAX] {
-            let dgs = fragment_frame_masked(seq, 0, FrameRefInfo::IDR, &[7u8; 50], 20);
+            let dgs = fragment_frame_masked(seq, 0, FrameRefInfo::IDR, &[7u8; 50], 20).unwrap();
             assert!(dgs.len() > 1, "the case must cover every fragment");
             for dg in &dgs {
                 assert!(!is_tile_datagram(dg), "seq {seq:#x} classified as a tile");
@@ -1419,7 +1419,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "tile flag")]
     fn fragment_frame_ref_asserts_on_a_flagged_seq() {
-        fragment_frame_ref(TILE_DATAGRAM_FLAG | 5, 0, FrameRefInfo::IDR, &[1], 8);
+        fragment_frame_ref(TILE_DATAGRAM_FLAG | 5, 0, FrameRefInfo::IDR, &[1], 8).unwrap();
     }
 
     #[test]
