@@ -272,7 +272,7 @@ mod tests {
         } else {
             FrameRefInfo::predicted(seq::forward(seq, 1))
         };
-        let dgs = fragment_frame_ref(seq, 0, info, &[3u8; 20], 10);
+        let dgs = fragment_frame_ref(seq, 0, info, &[3u8; 20], 10).unwrap();
         assert_eq!(dgs.len(), 2);
         dgs
     }
@@ -284,7 +284,8 @@ mod tests {
             FrameRefInfo::predicted(seq::forward(seq, 1)),
             &[1],
             10,
-        );
+        )
+        .unwrap();
         core.handle_datagram(&frame_one(&dgs[0]), 0);
     }
 

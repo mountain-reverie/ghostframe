@@ -204,7 +204,7 @@ mod cache {
         let t = Instant::now();
         let mut e = ReliableTileEmitter::new(t);
         for f in WINDOW {
-            let dgs = fragment_frame(f, 0, false, &[0u8; FRAG], FRAG);
+            let dgs = fragment_frame(f, 0, false, &[0u8; FRAG], FRAG).unwrap();
             assert_eq!(dgs.len(), 1);
             e.submit_h264_fragment(
                 H264Submit {
