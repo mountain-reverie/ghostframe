@@ -1183,7 +1183,18 @@ mod tests {
             "{e}"
         );
         drop(first);
-        open_state_dir(&dir, false).expect("free again");
+        // A parallel test that spawns `hostname` (`default_node_name`) forks
+        // while `first` is held, and the child keeps the lock's open file
+        // description until it execs: the lock is free again within
+        // microseconds, not at the instant of the drop. Retry briefly.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match open_state_dir(&dir, false) {
+                Ok(_) => break,
+                Err(e) if std::time::Instant::now() >= deadline => panic!("free again: {e}"),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
