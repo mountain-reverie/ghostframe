@@ -42,19 +42,23 @@ func init() {
 	// leaving WireGuard with no relay path and browser HTTPS connections
 	// stalling out as NS_ERROR_NET_INTERRUPT.
 	//
-	// Heuristic: a non-empty TS_CONTROL_URL means the operator is pointing
-	// us at a custom control plane (headscale). An empty TS_CONTROL_URL
-	// means we're joining the public Tailscale network and must use HTTPS
-	// DERP.
+	// Heuristic: an http:// TS_CONTROL_URL means the operator is pointing us
+	// at a plain-HTTP control plane (headscale), whose embedded DERP has no
+	// TLS either. An empty one means we're joining the public Tailscale
+	// network and must use HTTPS DERP, and an https:// one is a TLS control
+	// plane whose DERP is TLS too. A control URL handed to gbridge_new
+	// instead (the CLI's saved login settings) is judged by the same rule,
+	// in setControlURL.
 	//
 	// envknob.Setenv is required (not plain os.Setenv) because tailscale
 	// packages register their env knobs at package-init time; the
 	// already-registered pointer needs to be updated.
-	if explicit := os.Getenv("TS_DEBUG_USE_DERP_HTTP"); explicit != "" {
-		log.Printf("ghostbridge: init: TS_DEBUG_USE_DERP_HTTP already set to %q", explicit)
+	if derpHTTPForControlURL(os.Getenv("TS_CONTROL_URL")) {
+		optIntoDERPHTTP("init: TS_CONTROL_URL is an http:// URL")
 	} else if os.Getenv("TS_CONTROL_URL") != "" {
-		log.Printf("ghostbridge: init: TS_CONTROL_URL is set, opting into TS_DEBUG_USE_DERP_HTTP=1 (headscale path)")
-		envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "1")
+		log.Printf("ghostbridge: init: TS_CONTROL_URL is set but not http://, leaving TS_DEBUG_USE_DERP_HTTP alone")
+	} else if explicit := os.Getenv("TS_DEBUG_USE_DERP_HTTP"); explicit != "" {
+		log.Printf("ghostbridge: init: TS_DEBUG_USE_DERP_HTTP already set to %q", explicit)
 	} else {
 		log.Printf("ghostbridge: init: production path (public Tailscale) — leaving TS_DEBUG_USE_DERP_HTTP unset for HTTPS DERP")
 	}
@@ -88,6 +92,67 @@ func init() {
 	} else {
 		log.Printf("ghostbridge: init: netns socket protection enabled (production path)")
 	}
+}
+
+// derpHTTPForControlURL reports whether a node that joins controlURL should
+// reach its DERP relays over plain HTTP: a plain-HTTP control plane is a
+// headscale (the e2e harness, a lab) whose embedded DERP has no TLS either.
+// An https control URL keeps TLS DERP. init() applies this to TS_CONTROL_URL
+// and setControlURL to a URL handed to gbridge_new: one rule for both.
+func derpHTTPForControlURL(controlURL string) bool {
+	return strings.HasPrefix(strings.ToLower(controlURL), "http://")
+}
+
+// optIntoDERPHTTP sets TS_DEBUG_USE_DERP_HTTP=1 unless the operator set the
+// variable themselves (to anything, 0 included). envknob.Setenv, not
+// os.Setenv: tailscale packages registered their knobs at package-init time.
+func optIntoDERPHTTP(why string) {
+	if explicit := os.Getenv("TS_DEBUG_USE_DERP_HTTP"); explicit != "" {
+		if explicit != "1" {
+			log.Printf("ghostbridge: TS_DEBUG_USE_DERP_HTTP already set to %q, leaving it", explicit)
+		}
+		return
+	}
+	log.Printf("ghostbridge: %s, opting into TS_DEBUG_USE_DERP_HTTP=1 (headscale path)", why)
+	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "1")
+}
+
+// setControlURL points the node at controlURL, a value the caller handed over
+// (the CLI's saved login settings, the e2e harness) rather than the
+// TS_CONTROL_URL environment variable that init() keys on. The DERP choice
+// init() makes from the environment is made here from the URL, so the saved
+// URL is the one source of truth: without it a saved http:// control URL left
+// DERP on TLS, which a headscale without TLS never answers, and every dial to
+// a peer hung.
+//
+// The DERP knob is process-wide and is never cleared (netns protection is
+// sticky in the same way): a host process that joins an http:// control plane
+// and later builds a node for another keeps plain-HTTP DERP. The daemon and
+// the CLI each join one control plane per process.
+func setControlURL(s *tsnet.Server, controlURL string) {
+	s.ControlURL = controlURL
+	if derpHTTPForControlURL(controlURL) {
+		optIntoDERPHTTP("control URL passed to gbridge_new")
+	}
+}
+
+// applyControlURL is what gbridge_new does with the URL it was given: nothing
+// for an empty one (tsnet resolves TS_CONTROL_URL or its default itself),
+// otherwise point the node at it, choose DERP from it, and turn netns socket
+// protection off (see init()). Separate from gbridge_new, which cgo keeps out
+// of tests, so the wiring is tested.
+func applyControlURL(s *tsnet.Server, controlURL string) {
+	if controlURL == "" {
+		return
+	}
+	setControlURL(s, controlURL)
+	// A control URL handed over by the caller, rather than through
+	// TS_CONTROL_URL, is the same headscale path that init() keys on:
+	// the e2e harness's in-process test node joins this way, and with
+	// netns protection on it bound its sockets to the default-route
+	// interface, could not reach the Docker-mapped DERP on loopback,
+	// and every dial to a peer timed out.
+	disableNetnsForCustomControl("control URL passed to gbridge_new")
 }
 
 var netnsDisabledOnce sync.Once
@@ -165,16 +230,7 @@ func gbridge_new(cHostname, cAuthkey, cStateDir, cControlURL *C.char, quiet, non
 		s.UserLogf = redactingLogf(log.Printf)
 		redactStdlibLog(os.Stderr)
 	}
-	if controlURL != "" {
-		s.ControlURL = controlURL
-		// A control URL handed over by the caller, rather than through
-		// TS_CONTROL_URL, is the same headscale path that init() keys on:
-		// the e2e harness's in-process test node joins this way, and with
-		// netns protection on it bound its sockets to the default-route
-		// interface, could not reach the Docker-mapped DERP on loopback,
-		// and every dial to a peer timed out.
-		disableNetnsForCustomControl("control URL passed to gbridge_new")
-	}
+	applyControlURL(s, controlURL)
 
 	serversMu.Lock()
 	id := nextHandle

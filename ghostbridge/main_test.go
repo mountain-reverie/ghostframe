@@ -23,14 +23,17 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"tailscale.com/client/local"
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/envknob"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tsnet"
 	"tailscale.com/types/views"
 )
 
@@ -467,5 +470,83 @@ func TestUpNonInteractiveHintsOnceWhenWaitingForApproval(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("hint called %d times, want 1", n)
+	}
+}
+
+func TestDERPHTTPForControlURL(t *testing.T) {
+	for _, tc := range []struct {
+		url  string
+		want bool
+	}{
+		{"http://headscale:8080", true},
+		{"HTTP://127.0.0.1:8080", true},
+		{"https://headscale.example", false},
+		{"https://controlplane.tailscale.com", false},
+		{"", false},
+		{"headscale:8080", false},
+	} {
+		if got := derpHTTPForControlURL(tc.url); got != tc.want {
+			t.Errorf("derpHTTPForControlURL(%q) = %v, want %v", tc.url, got, tc.want)
+		}
+	}
+}
+
+// restoreDERPHTTP puts TS_DEBUG_USE_DERP_HTTP back after a test: the knob is
+// process-wide state shared with every other test in the binary.
+func restoreDERPHTTP(t *testing.T) {
+	t.Helper()
+	prev := os.Getenv("TS_DEBUG_USE_DERP_HTTP")
+	t.Cleanup(func() { envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", prev) })
+}
+
+// A control URL that arrives through gbridge_new (the CLI's saved login
+// settings) must choose plain-HTTP DERP the way TS_CONTROL_URL does in init():
+// before, only the environment did, and a saved http:// URL hung on DERP over
+// TLS.
+// The wiring gbridge_new uses: an empty URL changes nothing, a URL is applied.
+func TestApplyControlURL(t *testing.T) {
+	restoreDERPHTTP(t)
+	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "")
+
+	s := &tsnet.Server{}
+	applyControlURL(s, "")
+	if s.ControlURL != "" || envknob.Bool("TS_DEBUG_USE_DERP_HTTP") {
+		t.Fatalf("an empty URL must change nothing: %q", s.ControlURL)
+	}
+	applyControlURL(s, "http://127.0.0.1:18080")
+	if s.ControlURL != "http://127.0.0.1:18080" || !envknob.Bool("TS_DEBUG_USE_DERP_HTTP") {
+		t.Fatalf("an http:// URL must be set and choose HTTP DERP: %q", s.ControlURL)
+	}
+}
+
+func TestSetControlURLChoosesDERPHTTPFromTheURL(t *testing.T) {
+	restoreDERPHTTP(t)
+
+	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "")
+	s := &tsnet.Server{}
+	setControlURL(s, "http://headscale:8080")
+	if s.ControlURL != "http://headscale:8080" {
+		t.Errorf("ControlURL = %q", s.ControlURL)
+	}
+	if !envknob.Bool("TS_DEBUG_USE_DERP_HTTP") {
+		t.Error("a plain-HTTP control URL must opt into HTTP DERP")
+	}
+
+	// TLS control plane: DERP stays on TLS.
+	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "")
+	s = &tsnet.Server{}
+	setControlURL(s, "https://headscale.example")
+	if s.ControlURL != "https://headscale.example" {
+		t.Errorf("ControlURL = %q", s.ControlURL)
+	}
+	if envknob.Bool("TS_DEBUG_USE_DERP_HTTP") {
+		t.Error("an https control URL must leave DERP on TLS")
+	}
+
+	// An operator's own setting wins, 0 included.
+	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "0")
+	setControlURL(&tsnet.Server{}, "http://headscale:8080")
+	if envknob.Bool("TS_DEBUG_USE_DERP_HTTP") || os.Getenv("TS_DEBUG_USE_DERP_HTTP") != "0" {
+		t.Error("an explicit TS_DEBUG_USE_DERP_HTTP=0 must stay")
 	}
 }

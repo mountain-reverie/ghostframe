@@ -24,7 +24,9 @@ pub enum Command {
         /// file must not be readable by group or others.
         #[arg(long, value_name = "PATH")]
         authkey_file: Option<std::path::PathBuf>,
-        /// Custom control plane (e.g. a headscale instance).
+        /// Custom control plane (e.g. a headscale instance); default:
+        /// `TS_CONTROL_URL`, else Tailscale. Saved, and used by `connect` and
+        /// `logout` from then on.
         #[arg(long)]
         login_server: Option<String>,
         /// Node name to present to the tailnet.
