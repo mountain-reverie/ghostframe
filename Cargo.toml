@@ -115,8 +115,9 @@ rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "a
 # web-transport-proto 0.6 — provides Settings/ConnectRequest/ConnectResponse
 web-transport-proto = { version = "0.6.0" }
 
-# tokio 1.52
-tokio = { version = "1.52.0", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
+# tokio 1.53.3: the fix of RUSTSEC-2026-0386 (AsyncFd::new misuse), and the
+# paused clock no longer auto-advances on an I/O wake (see browserless_loop_stall)
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
 
 # bytes 1.11
 bytes = { version = "1.11.1" }

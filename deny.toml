@@ -32,15 +32,6 @@ ignore = [
     # bumped in Cargo.lock). Every webdriver release up to 0.54 pins cookie 0.16 and
     # fantoccini moves with it. Revisit 2027-03-01 (a webdriver release on cookie 0.18).
     { id = "RUSTSEC-2026-0594", reason = "cookie 0.16.2 via webdriver (e2e only); PrivateJar never used; 0.18.x copy is patched; revisit 2027-03-01" },
-    # tokio 1.52.0: the safe `AsyncFd::new` / `with_interest` constructors accept
-    # any `AsRawFd`, so safe code can hand them a closed or duplicated fd. The
-    # fix (>= 1.53.3) only deprecates them for unsafe constructors. ghostframe
-    # never constructs an `AsyncFd` (grep finds only a comment), so the
-    # misuse the advisory describes cannot happen here. We stay on 1.52.0
-    # because tokio 1.53.x breaks ghostframe-e2e's `browserless_loop_stall`
-    # tests (the paused-clock delays they measure read zero, see PR body).
-    # Revisit 2026-12-31, or as soon as that test is reworked for 1.53+.
-    { id = "RUSTSEC-2026-0386", reason = "tokio AsyncFd::new misuse; ghostframe never constructs an AsyncFd; 1.53.x breaks browserless_loop_stall; revisit 2026-12-31" },
 ]
 
 [bans]
