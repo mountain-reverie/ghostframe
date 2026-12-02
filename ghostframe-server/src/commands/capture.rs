@@ -178,23 +178,26 @@ pub(crate) async fn run(
     {
         Ok(s) => s,
         Err(e) => {
-            if needs_login(e.as_ref()) {
+            if needs_login(&e) {
                 eprintln!(
                     "error: the node is not authorised (key expired or removed?); \
                      run `ghostframe-server login`"
                 );
                 std::process::exit(2);
             }
-            if let Some(ws) = e.downcast_ref::<ghostframe_lib::WebServerError>() {
-                if matches!(ws, ghostframe_lib::WebServerError::HttpsCertsDisabled) {
-                    tracing::error!(
-                        "HTTPS Certificates are not enabled for this tailnet. \
-                         Enable them at https://login.tailscale.com/admin/dns and restart."
-                    );
-                    std::process::exit(2);
-                }
+            if matches!(
+                e,
+                ghostframe_lib::BridgeError::WebServer(
+                    ghostframe_lib::WebServerError::HttpsCertsDisabled
+                )
+            ) {
+                tracing::error!(
+                    "HTTPS Certificates are not enabled for this tailnet. \
+                     Enable them at https://login.tailscale.com/admin/dns and restart."
+                );
+                std::process::exit(2);
             }
-            return Err(e);
+            return Err(e.into());
         }
     };
 
@@ -547,19 +550,15 @@ fn bridge_config(cfg: &ServerConfig, authkey: String, state_dir: String) -> Ghos
     }
 }
 
-/// Whether `e` (or anything it wraps) is a non-interactive `up` that found the
-/// node needing a login.
-fn needs_login(e: &(dyn std::error::Error + 'static)) -> bool {
-    let mut cur = Some(e);
-    while let Some(e) = cur {
-        if let Some(ghostframe_lib::GhostbridgeError::Ffi("gbridge_up", rc)) =
-            e.downcast_ref::<ghostframe_lib::GhostbridgeError>()
-        {
-            return *rc == ghostframe_lib::transport::ghostbridge::UP_NEEDS_LOGIN_RC;
-        }
-        cur = e.source();
-    }
-    false
+/// Whether `e` is a non-interactive `up` that found the node needing a login.
+fn needs_login(e: &ghostframe_lib::BridgeError) -> bool {
+    matches!(
+        e,
+        ghostframe_lib::BridgeError::Ghostbridge(ghostframe_lib::GhostbridgeError::Ffi(
+            "gbridge_up",
+            rc
+        )) if *rc == ghostframe_lib::transport::ghostbridge::UP_NEEDS_LOGIN_RC
+    )
 }
 
 /// Consecutive failed captures tolerated before the daemon exits (about ten
@@ -671,14 +670,15 @@ mod tests {
 
     #[test]
     fn only_a_needs_login_up_failure_maps_to_the_login_message() {
-        let up = |rc| -> Box<dyn std::error::Error + Send + Sync> {
-            Box::new(GhostbridgeError::Ffi("gbridge_up", rc))
-        };
-        assert!(needs_login(up(-7).as_ref()));
-        assert!(!needs_login(up(-2).as_ref()), "an ordinary up failure");
-        let other: Box<dyn std::error::Error + Send + Sync> =
-            Box::new(GhostbridgeError::Ffi("gbridge_new", -7));
-        assert!(!needs_login(other.as_ref()));
+        let up = |rc| ghostframe_lib::BridgeError::from(GhostbridgeError::Ffi("gbridge_up", rc));
+        assert!(needs_login(&up(-7)));
+        assert!(!needs_login(&up(-2)), "an ordinary up failure");
+        let other = ghostframe_lib::BridgeError::from(GhostbridgeError::Ffi("gbridge_new", -7));
+        assert!(!needs_login(&other));
+        assert!(
+            !needs_login(&ghostframe_lib::BridgeError::NoTailnetIp),
+            "only a ghostbridge error can need a login"
+        );
     }
 
     #[test]

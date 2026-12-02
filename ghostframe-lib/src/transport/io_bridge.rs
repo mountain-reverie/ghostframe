@@ -31,7 +31,7 @@ use tokio::time::{sleep_until, Instant as TokioInstant};
 use rayon::prelude::*;
 use smallvec::smallvec;
 
-use crate::capture::gpu_pipeline::GpuFrameProcessor;
+use crate::capture::gpu_pipeline::{GpuError, GpuFrameProcessor};
 use crate::server::FrameSubmission;
 use crate::tile::{DirtyTracker, TileGrid};
 use crate::transport::ghostbridge::{
@@ -54,6 +54,10 @@ use std::sync::Arc;
 /// Tracing target the moved-out code keeps logging under: the child modules
 /// would otherwise report `module_path!()` of the child.
 const LOG_TARGET: &str = "ghostframe_lib::transport::io_bridge";
+
+#[path = "io_bridge/error.rs"]
+mod error;
+pub use error::BridgeError;
 
 #[path = "io_bridge/display_mode.rs"]
 mod display_mode;
@@ -852,7 +856,7 @@ pub struct IoBridge {
     /// results are discarded.
     session_epoch: u64,
     /// A failure `run` must stop on (the frame worker died).
-    fatal: Option<String>,
+    fatal: Option<BridgeError>,
     /// CDF 5/3 fallback tiles the worker already encoded for the frame being
     /// committed; consumed by `commit_cdf53_fallback`.
     precomputed_fallback: HashMap<(u32, u32), Cdf53Encoded>,
@@ -1383,18 +1387,12 @@ pub(crate) struct TileDispatchFrame<'a> {
 /// a software path would be an explicit future project), so a host without a
 /// usable Vulkan compute device cannot run it, and it says so here rather than
 /// starting up and dropping every frame.
-fn require_gpu_backend<E: std::fmt::Display>(
-    init: Result<GpuFrameProcessor, E>,
-) -> Result<Box<dyn FrameBackend>, io::Error> {
+fn require_gpu_backend(
+    init: Result<GpuFrameProcessor, GpuError>,
+) -> Result<Box<dyn FrameBackend>, BridgeError> {
     match init {
         Ok(p) => Ok(Box::new(GpuBackend::new(p))),
-        Err(e) => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "no usable GPU: the server needs a Vulkan compute device and has no \
-                 software path ({e})"
-            ),
-        )),
+        Err(e) => Err(BridgeError::NoGpu(e)),
     }
 }
 
@@ -1832,7 +1830,7 @@ impl IoBridge {
         ghostbridge_config: &GhostbridgeConfig,
         listen_addr: &str,
         lib_config: crate::config::LibConfig,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Self, BridgeError> {
         // First, before the tailnet join: a host with no usable GPU must not
         // register a node, log "ready", and then exit.
         let frame_backend = Some(require_gpu_backend(GpuFrameProcessor::new(
@@ -1846,12 +1844,7 @@ impl IoBridge {
 
         // Who may connect. Fail closed: a node that cannot say who owns it
         // refuses to start rather than guessing.
-        let self_identity = handle.self_identity().map_err(|e| {
-            io::Error::other(format!(
-                "cannot determine this node's tailnet identity ({e}); refusing to start \
-                 without an access policy"
-            ))
-        })?;
+        let self_identity = handle.self_identity().map_err(BridgeError::Identity)?;
         let policy = Arc::new(AccessPolicy::new(&self_identity, &lib_config.access));
         policy.log_startup(&self_identity, &lib_config.access);
         let denials = Arc::new(DenialLog::new());
@@ -1865,12 +1858,7 @@ impl IoBridge {
             .find(|ip| ip.is_ipv4())
             .or_else(|| ips.first())
             .copied()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::AddrNotAvailable,
-                    "tsnet node reported no tailnet IPs",
-                )
-            })?;
+            .ok_or(BridgeError::NoTailnetIp)?;
         let bind = format!("{bind_ip}:{port}");
         tracing::info!(%bind, "binding UDP listener on tailnet IP");
 
@@ -1937,7 +1925,7 @@ impl IoBridge {
         listen_addr: &str,
         frame_rx: mpsc::Receiver<FrameSubmission>,
         lib_config: crate::config::LibConfig,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Self, BridgeError> {
         let mut bridge = Self::new(ghostbridge_config, listen_addr, lib_config).await?;
         bridge.frame_rx = Some(frame_rx);
         Ok(bridge)
@@ -2496,7 +2484,7 @@ impl IoBridge {
     /// Nothing but [`turn`](Self::turn) in a loop: production and the
     /// browserless harness, which calls `turn` itself once per step of
     /// virtual time, run the same body.
-    pub async fn run(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn run(&mut self) -> Result<(), BridgeError> {
         let result = self.run_turns().await;
         // The loop is over, however it ended: no session-end hook will run
         // again, so release what the live session still holds down.
@@ -2504,7 +2492,7 @@ impl IoBridge {
         result
     }
 
-    async fn run_turns(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    async fn run_turns(&mut self) -> Result<(), BridgeError> {
         loop {
             if let TurnEnd::Eof = self.turn().await? {
                 return Ok(());
@@ -2524,7 +2512,7 @@ impl IoBridge {
 
     /// One pass of the event loop: wait for the first of the sources below,
     /// handle it, then do the per-turn housekeeping.
-    async fn turn(&mut self) -> Result<TurnEnd, Box<dyn std::error::Error + Send + Sync>> {
+    async fn turn(&mut self) -> Result<TurnEnd, BridgeError> {
         {
             #[cfg(any(test, feature = "browserless-harness"))]
             {
@@ -2639,7 +2627,9 @@ impl IoBridge {
                                 .as_ref()
                                 .and_then(|p| p.failure())
                                 .unwrap_or_else(|| "no panic recorded".into());
-                            self.fatal = Some(format!("the frame worker stopped: {why}"));
+                            self.fatal = Some(BridgeError::FrameWorker(format!(
+                                "the frame worker stopped: {why}"
+                            )));
                         }
                     }
                 }
@@ -2732,7 +2722,7 @@ impl IoBridge {
             }
 
             if let Some(e) = self.fatal.take() {
-                return Err(e.into());
+                return Err(e);
             }
             self.post_turn().await?;
 
@@ -3186,17 +3176,12 @@ impl IoBridge {
 }
 
 /// Parse the port from a `":<port>"` or `"<host>:<port>"` listen address.
-fn parse_listen_port(listen_addr: &str) -> io::Result<u16> {
+fn parse_listen_port(listen_addr: &str) -> Result<u16, BridgeError> {
     listen_addr
         .rsplit(':')
         .next()
         .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid listen_addr: {listen_addr}"),
-            )
-        })
+        .ok_or_else(|| BridgeError::ListenAddr(listen_addr.to_owned()))
 }
 
 #[cfg(test)]
@@ -3222,6 +3207,9 @@ mod config_threading_tests;
 #[path = "io_bridge/vaapi_device_tests.rs"]
 mod vaapi_device_tests;
 
+#[cfg(test)]
+#[path = "io_bridge/bridge_error_tests.rs"]
+mod bridge_error_tests;
 #[cfg(test)]
 #[path = "io_bridge/coverage_pin_tests.rs"]
 mod coverage_pin_tests;

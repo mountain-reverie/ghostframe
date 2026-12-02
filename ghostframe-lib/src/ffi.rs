@@ -102,6 +102,10 @@ pub unsafe extern "C" fn gf_server_new(
         )) {
             Ok(server) => Box::into_raw(Box::new(FfiHandle { server, _rt: rt })),
             Err(e) => {
+                // The C contract is a null handle. The reason goes to the
+                // journal with its kind, and to stderr too: an embedder may
+                // have installed no tracing subscriber.
+                tracing::error!(error = %e, kind = e.kind_str(), "gf_server_new failed");
                 eprintln!("gf_server_new failed: {e}");
                 std::ptr::null_mut()
             }

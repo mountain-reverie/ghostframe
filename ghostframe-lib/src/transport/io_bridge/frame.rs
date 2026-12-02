@@ -808,7 +808,9 @@ impl IoBridge {
             })
         });
         if !sent {
-            self.fatal = Some("the frame worker has stopped".into());
+            self.fatal = Some(BridgeError::FrameWorker(
+                "the frame worker has stopped".into(),
+            ));
             return;
         }
         self.in_flight = Some(InFlight {
@@ -879,7 +881,9 @@ impl IoBridge {
             })
         });
         if !sent {
-            self.fatal = Some("the frame worker has stopped".into());
+            self.fatal = Some(BridgeError::FrameWorker(
+                "the frame worker has stopped".into(),
+            ));
             return;
         }
         inflight.stage = stage;
@@ -910,7 +914,9 @@ impl IoBridge {
 
     fn handle_frame_worker_message(&mut self, msg: FromWorker) {
         let Some(inflight) = self.in_flight.take() else {
-            self.fatal = Some("the frame worker answered with no frame in flight".into());
+            self.fatal = Some(BridgeError::FrameWorker(
+                "the frame worker answered with no frame in flight".into(),
+            ));
             return;
         };
         let seq = match &msg {
@@ -921,10 +927,10 @@ impl IoBridge {
             | FromWorker::Discarded { seq } => *seq,
         };
         if seq != inflight.seq {
-            self.fatal = Some(format!(
+            self.fatal = Some(BridgeError::FrameWorker(format!(
                 "the frame worker answered for frame {seq}, expected {}",
                 inflight.seq
-            ));
+            )));
             return;
         }
         match msg {

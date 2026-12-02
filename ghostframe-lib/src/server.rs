@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use crate::frame_damage::FrameDamage;
 use crate::frame_pool::FrameBuf;
 use crate::transport::ghostbridge::GhostbridgeConfig;
-use crate::transport::io_bridge::IoBridge;
+use crate::transport::io_bridge::{BridgeError, IoBridge};
 
 // ── FrameSubmission ──────────────────────────────────────────────────────────
 
@@ -143,7 +143,7 @@ impl GhostframeServer {
         lib_config: crate::config::LibConfig,
         input_injector: Option<Arc<dyn crate::transport::input_inject::InputInjector>>,
         display_controller: Option<Arc<dyn crate::transport::display::DisplayController>>,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Self, BridgeError> {
         let (frame_tx, frame_rx) = mpsc::channel::<FrameSubmission>(2);
 
         let mut bridge =
@@ -173,9 +173,7 @@ impl GhostframeServer {
             // installed ghostbridge refuses every request. A production
             // bridge always has a policy; one without is a wiring bug, and
             // starting the web server anyway would serve nobody.
-            let (policy, denials) = bridge.peer_access().ok_or_else(|| {
-                std::io::Error::other("IoBridge has a tsnet handle but no access policy")
-            })?;
+            let (policy, denials) = bridge.peer_access().ok_or(BridgeError::NoAccessPolicy)?;
             bridge_handle.set_peer_authorizer(Box::new(move |peer, lookup| {
                 crate::transport::peer_auth::authorize_web(
                     &policy,
