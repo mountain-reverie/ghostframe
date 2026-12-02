@@ -147,6 +147,8 @@ mod tests {
         // Claims revision 1 (8 bytes) but the buffer behind it is 0xAA past
         // that: the library must not read what the caller did not promise.
         let buf = [8u32, 7, 0xAAAA_AAAA, 0xAAAA_AAAA];
+        // SAFETY: `buf` is 16 bytes and the claimed size (its first word) is 8,
+        // so the 8 bytes `read_in` may read are inside it.
         let got = unsafe { read_in(buf.as_ptr().cast::<V2>(), V1_SIZE) }.expect("accepted");
         assert_eq!((got.a, got.b, got.c), (7, 0, 0));
     }
