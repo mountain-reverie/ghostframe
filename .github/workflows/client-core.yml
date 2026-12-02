@@ -2,13 +2,22 @@ name: client-core
 on:
   push: { branches: [master] }
   pull_request:
+
+# The same as ci.yml and e2e.yml: a read-only token, and a newer push to the
+# same ref cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: wasm32-unknown-unknown }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/workflows/_setup-rust
       # ghostframe-client-net is deliberately NOT tested here: its
       # dev-dependencies reach ghostframe-lib (for QuicServer in the test
       # helpers), which needs the ffmpeg dev libraries this deliberately
@@ -32,21 +41,20 @@ jobs:
   # nightly runs them. Stable is enough to type-check them (libFuzzer's C++ is
   # built by the runner's compiler); only `cargo fuzz run` needs a nightly.
   fuzz-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/workflows/_setup-rust
       - run: cargo check --locked --manifest-path fuzz/Cargo.toml --bins
 
   web-ui:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: wasm32-unknown-unknown }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/workflows/_setup-rust
       - name: Cache wasm-pack
         id: cache-wasm-pack
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cargo/bin/wasm-pack
           key: wasm-pack-0.15.0-${{ runner.os }}
@@ -60,14 +68,13 @@ jobs:
         run: wasm-pack test --headless --chrome ghostframe-web-ui
 
   web-renderer:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: wasm32-unknown-unknown }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/workflows/_setup-rust
       - name: Cache wasm-pack
         id: cache-wasm-pack
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cargo/bin/wasm-pack
           key: wasm-pack-0.15.0-${{ runner.os }}

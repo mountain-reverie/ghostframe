@@ -1,0 +1,30 @@
+name: Set up the pinned Rust toolchain
+description: >
+  Installs the toolchain rust-toolchain.toml names (channel, components and
+  targets), and nothing else.
+
+  This replaces dtolnay/rust-toolchain@stable. That action installed the
+  current stable, after which rustup switched to the pinned channel the first
+  time cargo ran in the checkout: two toolchain downloads per job, and the
+  `components`/`targets` inputs went to the toolchain nobody used (the file
+  lists them too, so it worked by accident). Reading the file directly installs
+  one toolchain, once, and `rust-toolchain.toml` is the only place the version
+  lives.
+
+  Needs the repository checked out first (the file is read from the workspace).
+
+runs:
+  using: composite
+  steps:
+    - name: Install the toolchain from rust-toolchain.toml
+      shell: bash
+      run: |
+        rustup --version
+        # rustup >= 1.28 installs what the file names with no argument. Older
+        # rustup refuses the bare form but installs the file's toolchain on
+        # `rustup show`, so fall back to that.
+        if ! rustup toolchain install --profile minimal; then
+          rustup show
+        fi
+        rustc --version
+        cargo --version

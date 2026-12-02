@@ -1,8 +1,16 @@
 # Continuous integration
 
-Ghostframe runs three GitHub Actions workflows. This page documents what
+Ghostframe runs four GitHub Actions workflows. This page documents what
 each one does, how to reproduce a failure locally, and the triage flow for
 nightly-sweep issues.
+
+**One source of truth.** The commands CI runs for lint, unit tests and the
+release build are Just recipes (`ci-clippy`, `ci-unit`, `ci-release`), and
+`just ci-local` calls the same three. The workflow runs `just <recipe>`; it
+does not repeat the command list. To change what a CI job checks, edit the
+recipe, and the local gate changes with it. The two were kept by hand before,
+and had drifted (the local gate lacked the GLES and GStreamer checks and
+`bwe_bench`, and ran the binary tests without an X server).
 
 ## Workflows
 
@@ -14,31 +22,60 @@ Runs on every pull request and every push to `master`. Eight parallel jobs:
 |---|---|---|
 | `fmt` | `cargo fmt --all -- --check` | `just fmt-check` |
 | `cargo-deny` | `cargo deny check bans sources` (blocking), then `check advisories` (warns only on a PR: `continue-on-error`). Policy in `deny.toml`; licences stay `ci/check-licenses.py`'s | `just deny` (network) or `just deny-offline` |
-| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, plus a grep asserting `ghostframe-lib` reads `std::env` only in `config.rs` | `just lint` |
-| `unit` | `cargo test --workspace --lib` | `just test-unit` |
-| `build-release` | `cargo build --workspace --release --exclude ghostframe-e2e` | `cargo build --release` |
+| `clippy` | `just ci-clippy`: `cargo clippy --workspace --all-targets -- -D warnings`; `ghostframe-render` for wasm32 (`check-render-wasm`); `ghostframe-lib` with `cdf53-diag`; the GLES and GStreamer backends (`check-gles`, `check-gstreamer`); the check scripts (`ci/check-env-reads.sh`, `check-test-features.sh`, `check-local-paths.sh`, `check-licenses.py`, `check-release-features.sh`) | `just ci-clippy` |
+| `unit` | `just ci-unit "<skip list>"`: `cargo test --workspace --lib` minus the GPU-only tests; the `capture::` doctests (`cargo test -p ghostframe-lib --doc capture::`); `cargo test --workspace --bins` under `xvfb-run`; `cargo test -p ghostframe-lib --test bwe_bench`; `cargo test -p ghostframe-server --test commands` | `just ci-unit` (no skip list, so the GPU tests run) |
+| `build-release` | `just ci-release`: `cargo build --workspace --release --exclude ghostframe-e2e`, then the checks on the binary (`ci/check-release-binary.sh` and the software-Vulkan literal). Not the build to install from: that is `just build-release` (`-p ghostframe-server` only) | `just ci-release` |
 | `web-client` | `ci/build-web.sh`, then the wasm size gate (`ci/check-wasm-size.sh`) | `just build-web` |
-| `cbindgen-check` | `cargo check -p ghostframe-lib` + `git diff --exit-code ghostframe-lib/include/ghostframe.h` | `cargo check -p ghostframe-lib && git status` |
-| `go-vet` | `go vet ./... && go build ./...` in `ghostbridge/` | `cd ghostbridge && go vet ./... && go build ./...` |
+| `cbindgen-check` | `cargo check -p ghostframe-lib` + `git diff --exit-code ghostframe-lib/include/ghostframe.h`, the same for `ghostframe-client-capi`, and `ci/check-c-header.sh` | `cargo check -p ghostframe-lib && git status` |
+| `go-vet` | `go vet`, `go build` and `go test` in `ghostbridge/`, with and without `-tags noweb` | `cd ghostbridge && make sync-dist && go vet ./... && go build ./...` |
 
 All eight run on every PR; make `cargo-deny` a required check after a week green (EC-3). Its advisories step only warns on a PR by design (owner decision D3): the scheduled run below fails on them.
 
 To run the whole fast tier locally in one shot: `just ci-local`.
 
+There is no rustdoc gate yet. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace
+--no-deps --exclude ghostframe-e2e` fails with 69 broken or private intra-doc
+links in 11 crates (measured 2026-12-01; review 2026-11-25, EC-8 step 5). It
+goes into `ci-clippy` once that is zero.
+
+The `unit` job passes `--skip` for the lib tests that need a real GPU or VA-API
+device (`dmabuf_real_`, `gpu_pipeline::*`, `h264_direct_`, ...). They fail rather
+than self-skip without the hardware, so the exemption lives in the workflow, by
+name, where a reader finds it. `ci-local` passes no skip list: a developer with
+a GPU should see them run. An integration-test target runs in CI only if a
+workflow names it (`bwe_bench` and `commands` above, the rest in `e2e.yml`).
+
+### `client-core.yml` — the client crates and the browser
+
+Runs on every pull request and every push to `master`, with a read-only token
+and the same cancel-in-progress concurrency group as the others. Four jobs:
+
+| Job | What it runs |
+|---|---|
+| `test` | `cargo test` for `ghostframe-protocol`, `-client-core`, `-render` and `-web-ui`; then a wasm32 build of those, `ghostframe-client-wasm` and `ghostframe-client-net`. `ghostframe-client-net` is built for wasm on purpose (owner decision D9): its wasm `cfg` branches compile nowhere else. Its own tests run in `e2e.yml` |
+| `fuzz-check` | `cargo check --locked --manifest-path fuzz/Cargo.toml --bins` (the nightly runs them) |
+| `web-ui` | clippy for wasm32, then the stats panel in headless Chrome (`wasm-pack test`) |
+| `web-renderer` | clippy for wasm32 (and no `naga` in the wasm graph), the host tests, and the WebGPU renderer in headless Chrome |
+
+The browser jobs are `just lint-web`, `just test-web-ui` and
+`just test-web-renderer` locally (`ci-local` runs them).
+
 ### `e2e.yml` — end-to-end tier
 
-Runs on every pull request and every push to `master`. Four jobs:
+Runs on every pull request and every push to `master`. Jobs:
 
 | Job | What it runs |
 |---|---|
 | `loopback-h3` | `cargo test -p ghostframe-e2e --test loopback_h3` (sans-IO QUIC/H3) |
-| `browserless` | `cargo test -p ghostframe-e2e --test browserless` (in-process server + headless client over the netsim) |
+| `browserless` | `cargo test -p ghostframe-e2e --test browserless` and the named browserless, netsim and native-client suites (in-process server + headless client over the netsim), plus the client crates' own tests |
+| `browserless-cc` | the congestion-control scenes (`browserless_model_controller` and friends), split out because they take about 25 minutes of wall clock |
 | `harness-smoke` | `cargo test -p ghostframe-e2e --test harness_smoke` |
 | `e2e` | full `cargo test -p ghostframe-e2e --test e2e` suite minus the VKMS-gated subset |
 
-All four are required for merge. `browserless` needs no Docker, GPU, or
-kernel modules — it runs the real server against a headless Rust client in
-one process — so it stays cheap as the suite grows.
+`loopback-h3`, `browserless`, `harness-smoke` and `e2e` are required for
+merge. `browserless` needs no Docker, GPU, or kernel modules — it runs the real
+server against a headless Rust client in one process — so it stays cheap as
+the suite grows.
 
 #### Why some e2e tests are skipped
 
@@ -74,6 +111,15 @@ Runs at 03:00 UTC daily and on `workflow_dispatch`. Same skip list as
 `e2e.yml`, but uses `cargo-nextest run --retries 2` so flaky tests are
 re-attempted before failing the run.
 
+The nightly workflow has more than the sweep:
+
+- `e2e-sweep` (above), with `report-failure` opening the issue. Both create the
+  `nightly-failure` label first if the repository does not have it yet.
+- `deny-advisories` (below).
+- `fuzz` (one job per target of `fuzz/`, five minutes each) and `miri` (the two
+  crates with `unsafe`), on a pinned nightly toolchain, the only nightly use in
+  the repository (decision D4). `report-fuzz-failure` opens their issue.
+
 The same workflow runs `cargo deny check advisories` as `deny-advisories`: a new
 advisory against an unchanged `Cargo.lock` surfaces here without waiting for a
 pull request. It opens (or comments on) its own issue, "cargo-deny found a
@@ -99,9 +145,9 @@ post-merge canary.
 
 ## Reproducing CI failures locally
 
-The CI runs `cargo` commands directly with no special environment beyond
-the system packages installed by the
-[`_setup-system-deps`](.github/workflows/_setup-system-deps/action.yml)
+The CI runs the Just recipes above and plain `cargo` commands, with no special
+environment beyond the system packages installed by the
+[`_setup-system-deps`](../.github/workflows/_setup-system-deps/action.yml)
 composite action. Mirroring locally:
 
 ```bash
@@ -112,7 +158,8 @@ sudo apt-get install -y \
   libx264-dev \
   libx11-dev libxext-dev libxdamage-dev libdrm-dev
 
-# Then mirror the fast tier
+# Then mirror the fast tier (or one job of it: just ci-clippy, just ci-unit,
+# just ci-release)
 just ci-local
 
 # Or mirror the e2e tier (requires Docker)
@@ -159,9 +206,14 @@ this off.)
 ## Toolchain
 
 The compiler is pinned in [`rust-toolchain.toml`](../rust-toolchain.toml)
-(currently **1.96.1**). rustup honours that file over whatever
-`dtolnay/rust-toolchain@stable` installs, so CI, the test-server container,
-and your local checkout all build and lint with the same rustc.
+(currently **1.96.1**). Every job installs exactly that, once, through the
+[`_setup-rust`](../.github/workflows/_setup-rust/action.yml) composite action
+(`rustup toolchain install`, which reads the file, with its components and
+targets), so CI, the test-server container, and your local checkout all build
+and lint with the same rustc. The workflows used to install
+`dtolnay/rust-toolchain@stable` first and let rustup switch to the pinned
+channel afterwards: two downloads per job, with the inputs going to the wrong
+toolchain.
 
 This exists because `clippy -- -D warnings` on a floating stable turns every
 new lint into a build failure on code nobody touched: on 2026-09-07 stable
@@ -175,7 +227,29 @@ Bumping is its own PR, never a drive-by:
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-and fix whatever the new stable reports.
+and fix whatever the new stable reports. The fuzz and Miri jobs of `nightly.yml`
+are the only users of a nightly toolchain (decision D4); they name it with
+`+toolchain`, in `FUZZ_NIGHTLY`.
+
+## Third-party actions
+
+Every `uses:` of a third-party action names a full commit SHA, with the release
+it was taken from in a comment (`uses: actions/checkout@<sha>  # v7.0.1`), so a
+moved tag or a compromised branch cannot change what CI runs. Dependabot's
+`github-actions` ecosystem (`.github/dependabot.yml`) keeps the SHAs current and
+rewrites the comment. To add an action, resolve its tag to a commit:
+
+```bash
+gh api repos/<owner>/<repo>/commits/<tag> --jq .sha
+```
+
+and never write `@v1`, `@main` or `@stable`. This check must print nothing:
+
+```bash
+grep -rnE 'uses: [^.][^@]*@(v[0-9]+|main|stable|master)\b' .github
+```
+
+Local composite actions (`uses: ./.github/workflows/_setup-rust`) need no pin.
 
 ## Local pre-commit gate
 

@@ -4,11 +4,8 @@
 # cache.
 #
 # libgstreamer*-dev are here so CI can COMPILE-CHECK the ARM client's
-# decode backend, which no runner can run. That check was impossible
-# with the previous cros-codecs backend -- it did not build off aarch64
-# at all -- so this is the gate that replaced "verified by hand on the
-# reference machine". Headers only; no GStreamer plugins are installed
-# and nothing here executes a pipeline.
+# decode backend, which no runner can run. Headers only; no GStreamer
+# plugins are installed and nothing here executes a pipeline.
 #
 # libxkbcommon-dev is a hard build-time gate, not a convenience:
 # smithay-client-toolkit's build.rs does an unconditional
