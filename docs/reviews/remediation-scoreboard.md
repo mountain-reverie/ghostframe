@@ -316,7 +316,7 @@ plan, section 3.
 | LD-5 | Med | D | `ld/tile-coord` (D11, R6) | open |
 | LD-6 | Med | C/D | `ld/gpu-setup-split`, `ld/gpu-setup-guard`, `ld/gpu-frame-split`, `ld/emit-log-*`, `ld/iob-split-emit` | 6 `new_inner` split: pr #383, leak guard: pr #387, frame split: pr #390 |
 | LD-7 | Med | D | `ld/pub-surface`, `ld/c-api` (D2 decided: move C API to `ghostframe-server-capi`) | open |
-| LD-8 | Low/Med | B | `ld/config-threading` | pr #366 (VAAPI device OnceLock deferred) |
+| LD-8 | Low/Med | B | `ld/config-threading` | pr #366; VAAPI device threaded: pr #409 |
 | LD-9 | Low | D | `ld/bridge-clock` | open |
 | LD-10 | Low | D | `ld/comments-*` | open |
 | LD-11 | Med | C | `ld/h264-syntax-crate` (D1 approved) | pr #370 |
