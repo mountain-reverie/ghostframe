@@ -57,7 +57,7 @@ pub struct AdaptationContext {
     /// bound, no frame acknowledged for too long, or the client's reset
     /// requests over their rate limit). The only H264 -> tile path from a
     /// network stall: it beats every other override, and H.264 is not
-    /// re-entered until a holdoff (starting at [`H264_STALL_REENTRY_US`], doubling per repeated stall) after it clears.
+    /// re-entered until a holdoff (starting at `H264_STALL_REENTRY_US`, doubling per repeated stall) after it clears.
     pub h264_stalled: bool,
     /// No H.264 encoder can serve the stream: the bridge latched it (openh264
     /// gave up, no library loads) or found the stream outside every
@@ -829,7 +829,7 @@ impl Classifier {
     /// Apply per-tile rules across all dirty tiles, then decide whole-frame
     /// mode on bandwidth with hysteresis.
     ///
-    /// This is a thin wrapper around [`decide_frame_mode_at`] that reads
+    /// This is a thin wrapper around [`Self::decide_frame_mode_at`] that reads
     /// `self.epoch`'s wall-clock elapsed time. `IoBridge` (the only
     /// production caller as of the browserless-harness work) calls
     /// `decide_frame_mode_at` directly with a `now_us` derived from its own

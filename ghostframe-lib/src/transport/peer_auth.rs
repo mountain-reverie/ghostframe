@@ -264,7 +264,7 @@ impl AccessPolicy {
 
 /// Rate-limited log of refused peers, shared by the QUIC and web paths.
 ///
-/// INFO, at most one line per peer IP per [`DENIAL_LOG_INTERVAL`], carrying
+/// INFO, at most one line per peer IP per `DENIAL_LOG_INTERVAL`, carrying
 /// how many refusals it stood for. A refused client retries; one line per
 /// attempt would flood the journal and, past journald's burst limit, take
 /// unrelated lines down with it.
@@ -511,7 +511,7 @@ struct RecheckEntry {
 /// A refusal closes the session at once. A *failed lookup* (the tailnet
 /// daemon did not answer) is not a refusal, and closing a working session on
 /// one blip would be its own outage; but it is not an admission either. The
-/// rule: the first failure schedules one retry after [`RECHECK_RETRY_DELAY`],
+/// rule: the first failure schedules one retry after `RECHECK_RETRY_DELAY`,
 /// a second consecutive failure closes the session (fail closed), and any
 /// answer in between resets the count.
 #[derive(Debug)]

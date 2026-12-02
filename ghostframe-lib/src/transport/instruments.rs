@@ -157,7 +157,7 @@ struct Slice {
 /// time-weighted mean (each reading is held until the next) and a least
 /// squares slope over the last quarter of the observed time.
 ///
-/// Bounded: the slope is kept as regression sums in at most [`SLICE_CAP`]
+/// Bounded: the slope is kept as regression sums in at most `SLICE_CAP`
 /// time slices whose width doubles (merging neighbours) when they run out, so
 /// memory is constant however long the session runs, and a record is O(1)
 /// amortised.
@@ -333,7 +333,7 @@ impl FifoSeries {
 const FLUSHED_CAP: usize = 32_768;
 
 /// The `wire_seq`s of losses already handed to goog_cc, newest
-/// [`FLUSHED_CAP`] only. Lets a late acknowledgement be classified as
+/// `FLUSHED_CAP` only. Lets a late acknowledgement be classified as
 /// "arrived after the estimator was told" in O(1). Observability only.
 #[derive(Debug, Default)]
 pub struct FlushedLosses {

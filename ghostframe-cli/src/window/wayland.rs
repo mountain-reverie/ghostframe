@@ -4,7 +4,7 @@
 //! A handful of decisions here are load-bearing enough to spell out once,
 //! rather than leave implicit in the code below:
 //!
-//! - **Fullscreen before the first commit.** [`WaylandBackend::open`] calls
+//! - **Fullscreen before the first commit.** `WaylandBackend::open` calls
 //!   `window.set_fullscreen(None)` before the initial `commit()`, so the
 //!   compositor sizes the surface correctly from its very first configure
 //!   rather than mapping a windowed surface we would then immediately
@@ -24,7 +24,7 @@
 //! - **One `wl_buffer` per `buffer_id`, cached.** The library recycles a
 //!   small fixed set of export buffers (3 by default); re-importing a
 //!   dmabuf every frame would be pure waste and would show up as jitter.
-//!   [`AppData::buffer_for`] only imports when a `buffer_id` is new or its
+//!   `AppData::buffer_for` only imports when a `buffer_id` is new or its
 //!   dimensions/modifier changed (e.g. across a resize).
 //!
 //! - **Keysyms need no translation.** SCTK yields `xkeysym::Keysym`
@@ -36,7 +36,7 @@
 //! - **Pointer buttons are remapped.** SCTK reports Linux evdev button
 //!   codes (`BTN_LEFT` = 0x110, ...); the wire expects X11-style button
 //!   numbers (1 = left, 2 = middle, 3 = right). See
-//!   [`map_evdev_button`] and its test -- transposing left and right here
+//!   `map_evdev_button` and its test -- transposing left and right here
 //!   is easy to introduce and maddening for a user to notice.
 
 use std::collections::HashMap;
@@ -227,7 +227,7 @@ impl AppData {
 }
 
 /// The Wayland [`Backend`]. Owns the connection, its event queue, and the
-/// dispatch state ([`AppData`]) SCTK's handler traits are implemented on.
+/// dispatch state (`AppData`) SCTK's handler traits are implemented on.
 pub struct WaylandBackend {
     conn: Connection,
     event_queue: EventQueue<AppData>,

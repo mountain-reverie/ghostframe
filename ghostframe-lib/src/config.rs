@@ -253,7 +253,7 @@ pub struct TransportConfig {
     pub vaapi_device: Option<std::sync::Arc<str>>,
     /// The capture rate the H.264 encoder is fed at (frames per second), set
     /// by the server from its own configuration; 0 means unknown and is read
-    /// as [`H264_DEFAULT_FPS`]. The encoder's per-frame budget is the rate
+    /// as `H264_DEFAULT_FPS`. The encoder's per-frame budget is the rate
     /// divided by it.
     pub capture_fps: u32,
     /// The reliable emitter's retransmission-timer knob. Copied into each

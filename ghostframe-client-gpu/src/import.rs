@@ -17,7 +17,7 @@
 //! wrong pitch does not produce obviously broken output; it produces a
 //! sheared image that looks like a decode bug and costs a day. That check
 //! runs before anything else costly: the subresource layout is a property
-//! of the image alone (see [`check_pitch`]'s SAFETY note), so both planes
+//! of the image alone (see `check_pitch`'s SAFETY note), so both planes
 //! are checked immediately after `vkCreateImage`, before any fd is
 //! duplicated or any memory imported. A rejected frame then costs exactly
 //! two `vkCreateImage` calls, not a wasted import.
@@ -137,12 +137,12 @@ impl Drop for ImportOwner {
 ///
 /// # Ownership
 ///
-/// This struct has no `Drop` of its own, and needs none: [`wrap_texture`]
+/// This struct has no `Drop` of its own, and needs none: `wrap_texture`
 /// hands each `VkImage` to wgpu with a real drop callback (unlike the no-op
 /// callback `export.rs` uses, which is fine there because `ExportedImage`
 /// is long-lived and owns its image directly), so wgpu's own resource
 /// tracking becomes the sole owner of both images and, transitively
-/// (through [`ImportOwner`]), the memory they are bound to. wgpu-core
+/// (through `ImportOwner`), the memory they are bound to. wgpu-core
 /// defers a texture's actual destruction until the GPU work that
 /// references it has retired, and keeps it alive for as long as anything
 /// -- a clone of [`Self::luma`]/[`Self::chroma`], a `TextureView`, a bind

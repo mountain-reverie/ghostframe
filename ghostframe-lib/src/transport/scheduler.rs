@@ -36,7 +36,7 @@ pub struct ResolvedTileWork {
     pub generation: u8,
     pub pass: u8,
     pub codec: Codec,
-    /// For `Codec::PalRle`, the persistent palette id (payload byte [1]).
+    /// For `Codec::PalRle`, the persistent palette id (payload byte \[1\]).
     /// For other codecs, `None`.
     pub palette_id: Option<u8>,
     /// For `Codec::PalRle`, whether the emission carried the palette inline

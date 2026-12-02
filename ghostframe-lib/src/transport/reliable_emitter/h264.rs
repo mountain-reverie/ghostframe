@@ -124,7 +124,7 @@ impl H264Cache {
     ///
     /// "Older" is 31-bit serial order, not the map's `u32` order: the key
     /// space wraps, so a frame just past the wrap sorts first in the map and
-    /// is the newest. The map holds at most [`H264_CACHE_FRAMES`] frames
+    /// is the newest. The map holds at most `H264_CACHE_FRAMES` frames
     /// (`trim_to`), so the scan is cheap.
     pub fn drop_before(&mut self, frame_seq: u32) -> usize {
         self.drop_where(|f| seq::is_newer(frame_seq, f))
@@ -273,7 +273,7 @@ impl PadRing {
         }
     }
 
-    /// Forget entries older than [`PAD_ENTRY_TTL`] at `now`. Returns how many.
+    /// Forget entries older than `PAD_ENTRY_TTL` at `now`. Returns how many.
     pub fn expire(&mut self, now: std::time::Instant) -> usize {
         let mut n = 0;
         while let Some(&ws) = self.order.front() {

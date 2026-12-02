@@ -144,7 +144,7 @@ pub(crate) fn damage_plan_grab<B: Backend + ?Sized>(
     damage_net_grab(backend, net, timestamp_us, true)
 }
 
-/// [`damage_plan_grab`] with the choice of acting on the plan. With `act`
+/// `damage_plan_grab` (test builds only) with the choice of acting on the plan. With `act`
 /// false (`shadow`) the net sees the tick before the grab exactly as in `on`,
 /// so both modes count a failed grab's tick the same way, but the backend
 /// still grabs the whole screen.

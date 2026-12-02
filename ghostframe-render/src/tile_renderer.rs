@@ -1093,7 +1093,7 @@ impl TileRenderer {
     /// inputs are in place before any codec's pass runs, which is harmless
     /// because the codecs use disjoint buffers, and (2) nothing that must be
     /// ordered against a pass may go through the queue: the `TileReady`
-    /// rectangles are copied by commands (see [`UploadStaging`]) for exactly
+    /// rectangles are copied by commands (see `UploadStaging`) for exactly
     /// that reason. (3) A buffer written twice before one submit keeps only
     /// the second write, so each pipeline's `encode` is called once per
     /// encoder, and the staging ranges never overlap.

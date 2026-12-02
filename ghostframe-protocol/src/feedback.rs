@@ -6,11 +6,11 @@ pub const FEEDBACK_SIZE: usize = 18;
 /// Loss / suspension report sent from the receiver back to the sender.
 ///
 /// Wire format (18 bytes, all big-endian):
-///   [0]      message_type  = 0x01
+///   \[0\]      message_type  = 0x01
 ///   [1..9]   timestamp_ns  u64
 ///   [9..13]  datagrams_received  u32
 ///   [13..17] datagrams_recovered_fec  u32
-///   [17]     flags  u8  (bit 0 = suspension_detected)
+///   \[17\]     flags  u8  (bit 0 = suspension_detected)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiverFeedback {
     pub timestamp_ns: u64,

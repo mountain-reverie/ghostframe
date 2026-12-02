@@ -746,7 +746,7 @@ impl TransmissionLedger {
     /// A datagram that departed inside that span is delayed by the burst's own
     /// queue, and on a jittery path it can be overtaken by a later one: the
     /// time rule judges such a datagram lost only after
-    /// [`BURST_REORDER_FACTOR`] times the usual threshold. Scoped to the
+    /// `BURST_REORDER_FACTOR` times the usual threshold. Scoped to the
     /// burst; a datagram outside it, tile or frame, is judged as ever.
     pub fn mark_probe_burst(&mut self, start: Instant, end: Instant) {
         self.mark_probe_window(start, end, end);
@@ -1225,7 +1225,7 @@ impl TransmissionLedger {
     /// caller removes records; only the first call (cursor 0) trims the back.
     ///
     /// `max_scan` bounds the *outstanding* records examined. Resolved entries
-    /// have their own budget, [`SCAN_DEAD_BUDGET`], so a long dead run neither
+    /// have their own budget, `SCAN_DEAD_BUDGET`, so a long dead run neither
     /// hides the live records behind it nor costs unboundedly.
     pub fn scan_outstanding(
         &mut self,

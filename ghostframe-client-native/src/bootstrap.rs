@@ -31,7 +31,7 @@
 //!
 //! So the transport-touching part ([`fetch_cert_hashes`]) is now a thin shell
 //! that dials and configures the socket, and everything protocol-shaped
-//! lives in [`fetch_cert_hashes_over`], which is generic over `Read + Write`.
+//! lives in `fetch_cert_hashes_over`, which is generic over `Read + Write`.
 //! The tests below exercise keep-alive, missing `Content-Length`, non-200,
 //! truncation, oversized bodies and split reads against in-memory streams,
 //! with no network at all.
@@ -82,7 +82,7 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024;
 /// Fetch `/config.json` over the tailnet and pin the server certificate.
 ///
 /// Dials, configures the socket, and delegates the exchange to
-/// [`fetch_cert_hashes_over`]. Everything testable lives there.
+/// `fetch_cert_hashes_over`. Everything testable lives there.
 pub fn fetch_cert_hashes(
     bridge: &GhostbridgeHandle,
     host: &str,
