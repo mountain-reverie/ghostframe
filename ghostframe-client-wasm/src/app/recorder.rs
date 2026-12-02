@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ghostframe_protocol::codec::pal_rle::palette_fingerprint_bgra;
 use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::seq;
 use serde::Serialize;
 
 use crate::app::health::Health;
@@ -107,7 +108,10 @@ pub struct Recorder {
     fb: (u32, u32),
     first_recv_ms: BTreeMap<u32, f64>,
     first_recv_order: VecDeque<u32>,
-    latest_tile_frame_seq: u32,
+    /// The serially newest tile `frame_seq` seen; `None` until the first. A
+    /// first number on a connection can be anywhere in the 31-bit space (the
+    /// server's counter is process-wide), so it never starts from 0.
+    latest_tile_frame_seq: Option<u32>,
     pending_frame_paint: BTreeSet<u32>,
     /// `true` under `?e2e`: the solid-colour tallies (main.ts gated them).
     pub diagnostics: bool,
@@ -310,7 +314,10 @@ impl Recorder {
     fn note_frame_tile_received(&mut self, frame_seq: u32, now_ms: f64) -> f64 {
         // A tile for a frame already two sequences behind was (or will never be)
         // recorded; re-creating its entry would emit a duplicate paint record.
-        if frame_seq.saturating_add(2) <= self.latest_tile_frame_seq {
+        if self
+            .latest_tile_frame_seq
+            .is_some_and(|latest| seq::older_than_window(frame_seq, latest, 1))
+        {
             return now_ms;
         }
         if let std::collections::btree_map::Entry::Vacant(e) = self.first_recv_ms.entry(frame_seq) {
@@ -325,12 +332,14 @@ impl Recorder {
                 }
             }
         }
-        if frame_seq > self.latest_tile_frame_seq {
-            self.latest_tile_frame_seq = frame_seq;
-            let latest = self.latest_tile_frame_seq;
-            for seq in self.first_recv_ms.keys() {
-                if seq.saturating_add(2) <= latest {
-                    self.pending_frame_paint.insert(*seq);
+        if self
+            .latest_tile_frame_seq
+            .is_none_or(|latest| seq::is_newer(frame_seq, latest))
+        {
+            self.latest_tile_frame_seq = Some(frame_seq);
+            for s in self.first_recv_ms.keys() {
+                if seq::older_than_window(*s, frame_seq, 1) {
+                    self.pending_frame_paint.insert(*s);
                 }
             }
         }
@@ -584,6 +593,59 @@ mod tests {
         events(&mut r, 42.0, vec![solid(4, [0; 4])]);
         r.apply(HookCall::BeforePaint { at_ms: 50.0 }, &mut again);
         assert!(again.is_empty(), "{again:?}");
+    }
+
+    /// `frame_seq` is a 31-bit counter that wraps `0x7FFF_FFFF -> 0`, and its
+    /// first value on a connection can be anywhere in the space. A plain `>`
+    /// read the wrapped frames as older than the last pre-wrap one: no paint
+    /// record for any frame near the wrap, and its tiles looked stale.
+    #[test]
+    fn frame_paints_are_recorded_across_the_sequence_wrap() {
+        let mut r = Recorder::new(false);
+        events(&mut r, 10.0, vec![solid(0x7FFF_FFFE, [0; 4])]);
+        events(&mut r, 11.0, vec![solid(0x7FFF_FFFF, [0; 4])]);
+        // Two sequences past 0x7FFF_FFFE, across the wrap.
+        events(&mut r, 20.0, vec![solid(0, [0; 4])]);
+        let mut out = Vec::new();
+        r.apply(HookCall::BeforePaint { at_ms: 30.0 }, &mut out);
+        assert_eq!(
+            out,
+            vec![LogEntry::FramePaint(FramePaint {
+                seq: 0x7FFF_FFFE,
+                raf_ms_client: 30.0
+            })],
+            "a frame two sequences behind the newest is done, wrap or not"
+        );
+        // 0x7FFF_FFFF is one behind: not done yet.
+        events(&mut r, 21.0, vec![solid(1, [0; 4])]);
+        let mut out = Vec::new();
+        r.apply(HookCall::BeforePaint { at_ms: 40.0 }, &mut out);
+        assert_eq!(
+            out,
+            vec![LogEntry::FramePaint(FramePaint {
+                seq: 0x7FFF_FFFF,
+                raf_ms_client: 40.0
+            })]
+        );
+        // A late tile of a painted frame (three behind `1`) makes no entry.
+        events(&mut r, 41.0, vec![solid(0x7FFF_FFFE, [0; 4])]);
+        assert!(!r.first_recv_ms.contains_key(&0x7FFF_FFFE));
+    }
+
+    /// The recorder starts from "nothing seen", not from 0: a first frame
+    /// 2^30 or more from 0 would read as stale against a `Some(0)` start and
+    /// nothing would ever be recorded. Here it is the newest, and the next
+    /// ones are neither stale nor lost.
+    #[test]
+    fn the_first_frame_seen_can_be_anywhere_in_the_sequence_space() {
+        let mut r = Recorder::new(false);
+        events(&mut r, 1.0, vec![solid(0x6000_0000, [0; 4])]);
+        events(&mut r, 2.0, vec![solid(0x6000_0001, [0; 4])]);
+        events(&mut r, 3.0, vec![solid(0x6000_0002, [0; 4])]);
+        let mut out = Vec::new();
+        r.apply(HookCall::BeforePaint { at_ms: 9.0 }, &mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(r.latest_tile_frame_seq, Some(0x6000_0002));
     }
 
     /// Source: `hooks.ts` `MAX_PENDING_FRAME_STAMPS`.

@@ -113,7 +113,7 @@ async fn h264_frames_from_the_server_render_into_the_dmabuf() {
         // check reads) only every 60 frames.
         test_pattern_args: "--x11-sink --mode-switch-cycle 3 --static-half gradient",
         // Pin H.264 rather than relying on the adaptation policy choosing
-        // it. Sessions already start in H.264 (`io_bridge.rs:3435`), but
+        // it. Sessions already start in H.264 (in `io_bridge`), but
         // "already" is how a test comes to depend on a default nobody
         // meant it to. Whether the pin actually took is checked below,
         // against the server's own logs -- see the MODERATE note in this
@@ -121,7 +121,7 @@ async fn h264_frames_from_the_server_render_into_the_dmabuf() {
         // this test grading TileCodec pixels instead.
         extra_env: &[("GHOSTFRAME_TEST_FORCE_FRAME_MODE", "h264")],
         // The server's full-frame H.264 encoder reads NV12 from the GPU
-        // capture pipeline (`analysis.nv12_data`, populated by
+        // capture pipeline (`FrameOutputs::nv12()`, produced by
         // `capture/gpu_pipeline`). With CPU capture there is no H.264 to
         // receive at all, and this test would time out waiting for frames
         // that were never encoded. Do not "simplify" this to `gpu: false`

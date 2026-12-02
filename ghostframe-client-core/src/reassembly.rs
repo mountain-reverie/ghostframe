@@ -310,11 +310,6 @@ impl ClientCore {
             }
         }
 
-        // Advance latest_frame_seq (main.ts:1156-1158).
-        if frame_seq > self.latest_frame_seq {
-            self.latest_frame_seq = frame_seq;
-        }
-
         // Frame-dimensions sentinel (0xFF, 0xFF) with >= 8-byte payload, and
         // eviction sentinel (0xFE, 0xFE) with a 1-byte payload. Both are
         // always single-datagram and handled inline.

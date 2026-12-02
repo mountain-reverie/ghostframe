@@ -214,7 +214,6 @@ pub struct ClientCore {
     /// (not one rebuilt by FEC). The yardstick for judging a label
     /// plausible; see `cdf53_coverage::label_runs_ahead`.
     pub(crate) newest_received_label: Option<u32>,
-    pub(crate) latest_frame_seq: u32,
     /// H.264 frame-level reassembly state (keyed by `frame_seq`).
     pub(crate) frame_assemblies: HashMap<u32, FrameAssembly>,
     /// Newest H.264 `frame_seq` accepted into assembly; `None` until the first
@@ -279,7 +278,6 @@ impl ClientCore {
             palette_shadow: PaletteShadow::new(),
             cdf53_coverage: HashMap::new(),
             newest_received_label: None,
-            latest_frame_seq: 0,
             frame_assemblies: HashMap::new(),
             latest_full_frame_seq: None,
             h264_gate: H264Gate::new(),
