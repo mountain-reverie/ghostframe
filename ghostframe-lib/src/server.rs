@@ -68,8 +68,8 @@ impl std::error::Error for ServerShutDown {}
 // ── IoExit ───────────────────────────────────────────────────────────────────
 
 /// Why the `IoBridge` event loop ended. Nothing but a fault ends it: the
-/// daemon is stopped by SIGTERM, which this process does not handle, so
-/// every variant means "the server is gone and will not come back".
+/// daemon is stopped by SIGTERM, which ends the process (the server binary's
+/// `commands::stop`) and not this loop, so every variant means "the server is gone and will not come back".
 ///
 /// Read with [`GhostframeServer::closed`].
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -22,7 +22,7 @@ use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use x11rb::connection::Connection;
@@ -45,6 +45,9 @@ enum Cmd {
     },
     Wheel(i16, i16),
     Key(u32, bool),
+    /// Does nothing: wakes an idle worker so it looks at `release_held`'s
+    /// request now instead of at its next poll.
+    Wake,
     /// Test only: reply once everything queued before it has been issued and
     /// the X server has processed it.
     #[cfg(test)]
@@ -60,6 +63,7 @@ impl Cmd {
             Cmd::Button { .. } => "pointer_button",
             Cmd::Wheel(..) => "wheel",
             Cmd::Key(..) => "key",
+            Cmd::Wake => "wake",
             #[cfg(test)]
             Cmd::Sync(_) => "sync",
         }
@@ -91,6 +95,21 @@ const MAX_WHEEL_NOTCHES: u16 = 16;
 /// wedged X server must not hang the daemon's shutdown.
 const DROP_WAIT: Duration = Duration::from_millis(500);
 
+/// How long an idle worker waits for a command before it looks at what the
+/// handle parked for it (releases the queue had no room for). Not a busy
+/// poll: four wakeups a second on a thread that otherwise sleeps.
+const IDLE_POLL: Duration = Duration::from_millis(250);
+
+/// Most releases parked at once. One per distinct key or button is all there
+/// can be; the cap is a bound on a client that presses a thousand keys and
+/// then stalls the X server. What does not fit is still released when the
+/// worker exits.
+const MAX_PARKED_RELEASES: usize = 256;
+
+/// How long `release_held` waits for the worker. A stalled X server must not
+/// hold the daemon's shutdown past what a service manager will wait.
+const RELEASE_WAIT: Duration = Duration::from_secs(1);
+
 /// A warning that repeats is logged for its first occurrence and every 64th
 /// (the house pattern, `io_bridge.rs`): a client can send any of these at
 /// wire speed, and a journal flood hides the lines that matter.
@@ -121,6 +140,149 @@ struct Counters {
     skipped_unheld_ups: AtomicU64,
     /// Set once the worker is gone, so the disconnect is warned about once.
     worker_gone_warned: AtomicBool,
+    /// Key-ups and button-ups the queue had no room for. A dropped release
+    /// leaves the key held on the X server, and nothing upstream retries it
+    /// (the bridge forgets what it released), so the worker does: it takes
+    /// these at its next look, once the queue has moved.
+    parked: Mutex<Vec<Owed>>,
+    /// Commands successfully queued, `Wake` included. Written by senders
+    /// only after `try_send` succeeded.
+    sent: AtomicU64,
+    /// Parked releases the worker issued.
+    retried_releases: AtomicU64,
+    /// `release_held` asked the worker to release everything it pressed, once
+    /// it has taken `release_all_after` commands.
+    release_all_requested: AtomicBool,
+    release_all_after: AtomicU64,
+    /// Set by the worker as it exits: everything is released by then.
+    worker_done: AtomicBool,
+    /// `release_held` was called: the daemon is stopping, and a press sent
+    /// from now on would be left down by the kill that follows.
+    stopping: AtomicBool,
+    /// How many such requests the worker has finished, with the condition
+    /// variable `release_held` waits on.
+    release_all_done: Mutex<u64>,
+    release_all_cv: Condvar,
+}
+
+/// A release that did not fit the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Parked {
+    Key(u32),
+    Button { button: u8, x: i16, y: i16 },
+}
+
+/// A parked release and the number of commands that had been queued when it
+/// was dropped: it may be issued once the worker has taken that many, so
+/// every command queued ahead of it (a press of the same key, say) has been
+/// issued first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Owed {
+    release: Parked,
+    after: u64,
+}
+
+impl Parked {
+    /// The release `cmd` is, if it is one.
+    fn of_release(cmd: &Cmd) -> Option<Self> {
+        match *cmd {
+            Cmd::Key(keysym, false) => Some(Self::Key(keysym)),
+            Cmd::Button {
+                x,
+                y,
+                button,
+                down: false,
+            } => Some(Self::Button { button, x, y }),
+            _ => None,
+        }
+    }
+
+    /// Whether a press `cmd` is for the key or button this release is for.
+    fn is_pressed_by(&self, cmd: &Cmd) -> bool {
+        match (*self, cmd) {
+            (Self::Key(k), Cmd::Key(keysym, true)) => k == *keysym,
+            (
+                Self::Button { button, .. },
+                Cmd::Button {
+                    button: b,
+                    down: true,
+                    ..
+                },
+            ) => button == *b,
+            _ => false,
+        }
+    }
+}
+
+impl Counters {
+    fn parked(&self) -> std::sync::MutexGuard<'_, Vec<Owed>> {
+        self.parked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep `cmd` for the worker to retry if it is a release.
+    fn park_release(&self, cmd: &Cmd) {
+        let Some(release) = Parked::of_release(cmd) else {
+            return;
+        };
+        let mut parked = self.parked();
+        if parked.len() < MAX_PARKED_RELEASES && !parked.iter().any(|o| o.release == release) {
+            parked.push(Owed {
+                release,
+                after: self.sent.load(Ordering::Acquire),
+            });
+        }
+    }
+
+    /// A press of the same key or button supersedes a parked release of it:
+    /// retried after the press, it would let the new press go. Returns what
+    /// it removed, for [`restore_parked`](Self::restore_parked) if the press
+    /// then does not make it into the queue.
+    fn cancel_parked_for(&self, cmd: &Cmd) -> Vec<Owed> {
+        if !matches!(cmd, Cmd::Key(_, true) | Cmd::Button { down: true, .. }) {
+            return Vec::new();
+        }
+        let mut parked = self.parked();
+        let (cancelled, kept): (Vec<_>, Vec<_>) =
+            parked.drain(..).partition(|o| o.release.is_pressed_by(cmd));
+        *parked = kept;
+        cancelled
+    }
+
+    /// Put back what a press that was dropped had cancelled: the key is
+    /// still down, and its release still owed.
+    fn restore_parked(&self, cancelled: Vec<Owed>) {
+        let mut parked = self.parked();
+        for owed in cancelled {
+            if parked.len() < MAX_PARKED_RELEASES
+                && !parked.iter().any(|o| o.release == owed.release)
+            {
+                parked.push(owed);
+            }
+        }
+    }
+
+    /// Whether the worker has anything to do that is not a queued command.
+    fn has_handle_requests(&self) -> bool {
+        self.release_all_requested.load(Ordering::Acquire) || !self.parked().is_empty()
+    }
+
+    /// The releases the worker may issue now that it has taken `received`
+    /// commands, removed from the parked set.
+    fn take_due(&self, received: u64) -> Vec<Parked> {
+        let mut parked = self.parked();
+        let (due, later): (Vec<_>, Vec<_>) = parked.drain(..).partition(|o| o.after <= received);
+        *parked = later;
+        due.into_iter().map(|o| o.release).collect()
+    }
+
+    /// The worker finished a `release_held` request (or is gone).
+    fn finish_release_all(&self) {
+        *self
+            .release_all_done
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        self.release_all_cv.notify_all();
+    }
 }
 
 pub(crate) struct XTestInjector {
@@ -138,6 +300,12 @@ impl XTestInjector {
     /// missing -- the caller (`X11Backend::new`) logs and continues with no
     /// injector.
     pub(crate) fn new(display: Option<&str>) -> Result<Self> {
+        Self::with_idle_poll(display, IDLE_POLL)
+    }
+
+    /// [`new`](Self::new) with the idle worker's poll interval chosen (a test
+    /// sets it far out, so that nothing but a command wakes the worker).
+    fn with_idle_poll(display: Option<&str>, poll: Duration) -> Result<Self> {
         let display_env = display.unwrap_or("$DISPLAY").to_string();
         let (conn, screen_num) =
             x11rb::connect(display).map_err(|e| anyhow!("x11rb::connect: {e}"))?;
@@ -164,6 +332,8 @@ impl XTestInjector {
             held_keycodes: [false; 256],
             held_buttons: [false; 256],
             counters: Arc::clone(&counters),
+            poll,
+            received: 0,
             #[cfg(test)]
             syncs: Vec::new(),
         };
@@ -194,6 +364,14 @@ impl XTestInjector {
             return;
         };
         let is_move = matches!(cmd, Cmd::Move(..));
+        // Stopping: `release_held` is releasing everything, and a press from
+        // now on would be left down by the kill that follows it.
+        if self.counters.stopping.load(Ordering::Acquire)
+            && matches!(cmd, Cmd::Key(_, true) | Cmd::Button { down: true, .. })
+        {
+            return;
+        }
+        let cancelled = self.counters.cancel_parked_for(&cmd);
         // Count first, so the worker's decrement cannot run ahead of it.
         let queued = self.counters.queued.fetch_add(1, Ordering::Relaxed);
         if is_move && queued >= MOVE_QUEUE_LIMIT {
@@ -202,12 +380,17 @@ impl XTestInjector {
             return;
         }
         match tx.try_send(cmd) {
-            Ok(()) => {}
+            Ok(()) => {
+                self.counters.sent.fetch_add(1, Ordering::Release);
+            }
             Err(err) => {
                 self.counters.queued.fetch_sub(1, Ordering::Relaxed);
+                // A press that did not make it did not supersede anything.
+                self.counters.restore_parked(cancelled);
                 match err {
                     TrySendError::Full(Cmd::Move(..)) => self.note_dropped_move(),
                     TrySendError::Full(cmd) => {
+                        self.counters.park_release(&cmd);
                         let n = self.counters.dropped_other.fetch_add(1, Ordering::Relaxed) + 1;
                         if should_log(n) {
                             tracing::warn!(
@@ -320,6 +503,68 @@ impl InputInjector for XTestInjector {
     fn key(&self, keysym: u32, down: bool) {
         self.send(Cmd::Key(keysym, down));
     }
+
+    /// The daemon was asked to stop: a killed process runs no destructors and
+    /// XTest presses outlive the connection, so ask the worker to release
+    /// what it pressed and wait (bounded) for it.
+    fn release_held(&self) {
+        let Some(tx) = self.tx.as_ref() else {
+            return;
+        };
+        self.counters.stopping.store(true, Ordering::Release);
+        let before = *self
+            .counters
+            .release_all_done
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Served once the worker has taken what is queued now.
+        self.counters.release_all_after.store(
+            self.counters.sent.load(Ordering::Acquire) + 1,
+            Ordering::Release,
+        );
+        self.counters
+            .release_all_requested
+            .store(true, Ordering::Release);
+        // Wake an idle worker now (the `+ 1` above is this command). A full
+        // queue means a busy one, which gets to the request after its batch.
+        self.counters.queued.fetch_add(1, Ordering::Relaxed);
+        match tx.try_send(Cmd::Wake) {
+            Ok(()) => {
+                self.counters.sent.fetch_add(1, Ordering::Release);
+            }
+            Err(err) => {
+                self.counters.queued.fetch_sub(1, Ordering::Relaxed);
+                if matches!(err, TrySendError::Disconnected(_)) {
+                    // The worker is gone: it released what it held on its way out.
+                    return;
+                }
+                // Full: the worker is behind. It takes `after - 1` commands
+                // anyway, and the request is served at the batch after that.
+                self.counters
+                    .release_all_after
+                    .fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let guard = self
+            .counters
+            .release_all_done
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (done, timeout) = self
+            .counters
+            .release_all_cv
+            .wait_timeout_while(guard, RELEASE_WAIT, |done| {
+                *done <= before && !self.counters.worker_done.load(Ordering::Acquire)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(done);
+        if timeout.timed_out() {
+            tracing::warn!(
+                wait_ms = RELEASE_WAIT.as_millis() as u64,
+                "xtest-inject worker did not release held input in time; leaving it"
+            );
+        }
+    }
 }
 
 /// The `keysym -> keycode` table of the X server's current keyboard mapping.
@@ -409,6 +654,10 @@ struct Worker {
     /// press/release pairs are not tracked: they never stay down).
     held_buttons: [bool; 256],
     counters: Arc<Counters>,
+    /// How long an idle worker waits before it looks at the handle's requests.
+    poll: Duration,
+    /// Commands taken from the queue so far, compared with `Owed::after`.
+    received: u64,
     /// Test only: `Cmd::Sync` replies, released once the batch is flushed and
     /// its events are read.
     #[cfg(test)]
@@ -417,17 +666,28 @@ struct Worker {
 
 impl Worker {
     fn run(mut self, rx: Receiver<Cmd>, done_tx: mpsc::Sender<()>) {
-        // Block for the first command, then drain what is already queued so a
-        // burst costs one flush, not one per event.
-        'batches: while let Ok(first) = rx.recv() {
+        // Wait for the first command (or the poll interval: parked releases
+        // and a `release_held` request are looked at then), then drain what
+        // is already queued so a burst costs one flush, not one per event.
+        'batches: loop {
+            let first = match rx.recv_timeout(self.poll) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            // An idle wakeup with nothing asked of it does no X round trip.
+            if first.is_none() && !self.counters.has_handle_requests() {
+                continue;
+            }
             // Read what the server sent while we were idle first: a
             // `MappingNotify` that arrived then must invalidate the keymap
             // before this batch looks keysyms up in it.
             self.drain_events();
-            let mut next = Some(first);
             let mut issued = 0;
+            let mut next = first;
             while let Some(cmd) = next.take() {
                 self.counters.queued.fetch_sub(1, Ordering::Relaxed);
+                self.received += 1;
                 if let Err(e) = self.issue(cmd) {
                     tracing::warn!(error = %e, "xtest-inject: X connection failed; worker exiting");
                     break 'batches;
@@ -436,6 +696,21 @@ impl Worker {
                 if issued < MAX_BATCH {
                     next = rx.try_recv().ok();
                 }
+            }
+            // The handle's requests go after the commands that were queued
+            // when they were made, never before: a press queued ahead of a
+            // parked release must be down for the release to mean anything.
+            // (Not after "the queue is empty": under a stream of commands
+            // that never is, and a release would wait for ever.)
+            match self.service_handle_requests() {
+                Ok(n) => issued += n,
+                Err(e) => {
+                    tracing::warn!(error = %e, "xtest-inject: X connection failed; worker exiting");
+                    break 'batches;
+                }
+            }
+            if issued == 0 {
+                continue;
             }
             if let Err(e) = self.conn.flush() {
                 tracing::warn!(error = %e, "xtest-inject: x11 flush failed; worker exiting");
@@ -449,7 +724,8 @@ impl Worker {
         // its loop ended) or the X connection failed. No session-end hook will
         // run for what is still down, and XTest presses are not released when
         // this connection closes, so release what this worker pressed. (A
-        // daemon killed outright, by SIGTERM, runs none of this.)
+        // daemon stopped by SIGTERM never gets here: `commands::stop` calls
+        // `release_held` first.)
         self.release_held();
         // Whatever the exit, one last flush and a round trip -- the server has
         // then processed everything we sent -- and a look at the events, then
@@ -458,7 +734,56 @@ impl Worker {
         let _ = self.conn.flush();
         let _ = self.conn.get_input_focus().map(|c| c.reply());
         self.drain_events();
+        // A `release_held` still waiting has its answer: everything is released.
+        self.counters.worker_done.store(true, Ordering::Release);
+        self.counters.finish_release_all();
         let _ = done_tx.send(());
+    }
+
+    /// What the handle asked for outside the queue: retry the releases it
+    /// had no room for, and (`release_held`) release everything held now.
+    /// Returns how many X requests it issued.
+    fn service_handle_requests(&mut self) -> Result<usize, x11rb::errors::ConnectionError> {
+        let mut issued = 0;
+        for release in self.counters.take_due(self.received) {
+            self.counters
+                .retried_releases
+                .fetch_add(1, Ordering::Relaxed);
+            match release {
+                // A key-up for a key this worker does not hold is skipped by
+                // `issue`, so a retry that raced the normal path is harmless.
+                Parked::Key(keysym) => self.issue(Cmd::Key(keysym, false))?,
+                Parked::Button { button, x, y } => {
+                    if self.held_buttons[usize::from(button)] {
+                        self.issue(Cmd::Button {
+                            x,
+                            y,
+                            button,
+                            down: false,
+                        })?;
+                    }
+                }
+            }
+            issued += 1;
+        }
+        // The release-all request waits for the commands queued before it, so
+        // that a press ahead of it is down, and released, when it runs.
+        if self.counters.release_all_requested.load(Ordering::Acquire)
+            && self.received >= self.counters.release_all_after.load(Ordering::Acquire)
+            && self
+                .counters
+                .release_all_requested
+                .swap(false, Ordering::AcqRel)
+        {
+            self.release_held();
+            // The server has then processed every release, and the waiter
+            // may go on to kill the process.
+            let _ = self.conn.flush();
+            let _ = self.conn.get_input_focus().map(|c| c.reply());
+            self.drain_events();
+            self.counters.finish_release_all();
+        }
+        Ok(issued)
     }
 
     /// Release every keycode and button this worker holds down. Errors are
@@ -524,6 +849,13 @@ impl Worker {
             BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
             MOTION_NOTIFY_EVENT,
         };
+        // The daemon is stopping: a press that was already queued (or that
+        // got past `send`'s check as it began) would be left down by the kill.
+        if self.counters.stopping.load(Ordering::Acquire)
+            && matches!(cmd, Cmd::Key(_, true) | Cmd::Button { down: true, .. })
+        {
+            return Ok(());
+        }
         match cmd {
             Cmd::Move(x, y) => self.fake(MOTION_NOTIFY_EVENT, 0, x, y),
             Cmd::Button { x, y, button, down } => {
@@ -619,6 +951,7 @@ impl Worker {
                 };
                 self.fake(event, keycode, 0, 0)
             }
+            Cmd::Wake => Ok(()),
             #[cfg(test)]
             Cmd::Sync(tx) => {
                 self.syncs.push(tx);
@@ -663,6 +996,11 @@ mod tests {
     use super::*;
     use crate::capture::x11::test_support::PrivateXvfb;
     use x11rb::protocol::xproto::{ChangeWindowAttributesAux, EventMask};
+
+    /// The releases parked, without their queue positions.
+    fn parked_releases(counters: &Counters) -> Vec<Parked> {
+        counters.parked().iter().map(|o| o.release).collect()
+    }
 
     /// Hang bound for the "returns without waiting" test: far above what
     /// try_send needs, far below "forever".
@@ -773,6 +1111,294 @@ mod tests {
         assert!(
             inj.dropped_other() > 0,
             "premise: the queue really filled with non-move commands, and the overflow was dropped"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // AV-4 follow-ups: a release the queue had no room for is retried, and
+    // `release_held` releases everything for a daemon that is stopping.
+    // ------------------------------------------------------------------
+
+    /// With the X server stopped the worker stops reading its queue, the queue
+    /// fills, and a key-up is dropped. Nothing upstream retries it (the bridge
+    /// forgot the key when it sent the release), so the key stayed down on the
+    /// X server until the daemon exited. The injector parks the dropped
+    /// release and the worker issues it once the queue moves.
+    #[test]
+    fn a_release_the_full_queue_dropped_is_retried_once_the_queue_moves() {
+        let x = xvfb();
+        let (obs, _) = observer(&x);
+        let (a, b, s) = spare(&obs);
+        let s2 = s + 1;
+        bind(&obs, a, s);
+        bind(&obs, b, s2);
+
+        let inj = injector(&x);
+        inj.key(s, true);
+        assert!(inj.sync(BOUND));
+        assert!(key_down(&obs, a), "premise: the key is held");
+
+        let pid = x.pid() as libc::pid_t;
+        // SAFETY: `pid` is the Xvfb child this test spawned and still owns.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0, "SIGSTOP Xvfb");
+        // Stall the worker, then fill what is left of the queue with
+        // commands that are not moves.
+        let mut stalled = false;
+        for _ in 0..200 {
+            let before = inj.dropped_moves();
+            for i in 0..5_000u32 {
+                let c = (i % 30_000) as i16;
+                inj.pointer_move(c, c);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            if inj.dropped_moves() - before == 5_000 {
+                stalled = true;
+                break;
+            }
+        }
+        // A second key goes down while the worker is stalled: queued, not yet
+        // issued. Its release will be dropped like the first's, and the retry
+        // must not run ahead of the press it undoes.
+        inj.key(s2, true);
+        for _ in 0..QUEUE_CAPACITY + 1_000 {
+            inj.wheel(0, 1);
+        }
+        let dropped = inj.dropped_other();
+        inj.key(s, false);
+        inj.key(s2, false);
+        let found_full = inj.dropped_other() == dropped + 2;
+        let parked = inj.counters.parked().len();
+        // A press the full queue also drops supersedes nothing: the release
+        // it would have cancelled stays owed.
+        inj.key(s, true);
+        let parked_after_dropped_press = inj.counters.parked().len();
+
+        // SAFETY: as above. Resume before asserting, so a failure does not
+        // leave a stopped Xvfb for `PrivateXvfb::drop` to wait on forever.
+        unsafe { libc::kill(pid, libc::SIGCONT) };
+        assert!(stalled, "premise: the worker stalled");
+        assert!(found_full, "premise: the key-up found the queue full");
+        assert_eq!(parked, 2, "the dropped releases were parked");
+        assert_eq!(
+            parked_after_dropped_press, 2,
+            "a press that was itself dropped kept the release owed"
+        );
+
+        // The injector is alive throughout: a release on drop would hide the
+        // bug (the worker releases what it held on its way out).
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while (key_down(&obs, a) || key_down(&obs, b)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // Past the queue's backlog: the press of the second key was issued
+        // (the worker has seen both keycodes), so a retry that ran first
+        // would have left it down.
+        let (a_up, b_up) = (!key_down(&obs, a), !key_down(&obs, b));
+        let retried = inj.counters.retried_releases.load(Ordering::Relaxed);
+        drop(inj);
+        assert!(a_up, "the dropped key-up was retried");
+        assert!(
+            b_up,
+            "a key pressed while queued is released after its press"
+        );
+        assert_eq!(retried, 2);
+    }
+
+    /// A press of the same key supersedes a parked release of it: retried
+    /// after the press, the release would let the new press go.
+    #[test]
+    fn a_press_cancels_the_parked_release_of_the_same_key_or_button() {
+        let counters = Counters::default();
+        let up = |k| Cmd::Key(k, false);
+        let down = |k| Cmd::Key(k, true);
+        let button = |b, d| Cmd::Button {
+            x: 1,
+            y: 2,
+            button: b,
+            down: d,
+        };
+        counters.park_release(&up(7));
+        counters.park_release(&up(7));
+        counters.park_release(&up(8));
+        counters.park_release(&button(1, false));
+        counters.park_release(&Cmd::Move(0, 0));
+        counters.park_release(&down(9));
+        assert_eq!(counters.parked().len(), 3, "deduplicated; only releases");
+
+        counters.cancel_parked_for(&Cmd::Move(0, 0));
+        counters.cancel_parked_for(&up(7));
+        assert_eq!(counters.parked().len(), 3, "only a press cancels");
+        counters.cancel_parked_for(&down(7));
+        assert_eq!(
+            parked_releases(&counters).as_slice(),
+            &[
+                Parked::Key(8),
+                Parked::Button {
+                    button: 1,
+                    x: 1,
+                    y: 2
+                },
+            ]
+        );
+        counters.cancel_parked_for(&button(1, true));
+        assert_eq!(parked_releases(&counters).as_slice(), &[Parked::Key(8)]);
+
+        for k in 0..2 * MAX_PARKED_RELEASES as u32 {
+            counters.park_release(&up(1000 + k));
+        }
+        assert_eq!(counters.parked().len(), MAX_PARKED_RELEASES, "bounded");
+    }
+
+    /// The wiring of the above, with the worker's poll set so far out that
+    /// only a command wakes it: a press sent through the trait supersedes the
+    /// parked release of that key, so the worker's retry (which runs after the
+    /// press) does not let the new press go.
+    #[test]
+    fn a_key_down_through_the_trait_supersedes_the_parked_release() {
+        let x = xvfb();
+        let (obs, _) = observer(&x);
+        let (a, _b, s) = spare(&obs);
+        bind(&obs, a, s);
+        let inj = XTestInjector::with_idle_poll(Some(x.display()), Duration::from_secs(3600))
+            .expect("XTestInjector on a private Xvfb");
+        assert!(inj.sync(BOUND));
+
+        inj.counters.park_release(&Cmd::Key(s, false));
+        assert_eq!(inj.counters.parked().len(), 1, "premise: parked");
+        inj.key(s, true);
+        assert!(inj.sync(BOUND));
+        assert!(
+            key_down(&obs, a),
+            "the press stands: the stale release did not run"
+        );
+        assert!(inj.counters.parked().is_empty());
+        assert_eq!(inj.counters.retried_releases.load(Ordering::Relaxed), 0);
+    }
+
+    /// A press that did not make it into the queue supersedes nothing: the
+    /// key it was for is still down, and its release still owed.
+    #[test]
+    fn a_dropped_press_leaves_the_parked_release_in_place() {
+        let counters = Counters::default();
+        counters.park_release(&Cmd::Key(7, false));
+        let cancelled = counters.cancel_parked_for(&Cmd::Key(7, true));
+        assert!(counters.parked().is_empty());
+        counters.restore_parked(cancelled);
+        assert_eq!(parked_releases(&counters).as_slice(), &[Parked::Key(7)]);
+        // Nothing cancelled, nothing restored.
+        counters.restore_parked(counters.cancel_parked_for(&Cmd::Key(8, true)));
+        assert_eq!(counters.parked().len(), 1);
+    }
+
+    /// A parked release is due once the worker has taken every command that
+    /// was queued when it was dropped, not before, and not only when the queue
+    /// is empty: a queue that never empties must not starve it.
+    #[test]
+    fn a_parked_release_is_due_once_the_commands_ahead_of_it_were_taken() {
+        let counters = Counters::default();
+        counters.sent.store(5, Ordering::Release);
+        counters.park_release(&Cmd::Key(1, false));
+        counters.sent.store(9, Ordering::Release);
+        counters.park_release(&Cmd::Key(2, false));
+        assert!(
+            counters.take_due(4).is_empty(),
+            "commands ahead of both are untaken"
+        );
+        assert_eq!(counters.take_due(5), vec![Parked::Key(1)]);
+        assert_eq!(
+            counters.take_due(8),
+            vec![],
+            "the second is still behind its commands"
+        );
+        assert_eq!(counters.take_due(9), vec![Parked::Key(2)]);
+        assert!(counters.parked().is_empty());
+    }
+
+    /// A press that is already in the queue when `release_held` starts is not
+    /// issued after it: the worker drops presses once the daemon is stopping.
+    #[test]
+    fn a_press_already_queued_when_the_daemon_stops_is_not_issued() {
+        let x = xvfb();
+        let (obs, _) = observer(&x);
+        let (a, _b, s) = spare(&obs);
+        bind(&obs, a, s);
+        let inj = XTestInjector::with_idle_poll(Some(x.display()), Duration::from_secs(3600))
+            .expect("XTestInjector on a private Xvfb");
+        assert!(inj.sync(BOUND));
+        inj.release_held();
+        // Past `send`'s own check, as a press that raced the stop would be.
+        inj.counters.queued.fetch_add(1, Ordering::Relaxed);
+        inj.tx
+            .as_ref()
+            .expect("not dropped")
+            .send(Cmd::Key(s, true))
+            .expect("worker alive");
+        assert!(inj.sync(BOUND));
+        assert!(!key_down(&obs, a), "the press was not issued");
+    }
+
+    /// The daemon is stopping: `release_held` releases what the worker
+    /// pressed and returns once the X server has processed it, without the
+    /// injector being dropped (a process killed by a signal drops nothing).
+    #[test]
+    fn release_held_releases_a_key_and_a_button_without_dropping_the_injector() {
+        use x11rb::protocol::xproto::KeyButMask;
+        let x = xvfb();
+        let (obs, root) = observer(&x);
+        let (a, _b, s) = spare(&obs);
+        bind(&obs, a, s);
+        let button1_down = |obs: &RustConnection| {
+            let reply = obs.query_pointer(root).unwrap().reply().unwrap();
+            reply.mask.contains(KeyButMask::BUTTON1)
+        };
+
+        let inj = injector(&x);
+        inj.key(s, true);
+        inj.pointer_button(10, 10, 1, true);
+        assert!(inj.sync(BOUND));
+        assert!(key_down(&obs, a), "premise: the key is held");
+        assert!(button1_down(&obs), "premise: button 1 is held");
+
+        let started = std::time::Instant::now();
+        inj.release_held();
+        let took = std::time::Instant::now().saturating_duration_since(started);
+
+        // No sync, no drop: the call itself waited for the X server.
+        assert!(!key_down(&obs, a), "the key was released");
+        assert!(!button1_down(&obs), "button 1 was released");
+        assert!(
+            took < RELEASE_WAIT,
+            "an idle worker answers at once ({took:?})"
+        );
+        let counters = inj.counters.clone();
+        assert_eq!(XTestInjector::released_at_exit(&counters), 2);
+        // The daemon is stopping: a press sent now would outlive the kill.
+        inj.key(s, true);
+        assert!(inj.sync(BOUND));
+        assert!(!key_down(&obs, a), "no press after release_held");
+        // Held state is cleared: dropping releases nothing more.
+        drop(inj);
+        assert_eq!(XTestInjector::released_at_exit(&counters), 2);
+    }
+
+    /// A stalled X server must not hold the daemon's shutdown: the worker
+    /// blocks on its round trip, and `release_held` gives up after its bound.
+    #[test]
+    fn release_held_gives_up_on_a_stalled_x_server() {
+        let x = xvfb();
+        let inj = injector(&x);
+        assert!(inj.sync(BOUND), "premise: the worker answers a live server");
+        let pid = x.pid() as libc::pid_t;
+        // SAFETY: `pid` is the Xvfb child this test spawned and still owns.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0, "SIGSTOP Xvfb");
+        let started = std::time::Instant::now();
+        inj.release_held();
+        let took = std::time::Instant::now().saturating_duration_since(started);
+        // SAFETY: as above.
+        unsafe { libc::kill(pid, libc::SIGCONT) };
+        assert!(
+            took >= RELEASE_WAIT && took < RELEASE_WAIT * 4,
+            "returned after the bound, not never ({took:?})"
         );
     }
 
