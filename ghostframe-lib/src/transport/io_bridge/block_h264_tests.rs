@@ -118,7 +118,7 @@ fn stamp_all(b: &mut IoBridge) {
 }
 
 fn ack_ids(b: &mut IoBridge, ids: &[u32]) {
-    crate::transport::io_bridge::test_ack::ack_bundles(b, ids);
+    test_ack::ack_bundles(b, ids);
 }
 
 /// An IDR (frame 1) acknowledged whole, then P frame 2 in several sources of

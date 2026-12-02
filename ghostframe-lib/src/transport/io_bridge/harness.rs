@@ -69,14 +69,14 @@ impl IoBridge {
     ) -> Self {
         // Warm rayon's global thread pool so the first PalRLE-heavy frame
         // doesn't pay thread-spin-up latency on the hot path (design Section 4).
-        rayon::iter::IntoParallelIterator::into_par_iter(0..1u32).for_each(|_| {});
+        IntoParallelIterator::into_par_iter(0..1u32).for_each(|_| {});
 
         let local_addr = "0.0.0.0:443".parse().unwrap();
         // No tailnet here, so no WhoIs. The gate still runs the real rule,
         // against an in-memory source that reports every peer as this
         // node's owner. Only these test constructors install it.
         let mut server = server;
-        server.set_peer_gate(crate::transport::peer_auth::PeerGate::single_owner_for_tests());
+        server.set_peer_gate(PeerGate::single_owner_for_tests());
         Self::base(
             stream.into(),
             server,
@@ -102,7 +102,7 @@ impl IoBridge {
     /// without one). `None`: the system's.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_openh264_lib_for_test(&mut self, lib: Option<std::path::PathBuf>) {
-        self.h264.openh264_lib = lib.as_deref().map(std::sync::Arc::<std::path::Path>::from);
+        self.h264.openh264_lib = lib.as_deref().map(Arc::<std::path::Path>::from);
     }
 
     /// The VA-API render node libva-direct opens in an injected scene (what
@@ -151,7 +151,7 @@ impl IoBridge {
     /// Replace the QUIC peer gate, for a test that needs a specific policy
     /// or a background identity source.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn set_peer_gate_for_test(&mut self, gate: crate::transport::peer_auth::PeerGate) {
+    pub fn set_peer_gate_for_test(&mut self, gate: PeerGate) {
         self.server.set_peer_gate(gate);
     }
 
@@ -350,7 +350,7 @@ impl IoBridge {
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_drop_plan(
         &mut self,
-        plan: std::sync::Arc<std::sync::Mutex<crate::transport::drop_plan::DropPlan>>,
+        plan: Arc<std::sync::Mutex<crate::transport::drop_plan::DropPlan>>,
     ) {
         self.drop_plan = Some(plan);
     }
@@ -365,10 +365,7 @@ impl IoBridge {
     /// Record, in `log`, the tokio-clock instant at which the inbound arm
     /// takes each packet off the socket. See `inbound_read_log`.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn set_inbound_read_log(
-        &mut self,
-        log: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
-    ) {
+    pub fn set_inbound_read_log(&mut self, log: Arc<std::sync::Mutex<Vec<std::time::Instant>>>) {
         self.inbound_read_log = Some(log);
     }
 
@@ -376,9 +373,7 @@ impl IoBridge {
     /// send-queue depth and the client's feedback totals. Same pattern as
     /// `emitter_stats_publish_handle`.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn transport_probe_publish_handle(
-        &self,
-    ) -> std::sync::Arc<std::sync::Mutex<super::TransportProbe>> {
+    pub fn transport_probe_publish_handle(&self) -> Arc<std::sync::Mutex<TransportProbe>> {
         self.transport_probe_publish.clone()
     }
 
@@ -426,8 +421,7 @@ impl IoBridge {
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn emitter_stats_publish_handle(
         &self,
-    ) -> std::sync::Arc<std::sync::Mutex<crate::transport::reliable_emitter::emitter::EmitterStats>>
-    {
+    ) -> Arc<std::sync::Mutex<crate::transport::reliable_emitter::emitter::EmitterStats>> {
         self.emitter_stats_publish.clone()
     }
 
@@ -436,9 +430,7 @@ impl IoBridge {
     /// accounting), read back after the bridge task is aborted. Same pattern
     /// as [`Self::emitter_stats_publish_handle`].
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn h264_stats_publish_handle(
-        &self,
-    ) -> std::sync::Arc<std::sync::Mutex<crate::transport::io_bridge::H264Report>> {
+    pub fn h264_stats_publish_handle(&self) -> Arc<std::sync::Mutex<H264Report>> {
         self.h264_stats_publish.clone()
     }
 
@@ -446,7 +438,7 @@ impl IoBridge {
     /// `send_datagram` failures, overwhelmingly `Blocked`. Same
     /// ownership problem and fix as `emitter_stats_publish_handle`.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn send_errs_publish_handle(&self) -> std::sync::Arc<std::sync::Mutex<u64>> {
+    pub fn send_errs_publish_handle(&self) -> Arc<std::sync::Mutex<u64>> {
         self.send_errs_publish.clone()
     }
 
@@ -460,7 +452,7 @@ impl IoBridge {
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn latency_stats_publish_handle(
         &self,
-    ) -> std::sync::Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>> {
+    ) -> Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>> {
         self.latency_stats_publish.clone()
     }
 
@@ -472,7 +464,7 @@ impl IoBridge {
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn queued_latency_stats_publish_handle(
         &self,
-    ) -> std::sync::Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>> {
+    ) -> Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>> {
         self.queued_latency_stats_publish.clone()
     }
 
@@ -481,16 +473,14 @@ impl IoBridge {
     /// `latency_stats_publish_handle`; call this *before* the move, read the
     /// clone's contents *after* aborting the task.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn probe_stats_publish_handle(&self) -> std::sync::Arc<std::sync::Mutex<(u64, u64)>> {
+    pub fn probe_stats_publish_handle(&self) -> Arc<std::sync::Mutex<(u64, u64)>> {
         self.probe_stats_publish.clone()
     }
 
     /// Clone of the scheduler's record of tiles that have had a pass 0 sent.
     /// Call before moving `self` into a task; read after aborting it.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn pass0_sent_handle(
-        &self,
-    ) -> std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(u8, u8)>>> {
+    pub fn pass0_sent_handle(&self) -> Arc<std::sync::Mutex<std::collections::HashSet<(u8, u8)>>> {
         self.scheduler.pass0_sent_handle()
     }
 

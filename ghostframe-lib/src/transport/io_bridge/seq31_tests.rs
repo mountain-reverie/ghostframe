@@ -11,8 +11,8 @@ use super::*;
 use ghostframe_protocol::protocol::TILE_DATAGRAM_FLAG;
 use tokio::net::UnixStream;
 
-fn pixel_frame() -> crate::server::FrameSubmission {
-    crate::server::FrameSubmission {
+fn pixel_frame() -> FrameSubmission {
+    FrameSubmission {
         width: 32,
         height: 32,
         stride: 32 * 4,
@@ -36,7 +36,7 @@ impl IoBridge {
 async fn the_frame_counter_wraps_inside_31_bits() {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(ours, server, rx);
 
     bridge.set_frame_seq_for_test(0x7FFF_FFFD);

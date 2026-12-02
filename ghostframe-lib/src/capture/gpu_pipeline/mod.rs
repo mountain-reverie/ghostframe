@@ -47,7 +47,7 @@ const PALETTE_SLOT_U32_BYTES: vk::DeviceSize = (PALETTE_HASH_SLOTS as vk::Device
 /// Byte size of the frame palette set buffer: one 80-byte
 /// [`FramePaletteEntryRaw`] per palette hash slot.
 pub(crate) const FRAME_PALETTE_SET_BYTES: vk::DeviceSize =
-    (PALETTE_HASH_SLOTS * std::mem::size_of::<FramePaletteEntryRaw>()) as vk::DeviceSize;
+    (PALETTE_HASH_SLOTS * size_of::<FramePaletteEntryRaw>()) as vk::DeviceSize;
 const _: () = assert!(FRAME_PALETTE_SET_BYTES == 20480);
 
 /// Pixels-per-tile dimension (matches shader local_size_x/y).
@@ -517,7 +517,6 @@ pub struct GpuFrameProcessor {
     physical_device: vk::PhysicalDevice,
     device: ash::Device,
     queue: vk::Queue,
-    #[allow(dead_code)]
     queue_family_index: u32,
     command_pool: vk::CommandPool,
     /// Persistent per-frame command buffer (allocated once from `command_pool`,
@@ -837,9 +836,7 @@ struct PrevFrame {
     view: vk::ImageView,
     /// Current Vulkan image layout — tracks transitions across frames.
     layout: vk::ImageLayout,
-    #[allow(dead_code)]
     width: u32,
-    #[allow(dead_code)]
     height: u32,
     /// Set when `image` was filled from an imported dma-buf `VkBuffer`
     /// (see `import_dmabuf`). The copy into `image` is recorded in the frame's

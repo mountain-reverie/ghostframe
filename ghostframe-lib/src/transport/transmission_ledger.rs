@@ -1006,7 +1006,7 @@ impl TransmissionLedger {
     pub fn detect_losses_at(
         &mut self,
         now: Instant,
-        time_threshold: std::time::Duration,
+        time_threshold: Duration,
     ) -> Vec<(u32, Transmission, LossReason)> {
         let mut lost = Vec::new();
         self.last_time_threshold = Some(time_threshold);
@@ -1135,7 +1135,7 @@ impl TransmissionLedger {
     #[cfg(test)]
     pub(crate) fn detect_losses(
         &mut self,
-        time_threshold: std::time::Duration,
+        time_threshold: Duration,
     ) -> Vec<(u32, Transmission, LossReason)> {
         self.detect_losses_at(Instant::now(), time_threshold)
     }
@@ -1146,7 +1146,7 @@ impl TransmissionLedger {
     /// event loop wakes for it, so a hole followed by fewer than `K_PKT`
     /// departures is found at about 9/8 of a round trip and not at the probe
     /// timeout. Drops resolved entries at the front to find out.
-    pub fn next_loss_time(&mut self, time_threshold: std::time::Duration) -> Option<Instant> {
+    pub fn next_loss_time(&mut self, time_threshold: Duration) -> Option<Instant> {
         self.last_time_threshold = Some(time_threshold);
         let largest_idx = self.largest_acked?;
         let reo = self.reo_wnd.min(time_threshold / 2);

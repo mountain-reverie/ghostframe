@@ -927,7 +927,7 @@ mod tests {
 
     async fn bridge() -> IoBridge {
         let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
-        let server = crate::transport::quic::QuicServer::new().expect("QuicServer::new");
+        let server = QuicServer::new().expect("QuicServer::new");
         IoBridge::new_with_stream_for_test(ours, server)
     }
 

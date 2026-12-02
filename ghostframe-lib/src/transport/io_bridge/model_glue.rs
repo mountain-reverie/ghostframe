@@ -248,7 +248,7 @@ mod tests {
     async fn model_bridge() -> IoBridge {
         let (our_end, _peer) = UnixStream::pair().expect("pair");
         let server = QuicServer::new().expect("server");
-        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        let (_tx, rx) = mpsc::channel(1);
         let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
         bridge.use_model_controller_for_test(ModelSettings::default());
         bridge
@@ -436,7 +436,7 @@ mod tests {
     async fn model_bridge_with_grid() -> IoBridge {
         let (ours, _peer) = UnixStream::pair().expect("pair");
         let server = QuicServer::new().expect("server");
-        let (_tx, rx) = tokio::sync::mpsc::channel(8);
+        let (_tx, rx) = mpsc::channel(8);
         let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
         bridge.use_model_controller_for_test(ModelSettings::default());
         bridge

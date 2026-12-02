@@ -1432,7 +1432,7 @@ impl GpuFrameProcessor {
 
         let mut import_info = vk::ImportMemoryFdInfoKHR::default()
             .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
-            .fd(std::os::fd::AsRawFd::as_raw_fd(p.fd.as_ref().unwrap()));
+            .fd(AsRawFd::as_raw_fd(p.fd.as_ref().unwrap()));
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(p.buffer);
         let mut alloc_info = vk::MemoryAllocateInfo::default()
             .allocation_size(buf_reqs.size)
@@ -1527,6 +1527,10 @@ impl GpuFrameProcessor {
             }),
         };
         // Ownership moves to the PrevFrame; disarm the guard.
+        #[allow(
+            clippy::mem_forget,
+            reason = "ownership moved into the PrevFrame; forgetting disarms the guard's Drop"
+        )]
         std::mem::forget(p);
         Ok(frame)
     }
@@ -1955,7 +1959,7 @@ impl GpuFrameProcessor {
         );
         if !push.is_empty() {
             let push_bytes =
-                std::slice::from_raw_parts(push.as_ptr() as *const u8, std::mem::size_of_val(push));
+                std::slice::from_raw_parts(push.as_ptr() as *const u8, size_of_val(push));
             self.device.cmd_push_constants(
                 cmd,
                 stage.layout,
@@ -2421,7 +2425,10 @@ impl GpuFrameProcessor {
     ///   - Add a SHADER_WRITE → HOST_READ barrier on `coeff_buffer` before
     ///     the host reads it.
     ///   - Hold the returned guard alive until after `wait_for_fences`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the stage takes the frame's whole recording state; a struct for one private helper would only rename the arguments"
+    )]
     unsafe fn run_cdf53_forward_stage<'a>(
         &'a self,
         cmd: vk::CommandBuffer,

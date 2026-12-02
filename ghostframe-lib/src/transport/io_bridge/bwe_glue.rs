@@ -454,9 +454,7 @@ impl IoBridge {
     /// Call this *before* the move; read the clone's contents *after*
     /// aborting the task.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn bwe_publish_handle(
-        &self,
-    ) -> std::sync::Arc<std::sync::Mutex<crate::transport::bwe::BweSnapshot>> {
+    pub fn bwe_publish_handle(&self) -> Arc<std::sync::Mutex<crate::transport::bwe::BweSnapshot>> {
         self.bwe_publish.clone()
     }
 
@@ -544,11 +542,9 @@ impl IoBridge {
     ) {
         // Read before the verdict, which consumes a local mark. Needs the
         // acknowledgement tracking, which runs whatever the FEC mode.
-        let class = self
-            .queue_loss
-            .peek_class(wire_seq, self.bwe_ms(super::now_std()));
+        let class = self.queue_loss.peek_class(wire_seq, self.bwe_ms(now_std()));
         if self.fec_adapt.is_some() {
-            let now_ms = self.bwe_ms(super::now_std());
+            let now_ms = self.bwe_ms(now_std());
             self.queue_loss
                 .on_verdict(wire_seq, !tx.records.is_empty(), now_ms);
         }
@@ -569,7 +565,7 @@ impl IoBridge {
             class,
         };
         // Held until the client's report counts a gap for it.
-        let now_ms = self.bwe_ms(super::now_std());
+        let now_ms = self.bwe_ms(now_std());
         let newest = self.transmission_ledger.newest_recorded();
         if let Some(l) = self.loss_confirm.on_verdict(wire_seq, loss, now_ms, newest) {
             self.confirm_loss(l);
@@ -589,7 +585,7 @@ impl IoBridge {
     /// A LOSS_REPORT reached `last_bundle_seq` and counted `gaps` gaps: the
     /// held losses it confirms go to goog_cc.
     pub(super) fn confirm_losses_from_report(&mut self, last_bundle_seq: u32, gaps: u16) {
-        let now_ms = self.bwe_ms(super::now_std());
+        let now_ms = self.bwe_ms(now_std());
         for l in self.loss_confirm.on_report(last_bundle_seq, gaps, now_ms) {
             self.confirm_loss(l);
         }
@@ -598,7 +594,7 @@ impl IoBridge {
     /// Drop the losses no report confirmed in time: phantoms, which goog_cc
     /// is never told of.
     pub(super) fn expire_unconfirmed_losses(&mut self) {
-        let now_ms = self.bwe_ms(super::now_std());
+        let now_ms = self.bwe_ms(now_std());
         self.expire_unconfirmed_losses_at(now_ms);
     }
 
@@ -643,9 +639,9 @@ impl IoBridge {
             actions.extend(self.block_table.on_pto(*block));
         }
         self.block_tx.pto_repair_rows += actions.len() as u64;
-        self.block_tx.cause = super::block_tx::RowCause::Pto;
+        self.block_tx.cause = block_tx::RowCause::Pto;
         self.execute_block_actions(actions);
-        self.block_tx.cause = super::block_tx::RowCause::Other;
+        self.block_tx.cause = block_tx::RowCause::Other;
         self.instr.pto_probes_requested += out.retx_queued;
         self.instr.losses_declared += out.lost.len() as u64;
         self.h264.stats.tx_forgotten += out.forgotten_h264_records;

@@ -465,14 +465,8 @@ mod tests {
         assert_eq!(frames.len(), 2, "schema then sample: {frames:?}");
         let schema = decode_schema(&frames[0]);
         assert_ne!(schema.schema_id, 0);
-        assert_eq!(
-            schema.metrics.len(),
-            crate::transport::stats_table::Stat::ALL.len()
-        );
-        assert_eq!(
-            schema.server_version,
-            crate::transport::stats_table::SERVER_VERSION
-        );
+        assert_eq!(schema.metrics.len(), stats_table::Stat::ALL.len());
+        assert_eq!(schema.server_version, stats_table::SERVER_VERSION);
         let sample = decode_sample(&frames[1], &schema);
         assert_eq!(sample.schema_id, schema.schema_id);
         assert_eq!(sample.values.len(), schema.metrics.len());

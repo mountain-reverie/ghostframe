@@ -251,7 +251,7 @@ pub struct H264Report {
     /// Frame acks the harness's loss window dropped (0 in production).
     pub frame_acks_dropped: u64,
     /// Acked-reference recovery: the manager's counters and the loop's.
-    pub refs: super::h264_refs::RefsReport,
+    pub refs: RefsReport,
 }
 
 /// One frame the tracker follows.
@@ -401,14 +401,14 @@ pub(super) struct H264Tx {
     pub(super) stalled: bool,
     pub(super) stall_eval_at: Option<std::time::Instant>,
     /// The rate policy (see `h264_rate`).
-    pub(super) rate: super::h264_rate::RatePolicy,
+    pub(super) rate: h264_rate::RatePolicy,
     /// The frame rate the encoder is opened for.
     pub(super) fps: u32,
     /// A recently acknowledged P-frame fragment's datagram: the padding of a
     /// probe window (see `h264_rate`).
     pub(super) pad_template: Option<bytes::Bytes>,
     /// The application's own probing: cadence and chain state.
-    pub(super) app_probe: super::h264_rate::AppProbe,
+    pub(super) app_probe: h264_rate::AppProbe,
     /// When the encoder's rate was last cut by a reopen (padding keeps quiet).
     pub(super) last_cut_at: Option<std::time::Instant>,
     /// Acked-reference recovery (Phase B, `h264_refs`): the live session's
@@ -416,14 +416,14 @@ pub(super) struct H264Tx {
     /// Which backends the planned path may open, and the openh264 library
     /// to load (`GHOSTFRAME_H264_BACKEND`, `GHOSTFRAME_H264_OPENH264_LIB`).
     pub(super) backend: crate::config::H264BackendChoice,
-    pub(super) openh264_lib: Option<std::sync::Arc<std::path::Path>>,
+    pub(super) openh264_lib: Option<Arc<std::path::Path>>,
     /// The VA-API render node libva-direct opens (`GHOSTFRAME_VAAPI_DEVICE`).
-    pub(super) vaapi_device: Option<std::sync::Arc<str>>,
+    pub(super) vaapi_device: Option<Arc<str>>,
     /// Whether any encoder can code H.264 (see `H264Availability`). Not part
     /// of a session: [`H264Tx::reset_session`] leaves it alone.
-    pub(super) availability: super::h264_refs::H264Availability,
-    pub(super) refs: Option<super::h264_refs::RefsState>,
-    pub(super) refs_counters: super::h264_refs::RefsCounters,
+    pub(super) availability: h264_refs::H264Availability,
+    pub(super) refs: Option<h264_refs::RefsState>,
+    pub(super) refs_counters: h264_refs::RefsCounters,
     /// Encode time of the last 256 frames coded, us (`encode_us` p50/p99 on
     /// the `h264 refs` line). Survives the session like the counters.
     pub(super) encode_us: crate::transport::ack_latency::AckLatencyTracker,
@@ -617,7 +617,7 @@ impl IoBridge {
             // the acknowledgement releases it.
             if self.reliable_emitter.h264.is_idr(frame_seq) == Some(false) {
                 if let Some(e) = self.reliable_emitter.h264.get(frame_seq, frag_idx) {
-                    if e.datagram.len() >= super::h264_rate::PAD_MIN_TEMPLATE_BYTES {
+                    if e.datagram.len() >= h264_rate::PAD_MIN_TEMPLATE_BYTES {
                         self.h264.pad_template = Some(e.datagram.clone());
                     }
                 }
@@ -890,7 +890,7 @@ impl IoBridge {
                     // part of overran the path: a raise in its place would have
                     // lost real frames.
                     self.reliable_emitter.pads.remove(pad_ws);
-                    self.h264.raise_paused_until = Some(now + super::h264_refs::RAISE_LOSS_PAUSE);
+                    self.h264.raise_paused_until = Some(now + h264_refs::RAISE_LOSS_PAUSE);
                     self.h264.stats.pads_lost += 1;
                     continue;
                 }
@@ -1071,7 +1071,7 @@ impl IoBridge {
         &mut self,
         seq: u32,
         canvas: (u32, u32, u32),
-        req: &super::frame_backend::H264Request,
+        req: &H264Request,
         meta: &frame::FrameMeta,
         max_dg_size: usize,
         now: std::time::Instant,
@@ -1096,7 +1096,7 @@ impl IoBridge {
         );
         let picture = src.paint(seq);
         let (view, backend) = src.parts().expect("opened just above");
-        let au = super::frame_backend::encode_planned(backend, &view, req)
+        let au = frame_backend::encode_planned(backend, &view, req)
             .expect("openh264 encodes every plan");
         let ref_seq = au.meta.header.as_ref().and_then(|hdr| {
             let st = self.h264.refs.as_ref()?;
@@ -1909,7 +1909,7 @@ mod tests {
             "premise: queued"
         );
         assert!(!b.reliable_emitter.h264.is_empty(), "premise: cached");
-        let analysed = crate::transport::io_bridge::frame_backend::Analysed::default();
+        let analysed = Analysed::default();
         let (_, prev, new) = b.classify_dirty_tiles(&analysed, &meta(), 4, 4, 100);
         assert_eq!((prev, new), (FrameMode::H264, FrameMode::TileCodec));
         assert_eq!(b.frame_mode, FrameMode::TileCodec);

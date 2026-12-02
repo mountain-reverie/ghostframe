@@ -991,7 +991,7 @@ impl GpuFrameProcessor {
         // Every output buffer below is sized from `caps`, which `outputs` also
         // bounds its slices by: the one place the two agree.
         let caps = OutputCaps::for_max_tiles(max_tiles);
-        let analysis_entry_bytes = std::mem::size_of::<TileAnalysis>() as vk::DeviceSize;
+        let analysis_entry_bytes = size_of::<TileAnalysis>() as vk::DeviceSize;
         let analysis_buf_size = (caps.tile_analysis as vk::DeviceSize) * analysis_entry_bytes;
         let (analysis_buffer, analysis_memory, analysis_ptr) =
             alloc_host_readback_buffer_mapped::<TileAnalysis>(
@@ -1118,8 +1118,7 @@ impl GpuFrameProcessor {
             alloc_host_readback_buffer_mapped::<FramePaletteEntryRaw>(
                 &device,
                 &mem_props,
-                (caps.frame_palette_set * std::mem::size_of::<FramePaletteEntryRaw>())
-                    as vk::DeviceSize,
+                (caps.frame_palette_set * size_of::<FramePaletteEntryRaw>()) as vk::DeviceSize,
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "frame_palette_set buffer",
             )?;
@@ -1224,8 +1223,7 @@ impl GpuFrameProcessor {
         // --- M3.3c escalation list buffer ---
         // K = MAX_ESCALATION_PER_FRAME u32 values. HOST_VISIBLE | HOST_COHERENT.
         // CPU writes tile-idx candidates each frame before escalation dispatch.
-        let cdf53_escalation_list_size =
-            (crate::capture::gpu_pipeline::MAX_ESCALATION_PER_FRAME as vk::DeviceSize) * 4;
+        let cdf53_escalation_list_size = (MAX_ESCALATION_PER_FRAME as vk::DeviceSize) * 4;
         let (cdf53_escalation_list_buffer, cdf53_escalation_list_memory, cdf53_escalation_list_ptr) =
             alloc_host_buffer_mapped::<u32>(
                 &device,

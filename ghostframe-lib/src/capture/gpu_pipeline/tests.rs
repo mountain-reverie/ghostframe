@@ -136,15 +136,11 @@ fn dmabuf_real_process_frame_returns_nv12_data() {
 #[test]
 fn tile_analysis_struct_has_expected_layout() {
     assert_eq!(
-        std::mem::size_of::<TileAnalysis>(),
+        size_of::<TileAnalysis>(),
         80,
         "TileAnalysis must be 80 bytes"
     );
-    assert_eq!(
-        std::mem::align_of::<TileAnalysis>(),
-        4,
-        "TileAnalysis alignment"
-    );
+    assert_eq!(align_of::<TileAnalysis>(), 4, "TileAnalysis alignment");
 
     // Offsets match std430 layout from the shader.
     let zero = TileAnalysis {
@@ -162,12 +158,12 @@ fn tile_analysis_struct_has_expected_layout() {
 #[test]
 fn frame_palette_entry_raw_has_expected_layout() {
     assert_eq!(
-        std::mem::size_of::<FramePaletteEntryRaw>(),
+        size_of::<FramePaletteEntryRaw>(),
         80,
         "FramePaletteEntryRaw must be 80 bytes (std430 layout)"
     );
     assert_eq!(
-        std::mem::align_of::<FramePaletteEntryRaw>(),
+        align_of::<FramePaletteEntryRaw>(),
         4,
         "FramePaletteEntryRaw alignment"
     );

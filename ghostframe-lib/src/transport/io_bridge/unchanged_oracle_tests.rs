@@ -62,7 +62,7 @@ fn screen(tick: u32) -> Vec<u8> {
         v[5] = 3;
     }
     let mut px = vec![0u8; (W * H * 4) as usize];
-    let grid = crate::tile::TileGrid::new(W, H);
+    let grid = TileGrid::new(W, H);
     for ty in 0..ROWS {
         for tx in 0..COLS {
             let t = tile_bytes(ty * COLS + tx, v[(ty * COLS + tx) as usize]);
@@ -128,7 +128,7 @@ fn hash(b: &[u8]) -> u64 {
 }
 
 fn encode(pixels: &[u8], x: u32, y: u32) -> Cdf53Encoded {
-    let grid = crate::tile::TileGrid::new(W, H);
+    let grid = TileGrid::new(W, H);
     let tile = grid.extract_tile(pixels, W * 4, x, y);
     let coeffs = crate::encoder::cdf53::forward(&tile);
     let (present_passes, passes) = crate::encoder::cdf53::encode_passes_sparse(&coeffs);
@@ -217,7 +217,7 @@ impl FrameBackend for ScreenBackend {
             .iter()
             .map(|slot| {
                 let (x, y) = (slot.tile_idx % COLS, slot.tile_idx / COLS);
-                let grid = crate::tile::TileGrid::new(W, H);
+                let grid = TileGrid::new(W, H);
                 // What the forward read: the upload image, never `prev`.
                 let h = hash(&grid.extract_tile(&up, W * 4, x, y));
                 seen.forwarded.push((tick, slot.tile_idx, h));
@@ -333,7 +333,7 @@ fn forwards_read_the_screen(run: &Run, forwards: &[(usize, u32, u64)]) -> Result
     let _ = run;
     for &(tick1, tile, h) in forwards {
         let px = screen((tick1 - 1) as u32);
-        let grid = crate::tile::TileGrid::new(W, H);
+        let grid = TileGrid::new(W, H);
         let want = hash(&grid.extract_tile(&px, W * 4, tile % COLS, tile / COLS));
         if h != want {
             return Err(format!(
@@ -359,7 +359,7 @@ async fn run(damage_mode: bool) -> Run {
     our_end.set_nonblocking(true).unwrap();
     peer.set_nonblocking(true).unwrap();
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(
         tokio::net::UnixStream::from_std(our_end).unwrap(),
         server,

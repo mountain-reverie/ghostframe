@@ -211,7 +211,7 @@ impl H264Cache {
 /// acknowledgement, and to count its bytes as in flight meanwhile.
 #[derive(Default)]
 pub struct PadRing {
-    entries: std::collections::HashMap<u32, PadEntry>,
+    entries: HashMap<u32, PadEntry>,
     order: std::collections::VecDeque<u32>,
     bytes: usize,
 }

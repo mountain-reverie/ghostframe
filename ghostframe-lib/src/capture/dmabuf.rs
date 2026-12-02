@@ -781,6 +781,10 @@ mod tests {
         // `a` still owns fd number `fd` in its Drop; it is already closed or
         // reused, so leak the double close by forgetting the wrapper.
         unsafe { libc::munmap(a.map as *mut libc::c_void, a.size) };
+        #[allow(
+            clippy::mem_forget,
+            reason = "its Drop would close an fd number the test already closed and reused"
+        )]
         std::mem::forget(a);
     }
 
@@ -893,7 +897,11 @@ mod tests {
     type Case = (&'static [u32], &'static [u32], Vec<Range<u32>>);
 
     #[test]
-    #[allow(clippy::single_range_in_vec_init, clippy::reversed_empty_ranges)]
+    #[allow(
+        clippy::single_range_in_vec_init,
+        clippy::reversed_empty_ranges,
+        reason = "the test builds one-element and empty-range lists on purpose"
+    )]
     fn dirty_rows_copy_exactly_the_listed_rows() {
         let _g = serial();
         each_buf(FRAME, |name, mut buf| {
@@ -943,7 +951,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::single_range_in_vec_init)]
     fn rows_mode_falls_back_to_full_copy_when_continuity_is_unproven() {
         let _g = serial();
         let mut a = new_memfd(FRAME);
@@ -1006,7 +1013,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::reversed_empty_ranges)]
+    #[allow(
+        clippy::reversed_empty_ranges,
+        reason = "the test feeds the merge reversed and empty ranges on purpose"
+    )]
     fn merge_rows_clamps_sorts_and_merges() {
         assert_eq!(merge_rows(&[], 10), vec![]);
         assert_eq!(merge_rows(&[3..3, 9..2], 10), vec![]);
@@ -1079,7 +1089,10 @@ mod tests {
     /// state, A's old buffer still matched A's own stamp and was reused four
     /// frames stale.
     #[test]
-    #[allow(clippy::single_range_in_vec_init)]
+    #[allow(
+        clippy::single_range_in_vec_init,
+        reason = "the test builds one-element range lists on purpose"
+    )]
     fn rows_continuity_survives_thread_hopping() {
         use std::sync::mpsc::channel;
         let _g = serial();

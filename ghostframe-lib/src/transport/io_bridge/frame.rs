@@ -944,7 +944,7 @@ impl IoBridge {
                 // An unchanged tick the backend could not honour: the dropped
                 // verdict above tells the producer to send pixels, and this is
                 // neither a GPU fault to warn about nor to count.
-                if let super::frame_backend::AnalyseError::Refused(why) = &error {
+                if let AnalyseError::Refused(why) = &error {
                     tracing::debug!(target: LOG_TARGET, seq, "unchanged tick refused: {why}");
                     return;
                 }
@@ -3050,7 +3050,7 @@ impl IoBridge {
     #[cfg(test)]
     pub(crate) fn phase_b_encode_payloads(
         preps: &[PalRleTileWorkPrep],
-    ) -> std::collections::HashMap<(u32, u32), Vec<u8>> {
+    ) -> HashMap<(u32, u32), Vec<u8>> {
         Self::phase_b_encode_payloads_with_caps(
             preps,
             &crate::transport::client_caps::ClientCapabilities::default(),
@@ -3075,7 +3075,7 @@ impl IoBridge {
         preps: &[PalRleTileWorkPrep],
         caps: &crate::transport::client_caps::ClientCapabilities,
         inject_at: Option<(u32, u32)>,
-    ) -> std::collections::HashMap<(u32, u32), Vec<u8>> {
+    ) -> HashMap<(u32, u32), Vec<u8>> {
         use rayon::prelude::*;
         preps
             .par_iter()

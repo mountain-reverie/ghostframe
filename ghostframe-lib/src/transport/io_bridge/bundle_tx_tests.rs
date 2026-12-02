@@ -355,13 +355,13 @@ async fn a_record_dropped_by_the_plan_is_a_lost_transmission_and_is_retransmitte
     use crate::transport::drop_plan::{DropPlan, DropRule};
     let mut b = framed_bridge();
     // Every test tile is at (0, 0); drop the second occurrence.
-    b.drop_plan = Some(std::sync::Arc::new(std::sync::Mutex::new(DropPlan::new(
-        vec![DropRule {
+    b.drop_plan = Some(Arc::new(std::sync::Mutex::new(DropPlan::new(vec![
+        DropRule {
             tile_x: 0,
             tile_y: 0,
             occurrences: vec![1],
-        }],
-    ))));
+        },
+    ]))));
     submit_tiles(&mut b, 15);
     send_all(&mut b);
     let sent: Vec<Vec<u8>> = b.sent_frames_for_test.clone();
