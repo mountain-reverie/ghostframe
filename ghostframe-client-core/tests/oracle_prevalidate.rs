@@ -445,10 +445,25 @@ mod differential {
         out
     }
 
-    /// Colour of palette entry `i`: distinct per index, alpha opaque, so a
-    /// wrong index in the expansion shows up as a wrong pixel.
+    /// Colour of palette entry `i`: distinct per index, so a wrong index in
+    /// the expansion shows up as a wrong pixel. Every fourth entry has alpha 0
+    /// (what a BGRX capture leaves in the X byte), the rest are opaque: the
+    /// alpha-0 entries are where the protocol decoder's pixel differs from the
+    /// palette's own bytes (see `expected_pixel`).
     fn colour(i: usize) -> [u8; 4] {
-        [i as u8 + 1, 0x10 + i as u8, 0x20 + i as u8, 0xFF]
+        let alpha = if i % 4 == 3 { 0x00 } else { 0xFF };
+        [i as u8 + 1, 0x10 + i as u8, 0x20 + i as u8, alpha]
+    }
+
+    /// The pixel `decode_pal_rle` writes for a palette entry's raw bytes: the
+    /// entry itself, except that alpha 0 (a BGRX capture's unused byte) becomes
+    /// 255 (design section 7). The oracle must apply the same rule, or every
+    /// accepted payload that uses an alpha-0 entry reads as a mismatch.
+    fn expected_pixel(mut raw: [u8; 4]) -> [u8; 4] {
+        if raw[3] == 0 {
+            raw[3] = 255;
+        }
+        raw
     }
 
     /// Build the wire payload and the shadow it is validated against.
@@ -538,6 +553,8 @@ mod differential {
         count_range: usize,
         uncached: usize,
         truncated: usize,
+        /// Accepted cases that painted a palette entry with alpha 0.
+        alpha0: usize,
     }
 
     fn check(payload: &[u8], shadow: &PaletteShadow, cached: Option<&PaletteEntry>, h: &mut Hits) {
@@ -564,15 +581,18 @@ mod differential {
                     (None, Some(e)) => e.colors.to_vec(),
                     (None, None) => unreachable!("an Ok thin payload had a cached palette"),
                 };
+                let mut painted_alpha0 = false;
                 for px in 0..1024usize {
                     let byte = v.indices[px >> 1];
                     let idx = if px & 1 == 0 { byte & 0x0F } else { byte >> 4 };
+                    painted_alpha0 |= colours[idx as usize][3] == 0;
                     assert_eq!(
                         &d.pixels[px * 4..px * 4 + 4],
-                        &colours[idx as usize],
+                        &expected_pixel(colours[idx as usize]),
                         "pixel {px}: {payload:02x?}"
                     );
                 }
+                h.alpha0 += usize::from(painted_alpha0);
             }
             (Err(c), Err(p)) => {
                 let want_ok = match p {
@@ -657,8 +677,53 @@ mod differential {
                 h.total
             );
         }
+        // The alpha-0 rule is exercised, not just present: `colour()` gives every
+        // fourth entry alpha 0, and an accepted case must have painted one.
+        assert!(
+            h.alpha0 > 0,
+            "no accepted case painted an alpha-0 entry: {h:?}"
+        );
         // Flags 0x00 / 0x01 only: MAX_PALETTE_COUNT is the palette's own bound.
         assert_eq!(MAX_PALETTE_COUNT, 16);
+    }
+
+    /// Regression for the `random_payloads_agree` flake (PR #406's CI): a
+    /// palette entry with alpha 0 reads back from `decode_pal_rle` as alpha 255,
+    /// and the oracle compared it with the entry's raw bytes. The proptest hit
+    /// it whenever a random body happened to decode (about 0.5% of cases, so
+    /// about 70% of runs of 256), because its cached palette was all zeros.
+    /// Fixed payloads here, so the accepted path with an alpha-0 entry is
+    /// reached every run.
+    #[test]
+    fn alpha_zero_palette_entry_reads_opaque_in_both_decoders() {
+        let rle = vec![0x0Fu8; 64]; // 64 x (index 0, run 16) = 1024 pixels
+
+        // Thin: a cached palette whose only entry is [0, 0, 0, 0].
+        let mut shadow = PaletteShadow::new();
+        shadow.put(7, 1);
+        let cached = PaletteEntry {
+            count: 1,
+            ..Default::default()
+        };
+        let thin = thin_payload(7, &rle);
+        let mut h = Hits::default();
+        check(&thin, &shadow, Some(&cached), &mut h);
+        assert_eq!(h.ok, 1, "the thin payload must be accepted: {h:?}");
+        let d = decode_pal_rle(&thin, Some(&cached)).unwrap();
+        assert_eq!(
+            &d.pixels[..4],
+            &[0, 0, 0, 255],
+            "protocol forces alpha 0 to 255"
+        );
+
+        // Bundled: the same entry arrives in the payload, with non-zero colour.
+        let mut bundled = vec![0x01u8, 9, 1, 0x12, 0x34, 0x56, 0x00];
+        bundled.extend_from_slice(&rle);
+        let mut h = Hits::default();
+        check(&bundled, &PaletteShadow::new(), None, &mut h);
+        assert_eq!(h.ok, 1, "the bundled payload must be accepted: {h:?}");
+        let d = decode_pal_rle(&bundled, None).unwrap();
+        assert_eq!(&d.pixels[..4], &[0x12, 0x34, 0x56, 255]);
     }
 
     proptest! {
@@ -676,7 +741,13 @@ mod differential {
             let mut entry = None;
             if cached > 0 {
                 shadow.put(id, cached);
-                entry = Some(PaletteEntry { count: cached, ..Default::default() });
+                // Distinct colours, not the all-zero default: with every entry
+                // equal, a wrong index in the expansion compares equal.
+                let mut e = PaletteEntry { count: cached, ..Default::default() };
+                for (i, slot) in e.colors.iter_mut().enumerate() {
+                    *slot = colour(i);
+                }
+                entry = Some(e);
             }
             check(&payload, &shadow, entry.as_ref(), &mut Hits::default());
         }
