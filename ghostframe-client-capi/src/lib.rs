@@ -41,10 +41,6 @@
     non_camel_case_types,
     reason = "`gf_client` follows C naming, not Rust's"
 )]
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
-)]
 
 pub(crate) mod abi;
 pub mod types;
@@ -725,12 +721,18 @@ pub unsafe extern "C" fn gf_version(major: *mut u32, minor: *mut u32, patch: *mu
             parts.get(2).copied().unwrap_or(0),
         );
         if !major.is_null() {
+            // SAFETY: non-null per the check above; the caller promised a
+            // valid, writable `u32` (the `# Safety` section).
             unsafe { *major = maj };
         }
         if !minor.is_null() {
+            // SAFETY: non-null per the check above; the caller promised a
+            // valid, writable `u32` (the `# Safety` section).
             unsafe { *minor = min };
         }
         if !patch.is_null() {
+            // SAFETY: non-null per the check above; the caller promised a
+            // valid, writable `u32` (the `# Safety` section).
             unsafe { *patch = pat };
         }
     });
@@ -885,6 +887,7 @@ mod tests {
 
     fn message_of(msg: &str) -> [u8; 256] {
         let mut dst = [0x55 as libc::c_char; 256];
+        // SAFETY: `dst` is a live 256-byte array, valid for 256 bytes of writes.
         unsafe { fill_message(&mut dst, msg) };
         dst.map(|b| b.to_ne_bytes()[0])
     }
@@ -960,17 +963,21 @@ mod tests {
             future: [0; 16],
         };
         n.cfg.struct_size = size_of::<Newer>() as u32;
-        let p = std::ptr::addr_of!(n.cfg);
+        // `cfg` is `Newer`'s first field: a pointer to the whole of `n`, so its
+        // provenance covers the bytes past `cfg` that `struct_size` claims.
+        let p = std::ptr::addr_of!(n).cast::<gf_client_config>();
         let mut out: *mut gf_client = std::ptr::null_mut();
-        // SAFETY: `n` is `struct_size` bytes.
+        // SAFETY: `p` points at all of `n`, which is `struct_size` bytes.
         assert_eq!(unsafe { gf_client_create(p, &mut out) }, gf_result::GF_OK);
         // SAFETY: created just above.
         unsafe { gf_client_destroy(out) };
         n.future[3] = 1;
-        let p = std::ptr::addr_of!(n.cfg);
+        // `cfg` is `Newer`'s first field: a pointer to the whole of `n`, so its
+        // provenance covers the bytes past `cfg` that `struct_size` claims.
+        let p = std::ptr::addr_of!(n).cast::<gf_client_config>();
         let mut out: *mut gf_client = std::ptr::null_mut();
-        // SAFETY: as above.
         assert_eq!(
+            // SAFETY: as above: `p` still covers `struct_size` bytes of `n`.
             unsafe { gf_client_create(p, &mut out) },
             gf_result::GF_ERR_INVALID,
             "a nonzero field this library does not know must be refused, not ignored"
