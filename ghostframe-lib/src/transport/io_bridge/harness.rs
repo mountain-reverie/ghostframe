@@ -108,7 +108,7 @@ impl IoBridge {
     /// The VA-API render node libva-direct opens in an injected scene (what
     /// the daemon gets from `LibConfig`). `None`: the default node.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn set_vaapi_device_for_test(&mut self, device: Option<std::sync::Arc<str>>) {
+    pub fn set_vaapi_device_for_test(&mut self, device: Option<Arc<str>>) {
         self.h264.vaapi_device = device;
     }
 

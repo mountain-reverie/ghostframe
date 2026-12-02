@@ -88,7 +88,7 @@ pub(crate) const TRACKER_CAP: usize = 1 << 18;
 /// What quinn-proto charges its datagram send buffer for each queued datagram
 /// on top of the payload (`size_of::<Datagram>()`, a `Bytes`: 32 bytes on a
 /// 64-bit target), and reserves once more for the datagram being offered.
-pub(crate) const FIFO_DATAGRAM_OVERHEAD: usize = std::mem::size_of::<quinn_proto::Datagram>();
+pub(crate) const FIFO_DATAGRAM_OVERHEAD: usize = size_of::<quinn_proto::Datagram>();
 
 /// The memory quinn's datagram FIFO holds, from the send buffer's `capacity`
 /// and `Datagrams::send_buffer_space()`: the payload plus

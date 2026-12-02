@@ -17,7 +17,7 @@ async fn bridge_with(lib_config: LibConfig) -> IoBridge {
 fn config_naming(device: Option<&str>) -> LibConfig {
     LibConfig {
         transport: TransportConfig {
-            vaapi_device: device.map(std::sync::Arc::from),
+            vaapi_device: device.map(Arc::from),
             ..Default::default()
         },
         ..Default::default()
