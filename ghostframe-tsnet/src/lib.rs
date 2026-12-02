@@ -22,11 +22,6 @@
 //! [`encode_frame`] are shared between the sync and async paths so there's
 //! exactly one implementation of the wire format.
 
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
-)]
-
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -138,6 +133,9 @@ impl GhostbridgeHandle {
         let c_control_url = CString::new(config.control_url.clone())?;
 
         let mut sd: c_int = -1;
+        // SAFETY: the four `CString`s are NUL-terminated and live to the end of
+        // this function, so the pointers are valid for the call; ghostbridge
+        // copies what it keeps. `&mut sd` is a valid, writable `c_int`.
         let rc = unsafe {
             gbridge_new(
                 c_hostname.as_ptr(),
@@ -157,6 +155,9 @@ impl GhostbridgeHandle {
     }
 
     pub fn up(&self) -> Result<(), GhostbridgeError> {
+        // SAFETY: takes only the session id from `connect`: an index into
+        // ghostbridge's table of handles, never reused, so one that no longer
+        // resolves returns an error code.
         let rc = unsafe { gbridge_up(self.sd) };
         if rc < 0 {
             return Err(GhostbridgeError::Ffi("gbridge_up", rc));
@@ -169,11 +170,15 @@ impl GhostbridgeHandle {
     pub fn listen_udp(&self, addr: &str) -> Result<UdpPacketConn, GhostbridgeError> {
         let c_addr = CString::new(addr)?;
         let mut fd: c_int = -1;
+        // SAFETY: `c_addr` is NUL-terminated and outlives the call; `&mut fd`
+        // is a valid, writable `c_int`.
         let rc = unsafe { gbridge_listen_udp(self.sd, c_addr.as_ptr(), &mut fd) };
         if rc < 0 {
             return Err(GhostbridgeError::Ffi("gbridge_listen_udp", rc));
         }
-        Ok(UdpPacketConn::from_raw_fd(fd))
+        // SAFETY: `rc >= 0` above, so `fd` is a socketpair end ghostbridge has
+        // just returned and nothing else owns.
+        Ok(unsafe { UdpPacketConn::from_raw_fd(fd) })
     }
 
     /// Dial a remote UDP address over the tailnet. Used by the E2E test to
@@ -181,11 +186,15 @@ impl GhostbridgeHandle {
     pub fn dial_udp(&self, remote_addr: &str) -> Result<UdpPacketConn, GhostbridgeError> {
         let c_remote = CString::new(remote_addr)?;
         let mut fd: c_int = -1;
+        // SAFETY: `c_remote` is NUL-terminated and outlives the call; `&mut fd`
+        // is a valid, writable `c_int`.
         let rc = unsafe { gbridge_dial_udp(self.sd, c_remote.as_ptr(), &mut fd) };
         if rc < 0 {
             return Err(GhostbridgeError::Ffi("gbridge_dial_udp", rc));
         }
-        Ok(UdpPacketConn::from_raw_fd(fd))
+        // SAFETY: `rc >= 0` above, so `fd` is a socketpair end ghostbridge has
+        // just returned and nothing else owns.
+        Ok(unsafe { UdpPacketConn::from_raw_fd(fd) })
     }
 
     /// Dial a TCP address over the tailnet. Returns a Unix-domain
@@ -196,17 +205,22 @@ impl GhostbridgeHandle {
     pub fn dial_tcp(&self, remote: &str) -> Result<UnixStream, GhostbridgeError> {
         let c_remote = CString::new(remote)?;
         let mut fd: c_int = -1;
+        // SAFETY: `c_remote` is NUL-terminated and outlives the call; `&mut fd`
+        // is a valid, writable `c_int`.
         let rc = unsafe { gbridge_dial_tcp(self.sd, c_remote.as_ptr(), &mut fd) };
         if rc < 0 {
             return Err(GhostbridgeError::Ffi("gbridge_dial_tcp", rc));
         }
-        // Safety: fd is freshly returned, owned by this caller. O_NONBLOCK
-        // already set on the Go side.
+        // SAFETY: `rc >= 0` above, so `fd` is a descriptor ghostbridge has just
+        // returned and nothing else owns; `UnixStream` takes it over. O_NONBLOCK
+        // is already set on the Go side.
         Ok(unsafe { <UnixStream as FromRawFd>::from_raw_fd(fd) })
     }
 
     pub fn get_ips(&self) -> Result<Vec<IpAddr>, GhostbridgeError> {
         let mut buf = [0u8; 1024];
+        // SAFETY: `buf` is valid for writes of `buf.len()` bytes, the length
+        // passed; ghostbridge returns an error rather than overrun it.
         let rc = unsafe { gbridge_getips(self.sd, buf.as_mut_ptr() as *mut c_char, buf.len()) };
         if rc < 0 {
             return Err(GhostbridgeError::Ffi("gbridge_getips", rc));
@@ -236,6 +250,8 @@ impl GhostbridgeHandle {
     /// same field tsnet's `printAuthURLLoop` logs.
     pub fn login_url(&self) -> Result<Option<String>, GhostbridgeError> {
         let mut buf = [0u8; 1024];
+        // SAFETY: `buf` is valid for writes of `buf.len()` bytes, the length
+        // passed; ghostbridge returns an error rather than overrun it.
         let rc = unsafe { gbridge_login_url(self.sd, buf.as_mut_ptr() as *mut c_char, buf.len()) };
         if rc < 0 {
             return Err(GhostbridgeError::Ffi("gbridge_login_url", rc));
@@ -257,6 +273,8 @@ impl GhostbridgeHandle {
     /// reach it. Call this BEFORE removing local state, because the
     /// credentials needed to log out live there.
     pub fn logout(&self) -> Result<(), GhostbridgeError> {
+        // SAFETY: takes only the session id (a table index that is never reused),
+        // so one that no longer resolves returns an error code.
         let rc = unsafe { gbridge_logout(self.sd) };
         if rc < 0 {
             return Err(GhostbridgeError::Ffi("gbridge_logout", rc));
@@ -280,6 +298,7 @@ impl GhostbridgeHandle {
     /// - [`WebServerError::ListenFailed`] — port bind / cert load failed.
     pub fn start_web_server(&self, cert_hash_hex: &str) -> Result<(), WebServerError> {
         let c_hash = CString::new(cert_hash_hex).map_err(|_| WebServerError::InvalidArg)?;
+        // SAFETY: `c_hash` is NUL-terminated and outlives the call.
         let rc = unsafe { gbridge_start_web_server(self.sd, c_hash.as_ptr()) };
         match rc {
             WEB_STATUS_OK => Ok(()),
@@ -307,7 +326,12 @@ impl CertHashPublisher {
     pub fn publish(&self, hashes_hex: &[String]) -> Result<(), WebServerError> {
         let csv = hashes_hex.join(",");
         let c = CString::new(csv).map_err(|_| WebServerError::InvalidArg)?;
-        match unsafe { gbridge_set_cert_hashes(self.sd, c.as_ptr()) } {
+        // SAFETY: `c` is NUL-terminated and outlives the call. This publisher is
+        // `Copy` and can outlive the handle; that is sound because ghostbridge
+        // never reuses a session id, so a closed one returns an error code and
+        // cannot reach another session.
+        let rc = unsafe { gbridge_set_cert_hashes(self.sd, c.as_ptr()) };
+        match rc {
             WEB_STATUS_OK => Ok(()),
             WEB_STATUS_INVALID_ARG => Err(WebServerError::InvalidArg),
             other => Err(WebServerError::Other(other)),
@@ -324,6 +348,9 @@ impl GhostbridgeHandle {
 
 impl Drop for GhostbridgeHandle {
     fn drop(&mut self) {
+        // SAFETY: takes only the session id. `Drop` runs once, and copies of the
+        // id (`WhoIsClient`, `CertHashPublisher`) fail to resolve afterwards
+        // because ids are never reused.
         let rc = unsafe { gbridge_close(self.sd) };
         if rc < 0 {
             tracing::warn!(sd = self.sd, rc, "gbridge_close returned non-zero");
@@ -364,9 +391,12 @@ pub struct UdpPacketConn {
 }
 
 impl UdpPacketConn {
-    fn from_raw_fd(fd: c_int) -> Self {
-        // Safety: the fd is freshly returned from ghostbridge and nothing else
-        // owns it. ghostbridge sets O_NONBLOCK before returning the fd.
+    /// # Safety
+    /// `fd` must be an open descriptor that nothing else owns, freshly returned
+    /// by ghostbridge: this takes ownership and closes it on drop.
+    unsafe fn from_raw_fd(fd: c_int) -> Self {
+        // SAFETY: the function's contract: `fd` is open and owned by no one
+        // else. ghostbridge sets O_NONBLOCK before returning it.
         let stream = unsafe { UnixStream::from_raw_fd(fd) };
         Self { stream }
     }
