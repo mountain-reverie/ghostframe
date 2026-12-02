@@ -98,7 +98,7 @@ broken_intra_doc_links = "warn"
 # Pinned `=`: client-net mirrors quinn-proto's own wasm-vs-native `Instant`
 # type (and pins web-time to the version quinn-proto resolves), and the
 # hybrid ML-KEM key-exchange behaviour is version-sensitive.
-quinn-proto = { version = "=0.11.14", default-features = false }
+quinn-proto = { version = "=0.11.19", default-features = false }
 
 # rustls 0.23.38 — providers are always passed explicitly via
 # `builder_with_provider`, never `install_default`.
@@ -107,7 +107,7 @@ quinn-proto = { version = "=0.11.14", default-features = false }
 # (X25519MLKEM768) and its provider wiring are version-sensitive, so a rustls
 # bump is a deliberate PR that re-runs the handshake tests, not a lockfile
 # refresh.
-rustls = { version = "=0.23.38", default-features = false, features = ["std", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
 
 # rcgen 0.14 — NOTE: field renamed key_pair -> signing_key in 0.14.x
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "aws_lc_rs"] }
@@ -128,7 +128,7 @@ thiserror = { version = "2.0.18" }
 # Pinned: owner decision 2026-11-07 (docs/specs/fec-v2/fec-v2-rev6.md §8 item 1).
 # A young crate with one maintainer; ghostframe-protocol's fec::oracle is the
 # differential check that it still computes our code.
-rusty_erasure = { version = "=0.4.3" }
+rusty_erasure = { version = "=0.4.4" }
 
 # tracing 0.1
 tracing = { version = "0.1.44" }
@@ -141,7 +141,7 @@ libc = { version = "0.2.185" }
 
 # cbindgen 0.29.2 — pinned `=`: CI diffs its output against the tracked C
 # headers (ghostframe.h, the capi header), so a minor bump rewrites them.
-cbindgen = { version = "=0.29.2" }
+cbindgen = { version = "=0.29.4" }
 
 # sha2 0.10 — stay on 0.10.x to avoid duplicate-version conflicts with other
 # RustCrypto crates in the rustls/quinn tree (0.11.x is a major bump); the
@@ -168,7 +168,7 @@ ash = { version = "0.38", default-features = false, features = ["std", "debug", 
 # other backends (metal, dx12, webgpu) stay off regardless: the native
 # client's output is a dmabuf, so they are dead weight in a library other
 # projects link.
-wgpu = { version = "=30.0.1", default-features = false, features = ["wgsl"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["wgsl"] }
 
 # wgpu-hal — the escape hatch for the one thing wgpu cannot do: EXPORT a
 # dmabuf. wgpu 30 can import one but has no export counterpart, so the client
@@ -182,14 +182,14 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["wgsl"] }
 # Must track wgpu's version exactly: both `texture_from_raw` signatures have
 # changed across releases, and `EglInstance` is a khronos-egl type alias that
 # has to match the version wgpu-hal itself resolves (see `khronos-egl` below).
-wgpu-hal = { version = "=30.0.1", default-features = false }
+wgpu-hal = { version = "=30.0.2", default-features = false }
 
 # naga — parses `shaders/client/*.wgsl` in ghostframe-client-gpu's
 # src/shader_validation.rs, so the test uses the same frontend
 # `create_shader_module` does. Pinned `=` to the version `wgpu` itself resolves
 # (`cargo tree -p ghostframe-client-gpu -i naga`), so the two cannot drift.
 # `wgsl-in` is required explicitly: naga's default features are empty.
-naga = { version = "=30.0.1", features = ["wgsl-in"] }
+naga = { version = "=30.0.2", features = ["wgsl-in"] }
 
 # khronos-egl 6 — EGL bindings for the GLES backend's dmabuf export/import.
 #
@@ -224,7 +224,7 @@ ffmpeg-next = { version = "=9.0.0" }
 # ffmpeg-sys-next 9.0.0 — raw FFmpeg bindings, for the unsafe hwdevice/hwframe
 # calls ffmpeg-next doesn't expose (VA-API device/frame context setup). Pinned
 # `=` for the same reason as ffmpeg-next, and must match its version.
-ffmpeg-sys-next = { version = "=9.0.0" }
+ffmpeg-sys-next = { version = "=9.1.1" }
 
 # GStreamer 0.25 — H.264 decode for the ARM client, where there is no VA-API
 # driver at all. Only reached by `ghostframe-client-h264/gstreamer`, which is
