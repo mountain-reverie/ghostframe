@@ -290,7 +290,7 @@ plan, section 3.
 | AV-4 | Med | B | `fix/av-release-held-input` | pr #360 |
 | AV-5 | Med | A/B | `fix/av-x11-wait-retryable`, `feat/av-install-records-display` (D6 decided 2026-11-25) | part 1 pr #344; part 2 pr #358 |
 | AV-6 | Low | B | `fix/av-xtest-worker` | pr #354 |
-| AV-7 | Low | A/B | `fix/av-ghostbridge-log-rate-limit`, `fix/av-log-rate-limits` | Go half: pr #338; Rust half pr #364 |
+| AV-7 | Low | A/B | `fix/av-ghostbridge-log-rate-limit`, `fix/av-log-rate-limits` | Go half: pr #338; Rust half pr #364; remaining warns pr #408 |
 | AV-8 | Low | B | `fix/av-session-start-bucket` | pr #361 |
 | AV-9 | Low | — | D7 | open (decision) |
 | WP-0 | — | — | 5cd35e7f | stale |
