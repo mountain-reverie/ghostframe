@@ -375,10 +375,13 @@ pub const PERFECT_DECODER_LATENCY_US: u64 = 8_000;
 ///   volumes as biased low and its latencies as biased high. Stepped serves
 ///   a datagram at the instant it arrives, as the production loop does when
 ///   idle, and is the reference for those numbers.
-///   In short: Concurrent adds about 5 ms per socket hop. tokio's paused
-///   clock auto-advances to the next timer on an I/O wake (tokio 1.52,
-///   `runtime/time/mod.rs` ~263-275), so it inflates RTT, and numbers
-///   recorded on master with the concurrent harness are inflated by it.
+///   In short: with tokio before 1.53.3, Concurrent adds about 5 ms per
+///   socket hop. The paused clock auto-advanced to the next timer on an I/O
+///   wake (tokio 1.52, `runtime/time/mod.rs` ~263-275), so it inflated RTT,
+///   and numbers recorded with the concurrent harness on those versions are
+///   inflated by it. From tokio 1.53.3 (#8595) it no longer does: a hop costs
+///   no virtual time and an idle loop reads a packet at the instant it was
+///   written (`browserless_loop_stall`). The figures above are the 1.52 ones.
 ///
 /// Stepped has its own, smaller bias. It makes per-turn CPU cost free (the
 /// virtual clock does not move while the bridge computes, unless
