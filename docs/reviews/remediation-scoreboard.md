@@ -308,7 +308,7 @@ plan, section 3.
 | UF-5 | Low | B | `fix/uf-borrowed-fd` | pr #369 |
 | UF-6 | Info | A | `fix/uf-openh264-trace-unwind` | pr #337 |
 | UF-7 | Info | C | `refactor/client-gpu-options` (R1) | in-review: pr #376 |
-| UF-8 | Med | C/D | `chore/uf-unsafe-lints-*` 7a–7f, 8a–8d | open |
+| UF-8 | Med | C/D | `chore/uf-unsafe-lints-*` 7a–7f, 8a–8d | in-review: 7d pr #396, 7f pr #402; 7a–7c, 7e closed-already-fixed (EC-4 left no allow); 8a–8d open |
 | LD-1 | High | D | LD-C #17–#25 | open |
 | LD-2 | High | B/C/D | `ld/quic-errors`, `ld/gpu-error`, `ld/bridge-error` | 2a pr #379, 2b pr #355 |
 | LD-3 | High | D | `ld/harness-snapshot`, `ld/harness-hooks`, `ld/harness-cfg-arms` | open |
