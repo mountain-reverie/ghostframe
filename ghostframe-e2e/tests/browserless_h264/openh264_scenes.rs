@@ -821,6 +821,23 @@ async fn openh264_scene_9_a_scene_change_is_absorbed_without_an_idr() {
     // the link slowly enough to break the gap bound (0x7103: 987 ms against
     // 745). `SEEDS` are the other scenes' seeds; these three are the first
     // that pass.
+    //
+    // Over 64 seeds (0x7101..=0x7140) the scene passes on 38 with quinn-proto
+    // 0.11.19 (25 ambiguous-cell premises, 1 gap), on 63 with its ACK
+    // bundling patched out, on 64 with it patched out of the client's
+    // connection only, and on 42 with it patched out of the server's only: the
+    // shift is the client's quinn, not the server's use of it. The netsim
+    // dropped nothing in either arm (0 of about 520 datagrams offered a run)
+    // and the server's quinn reads the same (mean RTT 49.3 against 48.7 ms;
+    // congestion events 2.0 against 2.1; lost packets 4.5 against 5.7); the
+    // client sends 511 packets against 792. In these pairs the second figure
+    // is the copy with the bundling patched out of both connections. What moves
+    // is the recovery machinery: per run 4.2 re-roots against 2.6, 3.2
+    // decode-deadline suspects against 1.7, a longest dead chain of 427 ms
+    // against 257, and a worst lossy-cell error of 48 against 21. The failing
+    // seeds have more re-roots than the passing ones (5.2 against 3.6 a run
+    // on 0.11.19); how the client's ACKs reach the extra recoveries is not
+    // pinned down.
     for seed in [0x7101, 0x7104, 0x7105] {
         let net = bottleneck_net(
             CapTimeline {
