@@ -326,9 +326,9 @@ plan, section 3.
 | NC-4 | Med | B | `fix/native-thread-supervision` | pr #353 |
 | NC-5 | Med | C | `feat/capi-abi-v1` (D10), `refactor/client-gpu-options` | in-review: step 5 (`control_url`) pr #376; ABI pr #378 |
 | NC-6 | Med/Low | C | `refactor/client-gpu-options` | in-review: pr #376 |
-| NC-7 | Low/Med | C | `fix/native-gpu-errors`, `chore/client-hygiene` | in-review: `fill`, `read_blocking` pr #357; `testdata` gate open |
-| NC-8 | Low | B/C | `fix/native-thread-supervision`, `chore/client-hygiene` (D9) | in-review: `WakeFd`, `RenderThreadArgs` pr #353; rest open |
-| NC-9 | — | — | shared via `ghostframe-render` | stale |
+| NC-7 | Low/Med | C | `fix/native-gpu-errors`, `chore/client-hygiene` | in-review: `fill`, `read_blocking` pr #357; `testdata` moved to `tests/common` pr #398 |
+| NC-8 | Low | B/C | `fix/native-thread-supervision`, `chore/client-hygiene` (D9) | in-review: `WakeFd`, `RenderThreadArgs` pr #353; rest pr #398 (`#[non_exhaustive]` on `ClientError` deferred: capi matches it exhaustively) |
+| NC-9 | — | — | shared via `ghostframe-render` | stale; confirmed shared `self_test` (pr #398), no change |
 | NC-10 | Med | C | `fix/cli-state-dir` (D1 approved) | in-review: pr #384 |
 | EC-1 | High | B | `ec/test-feature-isolation` | pr #356 |
 | EC-2 | Med | B | `ec/crypto-single-provider` | pr #362 |
