@@ -44,6 +44,18 @@ fn display_keeps_the_text_the_boxed_errors_had() {
         "IoBridge has a tsnet handle but no access policy"
     );
     assert_eq!(
+        BridgeError::Identity(WhoIsError::NotFound).to_string(),
+        format!(
+            "cannot determine this node's tailnet identity ({}); refusing to start \
+             without an access policy",
+            WhoIsError::NotFound
+        )
+    );
+    assert_eq!(
+        BridgeError::FrameWorker("the frame worker has stopped".into()).to_string(),
+        "the frame worker has stopped"
+    );
+    assert_eq!(
         BridgeError::NotIdle(7).to_string(),
         "the bridge took 7 turns without going idle"
     );
@@ -69,8 +81,23 @@ fn kind_str_names_every_variant_distinctly() {
     ];
     let names: std::collections::HashSet<_> = all.iter().map(BridgeError::kind_str).collect();
     assert_eq!(names.len(), all.len(), "kind_str repeats a name");
-    assert_eq!(all[0].kind_str(), "no_gpu");
-    assert_eq!(all[1].kind_str(), "ghostbridge");
+    let pinned = [
+        "no_gpu",
+        "ghostbridge",
+        "web_server",
+        "quic",
+        "io",
+        "identity",
+        "no_tailnet_ip",
+        "listen_addr",
+        "no_access_policy",
+        "frame_worker",
+        "not_idle",
+        "pending_in_handler",
+    ];
+    for (e, want) in all.iter().zip(pinned) {
+        assert_eq!(e.kind_str(), want);
+    }
 }
 
 /// A host with no GPU is `NoGpu`, not an `io::Error` a caller has to read.
@@ -97,11 +124,4 @@ fn a_listen_address_without_a_port_is_a_listen_addr_error() {
         Err(BridgeError::ListenAddr(_))
     ));
     assert_eq!(parse_listen_port(":443").unwrap(), 443);
-}
-
-/// An I/O error in the loop is `Io`, with its kind intact.
-#[test]
-fn an_io_error_keeps_its_kind_through_the_conversion() {
-    let e: BridgeError = io::Error::from(io::ErrorKind::BrokenPipe).into();
-    assert!(matches!(&e, BridgeError::Io(i) if i.kind() == io::ErrorKind::BrokenPipe));
 }

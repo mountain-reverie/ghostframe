@@ -197,6 +197,10 @@ pub(crate) async fn run(
                 );
                 std::process::exit(2);
             }
+            // `main` prints its error with `Debug`, which for a BridgeError is
+            // the variant name without its explanation ("NoGpu(NoDevice(..))").
+            // Say the sentence here.
+            tracing::error!(error = %e, kind = e.kind_str(), "the server could not start");
             return Err(e.into());
         }
     };
@@ -551,6 +555,8 @@ fn bridge_config(cfg: &ServerConfig, authkey: String, state_dir: String) -> Ghos
 }
 
 /// Whether `e` is a non-interactive `up` that found the node needing a login.
+/// Only a top-level `Ghostbridge` variant counts: no other variant wraps a
+/// `GhostbridgeError` as its source, and one that did would need a new arm here.
 fn needs_login(e: &ghostframe_lib::BridgeError) -> bool {
     matches!(
         e,
