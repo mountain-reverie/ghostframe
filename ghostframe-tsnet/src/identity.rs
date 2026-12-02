@@ -127,7 +127,9 @@ fn identity_from_rc(name: &str, rc: c_int, buf: &[u8]) -> Result<PeerIdentity, W
 fn whois_sd(sd: c_int, addr: &str) -> Result<PeerIdentity, WhoIsError> {
     let c_addr = CString::new(addr).map_err(|_| WhoIsError::Failed("address has NUL".into()))?;
     let mut buf = vec![0u8; IDENTITY_BUF_LEN];
-    // SAFETY: c_addr is NUL-terminated; buf is valid for buf.len() bytes.
+    // SAFETY: c_addr is NUL-terminated; buf is valid for writes of buf.len()
+    // bytes, the length passed, and ghostbridge refuses (returns an error) a
+    // result that does not fit rather than writing past it.
     let rc = unsafe {
         gbridge_whois(
             sd,
@@ -165,7 +167,12 @@ pub type PeerAuthorizerFn =
 /// A C string field, or `None` if it is missing or not UTF-8. A field that
 /// cannot be read is never treated as empty: an unreadable tag list read as
 /// "no tags" would turn a tagged peer into an untagged one.
+///
+/// # Safety
+/// `p` must be null or point to a NUL-terminated string that outlives `'a`.
 unsafe fn c_field<'a>(p: *const c_char) -> Option<&'a str> {
+    // SAFETY: the function's own contract: `p` is null (handled first) or a
+    // valid, live C string.
     unsafe {
         if p.is_null() {
             None
@@ -177,6 +184,12 @@ unsafe fn c_field<'a>(p: *const c_char) -> Option<&'a str> {
 
 /// The C trampoline ghostbridge calls. Never unwinds: a panic, or a peer
 /// address that is not UTF-8, refuses the request.
+///
+/// # Safety
+/// `ctx` must be null or point to a live `Box<PeerAuthorizerFn>` for the whole
+/// call (ghostbridge passes the one `set_peer_authorizer` leaked); `peer_addr`,
+/// `login_name`, `node_name` and `tags_csv` must each be null or a
+/// NUL-terminated string valid for the call.
 unsafe extern "C" fn peer_authorizer_trampoline(
     ctx: *mut c_void,
     peer_addr: *const c_char,
@@ -186,13 +199,17 @@ unsafe extern "C" fn peer_authorizer_trampoline(
     node_name: *const c_char,
     tags_csv: *const c_char,
 ) -> i32 {
+    // SAFETY: every dereference below is of an argument the function's contract
+    // covers (`ctx`, `peer_addr`, and the three fields via `c_field`), after a
+    // null check where the contract allows null.
     unsafe {
         let verdict = catch_unwind(AssertUnwindSafe(|| {
             if ctx.is_null() || peer_addr.is_null() {
                 return false;
             }
-            // SAFETY: ctx is the `Box<Box<PeerAuthorizerFn>>` leaked by
-            // `set_peer_authorizer`, never freed.
+            // SAFETY: non-null per the check above, and by the contract a live
+            // `Box<PeerAuthorizerFn>` (in production the one leaked by
+            // `set_peer_authorizer`, never freed).
             let f = &*(ctx as *const Box<PeerAuthorizerFn>);
             let Ok(peer) = CStr::from_ptr(peer_addr).to_str() else {
                 return false;
@@ -239,7 +256,9 @@ impl GhostbridgeHandle {
     /// Only meaningful once [`Self::up`] has returned.
     pub fn self_identity(&self) -> Result<PeerIdentity, WhoIsError> {
         let mut buf = vec![0u8; IDENTITY_BUF_LEN];
-        // SAFETY: buf is valid for buf.len() bytes.
+        // SAFETY: buf is valid for writes of buf.len() bytes, the length passed,
+        // and ghostbridge refuses (returns an error) a result that does not fit
+        // rather than writing past it.
         let rc =
             unsafe { gbridge_self_identity(self.sd, buf.as_mut_ptr() as *mut c_char, buf.len()) };
         identity_from_rc("gbridge_self_identity", rc, &buf)
@@ -343,6 +362,9 @@ mod tests {
         let login = CString::new(login).unwrap();
         let node = CString::new("n.ts.net.").unwrap();
         let tags = CString::new(tags).unwrap();
+        // SAFETY: `ctx` is a live `Box<Box<PeerAuthorizerFn>>` from
+        // `Box::into_raw`, and the four strings are NUL-terminated and outlive
+        // the call.
         let rc = unsafe {
             peer_authorizer_trampoline(
                 ctx as *mut c_void,
@@ -371,6 +393,8 @@ mod tests {
             "bob@x",
             "tag:a",
         );
+        // SAFETY: `ctx` came from `Box::into_raw` in this test, the trampoline
+        // only borrowed it, and this is its one free.
         drop(unsafe { Box::from_raw(ctx) });
         assert_eq!(rc, 1);
     }
@@ -383,10 +407,14 @@ mod tests {
             "",
             "",
         );
+        // SAFETY: `ctx` came from `Box::into_raw` in this test, the trampoline
+        // only borrowed it, and this is its one free.
         drop(unsafe { Box::from_raw(ctx) });
         assert_eq!(rc, 1, "NotFound must reach the closure as NotFound");
 
         let (rc, ctx) = call(Box::new(|_, _| false), IDENTITY_STATUS_OK, "a", "");
+        // SAFETY: `ctx` came from `Box::into_raw` in this test, the trampoline
+        // only borrowed it, and this is its one free.
         drop(unsafe { Box::from_raw(ctx) });
         assert_eq!(rc, 0);
     }
@@ -394,6 +422,8 @@ mod tests {
     #[test]
     fn trampoline_refuses_when_the_closure_panics() {
         let (rc, ctx) = call(Box::new(|_, _| panic!("boom")), IDENTITY_STATUS_OK, "a", "");
+        // SAFETY: `ctx` came from `Box::into_raw` in this test, the trampoline
+        // only borrowed it, and this is its one free.
         drop(unsafe { Box::from_raw(ctx) });
         assert_eq!(rc, 0);
     }
@@ -410,6 +440,9 @@ mod tests {
         let peer = CString::new("100.64.0.9:5000").unwrap();
         let login = CString::new("a").unwrap();
         let bad_tags = CString::new(vec![b't', 0xff]).unwrap();
+        // SAFETY: `ctx` is a live `Box<Box<PeerAuthorizerFn>>` from
+        // `Box::into_raw`; the strings are NUL-terminated and outlive the call
+        // (`bad_tags` is not UTF-8 on purpose, which `c_field` must report).
         let rc = unsafe {
             peer_authorizer_trampoline(
                 ctx as *mut c_void,
@@ -421,6 +454,8 @@ mod tests {
                 bad_tags.as_ptr(),
             )
         };
+        // SAFETY: `ctx` came from `Box::into_raw` in this test, the trampoline
+        // only borrowed it, and this is its one free.
         drop(unsafe { Box::from_raw(ctx) });
         assert_eq!(rc, 1, "the closure must have seen Failed");
     }
@@ -428,6 +463,9 @@ mod tests {
     #[test]
     fn trampoline_refuses_a_null_context() {
         let peer = CString::new("1.2.3.4:1").unwrap();
+        // SAFETY: a null `ctx` is the case under test and is refused before use;
+        // `peer` is NUL-terminated and outlives the call, and null is allowed for
+        // the other three strings.
         let rc = unsafe {
             peer_authorizer_trampoline(
                 std::ptr::null_mut(),

@@ -175,6 +175,7 @@ mod tests {
     #[test]
     fn refuses_dir_owned_by_another_user() {
         // /proc/1 is root-owned; when not root the ownership branch trips.
+        // SAFETY: geteuid has no preconditions and cannot fail.
         if unsafe { libc::geteuid() } != 0 {
             let e = ensure_private_dir(Path::new("/proc/1")).unwrap_err();
             assert!(e.contains("owned by uid") || e.contains("mode"), "{e}");
