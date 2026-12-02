@@ -1258,7 +1258,7 @@ mod backend_choice_tests {
             feedback: Vec::new(),
             backend: H264BackendChoice::Auto,
             openh264_lib: None,
-            vaapi_device: device.map(std::sync::Arc::from),
+            vaapi_device: device.map(Arc::from),
         };
         let a = stream_config_for(&req(Some("/dev/dri/renderD129")), (128, 128));
         let b = stream_config_for(&req(Some("/dev/dri/renderD130")), (128, 128));
