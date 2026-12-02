@@ -16,7 +16,7 @@ and had drifted (the local gate lacked the GLES and GStreamer checks and
 
 ### `ci.yml` — fast tier
 
-Runs on every pull request and every push to `master`. Eight parallel jobs:
+Runs on every pull request and every push to `master`. Nine parallel jobs:
 
 | Job | What it runs | Local equivalent |
 |---|---|---|
@@ -24,12 +24,13 @@ Runs on every pull request and every push to `master`. Eight parallel jobs:
 | `cargo-deny` | `cargo deny check bans sources` (blocking), then `check advisories` (warns only on a PR: `continue-on-error`). Policy in `deny.toml`; licences stay `ci/check-licenses.py`'s | `just deny` (network) or `just deny-offline` |
 | `clippy` | `just ci-clippy`: `cargo clippy --workspace --all-targets -- -D warnings`; `ghostframe-render` for wasm32 (`check-render-wasm`); `ghostframe-lib` with `cdf53-diag`; the GLES and GStreamer backends (`check-gles`, `check-gstreamer`); the check scripts (`ci/check-env-reads.sh`, `check-test-features.sh`, `check-local-paths.sh`, `check-licenses.py`, `check-release-features.sh`) | `just ci-clippy` |
 | `unit` | `just ci-unit "<skip list>"`: `cargo test --workspace --lib` minus the GPU-only tests; the `capture::` doctests (`cargo test -p ghostframe-lib --doc capture::`); `cargo test --workspace --bins` under `xvfb-run`; `cargo test -p ghostframe-lib --test bwe_bench`; `cargo test -p ghostframe-server --test commands` | `just ci-unit` (no skip list, so the GPU tests run) |
+| `shaders` | `just check-shaders`: recompiles every shader and compares byte for byte with the checked-in `.spv` (12 files). The compilers are LunarG's Vulkan SDK 1.4.363.0 (glslang 16.6.0, glslc 2026.4), installed by `ci/install-shader-tools.sh` pinned by SHA-256 and cached. `ci/shaders.sh` holds the one invocation per file | `just check-shaders` (`--soft` skips on a machine without those compilers; `ci-local` does that) |
 | `build-release` | `just ci-release`: `cargo build --workspace --release --exclude ghostframe-e2e`, then the checks on the binary (`ci/check-release-binary.sh` and the software-Vulkan literal). Not the build to install from: that is `just build-release` (`-p ghostframe-server` only) | `just ci-release` |
 | `web-client` | `ci/build-web.sh`, then the wasm size gate (`ci/check-wasm-size.sh`) | `just build-web` |
 | `cbindgen-check` | `cargo check -p ghostframe-lib` + `git diff --exit-code ghostframe-lib/include/ghostframe.h`, the same for `ghostframe-client-capi`, and `ci/check-c-header.sh` | `cargo check -p ghostframe-lib && git status` |
 | `go-vet` | `go vet`, `go build` and `go test` in `ghostbridge/`, with and without `-tags noweb` | `cd ghostbridge && make sync-dist && go vet ./... && go build ./...` |
 
-All eight run on every PR; make `cargo-deny` a required check after a week green (EC-3). Its advisories step only warns on a PR by design (owner decision D3): the scheduled run below fails on them.
+All nine run on every PR; make `cargo-deny` a required check after a week green (EC-3). Its advisories step only warns on a PR by design (owner decision D3): the scheduled run below fails on them.
 
 To run the whole fast tier locally in one shot: `just ci-local`.
 
@@ -265,3 +266,25 @@ git config core.hooksPath .githooks
 ```
 
 Bypass in an emergency with `git commit --no-verify` — CI will still block the PR.
+
+## Regenerating SPIR-V
+
+The 12 `.spv` files under `ghostframe-lib/src/capture/shaders/` are checked in and
+`include_bytes!`'d; the build never runs a shader compiler. After editing a `.comp`
+(or `cdf53_shader_gen.rs`), regenerate them and commit the result:
+
+```bash
+ci/install-shader-tools.sh                 # once: glslang 16.6.0 + glslc 2026.4 into target/shader-tools/bin
+just shaders                               # ci/shaders.sh finds them there; the generator step, then every file's own invocation
+just check-shaders                         # what CI's `shaders` job runs
+```
+
+`ci/shaders.sh` holds the exact command per file (ten are `glslangValidator -V`,
+`tile_sad` is plain `glslc`, `cdf53_forward` is `glslc -O` for Vulkan 1.1 with
+`-DCDF53_FORWARD_ONLY=1`); they were measured against the committed bytes, so a
+first run changes nothing. The SPIR-V header records the compiler, so the check
+refuses to run with any other version. Moving to a newer SDK means changing the
+version and hash in `ci/install-shader-tools.sh` and the two versions in
+`ci/shaders.sh`, then `just shaders` and committing the diff; unifying the files on
+one tool and one flag set changes the SPIR-V the GPU runs, and is a separate PR with
+the GPU gates.

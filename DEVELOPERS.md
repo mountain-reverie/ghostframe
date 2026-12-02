@@ -59,9 +59,13 @@ are building):
 
 - **`cbindgen`** for FFI header generation: `cargo install cbindgen`
 - **Docker** for the end-to-end test containers (test-server + headscale).
-- **`glslc`** (shaderc) only to rebuild server shaders: the `.spv` files are
-  checked in and the build never compiles GLSL. After editing
-  `cdf53_encode.comp` (or its lifting generator), run `just shaders-cdf53`.
+- **`glslangValidator` 16.6.0 and `glslc` 2026.4** only to rebuild server
+  shaders: the `.spv` files are checked in and the build never compiles GLSL.
+  `ci/install-shader-tools.sh` installs exactly those two (LunarG Vulkan SDK
+  1.4.363.0, pinned by SHA-256) into `target/shader-tools/`. After editing any
+  `.comp` under `ghostframe-lib/src/capture/shaders/` (or the CDF 5/3 lifting
+  generator), run `just shaders`; CI's `shaders` job fails when a `.spv` is stale
+  (`just check-shaders`). See [docs/ci.md](docs/ci.md#regenerating-spir-v).
 - **`just`** — every common task is in the `Justfile`.
 - **`just web-tools`**, once, for the browser build: wasm-bindgen-cli at
   `Cargo.lock`'s version and binaryen, installed repo-local into
