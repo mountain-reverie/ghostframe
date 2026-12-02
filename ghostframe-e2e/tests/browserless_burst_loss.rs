@@ -1363,7 +1363,7 @@ async fn p5a(ignore_client_nacks: bool, fec_off: bool) -> P5aTotals {
         nack: 0,
         handoff: 0,
     };
-    for i in 0..5u64 {
+    for i in 0..12u64 {
         let seed = 0xB0_B057 ^ (i * 0x100);
         for (model, links) in [
             ("iid5%", s2c_only(|p| p.loss = P5_RATE)),
@@ -1500,11 +1500,19 @@ async fn p5a_alone_the_detector_and_the_probe_repair_everything_without_the_clie
 /// P5a with the production adaptive FEC (the two tests above pin it off: their
 /// premise is the ARQ repair). FEC engages on this loss and repairs most of it
 /// before ARQ is asked; the sources of a block it did not recover are handed to
-/// ARQ (`RetxCause::Handoff`). Measured over the 10 runs: 559 retransmissions
-/// for 1097 missing records (0.510): 402 the detector's, 60 NACKs, 97
-/// hand-offs (seed 0xb0b357, burst), and every retransmission is one of loss,
-/// probe, NACK or hand-off. (With the client's NACKs dropped the same loss
-/// shows 60 more hand-offs, on seed 0xb0b257.)
+/// ARQ (`RetxCause::Handoff`). Measured over the 24 runs (12 seeds, quinn-proto
+/// 0.11.19): 2712 retransmissions for 3082 missing records (0.880): 2441 the
+/// detector's, 11 the probe's, 231 NACKs, 29 hand-offs (seed 0xb0bb57, i.i.d.),
+/// and every retransmission is one of loss, probe, NACK or hand-off. Hand-offs
+/// are rare: they need a block FEC could not recover, and which seed has one
+/// moves with every change to the packets quinn sends (ACKs bundled into data
+/// packets in 0.11.19 moved it from seed 0xb0b357 on the 10 runs of the first
+/// five seeds to one of the seven added), which is why the sweep is 12 seeds
+/// wide: the premise below is that one of them handed off. On the first five
+/// seeds (10 runs): 824 retransmissions for 1098 records (0.750) with 33
+/// hand-offs on quinn-proto 0.11.14, 1095 for 1307 (0.838) with none on
+/// 0.11.19. The ratio bound does not measure what FEC repairs: it holds with
+/// FEC off.
 #[tokio::test(start_paused = true)]
 async fn p5a_with_fec_every_retransmission_has_a_cause_and_nothing_is_stranded() {
     let t = p5a(false, false).await;

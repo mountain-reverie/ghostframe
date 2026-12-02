@@ -24,6 +24,7 @@
 //!    `Control`, so `offered_total == quinn_bytes_enqueued` holds.
 
 use super::*;
+use crate::transport::departure::{fifo_bytes, FIFO_DATAGRAM_OVERHEAD};
 use crate::transport::fec_tx::packer::{BundleKind, Packer, RecordMeta, SealedBundle};
 use crate::transport::reliable_emitter::emitter::EmittedDatagram;
 use crate::transport::reliable_emitter::traits::SendOutcome;
@@ -58,7 +59,7 @@ pub(super) enum Offer {
         /// The session's cumulative accepted bytes including this one.
         cum: u64,
         framing: usize,
-        /// quinn's queued bytes after it.
+        /// quinn's queued payload bytes after it.
         queued: u64,
     },
     Refused(quinn_proto::SendDatagramError),
@@ -98,12 +99,23 @@ impl IoBridge {
             return Offer::NoSession;
         };
         match wt.send_datagram(conn, dg) {
-            Ok(()) => Offer::Taken {
-                handle,
-                cum: wt.datagram_bytes_enqueued(),
-                framing: wt.datagram_framing_len(),
-                queued: send_capacity.saturating_sub(conn.datagrams().send_buffer_space()) as u64,
-            },
+            Ok(()) => {
+                let cum = wt.datagram_bytes_enqueued();
+                let framing = wt.datagram_framing_len();
+                let held = fifo_bytes(send_capacity, conn.datagrams().send_buffer_space()) as u64;
+                // The datagram is in quinn's FIFO but not yet in the tracker
+                // (`note_bundle_enqueued` mirrors it): one more overhead than
+                // the tracker counts.
+                let queued = self
+                    .fifo_payload(handle, held)
+                    .saturating_sub(FIFO_DATAGRAM_OVERHEAD as u64);
+                Offer::Taken {
+                    handle,
+                    cum,
+                    framing,
+                    queued,
+                }
+            }
             Err(e) => Offer::Refused(e),
         }
     }

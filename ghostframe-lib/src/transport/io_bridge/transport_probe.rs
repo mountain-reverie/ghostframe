@@ -12,6 +12,7 @@
 //! the live connection); the frame worker never touches it.
 
 use super::IoBridge;
+use crate::transport::departure::fifo_bytes;
 use crate::transport::instruments::{
     AdmissionCounters, BudgetBinding, EcnObservation, FifoSeries, InstrumentSummary, OfferedBytes,
 };
@@ -85,8 +86,9 @@ pub struct TransportProbe {
     pub sent_packets: u64,
     /// Congestion events (window cuts) on the path (cumulative).
     pub congestion_events: u64,
-    /// Bytes queued in quinn's datagram send buffer at the last reading:
-    /// `capacity - send_buffer_space()`. Read once per loop turn AFTER the
+    /// Payload bytes queued in quinn's datagram send buffer at the last
+    /// reading (`fifo_bytes` less quinn's per-datagram overhead). Read once
+    /// per loop turn AFTER the
     /// outbound drain, so it is what was left queued, not what was queued
     /// at the moment of the burst.
     pub queue_bytes: usize,
@@ -352,7 +354,7 @@ impl IoBridge {
     }
 
     /// quinn's MTU black-hole detector fired since the last look: it reset the
-    /// MTU and discarded every queued datagram of `max_size()` bytes or more
+    /// path's MTU and discarded every queued datagram longer than `max_size()`
     /// (`drop_oversized`), which never reach the wire. Take them out of the
     /// departure mirror (they are not departures, and the datagrams behind
     /// them must not be stamped early), and mark them local: whatever the
@@ -364,9 +366,11 @@ impl IoBridge {
     /// Called once, right after each quinn call that can detect one
     /// (`handle_datagram` for a lost-packet verdict on an acknowledgement,
     /// `handle_timeout` for the loss timer): quinn's black-hole detector runs
-    /// only inside those two, and the bridge mirrors nothing into the tracker
+    /// only inside those two (and `drop_oversized` also runs on a path
+    /// migration, which `QuicServer` disables, and in `path_changed`, which
+    /// the bridge never calls), and the bridge mirrors nothing into the tracker
     /// between such a call returning and this check, so every entry then in
-    /// the tracker was queued when the black hole happened. That is the same
+    /// the tracker was queued when the discard happened. That is the same
     /// guarantee a check before every enqueue gave, at one stats read per
     /// inbound packet or timer instead of one per datagram.
     pub(super) fn check_black_hole(&mut self) {
@@ -411,8 +415,11 @@ impl IoBridge {
             return;
         };
         let stats = conn.stats();
-        let space = conn.datagrams().send_buffer_space();
-        let queued = capacity.saturating_sub(space) as u64;
+        let held = fifo_bytes(capacity, conn.datagrams().send_buffer_space()) as u64;
+        // Payload against payload (`quinn_bytes_enqueued`, `D_target`): drop
+        // quinn's overhead per queued datagram, which the tracker counts,
+        // when it describes this connection.
+        let queued = self.fifo_payload(handle, held);
         let enqueued = self
             .wt_sessions
             .get(&handle)
@@ -426,7 +433,7 @@ impl IoBridge {
         p.lost_packets = stats.path.lost_packets;
         p.sent_packets = stats.path.sent_packets;
         p.congestion_events = stats.path.congestion_events;
-        p.queue_bytes = capacity.saturating_sub(space);
+        p.queue_bytes = queued as usize;
         p.max_queue_bytes = p.max_queue_bytes.max(p.queue_bytes);
         p.samples += 1;
     }
@@ -458,7 +465,7 @@ impl IoBridge {
         ) else {
             return;
         };
-        let queued = capacity.saturating_sub(conn.datagrams().send_buffer_space()) as u64;
+        let queued = fifo_bytes(capacity, conn.datagrams().send_buffer_space()) as u64;
         let ledger = &mut self.transmission_ledger;
         let emitter = &mut self.reliable_emitter;
         let sampler = &mut self.delivery_sampler;

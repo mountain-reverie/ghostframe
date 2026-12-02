@@ -181,6 +181,9 @@ impl Pair {
 
     pub(crate) fn queued(&mut self) -> u64 {
         let cap = self.cap;
-        (cap - self.server_conn().datagrams().send_buffer_space()) as u64
+        crate::transport::departure::fifo_bytes(
+            cap,
+            self.server_conn().datagrams().send_buffer_space(),
+        ) as u64
     }
 }
