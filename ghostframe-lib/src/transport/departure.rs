@@ -18,7 +18,7 @@
 //!   ```
 //!
 //!   so `capacity - send_buffer_space()` reads `D` on an empty queue, and is
-//!   not the queued payload (before 0.11.19 it was). [`fifo_bytes`] undoes the
+//!   not the queued payload (before 0.11.19 it was). `fifo_bytes` undoes the
 //!   reserved `D`, which leaves the queue's memory `M = payload + n * D`.
 //!   Exact except within `D` bytes of a full buffer: a send is accepted while
 //!   `M_before + len + D <= capacity`, so `M` can reach `capacity`, and then
@@ -72,7 +72,7 @@
 //! # Cost
 //!
 //! Amortised O(1) per datagram. The deque is bounded by the FIFO's depth,
-//! which admission bounds; [`TRACKER_CAP`] is a backstop only.
+//! which admission bounds; `TRACKER_CAP` is a backstop only.
 
 use crate::transport::instruments::LagHistogram;
 use std::collections::VecDeque;
@@ -123,7 +123,7 @@ pub struct DepartureTracker {
     q: VecDeque<Entry>,
     /// Enqueue-to-departure lag of everything stamped.
     pub lag: LagHistogram,
-    /// Entries pushed out unstamped because the tracker hit [`TRACKER_CAP`].
+    /// Entries pushed out unstamped because the tracker hit `TRACKER_CAP`.
     pub overflowed: u64,
     /// The byte count that had departed at the last poll.
     cum_departed: u64,
@@ -212,8 +212,8 @@ impl DepartureTracker {
     }
 
     /// After a `poll_transmit` batch: stamp everything that has left.
-    /// `fifo_bytes` is quinn's queued memory ([`fifo_bytes`]: payload plus
-    /// [`FIFO_DATAGRAM_OVERHEAD`] per queued datagram). `stamp` is called
+    /// `fifo_bytes` is quinn's queued memory (`fifo_bytes`: payload plus
+    /// `FIFO_DATAGRAM_OVERHEAD` per queued datagram). `stamp` is called
     /// once per departed datagram, oldest first, with its `wire_seq` (if it
     /// names one) and the instant it was enqueued.
     ///

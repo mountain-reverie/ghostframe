@@ -11,7 +11,7 @@
 //! §4.1/§7): a future headless-Wayland backend can set a head's scale but
 //! not its physical size -- `wlr-output-management`'s `physical_size`
 //! "cannot be changed by clients". `wl_output.scale` already gives the
-//! scale directly, so [`probe_wayland`] uses it verbatim. X11's RandR has
+//! scale directly, so `probe_wayland` uses it verbatim. X11's RandR has
 //! no such concept -- `GetOutputInfo` gives only millimetres and a mode --
 //! so [`scale_from_mm`] derives a scale from those instead.
 //!
@@ -25,7 +25,7 @@
 //! ## What is and isn't covered by tests
 //!
 //! [`scale_from_mm`] is pure arithmetic and is unit-tested below.
-//! [`probe_wayland`] and [`probe_x11`] talk to a real display server and
+//! `probe_wayland` and `probe_x11` talk to a real display server and
 //! are NOT covered by any test in this crate -- there is no headless
 //! Wayland/X11 server in this test binary's environment. They are
 //! exercised only by actually running `ghostframe connect` under Wayland or

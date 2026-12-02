@@ -25,7 +25,7 @@
 //! so a program built against a NEWER header keeps working with an older
 //! library, and one built against an older header with a newer library; the
 //! library works on the part both know. The rules, and why they cannot read or
-//! write past what the caller promised, are in [`abi`]. A size below revision
+//! write past what the caller promised, are in `abi`. A size below revision
 //! 1's, a null or misaligned pointer, or (for an input) a nonzero field this
 //! library does not know, is `GF_ERR_INVALID`.
 //!

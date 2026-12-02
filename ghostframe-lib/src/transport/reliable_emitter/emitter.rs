@@ -247,7 +247,7 @@ pub struct EmitterStats {
     pub verdict_newer_in_flight: u64,
     pub verdict_already_queued: u64,
     /// Verdicts left to the probe because the pass had been resent
-    /// [`LOSS_RETX_MAX_ATTEMPTS`] times by the loss path.
+    /// `LOSS_RETX_MAX_ATTEMPTS` times by the loss path.
     pub verdict_deferred_to_pto: u64,
     /// Loss retransmissions whose original turned out to have arrived (the
     /// original was the first transmission of the pass to be acknowledged):
@@ -361,7 +361,7 @@ pub enum RetxRequest {
     /// chain from it; the caller answers with a recovery IDR instead. (A
     /// probe does send a P fragment again, to draw an acknowledgement.)
     NotRetransmitted,
-    /// The pass has already been resent [`LOSS_RETX_MAX_ATTEMPTS`] times: a
+    /// The pass has already been resent `LOSS_RETX_MAX_ATTEMPTS` times: a
     /// verdict no longer resends it (and so does not report another loss every
     /// round trip for a pass the client never acknowledges); only the probe
     /// does, and it backs off.
@@ -389,7 +389,7 @@ impl ReliableTileEmitter {
         Self::with_config(now, EmitterConfig::default(), &DiagnosticsConfig::default())
     }
 
-    /// [`Self::new`] with this emitter's own retransmission-timer knob and the
+    /// `Self::new` (test builds only) with this emitter's own retransmission-timer knob and the
     /// diagnostics that gate its probe output and `NO_RTO`.
     pub fn with_config(now: Instant, cfg: EmitterConfig, diag: &DiagnosticsConfig) -> Self {
         Self {
@@ -786,7 +786,7 @@ impl ReliableTileEmitter {
         self.stats.h264_cache_dropped += self.h264.drop_frame(frame_seq) as u64;
     }
 
-    /// Keep the probe cache to its newest [`H264_CACHE_FRAMES`] frames.
+    /// Keep the probe cache to its newest `H264_CACHE_FRAMES` frames.
     ///
     /// The bound is a fixed 64 frames for now. It should follow the design's
     /// in-flight bound, `max(32, ceil(2 * srtt / frame_interval) + 8)` (design

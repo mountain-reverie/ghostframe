@@ -7,7 +7,7 @@
 //! `ghostframe-lib` (server) and `ghostframe-client-core` (client), so a new
 //! type added on one side could collide with an existing one on the other
 //! and nothing would notice. Defining them here, once, makes a collision a
-//! failing test in this file ([`tests::stream_message_types_are_distinct`]).
+//! failing test in this file (`tests::stream_message_types_are_distinct`).
 //!
 //! Both crates re-export these names so existing paths keep working, and the
 //! web client reads them through the wasm getters in

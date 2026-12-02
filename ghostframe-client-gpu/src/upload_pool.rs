@@ -120,7 +120,7 @@ fn slab_bytes(slab_rows: u32) -> usize {
 }
 
 /// Slabs of `slab_rows` rows the pool should hold for a `width` x `height`
-/// frame: three screens of slots, at least [`MIN_SLABS`], at most what
+/// frame: three screens of slots, at least `MIN_SLABS`, at most what
 /// [`MAX_POOL_BYTES`] and the 8-bit slab index allow.
 pub fn slabs_needed(width: u32, height: u32, slab_rows: u32) -> usize {
     let slots = (slab_rows * TILES_PER_ROW) as usize;

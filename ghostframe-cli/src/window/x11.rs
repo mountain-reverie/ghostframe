@@ -16,7 +16,7 @@
 //!   specific to this crate's needs, but it is a real, new runtime
 //!   dependency on `libxcb.so` that `ghostframe-server` does not have.
 //!
-//! - **Fullscreen before the first map.** [`X11Backend::open`] sets
+//! - **Fullscreen before the first map.** `X11Backend::open` sets
 //!   `_NET_WM_STATE` to `_NET_WM_STATE_FULLSCREEN` via `change_property`
 //!   on the window before `map_window`, so a WM that honours initial
 //!   properties sizes the window correctly from the start rather than
@@ -30,7 +30,7 @@
 //!   smaller than the output, X11 gives no such guarantee: `present`
 //!   only paints the centred rectangle the image occupies, and whatever
 //!   was on screen before (WM/root background, a previous larger image)
-//!   would otherwise show through the border. [`X11Backend::clear_surround`]
+//!   would otherwise show through the border. `X11Backend::clear_surround`
 //!   fills the four border bands with `PolyFillRectangle`, called only
 //!   when the placement actually changes (a resize, or the first frame)
 //!   -- not per frame, which at 1080p would be a real cost and would
@@ -41,7 +41,7 @@
 //!
 //! - **One `Pixmap` per `buffer_id`, cached.** Mirrors
 //!   `wayland.rs`'s `AppData::buffer_for`: the GPU export ring recycles a
-//!   small fixed set of dmabufs, so [`X11Backend::pixmap_for`] only calls
+//!   small fixed set of dmabufs, so `X11Backend::pixmap_for` only calls
 //!   `dri3_pixmap_from_buffers` when a `buffer_id` is new or its
 //!   dimensions/modifier changed (e.g. across a resize). The imported
 //!   `Pixmap` is presented again on every subsequent frame that reuses
@@ -56,7 +56,7 @@
 //!   x11rb's `RawFdContainer` (an `OwnedFd` on Unix) closes whatever we
 //!   give it once the request is sent. Handing over `frame.fd` directly
 //!   would close the exporter's fd out from under it -- the session would
-//!   then die after exactly one frame per `buffer_id`. [`dup_fd`] gives
+//!   then die after exactly one frame per `buffer_id`. `dup_fd` gives
 //!   the request its own fd to own and close.
 //!
 //! - **A likely colour-channel caveat, left unresolved.** DRI3's

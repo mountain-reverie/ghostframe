@@ -89,7 +89,7 @@ pub enum BatchStep<P> {
     /// A CDF 5/3 reconstruction (milliseconds) is about to run. The consumer
     /// can send what it has finished first.
     BeforeReconstruct,
-    /// [`TICK_EVERY`] passes were accumulated without any output, which
+    /// `TICK_EVERY` passes were accumulated without any output, which
     /// takes a while on a deep batch. Lets a consumer that holds output back
     /// notice it has waited long enough.
     Tick,
@@ -111,7 +111,7 @@ impl TileDecoder {
     /// (`Decoded::Event(Event::TilePayload)`), in order with everything else,
     /// instead of reconstructing them. A pass that arrives as
     /// `TileData::Cdf53Wire` is RLE-expanded here first, so the consumer only
-    /// ever sees expanded planes. See [`TileDecoder::cdf53_passthrough`].
+    /// ever sees expanded planes. See `TileDecoder::cdf53_passthrough`.
     pub fn with_cdf53_passthrough(mut self, on: bool) -> Self {
         self.cdf53_passthrough = on;
         self
@@ -221,7 +221,7 @@ impl TileDecoder {
     /// event, is kept. After the last event nothing is pending.
     ///
     /// `emit` also hears [`BatchStep::BeforeReconstruct`] ahead of each
-    /// reconstruction and [`BatchStep::Tick`] every [`TICK_EVERY`] passes
+    /// reconstruction and [`BatchStep::Tick`] every `TICK_EVERY` passes
     /// accumulated, for a consumer that holds output back and must not let it
     /// age behind slow work. They are not results and change nothing.
     /// Pending tiles are never flushed because of either: that would undo the

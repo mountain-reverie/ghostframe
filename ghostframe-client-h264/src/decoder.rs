@@ -454,7 +454,7 @@ impl H264Decoder {
     /// this packet" as success and silently dropping the access unit. For
     /// H.264 a dropped access unit means corruption until the next IDR,
     /// with nothing to tell the caller it happened. See
-    /// [`Self::submit_with_retry`] for the shared mechanics.
+    /// `Self::submit_with_retry` for the shared mechanics.
     pub fn decode(&mut self, au: &[u8]) -> Result<Vec<HwFrame>, H264Error> {
         self.submit_with_retry(Some(au), ffi::AV_NOPTS_VALUE)
     }
@@ -486,7 +486,7 @@ impl H264Decoder {
     /// `avcodec_flush_buffers` means the opposite thing (discard state and
     /// continue), and `reset` below is the wrapper for that.
     ///
-    /// Shares [`Self::submit_with_retry`] with [`Self::decode`], so an
+    /// Shares `Self::submit_with_retry` with [`Self::decode`], so an
     /// `EAGAIN` here -- the decoder's internal buffer still full when the
     /// EOF signal is sent -- is drained and retried exactly like a normal
     /// access unit, rather than reported as a hard failure.

@@ -28,7 +28,7 @@ pub struct FrameSubmission {
     /// to it when the frame is dropped, wherever that happens.
     pub pixels: FrameBuf,
     /// Whether `pixels` is a frame or empty because nothing changed;
-    /// see [`Content`].
+    /// see [`crate::frame_damage::Content`].
     pub content: crate::frame_damage::Content,
     /// DMA-BUF file descriptor for zero-copy GPU access.
     /// When present, the GPU pipeline uses this directly instead of `pixels`.

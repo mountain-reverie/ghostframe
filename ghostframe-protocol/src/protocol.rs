@@ -265,7 +265,7 @@ pub struct TileFragmentInputs {
 
 /// Fragments a tile payload into MTU-sized datagrams.
 ///
-/// Each datagram = [DatagramHeader (12 B)][TileHeader (8 B)][payload_fragment].
+/// Each datagram = [DatagramHeader (12 B)][TileHeader (8 B)]\[payload_fragment\].
 /// Empty payload (e.g. Skip codec) → single datagram with no payload bytes.
 ///
 /// # Errors
@@ -598,7 +598,7 @@ impl FrameHeader {
 
 /// Fragments a full-frame H.264 payload into MTU-sized datagrams.
 ///
-/// Each datagram = [FrameHeader (22 B)][payload_fragment]. Every fragment
+/// Each datagram = [FrameHeader (22 B)]\[payload_fragment\]. Every fragment
 /// carries `wire_seq = NO_ACK`. A keyframe is described as an IDR; a delta
 /// frame as a P frame with an unknown reference. Use [`fragment_frame_ref`]
 /// to state the reference.

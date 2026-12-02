@@ -65,7 +65,7 @@ pub(crate) const CALIBRATION_CHUNK_TILES: u32 = 16;
 /// Per-kind first-pass bytes per tile, calibrated from what tile mode sends.
 ///
 /// Emission batches accumulate into a pending chunk per kind. When a chunk
-/// holds [`CALIBRATION_CHUNK_TILES`] pass-0 tiles, its bytes divided by its
+/// holds `CALIBRATION_CHUNK_TILES` pass-0 tiles, its bytes divided by its
 /// tiles is one EWMA sample of `per_tile`. A run of batches with bytes but no
 /// new tile therefore only grows the pending chunk; it never shrinks the
 /// price. Every kind starts at its prior.
@@ -119,7 +119,7 @@ impl FirstPassModel {
 /// Length of the demand window, µs.
 pub(crate) const DEMAND_WINDOW_US: u64 = 1_000_000;
 
-/// First-pass bytes of each frame over the last [`DEMAND_WINDOW_US`].
+/// First-pass bytes of each frame over the last `DEMAND_WINDOW_US`.
 /// At most one entry per frame, so it stays small (about 60 at 60 fps).
 #[derive(Debug, Clone, Default)]
 pub struct DemandWindow {

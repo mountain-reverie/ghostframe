@@ -17,7 +17,7 @@
 //! - **Explicit modifier** (`explicit_modifiers == true`): the image is
 //!   created with `vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT`, chained with
 //!   `VkImageDrmFormatModifierListCreateInfoEXT` narrowed to exactly the
-//!   modifier [`ExportedImage::choose_modifier`] picked (a driver given
+//!   modifier [`crate::dmabuf::choose_modifier`] picked (a driver given
 //!   several candidates is free to choose among them; narrowing to one
 //!   removes that ambiguity). Plane layouts on this path use
 //!   `vk::ImageAspectFlags::MEMORY_PLANE_0_EXT`, *not* `COLOR` --

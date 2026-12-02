@@ -31,7 +31,7 @@ pub fn default_device() -> String {
 
 /// True when this machine can decode H.264 in hardware.
 ///
-/// Decodes a 64x64 keyframe (embedded, see [`PROBE_CLIP`]) through VA-API and
+/// Decodes a 64x64 keyframe (embedded, see `PROBE_CLIP`) through VA-API and
 /// returns whether a hardware frame came out. This is the only check that
 /// actually proves the driver can do it: `avcodec_find_decoder` and
 /// `avcodec_get_hw_config` alone only prove libavcodec was *built* with a

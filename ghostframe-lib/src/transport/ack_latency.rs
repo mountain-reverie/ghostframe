@@ -17,7 +17,7 @@
 //!
 //! # Design
 //!
-//! A ring buffer of the most recent [`WINDOW`] samples (256 microsecond
+//! A ring buffer of the most recent `WINDOW` samples (256 microsecond
 //! latencies, 2 KiB total), overwritten oldest-first. `record` is a plain
 //! array write plus an index bump — no heap allocation, no locking beyond
 //! whatever the caller already holds (`IoBridge` owns one per session and
@@ -31,7 +31,7 @@
 //! few seconds of ACKs at typical tile-pass emission rates, long enough to
 //! smooth over ordinary jitter, short enough to move if the path actually
 //! changes. Percentile extraction sorts a stack-allocated copy of the
-//! window (fixed [`WINDOW`]-sized array, never the heap) — cheap enough to
+//! window (fixed `WINDOW`-sized array, never the heap) — cheap enough to
 //! call once per drain (a few dozen times a second at most) even though the
 //! sort itself isn't allocation-free.
 //!
@@ -73,7 +73,7 @@ pub(crate) const MIN_SAMPLES: usize = 32;
 /// `AGENTS.md`).
 pub(crate) const WINDOW: usize = 256;
 
-/// Ring buffer of the most recent [`WINDOW`] ACK-latency samples
+/// Ring buffer of the most recent `WINDOW` ACK-latency samples
 /// (microseconds), with a percentile query. See the module doc for the
 /// design rationale.
 #[derive(Debug, Clone)]
@@ -123,7 +123,7 @@ impl AckLatencyTracker {
     /// (the 95th-smallest-of-100 convention): `rank = ceil(0.95 * n)`,
     /// 1-indexed, clamped into range.
     ///
-    /// `None` until [`MIN_SAMPLES`] have been recorded.
+    /// `None` until `MIN_SAMPLES` have been recorded.
     ///
     /// `None` rather than a sentinel `Duration`: "no measurement yet" and
     /// "the path is instant" are opposite facts, and encoding both as
@@ -140,7 +140,7 @@ impl AckLatencyTracker {
 
     /// The `pct`th percentile (1..=100) of the window by the same
     /// nearest-rank rule as [`Self::p95`], and `None` under the same
-    /// [`MIN_SAMPLES`] condition. For the `h264 stats` and `h264 refs` lines.
+    /// `MIN_SAMPLES` condition. For the `h264 stats` and `h264 refs` lines.
     pub fn percentile(&self, pct: u64) -> Option<Duration> {
         self.percentiles([pct])[0]
     }

@@ -1006,7 +1006,7 @@ impl GpuFrameProcessor {
         unsafe { self.process_frame_inner(fd, width, height, stride) }
     }
 
-    /// CPU-pixels variant of [`process_frame`]: same SAD + NV12 + classifier
+    /// CPU-pixels variant of [`Self::process_frame`]: same SAD + NV12 + classifier
     /// pipeline, but the current frame's BGRA pixels are uploaded from host
     /// memory instead of imported via DMA-BUF.
     ///

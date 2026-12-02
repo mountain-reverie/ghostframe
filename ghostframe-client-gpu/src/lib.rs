@@ -189,7 +189,7 @@ pub enum GpuError {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 
-    /// [`import::check_pitch`]'s guard fired: the driver's linear image did
+    /// `import::check_pitch`'s guard fired: the driver's linear image did
     /// not agree with the dmabuf descriptor's row pitch for one plane. The
     /// only error this module produces that a caller is meant to *handle*
     /// (fall back to the CPU copy path) rather than propagate, so it gets

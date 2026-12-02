@@ -21,7 +21,7 @@
 //!   * Left third       — every tile is a single colour (unique_colors=1)
 //!     → classifier picks `CodecState::Solid`.
 //!   * Middle third     — every tile draws from a 4-colour sub-palette
-//!     (unique_colors ∈ [2,16])
+//!     (unique_colors ∈ \[2,16\])
 //!     → classifier picks `CodecState::PalRle`.
 //!   * Right third      — high-entropy gradient (unique_colors > 16)
 //!     → classifier picks `CodecState::Cdf53`.

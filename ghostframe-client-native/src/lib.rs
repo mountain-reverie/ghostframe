@@ -13,7 +13,7 @@
 //!   report.
 //! - [`input`]: thin wrappers over `ghostframe_client_core::input` for
 //!   encoding input events onto the wire.
-//! - [`net_thread`] / [`decode_thread`] / [`render_thread`]: the three
+//! - `net_thread` / `decode_thread` / `render_thread`: the three
 //!   library threads, in pipeline order. See their module docs for why the
 //!   split is deliberate, not incidental.
 
@@ -174,7 +174,7 @@ const DEBUG_MAP_FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 
 /// An embeddable ghostframe session: tailnet transport, QUIC/WebTransport,
 /// GPU decode and export, driven by two background threads (see
-/// [`net_thread`] and [`render_thread`]).
+/// `net_thread` and `render_thread`).
 ///
 /// Nothing here opens a GPU device or a tailnet session until
 /// [`Client::connect`] -- [`Client::new`] only allocates the eventfd-backed
