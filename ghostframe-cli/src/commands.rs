@@ -68,8 +68,8 @@ fn state_dir_from(get: impl Fn(&str) -> Option<String>) -> Result<PathBuf, Comma
 /// and point it at the default control plane.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LoginSettings {
-    /// `--login-server`; `None` is tsnet's default (`TS_CONTROL_URL`, else the
-    /// public control plane).
+    /// What `login` registered with: `--login-server`, else `TS_CONTROL_URL`;
+    /// `None` is tsnet's default (the public control plane).
     pub control_url: Option<String>,
     /// The node name `login` registered.
     pub hostname: Option<String>,
@@ -227,6 +227,41 @@ fn print_ips(bridge: &GhostbridgeHandle) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// The control server `login` registers with and saves: `--login-server`,
+/// else `TS_CONTROL_URL`, else none (tsnet's public default). An empty value
+/// is none. Folding the environment in here is what makes the saved file the
+/// single source of truth: a `login` run with only `TS_CONTROL_URL` set used
+/// to save no URL, and a later `connect` (or `logout`) without the variable
+/// went to the public control plane.
+fn login_control_url(flag: Option<String>, env: Option<String>) -> Option<String> {
+    flag.filter(|u| !u.is_empty())
+        .or_else(|| env.filter(|u| !u.is_empty()))
+}
+
+/// What `login` saves and what it starts tsnet with. One URL for both: the
+/// node registers with the server the file names.
+fn login_plan(
+    dir: &std::path::Path,
+    authkey: Option<&str>,
+    control_url: Option<String>,
+    hostname: String,
+) -> (LoginSettings, GhostbridgeConfig) {
+    let settings = LoginSettings {
+        control_url: control_url.clone(),
+        hostname: Some(hostname.clone()),
+    };
+    let config = GhostbridgeConfig {
+        hostname,
+        authkey: authkey.unwrap_or_default().to_owned(),
+        state_dir: dir.to_string_lossy().into_owned(),
+        control_url: control_url.unwrap_or_default(),
+        quiet: false,
+        non_interactive: false,
+        redact_auth_urls: false,
+    };
+    (settings, config)
+}
+
 pub fn login(
     authkey: Option<String>,
     login_server: Option<String>,
@@ -236,19 +271,8 @@ pub fn login(
     let _lock = open_state_dir(&dir, true)?;
 
     let hostname = hostname.unwrap_or_else(default_hostname);
-    let settings = LoginSettings {
-        control_url: login_server.clone().filter(|u| !u.is_empty()),
-        hostname: Some(hostname.clone()),
-    };
-    let config = GhostbridgeConfig {
-        hostname,
-        authkey: authkey.clone().unwrap_or_default(),
-        state_dir: dir.to_string_lossy().into_owned(),
-        control_url: login_server.unwrap_or_default(),
-        quiet: false,
-        non_interactive: false,
-        redact_auth_urls: false,
-    };
+    let control_url = login_control_url(login_server, std::env::var("TS_CONTROL_URL").ok());
+    let (settings, config) = login_plan(&dir, authkey.as_deref(), control_url, hostname);
 
     let bridge = GhostbridgeHandle::connect(&config)?;
 
@@ -519,7 +543,8 @@ pub fn connect_config(dir: PathBuf, settings: LoginSettings, inputs: ConnectInpu
         debug_map_frames: false,
         display: inputs.display,
         // `None` is tsnet's to resolve (`TS_CONTROL_URL`, else the public
-        // control plane); a `login --login-server` is saved and wins.
+        // control plane); what `login` saved (`--login-server`, else
+        // `TS_CONTROL_URL` at that time) is the single source and wins.
         control_url: settings.control_url,
         gpu: inputs.gpu,
     }
@@ -1099,6 +1124,55 @@ mod tests {
             display: None,
             gpu: GpuOptions::default(),
         }
+    }
+
+    #[test]
+    fn login_saves_the_flag_else_the_environment_else_nothing() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            super::login_control_url(some("http://flag:1"), some("http://env:2")),
+            some("http://flag:1"),
+            "the flag wins"
+        );
+        assert_eq!(
+            super::login_control_url(None, some("http://env:2")),
+            some("http://env:2"),
+            "TS_CONTROL_URL alone is saved too"
+        );
+        assert_eq!(
+            super::login_control_url(some(""), some("http://env:2")),
+            some("http://env:2")
+        );
+        assert_eq!(super::login_control_url(None, some("")), None);
+        assert_eq!(super::login_control_url(None, None), None);
+    }
+
+    /// What `login` saves is what it joins with, and what `connect` and
+    /// `logout` then read back: one URL, from the file.
+    #[test]
+    fn login_saves_the_url_it_joins_with() {
+        let dir = scratch("plan");
+        let (settings, config) = super::login_plan(
+            &dir,
+            Some("tskey-x"),
+            super::login_control_url(None, Some("http://hs:8080".into())),
+            "foo".into(),
+        );
+        assert_eq!(settings.control_url.as_deref(), Some("http://hs:8080"));
+        assert_eq!(config.control_url, "http://hs:8080");
+        assert_eq!(config.authkey, "tskey-x");
+        settings.write(&dir).unwrap();
+        let cfg = super::saved_connect_config(dir.clone(), inputs()).unwrap();
+        assert_eq!(cfg.control_url.as_deref(), Some("http://hs:8080"));
+        assert_eq!(
+            super::logout_config(&dir).unwrap().control_url,
+            "http://hs:8080"
+        );
+        let (settings, config) = super::login_plan(&dir, None, None, "foo".into());
+        assert_eq!(
+            (settings.control_url, config.control_url.as_str()),
+            (None, "")
+        );
     }
 
     #[test]
