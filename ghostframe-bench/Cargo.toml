@@ -38,8 +38,10 @@ bytes = { workspace = true }
 # side_channel.rs only.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Versions copied verbatim from ghostframe-lib/Cargo.toml.
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = "0.8"
+# The runner binary must match this version exactly: `cargo install
+# iai-callgrind-runner --version <the library's, from Cargo.lock>` (benches/README.md). The crate has been
+# renamed gungraun upstream; moving to it is a separate change.
 iai-callgrind = "0.14"
 dssim-core = "3"
 rgb = "0.8"

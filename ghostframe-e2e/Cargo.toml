@@ -49,19 +49,22 @@ chromiumoxide = "0.9"
 serde = "1"
 serde_json = "1"
 anyhow = "1"
-axum = "0.7"
+axum = "0.8"
 tower-http = { version = "0.6", features = ["fs"] }
 futures = "0.3"
 image-compare = "0.4"
 image = { version = "0.25", features = ["png"] }
 rcgen = { workspace = true, features = ["pem"] }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+# Plain HTTP to loopback only (geckodriver's /status, the static server in the
+# tests), so no TLS feature: reqwest 0.13's `rustls` makes every client load the
+# host's CA store, and fails to build one on a machine without it.
+reqwest = { version = "0.13", features = ["json"], default-features = false }
 sha2 = { workspace = true }
 base64 = "0.22"
 async-trait = "0.1"
 fantoccini = { version = "0.21", default-features = false, features = ["rustls-tls"] }
 tempfile = "3"
-which = "6"
+which = "8"
 time = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
