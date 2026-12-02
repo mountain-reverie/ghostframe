@@ -589,7 +589,8 @@ burst; a high share means the link is worse than the cap can fix). The ledger lo
 (`fec_tx/queue_loss.rs`) adds `adapt_queue_losses` (source-bundle verdicts
 sent into a queue at its deepest: the stream's own overflow),
 `adapt_local_discards` (datagrams quinn threw away itself after an MTU
-black hole; the 2 Mbit/s start-up burst triggers one), `adapt_black_holes`
+black hole; quinn-proto before 0.11.19 had one on the 2 Mbit/s start-up burst,
+0.11.19 no longer does, so a clean start-up reads 0 here), `adapt_black_holes`
 (those events) and `adapt_losses_excused` (losses a LOSS_REPORT did not charge
 to the path; they stay in the estimator's `total`). On a clean 2 Mbit/s start-up
 `queue_losses + local_losses` equals the report's `lost_pre_fec` and the state

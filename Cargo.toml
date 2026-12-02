@@ -89,7 +89,7 @@ broken_intra_doc_links = "warn"
 # leptos (a pre-release) and wasm-bindgen-test (must match the wasm-bindgen
 # CLI). A new `=` needs its reason written down here.
 [workspace.dependencies]
-# quinn-proto 0.11.14 — latest 0.11.x as of 2026-04-15
+# quinn-proto 0.11.19 — the lowest release with every RUSTSEC fix (2026-0185, -0338 to -0342, -0523, -0524)
 # No provider feature here: each consumer picks its own, so the wasm build of
 # ghostframe-client-net never links a C crypto library (aws-lc-sys has no wasm
 # support). Server (ghostframe-lib) and native client (client-net, non-wasm)
@@ -98,16 +98,16 @@ broken_intra_doc_links = "warn"
 # Pinned `=`: client-net mirrors quinn-proto's own wasm-vs-native `Instant`
 # type (and pins web-time to the version quinn-proto resolves), and the
 # hybrid ML-KEM key-exchange behaviour is version-sensitive.
-quinn-proto = { version = "=0.11.14", default-features = false }
+quinn-proto = { version = "=0.11.19", default-features = false }
 
-# rustls 0.23.38 — providers are always passed explicitly via
+# rustls 0.23.46 — the lowest release with the RUSTSEC fixes (2026-0285, -0346, -0348, -0349); providers are always passed explicitly via
 # `builder_with_provider`, never `install_default`.
 #
 # Pinned `=` (owner decision D8): the ML-KEM hybrid group name
 # (X25519MLKEM768) and its provider wiring are version-sensitive, so a rustls
 # bump is a deliberate PR that re-runs the handshake tests, not a lockfile
 # refresh.
-rustls = { version = "=0.23.38", default-features = false, features = ["std", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
 
 # rcgen 0.14 — NOTE: field renamed key_pair -> signing_key in 0.14.x
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "aws_lc_rs"] }

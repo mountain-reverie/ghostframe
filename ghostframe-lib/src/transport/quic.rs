@@ -84,7 +84,8 @@ pub struct QuicServer {
     /// Active connections keyed by their handle.
     pub connections: HashMap<ConnectionHandle, Connection>,
     /// The datagram send buffer size this endpoint was configured with, so a
-    /// reading of `send_buffer_space()` can be turned into queued bytes.
+    /// reading of `send_buffer_space()` can be turned into the queue's contents
+    /// (`departure::fifo_bytes`).
     datagram_send_buffer: usize,
     /// The TLS adapter the endpoint's `ServerConfig` was built from, kept so
     /// `use_model_controller` can build a second `ServerConfig` over it.

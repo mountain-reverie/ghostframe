@@ -28,6 +28,7 @@
 
 use super::*;
 use crate::transport::admission::{depth_target, pull_in_priority, AdmitClass};
+use crate::transport::departure::fifo_bytes;
 use crate::transport::instruments::BudgetTerm;
 
 // ---------------------------------------------------------------------------
@@ -171,8 +172,10 @@ pub(super) struct PumpOutcome {
 }
 
 impl IoBridge {
-    /// Bytes quinn's datagram queue holds for the live session, or `None`
-    /// with no live session. One subtraction (quinn `datagrams.rs`).
+    /// Payload bytes quinn's datagram queue holds for the live session, or
+    /// `None` with no live session: quinn's own reading ([`fifo_bytes`])
+    /// less its per-datagram overhead for the datagrams the departure
+    /// tracker mirrors (quinn `datagrams.rs`).
     pub(super) fn live_fifo_depth(&mut self) -> Option<usize> {
         #[cfg(test)]
         if let Some(d) = self.forced_fifo_depth_for_test {
@@ -181,7 +184,22 @@ impl IoBridge {
         let capacity = self.server.datagram_send_buffer();
         let handle = self.live_send_handle()?;
         let conn = self.server.connections.get_mut(&handle)?;
-        Some(capacity.saturating_sub(conn.datagrams().send_buffer_space()))
+        let held = fifo_bytes(capacity, conn.datagrams().send_buffer_space()) as u64;
+        Some(self.fifo_payload(handle, held) as usize)
+    }
+
+    /// The payload bytes in a FIFO of `held` memory ([`fifo_bytes`]) on
+    /// `handle`'s connection: quinn's overhead for each datagram the departure
+    /// tracker mirrors is taken off. A tracker that describes another
+    /// connection says nothing about this one. A datagram quinn holds that the
+    /// tracker does not (the eviction notice sent just before a session is
+    /// forgotten) reads as its overhead too many, never too few.
+    pub(super) fn fifo_payload(&self, handle: ConnectionHandle, held: u64) -> u64 {
+        if self.departures_handle == Some(handle) {
+            self.departures.queued_payload(held)
+        } else {
+            held
+        }
     }
 
     /// The WebTransport framing the live session adds to every datagram.

@@ -123,8 +123,9 @@ pub struct WebTransportServer {
     /// Which `Origin` a CONNECT may carry. See [`OriginPolicy`].
     origin_policy: Arc<OriginPolicy>,
     /// Bytes quinn's datagram queue has accepted through `send_datagram`,
-    /// framing included. Measurement only: with `outgoing_total` it gives the
-    /// cumulative bytes that have left the queue.
+    /// framing included. Measurement only: with the queue's contents
+    /// (`departure::fifo_bytes`) it gives the cumulative bytes that have left
+    /// the queue (`DepartureTracker`).
     datagram_bytes_enqueued: u64,
     /// Bidi streams whose WebTransport stream header has already been stripped.
     ///

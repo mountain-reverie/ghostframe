@@ -2503,14 +2503,24 @@ async fn the_queue_read_counters_are_kept_in_every_mode() {
 
 /// The ledger loss gate is wired to the bridge (`fec_tx::queue_loss`): on a
 /// 2 Mbit/s link with the 150 ms buffer the session's first frame overflows
-/// the buffer and quinn's MTU black-hole detector then discards queued
-/// datagrams itself. Every one of those losses must be excused (or sit in a
+/// the buffer. Every one of those losses must be excused (or sit in a
 /// report the standing-queue gate skipped) and the controller must stay clean.
 ///
-/// What it catches (each removal run on its own, see FINDINGS section 15):
-/// the queue-loss credit (`excuse`, the verdict or ack hooks) and the local
-/// discard path (`check_black_hole`) both move `lost_pre_fec` out of
-/// `excused + skipped`, or `black_holes` to 0.
+/// What it catches (see FINDINGS section 15): the queue-loss credit
+/// (`excuse`, the verdict or ack hooks) moving `lost_pre_fec` out of
+/// `excused + skipped`.
+///
+/// Before quinn-proto 0.11.19 the overflow also made quinn's MTU black-hole
+/// detector fire and discard queued datagrams itself, and this test asserted
+/// that (`black_holes > 0`) to cover the local discard path
+/// (`check_black_hole`). 0.11.19 no longer counts that burst as a black hole
+/// (a delivery of the same size now clears it), so the scene cannot reach that
+/// path any more: `black_holes` reads 0 and is not asserted. The tracker's
+/// arithmetic for a discard is covered against a real quinn in
+/// `departure::tests::the_tracker_discards_what_quinn_discards`, and
+/// `check_black_hole` end to end by the MTU-fall scene of browserless_h264
+/// (`refs_an_mtu_that_falls_after_discovery_recovers_from_the_anchor`), which
+/// asserts the detector fired.
 #[tokio::test(start_paused = true)]
 async fn the_start_up_overflow_is_excused_and_adaptive_stays_clean() {
     for seed in SEEDS {
@@ -2534,8 +2544,7 @@ async fn the_start_up_overflow_is_excused_and_adaptive_stays_clean() {
             a.engaged,
             repairs(&r)
         );
-        // Premises: the overflow happened, the reports carried it, and
-        // quinn's black-hole detector discarded datagrams.
+        // Premises: the overflow happened and the reports carried it.
         assert!(
             r.s2c_datagrams_dropped > 0,
             "premise: the buffer overflowed"
@@ -2543,10 +2552,6 @@ async fn the_start_up_overflow_is_excused_and_adaptive_stays_clean() {
         assert!(
             t.report_lost_pre_fec_total > 0,
             "premise: a report carried it"
-        );
-        assert!(
-            a.black_holes > 0 && a.local_discards > 0,
-            "premise: a black hole"
         );
         assert!(a.queue_losses > 0, "premise: queue losses were classified");
         // Every reported loss is excused or in a skipped report.
@@ -2955,7 +2960,11 @@ async fn assert_outage_stays_out(
 #[tokio::test(start_paused = true)]
 async fn a_three_second_outage_of_an_application_limited_stream_does_not_engage_fec() {
     let s = assert_outage_stays_out(100, 10, 0.045, 3_000, 13).await;
-    assert!(s.run_limit <= 12, "the limit kept the stream's rate: {s:?}");
+    // The stream sends 4.5 Mbit/s: its limit is 12 to 14 (12 on quinn-proto
+    // 0.11.14, 14 on 0.11.19, whose pacing and ACK bundling move the burst
+    // after the outage by a datagram or two), against 64 for the widest block
+    // that the 100 Mbit/s estimate allows. The bound separates those two.
+    assert!(s.run_limit <= 16, "the limit kept the stream's rate: {s:?}");
 }
 
 /// Report only: the outage at a grid of rates and round trips, the arm and the
