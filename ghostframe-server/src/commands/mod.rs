@@ -4,3 +4,4 @@
 pub(crate) mod capture;
 pub(crate) mod install;
 pub(crate) mod login;
+pub(crate) mod stop;

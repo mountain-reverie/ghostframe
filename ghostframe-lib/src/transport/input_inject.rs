@@ -19,6 +19,15 @@ pub trait InputInjector: Send + Sync {
     fn pointer_button(&self, x: i16, y: i16, button: u8, down: bool);
     fn wheel(&self, dx: i16, dy: i16);
     fn key(&self, keysym: u32, down: bool);
+
+    /// Release every key and button this injector pressed and has not yet
+    /// released, and return once the windowing system has processed that (or
+    /// a bounded wait has passed). The daemon calls it when it is asked to
+    /// stop (SIGTERM, SIGINT): a process that is killed runs no destructors,
+    /// and XTest presses are not undone when the connection closes. May
+    /// block; never called from the event loop. A backend with no such state
+    /// keeps this default.
+    fn release_held(&self) {}
 }
 
 /// Largest wheel magnitude, in notches, that one INPUT message may ask a

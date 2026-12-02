@@ -19,7 +19,7 @@ ghostframe-lib = { path = "../ghostframe-lib" }
 # `state_dir` (ensure_private_dir, StateLock): permissive code the CLI shares. The
 # server is a server crate, so it turns the SPA embed on like ghostframe-lib does.
 ghostframe-tsnet = { path = "../ghostframe-tsnet", features = ["web-embed"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 libc = { workspace = true }

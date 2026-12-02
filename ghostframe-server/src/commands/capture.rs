@@ -26,8 +26,9 @@ fn backend_connect_exit_code(e: &std::io::Error) -> i32 {
 }
 
 /// Why the capture loop stopped. The only member is the server dying: nothing
-/// else ends the loop, because the daemon is stopped by SIGTERM and this
-/// process does not handle it.
+/// else ends the loop: the daemon is stopped by SIGTERM, which `commands::stop`
+/// turns into the process's death after it releases held input, not into a
+/// loop end.
 enum LoopEnd {
     /// The `IoBridge` event loop is gone; the `&str` names the await that saw
     /// it.
@@ -196,6 +197,21 @@ pub(crate) async fn run(
             return Err(e);
         }
     };
+
+    // Stopping by SIGTERM/SIGINT must not leave a key or button the remote
+    // client held down on this X server (see `commands::stop`).
+    match super::stop::StopSignals::install() {
+        Ok(mut signals) => {
+            tokio::spawn(super::stop::release_then(
+                async move { signals.recv().await },
+                backend.input_injector(),
+                super::stop::die_by,
+            ));
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "could not catch SIGTERM/SIGINT; input held at a stop stays held");
+        }
+    }
 
     // The join completed (an auth-key join, or already-authorised state).
     // Without the marker a later start would not count this state as joined.
