@@ -27,7 +27,14 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: github-actions
-    directory: /
+    # `/` covers the workflows; the composite actions live in subfolders of
+    # .github/workflows and are only scanned when named here.
+    directories:
+      - /
+      - /.github/workflows/_build-web-client
+      - /.github/workflows/_setup-go
+      - /.github/workflows/_setup-rust
+      - /.github/workflows/_setup-system-deps
     schedule:
       interval: weekly
       day: monday
