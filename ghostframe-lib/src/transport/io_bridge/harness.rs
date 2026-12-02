@@ -566,6 +566,7 @@ mod stepping_tests {
         let err = bridge
             .step_until_idle()
             .expect_err("a Pending inside a handler must not be swallowed");
+        assert!(matches!(err, BridgeError::PendingInHandler), "{err}");
         assert!(
             err.to_string().contains("Pending inside a handler"),
             "{err}"

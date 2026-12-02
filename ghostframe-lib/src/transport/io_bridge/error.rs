@@ -16,7 +16,12 @@ use crate::transport::ghostbridge::{GhostbridgeError, WebServerError, WhoIsError
 use crate::transport::quic::QuicSetupError;
 
 /// Why the bridge failed to start, or ended its event loop with an error.
+///
+/// `#[non_exhaustive]`: two variants exist only under the test harness
+/// features, so an exhaustive `match` elsewhere would build in one feature set
+/// and not in another.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum BridgeError {
     /// The host has no usable Vulkan compute device. The server has no
     /// software path, so it refuses to start rather than drop every frame.
