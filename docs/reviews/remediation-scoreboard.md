@@ -332,7 +332,7 @@ plan, section 3.
 | NC-10 | Med | C | `fix/cli-state-dir` (D1 approved) | in-review: pr #384 |
 | EC-1 | High | B | `ec/test-feature-isolation` | pr #356 |
 | EC-2 | Med | B | `ec/crypto-single-provider` | pr #362 |
-| EC-3 | Med | B | `ec/cargo-deny` (D3) | pr #363 |
+| EC-3 | Med | B | `ec/cargo-deny` (D3) | pr #363; advisories (quinn-proto, rustls): pr #405 |
 | EC-4 | Med | C/D | `ec/lints-table`, `ec/lints-<crate>`, `ec/edition-2024-<crate>` | pr #375, #377, #380, #382, #385, #388 (steps 1-6 of 6; edition-2024 track not started) |
 | EC-5 | Med | A/B | `ec/go-hermetic` | pr #336 |
 | EC-6 | Med | D | folded into `ld/c-api` (D2 decided 2026-11-25: keep, move to `ghostframe-server-capi`) | open |
