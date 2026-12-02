@@ -41,10 +41,6 @@ fn codec_from_u8(v: u8) -> Option<ghostframe_protocol::protocol::Codec> {
     ghostframe_protocol::protocol::Codec::from_u8(v).ok()
 }
 
-fn decode_error_code_from_u8(v: u8) -> Option<ghostframe_client_core::DecodeErrorCode> {
-    ghostframe_client_core::DecodeErrorCode::try_from(v).ok()
-}
-
 thread_local! {
     static PERFORMANCE: Option<web_sys::Performance> =
         web_sys::window().and_then(|w| w.performance());
@@ -502,8 +498,10 @@ impl App {
             ) else {
                 continue;
             };
-            let (Some(codec), Some(code)) = (codec_from_u8(codec), decode_error_code_from_u8(code))
-            else {
+            let (Some(codec), Some(code)) = (
+                codec_from_u8(codec),
+                ghostframe_client_core::DecodeErrorCode::try_from(code).ok(),
+            ) else {
                 continue;
             };
             if let Some(bytes) = self.decode_errors.report(codec, x, y, code, now_us()) {

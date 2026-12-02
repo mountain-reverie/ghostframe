@@ -212,14 +212,6 @@ pub struct GpuDecodeError {
     pub code: DecodeErrorCode,
 }
 
-/// Map a shader error code to the wire enum. `None` for a code the shader
-/// does not define.
-fn decode_error_code(code: u32) -> Option<DecodeErrorCode> {
-    u8::try_from(code)
-        .ok()
-        .and_then(|c| DecodeErrorCode::try_from(c).ok())
-}
-
 /// The GPU CDF 5/3 decoder and the host state that schedules it.
 struct Cdf53Gpu {
     grid: Cdf53Grid,
@@ -1206,7 +1198,12 @@ impl TileRenderer {
     /// without limit between two drains.
     fn push_decode_errors(&mut self, found: impl IntoIterator<Item = (u8, u8, u32)>) {
         for (tile_x, tile_y, code) in found {
-            let Some(code) = decode_error_code(code) else {
+            // A shader error code is a `u32`; the wire enum is `TryFrom<u8>`
+            // (`ghostframe-protocol`). `None` for a code the shader does not define.
+            let Some(code) = u8::try_from(code)
+                .ok()
+                .and_then(|c| DecodeErrorCode::try_from(c).ok())
+            else {
                 tracing::warn!(code, tile_x, tile_y, "unknown GPU palrle error code");
                 continue;
             };
@@ -1676,6 +1673,27 @@ mod tests {
                 h: 96
             }]
         );
+    }
+
+    /// The shader reports a `u32`; the wire enum is a `u8`. A code that does not
+    /// fit must be dropped, not truncated: 261 is 5 (`IndexOob`) in its low byte.
+    /// Swept over every code the shader could write, against the enum's own list.
+    #[test]
+    fn a_shader_error_code_is_narrowed_checked_not_truncated() {
+        let (mut r, _d, _q) = renderer(64, 64);
+        let codes = 0..=u32::from(u8::MAX) + 45;
+        assert!(
+            codes.clone().any(|c| c > u32::from(u8::MAX)
+                && DecodeErrorCode::ALL.iter().any(|d| *d as u8 == c as u8)),
+            "the sweep must include a code that aliases a defined one in its low byte"
+        );
+        r.push_decode_errors(codes.map(|c| (c as u8, 0, c)));
+        let got: Vec<DecodeErrorCode> = r.take_decode_errors().iter().map(|e| e.code).collect();
+        assert!(
+            !got.is_empty(),
+            "no code was accepted: the probe saw nothing"
+        );
+        assert_eq!(got, DecodeErrorCode::ALL.to_vec());
     }
 
     #[test]

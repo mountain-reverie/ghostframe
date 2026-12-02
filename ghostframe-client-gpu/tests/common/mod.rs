@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Wire-accurate test fixtures for [`crate::renderer::Renderer`], built with
-//! the real protocol encoders.
+//! Wire-accurate test fixtures for `ghostframe_client_gpu::renderer::Renderer`,
+//! built with the real protocol encoders. Shared by the integration tests that
+//! name it (`mod common;`), so no test fixture ships in the library.
 //!
 //! Mirrors `ghostframe-client-core/tests/loopback.rs`'s `tile_bgra` /
 //! `encode_tile_datagrams` closely -- both exist to prove the same thing:
@@ -83,7 +84,7 @@ fn cdf53_bgra(tx: u8, ty: u8) -> Vec<u8> {
 /// fragmented with the real `fragment_tile`, mirroring
 /// `ghostframe-client-core/tests/loopback.rs`'s `encode_tile_datagrams`.
 /// Hand-assembled bytes would prove nothing about the wire format.
-pub fn mixed_codec_capture() -> Vec<Vec<u8>> {
+pub(crate) fn mixed_codec_capture() -> Vec<Vec<u8>> {
     let frame_seq = 1u32;
     let mut datagrams: Vec<Vec<u8>> = Vec::new();
 
