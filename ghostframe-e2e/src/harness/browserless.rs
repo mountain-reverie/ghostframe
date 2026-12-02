@@ -1159,6 +1159,7 @@ async fn run_inner(
     }
     let env_transport = ghostframe_lib::config::TransportConfig::from_env();
     bridge.set_openh264_lib_for_test(env_transport.openh264_lib.clone());
+    bridge.set_vaapi_device_for_test(env_transport.vaapi_device.clone());
     bridge.use_model_controller_for_test(opts.model.unwrap_or(env_transport.model));
     let fec_mode = match (opts.fec_blocks, opts.fec_off) {
         (Some(p), _) => ghostframe_lib::config::FecMode::Fixed(p),

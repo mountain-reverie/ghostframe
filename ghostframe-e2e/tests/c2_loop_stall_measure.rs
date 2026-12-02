@@ -146,6 +146,11 @@ async fn scenario(name: &str, w: u32, h: u32, dirty_frac: f64) {
     hex::decode_to_slice(&server.cert_info().sha256_hex, &mut hash).unwrap();
     let (ftx, frx) = tokio::sync::mpsc::channel::<FrameSubmission>(2);
     let mut bridge = IoBridge::new_with_frames_for_test(ours, server, frx);
+    // The device the guard above names reaches the encoder through the config
+    // now, not through a process-wide read of the environment.
+    bridge.set_vaapi_device_for_test(
+        ghostframe_lib::config::TransportConfig::from_env().vaapi_device,
+    );
     bridge.set_gpu_frame_processor_for_measurement(
         GpuFrameProcessor::new(((w / 32 + 1) * (h / 32 + 1)).max(4096)).expect("needs Vulkan GPU"),
     );

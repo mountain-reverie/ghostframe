@@ -417,6 +417,8 @@ pub(super) struct H264Tx {
     /// to load (`GHOSTFRAME_H264_BACKEND`, `GHOSTFRAME_H264_OPENH264_LIB`).
     pub(super) backend: crate::config::H264BackendChoice,
     pub(super) openh264_lib: Option<std::sync::Arc<std::path::Path>>,
+    /// The VA-API render node libva-direct opens (`GHOSTFRAME_VAAPI_DEVICE`).
+    pub(super) vaapi_device: Option<std::sync::Arc<str>>,
     /// Whether any encoder can code H.264 (see `H264Availability`). Not part
     /// of a session: [`H264Tx::reset_session`] leaves it alone.
     pub(super) availability: super::h264_refs::H264Availability,

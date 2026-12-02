@@ -1667,6 +1667,7 @@ impl IoBridge {
                 fps: h264_fps,
                 backend: h264_backend,
                 openh264_lib,
+                vaapi_device: lib_config.transport.vaapi_device.clone(),
                 ..H264Tx::default()
             },
             fec_mode: crate::config::FecMode::Adaptive,
@@ -3223,6 +3224,9 @@ mod feedback_codec_tests;
 #[cfg(test)]
 #[path = "io_bridge/config_threading_tests.rs"]
 mod config_threading_tests;
+#[cfg(test)]
+#[path = "io_bridge/vaapi_device_tests.rs"]
+mod vaapi_device_tests;
 
 #[cfg(test)]
 #[path = "io_bridge/coverage_pin_tests.rs"]

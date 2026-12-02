@@ -246,6 +246,11 @@ pub struct TransportConfig {
     /// absolute path. `None` (the default) tries the system sonames. openh264
     /// is neither shipped nor linked.
     pub openh264_lib: Option<std::path::PathBuf>,
+    /// The VA-API render node libva-direct opens, from
+    /// `GHOSTFRAME_VAAPI_DEVICE` (wrong default on multi-GPU hosts). `None`
+    /// when unset or blank: `/dev/dri/renderD128`. Threaded to the encoder in
+    /// `StreamConfig::device`; read once, when the config is built.
+    pub vaapi_device: Option<std::sync::Arc<str>>,
     /// The capture rate the H.264 encoder is fed at (frames per second), set
     /// by the server from its own configuration; 0 means unknown and is read
     /// as [`H264_DEFAULT_FPS`]. The encoder's per-frame budget is the rate
@@ -544,6 +549,7 @@ impl TransportConfig {
             model: ModelSettings::from_lookup(&get),
             h264_backend: H264BackendChoice::parse(get("GHOSTFRAME_H264_BACKEND").as_deref()),
             openh264_lib: openh264_lib_from_lookup(&get),
+            vaapi_device: vaapi_device_from_lookup(&get).map(std::sync::Arc::from),
             capture_fps: 0,
             emitter: EmitterConfig::from_lookup(&get),
         }
@@ -969,20 +975,9 @@ impl EmitterConfig {
     }
 }
 
-/// `GHOSTFRAME_VAAPI_DEVICE`: VA-API render node the H.264 encoders open,
-/// overriding the default `/dev/dri/renderD128` (wrong on multi-GPU hosts).
-/// `None` when unset or blank. Cached: a device that changed mid-process would
-/// make one session's contexts disagree with each other.
-///
-/// **Wired:** `encoder::h264::vaapi_direct::vaapi_device_path()` applies it
-/// where libva-direct opens its device.
-pub(crate) fn vaapi_device_override() -> Option<&'static str> {
-    static DEV: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    DEV.get_or_init(|| vaapi_device_from_lookup(|k| std::env::var(k).ok()))
-        .as_deref()
-}
-
-fn vaapi_device_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+/// `GHOSTFRAME_VAAPI_DEVICE`, `None` when unset or blank (see
+/// [`TransportConfig::vaapi_device`]).
+fn vaapi_device_from_lookup(get: &impl Fn(&str) -> Option<String>) -> Option<String> {
     get("GHOSTFRAME_VAAPI_DEVICE").filter(|s| !s.trim().is_empty())
 }
 
@@ -1314,13 +1309,13 @@ mod tests {
 
     #[test]
     fn vaapi_device_override_ignores_blank() {
-        assert_eq!(vaapi_device_from_lookup(lookup(&[])), None);
+        assert_eq!(vaapi_device_from_lookup(&lookup(&[])), None);
         assert_eq!(
-            vaapi_device_from_lookup(lookup(&[("GHOSTFRAME_VAAPI_DEVICE", "  ")])),
+            vaapi_device_from_lookup(&lookup(&[("GHOSTFRAME_VAAPI_DEVICE", "  ")])),
             None
         );
         assert_eq!(
-            vaapi_device_from_lookup(lookup(&[(
+            vaapi_device_from_lookup(&lookup(&[(
                 "GHOSTFRAME_VAAPI_DEVICE",
                 "/dev/dri/renderD129"
             )])),
@@ -1595,6 +1590,20 @@ mod tests {
         );
         assert_eq!(lib("libopenh264.so.8"), None, "relative: ignored");
         assert_eq!(lib(""), None);
+    }
+
+    #[test]
+    fn the_vaapi_device_is_a_field_two_configs_can_differ_in() {
+        let cfg = |v: &[(&str, &str)]| TransportConfig::from_lookup(lookup(v));
+        let dev = |v: &str| cfg(&[("GHOSTFRAME_VAAPI_DEVICE", v)]).vaapi_device;
+        assert_eq!(cfg(&[]).vaapi_device, None);
+        assert_eq!(TransportConfig::default().vaapi_device, None);
+        assert_eq!(dev("  "), None, "blank: the default node");
+        assert_eq!(
+            dev("/dev/dri/renderD129").as_deref(),
+            Some("/dev/dri/renderD129")
+        );
+        assert_ne!(dev("/dev/dri/renderD129"), dev("/dev/dri/renderD130"));
     }
 
     #[test]

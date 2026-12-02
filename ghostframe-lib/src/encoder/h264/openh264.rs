@@ -339,7 +339,7 @@ impl H264Backend for OpenH264Backend {
         );
         self.session = Some(Session {
             enc,
-            cfg: *cfg,
+            cfg: cfg.clone(),
             frame: FrameBs::new(lib.layout),
             i420: Vec::new(),
             rate_bps: cfg.rate.bps.max(1),

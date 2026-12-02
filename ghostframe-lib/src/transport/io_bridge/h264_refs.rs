@@ -457,6 +457,7 @@ impl IoBridge {
             feedback,
             backend: self.h264.backend,
             openh264_lib: self.h264.openh264_lib.clone(),
+            vaapi_device: self.h264.vaapi_device.clone(),
         }))
     }
 

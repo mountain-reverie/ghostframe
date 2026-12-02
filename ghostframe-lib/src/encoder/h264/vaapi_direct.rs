@@ -38,14 +38,14 @@ use super::syntax::{
 use super::tracker::PicKind;
 use super::va_sys::*;
 
-/// Default VA-API render device path. Use [`vaapi_device_path`] to open one:
-/// it honours the `GHOSTFRAME_VAAPI_DEVICE` override.
+/// Default VA-API render device path, used when the stream's
+/// `StreamConfig::device` (from `GHOSTFRAME_VAAPI_DEVICE`) is not set.
 pub const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 
-/// The render node to open: `GHOSTFRAME_VAAPI_DEVICE` if set, else
+/// The render node a stream opens: its configured device, else
 /// [`VAAPI_DEVICE`].
-pub fn vaapi_device_path() -> &'static str {
-    crate::config::vaapi_device_override().unwrap_or(VAAPI_DEVICE)
+fn device_path(cfg: &StreamConfig) -> &str {
+    cfg.device.as_deref().unwrap_or(VAAPI_DEVICE)
 }
 
 /// `pic_init_qp` for VBR, where the rate control moves it from there.
@@ -257,7 +257,7 @@ impl Session {
             fps: cfg.fps,
         };
         seq.validate().map_err(BackendError::Incapable)?;
-        let path = vaapi_device_path();
+        let path = device_path(cfg);
         let device = File::options()
             .read(true)
             .write(true)
@@ -294,7 +294,7 @@ impl Session {
             coded: VA_INVALID_ID,
             image: zeroed(),
             image_created: false,
-            cfg: *cfg,
+            cfg: cfg.clone(),
             seq,
             emitted: StreamParams {
                 deblocking_control_present: false,
@@ -327,7 +327,7 @@ impl Session {
 
     fn create_resources(&mut self) -> Result<(), BackendError> {
         let va = self.va;
-        let cfg = self.cfg;
+        let cfg = self.cfg.clone();
         let rc_value = match cfg.rc {
             RcMode::Vbr => VA_RC_VBR,
             RcMode::Cqp { .. } => VA_RC_CQP,
@@ -1024,7 +1024,7 @@ unsafe impl Send for Session {}
 /// What the probe's verdict depends on.
 #[derive(Clone, PartialEq)]
 struct ProbeKey {
-    device: &'static str,
+    device: String,
     params: StreamParams,
     rc: RcMode,
 }
@@ -1042,7 +1042,7 @@ pub(crate) fn clear_probe_cache() {
 /// [`probe`], once per process and configuration.
 fn probe_cached(cfg: &StreamConfig) -> Result<(), BackendError> {
     let key = ProbeKey {
-        device: vaapi_device_path(),
+        device: device_path(cfg).to_owned(),
         params: cfg.params,
         rc: cfg.rc,
     };
@@ -1084,7 +1084,7 @@ fn probe(cfg: &StreamConfig) -> Result<(), BackendError> {
     let mut s = Session::open(&StreamConfig {
         width: SIZE,
         height: SIZE,
-        ..*cfg
+        ..cfg.clone()
     })?;
     let mut mgr = RefManager::new(RefConfig {
         params: cfg.params,
@@ -1399,5 +1399,27 @@ mod tests {
         r.bps += 1000;
         let c = rate_commands(&r, 26, false, true, true, &mut last).unwrap();
         assert!(c.max_frame.is_none());
+    }
+
+    /// The stream's device is the node libva-direct opens: one that does not
+    /// exist is `Unavailable`, and the message names it. The open fails at the
+    /// file, before libva, so no GPU is touched.
+    #[test]
+    fn the_configured_device_is_the_one_opened() {
+        let cfg = StreamConfig {
+            device: Some("/nonexistent/gf-test-render-node".into()),
+            ..StreamConfig::new(1920, 1080, 30, 4_000_000)
+        };
+        assert_eq!(device_path(&cfg), "/nonexistent/gf-test-render-node");
+        match VaapiDirect::new().open(&cfg) {
+            Err(BackendError::Unavailable(why)) => assert!(
+                why.contains("/nonexistent/gf-test-render-node")
+                    // No libva on this machine: the open stops before the
+                    // device, and says so.
+                    || Va::get().is_err(),
+                "{why}"
+            ),
+            other => panic!("expected Unavailable, got {other:?}"),
+        }
     }
 }

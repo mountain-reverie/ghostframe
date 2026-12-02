@@ -8289,6 +8289,8 @@ fn h264_direct_worker_path_survives_a_loss_bit_exact() {
             // through to openh264 and failed later, as a header mismatch.
             backend: crate::config::H264BackendChoice::Vaapi,
             openh264_lib: None,
+            // `gf-gpu-run` hides VA-API through the environment.
+            vaapi_device: crate::config::TransportConfig::from_env().vaapi_device,
         });
         assert!(pipeline.send(ToWorker::Finish {
             seq: n,
