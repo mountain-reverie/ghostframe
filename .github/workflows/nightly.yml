@@ -24,7 +24,7 @@ jobs:
     outputs:
       conclusion: ${{ steps.run-tests.outcome }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - uses: ./.github/workflows/_setup-system-deps
         with:
@@ -32,11 +32,13 @@ jobs:
 
       - uses: ./.github/workflows/_setup-go
 
-      - uses: taiki-e/install-action@v2
+      - uses: ./.github/workflows/_setup-rust
+
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
         with:
           tool: nextest
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Build web client
         uses: ./.github/workflows/_build-web-client
@@ -69,7 +71,7 @@ jobs:
 
       - name: Upload nextest report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: nightly-nextest-report
           path: target/nextest/
@@ -83,8 +85,8 @@ jobs:
     name: deny-advisories
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
         with:
           command: check advisories
           arguments: --workspace
@@ -138,12 +140,12 @@ jobs:
           - repair_status_stream
           - stats_wire
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install the fuzz nightly
         run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --component rust-src
       - name: Cache cargo-fuzz
         id: cache-cargo-fuzz
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-0.13.2-${{ runner.os }}
@@ -153,7 +155,7 @@ jobs:
       # Restored over whatever the seeds below wrote: the seeds are cheap to
       # regenerate, the grown corpus is not.
       - name: Restore the corpus
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
@@ -166,7 +168,7 @@ jobs:
           -- -max_total_time=300 -rss_limit_mb=2048
       - name: Upload the crashing input
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: fuzz-artifacts-${{ matrix.target }}
           path: fuzz/artifacts/
@@ -183,10 +185,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install the Miri nightly
         run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --component miri,rust-src
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
         with:
           tool: nextest
       - name: Miri
@@ -205,7 +207,7 @@ jobs:
     if: failure()
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Open or comment on nightly-failure issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -240,7 +242,7 @@ jobs:
     if: failure() || needs.e2e-sweep.outputs.conclusion == 'failure'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Open or comment on nightly-failure issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -248,6 +250,8 @@ jobs:
         run: |
           set -euo pipefail
           title="Nightly e2e sweep failed"
+          # The label may not exist yet; gh issue create fails on an unknown one.
+          gh label create nightly-failure --description "A scheduled workflow failed" --color B60205 2>/dev/null || true
           # Find an existing open issue with the same title.
           existing="$(gh issue list \
             --label nightly-failure \

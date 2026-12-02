@@ -17,10 +17,8 @@ jobs:
     name: fmt
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/workflows/_setup-rust
       - run: cargo fmt --all -- --check
 
   # Supply chain (deny.toml). bans and sources block. Advisories warn on a pull
@@ -31,12 +29,12 @@ jobs:
     name: cargo-deny
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
         with:
           command: check bans sources
           arguments: --workspace
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
         continue-on-error: true
         with:
           command: check advisories
@@ -46,89 +44,44 @@ jobs:
     name: clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/workflows/_setup-system-deps
       - uses: ./.github/workflows/_setup-go
       - uses: ./.github/workflows/_build-web-client
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/workflows/_setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-fast
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      # ghostframe-render is shared with the browser. --workspace above builds it
-      # for the host only; this builds it for wasm32 and checks that nothing
-      # native-only (a thread, a blocking wait, a clock) crept into it. Clippy is
-      # `--lib` only on purpose: the unit tests call the native-only
-      # `block_on_device`, so a wasm32 test target does not compile.
-      - run: cargo check -p ghostframe-render --target wasm32-unknown-unknown
-      - run: cargo clippy -p ghostframe-render --target wasm32-unknown-unknown --lib -- -D warnings
-      - name: ghostframe-render stays portable
-        run: ci/check-render-portable.sh
-      # `cdf53-diag` is off in every other build, so nothing else compiles
-      # its cfg-gated code or tests; it rotted once already.
-      - run: cargo clippy -p ghostframe-lib --all-targets --features cdf53-diag -- -D warnings
-      # The GLES backend is mutually exclusive with the default `vulkan`
-      # feature, so --workspace above never compiles it. No runner has a Mali
-      # GPU, so its tests cannot run here -- which is exactly why the compile
-      # must be checked: a feature nobody builds is already broken. Hardware
-      # verification is `just test-client-gles` on a GLES 3.1 device.
-      #
-      # `decode-vaapi` is named explicitly, and that is not redundant. The decode
-      # backend is a separate feature axis from the GPU backend (see
-      # ghostframe-client-gpu's [features]) because cros-codecs' `v4l2` feature
-      # does not compile on x86-64 at all -- it gates a NEON path on the feature
-      # instead of the architecture. Cargo features are additive, so if `gles`
-      # pulled `v4l2` in there would be NO flag combination that checks the GLES
-      # code on this runner, and this guard would be dead. It was, briefly.
-      - run: cargo clippy -p ghostframe-client-gpu --no-default-features --features gles,decode-vaapi,test-support --all-targets -- -D warnings
-      # And the whole chain under `gles`, because cargo unions features across
-      # the graph: a crate further up depending on ghostframe-client-h264 with
-      # defaults left on re-enables `vaapi`, collides with `v4l2`, and the
-      # client-gpu-only check above stays green while the binary cannot link.
-      # Measured -- ghostframe-client-native had exactly that dependency.
-      - run: cargo check -p ghostframe-cli --no-default-features --features gles,decode-vaapi
-      # And the real ARM combination, which is now buildable here too.
-      - run: cargo check -p ghostframe-cli --no-default-features --features gles,decode-gstreamer
-      # The decode backend for the ARM client, compile-checked for real on this
-      # x86 runner. That is new: the previous cros-codecs backend could not be
-      # built off aarch64 at all (it gated a NEON path on a feature rather than
-      # on the architecture), so this check did not exist and the comment here
-      # explained why. GStreamer builds anywhere its headers are present, so the
-      # excuse is gone and the guard is back.
-      #
-      # Still compile-only -- no runner has a stateless V4L2 decoder. The
-      # hardware gate is `just test-client-gstreamer` on the RK3399 reference
-      # machine, where the 11 oracles compare against a software golden.
-      - run: cargo clippy -p ghostframe-client-h264 --no-default-features --features gstreamer-backend --all-targets -- -D warnings
-      - run: cargo clippy -p ghostframe-client-h264 --no-default-features --features gstreamer-backend,test-support --all-targets -- -D warnings
-      # One script, shared with `just ci-local`, so the local gate and this
-      # job cannot drift apart. The rule and its exemptions are documented there.
-      - name: crates read env only in config.rs
-        run: ci/check-env-reads.sh
-      - name: test-only features are named nowhere they could unify into a build
-        run: ci/check-test-features.sh
-      - name: no home-directory paths in tracked files
-        run: ci/check-local-paths.sh
-      - name: licences (crate fields, AGPL containment, SPDX headers)
-        run: ci/check-licenses.py
-      - name: release daemon has no test-only features
-        run: ci/check-release-features.sh
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+        with:
+          tool: just@1.51.0
+      # Everything this job checks is a recipe in the Justfile, so `just ci-local`
+      # runs the same list and the two cannot drift apart: the workspace clippy,
+      # ghostframe-render for wasm32 (`check-render-wasm`: nothing native-only may
+      # creep into the portable renderer), `cdf53-diag` (off in every other build,
+      # so nothing else compiles its cfg-gated code), the GLES and GStreamer
+      # backends (`check-gles`, `check-gstreamer`: compile-only, since no runner
+      # has a Mali GPU or a stateless V4L2 decoder, but a feature nobody builds is
+      # already broken), and the repository's check scripts. Hardware
+      # verification of those backends is `just test-client-gles` and `just
+      # test-client-gstreamer` on a device.
+      - run: just ci-clippy
 
   unit:
     name: unit
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/workflows/_setup-system-deps
       - uses: ./.github/workflows/_setup-go
       - uses: ./.github/workflows/_build-web-client
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/workflows/_setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-fast
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+        with:
+          tool: just@1.51.0
       # `dmabuf_real_*` need a real dma-buf (udmabuf or a DRM dumb buffer) AND a
       # real Vulkan GPU. A hosted runner has neither: _setup-system-deps
       # deliberately installs no Vulkan ICD for this job, and nothing grants
@@ -157,67 +110,35 @@ jobs:
       # `h264_direct_*` drive the libva-direct H.264 encoder on a real VA-API
       # device (and are local-only like the above); the exemption lives here so
       # a developer with a GPU always sees them run.
-      - run: "cargo test --workspace --lib -- --skip dmabuf_real_ --skip gpu_pipeline::fallback_tests:: --skip gpu_pipeline::cdf53_forward_gate_tests:: --skip gpu_backend_pre_encodes_ --skip invalidate_baseline_keeps_the_longer_cushion --skip gpu_pipeline::reference_tests:: --skip gpu_pipeline::damage_tests:: --skip h264_direct_"
-      # Doctests run in no other step (`--lib` skips them). The `FrameOutputs` and
-      # `FrameAnalysis` compile-fail checks prove the borrow checker keeps a view
-      # from outliving the frame it belongs to; each has a `no_run` twin that
-      # compiles, so a typo cannot make the compile-fail pass for the wrong reason.
-      # Filtered to `capture::` (the gpu_pipeline views and the dma-buf readback
-      # entry points, whose compile-fail checks say an integer is not an fd): the
-      # crate's other doc examples are not gated yet.
-      - run: "cargo test -p ghostframe-lib --doc capture::"
-      # --lib skips binary crates entirely, so ghostframe-server's tests (the
-      # display clamp, the capture resize logic) and codec_report's ran nowhere
-      # in CI. No hardware needed.
-      #
-      # Under xvfb-run because ghostframe-server's xdamage tests need a real
-      # X server: they arm and disarm a Damage object and assert that damage
-      # actually flows, which is the only way to catch an arm that silently
-      # stops reporting. A runtime self-skip was the alternative and is worse
-      # -- it would hide the failure from developers too. Xvfb comes from
-      # _setup-system-deps. The tests draw only into a scratch pixmap of their
-      # own, so they are also safe against a developer's live session.
-      #
-      # -noreset, because Xvfb otherwise resets itself each time its last
-      # client disconnects, and a connection made during the reset is torn
-      # down. These tests are short-lived clients running in parallel, so one
-      # finishing while another connects fails the second with "Connection
-      # reset by peer". Measured with two threads connecting in a loop: 181 to
-      # 244 of 3000 connects refused without the flag, none with it.
-      # (-s replaces xvfb-run's default server arguments, hence the screen.)
-      - run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace --bins
-      # Integration-test targets are not covered by --lib and CI names them
-      # explicitly; a new tests/*.rs file runs nowhere until it is listed here.
-      - run: cargo test -p ghostframe-lib --test bwe_bench
-      # ghostframe-server's command-line contract (exit codes, the state lock).
-      - run: cargo test -p ghostframe-server --test commands
+      - run: |
+          just ci-unit "--skip dmabuf_real_ --skip gpu_pipeline::fallback_tests:: --skip gpu_pipeline::cdf53_forward_gate_tests:: --skip gpu_backend_pre_encodes_ --skip invalidate_baseline_keeps_the_longer_cushion --skip gpu_pipeline::reference_tests:: --skip gpu_pipeline::damage_tests:: --skip h264_direct_"
 
   build-release:
     name: build-release
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/workflows/_setup-system-deps
       - uses: ./.github/workflows/_setup-go
       - uses: ./.github/workflows/_build-web-client
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/workflows/_setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-release
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+        with:
+          tool: just@1.51.0
       # ghostframe-e2e is excluded, so no test feature reaches the daemon built
       # here (ci/check-release-features.sh, in the clippy job, holds that
-      # structure). Mirrors `just ci-local`.
-      - run: cargo build --workspace --release --exclude ghostframe-e2e
-      - name: release daemon carries no test-only feature
-        run: |
-          if grep -aq 'software Vulkan permitted (test build)' target/release/ghostframe-server; then echo "::error::release ghostframe-server contains the software-Vulkan test-build literal"; exit 1; fi
-          ci/check-release-binary.sh
+      # structure). `just ci-release` builds the workspace and checks the binary;
+      # `just ci-local` runs the same recipe.
+      - run: just ci-release
 
   web-client:
     name: web-client
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: build web client
         uses: ./.github/workflows/_build-web-client
       # The wasm is what every browser downloads before the first frame, and
@@ -229,7 +150,7 @@ jobs:
           ci/test-check-wasm-size.sh
           ci/check-wasm-size.sh
       - name: upload dist artifact for e2e.yml
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: web-client-dist
           path: ghostframe-web-client/dist/
@@ -240,12 +161,12 @@ jobs:
     name: cbindgen-check
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/workflows/_setup-system-deps
       - uses: ./.github/workflows/_setup-go
       - uses: ./.github/workflows/_build-web-client
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/workflows/_setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-fast
       - name: regenerate header via build.rs
@@ -282,7 +203,7 @@ jobs:
     name: go-vet
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/workflows/_setup-go
       - uses: ./.github/workflows/_build-web-client
       - working-directory: ghostbridge

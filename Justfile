@@ -96,11 +96,12 @@ lint-client:
 # must be checked: a feature nobody builds is already broken. On real hardware
 # run `test-client-gles` instead.
 #
-# Pairs `gles` with `decode-vaapi`, which is a combination no real machine runs
-# and is the point: it is the only way to compile-check every line of the GLES
-# render path on an x86 runner, because cros-codecs' `v4l2` feature does not
-# build off aarch64 and cargo features cannot be subtracted. The real ARM build
-# is `gles,decode-gstreamer` -- see `build-client-gles`.
+# Pairs `gles` with `decode-vaapi` as a compile-coverage choice: the decode
+# backend is a separate feature axis (ghostframe-client-gpu's `[features]`), and
+# this pairing compiles every line of the GLES render path together with the
+# FFmpeg/VA-API decode path on an x86 runner. The real ARM pairing,
+# `gles,decode-gstreamer`, is `check-gstreamer`'s last line and
+# `build-client-gles`.
 check-gles:
     cargo clippy -p ghostframe-client-gpu --no-default-features --features gles,decode-vaapi,test-support --all-targets -- -D warnings
     # The whole chain, not just client-gpu. Cargo unions features across the
@@ -111,13 +112,11 @@ check-gles:
     # `just build-client-gles` could not link.
     cargo check -p ghostframe-cli --no-default-features --features gles,decode-vaapi
 
-# The V4L2 stateless H.264 decode backend, for a machine with no VA-API driver.
-# Comes along with `check-gles` (the `gles` feature forwards to it), and checked
-# separately so a break is attributed to the decoder rather than the GPU
+# The ARM client's decode backend (GStreamer, over the stateless V4L2 decoders),
+# for a machine with no VA-API driver. Builds anywhere GStreamer's development
+# headers are present, including an x86 runner, so CI compile-checks it. Checked
+# on its own so a break is attributed to the decoder rather than the GPU
 # backend, and so the no-ffmpeg-at-all combination is covered.
-# The ARM client's decode backend. Builds anywhere GStreamer's development
-# headers are present, including x86 -- which is why CI runs this too, unlike its
-# cros-codecs predecessor.
 check-gstreamer:
     cargo clippy -p ghostframe-client-h264 --no-default-features --features gstreamer-backend --all-targets -- -D warnings
     cargo clippy -p ghostframe-client-h264 --no-default-features --features gstreamer-backend,test-support --all-targets -- -D warnings
@@ -304,50 +303,97 @@ deny-offline:
     cargo deny --workspace --offline check bans sources
     -cargo deny --workspace --offline check advisories
 
+# --- The CI tier, one recipe per job -------------------------------------
+#
+# .github/workflows/ci.yml calls ci-clippy, ci-unit and ci-release, and
+# `ci-local` below calls the same three, so the local gate and CI cannot drift
+# apart (they had: ci-local lacked the gles/gstreamer checks and `bwe_bench`, and
+# ran the binary tests without an X server). The GPU-needing lib tests are the
+# one intended difference: `ci-unit` takes the skip list as its argument, CI
+# passes it and `ci-local` does not, so a developer with a GPU runs them.
+
+# Every lint and static check of CI's `clippy` job, including the browser build of
+# ghostframe-render, the GLES and GStreamer backends, and the repository's
+# own check scripts. Needs the web client built (`just build-web`): the daemon
+# embeds ghostframe-web-client/dist/.
+#
+# There is no `cargo doc` step yet (EC-8 step 5): `RUSTDOCFLAGS="-D warnings"
+# cargo doc --workspace --no-deps --exclude ghostframe-e2e` reports 69 broken or
+# private intra-doc links in 11 crates, in files other work holds. Add it here
+# when that is down to zero.
+
+# CI's `clippy` job: lints, the GLES and GStreamer checks, the check scripts.
+ci-clippy:
+    cargo clippy --workspace --all-targets -- -D warnings
+    just check-render-wasm
+    cargo clippy -p ghostframe-lib --all-targets --features cdf53-diag -- -D warnings
+    just check-gles
+    just check-gstreamer
+    ci/check-env-reads.sh
+    ci/check-test-features.sh
+    ci/check-local-paths.sh
+    ci/check-licenses.py
+    ci/check-release-features.sh
+
+# Every unit test of CI's `unit` job. `skip` is extra libtest arguments for the
+# `--lib` run, e.g. "--skip dmabuf_real_ --skip h264_direct_": CI passes the
+# tests that need a GPU or a VA-API device, `ci-local` passes nothing.
+#
+# --bins is not redundant: it is the only thing that runs the tests in binary
+# crates (ghostframe-server, ghostframe-e2e's codec_report), and `--lib` skips
+# them silently. They need an X server (ghostframe-server's xdamage tests), hence
+# xvfb-run; -noreset because Xvfb otherwise resets each time its last client
+# disconnects and tears down a connection made during the reset.
+#
+# An integration-test target is run only when it is named here (or in
+# e2e.yml); a new tests/*.rs is invisible to CI until it is listed.
+
+# CI's `unit` job; `skip` is extra libtest arguments for the `--lib` run.
+ci-unit skip="":
+    cargo test --workspace --lib {{ if skip == "" { "" } else { "-- " + skip } }}
+    # Doctests run in no other step (`--lib` skips them); filtered to `capture::`,
+    # the borrow-checker compile-fail checks of the gpu_pipeline views.
+    cargo test -p ghostframe-lib --doc capture::
+    xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace --bins
+    cargo test -p ghostframe-lib --test bwe_bench
+    cargo test -p ghostframe-server --test commands
+
+# CI's `build-release` job: the whole workspace in release mode, without the e2e
+# harness (so no test feature reaches the daemon), then the two checks on the
+# binary it made. Not the build to install from: that is `just build-release`.
+
+# CI's `build-release` job.
+ci-release:
+    cargo build --workspace --release --exclude ghostframe-e2e
+    if grep -aq 'software Vulkan permitted (test build)' target/release/ghostframe-server; then echo "release ghostframe-server contains the software-Vulkan test-build literal: a test-only feature leaked into a release build" >&2; exit 1; fi
+    ci/check-release-binary.sh
+
 # Run the fast CI tier (everything in .github/workflows/ci.yml) locally,
 # in the same order. Also covers client-core.yml's stats panel and web renderer
 # jobs, which need wasm-pack 0.15.0 and Chrome. Does NOT run e2e — use `just test-e2e` for that.
+
+# The fast CI tier, locally: ci-clippy, ci-unit, ci-release and the rest of ci.yml.
 ci-local:
     @echo "=== fmt-check ==="
     just fmt-check
-    @echo "=== env reads only in config.rs ==="
-    ci/check-env-reads.sh
-    @echo "=== test-only features named nowhere they could unify into a build ==="
-    ci/check-test-features.sh
-    @echo "=== no home-directory paths in tracked files ==="
-    ci/check-local-paths.sh
-    @echo "=== licences: crate fields, AGPL containment, SPDX headers ==="
-    ci/check-licenses.py
-    @echo "=== release daemon has no test-only features ==="
-    ci/check-release-features.sh
     @echo "=== supply chain: bans and sources (cargo-deny) ==="
     if command -v cargo-deny >/dev/null; then just deny-offline; else echo "cargo-deny not installed, skipping: cargo install cargo-deny --locked"; fi
-    @echo "=== clippy ==="
-    cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p ghostframe-lib --all-targets --features cdf53-diag -- -D warnings
-    @echo "=== ghostframe-render still builds for the browser ==="
-    just check-render-wasm
-    @echo "=== unit tests ==="
-    cargo test --workspace --lib
-    cargo test --workspace --bins
-    cargo test -p ghostframe-lib --doc capture::
-    cargo test -p ghostframe-server --test commands
+    @echo "=== web client build (the daemon embeds dist/, so before anything compiles it) ==="
+    just build-web
+    @echo "=== clippy, the GLES and GStreamer backends, the check scripts (ci-clippy) ==="
+    just ci-clippy
+    @echo "=== unit tests (ci-unit; no GPU skips, so the GPU tests run here) ==="
+    just ci-unit
     @echo "=== stats panel (host tests + headless Chrome) ==="
     just test-web-ui
     @echo "=== web renderer (clippy wasm32, host tests, headless Chrome) ==="
     just lint-web
     just test-web-renderer
-    @echo "=== web client build ==="
-    just build-web
     @echo "=== wasm bundle under 1 MiB ==="
     ci/test-check-wasm-size.sh
     ci/check-wasm-size.sh
-    @echo "=== release build ==="
-    cargo build --workspace --release --exclude ghostframe-e2e
-    @echo "=== release daemon carries no test-only feature ==="
-    # ghostframe-e2e is excluded, so the daemon the workspace build produced has no test feature (ci/check-release-features.sh holds that); check that binary.
-    if grep -aq 'software Vulkan permitted (test build)' target/release/ghostframe-server; then echo "release ghostframe-server contains the software-Vulkan test-build literal: a test-only feature leaked into a release build" >&2; exit 1; fi
-    ci/check-release-binary.sh
+    @echo "=== release build (ci-release) ==="
+    just ci-release
     @echo "=== cbindgen headers up-to-date ==="
     cargo check -p ghostframe-lib
     git diff --exit-code ghostframe-lib/include/ghostframe.h

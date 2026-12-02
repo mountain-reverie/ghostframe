@@ -16,9 +16,7 @@ description: >
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: wasm32-unknown-unknown
+    - uses: ./.github/workflows/_setup-rust
     - name: Pinned wasm-bindgen version
       id: bindgen
       shell: bash
@@ -31,7 +29,7 @@ runs:
       run: echo "GF_WEB_TOOLS=$RUNNER_TOOL_CACHE/gf-web-tools" >> "$GITHUB_ENV"
     - name: Cache web tools
       id: cache-web-tools
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ runner.tool_cache }}/gf-web-tools
         key: web-tools-${{ steps.bindgen.outputs.version }}-${{ hashFiles('ci/install-web-tools.sh') }}-${{ runner.os }}

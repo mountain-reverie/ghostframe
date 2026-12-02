@@ -23,7 +23,7 @@ description: >
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v5
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
       with:
         # The version ghostbridge/go.mod asks for, so the runner's Go and
         # the module agree and nothing is downloaded mid-build.
