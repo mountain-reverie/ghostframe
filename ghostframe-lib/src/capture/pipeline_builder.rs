@@ -134,56 +134,63 @@ pub unsafe fn build_compute_pipeline(
     push_constant_size: u32,
     shader_module: vk::ShaderModule,
 ) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), GpuError> {
-    let layout_bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = bindings
-        .iter()
-        .map(|b| {
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(b.binding)
-                .descriptor_type(b.descriptor_type)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE)
-        })
-        .collect();
+    // SAFETY: the caller's contract (`# Safety`) gives a valid device and a shader module
+    // created from it. The `CreateInfo`s borrow `layout_bindings`, `push_ranges` and
+    // `entry_name`, which live to the end of the call; the descriptor-set layout and the
+    // pipeline layout sit behind scope guards that destroy them on any early `?`, and are
+    // disarmed only when the function returns them.
+    unsafe {
+        let layout_bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = bindings
+            .iter()
+            .map(|b| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(b.binding)
+                    .descriptor_type(b.descriptor_type)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            })
+            .collect();
 
-    let dsl_ci = vk::DescriptorSetLayoutCreateInfo::default().bindings(&layout_bindings);
-    let descriptor_set_layout = device.create_descriptor_set_layout(&dsl_ci, None)?;
-    let dsl_guard =
-        Defer::new(|| device.destroy_descriptor_set_layout(descriptor_set_layout, None));
-    fail_point("build_compute_pipeline:layout")?;
+        let dsl_ci = vk::DescriptorSetLayoutCreateInfo::default().bindings(&layout_bindings);
+        let descriptor_set_layout = device.create_descriptor_set_layout(&dsl_ci, None)?;
+        let dsl_guard =
+            Defer::new(|| device.destroy_descriptor_set_layout(descriptor_set_layout, None));
+        fail_point("build_compute_pipeline:layout")?;
 
-    let push_ranges: [vk::PushConstantRange; 1] = [vk::PushConstantRange::default()
-        .stage_flags(vk::ShaderStageFlags::COMPUTE)
-        .offset(0)
-        .size(push_constant_size)];
+        let push_ranges: [vk::PushConstantRange; 1] = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .offset(0)
+            .size(push_constant_size)];
 
-    let mut layout_ci = vk::PipelineLayoutCreateInfo::default()
-        .set_layouts(std::slice::from_ref(&descriptor_set_layout));
-    if push_constant_size > 0 {
-        layout_ci = layout_ci.push_constant_ranges(&push_ranges);
+        let mut layout_ci = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(std::slice::from_ref(&descriptor_set_layout));
+        if push_constant_size > 0 {
+            layout_ci = layout_ci.push_constant_ranges(&push_ranges);
+        }
+        let pipeline_layout = device.create_pipeline_layout(&layout_ci, None)?;
+        let layout_guard = Defer::new(|| device.destroy_pipeline_layout(pipeline_layout, None));
+        fail_point("build_compute_pipeline:pipeline")?;
+
+        let entry_name = c"main";
+        let stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::COMPUTE)
+            .module(shader_module)
+            .name(entry_name);
+        // DISPATCH_BASE lets a stage run over a band of workgroups
+        // (`vkCmdDispatchBase`) with `gl_WorkGroupID` already offset, which is how
+        // a damaged frame compares only the tile rows it uploaded.
+        let compute_ci = vk::ComputePipelineCreateInfo::default()
+            .flags(vk::PipelineCreateFlags::DISPATCH_BASE)
+            .stage(stage)
+            .layout(pipeline_layout);
+        let pipelines = device
+            .create_compute_pipelines(vk::PipelineCache::null(), &[compute_ci], None)
+            .map_err(|(_, e)| e)?;
+
+        dsl_guard.disarm();
+        layout_guard.disarm();
+        Ok((descriptor_set_layout, pipeline_layout, pipelines[0]))
     }
-    let pipeline_layout = device.create_pipeline_layout(&layout_ci, None)?;
-    let layout_guard = Defer::new(|| device.destroy_pipeline_layout(pipeline_layout, None));
-    fail_point("build_compute_pipeline:pipeline")?;
-
-    let entry_name = c"main";
-    let stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::COMPUTE)
-        .module(shader_module)
-        .name(entry_name);
-    // DISPATCH_BASE lets a stage run over a band of workgroups
-    // (`vkCmdDispatchBase`) with `gl_WorkGroupID` already offset, which is how
-    // a damaged frame compares only the tile rows it uploaded.
-    let compute_ci = vk::ComputePipelineCreateInfo::default()
-        .flags(vk::PipelineCreateFlags::DISPATCH_BASE)
-        .stage(stage)
-        .layout(pipeline_layout);
-    let pipelines = device
-        .create_compute_pipelines(vk::PipelineCache::null(), &[compute_ci], None)
-        .map_err(|(_, e)| e)?;
-
-    dsl_guard.disarm();
-    layout_guard.disarm();
-    Ok((descriptor_set_layout, pipeline_layout, pipelines[0]))
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +216,8 @@ pub unsafe fn alloc_host_buffer(
     usage: vk::BufferUsageFlags,
     label: &str,
 ) -> Result<(vk::Buffer, vk::DeviceMemory), GpuError> {
-    alloc_host_buffer_inner(device, mem_props, size, usage, label, false)
+    // SAFETY: forwards its own contract (`# Safety`) unchanged to `alloc_host_buffer_inner`.
+    unsafe { alloc_host_buffer_inner(device, mem_props, size, usage, label, false) }
 }
 
 /// [`alloc_host_buffer`], preferring a `HOST_CACHED` memory type when
@@ -226,27 +234,34 @@ unsafe fn alloc_host_buffer_inner(
     label: &str,
     prefer_cached: bool,
 ) -> Result<(vk::Buffer, vk::DeviceMemory), GpuError> {
-    let buf_ci = vk::BufferCreateInfo::default()
-        .size(size)
-        .usage(usage)
-        .sharing_mode(vk::SharingMode::EXCLUSIVE);
-    let buffer = device.create_buffer(&buf_ci, None)?;
-    let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
-    let reqs = device.get_buffer_memory_requirements(buffer);
-    let mem_type = choose_host_memory_type(mem_props, reqs.memory_type_bits, prefer_cached)
-        .ok_or_else(|| GpuError::NoMemoryType {
-            label: label.to_string(),
-        })?;
-    let alloc_ci = vk::MemoryAllocateInfo::default()
-        .allocation_size(reqs.size)
-        .memory_type_index(mem_type);
-    let memory = device.allocate_memory(&alloc_ci, None)?;
-    let memory_guard = Defer::new(|| device.free_memory(memory, None));
-    fail_point("alloc_host_buffer:bind")?;
-    device.bind_buffer_memory(buffer, memory, 0)?;
-    buffer_guard.disarm();
-    memory_guard.disarm();
-    Ok((buffer, memory))
+    // SAFETY: the caller's contract gives a valid `device` and `mem_props` from its physical
+    // device, and `size > 0`. The buffer's requirements decide the memory type
+    // (`memory_type_bits`) and the allocation size; the memory is bound once at offset 0; the
+    // buffer and memory sit behind scope guards that free them on any early `?`, disarmed only
+    // when the pair is returned.
+    unsafe {
+        let buf_ci = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(usage)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let buffer = device.create_buffer(&buf_ci, None)?;
+        let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
+        let reqs = device.get_buffer_memory_requirements(buffer);
+        let mem_type = choose_host_memory_type(mem_props, reqs.memory_type_bits, prefer_cached)
+            .ok_or_else(|| GpuError::NoMemoryType {
+                label: label.to_string(),
+            })?;
+        let alloc_ci = vk::MemoryAllocateInfo::default()
+            .allocation_size(reqs.size)
+            .memory_type_index(mem_type);
+        let memory = device.allocate_memory(&alloc_ci, None)?;
+        let memory_guard = Defer::new(|| device.free_memory(memory, None));
+        fail_point("alloc_host_buffer:bind")?;
+        device.bind_buffer_memory(buffer, memory, 0)?;
+        buffer_guard.disarm();
+        memory_guard.disarm();
+        Ok((buffer, memory))
+    }
 }
 
 /// Allocate a `HOST_VISIBLE | HOST_COHERENT` Vulkan buffer and persistently map it.
@@ -269,14 +284,20 @@ pub unsafe fn alloc_host_buffer_mapped<T>(
     usage: vk::BufferUsageFlags,
     label: &str,
 ) -> Result<(vk::Buffer, vk::DeviceMemory, *mut T), GpuError> {
-    let (buffer, memory) = alloc_host_buffer(device, mem_props, size, usage, label)?;
-    let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
-    let memory_guard = Defer::new(|| device.free_memory(memory, None));
-    fail_point("alloc_host_buffer:map")?;
-    let ptr = device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty())? as *mut T;
-    buffer_guard.disarm();
-    memory_guard.disarm();
-    Ok((buffer, memory, ptr))
+    // SAFETY: the caller's contract (`# Safety`) holds for `alloc_host_buffer`; the memory was
+    // just allocated `HOST_VISIBLE` (`choose_host_memory_type`), is mapped once, over
+    // `0..size`, which is the size it was created for, and is not yet mapped. A failure here
+    // frees the buffer and the memory through the scope guards.
+    unsafe {
+        let (buffer, memory) = alloc_host_buffer(device, mem_props, size, usage, label)?;
+        let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
+        let memory_guard = Defer::new(|| device.free_memory(memory, None));
+        fail_point("alloc_host_buffer:map")?;
+        let ptr = device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty())? as *mut T;
+        buffer_guard.disarm();
+        memory_guard.disarm();
+        Ok((buffer, memory, ptr))
+    }
 }
 
 /// [`alloc_host_buffer_mapped`] for a buffer the CPU reads back in bulk:
@@ -292,13 +313,20 @@ pub unsafe fn alloc_host_readback_buffer_mapped<T>(
     usage: vk::BufferUsageFlags,
     label: &str,
 ) -> Result<(vk::Buffer, vk::DeviceMemory, *mut T), GpuError> {
-    let (buffer, memory) = alloc_host_buffer_inner(device, mem_props, size, usage, label, true)?;
-    let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
-    let memory_guard = Defer::new(|| device.free_memory(memory, None));
-    let ptr = device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty())? as *mut T;
-    buffer_guard.disarm();
-    memory_guard.disarm();
-    Ok((buffer, memory, ptr))
+    // SAFETY: as `alloc_host_buffer_mapped`: the caller's contract holds for
+    // `alloc_host_buffer_inner`, the memory is `HOST_VISIBLE` and not yet mapped, and it is
+    // mapped once over `0..size`; a failed map frees the buffer and the memory through the
+    // scope guards.
+    unsafe {
+        let (buffer, memory) =
+            alloc_host_buffer_inner(device, mem_props, size, usage, label, true)?;
+        let buffer_guard = Defer::new(|| device.destroy_buffer(buffer, None));
+        let memory_guard = Defer::new(|| device.free_memory(memory, None));
+        let ptr = device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty())? as *mut T;
+        buffer_guard.disarm();
+        memory_guard.disarm();
+        Ok((buffer, memory, ptr))
+    }
 }
 
 /// The memory type for a host-visible coherent buffer: a `HOST_CACHED` one

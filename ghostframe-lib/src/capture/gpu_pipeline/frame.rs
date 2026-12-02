@@ -124,15 +124,23 @@ impl GpuFrameProcessor {
     /// before/at submit) is legal as long as it is not attached to a pending
     /// submission, which the wait above rules out.
     pub(super) unsafe fn begin_frame_cmd(&self) -> Result<vk::CommandBuffer, GpuError> {
-        if self.frame_fence_pending.get() {
+        // SAFETY: `frame_cmd` and `frame_fence` belong to this processor and come from
+        // `self.device`. If the previous frame's `queue_submit` succeeded but its wait failed
+        // (`frame_fence_pending`), the fence is waited on again before either object is reset,
+        // so the GPU no longer owns them; the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            if self.frame_fence_pending.get() {
+                self.device
+                    .wait_for_fences(&[self.frame_fence], true, u64::MAX)?;
+                self.frame_fence_pending.set(false);
+            }
+            self.device.reset_fences(&[self.frame_fence])?;
             self.device
-                .wait_for_fences(&[self.frame_fence], true, u64::MAX)?;
-            self.frame_fence_pending.set(false);
+                .reset_command_buffer(self.frame_cmd, vk::CommandBufferResetFlags::empty())?;
+            Ok(self.frame_cmd)
         }
-        self.device.reset_fences(&[self.frame_fence])?;
-        self.device
-            .reset_command_buffer(self.frame_cmd, vk::CommandBufferResetFlags::empty())?;
-        Ok(self.frame_cmd)
     }
 
     /// End-of-frame: submit `cmd` (already `end_command_buffer`ed) and block
@@ -141,16 +149,26 @@ impl GpuFrameProcessor {
         &self,
         cmd: vk::CommandBuffer,
     ) -> Result<(), GpuError> {
-        let cmds = [cmd];
-        let submit_info = vk::SubmitInfo::default().command_buffers(&cmds);
-        self.device
-            .queue_submit(self.queue, &[submit_info], self.frame_fence)?;
-        // Submitted: until the wait returns the GPU owns cmd and the fence.
-        self.frame_fence_pending.set(true);
-        self.device
-            .wait_for_fences(&[self.frame_fence], true, u64::MAX)?;
-        self.frame_fence_pending.set(false);
-        Ok(())
+        // SAFETY: the caller hands over a command buffer it has already ended (this fn's contract);
+        // `queue`, `frame_fence` and `self.device` belong to this processor, the fence was reset by
+        // `begin_frame_cmd`, and the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's external-
+        // synchronisation rule. The wait blocks until the fence signals, so the GPU is done with
+        // `cmd` and what it recorded when this returns `Ok`. A failed fence wait is the known
+        // exception (normally a lost device, where destroying the objects is allowed):
+        // `frame_fence_pending` stays set and the cleanup after it still runs.
+        unsafe {
+            let cmds = [cmd];
+            let submit_info = vk::SubmitInfo::default().command_buffers(&cmds);
+            self.device
+                .queue_submit(self.queue, &[submit_info], self.frame_fence)?;
+            // Submitted: until the wait returns the GPU owns cmd and the fence.
+            self.frame_fence_pending.set(true);
+            self.device
+                .wait_for_fences(&[self.frame_fence], true, u64::MAX)?;
+            self.frame_fence_pending.set(false);
+            Ok(())
+        }
     }
 }
 
@@ -161,57 +179,67 @@ impl GpuFrameProcessor {
 impl GpuFrameProcessor {
     /// Allocate (or re-allocate) the HOST_VISIBLE NV12 output buffer.
     unsafe fn ensure_nv12_buffer(&mut self, width: u32, height: u32) -> Result<(), GpuError> {
-        // Check if already correctly sized.
-        if let Some(ref b) = self.nv12_buffer {
-            if b.width == width && b.height == height {
-                return Ok(());
+        // SAFETY: `&mut self` is exclusive, every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`. A buffer of another size is `take()`n out of `self`, then unmapped,
+        // destroyed and freed exactly once. No frame is in flight, since every frame waits on its
+        // fence before it returns; the exception is a previous frame whose wait failed
+        // (`frame_fence_pending`, normally a lost device), which this fn does not check. The new
+        // buffer is allocated from `self.device` with the memory properties of
+        // `self.physical_device`.
+        unsafe {
+            // Check if already correctly sized.
+            if let Some(ref b) = self.nv12_buffer {
+                if b.width == width && b.height == height {
+                    return Ok(());
+                }
+                // Resolution changed — destroy old buffer.
+                let old = self.nv12_buffer.take().unwrap();
+                self.device.unmap_memory(old.memory);
+                self.device.destroy_buffer(old.buffer, None);
+                self.device.free_memory(old.memory, None);
             }
-            // Resolution changed — destroy old buffer.
-            let old = self.nv12_buffer.take().unwrap();
-            self.device.unmap_memory(old.memory);
-            self.device.destroy_buffer(old.buffer, None);
-            self.device.free_memory(old.memory, None);
+
+            // Y plane: width * height bytes, stride = width (packed).
+            // UV plane: width * (height/2) bytes (interleaved U,V, half height).
+            let y_stride = width;
+            // Interleaved U,V: ceil(width/2) pairs per row, so the stride is
+            // width rounded UP to even. For odd widths `width` bytes would put
+            // the last V on the next row's first U (and one byte past the
+            // buffer on the last row).
+            let uv_stride = width.next_multiple_of(2);
+            let uv_offset = y_stride * height; // UV follows immediately after Y
+                                               // The shader writes whole u32 words (atomicAnd/Or on `data[addr / 4]`),
+                                               // so the buffer must be a whole number of words or the last 1-3 UV
+                                               // bytes fall in a word past the descriptor range.
+            let total = ((uv_offset + uv_stride * height.div_ceil(2)) as vk::DeviceSize)
+                .next_multiple_of(4);
+
+            let mem_props = self
+                .instance
+                .get_physical_device_memory_properties(self.physical_device);
+            let (buffer, memory, ptr) = alloc_host_readback_buffer_mapped::<u8>(
+                &self.device,
+                &mem_props,
+                total,
+                vk::BufferUsageFlags::STORAGE_BUFFER,
+                "NV12 buffer",
+            )?;
+
+            self.nv12_buffer = Some(NV12Buffer {
+                buffer,
+                memory,
+                ptr,
+                size: total as usize,
+                width,
+                height,
+                y_stride,
+                uv_stride,
+                uv_offset,
+            });
+
+            Ok(())
         }
-
-        // Y plane: width * height bytes, stride = width (packed).
-        // UV plane: width * (height/2) bytes (interleaved U,V, half height).
-        let y_stride = width;
-        // Interleaved U,V: ceil(width/2) pairs per row, so the stride is
-        // width rounded UP to even. For odd widths `width` bytes would put
-        // the last V on the next row's first U (and one byte past the
-        // buffer on the last row).
-        let uv_stride = width.next_multiple_of(2);
-        let uv_offset = y_stride * height; // UV follows immediately after Y
-                                           // The shader writes whole u32 words (atomicAnd/Or on `data[addr / 4]`),
-                                           // so the buffer must be a whole number of words or the last 1-3 UV
-                                           // bytes fall in a word past the descriptor range.
-        let total =
-            ((uv_offset + uv_stride * height.div_ceil(2)) as vk::DeviceSize).next_multiple_of(4);
-
-        let mem_props = self
-            .instance
-            .get_physical_device_memory_properties(self.physical_device);
-        let (buffer, memory, ptr) = alloc_host_readback_buffer_mapped::<u8>(
-            &self.device,
-            &mem_props,
-            total,
-            vk::BufferUsageFlags::STORAGE_BUFFER,
-            "NV12 buffer",
-        )?;
-
-        self.nv12_buffer = Some(NV12Buffer {
-            buffer,
-            memory,
-            ptr,
-            size: total as usize,
-            width,
-            height,
-            y_stride,
-            uv_stride,
-            uv_offset,
-        });
-
-        Ok(())
     }
 }
 
@@ -265,8 +293,9 @@ fn check_pixels(pixels: &[u8], width: u32, height: u32, stride: u32) -> Result<(
 ///
 /// # Safety
 ///
-/// `dst` must be valid for `dst_pitch` bytes per row over `rows`, and `src`
-/// must hold `rows.end` rows of `src_pitch` bytes.
+/// `dst` must be valid for `dst_pitch` bytes per row over `rows`, `src`
+/// must hold `rows.end` rows of `src_pitch` bytes, `width * 4` must not
+/// exceed `src_pitch`, and the two must not overlap.
 unsafe fn copy_rows(
     src: &[u8],
     src_pitch: usize,
@@ -275,25 +304,36 @@ unsafe fn copy_rows(
     width: u32,
     rows: std::ops::Range<u32>,
 ) {
-    let row_bytes = (width as usize * 4).min(dst_pitch);
-    if src_pitch == dst_pitch && row_bytes == src_pitch {
-        let first = rows.start as usize * src_pitch;
-        let n = rows.len() * src_pitch;
-        std::ptr::copy_nonoverlapping(src.as_ptr().add(first), dst.add(first), n);
-        return;
-    }
-    for row in rows {
-        let row = row as usize;
-        std::ptr::copy_nonoverlapping(
-            src.as_ptr().add(row * src_pitch),
-            dst.add(row * dst_pitch),
-            row_bytes,
-        );
+    // SAFETY: the caller's contract (`# Safety`) holds: `dst` is valid for `dst_pitch` bytes
+    // per row over `rows`, `src` holds `rows.end` rows of `src_pitch`, `width * 4 <= src_pitch`
+    // and the two do not overlap. Each copy reads `row_bytes` (at most `dst_pitch` and `width *
+    // 4`) from inside `src` and writes the same count inside `dst`.
+    unsafe {
+        let row_bytes = (width as usize * 4).min(dst_pitch);
+        if src_pitch == dst_pitch && row_bytes == src_pitch {
+            let first = rows.start as usize * src_pitch;
+            let n = rows.len() * src_pitch;
+            std::ptr::copy_nonoverlapping(src.as_ptr().add(first), dst.add(first), n);
+            return;
+        }
+        for row in rows {
+            let row = row as usize;
+            std::ptr::copy_nonoverlapping(
+                src.as_ptr().add(row * src_pitch),
+                dst.add(row * dst_pitch),
+                row_bytes,
+            );
+        }
     }
 }
 
 impl UploadImage {
     /// Write rows `rows` of `pixels` into the persistent image.
+    ///
+    /// # Safety
+    ///
+    /// `pixels` must hold `rows.end` rows of `stride` bytes with `width * 4 <=
+    /// stride`, and `width` and `rows` must lie within the image's own size.
     unsafe fn copy_rows(
         &mut self,
         pixels: &[u8],
@@ -301,14 +341,22 @@ impl UploadImage {
         width: u32,
         rows: std::ops::Range<u32>,
     ) {
-        copy_rows(
-            pixels,
-            stride as usize,
-            self.map.add(self.offset),
-            self.row_pitch,
-            width,
-            rows,
-        );
+        // SAFETY: `self.map` is the live mapping of the image's memory (`create_upload` mapped
+        // it whole and it stays mapped until `destroy_upload`), `offset` and `row_pitch` are
+        // what `create_linear_image` returned for that image, and the caller's contract (`#
+        // Safety`: `pixels` holds `rows.end` rows of `stride`, `width` and `rows` lie within
+        // the image) gives `copy_rows` what it requires of `src` and `dst`; the pixels are in
+        // host memory and the mapping is the GPU image's, so they do not overlap.
+        unsafe {
+            copy_rows(
+                pixels,
+                stride as usize,
+                self.map.add(self.offset),
+                self.row_pitch,
+                width,
+                rows,
+            );
+        }
     }
 }
 
@@ -320,79 +368,89 @@ impl GpuFrameProcessor {
         height: u32,
         stride: u32,
     ) -> Result<FrameAnalysis, GpuError> {
-        #[cfg(test)]
-        let _gpu = crate::gpu_test_lock::lock();
-        self.begin_frame();
-        // Capture the escalation count staged by set_escalation_candidates
-        // (called by io_bridge before this frame), then immediately reset it to 0
-        // so a caller that forgets set_escalation_candidates on the next frame
-        // does not replay the current frame's list.
-        // A failed frame must not leave the previous frame's tier readable.
-        let prev_ingest = self.last_ingest.take();
-        let escalation_count_this_frame = self.staged_escalation_count;
-        self.staged_escalation_count = 0;
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule, `&mut self` gives exclusive access, and every Vulkan
+        // handle used here belongs to this processor and was created from `self.device`, which
+        // is destroyed only in `Drop` after `device_wait_idle`. `fd` is borrowed and open for
+        // the whole call; `import_dmabuf` duplicates it and validates the geometry against the
+        // fd's size before any GPU read, and the imported frame is destroyed on every path out.
+        unsafe {
+            #[cfg(test)]
+            let _gpu = crate::gpu_test_lock::lock();
+            self.begin_frame();
+            // Capture the escalation count staged by set_escalation_candidates
+            // (called by io_bridge before this frame), then immediately reset it to 0
+            // so a caller that forgets set_escalation_candidates on the next frame
+            // does not replay the current frame's list.
+            // A failed frame must not leave the previous frame's tier readable.
+            let prev_ingest = self.last_ingest.take();
+            let escalation_count_this_frame = self.staged_escalation_count;
+            self.staged_escalation_count = 0;
 
-        // Reject bad geometry before touching any other state: a zero dimension
-        // otherwise reaches ensure_nv12_buffer and creates zero-size buffers.
-        dmabuf_frame_bytes(width, height, stride)?;
+            // Reject bad geometry before touching any other state: a zero dimension
+            // otherwise reaches ensure_nv12_buffer and creates zero-size buffers.
+            dmabuf_frame_bytes(width, height, stride)?;
 
-        let geom = FrameGeometry::from_dims(width, height);
+            let geom = FrameGeometry::from_dims(width, height);
 
-        if geom.tile_count() > self.max_tiles {
-            return Err(GpuError::TooManyTiles {
-                count: geom.tile_count(),
-                max: self.max_tiles,
-            });
-        }
-
-        // Drop prev_image if resolution changed
-        if width != self.last_width || height != self.last_height {
-            if let Some(prev) = self.prev_image.take() {
-                self.destroy_prev_frame(prev);
+            if geom.tile_count() > self.max_tiles {
+                return Err(GpuError::TooManyTiles {
+                    count: geom.tile_count(),
+                    max: self.max_tiles,
+                });
             }
-            self.last_width = width;
-            self.last_height = height;
-        }
 
-        // Ensure the NV12 output buffer is allocated at the right size.
-        self.ensure_nv12_buffer(width, height)?;
-        // This frame bypasses the upload image, which no longer mirrors the
-        // last frame the NV12 buffer and analysis describe.
-        self.damage_baseline = false;
-
-        // Import DMA-BUF as VkImage. This is transient: we destroy it at the
-        // end of this function. We never reuse it as the SAD `prev_image`
-        // because PRIME-exported FBs share physical memory across imports
-        // (active scanout BO doesn't change between captures), so a previous
-        // import would always be byte-identical to a fresh one and SAD = 0.
-        let current = match self.import_dmabuf(fd, width, height, stride) {
-            Ok(c) => {
-                self.last_ingest = Some(IngestTier::DmabufBuffer);
-                c
-            }
-            Err(e) => {
-                // Not importable (see import_dmabuf). Read it through the CPU
-                // with DMA_BUF_IOCTL_SYNC and run the from-pixels path rather
-                // than analyse anything unvalidated.
-                // Warn on the transition only: a permanently unimportable
-                // source would otherwise log at frame rate.
-                if prev_ingest != Some(IngestTier::CpuMmap) {
-                    tracing::warn!("dma-buf GPU import refused ({e}); using CPU-mmap ingest");
+            // Drop prev_image if resolution changed
+            if width != self.last_width || height != self.last_height {
+                if let Some(prev) = self.prev_image.take() {
+                    self.destroy_prev_frame(prev);
                 }
-                let tight = read_dmabuf_tight(fd, width, height, stride)?;
-                // Re-stage what was consumed above; the delegate consumes it.
-                self.staged_escalation_count = escalation_count_this_frame;
-                self.last_ingest = Some(IngestTier::CpuMmap);
-                return self.process_frame_inner_from_pixels(&tight, width, height, width * 4);
+                self.last_width = width;
+                self.last_height = height;
             }
-        };
-        // Result must always destroy `current` at end. Use a closure-style
-        // cleanup by carrying it forward and explicitly destroying.
-        let result =
-            self.process_frame_with_imported(&current, geom, escalation_count_this_frame, None);
-        // Always clean up the imported DMA-BUF VkImage (transient).
-        self.destroy_prev_frame(current);
-        result
+
+            // Ensure the NV12 output buffer is allocated at the right size.
+            self.ensure_nv12_buffer(width, height)?;
+            // This frame bypasses the upload image, which no longer mirrors the
+            // last frame the NV12 buffer and analysis describe.
+            self.damage_baseline = false;
+
+            // Import DMA-BUF as VkImage. This is transient: we destroy it at the
+            // end of this function. We never reuse it as the SAD `prev_image`
+            // because PRIME-exported FBs share physical memory across imports
+            // (active scanout BO doesn't change between captures), so a previous
+            // import would always be byte-identical to a fresh one and SAD = 0.
+            let current = match self.import_dmabuf(fd, width, height, stride) {
+                Ok(c) => {
+                    self.last_ingest = Some(IngestTier::DmabufBuffer);
+                    c
+                }
+                Err(e) => {
+                    // Not importable (see import_dmabuf). Read it through the CPU
+                    // with DMA_BUF_IOCTL_SYNC and run the from-pixels path rather
+                    // than analyse anything unvalidated.
+                    // Warn on the transition only: a permanently unimportable
+                    // source would otherwise log at frame rate.
+                    if prev_ingest != Some(IngestTier::CpuMmap) {
+                        tracing::warn!("dma-buf GPU import refused ({e}); using CPU-mmap ingest");
+                    }
+                    let tight = read_dmabuf_tight(fd, width, height, stride)?;
+                    // Re-stage what was consumed above; the delegate consumes it.
+                    self.staged_escalation_count = escalation_count_this_frame;
+                    self.last_ingest = Some(IngestTier::CpuMmap);
+                    return self.process_frame_inner_from_pixels(&tight, width, height, width * 4);
+                }
+            };
+            // Result must always destroy `current` at end. Use a closure-style
+            // cleanup by carrying it forward and explicitly destroying.
+            let result =
+                self.process_frame_with_imported(&current, geom, escalation_count_this_frame, None);
+            // Always clean up the imported DMA-BUF VkImage (transient).
+            self.destroy_prev_frame(current);
+            result
+        }
     }
 
     /// CPU-pixels variant of `process_frame_inner`: uploads BGRA pixels from
@@ -408,13 +466,21 @@ impl GpuFrameProcessor {
         height: u32,
         stride: u32,
     ) -> Result<FrameAnalysis, GpuError> {
-        self.process_frame_inner_from_pixels_damaged(
-            pixels,
-            width,
-            height,
-            stride,
-            &FrameDamage::Unknown,
-        )
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule, `&mut self` gives exclusive access, and every Vulkan
+        // handle used here belongs to this processor and was created from `self.device`, which
+        // is destroyed only in `Drop` after `device_wait_idle`.
+        unsafe {
+            self.process_frame_inner_from_pixels_damaged(
+                pixels,
+                width,
+                height,
+                stride,
+                &FrameDamage::Unknown,
+            )
+        }
     }
 
     /// [`process_frame_inner_from_pixels`](Self::process_frame_inner_from_pixels)
@@ -431,113 +497,125 @@ impl GpuFrameProcessor {
         stride: u32,
         damage: &FrameDamage,
     ) -> Result<FrameAnalysis, GpuError> {
-        #[cfg(test)]
-        let _gpu = crate::gpu_test_lock::lock();
-        self.begin_frame();
-        // Read, then clear: any way out below but the last leaves the
-        // baseline unproven, because this frame's rows were not uploaded.
-        let mut baseline = std::mem::replace(&mut self.damage_baseline, false);
-        // Reject bad input before any other state changes (staged escalation
-        // count, NV12 buffer, upload image). The baseline flag is already
-        // cleared above, so a rejected frame costs one whole-frame compare.
-        if width == 0 || height == 0 {
-            return Err(GpuError::Geometry(format!(
-                "from-pixels frame has a zero dimension: {width}x{height}"
-            )));
-        }
-        // The row copies below read `stride * height` bytes unchecked.
-        check_pixels(pixels, width, height, stride)?;
-
-        let escalation_count_this_frame = self.staged_escalation_count;
-        self.staged_escalation_count = 0;
-
-        let geom = FrameGeometry::from_dims(width, height);
-
-        if geom.tile_count() > self.max_tiles {
-            return Err(GpuError::TooManyTiles {
-                count: geom.tile_count(),
-                max: self.max_tiles,
-            });
-        }
-
-        if width != self.last_width || height != self.last_height {
-            if let Some(prev) = self.prev_image.take() {
-                self.destroy_prev_frame(prev);
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's external-
+        // synchronisation rule, `&mut self` gives exclusive access, and every Vulkan handle used
+        // here belongs to this processor and was created from `self.device`, which is destroyed
+        // only in `Drop` after `device_wait_idle`. `check_pixels` has validated the slice against
+        // `stride * height` before it is copied into the upload image, and the persistent upload
+        // image is replaced, not reused, when the size changes; the rows copied into it come from
+        // `upload_runs(width, height)` (inside the tile grid) clamped to `height`, so they lie
+        // within the `width x height` image.
+        unsafe {
+            #[cfg(test)]
+            let _gpu = crate::gpu_test_lock::lock();
+            self.begin_frame();
+            // Read, then clear: any way out below but the last leaves the
+            // baseline unproven, because this frame's rows were not uploaded.
+            let mut baseline = std::mem::replace(&mut self.damage_baseline, false);
+            // Reject bad input before any other state changes (staged escalation
+            // count, NV12 buffer, upload image). The baseline flag is already
+            // cleared above, so a rejected frame costs one whole-frame compare.
+            if width == 0 || height == 0 {
+                return Err(GpuError::Geometry(format!(
+                    "from-pixels frame has a zero dimension: {width}x{height}"
+                )));
             }
-            if let Some(up) = self.upload.take() {
-                self.destroy_upload(up);
+            // The row copies below read `stride * height` bytes unchecked.
+            check_pixels(pixels, width, height, stride)?;
+
+            let escalation_count_this_frame = self.staged_escalation_count;
+            self.staged_escalation_count = 0;
+
+            let geom = FrameGeometry::from_dims(width, height);
+
+            if geom.tile_count() > self.max_tiles {
+                return Err(GpuError::TooManyTiles {
+                    count: geom.tile_count(),
+                    max: self.max_tiles,
+                });
             }
-            baseline = false;
-            self.last_width = width;
-            self.last_height = height;
-        }
 
-        self.ensure_nv12_buffer(width, height)?;
-
-        let mut up = match self.upload.take() {
-            Some(up) => up,
-            None => self.create_upload(width, height)?,
-        };
-        // Tile rows to upload; `None` is the whole frame.
-        let runs = if baseline {
-            damage.upload_runs(width, height)
-        } else {
-            None
-        };
-        #[cfg(test)]
-        let t_start = std::time::Instant::now();
-        match &runs {
-            Some(runs) => {
-                for &(first, count) in runs {
-                    let y0 = first * TILE_SIZE;
-                    let y1 = ((first + count) * TILE_SIZE).min(height);
-                    up.copy_rows(pixels, stride, width, y0..y1);
+            if width != self.last_width || height != self.last_height {
+                if let Some(prev) = self.prev_image.take() {
+                    self.destroy_prev_frame(prev);
                 }
+                if let Some(up) = self.upload.take() {
+                    self.destroy_upload(up);
+                }
+                baseline = false;
+                self.last_width = width;
+                self.last_height = height;
             }
-            None => up.copy_rows(pixels, stride, width, 0..height),
-        }
-        // A frame with no reference compares every tile whatever was named.
-        let dispatch_runs = match (&runs, self.prev_image.is_some()) {
-            (Some(r), true) => Some(merge_runs(r, MAX_DISPATCH_RUNS)),
-            _ => None,
-        };
-        #[cfg(test)]
-        let t_copied = std::time::Instant::now();
-        let result = self.process_frame_with_imported(
-            &up.frame,
-            geom,
-            escalation_count_this_frame,
-            dispatch_runs.as_deref(),
-        );
-        #[cfg(test)]
-        {
-            let t_done = std::time::Instant::now();
-            self.probe = DamageProbe {
-                upload_us: t_copied.duration_since(t_start).as_micros() as u64,
-                gpu_us: t_done.duration_since(t_copied).as_micros() as u64,
-                uploaded_rows: match &runs {
-                    Some(r) => r
-                        .iter()
-                        .map(|&(f, n)| ((f + n) * TILE_SIZE).min(height) - f * TILE_SIZE)
-                        .sum(),
-                    None => height,
-                },
-                dispatched_tile_rows: match &dispatch_runs {
-                    Some(r) => r.iter().map(|&(_, n)| n).sum(),
-                    None => geom.rows,
-                },
+
+            self.ensure_nv12_buffer(width, height)?;
+
+            let mut up = match self.upload.take() {
+                Some(up) => up,
+                None => self.create_upload(width, height)?,
             };
-        }
-        match result {
-            Ok(analysis) => {
-                up.frame.layout = vk::ImageLayout::GENERAL;
-                self.upload = Some(up);
-                self.damage_baseline = true;
-                Ok(analysis)
+            // Tile rows to upload; `None` is the whole frame.
+            let runs = if baseline {
+                damage.upload_runs(width, height)
+            } else {
+                None
+            };
+            #[cfg(test)]
+            let t_start = std::time::Instant::now();
+            match &runs {
+                Some(runs) => {
+                    for &(first, count) in runs {
+                        let y0 = first * TILE_SIZE;
+                        let y1 = ((first + count) * TILE_SIZE).min(height);
+                        up.copy_rows(pixels, stride, width, y0..y1);
+                    }
+                }
+                None => up.copy_rows(pixels, stride, width, 0..height),
             }
-            Err(e) => {
-                self.destroy_upload(up);
-                Err(e)
+            // A frame with no reference compares every tile whatever was named.
+            let dispatch_runs = match (&runs, self.prev_image.is_some()) {
+                (Some(r), true) => Some(merge_runs(r, MAX_DISPATCH_RUNS)),
+                _ => None,
+            };
+            #[cfg(test)]
+            let t_copied = std::time::Instant::now();
+            let result = self.process_frame_with_imported(
+                &up.frame,
+                geom,
+                escalation_count_this_frame,
+                dispatch_runs.as_deref(),
+            );
+            #[cfg(test)]
+            {
+                let t_done = std::time::Instant::now();
+                self.probe = DamageProbe {
+                    upload_us: t_copied.duration_since(t_start).as_micros() as u64,
+                    gpu_us: t_done.duration_since(t_copied).as_micros() as u64,
+                    uploaded_rows: match &runs {
+                        Some(r) => r
+                            .iter()
+                            .map(|&(f, n)| ((f + n) * TILE_SIZE).min(height) - f * TILE_SIZE)
+                            .sum(),
+                        None => height,
+                    },
+                    dispatched_tile_rows: match &dispatch_runs {
+                        Some(r) => r.iter().map(|&(_, n)| n).sum(),
+                        None => geom.rows,
+                    },
+                };
+            }
+            match result {
+                Ok(analysis) => {
+                    up.frame.layout = vk::ImageLayout::GENERAL;
+                    self.upload = Some(up);
+                    self.damage_baseline = true;
+                    Ok(analysis)
+                }
+                Err(e) => {
+                    self.destroy_upload(up);
+                    Err(e)
+                }
             }
         }
     }
@@ -565,88 +643,114 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
     ) -> Result<FrameAnalysis, GpuError> {
-        #[cfg(test)]
-        let _gpu = crate::gpu_test_lock::lock();
-        self.begin_frame();
-        let baseline = std::mem::replace(&mut self.damage_baseline, false);
-        if !baseline
-            || self.upload.is_none()
-            || width != self.last_width
-            || height != self.last_height
-        {
-            return Err(GpuError::UnchangedRefused(format!(
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule, `&mut self` gives exclusive access, and every Vulkan
+        // handle used here belongs to this processor and was created from `self.device`, which
+        // is destroyed only in `Drop` after `device_wait_idle`. The upload image is checked to
+        // be a consistent screen of this size, and it is put back in `self.upload` or destroyed
+        // exactly once, whichever way the frame ends.
+        unsafe {
+            #[cfg(test)]
+            let _gpu = crate::gpu_test_lock::lock();
+            self.begin_frame();
+            let baseline = std::mem::replace(&mut self.damage_baseline, false);
+            if !baseline
+                || self.upload.is_none()
+                || width != self.last_width
+                || height != self.last_height
+            {
+                return Err(GpuError::UnchangedRefused(format!(
                 "unchanged tick for {width}x{height} but the upload image is not a consistent {}x{} screen",
                 self.last_width, self.last_height
             )));
-        }
-        if self.prev_image.is_none() {
-            // The upload image is still the screen: keep trusting it.
-            self.damage_baseline = true;
-            return Err(GpuError::UnchangedRefused(
-                "unchanged tick with no SAD reference (reset cushion)".into(),
-            ));
-        }
-        let escalation_count_this_frame = self.staged_escalation_count;
-        self.staged_escalation_count = 0;
-        let geom = FrameGeometry::from_dims(width, height);
-        self.ensure_nv12_buffer(width, height)?;
-        let mut up = self.upload.take().expect("checked above");
-        // Zero runs: nothing is dispatched and every tile reads as clean.
-        let dispatch_runs: Option<&[RowRun]> = Some(&[]);
-        #[cfg(test)]
-        let t_start = std::time::Instant::now();
-        let result = self.process_frame_with_imported(
-            &up.frame,
-            geom,
-            escalation_count_this_frame,
-            dispatch_runs,
-        );
-        #[cfg(test)]
-        {
-            self.probe = DamageProbe {
-                upload_us: 0,
-                gpu_us: std::time::Instant::now()
-                    .duration_since(t_start)
-                    .as_micros() as u64,
-                uploaded_rows: 0,
-                dispatched_tile_rows: 0,
-            };
-        }
-        match result {
-            Ok(analysis) => {
-                up.frame.layout = vk::ImageLayout::GENERAL;
-                self.upload = Some(up);
-                self.damage_baseline = true;
-                Ok(analysis)
             }
-            Err(e) => {
-                self.destroy_upload(up);
-                Err(e)
+            if self.prev_image.is_none() {
+                // The upload image is still the screen: keep trusting it.
+                self.damage_baseline = true;
+                return Err(GpuError::UnchangedRefused(
+                    "unchanged tick with no SAD reference (reset cushion)".into(),
+                ));
+            }
+            let escalation_count_this_frame = self.staged_escalation_count;
+            self.staged_escalation_count = 0;
+            let geom = FrameGeometry::from_dims(width, height);
+            self.ensure_nv12_buffer(width, height)?;
+            let mut up = self.upload.take().expect("checked above");
+            // Zero runs: nothing is dispatched and every tile reads as clean.
+            let dispatch_runs: Option<&[RowRun]> = Some(&[]);
+            #[cfg(test)]
+            let t_start = std::time::Instant::now();
+            let result = self.process_frame_with_imported(
+                &up.frame,
+                geom,
+                escalation_count_this_frame,
+                dispatch_runs,
+            );
+            #[cfg(test)]
+            {
+                self.probe = DamageProbe {
+                    upload_us: 0,
+                    gpu_us: std::time::Instant::now()
+                        .duration_since(t_start)
+                        .as_micros() as u64,
+                    uploaded_rows: 0,
+                    dispatched_tile_rows: 0,
+                };
+            }
+            match result {
+                Ok(analysis) => {
+                    up.frame.layout = vk::ImageLayout::GENERAL;
+                    self.upload = Some(up);
+                    self.damage_baseline = true;
+                    Ok(analysis)
+                }
+                Err(e) => {
+                    self.destroy_upload(up);
+                    Err(e)
+                }
             }
         }
     }
 
     /// Allocate and map the persistent upload image for `width` x `height`.
     unsafe fn create_upload(&self, width: u32, height: u32) -> Result<UploadImage, GpuError> {
-        let (frame, offset, row_pitch) = self.create_linear_image(width, height)?;
-        let frame_guard = Defer::new(|| self.free_linear_image(&frame));
-        let map =
-            self.device
-                .map_memory(frame.memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?
-                as *mut u8;
-        frame_guard.disarm();
-        Ok(UploadImage {
-            frame,
-            map,
-            offset,
-            row_pitch,
-        })
+        // SAFETY: every Vulkan handle used here belongs to this processor and was created from
+        // `self.device`, which is destroyed only in `Drop` after `device_wait_idle`; the
+        // image's memory is `HOST_VISIBLE` (`create_linear_image`), is not yet mapped, and is
+        // mapped here once, whole, before anything writes through the pointer. If the map
+        // fails, the guard frees the image.
+        unsafe {
+            let (frame, offset, row_pitch) = self.create_linear_image(width, height)?;
+            let frame_guard = Defer::new(|| self.free_linear_image(&frame));
+            let map = self.device.map_memory(
+                frame.memory,
+                0,
+                vk::WHOLE_SIZE,
+                vk::MemoryMapFlags::empty(),
+            )? as *mut u8;
+            frame_guard.disarm();
+            Ok(UploadImage {
+                frame,
+                map,
+                offset,
+                row_pitch,
+            })
+        }
     }
 
     /// Free the upload image and its mapping.
     pub(super) unsafe fn destroy_upload(&self, up: UploadImage) {
-        self.device.unmap_memory(up.frame.memory);
-        self.destroy_prev_frame(up.frame);
+        // SAFETY: `up` is owned by value, so its image and mapping are destroyed once; its
+        // memory was mapped by `create_upload` and is unmapped before it is freed; the caller's
+        // contract is that the GPU is done with it (every frame waits on its fence before
+        // returning); every Vulkan handle used here belongs to this processor and was created
+        // from `self.device`, which is destroyed only in `Drop` after `device_wait_idle`.
+        unsafe {
+            self.device.unmap_memory(up.frame.memory);
+            self.destroy_prev_frame(up.frame);
+        }
     }
 
     /// Run SAD + NV12 + snapshot-copy against an already-imported DMA-BUF
@@ -663,98 +767,114 @@ impl GpuFrameProcessor {
         escalation_count: u32,
         runs: Option<&[RowRun]>,
     ) -> Result<FrameAnalysis, GpuError> {
-        let FrameGeometry {
-            width,
-            height,
-            cols,
-            rows,
-        } = geom;
-        let tile_count = geom.tile_count();
-        let nv12 = self.nv12_buffer.as_ref().unwrap();
-        let nv12_layout = Nv12OutputLayout::from_buffer(nv12);
-        let Nv12OutputLayout {
-            y_stride: nv12_y_stride,
-            uv_offset: nv12_uv_offset,
-            uv_stride: nv12_uv_stride,
-            ..
-        } = nv12_layout;
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's external-
+        // synchronisation rule, `&mut self` gives exclusive access, and every Vulkan handle used
+        // here belongs to this processor and was created from `self.device`, which is destroyed
+        // only in `Drop` after `device_wait_idle`. `current` is a live image owned by the caller,
+        // who destroys it after this returns; the command buffer and fence are reset by
+        // `begin_frame_cmd` and submitted by `submit_frame_cmd_and_wait`, which blocks until the
+        // GPU is done, so nothing recorded here runs past the call, and the descriptor-set guards
+        // drop after that wait. A failed fence wait is the known exception (normally a lost device,
+        // where destroying the objects is allowed): `frame_fence_pending` stays set and the cleanup
+        // after it still runs. The final reads of `palrle_compact_count` and `frame_palette_count`
+        // are of persistent `HOST_VISIBLE` mappings of one `u32` each, which live as long as
+        // `self`, and happen after that wait.
+        unsafe {
+            let FrameGeometry {
+                width,
+                height,
+                cols,
+                rows,
+            } = geom;
+            let tile_count = geom.tile_count();
+            let nv12 = self.nv12_buffer.as_ref().unwrap();
+            let nv12_layout = Nv12OutputLayout::from_buffer(nv12);
+            let Nv12OutputLayout {
+                y_stride: nv12_y_stride,
+                uv_offset: nv12_uv_offset,
+                uv_stride: nv12_uv_stride,
+                ..
+            } = nv12_layout;
 
-        // --- First frame: no SAD (no prev to compare), mark all dirty, run
-        // NV12 + tile_analysis, copy current → newly-allocated owned snapshot
-        // for next frame's SAD source.
-        //
-        // tile_analysis runs on the first frame because it only reads the
-        // current frame's pixels (no dependency on prev_image). Without it,
-        // every tile's `unique_colors` stays at UNIQUE_COLORS_UNKNOWN, which
-        // keeps the classifier from seeing real colour counts for static content where the
-        // first frame is the only frame with dirty tiles. See
-        // docs/superpowers/specs/2026-05-15-m3.2c-verification-design.md.
-        //
-        // The downstream Stage 1.5/2a/2b/3 passes (palrle_compact /
-        // palette_fold / palette_subset_fold / pal_rle_index) intentionally
-        // remain skipped on the first frame: they feed Phase B PalRle
-        // encoding, which is keyed by classifier output, not by historical
-        // state — so tile_analysis populated is sufficient for the classifier
-        // to pick Solid/PalRle. ---
-        if self.prev_image.is_none() {
-            return self.process_first_frame(current, geom, nv12_layout, escalation_count);
+            // --- First frame: no SAD (no prev to compare), mark all dirty, run
+            // NV12 + tile_analysis, copy current → newly-allocated owned snapshot
+            // for next frame's SAD source.
+            //
+            // tile_analysis runs on the first frame because it only reads the
+            // current frame's pixels (no dependency on prev_image). Without it,
+            // every tile's `unique_colors` stays at UNIQUE_COLORS_UNKNOWN, which
+            // keeps the classifier from seeing real colour counts for static content where the
+            // first frame is the only frame with dirty tiles. See
+            // docs/superpowers/specs/2026-05-15-m3.2c-verification-design.md.
+            //
+            // The downstream Stage 1.5/2a/2b/3 passes (palrle_compact /
+            // palette_fold / palette_subset_fold / pal_rle_index) intentionally
+            // remain skipped on the first frame: they feed Phase B PalRle
+            // encoding, which is keyed by classifier output, not by historical
+            // state — so tile_analysis populated is sufficient for the classifier
+            // to pick Solid/PalRle. ---
+            if self.prev_image.is_none() {
+                return self.process_first_frame(current, geom, nv12_layout, escalation_count);
+            }
+
+            let RecordedFrame {
+                cmd,
+                sad_ds_guard,
+                nv12_ds_guard,
+                analysis_ds_guard,
+                guards,
+            } = self.record_frame(current, geom, nv12_layout, escalation_count, runs)?;
+
+            // 6. Submit and wait on the persistent fence.
+            self.submit_frame_cmd_and_wait(cmd)?;
+
+            let dirty = self.read_back_dirty_tiles(tile_count);
+
+            // 8. Per-frame descriptor sets are freed when their RAII guards drop
+            //    at end of scope. We touch the
+            //    guards here to keep them alive past the `wait_for_fences` above.
+            //    sad_ds_guard, nv12_ds_guard, analysis_ds_guard,
+            //    palrle_compact_ds_guard, palrle_indirect_args_ds_guard,
+            //    cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard,
+            //    cdf53_forward_ds_guard, cdf53_escalation_ds_guard,
+            //    palette_fold_ds_guard, palette_subset_fold_init_ds_guard,
+            //    palette_subset_fold_ds_guard, and pal_rle_index_ds_guard are
+            //    dropped explicitly before step 9 to
+            //    release the immutable borrows on self (all are returned from helper
+            //    methods whose lifetimes are tied to &self) before the mutable
+            //    self.prev_image borrow.
+            //    GPU-safety: these drops must NOT move above the `wait_for_fences` at
+            //    step 6 — releasing descriptor sets while the GPU is still using them
+            //    is undefined behaviour (use-after-free in the descriptor pool).
+            let _ = (&nv12_ds_guard, &analysis_ds_guard, &guards);
+            drop(sad_ds_guard);
+            drop(nv12_ds_guard);
+            drop(analysis_ds_guard);
+            guards.release_forward();
+
+            // 9. prev_image is persistent (own-allocated, always GENERAL). It now
+            // holds THIS frame's pixels for the tiles committed above and the old
+            // reference for every other tile. The imported `current` is destroyed
+            // by the caller (process_frame_inner).
+            if let Some(prev_mut) = self.prev_image.as_mut() {
+                prev_mut.layout = vk::ImageLayout::GENERAL;
+            }
+
+            Ok(FrameAnalysis {
+                dirty_tiles: dirty,
+                nv12_width: width,
+                nv12_height: height,
+                nv12_y_stride,
+                nv12_uv_stride,
+                nv12_uv_offset,
+                tile_analysis_len: cols * rows,
+                palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
+                frame_palette_set_count: *self.frame_palette_count.ptr,
+                token: self.frame_token(escalation_count),
+            })
         }
-
-        let RecordedFrame {
-            cmd,
-            sad_ds_guard,
-            nv12_ds_guard,
-            analysis_ds_guard,
-            guards,
-        } = self.record_frame(current, geom, nv12_layout, escalation_count, runs)?;
-
-        // 6. Submit and wait on the persistent fence.
-        self.submit_frame_cmd_and_wait(cmd)?;
-
-        let dirty = self.read_back_dirty_tiles(tile_count);
-
-        // 8. Per-frame descriptor sets are freed when their RAII guards drop
-        //    at end of scope. We touch the
-        //    guards here to keep them alive past the `wait_for_fences` above.
-        //    sad_ds_guard, nv12_ds_guard, analysis_ds_guard,
-        //    palrle_compact_ds_guard, palrle_indirect_args_ds_guard,
-        //    cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard,
-        //    cdf53_forward_ds_guard, cdf53_escalation_ds_guard,
-        //    palette_fold_ds_guard, palette_subset_fold_init_ds_guard,
-        //    palette_subset_fold_ds_guard, and pal_rle_index_ds_guard are
-        //    dropped explicitly before step 9 to
-        //    release the immutable borrows on self (all are returned from helper
-        //    methods whose lifetimes are tied to &self) before the mutable
-        //    self.prev_image borrow.
-        //    GPU-safety: these drops must NOT move above the `wait_for_fences` at
-        //    step 6 — releasing descriptor sets while the GPU is still using them
-        //    is undefined behaviour (use-after-free in the descriptor pool).
-        let _ = (&nv12_ds_guard, &analysis_ds_guard, &guards);
-        drop(sad_ds_guard);
-        drop(nv12_ds_guard);
-        drop(analysis_ds_guard);
-        guards.release_forward();
-
-        // 9. prev_image is persistent (own-allocated, always GENERAL). It now
-        // holds THIS frame's pixels for the tiles committed above and the old
-        // reference for every other tile. The imported `current` is destroyed
-        // by the caller (process_frame_inner).
-        if let Some(prev_mut) = self.prev_image.as_mut() {
-            prev_mut.layout = vk::ImageLayout::GENERAL;
-        }
-
-        Ok(FrameAnalysis {
-            dirty_tiles: dirty,
-            nv12_width: width,
-            nv12_height: height,
-            nv12_y_stride,
-            nv12_uv_stride,
-            nv12_uv_offset,
-            tile_analysis_len: cols * rows,
-            palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
-            frame_palette_set_count: *self.frame_palette_count.ptr,
-            token: self.frame_token(escalation_count),
-        })
     }
 
     /// The first frame (no `prev_image` yet): NV12 + tile_analysis + the
@@ -766,74 +886,88 @@ impl GpuFrameProcessor {
         nv12_layout: Nv12OutputLayout,
         escalation_count: u32,
     ) -> Result<FrameAnalysis, GpuError> {
-        let FrameGeometry {
-            width,
-            height,
-            cols,
-            rows,
-        } = geom;
-        let tile_count = geom.tile_count();
-        let Nv12OutputLayout {
-            y_stride: nv12_y_stride,
-            uv_offset: nv12_uv_offset,
-            uv_stride: nv12_uv_stride,
-            ..
-        } = nv12_layout;
-        let all_dirty: Vec<u32> = (0..tile_count).collect();
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's external-
+        // synchronisation rule, `&mut self` gives exclusive access, and every Vulkan handle used
+        // here belongs to this processor and was created from `self.device`, which is destroyed
+        // only in `Drop` after `device_wait_idle`. `current` is a live image from the caller; the
+        // snapshot image, when there is one, was freshly allocated by `allocate_owned_image`, so
+        // its `UNDEFINED` starting layout is true, and it is destroyed again if the passes fail
+        // (see `process_frame_with_imported` for the failed-wait exception). The final reads of
+        // `palrle_compact_count` and `frame_palette_count` are of persistent `HOST_VISIBLE`
+        // mappings of one `u32` each, which live as long as `self`, and happen after
+        // `run_first_frame_passes` has waited on the fence.
+        unsafe {
+            let FrameGeometry {
+                width,
+                height,
+                cols,
+                rows,
+            } = geom;
+            let tile_count = geom.tile_count();
+            let Nv12OutputLayout {
+                y_stride: nv12_y_stride,
+                uv_offset: nv12_uv_offset,
+                uv_stride: nv12_uv_stride,
+                ..
+            } = nv12_layout;
+            let all_dirty: Vec<u32> = (0..tile_count).collect();
 
-        // Session-reset cushion: while the counter is > 0, run all stages
-        // but DO NOT snapshot the current frame as the new baseline.
-        // prev_image stays None so the next frame hits this branch again
-        // and re-emits all tiles dirty. Mirrors the CPU path's
-        // `force_dirty_frames` no-commit semantics — datagrams dropped
-        // during QUIC slow-start re-surface as dirty until a real
-        // commit-frame snapshot lands.
-        let no_commit = self.force_all_dirty_remaining > 0;
-        let snapshot = if no_commit {
-            None
-        } else {
-            // Allocate the owned snapshot image once. It persists for the
-            // lifetime of the processor (until resolution changes).
-            Some(self.allocate_owned_image(width, height)?)
-        };
+            // Session-reset cushion: while the counter is > 0, run all stages
+            // but DO NOT snapshot the current frame as the new baseline.
+            // prev_image stays None so the next frame hits this branch again
+            // and re-emits all tiles dirty. Mirrors the CPU path's
+            // `force_dirty_frames` no-commit semantics — datagrams dropped
+            // during QUIC slow-start re-surface as dirty until a real
+            // commit-frame snapshot lands.
+            let no_commit = self.force_all_dirty_remaining > 0;
+            let snapshot = if no_commit {
+                None
+            } else {
+                // Allocate the owned snapshot image once. It persists for the
+                // lifetime of the processor (until resolution changes).
+                Some(self.allocate_owned_image(width, height)?)
+            };
 
-        // Run NV12 conversion + tile_analysis + snapshot copy in one cmd
-        // buffer. The snapshot is what we will compare future frames
-        // against.
-        if let Err(e) = self.run_first_frame_passes(
-            current,
-            snapshot.as_ref(),
-            geom,
-            nv12_layout,
-            escalation_count,
-        ) {
-            // The snapshot is not stored yet; nobody else will free it.
-            if let Some(snap) = snapshot {
-                self.destroy_prev_frame(snap);
+            // Run NV12 conversion + tile_analysis + snapshot copy in one cmd
+            // buffer. The snapshot is what we will compare future frames
+            // against.
+            if let Err(e) = self.run_first_frame_passes(
+                current,
+                snapshot.as_ref(),
+                geom,
+                nv12_layout,
+                escalation_count,
+            ) {
+                // The snapshot is not stored yet; nobody else will free it.
+                if let Some(snap) = snapshot {
+                    self.destroy_prev_frame(snap);
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
 
-        if let Some(mut snap) = snapshot {
-            snap.layout = vk::ImageLayout::GENERAL;
-            self.prev_image = Some(snap);
-        }
-        if no_commit {
-            self.force_all_dirty_remaining -= 1;
-        }
+            if let Some(mut snap) = snapshot {
+                snap.layout = vk::ImageLayout::GENERAL;
+                self.prev_image = Some(snap);
+            }
+            if no_commit {
+                self.force_all_dirty_remaining -= 1;
+            }
 
-        Ok(FrameAnalysis {
-            dirty_tiles: all_dirty,
-            nv12_width: width,
-            nv12_height: height,
-            nv12_y_stride,
-            nv12_uv_stride,
-            nv12_uv_offset,
-            tile_analysis_len: cols * rows,
-            palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
-            frame_palette_set_count: *self.frame_palette_count.ptr,
-            token: self.frame_token(escalation_count),
-        })
+            Ok(FrameAnalysis {
+                dirty_tiles: all_dirty,
+                nv12_width: width,
+                nv12_height: height,
+                nv12_y_stride,
+                nv12_uv_stride,
+                nv12_uv_offset,
+                tile_analysis_len: cols * rows,
+                palrle_compact_count: clamp_gpu_count(*self.palrle_compact_count.ptr, cols * rows),
+                frame_palette_set_count: *self.frame_palette_count.ptr,
+                token: self.frame_token(escalation_count),
+            })
+        }
     }
 
     /// Every later frame: the SAD, NV12 and analysis dispatches, the shared
@@ -848,244 +982,264 @@ impl GpuFrameProcessor {
         escalation_count: u32,
         runs: Option<&[RowRun]>,
     ) -> Result<RecordedFrame<'a>, GpuError> {
-        let FrameGeometry {
-            width,
-            height,
-            cols,
-            rows,
-        } = geom;
-        let tile_count = geom.tile_count();
-        let Nv12OutputLayout {
-            buffer: nv12_buffer,
-            y_stride: nv12_y_stride,
-            uv_offset: nv12_uv_offset,
-            uv_stride: nv12_uv_stride,
-        } = nv12_layout;
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule (`&self` here, so no other thread uses it during the
+        // call), and every Vulkan handle used here belongs to this processor and was created
+        // from `self.device`, which is destroyed only in `Drop` after `device_wait_idle`. `cmd`
+        // comes from `begin_frame_cmd` and is ended before it is returned, `current` is a live
+        // image owned by the caller, and the returned guards are the caller's to keep alive
+        // until the fence wait (this fn's doc).
+        unsafe {
+            let FrameGeometry {
+                width,
+                height,
+                cols,
+                rows,
+            } = geom;
+            let tile_count = geom.tile_count();
+            let Nv12OutputLayout {
+                buffer: nv12_buffer,
+                y_stride: nv12_y_stride,
+                uv_offset: nv12_uv_offset,
+                uv_stride: nv12_uv_stride,
+            } = nv12_layout;
 
-        // --- Subsequent frames: both SAD and NV12 in one command buffer ---
-        // Pull the fields we need from prev_image up-front so we don't hold a
-        // borrow on `self.prev_image` while we mutably touch other parts of
-        // `self`. prev_image is owned (allocate_owned_image) and persistent —
-        // its `image`/`view` handles stay valid until `prev_image` is replaced
-        // (only on resolution change), so caching them by value is safe within
-        // this call.
-        let prev_image = self.prev_image.as_ref().unwrap().image;
-        let prev_view = self.prev_image.as_ref().unwrap().view;
-        let prev_layout = self.prev_image.as_ref().unwrap().layout;
+            // --- Subsequent frames: both SAD and NV12 in one command buffer ---
+            // Pull the fields we need from prev_image up-front so we don't hold a
+            // borrow on `self.prev_image` while we mutably touch other parts of
+            // `self`. prev_image is owned (allocate_owned_image) and persistent —
+            // its `image`/`view` handles stay valid until `prev_image` is replaced
+            // (only on resolution change), so caching them by value is safe within
+            // this call.
+            let prev_image = self.prev_image.as_ref().unwrap().image;
+            let prev_view = self.prev_image.as_ref().unwrap().view;
+            let prev_layout = self.prev_image.as_ref().unwrap().layout;
 
-        // Allocate descriptor sets for both passes. Wrap in RAII guards so any
-        // subsequent `?` early-exit frees the sets back to the bounded pool.
-        // Note: SAD descriptor set is allocated inside run_sad_stage (called below).
-        // Note: NV12 descriptor set is allocated inside run_nv12_stage (called below).
-        // Note: analysis descriptor set is allocated inside run_analysis_stage (called below).
-        // Note: palrle_compact descriptor set is allocated inside run_palrle_compact_stage (called below).
-        // Note: palrle_indirect_args descriptor set is allocated inside run_palrle_indirect_args_stage (called below).
+            // Allocate descriptor sets for both passes. Wrap in RAII guards so any
+            // subsequent `?` early-exit frees the sets back to the bounded pool.
+            // Note: SAD descriptor set is allocated inside run_sad_stage (called below).
+            // Note: NV12 descriptor set is allocated inside run_nv12_stage (called below).
+            // Note: analysis descriptor set is allocated inside run_analysis_stage (called below).
+            // Note: palrle_compact descriptor set is allocated inside run_palrle_compact_stage (called below).
+            // Note: palrle_indirect_args descriptor set is allocated inside run_palrle_indirect_args_stage (called below).
 
-        // Note: palette_fold descriptor set is allocated inside run_palette_fold_stage (called below).
-        // Note: palette_subset_fold_init descriptor set is allocated inside run_palette_subset_fold_init_stage (called below).
-        // Note: palette_subset_fold descriptor set is allocated inside run_palette_subset_fold_stage (called below).
+            // Note: palette_fold descriptor set is allocated inside run_palette_fold_stage (called below).
+            // Note: palette_subset_fold_init descriptor set is allocated inside run_palette_subset_fold_init_stage (called below).
+            // Note: palette_subset_fold descriptor set is allocated inside run_palette_subset_fold_stage (called below).
 
-        // Note: pal_rle_index descriptor set is allocated inside run_pal_rle_index_stage (called below).
+            // Note: pal_rle_index descriptor set is allocated inside run_pal_rle_index_stage (called below).
 
-        // --- Command buffer (persistent; reset per frame) ---
-        let cmd = self.begin_frame_cmd()?;
+            // --- Command buffer (persistent; reset per frame) ---
+            let cmd = self.begin_frame_cmd()?;
 
-        let begin_info = vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        self.device.begin_command_buffer(cmd, &begin_info)?;
+            let begin_info = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            self.device.begin_command_buffer(cmd, &begin_info)?;
 
-        // 1. Image barriers: current (PREINITIALIZED→GENERAL) + prev (layout→GENERAL)
-        let subresource_range = vk::ImageSubresourceRange {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            base_mip_level: 0,
-            level_count: 1,
-            base_array_layer: 0,
-            layer_count: 1,
-        };
-        let barriers = [
-            vk::ImageMemoryBarrier::default()
-                .old_layout(current.layout)
-                .new_layout(vk::ImageLayout::GENERAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(current.image)
-                .subresource_range(subresource_range)
-                .src_access_mask(vk::AccessFlags::HOST_WRITE)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ),
-            vk::ImageMemoryBarrier::default()
-                .old_layout(prev_layout)
-                .new_layout(vk::ImageLayout::GENERAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(prev_image)
-                .subresource_range(subresource_range)
-                // The previous frame's SAD dispatch wrote `prev` (it commits
-                // dirty tiles), so this is RAW + WAW against that submission.
-                .src_access_mask(if prev_layout == vk::ImageLayout::PREINITIALIZED {
-                    vk::AccessFlags::HOST_WRITE
-                } else {
-                    vk::AccessFlags::SHADER_WRITE
-                })
-                .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE),
-        ];
-        // A dma-buf ingest acquires `current` itself (copy + GENERAL); only
-        // `prev` still needs the barrier then (element 1).
-        let acquired = self.record_acquire_current(cmd, current);
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::HOST | vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &barriers[usize::from(acquired)..],
-        );
+            // 1. Image barriers: current (PREINITIALIZED→GENERAL) + prev (layout→GENERAL)
+            let subresource_range = vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            };
+            let barriers = [
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(current.layout)
+                    .new_layout(vk::ImageLayout::GENERAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(current.image)
+                    .subresource_range(subresource_range)
+                    .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ),
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(prev_layout)
+                    .new_layout(vk::ImageLayout::GENERAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(prev_image)
+                    .subresource_range(subresource_range)
+                    // The previous frame's SAD dispatch wrote `prev` (it commits
+                    // dirty tiles), so this is RAW + WAW against that submission.
+                    .src_access_mask(if prev_layout == vk::ImageLayout::PREINITIALIZED {
+                        vk::AccessFlags::HOST_WRITE
+                    } else {
+                        vk::AccessFlags::SHADER_WRITE
+                    })
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE),
+            ];
+            // A dma-buf ingest acquires `current` itself (copy + GENERAL); only
+            // `prev` still needs the barrier then (element 1).
+            let acquired = self.record_acquire_current(cmd, current);
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::HOST | vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &barriers[usize::from(acquired)..],
+            );
 
-        // Stage dispatches: the whole grid, or only the uploaded tile rows.
-        // Tiles outside the runs are not dispatched, so the SAD of every one
-        // of them must read zero (clean): clear the host-visible buffer, which
-        // still holds the last frame's scores.
-        let (sad_dispatch, nv12_dispatch, analysis_dispatch) = match runs {
-            None => (
-                StageDispatch::Direct(cols, rows, 1),
-                StageDispatch::Direct(width.div_ceil(2), height.div_ceil(2), 1),
-                StageDispatch::Direct(cols, rows, 1),
-            ),
-            Some(runs) => {
-                std::ptr::write_bytes(self.sad_buf.ptr, 0, tile_count as usize);
-                // One tile row is 16 NV12 workgroup rows (32 px / 2).
-                (
-                    StageDispatch::Runs {
-                        cols,
-                        runs,
-                        unit: 1,
-                        limit: rows,
-                    },
-                    StageDispatch::Runs {
-                        cols: width.div_ceil(2),
-                        runs,
-                        unit: TILE_SIZE / 2,
-                        limit: height.div_ceil(2),
-                    },
-                    StageDispatch::Runs {
-                        cols,
-                        runs,
-                        unit: 1,
-                        limit: rows,
-                    },
-                )
-            }
-        };
+            // Stage dispatches: the whole grid, or only the uploaded tile rows.
+            // Tiles outside the runs are not dispatched, so the SAD of every one
+            // of them must read zero (clean): clear the host-visible buffer, which
+            // still holds the last frame's scores.
+            let (sad_dispatch, nv12_dispatch, analysis_dispatch) = match runs {
+                None => (
+                    StageDispatch::Direct(cols, rows, 1),
+                    StageDispatch::Direct(width.div_ceil(2), height.div_ceil(2), 1),
+                    StageDispatch::Direct(cols, rows, 1),
+                ),
+                Some(runs) => {
+                    std::ptr::write_bytes(self.sad_buf.ptr, 0, tile_count as usize);
+                    // One tile row is 16 NV12 workgroup rows (32 px / 2).
+                    (
+                        StageDispatch::Runs {
+                            cols,
+                            runs,
+                            unit: 1,
+                            limit: rows,
+                        },
+                        StageDispatch::Runs {
+                            cols: width.div_ceil(2),
+                            runs,
+                            unit: TILE_SIZE / 2,
+                            limit: height.div_ceil(2),
+                        },
+                        StageDispatch::Runs {
+                            cols,
+                            runs,
+                            unit: 1,
+                            limit: rows,
+                        },
+                    )
+                }
+            };
 
-        // 2. SAD dispatch
-        let sad_push: [u32; 4] = [width, height, cols, SAD_THRESHOLD];
-        let sad_ds_guard =
-            self.run_sad_stage(cmd, current.view, prev_view, &sad_push, sad_dispatch)?;
+            // 2. SAD dispatch
+            let sad_push: [u32; 4] = [width, height, cols, SAD_THRESHOLD];
+            let sad_ds_guard =
+                self.run_sad_stage(cmd, current.view, prev_view, &sad_push, sad_dispatch)?;
 
-        // 3. No barrier needed between SAD and NV12 dispatches:
-        //    - both read `current.image` (read-after-read is hazard-free),
-        //    - SAD writes `sad_buffer` and NV12 writes `nv12_buffer` — disjoint
-        //      regions, no overlap.
-        //    A previous version inserted an empty execution-only
-        //    COMPUTE→COMPUTE barrier here; per Vulkan 1.1 spec §6.1
-        //    (Execution and Memory Dependencies), an execution barrier with no
-        //    memory/buffer/image barriers and no access masks introduces no
-        //    memory dependency, and same-queue same-stage sequential dispatches
-        //    already have implicit execution ordering — so it was a no-op.
-        //    The HOST-readback barrier at step 5 covers both buffers.
+            // 3. No barrier needed between SAD and NV12 dispatches:
+            //    - both read `current.image` (read-after-read is hazard-free),
+            //    - SAD writes `sad_buffer` and NV12 writes `nv12_buffer` — disjoint
+            //      regions, no overlap.
+            //    A previous version inserted an empty execution-only
+            //    COMPUTE→COMPUTE barrier here; per Vulkan 1.1 spec §6.1
+            //    (Execution and Memory Dependencies), an execution barrier with no
+            //    memory/buffer/image barriers and no access masks introduces no
+            //    memory dependency, and same-queue same-stage sequential dispatches
+            //    already have implicit execution ordering — so it was a no-op.
+            //    The HOST-readback barrier at step 5 covers both buffers.
 
-        // 4. NV12 dispatch
-        let nv12_push: [u32; 5] = [width, height, nv12_y_stride, nv12_uv_offset, nv12_uv_stride];
-        let nv12_ds_guard =
-            self.run_nv12_stage(cmd, current.view, nv12_buffer, &nv12_push, nv12_dispatch)?;
+            // 4. NV12 dispatch
+            let nv12_push: [u32; 5] =
+                [width, height, nv12_y_stride, nv12_uv_offset, nv12_uv_stride];
+            let nv12_ds_guard =
+                self.run_nv12_stage(cmd, current.view, nv12_buffer, &nv12_push, nv12_dispatch)?;
 
-        // 4b. Analysis dispatch. No barrier needed vs SAD/NV12 — all read
-        // current_frame read-only and write to disjoint buffers; the final
-        // HOST-readback barrier covers all three output buffers.
-        let analysis_push: [u32; 3] = [width, height, cols];
-        let analysis_ds_guard =
-            self.run_analysis_stage(cmd, current.view, &analysis_push, analysis_dispatch)?;
+            // 4b. Analysis dispatch. No barrier needed vs SAD/NV12 — all read
+            // current_frame read-only and write to disjoint buffers; the final
+            // HOST-readback barrier covers all three output buffers.
+            let analysis_push: [u32; 3] = [width, height, cols];
+            let analysis_ds_guard =
+                self.run_analysis_stage(cmd, current.view, &analysis_push, analysis_dispatch)?;
 
-        // Inter-dispatch barrier: SAD + tile_analysis writes must be visible to Stage 1.5a reads.
-        let buf_barrier_inputs = [
-            buf_barrier(
-                self.sad_buf.buffer,
+            // Inter-dispatch barrier: SAD + tile_analysis writes must be visible to Stage 1.5a reads.
+            let buf_barrier_inputs = [
+                buf_barrier(
+                    self.sad_buf.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                buf_barrier(
+                    self.analysis_buf.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::WHOLE_SIZE,
+                ),
+            ];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &buf_barrier_inputs,
+                &[],
+            );
+
+            let guards =
+                self.record_shared_stages(cmd, current.view, cols, rows, escalation_count)?;
+            let pal_id_bytes = guards.pal_id_bytes;
+
+            // 5a. No snapshot copy here. `prev_image` is the per-tile
+            // last-committed reference and the SAD shader already advanced it for
+            // exactly the tiles whose SAD exceeded SAD_THRESHOLD (the tiles
+            // reported dirty below). Tiles under the threshold keep their old
+            // reference, so sub-threshold drift accumulates against it until it
+            // crosses; this differs from the previous-frame reference master used
+            // to copy whole every tick. See docs/specs/damage-driven-encoding-design.md
+            // section 3.2.
+
+            // 5. Barriers: every output buffer -> HOST_READ.
+            self.record_host_readback_barriers(
+                cmd,
+                nv12_buffer,
                 vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::SHADER_READ,
-                vk::WHOLE_SIZE,
-            ),
-            buf_barrier(
-                self.analysis_buf.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::SHADER_READ,
-                vk::WHOLE_SIZE,
-            ),
-        ];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &buf_barrier_inputs,
-            &[],
-        );
+                pal_id_bytes,
+            );
 
-        let guards = self.record_shared_stages(cmd, current.view, cols, rows, escalation_count)?;
-        let pal_id_bytes = guards.pal_id_bytes;
+            self.device.end_command_buffer(cmd)?;
 
-        // 5a. No snapshot copy here. `prev_image` is the per-tile
-        // last-committed reference and the SAD shader already advanced it for
-        // exactly the tiles whose SAD exceeded SAD_THRESHOLD (the tiles
-        // reported dirty below). Tiles under the threshold keep their old
-        // reference, so sub-threshold drift accumulates against it until it
-        // crosses; this differs from the previous-frame reference master used
-        // to copy whole every tick. See docs/specs/damage-driven-encoding-design.md
-        // section 3.2.
-
-        // 5. Barriers: every output buffer -> HOST_READ.
-        self.record_host_readback_barriers(
-            cmd,
-            nv12_buffer,
-            vk::AccessFlags::SHADER_WRITE,
-            pal_id_bytes,
-        );
-
-        self.device.end_command_buffer(cmd)?;
-
-        Ok(RecordedFrame {
-            cmd,
-            sad_ds_guard,
-            nv12_ds_guard,
-            analysis_ds_guard,
-            guards,
-        })
+            Ok(RecordedFrame {
+                cmd,
+                sad_ds_guard,
+                nv12_ds_guard,
+                analysis_ds_guard,
+                guards,
+            })
+        }
     }
 
     /// Step 7: the tiles whose SAD crossed the threshold.
     unsafe fn read_back_dirty_tiles(&self, tile_count: u32) -> Vec<u32> {
-        // 7. Read SAD values
-        let sad_slice = std::slice::from_raw_parts(self.sad_buf.ptr, tile_count as usize);
-        let dirty: Vec<u32> = (0..tile_count)
-            .filter(|&i| sad_slice[i as usize] > SAD_THRESHOLD)
-            .collect();
+        // SAFETY: `self.sad_buf.ptr` is the persistent mapping of the SAD buffer, which holds
+        // at least `max_tiles` `u32`s (`tile_count <= max_tiles` was checked by the caller);
+        // the buffer is `HOST_VISIBLE | HOST_COHERENT`, the host-read barrier recorded before
+        // the submit and the fence wait make the GPU writes visible, and nothing writes it
+        // while the slice is alive.
+        unsafe {
+            // 7. Read SAD values
+            let sad_slice = std::slice::from_raw_parts(self.sad_buf.ptr, tile_count as usize);
+            let dirty: Vec<u32> = (0..tile_count)
+                .filter(|&i| sad_slice[i as usize] > SAD_THRESHOLD)
+                .collect();
 
-        // Diagnostic: SAD distribution. Helps diagnose "no dirty tiles ever" cases
-        // where the FB exported via PRIME isn't seeing Xorg renders (PageFlip,
-        // ShadowFB-not-flushing, DMA-BUF coherency, etc.).
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            let max_sad = sad_slice.iter().copied().max().unwrap_or(0);
-            let nonzero = sad_slice.iter().filter(|&&s| s > 0).count();
-            tracing::debug!(
-                tile_count,
-                dirty_count = dirty.len(),
-                max_sad,
-                nonzero_sad_tiles = nonzero,
-                threshold = SAD_THRESHOLD,
-                "SAD pass complete"
-            );
+            // Diagnostic: SAD distribution. Helps diagnose "no dirty tiles ever" cases
+            // where the FB exported via PRIME isn't seeing Xorg renders (PageFlip,
+            // ShadowFB-not-flushing, DMA-BUF coherency, etc.).
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                let max_sad = sad_slice.iter().copied().max().unwrap_or(0);
+                let nonzero = sad_slice.iter().filter(|&&s| s > 0).count();
+                tracing::debug!(
+                    tile_count,
+                    dirty_count = dirty.len(),
+                    max_sad,
+                    nonzero_sad_tiles = nonzero,
+                    threshold = SAD_THRESHOLD,
+                    "SAD pass complete"
+                );
+            }
+            dirty
         }
-        dirty
     }
 
     /// First-frame helper: NV12 conversion + tile_analysis + snapshot copy.
@@ -1113,169 +1267,188 @@ impl GpuFrameProcessor {
         nv12: Nv12OutputLayout,
         escalation_count: u32,
     ) -> Result<(), GpuError> {
-        let FrameGeometry {
-            width,
-            height,
-            cols,
-            rows,
-        } = geom;
-        let Nv12OutputLayout {
-            buffer: nv12_buffer,
-            y_stride: nv12_y_stride,
-            uv_offset: nv12_uv_offset,
-            uv_stride: nv12_uv_stride,
-        } = nv12;
-        fail_point("run_first_frame_passes")?;
-        // Note: NV12 descriptor set is allocated inside run_nv12_stage (called below).
-        // Note: analysis descriptor set is allocated inside run_analysis_stage (called below).
-        // Note: palrle_compact descriptor set is allocated inside run_palrle_compact_stage (called below).
-        // Note: palrle_indirect_args descriptor set is allocated inside run_palrle_indirect_args_stage (called below).
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's external-
+        // synchronisation rule (`&self` here, so no other thread uses it during the call), and
+        // every Vulkan handle used here belongs to this processor and was created from
+        // `self.device`, which is destroyed only in `Drop` after `device_wait_idle`. The one
+        // command buffer is begun, ended and submitted here and the fence waited on, and every
+        // descriptor-set guard it creates drops after that wait. A failed fence wait is the known
+        // exception (normally a lost device, where destroying the objects is allowed):
+        // `frame_fence_pending` stays set and the cleanup after it still runs.
+        unsafe {
+            let FrameGeometry {
+                width,
+                height,
+                cols,
+                rows,
+            } = geom;
+            let Nv12OutputLayout {
+                buffer: nv12_buffer,
+                y_stride: nv12_y_stride,
+                uv_offset: nv12_uv_offset,
+                uv_stride: nv12_uv_stride,
+            } = nv12;
+            fail_point("run_first_frame_passes")?;
+            // Note: NV12 descriptor set is allocated inside run_nv12_stage (called below).
+            // Note: analysis descriptor set is allocated inside run_analysis_stage (called below).
+            // Note: palrle_compact descriptor set is allocated inside run_palrle_compact_stage (called below).
+            // Note: palrle_indirect_args descriptor set is allocated inside run_palrle_indirect_args_stage (called below).
 
-        // Allocate descriptor sets for Stages 2b-3 (all RAII-guarded).
-        // Note: palette_fold descriptor set is allocated inside run_palette_fold_stage (called below).
-        // Note: palette_subset_fold_init descriptor set is allocated inside run_palette_subset_fold_init_stage (called below).
-        // Note: palette_subset_fold descriptor set is allocated inside run_palette_subset_fold_stage (called below).
-        // Note: pal_rle_index descriptor set is allocated inside run_pal_rle_index_stage (called below).
+            // Allocate descriptor sets for Stages 2b-3 (all RAII-guarded).
+            // Note: palette_fold descriptor set is allocated inside run_palette_fold_stage (called below).
+            // Note: palette_subset_fold_init descriptor set is allocated inside run_palette_subset_fold_init_stage (called below).
+            // Note: palette_subset_fold descriptor set is allocated inside run_palette_subset_fold_stage (called below).
+            // Note: pal_rle_index descriptor set is allocated inside run_pal_rle_index_stage (called below).
 
-        let cmd = self.begin_frame_cmd()?;
+            let cmd = self.begin_frame_cmd()?;
 
-        let begin_info = vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        self.device.begin_command_buffer(cmd, &begin_info)?;
+            let begin_info = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            self.device.begin_command_buffer(cmd, &begin_info)?;
 
-        let subresource_range = vk::ImageSubresourceRange {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            base_mip_level: 0,
-            level_count: 1,
-            base_array_layer: 0,
-            layer_count: 1,
-        };
-        // Transition current image PREINITIALIZED → GENERAL
-        let img_barrier = [vk::ImageMemoryBarrier::default()
-            .old_layout(current.layout)
-            .new_layout(vk::ImageLayout::GENERAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(current.image)
-            .subresource_range(subresource_range)
-            .src_access_mask(vk::AccessFlags::HOST_WRITE)
-            .dst_access_mask(vk::AccessFlags::SHADER_READ)];
-        if !self.record_acquire_current(cmd, current) {
+            let subresource_range = vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            };
+            // Transition current image PREINITIALIZED → GENERAL
+            let img_barrier = [vk::ImageMemoryBarrier::default()
+                .old_layout(current.layout)
+                .new_layout(vk::ImageLayout::GENERAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(current.image)
+                .subresource_range(subresource_range)
+                .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ)];
+            if !self.record_acquire_current(cmd, current) {
+                self.device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::HOST,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &img_barrier,
+                );
+            }
+
+            // NV12 dispatch
+            let nv12_push: [u32; 5] =
+                [width, height, nv12_y_stride, nv12_uv_offset, nv12_uv_stride];
+            let nv12_ds_guard = self.run_nv12_stage(
+                cmd,
+                current.view,
+                nv12_buffer,
+                &nv12_push,
+                StageDispatch::Direct(width.div_ceil(2), height.div_ceil(2), 1),
+            )?;
+
+            // Analysis dispatch. No barrier needed vs NV12 — both read `current`
+            // read-only (read-after-read is hazard-free) and write to disjoint
+            // buffers (`nv12_buffer` vs `self.analysis_buf.buffer`). The
+            // COMPUTE→HOST buffer barrier below covers both writes. This mirrors
+            // the subsequent-frames branch comment at the SAD/NV12/Analysis
+            // dispatch trio.
+            let analysis_push: [u32; 3] = [width, height, cols];
+            let analysis_ds_guard = self.run_analysis_stage(
+                cmd,
+                current.view,
+                &analysis_push,
+                StageDispatch::Direct(cols, rows, 1),
+            )?;
+
+            // ============================================================
+            // Stages 1.5–3: PalRle compact, indirect args, palette fold,
+            // subset fold, and index generation.
+            //
+            // No prev_image on the first frame means SAD didn't run.
+            // Pre-fill sad_buffer with 0xFFFFFFFF so palrle_compact sees
+            // every tile as dirty (SAD_THRESHOLD = 64, and
+            // 0xFFFFFFFF > 64 is always TRUE).
+            // ============================================================
+            self.device.cmd_fill_buffer(
+                cmd,
+                self.sad_buf.buffer,
+                0,
+                vk::WHOLE_SIZE,
+                0xFFFF_FFFFu32,
+            );
+
+            // Inter-dispatch barrier: analysis write + sad pre-fill must be
+            // visible to Stage 1.5a reads.
+            // srcStageMask covers COMPUTE_SHADER (analysis write) and TRANSFER
+            // (cmd_fill_buffer).
+            let buf_barrier_inputs = [
+                buf_barrier(
+                    self.sad_buf.buffer,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                buf_barrier(
+                    self.analysis_buf.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::WHOLE_SIZE,
+                ),
+            ];
             self.device.cmd_pipeline_barrier(
                 cmd,
-                vk::PipelineStageFlags::HOST,
+                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::COMPUTE_SHADER,
                 vk::DependencyFlags::empty(),
                 &[],
+                &buf_barrier_inputs,
                 &[],
-                &img_barrier,
             );
-        }
 
-        // NV12 dispatch
-        let nv12_push: [u32; 5] = [width, height, nv12_y_stride, nv12_uv_offset, nv12_uv_stride];
-        let nv12_ds_guard = self.run_nv12_stage(
-            cmd,
-            current.view,
-            nv12_buffer,
-            &nv12_push,
-            StageDispatch::Direct(width.div_ceil(2), height.div_ceil(2), 1),
-        )?;
+            let guards =
+                self.record_shared_stages(cmd, current.view, cols, rows, escalation_count)?;
+            let pal_id_bytes = guards.pal_id_bytes;
 
-        // Analysis dispatch. No barrier needed vs NV12 — both read `current`
-        // read-only (read-after-read is hazard-free) and write to disjoint
-        // buffers (`nv12_buffer` vs `self.analysis_buf.buffer`). The
-        // COMPUTE→HOST buffer barrier below covers both writes. This mirrors
-        // the subsequent-frames branch comment at the SAD/NV12/Analysis
-        // dispatch trio.
-        let analysis_push: [u32; 3] = [width, height, cols];
-        let analysis_ds_guard = self.run_analysis_stage(
-            cmd,
-            current.view,
-            &analysis_push,
-            StageDispatch::Direct(cols, rows, 1),
-        )?;
+            // Snapshot copy: current (GENERAL) → snapshot (TRANSFER_DST_OPTIMAL).
+            // Inside this `Some` arm the `PrevFrame` is always freshly allocated
+            // by `allocate_owned_image`, so its initial layout is UNDEFINED and we
+            // hardcode that transition (no prior shader access to wait on).
+            //
+            // Stage 3 reads current.image (SHADER_READ). The srcAccessMask for
+            // current covers all compute reads up to this point.
+            //
+            // When `snapshot` is `None` (session-reset cushion), the entire block
+            // is skipped: `current.image` stays in `GENERAL` (no transition to
+            // `TRANSFER_SRC_OPTIMAL` happens), and the subsequent `buf_barrier`
+            // targets buffers only — it doesn't depend on `current`'s layout.
+            if let Some(snap) = snapshot {
+                self.record_snapshot_copy(cmd, current.image, snap.image, width, height);
+            }
 
-        // ============================================================
-        // Stages 1.5–3: PalRle compact, indirect args, palette fold,
-        // subset fold, and index generation.
-        //
-        // No prev_image on the first frame means SAD didn't run.
-        // Pre-fill sad_buffer with 0xFFFFFFFF so palrle_compact sees
-        // every tile as dirty (SAD_THRESHOLD = 64, and
-        // 0xFFFFFFFF > 64 is always TRUE).
-        // ============================================================
-        self.device
-            .cmd_fill_buffer(cmd, self.sad_buf.buffer, 0, vk::WHOLE_SIZE, 0xFFFF_FFFFu32);
-
-        // Inter-dispatch barrier: analysis write + sad pre-fill must be
-        // visible to Stage 1.5a reads.
-        // srcStageMask covers COMPUTE_SHADER (analysis write) and TRANSFER
-        // (cmd_fill_buffer).
-        let buf_barrier_inputs = [
-            buf_barrier(
-                self.sad_buf.buffer,
+            // All output buffers -> HOST_READ. srcStageMask covers both
+            // COMPUTE_SHADER (shader writes) and TRANSFER (cmd_fill_buffer on
+            // sad_buffer and palrle_compact_count_buffer).
+            self.record_host_readback_barriers(
+                cmd,
+                nv12_buffer,
                 vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::SHADER_READ,
-                vk::WHOLE_SIZE,
-            ),
-            buf_barrier(
-                self.analysis_buf.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::SHADER_READ,
-                vk::WHOLE_SIZE,
-            ),
-        ];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &buf_barrier_inputs,
-            &[],
-        );
+                pal_id_bytes,
+            );
 
-        let guards = self.record_shared_stages(cmd, current.view, cols, rows, escalation_count)?;
-        let pal_id_bytes = guards.pal_id_bytes;
+            self.device.end_command_buffer(cmd)?;
 
-        // Snapshot copy: current (GENERAL) → snapshot (TRANSFER_DST_OPTIMAL).
-        // Inside this `Some` arm the `PrevFrame` is always freshly allocated
-        // by `allocate_owned_image`, so its initial layout is UNDEFINED and we
-        // hardcode that transition (no prior shader access to wait on).
-        //
-        // Stage 3 reads current.image (SHADER_READ). The srcAccessMask for
-        // current covers all compute reads up to this point.
-        //
-        // When `snapshot` is `None` (session-reset cushion), the entire block
-        // is skipped: `current.image` stays in `GENERAL` (no transition to
-        // `TRANSFER_SRC_OPTIMAL` happens), and the subsequent `buf_barrier`
-        // targets buffers only — it doesn't depend on `current`'s layout.
-        if let Some(snap) = snapshot {
-            self.record_snapshot_copy(cmd, current.image, snap.image, width, height);
+            self.submit_frame_cmd_and_wait(cmd)?;
+
+            // Per-frame descriptor sets are freed when their RAII guards drop at
+            // end of scope. Touch them here
+            // to keep them alive past `wait_for_fences`.
+            let _ = (&nv12_ds_guard, &analysis_ds_guard, &guards);
+            guards.release_reverse();
+
+            Ok(())
         }
-
-        // All output buffers -> HOST_READ. srcStageMask covers both
-        // COMPUTE_SHADER (shader writes) and TRANSFER (cmd_fill_buffer on
-        // sad_buffer and palrle_compact_count_buffer).
-        self.record_host_readback_barriers(
-            cmd,
-            nv12_buffer,
-            vk::AccessFlags::TRANSFER_WRITE,
-            pal_id_bytes,
-        );
-
-        self.device.end_command_buffer(cmd)?;
-
-        self.submit_frame_cmd_and_wait(cmd)?;
-
-        // Per-frame descriptor sets are freed when their RAII guards drop at
-        // end of scope. Touch them here
-        // to keep them alive past `wait_for_fences`.
-        let _ = (&nv12_ds_guard, &analysis_ds_guard, &guards);
-        guards.release_reverse();
-
-        Ok(())
     }
 }
 
@@ -1307,232 +1480,246 @@ impl GpuFrameProcessor {
         height: u32,
         stride: u32,
     ) -> Result<PrevFrame, GpuError> {
-        use std::os::fd::{AsRawFd, IntoRawFd};
-        let raw_fd = fd.as_raw_fd();
+        // SAFETY: every Vulkan handle used here belongs to this processor and was created from
+        // `self.device`, which is destroyed only in `Drop` after `device_wait_idle`. `fd` is
+        // borrowed and open; it is duplicated (`try_clone_to_owned`) before it is handed to
+        // Vulkan, which takes ownership of the duplicate on a successful `vkAllocateMemory` and
+        // no other. Geometry and the fd's size are validated first, and every partly built
+        // Vulkan object is released on the error path (the fn doc: nothing is analysed
+        // unvalidated).
+        unsafe {
+            use std::os::fd::{AsRawFd, IntoRawFd};
+            let raw_fd = fd.as_raw_fd();
 
-        let need = dmabuf_frame_bytes(width, height, stride)?;
-        if !stride.is_multiple_of(4) {
-            // bufferRowLength is in texels; a stride that is not a whole
-            // number of texels cannot be expressed to the copy.
-            return Err(GpuError::Import(format!(
-                "dma-buf import: stride {stride} is not a multiple of 4"
-            )));
-        }
+            let need = dmabuf_frame_bytes(width, height, stride)?;
+            if !stride.is_multiple_of(4) {
+                // bufferRowLength is in texels; a stride that is not a whole
+                // number of texels cannot be expressed to the copy.
+                return Err(GpuError::Import(format!(
+                    "dma-buf import: stride {stride} is not a multiple of 4"
+                )));
+            }
 
-        let fd_size = libc::lseek(raw_fd, 0, libc::SEEK_END);
-        if fd_size < 0 {
-            return Err(GpuError::Import(format!(
-                "dma-buf import: cannot size fd: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        // Leave the offset where a dma-buf mmap/read expects it.
-        libc::lseek(raw_fd, 0, libc::SEEK_SET);
-        if need > fd_size as u64 {
-            return Err(GpuError::Import(format!(
-                "dma-buf import: frame needs {need} bytes, fd has {fd_size}"
-            )));
-        }
+            let fd_size = libc::lseek(raw_fd, 0, libc::SEEK_END);
+            if fd_size < 0 {
+                return Err(GpuError::Import(format!(
+                    "dma-buf import: cannot size fd: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+            // Leave the offset where a dma-buf mmap/read expects it.
+            libc::lseek(raw_fd, 0, libc::SEEK_SET);
+            if need > fd_size as u64 {
+                return Err(GpuError::Import(format!(
+                    "dma-buf import: frame needs {need} bytes, fd has {fd_size}"
+                )));
+            }
 
-        // --- Does the driver import dma-buf memory as a buffer at all? ---
-        let ext_buf_info = vk::PhysicalDeviceExternalBufferInfo::default()
-            .usage(vk::BufferUsageFlags::TRANSFER_SRC)
-            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-        let mut ext_buf_props = vk::ExternalBufferProperties::default();
-        self.instance
-            .get_physical_device_external_buffer_properties(
-                self.physical_device,
-                &ext_buf_info,
-                &mut ext_buf_props,
-            );
-        let feats = ext_buf_props
-            .external_memory_properties
-            .external_memory_features;
-        if !feats.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {
-            return Err(GpuError::Import(
-                "dma-buf import: driver does not import dma-buf as a buffer".into(),
-            ));
-        }
-        let dedicated_only = feats.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY);
+            // --- Does the driver import dma-buf memory as a buffer at all? ---
+            let ext_buf_info = vk::PhysicalDeviceExternalBufferInfo::default()
+                .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+                .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let mut ext_buf_props = vk::ExternalBufferProperties::default();
+            self.instance
+                .get_physical_device_external_buffer_properties(
+                    self.physical_device,
+                    &ext_buf_info,
+                    &mut ext_buf_props,
+                );
+            let feats = ext_buf_props
+                .external_memory_properties
+                .external_memory_features;
+            if !feats.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {
+                return Err(GpuError::Import(
+                    "dma-buf import: driver does not import dma-buf as a buffer".into(),
+                ));
+            }
+            let dedicated_only = feats.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY);
 
-        // --- What the fd itself says it can be imported as. ---
-        let efd = ash::khr::external_memory_fd::Device::new(&self.instance, &self.device);
-        let mut fd_props = vk::MemoryFdPropertiesKHR::default();
-        efd.get_memory_fd_properties(
-            vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
-            raw_fd,
-            &mut fd_props,
-        )
-        .map_err(|e| {
-            GpuError::Import(format!(
-                "dma-buf import: vkGetMemoryFdProperties: {e:?} (not a dma-buf?)"
-            ))
-        })?;
+            // --- What the fd itself says it can be imported as. ---
+            let efd = ash::khr::external_memory_fd::Device::new(&self.instance, &self.device);
+            let mut fd_props = vk::MemoryFdPropertiesKHR::default();
+            efd.get_memory_fd_properties(
+                vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+                raw_fd,
+                &mut fd_props,
+            )
+            .map_err(|e| {
+                GpuError::Import(format!(
+                    "dma-buf import: vkGetMemoryFdProperties: {e:?} (not a dma-buf?)"
+                ))
+            })?;
 
-        // Owns the fd until Vulkan accepts it; owns each object until the
-        // PrevFrame is built. Drop order is reverse of creation.
-        struct Pending<'a> {
-            dev: &'a ash::Device,
-            fd: Option<std::os::fd::OwnedFd>,
-            buffer: vk::Buffer,
-            buf_mem: vk::DeviceMemory,
-            image: vk::Image,
-            img_mem: vk::DeviceMemory,
-            view: vk::ImageView,
-        }
-        impl Drop for Pending<'_> {
-            fn drop(&mut self) {
-                // Destroying/freeing VK_NULL_HANDLE is a legal no-op.
-                unsafe {
-                    self.dev.destroy_image_view(self.view, None);
-                    self.dev.destroy_image(self.image, None);
-                    self.dev.free_memory(self.img_mem, None);
-                    self.dev.destroy_buffer(self.buffer, None);
-                    self.dev.free_memory(self.buf_mem, None);
+            // Owns the fd until Vulkan accepts it; owns each object until the
+            // PrevFrame is built. Drop order is reverse of creation.
+            struct Pending<'a> {
+                dev: &'a ash::Device,
+                fd: Option<std::os::fd::OwnedFd>,
+                buffer: vk::Buffer,
+                buf_mem: vk::DeviceMemory,
+                image: vk::Image,
+                img_mem: vk::DeviceMemory,
+                view: vk::ImageView,
+            }
+            impl Drop for Pending<'_> {
+                fn drop(&mut self) {
+                    // Destroying/freeing VK_NULL_HANDLE is a legal no-op.
+                    // SAFETY: this runs only on an early return before the
+                    // `mem::forget` below, so no `PrevFrame` owns these handles. Each is
+                    // null or was created from `dev` by this import and is destroyed
+                    // here once; none was submitted to the GPU, since the import
+                    // records no commands.
+                    unsafe {
+                        self.dev.destroy_image_view(self.view, None);
+                        self.dev.destroy_image(self.image, None);
+                        self.dev.free_memory(self.img_mem, None);
+                        self.dev.destroy_buffer(self.buffer, None);
+                        self.dev.free_memory(self.buf_mem, None);
+                    }
                 }
             }
-        }
-        let mut p = Pending {
-            dev: &self.device,
-            fd: Some(fd.try_clone_to_owned()?),
-            buffer: vk::Buffer::null(),
-            buf_mem: vk::DeviceMemory::null(),
-            image: vk::Image::null(),
-            img_mem: vk::DeviceMemory::null(),
-            view: vk::ImageView::null(),
-        };
+            let mut p = Pending {
+                dev: &self.device,
+                fd: Some(fd.try_clone_to_owned()?),
+                buffer: vk::Buffer::null(),
+                buf_mem: vk::DeviceMemory::null(),
+                image: vk::Image::null(),
+                img_mem: vk::DeviceMemory::null(),
+                view: vk::ImageView::null(),
+            };
 
-        // --- The buffer over the dma-buf. ---
-        let mut ext_buf_ci = vk::ExternalMemoryBufferCreateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-        let buf_ci = vk::BufferCreateInfo::default()
-            .size(need)
-            .usage(vk::BufferUsageFlags::TRANSFER_SRC)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .push_next(&mut ext_buf_ci);
-        p.buffer = self.device.create_buffer(&buf_ci, None)?;
-        let buf_reqs = self.device.get_buffer_memory_requirements(p.buffer);
-        if buf_reqs.size > fd_size as u64 {
-            return Err(GpuError::Import(format!(
-                "dma-buf import: driver needs {} bytes for the buffer, fd has {fd_size}",
-                buf_reqs.size
-            )));
-        }
-        // The memory type comes from the fd, intersected with what the buffer
-        // can live in. No DEVICE_LOCAL preference: an import is whatever the
-        // exporter's memory is.
-        let usable = fd_props.memory_type_bits & buf_reqs.memory_type_bits;
-        if usable == 0 {
-            return Err(GpuError::Import(format!(
-                "dma-buf import: no common memory type (fd {:#x}, buffer {:#x})",
-                fd_props.memory_type_bits, buf_reqs.memory_type_bits
-            )));
-        }
-        let buf_mem_type = usable.trailing_zeros();
+            // --- The buffer over the dma-buf. ---
+            let mut ext_buf_ci = vk::ExternalMemoryBufferCreateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let buf_ci = vk::BufferCreateInfo::default()
+                .size(need)
+                .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .push_next(&mut ext_buf_ci);
+            p.buffer = self.device.create_buffer(&buf_ci, None)?;
+            let buf_reqs = self.device.get_buffer_memory_requirements(p.buffer);
+            if buf_reqs.size > fd_size as u64 {
+                return Err(GpuError::Import(format!(
+                    "dma-buf import: driver needs {} bytes for the buffer, fd has {fd_size}",
+                    buf_reqs.size
+                )));
+            }
+            // The memory type comes from the fd, intersected with what the buffer
+            // can live in. No DEVICE_LOCAL preference: an import is whatever the
+            // exporter's memory is.
+            let usable = fd_props.memory_type_bits & buf_reqs.memory_type_bits;
+            if usable == 0 {
+                return Err(GpuError::Import(format!(
+                    "dma-buf import: no common memory type (fd {:#x}, buffer {:#x})",
+                    fd_props.memory_type_bits, buf_reqs.memory_type_bits
+                )));
+            }
+            let buf_mem_type = usable.trailing_zeros();
 
-        let mut import_info = vk::ImportMemoryFdInfoKHR::default()
-            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
-            .fd(AsRawFd::as_raw_fd(p.fd.as_ref().unwrap()));
-        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(p.buffer);
-        let mut alloc_info = vk::MemoryAllocateInfo::default()
-            .allocation_size(buf_reqs.size)
-            .memory_type_index(buf_mem_type)
-            .push_next(&mut import_info);
-        if dedicated_only {
-            alloc_info = alloc_info.push_next(&mut dedicated);
-        }
-        p.buf_mem = self.device.allocate_memory(&alloc_info, None)?;
-        // Vulkan owns the fd now; closing it would be a double close.
-        let _ = p.fd.take().unwrap().into_raw_fd();
-        self.device.bind_buffer_memory(p.buffer, p.buf_mem, 0)?;
+            let mut import_info = vk::ImportMemoryFdInfoKHR::default()
+                .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+                .fd(AsRawFd::as_raw_fd(p.fd.as_ref().unwrap()));
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(p.buffer);
+            let mut alloc_info = vk::MemoryAllocateInfo::default()
+                .allocation_size(buf_reqs.size)
+                .memory_type_index(buf_mem_type)
+                .push_next(&mut import_info);
+            if dedicated_only {
+                alloc_info = alloc_info.push_next(&mut dedicated);
+            }
+            p.buf_mem = self.device.allocate_memory(&alloc_info, None)?;
+            // Vulkan owns the fd now; closing it would be a double close.
+            let _ = p.fd.take().unwrap().into_raw_fd();
+            self.device.bind_buffer_memory(p.buffer, p.buf_mem, 0)?;
 
-        // --- The pipeline image the compute stages read. Owned, OPTIMAL: ---
-        // STORAGE for imageLoad, TRANSFER_DST for the ingest copy, and
-        // TRANSFER_SRC because record_snapshot_copy copies out of it.
-        let image_ci = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(vk::Format::B8G8R8A8_UNORM)
-            .extent(vk::Extent3D {
-                width,
-                height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(
-                vk::ImageUsageFlags::STORAGE
-                    | vk::ImageUsageFlags::TRANSFER_DST
-                    | vk::ImageUsageFlags::TRANSFER_SRC,
-            )
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .initial_layout(vk::ImageLayout::UNDEFINED);
-        p.image = self.device.create_image(&image_ci, None)?;
-        let img_reqs = self.device.get_image_memory_requirements(p.image);
-        let mem_props = self
-            .instance
-            .get_physical_device_memory_properties(self.physical_device);
-        let img_mem_type = find_memory_type(
-            &mem_props,
-            img_reqs.memory_type_bits,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )
-        .or_else(|| {
-            find_memory_type(
+            // --- The pipeline image the compute stages read. Owned, OPTIMAL: ---
+            // STORAGE for imageLoad, TRANSFER_DST for the ingest copy, and
+            // TRANSFER_SRC because record_snapshot_copy copies out of it.
+            let image_ci = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(
+                    vk::ImageUsageFlags::STORAGE
+                        | vk::ImageUsageFlags::TRANSFER_DST
+                        | vk::ImageUsageFlags::TRANSFER_SRC,
+                )
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED);
+            p.image = self.device.create_image(&image_ci, None)?;
+            let img_reqs = self.device.get_image_memory_requirements(p.image);
+            let mem_props = self
+                .instance
+                .get_physical_device_memory_properties(self.physical_device);
+            let img_mem_type = find_memory_type(
                 &mem_props,
                 img_reqs.memory_type_bits,
-                vk::MemoryPropertyFlags::empty(),
+                vk::MemoryPropertyFlags::DEVICE_LOCAL,
             )
-        })
-        .ok_or(GpuError::NoMemory(
-            "no memory type for the dma-buf ingest image",
-        ))?;
-        let img_alloc = vk::MemoryAllocateInfo::default()
-            .allocation_size(img_reqs.size)
-            .memory_type_index(img_mem_type);
-        p.img_mem = self.device.allocate_memory(&img_alloc, None)?;
-        self.device.bind_image_memory(p.image, p.img_mem, 0)?;
-
-        let view_ci = vk::ImageViewCreateInfo::default()
-            .image(p.image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(vk::Format::B8G8R8A8_UNORM)
-            .components(vk::ComponentMapping {
-                r: vk::ComponentSwizzle::IDENTITY,
-                g: vk::ComponentSwizzle::IDENTITY,
-                b: vk::ComponentSwizzle::IDENTITY,
-                a: vk::ComponentSwizzle::IDENTITY,
+            .or_else(|| {
+                find_memory_type(
+                    &mem_props,
+                    img_reqs.memory_type_bits,
+                    vk::MemoryPropertyFlags::empty(),
+                )
             })
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            });
-        p.view = self.device.create_image_view(&view_ci, None)?;
+            .ok_or(GpuError::NoMemory(
+                "no memory type for the dma-buf ingest image",
+            ))?;
+            let img_alloc = vk::MemoryAllocateInfo::default()
+                .allocation_size(img_reqs.size)
+                .memory_type_index(img_mem_type);
+            p.img_mem = self.device.allocate_memory(&img_alloc, None)?;
+            self.device.bind_image_memory(p.image, p.img_mem, 0)?;
 
-        let frame = PrevFrame {
-            image: p.image,
-            memory: p.img_mem,
-            view: p.view,
-            layout: vk::ImageLayout::UNDEFINED,
-            width,
-            height,
-            ingest: Some(BufferIngest {
-                buffer: p.buffer,
-                memory: p.buf_mem,
-                row_length_texels: stride / 4,
-            }),
-        };
-        // Ownership moves to the PrevFrame; disarm the guard.
-        #[allow(
-            clippy::mem_forget,
-            reason = "ownership moved into the PrevFrame; forgetting disarms the guard's Drop"
-        )]
-        std::mem::forget(p);
-        Ok(frame)
+            let view_ci = vk::ImageViewCreateInfo::default()
+                .image(p.image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .components(vk::ComponentMapping {
+                    r: vk::ComponentSwizzle::IDENTITY,
+                    g: vk::ComponentSwizzle::IDENTITY,
+                    b: vk::ComponentSwizzle::IDENTITY,
+                    a: vk::ComponentSwizzle::IDENTITY,
+                })
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                });
+            p.view = self.device.create_image_view(&view_ci, None)?;
+
+            let frame = PrevFrame {
+                image: p.image,
+                memory: p.img_mem,
+                view: p.view,
+                layout: vk::ImageLayout::UNDEFINED,
+                width,
+                height,
+                ingest: Some(BufferIngest {
+                    buffer: p.buffer,
+                    memory: p.buf_mem,
+                    row_length_texels: stride / 4,
+                }),
+            };
+            // Ownership moves to the PrevFrame; disarm the guard.
+            #[allow(
+                clippy::mem_forget,
+                reason = "ownership moved into the PrevFrame; forgetting disarms the guard's Drop"
+            )]
+            std::mem::forget(p);
+            Ok(frame)
+        }
     }
 
     /// Record the acquisition of `current` into `cmd`, leaving it in GENERAL
@@ -1544,95 +1731,111 @@ impl GpuFrameProcessor {
         cmd: vk::CommandBuffer,
         current: &PrevFrame,
     ) -> bool {
-        let Some(ing) = current.ingest.as_ref() else {
-            return false;
-        };
-        let range = vk::ImageSubresourceRange {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            base_mip_level: 0,
-            level_count: 1,
-            base_array_layer: 0,
-            layer_count: 1,
-        };
-        // 1. Take the buffer from the foreign producer; image -> TRANSFER_DST.
-        let buf_acquire = [vk::BufferMemoryBarrier::default()
-            .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-            .dst_queue_family_index(self.queue_family_index)
-            .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-            .buffer(ing.buffer)
-            .offset(0)
-            .size(vk::WHOLE_SIZE)];
-        let to_dst = [vk::ImageMemoryBarrier::default()
-            .old_layout(current.layout)
-            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(current.image)
-            .subresource_range(range)
-            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::TOP_OF_PIPE,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &buf_acquire,
-            &to_dst,
-        );
-        // 2. The copy. bufferRowLength is the real stride, in texels.
-        let region = [vk::BufferImageCopy::default()
-            .buffer_offset(0)
-            .buffer_row_length(ing.row_length_texels)
-            .buffer_image_height(0)
-            .image_subresource(vk::ImageSubresourceLayers {
+        // SAFETY: `cmd` is recording (the caller's contract); `current` is a live image owned
+        // by the caller, and the barrier only changes its layout and access; every Vulkan
+        // handle used here belongs to this processor and was created from `self.device`, which
+        // is destroyed only in `Drop` after `device_wait_idle`; and the processor holds
+        // `Cell`s, so it is `!Sync` and its queue, command buffer and fence are used by one
+        // thread at a time, which is Vulkan's external-synchronisation rule.
+        unsafe {
+            let Some(ing) = current.ingest.as_ref() else {
+                return false;
+            };
+            let range = vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
-                mip_level: 0,
+                base_mip_level: 0,
+                level_count: 1,
                 base_array_layer: 0,
                 layer_count: 1,
-            })
-            .image_extent(vk::Extent3D {
-                width: current.width,
-                height: current.height,
-                depth: 1,
-            })];
-        self.device.cmd_copy_buffer_to_image(
-            cmd,
-            ing.buffer,
-            current.image,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            &region,
-        );
-        // 3. Hand the image to the compute stages.
-        let to_general = [vk::ImageMemoryBarrier::default()
-            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .new_layout(vk::ImageLayout::GENERAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(current.image)
-            .subresource_range(range)
-            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-            .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &to_general,
-        );
-        true
+            };
+            // 1. Take the buffer from the foreign producer; image -> TRANSFER_DST.
+            let buf_acquire = [vk::BufferMemoryBarrier::default()
+                .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                .dst_queue_family_index(self.queue_family_index)
+                .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                .buffer(ing.buffer)
+                .offset(0)
+                .size(vk::WHOLE_SIZE)];
+            let to_dst = [vk::ImageMemoryBarrier::default()
+                .old_layout(current.layout)
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(current.image)
+                .subresource_range(range)
+                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &buf_acquire,
+                &to_dst,
+            );
+            // 2. The copy. bufferRowLength is the real stride, in texels.
+            let region = [vk::BufferImageCopy::default()
+                .buffer_offset(0)
+                .buffer_row_length(ing.row_length_texels)
+                .buffer_image_height(0)
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .image_extent(vk::Extent3D {
+                    width: current.width,
+                    height: current.height,
+                    depth: 1,
+                })];
+            self.device.cmd_copy_buffer_to_image(
+                cmd,
+                ing.buffer,
+                current.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &region,
+            );
+            // 3. Hand the image to the compute stages.
+            let to_general = [vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::GENERAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(current.image)
+                .subresource_range(range)
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &to_general,
+            );
+            true
+        }
     }
 
     /// Destroy all Vulkan resources held by a `PrevFrame`.
     pub(super) unsafe fn destroy_prev_frame(&self, frame: PrevFrame) {
-        note_released();
-        self.device.destroy_image_view(frame.view, None);
-        self.device.destroy_image(frame.image, None);
-        self.device.free_memory(frame.memory, None);
-        if let Some(ing) = frame.ingest {
-            self.device.destroy_buffer(ing.buffer, None);
-            self.device.free_memory(ing.memory, None);
+        // SAFETY: `frame` is owned by value, so each of its views, images, buffers and memories
+        // is destroyed once, and the null handles of an unused field are legal no-ops; the
+        // caller's contract is that the GPU is done with it (every frame waits on its fence,
+        // and `Drop` calls `device_wait_idle` first); every Vulkan handle used here belongs to
+        // this processor and was created from `self.device`, which is destroyed only in `Drop`
+        // after `device_wait_idle`.
+        unsafe {
+            note_released();
+            self.device.destroy_image_view(frame.view, None);
+            self.device.destroy_image(frame.image, None);
+            self.device.free_memory(frame.memory, None);
+            if let Some(ing) = frame.ingest {
+                self.device.destroy_buffer(ing.buffer, None);
+                self.device.free_memory(ing.memory, None);
+            }
         }
     }
 
@@ -1651,34 +1854,53 @@ impl GpuFrameProcessor {
         height: u32,
         stride: u32,
     ) -> Result<PrevFrame, GpuError> {
-        check_pixels(pixels, width, height, stride)?;
-        let (frame, gpu_offset, gpu_row_pitch) = self.create_linear_image(width, height)?;
-        // Every `?` below releases what exists so far (disarmed on success).
-        let frame_guard = Defer::new(|| self.free_linear_image(&frame));
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule (`&self` here, so no other thread uses it during the
+        // call), and every Vulkan handle used here belongs to this processor and was created
+        // from `self.device`, which is destroyed only in `Drop` after `device_wait_idle`. The
+        // returned image is transient and the caller destroys it with `destroy_prev_frame`;
+        // `check_pixels` has validated the slice against the stride and height before it is
+        // copied.
+        unsafe {
+            check_pixels(pixels, width, height, stride)?;
+            let (frame, gpu_offset, gpu_row_pitch) = self.create_linear_image(width, height)?;
+            // Every `?` below releases what exists so far (disarmed on success).
+            let frame_guard = Defer::new(|| self.free_linear_image(&frame));
 
-        // Map and memcpy row-by-row.
-        let map_ptr =
-            self.device
-                .map_memory(frame.memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?
-                as *mut u8;
-        copy_rows(
-            pixels,
-            stride as usize,
-            map_ptr.add(gpu_offset),
-            gpu_row_pitch,
-            width,
-            0..height,
-        );
-        self.device.unmap_memory(frame.memory);
-        frame_guard.disarm();
-        Ok(frame)
+            // Map and memcpy row-by-row.
+            let map_ptr = self.device.map_memory(
+                frame.memory,
+                0,
+                vk::WHOLE_SIZE,
+                vk::MemoryMapFlags::empty(),
+            )? as *mut u8;
+            copy_rows(
+                pixels,
+                stride as usize,
+                map_ptr.add(gpu_offset),
+                gpu_row_pitch,
+                width,
+                0..height,
+            );
+            self.device.unmap_memory(frame.memory);
+            frame_guard.disarm();
+            Ok(frame)
+        }
     }
 
     /// Release what [`create_linear_image`](Self::create_linear_image) made.
     unsafe fn free_linear_image(&self, f: &PrevFrame) {
-        self.device.destroy_image_view(f.view, None);
-        self.device.destroy_image(f.image, None);
-        self.device.free_memory(f.memory, None);
+        // SAFETY: `f` came from `create_linear_image`, so its handles are live and not yet
+        // freed, or null (a legal no-op); the caller's contract is that the GPU is done with
+        // the image; every Vulkan handle used here belongs to this processor and was created
+        // from `self.device`, which is destroyed only in `Drop` after `device_wait_idle`.
+        unsafe {
+            self.device.destroy_image_view(f.view, None);
+            self.device.destroy_image(f.image, None);
+            self.device.free_memory(f.memory, None);
+        }
     }
 
     /// A HOST_VISIBLE | HOST_COHERENT LINEAR STORAGE `B8G8R8A8_UNORM` image
@@ -1690,91 +1912,100 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
     ) -> Result<(PrevFrame, usize, usize), GpuError> {
-        // Create LINEAR STORAGE image first so we can query its real row pitch.
-        let image_ci = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(vk::Format::B8G8R8A8_UNORM)
-            .extent(vk::Extent3D {
-                width,
-                height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::LINEAR)
-            .usage(vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .initial_layout(vk::ImageLayout::PREINITIALIZED);
-        let image = self.device.create_image(&image_ci, None)?;
-        // Every `?` below releases what exists so far (disarmed on success).
-        let image_guard = Defer::new(|| self.device.destroy_image(image, None));
+        // SAFETY: every Vulkan handle used here belongs to this processor and was created from
+        // `self.device`, which is destroyed only in `Drop` after `device_wait_idle`. Each
+        // object is created from `CreateInfo`s built here; the image and its memory sit behind
+        // scope guards (`Defer`) that release them on any early `?`, and the guards are
+        // disarmed only once the result owns the handles. The memory type comes from the
+        // image's `memory_type_bits`, and the memory is bound once, at offset 0, to the image
+        // it was sized for.
+        unsafe {
+            // Create LINEAR STORAGE image first so we can query its real row pitch.
+            let image_ci = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::LINEAR)
+                .usage(vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::PREINITIALIZED);
+            let image = self.device.create_image(&image_ci, None)?;
+            // Every `?` below releases what exists so far (disarmed on success).
+            let image_guard = Defer::new(|| self.device.destroy_image(image, None));
 
-        let mem_reqs = self.device.get_image_memory_requirements(image);
-        let mem_props = self
-            .instance
-            .get_physical_device_memory_properties(self.physical_device);
+            let mem_reqs = self.device.get_image_memory_requirements(image);
+            let mem_props = self
+                .instance
+                .get_physical_device_memory_properties(self.physical_device);
 
-        let mem_type = find_memory_type(
-            &mem_props,
-            mem_reqs.memory_type_bits,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-        )
-        .ok_or(GpuError::NoMemory(
-            "no HOST_VISIBLE+HOST_COHERENT memory type for LINEAR STORAGE image",
-        ))?;
+            let mem_type = find_memory_type(
+                &mem_props,
+                mem_reqs.memory_type_bits,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )
+            .ok_or(GpuError::NoMemory(
+                "no HOST_VISIBLE+HOST_COHERENT memory type for LINEAR STORAGE image",
+            ))?;
 
-        let alloc_info = vk::MemoryAllocateInfo::default()
-            .allocation_size(mem_reqs.size)
-            .memory_type_index(mem_type);
-        let memory = self.device.allocate_memory(&alloc_info, None)?;
-        let memory_guard = Defer::new(|| self.device.free_memory(memory, None));
-        self.device.bind_image_memory(image, memory, 0)?;
-        fail_point("import_pixels:map")?;
+            let alloc_info = vk::MemoryAllocateInfo::default()
+                .allocation_size(mem_reqs.size)
+                .memory_type_index(mem_type);
+            let memory = self.device.allocate_memory(&alloc_info, None)?;
+            let memory_guard = Defer::new(|| self.device.free_memory(memory, None));
+            self.device.bind_image_memory(image, memory, 0)?;
+            fail_point("import_pixels:map")?;
 
-        // Query subresource layout so we can copy row-by-row at the GPU's
-        // expected row pitch.
-        let subresource = vk::ImageSubresource::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .mip_level(0)
-            .array_layer(0);
-        let sl = self.device.get_image_subresource_layout(image, subresource);
+            // Query subresource layout so we can copy row-by-row at the GPU's
+            // expected row pitch.
+            let subresource = vk::ImageSubresource::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .mip_level(0)
+                .array_layer(0);
+            let sl = self.device.get_image_subresource_layout(image, subresource);
 
-        // Create VkImageView.
-        let view_ci = vk::ImageViewCreateInfo::default()
-            .image(image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(vk::Format::B8G8R8A8_UNORM)
-            .components(vk::ComponentMapping {
-                r: vk::ComponentSwizzle::IDENTITY,
-                g: vk::ComponentSwizzle::IDENTITY,
-                b: vk::ComponentSwizzle::IDENTITY,
-                a: vk::ComponentSwizzle::IDENTITY,
-            })
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            });
-        let view = self.device.create_image_view(&view_ci, None)?;
-        image_guard.disarm();
-        memory_guard.disarm();
+            // Create VkImageView.
+            let view_ci = vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .components(vk::ComponentMapping {
+                    r: vk::ComponentSwizzle::IDENTITY,
+                    g: vk::ComponentSwizzle::IDENTITY,
+                    b: vk::ComponentSwizzle::IDENTITY,
+                    a: vk::ComponentSwizzle::IDENTITY,
+                })
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                });
+            let view = self.device.create_image_view(&view_ci, None)?;
+            image_guard.disarm();
+            memory_guard.disarm();
 
-        Ok((
-            PrevFrame {
-                image,
-                memory,
-                view,
-                layout: vk::ImageLayout::PREINITIALIZED,
-                width,
-                height,
-                ingest: None,
-            },
-            sl.offset as usize,
-            sl.row_pitch as usize,
-        ))
+            Ok((
+                PrevFrame {
+                    image,
+                    memory,
+                    view,
+                    layout: vk::ImageLayout::PREINITIALIZED,
+                    width,
+                    height,
+                    ingest: None,
+                },
+                sl.offset as usize,
+                sl.row_pitch as usize,
+            ))
+        }
     }
 
     /// Allocate an own (non-DMA-BUF, DEVICE_LOCAL) `B8G8R8A8_UNORM` image used
@@ -1793,90 +2024,99 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
     ) -> Result<PrevFrame, GpuError> {
-        // STORAGE so SAD shader can imageLoad; TRANSFER_DST so we can
-        // cmdCopyImage from the imported DMA-BUF into it; OPTIMAL tiling
-        // for best read perf (we never CPU-map this image).
-        let image_ci = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(vk::Format::B8G8R8A8_UNORM)
-            .extent(vk::Extent3D {
-                width,
-                height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(
-                vk::ImageUsageFlags::STORAGE
-                    | vk::ImageUsageFlags::TRANSFER_DST
-                    | vk::ImageUsageFlags::TRANSFER_SRC,
-            )
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .initial_layout(vk::ImageLayout::UNDEFINED);
+        // SAFETY: every Vulkan handle used here belongs to this processor and was created from
+        // `self.device`, which is destroyed only in `Drop` after `device_wait_idle`. Each
+        // object is created from `CreateInfo`s built here; the image and its memory sit behind
+        // scope guards (`Defer`) that release them on any early `?`, and the guards are
+        // disarmed only once the result owns the handles. The memory type comes from the
+        // image's `memory_type_bits`, and the memory is bound once, at offset 0, to the image
+        // it was sized for.
+        unsafe {
+            // STORAGE so SAD shader can imageLoad; TRANSFER_DST so we can
+            // cmdCopyImage from the imported DMA-BUF into it; OPTIMAL tiling
+            // for best read perf (we never CPU-map this image).
+            let image_ci = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(
+                    vk::ImageUsageFlags::STORAGE
+                        | vk::ImageUsageFlags::TRANSFER_DST
+                        | vk::ImageUsageFlags::TRANSFER_SRC,
+                )
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED);
 
-        let image = self.device.create_image(&image_ci, None)?;
-        let image_guard = Defer::new(|| self.device.destroy_image(image, None));
-        let mem_reqs = self.device.get_image_memory_requirements(image);
+            let image = self.device.create_image(&image_ci, None)?;
+            let image_guard = Defer::new(|| self.device.destroy_image(image, None));
+            let mem_reqs = self.device.get_image_memory_requirements(image);
 
-        let mem_props = self
-            .instance
-            .get_physical_device_memory_properties(self.physical_device);
-        let mem_type = find_memory_type(
-            &mem_props,
-            mem_reqs.memory_type_bits,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )
-        .or_else(|| {
-            find_memory_type(
+            let mem_props = self
+                .instance
+                .get_physical_device_memory_properties(self.physical_device);
+            let mem_type = find_memory_type(
                 &mem_props,
                 mem_reqs.memory_type_bits,
-                vk::MemoryPropertyFlags::empty(),
+                vk::MemoryPropertyFlags::DEVICE_LOCAL,
             )
-        })
-        .ok_or(GpuError::NoMemory(
-            "no suitable memory type for owned snapshot image",
-        ))?;
-
-        let alloc_info = vk::MemoryAllocateInfo::default()
-            .allocation_size(mem_reqs.size)
-            .memory_type_index(mem_type);
-        let memory = self.device.allocate_memory(&alloc_info, None)?;
-        let memory_guard = Defer::new(|| self.device.free_memory(memory, None));
-        fail_point("allocate_owned_image:bind")?;
-        self.device.bind_image_memory(image, memory, 0)?;
-
-        let view_ci = vk::ImageViewCreateInfo::default()
-            .image(image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(vk::Format::B8G8R8A8_UNORM)
-            .components(vk::ComponentMapping {
-                r: vk::ComponentSwizzle::IDENTITY,
-                g: vk::ComponentSwizzle::IDENTITY,
-                b: vk::ComponentSwizzle::IDENTITY,
-                a: vk::ComponentSwizzle::IDENTITY,
+            .or_else(|| {
+                find_memory_type(
+                    &mem_props,
+                    mem_reqs.memory_type_bits,
+                    vk::MemoryPropertyFlags::empty(),
+                )
             })
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            });
-        let view = self.device.create_image_view(&view_ci, None)?;
-        image_guard.disarm();
-        memory_guard.disarm();
+            .ok_or(GpuError::NoMemory(
+                "no suitable memory type for owned snapshot image",
+            ))?;
 
-        Ok(PrevFrame {
-            image,
-            memory,
-            view,
-            layout: vk::ImageLayout::UNDEFINED,
-            width,
-            height,
-            ingest: None,
-        })
+            let alloc_info = vk::MemoryAllocateInfo::default()
+                .allocation_size(mem_reqs.size)
+                .memory_type_index(mem_type);
+            let memory = self.device.allocate_memory(&alloc_info, None)?;
+            let memory_guard = Defer::new(|| self.device.free_memory(memory, None));
+            fail_point("allocate_owned_image:bind")?;
+            self.device.bind_image_memory(image, memory, 0)?;
+
+            let view_ci = vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .components(vk::ComponentMapping {
+                    r: vk::ComponentSwizzle::IDENTITY,
+                    g: vk::ComponentSwizzle::IDENTITY,
+                    b: vk::ComponentSwizzle::IDENTITY,
+                    a: vk::ComponentSwizzle::IDENTITY,
+                })
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                });
+            let view = self.device.create_image_view(&view_ci, None)?;
+            image_guard.disarm();
+            memory_guard.disarm();
+
+            Ok(PrevFrame {
+                image,
+                memory,
+                view,
+                layout: vk::ImageLayout::UNDEFINED,
+                width,
+                height,
+                ingest: None,
+            })
+        }
     }
 
     /// Generic compute-stage recorder shared by every `run_*_stage`.
@@ -1898,96 +2138,108 @@ impl GpuFrameProcessor {
         push: &[u32],
         dispatch: StageDispatch<'_>,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        debug_assert!(bindings.len() <= MAX_STAGE_BINDINGS);
-        // Allocate one descriptor set from the pool. The returned guard frees
-        // it on drop, ensuring the bounded pool doesn't leak on early-exit.
-        let set_layouts = [stage.dsl];
-        let ds_alloc = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(self.descriptor_pool)
-            .set_layouts(&set_layouts);
-        let guard = ScopedDescriptorSets {
-            device: &self.device,
-            pool: self.descriptor_pool,
-            sets: self.device.allocate_descriptor_sets(&ds_alloc)?,
-        };
-        let ds = guard.sets[0];
-
-        let mut image_infos = [vk::DescriptorImageInfo::default(); MAX_STAGE_BINDINGS];
-        let mut buffer_infos = [vk::DescriptorBufferInfo::default(); MAX_STAGE_BINDINGS];
-        for (i, b) in bindings.iter().enumerate() {
-            match *b {
-                StageBinding::Image(view) => {
-                    image_infos[i] = vk::DescriptorImageInfo::default()
-                        .image_view(view)
-                        .image_layout(vk::ImageLayout::GENERAL);
-                }
-                StageBinding::Buffer(buffer) => {
-                    buffer_infos[i] = vk::DescriptorBufferInfo::default()
-                        .buffer(buffer)
-                        .offset(0)
-                        .range(vk::WHOLE_SIZE);
-                }
-            }
-        }
-        let mut writes = [vk::WriteDescriptorSet::default(); MAX_STAGE_BINDINGS];
-        for (i, b) in bindings.iter().enumerate() {
-            let w = vk::WriteDescriptorSet::default()
-                .dst_set(ds)
-                .dst_binding(i as u32);
-            writes[i] = match *b {
-                StageBinding::Image(_) => w
-                    .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
-                    .image_info(std::slice::from_ref(&image_infos[i])),
-                StageBinding::Buffer(_) => w
-                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(std::slice::from_ref(&buffer_infos[i])),
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            debug_assert!(bindings.len() <= MAX_STAGE_BINDINGS);
+            // Allocate one descriptor set from the pool. The returned guard frees
+            // it on drop, ensuring the bounded pool doesn't leak on early-exit.
+            let set_layouts = [stage.dsl];
+            let ds_alloc = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(self.descriptor_pool)
+                .set_layouts(&set_layouts);
+            let guard = ScopedDescriptorSets {
+                device: &self.device,
+                pool: self.descriptor_pool,
+                sets: self.device.allocate_descriptor_sets(&ds_alloc)?,
             };
-        }
-        self.device
-            .update_descriptor_sets(&writes[..bindings.len()], &[]);
+            let ds = guard.sets[0];
 
-        // Bind + push + dispatch.
-        self.device
-            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, stage.pipeline);
-        self.device.cmd_bind_descriptor_sets(
-            cmd,
-            vk::PipelineBindPoint::COMPUTE,
-            stage.layout,
-            0,
-            &[ds],
-            &[],
-        );
-        if !push.is_empty() {
-            let push_bytes =
-                std::slice::from_raw_parts(push.as_ptr() as *const u8, size_of_val(push));
-            self.device.cmd_push_constants(
-                cmd,
-                stage.layout,
-                vk::ShaderStageFlags::COMPUTE,
-                0,
-                push_bytes,
-            );
-        }
-        match dispatch {
-            StageDispatch::Direct(x, y, z) => self.device.cmd_dispatch(cmd, x, y, z),
-            StageDispatch::Runs {
-                cols,
-                runs,
-                unit,
-                limit,
-            } => {
-                for &(first, count) in runs {
-                    let base = first * unit;
-                    let n = (count * unit).min(limit.saturating_sub(base));
-                    if n > 0 {
-                        self.device.cmd_dispatch_base(cmd, 0, base, 0, cols, n, 1);
+            let mut image_infos = [vk::DescriptorImageInfo::default(); MAX_STAGE_BINDINGS];
+            let mut buffer_infos = [vk::DescriptorBufferInfo::default(); MAX_STAGE_BINDINGS];
+            for (i, b) in bindings.iter().enumerate() {
+                match *b {
+                    StageBinding::Image(view) => {
+                        image_infos[i] = vk::DescriptorImageInfo::default()
+                            .image_view(view)
+                            .image_layout(vk::ImageLayout::GENERAL);
+                    }
+                    StageBinding::Buffer(buffer) => {
+                        buffer_infos[i] = vk::DescriptorBufferInfo::default()
+                            .buffer(buffer)
+                            .offset(0)
+                            .range(vk::WHOLE_SIZE);
                     }
                 }
             }
-            StageDispatch::Indirect(buffer) => self.device.cmd_dispatch_indirect(cmd, buffer, 0),
-        }
+            let mut writes = [vk::WriteDescriptorSet::default(); MAX_STAGE_BINDINGS];
+            for (i, b) in bindings.iter().enumerate() {
+                let w = vk::WriteDescriptorSet::default()
+                    .dst_set(ds)
+                    .dst_binding(i as u32);
+                writes[i] = match *b {
+                    StageBinding::Image(_) => w
+                        .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                        .image_info(std::slice::from_ref(&image_infos[i])),
+                    StageBinding::Buffer(_) => w
+                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                        .buffer_info(std::slice::from_ref(&buffer_infos[i])),
+                };
+            }
+            self.device
+                .update_descriptor_sets(&writes[..bindings.len()], &[]);
 
-        Ok(guard)
+            // Bind + push + dispatch.
+            self.device
+                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, stage.pipeline);
+            self.device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                stage.layout,
+                0,
+                &[ds],
+                &[],
+            );
+            if !push.is_empty() {
+                let push_bytes =
+                    std::slice::from_raw_parts(push.as_ptr() as *const u8, size_of_val(push));
+                self.device.cmd_push_constants(
+                    cmd,
+                    stage.layout,
+                    vk::ShaderStageFlags::COMPUTE,
+                    0,
+                    push_bytes,
+                );
+            }
+            match dispatch {
+                StageDispatch::Direct(x, y, z) => self.device.cmd_dispatch(cmd, x, y, z),
+                StageDispatch::Runs {
+                    cols,
+                    runs,
+                    unit,
+                    limit,
+                } => {
+                    for &(first, count) in runs {
+                        let base = first * unit;
+                        let n = (count * unit).min(limit.saturating_sub(base));
+                        if n > 0 {
+                            self.device.cmd_dispatch_base(cmd, 0, base, 0, cols, n, 1);
+                        }
+                    }
+                }
+                StageDispatch::Indirect(buffer) => {
+                    self.device.cmd_dispatch_indirect(cmd, buffer, 0)
+                }
+            }
+
+            Ok(guard)
+        }
     }
 
     /// SAD (Sum of Absolute Differences) compute dispatch.
@@ -2017,17 +2269,27 @@ impl GpuFrameProcessor {
         push_constants: &[u32],
         dispatch: StageDispatch<'_>,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        self.record_stage(
-            cmd,
-            &self.sad,
-            &[
-                StageBinding::Image(current_view),
-                StageBinding::Image(prev_view),
-                StageBinding::Buffer(self.sad_buf.buffer),
-            ],
-            push_constants,
-            dispatch,
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            self.record_stage(
+                cmd,
+                &self.sad,
+                &[
+                    StageBinding::Image(current_view),
+                    StageBinding::Image(prev_view),
+                    StageBinding::Buffer(self.sad_buf.buffer),
+                ],
+                push_constants,
+                dispatch,
+            )
+        }
     }
 
     /// NV12 (BGRA → NV12) compute dispatch.
@@ -2059,17 +2321,27 @@ impl GpuFrameProcessor {
         push_constants: &[u32],
         dispatch: StageDispatch<'_>,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        // NV12 shader: workgroup = 2x2 pixels, dispatch = (width/2, height/2, 1)
-        self.record_stage(
-            cmd,
-            &self.nv12,
-            &[
-                StageBinding::Image(current_view),
-                StageBinding::Buffer(nv12_buffer),
-            ],
-            push_constants,
-            dispatch,
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // NV12 shader: workgroup = 2x2 pixels, dispatch = (width/2, height/2, 1)
+            self.record_stage(
+                cmd,
+                &self.nv12,
+                &[
+                    StageBinding::Image(current_view),
+                    StageBinding::Buffer(nv12_buffer),
+                ],
+                push_constants,
+                dispatch,
+            )
+        }
     }
 
     /// Per-tile color analysis compute dispatch.
@@ -2097,16 +2369,26 @@ impl GpuFrameProcessor {
         push_constants: &[u32],
         dispatch: StageDispatch<'_>,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        self.record_stage(
-            cmd,
-            &self.analysis,
-            &[
-                StageBinding::Image(current_view),
-                StageBinding::Buffer(self.analysis_buf.buffer),
-            ],
-            push_constants,
-            dispatch,
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            self.record_stage(
+                cmd,
+                &self.analysis,
+                &[
+                    StageBinding::Image(current_view),
+                    StageBinding::Buffer(self.analysis_buf.buffer),
+                ],
+                push_constants,
+                dispatch,
+            )
+        }
     }
 
     /// PalRLE compact compute dispatch.
@@ -2135,18 +2417,28 @@ impl GpuFrameProcessor {
         push_constants: &[u32],
         workgroups: (u32, u32, u32),
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        self.record_stage(
-            cmd,
-            &self.palrle_compact,
-            &[
-                StageBinding::Buffer(self.sad_buf.buffer),
-                StageBinding::Buffer(self.analysis_buf.buffer),
-                StageBinding::Buffer(self.palrle_compact_list.buffer),
-                StageBinding::Buffer(self.palrle_compact_count.buffer),
-            ],
-            push_constants,
-            StageDispatch::Direct(workgroups.0, workgroups.1, workgroups.2),
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            self.record_stage(
+                cmd,
+                &self.palrle_compact,
+                &[
+                    StageBinding::Buffer(self.sad_buf.buffer),
+                    StageBinding::Buffer(self.analysis_buf.buffer),
+                    StageBinding::Buffer(self.palrle_compact_list.buffer),
+                    StageBinding::Buffer(self.palrle_compact_count.buffer),
+                ],
+                push_constants,
+                StageDispatch::Direct(workgroups.0, workgroups.1, workgroups.2),
+            )
+        }
     }
 
     /// Cdf53 compact compute dispatch (Stage 4a).
@@ -2156,24 +2448,44 @@ impl GpuFrameProcessor {
     /// unique_colors > 16 AND unique_colors != unknown_sentinel.
     ///
     /// Mirrors run_palrle_compact_stage but uses the cdf53_compact pipeline.
+    ///
+    /// # Safety
+    ///
+    /// `cmd` is recording; the SAD and analysis buffers are populated and made
+    /// visible by a barrier; `cdf53_compact_count_buffer` was zeroed and that
+    /// fill barriered to `COMPUTE_SHADER` before this dispatch (the shader
+    /// takes its list slot from an `atomicAdd` on it); `cols * rows` is at most
+    /// `max_tiles`, the size of the SAD, analysis and list buffers; and the
+    /// returned guard is held alive until `wait_for_fences` returns.
     unsafe fn run_cdf53_compact_stage<'a>(
         &'a self,
         cmd: vk::CommandBuffer,
         push_constants: &[u32],
         workgroups: (u32, u32, u32),
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        self.record_stage(
-            cmd,
-            &self.cdf53_compact,
-            &[
-                StageBinding::Buffer(self.sad_buf.buffer),
-                StageBinding::Buffer(self.analysis_buf.buffer),
-                StageBinding::Buffer(self.cdf53_compact_list_buffer),
-                StageBinding::Buffer(self.cdf53_compact_count_buffer),
-            ],
-            push_constants,
-            StageDispatch::Direct(workgroups.0, workgroups.1, workgroups.2),
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule (the contract is the same as
+        // `run_palrle_compact_stage`'s, on the cdf53 compact pipeline)
+        unsafe {
+            self.record_stage(
+                cmd,
+                &self.cdf53_compact,
+                &[
+                    StageBinding::Buffer(self.sad_buf.buffer),
+                    StageBinding::Buffer(self.analysis_buf.buffer),
+                    StageBinding::Buffer(self.cdf53_compact_list_buffer),
+                    StageBinding::Buffer(self.cdf53_compact_count_buffer),
+                ],
+                push_constants,
+                StageDispatch::Direct(workgroups.0, workgroups.1, workgroups.2),
+            )
+        }
     }
 
     /// PalRLE indirect-args compute dispatch (builds the dispatch params
@@ -2199,16 +2511,26 @@ impl GpuFrameProcessor {
         &'a self,
         cmd: vk::CommandBuffer,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        self.record_stage(
-            cmd,
-            &self.palrle_indirect_args,
-            &[
-                StageBinding::Buffer(self.palrle_compact_count.buffer),
-                StageBinding::Buffer(self.palrle_indirect_args_buf.buffer),
-            ],
-            &[],
-            StageDispatch::Direct(1, 1, 1),
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            self.record_stage(
+                cmd,
+                &self.palrle_indirect_args,
+                &[
+                    StageBinding::Buffer(self.palrle_compact_count.buffer),
+                    StageBinding::Buffer(self.palrle_indirect_args_buf.buffer),
+                ],
+                &[],
+                StageDispatch::Direct(1, 1, 1),
+            )
+        }
     }
 
     /// Stage 4b — cdf53 indirect-args writer.
@@ -2232,16 +2554,26 @@ impl GpuFrameProcessor {
         &'a self,
         cmd: vk::CommandBuffer,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        self.record_stage(
-            cmd,
-            &self.cdf53_indirect_args,
-            &[
-                StageBinding::Buffer(self.cdf53_compact_count_buffer),
-                StageBinding::Buffer(self.cdf53_dispatch_args.buffer),
-            ],
-            &[],
-            StageDispatch::Direct(1, 1, 1),
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            self.record_stage(
+                cmd,
+                &self.cdf53_indirect_args,
+                &[
+                    StageBinding::Buffer(self.cdf53_compact_count_buffer),
+                    StageBinding::Buffer(self.cdf53_dispatch_args.buffer),
+                ],
+                &[],
+                StageDispatch::Direct(1, 1, 1),
+            )
+        }
     }
 
     /// Stage 2a — palette fold compute dispatch (builds the per-frame
@@ -2277,22 +2609,32 @@ impl GpuFrameProcessor {
         &'a self,
         cmd: vk::CommandBuffer,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        // palrle_indirect_args_buffer already barriered for INDIRECT_COMMAND_READ
-        // by the Stage 1.5b barrier in the orchestrator.
-        self.record_stage(
-            cmd,
-            &self.palette_fold,
-            &[
-                StageBinding::Buffer(self.analysis_buf.buffer),
-                StageBinding::Buffer(self.palrle_compact_list.buffer),
-                StageBinding::Buffer(self.frame_palette_set.buffer),
-                StageBinding::Buffer(self.frame_palette_count.buffer),
-                StageBinding::Buffer(self.hash_table.buffer),
-                StageBinding::Buffer(self.per_tile_frame_palette_id.buffer),
-            ],
-            &[],
-            StageDispatch::Indirect(self.palrle_indirect_args_buf.buffer),
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // palrle_indirect_args_buffer already barriered for INDIRECT_COMMAND_READ
+            // by the Stage 1.5b barrier in the orchestrator.
+            self.record_stage(
+                cmd,
+                &self.palette_fold,
+                &[
+                    StageBinding::Buffer(self.analysis_buf.buffer),
+                    StageBinding::Buffer(self.palrle_compact_list.buffer),
+                    StageBinding::Buffer(self.frame_palette_set.buffer),
+                    StageBinding::Buffer(self.frame_palette_count.buffer),
+                    StageBinding::Buffer(self.hash_table.buffer),
+                    StageBinding::Buffer(self.per_tile_frame_palette_id.buffer),
+                ],
+                &[],
+                StageDispatch::Indirect(self.palrle_indirect_args_buf.buffer),
+            )
+        }
     }
 
     /// Stage 2b init — zero out the `folded_into` array to the default-self
@@ -2319,13 +2661,23 @@ impl GpuFrameProcessor {
         cmd: vk::CommandBuffer,
         workgroups: (u32, u32, u32),
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        self.record_stage(
-            cmd,
-            &self.palette_subset_fold_init,
-            &[StageBinding::Buffer(self.folded_into.buffer)],
-            &[],
-            StageDispatch::Direct(workgroups.0, workgroups.1, workgroups.2),
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            self.record_stage(
+                cmd,
+                &self.palette_subset_fold_init,
+                &[StageBinding::Buffer(self.folded_into.buffer)],
+                &[],
+                StageDispatch::Direct(workgroups.0, workgroups.1, workgroups.2),
+            )
+        }
     }
 
     /// Stage 2b — palette subset-fold compute dispatch (resolves subset
@@ -2349,17 +2701,27 @@ impl GpuFrameProcessor {
         &'a self,
         cmd: vk::CommandBuffer,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        // One workgroup per palette slot so each slot evaluates its own row.
-        self.record_stage(
-            cmd,
-            &self.palette_subset_fold,
-            &[
-                StageBinding::Buffer(self.frame_palette_set.buffer),
-                StageBinding::Buffer(self.folded_into.buffer),
-            ],
-            &[],
-            StageDispatch::Direct(PALETTE_HASH_SLOTS as u32, 1, 1),
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // One workgroup per palette slot so each slot evaluates its own row.
+            self.record_stage(
+                cmd,
+                &self.palette_subset_fold,
+                &[
+                    StageBinding::Buffer(self.frame_palette_set.buffer),
+                    StageBinding::Buffer(self.folded_into.buffer),
+                ],
+                &[],
+                StageDispatch::Direct(PALETTE_HASH_SLOTS as u32, 1, 1),
+            )
+        }
     }
 
     /// Stage 3 — pal_rle_index compute dispatch (emits the nibble-packed
@@ -2391,22 +2753,32 @@ impl GpuFrameProcessor {
         current_view: vk::ImageView,
         push_constants: &[u32],
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        // palrle_indirect_args_buffer already barriered for INDIRECT_COMMAND_READ
-        // by the preceding palrle_indirect_args stage barrier in the orchestrator.
-        self.record_stage(
-            cmd,
-            &self.pal_rle_index,
-            &[
-                StageBinding::Image(current_view),
-                StageBinding::Buffer(self.palrle_compact_list.buffer),
-                StageBinding::Buffer(self.frame_palette_set.buffer),
-                StageBinding::Buffer(self.per_tile_frame_palette_id.buffer),
-                StageBinding::Buffer(self.folded_into.buffer),
-                StageBinding::Buffer(self.index.buffer),
-            ],
-            push_constants,
-            StageDispatch::Indirect(self.palrle_indirect_args_buf.buffer),
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // palrle_indirect_args_buffer already barriered for INDIRECT_COMMAND_READ
+            // by the preceding palrle_indirect_args stage barrier in the orchestrator.
+            self.record_stage(
+                cmd,
+                &self.pal_rle_index,
+                &[
+                    StageBinding::Image(current_view),
+                    StageBinding::Buffer(self.palrle_compact_list.buffer),
+                    StageBinding::Buffer(self.frame_palette_set.buffer),
+                    StageBinding::Buffer(self.per_tile_frame_palette_id.buffer),
+                    StageBinding::Buffer(self.folded_into.buffer),
+                    StageBinding::Buffer(self.index.buffer),
+                ],
+                push_constants,
+                StageDispatch::Indirect(self.palrle_indirect_args_buf.buffer),
+            )
+        }
     }
 
     /// Stage 4c — CDF 5/3 forward wavelet, all three levels in one dispatch.
@@ -2417,6 +2789,8 @@ impl GpuFrameProcessor {
     /// `coeff_buffer`, in the layout `cdf53::forward` produces. Used for the
     /// frame's compact list (indirect), the escalation list and the fallback
     /// tiles (direct).
+    ///
+    /// # Safety
     ///
     /// Caller must:
     ///   - Ensure `current_view` is in `GENERAL` layout.
@@ -2439,17 +2813,28 @@ impl GpuFrameProcessor {
         coeff_buffer: vk::Buffer,
         dispatch: StageDispatch<'_>,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        self.record_stage(
-            cmd,
-            &self.cdf53_forward,
-            &[
-                StageBinding::Image(current_view),
-                StageBinding::Buffer(list_buffer),
-                StageBinding::Buffer(coeff_buffer),
-            ],
-            &[cols, rows],
-            dispatch,
-        )
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; the descriptor set comes from the processor's pool, the pipeline
+        // and buffers from `self`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule; the caller's contract also covers the indirect-args
+        // barrier and the host-read barrier on `coeff_buffer` that this fn's doc lists.
+        unsafe {
+            self.record_stage(
+                cmd,
+                &self.cdf53_forward,
+                &[
+                    StageBinding::Image(current_view),
+                    StageBinding::Buffer(list_buffer),
+                    StageBinding::Buffer(coeff_buffer),
+                ],
+                &[cols, rows],
+                dispatch,
+            )
+        }
     }
 
     /// Snapshot copy: `current_image` (GENERAL) -> `dst_image`, then restore
@@ -2472,93 +2857,101 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
     ) {
-        let subresource_range = vk::ImageSubresourceRange {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            base_mip_level: 0,
-            level_count: 1,
-            base_array_layer: 0,
-            layer_count: 1,
-        };
-        let copy_barriers = [
-            // current: SHADER_READ → TRANSFER_READ
-            vk::ImageMemoryBarrier::default()
-                .old_layout(vk::ImageLayout::GENERAL)
-                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(current_image)
-                .subresource_range(subresource_range)
-                .src_access_mask(vk::AccessFlags::SHADER_READ)
-                .dst_access_mask(vk::AccessFlags::TRANSFER_READ),
-            // dst: UNDEFINED, no prior access → TRANSFER_WRITE
-            vk::ImageMemoryBarrier::default()
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+        // SAFETY: `cmd` is recording and both images are valid for this device (this fn's
+        // contract); every Vulkan handle used here belongs to this processor and was created
+        // from `self.device`, which is destroyed only in `Drop` after `device_wait_idle`; the
+        // copy and its barriers are recorded, not executed, and the processor holds `Cell`s, so
+        // it is `!Sync` and its queue, command buffer and fence are used by one thread at a
+        // time, which is Vulkan's external-synchronisation rule.
+        unsafe {
+            let subresource_range = vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            };
+            let copy_barriers = [
+                // current: SHADER_READ → TRANSFER_READ
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::GENERAL)
+                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(current_image)
+                    .subresource_range(subresource_range)
+                    .src_access_mask(vk::AccessFlags::SHADER_READ)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ),
+                // dst: UNDEFINED, no prior access → TRANSFER_WRITE
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(dst_image)
+                    .subresource_range(subresource_range)
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE),
+            ];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &copy_barriers,
+            );
+
+            let copy_region = [vk::ImageCopy::default()
+                .src_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .src_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
+                .dst_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .dst_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })];
+            self.device.cmd_copy_image(
+                cmd,
+                current_image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                dst_image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &copy_region,
+            );
+
+            // Restore the destination to GENERAL for the next frame's SAD pass.
+            let post_copy_barrier = [vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::GENERAL)
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .image(dst_image)
                 .subresource_range(subresource_range)
-                .src_access_mask(vk::AccessFlags::empty())
-                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE),
-        ];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &copy_barriers,
-        );
-
-        let copy_region = [vk::ImageCopy::default()
-            .src_subresource(vk::ImageSubresourceLayers {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                mip_level: 0,
-                base_array_layer: 0,
-                layer_count: 1,
-            })
-            .src_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
-            .dst_subresource(vk::ImageSubresourceLayers {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                mip_level: 0,
-                base_array_layer: 0,
-                layer_count: 1,
-            })
-            .dst_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
-            .extent(vk::Extent3D {
-                width,
-                height,
-                depth: 1,
-            })];
-        self.device.cmd_copy_image(
-            cmd,
-            current_image,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            dst_image,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            &copy_region,
-        );
-
-        // Restore the destination to GENERAL for the next frame's SAD pass.
-        let post_copy_barrier = [vk::ImageMemoryBarrier::default()
-            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .new_layout(vk::ImageLayout::GENERAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(dst_image)
-            .subresource_range(subresource_range)
-            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-            .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &post_copy_barrier,
-        );
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &post_copy_barrier,
+            );
+        }
     }
 
     /// Final barriers making every output buffer visible to the host:
@@ -2579,80 +2972,88 @@ impl GpuFrameProcessor {
         sad_src_access: vk::AccessFlags,
         pal_id_bytes: vk::DeviceSize,
     ) {
-        let buf_barriers = [
-            buf_barrier(
-                self.sad_buf.buffer,
-                sad_src_access,
-                vk::AccessFlags::HOST_READ,
-                vk::WHOLE_SIZE,
-            ),
-            buf_barrier(
-                nv12_buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                vk::WHOLE_SIZE,
-            ),
-            buf_barrier(
-                self.analysis_buf.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                vk::WHOLE_SIZE,
-            ),
-            buf_barrier(
-                self.palrle_compact_list.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                vk::WHOLE_SIZE,
-            ),
-            buf_barrier(
-                self.palrle_compact_count.buffer,
-                vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                vk::WHOLE_SIZE,
-            ),
-            // Stage 2a outputs
-            buf_barrier(
-                self.frame_palette_set.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                vk::WHOLE_SIZE,
-            ),
-            buf_barrier(
-                self.frame_palette_count.buffer,
-                vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                4,
-            ),
-            buf_barrier(
-                self.per_tile_frame_palette_id.buffer,
-                vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                pal_id_bytes,
-            ),
-            // Stage 2b output
-            buf_barrier(
-                self.folded_into.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                PALETTE_SLOT_U32_BYTES,
-            ),
-            // Stage 3 output
-            buf_barrier(
-                self.index.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                vk::WHOLE_SIZE,
-            ),
-        ];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::HOST,
-            vk::DependencyFlags::empty(),
-            &[],
-            &buf_barriers,
-            &[],
-        );
+        // SAFETY: `cmd` is recording (this fn's contract); the barriers name buffers owned by
+        // `self` or passed from it, and are only recorded, not executed; every Vulkan handle
+        // used here belongs to this processor and was created from `self.device`, which is
+        // destroyed only in `Drop` after `device_wait_idle`; and the processor holds `Cell`s,
+        // so it is `!Sync` and its queue, command buffer and fence are used by one thread at a
+        // time, which is Vulkan's external-synchronisation rule.
+        unsafe {
+            let buf_barriers = [
+                buf_barrier(
+                    self.sad_buf.buffer,
+                    sad_src_access,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                buf_barrier(
+                    nv12_buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                buf_barrier(
+                    self.analysis_buf.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                buf_barrier(
+                    self.palrle_compact_list.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                buf_barrier(
+                    self.palrle_compact_count.buffer,
+                    vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                // Stage 2a outputs
+                buf_barrier(
+                    self.frame_palette_set.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                buf_barrier(
+                    self.frame_palette_count.buffer,
+                    vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    4,
+                ),
+                buf_barrier(
+                    self.per_tile_frame_palette_id.buffer,
+                    vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    pal_id_bytes,
+                ),
+                // Stage 2b output
+                buf_barrier(
+                    self.folded_into.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    PALETTE_SLOT_U32_BYTES,
+                ),
+                // Stage 3 output
+                buf_barrier(
+                    self.index.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                ),
+            ];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[],
+                &buf_barriers,
+                &[],
+            );
+        }
     }
 
     /// The stages both frame paths record identically, from the palrle_compact
@@ -2678,33 +3079,43 @@ impl GpuFrameProcessor {
         rows: u32,
         escalation_count: u32,
     ) -> Result<SharedStageGuards<'a>, GpuError> {
-        let (palrle_compact_ds_guard, palrle_indirect_args_ds_guard) =
-            self.record_compact_scan(cmd, cols, rows)?;
-        let (cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard) =
-            self.record_cdf53_compact(cmd, cols, rows)?;
-        let (cdf53_forward_ds_guard, cdf53_escalation_ds_guard) =
-            self.record_cdf53_forward(cmd, current_view, cols, rows, escalation_count)?;
-        let (
-            palette_fold_ds_guard,
-            palette_subset_fold_init_ds_guard,
-            palette_subset_fold_ds_guard,
-            pal_id_bytes,
-        ) = self.record_palette_fold(cmd)?;
-        let pal_rle_index_ds_guard = self.record_palrle_index(cmd, current_view, cols)?;
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it is that of
+        // `record_shared_stages`: `cmd` recording, the inputs' layouts and barriers in place,
+        // the returned guards kept alive until `wait_for_fences`); the callees are the
+        // `run_*_stage` helpers under that contract; every Vulkan handle used here belongs to
+        // this processor and was created from `self.device`, which is destroyed only in `Drop`
+        // after `device_wait_idle`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            let (palrle_compact_ds_guard, palrle_indirect_args_ds_guard) =
+                self.record_compact_scan(cmd, cols, rows)?;
+            let (cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard) =
+                self.record_cdf53_compact(cmd, cols, rows)?;
+            let (cdf53_forward_ds_guard, cdf53_escalation_ds_guard) =
+                self.record_cdf53_forward(cmd, current_view, cols, rows, escalation_count)?;
+            let (
+                palette_fold_ds_guard,
+                palette_subset_fold_init_ds_guard,
+                palette_subset_fold_ds_guard,
+                pal_id_bytes,
+            ) = self.record_palette_fold(cmd)?;
+            let pal_rle_index_ds_guard = self.record_palrle_index(cmd, current_view, cols)?;
 
-        Ok(SharedStageGuards {
-            palrle_compact_ds_guard,
-            palrle_indirect_args_ds_guard,
-            cdf53_compact_ds_guard,
-            cdf53_indirect_args_ds_guard,
-            cdf53_forward_ds_guard,
-            cdf53_escalation_ds_guard,
-            palette_fold_ds_guard,
-            palette_subset_fold_init_ds_guard,
-            palette_subset_fold_ds_guard,
-            pal_rle_index_ds_guard,
-            pal_id_bytes,
-        })
+            Ok(SharedStageGuards {
+                palrle_compact_ds_guard,
+                palrle_indirect_args_ds_guard,
+                cdf53_compact_ds_guard,
+                cdf53_indirect_args_ds_guard,
+                cdf53_forward_ds_guard,
+                cdf53_escalation_ds_guard,
+                palette_fold_ds_guard,
+                palette_subset_fold_init_ds_guard,
+                palette_subset_fold_ds_guard,
+                pal_rle_index_ds_guard,
+                pal_id_bytes,
+            })
+        }
     }
 
     /// Stage 1.5a/b: zero the palrle_compact count, scan the tiles, and
@@ -2719,71 +3130,81 @@ impl GpuFrameProcessor {
         cols: u32,
         rows: u32,
     ) -> Result<(ScopedDescriptorSets<'a>, ScopedDescriptorSets<'a>), GpuError> {
-        // Stage 1.5: zero compact_count, dispatch compact scan, dispatch indirect-args writer.
-        self.device
-            .cmd_fill_buffer(cmd, self.palrle_compact_count.buffer, 0, 4, 0);
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it is that of
+        // `record_shared_stages`: `cmd` recording, the inputs' layouts and barriers in place,
+        // the returned guards kept alive until `wait_for_fences`); the callees are the
+        // `run_*_stage` helpers under that contract; every Vulkan handle used here belongs to
+        // this processor and was created from `self.device`, which is destroyed only in `Drop`
+        // after `device_wait_idle`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // Stage 1.5: zero compact_count, dispatch compact scan, dispatch indirect-args writer.
+            self.device
+                .cmd_fill_buffer(cmd, self.palrle_compact_count.buffer, 0, 4, 0);
 
-        // Barrier: transfer-write → shader-read/write
-        let buf_barrier_fill = buf_barrier(
-            self.palrle_compact_count.buffer,
-            vk::AccessFlags::TRANSFER_WRITE,
-            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-            4,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            std::slice::from_ref(&buf_barrier_fill),
-            &[],
-        );
+            // Barrier: transfer-write → shader-read/write
+            let buf_barrier_fill = buf_barrier(
+                self.palrle_compact_count.buffer,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                4,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                std::slice::from_ref(&buf_barrier_fill),
+                &[],
+            );
 
-        // Stage 1.5a: palrle_compact dispatch.
-        // tile_idx = gl_WorkGroupID.x; bound check `tile_idx < cols * rows` is in the shader.
-        let palrle_compact_push: [u32; 3] = [cols, rows, SAD_THRESHOLD];
-        let palrle_compact_ds_guard =
-            self.run_palrle_compact_stage(cmd, &palrle_compact_push, (cols * rows, 1, 1))?;
+            // Stage 1.5a: palrle_compact dispatch.
+            // tile_idx = gl_WorkGroupID.x; bound check `tile_idx < cols * rows` is in the shader.
+            let palrle_compact_push: [u32; 3] = [cols, rows, SAD_THRESHOLD];
+            let palrle_compact_ds_guard =
+                self.run_palrle_compact_stage(cmd, &palrle_compact_push, (cols * rows, 1, 1))?;
 
-        // Barrier between Stage 1.5a and 1.5b: shader write → shader read on count.
-        let buf_barrier_count = buf_barrier(
-            self.palrle_compact_count.buffer,
-            vk::AccessFlags::SHADER_WRITE,
-            vk::AccessFlags::SHADER_READ,
-            4,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            std::slice::from_ref(&buf_barrier_count),
-            &[],
-        );
+            // Barrier between Stage 1.5a and 1.5b: shader write → shader read on count.
+            let buf_barrier_count = buf_barrier(
+                self.palrle_compact_count.buffer,
+                vk::AccessFlags::SHADER_WRITE,
+                vk::AccessFlags::SHADER_READ,
+                4,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                std::slice::from_ref(&buf_barrier_count),
+                &[],
+            );
 
-        // Stage 1.5b: indirect-args writer.
-        let palrle_indirect_args_ds_guard = self.run_palrle_indirect_args_stage(cmd)?;
+            // Stage 1.5b: indirect-args writer.
+            let palrle_indirect_args_ds_guard = self.run_palrle_indirect_args_stage(cmd)?;
 
-        // Barrier for future stages (Task 11+) to consume indirect args.
-        let buf_barrier_args = buf_barrier(
-            self.palrle_indirect_args_buf.buffer,
-            vk::AccessFlags::SHADER_WRITE,
-            vk::AccessFlags::INDIRECT_COMMAND_READ | vk::AccessFlags::SHADER_READ,
-            12,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::DRAW_INDIRECT | vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            std::slice::from_ref(&buf_barrier_args),
-            &[],
-        );
+            // Barrier for future stages (Task 11+) to consume indirect args.
+            let buf_barrier_args = buf_barrier(
+                self.palrle_indirect_args_buf.buffer,
+                vk::AccessFlags::SHADER_WRITE,
+                vk::AccessFlags::INDIRECT_COMMAND_READ | vk::AccessFlags::SHADER_READ,
+                12,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::DRAW_INDIRECT | vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                std::slice::from_ref(&buf_barrier_args),
+                &[],
+            );
 
-        Ok((palrle_compact_ds_guard, palrle_indirect_args_ds_guard))
+            Ok((palrle_compact_ds_guard, palrle_indirect_args_ds_guard))
+        }
     }
 
     /// Stage 4a/4b: the cdf53 compact scan and its indirect-args writer.
@@ -2797,92 +3218,102 @@ impl GpuFrameProcessor {
         cols: u32,
         rows: u32,
     ) -> Result<(ScopedDescriptorSets<'a>, ScopedDescriptorSets<'a>), GpuError> {
-        // Stage 4a: cdf53_compact dispatch.
-        // Zero the atomic count, then dispatch one workgroup per tile.
-        // Reads sad_buffer + analysis_buffer (both already visible via the
-        // buf_barrier_inputs above); writes cdf53_compact_list + count.
-        self.device
-            .cmd_fill_buffer(cmd, self.cdf53_compact_count_buffer, 0, 4, 0);
-        let buf_barrier_cdf53_fill = buf_barrier(
-            self.cdf53_compact_count_buffer,
-            vk::AccessFlags::TRANSFER_WRITE,
-            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-            4,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            std::slice::from_ref(&buf_barrier_cdf53_fill),
-            &[],
-        );
-        let cdf53_compact_push: [u32; 4] =
-            [cols, rows, SAD_THRESHOLD, UNIQUE_COLORS_UNKNOWN_SENTINEL];
-        let cdf53_compact_ds_guard =
-            self.run_cdf53_compact_stage(cmd, &cdf53_compact_push, (cols * rows, 1, 1))?;
-        // Barrier between Stage 4a and 4b: shader write → shader read on count.
-        let buf_barrier_cdf53_count = buf_barrier(
-            self.cdf53_compact_count_buffer,
-            vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
-            vk::AccessFlags::SHADER_READ,
-            4,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            std::slice::from_ref(&buf_barrier_cdf53_count),
-            &[],
-        );
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it is that of
+        // `record_shared_stages`: `cmd` recording, the inputs' layouts and barriers in place,
+        // the returned guards kept alive until `wait_for_fences`); the callees are the
+        // `run_*_stage` helpers under that contract; every Vulkan handle used here belongs to
+        // this processor and was created from `self.device`, which is destroyed only in `Drop`
+        // after `device_wait_idle`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // Stage 4a: cdf53_compact dispatch.
+            // Zero the atomic count, then dispatch one workgroup per tile.
+            // Reads sad_buffer + analysis_buffer (both already visible via the
+            // buf_barrier_inputs above); writes cdf53_compact_list + count.
+            self.device
+                .cmd_fill_buffer(cmd, self.cdf53_compact_count_buffer, 0, 4, 0);
+            let buf_barrier_cdf53_fill = buf_barrier(
+                self.cdf53_compact_count_buffer,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                4,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                std::slice::from_ref(&buf_barrier_cdf53_fill),
+                &[],
+            );
+            let cdf53_compact_push: [u32; 4] =
+                [cols, rows, SAD_THRESHOLD, UNIQUE_COLORS_UNKNOWN_SENTINEL];
+            let cdf53_compact_ds_guard =
+                self.run_cdf53_compact_stage(cmd, &cdf53_compact_push, (cols * rows, 1, 1))?;
+            // Barrier between Stage 4a and 4b: shader write → shader read on count.
+            let buf_barrier_cdf53_count = buf_barrier(
+                self.cdf53_compact_count_buffer,
+                vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::SHADER_READ,
+                4,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                std::slice::from_ref(&buf_barrier_cdf53_count),
+                &[],
+            );
 
-        // Stage 4b: cdf53_indirect_args writer.
-        let cdf53_indirect_args_ds_guard = self.run_cdf53_indirect_args_stage(cmd)?;
+            // Stage 4b: cdf53_indirect_args writer.
+            let cdf53_indirect_args_ds_guard = self.run_cdf53_indirect_args_stage(cmd)?;
 
-        // Barrier: dispatch_args SHADER_WRITE → INDIRECT_COMMAND_READ | SHADER_READ
-        // for Stage 4c (cdf53_forward) via vkCmdDispatchIndirect.
-        let buf_barrier_cdf53_args = buf_barrier(
-            self.cdf53_dispatch_args.buffer,
-            vk::AccessFlags::SHADER_WRITE,
-            vk::AccessFlags::INDIRECT_COMMAND_READ | vk::AccessFlags::SHADER_READ,
-            12,
-        );
-        // Barrier: compact_list + compact_count → HOST_READ (CPU readback after
-        // fence); the list also → SHADER_READ for Stage 4c.
-        // HOST_READ for Phase B, and SHADER_READ for Stage 4c, which reads
-        // the list (the dst stage mask below includes COMPUTE_SHADER).
-        let buf_barrier_cdf53_list_host = buf_barrier(
-            self.cdf53_compact_list_buffer,
-            vk::AccessFlags::SHADER_WRITE,
-            vk::AccessFlags::HOST_READ | vk::AccessFlags::SHADER_READ,
-            vk::WHOLE_SIZE,
-        );
-        let buf_barrier_cdf53_count_host = buf_barrier(
-            self.cdf53_compact_count_buffer,
-            vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::SHADER_READ,
-            vk::AccessFlags::HOST_READ,
-            4,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::DRAW_INDIRECT
-                | vk::PipelineStageFlags::COMPUTE_SHADER
-                | vk::PipelineStageFlags::HOST,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[
-                buf_barrier_cdf53_args,
-                buf_barrier_cdf53_list_host,
-                buf_barrier_cdf53_count_host,
-            ],
-            &[],
-        );
+            // Barrier: dispatch_args SHADER_WRITE → INDIRECT_COMMAND_READ | SHADER_READ
+            // for Stage 4c (cdf53_forward) via vkCmdDispatchIndirect.
+            let buf_barrier_cdf53_args = buf_barrier(
+                self.cdf53_dispatch_args.buffer,
+                vk::AccessFlags::SHADER_WRITE,
+                vk::AccessFlags::INDIRECT_COMMAND_READ | vk::AccessFlags::SHADER_READ,
+                12,
+            );
+            // Barrier: compact_list + compact_count → HOST_READ (CPU readback after
+            // fence); the list also → SHADER_READ for Stage 4c.
+            // HOST_READ for Phase B, and SHADER_READ for Stage 4c, which reads
+            // the list (the dst stage mask below includes COMPUTE_SHADER).
+            let buf_barrier_cdf53_list_host = buf_barrier(
+                self.cdf53_compact_list_buffer,
+                vk::AccessFlags::SHADER_WRITE,
+                vk::AccessFlags::HOST_READ | vk::AccessFlags::SHADER_READ,
+                vk::WHOLE_SIZE,
+            );
+            let buf_barrier_cdf53_count_host = buf_barrier(
+                self.cdf53_compact_count_buffer,
+                vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::SHADER_READ,
+                vk::AccessFlags::HOST_READ,
+                4,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::DRAW_INDIRECT
+                    | vk::PipelineStageFlags::COMPUTE_SHADER
+                    | vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[
+                    buf_barrier_cdf53_args,
+                    buf_barrier_cdf53_list_host,
+                    buf_barrier_cdf53_count_host,
+                ],
+                &[],
+            );
 
-        Ok((cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard))
+            Ok((cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard))
+        }
     }
 
     /// Stage 4c/4d: the CDF 5/3 forward wavelet and, when there are
@@ -2899,52 +3330,31 @@ impl GpuFrameProcessor {
         rows: u32,
         escalation_count: u32,
     ) -> Result<(ScopedDescriptorSets<'a>, Option<ScopedDescriptorSets<'a>>), GpuError> {
-        // ============================================================
-        // Stage 4c: cdf53_forward, all three levels in one dispatch
-        // ============================================================
-        let cdf53_forward_ds_guard = self.run_cdf53_forward_stage(
-            cmd,
-            current_view,
-            cols,
-            rows,
-            self.cdf53_compact_list_buffer,
-            self.cdf53_coefficients_buffer,
-            StageDispatch::Indirect(self.cdf53_dispatch_args.buffer),
-        )?;
-
-        // Barrier → HOST_READ: Phase B reads the coefficient buffer after the fence.
-        let buf_barrier_forward_host = buf_barrier(
-            self.cdf53_coefficients_buffer,
-            vk::AccessFlags::SHADER_WRITE,
-            vk::AccessFlags::HOST_READ,
-            vk::WHOLE_SIZE,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::HOST,
-            vk::DependencyFlags::empty(),
-            &[],
-            std::slice::from_ref(&buf_barrier_forward_host),
-            &[],
-        );
-
-        // ============================================================
-        // Stage 4d: cdf53_forward escalation (idle-escalation candidates)
-        // ============================================================
-        let cdf53_escalation_ds_guard = if escalation_count > 0 {
-            let guard = self.run_cdf53_forward_stage(
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it is that of
+        // `record_shared_stages`: `cmd` recording, the inputs' layouts and barriers in place,
+        // the returned guards kept alive until `wait_for_fences`); the callees are the
+        // `run_*_stage` helpers under that contract; every Vulkan handle used here belongs to
+        // this processor and was created from `self.device`, which is destroyed only in `Drop`
+        // after `device_wait_idle`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // ============================================================
+            // Stage 4c: cdf53_forward, all three levels in one dispatch
+            // ============================================================
+            let cdf53_forward_ds_guard = self.run_cdf53_forward_stage(
                 cmd,
                 current_view,
                 cols,
                 rows,
-                self.cdf53_escalation_list.buffer,
-                self.cdf53_escalation_coefficients_buffer,
-                StageDispatch::Direct(escalation_count, 1, 1),
+                self.cdf53_compact_list_buffer,
+                self.cdf53_coefficients_buffer,
+                StageDispatch::Indirect(self.cdf53_dispatch_args.buffer),
             )?;
-            // → HOST_READ so Phase B can read after the fence.
-            let buf_barrier_esc_host = buf_barrier(
-                self.cdf53_escalation_coefficients_buffer,
+
+            // Barrier → HOST_READ: Phase B reads the coefficient buffer after the fence.
+            let buf_barrier_forward_host = buf_barrier(
+                self.cdf53_coefficients_buffer,
                 vk::AccessFlags::SHADER_WRITE,
                 vk::AccessFlags::HOST_READ,
                 vk::WHOLE_SIZE,
@@ -2955,15 +3365,46 @@ impl GpuFrameProcessor {
                 vk::PipelineStageFlags::HOST,
                 vk::DependencyFlags::empty(),
                 &[],
-                std::slice::from_ref(&buf_barrier_esc_host),
+                std::slice::from_ref(&buf_barrier_forward_host),
                 &[],
             );
-            Some(guard)
-        } else {
-            None
-        };
 
-        Ok((cdf53_forward_ds_guard, cdf53_escalation_ds_guard))
+            // ============================================================
+            // Stage 4d: cdf53_forward escalation (idle-escalation candidates)
+            // ============================================================
+            let cdf53_escalation_ds_guard = if escalation_count > 0 {
+                let guard = self.run_cdf53_forward_stage(
+                    cmd,
+                    current_view,
+                    cols,
+                    rows,
+                    self.cdf53_escalation_list.buffer,
+                    self.cdf53_escalation_coefficients_buffer,
+                    StageDispatch::Direct(escalation_count, 1, 1),
+                )?;
+                // → HOST_READ so Phase B can read after the fence.
+                let buf_barrier_esc_host = buf_barrier(
+                    self.cdf53_escalation_coefficients_buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                );
+                self.device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    std::slice::from_ref(&buf_barrier_esc_host),
+                    &[],
+                );
+                Some(guard)
+            } else {
+                None
+            };
+
+            Ok((cdf53_forward_ds_guard, cdf53_escalation_ds_guard))
+        }
     }
 
     /// Stage 2a/2b: palette fold, then the subset fold. Returns the guards
@@ -2984,165 +3425,175 @@ impl GpuFrameProcessor {
         ),
         GpuError,
     > {
-        // ============================================================
-        // Stage 2a: palette_fold (intra-frame palette dedup)
-        // ============================================================
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it is that of
+        // `record_shared_stages`: `cmd` recording, the inputs' layouts and barriers in place,
+        // the returned guards kept alive until `wait_for_fences`); the callees are the
+        // `run_*_stage` helpers under that contract; every Vulkan handle used here belongs to
+        // this processor and was created from `self.device`, which is destroyed only in `Drop`
+        // after `device_wait_idle`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // ============================================================
+            // Stage 2a: palette_fold (intra-frame palette dedup)
+            // ============================================================
 
-        // Zero the four buffers that Stage 2a uses as state/output, plus
-        // frame_palette_set_buffer which Stage 2b reads (count==0 per slot check):
-        //   frame_palette_set (Stage 2b checks count==0 to detect empty slots)
-        //   frame_palette_count (atomic write target)
-        //   hash_table (atomic CAS state, must start empty)
-        //   per_tile_frame_palette_id (output, must start zero for atomicAnd/Or pattern)
-        let pal_id_bytes = ((self.max_tiles + 3) & !3u32) as vk::DeviceSize;
-        self.device.cmd_fill_buffer(
-            cmd,
-            self.frame_palette_set.buffer,
-            0,
-            FRAME_PALETTE_SET_BYTES,
-            0,
-        );
-        self.device
-            .cmd_fill_buffer(cmd, self.frame_palette_count.buffer, 0, 4, 0);
-        self.device
-            .cmd_fill_buffer(cmd, self.hash_table.buffer, 0, PALETTE_SLOT_U32_BYTES, 0);
-        self.device.cmd_fill_buffer(
-            cmd,
-            self.per_tile_frame_palette_id.buffer,
-            0,
-            pal_id_bytes,
-            0,
-        );
-
-        // Barrier: zero-fills + compact_list write must be visible to Stage 2a.
-        // srcStageMask covers TRANSFER (zero-fills) and COMPUTE_SHADER (compact_list write).
-        let stage_2a_input_barriers = [
-            buf_barrier(
+            // Zero the four buffers that Stage 2a uses as state/output, plus
+            // frame_palette_set_buffer which Stage 2b reads (count==0 per slot check):
+            //   frame_palette_set (Stage 2b checks count==0 to detect empty slots)
+            //   frame_palette_count (atomic write target)
+            //   hash_table (atomic CAS state, must start empty)
+            //   per_tile_frame_palette_id (output, must start zero for atomicAnd/Or pattern)
+            let pal_id_bytes = ((self.max_tiles + 3) & !3u32) as vk::DeviceSize;
+            self.device.cmd_fill_buffer(
+                cmd,
                 self.frame_palette_set.buffer,
-                vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                0,
                 FRAME_PALETTE_SET_BYTES,
-            ),
-            buf_barrier(
-                self.frame_palette_count.buffer,
-                vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-                4,
-            ),
-            buf_barrier(
-                self.hash_table.buffer,
-                vk::AccessFlags::TRANSFER_WRITE,
+                0,
+            );
+            self.device
+                .cmd_fill_buffer(cmd, self.frame_palette_count.buffer, 0, 4, 0);
+            self.device
+                .cmd_fill_buffer(cmd, self.hash_table.buffer, 0, PALETTE_SLOT_U32_BYTES, 0);
+            self.device.cmd_fill_buffer(
+                cmd,
+                self.per_tile_frame_palette_id.buffer,
+                0,
+                pal_id_bytes,
+                0,
+            );
+
+            // Barrier: zero-fills + compact_list write must be visible to Stage 2a.
+            // srcStageMask covers TRANSFER (zero-fills) and COMPUTE_SHADER (compact_list write).
+            let stage_2a_input_barriers = [
+                buf_barrier(
+                    self.frame_palette_set.buffer,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                    FRAME_PALETTE_SET_BYTES,
+                ),
+                buf_barrier(
+                    self.frame_palette_count.buffer,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                    4,
+                ),
+                buf_barrier(
+                    self.hash_table.buffer,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                    PALETTE_SLOT_U32_BYTES,
+                ),
+                buf_barrier(
+                    self.per_tile_frame_palette_id.buffer,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                    pal_id_bytes,
+                ),
+                buf_barrier(
+                    self.palrle_compact_list.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::WHOLE_SIZE,
+                ),
+            ];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &stage_2a_input_barriers,
+                &[],
+            );
+
+            // Stage 2a: palette fold (indirect dispatch via helper).
+            let palette_fold_ds_guard = self.run_palette_fold_stage(cmd)?;
+
+            // Barrier: Stage 2a outputs available to downstream stages and HOST readback.
+            let stage_2a_output_barriers = [
+                buf_barrier(
+                    self.frame_palette_set.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::WHOLE_SIZE,
+                ),
+                buf_barrier(
+                    self.frame_palette_count.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    4,
+                ),
+                buf_barrier(
+                    self.per_tile_frame_palette_id.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    pal_id_bytes,
+                ),
+            ];
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &stage_2a_output_barriers,
+                &[],
+            );
+
+            // ============================================================
+            // Stage 2b init: write default-self sentinel to folded_into
+            // ============================================================
+            let palette_subset_fold_init_ds_guard =
+                self.run_palette_subset_fold_init_stage(cmd, (1, 1, 1))?;
+
+            // Barrier between init and fold: folded_into writes must be visible.
+            let stage_2b_init_to_fold_barrier = buf_barrier(
+                self.folded_into.buffer,
+                vk::AccessFlags::SHADER_WRITE,
                 vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
                 PALETTE_SLOT_U32_BYTES,
-            ),
-            buf_barrier(
-                self.per_tile_frame_palette_id.buffer,
-                vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                std::slice::from_ref(&stage_2b_init_to_fold_barrier),
+                &[],
+            );
+
+            // ============================================================
+            // Stage 2b fold: atomicMin-based subset detection
+            // ============================================================
+            let palette_subset_fold_ds_guard = self.run_palette_subset_fold_stage(cmd)?;
+
+            // Barrier for Stage 3 consumers and HOST readback.
+            let stage_2b_output_barrier = buf_barrier(
+                self.folded_into.buffer,
+                vk::AccessFlags::SHADER_WRITE,
+                vk::AccessFlags::SHADER_READ,
+                PALETTE_SLOT_U32_BYTES,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                std::slice::from_ref(&stage_2b_output_barrier),
+                &[],
+            );
+
+            Ok((
+                palette_fold_ds_guard,
+                palette_subset_fold_init_ds_guard,
+                palette_subset_fold_ds_guard,
                 pal_id_bytes,
-            ),
-            buf_barrier(
-                self.palrle_compact_list.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::SHADER_READ,
-                vk::WHOLE_SIZE,
-            ),
-        ];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &stage_2a_input_barriers,
-            &[],
-        );
-
-        // Stage 2a: palette fold (indirect dispatch via helper).
-        let palette_fold_ds_guard = self.run_palette_fold_stage(cmd)?;
-
-        // Barrier: Stage 2a outputs available to downstream stages and HOST readback.
-        let stage_2a_output_barriers = [
-            buf_barrier(
-                self.frame_palette_set.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::SHADER_READ,
-                vk::WHOLE_SIZE,
-            ),
-            buf_barrier(
-                self.frame_palette_count.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::SHADER_READ,
-                4,
-            ),
-            buf_barrier(
-                self.per_tile_frame_palette_id.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::SHADER_READ,
-                pal_id_bytes,
-            ),
-        ];
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &stage_2a_output_barriers,
-            &[],
-        );
-
-        // ============================================================
-        // Stage 2b init: write default-self sentinel to folded_into
-        // ============================================================
-        let palette_subset_fold_init_ds_guard =
-            self.run_palette_subset_fold_init_stage(cmd, (1, 1, 1))?;
-
-        // Barrier between init and fold: folded_into writes must be visible.
-        let stage_2b_init_to_fold_barrier = buf_barrier(
-            self.folded_into.buffer,
-            vk::AccessFlags::SHADER_WRITE,
-            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-            PALETTE_SLOT_U32_BYTES,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            std::slice::from_ref(&stage_2b_init_to_fold_barrier),
-            &[],
-        );
-
-        // ============================================================
-        // Stage 2b fold: atomicMin-based subset detection
-        // ============================================================
-        let palette_subset_fold_ds_guard = self.run_palette_subset_fold_stage(cmd)?;
-
-        // Barrier for Stage 3 consumers and HOST readback.
-        let stage_2b_output_barrier = buf_barrier(
-            self.folded_into.buffer,
-            vk::AccessFlags::SHADER_WRITE,
-            vk::AccessFlags::SHADER_READ,
-            PALETTE_SLOT_U32_BYTES,
-        );
-        self.device.cmd_pipeline_barrier(
-            cmd,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::PipelineStageFlags::COMPUTE_SHADER,
-            vk::DependencyFlags::empty(),
-            &[],
-            std::slice::from_ref(&stage_2b_output_barrier),
-            &[],
-        );
-
-        Ok((
-            palette_fold_ds_guard,
-            palette_subset_fold_init_ds_guard,
-            palette_subset_fold_ds_guard,
-            pal_id_bytes,
-        ))
+            ))
+        }
     }
 
     /// Stage 3: pal_rle_index.
@@ -3156,31 +3607,41 @@ impl GpuFrameProcessor {
         current_view: vk::ImageView,
         cols: u32,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
-        // ============================================================
-        // Stage 3: pal_rle_index — per-pixel binary search → 4-bit index stream
-        // ============================================================
-        //
-        // Barrier chain visibility for Stage 3 inputs:
-        //   - current_frame image: layout GENERAL (set at top of frame, valid
-        //     through end of compute section).
-        //   - palrle_compact_list: written by Stage 1.5a, barriered for
-        //     SHADER_READ in stage_2a_input_barriers; visibility propagates
-        //     transitively because no intervening writer touches it.
-        //   - frame_palette_set & per_tile_frame_palette_id: written by Stage 2a,
-        //     barriered for SHADER_READ in stage_2a_output_barriers. Visibility
-        //     remains valid for Stage 3 because Stage 2b (which executes
-        //     between Stage 2a's barrier and this dispatch) does NOT write
-        //     these buffers — only folded_into.
-        //   - folded_into: written by Stage 2b fold, barriered for SHADER_READ
-        //     in stage_2b_output_barrier directly above.
-        //
-        // All five inputs are correctly visible at COMPUTE_SHADER stage by
-        // Vulkan execution-dependency rules.
-        let pal_rle_index_push: [u32; 1] = [cols];
-        let pal_rle_index_ds_guard =
-            self.run_pal_rle_index_stage(cmd, current_view, &pal_rle_index_push)?;
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it is that of
+        // `record_shared_stages`: `cmd` recording, the inputs' layouts and barriers in place,
+        // the returned guards kept alive until `wait_for_fences`); the callees are the
+        // `run_*_stage` helpers under that contract; every Vulkan handle used here belongs to
+        // this processor and was created from `self.device`, which is destroyed only in `Drop`
+        // after `device_wait_idle`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
+        unsafe {
+            // ============================================================
+            // Stage 3: pal_rle_index — per-pixel binary search → 4-bit index stream
+            // ============================================================
+            //
+            // Barrier chain visibility for Stage 3 inputs:
+            //   - current_frame image: layout GENERAL (set at top of frame, valid
+            //     through end of compute section).
+            //   - palrle_compact_list: written by Stage 1.5a, barriered for
+            //     SHADER_READ in stage_2a_input_barriers; visibility propagates
+            //     transitively because no intervening writer touches it.
+            //   - frame_palette_set & per_tile_frame_palette_id: written by Stage 2a,
+            //     barriered for SHADER_READ in stage_2a_output_barriers. Visibility
+            //     remains valid for Stage 3 because Stage 2b (which executes
+            //     between Stage 2a's barrier and this dispatch) does NOT write
+            //     these buffers — only folded_into.
+            //   - folded_into: written by Stage 2b fold, barriered for SHADER_READ
+            //     in stage_2b_output_barrier directly above.
+            //
+            // All five inputs are correctly visible at COMPUTE_SHADER stage by
+            // Vulkan execution-dependency rules.
+            let pal_rle_index_push: [u32; 1] = [cols];
+            let pal_rle_index_ds_guard =
+                self.run_pal_rle_index_stage(cmd, current_view, &pal_rle_index_push)?;
 
-        Ok(pal_rle_index_ds_guard)
+            Ok(pal_rle_index_ds_guard)
+        }
     }
 }
 
@@ -3409,94 +3870,108 @@ impl GpuFrameProcessor {
         chunk: &[&[u8]],
         out: &mut Vec<i16>,
     ) -> Result<(), GpuError> {
-        #[cfg(test)]
-        let _gpu = crate::gpu_test_lock::lock();
-        use crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
-        let n = chunk.len();
-        let cols = (n as u32).min(32);
-        let rows = (n as u32).div_ceil(cols);
-        let (w, h) = (cols * 32, rows * 32);
-        let stride = w * 4;
-        let mut pixels = vec![0u8; (stride * h) as usize];
-        for (i, t) in chunk.iter().enumerate() {
-            let (tx, ty) = (i as u32 % cols, i as u32 / cols);
-            for row in 0..32usize {
-                let dst = ((ty * 32 + row as u32) * stride + tx * 128) as usize;
-                pixels[dst..dst + 128].copy_from_slice(&t[row * 128..row * 128 + 128]);
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's external-
+        // synchronisation rule, `&mut self` gives exclusive access, and every Vulkan handle used
+        // here belongs to this processor and was created from `self.device`, which is destroyed
+        // only in `Drop` after `device_wait_idle`. The fallback list and coefficient buffers are
+        // the processor's persistent `HOST_VISIBLE` mappings, sized like the escalation buffers for
+        // `MAX_ESCALATION_PER_FRAME` tiles, and `forward_cdf53_tiles` passes at most that many per
+        // chunk, so the `ptr.add(i)` writes and the `n * CDF53_TOTAL_COEFFS` read stay inside them.
+        // The host reads the coefficients only after the host-read barrier was recorded and
+        // `submit_frame_cmd_and_wait` returned `Ok`, and the transient `current` image is destroyed
+        // on every path (failed-wait exception as in `process_frame_with_imported`).
+        unsafe {
+            #[cfg(test)]
+            let _gpu = crate::gpu_test_lock::lock();
+            use crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
+            let n = chunk.len();
+            let cols = (n as u32).min(32);
+            let rows = (n as u32).div_ceil(cols);
+            let (w, h) = (cols * 32, rows * 32);
+            let stride = w * 4;
+            let mut pixels = vec![0u8; (stride * h) as usize];
+            for (i, t) in chunk.iter().enumerate() {
+                let (tx, ty) = (i as u32 % cols, i as u32 / cols);
+                for row in 0..32usize {
+                    let dst = ((ty * 32 + row as u32) * stride + tx * 128) as usize;
+                    pixels[dst..dst + 128].copy_from_slice(&t[row * 128..row * 128 + 128]);
+                }
             }
+            for i in 0..n {
+                *self.cdf53_fallback_list.ptr.add(i) = i as u32;
+            }
+            let current = self.import_pixels(&pixels, w, h, stride)?;
+            let result = (|| -> Result<(), GpuError> {
+                let cmd = self.begin_frame_cmd()?;
+                self.device.begin_command_buffer(
+                    cmd,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )?;
+                let barrier = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::PREINITIALIZED)
+                    .new_layout(vk::ImageLayout::GENERAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(current.image)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ);
+                self.device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::HOST,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    std::slice::from_ref(&barrier),
+                );
+                let guard = self.run_cdf53_forward_stage(
+                    cmd,
+                    current.view,
+                    cols,
+                    rows,
+                    self.cdf53_fallback_list.buffer,
+                    self.cdf53_fallback_coefficients.buffer,
+                    StageDispatch::Direct(n as u32, 1, 1),
+                )?;
+                let host_barrier = buf_barrier(
+                    self.cdf53_fallback_coefficients.buffer,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                );
+                self.device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    std::slice::from_ref(&host_barrier),
+                    &[],
+                );
+                self.device.end_command_buffer(cmd)?;
+                self.submit_frame_cmd_and_wait(cmd)?;
+                let coeffs = std::slice::from_raw_parts(
+                    self.cdf53_fallback_coefficients.ptr as *const i32,
+                    n * CDF53_TOTAL_COEFFS,
+                );
+                out.extend(coeffs.iter().map(|&v| v as i16));
+                // The descriptor sets were in use until the wait above.
+                drop(guard);
+                Ok(())
+            })();
+            self.destroy_prev_frame(current);
+            result
         }
-        for i in 0..n {
-            *self.cdf53_fallback_list.ptr.add(i) = i as u32;
-        }
-        let current = self.import_pixels(&pixels, w, h, stride)?;
-        let result = (|| -> Result<(), GpuError> {
-            let cmd = self.begin_frame_cmd()?;
-            self.device.begin_command_buffer(
-                cmd,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )?;
-            let barrier = vk::ImageMemoryBarrier::default()
-                .old_layout(vk::ImageLayout::PREINITIALIZED)
-                .new_layout(vk::ImageLayout::GENERAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(current.image)
-                .subresource_range(vk::ImageSubresourceRange {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .src_access_mask(vk::AccessFlags::HOST_WRITE)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ);
-            self.device.cmd_pipeline_barrier(
-                cmd,
-                vk::PipelineStageFlags::HOST,
-                vk::PipelineStageFlags::COMPUTE_SHADER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                std::slice::from_ref(&barrier),
-            );
-            let guard = self.run_cdf53_forward_stage(
-                cmd,
-                current.view,
-                cols,
-                rows,
-                self.cdf53_fallback_list.buffer,
-                self.cdf53_fallback_coefficients.buffer,
-                StageDispatch::Direct(n as u32, 1, 1),
-            )?;
-            let host_barrier = buf_barrier(
-                self.cdf53_fallback_coefficients.buffer,
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::HOST_READ,
-                vk::WHOLE_SIZE,
-            );
-            self.device.cmd_pipeline_barrier(
-                cmd,
-                vk::PipelineStageFlags::COMPUTE_SHADER,
-                vk::PipelineStageFlags::HOST,
-                vk::DependencyFlags::empty(),
-                &[],
-                std::slice::from_ref(&host_barrier),
-                &[],
-            );
-            self.device.end_command_buffer(cmd)?;
-            self.submit_frame_cmd_and_wait(cmd)?;
-            let coeffs = std::slice::from_raw_parts(
-                self.cdf53_fallback_coefficients.ptr as *const i32,
-                n * CDF53_TOTAL_COEFFS,
-            );
-            out.extend(coeffs.iter().map(|&v| v as i16));
-            // The descriptor sets were in use until the wait above.
-            drop(guard);
-            Ok(())
-        })();
-        self.destroy_prev_frame(current);
-        result
     }
 }
 
