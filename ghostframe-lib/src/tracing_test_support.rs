@@ -27,3 +27,62 @@
 pub(crate) fn pin_dispatcher_registry() -> tracing::Dispatch {
     tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
 }
+
+/// One event captured by [`captured`].
+#[derive(Debug)]
+pub(crate) struct Line {
+    pub level: String,
+    pub target: String,
+    pub message: String,
+    pub total: Option<u64>,
+}
+
+#[derive(Default, Clone)]
+struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+    type Writer = Capture;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Run `f` under a JSON subscriber at `filter`; the events it logged.
+pub(crate) fn captured(filter: &str, f: impl FnOnce()) -> Vec<Line> {
+    use tracing_subscriber::util::SubscriberInitExt;
+    let cap = Capture::default();
+    let _pin = pin_dispatcher_registry();
+    let guard = tracing_subscriber::fmt()
+        .json()
+        .with_writer(cap.clone())
+        .with_target(true)
+        .with_env_filter(filter)
+        .set_default();
+    f();
+    drop(guard);
+    let text = String::from_utf8(cap.0.lock().unwrap().clone()).expect("utf8");
+    text.lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).expect("a JSON line");
+            Line {
+                level: v["level"].as_str().unwrap_or_default().to_string(),
+                target: v["target"].as_str().unwrap_or_default().to_string(),
+                message: v["fields"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                total: v["fields"]["total"].as_u64(),
+            }
+        })
+        .collect()
+}

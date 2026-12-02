@@ -191,7 +191,8 @@ impl IoBridge {
             Err(e) => {
                 st.failed = true;
                 self.fec_in.repair_status_malformed += 1;
-                tracing::warn!(
+                crate::transport::log_limit::warn_limited!(
+                    self.status_malformed_warns,
                     target: LOG_TARGET,
                     ?from,
                     ?sid,

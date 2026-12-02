@@ -119,7 +119,8 @@ impl IoBridge {
                 self.apply_ack_entries(&entries);
             }
             Err(e) => {
-                tracing::warn!(
+                crate::transport::log_limit::warn_limited!(
+                    self.ack_decode_warns,
                     target: "ghostframe::cdf53",
                     len = data.len(),
                     error = %e,

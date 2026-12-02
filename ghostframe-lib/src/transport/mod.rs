@@ -12,6 +12,7 @@ pub mod fragment_coverage;
 pub mod input_inject;
 pub mod instruments;
 pub mod io_bridge;
+pub(crate) mod log_limit;
 pub mod loss_path;
 pub mod loss_window;
 pub mod model_controller;
