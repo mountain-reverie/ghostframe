@@ -1445,6 +1445,10 @@ async fn a_worker_panic_ends_run_with_an_error_naming_it() {
         .await
         .expect("run noticed the dead worker within 5 s");
     let err = outcome.expect_err("run returns an error when the worker dies");
+    assert!(
+        matches!(err, BridgeError::FrameWorker(_)),
+        "a worker's death is the FrameWorker variant: {err:?}"
+    );
     let text = err.to_string();
     assert!(
         text.contains("told to panic"),
@@ -5649,7 +5653,8 @@ async fn ack_batch_received_is_a_trace_event() {
 /// frame.
 #[test]
 fn startup_without_a_usable_gpu_fails_with_a_clear_error() {
-    let init: Result<GpuFrameProcessor, String> = Err("no Vulkan device found".into());
+    let init: Result<GpuFrameProcessor, GpuError> =
+        Err(GpuError::NoDevice("no Vulkan device found".into()));
     let err = match require_gpu_backend(init) {
         Ok(_) => panic!("startup must fail without a GPU"),
         Err(e) => e,
@@ -5663,7 +5668,10 @@ fn startup_without_a_usable_gpu_fails_with_a_clear_error() {
         msg.contains("no Vulkan device found"),
         "the error must carry the cause: {msg}"
     );
-    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    assert!(
+        matches!(err, BridgeError::NoGpu(GpuError::NoDevice(_))),
+        "a caller must be able to match the missing GPU: {err:?}"
+    );
 }
 
 /// A GPU failure that repeats every frame logs once per doubling, not at

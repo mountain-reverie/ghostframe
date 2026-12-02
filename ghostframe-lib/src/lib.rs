@@ -43,7 +43,7 @@ pub use frame_damage::{Content, FrameDamage, TileBits};
 pub use frame_pool::{FrameBuf, FramePool, FrameStorage, PoolSlot};
 pub use server::{FrameSubmission, GhostframeServer, IoExit, ServerShutDown};
 pub use transport::ghostbridge::{GhostbridgeConfig, GhostbridgeError, WebServerError};
-pub use transport::io_bridge::IoBridge;
+pub use transport::io_bridge::{BridgeError, IoBridge};
 
 /// Framing primitives re-exported for the E2E test harness.
 ///

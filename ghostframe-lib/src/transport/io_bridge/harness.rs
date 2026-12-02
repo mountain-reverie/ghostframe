@@ -262,7 +262,7 @@ impl IoBridge {
     /// Returns the number of turns that completed, or an error from the loop.
     /// A [`TurnEnd::Eof`] ends the stepping early.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn step_until_idle(&mut self) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn step_until_idle(&mut self) -> Result<usize, BridgeError> {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::task::{Context, Poll, Wake};
 
@@ -282,10 +282,7 @@ impl IoBridge {
             // otherwise hang the caller's thread; production would spin too,
             // but a harness must say so.
             if turns >= MAX_TURNS_PER_STEP {
-                return Err(format!(
-                    "the bridge took {MAX_TURNS_PER_STEP} turns without going idle"
-                )
-                .into());
+                return Err(BridgeError::NotIdle(MAX_TURNS_PER_STEP));
             }
             flag.0.store(false, Ordering::SeqCst);
             // Unconstrained: tokio's cooperative budget would make a long
@@ -304,13 +301,7 @@ impl IoBridge {
                 // away the rest of that handler: a half-read frame body, a
                 // half-applied step. Say so instead.
                 Poll::Pending if self.arm_picked => {
-                    return Err(
-                        "the bridge's turn went Pending inside a handler (after its \
-                                select! picked an arm): stepping would drop the rest of the \
-                                handler. A handler must not await anything that is not \
-                                ready, or this harness cannot step it"
-                            .into(),
-                    );
+                    return Err(BridgeError::PendingInHandler);
                 }
                 // Woken while polled means "poll me again" (a yield), not
                 // "waiting on something external".
