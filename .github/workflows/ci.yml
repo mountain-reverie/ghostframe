@@ -113,6 +113,47 @@ jobs:
       - run: |
           just ci-unit "--skip dmabuf_real_ --skip gpu_pipeline::fallback_tests:: --skip gpu_pipeline::cdf53_forward_gate_tests:: --skip gpu_backend_pre_encodes_ --skip invalidate_baseline_keeps_the_longer_cushion --skip gpu_pipeline::reference_tests:: --skip gpu_pipeline::damage_tests:: --skip h264_direct_"
 
+  # The checked-in SPIR-V (ghostframe-lib/src/capture/shaders/*.spv) must be what
+  # its .comp compiles to. The build never runs a shader compiler, so an edited
+  # shader without a regeneration would ship stale bytes and nothing else fails.
+  # Byte equality needs the exact compilers: ci/install-shader-tools.sh installs
+  # glslang 16.6.0 and glslc 2026.4 from LunarG's Vulkan SDK 1.4.363.0, pinned by
+  # SHA-256, and caches the two binaries (the tarball is 350 MB). The runner's apt
+  # glslang is older and does not reproduce the files. `just check-shaders` is
+  # `ci/shaders.sh check`; no Rust is needed.
+  shaders:
+    name: shaders
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Shader compilers location
+        run: echo "GF_SHADER_TOOLS=$RUNNER_TOOL_CACHE/gf-shader-tools" >> "$GITHUB_ENV"
+      # Restore and save are separate steps so the compilers are saved even when
+      # the check below fails (a stale shader is exactly that case), instead of a
+      # 350 MB download on every push until it goes green.
+      - name: Restore the shader compilers
+        id: cache-shader-tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/gf-shader-tools
+          key: shader-tools-${{ hashFiles('ci/install-shader-tools.sh') }}-${{ runner.os }}
+      - name: Install the shader compilers
+        id: install-shader-tools
+        if: steps.cache-shader-tools.outputs.cache-hit != 'true'
+        run: ci/install-shader-tools.sh
+      - name: Save the shader compilers
+        if: always() && steps.install-shader-tools.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/gf-shader-tools
+          key: shader-tools-${{ hashFiles('ci/install-shader-tools.sh') }}-${{ runner.os }}
+      - name: Put the shader compilers on PATH
+        run: echo "$GF_SHADER_TOOLS/bin" >> "$GITHUB_PATH"
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+        with:
+          tool: just@1.51.0
+      - run: just check-shaders
+
   build-release:
     name: build-release
     runs-on: ubuntu-24.04

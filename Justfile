@@ -270,15 +270,29 @@ containers-build:
     docker build -t ghostframe/test-server -f tests/containers/test-server/Dockerfile .
     docker build -t ghostframe/test-headscale -f tests/containers/headscale/Dockerfile tests/containers/headscale/
 
-# Regenerate cdf53_encode.comp's lifting block and compile it (today the
-# forward-only variant; the GPU encode variants come with that work).
-# The .spv files are checked in; the build never runs glslc. Run after any
-# edit to the shader or to gpu_pipeline/cdf53_shader_gen.rs.
-shaders-cdf53:
+# Regenerate every checked-in SPIR-V file (ghostframe-lib/src/capture/shaders/*.spv)
+# from its .comp, with the pinned compilers: ci/shaders.sh holds the exact
+# invocation per file, and `ci/install-shader-tools.sh` installs the compilers
+# (glslangValidator 16.6.0, glslc 2026.4) into target/shader-tools/bin. The first
+# step rewrites cdf53_encode.comp's lifting block from its generator
+# (gpu_pipeline/cdf53_shader_gen.rs); the .spv files are checked in and the build
+# never runs a shader compiler. Run after any edit to a .comp or to the generator.
+shaders:
     cargo test -p ghostframe-lib --lib cdf53_shader_gen::regenerate -- --ignored
-    glslc -O --target-env=vulkan1.1 -DCDF53_FORWARD_ONLY=1 \
-        -o ghostframe-lib/src/capture/shaders/cdf53_forward.spv \
-        ghostframe-lib/src/capture/shaders/cdf53_encode.comp
+    ci/shaders.sh build
+
+# The old name, kept because the shader generator's ignored test and DEVELOPERS.md
+# still say `just shaders-cdf53`. It does what `just shaders` does.
+shaders-cdf53: shaders
+
+# Fail when a checked-in .spv is not what its .comp compiles to: an edit to a
+# shader without a `just shaders` ships stale SPIR-V and nothing else notices.
+# Byte equality needs the pinned compilers, so the check refuses to compare with
+# any others. `just check-shaders --soft` turns that refusal into a skip line (what
+# `ci-local` runs on a machine without them); CI's `shaders` job installs the
+# compilers with ci/install-shader-tools.sh and runs it without `--soft`.
+check-shaders soft="":
+    ci/shaders.sh check {{soft}}
 
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
@@ -382,6 +396,8 @@ ci-local:
     just build-web
     @echo "=== clippy, the GLES and GStreamer backends, the check scripts (ci-clippy) ==="
     just ci-clippy
+    @echo "=== SPIR-V up to date with its shaders (skipped without the pinned compilers) ==="
+    just check-shaders --soft
     @echo "=== unit tests (ci-unit; no GPU skips, so the GPU tests run here) ==="
     just ci-unit
     @echo "=== stats panel (host tests + headless Chrome) ==="
