@@ -7,7 +7,7 @@
 //! not care.
 
 use crate::bits::{BitReader, ParseError};
-use crate::nal::{unescape_nal, NAL_PPS, NAL_SPS};
+use crate::nal::{NAL_PPS, NAL_SPS, unescape_nal};
 
 /// `profile_idc` values whose SPS carries the chroma/bit-depth/scaling block
 /// (7.3.2.1.1).

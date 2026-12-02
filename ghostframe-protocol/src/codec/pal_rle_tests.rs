@@ -555,11 +555,11 @@ fn decode_rejects_index_out_of_range() {
     // when the cached palette only has 2 entries.
     let palette = make_palette(&[[1, 2, 3, 255], [4, 5, 6, 255]]);
     let mut payload = vec![0x00u8, 0]; // thin, id=0
-                                       // 1024 indices = 1024 pixels worth. (idx=3, run=0) covers 1 pixel. Need 1023 more.
+    // 1024 indices = 1024 pixels worth. (idx=3, run=0) covers 1 pixel. Need 1023 more.
     payload.push(3 << 4);
     let run_count = (1024 - 1 - 16) / 16;
     payload.extend(std::iter::repeat_n(15u8, 1 + run_count)); // first run + remaining runs
-                                                              // Remainder: (1024 - 1 - 16 - (62*16)) = 1024 - 1 - 16 - 992 = 15
+    // Remainder: (1024 - 1 - 16 - (62*16)) = 1024 - 1 - 16 - 992 = 15
     payload.push(14);
     let err = decode_pal_rle(&payload, Some(&palette)).unwrap_err();
     assert!(matches!(err, PalRleDecodeError::IndexOutOfRange { .. }));

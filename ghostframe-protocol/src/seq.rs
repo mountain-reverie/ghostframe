@@ -74,11 +74,7 @@ pub const fn older_than_window(s: u32, latest: u32, window: u32) -> bool {
 
 /// The serially newer of `a` and `b` (`a` when equal).
 pub fn newer_of(a: u32, b: u32) -> u32 {
-    if is_newer(b, a) {
-        b
-    } else {
-        a
-    }
+    if is_newer(b, a) { b } else { a }
 }
 
 #[cfg(test)]

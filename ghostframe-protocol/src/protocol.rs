@@ -358,11 +358,7 @@ pub fn decode_tile_datagram(
 pub const MAX_TILE_PAYLOAD: usize = {
     let a = crate::codec::cdf53::MAX_PASS_PAYLOAD;
     let b = crate::codec::pal_rle::MAX_PAL_RLE_PAYLOAD;
-    if a > b {
-        a
-    } else {
-        b
-    }
+    if a > b { a } else { b }
 };
 
 /// Encode one tile pass as a single datagram (`frag_idx` 0 of 1). The caller
@@ -677,7 +673,7 @@ fn fragment_frame_masked(
             return Err(ProtocolError::TooManyFragments {
                 needed,
                 max: MAX_FRAME_FRAGMENTS,
-            })
+            });
         }
     };
     let chunks: Vec<&[u8]> = if payload.is_empty() {
