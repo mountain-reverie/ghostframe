@@ -1,4 +1,4 @@
-# ghostframe-lib benches
+# ghostframe-bench benches
 
 Three Criterion / iai-callgrind suites covering the M3 §12 codec-comparison
 requirements and the §9.4 latency/throughput tracking obligations.
@@ -7,17 +7,28 @@ requirements and the §9.4 latency/throughput tracking obligations.
 |---|---|---|
 | `codec_latency` | Criterion | `--features gpu-bench` for H.264; otherwise no-op |
 | `pipeline_throughput` | Criterion | nothing (CPU only) |
-| `codec_callgrind` | iai-callgrind | `valgrind` installed |
+| `codec_callgrind` | iai-callgrind | `valgrind` installed, and `iai-callgrind-runner` at the library's exact version (below) |
+
+`iai-callgrind` runs a `iai-callgrind-runner` binary, and the two must be the
+same version: `ghostframe-bench/Cargo.toml` says which (`cargo tree -p
+ghostframe-bench -e dev | grep iai`), and `Cargo.lock` has the patch release.
+
+```
+cargo install iai-callgrind-runner --version <that version> --locked
+```
+
+Upstream renamed the project to `gungraun`; moving `codec_callgrind` to it is a
+separate change.
 
 ## Running
 
 ```
 # Quick smoke (CI-friendly)
-cargo bench -p ghostframe-lib --bench pipeline_throughput -- --test
-cargo bench -p ghostframe-lib --bench codec_latency        -- --test
+cargo bench -p ghostframe-bench --bench pipeline_throughput -- --test
+cargo bench -p ghostframe-bench --bench codec_latency        -- --test
 
 # Full numbers (local, with GPU + valgrind)
-cargo bench -p ghostframe-lib --features gpu-bench
+cargo bench -p ghostframe-bench --features gpu-bench
 ```
 
 ## Adding an M3 codec

@@ -5,7 +5,8 @@
 //!
 //! These have no GPU dependency, so they run on every CI machine.
 
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use std::hint::black_box;
 
 use ghostframe_lib::tile::{DirtyTracker, BPP, TILE_SIZE};
 use ghostframe_lib::transport::protocol::{

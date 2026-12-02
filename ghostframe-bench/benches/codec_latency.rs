@@ -18,7 +18,9 @@ use fixtures::BenchEncoder;
 mod side_channel;
 
 #[cfg(all(feature = "gpu-bench", feature = "m3"))]
-use criterion::{black_box, BenchmarkId};
+use criterion::BenchmarkId;
+#[cfg(all(feature = "gpu-bench", feature = "m3"))]
+use std::hint::black_box;
 
 #[cfg(all(feature = "gpu-bench", feature = "m3"))]
 use fixtures::{ContentClass, Lz4Wrapper, TILE_BYTES};

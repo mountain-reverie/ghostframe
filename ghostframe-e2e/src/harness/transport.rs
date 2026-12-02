@@ -217,6 +217,29 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    /// The static server is what serves the page to Chromium; this pins it
+    /// through axum's `serve`, tower-http's `ServeDir` and the reqwest client
+    /// the harness uses, over loopback: the file's bytes come back, and a
+    /// path that is not there is a 404 rather than the file or a hang.
+    #[tokio::test]
+    async fn the_static_server_serves_a_file_and_404s_the_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let body = b"<html>served by the static server</html>";
+        std::fs::write(dir.path().join("index.html"), body).expect("write");
+
+        let addr = start_static_server(dir.path()).await.expect("server");
+        let got = reqwest::get(format!("http://{addr}/index.html"))
+            .await
+            .expect("GET index.html");
+        assert_eq!(got.status(), 200);
+        assert_eq!(got.bytes().await.expect("body").as_ref(), body);
+
+        let missing = reqwest::get(format!("http://{addr}/nope.html"))
+            .await
+            .expect("GET nope.html");
+        assert_eq!(missing.status(), 404);
+    }
+
     /// The far end of one dialed flow: echoes every framed payload back,
     /// framed the way ghostbridge frames what it receives from the tailnet.
     async fn echo_upstream(mut stream: TokioUnixStream) {
