@@ -17,10 +17,6 @@
     dead_code,
     reason = "shared by #[path] between the lib's unit tests and the integration tests; each uses part"
 )]
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
-)]
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
@@ -87,6 +83,10 @@ pub(crate) fn tight(bytes: &[u8], width: u32, height: u32, stride: u32) -> Vec<u
 /// aligned). The dma-buf is `bytes.len()` rounded up to a page.
 pub(crate) fn udmabuf_from_bytes(bytes: &[u8], width: u32, height: u32, stride: u32) -> TestDmabuf {
     let size = bytes.len().div_ceil(PAGE) * PAGE;
+    // SAFETY: every raw descriptor is checked `>= 0` and wrapped in an `OwnedFd` the moment
+    // it is known good, so each is closed exactly once. The paths are C-string literals, `bytes`
+    // is a live slice the `pwrite` reads `bytes.len()` bytes from, and `c` is a live
+    // `#[repr(C)]` `udmabuf_create` with the kernel's layout that the ioctl reads.
     unsafe {
         let ud = libc::open(c"/dev/udmabuf".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
         if ud < 0 {
@@ -200,6 +200,13 @@ pub(crate) fn dumb_dmabuf(
         flags: u32,
         fd: i32,
     }
+    // SAFETY: `path` is a NUL-terminated `CString` that outlives the open; `cfd` is checked `>= 0`
+    // and `ph.fd` is a valid descriptor once `PRIME_HANDLE_TO_FD` succeeded; each is wrapped in an
+    // `OwnedFd` at once, so each is closed once. `cd` and `ph` are live `#[repr(C)]` structs with
+    // the kernel's layouts for the two DRM ioctls, and `sync` takes a live `u64` for the dma-buf
+    // sync ioctl. The mapping is `size` bytes of the dumb buffer, checked against `MAP_FAILED`, the
+    // copy is clamped to `size` between the START and END syncs, and the mapping is unmapped once.
+    // The GEM handle dies with `cfd` while the PRIME `fd` keeps the buffer alive.
     unsafe {
         let path = std::ffi::CString::new(card).unwrap();
         let cfd = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);

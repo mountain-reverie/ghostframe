@@ -32,6 +32,9 @@ struct Snap {
 }
 
 fn step(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32, d: &FrameDamage) -> Snap {
+    // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from this thread
+    // only; the callee is `unsafe` for its Vulkan calls and its other inputs are plain integers and
+    // a pixel slice it validates against the stride before copying.
     let a = unsafe { gpu.process_frame_inner_from_pixels_damaged(px, w, h, w * 4, d) }
         .expect("process_frame");
     let view = gpu.outputs(&a).expect("the frame just processed");
@@ -52,6 +55,10 @@ fn step(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32, d: &FrameDamage)
         })
         .collect();
     let dirty = a.dirty_tiles.clone();
+    // SAFETY: `gpu` is this test's own processor and the frame above has returned, so the GPU is
+    // idle; `read_reference` records and submits on the processor's own frame command buffer and
+    // fence, which are free once the frame has returned, reading `prev_image` into its own staging
+    // buffer.
     let reference = unsafe { read_reference(gpu, w, h) };
     Snap {
         dirty,
@@ -63,62 +70,75 @@ fn step(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32, d: &FrameDamage)
 
 /// The committed reference image, read back.
 unsafe fn read_reference(gpu: &GpuFrameProcessor, w: u32, h: u32) -> Vec<u8> {
-    let Some(prev) = gpu.prev_image.as_ref() else {
-        return Vec::new();
-    };
-    let props = gpu
-        .instance
-        .get_physical_device_memory_properties(gpu.physical_device);
-    let size = u64::from(w) * u64::from(h) * 4;
-    let (buf, mem, ptr) = alloc_host_buffer_mapped::<u8>(
-        &gpu.device,
-        &props,
-        size,
-        vk::BufferUsageFlags::TRANSFER_DST,
-        "reference readback",
-    )
-    .expect("readback buffer");
-    let cmd = gpu.begin_frame_cmd().expect("cmd");
-    gpu.device
-        .begin_command_buffer(
-            cmd,
-            &vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+    // SAFETY: `gpu` is a live processor borrowed for the call, and the frame before it has
+    // returned (every frame waits on its fence), so `prev.image` is idle in `GENERAL`. The
+    // staging buffer comes from `alloc_host_buffer_mapped` with the device and memory
+    // properties of that same processor; the copy is recorded on the processor's own command
+    // buffer, submitted and waited on through `submit_frame_cmd_and_wait` before the mapped
+    // bytes are read, and the buffer is destroyed, unmapped and freed once.
+    unsafe {
+        let Some(prev) = gpu.prev_image.as_ref() else {
+            return Vec::new();
+        };
+        let props = gpu
+            .instance
+            .get_physical_device_memory_properties(gpu.physical_device);
+        let size = u64::from(w) * u64::from(h) * 4;
+        let (buf, mem, ptr) = alloc_host_buffer_mapped::<u8>(
+            &gpu.device,
+            &props,
+            size,
+            vk::BufferUsageFlags::TRANSFER_DST,
+            "reference readback",
         )
-        .unwrap();
-    let region = vk::BufferImageCopy::default()
-        .image_subresource(vk::ImageSubresourceLayers {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            mip_level: 0,
-            base_array_layer: 0,
-            layer_count: 1,
-        })
-        .image_extent(vk::Extent3D {
-            width: w,
-            height: h,
-            depth: 1,
-        });
-    gpu.device
-        .cmd_copy_image_to_buffer(cmd, prev.image, vk::ImageLayout::GENERAL, buf, &[region]);
-    let barrier = vk::MemoryBarrier::default()
-        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-        .dst_access_mask(vk::AccessFlags::HOST_READ);
-    gpu.device.cmd_pipeline_barrier(
-        cmd,
-        vk::PipelineStageFlags::TRANSFER,
-        vk::PipelineStageFlags::HOST,
-        vk::DependencyFlags::empty(),
-        &[barrier],
-        &[],
-        &[],
-    );
-    gpu.device.end_command_buffer(cmd).unwrap();
-    gpu.submit_frame_cmd_and_wait(cmd).expect("submit");
-    let out = std::slice::from_raw_parts(ptr, size as usize).to_vec();
-    gpu.device.destroy_buffer(buf, None);
-    gpu.device.unmap_memory(mem);
-    gpu.device.free_memory(mem, None);
-    out
+        .expect("readback buffer");
+        let cmd = gpu.begin_frame_cmd().expect("cmd");
+        gpu.device
+            .begin_command_buffer(
+                cmd,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+            .unwrap();
+        let region = vk::BufferImageCopy::default()
+            .image_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .image_extent(vk::Extent3D {
+                width: w,
+                height: h,
+                depth: 1,
+            });
+        gpu.device.cmd_copy_image_to_buffer(
+            cmd,
+            prev.image,
+            vk::ImageLayout::GENERAL,
+            buf,
+            &[region],
+        );
+        let barrier = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::HOST_READ);
+        gpu.device.cmd_pipeline_barrier(
+            cmd,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::HOST,
+            vk::DependencyFlags::empty(),
+            &[barrier],
+            &[],
+            &[],
+        );
+        gpu.device.end_command_buffer(cmd).unwrap();
+        gpu.submit_frame_cmd_and_wait(cmd).expect("submit");
+        let out = std::slice::from_raw_parts(ptr, size as usize).to_vec();
+        gpu.device.destroy_buffer(buf, None);
+        gpu.device.unmap_memory(mem);
+        gpu.device.free_memory(mem, None);
+        out
+    }
 }
 
 // -- frames -----------------------------------------------------------------
@@ -495,6 +515,10 @@ fn damage_is_ignored_until_a_whole_frame_has_been_processed() {
     let mut f4 = f3.clone();
     change_tile(&mut f4, w, h, 3, Change::Big, &mut r);
     let short = &f4[..f4.len() - 1];
+    // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from this thread
+    // only; the callee is `unsafe` for its Vulkan calls and its other inputs are plain integers and
+    // a pixel slice it validates against the stride before copying. The slice is one byte short, so
+    // `check_pixels` refuses it before anything is recorded.
     assert!(unsafe {
         gpu.process_frame_inner_from_pixels_damaged(short, w, h, w * 4, &FrameDamage::Unknown)
     }
@@ -551,14 +575,26 @@ fn damage_report() {
             ] {
                 // Seed the baseline, then alternate the base and a changed frame
                 // so every measured frame changes the same rows.
+                // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from
+                // this thread only; the callee is `unsafe` for its Vulkan calls and its other
+                // inputs are plain integers and a pixel slice it validates against the stride
+                // before copying.
                 unsafe { gpu.process_frame_inner_from_pixels(&base, w, h, w * 4) }.unwrap();
                 let (mut up, mut gp) = (Vec::new(), Vec::new());
                 for f in &frames {
+                    // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used
+                    // from this thread only; the callee is `unsafe` for its Vulkan calls and its
+                    // other inputs are plain integers and a pixel slice it validates against the
+                    // stride before copying.
                     unsafe { gpu.process_frame_inner_from_pixels_damaged(f, w, h, w * 4, &damage) }
                         .unwrap();
                     up.push(gpu.probe.upload_us);
                     gp.push(gpu.probe.gpu_us);
                     // Back to the base so the next frame differs in the same rows.
+                    // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used
+                    // from this thread only; the callee is `unsafe` for its Vulkan calls and its
+                    // other inputs are plain integers and a pixel slice it validates against the
+                    // stride before copying.
                     unsafe {
                         gpu.process_frame_inner_from_pixels_damaged(&base, w, h, w * 4, &damage)
                     }
@@ -647,6 +683,10 @@ fn escalation_coeffs(gpu: &GpuFrameProcessor, n: usize) -> Vec<i32> {
     if n == 0 {
         return Vec::new();
     }
+    // SAFETY: `cdf53_escalation_coefficients_ptr` is the persistent `HOST_VISIBLE` mapping
+    // `setup.rs` made, sized for `MAX_ESCALATION_PER_FRAME` candidates of 3072 `i32`s, and the only
+    // callers pass `candidates.len()` (4), well under that; the frame that wrote it has returned
+    // (every frame waits on its fence), and `gpu` is borrowed, so the mapping outlives the copy.
     unsafe { std::slice::from_raw_parts(gpu.cdf53_escalation_coefficients_ptr, n * 3072).to_vec() }
 }
 
@@ -687,6 +727,9 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
             full.set_escalation_candidates(&candidates);
             unch.set_escalation_candidates(&candidates);
             let want = step(&mut full, &px, w, h, &FrameDamage::Unknown);
+            // SAFETY: `unch` is this test's own processor, used from this thread only;
+            // `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls and takes plain
+            // integers.
             let a = unsafe { unch.process_frame_inner_unchanged(w, h) }.expect("unchanged tick");
             let got = {
                 // Same readback as `step`, from the analysis just made.
@@ -707,6 +750,10 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
             assert_eq!(want.nv12, got.1, "round {round} tick {tick}: NV12");
             assert_eq!(
                 want.reference,
+                // SAFETY: `unch` is this test's own processor and the frame above has returned, so
+                // the GPU is idle; `read_reference` records and submits on the processor's own
+                // frame command buffer and fence, which are free once the frame has returned,
+                // reading `prev_image` into its own staging buffer.
                 unsafe { read_reference(&unch, w, h) },
                 "round {round} tick {tick}: reference"
             );
@@ -754,6 +801,9 @@ fn an_unchanged_tick_without_a_consistent_upload_image_is_refused() {
     let mut gpu = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
     // Nothing uploaded yet.
     let refused = |gpu: &mut GpuFrameProcessor, w, h| {
+        // SAFETY: `gpu` is this test's own processor, used from this thread only;
+        // `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls and takes plain
+        // integers.
         unsafe { gpu.process_frame_inner_unchanged(w, h) }
             .err()
             .is_some_and(|e| matches!(e, GpuError::UnchangedRefused(_)))
@@ -786,6 +836,8 @@ fn an_unchanged_tick_in_the_reset_cushion_is_refused_and_keeps_the_baseline() {
     let f0 = noise_frame(w, h, 8);
     step(&mut gpu, &f0, w, h, &FrameDamage::Unknown);
     gpu.invalidate_baseline(2);
+    // SAFETY: `gpu` is this test's own processor, used from this thread only;
+    // `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls and takes plain integers.
     let e = unsafe { gpu.process_frame_inner_unchanged(w, h) }.expect_err("refused");
     assert!(matches!(e, GpuError::UnchangedRefused(_)), "{e}");
     // Not a fault, and the upload image is still the screen.
@@ -810,6 +862,9 @@ fn unchanged_report() {
         let (cols, rows) = cols_rows(w, h);
         let mut gpu = GpuFrameProcessor::new(cols * rows + 8).expect(NEEDS_GPU);
         let base = noise_like(w, h, 0);
+        // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from this
+        // thread only; the callee is `unsafe` for its Vulkan calls and its other inputs are plain
+        // integers and a pixel slice it validates against the stride before copying.
         unsafe { gpu.process_frame_inner_from_pixels(&base, w, h, w * 4) }.unwrap();
         let empty = tiles_damage(w, h, &[], &[]);
         for mode in ["unknown", "tiles-empty", "unchanged"] {
@@ -817,6 +872,10 @@ fn unchanged_report() {
             for _ in 0..16 {
                 // The probe covers the upload and the GPU stage, as in `damage_report`.
                 match mode {
+                    // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used
+                    // from this thread only; the callee is `unsafe` for its Vulkan calls and its
+                    // other inputs are plain integers and a pixel slice it validates against the
+                    // stride before copying.
                     "unknown" => unsafe {
                         gpu.process_frame_inner_from_pixels_damaged(
                             &base,
@@ -827,10 +886,17 @@ fn unchanged_report() {
                         )
                     }
                     .map(|_| ()),
+                    // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used
+                    // from this thread only; the callee is `unsafe` for its Vulkan calls and its
+                    // other inputs are plain integers and a pixel slice it validates against the
+                    // stride before copying.
                     "tiles-empty" => unsafe {
                         gpu.process_frame_inner_from_pixels_damaged(&base, w, h, w * 4, &empty)
                     }
                     .map(|_| ()),
+                    // SAFETY: `gpu` is this test's own processor, used from this thread only;
+                    // `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls and takes
+                    // plain integers.
                     _ => unsafe { gpu.process_frame_inner_unchanged(w, h) }.map(|_| ()),
                 }
                 .unwrap();

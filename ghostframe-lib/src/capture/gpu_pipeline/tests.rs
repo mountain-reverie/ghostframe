@@ -1262,12 +1262,18 @@ fn dmabuf_real_cdf53_compact_filters_high_color_tiles_only() {
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
 
+    // SAFETY: `cdf53_compact_count_ptr` is a persistent `HOST_VISIBLE` mapping of one `u32` that
+    // `setup.rs` made; `process_frame` above has returned, so the GPU is idle, and the processor
+    // outlives the read.
     let count = unsafe { *processor.cdf53_compact_count_ptr };
     assert_eq!(
         count, 1,
         "expected exactly 1 high-color tile in compact list; got {count}"
     );
     let list =
+        // SAFETY: `cdf53_compact_list_ptr` is the persistent mapping of the compact list, and
+        // `count` was just read from the compact count and asserted to be 1, so it lies inside the
+        // list; the GPU is idle after `process_frame`.
         unsafe { std::slice::from_raw_parts(processor.cdf53_compact_list_ptr, count as usize) };
     assert_eq!(
         list[0], 0,
@@ -1325,6 +1331,8 @@ fn dmabuf_real_cdf53_forward_gpu_matches_cpu_reference() {
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
 
     // Verify cdf53_compact has exactly 1 tile (the gradient tile at index 0).
+    // SAFETY: `cdf53_compact_count_ptr` is a persistent `HOST_VISIBLE` mapping of one `u32` that
+    // `setup.rs` made; the frame has returned, so the GPU is idle.
     let compact_count = unsafe { *processor.cdf53_compact_count_ptr };
     assert_ne!(
         compact_count, 0,
@@ -1333,6 +1341,9 @@ fn dmabuf_real_cdf53_forward_gpu_matches_cpu_reference() {
 
     // Read GPU coefficients for compact slot 0.
     // The coefficient buffer stores i32 per coefficient; Phase B casts to i16.
+    // SAFETY: `cdf53_coefficients_ptr` is the persistent mapping of the coefficient buffer, which
+    // holds at least `CDF53_TOTAL_COEFFS` `i32`s for compact slot 0; the frame has returned, so the
+    // GPU is idle, and `processor` outlives the read.
     let gpu_coeffs: Vec<i16> = unsafe {
         let raw =
             std::slice::from_raw_parts(processor.cdf53_coefficients_ptr, cdf53::CDF53_TOTAL_COEFFS);
@@ -1432,6 +1443,8 @@ fn cdf53_forward_from_pixels_matches_cpu_reference() {
         ),
     }
 
+    // SAFETY: `cdf53_compact_count_ptr` is a persistent `HOST_VISIBLE` mapping of one `u32` that
+    // `setup.rs` made; the frame has returned, so the GPU is idle.
     let compact_count = unsafe { *processor.cdf53_compact_count_ptr };
     assert!(
         compact_count > 0,
@@ -1443,6 +1456,9 @@ fn cdf53_forward_from_pixels_matches_cpu_reference() {
          CPU path should produce the same classification."
     );
 
+    // SAFETY: `cdf53_coefficients_ptr` is the persistent mapping of the coefficient buffer, which
+    // holds at least `CDF53_TOTAL_COEFFS` `i32`s for compact slot 0; the frame has returned, so the
+    // GPU is idle, and `processor` outlives the read.
     let gpu_coeffs: Vec<i16> = unsafe {
         let raw =
             std::slice::from_raw_parts(processor.cdf53_coefficients_ptr, cdf53::CDF53_TOTAL_COEFFS);
@@ -1540,6 +1556,8 @@ fn cdf53_forward_from_pixels_live_dims_matches_cpu_reference() {
         Err(e) => panic!("process_frame_from_pixels failed at live dims: {e}"),
     }
 
+    // SAFETY: `cdf53_compact_count_ptr` is a persistent `HOST_VISIBLE` mapping of one `u32` that
+    // `setup.rs` made; the frame has returned, so the GPU is idle.
     let compact_count = unsafe { *processor.cdf53_compact_count_ptr };
     assert!(
         compact_count > 0,
@@ -1548,6 +1566,9 @@ fn cdf53_forward_from_pixels_live_dims_matches_cpu_reference() {
          the live-deployment row-pitch left the staging image zeroed."
     );
 
+    // SAFETY: `cdf53_coefficients_ptr` is the persistent mapping of the coefficient buffer, which
+    // holds at least `CDF53_TOTAL_COEFFS` `i32`s for compact slot 0; the frame has returned, so the
+    // GPU is idle, and `processor` outlives the read.
     let gpu_coeffs: Vec<i16> = unsafe {
         let raw =
             std::slice::from_raw_parts(processor.cdf53_coefficients_ptr, cdf53::CDF53_TOTAL_COEFFS);
@@ -1743,18 +1764,24 @@ fn golden_render(w: u32, h: u32, ver: u32) -> Vec<u8> {
 }
 
 unsafe fn golden_read_args(p: &GpuFrameProcessor, mem: vk::DeviceMemory) -> [u32; 3] {
-    let ptr = p
-        .device
-        .map_memory(mem, 0, 12, vk::MemoryMapFlags::empty())
-        .expect("map indirect-args memory") as *const u32;
-    let range = vk::MappedMemoryRange::default()
-        .memory(mem)
-        .offset(0)
-        .size(vk::WHOLE_SIZE);
-    p.device.invalidate_mapped_memory_ranges(&[range]).ok();
-    let out = [*ptr, *ptr.add(1), *ptr.add(2)];
-    p.device.unmap_memory(mem);
-    out
+    // SAFETY: `p` is a live processor and `mem` is one of its indirect-args buffer memories,
+    // which is at least 12 bytes and `HOST_VISIBLE`, so the 12-byte map and the three `u32`
+    // reads stay inside it; the mapping is invalidated before the read, unmapped once, and the
+    // GPU is idle (the frame has returned).
+    unsafe {
+        let ptr = p
+            .device
+            .map_memory(mem, 0, 12, vk::MemoryMapFlags::empty())
+            .expect("map indirect-args memory") as *const u32;
+        let range = vk::MappedMemoryRange::default()
+            .memory(mem)
+            .offset(0)
+            .size(vk::WHOLE_SIZE);
+        p.device.invalidate_mapped_memory_ranges(&[range]).ok();
+        let out = [*ptr, *ptr.add(1), *ptr.add(2)];
+        p.device.unmap_memory(mem);
+        out
+    }
 }
 
 /// Hash every defined output of the last `process_frame_from_pixels` call.
@@ -1906,11 +1933,16 @@ unsafe fn golden_surfaces(
 
     // Indirect dispatch arguments written by the two *_indirect_args shaders.
     let mut f = Fnv::new();
-    for v in golden_read_args(p, p.palrle_indirect_args_buf.memory) {
-        f.u32(v);
-    }
-    for v in golden_read_args(p, p.cdf53_dispatch_args.memory) {
-        f.u32(v);
+    // SAFETY: `golden_read_args`' contract holds: `p` is the live processor this
+    // fn was given, and both memories are its indirect-args buffers (12 bytes,
+    // `HOST_VISIBLE`) on a GPU that is idle after the frame.
+    unsafe {
+        for v in golden_read_args(p, p.palrle_indirect_args_buf.memory) {
+            f.u32(v);
+        }
+        for v in golden_read_args(p, p.cdf53_dispatch_args.memory) {
+            f.u32(v);
+        }
     }
     rows.push(("indirect_args", f.0));
     rows
@@ -2127,6 +2159,10 @@ fn golden_from_pixels_sequence() {
             Ok(a) => a,
             Err(e) => panic!("golden frame {i}: process_frame_from_pixels failed: {e}"),
         };
+        // SAFETY: `golden_surfaces` is `unsafe` only because `golden_read_args` maps the indirect-
+        // args memories; `p` is this test's own processor, `a` is the analysis of the frame that
+        // just returned (so the GPU is idle and neither memory is mapped), and `p` outlives the
+        // call.
         let rows = unsafe { golden_surfaces(&p, &a, st.w, st.h, st.esc.len(), &mut stats) };
         for (name, h) in rows {
             got.push((i, name, h));
@@ -2304,6 +2340,9 @@ fn persistent_cmd_and_fence_survive_abnormal_frame_ends() {
     assert_eq!(run(&mut p, w, h, &px), 0);
 
     // Abandon a recording mid-frame (what an early `?` leaves behind).
+    // SAFETY: `p` is this test's own processor, used from this thread only; the recording is begun
+    // on the processor's own command buffer and abandoned on purpose, which is legal (the pool has
+    // `RESET_COMMAND_BUFFER`) and is what the next frame's `begin_frame_cmd` resets.
     unsafe {
         let cmd = p.begin_frame_cmd().unwrap();
         p.device
@@ -2313,6 +2352,9 @@ fn persistent_cmd_and_fence_survive_abnormal_frame_ends() {
     assert_eq!(run(&mut p, w, h, &px), 0);
 
     // Fence left unsignalled (reset, never submitted), twice in a row.
+    // SAFETY: `p` is this test's own processor; `begin_frame_cmd` resets the command buffer and
+    // fence, and nothing was submitted, so neither is in use by the GPU; calling it twice leaves
+    // the fence unsignalled on purpose.
     unsafe {
         p.begin_frame_cmd().unwrap();
         p.begin_frame_cmd().unwrap();
@@ -2320,6 +2362,10 @@ fn persistent_cmd_and_fence_survive_abnormal_frame_ends() {
     assert_eq!(run(&mut p, w, h, &px), 0);
 
     // Submitted but not waited for (wait failed): next frame must wait.
+    // SAFETY: `p` is this test's own processor; the command buffer is begun, ended and submitted on
+    // the processor's own queue and fence, which `begin_frame_cmd` reset just before, and the test
+    // leaves the wait undone on purpose (`frame_fence_pending` is set) so the next frame has to
+    // wait for it.
     unsafe {
         let cmd = p.begin_frame_cmd().unwrap();
         p.device
@@ -2560,6 +2606,8 @@ mod error_path_cleanup {
     use super::*;
 
     fn mem_props(p: &GpuFrameProcessor) -> vk::PhysicalDeviceMemoryProperties {
+        // SAFETY: `p.instance` and `p.physical_device` are the live handles the processor made, and
+        // `p` is borrowed for the call.
         unsafe {
             p.instance
                 .get_physical_device_memory_properties(p.physical_device)
@@ -2577,11 +2625,17 @@ mod error_path_cleanup {
         let p = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
         let before = released_count();
         inject_failure("allocate_owned_image:bind");
+        // SAFETY: `p` is this test's own processor; the call is `unsafe` for its Vulkan calls and
+        // takes plain integers, and it fails at the injected point after releasing what it made.
         assert!(was_injected(unsafe { p.allocate_owned_image(64, 64) }));
         assert_eq!(released_count() - before, 2, "image + memory");
         // The failure was consumed: the same call now succeeds and releases nothing.
+        // SAFETY: `p` is this test's own processor; the call is `unsafe` for its Vulkan calls and
+        // takes plain integers.
         let ok = unsafe { p.allocate_owned_image(64, 64) }.expect("second call");
         assert_eq!(released_count() - before, 2);
+        // SAFETY: `ok` is the image just returned by `allocate_owned_image`, owned by value, never
+        // submitted to the GPU, and destroyed once here.
         unsafe { p.destroy_prev_frame(ok) };
     }
 
@@ -2591,6 +2645,9 @@ mod error_path_cleanup {
         let px = vec![0x40u8; 64 * 64 * 4];
         let before = released_count();
         inject_failure("import_pixels:map");
+        // SAFETY: `p` is this test's own processor; `px` holds `256 * 64` bytes, which
+        // `check_pixels` accepts, and the call fails at the injected point after releasing what it
+        // made.
         assert!(was_injected(unsafe { p.import_pixels(&px, 64, 64, 256) }));
         assert_eq!(released_count() - before, 2, "image + memory");
     }
@@ -2602,12 +2659,16 @@ mod error_path_cleanup {
         let usage = vk::BufferUsageFlags::STORAGE_BUFFER;
         let before = released_count();
         inject_failure("alloc_host_buffer:bind");
+        // SAFETY: `p.device` and `props` come from the same processor, as the allocator requires,
+        // and `size > 0`; the call fails at the injected point after releasing what it made.
         assert!(was_injected(unsafe {
             alloc_host_buffer(&p.device, &props, 4096, usage, "t")
         }));
         assert_eq!(released_count() - before, 2, "buffer + memory");
         let before = released_count();
         inject_failure("alloc_host_buffer:map");
+        // SAFETY: `p.device` and `props` come from the same processor, as the allocator requires,
+        // and `size > 0`; the call fails at the injected point after releasing what it made.
         assert!(was_injected(unsafe {
             alloc_host_buffer_mapped::<u32>(&p.device, &props, 4096, usage, "t")
         }));
@@ -2711,6 +2772,8 @@ mod error_path_cleanup {
         ] {
             let before = released_count();
             inject_failure(point);
+            // SAFETY: `p.device` is the processor's live device and `p.sad.module` a shader module
+            // created from it; the call fails at the injected point after releasing what it made.
             let r = unsafe { build_compute_pipeline(&p.device, &bindings, 0, p.sad.module) };
             assert!(was_injected(r), "{point}");
             assert_eq!(released_count() - before, released, "{point}");

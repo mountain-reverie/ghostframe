@@ -13,6 +13,9 @@ use std::time::Instant;
 const NEEDS_GPU: &str = "needs a Vulkan GPU";
 
 fn run(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32) -> Vec<u32> {
+    // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from this thread
+    // only; the callee is `unsafe` for its Vulkan calls and its other inputs are plain integers and
+    // a pixel slice it validates against the stride before copying.
     unsafe { gpu.process_frame_inner_from_pixels(px, w, h, w * 4) }
         .expect("process_frame")
         .dirty_tiles
@@ -91,6 +94,9 @@ fn commit_updates_only_committed_tiles() {
 
 /// SAD of tile 0 as the shader last wrote it.
 fn sad0(gpu: &GpuFrameProcessor) -> u32 {
+    // SAFETY: `sad_buf.ptr` is the persistent `HOST_VISIBLE` mapping of the SAD buffer, which holds
+    // at least one `u32`; the frame that wrote it has returned (every frame waits on its fence), so
+    // the GPU is idle.
     unsafe { *gpu.sad_buf.ptr }
 }
 
