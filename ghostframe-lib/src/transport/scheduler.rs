@@ -779,7 +779,7 @@ impl Scheduler {
         // and not yet evicted). Caller passes these in because they live on
         // IoBridge.fragment_coverage, not on Scheduler.
         for entry in coverage_snapshot {
-            if matches!(entry.codec, crate::transport::protocol::Codec::Cdf53) {
+            if matches!(entry.codec, Codec::Cdf53) {
                 let c = counts
                     .entry((entry.tile_x, entry.tile_y, entry.generation))
                     .or_insert(0);
@@ -2353,7 +2353,7 @@ mod tests {
                     tile_y: 3,
                     generation: 1,
                     pass_idx,
-                    codec: crate::transport::protocol::Codec::Cdf53,
+                    codec: Codec::Cdf53,
                     palette_id: None,
                     palette_bundled: false,
                     palette_held: false,

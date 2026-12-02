@@ -17,8 +17,8 @@ fn bridge() -> (IoBridge, UnixStream) {
     (IoBridge::new_with_stream_for_test(ours, server), peer)
 }
 
-fn in_flight_tile() -> frame::InFlight {
-    frame::InFlight {
+fn in_flight_tile() -> InFlight {
+    InFlight {
         seq: 1,
         epoch: 0,
         meta: frame::FrameMeta {

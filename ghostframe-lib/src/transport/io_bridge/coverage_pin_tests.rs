@@ -28,7 +28,7 @@ const PID: u8 = 9;
 fn bridge() -> IoBridge {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut b = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
     b.metrics_tracker.resize(4, 4);
     b
@@ -43,7 +43,7 @@ fn work(codec: Codec, generation: u8, pass_idx: u8, payload: Vec<u8>) -> TileWor
         total_passes: 1,
         codec,
         payload,
-        queued_at: super::now_std(),
+        queued_at: now_std(),
         last_sent_at: None,
         state: WorkState::Pending,
     }
@@ -52,7 +52,7 @@ fn work(codec: Codec, generation: u8, pass_idx: u8, payload: Vec<u8>) -> TileWor
 /// Production's post-turn step: everything the emitter put on the wire
 /// becomes an outstanding ledger record.
 fn record_transmissions(b: &mut IoBridge) -> Vec<(u32, EmitKey)> {
-    let now = super::now_std();
+    let now = now_std();
     let mut out = Vec::new();
     for e in b.reliable_emitter.take_transmissions() {
         b.transmission_ledger.record_departed(
@@ -101,7 +101,7 @@ fn emit_cdf53(b: &mut IoBridge, seq: u32, payload_len: usize) -> (u8, Vec<(u32, 
         gen,
         0b1,
         vec![vec![0xCD; payload_len]],
-        super::now_std(),
+        now_std(),
     );
     (gen, drain(b, seq, 1200))
 }
@@ -129,7 +129,7 @@ fn emit_palrle(
             0,
             vec![u8::from(bundled), PID, 1, 2, 3, 4],
         ),
-        super::now_std(),
+        now_std(),
     );
     drain(b, seq, 1200)
 }
@@ -139,7 +139,7 @@ fn emit_palrle(
 /// palettes, then emits the replacement (Raw under the CPU policy).
 fn dirty_the_tile(b: &mut IoBridge, seq: u32) {
     let pixels = vec![0x55u8; 128 * 128 * 4];
-    let grid = crate::tile::TileGrid::new(128, 128);
+    let grid = TileGrid::new(128, 128);
     let _ = b.dispatch_dirty_tiles_via_scheduler(
         &[(TX as u32, TY as u32)],
         &grid,
@@ -174,14 +174,8 @@ async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_f
 ) {
     let mut b = bridge();
     let gen = b.scheduler.bump_generation(TX, TY);
-    b.scheduler.enqueue_refinement_subset_at(
-        TX,
-        TY,
-        gen,
-        0b1,
-        vec![vec![0xCD; 200]],
-        super::now_std(),
-    );
+    b.scheduler
+        .enqueue_refinement_subset_at(TX, TY, gen, 0b1, vec![vec![0xCD; 200]], now_std());
     assert!(
         drain(&mut b, 10, 100).is_empty(),
         "200 bytes into 100: not sent"
@@ -189,14 +183,8 @@ async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_f
     assert!(!b.reliable_emitter.has_cache_entries_for_tile(TX, TY));
 
     let gen = b.scheduler.bump_generation(TX, TY);
-    b.scheduler.enqueue_refinement_subset_at(
-        TX,
-        TY,
-        gen,
-        0b1,
-        vec![vec![0xCD; 200]],
-        super::now_std(),
-    );
+    b.scheduler
+        .enqueue_refinement_subset_at(TX, TY, gen, 0b1, vec![vec![0xCD; 200]], now_std());
     assert_eq!(
         drain(&mut b, 11, 200).len(),
         1,
@@ -223,10 +211,8 @@ async fn a_repeated_cdf53_ack_credits_the_pass_once() {
 async fn acking_a_solid_tile_marks_its_scheduler_work_acked() {
     let mut b = bridge();
     let gen = b.scheduler.generation_for(TX, TY);
-    b.scheduler.enqueue_at(
-        work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]),
-        super::now_std(),
-    );
+    b.scheduler
+        .enqueue_at(work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]), now_std());
     let sent = drain(&mut b, 10, 1200);
     assert_eq!(sent.len(), 1);
     let state = |b: &IoBridge| {
@@ -340,7 +326,7 @@ async fn a_superseded_thin_palrle_ack_still_proves_delivery() {
 async fn a_retired_bundled_palrle_ack_still_releases_its_carry() {
     let mut b = bridge();
     let sent = emit_palrle(&mut b, 10, true, 1);
-    let now = super::now_std();
+    let now = now_std();
     let retired = b.reliable_emitter.retire_stuck(
         now + std::time::Duration::from_secs(600),
         std::time::Duration::from_secs(60),
@@ -416,14 +402,8 @@ async fn a_late_cdf53_ack_after_a_dirty_re_encode_is_not_credited() {
 async fn dirtying_one_tile_leaves_another_tiles_cdf53_ack_intact() {
     let mut b = bridge();
     let other_gen = b.scheduler.bump_generation(0, 0);
-    b.scheduler.enqueue_refinement_subset_at(
-        0,
-        0,
-        other_gen,
-        0b1,
-        vec![vec![1; 100]],
-        super::now_std(),
-    );
+    b.scheduler
+        .enqueue_refinement_subset_at(0, 0, other_gen, 0b1, vec![vec![1; 100]], now_std());
     let sent = drain(&mut b, 10, 1200);
     assert_eq!(sent.len(), 1);
 
@@ -537,13 +517,11 @@ async fn a_session_reset_forgets_an_unacked_thin_emission_without_a_double_relea
 async fn a_retired_solid_ack_still_marks_its_scheduler_work_acked() {
     let mut b = bridge();
     let gen = b.scheduler.generation_for(TX, TY);
-    b.scheduler.enqueue_at(
-        work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]),
-        super::now_std(),
-    );
+    b.scheduler
+        .enqueue_at(work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]), now_std());
     let sent = drain(&mut b, 10, 1200);
     let retired = b.reliable_emitter.retire_stuck(
-        super::now_std() + std::time::Duration::from_secs(600),
+        now_std() + std::time::Duration::from_secs(600),
         std::time::Duration::from_secs(60),
     );
     assert_eq!(retired.len(), 1, "precondition");
@@ -567,7 +545,7 @@ async fn a_retired_cdf53_ack_still_credits_the_pass() {
     let (gen, sent) = emit_cdf53(&mut b, 10, 200);
     let before = b.scheduler.delivery_window_acked_for_test();
     let retired = b.reliable_emitter.retire_stuck(
-        super::now_std() + std::time::Duration::from_secs(600),
+        now_std() + std::time::Duration::from_secs(600),
         std::time::Duration::from_secs(60),
     );
     assert_eq!(retired.len(), 1, "precondition");

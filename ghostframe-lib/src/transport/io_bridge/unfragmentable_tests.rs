@@ -58,8 +58,7 @@ fn commit(b: &mut IoBridge, seq: u32, len: usize) -> (bool, crate::encoder::h264
 
 /// Bytes that need one fragment more than the protocol allows at `DG`.
 fn too_big() -> usize {
-    let frag = ghostframe_protocol::protocol::max_frame_fragment_payload(DG)
-        .saturating_sub(super::frame::H264_FRAGMENT_RESERVE);
+    let frag = max_frame_fragment_payload(DG).saturating_sub(frame::H264_FRAGMENT_RESERVE);
     (usize::from(MAX_FRAME_FRAGMENTS) + 1) * frag
 }
 

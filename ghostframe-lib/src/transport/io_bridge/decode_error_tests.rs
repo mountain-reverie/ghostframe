@@ -39,8 +39,8 @@ fn tiny_frame_meta() -> frame::FrameMeta {
     }
 }
 
-fn finishing_tile(dirty_xy: Vec<(u32, u32)>) -> frame::InFlight {
-    frame::InFlight {
+fn finishing_tile(dirty_xy: Vec<(u32, u32)>) -> InFlight {
+    InFlight {
         seq: 1,
         epoch: 0,
         meta: tiny_frame_meta(),
@@ -234,7 +234,7 @@ async fn a_deferred_error_replayed_into_a_smaller_grid_acts_on_nothing() {
     // The grid shrinks while the frame is still being finished. Without a
     // grid check on the replay, (3, 3) is flat index 15 of a 4-entry Vec.
     bridge.metrics_tracker.resize(2, 2);
-    bridge.in_flight = Some(frame::InFlight {
+    bridge.in_flight = Some(InFlight {
         stage: frame::InFlightStage::FinishingDiscard,
         ..finishing_tile(Vec::new())
     });
@@ -269,21 +269,17 @@ fn index_oob(x: u8, y: u8) -> DecodeErrorMsg {
 /// `pending_controls`. Nothing here sends the worker a frame.
 struct IdleBackend;
 
-impl frame_backend::FrameBackend for IdleBackend {
-    fn apply(&mut self, _control: frame_backend::Control) {}
+impl FrameBackend for IdleBackend {
+    fn apply(&mut self, _control: Control) {}
     fn analyse(
         &mut self,
         _frame: &FrameSubmission,
         _escalation: &[u32],
         _want_diag: bool,
-    ) -> Result<frame_backend::Analysed, frame_backend::AnalyseError> {
+    ) -> Result<Analysed, AnalyseError> {
         unreachable!("no frame is sent")
     }
-    fn finish_tile(
-        &mut self,
-        _frame: &FrameSubmission,
-        _req: &frame_backend::TileRequest<'_>,
-    ) -> frame_backend::TileOut {
+    fn finish_tile(&mut self, _frame: &FrameSubmission, _req: &TileRequest<'_>) -> TileOut {
         unreachable!("no frame is sent")
     }
     fn finish_discard(&mut self) {}
@@ -352,7 +348,7 @@ async fn index_oob_rebundles_the_palette_and_reencodes_the_tile() {
     );
     assert_eq!(
         bridge.pending_controls,
-        vec![frame_backend::Control::InvalidateBaseline(1)],
+        vec![Control::InvalidateBaseline(1)],
         "the next frame is a full repaint"
     );
     assert!(
@@ -426,7 +422,7 @@ async fn a_deferred_index_oob_reencodes_now_and_rebundles_after_the_commit() {
     );
     assert_eq!(
         bridge.pending_controls,
-        vec![frame_backend::Control::InvalidateBaseline(1)],
+        vec![Control::InvalidateBaseline(1)],
         "queued once, however many errors named the tile"
     );
     assert!(bridge.classifier.repaint_grace_until_us().is_some());
@@ -441,7 +437,7 @@ async fn a_deferred_index_oob_reencodes_now_and_rebundles_after_the_commit() {
         None,
         now,
     );
-    bridge.in_flight = Some(frame::InFlight {
+    bridge.in_flight = Some(InFlight {
         stage: frame::InFlightStage::FinishingDiscard,
         ..finishing_tile(Vec::new())
     });
@@ -455,7 +451,7 @@ async fn a_deferred_index_oob_reencodes_now_and_rebundles_after_the_commit() {
     );
     assert_eq!(
         bridge.pending_controls,
-        vec![frame_backend::Control::InvalidateBaseline(1)],
+        vec![Control::InvalidateBaseline(1)],
         "the replay queued nothing more"
     );
 }

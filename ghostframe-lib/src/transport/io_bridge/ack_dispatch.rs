@@ -21,11 +21,7 @@ use smallvec::SmallVec;
 /// One resolved ACK entry: the transmission (which carries its records' content),
 /// the client arrival stamp, and whether it was already reported lost (so no
 /// timing sample).
-type ResolvedAck = (
-    crate::transport::transmission_ledger::Transmission,
-    u16,
-    bool,
-);
+type ResolvedAck = (Transmission, u16, bool);
 
 /// How many resolved or lost bundles stay findable for a CONTENT_REJECTED that
 /// arrives after the ACK (plan decision 9).
@@ -36,7 +32,7 @@ const RECENT_BUNDLES: usize = 4096;
 /// CONTENT_REJECTED looks here once the ledger no longer holds the bundle.
 #[derive(Debug, Default)]
 pub(super) struct RecentBundles {
-    map: std::collections::HashMap<u32, SmallVec<[(u32, Content); 4]>>,
+    map: HashMap<u32, SmallVec<[(u32, Content); 4]>>,
     order: std::collections::VecDeque<u32>,
 }
 
@@ -370,7 +366,7 @@ impl IoBridge {
     /// it: the tile cache, the H.264 probe cache or the pad ring.
     pub(super) fn cached_queued_at_and_probe(
         &self,
-        content: &crate::transport::reliable_emitter::Content,
+        content: &Content,
     ) -> Option<(
         std::time::Instant,
         Option<crate::transport::reliable_emitter::cache::ProbeTag>,
@@ -401,7 +397,7 @@ impl IoBridge {
     /// The probe cluster `content` was tagged for at emit time, if any.
     pub(super) fn probe_tag_of(
         &self,
-        content: &crate::transport::reliable_emitter::Content,
+        content: &Content,
     ) -> Option<crate::transport::reliable_emitter::cache::ProbeTag> {
         self.cached_queued_at_and_probe(content)
             .and_then(|(_, probe)| probe)
@@ -554,7 +550,7 @@ impl IoBridge {
                     entry.pass_idx,
                 );
                 match entry.codec {
-                    crate::transport::protocol::Codec::Cdf53 => {
+                    Codec::Cdf53 => {
                         tracing::debug!(
                             target: "ghostframe::cdf53",
                             tile_x = entry.tile_x,
@@ -570,7 +566,7 @@ impl IoBridge {
                             entry.pass_idx,
                         );
                     }
-                    crate::transport::protocol::Codec::PalRle => {
+                    Codec::PalRle => {
                         // Move the previously-on-ack PalRle palette
                         // bookkeeping here. Mirrors what
                         // Scheduler::on_ack used to do via the

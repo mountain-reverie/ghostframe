@@ -46,7 +46,13 @@ pub(crate) enum RcMode {
     Vbr,
     /// Constant QP. For tests and for drivers without VBR; only the tests
     /// build one today.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "no encoder builds a CQP stream outside tests today"
+        )
+    )]
     Cqp { qp: u8 },
 }
 
@@ -213,7 +219,10 @@ pub(crate) struct EncodedAu {
 /// that keeps its own long-term bookkeeping (openh264). The explicit-ref
 /// backends ignore all of it. Frame numbers are H.264 `frame_num`s; an
 /// `idr_pic_id` names the IDR period they belong to (a stale one is ignored).
-#[allow(clippy::enum_variant_names)] // the names are openh264's LTR vocabulary
+#[allow(
+    clippy::enum_variant_names,
+    reason = "the names are openh264's LTR vocabulary"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BackendFeedback {
     /// The client decoded the carrier of a long-term mark. `frame_num` is the

@@ -82,7 +82,7 @@ pub(super) enum H264Availability {
 }
 
 /// The window of `RefsReport::rate_sends_10s`.
-const RATE_SEND_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+const RATE_SEND_WINDOW: Duration = Duration::from_secs(10);
 
 /// What the loop counts of the acked-reference path itself (the manager counts
 /// the rest, see [`RefsReport`]).
@@ -406,7 +406,7 @@ impl IoBridge {
             .h264
             .rate
             .applied()
-            .unwrap_or(super::h264_rate::RATE_INITIAL_BPS);
+            .unwrap_or(h264_rate::RATE_INITIAL_BPS);
         let fps = self.h264.fps;
         let st = self.refs_state();
         st.mgr.tick(now, srtt);
@@ -695,7 +695,7 @@ impl IoBridge {
     pub(super) fn on_h264_planned_done(
         &mut self,
         inflight: InFlight,
-        reply: super::frame_backend::H264Reply,
+        reply: H264Reply,
         worker_us: u64,
     ) {
         use super::frame_backend::H264Reply;

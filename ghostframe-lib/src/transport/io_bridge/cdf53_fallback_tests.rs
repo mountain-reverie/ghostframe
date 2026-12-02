@@ -18,7 +18,7 @@ const W: u32 = 128;
 fn bridge() -> IoBridge {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut b = IoBridge::new_with_frames_for_test(ours, server, rx);
     b.scheduler.resize(4, 4);
     b.metrics_tracker.resize(4, 4);
@@ -45,9 +45,9 @@ fn dispatch(
     b: &mut IoBridge,
     pixels: &[u8],
     dirty: &[(u32, u32)],
-    palrle: Option<&mut std::collections::HashMap<(u32, u32), Vec<u8>>>,
+    palrle: Option<&mut HashMap<(u32, u32), Vec<u8>>>,
 ) {
-    let grid = crate::tile::TileGrid::new(W, W);
+    let grid = TileGrid::new(W, W);
     let _ = b.dispatch_dirty_tiles_via_scheduler(
         dirty,
         &grid,
@@ -103,7 +103,7 @@ fn bgr(tile_bgra: &[u8]) -> Vec<u8> {
 }
 
 fn assert_exact_cdf53(b: &IoBridge, pixels: &[u8], tx: u8, ty: u8) {
-    let grid = crate::tile::TileGrid::new(W, W);
+    let grid = TileGrid::new(W, W);
     let want = bgr(&grid.extract_tile(pixels, W * 4, tx as u32, ty as u32));
     assert_eq!(
         decode_from_scheduler(b, tx, ty),
@@ -126,7 +126,7 @@ async fn a_palrle_tile_without_a_payload_goes_out_as_exact_cdf53() {
     let mut b = bridge();
     let px = frame();
     b.metrics_tracker.get_mut(2, 1).codec_state = CodecState::PalRle { palette_id: 3 };
-    let mut none = std::collections::HashMap::new();
+    let mut none = HashMap::new();
     dispatch(&mut b, &px, &[(2, 1)], Some(&mut none));
     assert_exact_cdf53(&b, &px, 2, 1);
 }
@@ -137,7 +137,7 @@ async fn a_palrle_tile_with_a_payload_stays_palrle() {
     let mut b = bridge();
     let px = frame();
     b.metrics_tracker.get_mut(2, 1).codec_state = CodecState::PalRle { palette_id: 3 };
-    let mut have = std::collections::HashMap::new();
+    let mut have = HashMap::new();
     have.insert((2u32, 1u32), vec![0u8, 3, 1, 2, 3, 4]);
     dispatch(&mut b, &px, &[(2, 1)], Some(&mut have));
     let q = b.scheduler.peek_for_test();

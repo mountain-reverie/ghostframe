@@ -403,7 +403,7 @@ const FRAME_DIMENSIONS_RETRANSMITS: u8 = 10;
 
 /// Shared log of `(start, end)` tokio-clock instants; see `IoBridge::hold_log`.
 #[cfg(any(test, feature = "browserless-harness"))]
-pub type HoldLog = std::sync::Arc<std::sync::Mutex<Vec<(std::time::Instant, std::time::Instant)>>>;
+pub type HoldLog = Arc<std::sync::Mutex<Vec<(std::time::Instant, std::time::Instant)>>>;
 
 /// One scene frame's worth of pre-encoded tile work, injected by the
 /// browserless harness in place of capture + classification.
@@ -700,8 +700,7 @@ pub struct IoBridge {
     /// harness needs to read the fired-count back out after `self` has been
     /// moved wholesale into a `spawn_local`'d task; see `set_drop_plan`.
     #[cfg(any(test, feature = "test-loss-injection"))]
-    pub(crate) drop_plan:
-        Option<std::sync::Arc<std::sync::Mutex<crate::transport::drop_plan::DropPlan>>>,
+    pub(crate) drop_plan: Option<Arc<std::sync::Mutex<crate::transport::drop_plan::DropPlan>>>,
     /// Unit tests only: every datagram handed to `send_counted`, in order,
     /// whether or not a session was there to take it.
     #[cfg(test)]
@@ -727,7 +726,7 @@ pub struct IoBridge {
     /// instants the harness wrote them, it gives the loop's inbound service
     /// delay. `Arc<Mutex<_>>` for the same reason as `drop_plan`.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub(crate) inbound_read_log: Option<std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>>,
+    pub(crate) inbound_read_log: Option<Arc<std::sync::Mutex<Vec<std::time::Instant>>>>,
     /// Harness only: `(start, end)` on tokio's clock of every `cost` hold the
     /// injected arm actually performed, so a scene reports when the loop was
     /// really held rather than when the driver submitted the frame.
@@ -856,7 +855,7 @@ pub struct IoBridge {
     fatal: Option<String>,
     /// CDF 5/3 fallback tiles the worker already encoded for the frame being
     /// committed; consumed by `commit_cdf53_fallback`.
-    precomputed_fallback: std::collections::HashMap<(u32, u32), Cdf53Encoded>,
+    precomputed_fallback: HashMap<(u32, u32), Cdf53Encoded>,
     #[cfg(test)]
     test_commit_dg_size: Option<usize>,
     /// Tiles a client decode error named while their frame was being
@@ -880,7 +879,7 @@ pub struct IoBridge {
     /// asserting anything about that path must be able to prove Blocked
     /// actually happened, or it passes on a scene that never provoked it.
     #[cfg(any(test, feature = "browserless-harness"))]
-    send_errs_publish: std::sync::Arc<std::sync::Mutex<u64>>,
+    send_errs_publish: Arc<std::sync::Mutex<u64>>,
     /// Inbound datagrams whose `InboundKind` has no route on this path.
     ///
     /// The routing match that feeds this used to end in `_ =>
@@ -914,7 +913,7 @@ pub struct IoBridge {
     /// Shared cell the browserless harness reads the final H.264 counters
     /// from; same read-after-abort pattern as `emitter_stats_publish`.
     #[cfg(any(test, feature = "browserless-harness"))]
-    h264_stats_publish: std::sync::Arc<std::sync::Mutex<H264Report>>,
+    h264_stats_publish: Arc<std::sync::Mutex<H264Report>>,
     /// When the last client-requested IDR (reset request 0x09) was honoured;
     /// requests inside `RESET_REQUEST_MIN_INTERVAL` of it are dropped.
     last_reset_request_idr_at: Option<std::time::Instant>,
@@ -954,8 +953,7 @@ pub struct IoBridge {
     /// `IoBridge` constructor doesn't take an injector — the
     /// `INPUT_MSG_TYPE` dispatch arm silently skips messages when this
     /// is `None`.
-    pub(crate) input_injector:
-        Option<std::sync::Arc<dyn crate::transport::input_inject::InputInjector>>,
+    pub(crate) input_injector: Option<Arc<dyn crate::transport::input_inject::InputInjector>>,
     /// What the live session holds down, so the session's end can release it
     /// (AV-4; see `session.rs`, `release_held_input`). Only events applied to
     /// an injector are noted.
@@ -965,11 +963,10 @@ pub struct IoBridge {
     /// task wires `XrandrDisplay` in -- the `DISPLAY_MODE_MSG_TYPE` dispatch
     /// arm silently drops requests when this is `None`, mirroring
     /// `input_injector`'s pattern.
-    pub(crate) display_controller:
-        Option<std::sync::Arc<dyn crate::transport::display::DisplayController>>,
+    pub(crate) display_controller: Option<Arc<dyn crate::transport::display::DisplayController>>,
     /// Where the full compare's verdict on each frame goes, for the server's
     /// damage safety net. `None` on the paths that have no such consumer.
-    pub(crate) feedback: Option<std::sync::Arc<crate::feedback::FeedbackSink>>,
+    pub(crate) feedback: Option<Arc<crate::feedback::FeedbackSink>>,
     /// Scale most recently advertised by `DisplayInfoMsg`. Carried forward
     /// into every subsequent `set_output` call so a later resize doesn't
     /// silently reset the user's DPI. Defaults to `DEFAULT_SCALE_MILLI`
@@ -1057,7 +1054,7 @@ pub struct IoBridge {
     /// and the emitter's retransmission timer start from what it stamps.
     departures: crate::transport::departure::DepartureTracker,
     /// The connection `departures` mirrors; a different one starts it afresh.
-    departures_handle: Option<quinn_proto::ConnectionHandle>,
+    departures_handle: Option<ConnectionHandle>,
     /// The live connection's `black_holes_detected` as last read, and the
     /// bundles it discarded that still await their departure stamp
     /// (`check_black_hole`).
@@ -1069,7 +1066,7 @@ pub struct IoBridge {
     /// Harness read-back of `transport_probe`, same pattern as the other
     /// `*_publish` cells.
     #[cfg(any(test, feature = "browserless-harness"))]
-    transport_probe_publish: std::sync::Arc<std::sync::Mutex<TransportProbe>>,
+    transport_probe_publish: Arc<std::sync::Mutex<TransportProbe>>,
     /// Losses the ledger declared, held until the client's LOSS_REPORT counts
     /// a gap for them (`fec_tx::loss_confirm`). A stall's phantom losses are
     /// never confirmed, so never reach goog_cc.
@@ -1195,7 +1192,7 @@ pub struct IoBridge {
     /// clone after `bridge_handle.abort()`. Cfg-gated identically to
     /// `bwe_snapshot` since both exist for the same caller.
     #[cfg(any(test, feature = "browserless-harness"))]
-    bwe_publish: std::sync::Arc<std::sync::Mutex<crate::transport::bwe::BweSnapshot>>,
+    bwe_publish: Arc<std::sync::Mutex<crate::transport::bwe::BweSnapshot>>,
     /// Shared cell the browserless harness reads the final
     /// `reliable_emitter::EmitterStats` from, after aborting the `run()`
     /// task. Parallel to `bwe_publish` above and for the identical reason:
@@ -1212,14 +1209,14 @@ pub struct IoBridge {
     /// "the BWE snapshot" mean two unrelated things.
     #[cfg(any(test, feature = "browserless-harness"))]
     emitter_stats_publish:
-        std::sync::Arc<std::sync::Mutex<crate::transport::reliable_emitter::emitter::EmitterStats>>,
+        Arc<std::sync::Mutex<crate::transport::reliable_emitter::emitter::EmitterStats>>,
     /// Shared cell the browserless harness reads the final per-tier ACK
     /// latency stats from, after aborting the `run()` task. `(critical,
     /// refinement)`. Same cell/republish/read-after-abort pattern as
     /// `bwe_publish` and `emitter_stats_publish` above, and for the
     /// identical ownership reason — see `bwe_publish`'s doc comment.
     #[cfg(any(test, feature = "browserless-harness"))]
-    latency_stats_publish: std::sync::Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>>,
+    latency_stats_publish: Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>>,
     /// Same publish-cell pattern as `latency_stats_publish`, for the
     /// `queued_at -> ACK` pair (BWE Stage 2.1) — `queued_at` is when the
     /// underlying `TileWork` became available to the scheduler, so this
@@ -1229,8 +1226,7 @@ pub struct IoBridge {
     /// what would reveal a pacer overfilling the link and causing wire
     /// queueing.
     #[cfg(any(test, feature = "browserless-harness"))]
-    queued_latency_stats_publish:
-        std::sync::Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>>,
+    queued_latency_stats_publish: Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>>,
     /// Shared cell the browserless harness reads the final probe-window
     /// counters from, after aborting the `run()` task: `(probes_completed,
     /// probes_abandoned)`. Same cell/republish/read-after-abort pattern as
@@ -1239,7 +1235,7 @@ pub struct IoBridge {
     /// measurement: a scene run reporting zero of both means the probe
     /// window never opened, which the harness has no other way to see.
     #[cfg(any(test, feature = "browserless-harness"))]
-    probe_stats_publish: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
+    probe_stats_publish: Arc<std::sync::Mutex<(u64, u64)>>,
     /// Cumulative bytes of CDF53 critical-tier (passes 0-3) datagrams
     /// emitted since startup. Counts every successful emit including
     /// retransmits, because the BWE-side rate computation should reflect
@@ -1540,7 +1536,7 @@ impl IoBridge {
                 .transport
                 .openh264_lib
                 .as_deref()
-                .map(std::sync::Arc::<std::path::Path>::from),
+                .map(Arc::<std::path::Path>::from),
         );
         Self {
             _handle: diffs.handle,
@@ -1652,7 +1648,7 @@ impl IoBridge {
             pending_controls: Vec::new(),
             session_epoch: 0,
             fatal: None,
-            precomputed_fallback: std::collections::HashMap::new(),
+            precomputed_fallback: HashMap::new(),
             #[cfg(test)]
             test_commit_dg_size: None,
             deferred_decode_errors: std::collections::BTreeSet::new(),
@@ -1673,13 +1669,13 @@ impl IoBridge {
             fec_mode: crate::config::FecMode::Adaptive,
             fec_live: None,
             #[cfg(any(test, feature = "browserless-harness"))]
-            h264_stats_publish: std::sync::Arc::new(std::sync::Mutex::new(H264Report::default())),
+            h264_stats_publish: Arc::new(std::sync::Mutex::new(H264Report::default())),
             last_reset_request_idr_at: None,
             reset_requests_received: 0,
             reset_requests_honoured: 0,
             reset_requests_rate_limited: 0,
             #[cfg(any(test, feature = "browserless-harness"))]
-            send_errs_publish: std::sync::Arc::new(std::sync::Mutex::new(0)),
+            send_errs_publish: Arc::new(std::sync::Mutex::new(0)),
             last_emitted_dimensions: None,
             dimensions_retransmits_left: 0,
             #[cfg(test)]
@@ -1731,9 +1727,7 @@ impl IoBridge {
             discarded_unstamped: Vec::new(),
             queue_loss: Default::default(),
             #[cfg(any(test, feature = "browserless-harness"))]
-            transport_probe_publish: std::sync::Arc::new(std::sync::Mutex::new(
-                TransportProbe::default(),
-            )),
+            transport_probe_publish: Arc::new(std::sync::Mutex::new(TransportProbe::default())),
             loss_confirm: Default::default(),
             pending_losses: Vec::new(),
             late_acked: std::collections::HashSet::new(),
@@ -1769,7 +1763,7 @@ impl IoBridge {
             // state, and this field only exists under `cfg(test)` /
             // `browserless-harness` anyway.
             #[cfg(any(test, feature = "browserless-harness"))]
-            bwe_publish: std::sync::Arc::new(std::sync::Mutex::new(
+            bwe_publish: Arc::new(std::sync::Mutex::new(
                 crate::transport::bwe::BweWrapper::new(
                     crate::transport::bwe::BweWrapper::INITIAL_BPS,
                     now_std(),
@@ -1781,13 +1775,13 @@ impl IoBridge {
             // instance needed here (unlike the BWE estimator, default stats
             // are simply all-zero).
             #[cfg(any(test, feature = "browserless-harness"))]
-            emitter_stats_publish: std::sync::Arc::new(std::sync::Mutex::new(
+            emitter_stats_publish: Arc::new(std::sync::Mutex::new(
                 crate::transport::reliable_emitter::emitter::EmitterStats::default(),
             )),
             // Same cfg-gate and reasoning again, for the per-tier latency
             // stats — see `latency_stats_publish`'s doc comment.
             #[cfg(any(test, feature = "browserless-harness"))]
-            latency_stats_publish: std::sync::Arc::new(std::sync::Mutex::new((
+            latency_stats_publish: Arc::new(std::sync::Mutex::new((
                 TierLatencyStats::default(),
                 TierLatencyStats::default(),
             ))),
@@ -1795,7 +1789,7 @@ impl IoBridge {
             // per-tier latency stats (BWE Stage 2.1) — see
             // `queued_latency_stats_publish`'s doc comment.
             #[cfg(any(test, feature = "browserless-harness"))]
-            queued_latency_stats_publish: std::sync::Arc::new(std::sync::Mutex::new((
+            queued_latency_stats_publish: Arc::new(std::sync::Mutex::new((
                 TierLatencyStats::default(),
                 TierLatencyStats::default(),
             ))),
@@ -1803,7 +1797,7 @@ impl IoBridge {
             // see `probe_stats_publish`'s doc comment. Both start at zero,
             // matching `probes_completed`/`probes_abandoned` above.
             #[cfg(any(test, feature = "browserless-harness"))]
-            probe_stats_publish: std::sync::Arc::new(std::sync::Mutex::new((0u64, 0u64))),
+            probe_stats_publish: Arc::new(std::sync::Mutex::new((0u64, 0u64))),
             bytes_emitted_critical: 0,
             bytes_emitted_refinement: 0,
             bytes_emitted_h264: 0,
@@ -1902,7 +1896,7 @@ impl IoBridge {
 
         // Warm rayon's global thread pool so the first PalRLE-heavy frame
         // doesn't pay thread-spin-up latency on the hot path (design Section 4).
-        rayon::iter::IntoParallelIterator::into_par_iter(0..1u32).for_each(|_| {});
+        IntoParallelIterator::into_par_iter(0..1u32).for_each(|_| {});
 
         let (origins, rejected) = crate::transport::origin::OriginPolicy::new(
             &self_identity.node_name,
@@ -1955,7 +1949,7 @@ impl IoBridge {
     }
 
     /// The live certificate rotation state, for publishing the hash list.
-    pub fn cert_schedule(&self) -> std::sync::Arc<crate::transport::quic::CertSchedule> {
+    pub fn cert_schedule(&self) -> Arc<crate::transport::quic::CertSchedule> {
         self.server.cert_info().schedule.clone()
     }
 
@@ -1973,7 +1967,7 @@ impl IoBridge {
     /// after the QUIC cert hash is known). Returns `None` when the IoBridge
     /// was constructed via the test-only path that has no real ghostbridge
     /// connection.
-    pub fn ghostbridge(&self) -> Option<&crate::transport::ghostbridge::GhostbridgeHandle> {
+    pub fn ghostbridge(&self) -> Option<&GhostbridgeHandle> {
         self._handle.as_ref()
     }
 
@@ -2630,7 +2624,7 @@ impl IoBridge {
                 result = async {
                     match (self.frame_pipeline.as_mut(), self.in_flight.is_some()) {
                         (Some(p), true) => p.rx.recv().await,
-                        _ => std::future::pending().await,
+                        _ => pending().await,
                     }
                 } => {
                     self.loop_state.inbound_streak = 0;
@@ -2656,7 +2650,7 @@ impl IoBridge {
                 frame = async {
                     match self.frame_rx.as_mut() {
                         Some(rx) => rx.recv().await,
-                        None => std::future::pending().await,
+                        None => pending().await,
                     }
                 }, if self.in_flight.is_none() => {
                     self.loop_state.diag_frame_arm += 1;
@@ -2685,7 +2679,7 @@ impl IoBridge {
                 injected = async {
                     match self.inject_rx.as_mut() {
                         Some(rx) => rx.recv().await,
-                        None => std::future::pending().await,
+                        None => pending().await,
                     }
                 }, if self.held.is_none() => {
                     self.loop_state.inbound_streak = 0;
@@ -3308,7 +3302,7 @@ mod write_batched_tests {
     /// and far fewer writes than frames.
     #[tokio::test]
     async fn frames_arrive_once_in_order_in_few_writes() {
-        let addr: std::net::SocketAddr = "100.64.0.7:41641".parse().unwrap();
+        let addr: SocketAddr = "100.64.0.7:41641".parse().unwrap();
         let mut want = Vec::new();
         let mut i = 0u8;
         let mut rec = Recorder::default();

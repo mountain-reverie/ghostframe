@@ -207,7 +207,7 @@ async fn test_bridge_with_one_session() -> (IoBridge, ConnectionHandle) {
 /// race each other under parallel `cargo test` execution.
 #[tokio::test]
 async fn io_bridge_takes_injection_settings_from_config() {
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let cfg = crate::config::LibConfig {
         transport: crate::config::TransportConfig {
@@ -230,7 +230,7 @@ async fn io_bridge_takes_injection_settings_from_config() {
 /// path exactly once.
 #[tokio::test]
 async fn dump_frame_path_is_consumed_once() {
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let cfg = crate::config::LibConfig {
         diagnostics: crate::config::DiagnosticsConfig {
@@ -701,7 +701,7 @@ async fn injected_frame_supersedes_prior_work_for_the_same_tile() {
         generation,
         pass_idx: 0,
         total_passes: 1,
-        codec: crate::transport::protocol::Codec::Solid,
+        codec: Codec::Solid,
         payload,
         queued_at: now_std(),
         last_sent_at: None,
@@ -791,10 +791,10 @@ fn parse_listen_port_rejects_garbage() {
 async fn process_frame_produces_no_panic() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
-    let frame = crate::server::FrameSubmission {
+    let frame = FrameSubmission {
         width: 64,
         height: 64,
         stride: 64 * 4,
@@ -823,9 +823,9 @@ async fn a_pooled_frame_in_flight_returns_its_slot_when_the_bridge_stops() {
 
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    bridge.process_frame(crate::server::FrameSubmission {
+    bridge.process_frame(FrameSubmission {
         width: 64,
         height: 64,
         stride: 64 * 4,
@@ -850,7 +850,7 @@ async fn a_pooled_frame_in_flight_returns_its_slot_when_the_bridge_stops() {
 async fn dispatch_feedback_updates_adaptation_context() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     make_live(&mut bridge, ConnectionHandle(0));
     let initial_seq = bridge.adaptation_context.last_update_seq;
@@ -874,13 +874,13 @@ async fn dispatch_feedback_updates_adaptation_context() {
 async fn process_frame_increments_frame_seq() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
     assert_eq!(bridge.frame_seq, 0);
     assert!(bridge.frame_rx.is_some());
 
-    let make_frame = || crate::server::FrameSubmission {
+    let make_frame = || FrameSubmission {
         width: 32,
         height: 32,
         stride: 32 * 4,
@@ -911,11 +911,11 @@ async fn process_frame_increments_frame_seq() {
 async fn process_frame_no_panic_on_empty_pixels_no_dmabuf_no_session() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     bridge.frame_mode = crate::tile::FrameMode::TileCodec;
 
-    let frame = crate::server::FrameSubmission {
+    let frame = FrameSubmission {
         width: 64,
         height: 64,
         stride: 64 * 4,
@@ -996,7 +996,7 @@ fn classifier_reset_clears_streaks() {
 async fn iobridge_holds_scheduler_zero_sized_on_construction() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     assert_eq!(bridge.scheduler.cols(), 0);
     assert_eq!(bridge.scheduler.rows(), 0);
@@ -1080,11 +1080,7 @@ impl FrameBackend for RecordingBackend {
             }),
         }
     }
-    fn finish_h264_planned(
-        &mut self,
-        _frame: &FrameSubmission,
-        req: &super::frame_backend::H264Request,
-    ) -> super::frame_backend::H264Reply {
+    fn finish_h264_planned(&mut self, _frame: &FrameSubmission, req: &H264Request) -> H264Reply {
         use super::frame_backend::{CodedAu, H264Reply};
         use crate::encoder::h264::backend::{AuMeta, EncodedAu};
         use crate::encoder::h264::syntax::StreamParams;
@@ -1181,26 +1177,19 @@ impl FrameBackend for RecordingBackend {
     }
 }
 
-fn bridge_with_backend(backend: RecordingBackend) -> (IoBridge, tokio::net::UnixStream) {
+fn bridge_with_backend(backend: RecordingBackend) -> (IoBridge, UnixStream) {
     let (our_end, peer) = std::os::unix::net::UnixStream::pair().expect("pair");
     our_end.set_nonblocking(true).unwrap();
     peer.set_nonblocking(true).unwrap();
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
-    let mut bridge = IoBridge::new_with_frames_for_test(
-        tokio::net::UnixStream::from_std(our_end).unwrap(),
-        server,
-        rx,
-    );
+    let (_tx, rx) = mpsc::channel(1);
+    let mut bridge =
+        IoBridge::new_with_frames_for_test(UnixStream::from_std(our_end).unwrap(), server, rx);
     bridge.set_frame_backend(Box::new(backend));
-    (bridge, tokio::net::UnixStream::from_std(peer).unwrap())
+    (bridge, UnixStream::from_std(peer).unwrap())
 }
 
-fn recording_bridge() -> (
-    IoBridge,
-    tokio::net::UnixStream,
-    Arc<std::sync::Mutex<Vec<String>>>,
-) {
+fn recording_bridge() -> (IoBridge, UnixStream, Arc<std::sync::Mutex<Vec<String>>>) {
     let backend = RecordingBackend::default();
     let log = backend.log.clone();
     let (bridge, peer) = bridge_with_backend(backend);
@@ -1219,7 +1208,7 @@ async fn the_cdf53_fallback_forwards_its_tiles_through_the_backend_in_one_call()
     bridge.metrics_tracker.get_mut(1, 0).codec_state = CodecState::H264 { frames_in_h264: 1 };
     bridge.metrics_tracker.get_mut(2, 0).codec_state = CodecState::Solid;
     let pixels = vec![0x40u8; 128 * 128 * 4];
-    let grid = crate::tile::TileGrid::new(128, 128);
+    let grid = TileGrid::new(128, 128);
     let _ = bridge.dispatch_dirty_tiles_via_scheduler(
         &[(0, 0), (1, 0), (2, 0)],
         &grid,
@@ -1245,7 +1234,7 @@ async fn the_cdf53_fallback_forwards_its_tiles_through_the_backend_in_one_call()
 
 fn fallback_dispatch(bridge: &mut IoBridge, dirty: &[(u32, u32)]) {
     let pixels = vec![0x40u8; 128 * 128 * 4];
-    let grid = crate::tile::TileGrid::new(128, 128);
+    let grid = TileGrid::new(128, 128);
     let _ = bridge.dispatch_dirty_tiles_via_scheduler(
         dirty,
         &grid,
@@ -1463,8 +1452,8 @@ async fn a_worker_panic_ends_run_with_an_error_naming_it() {
     );
 }
 
-fn stale_inflight(stage: frame::InFlightStage) -> frame::InFlight {
-    frame::InFlight {
+fn stale_inflight(stage: frame::InFlightStage) -> InFlight {
+    InFlight {
         seq: 1,
         epoch: 0,
         meta: frame::FrameMeta::of(&tiny_frame()),
@@ -1518,7 +1507,7 @@ fn empty_tile_out() -> TileOut {
     }
 }
 
-fn tile_inflight() -> frame::InFlight {
+fn tile_inflight() -> InFlight {
     stale_inflight(frame::InFlightStage::FinishingTile {
         dirty_xy: vec![(0, 0)],
         max_frag: 1000,
@@ -1591,14 +1580,11 @@ async fn a_frame_with_dirty_tiles_does_not_announce_its_dimensions_at_analysis()
         our_end.set_nonblocking(true).unwrap();
         peer.set_nonblocking(true).unwrap();
         let server = QuicServer::new().expect("server");
-        let (_tx, rx) = tokio::sync::mpsc::channel(1);
-        let mut bridge = IoBridge::new_with_frames_for_test(
-            tokio::net::UnixStream::from_std(our_end).unwrap(),
-            server,
-            rx,
-        );
+        let (_tx, rx) = mpsc::channel(1);
+        let mut bridge =
+            IoBridge::new_with_frames_for_test(UnixStream::from_std(our_end).unwrap(), server, rx);
         bridge.set_frame_backend(Box::new(Dirty(RecordingBackend::default())));
-        (bridge, tokio::net::UnixStream::from_std(peer).unwrap())
+        (bridge, UnixStream::from_std(peer).unwrap())
     };
     bridge.start_analysis(tiny_frame(), 1, 1200, Vec::new(), 0);
     let analysed = next_worker_message(&mut bridge).await.unwrap();
@@ -1722,7 +1708,7 @@ fn gpu_metrics_are_written_per_tile_and_a_missing_entry_is_a_no_op() {
 async fn dispatch_ack_datagram_cdf53_increments_counter() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     // The test bridge is constructed with `Scheduler::new(0, 0)`; production
     // resizes in lockstep with the dirty-detection grid (io_bridge.rs:1910)
@@ -1739,7 +1725,7 @@ async fn dispatch_ack_datagram_cdf53_increments_counter() {
             tile_y: 9,
             generation: 1,
             pass_idx: 0,
-            codec: crate::transport::protocol::Codec::Cdf53,
+            codec: Codec::Cdf53,
             palette_id: None,
             palette_bundled: false,
             palette_held: false,
@@ -1751,8 +1737,8 @@ async fn dispatch_ack_datagram_cdf53_increments_counter() {
         1000,
         crate::transport::reliable_emitter::EmitKey::new(100, 7, 9, 0),
     );
-    let batch = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let batch = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: 1000,
             arrival_time_ms_lo16: 0,
         }],
@@ -1770,14 +1756,14 @@ async fn dispatch_ack_datagram_cdf53_increments_counter() {
 async fn dispatch_ack_datagram_missing_coverage_is_noop() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     bridge.seed_transmission_for_test(
         1001,
         crate::transport::reliable_emitter::EmitKey::new(999, 9, 5, 3),
     );
-    let batch = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let batch = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: 1001,
             arrival_time_ms_lo16: 0,
         }],
@@ -1793,7 +1779,7 @@ async fn dispatch_ack_datagram_missing_coverage_is_noop() {
 async fn dispatch_ack_v4_datagram_ignores_other_msg_types() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     bridge.dispatch_ack_v4_datagram(&[0xFF, 0, 0, 0, 0, 0]);
     bridge.dispatch_ack_v4_datagram(&[0x01, 1, 0, 0]); // OLD FEEDBACK type; not us
@@ -1809,8 +1795,8 @@ async fn dispatch_ack_v4_datagram_ignores_other_msg_types() {
 async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
     for old in [0x02u8, 0x03, 0x04, 0x06] {
         let mut bridge = make_bridge_for_test().await;
-        crate::transport::io_bridge::test_ack::attach_test_wire(&mut bridge);
-        let live = crate::transport::io_bridge::test_ack::LIVE;
+        test_ack::attach_test_wire(&mut bridge);
+        let live = test_ack::LIVE;
         bridge
             .transmission_ledger
             .record_departed(7, now_std(), ledger_tx(1_000, 1_200, 7));
@@ -1824,8 +1810,8 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
         assert_eq!(bridge.transmission_ledger.len(), 1, "0x{old:02x} resolved");
 
         // Control: the same entry as ACK v4 releases it.
-        let v4 = crate::transport::io_bridge::test_ack::AckBatch {
-            entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+        let v4 = test_ack::AckBatch {
+            entries: vec![test_ack::AckEntry {
                 wire_seq: 7,
                 arrival_time_ms_lo16: 0,
             }],
@@ -1845,7 +1831,7 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
 async fn tile_nack_routes_to_emitter() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     // Pre-seed the emitter cache with one entry so on_nack has something
     // to look up.
@@ -1879,7 +1865,7 @@ async fn tile_nack_routes_to_emitter() {
 async fn ack_routes_through_emitter_dropping_cache() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     let key = crate::transport::reliable_emitter::EmitKey::new(1, 0, 0, 0);
     bridge.reliable_emitter.submit_one(
@@ -1907,8 +1893,8 @@ async fn ack_routes_through_emitter_dropping_cache() {
             },
         );
     }
-    let ack_env = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let ack_env = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: emitted[0].wire_seq,
             arrival_time_ms_lo16: 0,
         }],
@@ -1926,7 +1912,7 @@ async fn ack_routes_through_emitter_dropping_cache() {
 async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
     // 400 single-datagram transmissions, 1 ms apart; every fifth is
@@ -1955,7 +1941,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
             },
         );
         if !wire_seq.is_multiple_of(5) {
-            acked.push(crate::transport::io_bridge::test_ack::AckEntry {
+            acked.push(test_ack::AckEntry {
                 wire_seq,
                 arrival_time_ms_lo16: 0,
             });
@@ -1963,7 +1949,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
         tokio::time::advance(std::time::Duration::from_millis(1)).await;
     }
     for batch in acked.chunks(32) {
-        let env = crate::transport::io_bridge::test_ack::AckBatch {
+        let env = test_ack::AckBatch {
             entries: batch.to_vec(),
         };
         bridge.dispatch_ack_v4_datagram(&env.encode());
@@ -1979,8 +1965,8 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
 
     // One of them turns up after all: the last unacknowledged one (fewer
     // than an FEC distance of departures later, so it cannot be a recovery).
-    let late = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let late = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: 395,
             arrival_time_ms_lo16: 0,
         }],
@@ -2002,12 +1988,12 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
 async fn dispatch_via_scheduler_cpu_policy_enqueues_cdf53_tiles() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     bridge.metrics_tracker.resize(2, 2);
 
     let pixels = vec![0xAAu8; 64 * 64 * 4];
-    let grid = crate::tile::TileGrid::new(64, 64);
+    let grid = TileGrid::new(64, 64);
     let dirty = vec![(0u32, 0u32), (1, 1)];
 
     let _ = bridge.dispatch_dirty_tiles_via_scheduler(
@@ -2127,14 +2113,14 @@ async fn dispatch_via_scheduler_gpu_policy_emits_solid_for_solid_state() {
     use crate::transport::scheduler::WorkState;
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     bridge.scheduler.resize(2, 2);
     bridge.metrics_tracker.resize(2, 2);
     bridge.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Solid;
 
     let pixels = vec![0xBBu8; 64 * 64 * 4];
-    let grid = crate::tile::TileGrid::new(64, 64);
+    let grid = TileGrid::new(64, 64);
     let dirty = vec![(0u32, 0u32)];
 
     let _ = bridge.dispatch_dirty_tiles_via_scheduler(
@@ -2180,7 +2166,7 @@ fn populate_gpu_metrics_writes_unique_colors_and_edge_density() {
     ];
     let dirty: Vec<(u32, u32)> = vec![(0, 0), (1, 0)];
 
-    super::populate_gpu_metrics(&mut tracker, &dirty, 2, &analysis);
+    populate_gpu_metrics(&mut tracker, &dirty, 2, &analysis);
 
     assert_eq!(tracker.get(0, 0).unique_colors, 1);
     assert!(tracker.get(0, 0).edge_density.abs() < 1e-6);
@@ -2215,7 +2201,7 @@ fn populate_gpu_metrics_skips_non_dirty_tiles() {
     ];
     // Only (0,0) is dirty.
     let dirty: Vec<(u32, u32)> = vec![(0, 0)];
-    super::populate_gpu_metrics(&mut tracker, &dirty, 2, &analysis);
+    populate_gpu_metrics(&mut tracker, &dirty, 2, &analysis);
 
     assert_eq!(tracker.get(0, 0).unique_colors, 5);
     assert_eq!(
@@ -2283,7 +2269,7 @@ fn ack_latency_survives_the_emit_stamp_wrapping() {
 async fn ack_for_a_thin_palrle_tile_leaves_the_carry_count_alone() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
     // One bundled emission is outstanding, holding one acquire, and so is
@@ -2300,7 +2286,7 @@ async fn ack_for_a_thin_palrle_tile_leaves_the_carry_count_alone() {
             tile_y: 3,
             generation: 0,
             pass_idx: 0,
-            codec: crate::transport::protocol::Codec::PalRle,
+            codec: Codec::PalRle,
             palette_id: Some(9),
             palette_bundled: false,
             palette_held: true,
@@ -2310,8 +2296,8 @@ async fn ack_for_a_thin_palrle_tile_leaves_the_carry_count_alone() {
         2001,
         crate::transport::reliable_emitter::EmitKey::new(301, 2, 3, 0),
     );
-    let batch = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let batch = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: 2001,
             arrival_time_ms_lo16: 0,
         }],
@@ -2559,7 +2545,7 @@ async fn ack_for_palrle_tile_sets_delivered_and_decrements_in_flight() {
             tile_y: 0,
             generation: 0,
             pass_idx: 0,
-            codec: crate::transport::protocol::Codec::PalRle,
+            codec: Codec::PalRle,
             palette_id: Some(7),
             palette_bundled: true,
             palette_held: true,
@@ -2571,8 +2557,8 @@ async fn ack_for_palrle_tile_sets_delivered_and_decrements_in_flight() {
         1003,
         crate::transport::reliable_emitter::EmitKey::new(200, 0, 0, 0),
     );
-    let batch = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let batch = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: 1003,
             arrival_time_ms_lo16: 0,
         }],
@@ -2611,7 +2597,7 @@ async fn ack_for_palrle_tile_releases_ref_count() {
             tile_y: 0,
             generation: 0,
             pass_idx: 0,
-            codec: crate::transport::protocol::Codec::PalRle,
+            codec: Codec::PalRle,
             palette_id: Some(5),
             palette_bundled: true,
             palette_held: true,
@@ -2623,8 +2609,8 @@ async fn ack_for_palrle_tile_releases_ref_count() {
         1004,
         crate::transport::reliable_emitter::EmitKey::new(201, 0, 0, 0),
     );
-    let batch = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let batch = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: 1004,
             arrival_time_ms_lo16: 0,
         }],
@@ -2939,12 +2925,12 @@ async fn frame_captured_event_format() {
 
     #[derive(Default, Clone)]
     struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for CapturingWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    impl io::Write for CapturingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
@@ -2971,10 +2957,10 @@ async fn frame_captured_event_format() {
     // Build a bridge and submit a frame with a known seq + capture_done_ns.
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
-    let frame = crate::server::FrameSubmission {
+    let frame = FrameSubmission {
         width: 32,
         height: 32,
         stride: 32 * 4,
@@ -3021,12 +3007,12 @@ async fn frame_last_send_event_format() {
 
     #[derive(Default, Clone)]
     struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for CapturingWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    impl io::Write for CapturingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
@@ -3055,7 +3041,7 @@ async fn frame_last_send_event_format() {
     // directly bypasses that guard and exercises the send-stats + event path.
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     bridge.metrics_tracker.resize(1, 1);
 
@@ -3067,7 +3053,7 @@ async fn frame_last_send_event_format() {
         px[2] = 32;
         px[3] = 255;
     }
-    let grid = crate::tile::TileGrid::new(32, 32);
+    let grid = TileGrid::new(32, 32);
     let dirty = vec![(0u32, 0u32)];
     let seq: u32 = 1;
 
@@ -3147,7 +3133,7 @@ async fn frame_last_send_event_format() {
 async fn sample_quic_path_stats_updates_bytes_per_us_and_rtt() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     let initial_seq = bridge.adaptation_context.last_update_seq;
     // Inject a path-stats snapshot manually (the wire to a real quinn
@@ -3175,7 +3161,7 @@ async fn the_first_probe_ladder_is_never_capped_whatever_the_handshake_cost() {
     for turns_before_feedback in [0usize, 1, 8, 15, 16, 17, 24, 64, 256] {
         let (our_end, _peer) = UnixStream::pair().expect("pair");
         let server = QuicServer::new().expect("server");
-        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        let (_tx, rx) = mpsc::channel(1);
         let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
         // quinn is the limit on every turn, and the path is busy, at quinn's
         // initial 333 ms RTT.
@@ -3232,7 +3218,7 @@ async fn the_first_probe_ladder_is_never_capped_whatever_the_handshake_cost() {
 async fn the_budget_floor_is_one_datagram_not_a_fixed_quarter_megabyte() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
     bridge.last_max_datagram_size = Some(1_200);
@@ -3265,7 +3251,7 @@ async fn the_budget_floor_is_one_datagram_not_a_fixed_quarter_megabyte() {
 async fn test_force_bytes_per_us_overrides_path_stats() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     // No connections ⇒ sample_all_path_stats is a no-op even when the
     // override is set. Set the override directly + call the inner
@@ -3458,16 +3444,16 @@ async fn dispatch_feedback_bytes_clears_buf_on_unknown_msg_type() {
 
 #[test]
 fn now_std_works_outside_a_runtime() {
-    let t0 = super::now_std();
-    let t1 = super::now_std();
+    let t0 = now_std();
+    let t1 = now_std();
     assert!(t1 >= t0, "now_std must be monotonic outside a runtime");
 }
 
 #[tokio::test(start_paused = true)]
 async fn now_std_follows_the_virtual_clock() {
-    let t0 = super::now_std();
+    let t0 = now_std();
     tokio::time::advance(std::time::Duration::from_secs(5)).await;
-    let t1 = super::now_std();
+    let t1 = now_std();
     assert!(
         t1.duration_since(t0) >= std::time::Duration::from_secs(5),
         "now_std must advance with the paused clock, got {:?}",
@@ -3533,7 +3519,7 @@ async fn frame_mode_exit_dwell_tracks_virtual_time_via_bridge_epoch() {
     fixed.set_adaptation_context(known);
     let mut fixed_mode = FrameMode::H264;
     for _ in 0..51 {
-        let now_us = super::now_std().duration_since(epoch).as_micros() as u64;
+        let now_us = now_std().duration_since(epoch).as_micros() as u64;
         fixed_mode = fixed.decide_frame_mode_at(now_us, &[], FrameMode::H264);
         tokio::time::advance(std::time::Duration::from_millis(20)).await;
     }
@@ -3639,16 +3625,16 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
             bridge.reliable_emitter.submit_one(
                 key,
                 bytes::Bytes::from(frag),
-                super::now_std(),
+                now_std(),
                 None,
-                super::now_std(),
+                now_std(),
             );
         }
         // This test really does submit through the emitter, so it can
         // acknowledge the `wire_seq` values actually allocated rather
         // than declaring a mapping — recording them the same way the
         // production drain does.
-        let ledger_now = super::now_std();
+        let ledger_now = now_std();
         for e in bridge.reliable_emitter.take_transmissions() {
             bridge.transmission_ledger.record_departed(
                 e.wire_seq,
@@ -3761,7 +3747,7 @@ const BOGUS_INBOUND: [u8; 8] = [0, 0, 0, 4, 0, 0, 0, 0];
 async fn inbound_is_read_before_a_waiting_frame() {
     use tokio::io::AsyncWriteExt;
 
-    let (ours, mut peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, mut peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -3820,7 +3806,7 @@ async fn inbound_is_read_before_a_waiting_frame() {
 async fn a_flood_of_inbound_still_lets_a_frame_through() {
     use tokio::io::AsyncWriteExt;
 
-    let (ours, mut peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, mut peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -3882,7 +3868,7 @@ async fn a_flood_of_inbound_still_lets_a_frame_through() {
 /// one.
 #[tokio::test(start_paused = true)]
 async fn injected_frame_dimensions_derive_from_the_fixed_grid() {
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     // 5x3 grid of 32px tiles -> 160x96 px.
@@ -3916,7 +3902,7 @@ async fn injected_frame_dimensions_derive_from_the_fixed_grid() {
 /// knew. Putting the old `depth >= d_target` skip back makes this fail.
 #[tokio::test(start_paused = true)]
 async fn frame_dimensions_are_sent_while_the_depth_gate_is_saturated() {
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 5, 3);
@@ -3951,7 +3937,7 @@ async fn an_admission_pass_drains_stranded_injected_work() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -3967,7 +3953,7 @@ async fn an_admission_pass_drains_stranded_injected_work() {
             total_passes: 1,
             codec: Codec::Solid,
             payload: vec![10, 20, 30, 255],
-            queued_at: super::now_std(),
+            queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
         });
@@ -4030,7 +4016,7 @@ async fn stranded_reenqueue_skips_tiles_still_pending_in_the_queue() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -4052,11 +4038,11 @@ async fn stranded_reenqueue_skips_tiles_still_pending_in_the_queue() {
                 total_passes: max_passes,
                 codec: Codec::Cdf53,
                 payload: vec![0u8; 4],
-                queued_at: super::now_std(),
+                queued_at: now_std(),
                 last_sent_at: None,
                 state: WorkState::Pending,
             },
-            super::now_std(),
+            now_std(),
         );
     }
 
@@ -4094,7 +4080,7 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -4111,11 +4097,11 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
             total_passes: 1,
             codec: Codec::Solid,
             payload: vec![10, 20, 30, 255],
-            queued_at: super::now_std(),
+            queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
         },
-        super::now_std(),
+        now_std(),
     );
 
     let (_, _, first) = bridge.drain_scheduler_into_quinn(1, 0, 1200, usize::MAX);
@@ -4149,7 +4135,7 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
 #[tokio::test(start_paused = true)]
 async fn the_priority_retry_gate_is_the_emitters_probe_timeout() {
     use std::time::Duration;
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -4189,7 +4175,7 @@ async fn a_tile_still_in_the_refinement_queue_is_not_a_stranded_candidate() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -4216,11 +4202,11 @@ async fn a_tile_still_in_the_refinement_queue_is_not_a_stranded_candidate() {
             total_passes: crate::encoder::cdf53::CDF53_PASS_COUNT as u8,
             codec: Codec::Cdf53,
             payload: vec![0u8; 4],
-            queued_at: super::now_std(),
+            queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
         },
-        super::now_std(),
+        now_std(),
     );
 
     let found = bridge.detect_stranded_cdf53_tiles(usize::MAX);
@@ -4244,7 +4230,7 @@ async fn injected_work_is_enqueued_and_drain_is_attempted() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -4260,7 +4246,7 @@ async fn injected_work_is_enqueued_and_drain_is_attempted() {
             total_passes: 1,
             codec: Codec::Solid,
             payload: vec![10, 20, 30, 255],
-            queued_at: super::now_std(),
+            queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
         }],
@@ -4295,7 +4281,7 @@ async fn injected_cdf53_work_lands_in_refinement_queue_not_priority_queue() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -4308,7 +4294,7 @@ async fn injected_cdf53_work_lands_in_refinement_queue_not_priority_queue() {
         total_passes: 14,
         codec: Codec::Cdf53,
         payload: vec![pass_idx; 4],
-        queued_at: super::now_std(),
+        queued_at: now_std(),
         last_sent_at: None,
         state: WorkState::Pending,
     };
@@ -4334,7 +4320,7 @@ async fn injected_cdf53_work_lands_in_refinement_queue_not_priority_queue() {
                 total_passes: 1,
                 codec: Codec::Solid,
                 payload: vec![1, 2, 3, 255],
-                queued_at: super::now_std(),
+                queued_at: now_std(),
                 last_sent_at: None,
                 state: WorkState::Pending,
             },
@@ -4415,7 +4401,7 @@ async fn second_injected_frame_does_not_clear_first_frames_queued_work() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (tx, rx) = mpsc::channel(8);
     // Grid sized for the whole scene (4x4) up front, not derived from
@@ -4430,7 +4416,7 @@ async fn second_injected_frame_does_not_clear_first_frames_queued_work() {
         total_passes: 1,
         codec: Codec::Solid,
         payload: vec![10, 20, 30, 255],
-        queued_at: super::now_std(),
+        queued_at: now_std(),
         last_sent_at: None,
         state: WorkState::Pending,
     };
@@ -4485,7 +4471,7 @@ async fn out_of_grid_tile_is_skipped_not_enqueued() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (tx, rx) = mpsc::channel(8);
     // Fixed 2x2 grid; tile (5, 5) is out of bounds.
@@ -4502,7 +4488,7 @@ async fn out_of_grid_tile_is_skipped_not_enqueued() {
             total_passes: 1,
             codec: Codec::Solid,
             payload: vec![10, 20, 30, 255],
-            queued_at: super::now_std(),
+            queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
         }],
@@ -4534,7 +4520,7 @@ async fn drain_injection_for_test_returns_enqueued_not_submitted_count() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
 
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (tx, rx) = mpsc::channel(8);
     // Fixed 2x2 grid; tile (5, 5) is out of bounds, tile (0, 0) is not.
@@ -4548,7 +4534,7 @@ async fn drain_injection_for_test_returns_enqueued_not_submitted_count() {
         total_passes: 1,
         codec: Codec::Solid,
         payload: vec![10, 20, 30, 255],
-        queued_at: super::now_std(),
+        queued_at: now_std(),
         last_sent_at: None,
         state: WorkState::Pending,
     };
@@ -4860,9 +4846,9 @@ async fn full_screen_change_costs_in_proportion_to_the_screen() {
     async fn best_frame_us(w: u32, h: u32) -> (usize, u128) {
         let (our_end, _peer) = UnixStream::pair().expect("pair");
         let server = QuicServer::new().expect("server");
-        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        let (_tx, rx) = mpsc::channel(1);
         let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-        let grid = crate::tile::TileGrid::new(w, h);
+        let grid = TileGrid::new(w, h);
         bridge.metrics_tracker.resize(grid.cols, grid.rows);
         let mut dirty = Vec::new();
         for y in 0..grid.rows {
@@ -5172,8 +5158,8 @@ fn seed_unacked_entry(
 async fn gate_ack_datagram_only_from_the_live_session() {
     let (mut bridge, live, other) = live_and_other().await;
     let (key, wire_seq) = seed_unacked_entry(&mut bridge, 1);
-    let dg = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let dg = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq,
             arrival_time_ms_lo16: 0,
         }],
@@ -5418,17 +5404,17 @@ fn live_path_rtt_reads_only_the_live_sessions_connection() {
         (live, Duration::from_millis(80)),
     ];
     assert_eq!(
-        super::select_live_rtt(Some(live), rtts.clone().into_iter()),
+        select_live_rtt(Some(live), rtts.clone().into_iter()),
         Some(Duration::from_millis(80)),
         "a lower-RTT stranger must not set the live session's horizon"
     );
     assert_eq!(
-        super::select_live_rtt(None, rtts.clone().into_iter()),
+        select_live_rtt(None, rtts.clone().into_iter()),
         None,
         "no live session means no RTT, so callers keep their fallback"
     );
     assert_eq!(
-        super::select_live_rtt(Some(ConnectionHandle(9)), rtts.into_iter()),
+        select_live_rtt(Some(ConnectionHandle(9)), rtts.into_iter()),
         None
     );
 }
@@ -5483,7 +5469,7 @@ async fn hello_from_a_forgotten_handle_is_ignored() {
 async fn eviction_close_deadline_uses_the_virtual_clock() {
     let (mut bridge, live, _other) = live_and_other().await;
     tokio::time::advance(std::time::Duration::from_secs(30)).await;
-    let t0 = super::now_std();
+    let t0 = now_std();
     bridge.evict_session(live, EvictionReason::DisplacedByNewSession);
     let d = bridge.close_deadlines.get(&live).copied().expect("armed");
     assert!(
@@ -5543,12 +5529,12 @@ async fn enqueue_cdf53_generation_source_selects_counter_and_log_label() {
 
     #[derive(Default, Clone)]
     struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for CapturingWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    impl io::Write for CapturingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
@@ -5613,12 +5599,12 @@ async fn ack_batch_received_is_a_trace_event() {
 
     #[derive(Default, Clone)]
     struct Sink(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Sink {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    impl io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
@@ -5629,8 +5615,8 @@ async fn ack_batch_received_is_a_trace_event() {
         }
     }
 
-    let batch = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let batch = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: 1,
             arrival_time_ms_lo16: 0,
         }],
@@ -5663,8 +5649,7 @@ async fn ack_batch_received_is_a_trace_event() {
 /// frame.
 #[test]
 fn startup_without_a_usable_gpu_fails_with_a_clear_error() {
-    let init: Result<crate::capture::gpu_pipeline::GpuFrameProcessor, String> =
-        Err("no Vulkan device found".into());
+    let init: Result<GpuFrameProcessor, String> = Err("no Vulkan device found".into());
     let err = match require_gpu_backend(init) {
         Ok(_) => panic!("startup must fail without a GPU"),
         Err(e) => e,
@@ -5678,16 +5663,14 @@ fn startup_without_a_usable_gpu_fails_with_a_clear_error() {
         msg.contains("no Vulkan device found"),
         "the error must carry the cause: {msg}"
     );
-    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
 }
 
 /// A GPU failure that repeats every frame logs once per doubling, not at
 /// frame rate.
 #[test]
 fn a_repeating_gpu_failure_logs_once_per_doubling() {
-    let logged: Vec<u32> = (1..=40u32)
-        .filter(|&n| super::frame::log_gpu_failure(n))
-        .collect();
+    let logged: Vec<u32> = (1..=40u32).filter(|&n| frame::log_gpu_failure(n)).collect();
     assert_eq!(logged, vec![1, 2, 4, 8, 16, 32]);
 }
 
@@ -5783,7 +5766,7 @@ fn ledger_tx(
 async fn a_late_ack_retracts_the_pending_loss_it_contradicts() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let t0 = super::now_std();
+    let t0 = now_std();
     bridge
         .transmission_ledger
         .record_departed(41, t0, ledger_tx(1_000, 1_200, 1));
@@ -5820,7 +5803,7 @@ async fn a_late_ack_retracts_the_pending_loss_it_contradicts() {
 async fn a_late_ack_withdraws_its_own_loss_among_identical_twins() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let t0 = super::now_std();
+    let t0 = now_std();
     for ws in [10, 11, 12] {
         bridge
             .transmission_ledger
@@ -5846,7 +5829,7 @@ async fn a_late_ack_withdraws_its_own_loss_among_identical_twins() {
 async fn a_late_ack_for_an_already_flushed_loss_is_a_no_op() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let t0 = super::now_std();
+    let t0 = now_std();
     bridge
         .transmission_ledger
         .record_departed(1, t0, ledger_tx(1_000, 1_200, 1));
@@ -5877,7 +5860,7 @@ async fn a_late_ack_for_an_already_flushed_loss_is_a_no_op() {
 async fn post_turn_withdraws_the_loss_of_a_late_acked_transmission() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let long_ago = super::now_std()
+    let long_ago = now_std()
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("monotonic clock has 60 s of history");
     bridge
@@ -5928,7 +5911,7 @@ async fn a_late_ack_after_the_flush_is_counted_apart_from_one_before_it() {
         .encode()
     };
     let mut bridge = make_bridge_for_test().await;
-    let long_ago = super::now_std()
+    let long_ago = now_std()
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("monotonic clock has 60 s of history");
     for ws in [41, 42] {
@@ -5950,7 +5933,7 @@ async fn a_late_ack_after_the_flush_is_counted_apart_from_one_before_it() {
     // A live acknowledgement gives goog_cc a report to carry the losses.
     bridge
         .transmission_ledger
-        .record_departed(43, super::now_std(), ledger_tx(43_000, 1_200, 43));
+        .record_departed(43, now_std(), ledger_tx(43_000, 1_200, 43));
     bridge.dispatch_ack_v4_datagram(&ack(43));
     bridge.post_turn().await.expect("post_turn");
     assert!(bridge.pending_losses.is_empty(), "flushed to goog_cc");
@@ -5976,7 +5959,7 @@ async fn a_late_ack_after_the_flush_is_counted_apart_from_one_before_it() {
 async fn a_late_ack_withdraws_a_loss_still_awaiting_its_report() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let t0 = super::now_std();
+    let t0 = now_std();
     for ws in [10, 11] {
         bridge
             .transmission_ledger
@@ -6014,7 +5997,7 @@ fn loss_report(last: u32, gaps: u16) -> Vec<u8> {
 async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let long_ago = super::now_std()
+    let long_ago = now_std()
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("monotonic clock has 60 s of history");
     // Ten verdicts at once, as a stalled ack path makes.
@@ -6028,11 +6011,9 @@ async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
     let all: Vec<u32> = (20..30).collect();
     bridge.declare_lost_for_test(&all);
     let live_ack = |bridge: &mut IoBridge| {
-        bridge.transmission_ledger.record_departed(
-            40,
-            super::now_std(),
-            ledger_tx(40_000, 1_200, 40),
-        );
+        bridge
+            .transmission_ledger
+            .record_departed(40, now_std(), ledger_tx(40_000, 1_200, 40));
         let ack = AckBatch {
             entries: vec![AckEntry {
                 wire_seq: 40,
@@ -6059,7 +6040,7 @@ async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
     // Nobody confirms the rest: they are counted as unconfirmed, not reported.
     // Through the loop's own expiry: not yet at the hard maximum age (the
     // stream has sent nothing past them), then past it.
-    let now_ms = bridge.bwe_ms(super::now_std());
+    let now_ms = bridge.bwe_ms(now_std());
     bridge.expire_unconfirmed_losses_at(now_ms);
     assert_eq!(bridge.loss_confirm.held_len(), 8, "too young to drop");
     bridge.expire_unconfirmed_losses_at(
@@ -6081,7 +6062,7 @@ async fn a_probe_burst_withholds_padding_and_the_window_but_not_the_drain() {
     use crate::transport::transmission_ledger::Transmission;
     let mut bridge = make_bridge_for_test().await;
     let ms = std::time::Duration::from_millis;
-    let t0 = super::now_std()
+    let t0 = now_std()
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("monotonic clock has 60 s of history");
     // A window of 50 ms from t0 and 300 ms of drain after it.
@@ -6111,7 +6092,7 @@ async fn a_probe_burst_withholds_padding_and_the_window_but_not_the_drain() {
     assert_eq!(bridge.pending_losses.len(), 5, "all five are confirmed");
     bridge
         .transmission_ledger
-        .record_departed(70, super::now_std(), ledger_tx(40_000, 1_200, 70));
+        .record_departed(70, now_std(), ledger_tx(40_000, 1_200, 70));
     let ack = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 70,
@@ -6182,13 +6163,13 @@ async fn a_forgotten_session_does_not_leak_its_mirror_into_a_reused_handle() {
 async fn bwe_sample_send_time_is_not_the_wrapped_emit_clock() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let base = super::now_std()
+    let base = now_std()
         .checked_sub(std::time::Duration::from_secs(80 * 60))
         .expect("monotonic clock has 80 minutes of history");
     bridge.bwe_epoch = base;
     bridge.reliable_emitter.time_base = base;
 
-    let now = super::now_std();
+    let now = now_std();
     let mut frag = vec![0u8; 20];
     frag[0] = 0x80; // stamped
     bridge.reliable_emitter.submit_one(
@@ -6242,12 +6223,12 @@ async fn bwe_sample_send_time_is_not_the_wrapped_emit_clock() {
 #[tokio::test]
 async fn pending_loss_send_time_is_not_the_wrapped_emit_clock() {
     let mut bridge = make_bridge_for_test().await;
-    let base = super::now_std()
+    let base = now_std()
         .checked_sub(std::time::Duration::from_secs(80 * 60))
         .expect("monotonic clock has 80 minutes of history");
     bridge.bwe_epoch = base;
     bridge.reliable_emitter.time_base = base;
-    let now = super::now_std();
+    let now = now_std();
     let mut frag = vec![0u8; 20];
     frag[0] = 0x80;
     bridge.reliable_emitter.submit_one(
@@ -6291,7 +6272,7 @@ async fn pending_loss_send_time_is_not_the_wrapped_emit_clock() {
 async fn pre_wrap_sample_send_time_equals_the_emitted_stamp() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let now = super::now_std();
+    let now = now_std();
     bridge.reliable_emitter.time_base = now - std::time::Duration::from_millis(1234);
     let mut frag = vec![0u8; 20];
     frag[0] = 0x80;
@@ -6401,7 +6382,7 @@ async fn acking_a_superseded_bundled_emission_does_not_release_its_palette_twice
     use crate::transport::scheduler::ResolvedTileWork;
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
     bridge.palette_table.ref_count[9] = 2;
@@ -6440,8 +6421,8 @@ async fn acking_a_superseded_bundled_emission_does_not_release_its_palette_twice
     assert_eq!(bridge.palette_table.ref_count[9], 1);
 
     // The superseded datagram turns out to have arrived.
-    let batch = crate::transport::io_bridge::test_ack::AckBatch {
-        entries: vec![crate::transport::io_bridge::test_ack::AckEntry {
+    let batch = test_ack::AckBatch {
+        entries: vec![test_ack::AckEntry {
             wire_seq: 2001,
             arrival_time_ms_lo16: 0,
         }],
@@ -6470,7 +6451,7 @@ async fn superseding_a_thin_emission_leaves_the_carry_count_alone() {
     use crate::transport::scheduler::ResolvedTileWork;
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     bridge.palette_table.ref_count[9] = 2;
     bridge.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
@@ -6619,7 +6600,7 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
         frame_palette_set_count: 0,
         trace: Default::default(),
     });
-    let inflight = frame::InFlight {
+    let inflight = InFlight {
         meta: frame::FrameMeta {
             width: W,
             height: W,
@@ -6658,11 +6639,8 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
 fn fallback_tiles_already_in_the_compact_list_are_not_forwarded_twice() {
     let in_list: std::collections::HashSet<u32> = [5u32, 10].into_iter().collect();
     // 4 columns: flat 5 = (1,1), flat 10 = (2,2).
-    let got = super::frame_backend::fallback_not_in_compact_list(
-        &[(0, 0), (1, 1), (2, 2), (3, 3)],
-        4,
-        &in_list,
-    );
+    let got =
+        frame_backend::fallback_not_in_compact_list(&[(0, 0), (1, 1), (2, 2), (3, 3)], 4, &in_list);
     assert_eq!(got, vec![(0, 0), (3, 3)]);
 }
 
@@ -6736,8 +6714,8 @@ async fn gpu_backend_pre_encodes_fallback_tiles_exactly_as_the_cpu_transform() {
     const H: u32 = 70;
     const STRIDE: u32 = W * 4 + 16;
     let _gpu = crate::gpu_test_lock::lock();
-    let processor = crate::capture::gpu_pipeline::GpuFrameProcessor::new(256)
-        .expect("this test needs a Vulkan GPU and must not skip");
+    let processor =
+        GpuFrameProcessor::new(256).expect("this test needs a Vulkan GPU and must not skip");
     let mut backend = GpuBackend::new(processor);
     // Three flat colours in diagonal bands: every tile has few colours, so none
     // is in the GPU's own CDF 5/3 compact list (which is what the fallback
@@ -6774,7 +6752,7 @@ async fn gpu_backend_pre_encodes_fallback_tiles_exactly_as_the_cpu_transform() {
         },
     );
     assert_eq!(out.cdf53_fallback.len(), fallback.len());
-    let grid = crate::tile::TileGrid::new(W, H);
+    let grid = TileGrid::new(W, H);
     for (&(tx, ty), (got_xy, got)) in fallback.iter().zip(out.cdf53_fallback.iter()) {
         assert_eq!((tx, ty), *got_xy);
         let tile = grid.extract_tile(&pixels, STRIDE, tx, ty);
@@ -6868,7 +6846,7 @@ mod recheck_answers {
             .unwrap();
         assert_eq!(
             bridge.close_deadlines.get(&h).map(|d| d.code),
-            Some(crate::transport::io_bridge::session::CLOSE_CODE_ACCESS_REVOKED)
+            Some(session::CLOSE_CODE_ACCESS_REVOKED)
         );
     }
 }
@@ -6897,7 +6875,7 @@ fn the_token_wake_floor_is_a_millisecond_or_a_datagram_at_the_rate() {
 /// is charged to the bucket. `depth_violations` stays for the gated classes.
 #[tokio::test(start_paused = true)]
 async fn ungated_accepts_at_or_above_the_depth_target_are_counted() {
-    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
@@ -6926,7 +6904,7 @@ async fn ungated_accepts_at_or_above_the_depth_target_are_counted() {
 #[tokio::test]
 async fn a_queued_transmission_is_not_declared_lost_and_a_departed_one_is_reported_at_departure() {
     let mut bridge = make_bridge_for_test().await;
-    let long_ago = super::now_std()
+    let long_ago = now_std()
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("monotonic clock has 60 s of history");
     // The emitter's clock starts a minute ago, so "5 ms in" is a minute ago.
@@ -6980,7 +6958,7 @@ async fn an_acknowledged_transmission_reaches_the_estimator_at_its_departure_tim
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
     let base = bridge.reliable_emitter.time_base;
-    let now = super::now_std();
+    let now = now_std();
     bridge
         .transmission_ledger
         .record(7, now, ledger_tx(1_000, 1_200, 1));
@@ -7018,7 +6996,7 @@ async fn an_acknowledged_transmission_reaches_the_estimator_at_its_departure_tim
 async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let now = super::now_std();
+    let now = now_std();
     let t0 = now - std::time::Duration::from_millis(40);
     for ws in 1..=4u32 {
         bridge
@@ -7052,7 +7030,7 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
     );
     assert_eq!(lost.len(), 3, "premise: three holes behind the ack");
     assert_eq!(bridge.transmission_ledger.departed_bytes_in_flight(), 0);
-    assert_eq!(bridge.delivery_sampler.stats(super::now_std()).acked, 1);
+    assert_eq!(bridge.delivery_sampler.stats(now_std()).acked, 1);
 
     for ws in 1..=4u32 {
         bridge
@@ -7066,7 +7044,7 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
     assert_eq!(bridge.transmission_ledger.departed_bytes_in_flight(), 4_800);
 
     bridge.dispatch_ack_v4_datagram(&ack(11..=13));
-    let st = bridge.delivery_sampler.stats(super::now_std());
+    let st = bridge.delivery_sampler.stats(now_std());
     assert_eq!(st.acked, 4);
     assert_eq!(st.samples, 2, "one sample per acknowledgement batch");
     assert!(st.latest_bps > 0, "the sample carries a rate");
@@ -7074,7 +7052,7 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
 
     // A duplicate of the same batch resolves to nothing and samples nothing.
     bridge.dispatch_ack_v4_datagram(&ack(11..=13));
-    assert_eq!(bridge.delivery_sampler.stats(super::now_std()).samples, 2);
+    assert_eq!(bridge.delivery_sampler.stats(now_std()).samples, 2);
 }
 
 /// A transmission declared lost and acknowledged after all was delivered by
@@ -7084,7 +7062,7 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
 async fn a_late_ack_of_a_declared_lost_transmission_is_still_sampled() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let now = super::now_std();
+    let now = now_std();
     let t0 = now - std::time::Duration::from_millis(40);
     for ws in 1..=3u32 {
         bridge
@@ -7107,11 +7085,11 @@ async fn a_late_ack_of_a_declared_lost_transmission_is_still_sampled() {
         std::time::Duration::ZERO,
     );
     assert_eq!(lost.len(), 2, "premise: 1 and 2 are declared lost");
-    let before = bridge.delivery_sampler.stats(super::now_std());
+    let before = bridge.delivery_sampler.stats(now_std());
     assert_eq!((before.acked, before.samples), (1, 1));
 
     bridge.dispatch_ack_v4_datagram(&ack(2));
-    let after = bridge.delivery_sampler.stats(super::now_std());
+    let after = bridge.delivery_sampler.stats(now_std());
     assert_eq!(after.acked, 2, "the late ack was folded in");
     assert_eq!(after.samples, 2, "and made a sample");
     assert_eq!(
@@ -7128,7 +7106,7 @@ async fn a_late_ack_of_a_declared_lost_transmission_is_still_sampled() {
 async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let now = super::now_std();
+    let now = now_std();
     let t0 = now - std::time::Duration::from_millis(40);
     for ws in 1..=3u32 {
         bridge
@@ -7146,13 +7124,13 @@ async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
         .encode()
     };
     bridge.dispatch_ack_v4_datagram(&ack(1));
-    let before = bridge.delivery_sampler.stats(super::now_std());
+    let before = bridge.delivery_sampler.stats(now_std());
     assert_eq!(before.marked, 3);
     assert_eq!(before.samples, 1, "premise: the old sampler had state");
 
     bridge.release_departures();
 
-    let after = bridge.delivery_sampler.stats(super::now_std());
+    let after = bridge.delivery_sampler.stats(now_std());
     assert_eq!(after.marked, 0, "a fresh sampler");
     assert_eq!(after.delivered_bytes, 0);
     // 2 and 3 departed under the old sampler. The ledger reset forgot them
@@ -7160,7 +7138,7 @@ async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
     // not sampled against the new sampler.
     assert_eq!(bridge.transmission_ledger.departed(2), None);
     bridge.dispatch_ack_v4_datagram(&ack(2));
-    let st = bridge.delivery_sampler.stats(super::now_std());
+    let st = bridge.delivery_sampler.stats(now_std());
     assert_eq!((st.acked, st.samples), (0, 0));
 }
 
@@ -7174,7 +7152,7 @@ async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
 async fn forgetting_a_session_clears_the_ledger() {
     let h = ConnectionHandle(7);
     let mut bridge = test_bridge_with_sessions(&[h]).await;
-    let now = super::now_std();
+    let now = now_std();
     bridge
         .transmission_ledger
         .record(1, now, ledger_tx(1_000, 1_200, 1));
@@ -7204,7 +7182,7 @@ async fn forgetting_a_session_clears_the_ledger() {
 async fn a_new_session_does_not_inherit_the_old_sessions_verdicts() {
     let h = ConnectionHandle(7);
     let mut bridge = test_bridge_with_sessions(&[h]).await;
-    let now = super::now_std();
+    let now = now_std();
     // Five departures, the last acknowledged: two are lost, three outstanding.
     for ws in 0..5u32 {
         bridge
@@ -7243,7 +7221,7 @@ async fn a_spurious_verdict_is_retracted_and_its_round_trip_is_not_a_sample() {
         .rtt
         .on_sample(std::time::Duration::from_millis(40));
     let srtt_before = bridge.reliable_emitter.rtt.srtt();
-    let now = super::now_std();
+    let now = now_std();
     bridge.transmission_ledger.record_departed(
         7,
         now,
@@ -7302,7 +7280,7 @@ async fn the_probe_timeout_is_a_wake_deadline() {
         None,
         "premise: nothing pending"
     );
-    let now = super::now_std();
+    let now = now_std();
     let key = crate::transport::reliable_emitter::EmitKey::new(1, 1, 2, 0);
     let mut frag = vec![0u8; 20];
     frag[0] = 0x80;
@@ -7363,7 +7341,7 @@ async fn the_loss_time_of_a_hole_is_a_wake_deadline() {
         .on_sample(std::time::Duration::from_millis(40));
     let thr = crate::transport::loss_path::time_threshold(&bridge.reliable_emitter.rtt);
     assert_eq!(thr, std::time::Duration::from_millis(45));
-    let now = super::now_std();
+    let now = now_std();
     for ws in 0..3u32 {
         bridge
             .transmission_ledger
@@ -7376,7 +7354,7 @@ async fn the_loss_time_of_a_hole_is_a_wake_deadline() {
     assert!(bridge.pending_losses.is_empty());
     assert_eq!(bridge.next_wake_deadline(), Some(now + thr));
     tokio::time::advance(thr).await;
-    bridge.expire_transmissions(super::now_std());
+    bridge.expire_transmissions(now_std());
     bridge.dispatch_loss_report_datagram(&loss_report(2, 1));
     assert_eq!(bridge.pending_losses.len(), 1, "declared at the loss time");
     assert_eq!(bridge.transmission_ledger.stats().lost_time_threshold, 1);
@@ -7388,7 +7366,7 @@ async fn the_loss_time_of_a_hole_is_a_wake_deadline() {
 #[tokio::test(start_paused = true)]
 async fn the_loss_path_counters_reach_the_instrument_summary() {
     let mut bridge = make_bridge_for_test().await;
-    let now = super::now_std();
+    let now = now_std();
     bridge
         .transmission_ledger
         .record_departed(1, now, ledger_tx(1_000, 1_200, 1));
@@ -7479,14 +7457,14 @@ async fn a_refused_unchanged_tick_is_dropped_without_counting_a_gpu_failure() {
 
 fn idr_described() -> frame::Described {
     frame::Described {
-        info: ghostframe_protocol::protocol::FrameRefInfo::IDR,
+        info: FrameRefInfo::IDR,
         idr_cause: Some(IdrCause::Session),
     }
 }
 
 fn p_described() -> frame::Described {
     frame::Described {
-        info: ghostframe_protocol::protocol::FrameRefInfo::predicted(1),
+        info: FrameRefInfo::predicted(1),
         idr_cause: None,
     }
 }
@@ -7785,18 +7763,14 @@ fn log_has(log: &Arc<std::sync::Mutex<Vec<String>>>, prefix: &str) -> bool {
 /// helper that runs one frame through analyse, the arm and the commit.
 async fn refs_bridge(
     mode: PlannedMode,
-) -> (
-    IoBridge,
-    Arc<std::sync::Mutex<Vec<String>>>,
-    tokio::net::UnixStream,
-) {
+) -> (IoBridge, Arc<std::sync::Mutex<Vec<String>>>, UnixStream) {
     let backend = RecordingBackend {
         planned: Some(mode),
         ..Default::default()
     };
     let log = backend.log.clone();
     let (mut bridge, peer) = bridge_with_backend(backend);
-    crate::transport::io_bridge::test_ack::attach_test_wire(&mut bridge);
+    test_ack::attach_test_wire(&mut bridge);
     bridge.test_commit_dg_size = Some(1_200);
     bridge.client_caps.supports_h264 = true;
     bridge.client_caps.h264_acked_ref = true;
@@ -7930,7 +7904,7 @@ async fn the_plan_carries_the_rate_the_policy_applied() {
         .next()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| panic!("no rate in {line:?}"));
-    assert!(bps >= super::h264_rate::RATE_FLOOR_BPS, "{bps}");
+    assert!(bps >= h264_rate::RATE_FLOOR_BPS, "{bps}");
     assert!(bridge.h264.stats.frame_cap_bytes > 0 && bridge.h264.stats.idr_cap_bytes > 0);
 }
 
@@ -8124,7 +8098,7 @@ async fn a_picture_size_no_encoder_codes_is_unavailable_for_that_size_only() {
     // same answer: counted once.
     bridge.h264_declare_unavailable(false, (64, 64), "second reply");
     assert_eq!(bridge.h264_refs_report().unavailable_events, 1);
-    let analysed = frame_backend::Analysed::default();
+    let analysed = Analysed::default();
     let meta_of = |w: u32, h: u32| frame::FrameMeta {
         width: w,
         height: h,
@@ -8229,8 +8203,8 @@ fn h264_direct_worker_path_survives_a_loss_bit_exact() {
     // No `gpu_test_lock` here: the worker thread's processor calls take it
     // themselves, and a lock held by this thread would wait on them for ever.
     // The tests of this binary are exclusive through `--test-threads=1`.
-    let processor = crate::capture::gpu_pipeline::GpuFrameProcessor::new(256)
-        .expect("this test needs a Vulkan GPU and must not skip");
+    let processor =
+        GpuFrameProcessor::new(256).expect("this test needs a Vulkan GPU and must not skip");
     let mut pipeline = FramePipeline::new(Box::new(GpuBackend::new(processor)));
     let step = Duration::from_millis(33);
     let srtt = Duration::from_millis(66);
@@ -8301,7 +8275,7 @@ fn h264_direct_worker_path_survives_a_loss_bit_exact() {
             panic!("frame {n}: not a planned reply");
         };
         let au = match reply {
-            H264Reply::Coded(super::frame_backend::CodedAu(au, _)) => au,
+            H264Reply::Coded(frame_backend::CodedAu(au, _)) => au,
             // Name the backend's reason: no working VA-API encoder here, or
             // one hidden by `GHOSTFRAME_VAAPI_DEVICE`.
             H264Reply::Unavailable { why, .. } => {
@@ -8407,7 +8381,7 @@ fn plan_commit(bridge: &mut IoBridge, seq: u32) -> Option<crate::encoder::h264::
 
 fn acked_refs_bridge() -> IoBridge {
     let (mut bridge, _peer) = bridge_with_backend(RecordingBackend::default());
-    crate::transport::io_bridge::test_ack::attach_test_wire(&mut bridge);
+    test_ack::attach_test_wire(&mut bridge);
     bridge.test_commit_dg_size = Some(1_200);
     bridge.client_caps.supports_h264 = true;
     bridge.client_caps.h264_acked_ref = true;
@@ -8543,7 +8517,7 @@ async fn a_large_idr_draining_a_fragment_at_a_time_is_not_a_stall() {
     let mut stalled_at = None;
     for (i, w) in ws.iter().enumerate() {
         tokio::time::advance(step).await;
-        crate::transport::io_bridge::test_ack::ack_records(&mut bridge, &[*w]);
+        test_ack::ack_records(&mut bridge, &[*w]);
         if bridge.update_h264_stall(now_std()) && stalled_at.is_none() {
             stalled_at = Some(i);
         }
@@ -9187,7 +9161,7 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
             tile_y: 4,
             generation: 1,
             pass_idx: 0,
-            codec: crate::transport::protocol::Codec::Cdf53,
+            codec: Codec::Cdf53,
             palette_id: None,
             palette_bundled: false,
             palette_held: false,
@@ -9225,7 +9199,7 @@ async fn a_planned_frame_carries_its_budget_and_the_commit_counts_frames_over_it
     use crate::encoder::h264::backend::RateTarget;
     let mut bridge = acked_refs_bridge();
     let now = now_std();
-    let want = RateTarget::steady(super::h264_rate::RATE_INITIAL_BPS, bridge.h264.fps);
+    let want = RateTarget::steady(h264_rate::RATE_INITIAL_BPS, bridge.h264.fps);
     assert!(
         want.idr_max_bytes as f64 > 1.3 * want.max_frame_bytes as f64,
         "premise: the two caps differ enough to tell them apart"
@@ -9293,7 +9267,7 @@ fn raise_bridge() -> (IoBridge, u32) {
     (bridge, bps)
 }
 
-fn plan_p(bridge: &mut IoBridge, seq: u32) -> Box<frame_backend::H264Request> {
+fn plan_p(bridge: &mut IoBridge, seq: u32) -> Box<H264Request> {
     let req = bridge
         .h264_refs_plan(seq, (64, 64), now_std(), true)
         .expect("a P frame");
@@ -9301,7 +9275,7 @@ fn plan_p(bridge: &mut IoBridge, seq: u32) -> Box<frame_backend::H264Request> {
     req
 }
 
-fn commit_p(bridge: &mut IoBridge, req: &frame_backend::H264Request, bytes: usize) {
+fn commit_p(bridge: &mut IoBridge, req: &H264Request, bytes: usize) {
     let mut au = au_for(&req.plan);
     au.payload = vec![9; bytes];
     assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now_std()));
@@ -9471,7 +9445,7 @@ async fn the_raise_checks_its_guards_for_every_raised_plan_and_pauses_after_a_lo
                 40_000,
             );
             assert_eq!(plan_p(&mut b, 3).rate.bps, base, "paused after a loss");
-            tokio::time::advance(super::h264_refs::RAISE_LOSS_PAUSE).await;
+            tokio::time::advance(h264_refs::RAISE_LOSS_PAUSE).await;
             b.poll_probe_window(now_std());
             b.open_probe_cluster(
                 now_std(),
@@ -9635,7 +9609,7 @@ async fn observed_bridge(
     Arc<std::sync::Mutex<Vec<String>>>,
     ScriptHandle,
     SimHandle,
-    tokio::net::UnixStream,
+    UnixStream,
 ) {
     use crate::encoder::h264::openh264_sim::{Openh264Sim, SimPolicy};
     let sim: SimHandle = Arc::new(std::sync::Mutex::new(Openh264Sim::new(SimPolicy::FAITHFUL)));
@@ -9648,7 +9622,7 @@ async fn observed_bridge(
     };
     let log = backend.log.clone();
     let (mut bridge, peer) = bridge_with_backend(backend);
-    crate::transport::io_bridge::test_ack::attach_test_wire(&mut bridge);
+    test_ack::attach_test_wire(&mut bridge);
     bridge.test_commit_dg_size = Some(1_200);
     bridge.client_caps.supports_h264 = true;
     bridge.client_caps.h264_acked_ref = true;
@@ -9970,7 +9944,7 @@ async fn the_refs_report_carries_encode_time_percentiles_and_dead_frames() {
 async fn the_estimate_is_unknown_until_a_sample_follows_the_session_reset() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
-    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     let t0 = now_std();
     // The previous session's estimate, off the initial value, with samples
@@ -10020,7 +9994,7 @@ async fn the_estimate_is_unknown_until_a_sample_follows_the_session_reset() {
 async fn a_routine_baseline_invalidation_marks_one_frame_not_a_grace() {
     use crate::tile::{CodecState, FrameMode};
     let (mut bridge, _peer, _log) = recording_bridge();
-    bridge.backend_apply(super::frame_backend::Control::InvalidateBaseline(1));
+    bridge.backend_apply(Control::InvalidateBaseline(1));
     bridge.note_gpu_cushion_frame();
     assert_eq!(
         bridge.classifier.repaint_grace_until_us(),
@@ -10072,7 +10046,7 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
     use crate::transport::reliable_emitter::{Content, EmitKey};
     use ghostframe_protocol::fec::repair_status::StatusRecord;
     let (mut bridge, _peer) = bridge_with_backend(RecordingBackend::default());
-    crate::transport::io_bridge::test_ack::attach_test_wire(&mut bridge);
+    test_ack::attach_test_wire(&mut bridge);
     let now = now_std();
     let key = EmitKey::new(100, 1, 2, 0);
     let mut frag = vec![0u8; 20];
@@ -10093,7 +10067,7 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
             dep_idx: None,
         },
     );
-    crate::transport::io_bridge::test_ack::ack_bundles(&mut bridge, &[e.wire_seq]);
+    test_ack::ack_bundles(&mut bridge, &[e.wire_seq]);
     assert!(
         bridge.transmission_ledger.peek(e.wire_seq).is_none(),
         "premise: acked"
@@ -10124,9 +10098,9 @@ async fn content_rejected_after_the_ack_makes_a_p_frame_suspect() {
     tokio::time::advance(std::time::Duration::from_millis(33)).await;
     plan_commit(&mut bridge, 1).expect("a P");
     bridge.record_emitted_transmissions(now_std());
-    let ids = crate::transport::io_bridge::test_ack::bundles_of_h264_frame(&mut bridge, 1);
-    crate::transport::io_bridge::test_ack::depart_bundles(&mut bridge, &ids);
-    crate::transport::io_bridge::test_ack::ack_bundles(&mut bridge, &ids);
+    let ids = test_ack::bundles_of_h264_frame(&mut bridge, 1);
+    test_ack::depart_bundles(&mut bridge, &ids);
+    test_ack::ack_bundles(&mut bridge, &ids);
     let state = |b: &IoBridge| b.h264.refs.as_ref().unwrap().mgr.frame_state(1);
     assert_eq!(
         state(&bridge),
@@ -10151,9 +10125,9 @@ async fn content_rejected_after_the_ack_requests_a_new_idr() {
     let mut bridge = acked_refs_bridge();
     plan_commit(&mut bridge, 0).expect("the IDR");
     bridge.record_emitted_transmissions(now_std());
-    let ids = crate::transport::io_bridge::test_ack::bundles_of_h264_frame(&mut bridge, 0);
-    crate::transport::io_bridge::test_ack::depart_bundles(&mut bridge, &ids);
-    crate::transport::io_bridge::test_ack::ack_bundles(&mut bridge, &ids);
+    let ids = test_ack::bundles_of_h264_frame(&mut bridge, 0);
+    test_ack::depart_bundles(&mut bridge, &ids);
+    test_ack::ack_bundles(&mut bridge, &ids);
     let (id, idx) = rejected_h264_target(&bridge, &ids, 0);
     assert_eq!(
         bridge.h264.refs.as_ref().unwrap().mgr.pending_idr(),

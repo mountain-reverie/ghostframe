@@ -110,7 +110,7 @@ async fn a_pump_that_stops_on_tokens_does_not_close_and_the_next_dry_pump_closes
     // Tokens again, and the pump runs dry: it has no open bundle left to mark
     // LAST (every pump flushed), but the block is open and the emitter has
     // nothing left, so the dry pump closes it (Empty, not T).
-    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(30));
     for _ in 0..3 {
         b.pump_admission();
     }
@@ -140,9 +140,7 @@ async fn an_empty_close_whose_repair_gets_tokens_arms_a_wake_and_the_repair_leav
     assert!(wake > now);
     assert_eq!(b.instr.budget.gate_tokens, 1);
     // The wake fires: the bucket has refilled.
-    std::thread::sleep(
-        wake.saturating_duration_since(now_std()) + std::time::Duration::from_millis(2),
-    );
+    std::thread::sleep(wake.saturating_duration_since(now_std()) + Duration::from_millis(2));
     b.pump_admission();
     assert!(b.pending_repairs.is_empty());
     assert_eq!(kinds(&b.sent_frames_for_test), ["S", "R"]);
@@ -204,9 +202,9 @@ async fn the_t_close_is_a_wake_deadline_and_sends_repairs_without_last() {
     assert_eq!(kinds(&b.sent_frames_for_test), ["S"]);
     let now = now_std();
     let at = b.block_t_deadline().expect("an open block arms T");
-    assert!(at <= now + std::time::Duration::from_millis(6));
-    assert!(b.next_wake_deadline().expect("a wake") <= at + std::time::Duration::from_millis(1));
-    b.service_blocks(now + std::time::Duration::from_millis(10));
+    assert!(at <= now + Duration::from_millis(6));
+    assert!(b.next_wake_deadline().expect("a wake") <= at + Duration::from_millis(1));
+    b.service_blocks(now + Duration::from_millis(10));
     assert_eq!(b.block_tx.closed_time, 1);
     assert_eq!(kinds(&b.sent_frames_for_test), ["S", "R"]);
     match parse(&b.sent_frames_for_test[0]).unwrap() {
@@ -1000,10 +998,7 @@ async fn with_live_none_and_machinery_on_a_probe_record_is_plain_and_a_pump_neve
     assert_eq!(kinds(&b.sent_frames_for_test), ["P"]);
     assert_eq!(
         b.sent_frames_for_test[0].len(),
-        crate::transport::fec_tx::packer::Packer::lone_bundle_len(
-            TILE_LEN,
-            crate::transport::fec_tx::packer::BundleKind::Plain
-        ),
+        crate::transport::fec_tx::packer::Packer::lone_bundle_len(TILE_LEN, BundleKind::Plain),
         "the byte count of a probe cluster is the PLAIN one"
     );
     assert_eq!(b.block_tx.closed_empty, 0, "a pump never closes a block");

@@ -18,24 +18,9 @@
     reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
 )]
 #![allow(unreachable_pub, reason = "pub(crate) pass owned by LD")]
-// Temporary, step 6 of EC-4: each allow below stays only while its remaining
-// hits are in files other work holds, and goes when they land (the PR lists
-// them). Hits in every other file were fixed in place.
-#![allow(
-    unused_qualifications,
-    reason = "remaining hits: transport/io_bridge* (io_bridge track), capture/gpu_pipeline/{mod,setup,frame}.rs (#369, LD-B), transport/reliable_emitter/{h264,emitter}.rs (#365, #366), transport/transmission_ledger.rs (#366)"
-)]
 #![allow(
     unsafe_op_in_unsafe_fn,
     reason = "remaining hits: capture/gpu_pipeline/* (#369, LD-B) and capture/pipeline_builder.rs (LD-B), ffi.rs (the server C API, planned to move to its own crate); wrapping an unsafe fn body re-indents it"
-)]
-#![allow(
-    clippy::allow_attributes_without_reason,
-    reason = "remaining hits: transport/io_bridge/{session,frame,bwe_glue}.rs (io_bridge track), capture/gpu_pipeline/{mod,frame}.rs and capture/dmabuf.rs (#369, LD-B), encoder/h264/backend.rs (#368)"
-)]
-#![allow(
-    clippy::mem_forget,
-    reason = "remaining hits: capture/gpu_pipeline/frame.rs and capture/dmabuf.rs (#369, LD-B)"
 )]
 
 pub mod capture;

@@ -410,15 +410,14 @@ impl IoBridge {
     fn commit_cdf53_fallback(
         &mut self,
         tiles: &[(u32, u32)],
-        grid: &crate::tile::TileGrid,
+        grid: &TileGrid,
         pixels: &[u8],
         stride: u32,
     ) -> Vec<(u32, u32)> {
         // Tiles the frame worker already transformed and encoded in the frame's
         // own finish; the rest (a PalRle tile that lost its palette at commit)
         // still need the GPU, which is a round trip to the worker.
-        let mut encoded: std::collections::HashMap<(u32, u32), super::frame_backend::Cdf53Encoded> =
-            std::collections::HashMap::new();
+        let mut encoded: HashMap<(u32, u32), Cdf53Encoded> = HashMap::new();
         let mut missing: Vec<(u32, u32)> = Vec::new();
         for &xy in tiles {
             match self.precomputed_fallback.remove(&xy) {
@@ -449,8 +448,8 @@ impl IoBridge {
                         "cdf53 fallback forward failed; tiles not sent this frame");
                     // Report the whole GPU baseline as stale so the next frame
                     // marks these tiles dirty again and they are retried.
-                    self.backend_apply(super::frame_backend::Control::InvalidateBaseline(1));
-                    let now_us = super::now_std().duration_since(self.epoch).as_micros() as u64;
+                    self.backend_apply(Control::InvalidateBaseline(1));
+                    let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
                     self.classifier.note_repaint(now_us);
                     None
                 }
@@ -475,7 +474,7 @@ impl IoBridge {
                         );
                         encoded.insert(
                             xy,
-                            super::frame_backend::Cdf53Encoded {
+                            Cdf53Encoded {
                                 present_passes,
                                 passes,
                             },
@@ -502,7 +501,7 @@ impl IoBridge {
                 y as u8,
                 e.present_passes,
                 e.passes,
-                super::frame::Cdf53Source::Dirty,
+                frame::Cdf53Source::Dirty,
             );
         }
         failed
@@ -518,11 +517,11 @@ impl IoBridge {
     pub(crate) fn dispatch_dirty_tiles_via_scheduler(
         &mut self,
         dirty: &[(u32, u32)],
-        grid: &crate::tile::TileGrid,
+        grid: &TileGrid,
         frame: TileDispatchFrame<'_>,
         max_frag: usize,
         policy: SchedulerEmissionPolicy,
-        mut palrle_payloads: Option<&mut std::collections::HashMap<(u32, u32), Vec<u8>>>,
+        mut palrle_payloads: Option<&mut HashMap<(u32, u32), Vec<u8>>>,
     ) -> FrameSendStats {
         let TileDispatchFrame {
             pixels,
@@ -551,11 +550,10 @@ impl IoBridge {
         let mut failed_fallback: Vec<(u32, u32)> = Vec::new();
         {
             use crate::tile::CodecState;
-            let has_payload =
-                |palrle: &Option<&mut std::collections::HashMap<(u32, u32), Vec<u8>>>,
-                 xy: (u32, u32)| {
-                    palrle.as_ref().is_some_and(|m| m.contains_key(&xy))
-                };
+            let has_payload = |palrle: &Option<&mut HashMap<(u32, u32), Vec<u8>>>,
+                               xy: (u32, u32)| {
+                palrle.as_ref().is_some_and(|m| m.contains_key(&xy))
+            };
             let fallback: Vec<(u32, u32)> = match policy {
                 #[cfg(test)]
                 SchedulerEmissionPolicy::TestCdf53All => dirty.to_vec(),
@@ -807,7 +805,7 @@ impl IoBridge {
             // block closes.
             let mut tile_wire_bytes_total: u32 = 0;
             if n > 0 {
-                let palette_id = if work.codec == crate::transport::protocol::Codec::PalRle {
+                let palette_id = if work.codec == Codec::PalRle {
                     // PalRle payload byte 1 is the persistent palette slot id
                     // (byte 0 is the bundled-flag); guarded against malformed
                     // payloads via .get().
@@ -819,7 +817,7 @@ impl IoBridge {
                 // Recorded so the acknowledgement path decrements
                 // `in_flight_carrying` only for the emissions that
                 // incremented it.
-                let palette_bundled = work.codec == crate::transport::protocol::Codec::PalRle
+                let palette_bundled = work.codec == Codec::PalRle
                     && work.payload.first().is_some_and(|f| f & 0x01 != 0);
                 let coverage: crate::transport::fragment_coverage::CoverageList =
                     smallvec![crate::transport::fragment_coverage::FragmentCoverage {
@@ -1126,7 +1124,7 @@ impl IoBridge {
             // out-of-order set of passes. See
             // docs/specs/bwe-tier-latency-baseline.md's "Correction: the
             // harness never exercises pass-major ordering".
-            if work.codec == crate::transport::protocol::Codec::Cdf53 {
+            if work.codec == Codec::Cdf53 {
                 self.scheduler.enqueue_refinement_work_at(work, now_std());
             } else {
                 self.scheduler.enqueue_at(work, now_std());

@@ -650,12 +650,7 @@ impl ReliableTileEmitter {
     /// It is a ledger transmission named `Content::Pad(wire_seq)`, acknowledged
     /// or judged like any other; the pad ring holds its probe tag until then.
     /// No path ever sends it again. Returns the datagram's bytes.
-    pub fn submit_h264_pad(
-        &mut self,
-        template: &Bytes,
-        probe: crate::transport::reliable_emitter::cache::ProbeTag,
-        now: Instant,
-    ) -> usize {
+    pub fn submit_h264_pad(&mut self, template: &Bytes, probe: ProbeTag, now: Instant) -> usize {
         let wire_seq = self.alloc.allocate();
         let mut buf = BytesMut::from(&template[..]);
         debug_assert!(buf.len() > 16, "a frame datagram has a 22-byte header");
@@ -3296,17 +3291,14 @@ mod tests {
         let mut e = ReliableTileEmitter::new(Instant::now());
         let key = EmitKey::new(1, 0, 0, 0);
         let now = Instant::now();
-        e.submit_one(key, bytes::Bytes::from(vec![0u8; 16]), now, None, now);
+        e.submit_one(key, Bytes::from(vec![0u8; 16]), now, None, now);
         // Drain the initial emission so the queue is empty.
         let mut sink: Vec<Vec<u8>> = Vec::new();
         struct Sink<'a>(&'a mut Vec<Vec<u8>>);
-        impl<'a> crate::transport::reliable_emitter::traits::DatagramSender for Sink<'a> {
-            fn send(
-                &mut self,
-                dg: &[u8],
-            ) -> crate::transport::reliable_emitter::traits::SendOutcome {
+        impl<'a> DatagramSender for Sink<'a> {
+            fn send(&mut self, dg: &[u8]) -> SendOutcome {
                 self.0.push(dg.to_vec());
-                crate::transport::reliable_emitter::traits::SendOutcome::Sent
+                SendOutcome::Sent
             }
         }
         e.drain(&mut Sink(&mut sink), now);
@@ -3321,7 +3313,7 @@ mod tests {
         // retirement) and continue scheduling retransmits.
         let mut t = now;
         for _ in 0..30 {
-            t += std::time::Duration::from_secs(5);
+            t += Duration::from_secs(5);
             ask(&mut e, key);
             e.tick(t, usize::MAX);
             e.drain(&mut Sink(&mut sink), t);
@@ -3349,17 +3341,14 @@ mod tests {
         let now = Instant::now();
         for i in 0..1000u32 {
             let k = EmitKey::new(i, 0, 0, 0);
-            e.submit_one(k, bytes::Bytes::from(vec![0u8; 16]), now, None, now);
+            e.submit_one(k, Bytes::from(vec![0u8; 16]), now, None, now);
         }
         // Drain the initial 1000 submissions.
         struct Sink<'a>(&'a mut Vec<Vec<u8>>);
-        impl<'a> crate::transport::reliable_emitter::traits::DatagramSender for Sink<'a> {
-            fn send(
-                &mut self,
-                dg: &[u8],
-            ) -> crate::transport::reliable_emitter::traits::SendOutcome {
+        impl<'a> DatagramSender for Sink<'a> {
+            fn send(&mut self, dg: &[u8]) -> SendOutcome {
                 self.0.push(dg.to_vec());
-                crate::transport::reliable_emitter::traits::SendOutcome::Sent
+                SendOutcome::Sent
             }
         }
         let mut sink: Vec<Vec<u8>> = Vec::new();
@@ -3369,7 +3358,7 @@ mod tests {
         for i in 0..1000u32 {
             ask(&mut e, EmitKey::new(i, 0, 0, 0));
         }
-        let t1 = now + e.pto() + std::time::Duration::from_millis(1);
+        let t1 = now + e.pto() + Duration::from_millis(1);
 
         // First tick with budget=64: must fire exactly 64.
         let before = e.stats.loss_path_resends;
