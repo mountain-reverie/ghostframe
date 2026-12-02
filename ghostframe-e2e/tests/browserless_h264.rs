@@ -652,7 +652,16 @@ struct StepSummary {
     sat_share: f64,
     /// The headroom guard let go in time (see
     /// `the_headroom_guard_releases_in_h264_mode_on_a_capacity_step`).
+    /// False when it never engaged as well as when it did not let go in time;
+    /// `engaged` tells the two apart.
     guard_ok: bool,
+    /// The guard held H.264 before the step. It engages when the estimate is
+    /// under 2 Mbit/s for 500 ms (three samples), so a timeline whose estimate
+    /// is never that low before the step never engages it, and then has
+    /// nothing to release. A `pre_over_link` well above 1 goes with that
+    /// (1.069 to 1.086 on the eight timelines of the note below), but the
+    /// median alone does not decide it.
+    engaged: bool,
     /// Time from the step to the guard letting go, if it did.
     guard_us: Option<u64>,
     /// Probe-padding windows the run filled: the premise that the stream is
@@ -744,6 +753,7 @@ async fn step_summary_deep(
         min_all: min_all as f64 / st.pre_min as f64,
         sat_share: b.ceiling_saturated_reads as f64 / b.ceiling_reads.max(1) as f64,
         guard_ok: engaged && released.is_some_and(|t| t <= T_UP_US + 2_000_000),
+        engaged,
         guard_us: released,
         padding_windows: st.r.h264.stats.probe_padding_windows,
         applies_up: st
@@ -906,8 +916,8 @@ async fn p_b_seed_population() {
         for i in start..start + n {
             let s = step_summary_deep(0x6701 + i, chatter, delay_us, mode, buffer_ms).await;
             println!(
-                "SEED {:#x} {mode:?} chatter={chatter:?} reached={:?} sus_est={:?} sus_use={:?} guard={:?} lowest/pre-min={:.2} min/pre-min={:.2} saturated={:.2} guard_ok={} padding_windows={} applies_up={} bytes_vs_target={:.3} padding_bytes={} raise_windows={} raise_bytes={} raised_lost={} raised_delay_max_ms={} pads_lost={} pre_over_link={:.3}",
-                s.seed, s.reached, s.sus_est, s.sus_use, s.guard_us, s.low, s.min_all, s.sat_share, s.guard_ok,
+                "SEED {:#x} {mode:?} chatter={chatter:?} reached={:?} sus_est={:?} sus_use={:?} guard={:?} lowest/pre-min={:.2} min/pre-min={:.2} saturated={:.2} guard_ok={} engaged={} padding_windows={} applies_up={} bytes_vs_target={:.3} padding_bytes={} raise_windows={} raise_bytes={} raised_lost={} raised_delay_max_ms={} pads_lost={} pre_over_link={:.3}",
+                s.seed, s.reached, s.sus_est, s.sus_use, s.guard_us, s.low, s.min_all, s.sat_share, s.guard_ok, s.engaged,
                 s.padding_windows, s.applies_up, s.bytes_vs_target, s.padding_bytes,
                 s.raise_windows, s.raise_bytes, s.raised_lost, s.raised_delay_max_us / 1000, s.pads_lost, s.pre_over_link
             );
@@ -1111,8 +1121,20 @@ async fn p_b_population_refs_twin_with_a_pessimistic_raise_yield() {
 ///
 /// Re-measured with quinn-proto 0.11.19 (ACKs ride in data packets, which
 /// moves every timeline of this chaotic harness): 6 misses on row 0 with the
-/// guard released on 23 of 24 (one timeline never releases it), the other rows
-/// as before. Row 0's guard allowance is 1 for that timeline.
+/// guard released on 23 of 24, the other rows as before. Row 0's guard
+/// allowance is 1 for the one that is not (seed 0x670d).
+///
+/// That timeline's guard does not stay engaged: it never engages. Its estimate
+/// is never under the guard's 2 Mbit/s engage line for 500 ms before the step
+/// (median 1.076 x the old 2 Mbit/s link in the four seconds before it), so
+/// `guard_release` finds nothing to release (`engaged` is false, `released`
+/// is `None`). Over the first 96
+/// timelines of row 0 (`p_b_seed_population`, `GF_POP_N=96 GF_POP_ROW=0`)
+/// that happens on 8 with 0.11.19 (0x670d, 0x6717, 0x671e, 0x672a, 0x672f,
+/// 0x673b, 0x6742, 0x6744: `pre_over_link` 1.069 - 1.086) and on none with
+/// 0.11.19's ACK bundling patched out of quinn-proto. The median
+/// `pre_over_link` is 1.019 against 0.954 with it patched out, and the guard
+/// released on 88 of 96 against 96 of 96.
 const REFS_TWIN_ALLOWED_MISSES: [(usize, usize); 6] =
     [(11, 1), (5, 0), (5, 0), (9, 0), (2, 0), (2, 0)];
 
@@ -1229,9 +1251,20 @@ async fn population_gate(mode: StepMode, allowed_misses: Option<[(usize, usize);
             ),
             Some(a) => assert!(
                 n - released <= a[row].1,
-                "{mode:?} row {row}: the guard missed on {} of {n} (allowed {})",
+                "{mode:?} row {row}: the guard missed on {} of {n} (allowed {}); never engaged \
+                 (the estimate was never under the guard's 2 Mbit/s line for 500 ms before \
+                 the step; pre_over_link in parentheses): {:?}; engaged and not released in \
+                 time: {:?}",
                 n - released,
-                a[row].1
+                a[row].1,
+                all.iter()
+                    .filter(|s| !s.engaged)
+                    .map(|s| format!("{:#x} ({:.3})", s.seed, s.pre_over_link))
+                    .collect::<Vec<_>>(),
+                all.iter()
+                    .filter(|s| s.engaged && !s.guard_ok)
+                    .map(|s| format!("{:#x}", s.seed))
+                    .collect::<Vec<_>>(),
             ),
         }
         // On the low-latency path the stream is saturated more often whatever
