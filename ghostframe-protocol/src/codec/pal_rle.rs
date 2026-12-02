@@ -104,10 +104,10 @@ impl PaletteTable {
             if self.slot_state[id] == SlotState::Empty {
                 continue;
             }
-            if let Some(e) = &self.entries[id] {
-                if e == palette {
-                    return Some(id as u8);
-                }
+            if let Some(e) = &self.entries[id]
+                && e == palette
+            {
+                return Some(id as u8);
             }
         }
         None

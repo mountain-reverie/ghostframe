@@ -12,7 +12,7 @@
 //! rebuilt source comes back at the full symbol length; the coded symbol's own
 //! length prefix (`frame`) says how much of it is real.
 use super::coef::{coef, max_row_for};
-use rusty_erasure::{coder, gf, Matrix};
+use rusty_erasure::{Matrix, coder, gf};
 use std::borrow::Cow;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

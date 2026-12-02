@@ -14,7 +14,7 @@
 //! generic disconnect. That is degraded, not broken.
 
 use crate::protocol::{
-    decode_tile_datagram, fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG,
+    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, decode_tile_datagram, fragment_tile,
 };
 
 /// Sentinel tile coordinates marking an eviction notice. Distinct from

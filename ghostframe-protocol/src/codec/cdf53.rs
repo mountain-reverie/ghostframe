@@ -112,7 +112,7 @@ pub fn forward(tile_bgra: &[u8]) -> Vec<i16> {
                 out_idx += 1;
             }
         } // HH3
-          // HL2, LH2, HH2 (8×8 each → 64 each)
+        // HL2, LH2, HH2 (8×8 each → 64 each)
         for y in 0..8 {
             for x in 8..16 {
                 output[out_idx] = work[y][x] as i16;
@@ -131,7 +131,7 @@ pub fn forward(tile_bgra: &[u8]) -> Vec<i16> {
                 out_idx += 1;
             }
         } // HH2
-          // HL1, LH1, HH1 (16×16 each → 256 each)
+        // HL1, LH1, HH1 (16×16 each → 256 each)
         for y in 0..16 {
             for x in 16..32 {
                 output[out_idx] = work[y][x] as i16;

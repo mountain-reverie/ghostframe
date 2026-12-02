@@ -24,9 +24,9 @@ mod sps;
 
 pub use bits::{BitReader, BitWriter, ParseError};
 pub use nal::{
-    escape_rbsp, nal_spans, split_annexb, unescape_nal, NalSpan, NAL_IDR, NAL_PPS, NAL_SLICE,
-    NAL_SPS,
+    NAL_IDR, NAL_PPS, NAL_SLICE, NAL_SPS, NalSpan, escape_rbsp, nal_spans, split_annexb,
+    unescape_nal,
 };
 pub use sps::{
-    parse_pps, parse_sps, parse_sps_rbsp, BitstreamRestriction, Crop, Pps, Sps, MAX_SPS_ID,
+    BitstreamRestriction, Crop, MAX_SPS_ID, Pps, Sps, parse_pps, parse_sps, parse_sps_rbsp,
 };

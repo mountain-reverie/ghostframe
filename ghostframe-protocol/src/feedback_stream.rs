@@ -21,7 +21,7 @@
 //! reuses a byte value that means something else here (0x05); that is
 //! harmless only because the channels never share a dispatcher. Never route a byte from one channel through the other's.
 
-use crate::feedback::{ReceiverFeedback, FEEDBACK_SIZE};
+use crate::feedback::{FEEDBACK_SIZE, ReceiverFeedback};
 use crate::protocol::ProtocolError;
 use crate::stats::{StatsSubscribe, StatsWireError};
 
@@ -227,7 +227,7 @@ impl TryFrom<u8> for DecodeErrorCode {
                 return Err(ProtocolError::UndefinedValue {
                     field: "DecodeErrorCode",
                     value,
-                })
+                });
             }
         })
     }
@@ -1110,7 +1110,9 @@ mod tests {
         info.encode(&mut buf);
         assert_eq!(
             buf,
-            [0x07, 0x0A, 0x00, 0x05, 0xA0, 0x05, 0xDC, 0x02, 0x55, 0x01, 0x50]
+            [
+                0x07, 0x0A, 0x00, 0x05, 0xA0, 0x05, 0xDC, 0x02, 0x55, 0x01, 0x50
+            ]
         );
         assert_eq!(DisplayInfoMsg::decode(&buf), Ok(info));
         for n in 0..buf.len() {
