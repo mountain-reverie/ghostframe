@@ -105,6 +105,13 @@ impl IoBridge {
         self.h264.openh264_lib = lib.as_deref().map(std::sync::Arc::<std::path::Path>::from);
     }
 
+    /// The VA-API render node libva-direct opens in an injected scene (what
+    /// the daemon gets from `LibConfig`). `None`: the default node.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub fn set_vaapi_device_for_test(&mut self, device: Option<std::sync::Arc<str>>) {
+        self.h264.vaapi_device = device;
+    }
+
     /// Set the FEC block mode (the daemon is always adaptive; this
     /// selects the off control arm or fixed parameters). Meant for a bridge with nothing open.
     #[cfg(any(test, feature = "browserless-harness"))]

@@ -90,7 +90,7 @@ impl RateTarget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StreamConfig {
     pub width: u32,
     pub height: u32,
@@ -99,6 +99,9 @@ pub(crate) struct StreamConfig {
     pub rc: RcMode,
     /// What the packed headers say.
     pub params: StreamParams,
+    /// The VA-API render node libva-direct opens; `None`: the default
+    /// (`vaapi_direct::VAAPI_DEVICE`). From `TransportConfig::vaapi_device`.
+    pub device: Option<std::sync::Arc<str>>,
 }
 
 impl StreamConfig {
@@ -110,6 +113,13 @@ impl StreamConfig {
             rate: RateTarget::steady(bps, fps),
             rc: RcMode::Vbr,
             params: StreamParams::writer(),
+            // Unit tests that open a real encoder must honour
+            // `GHOSTFRAME_VAAPI_DEVICE` (`gf-gpu-run` hides VA-API with it);
+            // a daemon is told its device by its config.
+            #[cfg(test)]
+            device: crate::config::TransportConfig::from_env().vaapi_device,
+            #[cfg(not(test))]
+            device: None,
         }
     }
 }

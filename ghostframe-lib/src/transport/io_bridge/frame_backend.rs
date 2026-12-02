@@ -210,6 +210,8 @@ pub struct H264Request {
     /// Which backends may open, and the openh264 library to load.
     pub(crate) backend: H264BackendChoice,
     pub(crate) openh264_lib: Option<std::sync::Arc<std::path::Path>>,
+    /// The VA-API render node libva-direct opens (`GHOSTFRAME_VAAPI_DEVICE`).
+    pub(crate) vaapi_device: Option<std::sync::Arc<str>>,
 }
 
 /// An access unit a plan-executing backend made, and the name of the backend
@@ -337,6 +339,16 @@ pub trait FrameBackend: Send {
     fn forward_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<i16>, String>;
 }
 
+/// The stream a planned request opens: its picture size, rate and frame rate,
+/// and the VA-API device the daemon's config named.
+fn stream_config_for(req: &H264Request, dims: (u32, u32)) -> StreamConfig {
+    StreamConfig {
+        rate: req.rate,
+        device: req.vaapi_device.clone(),
+        ..StreamConfig::new(dims.0, dims.1, req.fps, req.rate.bps)
+    }
+}
+
 /// The first rung of the ladder: libva-direct, when the machine has it.
 fn open_direct(cfg: &StreamConfig) -> Result<Box<dyn H264Backend>, BackendError> {
     let mut b = VaapiDirect::new();
@@ -355,7 +367,9 @@ fn open_openh264(
 
 /// Why libva-direct cannot serve this process, once a probe found out: the
 /// next stream does not probe again (each IDR would otherwise open and fail
-/// the same way). Per process, like the machine it describes.
+/// the same way). Per process, like the machine it describes, whatever device
+/// a request names: a daemon has one config, and a restart picks up a new
+/// device.
 pub(crate) static DIRECT_PROBE_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Open the backend a session runs on: libva-direct, then openh264 for
@@ -579,10 +593,7 @@ impl FrameBackend for GpuBackend {
                 return H264Reply::Failed;
             }
             self.direct = None;
-            let cfg = StreamConfig {
-                rate: req.rate,
-                ..StreamConfig::new(dims.0, dims.1, req.fps, req.rate.bps)
-            };
+            let cfg = stream_config_for(req, dims);
             let lib = req.openh264_lib.as_deref();
             match open_backend(
                 req.backend,
@@ -1191,6 +1202,7 @@ mod backend_choice_tests {
             feedback: vec![marked, recover],
             backend: H264BackendChoice::Auto,
             openh264_lib: None,
+            vaapi_device: None,
         };
         let data = vec![0u8; 128 * 128 * 3 / 2];
         let view = Nv12View {
@@ -1216,5 +1228,44 @@ mod backend_choice_tests {
                 "encode 7".to_string(),
             ]
         );
+    }
+
+    /// The VA-API device is a property of the request, not of the process: two
+    /// requests with different devices open different streams in one process
+    /// (it was a `OnceLock` read from the environment).
+    #[test]
+    fn a_request_carries_its_vaapi_device_into_the_stream_config() {
+        let plan = FramePlan {
+            epoch: 0,
+            frame_seq: 1,
+            kind: PicKind::Idr,
+            idr_cause: None::<IdrCause>,
+            nal_ref_idc: 3,
+            frame_num: 0,
+            poc: 0,
+            target: None,
+            intent: Intent::Executed,
+            mark: None,
+            mark_target: false,
+            mmco: Vec::new(),
+            rplm: Vec::new(),
+        };
+        let req = |device: Option<&str>| H264Request {
+            plan: plan.clone(),
+            refs: Vec::new(),
+            fps: 30,
+            rate: RateTarget::steady(1_000_000, 30),
+            feedback: Vec::new(),
+            backend: H264BackendChoice::Auto,
+            openh264_lib: None,
+            vaapi_device: device.map(std::sync::Arc::from),
+        };
+        let a = stream_config_for(&req(Some("/dev/dri/renderD129")), (128, 128));
+        let b = stream_config_for(&req(Some("/dev/dri/renderD130")), (128, 128));
+        let none = stream_config_for(&req(None), (128, 128));
+        assert_eq!(a.device.as_deref(), Some("/dev/dri/renderD129"));
+        assert_eq!(b.device.as_deref(), Some("/dev/dri/renderD130"));
+        assert_ne!(a, b);
+        assert_eq!(none.device, None);
     }
 }
