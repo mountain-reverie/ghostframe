@@ -159,7 +159,8 @@ sudo apt-get install -y \
   libx11-dev libxext-dev libxdamage-dev libdrm-dev
 
 # Then mirror the fast tier (or one job of it: just ci-clippy, just ci-unit,
-# just ci-release)
+# just ci-release). `ci-unit` runs the binary tests under xvfb-run, so it
+# needs Xvfb installed (Debian/Ubuntu: `xvfb`).
 just ci-local
 
 # Or mirror the e2e tier (requires Docker)

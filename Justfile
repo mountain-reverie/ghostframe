@@ -365,7 +365,7 @@ ci-unit skip="":
 # CI's `build-release` job.
 ci-release:
     cargo build --workspace --release --exclude ghostframe-e2e
-    if grep -aq 'software Vulkan permitted (test build)' target/release/ghostframe-server; then echo "release ghostframe-server contains the software-Vulkan test-build literal: a test-only feature leaked into a release build" >&2; exit 1; fi
+    if grep -aq 'software Vulkan permitted (test build)' target/release/ghostframe-server; then echo "::error::release ghostframe-server contains the software-Vulkan test-build literal: a test-only feature leaked into a release build" >&2; exit 1; fi
     ci/check-release-binary.sh
 
 # Run the fast CI tier (everything in .github/workflows/ci.yml) locally,
