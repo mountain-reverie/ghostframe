@@ -708,13 +708,18 @@ impl ComputeStage {
     /// Destroy pipeline, layout, descriptor-set layout, then shader module.
     ///
     /// # Safety
-    /// `d` must be the device that created these objects and none may still
-    /// be in use by the GPU.
+    /// `d` must be the device that created these objects, none may still
+    /// be in use by the GPU, and this must be called at most once for them.
     pub(super) unsafe fn destroy(&self, d: &ash::Device) {
-        d.destroy_pipeline(self.pipeline, None);
-        d.destroy_pipeline_layout(self.layout, None);
-        d.destroy_descriptor_set_layout(self.dsl, None);
-        d.destroy_shader_module(self.module, None);
+        // SAFETY: the caller's contract (`# Safety`): `d` created these objects and the GPU is
+        // done with them. The caller must also call it at most once per object (`&self` does
+        // not prevent a second call); the handles go in the order the doc lists.
+        unsafe {
+            d.destroy_pipeline(self.pipeline, None);
+            d.destroy_pipeline_layout(self.layout, None);
+            d.destroy_descriptor_set_layout(self.dsl, None);
+            d.destroy_shader_module(self.module, None);
+        }
     }
 }
 
@@ -735,13 +740,20 @@ impl<T> HostBuffer<T> {
     ///
     /// # Safety
     /// `d` must be the device that created these objects, the memory must be
-    /// mapped iff `ptr` is non-null, and the GPU must be done with the buffer.
+    /// mapped iff `ptr` is non-null, the GPU must be done with the buffer, and
+    /// this must be called at most once for them.
     pub(super) unsafe fn destroy(&self, d: &ash::Device) {
-        if !self.ptr.is_null() {
-            d.unmap_memory(self.memory);
+        // SAFETY: the caller's contract (`# Safety`): `d` created these objects, the memory is
+        // mapped exactly when `ptr` is non-null (so the unmap is legal and the free is not of
+        // mapped memory), and the GPU is done with the buffer. The caller must also call it at
+        // most once per object (`&self` does not prevent a second call).
+        unsafe {
+            if !self.ptr.is_null() {
+                d.unmap_memory(self.memory);
+            }
+            d.destroy_buffer(self.buffer, None);
+            d.free_memory(self.memory, None);
         }
-        d.destroy_buffer(self.buffer, None);
-        d.free_memory(self.memory, None);
     }
 }
 
@@ -890,6 +902,9 @@ impl GpuFrameProcessor {
         // processors between threads and tasks).
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
+        // SAFETY: `new_inner` is `unsafe` for its Vulkan calls only; it takes no
+        // handle or pointer from here, just the tile count, and creates and owns
+        // everything it uses (a failure releases it all and returns `Err`).
         unsafe { Self::new_inner(max_tiles) }
     }
 
@@ -931,7 +946,7 @@ impl GpuFrameProcessor {
                     b.uv_offset as usize + b.uv_stride as usize * (b.height as usize).div_ceil(2);
                 (b.ptr as *const u8, span.min(b.size))
             });
-        // SAFETY (every `mapped` below; each pointer is one of the persistent
+        // SAFETY: for every `mapped` below (each pointer is one of the persistent
         // mappings `setup.rs` made, or the NV12 buffer's, which `ensure_nv12_buffer`
         // allocates and the generation check above proves is the one this
         // frame used):
@@ -1019,6 +1034,10 @@ impl GpuFrameProcessor {
         height: u32,
         stride: u32,
     ) -> Result<FrameAnalysis, GpuError> {
+        // SAFETY: `process_frame_inner_from_pixels` is `unsafe` for its Vulkan
+        // calls; its inputs are this `&mut self`, which owns every handle and
+        // excludes concurrent use, and `pixels`, a slice it validates against
+        // `stride * height` before copying from it.
         unsafe { self.process_frame_inner_from_pixels(pixels, width, height, stride) }
     }
 
@@ -1036,6 +1055,9 @@ impl GpuFrameProcessor {
         stride: u32,
         damage: &FrameDamage,
     ) -> Result<FrameAnalysis, GpuError> {
+        // SAFETY: as `process_frame_from_pixels`: `&mut self` owns every handle,
+        // and `pixels` is validated against `stride * height` before it is copied;
+        // `damage` is plain data that only chooses which rows to copy.
         unsafe {
             self.process_frame_inner_from_pixels_damaged(pixels, width, height, stride, damage)
         }
@@ -1050,6 +1072,10 @@ impl GpuFrameProcessor {
         width: u32,
         height: u32,
     ) -> Result<FrameAnalysis, GpuError> {
+        // SAFETY: `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls;
+        // its only input besides `&mut self`, which owns every handle and excludes
+        // concurrent use, is the picture size, which it checks against the upload
+        // image before it records anything.
         unsafe { self.process_frame_inner_unchanged(width, height) }
     }
 
@@ -1125,6 +1151,10 @@ impl GpuFrameProcessor {
     ///   with `force_frames = 1` to trigger a one-shot lossless full-repaint
     ///   that overwrites the H.264 lossy render.
     pub fn invalidate_baseline(&mut self, force_frames: u32) {
+        // SAFETY: `&mut self` owns the device and `prev_image`. After a successful
+        // `device_wait_idle` below no GPU work references the image (on an error, normally device
+        // loss, where destroying the objects is allowed, the teardown proceeds anyway), and
+        // `destroy_prev_frame` takes the image by value, so it is destroyed once.
         unsafe {
             // device_wait_idle ensures no in-flight GPU work still references
             // the prev_image we're about to destroy. The Drop impl uses the
@@ -1149,6 +1179,11 @@ impl Drop for GpuFrameProcessor {
     fn drop(&mut self) {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
+        // SAFETY: `&mut self` is the last use of the processor. After a successful
+        // `device_wait_idle` no GPU work is in flight (on an error, normally device loss, where
+        // destroying the objects is allowed, the teardown proceeds anyway); every handle below is
+        // owned by `self`, made from `self.device`, and destroyed exactly once, before the device
+        // that made it; the mapped pointers are unmapped with their memory.
         unsafe {
             self.device.device_wait_idle().ok();
 

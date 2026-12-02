@@ -391,131 +391,141 @@ impl GpuFrameProcessor {
     /// Stage 1: the loader, the instance, the chosen device, its queue and
     /// the command pool.
     unsafe fn create_context(g: &mut SetupGuard) -> Result<VkContext, GpuError> {
-        // --- Entry ---
-        let entry = ash::Entry::load()?;
+        // SAFETY: this stage takes no handle from the caller; it loads the Vulkan loader
+        // (`Entry::load`, kept in the returned context for the processor's life, so the library
+        // outlives every call made through it) and then creates instance, device, queue and
+        // command pool in that order, each from a `CreateInfo` built here whose borrowed arrays
+        // live to the end of the call, and each from a live parent. Every object is registered
+        // in `g` the moment it exists, so a `?` releases them all, newest first.
+        unsafe {
+            // --- Entry ---
+            let entry = ash::Entry::load()?;
 
-        // --- Instance ---
-        let app_info = vk::ApplicationInfo::default()
-            .application_name(c"ghostframe")
-            .application_version(vk::make_api_version(0, 0, 1, 0))
-            .engine_name(c"ghostframe")
-            .api_version(vk::make_api_version(0, 1, 1, 0));
+            // --- Instance ---
+            let app_info = vk::ApplicationInfo::default()
+                .application_name(c"ghostframe")
+                .application_version(vk::make_api_version(0, 0, 1, 0))
+                .engine_name(c"ghostframe")
+                .api_version(vk::make_api_version(0, 1, 1, 0));
 
-        let instance_ci = vk::InstanceCreateInfo::default().application_info(&app_info);
-        g.entry(entry.clone());
-        let instance = entry.create_instance(&instance_ci, None)?;
-        g.instance(&instance);
-        pipeline_builder::fail_point("setup.context.instance")?;
+            let instance_ci = vk::InstanceCreateInfo::default().application_info(&app_info);
+            g.entry(entry.clone());
+            let instance = entry.create_instance(&instance_ci, None)?;
+            g.instance(&instance);
+            pipeline_builder::fail_point("setup.context.instance")?;
 
-        // --- Physical device ---
-        let phys_devices = instance.enumerate_physical_devices()?;
-        if phys_devices.is_empty() {
-            return Err(GpuError::NoDevice(
-                "no Vulkan physical devices found".into(),
-            ));
-        }
+            // --- Physical device ---
+            let phys_devices = instance.enumerate_physical_devices()?;
+            if phys_devices.is_empty() {
+                return Err(GpuError::NoDevice(
+                    "no Vulkan physical devices found".into(),
+                ));
+            }
 
-        let required_device_exts: [&CStr; 2] = [
-            ash::khr::external_memory_fd::NAME,
-            ash::ext::external_memory_dma_buf::NAME,
-        ];
+            let required_device_exts: [&CStr; 2] = [
+                ash::khr::external_memory_fd::NAME,
+                ash::ext::external_memory_dma_buf::NAME,
+            ];
 
-        // Describe each device, then choose with `choose_device`, which holds
-        // the policy: DMA-BUF import is required, and a software rasteriser
-        // (llvmpipe, SwiftShader: `PhysicalDeviceType::CPU`) is not a GPU.
-        let mut candidates = Vec::with_capacity(phys_devices.len());
-        for &pdev in &phys_devices {
-            let supported = instance.enumerate_device_extension_properties(pdev)?;
-            let has_all = required_device_exts.iter().all(|req| {
-                supported
-                    .iter()
-                    .any(|ext| CStr::from_ptr(ext.extension_name.as_ptr()) == *req)
-            });
-            let props = instance.get_physical_device_properties(pdev);
-            candidates.push(DeviceCandidate {
-                name: CStr::from_ptr(props.device_name.as_ptr())
-                    .to_string_lossy()
-                    .into_owned(),
-                device_type: props.device_type,
-                // `DISPATCH_BASE` pipelines and `vkCmdDispatchBase` are Vulkan
-                // 1.1 core, so an older device is as unusable as one without
-                // the import extensions.
-                has_dmabuf_import: has_all && props.api_version >= vk::make_api_version(0, 1, 1, 0),
-            });
-        }
-        let chosen_idx = choose_device(&candidates)?;
-        let physical_device = phys_devices[chosen_idx];
-        // `tile_sad` loads and stores the B8G8R8A8 reference image (it commits
-        // dirty tiles into it), so storage-image support is required, not
-        // just sampled reads. Not mandatory for this format; fail clearly.
-        let bgra_props = instance
-            .get_physical_device_format_properties(physical_device, vk::Format::B8G8R8A8_UNORM);
-        if !bgra_props
-            .optimal_tiling_features
-            .contains(vk::FormatFeatureFlags::STORAGE_IMAGE)
-        {
-            return Err(GpuError::NoDevice(
-                "Vulkan device lacks STORAGE_IMAGE support for B8G8R8A8_UNORM \
+            // Describe each device, then choose with `choose_device`, which holds
+            // the policy: DMA-BUF import is required, and a software rasteriser
+            // (llvmpipe, SwiftShader: `PhysicalDeviceType::CPU`) is not a GPU.
+            let mut candidates = Vec::with_capacity(phys_devices.len());
+            for &pdev in &phys_devices {
+                let supported = instance.enumerate_device_extension_properties(pdev)?;
+                let has_all = required_device_exts.iter().all(|req| {
+                    supported
+                        .iter()
+                        .any(|ext| CStr::from_ptr(ext.extension_name.as_ptr()) == *req)
+                });
+                let props = instance.get_physical_device_properties(pdev);
+                candidates.push(DeviceCandidate {
+                    name: CStr::from_ptr(props.device_name.as_ptr())
+                        .to_string_lossy()
+                        .into_owned(),
+                    device_type: props.device_type,
+                    // `DISPATCH_BASE` pipelines and `vkCmdDispatchBase` are Vulkan
+                    // 1.1 core, so an older device is as unusable as one without
+                    // the import extensions.
+                    has_dmabuf_import: has_all
+                        && props.api_version >= vk::make_api_version(0, 1, 1, 0),
+                });
+            }
+            let chosen_idx = choose_device(&candidates)?;
+            let physical_device = phys_devices[chosen_idx];
+            // `tile_sad` loads and stores the B8G8R8A8 reference image (it commits
+            // dirty tiles into it), so storage-image support is required, not
+            // just sampled reads. Not mandatory for this format; fail clearly.
+            let bgra_props = instance
+                .get_physical_device_format_properties(physical_device, vk::Format::B8G8R8A8_UNORM);
+            if !bgra_props
+                .optimal_tiling_features
+                .contains(vk::FormatFeatureFlags::STORAGE_IMAGE)
+            {
+                return Err(GpuError::NoDevice(
+                    "Vulkan device lacks STORAGE_IMAGE support for B8G8R8A8_UNORM \
                         (needed by the tile_sad reference commit)"
-                    .into(),
-            ));
+                        .into(),
+                ));
+            }
+            tracing::info!(
+                device = %candidates[chosen_idx].name,
+                device_type = ?candidates[chosen_idx].device_type,
+                "selected Vulkan device"
+            );
+
+            // --- Queue family: prefer COMPUTE-only, fall back to GRAPHICS|COMPUTE ---
+            let queue_families =
+                instance.get_physical_device_queue_family_properties(physical_device);
+
+            let queue_family_index = queue_families
+                .iter()
+                .position(|qf| {
+                    qf.queue_flags.contains(vk::QueueFlags::COMPUTE)
+                        && !qf.queue_flags.contains(vk::QueueFlags::GRAPHICS)
+                })
+                .or_else(|| {
+                    queue_families
+                        .iter()
+                        .position(|qf| qf.queue_flags.contains(vk::QueueFlags::COMPUTE))
+                })
+                .ok_or_else(|| GpuError::NoDevice("no compute-capable queue family".into()))?
+                as u32;
+
+            // --- Logical device ---
+            let queue_priorities = [1.0_f32];
+            let queue_ci = [vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(queue_family_index)
+                .queue_priorities(&queue_priorities)];
+
+            let ext_names_raw: Vec<*const i8> =
+                required_device_exts.iter().map(|e| e.as_ptr()).collect();
+
+            let device_ci = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queue_ci)
+                .enabled_extension_names(&ext_names_raw);
+
+            let device = instance.create_device(physical_device, &device_ci, None)?;
+            g.device(&device);
+            let queue = device.get_device_queue(queue_family_index, 0);
+
+            // --- Command pool ---
+            let pool_ci = vk::CommandPoolCreateInfo::default()
+                .queue_family_index(queue_family_index)
+                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+            let command_pool = device.create_command_pool(&pool_ci, None)?;
+            g.command_pool(command_pool);
+
+            Ok(VkContext {
+                entry,
+                instance,
+                physical_device,
+                queue_family_index,
+                device,
+                queue,
+                command_pool,
+            })
         }
-        tracing::info!(
-            device = %candidates[chosen_idx].name,
-            device_type = ?candidates[chosen_idx].device_type,
-            "selected Vulkan device"
-        );
-
-        // --- Queue family: prefer COMPUTE-only, fall back to GRAPHICS|COMPUTE ---
-        let queue_families = instance.get_physical_device_queue_family_properties(physical_device);
-
-        let queue_family_index = queue_families
-            .iter()
-            .position(|qf| {
-                qf.queue_flags.contains(vk::QueueFlags::COMPUTE)
-                    && !qf.queue_flags.contains(vk::QueueFlags::GRAPHICS)
-            })
-            .or_else(|| {
-                queue_families
-                    .iter()
-                    .position(|qf| qf.queue_flags.contains(vk::QueueFlags::COMPUTE))
-            })
-            .ok_or_else(|| GpuError::NoDevice("no compute-capable queue family".into()))?
-            as u32;
-
-        // --- Logical device ---
-        let queue_priorities = [1.0_f32];
-        let queue_ci = [vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(queue_family_index)
-            .queue_priorities(&queue_priorities)];
-
-        let ext_names_raw: Vec<*const i8> =
-            required_device_exts.iter().map(|e| e.as_ptr()).collect();
-
-        let device_ci = vk::DeviceCreateInfo::default()
-            .queue_create_infos(&queue_ci)
-            .enabled_extension_names(&ext_names_raw);
-
-        let device = instance.create_device(physical_device, &device_ci, None)?;
-        g.device(&device);
-        let queue = device.get_device_queue(queue_family_index, 0);
-
-        // --- Command pool ---
-        let pool_ci = vk::CommandPoolCreateInfo::default()
-            .queue_family_index(queue_family_index)
-            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-        let command_pool = device.create_command_pool(&pool_ci, None)?;
-        g.command_pool(command_pool);
-
-        Ok(VkContext {
-            entry,
-            instance,
-            physical_device,
-            queue_family_index,
-            device,
-            queue,
-            command_pool,
-        })
     }
 
     /// Stage 2: every shader module and compute pipeline.
@@ -523,419 +533,434 @@ impl GpuFrameProcessor {
         device: ash::Device,
         g: &mut SetupGuard,
     ) -> Result<Pipelines, GpuError> {
-        // --- SAD Shader module ---
-        let sad_spv = include_bytes!("../shaders/tile_sad.spv");
-        let sad_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(sad_spv.as_slice()))?;
-        let shader_module_ci = vk::ShaderModuleCreateInfo::default().code(&sad_spv_words);
-        let shader_module = device.create_shader_module(&shader_module_ci, None)?;
-        g.module(shader_module);
+        // SAFETY: `device` is the live device `create_context` returned and `g` tracks it. Each
+        // shader module is created from SPIR-V words `read_spv` has aligned and length-checked,
+        // each pipeline by `build_compute_pipeline`, whose contract (a valid device and a
+        // shader module created from it) holds because the module was made two lines above on
+        // this same `device`. Every object is registered in `g` as soon as it exists, so a `?`
+        // releases them all.
+        unsafe {
+            // --- SAD Shader module ---
+            let sad_spv = include_bytes!("../shaders/tile_sad.spv");
+            let sad_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(sad_spv.as_slice()))?;
+            let shader_module_ci = vk::ShaderModuleCreateInfo::default().code(&sad_spv_words);
+            let shader_module = device.create_shader_module(&shader_module_ci, None)?;
+            g.module(shader_module);
 
-        // --- NV12 Shader module ---
-        let nv12_spv = include_bytes!("../shaders/bgra_to_nv12.spv");
-        let nv12_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(nv12_spv.as_slice()))?;
-        let nv12_shader_ci = vk::ShaderModuleCreateInfo::default().code(&nv12_spv_words);
-        let nv12_shader_module = device.create_shader_module(&nv12_shader_ci, None)?;
-        g.module(nv12_shader_module);
+            // --- NV12 Shader module ---
+            let nv12_spv = include_bytes!("../shaders/bgra_to_nv12.spv");
+            let nv12_spv_words =
+                ash::util::read_spv(&mut std::io::Cursor::new(nv12_spv.as_slice()))?;
+            let nv12_shader_ci = vk::ShaderModuleCreateInfo::default().code(&nv12_spv_words);
+            let nv12_shader_module = device.create_shader_module(&nv12_shader_ci, None)?;
+            g.module(nv12_shader_module);
 
-        // --- Analysis Shader module ---
-        let analysis_spv = include_bytes!("../shaders/tile_analysis.spv");
-        let analysis_spv_words =
-            ash::util::read_spv(&mut std::io::Cursor::new(analysis_spv.as_slice()))?;
-        let analysis_shader_ci = vk::ShaderModuleCreateInfo::default().code(&analysis_spv_words);
-        let analysis_shader_module = device.create_shader_module(&analysis_shader_ci, None)?;
-        g.module(analysis_shader_module);
+            // --- Analysis Shader module ---
+            let analysis_spv = include_bytes!("../shaders/tile_analysis.spv");
+            let analysis_spv_words =
+                ash::util::read_spv(&mut std::io::Cursor::new(analysis_spv.as_slice()))?;
+            let analysis_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&analysis_spv_words);
+            let analysis_shader_module = device.create_shader_module(&analysis_shader_ci, None)?;
+            g.module(analysis_shader_module);
 
-        // --- SAD compute pipeline ---
-        // Bindings:
-        //   0: STORAGE_IMAGE (current frame)
-        //   1: STORAGE_IMAGE (prev frame)
-        //   2: STORAGE_BUFFER (SAD output)
-        // Push constants: 4 × u32 = 16 bytes (frame_width, frame_height, cols, threshold).
-        let (descriptor_set_layout, pipeline_layout, pipeline) =
-            pipeline_builder::build_compute_pipeline(&device, &SAD_BINDINGS, 16, shader_module)?;
-        g.pipeline(descriptor_set_layout, pipeline_layout, pipeline);
+            // --- SAD compute pipeline ---
+            // Bindings:
+            //   0: STORAGE_IMAGE (current frame)
+            //   1: STORAGE_IMAGE (prev frame)
+            //   2: STORAGE_BUFFER (SAD output)
+            // Push constants: 4 × u32 = 16 bytes (frame_width, frame_height, cols, threshold).
+            let (descriptor_set_layout, pipeline_layout, pipeline) =
+                pipeline_builder::build_compute_pipeline(
+                    &device,
+                    &SAD_BINDINGS,
+                    16,
+                    shader_module,
+                )?;
+            g.pipeline(descriptor_set_layout, pipeline_layout, pipeline);
 
-        // --- NV12 compute pipeline ---
-        // Bindings:
-        //   0: STORAGE_IMAGE (BGRA input)
-        //   1: STORAGE_BUFFER (NV12 output)
-        // Push constants: 5 × u32 = 20 bytes (width, height, y_stride, uv_offset, uv_stride).
-        let (nv12_descriptor_set_layout, nv12_pipeline_layout, nv12_pipeline) =
-            pipeline_builder::build_compute_pipeline(
+            // --- NV12 compute pipeline ---
+            // Bindings:
+            //   0: STORAGE_IMAGE (BGRA input)
+            //   1: STORAGE_BUFFER (NV12 output)
+            // Push constants: 5 × u32 = 20 bytes (width, height, y_stride, uv_offset, uv_stride).
+            let (nv12_descriptor_set_layout, nv12_pipeline_layout, nv12_pipeline) =
+                pipeline_builder::build_compute_pipeline(
+                    &device,
+                    &NV12_BINDINGS,
+                    20,
+                    nv12_shader_module,
+                )?;
+            g.pipeline(
+                nv12_descriptor_set_layout,
+                nv12_pipeline_layout,
+                nv12_pipeline,
+            );
+
+            // --- Analysis compute pipeline ---
+            // Bindings:
+            //   0: STORAGE_IMAGE (current frame, read-only in shader)
+            //   1: STORAGE_BUFFER (analysis output)
+            // Push constants: 3 × u32 = 12 bytes (frame_width, frame_height, cols) — same
+            // shape as SAD's, but a distinct pipeline-layout object is required because
+            // descriptor sets differ.
+            let (analysis_descriptor_set_layout, analysis_pipeline_layout, analysis_pipeline) =
+                pipeline_builder::build_compute_pipeline(
+                    &device,
+                    &ANALYSIS_BINDINGS,
+                    12,
+                    analysis_shader_module,
+                )?;
+            g.pipeline(
+                analysis_descriptor_set_layout,
+                analysis_pipeline_layout,
+                analysis_pipeline,
+            );
+            pipeline_builder::fail_point("setup.pipelines.mid")?;
+
+            // --- PalRLE compact shader module ---
+            let palrle_compact_spv = include_bytes!("../shaders/palrle_compact.spv");
+            let palrle_compact_spv_words =
+                ash::util::read_spv(&mut std::io::Cursor::new(palrle_compact_spv.as_slice()))?;
+            let palrle_compact_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&palrle_compact_spv_words);
+            let palrle_compact_shader_module =
+                device.create_shader_module(&palrle_compact_shader_ci, None)?;
+            g.module(palrle_compact_shader_module);
+
+            // --- PalRLE compact compute pipeline ---
+            // Bindings:
+            //   0: STORAGE_BUFFER (SAD output, read-only)
+            //   1: STORAGE_BUFFER (tile analysis, read-only)
+            //   2: STORAGE_BUFFER (compact list output)
+            //   3: STORAGE_BUFFER (compact count output)
+            // Push constants: 3 × u32 = 12 bytes (cols, rows, dirty_threshold).
+            let (
+                palrle_compact_descriptor_set_layout,
+                palrle_compact_pipeline_layout,
+                palrle_compact_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
                 &device,
-                &NV12_BINDINGS,
-                20,
-                nv12_shader_module,
-            )?;
-        g.pipeline(
-            nv12_descriptor_set_layout,
-            nv12_pipeline_layout,
-            nv12_pipeline,
-        );
-
-        // --- Analysis compute pipeline ---
-        // Bindings:
-        //   0: STORAGE_IMAGE (current frame, read-only in shader)
-        //   1: STORAGE_BUFFER (analysis output)
-        // Push constants: 3 × u32 = 12 bytes (frame_width, frame_height, cols) — same
-        // shape as SAD's, but a distinct pipeline-layout object is required because
-        // descriptor sets differ.
-        let (analysis_descriptor_set_layout, analysis_pipeline_layout, analysis_pipeline) =
-            pipeline_builder::build_compute_pipeline(
-                &device,
-                &ANALYSIS_BINDINGS,
+                &PALRLE_COMPACT_BINDINGS,
                 12,
-                analysis_shader_module,
+                palrle_compact_shader_module,
             )?;
-        g.pipeline(
-            analysis_descriptor_set_layout,
-            analysis_pipeline_layout,
-            analysis_pipeline,
-        );
-        pipeline_builder::fail_point("setup.pipelines.mid")?;
+            g.pipeline(
+                palrle_compact_descriptor_set_layout,
+                palrle_compact_pipeline_layout,
+                palrle_compact_pipeline,
+            );
 
-        // --- PalRLE compact shader module ---
-        let palrle_compact_spv = include_bytes!("../shaders/palrle_compact.spv");
-        let palrle_compact_spv_words =
-            ash::util::read_spv(&mut std::io::Cursor::new(palrle_compact_spv.as_slice()))?;
-        let palrle_compact_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&palrle_compact_spv_words);
-        let palrle_compact_shader_module =
-            device.create_shader_module(&palrle_compact_shader_ci, None)?;
-        g.module(palrle_compact_shader_module);
+            // --- Cdf53 compact shader module (Stage 4a) ---
+            let cdf53_compact_spv = include_bytes!("../shaders/cdf53_compact.spv");
+            let cdf53_compact_spv_words =
+                ash::util::read_spv(&mut std::io::Cursor::new(cdf53_compact_spv.as_slice()))?;
+            let cdf53_compact_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&cdf53_compact_spv_words);
+            let cdf53_compact_shader_module =
+                device.create_shader_module(&cdf53_compact_shader_ci, None)?;
+            g.module(cdf53_compact_shader_module);
 
-        // --- PalRLE compact compute pipeline ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (SAD output, read-only)
-        //   1: STORAGE_BUFFER (tile analysis, read-only)
-        //   2: STORAGE_BUFFER (compact list output)
-        //   3: STORAGE_BUFFER (compact count output)
-        // Push constants: 3 × u32 = 12 bytes (cols, rows, dirty_threshold).
-        let (
-            palrle_compact_descriptor_set_layout,
-            palrle_compact_pipeline_layout,
-            palrle_compact_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PALRLE_COMPACT_BINDINGS,
-            12,
-            palrle_compact_shader_module,
-        )?;
-        g.pipeline(
-            palrle_compact_descriptor_set_layout,
-            palrle_compact_pipeline_layout,
-            palrle_compact_pipeline,
-        );
+            // --- Cdf53 compact compute pipeline ---
+            // Bindings:
+            //   0: STORAGE_BUFFER (SAD output, read-only)
+            //   1: STORAGE_BUFFER (tile analysis, read-only)
+            //   2: STORAGE_BUFFER (cdf53 compact list output)
+            //   3: STORAGE_BUFFER (cdf53 compact count output)
+            // Push constants: 4 × u32 = 16 bytes
+            //   (cols, rows, dirty_threshold, unique_colors_unknown_sentinel).
+            let (
+                cdf53_compact_descriptor_set_layout,
+                cdf53_compact_pipeline_layout,
+                cdf53_compact_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
+                &device,
+                &CDF53_COMPACT_BINDINGS,
+                16,
+                cdf53_compact_shader_module,
+            )?;
+            g.pipeline(
+                cdf53_compact_descriptor_set_layout,
+                cdf53_compact_pipeline_layout,
+                cdf53_compact_pipeline,
+            );
 
-        // --- Cdf53 compact shader module (Stage 4a) ---
-        let cdf53_compact_spv = include_bytes!("../shaders/cdf53_compact.spv");
-        let cdf53_compact_spv_words =
-            ash::util::read_spv(&mut std::io::Cursor::new(cdf53_compact_spv.as_slice()))?;
-        let cdf53_compact_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&cdf53_compact_spv_words);
-        let cdf53_compact_shader_module =
-            device.create_shader_module(&cdf53_compact_shader_ci, None)?;
-        g.module(cdf53_compact_shader_module);
+            // --- PalRLE indirect-args shader module ---
+            let palrle_indirect_args_spv = include_bytes!("../shaders/palrle_indirect_args.spv");
+            let palrle_indirect_args_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
+                palrle_indirect_args_spv.as_slice(),
+            ))?;
+            let palrle_indirect_args_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&palrle_indirect_args_spv_words);
+            let palrle_indirect_args_shader_module =
+                device.create_shader_module(&palrle_indirect_args_shader_ci, None)?;
+            g.module(palrle_indirect_args_shader_module);
 
-        // --- Cdf53 compact compute pipeline ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (SAD output, read-only)
-        //   1: STORAGE_BUFFER (tile analysis, read-only)
-        //   2: STORAGE_BUFFER (cdf53 compact list output)
-        //   3: STORAGE_BUFFER (cdf53 compact count output)
-        // Push constants: 4 × u32 = 16 bytes
-        //   (cols, rows, dirty_threshold, unique_colors_unknown_sentinel).
-        let (
-            cdf53_compact_descriptor_set_layout,
-            cdf53_compact_pipeline_layout,
-            cdf53_compact_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &CDF53_COMPACT_BINDINGS,
-            16,
-            cdf53_compact_shader_module,
-        )?;
-        g.pipeline(
-            cdf53_compact_descriptor_set_layout,
-            cdf53_compact_pipeline_layout,
-            cdf53_compact_pipeline,
-        );
+            // --- PalRLE indirect-args compute pipeline (no push constants) ---
+            // Bindings:
+            //   0: STORAGE_BUFFER (compact count, read-only)
+            //   1: STORAGE_BUFFER (indirect args output)
+            let (
+                palrle_indirect_args_descriptor_set_layout,
+                palrle_indirect_args_pipeline_layout,
+                palrle_indirect_args_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
+                &device,
+                &PALRLE_INDIRECT_ARGS_BINDINGS,
+                0,
+                palrle_indirect_args_shader_module,
+            )?;
+            g.pipeline(
+                palrle_indirect_args_descriptor_set_layout,
+                palrle_indirect_args_pipeline_layout,
+                palrle_indirect_args_pipeline,
+            );
 
-        // --- PalRLE indirect-args shader module ---
-        let palrle_indirect_args_spv = include_bytes!("../shaders/palrle_indirect_args.spv");
-        let palrle_indirect_args_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
-            palrle_indirect_args_spv.as_slice(),
-        ))?;
-        let palrle_indirect_args_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&palrle_indirect_args_spv_words);
-        let palrle_indirect_args_shader_module =
-            device.create_shader_module(&palrle_indirect_args_shader_ci, None)?;
-        g.module(palrle_indirect_args_shader_module);
+            // --- pal_rle_index shader module (Stage 3) ---
+            let pal_rle_index_spv = include_bytes!("../shaders/pal_rle_index.spv");
+            let pal_rle_index_spv_words =
+                ash::util::read_spv(&mut std::io::Cursor::new(pal_rle_index_spv.as_slice()))?;
+            let pal_rle_index_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&pal_rle_index_spv_words);
+            let pal_rle_index_shader_module =
+                device.create_shader_module(&pal_rle_index_shader_ci, None)?;
+            g.module(pal_rle_index_shader_module);
 
-        // --- PalRLE indirect-args compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (compact count, read-only)
-        //   1: STORAGE_BUFFER (indirect args output)
-        let (
-            palrle_indirect_args_descriptor_set_layout,
-            palrle_indirect_args_pipeline_layout,
-            palrle_indirect_args_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PALRLE_INDIRECT_ARGS_BINDINGS,
-            0,
-            palrle_indirect_args_shader_module,
-        )?;
-        g.pipeline(
-            palrle_indirect_args_descriptor_set_layout,
-            palrle_indirect_args_pipeline_layout,
-            palrle_indirect_args_pipeline,
-        );
+            // --- pal_rle_index compute pipeline ---
+            // Bindings:
+            //   0: STORAGE_IMAGE (current_frame, read-only)
+            //   1: STORAGE_BUFFER (compact_list, read-only)
+            //   2: STORAGE_BUFFER (frame_palette_set, read-only)
+            //   3: STORAGE_BUFFER (per_tile_frame_palette_id, read-only)
+            //   4: STORAGE_BUFFER (folded_into, read-only)
+            //   5: STORAGE_BUFFER (index_buffer output)
+            // Push constants: 1 × u32 = 4 bytes (cols).
+            let (
+                pal_rle_index_descriptor_set_layout,
+                pal_rle_index_pipeline_layout,
+                pal_rle_index_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
+                &device,
+                &PAL_RLE_INDEX_BINDINGS,
+                4,
+                pal_rle_index_shader_module,
+            )?;
+            g.pipeline(
+                pal_rle_index_descriptor_set_layout,
+                pal_rle_index_pipeline_layout,
+                pal_rle_index_pipeline,
+            );
 
-        // --- pal_rle_index shader module (Stage 3) ---
-        let pal_rle_index_spv = include_bytes!("../shaders/pal_rle_index.spv");
-        let pal_rle_index_spv_words =
-            ash::util::read_spv(&mut std::io::Cursor::new(pal_rle_index_spv.as_slice()))?;
-        let pal_rle_index_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&pal_rle_index_spv_words);
-        let pal_rle_index_shader_module =
-            device.create_shader_module(&pal_rle_index_shader_ci, None)?;
-        g.module(pal_rle_index_shader_module);
+            // --- Cdf53 forward (Stage 4c): all three levels, one dispatch ---
+            // `cdf53_encode.comp` built with CDF53_FORWARD_ONLY=1 (`just shaders-cdf53`).
+            let cdf53_forward_spv = include_bytes!("../shaders/cdf53_forward.spv");
+            let cdf53_forward_spv_words =
+                ash::util::read_spv(&mut std::io::Cursor::new(cdf53_forward_spv.as_slice()))?;
+            let cdf53_forward_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&cdf53_forward_spv_words);
+            let cdf53_forward_shader_module =
+                device.create_shader_module(&cdf53_forward_shader_ci, None)?;
+            g.module(cdf53_forward_shader_module);
 
-        // --- pal_rle_index compute pipeline ---
-        // Bindings:
-        //   0: STORAGE_IMAGE (current_frame, read-only)
-        //   1: STORAGE_BUFFER (compact_list, read-only)
-        //   2: STORAGE_BUFFER (frame_palette_set, read-only)
-        //   3: STORAGE_BUFFER (per_tile_frame_palette_id, read-only)
-        //   4: STORAGE_BUFFER (folded_into, read-only)
-        //   5: STORAGE_BUFFER (index_buffer output)
-        // Push constants: 1 × u32 = 4 bytes (cols).
-        let (
-            pal_rle_index_descriptor_set_layout,
-            pal_rle_index_pipeline_layout,
-            pal_rle_index_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PAL_RLE_INDEX_BINDINGS,
-            4,
-            pal_rle_index_shader_module,
-        )?;
-        g.pipeline(
-            pal_rle_index_descriptor_set_layout,
-            pal_rle_index_pipeline_layout,
-            pal_rle_index_pipeline,
-        );
+            // Bindings:
+            //   0: STORAGE_IMAGE  (current_frame, read-only)
+            //   1: STORAGE_BUFFER (tile list, read-only)
+            //   2: STORAGE_BUFFER (coefficients, write-only)
+            // Push constants: 2 x u32 = 8 bytes (cols, rows).
+            let (
+                cdf53_forward_descriptor_set_layout,
+                cdf53_forward_pipeline_layout,
+                cdf53_forward_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
+                &device,
+                &CDF53_FORWARD_BINDINGS,
+                8,
+                cdf53_forward_shader_module,
+            )?;
+            g.pipeline(
+                cdf53_forward_descriptor_set_layout,
+                cdf53_forward_pipeline_layout,
+                cdf53_forward_pipeline,
+            );
 
-        // --- Cdf53 forward (Stage 4c): all three levels, one dispatch ---
-        // `cdf53_encode.comp` built with CDF53_FORWARD_ONLY=1 (`just shaders-cdf53`).
-        let cdf53_forward_spv = include_bytes!("../shaders/cdf53_forward.spv");
-        let cdf53_forward_spv_words =
-            ash::util::read_spv(&mut std::io::Cursor::new(cdf53_forward_spv.as_slice()))?;
-        let cdf53_forward_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&cdf53_forward_spv_words);
-        let cdf53_forward_shader_module =
-            device.create_shader_module(&cdf53_forward_shader_ci, None)?;
-        g.module(cdf53_forward_shader_module);
+            // --- Cdf53 indirect-args shader module (Stage 4b) ---
+            let cdf53_indirect_args_spv = include_bytes!("../shaders/cdf53_indirect_args.spv");
+            let cdf53_indirect_args_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
+                cdf53_indirect_args_spv.as_slice(),
+            ))?;
+            let cdf53_indirect_args_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&cdf53_indirect_args_spv_words);
+            let cdf53_indirect_args_shader_module =
+                device.create_shader_module(&cdf53_indirect_args_shader_ci, None)?;
+            g.module(cdf53_indirect_args_shader_module);
 
-        // Bindings:
-        //   0: STORAGE_IMAGE  (current_frame, read-only)
-        //   1: STORAGE_BUFFER (tile list, read-only)
-        //   2: STORAGE_BUFFER (coefficients, write-only)
-        // Push constants: 2 x u32 = 8 bytes (cols, rows).
-        let (
-            cdf53_forward_descriptor_set_layout,
-            cdf53_forward_pipeline_layout,
-            cdf53_forward_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &CDF53_FORWARD_BINDINGS,
-            8,
-            cdf53_forward_shader_module,
-        )?;
-        g.pipeline(
-            cdf53_forward_descriptor_set_layout,
-            cdf53_forward_pipeline_layout,
-            cdf53_forward_pipeline,
-        );
+            // --- Cdf53 indirect-args compute pipeline (no push constants) ---
+            // Bindings:
+            //   0: STORAGE_BUFFER (cdf53_compact_count, read-only)
+            //   1: STORAGE_BUFFER (cdf53_dispatch_args output)
+            let (
+                cdf53_indirect_args_descriptor_set_layout,
+                cdf53_indirect_args_pipeline_layout,
+                cdf53_indirect_args_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
+                &device,
+                &CDF53_INDIRECT_ARGS_BINDINGS,
+                0,
+                cdf53_indirect_args_shader_module,
+            )?;
+            g.pipeline(
+                cdf53_indirect_args_descriptor_set_layout,
+                cdf53_indirect_args_pipeline_layout,
+                cdf53_indirect_args_pipeline,
+            );
 
-        // --- Cdf53 indirect-args shader module (Stage 4b) ---
-        let cdf53_indirect_args_spv = include_bytes!("../shaders/cdf53_indirect_args.spv");
-        let cdf53_indirect_args_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
-            cdf53_indirect_args_spv.as_slice(),
-        ))?;
-        let cdf53_indirect_args_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&cdf53_indirect_args_spv_words);
-        let cdf53_indirect_args_shader_module =
-            device.create_shader_module(&cdf53_indirect_args_shader_ci, None)?;
-        g.module(cdf53_indirect_args_shader_module);
+            // --- palette_fold shader module ---
+            let palette_fold_spv = include_bytes!("../shaders/palette_fold.spv");
+            let palette_fold_spv_words =
+                ash::util::read_spv(&mut std::io::Cursor::new(palette_fold_spv.as_slice()))?;
+            let palette_fold_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&palette_fold_spv_words);
+            let palette_fold_shader_module =
+                device.create_shader_module(&palette_fold_shader_ci, None)?;
+            g.module(palette_fold_shader_module);
 
-        // --- Cdf53 indirect-args compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (cdf53_compact_count, read-only)
-        //   1: STORAGE_BUFFER (cdf53_dispatch_args output)
-        let (
-            cdf53_indirect_args_descriptor_set_layout,
-            cdf53_indirect_args_pipeline_layout,
-            cdf53_indirect_args_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &CDF53_INDIRECT_ARGS_BINDINGS,
-            0,
-            cdf53_indirect_args_shader_module,
-        )?;
-        g.pipeline(
-            cdf53_indirect_args_descriptor_set_layout,
-            cdf53_indirect_args_pipeline_layout,
-            cdf53_indirect_args_pipeline,
-        );
+            // --- palette_fold compute pipeline (no push constants) ---
+            // Bindings:
+            //   0: STORAGE_BUFFER (tile analysis input, read-only)
+            //   1: STORAGE_BUFFER (compact list input, read-only)
+            //   2: STORAGE_BUFFER (frame_palette_set output)
+            //   3: STORAGE_BUFFER (frame_palette_count output)
+            //   4: STORAGE_BUFFER (hash_table, per-frame scratch)
+            //   5: STORAGE_BUFFER (per_tile_frame_palette_id output)
+            let (
+                palette_fold_descriptor_set_layout,
+                palette_fold_pipeline_layout,
+                palette_fold_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
+                &device,
+                &PALETTE_FOLD_BINDINGS,
+                0,
+                palette_fold_shader_module,
+            )?;
+            g.pipeline(
+                palette_fold_descriptor_set_layout,
+                palette_fold_pipeline_layout,
+                palette_fold_pipeline,
+            );
 
-        // --- palette_fold shader module ---
-        let palette_fold_spv = include_bytes!("../shaders/palette_fold.spv");
-        let palette_fold_spv_words =
-            ash::util::read_spv(&mut std::io::Cursor::new(palette_fold_spv.as_slice()))?;
-        let palette_fold_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&palette_fold_spv_words);
-        let palette_fold_shader_module =
-            device.create_shader_module(&palette_fold_shader_ci, None)?;
-        g.module(palette_fold_shader_module);
+            // --- palette_subset_fold_init shader module ---
+            let palette_subset_fold_init_spv =
+                include_bytes!("../shaders/palette_subset_fold_init.spv");
+            let palette_subset_fold_init_spv_words = ash::util::read_spv(
+                &mut std::io::Cursor::new(palette_subset_fold_init_spv.as_slice()),
+            )?;
+            let palette_subset_fold_init_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_init_spv_words);
+            let palette_subset_fold_init_shader_module =
+                device.create_shader_module(&palette_subset_fold_init_shader_ci, None)?;
+            g.module(palette_subset_fold_init_shader_module);
 
-        // --- palette_fold compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (tile analysis input, read-only)
-        //   1: STORAGE_BUFFER (compact list input, read-only)
-        //   2: STORAGE_BUFFER (frame_palette_set output)
-        //   3: STORAGE_BUFFER (frame_palette_count output)
-        //   4: STORAGE_BUFFER (hash_table, per-frame scratch)
-        //   5: STORAGE_BUFFER (per_tile_frame_palette_id output)
-        let (
-            palette_fold_descriptor_set_layout,
-            palette_fold_pipeline_layout,
-            palette_fold_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PALETTE_FOLD_BINDINGS,
-            0,
-            palette_fold_shader_module,
-        )?;
-        g.pipeline(
-            palette_fold_descriptor_set_layout,
-            palette_fold_pipeline_layout,
-            palette_fold_pipeline,
-        );
+            // --- palette_subset_fold_init compute pipeline (no push constants) ---
+            // Bindings:
+            //   0: STORAGE_BUFFER (FoldedInto)
+            let (
+                palette_subset_fold_init_descriptor_set_layout,
+                palette_subset_fold_init_pipeline_layout,
+                palette_subset_fold_init_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
+                &device,
+                &PALETTE_SUBSET_FOLD_INIT_BINDINGS,
+                0,
+                palette_subset_fold_init_shader_module,
+            )?;
+            g.pipeline(
+                palette_subset_fold_init_descriptor_set_layout,
+                palette_subset_fold_init_pipeline_layout,
+                palette_subset_fold_init_pipeline,
+            );
 
-        // --- palette_subset_fold_init shader module ---
-        let palette_subset_fold_init_spv =
-            include_bytes!("../shaders/palette_subset_fold_init.spv");
-        let palette_subset_fold_init_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
-            palette_subset_fold_init_spv.as_slice(),
-        ))?;
-        let palette_subset_fold_init_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_init_spv_words);
-        let palette_subset_fold_init_shader_module =
-            device.create_shader_module(&palette_subset_fold_init_shader_ci, None)?;
-        g.module(palette_subset_fold_init_shader_module);
+            // --- palette_subset_fold shader module ---
+            let palette_subset_fold_spv = include_bytes!("../shaders/palette_subset_fold.spv");
+            let palette_subset_fold_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
+                palette_subset_fold_spv.as_slice(),
+            ))?;
+            let palette_subset_fold_shader_ci =
+                vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_spv_words);
+            let palette_subset_fold_shader_module =
+                device.create_shader_module(&palette_subset_fold_shader_ci, None)?;
+            g.module(palette_subset_fold_shader_module);
 
-        // --- palette_subset_fold_init compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (FoldedInto)
-        let (
-            palette_subset_fold_init_descriptor_set_layout,
-            palette_subset_fold_init_pipeline_layout,
-            palette_subset_fold_init_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PALETTE_SUBSET_FOLD_INIT_BINDINGS,
-            0,
-            palette_subset_fold_init_shader_module,
-        )?;
-        g.pipeline(
-            palette_subset_fold_init_descriptor_set_layout,
-            palette_subset_fold_init_pipeline_layout,
-            palette_subset_fold_init_pipeline,
-        );
+            // --- palette_subset_fold compute pipeline (no push constants) ---
+            // Bindings:
+            //   0: STORAGE_BUFFER (FramePaletteSet, read-only)
+            //   1: STORAGE_BUFFER (FoldedInto, read-write)
+            let (
+                palette_subset_fold_descriptor_set_layout,
+                palette_subset_fold_pipeline_layout,
+                palette_subset_fold_pipeline,
+            ) = pipeline_builder::build_compute_pipeline(
+                &device,
+                &PALETTE_SUBSET_FOLD_BINDINGS,
+                0,
+                palette_subset_fold_shader_module,
+            )?;
+            g.pipeline(
+                palette_subset_fold_descriptor_set_layout,
+                palette_subset_fold_pipeline_layout,
+                palette_subset_fold_pipeline,
+            );
 
-        // --- palette_subset_fold shader module ---
-        let palette_subset_fold_spv = include_bytes!("../shaders/palette_subset_fold.spv");
-        let palette_subset_fold_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
-            palette_subset_fold_spv.as_slice(),
-        ))?;
-        let palette_subset_fold_shader_ci =
-            vk::ShaderModuleCreateInfo::default().code(&palette_subset_fold_spv_words);
-        let palette_subset_fold_shader_module =
-            device.create_shader_module(&palette_subset_fold_shader_ci, None)?;
-        g.module(palette_subset_fold_shader_module);
-
-        // --- palette_subset_fold compute pipeline (no push constants) ---
-        // Bindings:
-        //   0: STORAGE_BUFFER (FramePaletteSet, read-only)
-        //   1: STORAGE_BUFFER (FoldedInto, read-write)
-        let (
-            palette_subset_fold_descriptor_set_layout,
-            palette_subset_fold_pipeline_layout,
-            palette_subset_fold_pipeline,
-        ) = pipeline_builder::build_compute_pipeline(
-            &device,
-            &PALETTE_SUBSET_FOLD_BINDINGS,
-            0,
-            palette_subset_fold_shader_module,
-        )?;
-        g.pipeline(
-            palette_subset_fold_descriptor_set_layout,
-            palette_subset_fold_pipeline_layout,
-            palette_subset_fold_pipeline,
-        );
-
-        Ok(Pipelines {
-            shader_module,
-            nv12_shader_module,
-            analysis_shader_module,
-            descriptor_set_layout,
-            pipeline_layout,
-            pipeline,
-            nv12_descriptor_set_layout,
-            nv12_pipeline_layout,
-            nv12_pipeline,
-            analysis_descriptor_set_layout,
-            analysis_pipeline_layout,
-            analysis_pipeline,
-            palrle_compact_shader_module,
-            palrle_compact_descriptor_set_layout,
-            palrle_compact_pipeline_layout,
-            palrle_compact_pipeline,
-            cdf53_compact_shader_module,
-            cdf53_compact_descriptor_set_layout,
-            cdf53_compact_pipeline_layout,
-            cdf53_compact_pipeline,
-            palrle_indirect_args_shader_module,
-            palrle_indirect_args_descriptor_set_layout,
-            palrle_indirect_args_pipeline_layout,
-            palrle_indirect_args_pipeline,
-            pal_rle_index_shader_module,
-            pal_rle_index_descriptor_set_layout,
-            pal_rle_index_pipeline_layout,
-            pal_rle_index_pipeline,
-            cdf53_forward_shader_module,
-            cdf53_forward_descriptor_set_layout,
-            cdf53_forward_pipeline_layout,
-            cdf53_forward_pipeline,
-            cdf53_indirect_args_shader_module,
-            cdf53_indirect_args_descriptor_set_layout,
-            cdf53_indirect_args_pipeline_layout,
-            cdf53_indirect_args_pipeline,
-            palette_fold_shader_module,
-            palette_fold_descriptor_set_layout,
-            palette_fold_pipeline_layout,
-            palette_fold_pipeline,
-            palette_subset_fold_init_shader_module,
-            palette_subset_fold_init_descriptor_set_layout,
-            palette_subset_fold_init_pipeline_layout,
-            palette_subset_fold_init_pipeline,
-            palette_subset_fold_shader_module,
-            palette_subset_fold_descriptor_set_layout,
-            palette_subset_fold_pipeline_layout,
-            palette_subset_fold_pipeline,
-        })
+            Ok(Pipelines {
+                shader_module,
+                nv12_shader_module,
+                analysis_shader_module,
+                descriptor_set_layout,
+                pipeline_layout,
+                pipeline,
+                nv12_descriptor_set_layout,
+                nv12_pipeline_layout,
+                nv12_pipeline,
+                analysis_descriptor_set_layout,
+                analysis_pipeline_layout,
+                analysis_pipeline,
+                palrle_compact_shader_module,
+                palrle_compact_descriptor_set_layout,
+                palrle_compact_pipeline_layout,
+                palrle_compact_pipeline,
+                cdf53_compact_shader_module,
+                cdf53_compact_descriptor_set_layout,
+                cdf53_compact_pipeline_layout,
+                cdf53_compact_pipeline,
+                palrle_indirect_args_shader_module,
+                palrle_indirect_args_descriptor_set_layout,
+                palrle_indirect_args_pipeline_layout,
+                palrle_indirect_args_pipeline,
+                pal_rle_index_shader_module,
+                pal_rle_index_descriptor_set_layout,
+                pal_rle_index_pipeline_layout,
+                pal_rle_index_pipeline,
+                cdf53_forward_shader_module,
+                cdf53_forward_descriptor_set_layout,
+                cdf53_forward_pipeline_layout,
+                cdf53_forward_pipeline,
+                cdf53_indirect_args_shader_module,
+                cdf53_indirect_args_descriptor_set_layout,
+                cdf53_indirect_args_pipeline_layout,
+                cdf53_indirect_args_pipeline,
+                palette_fold_shader_module,
+                palette_fold_descriptor_set_layout,
+                palette_fold_pipeline_layout,
+                palette_fold_pipeline,
+                palette_subset_fold_init_shader_module,
+                palette_subset_fold_init_descriptor_set_layout,
+                palette_subset_fold_init_pipeline_layout,
+                palette_subset_fold_init_pipeline,
+                palette_subset_fold_shader_module,
+                palette_subset_fold_descriptor_set_layout,
+                palette_subset_fold_pipeline_layout,
+                palette_subset_fold_pipeline,
+            })
+        }
     }
 
     /// Stage 3: the descriptor pool, sized from the stage binding tables.
@@ -943,28 +968,33 @@ impl GpuFrameProcessor {
         device: ash::Device,
         g: &mut SetupGuard,
     ) -> Result<vk::DescriptorPool, GpuError> {
-        // --- Descriptor pool ---
-        // Sized from the per-stage binding tables (STAGE_POOL_USES): the same
-        // specs that build each stage's layout. See POOL_*_HEADROOM for the
-        // deliberate slack.
-        let pool_sizes = [
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::STORAGE_IMAGE,
-                descriptor_count: POOL_STORAGE_IMAGES,
-            },
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::STORAGE_BUFFER,
-                descriptor_count: POOL_STORAGE_BUFFERS,
-            },
-        ];
-        let dp_ci = vk::DescriptorPoolCreateInfo::default()
-            .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
-            .max_sets(POOL_MAX_SETS)
-            .pool_sizes(&pool_sizes);
-        let descriptor_pool = device.create_descriptor_pool(&dp_ci, None)?;
-        g.descriptor_pool(descriptor_pool);
+        // SAFETY: `device` is the live device `create_context` returned; the `CreateInfo`
+        // borrows `pool_sizes`, which lives to the end of the call, and the pool is registered
+        // in `g` the moment it exists.
+        unsafe {
+            // --- Descriptor pool ---
+            // Sized from the per-stage binding tables (STAGE_POOL_USES): the same
+            // specs that build each stage's layout. See POOL_*_HEADROOM for the
+            // deliberate slack.
+            let pool_sizes = [
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::STORAGE_IMAGE,
+                    descriptor_count: POOL_STORAGE_IMAGES,
+                },
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::STORAGE_BUFFER,
+                    descriptor_count: POOL_STORAGE_BUFFERS,
+                },
+            ];
+            let dp_ci = vk::DescriptorPoolCreateInfo::default()
+                .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
+                .max_sets(POOL_MAX_SETS)
+                .pool_sizes(&pool_sizes);
+            let descriptor_pool = device.create_descriptor_pool(&dp_ci, None)?;
+            g.descriptor_pool(descriptor_pool);
 
-        Ok(descriptor_pool)
+            Ok(descriptor_pool)
+        }
     }
 
     /// Stage 4: every host buffer, sized from `max_tiles`.
@@ -975,705 +1005,728 @@ impl GpuFrameProcessor {
         physical_device: vk::PhysicalDevice,
         max_tiles: u32,
     ) -> Result<Buffers, GpuError> {
-        // --- SAD output buffer ---
-        let sad_buf_size = (max_tiles * 4) as vk::DeviceSize;
-        let mem_props = instance.get_physical_device_memory_properties(physical_device);
-        let (sad_buffer, sad_memory, sad_ptr) = alloc_host_readback_buffer_mapped::<u32>(
-            &device,
-            &mem_props,
-            sad_buf_size,
-            SAD_BUFFER_USAGE,
-            "SAD buffer",
-        )?;
-        g.buffer(sad_buffer, sad_memory, true);
-
-        // --- Analysis output buffer ---
-        // Every output buffer below is sized from `caps`, which `outputs` also
-        // bounds its slices by: the one place the two agree.
-        let caps = OutputCaps::for_max_tiles(max_tiles);
-        let analysis_entry_bytes = size_of::<TileAnalysis>() as vk::DeviceSize;
-        let analysis_buf_size = (caps.tile_analysis as vk::DeviceSize) * analysis_entry_bytes;
-        let (analysis_buffer, analysis_memory, analysis_ptr) =
-            alloc_host_readback_buffer_mapped::<TileAnalysis>(
+        // SAFETY: `device`, `instance` and `physical_device` come from the same
+        // `create_context` call, so the allocators' contract (`mem_props` from the same
+        // physical device as `device`) holds. Every buffer is made through the `alloc_host_*`
+        // helpers, which free their own partial work on failure, and is registered in `g` the
+        // moment it exists; the mapped pointers returned stay valid until the memory is
+        // unmapped or freed, which only `Drop` does.
+        unsafe {
+            // --- SAD output buffer ---
+            let sad_buf_size = (max_tiles * 4) as vk::DeviceSize;
+            let mem_props = instance.get_physical_device_memory_properties(physical_device);
+            let (sad_buffer, sad_memory, sad_ptr) = alloc_host_readback_buffer_mapped::<u32>(
                 &device,
                 &mem_props,
-                analysis_buf_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                "analysis buffer",
+                sad_buf_size,
+                SAD_BUFFER_USAGE,
+                "SAD buffer",
             )?;
-        g.buffer(analysis_buffer, analysis_memory, true);
+            g.buffer(sad_buffer, sad_memory, true);
 
-        // --- PalRLE compact list buffer ---
-        // One u32 per tile slot. HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER.
-        let palrle_compact_list_size = (caps.palrle_compact_list * 4) as vk::DeviceSize;
-        let (palrle_compact_list_buffer, palrle_compact_list_memory, palrle_compact_list_ptr) =
-            alloc_host_readback_buffer_mapped::<u32>(
-                &device,
-                &mem_props,
-                palrle_compact_list_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                "palrle compact list buffer",
-            )?;
-        g.buffer(palrle_compact_list_buffer, palrle_compact_list_memory, true);
+            // --- Analysis output buffer ---
+            // Every output buffer below is sized from `caps`, which `outputs` also
+            // bounds its slices by: the one place the two agree.
+            let caps = OutputCaps::for_max_tiles(max_tiles);
+            let analysis_entry_bytes = size_of::<TileAnalysis>() as vk::DeviceSize;
+            let analysis_buf_size = (caps.tile_analysis as vk::DeviceSize) * analysis_entry_bytes;
+            let (analysis_buffer, analysis_memory, analysis_ptr) =
+                alloc_host_readback_buffer_mapped::<TileAnalysis>(
+                    &device,
+                    &mem_props,
+                    analysis_buf_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    "analysis buffer",
+                )?;
+            g.buffer(analysis_buffer, analysis_memory, true);
 
-        // --- PalRLE compact count buffer ---
-        // 4 bytes (one u32). HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
-        let palrle_compact_count_size = 4_u64;
-        let (palrle_compact_count_buffer, palrle_compact_count_memory, palrle_compact_count_ptr) =
-            alloc_host_readback_buffer_mapped::<u32>(
+            // --- PalRLE compact list buffer ---
+            // One u32 per tile slot. HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER.
+            let palrle_compact_list_size = (caps.palrle_compact_list * 4) as vk::DeviceSize;
+            let (palrle_compact_list_buffer, palrle_compact_list_memory, palrle_compact_list_ptr) =
+                alloc_host_readback_buffer_mapped::<u32>(
+                    &device,
+                    &mem_props,
+                    palrle_compact_list_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    "palrle compact list buffer",
+                )?;
+            g.buffer(palrle_compact_list_buffer, palrle_compact_list_memory, true);
+
+            // --- PalRLE compact count buffer ---
+            // 4 bytes (one u32). HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
+            let palrle_compact_count_size = 4_u64;
+            let (
+                palrle_compact_count_buffer,
+                palrle_compact_count_memory,
+                palrle_compact_count_ptr,
+            ) = alloc_host_readback_buffer_mapped::<u32>(
                 &device,
                 &mem_props,
                 palrle_compact_count_size,
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 "palrle compact count buffer",
             )?;
-        g.buffer(
-            palrle_compact_count_buffer,
-            palrle_compact_count_memory,
-            true,
-        );
+            g.buffer(
+                palrle_compact_count_buffer,
+                palrle_compact_count_memory,
+                true,
+            );
 
-        // --- Cdf53 compact list buffer (Stage 4a) ---
-        // One u32 per tile slot. HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER.
-        let cdf53_compact_list_size = (caps.cdf53_compact_list * 4) as vk::DeviceSize;
-        let (cdf53_compact_list_buffer, cdf53_compact_list_memory, cdf53_compact_list_ptr) =
-            alloc_host_readback_buffer_mapped::<u32>(
+            // --- Cdf53 compact list buffer (Stage 4a) ---
+            // One u32 per tile slot. HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER.
+            let cdf53_compact_list_size = (caps.cdf53_compact_list * 4) as vk::DeviceSize;
+            let (cdf53_compact_list_buffer, cdf53_compact_list_memory, cdf53_compact_list_ptr) =
+                alloc_host_readback_buffer_mapped::<u32>(
+                    &device,
+                    &mem_props,
+                    cdf53_compact_list_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    "cdf53 compact list buffer",
+                )?;
+            g.buffer(cdf53_compact_list_buffer, cdf53_compact_list_memory, true);
+            pipeline_builder::fail_point("setup.buffers.mid")?;
+
+            // --- Cdf53 compact count buffer (Stage 4a) ---
+            // 4 bytes (one u32). HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
+            let cdf53_compact_count_size = 4_u64;
+            let (cdf53_compact_count_buffer, cdf53_compact_count_memory, cdf53_compact_count_ptr) =
+                alloc_host_readback_buffer_mapped::<u32>(
+                    &device,
+                    &mem_props,
+                    cdf53_compact_count_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+                    "cdf53 compact count buffer",
+                )?;
+            g.buffer(cdf53_compact_count_buffer, cdf53_compact_count_memory, true);
+
+            // --- PalRLE indirect args buffer ---
+            // 12 bytes (3 u32s: group_count_x/y/z). Written by shader, read as
+            // INDIRECT_BUFFER. HOST_VISIBLE | HOST_COHERENT for simple initialization
+            // (no staging buffer needed, and avoids DEVICE_LOCAL complication in Drop).
+            // HOST_VISIBLE chosen (deviation from spec D14: DEVICE_LOCAL) for simpler
+            // init — vkCmdDispatchIndirect reads correctly from HOST_VISIBLE memory.
+            // PCIe-bar read cost is acceptable for 12 B per frame.
+            let palrle_indirect_args_size = 12_u64;
+            let (palrle_indirect_args_buffer, palrle_indirect_args_memory, init_ptr) =
+                alloc_host_buffer_mapped::<u32>(
+                    &device,
+                    &mem_props,
+                    palrle_indirect_args_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER,
+                    "palrle indirect args buffer",
+                )?;
+            g.buffer(
+                palrle_indirect_args_buffer,
+                palrle_indirect_args_memory,
+                true,
+            );
+            // Initialize to (0, 1, 1) so a stale dispatch is a safe no-op.
+            init_ptr.write(0);
+            init_ptr.add(1).write(1);
+            init_ptr.add(2).write(1);
+            device.unmap_memory(palrle_indirect_args_memory);
+
+            // --- Cdf53 indirect-args buffer (Stage 4b) ---
+            // 12 bytes: (group_count_x, group_count_y, group_count_z).
+            // Usage: STORAGE_BUFFER (written by cdf53_indirect_args shader) |
+            //        INDIRECT_BUFFER (read by vkCmdDispatchIndirect for Stage 4c).
+            // HOST_VISIBLE (mirrors palrle_indirect_args deviation from spec D14:
+            // DEVICE_LOCAL) for simpler allocation — no staging buffer needed.
+            let cdf53_dispatch_args_size = 12_u64;
+            let (cdf53_dispatch_args_buffer, cdf53_dispatch_args_memory, cdf53_init_ptr) =
+                alloc_host_buffer_mapped::<u32>(
+                    &device,
+                    &mem_props,
+                    cdf53_dispatch_args_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER,
+                    "cdf53 dispatch args buffer",
+                )?;
+            g.buffer(cdf53_dispatch_args_buffer, cdf53_dispatch_args_memory, true);
+            // Initialize to (0, 1, 1) so a stale dispatch is a safe no-op.
+            cdf53_init_ptr.write(0);
+            cdf53_init_ptr.add(1).write(1);
+            cdf53_init_ptr.add(2).write(1);
+            device.unmap_memory(cdf53_dispatch_args_memory);
+
+            // --- frame_palette_set buffer ---
+            // FRAME_PALETTE_SET_BYTES (256 PaletteEntry slots × 80 bytes).
+            // HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
+            // TRANSFER_DST allows Task 12b to zero-fill between frames via
+            // cmd_fill_buffer so Stage 2b can safely check count == 0 per slot.
+            let (frame_palette_set_buffer, frame_palette_set_memory, frame_palette_set_ptr) =
+                alloc_host_readback_buffer_mapped::<FramePaletteEntryRaw>(
+                    &device,
+                    &mem_props,
+                    (caps.frame_palette_set * size_of::<FramePaletteEntryRaw>()) as vk::DeviceSize,
+                    vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+                    "frame_palette_set buffer",
+                )?;
+            g.buffer(frame_palette_set_buffer, frame_palette_set_memory, true);
+
+            // --- frame_palette_count buffer ---
+            // 4 bytes. HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST (for cmd_fill_buffer zero between frames).
+            let frame_palette_count_size = 4_u64;
+            let (frame_palette_count_buffer, frame_palette_count_memory, frame_palette_count_ptr) =
+                alloc_host_readback_buffer_mapped::<u32>(
+                    &device,
+                    &mem_props,
+                    frame_palette_count_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+                    "frame_palette_count buffer",
+                )?;
+            g.buffer(frame_palette_count_buffer, frame_palette_count_memory, true);
+
+            // --- hash_table buffer ---
+            // 256 slots × 4 bytes = 1024 bytes. HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST.
+            // No persistent CPU mapping needed.
+            let (hash_table_buffer, hash_table_memory) = alloc_host_buffer(
                 &device,
                 &mem_props,
-                cdf53_compact_list_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                "cdf53 compact list buffer",
-            )?;
-        g.buffer(cdf53_compact_list_buffer, cdf53_compact_list_memory, true);
-        pipeline_builder::fail_point("setup.buffers.mid")?;
-
-        // --- Cdf53 compact count buffer (Stage 4a) ---
-        // 4 bytes (one u32). HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
-        let cdf53_compact_count_size = 4_u64;
-        let (cdf53_compact_count_buffer, cdf53_compact_count_memory, cdf53_compact_count_ptr) =
-            alloc_host_readback_buffer_mapped::<u32>(
-                &device,
-                &mem_props,
-                cdf53_compact_count_size,
+                PALETTE_SLOT_U32_BYTES,
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
-                "cdf53 compact count buffer",
+                "hash_table buffer",
             )?;
-        g.buffer(cdf53_compact_count_buffer, cdf53_compact_count_memory, true);
+            g.buffer(hash_table_buffer, hash_table_memory, false);
 
-        // --- PalRLE indirect args buffer ---
-        // 12 bytes (3 u32s: group_count_x/y/z). Written by shader, read as
-        // INDIRECT_BUFFER. HOST_VISIBLE | HOST_COHERENT for simple initialization
-        // (no staging buffer needed, and avoids DEVICE_LOCAL complication in Drop).
-        // HOST_VISIBLE chosen (deviation from spec D14: DEVICE_LOCAL) for simpler
-        // init — vkCmdDispatchIndirect reads correctly from HOST_VISIBLE memory.
-        // PCIe-bar read cost is acceptable for 12 B per frame.
-        let palrle_indirect_args_size = 12_u64;
-        let (palrle_indirect_args_buffer, palrle_indirect_args_memory, init_ptr) =
-            alloc_host_buffer_mapped::<u32>(
+            // --- per_tile_frame_palette_id buffer ---
+            // (max_tiles + 3) / 4 * 4 bytes (round up to u32 alignment).
+            // HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST, STORAGE_BUFFER.
+            let per_tile_id_size = caps.per_tile_frame_palette_id as vk::DeviceSize;
+            let (
+                per_tile_frame_palette_id_buffer,
+                per_tile_frame_palette_id_memory,
+                per_tile_frame_palette_id_ptr,
+            ) = alloc_host_readback_buffer_mapped::<u8>(
                 &device,
                 &mem_props,
-                palrle_indirect_args_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER,
-                "palrle indirect args buffer",
-            )?;
-        g.buffer(
-            palrle_indirect_args_buffer,
-            palrle_indirect_args_memory,
-            true,
-        );
-        // Initialize to (0, 1, 1) so a stale dispatch is a safe no-op.
-        init_ptr.write(0);
-        init_ptr.add(1).write(1);
-        init_ptr.add(2).write(1);
-        device.unmap_memory(palrle_indirect_args_memory);
-
-        // --- Cdf53 indirect-args buffer (Stage 4b) ---
-        // 12 bytes: (group_count_x, group_count_y, group_count_z).
-        // Usage: STORAGE_BUFFER (written by cdf53_indirect_args shader) |
-        //        INDIRECT_BUFFER (read by vkCmdDispatchIndirect for Stage 4c).
-        // HOST_VISIBLE (mirrors palrle_indirect_args deviation from spec D14:
-        // DEVICE_LOCAL) for simpler allocation — no staging buffer needed.
-        let cdf53_dispatch_args_size = 12_u64;
-        let (cdf53_dispatch_args_buffer, cdf53_dispatch_args_memory, cdf53_init_ptr) =
-            alloc_host_buffer_mapped::<u32>(
-                &device,
-                &mem_props,
-                cdf53_dispatch_args_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER,
-                "cdf53 dispatch args buffer",
-            )?;
-        g.buffer(cdf53_dispatch_args_buffer, cdf53_dispatch_args_memory, true);
-        // Initialize to (0, 1, 1) so a stale dispatch is a safe no-op.
-        cdf53_init_ptr.write(0);
-        cdf53_init_ptr.add(1).write(1);
-        cdf53_init_ptr.add(2).write(1);
-        device.unmap_memory(cdf53_dispatch_args_memory);
-
-        // --- frame_palette_set buffer ---
-        // FRAME_PALETTE_SET_BYTES (256 PaletteEntry slots × 80 bytes).
-        // HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
-        // TRANSFER_DST allows Task 12b to zero-fill between frames via
-        // cmd_fill_buffer so Stage 2b can safely check count == 0 per slot.
-        let (frame_palette_set_buffer, frame_palette_set_memory, frame_palette_set_ptr) =
-            alloc_host_readback_buffer_mapped::<FramePaletteEntryRaw>(
-                &device,
-                &mem_props,
-                (caps.frame_palette_set * size_of::<FramePaletteEntryRaw>()) as vk::DeviceSize,
+                per_tile_id_size,
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
-                "frame_palette_set buffer",
+                "per_tile_frame_palette_id buffer",
             )?;
-        g.buffer(frame_palette_set_buffer, frame_palette_set_memory, true);
+            g.buffer(
+                per_tile_frame_palette_id_buffer,
+                per_tile_frame_palette_id_memory,
+                true,
+            );
 
-        // --- frame_palette_count buffer ---
-        // 4 bytes. HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST (for cmd_fill_buffer zero between frames).
-        let frame_palette_count_size = 4_u64;
-        let (frame_palette_count_buffer, frame_palette_count_memory, frame_palette_count_ptr) =
-            alloc_host_readback_buffer_mapped::<u32>(
-                &device,
-                &mem_props,
-                frame_palette_count_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
-                "frame_palette_count buffer",
-            )?;
-        g.buffer(frame_palette_count_buffer, frame_palette_count_memory, true);
+            // --- folded_into buffer ---
+            // folded_into_buffer: each frame is reset by palette_subset_fold_init.comp
+            // (the init shader writes the default-self sentinel). TRANSFER_DST is kept
+            // for symmetry with other Stage 2 buffers and to permit a future fallback
+            // to vkCmdFillBuffer if the init dispatch is ever replaced.
+            // 256 slots × 4 bytes = 1024 bytes. HOST_VISIBLE | HOST_COHERENT,
+            // persistently mapped for CPU readback (Task 12b+).
+            let (folded_into_buffer, folded_into_memory, folded_into_ptr) =
+                alloc_host_readback_buffer_mapped::<u32>(
+                    &device,
+                    &mem_props,
+                    (caps.folded_into * 4) as vk::DeviceSize,
+                    vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+                    "folded_into buffer",
+                )?;
+            g.buffer(folded_into_buffer, folded_into_memory, true);
 
-        // --- hash_table buffer ---
-        // 256 slots × 4 bytes = 1024 bytes. HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST.
-        // No persistent CPU mapping needed.
-        let (hash_table_buffer, hash_table_memory) = alloc_host_buffer(
-            &device,
-            &mem_props,
-            PALETTE_SLOT_U32_BYTES,
-            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
-            "hash_table buffer",
-        )?;
-        g.buffer(hash_table_buffer, hash_table_memory, false);
+            // --- index_buffer (Stage 3 output) ---
+            // max_tiles * 512 bytes: each tile has 128 u32 entries of packed 4-bit indices.
+            // HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER, persistently mapped.
+            let index_buffer_size = caps.index_bytes as vk::DeviceSize;
+            let (index_buffer, index_buffer_memory, index_buffer_ptr) =
+                alloc_host_readback_buffer_mapped::<u8>(
+                    &device,
+                    &mem_props,
+                    index_buffer_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    "index buffer",
+                )?;
+            g.buffer(index_buffer, index_buffer_memory, true);
 
-        // --- per_tile_frame_palette_id buffer ---
-        // (max_tiles + 3) / 4 * 4 bytes (round up to u32 alignment).
-        // HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST, STORAGE_BUFFER.
-        let per_tile_id_size = caps.per_tile_frame_palette_id as vk::DeviceSize;
-        let (
-            per_tile_frame_palette_id_buffer,
-            per_tile_frame_palette_id_memory,
-            per_tile_frame_palette_id_ptr,
-        ) = alloc_host_readback_buffer_mapped::<u8>(
-            &device,
-            &mem_props,
-            per_tile_id_size,
-            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
-            "per_tile_frame_palette_id buffer",
-        )?;
-        g.buffer(
-            per_tile_frame_palette_id_buffer,
-            per_tile_frame_palette_id_memory,
-            true,
-        );
+            // --- Cdf53 coefficient buffer (Stage 4c) ---
+            // max_tiles * 3 channels * 1024 i32 = max_tiles * 12 KiB.
+            // Using i32 (4 bytes) storage for GPU shader compatibility — GLSL
+            // `int coefficients[]` writes full 32-bit words. Phase B reads and
+            // casts to i16 via `v as i16` (truncates high 16 bits, which are
+            // always sign-extension of a 16-bit wavelet coefficient).
+            // Minimum size: 1 slot * 3 * 1024 * 4 = 12288 bytes.
+            let cdf53_coefficients_size = (caps.cdf53_coefficients * 4) as vk::DeviceSize;
+            let (cdf53_coefficients_buffer, cdf53_coefficients_memory, cdf53_coefficients_ptr_mut) =
+                alloc_host_readback_buffer_mapped::<i32>(
+                    &device,
+                    &mem_props,
+                    cdf53_coefficients_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    "cdf53 coefficients buffer",
+                )?;
+            g.buffer(cdf53_coefficients_buffer, cdf53_coefficients_memory, true);
+            let cdf53_coefficients_ptr = cdf53_coefficients_ptr_mut as *const i32;
 
-        // --- folded_into buffer ---
-        // folded_into_buffer: each frame is reset by palette_subset_fold_init.comp
-        // (the init shader writes the default-self sentinel). TRANSFER_DST is kept
-        // for symmetry with other Stage 2 buffers and to permit a future fallback
-        // to vkCmdFillBuffer if the init dispatch is ever replaced.
-        // 256 slots × 4 bytes = 1024 bytes. HOST_VISIBLE | HOST_COHERENT,
-        // persistently mapped for CPU readback (Task 12b+).
-        let (folded_into_buffer, folded_into_memory, folded_into_ptr) =
-            alloc_host_readback_buffer_mapped::<u32>(
-                &device,
-                &mem_props,
-                (caps.folded_into * 4) as vk::DeviceSize,
-                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
-                "folded_into buffer",
-            )?;
-        g.buffer(folded_into_buffer, folded_into_memory, true);
-
-        // --- index_buffer (Stage 3 output) ---
-        // max_tiles * 512 bytes: each tile has 128 u32 entries of packed 4-bit indices.
-        // HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER, persistently mapped.
-        let index_buffer_size = caps.index_bytes as vk::DeviceSize;
-        let (index_buffer, index_buffer_memory, index_buffer_ptr) =
-            alloc_host_readback_buffer_mapped::<u8>(
-                &device,
-                &mem_props,
-                index_buffer_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                "index buffer",
-            )?;
-        g.buffer(index_buffer, index_buffer_memory, true);
-
-        // --- Cdf53 coefficient buffer (Stage 4c) ---
-        // max_tiles * 3 channels * 1024 i32 = max_tiles * 12 KiB.
-        // Using i32 (4 bytes) storage for GPU shader compatibility — GLSL
-        // `int coefficients[]` writes full 32-bit words. Phase B reads and
-        // casts to i16 via `v as i16` (truncates high 16 bits, which are
-        // always sign-extension of a 16-bit wavelet coefficient).
-        // Minimum size: 1 slot * 3 * 1024 * 4 = 12288 bytes.
-        let cdf53_coefficients_size = (caps.cdf53_coefficients * 4) as vk::DeviceSize;
-        let (cdf53_coefficients_buffer, cdf53_coefficients_memory, cdf53_coefficients_ptr_mut) =
-            alloc_host_readback_buffer_mapped::<i32>(
-                &device,
-                &mem_props,
-                cdf53_coefficients_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                "cdf53 coefficients buffer",
-            )?;
-        g.buffer(cdf53_coefficients_buffer, cdf53_coefficients_memory, true);
-        let cdf53_coefficients_ptr = cdf53_coefficients_ptr_mut as *const i32;
-
-        // --- M3.3c escalation list buffer ---
-        // K = MAX_ESCALATION_PER_FRAME u32 values. HOST_VISIBLE | HOST_COHERENT.
-        // CPU writes tile-idx candidates each frame before escalation dispatch.
-        let cdf53_escalation_list_size = (MAX_ESCALATION_PER_FRAME as vk::DeviceSize) * 4;
-        let (cdf53_escalation_list_buffer, cdf53_escalation_list_memory, cdf53_escalation_list_ptr) =
-            alloc_host_buffer_mapped::<u32>(
+            // --- M3.3c escalation list buffer ---
+            // K = MAX_ESCALATION_PER_FRAME u32 values. HOST_VISIBLE | HOST_COHERENT.
+            // CPU writes tile-idx candidates each frame before escalation dispatch.
+            let cdf53_escalation_list_size = (MAX_ESCALATION_PER_FRAME as vk::DeviceSize) * 4;
+            let (
+                cdf53_escalation_list_buffer,
+                cdf53_escalation_list_memory,
+                cdf53_escalation_list_ptr,
+            ) = alloc_host_buffer_mapped::<u32>(
                 &device,
                 &mem_props,
                 cdf53_escalation_list_size,
                 vk::BufferUsageFlags::STORAGE_BUFFER,
                 "cdf53 escalation list buffer",
             )?;
-        g.buffer(
-            cdf53_escalation_list_buffer,
-            cdf53_escalation_list_memory,
-            true,
-        );
+            g.buffer(
+                cdf53_escalation_list_buffer,
+                cdf53_escalation_list_memory,
+                true,
+            );
 
-        // --- M3.3c escalation coefficients buffer ---
-        // K * CDF53_TOTAL_COEFFS * size_of::<i32>() = 512 * 3072 * 4 = 6 MiB.
-        // HOST_VISIBLE | HOST_COHERENT, persistently mapped for post-fence readback.
-        // CPU reads escalation forward output after fence via *const i32 ptr.
-        let cdf53_escalation_coefficients_size =
-            (caps.escalation_coefficients * 4) as vk::DeviceSize;
-        let (
-            cdf53_escalation_coefficients_buffer,
-            cdf53_escalation_coefficients_memory,
-            cdf53_escalation_coefficients_ptr_mut,
-        ) = alloc_host_readback_buffer_mapped::<i32>(
-            &device,
-            &mem_props,
-            cdf53_escalation_coefficients_size,
-            vk::BufferUsageFlags::STORAGE_BUFFER,
-            "cdf53 escalation coefficients buffer",
-        )?;
-        g.buffer(
-            cdf53_escalation_coefficients_buffer,
-            cdf53_escalation_coefficients_memory,
-            true,
-        );
-        let cdf53_escalation_coefficients_ptr = cdf53_escalation_coefficients_ptr_mut as *const i32;
-
-        // --- CDF 5/3 fallback buffers (see `forward_cdf53_tiles`): same sizes
-        // as the escalation pair, MAX_ESCALATION_PER_FRAME tiles per chunk.
-        let (fb_list_buffer, fb_list_memory, fb_list_ptr) = alloc_host_buffer_mapped::<u32>(
-            &device,
-            &mem_props,
-            cdf53_escalation_list_size,
-            vk::BufferUsageFlags::STORAGE_BUFFER,
-            "cdf53 fallback list buffer",
-        )?;
-        g.buffer(fb_list_buffer, fb_list_memory, true);
-        let (fb_coeff_buffer, fb_coeff_memory, fb_coeff_ptr) =
-            alloc_host_readback_buffer_mapped::<i32>(
+            // --- M3.3c escalation coefficients buffer ---
+            // K * CDF53_TOTAL_COEFFS * size_of::<i32>() = 512 * 3072 * 4 = 6 MiB.
+            // HOST_VISIBLE | HOST_COHERENT, persistently mapped for post-fence readback.
+            // CPU reads escalation forward output after fence via *const i32 ptr.
+            let cdf53_escalation_coefficients_size =
+                (caps.escalation_coefficients * 4) as vk::DeviceSize;
+            let (
+                cdf53_escalation_coefficients_buffer,
+                cdf53_escalation_coefficients_memory,
+                cdf53_escalation_coefficients_ptr_mut,
+            ) = alloc_host_readback_buffer_mapped::<i32>(
                 &device,
                 &mem_props,
                 cdf53_escalation_coefficients_size,
                 vk::BufferUsageFlags::STORAGE_BUFFER,
-                "cdf53 fallback coefficients buffer",
+                "cdf53 escalation coefficients buffer",
             )?;
-        g.buffer(fb_coeff_buffer, fb_coeff_memory, true);
+            g.buffer(
+                cdf53_escalation_coefficients_buffer,
+                cdf53_escalation_coefficients_memory,
+                true,
+            );
+            let cdf53_escalation_coefficients_ptr =
+                cdf53_escalation_coefficients_ptr_mut as *const i32;
 
-        Ok(Buffers {
-            sad_buffer,
-            sad_memory,
-            sad_ptr,
-            caps,
-            analysis_buffer,
-            analysis_memory,
-            analysis_ptr,
-            palrle_compact_list_buffer,
-            palrle_compact_list_memory,
-            palrle_compact_list_ptr,
-            palrle_compact_count_buffer,
-            palrle_compact_count_memory,
-            palrle_compact_count_ptr,
-            cdf53_compact_list_buffer,
-            cdf53_compact_list_memory,
-            cdf53_compact_list_ptr,
-            cdf53_compact_count_buffer,
-            cdf53_compact_count_memory,
-            cdf53_compact_count_ptr,
-            palrle_indirect_args_buffer,
-            palrle_indirect_args_memory,
-            cdf53_dispatch_args_buffer,
-            cdf53_dispatch_args_memory,
-            frame_palette_set_buffer,
-            frame_palette_set_memory,
-            frame_palette_set_ptr,
-            frame_palette_count_buffer,
-            frame_palette_count_memory,
-            frame_palette_count_ptr,
-            hash_table_buffer,
-            hash_table_memory,
-            per_tile_frame_palette_id_buffer,
-            per_tile_frame_palette_id_memory,
-            per_tile_frame_palette_id_ptr,
-            folded_into_buffer,
-            folded_into_memory,
-            folded_into_ptr,
-            index_buffer,
-            index_buffer_memory,
-            index_buffer_ptr,
-            cdf53_coefficients_buffer,
-            cdf53_coefficients_memory,
-            cdf53_coefficients_ptr,
-            cdf53_escalation_list_buffer,
-            cdf53_escalation_list_memory,
-            cdf53_escalation_list_ptr,
-            cdf53_escalation_coefficients_buffer,
-            cdf53_escalation_coefficients_memory,
-            cdf53_escalation_coefficients_ptr,
-            fb_list_buffer,
-            fb_list_memory,
-            fb_list_ptr,
-            fb_coeff_buffer,
-            fb_coeff_memory,
-            fb_coeff_ptr,
-        })
+            // --- CDF 5/3 fallback buffers (see `forward_cdf53_tiles`): same sizes
+            // as the escalation pair, MAX_ESCALATION_PER_FRAME tiles per chunk.
+            let (fb_list_buffer, fb_list_memory, fb_list_ptr) = alloc_host_buffer_mapped::<u32>(
+                &device,
+                &mem_props,
+                cdf53_escalation_list_size,
+                vk::BufferUsageFlags::STORAGE_BUFFER,
+                "cdf53 fallback list buffer",
+            )?;
+            g.buffer(fb_list_buffer, fb_list_memory, true);
+            let (fb_coeff_buffer, fb_coeff_memory, fb_coeff_ptr) =
+                alloc_host_readback_buffer_mapped::<i32>(
+                    &device,
+                    &mem_props,
+                    cdf53_escalation_coefficients_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    "cdf53 fallback coefficients buffer",
+                )?;
+            g.buffer(fb_coeff_buffer, fb_coeff_memory, true);
+
+            Ok(Buffers {
+                sad_buffer,
+                sad_memory,
+                sad_ptr,
+                caps,
+                analysis_buffer,
+                analysis_memory,
+                analysis_ptr,
+                palrle_compact_list_buffer,
+                palrle_compact_list_memory,
+                palrle_compact_list_ptr,
+                palrle_compact_count_buffer,
+                palrle_compact_count_memory,
+                palrle_compact_count_ptr,
+                cdf53_compact_list_buffer,
+                cdf53_compact_list_memory,
+                cdf53_compact_list_ptr,
+                cdf53_compact_count_buffer,
+                cdf53_compact_count_memory,
+                cdf53_compact_count_ptr,
+                palrle_indirect_args_buffer,
+                palrle_indirect_args_memory,
+                cdf53_dispatch_args_buffer,
+                cdf53_dispatch_args_memory,
+                frame_palette_set_buffer,
+                frame_palette_set_memory,
+                frame_palette_set_ptr,
+                frame_palette_count_buffer,
+                frame_palette_count_memory,
+                frame_palette_count_ptr,
+                hash_table_buffer,
+                hash_table_memory,
+                per_tile_frame_palette_id_buffer,
+                per_tile_frame_palette_id_memory,
+                per_tile_frame_palette_id_ptr,
+                folded_into_buffer,
+                folded_into_memory,
+                folded_into_ptr,
+                index_buffer,
+                index_buffer_memory,
+                index_buffer_ptr,
+                cdf53_coefficients_buffer,
+                cdf53_coefficients_memory,
+                cdf53_coefficients_ptr,
+                cdf53_escalation_list_buffer,
+                cdf53_escalation_list_memory,
+                cdf53_escalation_list_ptr,
+                cdf53_escalation_coefficients_buffer,
+                cdf53_escalation_coefficients_memory,
+                cdf53_escalation_coefficients_ptr,
+                fb_list_buffer,
+                fb_list_memory,
+                fb_list_ptr,
+                fb_coeff_buffer,
+                fb_coeff_memory,
+                fb_coeff_ptr,
+            })
+        }
     }
 
     pub(super) unsafe fn new_inner(max_tiles: u32) -> Result<Self, GpuError> {
-        // Every Vulkan object made below is registered here the moment it
-        // exists, so a `?` anywhere releases them all, newest first.
-        let mut g = SetupGuard::default();
-        let VkContext {
-            entry,
-            instance,
-            physical_device,
-            queue_family_index,
-            device,
-            queue,
-            command_pool,
-        } = Self::create_context(&mut g)?;
-        pipeline_builder::fail_point("setup.pipelines")?;
-        let Pipelines {
-            shader_module,
-            nv12_shader_module,
-            analysis_shader_module,
-            descriptor_set_layout,
-            pipeline_layout,
-            pipeline,
-            nv12_descriptor_set_layout,
-            nv12_pipeline_layout,
-            nv12_pipeline,
-            analysis_descriptor_set_layout,
-            analysis_pipeline_layout,
-            analysis_pipeline,
-            palrle_compact_shader_module,
-            palrle_compact_descriptor_set_layout,
-            palrle_compact_pipeline_layout,
-            palrle_compact_pipeline,
-            cdf53_compact_shader_module,
-            cdf53_compact_descriptor_set_layout,
-            cdf53_compact_pipeline_layout,
-            cdf53_compact_pipeline,
-            palrle_indirect_args_shader_module,
-            palrle_indirect_args_descriptor_set_layout,
-            palrle_indirect_args_pipeline_layout,
-            palrle_indirect_args_pipeline,
-            pal_rle_index_shader_module,
-            pal_rle_index_descriptor_set_layout,
-            pal_rle_index_pipeline_layout,
-            pal_rle_index_pipeline,
-            cdf53_forward_shader_module,
-            cdf53_forward_descriptor_set_layout,
-            cdf53_forward_pipeline_layout,
-            cdf53_forward_pipeline,
-            cdf53_indirect_args_shader_module,
-            cdf53_indirect_args_descriptor_set_layout,
-            cdf53_indirect_args_pipeline_layout,
-            cdf53_indirect_args_pipeline,
-            palette_fold_shader_module,
-            palette_fold_descriptor_set_layout,
-            palette_fold_pipeline_layout,
-            palette_fold_pipeline,
-            palette_subset_fold_init_shader_module,
-            palette_subset_fold_init_descriptor_set_layout,
-            palette_subset_fold_init_pipeline_layout,
-            palette_subset_fold_init_pipeline,
-            palette_subset_fold_shader_module,
-            palette_subset_fold_descriptor_set_layout,
-            palette_subset_fold_pipeline_layout,
-            palette_subset_fold_pipeline,
-        } = Self::create_pipelines(device.clone(), &mut g)?;
-        pipeline_builder::fail_point("setup.pool")?;
-        let descriptor_pool = Self::create_descriptor_pool(device.clone(), &mut g)?;
-        pipeline_builder::fail_point("setup.buffers")?;
-        let Buffers {
-            sad_buffer,
-            sad_memory,
-            sad_ptr,
-            caps,
-            analysis_buffer,
-            analysis_memory,
-            analysis_ptr,
-            palrle_compact_list_buffer,
-            palrle_compact_list_memory,
-            palrle_compact_list_ptr,
-            palrle_compact_count_buffer,
-            palrle_compact_count_memory,
-            palrle_compact_count_ptr,
-            cdf53_compact_list_buffer,
-            cdf53_compact_list_memory,
-            cdf53_compact_list_ptr,
-            cdf53_compact_count_buffer,
-            cdf53_compact_count_memory,
-            cdf53_compact_count_ptr,
-            palrle_indirect_args_buffer,
-            palrle_indirect_args_memory,
-            cdf53_dispatch_args_buffer,
-            cdf53_dispatch_args_memory,
-            frame_palette_set_buffer,
-            frame_palette_set_memory,
-            frame_palette_set_ptr,
-            frame_palette_count_buffer,
-            frame_palette_count_memory,
-            frame_palette_count_ptr,
-            hash_table_buffer,
-            hash_table_memory,
-            per_tile_frame_palette_id_buffer,
-            per_tile_frame_palette_id_memory,
-            per_tile_frame_palette_id_ptr,
-            folded_into_buffer,
-            folded_into_memory,
-            folded_into_ptr,
-            index_buffer,
-            index_buffer_memory,
-            index_buffer_ptr,
-            cdf53_coefficients_buffer,
-            cdf53_coefficients_memory,
-            cdf53_coefficients_ptr,
-            cdf53_escalation_list_buffer,
-            cdf53_escalation_list_memory,
-            cdf53_escalation_list_ptr,
-            cdf53_escalation_coefficients_buffer,
-            cdf53_escalation_coefficients_memory,
-            cdf53_escalation_coefficients_ptr,
-            fb_list_buffer,
-            fb_list_memory,
-            fb_list_ptr,
-            fb_coeff_buffer,
-            fb_coeff_memory,
-            fb_coeff_ptr,
-        } = Self::create_buffers(
-            &mut g,
-            device.clone(),
-            instance.clone(),
-            physical_device,
-            max_tiles,
-        )?;
-        pipeline_builder::fail_point("setup.frame_sync")?;
-
-        // Persistent per-frame command buffer + fence (see begin_frame_cmd).
-        let frame_cmd = device.allocate_command_buffers(
-            &vk::CommandBufferAllocateInfo::default()
-                .command_pool(command_pool)
-                .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(1),
-        )?[0];
-        let frame_fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
-        g.fence(frame_fence);
-        pipeline_builder::fail_point("setup.done")?;
-
-        let this = Self {
-            id: NEXT_PROCESSOR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            generation: 0,
-            caps,
-            _entry: entry,
-            instance,
-            physical_device,
-            device,
-            queue,
-            queue_family_index,
-            command_pool,
-            frame_cmd,
-            frame_fence,
-            frame_fence_pending: std::cell::Cell::new(false),
-            sad: ComputeStage {
-                module: shader_module,
+        // SAFETY: this fn takes no handle or pointer, only the tile count. It builds the
+        // context, pipelines, pool and buffers through the stage fns above (each of which
+        // registers what it makes in `g`, so a `?` anywhere releases everything), creates the
+        // command buffer and fence from that device, and moves every object into `Self` only
+        // after the last stage succeeded, at which point `g` is disarmed. The device then lives
+        // until `Drop`, which waits for idle and destroys each object once.
+        unsafe {
+            // Every Vulkan object made below is registered here the moment it
+            // exists, so a `?` anywhere releases them all, newest first.
+            let mut g = SetupGuard::default();
+            let VkContext {
+                entry,
+                instance,
+                physical_device,
+                queue_family_index,
+                device,
+                queue,
+                command_pool,
+            } = Self::create_context(&mut g)?;
+            pipeline_builder::fail_point("setup.pipelines")?;
+            let Pipelines {
+                shader_module,
+                nv12_shader_module,
+                analysis_shader_module,
+                descriptor_set_layout,
+                pipeline_layout,
                 pipeline,
-                layout: pipeline_layout,
-                dsl: descriptor_set_layout,
-            },
-            nv12: ComputeStage {
-                module: nv12_shader_module,
-                pipeline: nv12_pipeline,
-                layout: nv12_pipeline_layout,
-                dsl: nv12_descriptor_set_layout,
-            },
-            analysis: ComputeStage {
-                module: analysis_shader_module,
-                pipeline: analysis_pipeline,
-                layout: analysis_pipeline_layout,
-                dsl: analysis_descriptor_set_layout,
-            },
-            analysis_buf: HostBuffer {
-                buffer: analysis_buffer,
-                memory: analysis_memory,
-                ptr: analysis_ptr,
-            },
-            palrle_compact: ComputeStage {
-                module: palrle_compact_shader_module,
-                pipeline: palrle_compact_pipeline,
-                layout: palrle_compact_pipeline_layout,
-                dsl: palrle_compact_descriptor_set_layout,
-            },
-            palrle_compact_list: HostBuffer {
-                buffer: palrle_compact_list_buffer,
-                memory: palrle_compact_list_memory,
-                ptr: palrle_compact_list_ptr,
-            },
-            palrle_compact_count: HostBuffer {
-                buffer: palrle_compact_count_buffer,
-                memory: palrle_compact_count_memory,
-                ptr: palrle_compact_count_ptr,
-            },
-            cdf53_compact: ComputeStage {
-                module: cdf53_compact_shader_module,
-                pipeline: cdf53_compact_pipeline,
-                layout: cdf53_compact_pipeline_layout,
-                dsl: cdf53_compact_descriptor_set_layout,
-            },
-            cdf53_compact_list_buffer,
-            cdf53_compact_list_memory,
-            cdf53_compact_list_ptr: cdf53_compact_list_ptr as *const u32,
-            cdf53_compact_count_buffer,
-            cdf53_compact_count_memory,
-            cdf53_compact_count_ptr: cdf53_compact_count_ptr as *const u32,
-            cdf53_dispatch_args: HostBuffer {
-                buffer: cdf53_dispatch_args_buffer,
-                memory: cdf53_dispatch_args_memory,
-                ptr: std::ptr::null_mut(),
-            },
-            cdf53_indirect_args: ComputeStage {
-                module: cdf53_indirect_args_shader_module,
-                pipeline: cdf53_indirect_args_pipeline,
-                layout: cdf53_indirect_args_pipeline_layout,
-                dsl: cdf53_indirect_args_descriptor_set_layout,
-            },
-            cdf53_coefficients_buffer,
-            cdf53_coefficients_memory,
-            cdf53_coefficients_ptr,
-            cdf53_escalation_list: HostBuffer {
-                buffer: cdf53_escalation_list_buffer,
-                memory: cdf53_escalation_list_memory,
-                ptr: cdf53_escalation_list_ptr,
-            },
-            cdf53_escalation_coefficients_buffer,
-            cdf53_escalation_coefficients_memory,
-            cdf53_escalation_coefficients_ptr,
-            cdf53_fallback_list: HostBuffer {
-                buffer: fb_list_buffer,
-                memory: fb_list_memory,
-                ptr: fb_list_ptr,
-            },
-            cdf53_fallback_coefficients: HostBuffer {
-                buffer: fb_coeff_buffer,
-                memory: fb_coeff_memory,
-                ptr: fb_coeff_ptr,
-            },
-            cdf53_forward: ComputeStage {
-                module: cdf53_forward_shader_module,
-                pipeline: cdf53_forward_pipeline,
-                layout: cdf53_forward_pipeline_layout,
-                dsl: cdf53_forward_descriptor_set_layout,
-            },
-            palrle_indirect_args: ComputeStage {
-                module: palrle_indirect_args_shader_module,
-                pipeline: palrle_indirect_args_pipeline,
-                layout: palrle_indirect_args_pipeline_layout,
-                dsl: palrle_indirect_args_descriptor_set_layout,
-            },
-            palrle_indirect_args_buf: HostBuffer {
-                buffer: palrle_indirect_args_buffer,
-                memory: palrle_indirect_args_memory,
-                ptr: std::ptr::null_mut(),
-            },
-            palette_fold: ComputeStage {
-                module: palette_fold_shader_module,
-                pipeline: palette_fold_pipeline,
-                layout: palette_fold_pipeline_layout,
-                dsl: palette_fold_descriptor_set_layout,
-            },
-            frame_palette_set: HostBuffer {
-                buffer: frame_palette_set_buffer,
-                memory: frame_palette_set_memory,
-                ptr: frame_palette_set_ptr,
-            },
-            frame_palette_count: HostBuffer {
-                buffer: frame_palette_count_buffer,
-                memory: frame_palette_count_memory,
-                ptr: frame_palette_count_ptr,
-            },
-            hash_table: HostBuffer {
-                buffer: hash_table_buffer,
-                memory: hash_table_memory,
-                ptr: std::ptr::null_mut(),
-            },
-            per_tile_frame_palette_id: HostBuffer {
-                buffer: per_tile_frame_palette_id_buffer,
-                memory: per_tile_frame_palette_id_memory,
-                ptr: per_tile_frame_palette_id_ptr,
-            },
-            palette_subset_fold_init: ComputeStage {
-                module: palette_subset_fold_init_shader_module,
-                pipeline: palette_subset_fold_init_pipeline,
-                layout: palette_subset_fold_init_pipeline_layout,
-                dsl: palette_subset_fold_init_descriptor_set_layout,
-            },
-            palette_subset_fold: ComputeStage {
-                module: palette_subset_fold_shader_module,
-                pipeline: palette_subset_fold_pipeline,
-                layout: palette_subset_fold_pipeline_layout,
-                dsl: palette_subset_fold_descriptor_set_layout,
-            },
-            folded_into: HostBuffer {
-                buffer: folded_into_buffer,
-                memory: folded_into_memory,
-                ptr: folded_into_ptr,
-            },
-            pal_rle_index: ComputeStage {
-                module: pal_rle_index_shader_module,
-                pipeline: pal_rle_index_pipeline,
-                layout: pal_rle_index_pipeline_layout,
-                dsl: pal_rle_index_descriptor_set_layout,
-            },
-            index: HostBuffer {
-                buffer: index_buffer,
-                memory: index_buffer_memory,
-                ptr: index_buffer_ptr,
-            },
-            descriptor_pool,
-            prev_image: None,
-            upload: None,
-            damage_baseline: false,
-            #[cfg(test)]
-            probe: Default::default(),
-            sad_buf: HostBuffer {
-                buffer: sad_buffer,
-                memory: sad_memory,
-                ptr: sad_ptr,
-            },
-            max_tiles,
-            nv12_buffer: None,
-            last_width: 0,
-            last_height: 0,
-            force_all_dirty_remaining: 0,
-            last_ingest: None,
-            staged_escalation_count: 0,
-        };
-        // Ownership of every object above has moved into `this`.
-        g.disarm();
-        Ok(this)
+                nv12_descriptor_set_layout,
+                nv12_pipeline_layout,
+                nv12_pipeline,
+                analysis_descriptor_set_layout,
+                analysis_pipeline_layout,
+                analysis_pipeline,
+                palrle_compact_shader_module,
+                palrle_compact_descriptor_set_layout,
+                palrle_compact_pipeline_layout,
+                palrle_compact_pipeline,
+                cdf53_compact_shader_module,
+                cdf53_compact_descriptor_set_layout,
+                cdf53_compact_pipeline_layout,
+                cdf53_compact_pipeline,
+                palrle_indirect_args_shader_module,
+                palrle_indirect_args_descriptor_set_layout,
+                palrle_indirect_args_pipeline_layout,
+                palrle_indirect_args_pipeline,
+                pal_rle_index_shader_module,
+                pal_rle_index_descriptor_set_layout,
+                pal_rle_index_pipeline_layout,
+                pal_rle_index_pipeline,
+                cdf53_forward_shader_module,
+                cdf53_forward_descriptor_set_layout,
+                cdf53_forward_pipeline_layout,
+                cdf53_forward_pipeline,
+                cdf53_indirect_args_shader_module,
+                cdf53_indirect_args_descriptor_set_layout,
+                cdf53_indirect_args_pipeline_layout,
+                cdf53_indirect_args_pipeline,
+                palette_fold_shader_module,
+                palette_fold_descriptor_set_layout,
+                palette_fold_pipeline_layout,
+                palette_fold_pipeline,
+                palette_subset_fold_init_shader_module,
+                palette_subset_fold_init_descriptor_set_layout,
+                palette_subset_fold_init_pipeline_layout,
+                palette_subset_fold_init_pipeline,
+                palette_subset_fold_shader_module,
+                palette_subset_fold_descriptor_set_layout,
+                palette_subset_fold_pipeline_layout,
+                palette_subset_fold_pipeline,
+            } = Self::create_pipelines(device.clone(), &mut g)?;
+            pipeline_builder::fail_point("setup.pool")?;
+            let descriptor_pool = Self::create_descriptor_pool(device.clone(), &mut g)?;
+            pipeline_builder::fail_point("setup.buffers")?;
+            let Buffers {
+                sad_buffer,
+                sad_memory,
+                sad_ptr,
+                caps,
+                analysis_buffer,
+                analysis_memory,
+                analysis_ptr,
+                palrle_compact_list_buffer,
+                palrle_compact_list_memory,
+                palrle_compact_list_ptr,
+                palrle_compact_count_buffer,
+                palrle_compact_count_memory,
+                palrle_compact_count_ptr,
+                cdf53_compact_list_buffer,
+                cdf53_compact_list_memory,
+                cdf53_compact_list_ptr,
+                cdf53_compact_count_buffer,
+                cdf53_compact_count_memory,
+                cdf53_compact_count_ptr,
+                palrle_indirect_args_buffer,
+                palrle_indirect_args_memory,
+                cdf53_dispatch_args_buffer,
+                cdf53_dispatch_args_memory,
+                frame_palette_set_buffer,
+                frame_palette_set_memory,
+                frame_palette_set_ptr,
+                frame_palette_count_buffer,
+                frame_palette_count_memory,
+                frame_palette_count_ptr,
+                hash_table_buffer,
+                hash_table_memory,
+                per_tile_frame_palette_id_buffer,
+                per_tile_frame_palette_id_memory,
+                per_tile_frame_palette_id_ptr,
+                folded_into_buffer,
+                folded_into_memory,
+                folded_into_ptr,
+                index_buffer,
+                index_buffer_memory,
+                index_buffer_ptr,
+                cdf53_coefficients_buffer,
+                cdf53_coefficients_memory,
+                cdf53_coefficients_ptr,
+                cdf53_escalation_list_buffer,
+                cdf53_escalation_list_memory,
+                cdf53_escalation_list_ptr,
+                cdf53_escalation_coefficients_buffer,
+                cdf53_escalation_coefficients_memory,
+                cdf53_escalation_coefficients_ptr,
+                fb_list_buffer,
+                fb_list_memory,
+                fb_list_ptr,
+                fb_coeff_buffer,
+                fb_coeff_memory,
+                fb_coeff_ptr,
+            } = Self::create_buffers(
+                &mut g,
+                device.clone(),
+                instance.clone(),
+                physical_device,
+                max_tiles,
+            )?;
+            pipeline_builder::fail_point("setup.frame_sync")?;
+
+            // Persistent per-frame command buffer + fence (see begin_frame_cmd).
+            let frame_cmd = device.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(command_pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )?[0];
+            let frame_fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
+            g.fence(frame_fence);
+            pipeline_builder::fail_point("setup.done")?;
+
+            let this = Self {
+                id: NEXT_PROCESSOR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                generation: 0,
+                caps,
+                _entry: entry,
+                instance,
+                physical_device,
+                device,
+                queue,
+                queue_family_index,
+                command_pool,
+                frame_cmd,
+                frame_fence,
+                frame_fence_pending: std::cell::Cell::new(false),
+                sad: ComputeStage {
+                    module: shader_module,
+                    pipeline,
+                    layout: pipeline_layout,
+                    dsl: descriptor_set_layout,
+                },
+                nv12: ComputeStage {
+                    module: nv12_shader_module,
+                    pipeline: nv12_pipeline,
+                    layout: nv12_pipeline_layout,
+                    dsl: nv12_descriptor_set_layout,
+                },
+                analysis: ComputeStage {
+                    module: analysis_shader_module,
+                    pipeline: analysis_pipeline,
+                    layout: analysis_pipeline_layout,
+                    dsl: analysis_descriptor_set_layout,
+                },
+                analysis_buf: HostBuffer {
+                    buffer: analysis_buffer,
+                    memory: analysis_memory,
+                    ptr: analysis_ptr,
+                },
+                palrle_compact: ComputeStage {
+                    module: palrle_compact_shader_module,
+                    pipeline: palrle_compact_pipeline,
+                    layout: palrle_compact_pipeline_layout,
+                    dsl: palrle_compact_descriptor_set_layout,
+                },
+                palrle_compact_list: HostBuffer {
+                    buffer: palrle_compact_list_buffer,
+                    memory: palrle_compact_list_memory,
+                    ptr: palrle_compact_list_ptr,
+                },
+                palrle_compact_count: HostBuffer {
+                    buffer: palrle_compact_count_buffer,
+                    memory: palrle_compact_count_memory,
+                    ptr: palrle_compact_count_ptr,
+                },
+                cdf53_compact: ComputeStage {
+                    module: cdf53_compact_shader_module,
+                    pipeline: cdf53_compact_pipeline,
+                    layout: cdf53_compact_pipeline_layout,
+                    dsl: cdf53_compact_descriptor_set_layout,
+                },
+                cdf53_compact_list_buffer,
+                cdf53_compact_list_memory,
+                cdf53_compact_list_ptr: cdf53_compact_list_ptr as *const u32,
+                cdf53_compact_count_buffer,
+                cdf53_compact_count_memory,
+                cdf53_compact_count_ptr: cdf53_compact_count_ptr as *const u32,
+                cdf53_dispatch_args: HostBuffer {
+                    buffer: cdf53_dispatch_args_buffer,
+                    memory: cdf53_dispatch_args_memory,
+                    ptr: std::ptr::null_mut(),
+                },
+                cdf53_indirect_args: ComputeStage {
+                    module: cdf53_indirect_args_shader_module,
+                    pipeline: cdf53_indirect_args_pipeline,
+                    layout: cdf53_indirect_args_pipeline_layout,
+                    dsl: cdf53_indirect_args_descriptor_set_layout,
+                },
+                cdf53_coefficients_buffer,
+                cdf53_coefficients_memory,
+                cdf53_coefficients_ptr,
+                cdf53_escalation_list: HostBuffer {
+                    buffer: cdf53_escalation_list_buffer,
+                    memory: cdf53_escalation_list_memory,
+                    ptr: cdf53_escalation_list_ptr,
+                },
+                cdf53_escalation_coefficients_buffer,
+                cdf53_escalation_coefficients_memory,
+                cdf53_escalation_coefficients_ptr,
+                cdf53_fallback_list: HostBuffer {
+                    buffer: fb_list_buffer,
+                    memory: fb_list_memory,
+                    ptr: fb_list_ptr,
+                },
+                cdf53_fallback_coefficients: HostBuffer {
+                    buffer: fb_coeff_buffer,
+                    memory: fb_coeff_memory,
+                    ptr: fb_coeff_ptr,
+                },
+                cdf53_forward: ComputeStage {
+                    module: cdf53_forward_shader_module,
+                    pipeline: cdf53_forward_pipeline,
+                    layout: cdf53_forward_pipeline_layout,
+                    dsl: cdf53_forward_descriptor_set_layout,
+                },
+                palrle_indirect_args: ComputeStage {
+                    module: palrle_indirect_args_shader_module,
+                    pipeline: palrle_indirect_args_pipeline,
+                    layout: palrle_indirect_args_pipeline_layout,
+                    dsl: palrle_indirect_args_descriptor_set_layout,
+                },
+                palrle_indirect_args_buf: HostBuffer {
+                    buffer: palrle_indirect_args_buffer,
+                    memory: palrle_indirect_args_memory,
+                    ptr: std::ptr::null_mut(),
+                },
+                palette_fold: ComputeStage {
+                    module: palette_fold_shader_module,
+                    pipeline: palette_fold_pipeline,
+                    layout: palette_fold_pipeline_layout,
+                    dsl: palette_fold_descriptor_set_layout,
+                },
+                frame_palette_set: HostBuffer {
+                    buffer: frame_palette_set_buffer,
+                    memory: frame_palette_set_memory,
+                    ptr: frame_palette_set_ptr,
+                },
+                frame_palette_count: HostBuffer {
+                    buffer: frame_palette_count_buffer,
+                    memory: frame_palette_count_memory,
+                    ptr: frame_palette_count_ptr,
+                },
+                hash_table: HostBuffer {
+                    buffer: hash_table_buffer,
+                    memory: hash_table_memory,
+                    ptr: std::ptr::null_mut(),
+                },
+                per_tile_frame_palette_id: HostBuffer {
+                    buffer: per_tile_frame_palette_id_buffer,
+                    memory: per_tile_frame_palette_id_memory,
+                    ptr: per_tile_frame_palette_id_ptr,
+                },
+                palette_subset_fold_init: ComputeStage {
+                    module: palette_subset_fold_init_shader_module,
+                    pipeline: palette_subset_fold_init_pipeline,
+                    layout: palette_subset_fold_init_pipeline_layout,
+                    dsl: palette_subset_fold_init_descriptor_set_layout,
+                },
+                palette_subset_fold: ComputeStage {
+                    module: palette_subset_fold_shader_module,
+                    pipeline: palette_subset_fold_pipeline,
+                    layout: palette_subset_fold_pipeline_layout,
+                    dsl: palette_subset_fold_descriptor_set_layout,
+                },
+                folded_into: HostBuffer {
+                    buffer: folded_into_buffer,
+                    memory: folded_into_memory,
+                    ptr: folded_into_ptr,
+                },
+                pal_rle_index: ComputeStage {
+                    module: pal_rle_index_shader_module,
+                    pipeline: pal_rle_index_pipeline,
+                    layout: pal_rle_index_pipeline_layout,
+                    dsl: pal_rle_index_descriptor_set_layout,
+                },
+                index: HostBuffer {
+                    buffer: index_buffer,
+                    memory: index_buffer_memory,
+                    ptr: index_buffer_ptr,
+                },
+                descriptor_pool,
+                prev_image: None,
+                upload: None,
+                damage_baseline: false,
+                #[cfg(test)]
+                probe: Default::default(),
+                sad_buf: HostBuffer {
+                    buffer: sad_buffer,
+                    memory: sad_memory,
+                    ptr: sad_ptr,
+                },
+                max_tiles,
+                nv12_buffer: None,
+                last_width: 0,
+                last_height: 0,
+                force_all_dirty_remaining: 0,
+                last_ingest: None,
+                staged_escalation_count: 0,
+            };
+            // Ownership of every object above has moved into `this`.
+            g.disarm();
+            Ok(this)
+        }
     }
 }
 
