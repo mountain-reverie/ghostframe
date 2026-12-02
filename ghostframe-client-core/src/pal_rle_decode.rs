@@ -2,8 +2,8 @@
 //! Validate + materialize a PalRLE payload into a 512 B indices buffer, and
 //! a full pixel decode into a 4096-byte RGBA tile buffer.
 //!
-//! Port of `ghostframe-web-client/src/prevalidate.ts`. Error-code
-//! granularity intentionally differs from
+//! Historically ported from the TypeScript client's `prevalidate.ts` (removed).
+//! Error-code granularity intentionally differs from
 //! `ghostframe_protocol::codec::pal_rle::PalRleDecodeError`; this is a
 //! fresh, independent port and must not be routed through that codec's
 //! `decode_pal_rle`.
@@ -38,8 +38,9 @@ pub struct PrevalidatedPalRle {
     pub palette_upsert: Option<Vec<u8>>,
 }
 
-/// Port of `prevalidatePalRle` (prevalidate.ts). Validates + expands;
-/// updates nothing (neither `shadow` nor any palette table).
+/// Historically ported from `prevalidatePalRle` in the TypeScript client's
+/// `prevalidate.ts` (removed). Validates + expands; updates nothing (neither
+/// `shadow` nor any palette table).
 pub fn prevalidate_pal_rle(
     payload: &[u8],
     shadow: &PaletteShadow,

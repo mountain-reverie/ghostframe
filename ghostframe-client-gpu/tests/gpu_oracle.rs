@@ -10,8 +10,10 @@
 //! Requires a GPU; NOT named in any CI workflow.
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, TileDelivery};
-use ghostframe_client_gpu::{renderer::Renderer, testdata, wgpu_ctx::WgpuContext};
+use ghostframe_client_gpu::{renderer::Renderer, wgpu_ctx::WgpuContext};
 use std::collections::HashMap;
+
+mod common;
 
 fn drain(datagrams: &[Vec<u8>], delivery: TileDelivery) -> Vec<Event> {
     let mut core = ClientCore::new(
@@ -35,7 +37,7 @@ fn drain(datagrams: &[Vec<u8>], delivery: TileDelivery) -> Vec<Event> {
 
 #[test]
 fn gpu_decode_matches_cpu_decode_for_solid_palrle_and_cdf53() {
-    let capture = testdata::mixed_codec_capture();
+    let capture = common::mixed_codec_capture();
 
     // CPU reference.
     let mut expected: HashMap<(u8, u8), Vec<u8>> = HashMap::new();

@@ -9,6 +9,8 @@ use ghostframe_client_gpu::framebuffer::Framebuffer;
 use ghostframe_client_gpu::wgpu_ctx::WgpuContext;
 use std::time::Instant;
 
+mod common;
+
 const TILE: u32 = 32;
 const W: u32 = 1920;
 const H: u32 = 1080;
@@ -522,10 +524,7 @@ fn mixed_batch_flush_and_publish() {
         0,
     );
     let mut cdf: Vec<Event> = Vec::new();
-    for (i, d) in ghostframe_client_gpu::testdata::mixed_codec_capture()
-        .iter()
-        .enumerate()
-    {
+    for (i, d) in common::mixed_codec_capture().iter().enumerate() {
         cdf.extend(core.handle_datagram(&ghostframe_client_core::frame_one(d), i as u64 * 1_000));
     }
 

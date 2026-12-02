@@ -10,9 +10,10 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, TileData, TileDelivery};
 use ghostframe_client_gpu::renderer::Renderer;
-use ghostframe_client_gpu::testdata;
 use ghostframe_client_gpu::wgpu_ctx::WgpuContext;
 use ghostframe_protocol::tile::TILE_SIZE;
+
+mod common;
 
 const W: u32 = 1920;
 const H: u32 = 1080;
@@ -38,7 +39,7 @@ fn capture_events() -> Vec<Event> {
         0,
     );
     let mut events = Vec::new();
-    for (i, d) in testdata::mixed_codec_capture().iter().enumerate() {
+    for (i, d) in common::mixed_codec_capture().iter().enumerate() {
         events
             .extend(core.handle_datagram(&ghostframe_client_core::frame_one(d), i as u64 * 1_000));
     }

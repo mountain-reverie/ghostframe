@@ -50,6 +50,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// which one it was built against.
 pub use crate::dmabuf::PlaneLayout;
 
+/// The three raw Vulkan handles every export step needs, as `WgpuContext::with_raw`
+/// hands them out. One value instead of three arguments, which is what keeps the
+/// export steps under clippy's argument limit without an `allow`.
+#[derive(Clone, Copy)]
+struct RawVk<'a> {
+    instance: &'a ash::Instance,
+    device: &'a ash::Device,
+    phys: vk::PhysicalDevice,
+}
+
 /// Format every exported image uses. Single-plane, so the explicit-modifier
 /// path's plane-count handling never has more than one plane to deal with.
 // BGRA for the same reason as the GLES backend: X11/DRI3 reads a dmabuf
@@ -154,29 +164,16 @@ impl ExportedImage {
             .features()
             .contains(wgpu::Features::BGRA8UNORM_STORAGE);
         ctx.with_raw(|instance, device, phys| {
+            let raw = RawVk {
+                instance,
+                device,
+                phys,
+            };
             let make = |bgra_storage: bool| {
                 if ctx.explicit_modifiers {
-                    Self::create_explicit(
-                        host_visible,
-                        bgra_storage,
-                        instance,
-                        device,
-                        phys,
-                        width,
-                        height,
-                        preferred,
-                    )
+                    Self::create_explicit(host_visible, bgra_storage, raw, width, height, preferred)
                 } else {
-                    Self::create_linear(
-                        host_visible,
-                        bgra_storage,
-                        instance,
-                        device,
-                        phys,
-                        width,
-                        height,
-                        preferred,
-                    )
+                    Self::create_linear(host_visible, bgra_storage, raw, width, height, preferred)
                 }
             };
             let made = match make(bgra_storage) {
@@ -380,20 +377,19 @@ impl ExportedImage {
         Ok(bytes)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
-    )]
     fn create_linear(
         host_visible: bool,
         bgra_storage: bool,
-        instance: &ash::Instance,
-        device: &ash::Device,
-        phys: vk::PhysicalDevice,
+        raw: RawVk<'_>,
         width: u32,
         height: u32,
         preferred: &[u64],
     ) -> Result<Self, GpuError> {
+        let RawVk {
+            instance,
+            device,
+            phys,
+        } = raw;
         let supported = [DRM_FORMAT_MOD_LINEAR];
         let modifier =
             choose_modifier(&supported, preferred).ok_or_else(|| GpuError::NoCommonModifier {
@@ -436,9 +432,7 @@ impl ExportedImage {
 
         Self::finish_export(
             host_visible,
-            instance,
-            device,
-            phys,
+            raw,
             image,
             width,
             height,
@@ -451,20 +445,19 @@ impl ExportedImage {
         })
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
-    )]
     fn create_explicit(
         host_visible: bool,
         bgra_storage: bool,
-        instance: &ash::Instance,
-        device: &ash::Device,
-        phys: vk::PhysicalDevice,
+        raw: RawVk<'_>,
         width: u32,
         height: u32,
         preferred: &[u64],
     ) -> Result<Self, GpuError> {
+        let RawVk {
+            instance,
+            device,
+            phys,
+        } = raw;
         let supported = Self::enumerate_supported_modifiers(instance, phys);
         let modifier =
             choose_modifier(&supported, preferred).ok_or_else(|| GpuError::NoCommonModifier {
@@ -537,9 +530,7 @@ impl ExportedImage {
 
         Self::finish_export(
             host_visible,
-            instance,
-            device,
-            phys,
+            raw,
             image,
             width,
             height,
@@ -716,26 +707,19 @@ impl ExportedImage {
     /// On any failure after `image` is created, destroys `image` (and frees
     /// memory, if allocation got that far) before returning, so callers
     /// never leak a partially-constructed export on the error path.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
-    )]
     fn finish_export(
         host_visible: bool,
-        instance: &ash::Instance,
-        device: &ash::Device,
-        phys: vk::PhysicalDevice,
+        raw: RawVk<'_>,
         image: vk::Image,
         width: u32,
         height: u32,
         modifier: u64,
         aspect_mask: vk::ImageAspectFlags,
     ) -> Result<Self, GpuError> {
+        let RawVk { device, .. } = raw;
         match Self::finish_export_inner(
             host_visible,
-            instance,
-            device,
-            phys,
+            raw,
             image,
             width,
             height,
@@ -752,21 +736,20 @@ impl ExportedImage {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
-    )]
     fn finish_export_inner(
         host_visible: bool,
-        instance: &ash::Instance,
-        device: &ash::Device,
-        phys: vk::PhysicalDevice,
+        raw: RawVk<'_>,
         image: vk::Image,
         width: u32,
         height: u32,
         modifier: u64,
         aspect_mask: vk::ImageAspectFlags,
     ) -> Result<Self, GpuError> {
+        let RawVk {
+            instance,
+            device,
+            phys,
+        } = raw;
         // SAFETY: `image` is a valid, just-created image on `device`.
         let mem_req = unsafe { device.get_image_memory_requirements(image) };
         // Prefer a memory type that is both DEVICE_LOCAL and HOST_VISIBLE,
@@ -811,16 +794,7 @@ impl ExportedImage {
         let memory = unsafe { device.allocate_memory(&alloc_info, None) }
             .map_err(|e| GpuError::Vulkan(format!("allocate_memory (export): {e}")))?;
 
-        match Self::bind_and_export(
-            instance,
-            device,
-            image,
-            memory,
-            width,
-            height,
-            modifier,
-            aspect_mask,
-        ) {
+        match Self::bind_and_export(raw, image, memory, width, height, modifier, aspect_mask) {
             Ok(exported) => Ok(exported),
             Err(e) => {
                 // SAFETY: `memory` was just allocated above and is not yet
@@ -831,13 +805,8 @@ impl ExportedImage {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "threads the raw Vulkan handles and the image geometry through the export steps"
-    )]
     fn bind_and_export(
-        instance: &ash::Instance,
-        device: &ash::Device,
+        raw: RawVk<'_>,
         image: vk::Image,
         memory: vk::DeviceMemory,
         width: u32,
@@ -845,6 +814,9 @@ impl ExportedImage {
         modifier: u64,
         aspect_mask: vk::ImageAspectFlags,
     ) -> Result<Self, GpuError> {
+        let RawVk {
+            instance, device, ..
+        } = raw;
         // SAFETY: `image` and `memory` are both live and were sized/allocated
         // for each other by the caller.
         unsafe { device.bind_image_memory(image, memory, 0) }

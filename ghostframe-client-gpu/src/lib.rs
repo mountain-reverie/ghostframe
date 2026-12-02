@@ -99,7 +99,6 @@ pub(crate) mod submit;
 // runners never call.
 #[cfg(test)]
 mod shader_validation;
-pub mod testdata;
 // Upload slabs: persistent CPU-writable textures the decode thread writes tiles
 // into. `upload_slab` names one module per backend, the way `export` and
 // `import` do; each file's `SlabAlloc` and `SlabMap` must keep the same surface
