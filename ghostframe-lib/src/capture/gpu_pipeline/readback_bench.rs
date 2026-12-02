@@ -56,6 +56,10 @@ fn readback_report() {
             for it in 0..8u32 {
                 let px = frame(w, h, it, noisy);
                 let t0 = Instant::now();
+                // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from
+                // this thread only; the callee is `unsafe` for its Vulkan calls and its other
+                // inputs are plain integers and a pixel slice it validates against the stride
+                // before copying.
                 let a = unsafe { gpu.process_frame_inner_from_pixels(&px, w, h, stride) }
                     .expect("process_frame");
                 let tp = t0.elapsed().as_secs_f64() * 1e3;
@@ -179,7 +183,13 @@ fn palette_demand_report() {
         }
         // Two frames so the second has a baseline and everything is dirty.
         let other: Vec<u8> = px.iter().map(|b| b.wrapping_add(1)).collect();
+        // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from this
+        // thread only; the callee is `unsafe` for its Vulkan calls and its other inputs are plain
+        // integers and a pixel slice it validates against the stride before copying.
         unsafe { gpu.process_frame_inner_from_pixels(&other, w, h, w * 4) }.unwrap();
+        // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from this
+        // thread only; the callee is `unsafe` for its Vulkan calls and its other inputs are plain
+        // integers and a pixel slice it validates against the stride before copying.
         let a = unsafe { gpu.process_frame_inner_from_pixels(&px, w, h, w * 4) }.unwrap();
         let mut sets = std::collections::HashSet::new();
         let mut small = 0usize;

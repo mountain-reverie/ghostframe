@@ -212,6 +212,8 @@ fn map_key_and_size(fd: RawFd, height: u32, stride: u32) -> io::Result<(MapKey, 
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "frame size overflows"))?;
     // SAFETY: zeroed stat is a valid out-parameter.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is the zeroed `stat` above, which `fstat` only writes, and `fd` is the
+    // descriptor the caller holds open (it came from a `BorrowedFd`).
     if unsafe { libc::fstat(fd, &mut st) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -447,6 +449,7 @@ mod tests {
         let r = retry_on_eintr(|| {
             calls += 1;
             if calls < 3 {
+                // SAFETY: `__errno_location` returns this thread's valid, writable errno slot.
                 unsafe { *libc::__errno_location() = libc::EINTR };
                 -1
             } else {
@@ -458,6 +461,7 @@ mod tests {
         let mut calls = 0;
         let r = retry_on_eintr(|| {
             calls += 1;
+            // SAFETY: `__errno_location` returns this thread's valid, writable errno slot.
             unsafe { *libc::__errno_location() = libc::ENOTTY };
             -1
         });
@@ -485,10 +489,17 @@ mod tests {
 
         // Create memfd, write known pixel data
         let name = std::ffi::CString::new("test-dmabuf").unwrap();
+        // SAFETY: `name` is a NUL-terminated `CString` that outlives the call. `memfd_create` has
+        // no other precondition.
         let fd = unsafe { libc::memfd_create(name.as_ptr(), 0) };
         assert!(fd >= 0);
+        // SAFETY: `fd` is the memfd just created and asserted `>= 0`; `ftruncate` takes plain
+        // integers.
         unsafe { libc::ftruncate(fd, size as i64) };
 
+        // SAFETY: `fd` is the memfd truncated to `size` just above; a null hint, `size` bytes,
+        // offset 0 and `MAP_SHARED` are valid arguments, and the result is checked against
+        // `MAP_FAILED` before use.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -500,6 +511,8 @@ mod tests {
             )
         };
         assert_ne!(ptr, libc::MAP_FAILED);
+        // SAFETY: `ptr` is the live, writable `size`-byte mapping just checked not to be
+        // `MAP_FAILED`, and nothing else references it.
         let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, size) };
         for pixel in slice.chunks_exact_mut(4) {
             pixel[0] = 0; // B
@@ -507,6 +520,8 @@ mod tests {
             pixel[2] = 255; // R
             pixel[3] = 255; // A
         }
+        // SAFETY: `ptr` and `size` are exactly the mapping made above, and `slice` is not used
+        // again.
         unsafe { libc::munmap(ptr, size) };
 
         let pixels = readback_dmabuf(borrowed(fd), width, height, stride).unwrap();
@@ -514,6 +529,8 @@ mod tests {
         assert_eq!(pixels[0], 0); // B
         assert_eq!(pixels[2], 255); // R
 
+        // SAFETY: `fd` is the memfd this test created: descriptor this test created and still owns,
+        // closed once here.
         unsafe { libc::close(fd) };
     }
 
@@ -528,15 +545,22 @@ mod tests {
 
     impl TestBuf {
         fn fill(&self, f: impl Fn(usize) -> u8) {
+            // SAFETY: `map` is the live, writable `size`-byte mapping `map_rw` made, owned by this
+            // `TestBuf` until `Drop`; `fill` is called only while no readback of the buffer is
+            // running, so nothing else accesses those bytes.
             let s = unsafe { std::slice::from_raw_parts_mut(self.map, self.size) };
             for (i, b) in s.iter_mut().enumerate() {
                 *b = f(i);
             }
         }
         fn bytes(&self) -> &[u8] {
+            // SAFETY: `map` is the live `size`-byte mapping owned by this `TestBuf` until `Drop`;
+            // the slice borrows `self`, so it cannot outlive it.
             unsafe { std::slice::from_raw_parts(self.map, self.size) }
         }
         fn bytes_mut(&mut self) -> &mut [u8] {
+            // SAFETY: `map` is the live, writable `size`-byte mapping owned by this `TestBuf` until
+            // `Drop`; the slice borrows `self` mutably, so it is the only access.
             unsafe { std::slice::from_raw_parts_mut(self.map, self.size) }
         }
         fn fd(&self) -> BorrowedFd<'_> {
@@ -555,6 +579,9 @@ mod tests {
 
     impl Drop for TestBuf {
         fn drop(&mut self) {
+            // SAFETY: `map` and `size` are the mapping `map_rw` made and `fd` is the descriptor
+            // this `TestBuf` owns; each is released once, here (the test that closes `fd` itself
+            // `mem::forget`s its buffer).
             unsafe {
                 libc::munmap(self.map as *mut libc::c_void, self.size);
                 libc::close(self.fd);
@@ -563,6 +590,9 @@ mod tests {
     }
 
     fn map_rw(fd: i32, size: usize) -> *mut u8 {
+        // SAFETY: `fd` is a live memfd or dma-buf of at least `size` bytes that the caller made; a
+        // null hint, offset 0 and `MAP_SHARED` are valid arguments, and the result is checked
+        // against `MAP_FAILED` right after.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -584,8 +614,12 @@ mod tests {
     fn memfd_sealed(size: usize, sealing: bool) -> i32 {
         let name = std::ffi::CString::new("gf-test").unwrap();
         let flags = if sealing { libc::MFD_ALLOW_SEALING } else { 0 };
+        // SAFETY: `name` is a NUL-terminated `CString` that outlives the call. `memfd_create` has
+        // no other precondition.
         let fd = unsafe { libc::memfd_create(name.as_ptr(), flags) };
         assert!(fd >= 0);
+        // SAFETY: `fd` is the memfd just created and asserted `>= 0`; `ftruncate` takes plain
+        // integers.
         assert_eq!(unsafe { libc::ftruncate(fd, size as i64) }, 0);
         fd
     }
@@ -613,11 +647,14 @@ mod tests {
         const UDMABUF_CREATE: libc::c_ulong = 0x40187542;
         let size = page_align(size);
         let dev = std::ffi::CString::new("/dev/udmabuf").unwrap();
+        // SAFETY: `dev` is a NUL-terminated `CString` that outlives the call.
         let udev = unsafe { libc::open(dev.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
         if udev < 0 {
             return None;
         }
         let mfd = memfd_sealed(size, true);
+        // SAFETY: `mfd` is the sealable memfd just created; `F_ADD_SEALS` takes an integer seal
+        // mask.
         unsafe {
             libc::fcntl(mfd, libc::F_ADD_SEALS, libc::F_SEAL_SHRINK);
         }
@@ -627,7 +664,11 @@ mod tests {
             offset: 0,
             size: size as u64,
         };
+        // SAFETY: `udev` is the open `/dev/udmabuf` descriptor and `c` is a live `#[repr(C)]`
+        // `udmabuf_create` whose layout (`u32`, `u32`, `u64`, `u64`) is the kernel's.
         let fd = unsafe { libc::ioctl(udev, UDMABUF_CREATE, &mut c) };
+        // SAFETY: both descriptors were opened above and are closed once here; the dma-buf holds
+        // its own reference to the memfd.
         unsafe {
             libc::close(udev);
             libc::close(mfd);
@@ -767,12 +808,16 @@ mod tests {
         let fd = a.fd;
         assert!(*readback_dmabuf(borrowed(fd), W, H, STRIDE).unwrap() == a.bytes()[..FRAME]);
         // dup2: the same fd number now names B's file.
+        // SAFETY: `b.fd` and `fd` are open descriptors this test owns; `dup2` repoints `fd` at
+        // `b`'s file on purpose.
         assert!(unsafe { libc::dup2(b.fd, fd) } == fd);
         assert!(
             *readback_dmabuf(borrowed(fd), W, H, STRIDE).unwrap() == b.bytes()[..FRAME],
             "fd number reused for a different buffer must not hit the cache"
         );
         // Close-and-reopen flavour: free the number, let a new memfd take it.
+        // SAFETY: `fd` is a descriptor this test created and still owns, closed once here. `a` is
+        // `mem::forget`ten below, so its `Drop` does not close it again.
         unsafe { libc::close(fd) };
         let c = new_memfd(FRAME);
         c.fill(pattern(3));
@@ -780,6 +825,8 @@ mod tests {
         assert!(*readback_dmabuf(c.fd(), W, H, STRIDE).unwrap() == c.bytes()[..FRAME]);
         // `a` still owns fd number `fd` in its Drop; it is already closed or
         // reused, so leak the double close by forgetting the wrapper.
+        // SAFETY: `a.map` and `a.size` are the mapping `new_memfd` made, unmapped once here; `a` is
+        // `mem::forget`ten below, so its `Drop` does not unmap it again.
         unsafe { libc::munmap(a.map as *mut libc::c_void, a.size) };
         #[allow(
             clippy::mem_forget,
@@ -862,8 +909,10 @@ mod tests {
         // later reads.
         assert!(readback_dmabuf(buf.fd(), W, H, STRIDE).is_ok());
         let mut fds = [0i32; 2];
+        // SAFETY: the array is the live `[i32; 2]` out-parameter `pipe` writes.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         assert!(readback_dmabuf(borrowed(fds[0]), 0, 16, 16).is_err());
+        // SAFETY: both ends were just created by `pipe` and are closed once here.
         unsafe {
             libc::close(fds[0]);
             libc::close(fds[1]);
@@ -1001,8 +1050,10 @@ mod tests {
         let f = readback_dmabuf_rows(a.fd(), W, H, STRIDE, &[]).unwrap();
         drop(f);
         let mut p = [0i32; 2];
+        // SAFETY: the array is the live `[i32; 2]` out-parameter `pipe` writes.
         assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
         assert!(readback_dmabuf_rows(borrowed(p[0]), 0, 16, 16, &[]).is_err());
+        // SAFETY: both ends were just created by `pipe` and are closed once here.
         unsafe {
             libc::close(p[0]);
             libc::close(p[1]);
@@ -1071,6 +1122,7 @@ mod tests {
         let before = cached_key();
         assert!(before.is_some());
         let path = std::ffi::CString::new("/dev/zero").unwrap();
+        // SAFETY: `path` is a NUL-terminated `CString` that outlives the call.
         let z = unsafe { libc::open(path.as_ptr(), libc::O_RDWR) };
         if z < 0 {
             eprintln!("/dev/zero unavailable: skipping");
@@ -1079,6 +1131,7 @@ mod tests {
         let f = readback_dmabuf(borrowed(z), 0, 16, 4096).unwrap();
         assert_eq!(f.len(), 16 * 4096);
         assert!(f.iter().all(|&b| b == 0));
+        // SAFETY: `z` was checked `>= 0` and is closed once here.
         unsafe { libc::close(z) };
         assert_eq!(cached_key(), before, "uncacheable read touched the cache");
     }
@@ -1154,8 +1207,10 @@ mod tests {
         // it out, so the old EBADF-on-fstat case is gone.
         poke(&mut a, &[], &canary, 2);
         let mut pipe = [0i32; 2];
+        // SAFETY: the array is the live `[i32; 2]` out-parameter `pipe` writes.
         assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
         assert!(readback_dmabuf_rows(borrowed(pipe[0]), W, H, STRIDE, &[]).is_err());
+        // SAFETY: both ends were just created by `pipe` and are closed once here.
         unsafe {
             libc::close(pipe[0]);
             libc::close(pipe[1]);

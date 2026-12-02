@@ -161,14 +161,16 @@ fn dmabuf_real_ingest_rejects_bad_input_without_leaking_fds() {
     let good = udmabuf_frame(64, 64, 256, 0, pat);
     // Half the bytes.
     let short = udmabuf_frame(64, 32, 256, 0, pat);
-    // SAFETY (both): `memfd_create` returned a fresh descriptor that nothing
-    // else owns, so the `OwnedFd` is its only owner and closes it.
+    // SAFETY: `memfd_create` returned a fresh descriptor that nothing else owns,
+    // so the `OwnedFd` is its only owner and closes it.
     let memfd = unsafe {
         let m = libc::memfd_create(c"m".as_ptr(), 0);
         assert!(m >= 0, "memfd_create");
         libc::ftruncate(m, 64 * 256);
         OwnedFd::from_raw_fd(m)
     };
+    // SAFETY: as above: `memfd_create` returned a fresh descriptor that nothing else owns, so the
+    // `OwnedFd` is its only owner and closes it.
     let small_memfd = unsafe {
         let m = libc::memfd_create(c"s".as_ptr(), 0);
         assert!(m >= 0, "memfd_create");
@@ -271,6 +273,10 @@ fn dmabuf_real_ingest_drm_dumb_buffer_sources() {
             let bytes = {
                 // Read back what the exporter actually holds.
                 let mut v = vec![0u8; d.size];
+                // SAFETY: `d.fd` is a live PRIME dma-buf of `d.size` bytes (the size the kernel
+                // gave the dumb buffer in `dumb_dmabuf`) that the test owns; the mapping is checked
+                // against `MAP_FAILED`, `v` holds `d.size` bytes and is a different allocation from
+                // the mapping, and the mapping is unmapped once after the copy.
                 unsafe {
                     let ptr = libc::mmap(
                         std::ptr::null_mut(),
@@ -325,6 +331,10 @@ fn dmabuf_real_bench_ingest_cost() {
     let tight_px = tight(&frame_bytes(w, h, w * 4, 0, pat), w, h, w * 4);
     let p = processor();
     let (mut imp, mut copy) = (vec![], vec![]);
+    // SAFETY: `p` is this test's own processor, used from this thread only; `d.fd()` is a live dma-
+    // buf of the frame size; the command buffers, fences and images used here are made on the
+    // processor's device, submitted and waited on before they are freed, and each imported image is
+    // destroyed once.
     unsafe {
         for _ in 0..200 {
             let t = Instant::now();
