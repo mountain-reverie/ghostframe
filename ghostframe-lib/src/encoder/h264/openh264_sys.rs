@@ -679,6 +679,14 @@ mod tests {
 
     #[test]
     fn a_panicking_subscriber_does_not_abort_the_trace_callback() {
+        // Without this, tracing-core's registry believes this test's
+        // dispatcher is the only one and registers the callsites below
+        // against whatever thread reaches them first: a parallel test with no
+        // subscriber (`trace_tolerates_null_and_text`, an encoder test)
+        // answers `never`, the answer is cached for every thread, and this
+        // test's events are skipped (`left: 1`, `right: 2`). See
+        // `tracing_test_support`.
+        let _pin = crate::tracing_test_support::pin_dispatcher_registry();
         let sub = std::sync::Arc::new(PanickingSubscriber(Default::default()));
         let dispatch = tracing::Dispatch::new(std::sync::Arc::clone(&sub));
         tracing::dispatcher::with_default(&dispatch, || {
