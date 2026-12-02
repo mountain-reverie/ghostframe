@@ -31,6 +31,7 @@ use bytes::{Bytes, BytesMut};
 use quinn_proto::{Connection, Dir, SendDatagramError, StreamId};
 use web_transport_proto::{ConnectRequest, ConnectResponse, Settings, VarInt};
 
+use crate::transport::log_limit::{info_limited, warn_limited, WarnLimiter};
 use crate::transport::origin::OriginPolicy;
 use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG;
 
@@ -89,8 +90,30 @@ pub enum StatsWrite {
     StreamGone,
 }
 
+/// Rate limits for the lines a peer can make the handler write: a stream it
+/// opens past the pending limit, a stream it resets, a datagram or a header it
+/// gets wrong. Each warns on the first occurrence and every 64th, and logs the
+/// rest at debug (`log_limit`).
+#[derive(Debug, Default, Clone)]
+pub struct ClientWarns {
+    too_many_bidi: WarnLimiter,
+    stream_readable_error: WarnLimiter,
+    stream_read_error: WarnLimiter,
+    held_stream_abandoned: WarnLimiter,
+    datagram_prefix: WarnLimiter,
+    settings_without_wt: WarnLimiter,
+    settings_decode: WarnLimiter,
+    connect_decode: WarnLimiter,
+    connect_write_short: WarnLimiter,
+    connect_write_failed: WarnLimiter,
+    connect_request: WarnLimiter,
+    peer_settings: WarnLimiter,
+}
+
 /// Sans-IO WebTransport handshake state for one QUIC connection.
 pub struct WebTransportServer {
+    /// Rate limits for the warns a peer can trigger at will.
+    warns: ClientWarns,
     /// We have sent our HTTP/3 SETTINGS on our unidirectional control stream.
     settings_sent: bool,
     /// We have received and decoded the peer's HTTP/3 SETTINGS.
@@ -169,6 +192,7 @@ impl WebTransportServer {
     /// Create a fresh, disconnected session handler.
     pub fn new() -> Self {
         Self {
+            warns: ClientWarns::default(),
             settings_sent: false,
             peer_settings_received: false,
             our_control_stream: None,
@@ -189,6 +213,14 @@ impl WebTransportServer {
             origin_policy: Arc::new(OriginPolicy::default()),
             datagram_bytes_enqueued: 0,
         }
+    }
+
+    /// This handler's rate limits are `warns`, shared with the other
+    /// connections of the bridge: a peer that reconnects at wire speed is
+    /// limited like one that does not.
+    pub fn with_client_warns(mut self, warns: ClientWarns) -> Self {
+        self.warns = warns;
+        self
     }
 
     /// A session handler that admits the origins `policy` allows. `new()`
@@ -339,8 +371,12 @@ impl WebTransportServer {
         while let Some(sid) = conn.streams().accept(dir) {
             tracing::debug!(stream_id = ?sid, ?dir, "peer opened stream");
             if dir == Dir::Bi && !self.track_pending_bidi(sid) {
-                tracing::warn!(stream_id = ?sid, limit = MAX_PENDING_BIDI_STREAMS,
-                    "too many pending bidi streams; refusing this one");
+                warn_limited!(
+                    self.warns.too_many_bidi,
+                    stream_id = ?sid,
+                    limit = MAX_PENDING_BIDI_STREAMS,
+                    "too many pending bidi streams; refusing this one"
+                );
                 let _ = conn.recv_stream(sid).stop(quinn_proto::VarInt::from_u32(0));
                 continue;
             }
@@ -403,13 +439,23 @@ impl WebTransportServer {
             Ok(r) => r,
             Err(DrainError::Readable(ref e)) => {
                 // Closed or unknown stream: nothing more will arrive.
-                tracing::warn!(stream_id = ?sid, error = ?e, "stream read: readable error");
+                warn_limited!(
+                    self.warns.stream_readable_error,
+                    stream_id = ?sid,
+                    error = ?e,
+                    "stream read: readable error"
+                );
                 self.stream_ended(sid);
                 return;
             }
             Err(e) => {
                 // Reset by the peer.
-                tracing::warn!(stream_id = ?sid, error = %e, "stream read error");
+                warn_limited!(
+                    self.warns.stream_read_error,
+                    stream_id = ?sid,
+                    error = %e,
+                    "stream read error"
+                );
                 self.stream_ended(sid);
                 return;
             }
@@ -481,7 +527,8 @@ impl WebTransportServer {
                 .is_some_and(|b| b.as_slice().len() > MAX_HELD_STREAM_BYTES)
                 || total > MAX_HELD_TOTAL_BYTES)
         {
-            tracing::warn!(
+            warn_limited!(
+                self.warns.held_stream_abandoned,
                 stream_id = ?sid,
                 limit = MAX_HELD_STREAM_BYTES,
                 "undecodable handshake stream exceeded its buffer cap; abandoning it"
@@ -507,7 +554,11 @@ impl WebTransportServer {
         match VarInt::decode(&mut slice) {
             Ok(_quarter_id) => Some(slice.to_vec()),
             Err(e) => {
-                tracing::warn!(error = ?e, "datagram VarInt prefix decode failed");
+                warn_limited!(
+                    self.warns.datagram_prefix,
+                    error = ?e,
+                    "datagram VarInt prefix decode failed"
+                );
                 None
             }
         }
@@ -674,13 +725,17 @@ impl WebTransportServer {
         match Settings::decode(&mut slice) {
             Ok(settings) => {
                 let wt_sessions = settings.supports_webtransport();
-                tracing::info!(
+                info_limited!(
+                    self.warns.peer_settings,
                     stream_id = ?sid,
                     webtransport_sessions = wt_sessions,
                     "received peer HTTP/3 SETTINGS"
                 );
                 if wt_sessions == 0 {
-                    tracing::warn!("peer SETTINGS do not advertise WebTransport support");
+                    warn_limited!(
+                        self.warns.settings_without_wt,
+                        "peer SETTINGS do not advertise WebTransport support"
+                    );
                 }
                 self.peer_control_stream = Some(sid);
                 self.peer_settings_received = true;
@@ -699,7 +754,12 @@ impl WebTransportServer {
                 self.stream_bufs.remove(&sid);
             }
             Err(e) => {
-                tracing::warn!(stream_id = ?sid, error = ?e, "SETTINGS decode error");
+                warn_limited!(
+                    self.warns.settings_decode,
+                    stream_id = ?sid,
+                    error = ?e,
+                    "SETTINGS decode error"
+                );
                 self.stream_bufs.remove(&sid);
             }
         }
@@ -852,7 +912,8 @@ impl WebTransportServer {
         let mut slice: &[u8] = &data;
         match ConnectRequest::decode(&mut slice) {
             Ok(req) => {
-                tracing::info!(
+                info_limited!(
+                    self.warns.connect_request,
                     stream_id = ?sid,
                     url = %req.url,
                     "WebTransport CONNECT request received"
@@ -897,7 +958,8 @@ impl WebTransportServer {
                         tracing::debug!(stream_id = ?sid, bytes = n, "WebTransport 200 response sent");
                     }
                     Ok(n) => {
-                        tracing::warn!(
+                        warn_limited!(
+                            self.warns.connect_write_short,
                             stream_id = ?sid,
                             written = n,
                             expected = resp_buf.len(),
@@ -906,7 +968,12 @@ impl WebTransportServer {
                         return;
                     }
                     Err(e) => {
-                        tracing::warn!(stream_id = ?sid, error = ?e, "failed to write CONNECT response");
+                        warn_limited!(
+                            self.warns.connect_write_failed,
+                            stream_id = ?sid,
+                            error = ?e,
+                            "failed to write CONNECT response"
+                        );
                         return;
                     }
                 }
@@ -932,7 +999,12 @@ impl WebTransportServer {
                 // Partial data — wait for more bytes.
             }
             Err(e) => {
-                tracing::warn!(stream_id = ?sid, error = ?e, "CONNECT decode error");
+                warn_limited!(
+                    self.warns.connect_decode,
+                    stream_id = ?sid,
+                    error = ?e,
+                    "CONNECT decode error"
+                );
                 self.stream_bufs.remove(&sid);
                 self.pending_bidi_streams.retain(|&s| s != sid);
             }
@@ -1010,6 +1082,131 @@ mod tests {
     use super::*;
     use bytes::BytesMut;
     use web_transport_proto::{Settings, VarInt};
+
+    // ── Rate-limited warns ───────────────────────────────────────────────────
+
+    /// A peer that opens more bidi streams than are pending-tracked is warned
+    /// about on the first refusal and every 64th, and logged at debug otherwise.
+    #[test]
+    fn a_peer_opening_too_many_bidi_streams_is_warned_about_rarely() {
+        use crate::transport::quic_pair::Pair;
+        let mut pair = Pair::new(100_000);
+        let mut wt = WebTransportServer::new();
+        let mut opened = 0usize;
+        while let Some(id) = pair.client.streams().open(Dir::Bi) {
+            // One byte makes the server see the stream at all.
+            pair.client.send_stream(id).write(&[0u8]).expect("room");
+            opened += 1;
+        }
+        assert!(
+            opened > MAX_PENDING_BIDI_STREAMS + 64,
+            "premise: the client opened {opened} streams"
+        );
+        pair.step_all(std::time::Duration::from_millis(5));
+        let line = "too many pending bidi streams; refusing this one";
+
+        let lines = crate::tracing_test_support::captured(
+            "ghostframe_lib::transport::webtransport=debug",
+            || wt.on_stream_opened(pair.server_conn(), Dir::Bi),
+        );
+
+        let refused = opened - MAX_PENDING_BIDI_STREAMS;
+        let at = |level: &str| -> Vec<u64> {
+            lines
+                .iter()
+                .filter(|l| l.message == line && l.level == level)
+                .map(|l| l.total.expect("a total"))
+                .collect()
+        };
+        let due: Vec<u64> = std::iter::once(1)
+            .chain((1..).map(|k| 64 * k).take_while(|&t| t <= refused as u64))
+            .collect();
+        assert_eq!(at("WARN"), due);
+        assert_eq!(
+            at("DEBUG").len(),
+            refused - due.len(),
+            "the rest are at debug"
+        );
+    }
+
+    /// Handlers that share a `ClientWarns` share the counts: a peer that
+    /// reconnects is limited like one that stays.
+    #[test]
+    fn handlers_sharing_client_warns_share_the_counts() {
+        use crate::transport::quic_pair::Pair;
+        let mut pair = Pair::new(100_000);
+        let shared = ClientWarns::default();
+        let mut handlers = [
+            WebTransportServer::new().with_client_warns(shared.clone()),
+            WebTransportServer::new().with_client_warns(shared),
+        ];
+        for h in &mut handlers {
+            h.connected = true;
+        }
+        let line = "datagram VarInt prefix decode failed";
+
+        let lines = crate::tracing_test_support::captured(
+            "ghostframe_lib::transport::webtransport=debug",
+            || {
+                for i in 0..100 {
+                    pair.client
+                        .datagrams()
+                        .send(Bytes::new(), false)
+                        .expect("the client can send");
+                    pair.step_all(std::time::Duration::from_millis(2));
+                    assert!(handlers[i % 2].recv_datagram(pair.server_conn()).is_none());
+                }
+            },
+        );
+
+        let warns: Vec<u64> = lines
+            .iter()
+            .filter(|l| l.message == line && l.level == "WARN")
+            .map(|l| l.total.expect("a total"))
+            .collect();
+        assert_eq!(
+            warns,
+            [1, 64],
+            "100 hits over two handlers: the first and the 64th"
+        );
+    }
+
+    /// A peer that sends datagrams without a valid prefix is warned about on
+    /// the first and every 64th, and logged at debug otherwise
+    /// (`log_limit`). Real quinn on both ends: the datagrams are empty, so the
+    /// prefix is missing.
+    #[test]
+    fn a_peer_sending_datagrams_without_a_prefix_is_warned_about_rarely() {
+        use crate::transport::quic_pair::Pair;
+        let mut pair = Pair::new(100_000);
+        let mut wt = WebTransportServer::new();
+        wt.connected = true;
+        let line = "datagram VarInt prefix decode failed";
+
+        let lines = crate::tracing_test_support::captured(
+            "ghostframe_lib::transport::webtransport=debug",
+            || {
+                for _ in 0..200 {
+                    pair.client
+                        .datagrams()
+                        .send(Bytes::new(), false)
+                        .expect("the client can send");
+                    pair.step_all(std::time::Duration::from_millis(2));
+                    assert!(wt.recv_datagram(pair.server_conn()).is_none());
+                }
+            },
+        );
+
+        let at = |level: &str| -> Vec<u64> {
+            lines
+                .iter()
+                .filter(|l| l.message == line && l.level == level)
+                .map(|l| l.total.expect("a total"))
+                .collect()
+        };
+        assert_eq!(at("WARN"), [1, 64, 128, 192]);
+        assert_eq!(at("DEBUG").len(), 196, "the rest are at debug");
+    }
 
     // ── Pre-handshake buffer cap ─────────────────────────────────────────────
 

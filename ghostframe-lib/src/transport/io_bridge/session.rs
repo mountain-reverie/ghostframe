@@ -337,7 +337,8 @@ impl IoBridge {
         let now = now_std();
         let takeover = incumbent.is_some_and(|i| i != from);
         if takeover && self.takeover_rate_limited(now) {
-            tracing::warn!(
+            crate::transport::log_limit::warn_limited!(
+                self.takeover_refusal_warns,
                 target: LOG_TARGET,
                 ?from,
                 ?incumbent,
@@ -624,10 +625,10 @@ impl IoBridge {
         // `sweep_close_deadlines` started at accept; start it again.
         self.track_recheck(handle, now_std());
         let origin_policy = self.origin_policy.clone();
-        let wt = self
-            .wt_sessions
-            .entry(handle)
-            .or_insert_with(|| WebTransportServer::with_origin_policy(origin_policy));
+        let client_warns = self.client_warns.clone();
+        let wt = self.wt_sessions.entry(handle).or_insert_with(|| {
+            WebTransportServer::with_origin_policy(origin_policy).with_client_warns(client_warns)
+        });
         if let Some(conn) = self.server.connections.get_mut(&handle) {
             wt.on_new_connection(conn);
         }

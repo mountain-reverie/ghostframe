@@ -302,9 +302,8 @@ fn now_std_impl() -> std::time::Instant {
 /// Shortest gap between two IDRs requested by client reset requests.
 const RESET_REQUEST_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A client-triggered warn that keeps repeating is also let through once this
-/// long after the last one (see `IoBridge::warn_due`).
-const LOG_WARN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+use crate::transport::log_limit::LOG_WARN_INTERVAL;
 
 /// Scratch buffer size for quinn-proto's `endpoint.handle` / `conn.poll_transmit`.
 /// Sized above a 1500-byte MTU with headroom for ECN/padding; quinn-proto may
@@ -571,6 +570,16 @@ pub struct IoBridge {
     decode_error_warned_at: Option<std::time::Instant>,
     input_subkind_warned_at: Option<std::time::Instant>,
     feedback_type_warned_at: Option<std::time::Instant>,
+    /// ACK v4 datagrams that failed to decode, and reset requests saying the
+    /// client has no H.264 decoder (lifetime counts; rate-limited warns).
+    ack_decode_warns: crate::transport::log_limit::WarnLimiter,
+    /// HELLOs refused as a takeover, and repair-status streams found
+    /// malformed (rate-limited warns), and the WebTransport handlers' own
+    /// limits, shared by every connection of this bridge.
+    takeover_refusal_warns: crate::transport::log_limit::WarnLimiter,
+    status_malformed_warns: crate::transport::log_limit::WarnLimiter,
+    client_warns: crate::transport::webtransport::ClientWarns,
+    no_decoder_warns: crate::transport::log_limit::WarnLimiter,
     /// Inbound datagrams dropped because the sender was not the live
     /// session (lifetime count; rate-limited warn).
     non_live_datagram_drops: u64,
@@ -1550,6 +1559,11 @@ impl IoBridge {
             decode_error_warned_at: None,
             input_subkind_warned_at: None,
             feedback_type_warned_at: None,
+            ack_decode_warns: Default::default(),
+            takeover_refusal_warns: Default::default(),
+            status_malformed_warns: Default::default(),
+            client_warns: Default::default(),
+            no_decoder_warns: Default::default(),
             non_live_datagram_drops: 0,
             has_seen_prior_session: false,
             loop_state: LoopState {
@@ -2359,14 +2373,7 @@ impl IoBridge {
     /// that has run for days stay visible) any that comes 10 s or more after
     /// the last warn. A flood is still about one warn in 64.
     fn warn_due(total: u64, warned_at: &mut Option<std::time::Instant>) -> bool {
-        let now = std::time::Instant::now();
-        let due = total == 1
-            || total.is_multiple_of(64)
-            || warned_at.is_none_or(|t| now.saturating_duration_since(t) >= LOG_WARN_INTERVAL);
-        if due {
-            *warned_at = Some(now);
-        }
-        due
+        crate::transport::log_limit::warn_due(total, warned_at)
     }
 
     /// Count an INPUT message with a sub-kind this build does not know. Warn
@@ -2424,7 +2431,8 @@ impl IoBridge {
         // the session (the classifier falls back to the tile codec), whatever
         // the policy.
         if msg.reason == ResetReason::NoDecoder {
-            tracing::warn!(
+            crate::transport::log_limit::warn_limited!(
+                self.no_decoder_warns,
                 frame_seq = msg.frame_seq,
                 "client has no H.264 decoder; H.264 is off for this session"
             );
@@ -3234,6 +3242,9 @@ mod held_input_tests;
 #[cfg(test)]
 #[path = "io_bridge/log_rate_tests.rs"]
 mod log_rate_tests;
+#[cfg(test)]
+#[path = "io_bridge/log_rate_wire_tests.rs"]
+mod log_rate_wire_tests;
 #[cfg(test)]
 #[path = "io_bridge/repair_status_tests.rs"]
 mod repair_status_tests;
