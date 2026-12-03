@@ -19,9 +19,9 @@ use std::collections::HashMap;
 use ghostframe_protocol::tile::TILE_SIZE;
 
 use crate::cdf53_prevalidate::PrevalidatedCdf53;
-use crate::cdf53_tile_state::{write_bgr_rows, Cdf53TileState};
+use crate::cdf53_tile_state::{Cdf53TileState, write_bgr_rows};
 use crate::event::{Event, TileData};
-use crate::tile_out::{Decoded, NoSlots, TileOut, TileSink, TILE_BYTES, TILE_ROW_BYTES};
+use crate::tile_out::{Decoded, NoSlots, TILE_BYTES, TILE_ROW_BYTES, TileOut, TileSink};
 
 /// Decodes the payload events of one [`crate::ClientCore`] in
 /// [`crate::TileDelivery::Payload`] mode. Stateful (palettes, CDF 5/3 pass

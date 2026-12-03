@@ -2,7 +2,7 @@
 //! Tests for the tile-delivery mode switch and the payload events.
 
 use ghostframe_client_core::{ClientConfig, ClientCore, PollOutput, TileDelivery};
-use ghostframe_protocol::protocol::{fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG};
+use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
 
 fn core_with(delivery: TileDelivery) -> ClientCore {
     let mut core = ClientCore::new(
@@ -239,7 +239,7 @@ fn solid_in_decoded_mode_is_unchanged() {
 /// which shows as wrong colours rather than an error.
 #[test]
 fn palrle_in_payload_mode_applies_and_reports_the_palette() {
-    use ghostframe_protocol::codec::pal_rle::{encode_pal_rle_payload, PaletteEntry};
+    use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 
     let mut colors = [[0u8; 4]; 16];
     colors[0] = [10, 20, 30, 255];
@@ -336,7 +336,7 @@ fn palrle_in_payload_mode_applies_and_reports_the_palette() {
 /// distinguishes "stored" from "announced".
 #[test]
 fn payload_mode_really_stores_the_palette_not_just_reports_it() {
-    use ghostframe_protocol::codec::pal_rle::{encode_pal_rle_payload, PaletteEntry};
+    use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 
     let mut colors = [[0u8; 4]; 16];
     colors[0] = [10, 20, 30, 255];
@@ -415,7 +415,7 @@ fn payload_mode_really_stores_the_palette_not_just_reports_it() {
 /// opposite order genuinely fails.
 #[test]
 fn bundled_palette_precedes_thin_tile_payload_in_event_order() {
-    use ghostframe_protocol::codec::pal_rle::{encode_pal_rle_payload, PaletteEntry};
+    use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 
     let mut colors = [[0u8; 4]; 16];
     colors[0] = [10, 20, 30, 255];
@@ -492,7 +492,7 @@ fn bundled_palette_precedes_thin_tile_payload_in_event_order() {
 /// pins the mechanism rather than a coincidence of test construction.
 #[test]
 fn palette_then_thin_reversed_order_fails_with_thin_uncached_palette() {
-    use ghostframe_protocol::codec::pal_rle::{encode_pal_rle_payload, PaletteEntry};
+    use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 
     let mut colors = [[0u8; 4]; 16];
     colors[0] = [10, 20, 30, 255];
@@ -546,7 +546,7 @@ fn palette_then_thin_reversed_order_fails_with_thin_uncached_palette() {
 /// pixel resolves through palette entry 0.
 #[test]
 fn palrle_in_decoded_mode_is_unchanged() {
-    use ghostframe_protocol::codec::pal_rle::{encode_pal_rle_payload, PaletteEntry};
+    use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 
     let mut colors = [[0u8; 4]; 16];
     colors[0] = [10, 20, 30, 255];

@@ -3,7 +3,7 @@
 //! stream, and the local measurements.
 
 use ghostframe_client_core::{ClientConfig, ClientCore, PollOutput, RowView, StatsView};
-use ghostframe_protocol::protocol::{fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG};
+use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
 use ghostframe_protocol::stats::{
     MetricDescriptor, MetricGroup, MetricKind, MetricValue, StatsSample, StatsSchema,
 };

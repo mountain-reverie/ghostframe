@@ -5,7 +5,7 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event};
 use ghostframe_protocol::protocol::{
-    fragment_frame, fragment_frame_ref, FrameRefInfo, FRAME_FLAG_IDR, REF_FRAME_NONE,
+    FRAME_FLAG_IDR, FrameRefInfo, REF_FRAME_NONE, fragment_frame, fragment_frame_ref,
 };
 
 fn test_core() -> ClientCore {
@@ -37,16 +37,18 @@ fn h264_frame_reassembles_to_needs_h264() {
     evs.extend(core.handle_datagram(&ghostframe_client_core::frame_one(&dgs[0]), 0));
 
     match &evs[..] {
-        [Event::NeedsH264 {
-            frame_seq: 9,
-            timestamp_us: 12_345,
-            is_keyframe: true,
-            ref_frame_seq: REF_FRAME_NONE,
-            flags: FRAME_FLAG_IDR,
-            slots: 0,
-            reset_decoder: true,
-            payload: p,
-        }] => {
+        [
+            Event::NeedsH264 {
+                frame_seq: 9,
+                timestamp_us: 12_345,
+                is_keyframe: true,
+                ref_frame_seq: REF_FRAME_NONE,
+                flags: FRAME_FLAG_IDR,
+                slots: 0,
+                reset_decoder: true,
+                payload: p,
+            },
+        ] => {
             assert_eq!(p, &payload);
         }
         other => panic!("unexpected events: {other:?}"),
@@ -77,11 +79,13 @@ fn a_malformed_fragment_index_is_dropped_not_counted() {
     let mut evs = core.handle_datagram(&ghostframe_client_core::frame_one(&dgs[0]), 0);
     evs.extend(core.handle_datagram(&ghostframe_client_core::frame_one(&dgs[1]), 0));
     match &evs[..] {
-        [Event::NeedsH264 {
-            frame_seq: 3,
-            payload: p,
-            ..
-        }] => {
+        [
+            Event::NeedsH264 {
+                frame_seq: 3,
+                payload: p,
+                ..
+            },
+        ] => {
             assert_eq!(p, &payload);
         }
         other => panic!("unexpected events: {other:?}"),
@@ -96,9 +100,10 @@ fn h264_stale_frame_dropped_after_eviction_window() {
     let payload1: Vec<u8> = (0..20u8).collect();
     let f1 = fragment_frame(1, 0, false, &payload1, 10).unwrap();
     assert_eq!(f1.len(), 2);
-    assert!(core
-        .handle_datagram(&ghostframe_client_core::frame_one(&f1[0]), 0)
-        .is_empty());
+    assert!(
+        core.handle_datagram(&ghostframe_client_core::frame_one(&f1[0]), 0)
+            .is_empty()
+    );
 
     // Frames 2, 3, 4 (single-fragment each) advance latest_full_frame_seq.
     for seq in 2..=4u32 {
@@ -150,16 +155,18 @@ fn h264_v2_reference_info_reaches_the_event() {
         evs.extend(core.handle_datagram(&ghostframe_client_core::frame_one(dg), 0));
     }
     match &evs[..] {
-        [Event::NeedsH264 {
-            frame_seq: 42,
-            is_keyframe: false,
-            ref_frame_seq: 41,
-            flags: 0x0C,
-            slots: 0b0001,
-            reset_decoder: false,
-            payload: p,
-            ..
-        }] => assert_eq!(p, &payload),
+        [
+            Event::NeedsH264 {
+                frame_seq: 42,
+                is_keyframe: false,
+                ref_frame_seq: 41,
+                flags: 0x0C,
+                slots: 0b0001,
+                reset_decoder: false,
+                payload: p,
+                ..
+            },
+        ] => assert_eq!(p, &payload),
         other => panic!("unexpected events: {other:?}"),
     }
 }
@@ -186,11 +193,13 @@ fn h264_final_fragment_with_zero_or_one_payload_bytes_completes_the_frame() {
             evs.extend(core.handle_datagram(&ghostframe_client_core::frame_one(dg), 0));
         }
         match &evs[..] {
-            [Event::NeedsH264 {
-                frame_seq: 11,
-                payload: p,
-                ..
-            }] => assert_eq!(p, &payload),
+            [
+                Event::NeedsH264 {
+                    frame_seq: 11,
+                    payload: p,
+                    ..
+                },
+            ] => assert_eq!(p, &payload),
             other => panic!("tail {tail}: unexpected events: {other:?}"),
         }
     }

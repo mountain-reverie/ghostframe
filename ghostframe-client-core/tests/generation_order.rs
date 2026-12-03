@@ -15,11 +15,11 @@
 //! later generations carry larger ones. Fixtures follow that.
 
 use ghostframe_client_core::{
-    frame_plain, ClientConfig, ClientCore, Event, PollOutput, TileDelivery,
+    ClientConfig, ClientCore, Event, PollOutput, TileDelivery, frame_plain,
 };
 use ghostframe_protocol::codec::cdf53;
 use ghostframe_protocol::fec::feedback::BundleAckBatch;
-use ghostframe_protocol::protocol::{fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG};
+use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
 use proptest::prelude::*;
 
 const TILE_X: u8 = 2;
@@ -218,10 +218,9 @@ impl Rig {
                 rgba,
                 ..
             } = ev
+                && (tile_x, tile_y) == (TILE_X, TILE_Y)
             {
-                if (tile_x, tile_y) == (TILE_X, TILE_Y) {
-                    effect.rgba = Some(rgba);
-                }
+                effect.rgba = Some(rgba);
             }
         }
         effect.accepted = payloads.iter().any(|ev| {
@@ -233,10 +232,10 @@ impl Rig {
         let _ = self.core.on_timeout(self.now_us);
         let mut acked = false;
         while let Some(out) = self.core.poll_transmit(self.now_us) {
-            if let PollOutput::Datagram(dg) = out {
-                if let Ok(batch) = BundleAckBatch::decode(&dg) {
-                    acked |= batch.entries.iter().any(|e| e.bundle_seq == wire_seq);
-                }
+            if let PollOutput::Datagram(dg) = out
+                && let Ok(batch) = BundleAckBatch::decode(&dg)
+            {
+                acked |= batch.entries.iter().any(|e| e.bundle_seq == wire_seq);
             }
         }
         // The probe core is never polled: only this one answers.
@@ -467,12 +466,12 @@ fn a_tile_returning_to_cdf53_after_other_codecs_is_accepted() {
     let after = generation(13, 400, 9);
     let mut rig = Rig::new();
     deliver_all(&mut rig, &before, 0..14);
-    for (i, gen) in (3u8..13).enumerate() {
+    for (i, wire_gen) in (3u8..13).enumerate() {
         let ws = 9500 + i as u32;
         let dg = raw_datagram(
             (TILE_X, TILE_Y),
             Codec::Solid,
-            gen,
+            wire_gen,
             150 + 10 * i as u32,
             0,
             &[9, 9, 9, 255],

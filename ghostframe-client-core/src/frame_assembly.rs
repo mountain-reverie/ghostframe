@@ -13,7 +13,7 @@
 //! pipeline, so it cannot grow unboundedly under a flood of distinct
 //! `frame_seq` values.
 
-use ghostframe_protocol::protocol::{decode_frame_datagram, FrameHeader, FRAME_FLAG_PAD};
+use ghostframe_protocol::protocol::{FRAME_FLAG_PAD, FrameHeader, decode_frame_datagram};
 use ghostframe_protocol::seq;
 
 use crate::event::Event;
@@ -250,8 +250,8 @@ mod tests {
     //! The assembly map's bound is `latest - 2`, in 31-bit serial order: what
     //! is held across the wrap (what no event can show).
 
-    use crate::{frame_one, ClientConfig, ClientCore};
-    use ghostframe_protocol::protocol::{fragment_frame_ref, FrameRefInfo};
+    use crate::{ClientConfig, ClientCore, frame_one};
+    use ghostframe_protocol::protocol::{FrameRefInfo, fragment_frame_ref};
     use ghostframe_protocol::seq;
 
     fn core() -> ClientCore {

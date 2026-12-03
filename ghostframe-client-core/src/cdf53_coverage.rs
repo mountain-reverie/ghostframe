@@ -4,7 +4,7 @@
 //! Per-(tile, generation) CDF53 pass-coverage bookkeeping. Holds the
 //! client's view of which passes have been successfully received and
 //! which have been NACKed.
-use ghostframe_protocol::seq::{self, forward, FRAME_SEQ_MASK};
+use ghostframe_protocol::seq::{self, FRAME_SEQ_MASK, forward};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CoverageEntry {

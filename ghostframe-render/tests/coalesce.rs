@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use ghostframe_render::coalesce::{coalesce, Rect};
+use ghostframe_render::coalesce::{Rect, coalesce};
 use ghostframe_render::dirty::DirtyGrid;
 use proptest::prelude::*;
 use std::collections::HashSet;

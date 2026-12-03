@@ -2,8 +2,8 @@
 //! Port of `ghostframe-web-client/tests/prevalidate_cdf53.test.ts`
 //! (5 rleDecode cases + 4 prevalidateCdf53 cases), plus a fixture walk test.
 
-use ghostframe_client_core::cdf53_prevalidate::prevalidate_cdf53;
 use ghostframe_client_core::DecodeErrorCode;
+use ghostframe_client_core::cdf53_prevalidate::prevalidate_cdf53;
 use ghostframe_protocol::codec::cdf53::rle_decode;
 
 // --- rleDecode ---

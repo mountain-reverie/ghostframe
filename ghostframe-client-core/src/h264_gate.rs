@@ -46,8 +46,8 @@ use std::collections::VecDeque;
 
 use ghostframe_protocol::feedback_stream::ResetReason;
 use ghostframe_protocol::protocol::{
-    FrameAck, FrameHeader, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
-    FRAME_FLAG_TARGET_IS_LT, REF_FRAME_NONE,
+    FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF, FRAME_FLAG_TARGET_IS_LT,
+    FrameAck, FrameHeader, REF_FRAME_NONE,
 };
 use ghostframe_protocol::seq;
 

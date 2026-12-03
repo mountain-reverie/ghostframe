@@ -542,51 +542,53 @@ impl BlockStore {
     /// Decode if enough symbols are held; close the block if it is complete.
     fn settle(&mut self, bi: usize, out: &mut RxOutcome) {
         let b = &mut self.blocks[bi];
-        if let Some(k) = b.k.map(usize::from) {
-            if !b.complete() && !b.unrecoverable && b.held() >= k {
-                let need = k - b.held_sources;
-                let srcs: Vec<Option<&[u8]>> = (0..k)
-                    .map(|i| b.sources.get(i).and_then(|s| s.as_deref()))
-                    .collect();
-                let reps: Vec<(u8, &[u8])> = b
-                    .repairs
-                    .iter()
-                    .take(need)
-                    .map(|(i, p)| (*i, p.as_slice()))
-                    .collect();
-                let rebuilt = codec::recover(&srcs, &reps).ok().and_then(|miss| {
-                    miss.into_iter()
-                        .map(|(j, sym)| {
-                            let (seq, recs) = frame::source_from_symbol(&sym).ok()?;
-                            let recs = recs.to_vec();
-                            Some((j, sym, seq, recs))
-                        })
-                        .collect::<Option<Vec<_>>>()
-                });
-                match rebuilt {
-                    None => b.unrecoverable = true,
-                    Some(items) => {
-                        self.stats.repair_used += need as u64;
-                        b.repairs_used = need;
-                        let wait_ms = self.last_now.saturating_sub(b.first_arrival_us) / 1000;
-                        let slot = RECOVERY_WAIT_BOUNDS_MS
-                            .iter()
-                            .position(|&u| wait_ms <= u)
-                            .unwrap_or(8);
-                        self.stats.recovery_wait_ms[slot] += 1;
-                        for (j, sym, seq, recs) in items {
-                            dispatch(
-                                &recs,
-                                seq,
-                                true,
-                                &mut out.records,
-                                &mut self.stats.malformed,
-                            );
-                            out.rebuilt.push(seq);
-                            self.stats.rebuilt += 1;
-                            self.held_bytes += sym.len();
-                            b.put_source(j as u8, sym);
-                        }
+        if let Some(k) = b.k.map(usize::from)
+            && !b.complete()
+            && !b.unrecoverable
+            && b.held() >= k
+        {
+            let need = k - b.held_sources;
+            let srcs: Vec<Option<&[u8]>> = (0..k)
+                .map(|i| b.sources.get(i).and_then(|s| s.as_deref()))
+                .collect();
+            let reps: Vec<(u8, &[u8])> = b
+                .repairs
+                .iter()
+                .take(need)
+                .map(|(i, p)| (*i, p.as_slice()))
+                .collect();
+            let rebuilt = codec::recover(&srcs, &reps).ok().and_then(|miss| {
+                miss.into_iter()
+                    .map(|(j, sym)| {
+                        let (seq, recs) = frame::source_from_symbol(&sym).ok()?;
+                        let recs = recs.to_vec();
+                        Some((j, sym, seq, recs))
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+            match rebuilt {
+                None => b.unrecoverable = true,
+                Some(items) => {
+                    self.stats.repair_used += need as u64;
+                    b.repairs_used = need;
+                    let wait_ms = self.last_now.saturating_sub(b.first_arrival_us) / 1000;
+                    let slot = RECOVERY_WAIT_BOUNDS_MS
+                        .iter()
+                        .position(|&u| wait_ms <= u)
+                        .unwrap_or(8);
+                    self.stats.recovery_wait_ms[slot] += 1;
+                    for (j, sym, seq, recs) in items {
+                        dispatch(
+                            &recs,
+                            seq,
+                            true,
+                            &mut out.records,
+                            &mut self.stats.malformed,
+                        );
+                        out.rebuilt.push(seq);
+                        self.stats.rebuilt += 1;
+                        self.held_bytes += sym.len();
+                        b.put_source(j as u8, sym);
                     }
                 }
             }
@@ -657,7 +659,7 @@ mod tests {
     use super::*;
     use ghostframe_protocol::fec::codec::encode_repairs;
     use ghostframe_protocol::fec::frame::{
-        push_record, source_from_symbol, PlainFrame, RepairFrame, SourceFrame,
+        PlainFrame, RepairFrame, SourceFrame, push_record, source_from_symbol,
     };
     use ghostframe_protocol::fec::repair_status::DeclineReason;
     use proptest::prelude::*;
@@ -824,7 +826,7 @@ mod tests {
         let mut s = BlockStore::new();
         s.on_datagram(&srcs[0], T);
         s.on_datagram(&reps[0], T); // k known now, one source short, needs 1: rebuilds
-                                    // (a repair + a source is already k) so the block completed by decode:
+        // (a repair + a source is already k) so the block completed by decode:
         assert_eq!(s.stats().repair_used, 1);
         s.on_datagram(&reps[1], T);
         assert_eq!(s.stats().repair_wasted, 1);
@@ -1075,9 +1077,10 @@ mod tests {
             s.on_datagram(&src(1, 3, 0, false, &tile_rec()), T);
             let ask_at = T + WINDOW + 777;
             let a = s.on_timeout(ask_at);
-            assert!(a
-                .iter()
-                .any(|a| matches!(a, CloseAction::Request(r) if r.block_id == 3)));
+            assert!(
+                a.iter()
+                    .any(|a| matches!(a, CloseAction::Request(r) if r.block_id == 3))
+            );
             let round = timing::request_round_us(hint);
             if hint == 0 {
                 assert_eq!(round, WINDOW, "the unadvertised round is today's 43 ms");
@@ -1086,10 +1089,11 @@ mod tests {
             }
             let due = s.poll_timeout().unwrap();
             assert!(due >= ask_at + round.min(WINDOW));
-            assert!(s
-                .on_timeout(ask_at + round - 1)
-                .iter()
-                .all(|a| !matches!(a, CloseAction::Decline { block_id: 3, .. })));
+            assert!(
+                s.on_timeout(ask_at + round - 1)
+                    .iter()
+                    .all(|a| !matches!(a, CloseAction::Decline { block_id: 3, .. }))
+            );
             let a = s.on_timeout(ask_at + round);
             assert!(
                 a.iter()
@@ -1149,18 +1153,20 @@ mod tests {
         s.on_datagram(&hinted_rep(8, 0), T);
         s.on_datagram(&src(1, 3, 0, false, &tile_rec()), T);
         let a = s.on_timeout(T + WINDOW);
-        assert!(a
-            .iter()
-            .any(|a| matches!(a, CloseAction::Request(r) if r.block_id == 3)));
+        assert!(
+            a.iter()
+                .any(|a| matches!(a, CloseAction::Request(r) if r.block_id == 3))
+        );
         assert_eq!(
             s.stats().requests,
             2,
             "premise: both blocks were asked about"
         );
         let a = s.on_timeout(T + 2 * WINDOW);
-        assert!(a
-            .iter()
-            .any(|a| matches!(a, CloseAction::Decline { block_id: 3, .. })));
+        assert!(
+            a.iter()
+                .any(|a| matches!(a, CloseAction::Decline { block_id: 3, .. }))
+        );
         assert_eq!(s.stats().late_rows, 0, "no row yet");
         s.on_datagram(&hinted_rep(3, 0), T + 2 * WINDOW + 5);
         assert_eq!(s.stats().late_rows, 1);
@@ -1180,9 +1186,10 @@ mod tests {
         s.on_datagram(&hinted_rep(8, 12), T);
         s.on_datagram(&src(1, 3, 0, false, &frame_rec()), T);
         let a = s.on_timeout(T + WINDOW);
-        assert!(a
-            .iter()
-            .any(|a| matches!(a, CloseAction::Decline { block_id: 3, .. })));
+        assert!(
+            a.iter()
+                .any(|a| matches!(a, CloseAction::Decline { block_id: 3, .. }))
+        );
         s.on_datagram(&hinted_rep(3, 0), T + WINDOW + 5);
         assert_eq!(s.stats().late_rows, 0);
     }
@@ -1195,9 +1202,10 @@ mod tests {
         s.on_datagram(&src(1, 3, 0, false, &frame_rec()), T + 2);
         // Still 12: an unknown hint does not erase what was learned.
         let a = s.on_timeout(T + 2 + WINDOW);
-        assert!(a
-            .iter()
-            .any(|a| matches!(a, CloseAction::Decline { block_id: 3, .. })));
+        assert!(
+            a.iter()
+                .any(|a| matches!(a, CloseAction::Decline { block_id: 3, .. }))
+        );
     }
 
     #[test]

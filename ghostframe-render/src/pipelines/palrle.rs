@@ -12,9 +12,9 @@
 //! Mirrors the retired TypeScript renderer's `palrle.ts`, the reference
 //! implementation this was ported from.
 
-use crate::framebuffer::Framebuffer;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::GpuError;
+use crate::framebuffer::Framebuffer;
 
 const SHADER_SRC: &str = include_str!("../../../shaders/client/palrle_decode.wgsl");
 

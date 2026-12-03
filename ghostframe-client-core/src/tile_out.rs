@@ -148,14 +148,18 @@ mod tests {
             out.row_mut(y).fill(y as u8 + 1);
         }
         for y in 0..TILE_SIZE as usize {
-            assert!(buf[y * stride..][..TILE_ROW_BYTES]
-                .iter()
-                .all(|&b| b == y as u8 + 1));
+            assert!(
+                buf[y * stride..][..TILE_ROW_BYTES]
+                    .iter()
+                    .all(|&b| b == y as u8 + 1)
+            );
             if y < 31 {
                 // The gap between rows belongs to the neighbouring tiles.
-                assert!(buf[y * stride + TILE_ROW_BYTES..(y + 1) * stride]
-                    .iter()
-                    .all(|&b| b == 0));
+                assert!(
+                    buf[y * stride + TILE_ROW_BYTES..(y + 1) * stride]
+                        .iter()
+                        .all(|&b| b == 0)
+                );
             }
         }
     }

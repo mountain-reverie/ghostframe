@@ -6,7 +6,7 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput, ResetReason};
 use ghostframe_protocol::feedback_stream::ResetRequest;
-use ghostframe_protocol::protocol::{fragment_frame_ref, FrameRefInfo};
+use ghostframe_protocol::protocol::{FrameRefInfo, fragment_frame_ref};
 
 fn core() -> ClientCore {
     let mut c = ClientCore::new(
@@ -41,10 +41,10 @@ fn send(c: &mut ClientCore, seq: u32, idr: bool, reference: u32, now_us: u64) ->
 fn resets(c: &mut ClientCore) -> Vec<(ResetReason, u32)> {
     let mut out = Vec::new();
     while let Some(o) = c.poll_transmit(0) {
-        if let PollOutput::Stream(b) = o {
-            if let Ok(r) = ResetRequest::decode(&b) {
-                out.push((r.reason, r.frame_seq));
-            }
+        if let PollOutput::Stream(b) = o
+            && let Ok(r) = ResetRequest::decode(&b)
+        {
+            out.push((r.reason, r.frame_seq));
         }
     }
     out

@@ -11,15 +11,15 @@ pub use blocks::*;
 mod ack_v4;
 mod loss_report;
 pub use ack_v4::AckV4Batcher;
-pub use loss_report::{LossReporter, LOSS_REPORT_COUNT_TRIGGER, LOSS_REPORT_INTERVAL_US};
+pub use loss_report::{LOSS_REPORT_COUNT_TRIGGER, LOSS_REPORT_INTERVAL_US, LossReporter};
 
 use std::collections::VecDeque;
 
 use ghostframe_protocol::fec::feedback::{
-    BundleAck, RepairAsk, RepairRequest, FEC_MAX_REPAIR_REQUEST_ENTRIES,
+    BundleAck, FEC_MAX_REPAIR_REQUEST_ENTRIES, RepairAsk, RepairRequest,
 };
 use ghostframe_protocol::fec::repair_status::{
-    StatusRecord, FEC_REPAIR_STATUS_STREAM_TAG, FEC_STATUS_MAX_RECORD_BODY,
+    FEC_REPAIR_STATUS_STREAM_TAG, FEC_STATUS_MAX_RECORD_BODY, StatusRecord,
 };
 
 /// RECOVERED ids per record: 4 bytes each, body at most 1020.
@@ -217,7 +217,7 @@ mod tests {
     use super::*;
     use ghostframe_protocol::fec::codec::encode_repairs;
     use ghostframe_protocol::fec::feedback::{BundleAckBatch, LossReport};
-    use ghostframe_protocol::fec::frame::{push_record, RepairFrame, SourceFrame};
+    use ghostframe_protocol::fec::frame::{RepairFrame, SourceFrame, push_record};
     use ghostframe_protocol::fec::repair_status::{DeclineReason, StatusReader};
 
     const T: u64 = 1_000_000;
@@ -359,19 +359,23 @@ mod tests {
         // One repair arrives: k = 10, held 9, still one short.
         f.on_datagram(&reps[1], T + WINDOW + 10);
         f.on_timeout(T + 2 * WINDOW);
-        assert!(drain_datagrams(&mut f)
-            .iter()
-            .all(|d| RepairRequest::decode(d).is_err()));
+        assert!(
+            drain_datagrams(&mut f)
+                .iter()
+                .all(|d| RepairRequest::decode(d).is_err())
+        );
         let bytes = f.take_status_bytes().expect("declined");
         assert_eq!(bytes[0], FEC_REPAIR_STATUS_STREAM_TAG);
         let recs = StatusReader::default().push(&bytes[1..]).unwrap();
         match &recs[..] {
-            [StatusRecord::Declined {
-                block_id,
-                reason,
-                k,
-                missing,
-            }] => {
+            [
+                StatusRecord::Declined {
+                    block_id,
+                    reason,
+                    k,
+                    missing,
+                },
+            ] => {
                 assert_eq!((*block_id, *reason, *k), (9, DeclineReason::Pruned, 10));
                 assert_eq!(missing, &vec![0b100, 0b10]);
             }
@@ -416,9 +420,11 @@ mod tests {
         f.on_datagram(&dg, T);
         let t = T + 250_000;
         f.on_timeout(t);
-        assert!(drain_datagrams(&mut f)
-            .iter()
-            .any(|d| LossReport::decode(d).is_ok()));
+        assert!(
+            drain_datagrams(&mut f)
+                .iter()
+                .any(|d| LossReport::decode(d).is_ok())
+        );
         // Idle from here: no arrival, so the next due time has nothing to report.
         let t = t + LOSS_REPORT_INTERVAL_US;
         f.on_timeout(t);

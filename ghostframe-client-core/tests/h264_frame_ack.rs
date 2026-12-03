@@ -9,7 +9,7 @@ use ghostframe_client_core::{
     ClientConfig, ClientCore, Event, H264Outcome, PollOutput, ResetReason,
 };
 use ghostframe_protocol::feedback_stream::ResetRequest;
-use ghostframe_protocol::protocol::{fragment_frame_ref, FrameAck, FrameRefInfo};
+use ghostframe_protocol::protocol::{FrameAck, FrameRefInfo, fragment_frame_ref};
 
 fn core(acked_ref: bool) -> ClientCore {
     let mut c = ClientCore::new(
@@ -63,10 +63,10 @@ fn acks(c: &mut ClientCore) -> Vec<FrameAck> {
 fn resets(c: &mut ClientCore) -> Vec<(ResetReason, u32)> {
     let mut out = Vec::new();
     while let Some(o) = c.poll_transmit(0) {
-        if let PollOutput::Stream(b) = o {
-            if let Ok(r) = ResetRequest::decode(&b) {
-                out.push((r.reason, r.frame_seq));
-            }
+        if let PollOutput::Stream(b) = o
+            && let Ok(r) = ResetRequest::decode(&b)
+        {
+            out.push((r.reason, r.frame_seq));
         }
     }
     out

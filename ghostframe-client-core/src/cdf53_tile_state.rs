@@ -14,8 +14,8 @@
 //! re-RLE-encoding them just to satisfy `decode_passes`'s signature.
 
 use crate::cdf53_prevalidate::PrevalidatedCdf53;
-use crate::tile_out::{TileOut, TILE_ROW_BYTES};
-use ghostframe_protocol::codec::cdf53::{decode_planes, inverse, CDF53_PASS_COUNT};
+use crate::tile_out::{TILE_ROW_BYTES, TileOut};
+use ghostframe_protocol::codec::cdf53::{CDF53_PASS_COUNT, decode_planes, inverse};
 use std::collections::HashMap;
 
 /// Write a 1024-triple BGR tile (as `inverse()` returns it) into `out` as

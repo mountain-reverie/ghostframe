@@ -6,14 +6,14 @@
 
 use ghostframe_client_core::cdf53_prevalidate::decode_cdf53_wire;
 use ghostframe_client_core::{
-    frame_plain, ClientConfig, ClientCore, DecodeErrorCode, Event, PollOutput, TileData,
-    TileDelivery,
+    ClientConfig, ClientCore, DecodeErrorCode, Event, PollOutput, TileData, TileDelivery,
+    frame_plain,
 };
 use ghostframe_protocol::codec::cdf53::{encode_passes_sparse, forward};
 use ghostframe_protocol::fec::repair_status::{
-    StatusReader, StatusRecord, FEC_REPAIR_STATUS_STREAM_TAG,
+    FEC_REPAIR_STATUS_STREAM_TAG, StatusReader, StatusRecord,
 };
-use ghostframe_protocol::protocol::{fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG};
+use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
 
 fn core(delivery: TileDelivery, wire: bool) -> ClientCore {
     let mut core = ClientCore::new(
@@ -180,9 +180,11 @@ fn wire_and_planes_routes_agree_on_events_acks_and_nacks() {
         .filter(|e| matches!(e, Event::DecodeError { .. }))
         .count();
     assert!(errors >= 3, "got {errors} decode errors");
-    assert!(plain_out
-        .iter()
-        .any(|o| matches!(o, PollOutput::Datagram(_))));
+    assert!(
+        plain_out
+            .iter()
+            .any(|o| matches!(o, PollOutput::Datagram(_)))
+    );
 }
 
 /// Every pass of a tile in order, except that one is corrupt and never

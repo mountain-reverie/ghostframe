@@ -12,8 +12,8 @@
 //! through `get`/bounds checks; no `unwrap` touches attacker-controlled data.
 
 use ghostframe_protocol::protocol::{
-    decode_tile_datagram, is_tile_datagram, Codec, TileHeader, DATAGRAM_HEADER_SIZE,
-    FRAME_DIMENSIONS_SENTINEL_X, FRAME_DIMENSIONS_SENTINEL_Y, TILE_DATAGRAM_FLAG, TILE_HEADER_SIZE,
+    Codec, DATAGRAM_HEADER_SIZE, FRAME_DIMENSIONS_SENTINEL_X, FRAME_DIMENSIONS_SENTINEL_Y,
+    TILE_DATAGRAM_FLAG, TILE_HEADER_SIZE, TileHeader, decode_tile_datagram, is_tile_datagram,
 };
 
 use crate::cdf53_coverage::apply_cdf53_arrival;
@@ -316,10 +316,10 @@ impl ClientCore {
         if is_sentinel {
             if is_frame_dims_sentinel {
                 self.accept_frame_dimensions(payload, events);
-            } else if is_eviction_sentinel {
-                if let Some(reason) = ghostframe_protocol::eviction::parse_eviction(bytes) {
-                    events.push(Event::Evicted { reason });
-                }
+            } else if is_eviction_sentinel
+                && let Some(reason) = ghostframe_protocol::eviction::parse_eviction(bytes)
+            {
+                events.push(Event::Evicted { reason });
             }
             return;
         }
@@ -447,15 +447,15 @@ impl ClientCore {
                 let prev = self.cdf53_coverage.get(&(tx, ty)).copied().filter(|e| {
                     !crate::cdf53_coverage::label_expired(e.frame_seq, self.newest_received_label)
                 });
-                if let Some(entry) = prev {
-                    if crate::cdf53_coverage::arrival_is_stale(
+                if let Some(entry) = prev
+                    && crate::cdf53_coverage::arrival_is_stale(
                         entry.generation,
                         entry.frame_seq,
                         th.generation,
                         frame_seq,
-                    ) {
-                        return;
-                    }
+                    )
+                {
+                    return;
                 }
 
                 // In wire mode (Payload delivery only) the expansion is left

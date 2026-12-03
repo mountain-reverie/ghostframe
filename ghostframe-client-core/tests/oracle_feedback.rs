@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use ghostframe_client_core::loss_tracker::{
-    encode_display_info, encode_display_mode, encode_hello, LossTracker,
+    LossTracker, encode_display_info, encode_display_mode, encode_hello,
 };
 use ghostframe_protocol::feedback::ReceiverFeedback;
 
@@ -153,7 +153,9 @@ fn an_untimed_datagram_is_counted_but_cannot_flag() {
 fn display_info_wire_bytes() {
     assert_eq!(
         encode_display_info(2560, 1440, 1500, 597, 336),
-        vec![0x07, 0x0A, 0x00, 0x05, 0xA0, 0x05, 0xDC, 0x02, 0x55, 0x01, 0x50]
+        vec![
+            0x07, 0x0A, 0x00, 0x05, 0xA0, 0x05, 0xDC, 0x02, 0x55, 0x01, 0x50
+        ]
     );
 }
 
@@ -173,8 +175,8 @@ fn hello_bit2_is_the_h264_v2_wire() {
 
 #[test]
 fn reset_request_wire_bytes() {
-    use ghostframe_client_core::loss_tracker::encode_reset_request;
     use ghostframe_client_core::ResetReason;
+    use ghostframe_client_core::loss_tracker::encode_reset_request;
     assert_eq!(
         encode_reset_request(ResetReason::DecoderFailure, 0x0102_0304),
         vec![0x09, 0x01, 0x04, 0x03, 0x02, 0x01]

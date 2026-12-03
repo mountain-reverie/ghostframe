@@ -14,7 +14,7 @@
 /// Input event message type. Wire layouts are documented at the top of
 /// this module; every encoder below emits this as byte 0.
 pub use ghostframe_protocol::feedback_stream::INPUT_MSG_TYPE;
-use ghostframe_protocol::feedback_stream::{InputMsg, INPUT_MAX_SIZE};
+use ghostframe_protocol::feedback_stream::{INPUT_MAX_SIZE, InputMsg};
 
 /// Encode `msg` into a fixed array. The wire layout is defined once, in
 /// `ghostframe_protocol::feedback_stream::InputMsg`; `N` is that message's

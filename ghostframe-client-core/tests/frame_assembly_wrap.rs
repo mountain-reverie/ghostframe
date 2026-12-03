@@ -5,7 +5,7 @@
 //! anywhere in the space (the server's counter is process-wide).
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event};
-use ghostframe_protocol::protocol::{fragment_frame_ref, FrameRefInfo};
+use ghostframe_protocol::protocol::{FrameRefInfo, fragment_frame_ref};
 use ghostframe_protocol::seq;
 
 fn test_core() -> ClientCore {
@@ -84,16 +84,18 @@ fn a_late_fragment_of_an_idr_before_the_wrap_is_stale_once_its_exemption_ends() 
     // An IDR before the wrap with only its first fragment held.
     let a = fragment_frame_ref(0x7FFF_FFFE, 0, FrameRefInfo::IDR, &[1u8; 20], 10).unwrap();
     assert_eq!(a.len(), 2);
-    assert!(core
-        .handle_datagram(&ghostframe_client_core::frame_one(&a[0]), 0)
-        .is_empty());
+    assert!(
+        core.handle_datagram(&ghostframe_client_core::frame_one(&a[0]), 0)
+            .is_empty()
+    );
     // The stream moves past the wrap (first fragments only, so the gate has
     // fed nothing and the "already fed" check cannot be what drops A later).
     for s in [0x7FFF_FFFF, 0, 1, 2, 3] {
         let p = fragment_frame_ref(s, 0, FrameRefInfo::predicted(0), &[2u8; 20], 10).unwrap();
-        assert!(core
-            .handle_datagram(&ghostframe_client_core::frame_one(&p[0]), 0)
-            .is_empty());
+        assert!(
+            core.handle_datagram(&ghostframe_client_core::frame_one(&p[0]), 0)
+                .is_empty()
+        );
     }
     // A's second fragment arrives after the IDR exemption: more than 2
     // frames behind the newest, it is dropped and must not complete A.
@@ -123,9 +125,10 @@ fn the_newest_idr_across_the_wrap_keeps_its_exemption() {
     assert!(a.len() == 2 && b.len() == 2);
     // Two IDRs, each with only its first fragment, on either side of the wrap.
     for dg in [&a[0], &b[0]] {
-        assert!(core
-            .handle_datagram(&ghostframe_client_core::frame_one(dg), 0)
-            .is_empty());
+        assert!(
+            core.handle_datagram(&ghostframe_client_core::frame_one(dg), 0)
+                .is_empty()
+        );
     }
     // The stream moves on past B's eviction window.
     let mut prev = 1;

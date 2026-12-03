@@ -164,15 +164,15 @@ impl DirtyHistory {
     /// Seal the current generation and start a new one. Returns the
     /// generation just sealed.
     pub fn advance(&mut self) -> u64 {
-        let gen = self.next_gen;
+        let generation = self.next_gen;
         let sealed_grid =
             std::mem::replace(&mut self.current, DirtyGrid::new(self.cols, self.rows));
-        self.sealed.push_back((gen, sealed_grid));
+        self.sealed.push_back((generation, sealed_grid));
         if self.sealed.len() > self.capacity {
             self.sealed.pop_front();
         }
         self.next_gen += 1;
-        gen
+        generation
     }
 
     /// Union of every sealed generation strictly after `since`.
@@ -219,8 +219,8 @@ impl DirtyHistory {
         }
 
         let mut result = DirtyGrid::new(self.cols, self.rows);
-        for (gen, grid) in &self.sealed {
-            if *gen > since {
+        for (generation, grid) in &self.sealed {
+            if *generation > since {
                 result.union_with(grid);
             }
         }

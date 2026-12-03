@@ -14,18 +14,18 @@
 //! what arrived; [`TileRenderer::flush`] runs the render and compute passes
 //! once per frame, in one submit, rather than one pass per tile.
 
-use crate::coalesce::{coalesce, Rect};
+use crate::GpuError;
+use crate::coalesce::{Rect, coalesce};
 use crate::dirty::DirtyGrid;
 use crate::framebuffer::Framebuffer;
 use crate::paint_order::SeqLedger;
-use crate::pipelines::cdf53_grid::{probe_grid, Cdf53Grid};
+use crate::pipelines::cdf53_grid::{Cdf53Grid, probe_grid};
 use crate::pipelines::cdf53_state::{
     Cdf53GridState, Cdf53Stats, Cdf53TileDebug, FLUSH_BUDGET_US, MAX_TILES_PER_FLUSH,
 };
 use crate::pipelines::palrle::PalRlePipeline;
 use crate::pipelines::rgba::RgbaPipeline;
 use crate::pipelines::solid::SolidPipeline;
-use crate::GpuError;
 
 use ghostframe_client_core::cdf53_prevalidate::PrevalidatedCdf53;
 use ghostframe_client_core::cdf53_tile_state::Cdf53TileState;
