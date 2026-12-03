@@ -8,7 +8,7 @@ publish.workspace = true
 license = "AGPL-3.0-or-later"
 
 # Empty library — this crate exists to host benchmarks in `benches/`.
-# criterion and iai-callgrind live here instead of in ghostframe-lib so
+# criterion and gungraun live here instead of in ghostframe-lib so
 # that `cargo test --lib --package ghostframe-lib` doesn't have to compile
 # them.
 
@@ -40,9 +40,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 criterion = "0.8"
 # The runner binary must match this version exactly: `cargo install
-# iai-callgrind-runner --version <the library's, from Cargo.lock>` (benches/README.md). The crate has been
-# renamed gungraun upstream; moving to it is a separate change.
-iai-callgrind = "0.14"
+# gungraun-runner --version <the library's, from Cargo.lock> --locked`
+# (benches/README.md). gungraun is iai-callgrind under its new name.
+gungraun = "0.20.1"
 dssim-core = "3"
 rgb = "0.8"
 
