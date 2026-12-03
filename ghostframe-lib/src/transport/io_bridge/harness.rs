@@ -21,7 +21,7 @@ use super::*;
 /// Everything the unit tests and the browserless harness bolt onto an
 /// `IoBridge`: loss injectors and ack blackouts, the drop plan, the hold and
 /// read logs, the inline peer lookups. One field of the bridge (`hooks`)
-/// instead of seventeen, and absent from a daemon build.
+/// instead of seventeen; an empty struct in a daemon build.
 ///
 /// `test-loss-injection` alone (the e2e container image) carries only
 /// [`LossHooks`]; the harness features add the rest. In a daemon build it has
@@ -124,6 +124,7 @@ pub(crate) struct LossHooks {
     pub(crate) drop_plan: Option<Arc<std::sync::Mutex<crate::transport::drop_plan::DropPlan>>>,
 }
 
+/// Shared log of `(start, end)` tokio-clock instants; see `HarnessHooks::hold_log`.
 #[cfg(any(test, feature = "browserless-harness"))]
 pub type HoldLog = Arc<std::sync::Mutex<Vec<(std::time::Instant, std::time::Instant)>>>;
 
@@ -198,7 +199,7 @@ pub struct InjectedH264 {
 }
 
 #[cfg(any(test, feature = "browserless-harness"))]
-/// An injected frame waiting out its `cost`. See `IoBridge::held`.
+/// An injected frame waiting out its `cost`. See `HarnessHooks::held`.
 pub(crate) struct HeldFrame {
     /// Read only by the hold log of the tests and the browserless harness.
     pub(crate) started: std::time::Instant,
@@ -781,6 +782,9 @@ impl IoBridge {
     /// merely queued) must use this return value, not `inj.work.len()`.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub(super) fn apply_injected_frame(&mut self, inj: InjectedFrame) -> usize {
+        // The scripted H.264 encoder is the full harness's; a build with only
+        // `cfg(test)` has no `apply_injected_h264`.
+        #[cfg(feature = "browserless-harness")]
         if let Some(h) = inj.h264 {
             self.apply_injected_h264(inj.seq, inj.timestamp_us, h);
             return 0;

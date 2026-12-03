@@ -28,6 +28,10 @@ knobs=(
     GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP
     GHOSTFRAME_TEST_FORCE_BYTES_PER_US
     'software Vulkan permitted (test build)'
+    # The browserless harness's injected-frame types (ld/harness-hooks): their
+    # drop glue names them in a binary that is not stripped.
+    InjectedFrame
+    HeldFrame
 )
 status=0
 for k in "${knobs[@]}"; do
