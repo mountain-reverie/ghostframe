@@ -61,7 +61,7 @@ mod tests {
         let t1 = t0 + Duration::from_millis(600);
         assert!(!cap.try_consume(7_000, t1), "only about 6_000 are back");
         assert!(cap.try_consume(5_000, t1));
-        // A full second later the bucket is full again, and capped there.
+        // Five seconds later the bucket is full again, and capped there.
         let t2 = t1 + Duration::from_secs(5);
         assert!(cap.try_consume(10_000, t2));
         assert!(!cap.try_consume(1, t2));

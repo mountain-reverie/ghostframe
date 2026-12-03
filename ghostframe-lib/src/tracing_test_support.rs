@@ -35,6 +35,8 @@ pub(crate) struct Line {
     pub target: String,
     pub message: String,
     pub total: Option<u64>,
+    /// Every field of the event, as logged (`message` included).
+    pub fields: serde_json::Value,
 }
 
 #[derive(Default, Clone)]
@@ -82,6 +84,7 @@ pub(crate) fn captured(filter: &str, f: impl FnOnce()) -> Vec<Line> {
                     .unwrap_or_default()
                     .to_string(),
                 total: v["fields"]["total"].as_u64(),
+                fields: v["fields"].clone(),
             }
         })
         .collect()

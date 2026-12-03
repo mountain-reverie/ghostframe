@@ -50,25 +50,59 @@ async fn a_session_stamp_is_on_the_bridge_clock_and_uptime_follows_virtual_time(
     );
 }
 
-/// The gap between a disconnect and the next HELLO is virtual time as well:
-/// `last_disconnect_at` is the bridge clock's reading at the eviction.
+/// The spec's test: a session lasts 10 s of virtual time, and the
+/// `connection lost` line says so. A wall clock reads ~0 here.
 #[tokio::test(start_paused = true)]
-async fn the_disconnect_stamp_is_on_the_bridge_clock() {
+async fn connection_lost_reports_session_secs_in_virtual_time() {
     let h = ConnectionHandle(2);
+    let mut b = bridge_with(&[h]);
+    b.apply_hello(h, hello());
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let lines = crate::tracing_test_support::captured("ghostframe_lib=info", || {
+        b.on_connection_gone(h, "test");
+    });
+    let line = lines
+        .iter()
+        .find(|l| l.message == "connection lost")
+        .expect("the connection lost line");
+    let secs = line.fields["session_secs"]
+        .as_f64()
+        .expect("session_secs is set for a live session");
+    assert!((secs - 10.0).abs() < 0.01, "session_secs = {secs}");
+    assert_eq!(b.last_disconnect_at, Some(now_std()));
+}
+
+/// The next connection reports the gap since the disconnect in virtual time,
+/// from the same stamp.
+#[tokio::test(start_paused = true)]
+async fn connection_established_reports_gap_secs_in_virtual_time() {
+    let (a, c) = (ConnectionHandle(5), ConnectionHandle(6));
+    let mut b = bridge_with(&[a]);
+    b.apply_hello(a, hello());
+    b.on_connection_gone(a, "test");
+    tokio::time::advance(Duration::from_secs(3)).await;
+    b.wt_sessions.insert(c, WebTransportServer::default());
+    let lines = crate::tracing_test_support::captured("ghostframe_lib=info", || {
+        b.on_connection_established(c);
+    });
+    let line = lines
+        .iter()
+        .find(|l| l.message == "connection established")
+        .expect("the connection established line");
+    let gap = line.fields["gap_secs"].as_f64().expect("gap_secs is set");
+    assert!((gap - 3.0).abs() < 0.01, "gap_secs = {gap}");
+}
+
+/// An eviction ends the session on the same clock.
+#[tokio::test(start_paused = true)]
+async fn the_eviction_stamp_is_on_the_bridge_clock() {
+    let h = ConnectionHandle(7);
     let mut b = bridge_with(&[h]);
     b.apply_hello(h, hello());
     tokio::time::advance(Duration::from_secs(10)).await;
     b.evict_session(h, EvictionReason::DisplacedByNewSession);
     assert_eq!(b.last_disconnect_at, Some(now_std()));
-    let started_to_gone = b
-        .last_disconnect_at
-        .unwrap()
-        .duration_since(now_std() - Duration::from_secs(10));
-    assert_eq!(started_to_gone, Duration::from_secs(10));
-
-    tokio::time::advance(Duration::from_secs(3)).await;
-    let gap = now_std().saturating_duration_since(b.last_disconnect_at.unwrap());
-    assert_eq!(gap, Duration::from_secs(3), "gap_secs is virtual time");
+    assert!(b.session_started_at.is_none());
 }
 
 /// The three `Option<Instant>` fields of one struct share one clock: a

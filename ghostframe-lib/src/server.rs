@@ -95,16 +95,6 @@ impl std::fmt::Display for IoExit {
 
 // ── GhostframeServer ─────────────────────────────────────────────────────────
 
-/// The clock the peer authorizer reads. It runs on the ghostbridge thread,
-/// outside the event loop and without a tokio runtime, so it is real time.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the peer authorizer runs on the ghostbridge thread, outside tokio: its time is real time"
-)]
-fn authorizer_now() -> std::time::Instant {
-    std::time::Instant::now()
-}
-
 /// Wraps an `IoBridge` event loop and provides a frame submission channel.
 ///
 /// Construct with [`GhostframeServer::new`], then call [`submit_frame`] to
@@ -188,7 +178,7 @@ impl GhostframeServer {
                 crate::transport::peer_auth::authorize_web(
                     &policy,
                     &denials,
-                    authorizer_now(),
+                    crate::transport::io_bridge::now_std(),
                     peer,
                     lookup,
                 )

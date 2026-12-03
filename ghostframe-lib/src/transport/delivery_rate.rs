@@ -196,10 +196,6 @@ impl DeliveryRateEstimator {
 
     /// Update rate sampler (rs) when a packet is SACKed or ACKed.
     /// See <https://datatracker.ietf.org/doc/html/draft-cheng-iccrg-delivery-rate-estimation-02#section-3.3>.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "a packet reaching this point has been acknowledged, so `time_acked` is `Some` (the delivery sampler sets it from the bridge clock); the fallback of this TQUIC-derived code is unreachable by construction"
-    )]
     pub fn update_rate_sample(&mut self, packet: &mut SentPacket) {
         if packet.rate_sample_state.delivered_time.is_none() || packet.time_acked.is_none() {
             // Packet already SACKed or packet not acked
@@ -209,7 +205,9 @@ impl DeliveryRateEstimator {
         self.delivered = self.delivered.saturating_add(packet.sent_size as u64);
         // note: Update rate sample after P.time_acked got update. The default Instant::now() is
         // not accurate for estimating ack_elapsed.
-        self.delivered_time = packet.time_acked.unwrap_or(Instant::now());
+        // `time_acked` is `Some`: checked above. Without a clock read, the
+        // fallback is the previous value.
+        self.delivered_time = packet.time_acked.unwrap_or(self.delivered_time);
 
         // Update info using the newest packet:
         if self.rate_sample.prior_time.is_none()
