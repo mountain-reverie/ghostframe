@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-pub use ghostframe_protocol::tile::{BPP, TILE_BYTES, TILE_SIZE};
+#![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
+pub use ghostframe_protocol::tile::{
+    BPP, MAX_GRID_TILES_PER_AXIS, MAX_SERVED_DIMENSION, TILE_BYTES, TILE_SIZE,
+};
 
 /// Sentinel value for `TileMetrics::unique_colors` indicating the GPU compute
 /// estimator has not run yet (M3.0 always uses this — backing lands in M3.3).
@@ -143,16 +146,93 @@ pub struct TileGrid {
     pub rows: u32,
 }
 
+/// A tile's column and row as the wire carries them.
+///
+/// Built only from a position inside a [`TileGrid`] (so below
+/// [`MAX_GRID_TILES_PER_AXIS`] on both axes, and below the `0xFE` sentinels),
+/// by [`TileGrid::coord`], or checked by [`TileCoord::new`] and
+/// [`TileCoord::from_flat`] for an index that came from outside the grid
+/// (the GPU writes some of them). There is no unchecked narrowing to `u8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TileCoord {
+    pub x: u8,
+    pub y: u8,
+}
+
+impl TileCoord {
+    /// `(x, y)` as a wire coordinate, or `None` when either does not fit
+    /// below [`MAX_GRID_TILES_PER_AXIS`].
+    pub fn new(x: u32, y: u32) -> Option<Self> {
+        if x >= MAX_GRID_TILES_PER_AXIS || y >= MAX_GRID_TILES_PER_AXIS {
+            return None;
+        }
+        Some(Self {
+            x: u8::try_from(x).ok()?,
+            y: u8::try_from(y).ok()?,
+        })
+    }
+
+    /// The coordinate of row-major tile index `flat` in a grid `cols` wide,
+    /// or `None` for a zero width or an index that lands off the wire's range.
+    pub fn from_flat(flat: u32, cols: u32) -> Option<Self> {
+        if cols == 0 {
+            return None;
+        }
+        Self::new(flat % cols, flat / cols)
+    }
+
+    /// The same position as grid indices.
+    pub fn as_u32(self) -> (u32, u32) {
+        (u32::from(self.x), u32::from(self.y))
+    }
+}
+
+/// A picture too wide or too tall for the wire's one-byte tile coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{width}x{height} needs more than 254 tiles on an axis (at most 8128 px); \
+     the wire's tile coordinates are one byte"
+)]
+pub struct GridTooLarge {
+    pub width: u32,
+    pub height: u32,
+}
+
 impl TileGrid {
-    pub fn new(width: u32, height: u32) -> Self {
+    /// The grid of a `width` x `height` picture, or [`GridTooLarge`] when it
+    /// has more than [`MAX_GRID_TILES_PER_AXIS`] tiles on an axis. An empty
+    /// picture is a grid of no tiles.
+    pub fn try_new(width: u32, height: u32) -> Result<Self, GridTooLarge> {
         let cols = width.div_ceil(TILE_SIZE);
         let rows = height.div_ceil(TILE_SIZE);
-        Self {
+        if cols > MAX_GRID_TILES_PER_AXIS || rows > MAX_GRID_TILES_PER_AXIS {
+            return Err(GridTooLarge { width, height });
+        }
+        Ok(Self {
             width,
             height,
             cols,
             rows,
+        })
+    }
+
+    /// [`try_new`](Self::try_new) for a size a test knows is in range.
+    #[cfg(test)]
+    pub fn new(width: u32, height: u32) -> Self {
+        Self::try_new(width, height).expect("a test grid within the wire's limit")
+    }
+
+    /// The wire coordinate of row-major tile `idx`, or `None` past the grid.
+    pub fn coord(&self, idx: u32) -> Option<TileCoord> {
+        if idx >= self.tile_count() {
+            return None;
         }
+        TileCoord::from_flat(idx, self.cols)
+    }
+
+    /// Every tile's coordinate, row-major.
+    pub fn coords(&self) -> impl Iterator<Item = TileCoord> + '_ {
+        (0..self.tile_count()).filter_map(|idx| self.coord(idx))
     }
 
     pub fn tile_count(&self) -> u32 {
@@ -302,7 +382,12 @@ impl DirtyTracker {
         height: u32,
         commit: bool,
     ) -> Vec<(u32, u32)> {
-        let grid = TileGrid::new(width, height);
+        // A picture the wire's tile coordinates cannot address has no tiles to
+        // report. The server refuses one before it gets here
+        // (`IoBridge::process_frame`); this tracker serves tests and benches.
+        let Ok(grid) = TileGrid::try_new(width, height) else {
+            return Vec::new();
+        };
         if grid.cols != self.cols || grid.rows != self.rows {
             self.resize(grid.cols, grid.rows);
         }
@@ -350,7 +435,12 @@ impl DirtyTracker {
         hints: &[(u32, u32)],
         commit: bool,
     ) -> Vec<(u32, u32)> {
-        let grid = TileGrid::new(width, height);
+        // A picture the wire's tile coordinates cannot address has no tiles to
+        // report. The server refuses one before it gets here
+        // (`IoBridge::process_frame`); this tracker serves tests and benches.
+        let Ok(grid) = TileGrid::try_new(width, height) else {
+            return Vec::new();
+        };
         if grid.cols != self.cols || grid.rows != self.rows {
             self.resize(grid.cols, grid.rows);
         }
@@ -384,6 +474,9 @@ impl DirtyTracker {
 
 #[cfg(test)]
 mod proptest_strategies;
+
+#[cfg(test)]
+mod coord_tests;
 
 #[cfg(test)]
 mod tests_proptest;

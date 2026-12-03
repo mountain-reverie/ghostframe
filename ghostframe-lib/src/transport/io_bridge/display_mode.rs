@@ -59,8 +59,11 @@ pub(super) fn clamp_and_align_mode(
     requested_h: u16,
     ceiling: (u16, u16),
 ) -> (u16, u16) {
-    let w = requested_w.min(ceiling.0);
-    let h = requested_h.min(ceiling.1);
+    // Whatever the controller reports, never a mode the tile grid cannot
+    // address (254 tiles of 32 px per axis, the wire's one-byte coordinates).
+    let grid = u16::try_from(crate::tile::MAX_SERVED_DIMENSION).unwrap_or(u16::MAX);
+    let w = requested_w.min(ceiling.0).min(grid);
+    let h = requested_h.min(ceiling.1).min(grid);
     let w = (w / MODE_WIDTH_GRANULARITY) * MODE_WIDTH_GRANULARITY;
     (w.max(MIN_MODE_WIDTH), h.max(MIN_MODE_HEIGHT))
 }

@@ -525,9 +525,9 @@ impl Classifier {
                 bwe_estimate_bps = ctx.bwe_estimate_bps,
                 first_pass_demand_bps = self.last_demand_bps,
                 estimate_known = ctx.estimate_known,
-                fp_solid_bytes = self.first_pass.tile_bytes_of(FirstPassKind::Solid).round() as u32,
-                fp_palrle_bytes = self.first_pass.tile_bytes_of(FirstPassKind::PalRle).round() as u32,
-                fp_cdf53_bytes = self.first_pass.tile_bytes_of(FirstPassKind::Cdf53).round() as u32,
+                fp_solid_bytes = crate::narrow::f64_u32(self.first_pass.tile_bytes_of(FirstPassKind::Solid).round()),
+                fp_palrle_bytes = crate::narrow::f64_u32(self.first_pass.tile_bytes_of(FirstPassKind::PalRle).round()),
+                fp_cdf53_bytes = crate::narrow::f64_u32(self.first_pass.tile_bytes_of(FirstPassKind::Cdf53).round()),
                 repaint_drain_ms = self.repaint_drain_us().min(u64::MAX / 2) / 1000,
                 "mode decision"
             );
@@ -561,7 +561,7 @@ impl Classifier {
         // 3:2 ratio of the defaults.
         let (enter_bps, exit_bps) = match self.headroom_min_bpus_override {
             Some(bpus) => {
-                let enter = (f64::from(bpus) * 8e6) as u64;
+                let enter = crate::narrow::f64_u64(f64::from(bpus) * 8e6);
                 (enter, enter.saturating_add(enter / 2))
             }
             None => (HEADROOM_ENTER_BPS, HEADROOM_EXIT_BPS),
@@ -823,7 +823,7 @@ impl Classifier {
         if est == 0 {
             return u64::MAX;
         }
-        ((self.repaint_bytes as f64) * 8.0 * 1e6 / est as f64) as u64
+        crate::narrow::f64_u64((self.repaint_bytes as f64) * 8.0 * 1e6 / est as f64)
     }
 
     /// Apply per-tile rules across all dirty tiles, then decide whole-frame
@@ -858,7 +858,7 @@ impl Classifier {
             clippy::disallowed_methods,
             reason = "self.epoch is stamped with a real std::time::Instant at construction, never from now_std(), so .elapsed() compares wall against wall and cannot saturate. Callers may run under tokio::time::pause() -- io_bridge's negative-control test does so deliberately -- but that is exactly the stale-dwell behaviour this wrapper is being contrasted against there. Production reads the bridge clock via decide_frame_mode_at()"
         )]
-        let now_us = self.epoch.elapsed().as_micros() as u64;
+        let now_us = crate::narrow::us(self.epoch.elapsed());
         self.decide_frame_mode_at(now_us, tentative_states, prev_mode)
     }
 }

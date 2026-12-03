@@ -37,6 +37,7 @@
 //! The backend must stamp nothing protocol-visible: no `now_std()`. Time on the
 //! loop is tokio's clock; a worker thread would read a different one under the
 //! paused browserless harness.
+#![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
 use std::os::fd::AsFd;
 
@@ -466,7 +467,7 @@ pub(crate) fn encode_planned(
     let t = std::time::Instant::now();
     let mut au = backend.encode(view, &req.plan, &req.refs)?;
     let took = std::time::Instant::now().saturating_duration_since(t);
-    au.meta.encode_us = took.as_micros().min(u128::from(u32::MAX)) as u32;
+    au.meta.encode_us = u32::try_from(took.as_micros()).unwrap_or(u32::MAX);
     Ok(au)
 }
 
@@ -719,8 +720,8 @@ impl FrameBackend for GpuBackend {
         // The view clamps the count the GPU wrote to the frame's tile count
         // before it sizes the list.
         for (slot, &flat_tile_idx) in out.cdf53_compact_list().iter().take(tiles).enumerate() {
-            // Also GPU-written: an index off the grid would wrap in the u8
-            // casts below and address the wrong tile.
+            // Also GPU-written: an index off the grid would address
+            // the wrong tile (`TileCoord::from_flat` checks the wire range too).
             if flat_tile_idx as usize >= tiles {
                 continue;
             }
@@ -730,14 +731,21 @@ impl FrameBackend for GpuBackend {
             lap.lap_ns();
             // The GPU writes i32-wide values; the coefficients are i16
             // (high bits are sign extension).
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "the GPU writes i32-wide values; the coefficients are i16 (the high bits are sign extension)"
+            )]
             let coeffs_i16: Vec<i16> = coeffs_i32.iter().map(|&v| v as i16).collect();
             timings.coef_read_ns += lap.lap_ns();
             let (present_passes, passes) = crate::encoder::cdf53::encode_passes_sparse(&coeffs_i16);
             timings.coef_encode_ns += lap.lap_ns();
+            let Some(coord) = crate::tile::TileCoord::from_flat(flat_tile_idx, cols) else {
+                continue;
+            };
             in_dirty_list.insert(flat_tile_idx);
             cdf53_dirty.push(Cdf53Tile {
-                tile_x: (flat_tile_idx % cols) as u8,
-                tile_y: (flat_tile_idx / cols) as u8,
+                tile_x: coord.x,
+                tile_y: coord.y,
                 encoded: Cdf53Encoded {
                     present_passes,
                     passes,
@@ -774,6 +782,10 @@ impl FrameBackend for GpuBackend {
                     continue;
                 };
                 lap.lap_ns();
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "the GPU writes i32-wide values; the coefficients are i16 (the high bits are sign extension)"
+                )]
                 let coeffs_i16: Vec<i16> = coeffs_i32.iter().map(|&v| v as i16).collect();
                 timings.coef_read_ns += lap.lap_ns();
                 let (present_passes, passes) =
@@ -793,14 +805,21 @@ impl FrameBackend for GpuBackend {
         // CDF 5/3 when the loop commits them; transforming them again would be
         // a wasted full-screen GPU round trip after an H.264 exit.
         let fallback = fallback_not_in_compact_list(req.fallback, req.cols, &in_dirty_list);
-        if !fallback.is_empty() {
+        // `process_frame` refuses a picture the wire cannot address before it
+        // reaches the worker, so this is the same grid; a frame that is not
+        // would have no valid tile coordinates to forward.
+        let grid = crate::tile::TileGrid::try_new(frame.width, frame.height);
+        if let (Err(e), false) = (&grid, fallback.is_empty()) {
+            tracing::error!(target: LOG_TARGET, error = %e, tiles = fallback.len(),
+                "cdf53 fallback skipped: the frame has no valid tile grid");
+        }
+        if let Some(grid) = grid.as_ref().ok().filter(|_| !fallback.is_empty()) {
             let source_pixels: &[u8] = match &pixels {
                 Ok(PixelSource::Frame) => &frame.pixels,
                 Ok(PixelSource::Readback(rb)) => rb,
                 Ok(PixelSource::Owned(v)) => v,
                 Err(_) => &[],
             };
-            let grid = crate::tile::TileGrid::new(frame.width, frame.height);
             let tiles: Vec<Vec<u8>> = fallback
                 .iter()
                 .map(|&(x, y)| grid.extract_tile(source_pixels, frame.stride, x, y))

@@ -480,6 +480,22 @@
 
 #define BPP 4
 
+/**
+ * Most tiles per axis a server serves. The wire carries a tile's column and
+ * row as one byte, and `0xFE`/`0xFF` mark messages that are not a tile
+ * (`EVICTION_SENTINEL_*`, `FRAME_DIMENSIONS_SENTINEL_*`), so a grid of 254
+ * keeps every real tile below both sentinels on both axes.
+ */
+#define MAX_GRID_TILES_PER_AXIS 254
+
+/**
+ * The widest or tallest picture, in pixels, a server serves:
+ * `MAX_GRID_TILES_PER_AXIS` tiles of `TILE_SIZE`. Display negotiation, the
+ * display ceiling and attach mode all stop here, so no mode is granted that
+ * the tile grid cannot address.
+ */
+#define MAX_SERVED_DIMENSION (MAX_GRID_TILES_PER_AXIS * TILE_SIZE)
+
 #define TILE_BYTES (uintptr_t)((TILE_SIZE * TILE_SIZE) * BPP)
 
 /**
@@ -519,7 +535,7 @@ GfServerHandle gf_server_new(const char *hostname,
 /**
  * Submit a frame for tiling and transmission.
  * Returns 0 on success, -1 on failure (including a null argument, or a frame
- * geometry that is zero, larger than 16384 per edge, has a stride below
+ * geometry that is zero, larger than 8128 per edge, has a stride below
  * `width * 4`, or spans 4 GiB or more).
  *
  * # Safety

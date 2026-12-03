@@ -32,6 +32,7 @@ pub mod frame_damage;
 pub mod frame_pool;
 #[cfg(test)]
 pub(crate) mod gpu_test_lock;
+pub(crate) mod narrow;
 pub mod server;
 pub mod tile;
 #[cfg(test)]

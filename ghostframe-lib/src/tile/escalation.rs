@@ -28,7 +28,7 @@ pub fn detect_escalation_candidates(metrics: &MetricsTracker, k_max: usize) -> V
             break;
         }
         if is_eligible(m) {
-            out.push(idx as u32);
+            out.push(crate::narrow::u32_sat(idx));
         }
     }
     out
