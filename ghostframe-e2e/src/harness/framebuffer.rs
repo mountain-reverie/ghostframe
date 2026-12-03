@@ -75,11 +75,11 @@
 
 use std::collections::HashMap;
 
-use ghostframe_client_core::cdf53_prevalidate::{prevalidate_cdf53, PrevalidatedCdf53};
+use ghostframe_client_core::DecodeErrorCode;
+use ghostframe_client_core::cdf53_prevalidate::{PrevalidatedCdf53, prevalidate_cdf53};
 use ghostframe_client_core::cdf53_tile_state::Cdf53TileState;
 use ghostframe_client_core::pal_rle_decode::decode_pal_rle_tile;
 use ghostframe_client_core::palette_shadow::PaletteShadow;
-use ghostframe_client_core::DecodeErrorCode;
 use ghostframe_lib::transport::protocol::Codec;
 use ghostframe_protocol::codec::solid::decode_solid;
 

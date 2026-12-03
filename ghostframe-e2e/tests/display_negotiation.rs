@@ -58,7 +58,7 @@
 use std::time::{Duration, Instant};
 
 use ghostframe_client_native::{Client, ClientDisplay, ClientEvent, Config};
-use ghostframe_e2e::harness::{read_server_logs_stripped, setup_e2e_server, E2eServerSpec};
+use ghostframe_e2e::harness::{E2eServerSpec, read_server_logs_stripped, setup_e2e_server};
 
 #[path = "common/client_wait.rs"]
 mod client_wait;

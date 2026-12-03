@@ -27,7 +27,7 @@
 //! at the spread rather than trusting one run.
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless, BrowserlessResult, BrowserlessScene, FrameScript, SceneLoad,
+    BrowserlessResult, BrowserlessScene, FrameScript, SceneLoad, run_browserless,
 };
 use ghostframe_e2e::harness::cc_probe::{self as cc, BAND, REVERSAL_THRESHOLD};
 use ghostframe_e2e::harness::load_profile::{Churn, LoadProfile, PRODUCTION_CADENCE_US};

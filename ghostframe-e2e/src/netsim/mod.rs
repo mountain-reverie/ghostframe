@@ -30,7 +30,7 @@ pub mod pump;
 pub mod rng;
 
 pub use burst::{
-    BurstConfig, BurstDirection, GilbertElliott, BURST_QUANTUM_US, REFERENCE_DATAGRAM_INTERVAL_US,
+    BURST_QUANTUM_US, BurstConfig, BurstDirection, GilbertElliott, REFERENCE_DATAGRAM_INTERVAL_US,
 };
 /// `DropPlan`/`DropRule` now live in `ghostframe_lib::transport::drop_plan`:
 /// see that module's doc comment for why. Re-exported here so existing
@@ -401,13 +401,13 @@ impl NetSim {
         // bucket runs — so it can subtract a delivery or delay one but can
         // never alter the rng stream. `tests/netsim.rs` asserts that
         // property for the cap; it holds for the same reason here.
-        if let Some(bn) = self.profile.bottleneck.clone() {
-            if bps != u64::MAX {
-                return match self.bottleneck_delay(&bn, len, now_us, bps) {
-                    Some(queue_us) => shift_arrival(verdict, queue_us),
-                    None => Verdict::Drop,
-                };
-            }
+        if let Some(bn) = self.profile.bottleneck.clone()
+            && bps != u64::MAX
+        {
+            return match self.bottleneck_delay(&bn, len, now_us, bps) {
+                Some(queue_us) => shift_arrival(verdict, queue_us),
+                None => Verdict::Drop,
+            };
         }
 
         match verdict {

@@ -197,7 +197,7 @@ fn build_keyboard_dispatch_js(selector: &str, kind: KeyEventKind, key: &str) -> 
 // Chromium (CDP via chromiumoxide)
 // ---------------------------------------------------------------------------
 
-use anyhow::{anyhow, Context};
+use anyhow::{Context, anyhow};
 use chromiumoxide::browser::{Browser, BrowserConfig};
 use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
 use chromiumoxide::page::ScreenshotParams;
@@ -485,12 +485,11 @@ user_pref("marionette.port", 0);
         let deadline = tokio::time::Instant::now() + timeout;
         let url = format!("http://127.0.0.1:{port}/status");
         loop {
-            if let Ok(resp) = reqwest::get(&url).await {
-                if let Ok(v) = resp.json::<serde_json::Value>().await {
-                    if v.pointer("/value/ready").and_then(|x| x.as_bool()) == Some(true) {
-                        return Ok(());
-                    }
-                }
+            if let Ok(resp) = reqwest::get(&url).await
+                && let Ok(v) = resp.json::<serde_json::Value>().await
+                && v.pointer("/value/ready").and_then(|x| x.as_bool()) == Some(true)
+            {
+                return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(anyhow!(
@@ -611,10 +610,10 @@ impl BrowserSession for FirefoxSession {
             .execute_async(&wrapped, vec![])
             .await
             .context("fantoccini execute_async")?;
-        if let Some(obj) = v.as_object() {
-            if let Some(err) = obj.get("__err").and_then(|x| x.as_str()) {
-                return Err(anyhow!("script threw: {err}"));
-            }
+        if let Some(obj) = v.as_object()
+            && let Some(err) = obj.get("__err").and_then(|x| x.as_str())
+        {
+            return Err(anyhow!("script threw: {err}"));
         }
         serde_json::from_value(v).context("deserialize execute_async result")
     }
@@ -779,5 +778,5 @@ for (const t of ['pointermove','pointerdown','pointerup','pointerleave','wheel',
 // data:base64 encoding — pulled in via base64 crate since it's already
 // in the workspace tree (chromium_probe.rs uses a hand-rolled version,
 // but for new code prefer the crate).
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;

@@ -6,7 +6,7 @@
 //! verify the produced numbers (that's the M3.5b bench's job) —
 //! only proves the pipeline runs end-to-end.
 
-use ghostframe_e2e::harness::{run_scene, FrameMode, SceneSpec};
+use ghostframe_e2e::harness::{FrameMode, SceneSpec, run_scene};
 use std::time::Duration;
 
 #[tokio::test]

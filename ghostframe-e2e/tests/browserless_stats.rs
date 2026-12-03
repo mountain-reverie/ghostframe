@@ -6,8 +6,8 @@
 //! Run: `cargo test -p ghostframe-e2e --test browserless_stats -- --test-threads=1`
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, LinkOverrides, RunOptions,
-    SceneLoad,
+    BrowserlessResult, BrowserlessScene, LinkOverrides, RunOptions, SceneLoad,
+    run_browserless_with_options,
 };
 use ghostframe_e2e::harness::load_profile::{Churn, LoadProfile, PRODUCTION_CADENCE_US};
 use ghostframe_e2e::harness::stats_tap::StatsPlan;

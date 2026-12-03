@@ -25,11 +25,11 @@ macro_rules! e2e_diag {
     };
 }
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use chromiumoxide::{Browser, BrowserConfig};
 use futures::StreamExt;
 use testcontainers::core::{IntoContainerPort, WaitFor};
-use testcontainers::{runners::AsyncRunner, ContainerAsync, GenericImage, ImageExt};
+use testcontainers::{ContainerAsync, GenericImage, ImageExt, runners::AsyncRunner};
 
 /// Fixed host port for headscale.  Using a fixed port lets us construct the
 /// `HS_SERVER_URL` (headscale's advertised URL) before the container starts, so
@@ -3139,7 +3139,7 @@ async fn e2e_resolution_change() -> Result<()> {
 /// `Region::expected_codec`.
 #[tokio::test]
 async fn e2e_multi_pattern() -> Result<()> {
-    use ghostframe_test_pattern::mixed::{region, SETTLE};
+    use ghostframe_test_pattern::mixed::{SETTLE, region};
 
     let setup = setup_e2e_webgpu("--mixed").await?;
 
@@ -4484,13 +4484,13 @@ async fn e2e_refinement_cancel() -> Result<()> {
             if let Some(frame) = frames.last_mut() {
                 frame.dirty = field(line, "dirty_tiles=");
             }
-        } else if line.contains("process_frame_gpu: dispatch returned") {
-            if let Some(frame) = frames.last_mut() {
-                frame.bumped_motion_region = frame.dirty == Some(MOTION_TILES)
-                    && field(line, "dispatched_tiles=") == Some(MOTION_TILES)
-                    && field(line, "codec_solid=") == Some(MOTION_TILES)
-                    && field(line, "codec_cdf53=") == Some(0);
-            }
+        } else if line.contains("process_frame_gpu: dispatch returned")
+            && let Some(frame) = frames.last_mut()
+        {
+            frame.bumped_motion_region = frame.dirty == Some(MOTION_TILES)
+                && field(line, "dispatched_tiles=") == Some(MOTION_TILES)
+                && field(line, "codec_solid=") == Some(MOTION_TILES)
+                && field(line, "codec_cdf53=") == Some(0);
         }
     }
 
@@ -5358,7 +5358,8 @@ fn e2e_cdf53_real_capture_roundtrip_exact() {
         eprintln!("  {f}");
     }
     assert_eq!(
-        tile_mismatches, 0,
+        tile_mismatches,
+        0,
         "CDF53 forward→encode→decode→inverse round-trip is not byte-exact on real capture content; \
          see eprintln above for the first {} divergences",
         first_failures.len()

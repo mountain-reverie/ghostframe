@@ -28,13 +28,13 @@ use std::time::{Duration, Instant};
 
 use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
 use ghostframe_e2e::netsim::SocketPairPump;
+use ghostframe_lib::FrameSubmission;
 use ghostframe_lib::capture::gpu_pipeline::GpuFrameProcessor;
 use ghostframe_lib::transport::io_bridge::IoBridge;
 use ghostframe_lib::transport::quic::QuicServer;
-use ghostframe_lib::FrameSubmission;
+use tracing_subscriber::Layer;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::Layer;
 
 type StageEvent = (String, Vec<(&'static str, u64)>);
 

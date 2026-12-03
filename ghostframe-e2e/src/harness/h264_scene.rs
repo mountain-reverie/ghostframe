@@ -20,8 +20,8 @@
 use ghostframe_client_core::{Event as CoreEvent, H264Outcome as CoreOutcome};
 use ghostframe_client_net::ClientNetEvent;
 use ghostframe_lib::encoder::h264_harness::{
-    frame_bytes, read_lossy, Decoded, FeedError, PcmDecoder, PcmLogInner, PcmRefCounters, Picture,
-    Strictness,
+    Decoded, FeedError, PcmDecoder, PcmLogInner, PcmRefCounters, Picture, Strictness, frame_bytes,
+    read_lossy,
 };
 use ghostframe_protocol::protocol::REF_FRAME_NONE;
 

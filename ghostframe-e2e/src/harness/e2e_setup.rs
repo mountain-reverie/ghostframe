@@ -11,12 +11,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use testcontainers::core::{IntoContainerPort, Mount, WaitFor};
-use testcontainers::{runners::AsyncRunner, ContainerAsync, GenericImage, ImageExt};
+use testcontainers::{ContainerAsync, GenericImage, ImageExt, runners::AsyncRunner};
 
-use crate::harness::containers::{create_preauth_key, TestNode, NETWORK_NAME};
-use crate::harness::e2e_certs::{generate as generate_cert, E2eCert};
+use crate::harness::containers::{NETWORK_NAME, TestNode, create_preauth_key};
+use crate::harness::e2e_certs::{E2eCert, generate as generate_cert};
 use crate::harness::transport::start_forwarder_pair;
-use crate::harness::weston::{spawn_weston_headless, WestonGuard};
+use crate::harness::weston::{WestonGuard, spawn_weston_headless};
 
 // Default container/port constants. Some are duplicated from tests/e2e.rs
 // constants (HEADSCALE_HOST_PORT, DOCKER_HOST_IP) — kept here so the harness

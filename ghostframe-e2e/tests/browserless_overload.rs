@@ -24,10 +24,10 @@
 use std::time::Duration;
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, FrameScript, LinkOverrides,
-    RunOptions, SceneLoad,
+    BrowserlessResult, BrowserlessScene, FrameScript, LinkOverrides, RunOptions, SceneLoad,
+    run_browserless_with_options,
 };
-use ghostframe_e2e::harness::load_profile::{gradient_tile, PRODUCTION_CADENCE_US};
+use ghostframe_e2e::harness::load_profile::{PRODUCTION_CADENCE_US, gradient_tile};
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, NetProfile};
 

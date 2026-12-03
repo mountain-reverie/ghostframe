@@ -12,7 +12,7 @@ use ghostframe_lib::transport::scheduler::{TileWork, WorkState};
 
 use ghostframe_protocol::codec::cdf53;
 use ghostframe_protocol::codec::pal_rle::{
-    encode_pal_rle_payload, PaletteEntry, MAX_PALETTE_COUNT,
+    MAX_PALETTE_COUNT, PaletteEntry, encode_pal_rle_payload,
 };
 use ghostframe_protocol::codec::solid::encode_solid;
 

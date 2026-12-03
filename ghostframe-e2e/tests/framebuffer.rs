@@ -7,7 +7,7 @@
 //! hand-rolled bytes that could quietly diverge from the real wire format.
 
 use ghostframe_e2e::harness::framebuffer::FrameBuffer;
-use ghostframe_e2e::harness::scene_tiles::{encode_tile, TileSpec};
+use ghostframe_e2e::harness::scene_tiles::{TileSpec, encode_tile};
 use ghostframe_lib::transport::protocol::Codec;
 
 /// Build a 32x32 BGRA tile filled with 4 distinct colors in 16x16 quadrants,
@@ -198,16 +198,16 @@ fn stale_generation_fires_and_does_not_apply() {
 #[test]
 fn normal_generation_advance_is_not_stale() {
     let mut fb = FrameBuffer::new();
-    for gen in 0u8..=2 {
+    for generation in 0u8..=2 {
         let work = encode_tile(
             &TileSpec::Solid {
-                bgra: [gen, gen, gen, 255],
+                bgra: [generation, generation, generation, 255],
             },
             0,
             0,
-            gen,
+            generation,
         );
-        fb.apply(0, 0, gen, Codec::Solid, 0, &work[0].payload)
+        fb.apply(0, 0, generation, Codec::Solid, 0, &work[0].payload)
             .expect("normal advance applies");
     }
     assert_eq!(fb.stale_generation_tiles(), 0);
@@ -245,7 +245,7 @@ fn out_of_scope_codecs_are_accepted_but_not_stored() {
 /// shows up on a *different* tile, later.
 #[test]
 fn a_stale_payload_does_not_corrupt_the_palette_table() {
-    use ghostframe_protocol::codec::pal_rle::{encode_pal_rle_payload, PaletteEntry};
+    use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 
     const SLOT: u8 = 5;
     let colour_a = [10u8, 20, 30, 255];

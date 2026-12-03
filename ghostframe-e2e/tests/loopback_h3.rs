@@ -168,10 +168,10 @@ impl TestEndpoint {
             }
 
             for (ch, event) in endpoint_events {
-                if let Some(conn_event) = self.endpoint.handle_event(ch, event) {
-                    if let Some(conn) = self.connections.get_mut(&ch) {
-                        conn.handle_event(conn_event);
-                    }
+                if let Some(conn_event) = self.endpoint.handle_event(ch, event)
+                    && let Some(conn) = self.connections.get_mut(&ch)
+                {
+                    conn.handle_event(conn_event);
                 }
             }
         }

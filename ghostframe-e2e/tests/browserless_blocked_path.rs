@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use ghostframe_client_net::ClientNetEvent;
 use ghostframe_e2e::harness::browserless::{
-    BrowserlessResult, BrowserlessScene, FrameScript, SceneLoad, DEFAULT_CADENCE_US,
+    BrowserlessResult, BrowserlessScene, DEFAULT_CADENCE_US, FrameScript, SceneLoad,
 };
 
 /// Run a scene with the burst-env link overrides and default options.

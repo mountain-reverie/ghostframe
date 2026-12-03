@@ -33,7 +33,7 @@
 //! a browserless scene is. Assert on convergence and on invariants, not on
 //! byte counts.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::process::Command;
 
 /// One-way path characteristics applied to the server container's egress.
@@ -263,8 +263,10 @@ mod tests {
         // No loss in the base shape: the lossy variant is separate so a test
         // can tell a queueing problem from a retransmission one.
         assert!(!a.contains(&"loss".to_string()), "{a:?}");
-        assert!(NetShape::tailnet_like_lossy()
-            .netem_args()
-            .contains(&"loss".to_string()));
+        assert!(
+            NetShape::tailnet_like_lossy()
+                .netem_args()
+                .contains(&"loss".to_string())
+        );
     }
 }

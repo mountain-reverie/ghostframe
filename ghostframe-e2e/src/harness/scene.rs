@@ -7,11 +7,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use chromiumoxide::{Browser, BrowserConfig};
 use futures::StreamExt;
 use testcontainers::core::{IntoContainerPort, Mount, WaitFor};
-use testcontainers::{runners::AsyncRunner, ContainerAsync, GenericImage, ImageExt};
+use testcontainers::{ContainerAsync, GenericImage, ImageExt, runners::AsyncRunner};
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Frame-mode classifier output the scene starts in. Pre-classifier; the

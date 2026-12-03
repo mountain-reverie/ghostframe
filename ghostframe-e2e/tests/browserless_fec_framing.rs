@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use ghostframe_client_net::ClientNetEvent;
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessScene, FrameScript, LinkOverrides, RunOptions,
-    SceneLoad, DEFAULT_CADENCE_US,
+    BrowserlessScene, DEFAULT_CADENCE_US, FrameScript, LinkOverrides, RunOptions, SceneLoad,
+    run_browserless_with_options,
 };
 use ghostframe_e2e::harness::load_profile::{Churn, LoadProfile, PRODUCTION_CADENCE_US};
 use ghostframe_e2e::harness::scene_tiles::TileSpec;

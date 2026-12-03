@@ -13,7 +13,7 @@
 use std::io::Write;
 use std::time::Duration;
 
-use ghostframe_e2e::harness::scroll_scene::{median, run_scroll_run, ScrollRunSpec};
+use ghostframe_e2e::harness::scroll_scene::{ScrollRunSpec, median, run_scroll_run};
 use ghostframe_test_pattern::scroll_text::render_scroll_frame;
 use serde_json::Value;
 
@@ -30,13 +30,13 @@ fn summarize(files: &[String]) {
     let mut by_label: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for f in files {
         for line in std::fs::read_to_string(f).unwrap_or_default().lines() {
-            if let Ok(v) = serde_json::from_str::<Value>(line) {
-                if v.get("error").is_none() {
-                    by_label
-                        .entry(v["label"].as_str().unwrap_or("?").to_string())
-                        .or_default()
-                        .push(v);
-                }
+            if let Ok(v) = serde_json::from_str::<Value>(line)
+                && v.get("error").is_none()
+            {
+                by_label
+                    .entry(v["label"].as_str().unwrap_or("?").to_string())
+                    .or_default()
+                    .push(v);
             }
         }
     }
@@ -119,7 +119,11 @@ async fn main() -> anyhow::Result<()> {
                 let mut attempt = 0;
                 loop {
                     attempt += 1;
-                    let res = run_scroll_run(&spec, &render).await;
+                    // SAFETY: this example is the only driver in its process and runs one
+                    // scene at a time; the tsnet nodes of the earlier runs are the only other
+                    // threads, and none of them is known to call libc `getenv` (see
+                    // `harness::process_env`).
+                    let res = unsafe { run_scroll_run(&spec, &render) }.await;
                     let line = match res {
                         Ok(mut v) => {
                             v["run"] = i.into();
@@ -149,7 +153,9 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         _ => {
-            eprintln!("usage: scroll_scene run [--label L --mbps M --rows R --n N --out F ...] | summarize FILE...");
+            eprintln!(
+                "usage: scroll_scene run [--label L --mbps M --rows R --n N --out F ...] | summarize FILE..."
+            );
             Ok(())
         }
     }

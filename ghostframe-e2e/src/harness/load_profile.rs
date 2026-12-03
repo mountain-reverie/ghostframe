@@ -148,10 +148,12 @@ mod tests {
             churn: Churn::Region { tiles_per_tick: 3 },
         };
         let frames = p.frames_for(Duration::from_millis(200), 2, 2);
-        assert!(frames
-            .iter()
-            .flat_map(|f| f.tiles.iter())
-            .all(|((x, y), _)| *x < 2 && *y < 2));
+        assert!(
+            frames
+                .iter()
+                .flat_map(|f| f.tiles.iter())
+                .all(|((x, y), _)| *x < 2 && *y < 2)
+        );
     }
 
     #[test]

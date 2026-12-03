@@ -9,7 +9,7 @@
 //! recovered) before the effect, and asserts properties (bounded, no wrong
 //! picture) rather than numbers that only hold for one fixture.
 use super::*;
-use ghostframe_e2e::harness::h264_scene::{capacity_step_net, pcm_load, H264Outcome, Pattern};
+use ghostframe_e2e::harness::h264_scene::{H264Outcome, Pattern, capacity_step_net, pcm_load};
 use ghostframe_lib::encoder::h264_harness::PcmMode;
 
 pub(super) const SEEDS: [u64; 3] = [0x7101, 0x7102, 0x7103];

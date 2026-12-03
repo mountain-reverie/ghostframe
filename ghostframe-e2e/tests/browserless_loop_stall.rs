@@ -40,8 +40,8 @@
 //! production code.
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, HarnessMode, LinkOverrides,
-    RunOptions, SceneLoad,
+    BrowserlessResult, BrowserlessScene, HarnessMode, LinkOverrides, RunOptions, SceneLoad,
+    run_browserless_with_options,
 };
 use ghostframe_e2e::harness::load_profile::{Churn, LoadProfile, PRODUCTION_CADENCE_US};
 use ghostframe_e2e::netsim::NetProfile;

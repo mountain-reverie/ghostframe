@@ -27,12 +27,12 @@
 //! --test-threads=1`
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, FrameScript, LinkOverrides,
-    RunOptions, SceneLoad,
+    BrowserlessResult, BrowserlessScene, FrameScript, LinkOverrides, RunOptions, SceneLoad,
+    run_browserless_with_options,
 };
 use ghostframe_e2e::harness::cc_probe::{self as cc, BAND};
 use ghostframe_e2e::harness::load_profile::{
-    gradient_tile, Churn, LoadProfile, PRODUCTION_CADENCE_US,
+    Churn, LoadProfile, PRODUCTION_CADENCE_US, gradient_tile,
 };
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, CoDel, NetProfile};
@@ -441,11 +441,9 @@ async fn p6b_the_estimate_follows_capacity_steps_each_held_20s() {
 
     let t_up = cc::time_to_first_reach(s, UP_AT, high, 0.8).filter(|t| UP_AT + t < DOWN_AT);
     let t_down = {
-        let first = s
-            .iter()
+        s.iter()
             .find(|(t, v)| *t >= DOWN_AT && (*v as f64) <= 1.2 * low)
-            .map(|(t, _)| t - DOWN_AT);
-        first
+            .map(|(t, _)| t - DOWN_AT)
     };
     let down_bound = t_react_cold_us(HIGH as f64 / LOW as f64) + S;
     let after_down_max = t_down.and_then(|d| max_in(s, DOWN_AT + d, end));

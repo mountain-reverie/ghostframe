@@ -283,7 +283,7 @@ mod acked_ref_tests {
 
     #[test]
     fn outcome_is_strict_only_with_a_passing_probe_or_the_switch() {
-        use super::{acked_ref_outcome, AckedRefOutcome};
+        use super::{AckedRefOutcome, acked_ref_outcome};
         let ok = "DEBUG vaapi_direct: libva-direct capability probe ms=10 ok=true";
         let bad = "DEBUG vaapi_direct: libva-direct capability probe ms=10 ok=false";
         // Probe passed but no refs line: failure.
@@ -301,7 +301,7 @@ mod acked_ref_tests {
 
     #[test]
     fn an_openh264_session_is_an_acked_reference_outcome_unless_vaapi_is_required() {
-        use super::{acked_ref_outcome, AckedRefOutcome};
+        use super::{AckedRefOutcome, acked_ref_outcome};
         let bad = "DEBUG vaapi_direct: libva-direct capability probe ms=10 ok=false";
         let refs = REFS.replace("libva-direct", "openh264");
         let stats = format!("{STATS} marks_observed=4");
