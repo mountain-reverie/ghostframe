@@ -12,9 +12,9 @@
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _, EventMask};
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 /// One notification, reduced to the fields a window manager acts on.

@@ -8,7 +8,7 @@
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 
-use crate::font::{pixel_set, GLYPH_H, GLYPH_W};
+use crate::font::{GLYPH_H, GLYPH_W, pixel_set};
 
 /// Background colour painted on the root before drawing glyphs.
 pub const BG_PIXEL: u32 = 0x0014_1414; // near-black RGB(0x14,0x14,0x14)

@@ -302,19 +302,18 @@ pub(crate) fn refuse_if_legacy_xdaemon(
     home: Option<&Path>,
     active: impl FnOnce() -> bool,
 ) -> Result<(), String> {
-    if let Some(h) = home {
-        if InstallPaths::new(h)
+    if let Some(h) = home
+        && InstallPaths::new(h)
             .unit_dir
             .join(LEGACY_XDAEMON_UNIT)
             .symlink_metadata()
             .is_ok()
-        {
-            return Err(
-                "the old ghostframe-xdaemon is installed or running; run `ghostframe-server \
+    {
+        return Err(
+            "the old ghostframe-xdaemon is installed or running; run `ghostframe-server \
                  install` first"
-                    .into(),
-            );
-        }
+                .into(),
+        );
     }
     if active() {
         return Err(format!(
@@ -838,20 +837,21 @@ pub(crate) fn install(
 
     // 6. The old xdaemon registered the node without writing the marker.
     let mut seeded = state_dir.is_some_and(state::state_dir_seeded);
-    if let Some(dir) = state_dir {
-        if !seeded && state::state_is_registered(dir) {
-            state::mark_joined(dir).map_err(|e| {
-                format!(
-                    "recording the tailnet registration in {}: {e}",
-                    dir.display()
-                )
-            })?;
-            seeded = true;
-            w(
-                out,
-                "state: adopted the existing tailnet registration".into(),
-            );
-        }
+    if let Some(dir) = state_dir
+        && !seeded
+        && state::state_is_registered(dir)
+    {
+        state::mark_joined(dir).map_err(|e| {
+            format!(
+                "recording the tailnet registration in {}: {e}",
+                dir.display()
+            )
+        })?;
+        seeded = true;
+        w(
+            out,
+            "state: adopted the existing tailnet registration".into(),
+        );
     }
 
     // 7.
@@ -1165,11 +1165,11 @@ fn lightdm_autologin_user(sysroot: &Path) -> Option<String> {
             if line.starts_with('#') {
                 continue;
             }
-            if let Some((k, v)) = line.split_once('=') {
-                if k.trim() == "autologin-user" {
-                    let v = v.trim();
-                    user = (!v.is_empty()).then(|| v.to_string());
-                }
+            if let Some((k, v)) = line.split_once('=')
+                && k.trim() == "autologin-user"
+            {
+                let v = v.trim();
+                user = (!v.is_empty()).then(|| v.to_string());
             }
         }
     }
@@ -1220,15 +1220,15 @@ mod tests {
         fn user_output(&mut self, args: &[&str]) -> Result<String, String> {
             let call = args.join(" ");
             self.calls.push(call.clone());
-            if call.starts_with("enable ") {
-                if let Some(u) = &self.unit_path {
-                    assert!(u.exists(), "enable before the unit file was written");
-                }
+            if call.starts_with("enable ")
+                && let Some(u) = &self.unit_path
+            {
+                assert!(u.exists(), "enable before the unit file was written");
             }
-            if let Some((on, dir)) = &self.write_state_on {
-                if *on == call {
-                    write_state(dir, true);
-                }
+            if let Some((on, dir)) = &self.write_state_on
+                && *on == call
+            {
+                write_state(dir, true);
             }
             if self.fail_on.contains(&call) {
                 return Err(format!("systemctl --user {call} failed: injected"));
@@ -1360,8 +1360,10 @@ mod tests {
 
     #[test]
     fn autostart_starts_the_service() {
-        assert!(render_autostart()
-            .contains("\nExec=systemctl --user start ghostframe-server.service\n"));
+        assert!(
+            render_autostart()
+                .contains("\nExec=systemctl --user start ghostframe-server.service\n")
+        );
     }
 
     #[test]
@@ -1640,11 +1642,12 @@ mod tests {
         for p in &legacy {
             assert!(!p.exists(), "{} survived", p.display());
         }
-        assert!(!sb
-            .paths
-            .unit_dir
-            .join("ghostframe-xdaemon.service.d")
-            .exists());
+        assert!(
+            !sb.paths
+                .unit_dir
+                .join("ghostframe-xdaemon.service.d")
+                .exists()
+        );
         assert!(sb.paths.unit_dir.join(UNIT_NAME).exists());
         assert!(sb.paths.autostart_dir.join(AUTOSTART_NAME).exists());
         assert!(state::state_dir_seeded(&sb.state), "marker not adopted");
@@ -1664,12 +1667,15 @@ mod tests {
             ]
         );
         let n = sys.calls.len();
-        assert!(sys.calls[4..n - 2]
-            .iter()
-            .all(|c| c.starts_with("stop ghostframe")));
-        assert!(sys
-            .calls
-            .contains(&"stop ghostframe-xdaemon.service".to_string()));
+        assert!(
+            sys.calls[4..n - 2]
+                .iter()
+                .all(|c| c.starts_with("stop ghostframe"))
+        );
+        assert!(
+            sys.calls
+                .contains(&"stop ghostframe-xdaemon.service".to_string())
+        );
         assert_eq!(
             sys.calls[n - 2..],
             ["daemon-reload", "restart ghostframe-server.service"]
@@ -2038,9 +2044,10 @@ mod tests {
         // The files are still there, so the re-run stops again and finishes.
         let (r, sys, _) = sb.run_install(false, false);
         r.unwrap();
-        assert!(sys
-            .calls
-            .contains(&"stop ghostframe-xdaemon.service".to_string()));
+        assert!(
+            sys.calls
+                .contains(&"stop ghostframe-xdaemon.service".to_string())
+        );
         assert!(state::state_dir_seeded(&sb.state));
     }
 
@@ -2049,9 +2056,10 @@ mod tests {
         let sb = Sandbox::new();
         let (r, sys, _) = sb.run_install(false, false);
         r.unwrap();
-        assert!(sys
-            .calls
-            .contains(&"stop ghostframe-xdaemon.service".to_string()));
+        assert!(
+            sys.calls
+                .contains(&"stop ghostframe-xdaemon.service".to_string())
+        );
     }
 
     #[test]
@@ -2232,15 +2240,17 @@ mod tests {
         // The re-exec'd copy, and a session that is not the headless one, run in place.
         let mut sys = Recorder::default();
         assert!(!maybe_detach(&mut sys, cg, true, exe, &args, &mut Vec::new()).unwrap());
-        assert!(!maybe_detach(
-            &mut sys,
-            "0::/user.slice/session-1.scope\n",
-            false,
-            exe,
-            &args,
-            &mut Vec::new()
-        )
-        .unwrap());
+        assert!(
+            !maybe_detach(
+                &mut sys,
+                "0::/user.slice/session-1.scope\n",
+                false,
+                exe,
+                &args,
+                &mut Vec::new()
+            )
+            .unwrap()
+        );
         assert!(sys.runs.is_empty());
         assert_eq!(
             install_args(false, Some(MaxResolution::Unlimited), None),
@@ -2461,9 +2471,11 @@ mod tests {
 
     #[test]
     fn root_is_refused_before_anything() {
-        assert!(refuse_root(0, "install")
-            .unwrap_err()
-            .contains("refusing to install as root"));
+        assert!(
+            refuse_root(0, "install")
+                .unwrap_err()
+                .contains("refusing to install as root")
+        );
         for cmd in ["login", "logout", "uninstall"] {
             let e = refuse_root(0, cmd).unwrap_err();
             assert!(
@@ -2487,7 +2499,9 @@ mod tests {
     fn ts_state_dir_is_read_from_the_manager_environment() {
         let p = |s: &str| ts_state_dir_from_environment(s);
         assert_eq!(
-            p("DISPLAY=:0 TS_STATE_DIR=/srv/a/.local/state/ghostframe GHOSTFRAME_MAX_RESOLUTION=1920x1080"),
+            p(
+                "DISPLAY=:0 TS_STATE_DIR=/srv/a/.local/state/ghostframe GHOSTFRAME_MAX_RESOLUTION=1920x1080"
+            ),
             Some(PathBuf::from("/srv/a/.local/state/ghostframe"))
         );
         assert_eq!(
@@ -2512,9 +2526,10 @@ mod tests {
         r.unwrap();
         assert!(state::state_dir_seeded(&other), "{out}");
         assert!(!state::state_dir_seeded(&sb.state));
-        assert!(sys
-            .calls
-            .contains(&"restart ghostframe-server.service".to_string()));
+        assert!(
+            sys.calls
+                .contains(&"restart ghostframe-server.service".to_string())
+        );
         assert!(!out.contains("could not read TS_STATE_DIR"), "{out}");
     }
 
@@ -2555,9 +2570,11 @@ mod tests {
         sb.touch(&units.join("ghostframe-wm.service.wants/mine.service"));
         sb.run_install(false, false).0.unwrap();
         assert!(!units.join("ghostframe.target.wants").exists());
-        assert!(units
-            .join("ghostframe-wm.service.wants/mine.service")
-            .exists());
+        assert!(
+            units
+                .join("ghostframe-wm.service.wants/mine.service")
+                .exists()
+        );
     }
 
     #[test]

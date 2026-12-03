@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use ghostframe_lib::{GhostbridgeConfig, GhostframeServer};
 
+use crate::capture::Backend;
 use crate::capture::safety_net::{NetConfig, SafetyNet};
 use crate::capture::tick_stats::thread_cpu_us;
-use crate::capture::Backend;
 use crate::config::{DamageMode, ServerConfig};
 use crate::state;
 
@@ -428,10 +428,10 @@ pub(crate) async fn run(
             // daemon is feeding into the encoder pipeline (gated on
             // GHOSTFRAME_CAPTURE_DUMP_DIR).  Runs BEFORE submit so we still
             // get a file even if submit blocks/fails.
-            if let Some(dump_dir) = &capture_dump_dir {
-                if !frame.pixels.is_empty() {
-                    dump_frame_as_png(dump_dir, frame_count, &frame);
-                }
+            if let Some(dump_dir) = &capture_dump_dir
+                && !frame.pixels.is_empty()
+            {
+                dump_frame_as_png(dump_dir, frame_count, &frame);
             }
 
             let submit_start = std::time::Instant::now();
@@ -449,10 +449,10 @@ pub(crate) async fn run(
                 break LoopEnd::ServerGone("submit_frame");
             }
             frame_count += 1;
-            if let Some(net) = net.as_ref() {
-                if frame_count.is_multiple_of(net_log_every) {
-                    net.log_counters(cfg.damage_mode, backend.damage_armed());
-                }
+            if let Some(net) = net.as_ref()
+                && frame_count.is_multiple_of(net_log_every)
+            {
+                net.log_counters(cfg.damage_mode, backend.damage_armed());
             }
             if frame_count == 1 {
                 tracing::info!("first frame submitted");

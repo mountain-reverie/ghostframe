@@ -12,8 +12,8 @@
 use std::thread;
 use std::time::Duration;
 
-use crate::font::{pixel_set, GLYPH_H, GLYPH_W};
-use crate::text_grid::{char_origin, BG_PIXEL, FG_PIXEL, TEXT};
+use crate::font::{GLYPH_H, GLYPH_W, pixel_set};
+use crate::text_grid::{BG_PIXEL, FG_PIXEL, TEXT, char_origin};
 use crate::x11_sink::Scanout;
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {

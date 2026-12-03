@@ -27,9 +27,9 @@ use x11rb::protocol::xproto::{ChangeGCAux, ConnectionExt, CreateGCAux, Rectangle
 use x11rb::rust_connection::RustConnection;
 
 use super::test_support::PrivateXvfb;
-use super::{damage, frames, X11Backend};
+use super::{X11Backend, damage, frames};
 use crate::capture::safety_net::{NetConfig, SafetyNet, Trust};
-use crate::capture::{damage_then_grab, Backend, Damage, TileBitmap};
+use crate::capture::{Backend, Damage, TileBitmap, damage_then_grab};
 
 const SIZE: u32 = 256; // 8 x 8 tiles
 const TILE: u32 = 32;

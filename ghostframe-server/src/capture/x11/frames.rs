@@ -512,10 +512,10 @@ impl X11Frames {
 
     /// Remove and release the slot's storage, detaching it if it is a segment.
     fn discard_storage(&mut self, slot: &mut PoolSlot) {
-        if let Some(old) = slot.take_storage() {
-            if let Ok(seg) = old.into_any().downcast::<ShmSegment>() {
-                self.detach(&seg);
-            }
+        if let Some(old) = slot.take_storage()
+            && let Ok(seg) = old.into_any().downcast::<ShmSegment>()
+        {
+            self.detach(&seg);
         }
     }
 
@@ -1153,14 +1153,14 @@ fn check_pixel_format(
         .iter()
         .flat_map(|d| d.visuals.iter())
         .find(|v| v.visual_id == screen.root_visual);
-    if let Some(v) = visual {
-        if !masks_are_bgrx(v.red_mask, v.green_mask, v.blue_mask) {
-            return Err(unsupported(format!(
-                "X root visual has channel masks r={:#x} g={:#x} b={:#x}; \
+    if let Some(v) = visual
+        && !masks_are_bgrx(v.red_mask, v.green_mask, v.blue_mask)
+    {
+        return Err(unsupported(format!(
+            "X root visual has channel masks r={:#x} g={:#x} b={:#x}; \
                  capture needs 0xff0000/0xff00/0xff (BGRX)",
-                v.red_mask, v.green_mask, v.blue_mask
-            )));
-        }
+            v.red_mask, v.green_mask, v.blue_mask
+        )));
     }
     match setup.pixmap_formats.iter().find(|f| f.depth == root_depth) {
         Some(f) if f.bits_per_pixel == 32 => Ok(()),

@@ -21,10 +21,10 @@ use x11rb::rust_connection::RustConnection;
 use super::bands::Grab;
 use super::frames::Mutation;
 use super::test_support::PrivateXvfb;
-use super::{damage, frames, X11Backend};
-use crate::capture::safety_net::{NetConfig, SafetyNet, SWEEP_EVERY, SWEEP_SLICES};
+use super::{X11Backend, damage, frames};
+use crate::capture::safety_net::{NetConfig, SWEEP_EVERY, SWEEP_SLICES, SafetyNet};
 use crate::capture::tick_stats::TickStats;
-use crate::capture::{damage_plan_grab, Backend};
+use crate::capture::{Backend, damage_plan_grab};
 
 pub(crate) const W: u16 = 512;
 pub(crate) const H: u16 = 640; // 16 x 20 tiles: room for bands below the 50 % fraction

@@ -233,16 +233,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // repeated to cover the screen. Drives M3.5 Layer B pure-scene benches.
     // With --subtle-drift <ms>, shifts the bitmap 1 px/X per tick to generate
     // dirty events for the classifier (M3.7a bench).
-    if args.x11_sink {
-        if let Some(ref class_name) = args.tile_pattern {
-            if let Some(delay_ms) = args.subtle_drift_once {
-                return ghostframe_test_pattern::subtle_drift::run_once(class_name, delay_ms);
-            }
-            if let Some(drift_ms) = args.subtle_drift {
-                return ghostframe_test_pattern::subtle_drift::run(class_name, drift_ms);
-            }
-            return ghostframe_test_pattern::tile_pattern::run(class_name);
+    if args.x11_sink
+        && let Some(ref class_name) = args.tile_pattern
+    {
+        if let Some(delay_ms) = args.subtle_drift_once {
+            return ghostframe_test_pattern::subtle_drift::run_once(class_name, delay_ms);
         }
+        if let Some(drift_ms) = args.subtle_drift {
+            return ghostframe_test_pattern::subtle_drift::run(class_name, drift_ms);
+        }
+        return ghostframe_test_pattern::tile_pattern::run(class_name);
     }
 
     // Sink scrolling-text mode (text-under-motion bench scene).
