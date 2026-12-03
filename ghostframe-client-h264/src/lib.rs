@@ -122,7 +122,7 @@ mod oracle_tests;
 #[cfg(all(test, feature = "gstreamer-backend", feature = "test-support"))]
 mod oracle_tests_gst;
 
-pub use descriptor::{DmabufPlanes, PlaneDesc, DRM_FORMAT_GR88, DRM_FORMAT_NV12, DRM_FORMAT_R8};
+pub use descriptor::{DRM_FORMAT_GR88, DRM_FORMAT_NV12, DRM_FORMAT_R8, DmabufPlanes, PlaneDesc};
 pub use probe::h264_decode_available;
 // Re-exported so other crates' own test builds can reach the independent
 // ground truth every oracle gates on, without reaching through `probe::`.

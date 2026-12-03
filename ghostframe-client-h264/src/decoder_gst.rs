@@ -52,7 +52,7 @@ use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
 use crate::descriptor::nv12_plane_spans;
-use crate::{DmabufPlanes, H264Error, PlaneDesc, DRM_FORMAT_GR88, DRM_FORMAT_R8};
+use crate::{DRM_FORMAT_GR88, DRM_FORMAT_R8, DmabufPlanes, H264Error, PlaneDesc};
 
 /// Samples the pipeline has produced and we have not handed out yet.
 ///

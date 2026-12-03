@@ -154,8 +154,8 @@ fn an_h264_client_advertises_both_h264_hello_bits() {
 
 use ghostframe_lib::transport::webtransport::StatsWrite;
 use ghostframe_protocol::stats::{
-    MetricDescriptor, MetricGroup, MetricKind, MetricValue, ServerFrameReader, StatsSample,
-    StatsSchema, SERVER_MSG_STATS_SAMPLE,
+    MetricDescriptor, MetricGroup, MetricKind, MetricValue, SERVER_MSG_STATS_SAMPLE,
+    ServerFrameReader, StatsSample, StatsSchema,
 };
 
 /// What the server writes on the feedback stream's return half reaches the
@@ -357,7 +357,7 @@ fn recovered_status_reaches_the_server_on_a_second_tagged_stream() {
     use ghostframe_client_net::{ClientNet, ClientNetConfig};
     use ghostframe_lib::transport::webtransport::WebTransportServer;
     use ghostframe_protocol::fec::codec::encode_repairs;
-    use ghostframe_protocol::fec::frame::{push_record, RepairFrame, SourceFrame};
+    use ghostframe_protocol::fec::frame::{RepairFrame, SourceFrame, push_record};
     use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG;
     use std::net::{Ipv6Addr, SocketAddr};
     use std::time::Instant;

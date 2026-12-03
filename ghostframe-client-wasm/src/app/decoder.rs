@@ -212,20 +212,20 @@ impl<C: VideoCodec> FrameDecoder<C> {
         if key {
             // The IDR says what the stream is. A key chunk is the place to
             // change: a configure() makes the next chunk start from a key chunk.
-            if let Some(derived) = codec_string_from_sps(data) {
-                if derived != self.codec_string && self.refused.as_deref() != Some(derived.as_str())
-                {
-                    let before = std::mem::replace(&mut self.codec_string, derived);
-                    match self.codec.configure(&self.codec_string, CODED_SIZE) {
-                        Ok(()) => self.fallback = Some(before),
-                        Err(e) => {
-                            self.warnings.push(format!(
-                                "H264 codec string {} refused; keeping {before} {e}",
-                                self.codec_string
-                            ));
-                            self.refused = Some(std::mem::replace(&mut self.codec_string, before));
-                            self.codec.configure(&self.codec_string, CODED_SIZE)?;
-                        }
+            if let Some(derived) = codec_string_from_sps(data)
+                && derived != self.codec_string
+                && self.refused.as_deref() != Some(derived.as_str())
+            {
+                let before = std::mem::replace(&mut self.codec_string, derived);
+                match self.codec.configure(&self.codec_string, CODED_SIZE) {
+                    Ok(()) => self.fallback = Some(before),
+                    Err(e) => {
+                        self.warnings.push(format!(
+                            "H264 codec string {} refused; keeping {before} {e}",
+                            self.codec_string
+                        ));
+                        self.refused = Some(std::mem::replace(&mut self.codec_string, before));
+                        self.codec.configure(&self.codec_string, CODED_SIZE)?;
                     }
                 }
             }

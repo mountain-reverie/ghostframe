@@ -17,7 +17,7 @@ use web_sys::{
 };
 
 use crate::app::input_map::{
-    canvas_to_fb, dom_button_to_x11, wheel_ticks, CanvasRect, POINTER_LEFT,
+    CanvasRect, POINTER_LEFT, canvas_to_fb, dom_button_to_x11, wheel_ticks,
 };
 use crate::app::streams::LoggedWriter;
 use crate::web::renderer::WebRenderer;
@@ -107,14 +107,12 @@ pub fn attach_input(
         let to_fb = to_fb.clone();
         listen(canvas, "pointermove", None, move |e: PointerEvent| {
             pending.set(Some(to_fb(&e)));
-            if !queued.replace(true) {
-                if let Some(w) = web_sys::window() {
-                    if w.request_animation_frame((*flush).as_ref().unchecked_ref())
-                        .is_err()
-                    {
-                        queued.set(false);
-                    }
-                }
+            if !queued.replace(true)
+                && let Some(w) = web_sys::window()
+                && w.request_animation_frame((*flush).as_ref().unchecked_ref())
+                    .is_err()
+            {
+                queued.set(false);
             }
         });
     }

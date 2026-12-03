@@ -17,7 +17,7 @@ use ghostframe_client_wasm::web::route::{Routed, SlimEvent};
 use ghostframe_protocol::fec::feedback::{BundleAckBatch, FEC_ACK_V4_MSG_TYPE};
 use ghostframe_protocol::feedback_stream::HELLO_MSG_TYPE;
 use ghostframe_protocol::protocol::{
-    build_frame_dimensions_datagram, fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG,
+    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, build_frame_dimensions_datagram, fragment_tile,
 };
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};

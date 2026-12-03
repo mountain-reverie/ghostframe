@@ -8,7 +8,7 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use ghostframe_client_wasm::app::debug_hooks::{
-    append, install, install_console_ring, DebugHandles, JsLog, Logs, E2E_GLOBALS,
+    DebugHandles, E2E_GLOBALS, JsLog, Logs, append, install, install_console_ring,
 };
 use ghostframe_client_wasm::app::recorder::{LogEntry, Recorder};
 use ghostframe_client_wasm::core::{client_config, new_client_core};

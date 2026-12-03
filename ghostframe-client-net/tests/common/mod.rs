@@ -177,12 +177,10 @@ pub(crate) fn pump_with_wt(
         let now = base + Duration::from_micros(*now_us);
         let mut moved = shuttle(client, server, now, *now_us);
 
-        if !wt_started {
-            if let Some(conn) = server.connections.values_mut().next() {
-                wt.on_new_connection(conn);
-                wt_started = true;
-                moved = true;
-            }
+        if !wt_started && let Some(conn) = server.connections.values_mut().next() {
+            wt.on_new_connection(conn);
+            wt_started = true;
+            moved = true;
         }
 
         while let Some((handle, event)) = server.poll_events() {

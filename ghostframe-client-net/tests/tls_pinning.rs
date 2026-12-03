@@ -20,14 +20,18 @@ fn accepts_the_pinned_cert_and_rejects_others() {
     let verifier = PinnedCertVerifier::new(hash);
     let cert = CertificateDer::from(der.clone());
     let name = ServerName::try_from("localhost").unwrap();
-    assert!(verifier
-        .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
-        .is_ok());
+    assert!(
+        verifier
+            .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
+            .is_ok()
+    );
 
     let other = CertificateDer::from(self_signed());
-    assert!(verifier
-        .verify_server_cert(&other, &[], &name, &[], UnixTime::now())
-        .is_err());
+    assert!(
+        verifier
+            .verify_server_cert(&other, &[], &name, &[], UnixTime::now())
+            .is_err()
+    );
 }
 
 #[test]
@@ -42,16 +46,20 @@ fn rejects_empty_der() {
     let cert = CertificateDer::from(Vec::<u8>::new());
     let name = ServerName::try_from("localhost").unwrap();
 
-    assert!(verifier
-        .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
-        .is_err());
+    assert!(
+        verifier
+            .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
+            .is_err()
+    );
 
     // A pin that matches the empty DER is still refused: it is not X.509,
     // and the verifier now has to read `notAfter` out of it. Fail closed.
     let verifier_empty = PinnedCertVerifier::new(empty_der_hash);
-    assert!(verifier_empty
-        .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
-        .is_err());
+    assert!(
+        verifier_empty
+            .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
+            .is_err()
+    );
 }
 
 #[test]
@@ -68,16 +76,20 @@ fn rejects_garbage_der() {
     let cert = CertificateDer::from(garbage);
     let name = ServerName::try_from("localhost").unwrap();
 
-    assert!(verifier
-        .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
-        .is_err());
+    assert!(
+        verifier
+            .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
+            .is_err()
+    );
 
     // Even with the matching pin, bytes that are not X.509 are refused.
     let verifier_garbage = PinnedCertVerifier::new(garbage_hash);
     let cert_garbage = CertificateDer::from(vec![0xFFu8; 256]);
-    assert!(verifier_garbage
-        .verify_server_cert(&cert_garbage, &[], &name, &[], UnixTime::now())
-        .is_err());
+    assert!(
+        verifier_garbage
+            .verify_server_cert(&cert_garbage, &[], &name, &[], UnixTime::now())
+            .is_err()
+    );
 }
 
 /// A self-signed cert whose validity ends `days_left` days from now
@@ -153,10 +165,11 @@ fn provider_prefers_the_hybrid_post_quantum_group() {
 fn the_classical_provider_offers_no_hybrid_group() {
     use rustls::NamedGroup;
     let p = ghostframe_client_net::tls::classical_provider();
-    assert!(p
-        .kx_groups
-        .iter()
-        .all(|g| g.name() != NamedGroup::X25519MLKEM768));
+    assert!(
+        p.kx_groups
+            .iter()
+            .all(|g| g.name() != NamedGroup::X25519MLKEM768)
+    );
     assert_eq!(p.kx_groups[0].name(), NamedGroup::X25519);
 }
 
