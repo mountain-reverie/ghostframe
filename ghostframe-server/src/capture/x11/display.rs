@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::randr::{self, ConnectionExt as RandrExt};
 use x11rb::protocol::xproto::ConnectionExt as XProtoExt;
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 use ghostframe_lib::transport::display::{DisplayController, DisplayError};
@@ -194,7 +194,7 @@ impl XrandrDisplay {
         max_resolution: Option<String>,
         timing: Option<ReadbackTiming>,
     ) -> anyhow::Result<Self> {
-        use anyhow::{anyhow, Context};
+        use anyhow::{Context, anyhow};
 
         let (conn, screen_num) =
             x11rb::connect(display).map_err(|e| anyhow!("x11rb::connect: {e}"))?;
@@ -758,7 +758,7 @@ fn spawn_readback_worker(
     timing: ReadbackTiming,
     shared: Worker,
 ) -> anyhow::Result<Readback> {
-    use anyhow::{anyhow, Context};
+    use anyhow::{Context, anyhow};
     let (conn, n) = x11rb::connect(display).map_err(|e| anyhow!("x11rb::connect: {e}"))?;
     let root = conn.setup().roots[n].root;
     conn.randr_query_version(1, 5)?.reply()?;
@@ -1372,7 +1372,7 @@ mod live_tests {
     //! Against a private Xvfb, whose single output is called `screen` and
     //! whose initial screen size is also its maximum.
     use super::*;
-    use crate::capture::x11::randr_events::{shape, Recorder};
+    use crate::capture::x11::randr_events::{Recorder, shape};
     use crate::capture::x11::test_support::PrivateXvfb;
     use std::process::Command;
     use std::time::{Duration, Instant};

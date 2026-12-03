@@ -18,10 +18,10 @@
 //! it), a protocol error, a broken connection, an event flood.
 
 use x11rb::connection::Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::damage::{self, ConnectionExt as DamageExt};
 use x11rb::protocol::xfixes::{self, ConnectionExt as XfixesExt};
 use x11rb::protocol::xproto::Drawable;
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 

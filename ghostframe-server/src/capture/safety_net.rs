@@ -220,11 +220,7 @@ impl SafetyNet {
     /// Whether hints may be believed this tick. An unarmed damage monitor is
     /// `Distrusted` whatever the history says.
     pub(crate) fn trust(&self, armed: bool) -> Trust {
-        if armed {
-            self.trust
-        } else {
-            Trust::Distrusted
-        }
+        if armed { self.trust } else { Trust::Distrusted }
     }
 
     #[cfg(test)]

@@ -139,10 +139,24 @@ fn main() {
                     println!(
                         "{}MISMATCH {width}x{height}@{refresh_hz}: ours=[{} {} {} {} {} {} {} {} {}] cvt=[{} {} {} {} {} {} {} {} {}]",
                         if expected { "(known) " } else { "" },
-                        ours.pixel_clock_khz, ours.h_active, ours.h_sync_start, ours.h_sync_end, ours.h_total,
-                        ours.v_active, ours.v_sync_start, ours.v_sync_end, ours.v_total,
-                        oracle.pixel_clock_khz, oracle.h_active, oracle.h_sync_start, oracle.h_sync_end, oracle.h_total,
-                        oracle.v_active, oracle.v_sync_start, oracle.v_sync_end, oracle.v_total,
+                        ours.pixel_clock_khz,
+                        ours.h_active,
+                        ours.h_sync_start,
+                        ours.h_sync_end,
+                        ours.h_total,
+                        ours.v_active,
+                        ours.v_sync_start,
+                        ours.v_sync_end,
+                        ours.v_total,
+                        oracle.pixel_clock_khz,
+                        oracle.h_active,
+                        oracle.h_sync_start,
+                        oracle.h_sync_end,
+                        oracle.h_total,
+                        oracle.v_active,
+                        oracle.v_sync_start,
+                        oracle.v_sync_end,
+                        oracle.v_total,
                     );
                 }
             }

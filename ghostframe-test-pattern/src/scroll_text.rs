@@ -43,7 +43,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::font::{pixel_set, GLYPH_H, GLYPH_W};
+use crate::font::{GLYPH_H, GLYPH_W, pixel_set};
 use crate::text_grid::{BG_PIXEL, FG_PIXEL};
 use crate::x11_sink::Scanout;
 

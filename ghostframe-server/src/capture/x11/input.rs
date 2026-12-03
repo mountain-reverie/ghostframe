@@ -18,7 +18,7 @@
 //! Spec: docs/superpowers/specs/2026-06-13-input-forwarding-design.md;
 //! review 2026-11-25 AV-3, AV-6, AV-7.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -26,9 +26,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use x11rb::connection::Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::xproto::ConnectionExt as XProtoExt;
 use x11rb::protocol::xtest::ConnectionExt as XTestExt;
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 use ghostframe_lib::transport::input_inject::InputInjector;
@@ -916,14 +916,15 @@ impl Worker {
                 // may be one the operator is holding. (A shifted key's up can
                 // arrive under another keysym, and a client can send a stray
                 // up.)
-                if let Some(kc) = keycode {
-                    if !down && !self.held_keycodes[usize::from(kc)] {
-                        self.pressed.remove(&keysym);
-                        self.counters
-                            .skipped_unheld_ups
-                            .fetch_add(1, Ordering::Relaxed);
-                        return Ok(());
-                    }
+                if let Some(kc) = keycode
+                    && !down
+                    && !self.held_keycodes[usize::from(kc)]
+                {
+                    self.pressed.remove(&keysym);
+                    self.counters
+                        .skipped_unheld_ups
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
                 }
                 let Some(keycode) = keycode else {
                     let n = self
@@ -1423,10 +1424,10 @@ mod tests {
 
         let mut presses = 0u32;
         while let Some(ev) = obs.poll_for_event().expect("poll") {
-            if let Event::ButtonPress(b) = ev {
-                if b.detail == 4 {
-                    presses += 1;
-                }
+            if let Event::ButtonPress(b) = ev
+                && b.detail == 4
+            {
+                presses += 1;
             }
         }
         assert!(

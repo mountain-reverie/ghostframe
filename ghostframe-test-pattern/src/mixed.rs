@@ -9,7 +9,7 @@ use std::time::Duration;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 
-use crate::font::{pixel_set, GLYPH_H, GLYPH_W};
+use crate::font::{GLYPH_H, GLYPH_W, pixel_set};
 
 /// One region of the mixed pattern.
 #[derive(Debug, Clone, Copy)]

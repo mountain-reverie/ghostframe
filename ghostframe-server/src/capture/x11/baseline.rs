@@ -20,10 +20,10 @@ use x11rb::protocol::xproto::{ConnectionExt, CreateGCAux, Rectangle};
 
 use super::bands::Grab;
 use super::test_support::PrivateXvfb;
-use super::{damage, frames, X11Backend};
+use super::{X11Backend, damage, frames};
 use crate::capture::safety_net::{NetConfig, SafetyNet};
 use crate::capture::tick_stats::thread_cpu_us;
-use crate::capture::{damage_plan_grab, Backend};
+use crate::capture::{Backend, damage_plan_grab};
 
 /// How the backend grabs in a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

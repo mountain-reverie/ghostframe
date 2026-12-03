@@ -15,7 +15,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use ghostframe_lib::transport::input_inject::InputInjector;
-use tokio::signal::unix::{signal, Signal, SignalKind};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// SIGTERM and SIGINT, caught. Installing is separate from waiting so that a
 /// signal arriving between the two is kept, not lost to its default action.
@@ -51,10 +51,10 @@ pub(crate) async fn release_then(
 ) {
     let signo = signal.await;
     tracing::info!(signo, "stop signal received; releasing held input");
-    if let Some(injector) = injector {
-        if let Err(e) = tokio::task::spawn_blocking(move || injector.release_held()).await {
-            tracing::warn!(error = %e, "releasing held input failed");
-        }
+    if let Some(injector) = injector
+        && let Err(e) = tokio::task::spawn_blocking(move || injector.release_held()).await
+    {
+        tracing::warn!(error = %e, "releasing held input failed");
     }
     then(signo);
 }

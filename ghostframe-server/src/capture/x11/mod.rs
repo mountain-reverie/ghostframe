@@ -22,9 +22,9 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ghostframe_lib::FrameSubmission;
 use ghostframe_lib::transport::display::DisplayController;
 use ghostframe_lib::transport::input_inject::InputInjector;
-use ghostframe_lib::FrameSubmission;
 
 use crate::capture::{Damage, TileBitmap};
 use crate::config::ServerConfig;
@@ -245,10 +245,10 @@ fn distrust_after_failed_capture<T>(
     frame: &io::Result<T>,
     damage: Option<&mut damage::XDamageMonitor>,
 ) {
-    if frame.is_err() {
-        if let Some(d) = damage {
-            d.distrust_next_drain();
-        }
+    if frame.is_err()
+        && let Some(d) = damage
+    {
+        d.distrust_next_drain();
     }
 }
 
@@ -312,8 +312,8 @@ pub(crate) fn wait_for_x11(timeout: Duration, display: Option<&str>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::x11::test_support::PrivateXvfb;
     use crate::capture::Backend;
+    use crate::capture::x11::test_support::PrivateXvfb;
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
         ChangeWindowAttributesAux, ConnectionExt, CreateGCAux, Rectangle,

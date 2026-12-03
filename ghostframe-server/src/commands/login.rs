@@ -12,10 +12,10 @@
 
 use std::io::Write;
 
+use ghostframe_lib::GhostbridgeConfig;
 use ghostframe_lib::transport::ghostbridge::{
     GhostbridgeError, GhostbridgeHandle, LOGIN_URL_MACHINE_AUTH_RC,
 };
-use ghostframe_lib::GhostbridgeConfig;
 
 use crate::commands::install::{InstallPaths, RealSystemctl, Systemctl, UNIT_NAME};
 use crate::config::ServerConfig;
@@ -127,7 +127,9 @@ pub(crate) fn login_with<T: Tailnet>(
     // service needs both free to start.
     let env_notes = join(cfg, hostname, control_url, connect, out)?;
     let hold = if state_dir_differs {
-        Some("the service will not see this login (it reads a different state directory, see the warning above)")
+        Some(
+            "the service will not see this login (it reads a different state directory, see the warning above)",
+        )
     } else if env_notes {
         Some("the service would register differently from this login")
     } else {
@@ -352,13 +354,13 @@ pub(crate) fn logout_with<T: Tailnet>(
                  Is TS_STATE_DIR right?",
                 dir.display(),
                 names.join(", ")
-            ))
+            ));
         }
         Err(RemoveError::Io(e)) => {
             return Err(format!(
                 "cannot inspect {}: {e}. No change was made.",
                 dir.display()
-            ))
+            ));
         }
     }
 
@@ -392,7 +394,7 @@ pub(crate) fn logout_with<T: Tailnet>(
                      by hand before starting the service: rm -r {:?}",
                     state::JOINED_FILE,
                     dir
-                ))
+                ));
             }
         }
     }

@@ -50,23 +50,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if matches!(
         cli.command,
         Command::Capture { .. } | Command::Login { .. } | Command::Logout { .. }
-    ) {
-        if let Err(e) = refuse_if_legacy_xdaemon_installed(&cfg) {
-            eprintln!("error: {e}");
-            // 2: the unit does not restart-loop on it.
-            std::process::exit(if matches!(cli.command, Command::Capture { .. }) {
-                2
-            } else {
-                1
-            });
-        }
+    ) && let Err(e) = refuse_if_legacy_xdaemon_installed(&cfg)
+    {
+        eprintln!("error: {e}");
+        // 2: the unit does not restart-loop on it.
+        std::process::exit(if matches!(cli.command, Command::Capture { .. }) {
+            2
+        } else {
+            1
+        });
     }
 
     let result = match cli.command {
         Command::Capture { x11_wait_ms } => {
             return commands::capture::run(cfg, commands::capture::x11_wait(x11_wait_ms))
                 .await
-                .map(|never| match never {})
+                .map(|never| match never {});
         }
         Command::Login {
             hostname,
@@ -157,14 +156,14 @@ fn install(
         return Ok(());
     }
     let state_dir = cfg.unit_state_dir(&home)?;
-    if let Some(ts) = cfg.ts_state_dir() {
-        if std::path::Path::new(ts) != state_dir {
-            eprintln!(
-                "warning: TS_STATE_DIR={ts} in this shell is ignored: the installed service \
+    if let Some(ts) = cfg.ts_state_dir()
+        && std::path::Path::new(ts) != state_dir
+    {
+        eprintln!(
+            "warning: TS_STATE_DIR={ts} in this shell is ignored: the installed service \
                  uses {}",
-                state_dir.display()
-            );
-        }
+            state_dir.display()
+        );
     }
     let ctx = commands::install::InstallContext {
         paths: &paths,
