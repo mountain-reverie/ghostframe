@@ -273,6 +273,10 @@ impl Drop for FramePipeline {
 /// silent behind it.
 const LOCK_WARN_EVERY: Duration = Duration::from_secs(5);
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "times lock waits and worker calls on the worker thread: real CPU/wall cost, not protocol time, and the worker has no tokio clock"
+)]
 fn locked<T>(f: impl FnOnce() -> T) -> T {
     let started = std::time::Instant::now();
     let mut next_warning = LOCK_WARN_EVERY;
@@ -323,6 +327,10 @@ fn elapsed_us(t0: std::time::Instant) -> u64 {
     t0.elapsed().as_micros() as u64
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "times lock waits and worker calls on the worker thread: real CPU/wall cost, not protocol time, and the worker has no tokio clock"
+)]
 fn run_worker(
     mut backend: Box<dyn FrameBackend>,
     rx: std_mpsc::Receiver<ToWorker>,

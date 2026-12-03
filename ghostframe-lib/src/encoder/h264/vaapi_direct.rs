@@ -1040,6 +1040,10 @@ pub(crate) fn clear_probe_cache() {
 }
 
 /// [`probe`], once per process and configuration.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a real-time probe of how long the libva capability check took: wall-clock cost, not protocol time"
+)]
 fn probe_cached(cfg: &StreamConfig) -> Result<(), BackendError> {
     let key = ProbeKey {
         device: device_path(cfg).to_owned(),
@@ -1102,6 +1106,10 @@ fn probe(cfg: &StreamConfig) -> Result<(), BackendError> {
         uv_stride: SIZE as usize,
         uv_offset: y,
     };
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "an arbitrary base for a four-frame probe encode on a synthetic clock: only differences from it are read"
+    )]
     let t0 = Instant::now();
     for n in 0..4u32 {
         let now = t0 + interval * n;

@@ -18,6 +18,10 @@ pub(crate) const LOG_WARN_INTERVAL: Duration = Duration::from_secs(10);
 /// about: the first, every 64th, and (so that sporadic ones on a daemon that
 /// has run for days stay visible) any that comes [`LOG_WARN_INTERVAL`] or more
 /// after the last warn. A flood is still about one warn in 64.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "log rate limiting is wall-clock by design (a warn at most every 10 s of real time), not protocol time"
+)]
 pub(crate) fn warn_due(total: u64, warned_at: &mut Option<Instant>) -> bool {
     let now = Instant::now();
     let due = total == 1

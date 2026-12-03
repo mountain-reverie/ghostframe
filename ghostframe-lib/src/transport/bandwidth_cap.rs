@@ -15,19 +15,23 @@ pub struct BandwidthCap {
 }
 
 impl BandwidthCap {
-    pub fn new(bytes_per_sec: u64) -> Self {
+    /// A full bucket as of `now`, the caller's clock (the bridge's `now_std()`).
+    pub fn new(bytes_per_sec: u64, now: Instant) -> Self {
         Self {
             bytes_per_sec,
             tokens_bytes: bytes_per_sec as f64,
-            last_refill: Instant::now(),
+            last_refill: now,
         }
     }
 
     /// True iff `bytes` worth of tokens were consumed. False = drop / defer.
-    /// Refills tokens at `bytes_per_sec` * elapsed since last call.
-    pub fn try_consume(&mut self, bytes: usize) -> bool {
-        let now = Instant::now();
-        let elapsed_s = now.duration_since(self.last_refill).as_secs_f64();
+    /// Refills tokens at `bytes_per_sec` * the time from the last call to
+    /// `now`, which is the caller's clock: under a paused tokio clock a wall
+    /// clock here would refill at the wrong rate.
+    pub fn try_consume(&mut self, bytes: usize, now: Instant) -> bool {
+        let elapsed_s = now
+            .saturating_duration_since(self.last_refill)
+            .as_secs_f64();
         self.last_refill = now;
         self.tokens_bytes = (self.tokens_bytes + elapsed_s * self.bytes_per_sec as f64)
             .min(self.bytes_per_sec as f64);
@@ -43,26 +47,41 @@ impl BandwidthCap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread::sleep;
     use std::time::Duration;
 
+    /// The clock is the caller's: 10_000 bytes/s, the whole bucket taken, and
+    /// 600 ms of the caller's clock later about 6_000 tokens are back. No
+    /// sleeping: a wall clock inside the cap would see no time pass.
     #[test]
-    fn consumes_until_empty_then_refills() {
-        // 10_000 bytes/sec. First 10_000 bytes immediate; next 10_000 takes 1s.
-        let mut cap = BandwidthCap::new(10_000);
-        assert!(cap.try_consume(10_000));
-        assert!(!cap.try_consume(10_000)); // empty
-        sleep(Duration::from_millis(600));
-        assert!(cap.try_consume(5_000)); // ~6_000 tokens refilled
+    fn consumes_until_empty_then_refills_on_the_callers_clock() {
+        let t0 = Instant::now();
+        let mut cap = BandwidthCap::new(10_000, t0);
+        assert!(cap.try_consume(10_000, t0));
+        assert!(!cap.try_consume(10_000, t0), "empty");
+        let t1 = t0 + Duration::from_millis(600);
+        assert!(!cap.try_consume(7_000, t1), "only about 6_000 are back");
+        assert!(cap.try_consume(5_000, t1));
+        // A full second later the bucket is full again, and capped there.
+        let t2 = t1 + Duration::from_secs(5);
+        assert!(cap.try_consume(10_000, t2));
+        assert!(!cap.try_consume(1, t2));
+    }
+
+    /// A `now` before the last refill (a caller whose clock stepped back)
+    /// refills nothing and does not panic.
+    #[test]
+    fn a_clock_that_steps_back_refills_nothing() {
+        let t0 = Instant::now() + Duration::from_secs(10);
+        let mut cap = BandwidthCap::new(1_000, t0);
+        assert!(cap.try_consume(1_000, t0));
+        assert!(!cap.try_consume(1, t0 - Duration::from_secs(5)));
     }
 
     // Env-var parsing (`GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP`) moved to
     // `crate::config::TransportConfig::from_lookup`; its tests live there.
-    // `new` no longer touches the environment, so no shared-environment-lock
-    // guard is needed here.
     #[test]
     fn new_stores_the_configured_rate() {
-        let cap = BandwidthCap::new(1_250_000);
+        let cap = BandwidthCap::new(1_250_000, Instant::now());
         assert_eq!(cap.bytes_per_sec, 1_250_000);
         assert_eq!(cap.tokens_bytes, 1_250_000.0, "bucket starts full");
     }

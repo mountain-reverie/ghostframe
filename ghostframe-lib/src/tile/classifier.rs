@@ -391,6 +391,10 @@ impl Classifier {
     /// from `config` rather than from process-global environment reads, so
     /// callers (including tests) no longer need an environment lock
     /// to avoid racing other threads' `std::env::set_var` calls.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "`epoch` is a real-clock stamp that only the real-clock wrapper `decide_frame_mode` reads with .elapsed(); the bridge calls `decide_frame_mode_at` with its own clock"
+    )]
     pub fn new(config: crate::config::ClassifierConfig) -> Self {
         Self {
             enter_sustain_micros: 500_000,

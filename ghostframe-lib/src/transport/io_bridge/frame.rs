@@ -120,11 +120,19 @@ pub(super) struct Lap(Option<std::time::Instant>);
 impl Lap {
     /// `enabled == false` makes every lap a no-op returning 0, so a frame with
     /// the trace off pays no clock reads.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "`Lap` is the per-frame stage trace: real CPU time spent in a stage, which must advance while the harness clock is paused"
+    )]
     pub(super) fn new(enabled: bool) -> Self {
         Self(enabled.then(std::time::Instant::now))
     }
 
     /// Nanoseconds since the previous lap (or construction); restarts the lap.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "`Lap` is the per-frame stage trace: real CPU time spent in a stage, which must advance while the harness clock is paused"
+    )]
     pub(super) fn lap_ns(&mut self) -> u64 {
         let Some(prev) = self.0 else { return 0 };
         let now = std::time::Instant::now();
@@ -284,6 +292,10 @@ impl IoBridge {
         // not advance while the CPU is busy, so it would report ~0us under
         // the paused-clock browserless harness just like the bug this
         // replaces did.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "this probe measures real CPU time spent inside process_frame(), which must keep advancing while the harness clock is paused"
+        )]
         let t0 = std::time::Instant::now();
         tracing::trace!(
             target: "ghostframe::io_bridge::diag",
@@ -2233,6 +2245,10 @@ impl IoBridge {
         // Real CPU time, deliberately not `now_std()`: this is what
         // the frame cost the encode thread, which a paused tokio
         // clock would report as zero.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "real CPU time of the dispatch, not protocol time (see the comment above)"
+        )]
         let dispatch_started = std::time::Instant::now();
         let stats = self.dispatch_dirty_tiles_via_scheduler(
             dirty_xy,
@@ -2272,6 +2288,10 @@ impl IoBridge {
         // tile mode was spending 83 ms a frame on bookkeeping for
         // tiles the cost model prices at 0.05 us each, and nothing
         // in the log said where a frame's time went.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "real CPU time of the dispatch, not protocol time (see the comment above)"
+        )]
         let dispatch_us =
             crate::narrow::us(std::time::Instant::now().duration_since(dispatch_started));
         tracing::debug!(

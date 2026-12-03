@@ -418,7 +418,7 @@ impl IoBridge {
         self.sent_frames_for_test.push(b.bytes.clone());
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some(cap) = self.outbound_bandwidth_cap.as_mut() {
-            if !cap.try_consume(b.bytes.len()) {
+            if !cap.try_consume(b.bytes.len(), now_std()) {
                 // Consumed, and departed as far as the transport is
                 // concerned: later acknowledgements will find the loss.
                 self.stamp_departure(b.bundle_seq, now_std());

@@ -473,12 +473,6 @@ pub(crate) struct BlockTable {
     stats: BlockStats,
 }
 
-impl Default for BlockTable {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// The packer's `SourceKind` rule: a bundle with any H.264 fragment is an
 /// H.264 source (its deadline and alarm are the shorter H.264 ones).
 fn kind_of(records: &[SourceRecord]) -> Kind {
@@ -493,21 +487,31 @@ fn kind_of(records: &[SourceRecord]) -> Kind {
 }
 
 impl BlockTable {
-    pub(crate) fn new() -> Self {
+    /// An empty table as of `now`, the caller's clock (the bridge's
+    /// `now_std()`): the table's own clock only ever moves forward from it, so
+    /// a wall-clock seed ahead of a paused tokio clock would delay tombstone
+    /// ageing.
+    pub(crate) fn new(now: Instant) -> Self {
         Self::with_caps(
+            now,
             FEC_TX_MAX_BLOCKS,
             FEC_TX_MAX_CACHED_BYTES,
             FEC_TX_TOMBSTONES,
         )
     }
 
-    pub(crate) fn with_caps(max_blocks: usize, max_bytes: usize, tomb_cap: usize) -> Self {
+    pub(crate) fn with_caps(
+        now: Instant,
+        max_blocks: usize,
+        max_bytes: usize,
+        tomb_cap: usize,
+    ) -> Self {
         BlockTable {
             blocks: HashMap::new(),
             by_bundle: HashMap::new(),
             by_tile: HashMap::new(),
             tombstones: VecDeque::new(),
-            now: Instant::now(),
+            now,
             timers: Default::default(),
             closed: HashMap::new(),
             close_log: Vec::new(),
@@ -1386,7 +1390,7 @@ mod tests {
     /// A closed block `BLK` of `k` sources (bundle_seq 100+i) and `r` repairs
     /// (200+j); content from `mk`.
     fn setup(k: u8, r: u8, mk: impl Fn(u32) -> Content, t0: Instant) -> BlockTable {
-        setup_id(BLK, k, r, mk, t0, BlockTable::new())
+        setup_id(BLK, k, r, mk, t0, BlockTable::new(Instant::now()))
     }
     fn setup_id(
         id: BlockId,
@@ -1650,7 +1654,7 @@ mod tests {
     #[test]
     fn block_without_repairs_hands_off_at_once() {
         let t0 = Instant::now();
-        let mut t = BlockTable::new();
+        let mut t = BlockTable::new(Instant::now());
         t.on_source_sealed(BLK, 0, 100, vec![(1, tile(0))]);
         t.on_source_sealed(BLK, 1, 101, vec![(2, frag(1))]);
         let a = t.on_closed(
@@ -1714,7 +1718,7 @@ mod tests {
     #[test]
     fn eviction_by_count_and_by_bytes() {
         let t0 = Instant::now();
-        let mut t = BlockTable::with_caps(2, usize::MAX, 4096);
+        let mut t = BlockTable::with_caps(Instant::now(), 2, usize::MAX, 4096);
         for id in 0..3u16 {
             let base = u32::from(id) * 10;
             t.on_source_sealed(id, 0, base, vec![(base, tile(base))]);
@@ -1830,7 +1834,7 @@ mod tests {
     #[test]
     fn declined_while_sending_releases_and_later_sources_hand_off_at_once() {
         let t0 = Instant::now();
-        let mut t = BlockTable::new();
+        let mut t = BlockTable::new(Instant::now());
         t.on_source_sealed(BLK, 0, 100, vec![(1, tile(0))]);
         let a = t.on_declined(BLK, 1, &[1], t0);
         assert_eq!(handoffs(&a), 1);
@@ -1934,7 +1938,7 @@ mod tests {
             let k = 2 + rnd(6) as u8;
             let nr = 1 + rnd(3) as u8;
             let id = round as BlockId;
-            let mut t = BlockTable::new();
+            let mut t = BlockTable::new(Instant::now());
             for i in 0..u32::from(k) {
                 t.on_source_sealed(id, i as u8, 10_000 + i, vec![(i, tile(i))]);
             }
@@ -2019,7 +2023,7 @@ mod tests {
             let nr = 1 + rnd(3) as u8;
             let h264 = rnd(2) == 0;
             let id = round as BlockId;
-            let mut t = BlockTable::new();
+            let mut t = BlockTable::new(Instant::now());
             let base = 10_000;
             for i in 0..u32::from(k) {
                 let c = if h264 { frag(i) } else { tile(i) };
@@ -2190,7 +2194,7 @@ mod tests {
         t.on_timer(t0 + TOMBSTONE_RETENTION - ms(1), r);
         t.prune_tombstones();
         assert_eq!(t.on_verdict(100), VerdictAction::Skip);
-        let mut x = BlockTable::new();
+        let mut x = BlockTable::new(Instant::now());
         let t1 = t0 + TOMBSTONE_RETENTION * 2;
         x.on_source_sealed(1, 0, 5, vec![(5, tile(5))]);
         x.on_closed(
@@ -2210,7 +2214,7 @@ mod tests {
         x.on_timer(t1, r);
         assert_eq!(x.on_verdict(5), VerdictAction::Pass, "past the retention");
         // The hard cap drops even an unresolved entry.
-        let mut c = BlockTable::with_caps(1024, usize::MAX, 8);
+        let mut c = BlockTable::with_caps(Instant::now(), 1024, usize::MAX, 8);
         churn_unresolved(&mut c, 20, t0);
         assert_eq!(c.on_verdict(0), VerdictAction::Pass);
         assert_eq!(c.on_verdict(19), VerdictAction::Skip);
@@ -2239,7 +2243,7 @@ mod tests {
     fn a_mixed_tile_and_h264_bundle_is_an_h264_source() {
         let t0 = Instant::now();
         let r = rtt(50);
-        let mut t = BlockTable::new();
+        let mut t = BlockTable::new(Instant::now());
         t.on_source_sealed(BLK, 0, 100, vec![(1000, tile(0)), (1001, frag(1))]);
         t.on_source_sealed(BLK, 1, 101, vec![(1002, tile(2))]);
         t.on_closed(
@@ -2359,7 +2363,7 @@ mod tests {
             r.has_sample = rnd(2) == 0;
             r.hint_code = rnd(16) as u8;
             let codes = [rnd(8) as u8, rnd(8) as u8];
-            let mut t = BlockTable::with_caps(1, usize::MAX, FEC_TX_TOMBSTONES);
+            let mut t = BlockTable::with_caps(Instant::now(), 1, usize::MAX, FEC_TX_TOMBSTONES);
             t.set_rtt(r);
             let ids: [BlockId; 2] = [10, 11];
             let bases = [10_000u32, 30_000];
@@ -2645,9 +2649,29 @@ mod tests {
     #[test]
     fn the_table_reports_the_recent_hint_it_was_told_of() {
         let t0 = Instant::now();
-        let mut t = BlockTable::new();
+        let mut t = BlockTable::new(Instant::now());
         assert_eq!(t.recent_hint(t0), 0);
         t.note_hint_sent(7, t0);
         assert_eq!(t.recent_hint(t0 + ms(10)), 7);
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The table's clock starts at the caller's reading, not at the wall
+    /// clock's: a seed ahead of a paused tokio clock would delay tombstone
+    /// ageing, because the clock only moves forward (`tick` takes the max).
+    #[test]
+    fn the_table_clock_starts_at_the_callers_now() {
+        let base = Instant::now();
+        let behind = base - Duration::from_secs(3600);
+        let t = BlockTable::new(behind);
+        assert_eq!(t.now, behind, "seeded from the argument");
+        let mut t = BlockTable::new(behind);
+        t.tick(behind + Duration::from_secs(1));
+        assert_eq!(t.now, behind + Duration::from_secs(1));
     }
 }

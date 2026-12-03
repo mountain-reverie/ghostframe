@@ -166,6 +166,7 @@ ci-client: build-client
     ci/check-test-features.sh
     @echo "=== no home-directory paths in tracked files ==="
     ci/check-local-paths.sh
+    ci/check-clippy-confs.sh
     @echo "=== licences: crate fields, AGPL containment, SPDX headers ==="
     ci/check-licenses.py
     @echo "=== clippy + unit tests (native client) ==="
@@ -346,6 +347,7 @@ ci-clippy:
     ci/check-env-reads.sh
     ci/check-test-features.sh
     ci/check-local-paths.sh
+    ci/check-clippy-confs.sh
     ci/check-licenses.py
     ci/check-release-features.sh
 

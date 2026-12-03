@@ -455,6 +455,10 @@ pub(crate) fn open_failure_reply(e: &BackendError) -> H264Reply {
 
 /// One planned frame through `backend`: the rate, the receiver's feedback in
 /// order, then the picture.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "times the encode call on the worker thread: real CPU cost, which a paused tokio clock would report as zero"
+)]
 pub(crate) fn encode_planned(
     backend: &mut dyn H264Backend,
     view: &Nv12View<'_>,
