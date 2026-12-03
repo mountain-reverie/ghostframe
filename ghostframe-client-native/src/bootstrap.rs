@@ -137,11 +137,11 @@ fn read_http_response<S: Read>(stream: &mut S, deadline: Instant) -> Result<Vec<
     let mut body_len: Option<usize> = None;
 
     loop {
-        if let (Some(h), Some(n)) = (header_end, body_len) {
-            if buf.len() >= h + 4 + n {
-                buf.truncate(h + 4 + n);
-                return Ok(buf);
-            }
+        if let (Some(h), Some(n)) = (header_end, body_len)
+            && buf.len() >= h + 4 + n
+        {
+            buf.truncate(h + 4 + n);
+            return Ok(buf);
         }
 
         if Instant::now() >= deadline {
@@ -186,32 +186,32 @@ fn read_http_response<S: Read>(stream: &mut S, deadline: Instant) -> Result<Vec<
             )));
         }
 
-        if header_end.is_none() {
-            if let Some(h) = find_subslice(&buf, b"\r\n\r\n") {
-                header_end = Some(h);
-                let head = String::from_utf8_lossy(&buf[..h]).to_ascii_lowercase();
-                let len = head
-                    .lines()
-                    .find_map(|l| l.strip_prefix("content-length:"))
-                    .map(str::trim)
-                    .ok_or_else(|| {
-                        ClientError::Bootstrap(
-                            "config.json response has no Content-Length; cannot frame \
+        if header_end.is_none()
+            && let Some(h) = find_subslice(&buf, b"\r\n\r\n")
+        {
+            header_end = Some(h);
+            let head = String::from_utf8_lossy(&buf[..h]).to_ascii_lowercase();
+            let len = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .map(str::trim)
+                .ok_or_else(|| {
+                    ClientError::Bootstrap(
+                        "config.json response has no Content-Length; cannot frame \
                              the body without waiting for a close that may never come"
-                                .into(),
-                        )
-                    })?
-                    .parse::<usize>()
-                    .map_err(|_| {
-                        ClientError::Bootstrap("config.json Content-Length is not a number".into())
-                    })?;
-                if len > MAX_RESPONSE_BYTES {
-                    return Err(ClientError::Bootstrap(format!(
-                        "config.json declares {len} bytes, over the {MAX_RESPONSE_BYTES} cap"
-                    )));
-                }
-                body_len = Some(len);
+                            .into(),
+                    )
+                })?
+                .parse::<usize>()
+                .map_err(|_| {
+                    ClientError::Bootstrap("config.json Content-Length is not a number".into())
+                })?;
+            if len > MAX_RESPONSE_BYTES {
+                return Err(ClientError::Bootstrap(format!(
+                    "config.json declares {len} bytes, over the {MAX_RESPONSE_BYTES} cap"
+                )));
             }
+            body_len = Some(len);
         }
     }
 }

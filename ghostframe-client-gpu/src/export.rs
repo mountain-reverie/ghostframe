@@ -34,12 +34,12 @@
 //! path but has not run against real hardware; treat a report of trouble
 //! there as plausible, not surprising.
 
+use crate::GpuError;
 use crate::dmabuf::{
-    choose_modifier, dma_buf_sync, DMA_BUF_SYNC_END, DMA_BUF_SYNC_READ, DMA_BUF_SYNC_START,
-    DRM_FORMAT_MOD_LINEAR,
+    DMA_BUF_SYNC_END, DMA_BUF_SYNC_READ, DMA_BUF_SYNC_START, DRM_FORMAT_MOD_LINEAR,
+    choose_modifier, dma_buf_sync,
 };
 use crate::wgpu_ctx::WgpuContext;
-use crate::GpuError;
 use ash::vk;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};

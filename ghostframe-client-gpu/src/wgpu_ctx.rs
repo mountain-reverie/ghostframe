@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use crate::config::PublishConfig;
 use crate::GpuError;
+use crate::config::PublishConfig;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 // Both backends cache call-invariant lookups here: `ash` function tables and

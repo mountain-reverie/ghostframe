@@ -11,9 +11,9 @@
 //! agree on.
 
 use ghostframe_protocol::codec::cdf53;
-use ghostframe_protocol::codec::pal_rle::{encode_pal_rle_payload, PaletteEntry};
+use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 use ghostframe_protocol::codec::solid::encode_solid;
-use ghostframe_protocol::protocol::{fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG};
+use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
 
 const TILE_DIM: usize = 32;
 const TILE_PIXELS: usize = TILE_DIM * TILE_DIM;

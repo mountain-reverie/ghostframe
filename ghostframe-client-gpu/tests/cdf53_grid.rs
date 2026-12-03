@@ -50,11 +50,7 @@ fn content(kind: u32, seed: u32) -> Vec<u8> {
                 3 => (0, 0, 0),
                 4 => {
                     let hit = (x * 5 + y * 3 + seed).is_multiple_of(97);
-                    if hit {
-                        (250, 3, 90)
-                    } else {
-                        (40, 40, 40)
-                    }
+                    if hit { (250, 3, 90) } else { (40, 40, 40) }
                 }
                 5 => (255, 255, 255),
                 _ => (
@@ -482,9 +478,10 @@ fn an_oversized_grid_is_refused_and_leaves_the_grid_unusable() {
         .ctx
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    assert!(!rig
-        .grid
-        .record(&rig.ctx.device, &rig.ctx.queue, &mut enc, &rig.fb));
+    assert!(
+        !rig.grid
+            .record(&rig.ctx.device, &rig.ctx.queue, &mut enc, &rig.fb)
+    );
     // And a later, smaller resize brings it back.
     rig.grid.resize(&rig.ctx.device, 1, 1).expect("fits");
     assert!(rig.grid.is_usable());
@@ -537,10 +534,11 @@ fn an_all_zero_prefix_leaves_the_texture_untouched() {
     // A complete black tile is a picture and is drawn.
     let fb = rig.frame(&[(0, &black, 14)]);
     rig.check(&fb, 0, expected(&black, 14), "black complete");
-    assert!(rig
-        .tile_rgba(&fb, 0)
-        .chunks(4)
-        .all(|p| p == [0, 0, 0, 0xFF]));
+    assert!(
+        rig.tile_rgba(&fb, 0)
+            .chunks(4)
+            .all(|p| p == [0, 0, 0, 0xFF])
+    );
 }
 
 // ---- benchmark -----------------------------------------------------------

@@ -24,8 +24,8 @@
 
 use std::ffi::c_void;
 
-use crate::wgpu_ctx::EglCtx;
 use crate::GpuError;
+use crate::wgpu_ctx::EglCtx;
 
 pub(crate) type EglImageKhr = *mut c_void;
 

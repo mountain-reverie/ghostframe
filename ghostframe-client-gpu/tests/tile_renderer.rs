@@ -8,8 +8,8 @@
 use ghostframe_client_core::{Event, TileData};
 use ghostframe_client_gpu::renderer::Renderer;
 use ghostframe_client_gpu::wgpu_ctx::WgpuContext;
-use ghostframe_render::readback::block_on_device;
 use ghostframe_render::TileRenderer;
+use ghostframe_render::readback::block_on_device;
 
 // 100 pixels is 400 bytes a row: not a multiple of the 256-byte copy alignment,
 // so a readback that mishandles row padding shears.

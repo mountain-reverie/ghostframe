@@ -21,14 +21,14 @@
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use ghostframe_client_net::{ClientNet, ClientNetEvent};
 use ghostframe_tsnet::MAX_FRAME_LEN;
 
-use crate::backlog::{CountedTx, BACKLOG_CEILING_BYTES};
+use crate::backlog::{BACKLOG_CEILING_BYTES, CountedTx};
 use crate::event::ClientEvent;
 use crate::supervise::{Role, SessionCtl, ThreadFailure};
 

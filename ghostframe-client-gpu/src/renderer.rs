@@ -11,6 +11,7 @@
 //! session (it owns per-session framebuffer/ring state sized to that session's
 //! frame dimensions).
 
+use crate::GpuError;
 use crate::export::ExportedImage;
 use crate::pipelines::cdf53_grid::Probed;
 use crate::pipelines::cdf53_state::Cdf53Stats;
@@ -18,11 +19,10 @@ use crate::pipelines::rgba_slab::{RgbaSlabPipeline, SlabWork};
 use crate::ring::{ExportRing, PublishedFrame};
 use crate::upload_pool::{SlotRef, UploadPool};
 use crate::wgpu_ctx::WgpuContext;
-use crate::GpuError;
 
 use ghostframe_client_core::Event;
 pub use ghostframe_render::GpuDecodeError;
-use ghostframe_render::{dimensions_valid, SlotSink, SlotTile, TileRenderer};
+use ghostframe_render::{SlotSink, SlotTile, TileRenderer, dimensions_valid};
 
 /// Whether a `width x height` picture fits a device whose largest 2D texture
 /// side is `device_max`: both axes at least 1 and at most the smaller of the

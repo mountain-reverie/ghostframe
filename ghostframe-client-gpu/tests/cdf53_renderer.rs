@@ -5,7 +5,7 @@
 //! Requires a GPU (no GPU is a failure, not a skip); not named in any CI
 //! workflow.
 
-use ghostframe_client_core::cdf53_prevalidate::{prevalidate_cdf53, PrevalidatedCdf53};
+use ghostframe_client_core::cdf53_prevalidate::{PrevalidatedCdf53, prevalidate_cdf53};
 use ghostframe_client_core::cdf53_tile_state::Cdf53TileState;
 use ghostframe_client_core::{Event, TileData};
 use ghostframe_client_gpu::renderer::Renderer;
@@ -245,10 +245,11 @@ fn a_newer_solid_is_not_covered_by_an_older_pass_still_waiting() {
     rig.apply(pass_event(&w, 0, 0, 0, 4, false));
     rig.flush();
     let fb = rig.r.debug_read_framebuffer(&rig.ctx);
-    assert!(rig
-        .tile(&fb, 0, 0)
-        .chunks(4)
-        .all(|p| p == [30, 20, 10, 255]));
+    assert!(
+        rig.tile(&fb, 0, 0)
+            .chunks(4)
+            .all(|p| p == [30, 20, 10, 255])
+    );
 }
 
 #[test]

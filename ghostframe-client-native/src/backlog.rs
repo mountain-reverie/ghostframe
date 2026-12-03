@@ -18,11 +18,11 @@
 //! adds is exactly what the receiver takes off, whichever thread sent it. A
 //! message that weighs `None` (a control message) is not counted at all.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{
     self, Receiver, RecvError, RecvTimeoutError, SendError, Sender, TryRecvError,
 };
-use std::sync::Arc;
 use std::time::Duration;
 
 use ghostframe_client_core::{Event as CoreEvent, TileData};
