@@ -933,13 +933,6 @@ impl IoBridge {
         self.apply_injected_pcm_refs(seq, timestamp_us, h, max_dg_size, now);
     }
 
-    /// Without the harness there is nothing to inject: the encoder behind a
-    /// scripted frame is the harness's.
-    #[cfg(not(feature = "browserless-harness"))]
-    pub(super) fn apply_injected_h264(&mut self, seq: u32, timestamp_us: u32, h: InjectedH264) {
-        let _ = (seq, timestamp_us, h);
-    }
-
     /// The injected stream is in H.264 mode now. Coming back from a stretch of
     /// tile frames the next frame is a recovery P from the anchor
     /// (`h264_refs_reentry`); the first H.264 frame of the scene is not a
@@ -1964,7 +1957,7 @@ mod tests {
         assert_eq!(b.adaptation_context.bwe_estimate_bps, est);
         assert_eq!(b.classifier.adaptation_context().bwe_estimate_bps, est);
 
-        b.test_force_bytes_per_us = Some(0.1);
+        b.hooks.loss.test_force_bytes_per_us = Some(0.1);
         b.apply_path_stats_snapshot(20_000.0);
         assert_eq!(
             b.classifier.adaptation_context().bwe_estimate_bps,

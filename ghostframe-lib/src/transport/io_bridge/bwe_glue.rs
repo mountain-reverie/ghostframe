@@ -714,7 +714,7 @@ impl IoBridge {
             && snap.samples_seen > self.bwe_samples_at_session_reset;
         // The test override replaces the *classifier's* view of the headroom.
         #[cfg(any(test, feature = "test-loss-injection"))]
-        let (bytes_per_us, bwe_estimate_bps) = match self.test_force_bytes_per_us {
+        let (bytes_per_us, bwe_estimate_bps) = match self.hooks.loss.test_force_bytes_per_us {
             Some(forced) => {
                 // A pinned rate stands for a measured one.
                 estimate_known = true;

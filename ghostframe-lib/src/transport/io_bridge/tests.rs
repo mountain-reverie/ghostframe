@@ -218,7 +218,7 @@ async fn io_bridge_takes_injection_settings_from_config() {
     };
     let bridge = IoBridge::new_with_lib_config_for_test(ours, server, cfg);
     assert!(
-        bridge.skip_palette_session_reset,
+        bridge.hooks.loss.skip_palette_session_reset,
         "config value must reach the bridge without touching the environment"
     );
 }
@@ -2039,7 +2039,7 @@ async fn dispatch_via_scheduler_cpu_policy_enqueues_cdf53_tiles() {
 
 #[tokio::test]
 async fn session_reset_skips_first_hello_fires_on_takeover_not_on_rehello() {
-    // `fire_session_reset` reads `self.skip_palette_session_reset`, a
+    // `fire_session_reset` reads `self.hooks.loss.skip_palette_session_reset`, a
     // plain struct field set once at construction time, not a live env
     // read, so this test does not race the env-parsing tests in config.rs.
     let handle_a = ConnectionHandle(0);
@@ -3260,7 +3260,7 @@ async fn test_force_bytes_per_us_overrides_path_stats() {
     // No connections ⇒ sample_all_path_stats is a no-op even when the
     // override is set. Set the override directly + call the inner
     // apply_path_stats_snapshot to verify the override logic separately.
-    bridge.test_force_bytes_per_us = Some(0.1);
+    bridge.hooks.loss.test_force_bytes_per_us = Some(0.1);
 
     // Inject a snapshot that, with override active, should produce
     // bytes_per_us == 0.1 regardless of the estimate.

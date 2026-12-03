@@ -9,7 +9,9 @@
 //! - `drain_scheduler_into_quinn` and `dispatch_dirty_tiles_via_scheduler`,
 //!   which feed scheduler output through the emitter;
 //! - `emit_frame_dimensions` and `compute_max_datagram_size`;
-//! - `apply_injected_frame`, the browserless harness' stand-in for capture.
+//!
+//! (`apply_injected_frame`, the browserless harness' stand-in for capture,
+//! lives in `harness.rs`.)
 //!
 #![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
@@ -342,7 +344,7 @@ impl IoBridge {
         // (`bundle_tx`); the two hooks below model content loss and stay per
         // record, before packing.
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(inj) = self.outbound_loss.as_mut() {
+        if let Some(inj) = self.hooks.loss.outbound_loss.as_mut() {
             if inj.should_drop(dg) {
                 self.consumed_before_wire(wire_seq, dg.len());
                 return crate::transport::reliable_emitter::traits::SendOutcome::Sent;
@@ -350,7 +352,7 @@ impl IoBridge {
             }
         }
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(plan) = self.drop_plan.as_ref() {
+        if let Some(plan) = self.hooks.loss.drop_plan.as_ref() {
             if plan
                 .lock()
                 .expect("drop_plan mutex poisoned")
@@ -1032,182 +1034,5 @@ impl IoBridge {
         self.ensure_baseline_invalidated();
         let now_us = crate::narrow::us(now_std().duration_since(self.epoch));
         self.classifier.note_repaint(now_us);
-    }
-
-    /// Enqueue an injected frame's tile work into the scheduler, then
-    /// attempt to drain it to the wire. Used by both the `run()` select
-    /// arm and the `drain_injection_for_test` test accessor, so the two
-    /// paths cannot drift apart.
-    ///
-    /// Enqueuing alone would leave the work sitting in the scheduler
-    /// forever: `drain_scheduler_into_quinn` is the only thing that turns
-    /// queued `TileWork` into datagrams (see its two production callers,
-    /// `dispatch_dirty_tiles_via_scheduler` and the admission pass after
-    /// each drain). If there's no connected session yet,
-    /// `compute_max_datagram_size` returns `None` and the drain is
-    /// skipped — the work stays queued for the next opportunity.
-    ///
-    /// Returns the number of tiles actually enqueued into the scheduler.
-    /// This is NOT the number of tiles submitted in `inj.work`: tiles
-    /// outside the fixed grid are skipped by the bounds check below, so
-    /// the two counts diverge whenever a harness scene mis-sizes its
-    /// grid. Callers that need to know work was dropped (as opposed to
-    /// merely queued) must use this return value, not `inj.work.len()`.
-    pub(super) fn apply_injected_frame(&mut self, inj: InjectedFrame) -> usize {
-        if let Some(h) = inj.h264 {
-            self.apply_injected_h264(inj.seq, inj.timestamp_us, h);
-            return 0;
-        }
-        // Tile work after H.264 frames is the classifier's H264 -> TileCodec
-        // flip (`classify_and_dispatch`): what was in flight is abandoned. An
-        // empty injection is a heartbeat, not a mode.
-        if !inj.work.is_empty() && self.frame_mode == crate::tile::FrameMode::H264 {
-            self.abandon_h264_inflight(inj.seq, now_std());
-            self.frame_mode = crate::tile::FrameMode::TileCodec;
-        }
-        // The scheduler grid is normally sized by the real capture path
-        // (`dispatch_dirty_tiles_via_scheduler`, keyed off the frame's
-        // actual dimensions via `TileGrid`). Injected work bypasses that
-        // path entirely, so on a bridge that only ever receives injected
-        // frames the scheduler is still at its construction-time (0, 0)
-        // and `Scheduler::enqueue`'s bounds `debug_assert` would fire for
-        // any real tile coordinate. `new_with_injection_for_test` sizes
-        // the grid once, up front, from the scene's known dimensions.
-        //
-        // Never resize here: `Scheduler::resize` clears the priority
-        // queue, the refinement queue, and every CDF53 pass-ACK record,
-        // so growing the grid mid-scene would silently discard in-flight
-        // work — e.g. a multi-frame scene that rewrites tile (0,0) across
-        // several frames would have its queued/refinement/ACK state wiped
-        // the moment a later frame first touches a tile outside the
-        // original bounding box. That failure mode is invisible at the
-        // call site: tiles simply never converge, with no error anywhere.
-        // Coordinates outside the fixed grid are a harness-author bug —
-        // surface them loudly instead of growing around them.
-        let cols = self.scheduler.cols();
-        let rows = self.scheduler.rows();
-        let mut enqueued_count = 0usize;
-        // Accumulate out-of-grid tiles instead of logging per-tile: a
-        // mis-sized harness grid injects whole frames of out-of-grid work
-        // at scene rate (e.g. 60 tiles/frame x 30 fps), and a five-line
-        // `error!` per tile would bury the one summary line that actually
-        // matters under ~1800 identical records per second.
-        let mut out_of_grid_skipped = 0usize;
-        let mut first_out_of_grid: Option<(u8, u8)> = None;
-
-        // Newer content for a tile must invalidate whatever is still queued
-        // for it, exactly as the capture path's `bump_generation` does. Skip
-        // this and two versions of the same tile sit in the queue at once;
-        // whichever drains later is rendered last, and since
-        // `drain_scheduler_into_quinn` stamps every tile it drains with the
-        // *draining* frame's seq rather than the enqueuing frame's, the older
-        // content can arrive labelled newer and win.
-        //
-        // Done once per distinct tile before the enqueue loop, not per work
-        // item: a Cdf53 tile contributes 14 pass items for the same
-        // coordinate, and superseding per item would drop this very frame's
-        // earlier passes.
-        let mut superseded: Vec<(u8, u8)> = Vec::new();
-        for work in &inj.work {
-            if work.tile_x as u32 >= cols || work.tile_y as u32 >= rows {
-                continue;
-            }
-            let coord = (work.tile_x, work.tile_y);
-            if !superseded.contains(&coord) {
-                // The scheduler's half of a bump (the harness supplies its own
-                // generations, so it does not bump) AND the transport's half.
-                // Without the latter the superseded generations' passes sit in
-                // the retransmit cache and are re-sent by RTO for up to 30 s.
-                self.cancel_in_flight_for_tile(coord.0, coord.1);
-                self.scheduler.supersede_pending_for_tile(coord.0, coord.1);
-                superseded.push(coord);
-            }
-        }
-
-        for work in inj.work {
-            if work.tile_x as u32 >= cols || work.tile_y as u32 >= rows {
-                out_of_grid_skipped += 1;
-                first_out_of_grid.get_or_insert((work.tile_x, work.tile_y));
-                continue;
-            }
-            // Route CDF53 passes through `refinement_queue` so they get
-            // `drain_refinement_pass_major`'s pass-major drain, exactly as
-            // the production capture path does via `enqueue_refinement_at`.
-            // Everything else (Solid/PalRle/Raw single-pass work) keeps
-            // going through `enqueue_at` -> `priority_queue` -> FIFO drain,
-            // unchanged. `enqueue_refinement_work_at` pushes the harness's
-            // already-formed `TileWork` as-is, preserving its `pass_idx`/
-            // `total_passes` exactly rather than rebuilding them by
-            // position — load-bearing when a scene submits a partial or
-            // out-of-order set of passes. See
-            // docs/specs/bwe-tier-latency-baseline.md's "Correction: the
-            // harness never exercises pass-major ordering".
-            if work.codec == Codec::Cdf53 {
-                self.scheduler.enqueue_refinement_work_at(work, now_std());
-            } else {
-                self.scheduler.enqueue_at(work, now_std());
-            }
-            enqueued_count += 1;
-        }
-        if let Some((tile_x, tile_y)) = first_out_of_grid {
-            tracing::error!(
-                target: LOG_TARGET,
-                skipped = out_of_grid_skipped,
-                first_tile_x = tile_x,
-                first_tile_y = tile_y,
-                grid_cols = cols,
-                grid_rows = rows,
-                "apply_injected_frame: tile coordinate(s) outside the \
-                 scheduler grid fixed at construction — skipped (first \
-                 offender shown, `skipped` is the count for this frame). \
-                 Pass the scene's true grid_cols/grid_rows to \
-                 new_with_injection_for_test instead of relying on \
-                 growth-on-demand."
-            );
-        }
-        // This gate is load-bearing for dimensions, not just for the
-        // drain: `emit_frame_dimensions` below only runs inside it. With
-        // no session connected yet, `compute_max_datagram_size()` returns
-        // `None` and the whole block — including `emit_frame_dimensions`
-        // — is skipped for that frame. Emitting dimensions unconditionally
-        // here would burn all of `FRAME_DIMENSIONS_RETRANSMITS` into the
-        // void with nobody connected to receive them; by the time a client
-        // does connect, `dims_changed` in `emit_frame_dimensions` is false
-        // (the dimensions haven't changed since the burned attempts) and
-        // the retransmit counter is already exhausted, so the new client
-        // would never learn the grid size. `fire_session_reset` re-arming
-        // `dimensions_retransmits_left` (`:2468`) is what actually covers
-        // reconnects — this gate just has to not waste the budget before
-        // there is anyone to receive it.
-        if let Some(max_frag) = self.compute_max_datagram_size() {
-            // Tell the client the canvas / tile-grid size before draining
-            // any tile work, mirroring process_frame_cpu (:2388) and
-            // process_frame_gpu (:2500) — the injected path bypasses capture
-            // entirely, so nothing else on this path would ever emit frame
-            // dimensions, and a browserless client would receive tile
-            // datagrams for a grid it was never told the size of.
-            // `emit_frame_dimensions` only re-arms its retransmit counter
-            // when (width, height) actually changes (`last_emitted_dimensions`,
-            // :1241-1245), so calling it on every injected frame is safe even
-            // though the harness's grid is fixed for the bridge's lifetime.
-            // Width/height come from the scheduler grid fixed at construction
-            // (`cols`/`rows` above) scaled by the same `crate::tile::TILE_SIZE`
-            // (32px) edge the real capture path derives its grid from
-            // (`tile::mod.rs`'s `TileGrid::try_new`).
-            self.emit_frame_dimensions(
-                inj.seq,
-                inj.timestamp_us,
-                cols * crate::tile::TILE_SIZE,
-                rows * crate::tile::TILE_SIZE,
-            );
-
-            // The admission pass -- rate, depth gate, drain -- is shared with
-            // `dispatch_dirty_tiles_via_scheduler` via `emit_via_scheduler`.
-            // See its doc comment.
-            self.emit_via_scheduler(inj.seq, inj.timestamp_us, max_frag);
-        }
-        // Mirror the frame path's post-dispatch sweep of stuck entries.
-        self.sweep_stuck_entries();
-        enqueued_count
     }
 }

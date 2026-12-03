@@ -5,19 +5,206 @@
 //! `IoBridge::snapshot_rx` (`snapshot.rs`).
 //!
 //! Every item here keeps its own `#[cfg(any(test, feature =
-//! "browserless-harness"))]` attribute; the module itself is not gated, so
-//! the file compiles to an empty `impl` in a production build. The one
-//! exception is `hold_injected_frame`, which `IoBridge::run`'s injected arm
-//! calls unconditionally (that arm is compiled in every build, and dead in
-//! production, where `inject_rx` is `None`). The
-//! bandwidth-estimator accessors (`bwe_snapshot`, ...)
-//! live in `bwe_glue.rs` and the `set_tick_budget_floor_bytes` setter in
-//! `pacing.rs`.
+//! "browserless-harness"))]` attribute (or the loss-injection one); the module
+//! itself is not gated, so the file compiles to little in a production build.
+//! What stays is the injected arm's no-op handlers (`recv_injected`,
+//! `on_injected`, `held_deadline`, `on_held_over`), which let `IoBridge::turn`'s
+//! `select!` keep its two harness arms without naming a harness type. The
+//! bandwidth-estimator accessors (`bwe_snapshot`, ...) live in `bwe_glue.rs`
+//! and the `set_tick_budget_floor_bytes` setter in `pacing.rs`.
 //!
-//! Not here: the `cfg`-gated struct fields these methods read and write, which
-//! stay on `IoBridge` in `io_bridge.rs`.
+//! The `IoBridge` fields these methods read and write live in
+//! [`HarnessHooks`], one field of the bridge.
 
 use super::*;
+
+/// Everything the unit tests and the browserless harness bolt onto an
+/// `IoBridge`: loss injectors and ack blackouts, the drop plan, the hold and
+/// read logs, the inline peer lookups. One field of the bridge (`hooks`)
+/// instead of seventeen, and absent from a daemon build.
+///
+/// `test-loss-injection` alone (the e2e container image) carries only
+/// [`LossHooks`]; the harness features add the rest. In a daemon build it has
+/// no fields at all: a zero-sized value whose few methods are the no-ops the
+/// event loop's two injection arms call.
+///
+/// Review 2026-11-25, LD-3b/3c.
+pub(crate) struct HarnessHooks {
+    /// The knobs `test-loss-injection` enables.
+    #[cfg(any(test, feature = "test-loss-injection"))]
+    pub(crate) loss: LossHooks,
+    /// Pre-encoded tile work injected by the browserless harness, bypassing
+    /// capture and classification.
+    pub(crate) inject_rx: InjectRx,
+    /// An injected frame that carries a `cost` waits here for its deadline, off
+    /// the critical path, while the loop keeps serving the network; one at a
+    /// time, in order. A deadline on the loop's own select rather than a
+    /// spawned task, so it fires at a virtual instant the harness can name.
+    pub(crate) held: Held,
+    /// Harness only: the tokio-clock instant at which the inbound arm took
+    /// each packet off the socket, in order. Paired by position with the
+    /// instants the harness wrote them, it gives the loop's inbound service
+    /// delay. `Arc<Mutex<_>>` for the same reason as `drop_plan`.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub(crate) inbound_read_log: Option<Arc<std::sync::Mutex<Vec<std::time::Instant>>>>,
+    /// Harness only: `(start, end)` on tokio's clock of every `cost` hold the
+    /// injected arm actually performed, so a scene reports when the loop was
+    /// really held rather than when the driver submitted the frame.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub(crate) hold_log: Option<HoldLog>,
+    /// Harness only: set once a turn's `select!` has picked an arm, cleared at
+    /// the start of the next turn. A stepping caller that finds the turn
+    /// pending while this is set would drop the rest of the handler on the
+    /// floor; see `step_until_idle`.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub(crate) arm_picked: bool,
+    /// Harness only: answer peer lookups in place instead of on a task.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub(crate) inline_peer_lookups: bool,
+}
+
+/// The loss, blackout, cap and one-shot-injection knobs of the e2e container
+/// image and the unit tests.
+#[cfg(any(test, feature = "test-loss-injection"))]
+pub(crate) struct LossHooks {
+    /// Cfg-gated outbound-datagram loss injector for e2e tests.
+    pub(crate) outbound_loss: Option<crate::transport::loss_injection::LossInjector>,
+    /// Cfg-gated inbound-datagram loss injector for e2e tests.
+    pub(crate) inbound_loss: Option<crate::transport::loss_injection::LossInjector>,
+    /// Harness: acknowledgement datagrams (0x06) arriving between these two
+    /// instants are dropped before they are read, as if the client-to-server
+    /// path lost every one: the acknowledgement stall the probe timeout has to
+    /// survive. Other datagrams (frame acks, pings) and streams are untouched.
+    pub(crate) ack_blackout: Option<(std::time::Instant, std::time::Instant)>,
+    /// Acknowledgement datagrams the blackout dropped.
+    pub(crate) acks_blacked_out: u64,
+    /// Harness: frame acks (0x0A) are dropped with this injector's probability
+    /// between the two instants, and the number dropped.
+    pub(crate) frame_ack_loss: Option<(
+        crate::transport::loss_injection::LossInjector,
+        std::time::Instant,
+        std::time::Instant,
+    )>,
+    pub(crate) frame_acks_dropped: u64,
+    /// Test knob: drop every client tile NACK at the door, so the loss detector
+    /// and the probe are measured without the client's own repair requests.
+    pub(crate) ignore_tile_nacks: bool,
+    /// Cfg-gated outbound bandwidth cap for e2e tests / bench scenes.
+    /// `None` ⇒ no rate limiting (the `GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP`
+    /// env var was unset at construction time). Production code path is
+    /// unaffected.
+    pub(crate) outbound_bandwidth_cap: Option<crate::transport::bandwidth_cap::BandwidthCap>,
+    /// Cfg-gated test hook: when `Some(value)`, `sample_all_path_stats`
+    /// overrides `bytes_per_us` with this value instead of computing
+    /// from quinn `cwnd / rtt`. Bypasses the slow QUIC bandwidth-discovery
+    /// path so e2e tests can drive the M3.6b headroom_guard override
+    /// deterministically.
+    /// Sourced from `GHOSTFRAME_TEST_FORCE_BYTES_PER_US` env var
+    /// (parsed as f32). Unset / 0 / unparseable ⇒ None (no override).
+    pub(crate) test_force_bytes_per_us: Option<f32>,
+    /// Cfg-gated one-shot OOB-PalRle injection coordinate for e2e tests.
+    /// When set to `Some((x, y))`, the next PalRle payload encoded for the
+    /// matching tile coordinate is replaced with a hand-built bundled payload
+    /// containing an out-of-bounds palette index. Cleared after firing once.
+    pub(crate) oob_inject_at: Option<(u32, u32)>,
+    /// Cfg-gated test hook: when true, the new-session handler preserves the
+    /// `palette_table.delivered` bitset across the session reset (it still
+    /// resets in_flight_carrying / ref_count / etc.). Drives the
+    /// e2e_decode_error_thin_uncached round-trip by simulating a client
+    /// that lost palette shadow without the server noticing.
+    pub(crate) skip_palette_session_reset: bool,
+    /// Cfg-gated deterministic drop plan for e2e tests: drops the Nth
+    /// occurrence of a datagram carrying a named tile. Consulted in
+    /// `send_to_all_sessions`, immediately after `outbound_loss` — this is
+    /// the plaintext seam, the last point before QUIC encrypts the
+    /// datagram, which is why the check lives here and not at the UDP/QUIC
+    /// layer (see `drop_plan`'s module doc). `Arc<Mutex<_>>` because the
+    /// harness needs to read the fired-count back out after `self` has been
+    /// moved wholesale into a `spawn_local`'d task; see `set_drop_plan`.
+    pub(crate) drop_plan: Option<Arc<std::sync::Mutex<crate::transport::drop_plan::DropPlan>>>,
+}
+
+#[cfg(any(test, feature = "browserless-harness"))]
+pub type HoldLog = Arc<std::sync::Mutex<Vec<(std::time::Instant, std::time::Instant)>>>;
+
+/// One scene frame's worth of pre-encoded tile work, injected by the
+/// browserless harness in place of capture + classification.
+///
+/// Carries frame identity because enqueueing alone emits nothing: the arm
+/// must also call `drain_scheduler_into_quinn`, which tags outbound
+/// fragments with `seq` / `timestamp_us`.
+#[cfg(any(test, feature = "browserless-harness"))]
+#[derive(Debug, Clone)]
+pub struct InjectedFrame {
+    pub seq: u32,
+    pub timestamp_us: u32,
+    pub work: Vec<crate::transport::scheduler::TileWork>,
+    /// Harness only: how long this frame's stand-in for the GPU and encode
+    /// work takes, on tokio's clock. A task holds the frame for that long and
+    /// hands it back, off the loop, the way the frame worker thread does for a
+    /// real frame. A real frame's cost is CPU time, which a paused clock cannot
+    /// see, so without this the browserless scenes could not model it at all.
+    /// `None` (every existing scene) costs nothing.
+    pub cost: Option<std::time::Duration>,
+    /// Harness only: make this a scripted H.264 frame rather than tile work
+    /// (see [`InjectedH264`]). `None` for every tile scene.
+    pub h264: Option<InjectedH264>,
+}
+
+/// A scripted H.264 frame: the browserless harness's stand-in for the encoder.
+///
+/// The frame goes through the bridge's real H.264 path: the `RefManager`
+/// plans it (`h264_refs`), an encoder run inline executes the plan (a PCM
+/// writer, or the real openh264 library), and the commit and send path
+/// (`send_h264_frame`: fragments, ledger, admission, probe cache) are
+/// production's. The client reassembles and decodes what it is given, and the
+/// result carries the truth log (design T3).
+#[cfg(any(test, feature = "browserless-harness"))]
+#[derive(Debug, Clone, Copy)]
+pub struct InjectedH264 {
+    /// Padded frame sizes of an IDR and of a P frame (0 for the natural size).
+    pub idr_bytes: usize,
+    pub p_bytes: usize,
+    /// Frame size, for the dimensions datagram and resolution attribution.
+    pub width: u32,
+    pub height: u32,
+    /// Where the frames come from.
+    #[cfg(feature = "browserless-harness")]
+    pub pcm: crate::encoder::h264_harness::PcmMode,
+    /// An acked-reference scene runs production's rate policy and the padding
+    /// it enables. Off, the encoder is not told a rate and nothing is padded
+    /// (probe padding behind a reordering path stalls the stream; the scenes
+    /// about loss and reordering keep it out of the way).
+    #[cfg(feature = "browserless-harness")]
+    pub pcm_rate_policy: bool,
+    /// A scene sizes its frames from the rate the encoder was told (see
+    /// [`crate::encoder::h264_harness::PcmRateModel`]) instead of from
+    /// `idr_bytes` and `p_bytes`. `None`: fixed sizes.
+    #[cfg(feature = "browserless-harness")]
+    pub pcm_rate_model: Option<crate::encoder::h264_harness::PcmRateModel>,
+    /// The scene's frame period, for the `RefManager`'s decode deadlines.
+    #[cfg(feature = "browserless-harness")]
+    pub pcm_cadence_us: u64,
+    /// Mutation, with `pcm_rate_policy`: `true` turns the probe raise off, so a
+    /// window is filled by padding alone. Production always raises; this is a
+    /// control for the gates that compare against it.
+    #[cfg(feature = "browserless-harness")]
+    pub no_probe_raise: bool,
+    /// Baseline and mutation, with `pcm_rate_policy`: the in-place policy's
+    /// spike hold, `(hold in ms, releasable)`. `None`: as shipped
+    /// (`SPIKE_HOLD_IN_PLACE`, let go early on a fall).
+    #[cfg(feature = "browserless-harness")]
+    pub spike_tune: Option<(u64, bool)>,
+}
+
+#[cfg(any(test, feature = "browserless-harness"))]
+/// An injected frame waiting out its `cost`. See `IoBridge::held`.
+pub(crate) struct HeldFrame {
+    /// Read only by the hold log of the tests and the browserless harness.
+    pub(crate) started: std::time::Instant,
+    pub(crate) until: std::time::Instant,
+    pub(crate) frame: InjectedFrame,
+}
 
 /// Upper bound on the turns one `step_until_idle` may take. A busy scene
 /// needs tens; this only exists to turn a livelock into an error.
@@ -173,11 +360,10 @@ impl IoBridge {
     /// select reaches the deadline (arm 3c), and the loop serves the network
     /// meanwhile. Stands in for the worker thread's GPU and encode time in
     /// browserless scenes, where CPU time is invisible to a paused clock.
-    /// Unreachable in production (`inject_rx` is `None`).
+    #[cfg(any(test, feature = "browserless-harness"))]
     pub(super) fn hold_injected_frame(&mut self, inj: InjectedFrame, cost: std::time::Duration) {
         let started = now_std();
-        self.held = Some(HeldFrame {
-            #[cfg(any(test, feature = "browserless-harness"))]
+        self.hooks.held = Some(HeldFrame {
             started,
             until: started + cost,
             frame: inj,
@@ -220,7 +406,7 @@ impl IoBridge {
     ) -> Self {
         let mut bridge = Self::new_with_stream_for_test(stream, server);
         bridge.scheduler.resize(grid_cols, grid_rows);
-        bridge.inject_rx = Some(inject_rx);
+        bridge.hooks.inject_rx = Some(inject_rx);
         bridge
     }
 
@@ -242,7 +428,7 @@ impl IoBridge {
         let mut bridge =
             Self::new_with_injection_for_test(dummy, server, inject_rx, grid_cols, grid_rows);
         bridge.stream = BridgeStream::Mem(stream);
-        bridge.inline_peer_lookups = true;
+        bridge.hooks.inline_peer_lookups = true;
         bridge
     }
 
@@ -300,7 +486,7 @@ impl IoBridge {
                 // the turn here, as the arms below do, would silently throw
                 // away the rest of that handler: a half-read frame body, a
                 // half-applied step. Say so instead.
-                Poll::Pending if self.arm_picked => {
+                Poll::Pending if self.hooks.arm_picked => {
                     return Err(BridgeError::PendingInHandler);
                 }
                 // Woken while polled means "poll me again" (a yield), not
@@ -319,7 +505,7 @@ impl IoBridge {
     pub fn next_wake_for_harness(&mut self) -> Option<std::time::Instant> {
         // Not part of `next_wake_deadline`: that feeds the loop's timer arm,
         // which sits ahead of the held-frame arm and would starve it.
-        let held = self.held.as_ref().map(|h| h.until);
+        let held = self.hooks.held.as_ref().map(|h| h.until);
         [self.next_wake_deadline(), held]
             .into_iter()
             .flatten()
@@ -343,28 +529,28 @@ impl IoBridge {
         &mut self,
         plan: Arc<std::sync::Mutex<crate::transport::drop_plan::DropPlan>>,
     ) {
-        self.drop_plan = Some(plan);
+        self.hooks.loss.drop_plan = Some(plan);
     }
 
     /// Record the `(start, end)` of every injected-frame `cost` hold. See
     /// `hold_log`.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_hold_log(&mut self, log: HoldLog) {
-        self.hold_log = Some(log);
+        self.hooks.hold_log = Some(log);
     }
 
     /// Record, in `log`, the tokio-clock instant at which the inbound arm
     /// takes each packet off the socket. See `inbound_read_log`.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_inbound_read_log(&mut self, log: Arc<std::sync::Mutex<Vec<std::time::Instant>>>) {
-        self.inbound_read_log = Some(log);
+        self.hooks.inbound_read_log = Some(log);
     }
 
     /// Drop every acknowledgement datagram that arrives in `[from, until)`
     /// (see `ack_blackout`).
     #[cfg(any(test, feature = "test-loss-injection"))]
     pub fn set_ack_blackout(&mut self, from: std::time::Instant, until: std::time::Instant) {
-        self.ack_blackout = Some((from, until));
+        self.hooks.loss.ack_blackout = Some((from, until));
     }
 
     /// Drop frame acks (0x0A) with probability `p` between `from` and `until`
@@ -378,7 +564,7 @@ impl IoBridge {
         from: std::time::Instant,
         until: std::time::Instant,
     ) {
-        self.frame_ack_loss = Some((
+        self.hooks.loss.frame_ack_loss = Some((
             crate::transport::loss_injection::LossInjector::new(
                 p,
                 |dg| dg.first() == Some(&crate::transport::protocol::FRAME_ACK_ENVELOPE),
@@ -392,7 +578,7 @@ impl IoBridge {
     /// Drop every client tile NACK at the door (see `ignore_tile_nacks`).
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_ignore_tile_nacks(&mut self, ignore: bool) {
-        self.ignore_tile_nacks = ignore;
+        self.hooks.loss.ignore_tile_nacks = ignore;
     }
 
     /// Clone of the scheduler's record of tiles that have had a pass 0 sent.
@@ -422,7 +608,7 @@ impl IoBridge {
     /// `try_drain_injection_for_test`.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub async fn drain_injection_for_test(&mut self) -> usize {
-        let inj = match self.inject_rx.as_mut() {
+        let inj = match self.hooks.inject_rx.as_mut() {
             Some(rx) => match rx.recv().await {
                 Some(f) => f,
                 None => return 0,
@@ -440,7 +626,7 @@ impl IoBridge {
     /// never set up — returns 0 immediately instead of waiting.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn try_drain_injection_for_test(&mut self) -> usize {
-        let inj = match self.inject_rx.as_mut() {
+        let inj = match self.hooks.inject_rx.as_mut() {
             Some(rx) => match rx.try_recv() {
                 Ok(f) => f,
                 Err(_) => return 0,
@@ -461,6 +647,295 @@ impl IoBridge {
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn scheduler_refinement_peek_for_test(&self) -> Vec<crate::transport::scheduler::TileWork> {
         self.scheduler.refinement_peek_for_test()
+    }
+}
+
+/// What the injected arm of `IoBridge::turn` receives: a frame, or the channel
+/// closing (`None`).
+#[cfg(any(test, feature = "browserless-harness"))]
+pub(super) type Injected = Option<InjectedFrame>;
+/// A daemon build has nothing to inject: the type has no values, so the
+/// handler below cannot have anything to take.
+#[cfg(not(any(test, feature = "browserless-harness")))]
+pub(super) type Injected = Option<std::convert::Infallible>;
+
+/// The injection channel: a receiver in a harness build, nothing in a daemon
+/// build. Named types, not `Option`s, so the daemon's field has no harness type
+/// in it.
+#[cfg(any(test, feature = "browserless-harness"))]
+pub(crate) type InjectRx = Option<mpsc::Receiver<InjectedFrame>>;
+#[cfg(not(any(test, feature = "browserless-harness")))]
+#[derive(Default)]
+pub(crate) struct InjectRx;
+
+/// The frame waiting out its `cost` (harness build), or nothing.
+#[cfg(any(test, feature = "browserless-harness"))]
+pub(crate) type Held = Option<HeldFrame>;
+#[cfg(not(any(test, feature = "browserless-harness")))]
+#[derive(Default)]
+pub(crate) struct Held;
+
+/// Arm 3b's receive. Pending forever when there is no channel, and in a daemon
+/// build. A function of the one field, not a method of the bridge or the hooks,
+/// so the arm's future borrows only that field and the `select!` keeps its
+/// other borrows.
+#[cfg(any(test, feature = "browserless-harness"))]
+pub(super) async fn recv_injected(rx: &mut InjectRx) -> Injected {
+    match rx.as_mut() {
+        Some(rx) => rx.recv().await,
+        None => pending().await,
+    }
+}
+
+#[cfg(not(any(test, feature = "browserless-harness")))]
+pub(super) async fn recv_injected(_rx: &mut InjectRx) -> Injected {
+    pending().await
+}
+
+/// Arm 3b's guard: one held frame at a time, so frames still apply in order.
+#[cfg(any(test, feature = "browserless-harness"))]
+pub(super) fn injection_free(held: &Held) -> bool {
+    held.is_none()
+}
+
+#[cfg(not(any(test, feature = "browserless-harness")))]
+pub(super) fn injection_free(_held: &Held) -> bool {
+    true
+}
+
+/// Arm 3c's deadline: when the held frame's hold is over. Pending forever when
+/// nothing is held, and in a daemon build.
+#[cfg(any(test, feature = "browserless-harness"))]
+pub(super) async fn held_deadline(held: &Held) {
+    match held.as_ref() {
+        Some(h) => sleep_until(TokioInstant::from_std(h.until)).await,
+        None => pending::<()>().await,
+    }
+}
+
+#[cfg(not(any(test, feature = "browserless-harness")))]
+pub(super) async fn held_deadline(_held: &Held) {
+    pending::<()>().await
+}
+
+impl IoBridge {
+    /// Arm 3b's handler.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub(super) fn on_injected(&mut self, injected: Injected) {
+        match injected {
+            Some(inj) => match inj.cost {
+                Some(cost) => self.hold_injected_frame(inj, cost),
+                None => {
+                    self.apply_injected_frame(inj);
+                }
+            },
+            None => {
+                self.hooks.inject_rx = None;
+            }
+        }
+    }
+
+    #[cfg(not(any(test, feature = "browserless-harness")))]
+    pub(super) fn on_injected(&mut self, injected: Injected) {
+        if let Some(never) = injected {
+            match never {}
+        }
+    }
+
+    /// Arm 3c's handler: log the hold and apply the frame.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub(super) fn on_held_over(&mut self) {
+        if let Some(held) = self.hooks.held.take() {
+            if let Some(log) = self.hooks.hold_log.as_ref() {
+                log.lock()
+                    .expect("hold_log mutex poisoned")
+                    .push((held.started, now_std()));
+            }
+            self.apply_injected_frame(held.frame);
+        }
+    }
+
+    #[cfg(not(any(test, feature = "browserless-harness")))]
+    pub(super) fn on_held_over(&mut self) {}
+}
+
+impl IoBridge {
+    /// Enqueue an injected frame's tile work into the scheduler, then
+    /// attempt to drain it to the wire. Used by both the `run()` select
+    /// arm and the `drain_injection_for_test` test accessor, so the two
+    /// paths cannot drift apart.
+    ///
+    /// Enqueuing alone would leave the work sitting in the scheduler
+    /// forever: `drain_scheduler_into_quinn` is the only thing that turns
+    /// queued `TileWork` into datagrams (see its two production callers,
+    /// `dispatch_dirty_tiles_via_scheduler` and the admission pass after
+    /// each drain). If there's no connected session yet,
+    /// `compute_max_datagram_size` returns `None` and the drain is
+    /// skipped — the work stays queued for the next opportunity.
+    ///
+    /// Returns the number of tiles actually enqueued into the scheduler.
+    /// This is NOT the number of tiles submitted in `inj.work`: tiles
+    /// outside the fixed grid are skipped by the bounds check below, so
+    /// the two counts diverge whenever a harness scene mis-sizes its
+    /// grid. Callers that need to know work was dropped (as opposed to
+    /// merely queued) must use this return value, not `inj.work.len()`.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub(super) fn apply_injected_frame(&mut self, inj: InjectedFrame) -> usize {
+        if let Some(h) = inj.h264 {
+            self.apply_injected_h264(inj.seq, inj.timestamp_us, h);
+            return 0;
+        }
+        // Tile work after H.264 frames is the classifier's H264 -> TileCodec
+        // flip (`classify_and_dispatch`): what was in flight is abandoned. An
+        // empty injection is a heartbeat, not a mode.
+        if !inj.work.is_empty() && self.frame_mode == crate::tile::FrameMode::H264 {
+            self.abandon_h264_inflight(inj.seq, now_std());
+            self.frame_mode = crate::tile::FrameMode::TileCodec;
+        }
+        // The scheduler grid is normally sized by the real capture path
+        // (`dispatch_dirty_tiles_via_scheduler`, keyed off the frame's
+        // actual dimensions via `TileGrid`). Injected work bypasses that
+        // path entirely, so on a bridge that only ever receives injected
+        // frames the scheduler is still at its construction-time (0, 0)
+        // and `Scheduler::enqueue`'s bounds `debug_assert` would fire for
+        // any real tile coordinate. `new_with_injection_for_test` sizes
+        // the grid once, up front, from the scene's known dimensions.
+        //
+        // Never resize here: `Scheduler::resize` clears the priority
+        // queue, the refinement queue, and every CDF53 pass-ACK record,
+        // so growing the grid mid-scene would silently discard in-flight
+        // work — e.g. a multi-frame scene that rewrites tile (0,0) across
+        // several frames would have its queued/refinement/ACK state wiped
+        // the moment a later frame first touches a tile outside the
+        // original bounding box. That failure mode is invisible at the
+        // call site: tiles simply never converge, with no error anywhere.
+        // Coordinates outside the fixed grid are a harness-author bug —
+        // surface them loudly instead of growing around them.
+        let cols = self.scheduler.cols();
+        let rows = self.scheduler.rows();
+        let mut enqueued_count = 0usize;
+        // Accumulate out-of-grid tiles instead of logging per-tile: a
+        // mis-sized harness grid injects whole frames of out-of-grid work
+        // at scene rate (e.g. 60 tiles/frame x 30 fps), and a five-line
+        // `error!` per tile would bury the one summary line that actually
+        // matters under ~1800 identical records per second.
+        let mut out_of_grid_skipped = 0usize;
+        let mut first_out_of_grid: Option<(u8, u8)> = None;
+
+        // Newer content for a tile must invalidate whatever is still queued
+        // for it, exactly as the capture path's `bump_generation` does. Skip
+        // this and two versions of the same tile sit in the queue at once;
+        // whichever drains later is rendered last, and since
+        // `drain_scheduler_into_quinn` stamps every tile it drains with the
+        // *draining* frame's seq rather than the enqueuing frame's, the older
+        // content can arrive labelled newer and win.
+        //
+        // Done once per distinct tile before the enqueue loop, not per work
+        // item: a Cdf53 tile contributes 14 pass items for the same
+        // coordinate, and superseding per item would drop this very frame's
+        // earlier passes.
+        let mut superseded: Vec<(u8, u8)> = Vec::new();
+        for work in &inj.work {
+            if work.tile_x as u32 >= cols || work.tile_y as u32 >= rows {
+                continue;
+            }
+            let coord = (work.tile_x, work.tile_y);
+            if !superseded.contains(&coord) {
+                // The scheduler's half of a bump (the harness supplies its own
+                // generations, so it does not bump) AND the transport's half.
+                // Without the latter the superseded generations' passes sit in
+                // the retransmit cache and are re-sent by RTO for up to 30 s.
+                self.cancel_in_flight_for_tile(coord.0, coord.1);
+                self.scheduler.supersede_pending_for_tile(coord.0, coord.1);
+                superseded.push(coord);
+            }
+        }
+
+        for work in inj.work {
+            if work.tile_x as u32 >= cols || work.tile_y as u32 >= rows {
+                out_of_grid_skipped += 1;
+                first_out_of_grid.get_or_insert((work.tile_x, work.tile_y));
+                continue;
+            }
+            // Route CDF53 passes through `refinement_queue` so they get
+            // `drain_refinement_pass_major`'s pass-major drain, exactly as
+            // the production capture path does via `enqueue_refinement_at`.
+            // Everything else (Solid/PalRle/Raw single-pass work) keeps
+            // going through `enqueue_at` -> `priority_queue` -> FIFO drain,
+            // unchanged. `enqueue_refinement_work_at` pushes the harness's
+            // already-formed `TileWork` as-is, preserving its `pass_idx`/
+            // `total_passes` exactly rather than rebuilding them by
+            // position — load-bearing when a scene submits a partial or
+            // out-of-order set of passes. See
+            // docs/specs/bwe-tier-latency-baseline.md's "Correction: the
+            // harness never exercises pass-major ordering".
+            if work.codec == Codec::Cdf53 {
+                self.scheduler.enqueue_refinement_work_at(work, now_std());
+            } else {
+                self.scheduler.enqueue_at(work, now_std());
+            }
+            enqueued_count += 1;
+        }
+        if let Some((tile_x, tile_y)) = first_out_of_grid {
+            tracing::error!(
+                target: LOG_TARGET,
+                skipped = out_of_grid_skipped,
+                first_tile_x = tile_x,
+                first_tile_y = tile_y,
+                grid_cols = cols,
+                grid_rows = rows,
+                "apply_injected_frame: tile coordinate(s) outside the \
+                 scheduler grid fixed at construction — skipped (first \
+                 offender shown, `skipped` is the count for this frame). \
+                 Pass the scene's true grid_cols/grid_rows to \
+                 new_with_injection_for_test instead of relying on \
+                 growth-on-demand."
+            );
+        }
+        // This gate is load-bearing for dimensions, not just for the
+        // drain: `emit_frame_dimensions` below only runs inside it. With
+        // no session connected yet, `compute_max_datagram_size()` returns
+        // `None` and the whole block — including `emit_frame_dimensions`
+        // — is skipped for that frame. Emitting dimensions unconditionally
+        // here would burn all of `FRAME_DIMENSIONS_RETRANSMITS` into the
+        // void with nobody connected to receive them; by the time a client
+        // does connect, `dims_changed` in `emit_frame_dimensions` is false
+        // (the dimensions haven't changed since the burned attempts) and
+        // the retransmit counter is already exhausted, so the new client
+        // would never learn the grid size. `fire_session_reset` re-arming
+        // `dimensions_retransmits_left` (`:2468`) is what actually covers
+        // reconnects — this gate just has to not waste the budget before
+        // there is anyone to receive it.
+        if let Some(max_frag) = self.compute_max_datagram_size() {
+            // Tell the client the canvas / tile-grid size before draining
+            // any tile work, mirroring process_frame_cpu (:2388) and
+            // process_frame_gpu (:2500) — the injected path bypasses capture
+            // entirely, so nothing else on this path would ever emit frame
+            // dimensions, and a browserless client would receive tile
+            // datagrams for a grid it was never told the size of.
+            // `emit_frame_dimensions` only re-arms its retransmit counter
+            // when (width, height) actually changes (`last_emitted_dimensions`,
+            // :1241-1245), so calling it on every injected frame is safe even
+            // though the harness's grid is fixed for the bridge's lifetime.
+            // Width/height come from the scheduler grid fixed at construction
+            // (`cols`/`rows` above) scaled by the same `crate::tile::TILE_SIZE`
+            // (32px) edge the real capture path derives its grid from
+            // (`tile::mod.rs`'s `TileGrid::try_new`).
+            self.emit_frame_dimensions(
+                inj.seq,
+                inj.timestamp_us,
+                cols * crate::tile::TILE_SIZE,
+                rows * crate::tile::TILE_SIZE,
+            );
+
+            // The admission pass -- rate, depth gate, drain -- is shared with
+            // `dispatch_dirty_tiles_via_scheduler` via `emit_via_scheduler`.
+            // See its doc comment.
+            self.emit_via_scheduler(inj.seq, inj.timestamp_us, max_frag);
+        }
+        // Mirror the frame path's post-dispatch sweep of stuck entries.
+        self.sweep_stuck_entries();
+        enqueued_count
     }
 }
 

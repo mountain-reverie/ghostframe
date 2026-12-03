@@ -171,13 +171,13 @@ async fn a_blackout_swallows_an_ack_v4_datagram_and_a_malformed_one_does_nothing
     }
     .encode();
     let now = now_std();
-    b.ack_blackout = Some((now, now + std::time::Duration::from_secs(60)));
+    b.hooks.loss.ack_blackout = Some((now, now + std::time::Duration::from_secs(60)));
     b.dispatch_inbound_datagram(H, &dg);
-    assert_eq!(b.acks_blacked_out, 1);
+    assert_eq!(b.hooks.loss.acks_blacked_out, 1);
     assert_eq!(b.reliable_emitter.stats.ack_hit, 0, "swallowed");
     assert_eq!(b.transmission_ledger.len(), 1);
 
-    b.ack_blackout = None;
+    b.hooks.loss.ack_blackout = None;
     let mut bad = dg.clone();
     bad.push(0xFF); // trailing byte
     b.dispatch_inbound_datagram(H, &bad);
@@ -195,7 +195,7 @@ async fn the_inbound_loss_injector_applies_to_ack_v4() {
     // `inbound_loss` is the hook an e2e uses to drop acknowledgements.
     let mut b = bridge();
     let ws = seed(&mut b, 1);
-    b.inbound_loss = Some(crate::transport::loss_injection::LossInjector::new(
+    b.hooks.loss.inbound_loss = Some(crate::transport::loss_injection::LossInjector::new(
         1.0,
         |d| d.first() == Some(&0x08),
         1,
@@ -210,7 +210,7 @@ async fn the_inbound_loss_injector_applies_to_ack_v4() {
     b.dispatch_inbound_datagram(H, &dg);
     assert_eq!(b.reliable_emitter.stats.ack_hit, 0);
     // Control: an injector that matches only 0x06 lets the 0x08 through.
-    b.inbound_loss = Some(crate::transport::loss_injection::LossInjector::new(
+    b.hooks.loss.inbound_loss = Some(crate::transport::loss_injection::LossInjector::new(
         1.0,
         |d| d.first() == Some(&0x06),
         1,
