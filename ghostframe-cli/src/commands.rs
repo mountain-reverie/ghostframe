@@ -9,7 +9,7 @@ use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
 
 use crate::chord::{Chord, ChordAction};
 use crate::cli::parse_prefix;
-use crate::geometry::{map_pointer, Placement};
+use crate::geometry::{Placement, map_pointer};
 use crate::window::{self, Backend, WindowEvent};
 
 /// Errors surfaced by the CLI's subcommands.
@@ -41,10 +41,10 @@ pub fn state_dir() -> Result<PathBuf, CommandError> {
 /// in), so it falls through to `HOME`; a relative `HOME` has nothing to fall
 /// back to and is an error.
 fn state_dir_from(get: impl Fn(&str) -> Option<String>) -> Result<PathBuf, CommandError> {
-    if let Some(xdg) = get("XDG_STATE_HOME") {
-        if std::path::Path::new(&xdg).is_absolute() {
-            return Ok(PathBuf::from(xdg).join("ghostframe").join("tsnet"));
-        }
+    if let Some(xdg) = get("XDG_STATE_HOME")
+        && std::path::Path::new(&xdg).is_absolute()
+    {
+        return Ok(PathBuf::from(xdg).join("ghostframe").join("tsnet"));
     }
     let home = get("HOME").ok_or_else(|| {
         CommandError::Message("neither XDG_STATE_HOME nor HOME is set".to_string())
@@ -1025,8 +1025,8 @@ pub fn run_window_loop(
 #[cfg(test)]
 mod tests {
     use super::{
-        connect_config, gpu_options, h264_allowed, open_state_dir, state_dir_from, ConnectInputs,
-        GpuOptions, LoginSettings,
+        ConnectInputs, GpuOptions, LoginSettings, connect_config, gpu_options, h264_allowed,
+        open_state_dir, state_dir_from,
     };
     use std::path::{Path, PathBuf};
 

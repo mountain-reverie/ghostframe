@@ -55,11 +55,11 @@ use smithay_client_toolkit::seat::pointer::{
     self, AxisScroll, PointerEvent, PointerEventKind, PointerHandler,
 };
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
-use smithay_client_toolkit::shell::xdg::XdgShell;
-use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 
 use wayland_client::backend::WaylandError;
@@ -196,13 +196,12 @@ impl AppData {
         frame: &PublishedFrame,
         qh: &QueueHandle<AppData>,
     ) -> Result<wl_buffer::WlBuffer, WindowError> {
-        if let Some(cached) = self.buffers.get(&frame.buffer_id) {
-            if cached.width == frame.width
-                && cached.height == frame.height
-                && cached.modifier == frame.modifier
-            {
-                return Ok(cached.wl_buffer.clone());
-            }
+        if let Some(cached) = self.buffers.get(&frame.buffer_id)
+            && cached.width == frame.width
+            && cached.height == frame.height
+            && cached.modifier == frame.modifier
+        {
+            return Ok(cached.wl_buffer.clone());
         }
 
         let wl_buffer = import_dmabuf(&self.dmabuf_state, frame, qh)?;

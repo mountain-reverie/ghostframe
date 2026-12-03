@@ -5,7 +5,7 @@
 //! likely to be wrong, and it doesn't need one.
 
 use ghostframe_cli::chord::{Chord, Prefix};
-use ghostframe_cli::commands::{route_window_event, HeldKeys, InputToSend, LoopAction};
+use ghostframe_cli::commands::{HeldKeys, InputToSend, LoopAction, route_window_event};
 use ghostframe_cli::geometry::Placement;
 use ghostframe_cli::window::WindowEvent;
 

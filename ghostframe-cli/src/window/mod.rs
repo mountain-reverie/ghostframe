@@ -23,7 +23,7 @@ pub trait Backend {
     /// recycles a small fixed set of buffers -- cache any per-`buffer_id`
     /// import rather than re-importing per frame.
     fn present(&mut self, frame: &PublishedFrame, placement: &Placement)
-        -> Result<(), WindowError>;
+    -> Result<(), WindowError>;
 
     /// Drain input and window events since the last call. Must not block.
     fn poll_events(&mut self) -> Result<Vec<WindowEvent>, WindowError>;
