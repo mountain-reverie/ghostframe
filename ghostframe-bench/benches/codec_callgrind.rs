@@ -18,7 +18,8 @@ use iai_callgrind::{library_benchmark, library_benchmark_group, main};
 
 use ghostframe_lib::transport::protocol::{
     fragment_frame, fragment_tile, max_fragment_payload, Codec, DatagramHeader, FrameHeader,
-    TileFragmentInputs, TileHeader, DATAGRAM_HEADER_SIZE, FRAME_HEADER_SIZE, TILE_HEADER_SIZE,
+    TileFragmentInputs, TileHeader, DATAGRAM_HEADER_SIZE, FRAME_HEADER_SIZE, MAX_TILE_PAYLOAD,
+    TILE_HEADER_SIZE,
 };
 
 #[library_benchmark]
@@ -69,8 +70,11 @@ fn tile_header_encode_decode() {
 }
 
 #[library_benchmark]
-fn fragment_tile_4kb() {
-    let payload = vec![0u8; 4096];
+fn fragment_tile_max() {
+    // A tile is one datagram: `fragment_tile` refuses more than
+    // MAX_TILE_PAYLOAD (a 4 KiB payload used to be accepted and now panics the
+    // bench), so measure the largest payload it takes.
+    let payload = vec![0u8; MAX_TILE_PAYLOAD];
     let max = max_fragment_payload(1200);
     let inputs = TileFragmentInputs {
         frame_seq: 0,
@@ -96,7 +100,7 @@ library_benchmark_group!(
         datagram_header_encode_decode,
         frame_header_encode_decode,
         tile_header_encode_decode,
-        fragment_tile_4kb,
+        fragment_tile_max,
         fragment_frame_64kb,
 );
 
