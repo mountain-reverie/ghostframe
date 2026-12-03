@@ -511,7 +511,7 @@ mod tests {
     #[tokio::test]
     async fn the_bytes_per_us_override_reaches_the_classifier_under_the_model() {
         let mut bridge = model_bridge().await;
-        bridge.test_force_bytes_per_us = Some(0.1);
+        bridge.hooks.loss.test_force_bytes_per_us = Some(0.1);
         // A window whose cwnd/rtt is nowhere near 0.1, as the live model's rate is.
         bridge.apply_path_stats_snapshot(20_000.0);
         assert!(

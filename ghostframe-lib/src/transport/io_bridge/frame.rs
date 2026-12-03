@@ -1981,7 +1981,7 @@ impl IoBridge {
         // Phase B — rayon parallel encode.
         let caps = self.client_caps;
         #[cfg(any(test, feature = "test-loss-injection"))]
-        let inject = self.oob_inject_at;
+        let inject = self.hooks.loss.oob_inject_at;
         #[cfg(not(any(test, feature = "test-loss-injection")))]
         let inject: Option<(u32, u32)> = None;
         // Only consume the one-shot injection when the target tile
@@ -1998,7 +1998,7 @@ impl IoBridge {
         let (coef_read_ns, coef_encode_ns) = (timings.coef_read_ns, timings.coef_encode_ns);
         #[cfg(any(test, feature = "test-loss-injection"))]
         if inject_will_fire {
-            self.oob_inject_at = None;
+            self.hooks.loss.oob_inject_at = None;
         }
 
         // Phase B — Cdf53 bit-plane passes for high-color tiles, enqueued into

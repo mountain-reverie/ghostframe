@@ -97,11 +97,11 @@ impl IoBridge {
                 frame_acks_received: self.frame_acks_received,
                 frame_acks_malformed: self.frame_acks_malformed,
                 #[cfg(any(test, feature = "test-loss-injection"))]
-                frame_acks_dropped: self.frame_acks_dropped,
+                frame_acks_dropped: self.hooks.loss.frame_acks_dropped,
                 #[cfg(not(any(test, feature = "test-loss-injection")))]
                 frame_acks_dropped: 0,
                 #[cfg(any(test, feature = "test-loss-injection"))]
-                acks_blacked_out: self.acks_blacked_out,
+                acks_blacked_out: self.hooks.loss.acks_blacked_out,
                 #[cfg(not(any(test, feature = "test-loss-injection")))]
                 acks_blacked_out: 0,
             },
@@ -163,8 +163,8 @@ mod tests {
         b.reliable_emitter.stats.nack_hit = 13;
         b.frame_acks_received = 17;
         b.frame_acks_malformed = 23;
-        b.frame_acks_dropped = 29;
-        b.acks_blacked_out = 31;
+        b.hooks.loss.frame_acks_dropped = 29;
+        b.hooks.loss.acks_blacked_out = 31;
         b.h264.stalled = true;
         b.transport_probe.cwnd = 19;
         b.instr.losses_declared = 37;

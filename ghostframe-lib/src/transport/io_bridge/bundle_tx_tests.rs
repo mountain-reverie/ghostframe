@@ -335,7 +335,7 @@ async fn a_lost_bundle_requests_a_retransmit_of_every_tile_in_it() {
 async fn the_bandwidth_cap_runs_on_bundles_and_the_drop_plan_on_records() {
     let mut b = framed_bridge();
     // A cap that admits nothing: every bundle is consumed, not sent.
-    b.outbound_bandwidth_cap = Some(crate::transport::bandwidth_cap::BandwidthCap::new(
+    b.hooks.loss.outbound_bandwidth_cap = Some(crate::transport::bandwidth_cap::BandwidthCap::new(
         1,
         now_std(),
     ));
@@ -358,7 +358,7 @@ async fn a_record_dropped_by_the_plan_is_a_lost_transmission_and_is_retransmitte
     use crate::transport::drop_plan::{DropPlan, DropRule};
     let mut b = framed_bridge();
     // Every test tile is at (0, 0); drop the second occurrence.
-    b.drop_plan = Some(Arc::new(std::sync::Mutex::new(DropPlan::new(vec![
+    b.hooks.loss.drop_plan = Some(Arc::new(std::sync::Mutex::new(DropPlan::new(vec![
         DropRule {
             tile_x: 0,
             tile_y: 0,

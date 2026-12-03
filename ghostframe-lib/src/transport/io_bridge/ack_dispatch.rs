@@ -72,7 +72,7 @@ impl IoBridge {
     /// swallowed (or empty).
     fn ack_datagram_filtered(&mut self, data: &[u8]) -> bool {
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(inj) = self.inbound_loss.as_mut() {
+        if let Some(inj) = self.hooks.loss.inbound_loss.as_mut() {
             if inj.should_drop(data) {
                 return true;
             }
@@ -81,13 +81,13 @@ impl IoBridge {
             return true;
         }
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some((from, until)) = self.ack_blackout {
+        if let Some((from, until)) = self.hooks.loss.ack_blackout {
             let now = now_std();
             if data[0] == ghostframe_protocol::fec::feedback::FEC_ACK_V4_MSG_TYPE
                 && now >= from
                 && now < until
             {
-                self.acks_blacked_out += 1;
+                self.hooks.loss.acks_blacked_out += 1;
                 return true;
             }
         }
@@ -630,13 +630,13 @@ impl IoBridge {
     /// (forward-compatible, mirrors `dispatch_ack_datagram`).
     pub(crate) fn dispatch_tile_nack_datagram(&mut self, data: &[u8]) {
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(inj) = self.inbound_loss.as_mut() {
+        if let Some(inj) = self.hooks.loss.inbound_loss.as_mut() {
             if inj.should_drop(data) {
                 return;
             }
         }
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if self.ignore_tile_nacks {
+        if self.hooks.loss.ignore_tile_nacks {
             return;
         }
         use crate::transport::protocol::TileNackEnvelope;
@@ -693,10 +693,10 @@ impl IoBridge {
     /// counts it. A malformed one is dropped.
     fn dispatch_frame_ack_datagram(&mut self, dg: &[u8]) {
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some((inj, from, until)) = self.frame_ack_loss.as_mut() {
+        if let Some((inj, from, until)) = self.hooks.loss.frame_ack_loss.as_mut() {
             let now = now_std();
             if now >= *from && now < *until && inj.should_drop(dg) {
-                self.frame_acks_dropped += 1;
+                self.hooks.loss.frame_acks_dropped += 1;
                 return;
             }
         }

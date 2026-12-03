@@ -229,7 +229,7 @@ impl IoBridge {
         self.adaptation_context.estimate_known = false;
         self.scheduler.clear();
         #[cfg(any(test, feature = "test-loss-injection"))]
-        let preserve_delivered = self.skip_palette_session_reset;
+        let preserve_delivered = self.hooks.loss.skip_palette_session_reset;
         #[cfg(not(any(test, feature = "test-loss-injection")))]
         let preserve_delivered = false;
         self.palette_table.on_session_reset(preserve_delivered);
