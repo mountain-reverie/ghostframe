@@ -6,8 +6,8 @@
 //! ever compare relative ordering/equality of the stamped values, so the
 //! literal numbers are ported byte-for-byte from the TS source.
 
-use ghostframe_client_core::cdf53_coverage::apply_cdf53_arrival;
 use ghostframe_client_core::CoverageEntry;
+use ghostframe_client_core::cdf53_coverage::apply_cdf53_arrival;
 
 #[test]
 fn creates_a_fresh_entry_for_a_brand_new_tile_generation() {
@@ -367,7 +367,7 @@ fn gap_detection_skips_passes_the_tile_never_had() {
 // and sent a debugging session down the wrong path for hours.
 // ---------------------------------------------------------------------------
 
-use ghostframe_client_core::cdf53_coverage::{summarize, Cdf53CoverageSummary};
+use ghostframe_client_core::cdf53_coverage::{Cdf53CoverageSummary, summarize};
 
 fn entry(pass_mask: u16, present: Option<u16>, sweeps: u8) -> CoverageEntry {
     CoverageEntry {
@@ -478,7 +478,7 @@ fn the_log_line_reports_every_field_and_omits_empty_histogram_buckets() {
 
 use ghostframe_client_core::{ClientConfig, ClientCore, TileDelivery};
 use ghostframe_protocol::codec::cdf53;
-use ghostframe_protocol::protocol::{fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG};
+use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
 
 /// Drive a real `ClientCore` with a partial sparse pass set and check the
 /// diagnostic names the right tile with the right missing mask.
@@ -662,7 +662,7 @@ fn a_retransmission_of_the_held_generation_is_accepted_under_its_label() {
 
 #[test]
 fn a_label_is_plausible_only_within_the_window_of_the_newest_received() {
-    use ghostframe_client_core::cdf53_coverage::{label_runs_ahead, LABEL_WINDOW};
+    use ghostframe_client_core::cdf53_coverage::{LABEL_WINDOW, label_runs_ahead};
     // Nothing received: nothing to judge by.
     assert!(!label_runs_ahead(1_000_000, None));
     assert!(!label_runs_ahead(100 + LABEL_WINDOW, Some(100)));
@@ -676,7 +676,7 @@ fn a_label_is_plausible_only_within_the_window_of_the_newest_received() {
 
 #[test]
 fn a_held_label_expires_before_serial_comparison_inverts() {
-    use ghostframe_client_core::cdf53_coverage::{label_expired, LABEL_EXPIRY, LABEL_WINDOW};
+    use ghostframe_client_core::cdf53_coverage::{LABEL_EXPIRY, LABEL_WINDOW, label_expired};
     assert!(!label_expired(100, None));
     assert!(!label_expired(100, Some(100 + LABEL_EXPIRY)));
     assert!(label_expired(100, Some(100 + LABEL_EXPIRY + 1)));

@@ -75,10 +75,11 @@ impl DecodeErrorBatcher {
 
         let codec_byte = codec as u8;
         let key = (codec_byte, tile_x, tile_y);
-        if let Some(&last) = self.per_key.get(&key) {
-            if now_us >= last && now_us - last < WINDOW_US {
-                return None; // per-key cap exceeded — drop
-            }
+        if let Some(&last) = self.per_key.get(&key)
+            && now_us >= last
+            && now_us - last < WINDOW_US
+        {
+            return None; // per-key cap exceeded — drop
         }
 
         self.per_key.insert(key, now_us);

@@ -40,7 +40,7 @@ pub use ghostframe_protocol::stats::{MetricGroup, MetricKind};
 pub use h264_gate::{H264Gate, H264Outcome, RefuseCause, ResetCause, Verdict};
 pub use stats::{ClientStats, GroupView, RowView, StatsView};
 pub use tile_decoder::{BatchStep, TileDecoder};
-pub use tile_out::{Decoded, NoSlots, TileOut, TileSink, TILE_BYTES, TILE_ROW_BYTES};
+pub use tile_out::{Decoded, NoSlots, TILE_BYTES, TILE_ROW_BYTES, TileOut, TileSink};
 pub use wire_loss::WireLossStats;
 
 use std::collections::{HashMap, VecDeque};
@@ -440,15 +440,16 @@ impl ClientCore {
         let out = self.outbox.pop_front()?;
         // Counted where every NACK passes on its way out, so the tally cannot
         // miss one of the three places that queue them.
-        if let PollOutput::Datagram(d) = &out {
-            if d.len() >= 2 && d[0] == ghostframe_protocol::protocol::TILE_NACK_ENVELOPE {
-                self.stats.local.counters.nacks_sent = self
-                    .stats
-                    .local
-                    .counters
-                    .nacks_sent
-                    .saturating_add(u64::from(d[1]));
-            }
+        if let PollOutput::Datagram(d) = &out
+            && d.len() >= 2
+            && d[0] == ghostframe_protocol::protocol::TILE_NACK_ENVELOPE
+        {
+            self.stats.local.counters.nacks_sent = self
+                .stats
+                .local
+                .counters
+                .nacks_sent
+                .saturating_add(u64::from(d[1]));
         }
         Some(out)
     }
@@ -594,10 +595,10 @@ impl ClientCore {
             .collect();
         let mut queued = false;
         for p in pending {
-            if let Some(cov) = self.cdf53_coverage.get(&(p.tile_x, p.tile_y)) {
-                if cov.pass_mask & (1u16 << p.pass_idx) != 0 {
-                    continue; // arrived validly during the debounce window.
-                }
+            if let Some(cov) = self.cdf53_coverage.get(&(p.tile_x, p.tile_y))
+                && cov.pass_mask & (1u16 << p.pass_idx) != 0
+            {
+                continue; // arrived validly during the debounce window.
             }
             use ghostframe_protocol::protocol::TILE_DATAGRAM_FLAG;
             let entry = NackEntry {
@@ -616,10 +617,8 @@ impl ClientCore {
         // batcher merely queued (didn't hit its own entry cap) must be
         // flushed immediately rather than waiting on its separate 5ms
         // flush timer — the debounce already provided the delay.
-        if queued {
-            if let Some(dg) = self.nack_batcher.flush() {
-                self.outbox.push_back(PollOutput::Datagram(dg));
-            }
+        if queued && let Some(dg) = self.nack_batcher.flush() {
+            self.outbox.push_back(PollOutput::Datagram(dg));
         }
     }
 
@@ -805,10 +804,10 @@ impl ClientCore {
         if let Some(dg) = self.nack_batcher.on_timeout(now_us) {
             self.outbox.push_back(PollOutput::Datagram(dg));
         }
-        if let Some(deadline) = self.pending_nack_deadline_us {
-            if now_us >= deadline {
-                self.flush_pending_nacks(now_us);
-            }
+        if let Some(deadline) = self.pending_nack_deadline_us
+            && now_us >= deadline
+        {
+            self.flush_pending_nacks(now_us);
         }
         self.tail_sweep(now_us);
         if now_us >= self.stats.next_local_sample_us() {
@@ -933,10 +932,10 @@ mod stats_tests {
         core.on_timeout(1_100_000 + NACK_DEBOUNCE_US);
         let mut nack_datagrams = 0;
         while let Some(out) = core.poll_transmit(0) {
-            if let PollOutput::Datagram(d) = out {
-                if d.first() == Some(&ghostframe_protocol::protocol::TILE_NACK_ENVELOPE) {
-                    nack_datagrams += 1;
-                }
+            if let PollOutput::Datagram(d) = out
+                && d.first() == Some(&ghostframe_protocol::protocol::TILE_NACK_ENVELOPE)
+            {
+                nack_datagrams += 1;
             }
         }
         assert_eq!(nack_datagrams, 1, "premise: one NACK datagram went out");

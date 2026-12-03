@@ -2,11 +2,11 @@
 //! Port of `ghostframe-web-client/tests/prevalidate.test.ts` (11 cases),
 //! plus one RGBA pixel test for `decode_pal_rle_tile`.
 
+use ghostframe_client_core::DecodeErrorCode;
 use ghostframe_client_core::pal_rle_decode::{
-    decode_pal_rle_tile, prevalidate_pal_rle, PalRleVariant,
+    PalRleVariant, decode_pal_rle_tile, prevalidate_pal_rle,
 };
 use ghostframe_client_core::palette_shadow::PaletteShadow;
-use ghostframe_client_core::DecodeErrorCode;
 
 fn bundled_payload(palette_id: u8, count: u8, rle_bytes: &[u8]) -> Vec<u8> {
     let mut palette = Vec::new();
@@ -163,7 +163,7 @@ fn decode_pal_rle_tile_bundled_two_color_pixel0_matches_palette_color0_swizzled(
     let mut payload = vec![0x01u8, 5, 2];
     payload.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]); // color 0 BGRA
     payload.extend_from_slice(&[0x55, 0x66, 0x77, 0x88]); // color 1 BGRA
-                                                          // All 1024 pixels index 0.
+    // All 1024 pixels index 0.
     payload.extend(std::iter::repeat_n(0x0Fu8, 64));
 
     let rgba = decode_pal_rle_tile(&payload, &mut shadow, &mut palettes).unwrap();
@@ -361,7 +361,7 @@ fn rejected_bundled_payload_does_not_populate_the_palette() {
 mod differential {
     use super::*;
     use ghostframe_protocol::codec::pal_rle::{
-        decode_pal_rle, PalRleDecodeError, PaletteEntry, MAX_PALETTE_COUNT,
+        MAX_PALETTE_COUNT, PalRleDecodeError, PaletteEntry, decode_pal_rle,
     };
     use proptest::prelude::*;
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};

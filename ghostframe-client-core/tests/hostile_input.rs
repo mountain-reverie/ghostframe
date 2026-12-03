@@ -9,12 +9,12 @@
 //! emitted events), so removing the guard it names makes it fail.
 
 use ghostframe_client_core::{
-    AssemblyStats, ClientConfig, ClientCore, Event, PollOutput, MAX_FRAME_DIMENSION,
-    MAX_FRAME_FRAGMENTS, MAX_H264_ACCESS_UNIT_BYTES,
+    AssemblyStats, ClientConfig, ClientCore, Event, MAX_FRAME_DIMENSION, MAX_FRAME_FRAGMENTS,
+    MAX_H264_ACCESS_UNIT_BYTES, PollOutput,
 };
 use ghostframe_protocol::protocol::{
-    build_frame_dimensions_datagram, fragment_frame, fragment_tile, Codec, TileFragmentInputs,
-    TILE_DATAGRAM_FLAG,
+    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, build_frame_dimensions_datagram, fragment_frame,
+    fragment_tile,
 };
 
 fn test_core() -> ClientCore {
@@ -355,9 +355,10 @@ fn a_dropped_dimensions_message_does_not_change_the_grid() {
     assert_eq!(dims_events(&mut core, 640, 480).len(), 1);
     assert!(dims_events(&mut core, u32::MAX, u32::MAX).is_empty());
     // Grid is still 20x15: a tile at x=30 is refused.
-    assert!(core
-        .handle_datagram(&ghostframe_client_core::frame_one(solid_dg(2, 30, 0)), 0)
-        .is_empty());
+    assert!(
+        core.handle_datagram(&ghostframe_client_core::frame_one(solid_dg(2, 30, 0)), 0)
+            .is_empty()
+    );
 }
 
 // ---------------------------------------------------------------------------

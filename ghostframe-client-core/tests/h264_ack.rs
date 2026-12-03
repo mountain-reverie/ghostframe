@@ -9,12 +9,12 @@
 //! cannot use is reported CONTENT_REJECTED instead); and that a late IDR still
 //! completes.
 
-use ghostframe_client_core::{frame_plain, ClientConfig, ClientCore, Event, PollOutput};
+use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput, frame_plain};
 use ghostframe_protocol::fec::feedback::BundleAckBatch;
 use ghostframe_protocol::fec::repair_status::{
-    StatusReader, StatusRecord, FEC_REPAIR_STATUS_STREAM_TAG,
+    FEC_REPAIR_STATUS_STREAM_TAG, StatusReader, StatusRecord,
 };
-use ghostframe_protocol::protocol::{fragment_frame, NO_ACK};
+use ghostframe_protocol::protocol::{NO_ACK, fragment_frame};
 
 fn core() -> ClientCore {
     let mut core = ClientCore::new(
@@ -203,9 +203,10 @@ fn a_keyframe_older_than_a_delivered_frame_is_not_delivered() {
     // Frame 11 completes and is delivered.
     let p = fragment_frame(11, 1, false, &[1u8; 10], 1200).unwrap();
     let evs = c.handle_datagram(&framed(p[0].clone(), 2), 2_000);
-    assert!(evs
-        .iter()
-        .any(|e| matches!(e, Event::NeedsH264 { frame_seq: 11, .. })));
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::NeedsH264 { frame_seq: 11, .. }))
+    );
     let mut evs = c.handle_datagram(&framed(idr[1].clone(), 3), 3_000);
     evs.extend(c.handle_datagram(&framed(idr[2].clone(), 4), 4_000));
     assert!(

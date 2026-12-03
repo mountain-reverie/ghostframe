@@ -115,11 +115,7 @@ fn gpu_model_coefficients(arrived: &[(u8, Vec<u8>)], present: u16) -> Vec<i16> {
                 mag = mag.saturating_add(midpoint);
             }
             let mag = mag.min(i16::MAX as u32) as i16;
-            if signs[i] {
-                -mag
-            } else {
-                mag
-            }
+            if signs[i] { -mag } else { mag }
         })
         .collect()
 }

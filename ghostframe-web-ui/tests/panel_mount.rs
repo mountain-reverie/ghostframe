@@ -10,7 +10,7 @@ use ghostframe_client_core::{ClientConfig, ClientCore, PollOutput};
 use ghostframe_protocol::stats::{
     MetricDescriptor, MetricGroup, MetricKind, MetricValue, StatsSample, StatsSchema,
 };
-use ghostframe_web_ui::{mount_stats_panel, CoreBackend};
+use ghostframe_web_ui::{CoreBackend, mount_stats_panel};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
 

@@ -6,7 +6,7 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput};
 use ghostframe_protocol::protocol::{
-    build_frame_dimensions_datagram, fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG,
+    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, build_frame_dimensions_datagram, fragment_tile,
 };
 
 fn test_core() -> ClientCore {
@@ -68,12 +68,14 @@ fn solid_tile_roundtrip_single_fragment() {
     assert_eq!(dgs.len(), 1);
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&dgs[0]), 1_000);
     match &evs[..] {
-        [Event::TileReady {
-            frame_seq: 1,
-            tile_x: 3,
-            tile_y: 4,
-            rgba,
-        }] => {
+        [
+            Event::TileReady {
+                frame_seq: 1,
+                tile_x: 3,
+                tile_y: 4,
+                rgba,
+            },
+        ] => {
             assert_eq!(&rgba[..4], &[0x33, 0x22, 0x11, 255]); // BGRA -> RGBA
             assert_eq!(rgba.len(), 4096);
             // Every pixel is the same expanded color.
@@ -92,17 +94,19 @@ fn a_tile_split_over_several_datagrams_is_refused() {
     let dgs = tile_datagrams(5, 1, 2, Codec::Cdf53, 0, &payload, 4);
     assert_eq!(dgs.len(), 3);
     for dg in dgs.iter().rev() {
-        assert!(core
-            .handle_datagram(&ghostframe_client_core::frame_one(dg), 100)
-            .is_empty());
+        assert!(
+            core.handle_datagram(&ghostframe_client_core::frame_one(dg), 100)
+                .is_empty()
+        );
     }
     // The same payload as one datagram completes.
     let one = tile_datagrams(5, 1, 2, Codec::Cdf53, 0, &payload, 1200);
     assert_eq!(one.len(), 1);
-    assert!(core
-        .handle_datagram(&ghostframe_client_core::frame_one(&one[0]), 101)
-        .iter()
-        .any(|e| matches!(e, Event::TileReady { frame_seq: 5, .. })));
+    assert!(
+        core.handle_datagram(&ghostframe_client_core::frame_one(&one[0]), 101)
+            .iter()
+            .any(|e| matches!(e, Event::TileReady { frame_seq: 5, .. }))
+    );
 }
 
 #[test]
@@ -111,10 +115,12 @@ fn sentinel_emits_frame_dimensions() {
     let dg = build_frame_dimensions_datagram(7, 0, 1920, 1080);
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&dg), 1_000);
     match &evs[..] {
-        [Event::FrameDimensions {
-            width: 1920,
-            height: 1080,
-        }] => {}
+        [
+            Event::FrameDimensions {
+                width: 1920,
+                height: 1080,
+            },
+        ] => {}
         other => panic!("unexpected events: {other:?}"),
     }
 }
@@ -252,10 +258,10 @@ fn cdf53_ack_deferred_until_prevalidation() {
     if let Some(t) = core.poll_timeout() {
         let _ = core.on_timeout(t);
         while let Some(out) = core.poll_transmit(t) {
-            if let PollOutput::Datagram(b) = out {
-                if b.first() == Some(&0x04) {
-                    saw_ack = true;
-                }
+            if let PollOutput::Datagram(b) = out
+                && b.first() == Some(&0x04)
+            {
+                saw_ack = true;
             }
         }
     }

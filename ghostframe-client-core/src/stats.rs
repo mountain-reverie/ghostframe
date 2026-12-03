@@ -13,8 +13,8 @@
 use std::collections::VecDeque;
 
 use ghostframe_protocol::stats::{
-    MetricGroup, MetricKind, MetricValue, ServerFrameReader, StatsSample, StatsSchema,
-    SERVER_MSG_STATS_SAMPLE, SERVER_MSG_STATS_SCHEMA,
+    MetricGroup, MetricKind, MetricValue, SERVER_MSG_STATS_SAMPLE, SERVER_MSG_STATS_SCHEMA,
+    ServerFrameReader, StatsSample, StatsSchema,
 };
 
 use crate::stats_local::LocalStats;

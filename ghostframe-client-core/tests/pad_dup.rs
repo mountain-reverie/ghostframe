@@ -2,9 +2,9 @@
 //! A copy of a fragment the client already holds (server probe padding, or any
 //! duplicate; a pad rides alone in its bundle) must be acknowledged and must never decode a frame twice.
 
-use ghostframe_client_core::{frame_plain, ClientConfig, ClientCore, Event, PollOutput};
+use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput, frame_plain};
 use ghostframe_protocol::fec::feedback::BundleAckBatch;
-use ghostframe_protocol::protocol::{fragment_frame, FRAME_FLAG_PAD};
+use ghostframe_protocol::protocol::{FRAME_FLAG_PAD, fragment_frame};
 
 fn core() -> ClientCore {
     let mut c = ClientCore::new(
@@ -48,16 +48,16 @@ fn acked(core: &mut ClientCore, now_us: u64) -> Vec<u32> {
     core.on_timeout(now_us);
     let mut out = Vec::new();
     while let Some(o) = core.poll_transmit(now_us) {
-        if let PollOutput::Datagram(d) = o {
-            if d.first() == Some(&0x08) {
-                out.extend(
-                    BundleAckBatch::decode(&d)
-                        .unwrap()
-                        .entries
-                        .iter()
-                        .map(|e| e.bundle_seq),
-                );
-            }
+        if let PollOutput::Datagram(d) = o
+            && d.first() == Some(&0x08)
+        {
+            out.extend(
+                BundleAckBatch::decode(&d)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .map(|e| e.bundle_seq),
+            );
         }
     }
     out

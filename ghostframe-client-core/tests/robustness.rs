@@ -9,7 +9,7 @@
 use proptest::prelude::*;
 
 use ghostframe_client_core::{ClientConfig, ClientCore};
-use ghostframe_protocol::protocol::{fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG};
+use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
 
 fn test_core() -> ClientCore {
     let mut core = ClientCore::new(

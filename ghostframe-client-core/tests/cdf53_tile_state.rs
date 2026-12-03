@@ -325,7 +325,8 @@ fn a_pass_behind_a_gap_draws_nothing() {
         None
     );
     // Once the gap fills, both are used at once.
-    assert!(st
-        .integrate(0, 0, &prevalidate_cdf53(&passes[10], 1, 10).unwrap())
-        .is_some());
+    assert!(
+        st.integrate(0, 0, &prevalidate_cdf53(&passes[10], 1, 10).unwrap())
+            .is_some()
+    );
 }

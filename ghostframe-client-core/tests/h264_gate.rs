@@ -4,14 +4,14 @@
 //! simulation in `ghostframe-lib`'s `encoder/h264/refs_tests.rs` (`Gate`),
 //! whose rule this is the real version of.
 
-use ghostframe_client_core::h264_gate::{
-    FrameAckWindow, H264Gate, RefuseCause, ResetCause, Verdict, ACKED_REF_STUCK_US,
-    FRAME_ACK_FALLBACK_US, FRAME_ACK_MIN_INTERVAL_US, RESET_REQUEST_MIN_INTERVAL_US,
-};
 use ghostframe_client_core::ResetReason;
+use ghostframe_client_core::h264_gate::{
+    ACKED_REF_STUCK_US, FRAME_ACK_FALLBACK_US, FRAME_ACK_MIN_INTERVAL_US, FrameAckWindow, H264Gate,
+    RESET_REQUEST_MIN_INTERVAL_US, RefuseCause, ResetCause, Verdict,
+};
 use ghostframe_protocol::protocol::{
-    FrameHeader, FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
-    FRAME_FLAG_TARGET_IS_LT, NO_ACK, REF_FRAME_NONE,
+    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
+    FRAME_FLAG_TARGET_IS_LT, FrameHeader, NO_ACK, REF_FRAME_NONE,
 };
 use proptest::prelude::*;
 

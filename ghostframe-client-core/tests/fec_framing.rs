@@ -4,12 +4,12 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput};
 use ghostframe_protocol::fec::codec::encode_repairs;
-use ghostframe_protocol::fec::frame::{push_record, RepairFrame, SourceFrame};
+use ghostframe_protocol::fec::frame::{RepairFrame, SourceFrame, push_record};
 use ghostframe_protocol::fec::repair_status::{
-    StatusReader, StatusRecord, FEC_REPAIR_STATUS_STREAM_TAG,
+    FEC_REPAIR_STATUS_STREAM_TAG, StatusReader, StatusRecord,
 };
 use ghostframe_protocol::protocol::{
-    fragment_frame, fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG,
+    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_frame, fragment_tile,
 };
 
 fn core() -> ClientCore {
@@ -401,10 +401,10 @@ fn late_original_after_a_rebuild_is_acked_but_not_delivered_twice() {
         outs.extend(drain(&mut c, now));
     }
     for o in outs {
-        if let PollOutput::Datagram(dg) = o {
-            if let Ok(b) = ghostframe_protocol::fec::feedback::BundleAckBatch::decode(&dg) {
-                seen.extend(b.entries.iter().map(|e| e.bundle_seq));
-            }
+        if let PollOutput::Datagram(dg) = o
+            && let Ok(b) = ghostframe_protocol::fec::feedback::BundleAckBatch::decode(&dg)
+        {
+            seen.extend(b.entries.iter().map(|e| e.bundle_seq));
         }
     }
     assert!(seen.contains(&21), "late original is an arrival: {seen:?}");

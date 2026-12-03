@@ -5,8 +5,8 @@
 
 use ghostframe_protocol::feedback::ReceiverFeedback;
 use ghostframe_protocol::feedback_stream::{
-    ClientCapabilities, DisplayInfoMsg, DisplayModeMsg, HelloMsg, ResetReason, ResetRequest,
-    DISPLAY_INFO_SIZE, DISPLAY_MODE_SIZE, RESET_REQUEST_SIZE,
+    ClientCapabilities, DISPLAY_INFO_SIZE, DISPLAY_MODE_SIZE, DisplayInfoMsg, DisplayModeMsg,
+    HelloMsg, RESET_REQUEST_SIZE, ResetReason, ResetRequest,
 };
 
 /// Suspension threshold: how much longer a datagram may take to arrive

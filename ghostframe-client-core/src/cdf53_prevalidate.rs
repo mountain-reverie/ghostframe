@@ -350,7 +350,7 @@ mod tests {
                 }
                 p.extend_from_slice(&framed([&s[0], &s[1], &s[2]]));
                 p.extend_from_slice(&trailing);
-                if let Some((at, v)) = flip { if at < p.len() { p[at] ^= v; } }
+                if let Some((at, v)) = flip && at < p.len() { p[at] ^= v; }
                 if let Some(c) = cut { p.truncate(c.min(p.len())); }
                 check_all(&p, idx);
             }

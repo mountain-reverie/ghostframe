@@ -347,10 +347,10 @@ impl Cdf53GridState {
         // Newest wins: a pass that is still waiting for upload is replaced.
         t.planes[pass_idx as usize] = Some(bit_planes);
         t.received |= 1 << pass_idx;
-        if pass_idx == 0 {
-            if let Some(p) = present_passes {
-                t.present = Some(p);
-            }
+        if pass_idx == 0
+            && let Some(p) = present_passes
+        {
+            t.present = Some(p);
         }
         if !t.pending {
             t.pending = true;
@@ -539,12 +539,12 @@ mod tests {
     }
 
     /// Feed pass `p` with a recognisable plane; pass 0 carries `present`.
-    fn feed(s: &mut Cdf53GridState, tx: u8, p: u8, present: u16, seq: u32, gen: u8) {
+    fn feed(s: &mut Cdf53GridState, tx: u8, p: u8, present: u16, seq: u32, generation: u8) {
         s.pass(
             tx,
             0,
             seq,
-            gen,
+            generation,
             false,
             p,
             (p == 0).then_some(present),

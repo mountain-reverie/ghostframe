@@ -39,7 +39,7 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, TileDelivery};
 use ghostframe_protocol::codec::cdf53;
-use ghostframe_protocol::protocol::{fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG};
+use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
 use proptest::prelude::*;
 
 const TILE_X: u8 = 2;
@@ -185,10 +185,10 @@ fn run(schedule: &[Dg]) -> Option<Vec<u8>> {
                 rgba,
                 ..
             } = ev
+                && tile_x == TILE_X
+                && tile_y == TILE_Y
             {
-                if tile_x == TILE_X && tile_y == TILE_Y {
-                    last = Some(rgba);
-                }
+                last = Some(rgba);
             }
         }
     }
@@ -309,7 +309,7 @@ proptest! {
 // NACKs and left the pixels wrong, and this is the other half of that.
 // ---------------------------------------------------------------------------
 
-use ghostframe_client_core::cdf53_coverage::{apply_cdf53_arrival, CoverageEntry};
+use ghostframe_client_core::cdf53_coverage::{CoverageEntry, apply_cdf53_arrival};
 
 /// Fold a schedule of `(generation, pass_idx)` arrivals into a final entry,
 /// collecting every NACK raised along the way.

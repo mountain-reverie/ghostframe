@@ -11,10 +11,10 @@ use std::collections::HashMap;
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput};
 use ghostframe_protocol::codec::cdf53;
-use ghostframe_protocol::codec::pal_rle::{encode_pal_rle_payload, PaletteEntry};
+use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 use ghostframe_protocol::codec::solid::encode_solid;
 use ghostframe_protocol::protocol::{
-    fragment_tile, Codec, TileFragmentInputs, TileNackEnvelope, TILE_DATAGRAM_FLAG,
+    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, TileNackEnvelope, fragment_tile,
 };
 
 const TILE_DIM: usize = 32;
@@ -446,18 +446,17 @@ fn loss_with_nack_replay_converges() {
             core.on_timeout(t);
         }
         while let Some(out) = core.poll_transmit(t) {
-            if let PollOutput::Datagram(bytes) = out {
-                if bytes.first() == Some(&0x05) {
-                    if let Ok(env) = TileNackEnvelope::decode(&bytes) {
-                        for e in env.entries {
-                            nack_entries.push((
-                                e.frame_seq & !TILE_DATAGRAM_FLAG,
-                                e.tile_x,
-                                e.tile_y,
-                                e.pass_idx,
-                            ));
-                        }
-                    }
+            if let PollOutput::Datagram(bytes) = out
+                && bytes.first() == Some(&0x05)
+                && let Ok(env) = TileNackEnvelope::decode(&bytes)
+            {
+                for e in env.entries {
+                    nack_entries.push((
+                        e.frame_seq & !TILE_DATAGRAM_FLAG,
+                        e.tile_x,
+                        e.tile_y,
+                        e.pass_idx,
+                    ));
                 }
             }
         }

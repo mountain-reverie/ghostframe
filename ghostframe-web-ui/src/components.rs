@@ -7,9 +7,9 @@ use std::rc::Rc;
 use ghostframe_client_core::{MetricKind, StatsView};
 use leptos::prelude::*;
 
-use crate::format::{format_row, DASH};
-use crate::spark::{points_attr, sparkline_points, HEIGHT, WIDTH};
-use crate::{storage, PanelBackend};
+use crate::format::{DASH, format_row};
+use crate::spark::{HEIGHT, WIDTH, points_attr, sparkline_points};
+use crate::{PanelBackend, storage};
 
 const CSS: &str = include_str!("style.css");
 
