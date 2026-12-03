@@ -413,7 +413,6 @@ impl FrameSendStats {
 /// is 0.05^10 ≈ 9.7e-14.
 const FRAME_DIMENSIONS_RETRANSMITS: u8 = 10;
 
-/// Shared log of `(start, end)` tokio-clock instants; see `IoBridge::hold_log`.
 /// An arm of the `select!` in `IoBridge::run`. See `IoBridge::loop_arm_trace`.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

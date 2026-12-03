@@ -342,6 +342,11 @@ ci-clippy:
     cargo clippy --workspace --all-targets -- -D warnings
     just check-render-wasm
     cargo clippy -p ghostframe-lib --all-targets --features cdf53-diag -- -D warnings
+    # The lib the daemon links (no features) and the one the e2e image links (loss
+    # injection only): the unit tests always have both harness features, so these two
+    # are the only builds where the harness hooks are empty or partial.
+    cargo clippy -p ghostframe-lib --lib -- -D warnings
+    cargo clippy -p ghostframe-lib --lib --features test-loss-injection -- -D warnings
     just check-gles
     just check-gstreamer
     ci/check-env-reads.sh

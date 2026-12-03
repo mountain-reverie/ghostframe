@@ -503,7 +503,10 @@ impl TransportConfig {
     // build without it (the client crates) leaves the parameter unused.
     #[cfg_attr(
         not(any(test, feature = "test-loss-injection")),
-        allow(unused_variables)
+        allow(
+            unused_variables,
+            reason = "only the test-loss-injection build reads it"
+        )
     )]
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         warn_fec_blocks_removed(&get);
