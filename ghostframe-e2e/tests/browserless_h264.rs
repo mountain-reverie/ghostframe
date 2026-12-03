@@ -22,8 +22,8 @@ use std::time::Duration;
 use ghostframe_client_core::Event as CoreEvent;
 use ghostframe_client_net::ClientNetEvent;
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, H264Load, LinkOverrides,
-    RunOptions, SceneLoad, DEFAULT_CADENCE_US,
+    BrowserlessResult, BrowserlessScene, DEFAULT_CADENCE_US, H264Load, LinkOverrides, RunOptions,
+    SceneLoad, run_browserless_with_options,
 };
 use ghostframe_e2e::netsim::{
     Bottleneck, CapTimeline, DropPlan, FragSel, FrameDropRule, NetProfile,
@@ -917,9 +917,26 @@ async fn p_b_seed_population() {
             let s = step_summary_deep(0x6701 + i, chatter, delay_us, mode, buffer_ms).await;
             println!(
                 "SEED {:#x} {mode:?} chatter={chatter:?} reached={:?} sus_est={:?} sus_use={:?} guard={:?} lowest/pre-min={:.2} min/pre-min={:.2} saturated={:.2} guard_ok={} engaged={} padding_windows={} applies_up={} bytes_vs_target={:.3} padding_bytes={} raise_windows={} raise_bytes={} raised_lost={} raised_delay_max_ms={} pads_lost={} pre_over_link={:.3}",
-                s.seed, s.reached, s.sus_est, s.sus_use, s.guard_us, s.low, s.min_all, s.sat_share, s.guard_ok, s.engaged,
-                s.padding_windows, s.applies_up, s.bytes_vs_target, s.padding_bytes,
-                s.raise_windows, s.raise_bytes, s.raised_lost, s.raised_delay_max_us / 1000, s.pads_lost, s.pre_over_link
+                s.seed,
+                s.reached,
+                s.sus_est,
+                s.sus_use,
+                s.guard_us,
+                s.low,
+                s.min_all,
+                s.sat_share,
+                s.guard_ok,
+                s.engaged,
+                s.padding_windows,
+                s.applies_up,
+                s.bytes_vs_target,
+                s.padding_bytes,
+                s.raise_windows,
+                s.raise_bytes,
+                s.raised_lost,
+                s.raised_delay_max_us / 1000,
+                s.pads_lost,
+                s.pre_over_link
             );
             all.push(s);
         }
@@ -1196,7 +1213,9 @@ async fn population_gate(mode: StepMode, allowed_misses: Option<[(usize, usize);
         let share = all.iter().map(|s| s.sat_share).sum::<f64>() / n as f64;
         println!(
             "population {mode:?} chatter={chatter:?} delay {delay_us} us: n={n} hits={hits} (reached {}) guard={released} saturated share {share:.2} min/pre-min {:.2}; step-up ms {}; guard ms {}",
-            all.iter().filter(|s| s.reached.is_some_and(|t| t <= T_UP_US)).count(),
+            all.iter()
+                .filter(|s| s.reached.is_some_and(|t| t <= T_UP_US))
+                .count(),
             all.iter().map(|s| s.min_all).fold(f64::MAX, f64::min),
             percentiles_ms(all.iter().map(|s| s.step_up_us())),
             percentiles_ms(all.iter().map(|s| s.guard_us)),
@@ -1206,13 +1225,18 @@ async fn population_gate(mode: StepMode, allowed_misses: Option<[(usize, usize);
                 assert!(
                     s.padding_windows > 0 && s.applies_up > 0 && s.model_limited > 0,
                     "seed {:#x} {mode:?}: premise: probes were padded ({}), the rate moved up in place ({}) and the model held frames to it ({})",
-                    s.seed, s.padding_windows, s.applies_up, s.model_limited
+                    s.seed,
+                    s.padding_windows,
+                    s.applies_up,
+                    s.model_limited
                 );
                 if mode != StepMode::RefsNoRaise {
                     assert!(
                         s.raise_windows > 0 && s.raise_bytes > 0,
                         "seed {:#x} {mode:?}: premise: frames were coded at a probe window's rate ({} windows, {} bytes)",
-                        s.seed, s.raise_windows, s.raise_bytes
+                        s.seed,
+                        s.raise_windows,
+                        s.raise_bytes
                     );
                 }
             }
@@ -1221,7 +1245,8 @@ async fn population_gate(mode: StepMode, allowed_misses: Option<[(usize, usize);
             assert!(
                 !s.collapsed(),
                 "seed {:#x} chatter={chatter:?}: the estimate fell to {:.2} x its pre-step minimum on a lossless link",
-                s.seed, s.min_all
+                s.seed,
+                s.min_all
             );
         }
         match allowed_misses {
@@ -1383,7 +1408,9 @@ async fn the_headroom_guard_releases_in_h264_mode_on_a_capacity_step() {
     for seed in [0x6701u64, 0x6702, 0x6703] {
         let st = capacity_step(seed).await;
         let (engaged_before_step, released_at) = guard_release(&st);
-        println!("guard seed {seed:#x}: engaged before step: {engaged_before_step}, released {released_at:?} us after it");
+        println!(
+            "guard seed {seed:#x}: engaged before step: {engaged_before_step}, released {released_at:?} us after it"
+        );
         assert!(
             engaged_before_step,
             "seed {seed:#x}: premise: the guard held H.264 on the 2 Mbit/s link"

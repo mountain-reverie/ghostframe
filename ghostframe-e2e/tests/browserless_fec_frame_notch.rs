@@ -22,10 +22,10 @@
 use std::time::Duration;
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, H264Load, LinkOverrides,
-    RunOptions, SceneLoad, DEFAULT_CADENCE_US,
+    BrowserlessResult, BrowserlessScene, DEFAULT_CADENCE_US, H264Load, LinkOverrides, RunOptions,
+    SceneLoad, run_browserless_with_options,
 };
-use ghostframe_e2e::harness::h264_scene::{pcm_load, Pattern};
+use ghostframe_e2e::harness::h264_scene::{Pattern, pcm_load};
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, DropPlan, NetProfile};
 use ghostframe_lib::encoder::h264_harness::{PcmMode, PcmRateModel};
 use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass;
@@ -175,10 +175,10 @@ fn frames_late(r: &BrowserlessResult) -> (usize, usize, usize) {
     let mut seen = std::collections::HashSet::new();
     let mut lat: Vec<u64> = Vec::new();
     for rec in &run.display {
-        if seen.insert(rec.frame_seq) {
-            if let Some(t) = ts.get(&rec.frame_seq) {
-                lat.push(rec.at_us.saturating_sub(*t));
-            }
+        if seen.insert(rec.frame_seq)
+            && let Some(t) = ts.get(&rec.frame_seq)
+        {
+            lat.push(rec.at_us.saturating_sub(*t));
         }
     }
     let floor = lat.iter().copied().min().unwrap_or(0);
@@ -277,11 +277,7 @@ fn range(v: &[f64]) -> f64 {
     let (lo, hi) = v
         .iter()
         .fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
-    if v.is_empty() {
-        0.0
-    } else {
-        hi - lo
-    }
+    if v.is_empty() { 0.0 } else { hi - lo }
 }
 
 /// Both arms over the seeds of one cell.

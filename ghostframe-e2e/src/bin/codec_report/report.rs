@@ -41,13 +41,19 @@ pub(crate) fn write(
         f,
         "**dssim-core version:** 3 (see Cargo.lock for exact pin)"
     )?;
-    writeln!(f, "**Constants version:** TODO(M3.5b) — set to `pre-M3.5b` or `post-M3.5b` per Step 5 of the M3.5b plan.")?;
+    writeln!(
+        f,
+        "**Constants version:** TODO(M3.5b) — set to `pre-M3.5b` or `post-M3.5b` per Step 5 of the M3.5b plan."
+    )?;
     writeln!(f)?;
 
     // ---- Section 2: End-to-end latency per scene ----
     writeln!(f, "## 2. End-to-end latency per scene")?;
     writeln!(f)?;
-    writeln!(f, "| Scene | server p10 (ms) | client p10 (ms) | sum p10 (ms) | server min (ms) | client min (ms) | server median (ms) | client median (ms) | frames | drop % |")?;
+    writeln!(
+        f,
+        "| Scene | server p10 (ms) | client p10 (ms) | sum p10 (ms) | server min (ms) | client min (ms) | server median (ms) | client median (ms) | frames | drop % |"
+    )?;
     writeln!(f, "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")?;
     for (name, s) in &state.scenes {
         writeln!(
@@ -110,7 +116,10 @@ pub(crate) fn write(
     }
     writeln!(f)?;
     if criterion.is_none() {
-        writeln!(f, "_Side-channel JSON not provided. Run with `--reuse-criterion-json target/criterion/m3-codec-side-channel.json` for compressed-size + SSIM data below._")?;
+        writeln!(
+            f,
+            "_Side-channel JSON not provided. Run with `--reuse-criterion-json target/criterion/m3-codec-side-channel.json` for compressed-size + SSIM data below._"
+        )?;
         writeln!(f)?;
     }
 
@@ -154,7 +163,10 @@ pub(crate) fn write(
         }
     }
     writeln!(f)?;
-    writeln!(f, "**LZ4 break-even verdict per cell:** TODO(M3.5b) — annotate \"wins / loses / tie (within 5 %)\" by comparing the no-lz4 vs lz4 row per (codec, class).")?;
+    writeln!(
+        f,
+        "**LZ4 break-even verdict per cell:** TODO(M3.5b) — annotate \"wins / loses / tie (within 5 %)\" by comparing the no-lz4 vs lz4 row per (codec, class)."
+    )?;
     writeln!(f)?;
 
     // ---- Section 6: Cdf53 SSIM vs passes per class ----
@@ -210,7 +222,10 @@ pub(crate) fn write(
     // ---- Section 7: BC1 removed ----
     writeln!(f, "## 7. BC1 (removed)")?;
     writeln!(f)?;
-    writeln!(f, "_BC1 was dropped after M3.5b's gap analysis showed CDF53 dominating across all measured cells. See `docs/specs/m3-codec-bench-results.md` §7 for the historical analysis; this section is retained only so report numbering stays stable._")?;
+    writeln!(
+        f,
+        "_BC1 was dropped after M3.5b's gap analysis showed CDF53 dominating across all measured cells. See `docs/specs/m3-codec-bench-results.md` §7 for the historical analysis; this section is retained only so report numbering stays stable._"
+    )?;
     writeln!(f)?;
 
     // ---- Section 8: Lossless-strategy recommendation ----
@@ -340,7 +355,10 @@ pub(crate) fn write(
                 }
             }
         }
-        writeln!(f, "| Cap | bandwidth_short | bandwidth_fits | estimate_unknown | headroom_guard | loss_override | suspension | hysteresis_clamp |")?;
+        writeln!(
+            f,
+            "| Cap | bandwidth_short | bandwidth_fits | estimate_unknown | headroom_guard | loss_override | suspension | hysteresis_clamp |"
+        )?;
         writeln!(f, "|---|---:|---:|---:|---:|---:|---:|---:|")?;
         for (bw, counts) in &by_bw {
             let g = |k: &str| counts.get(k).copied().unwrap_or(0);
@@ -410,7 +428,10 @@ pub(crate) fn write(
                 )?;
             }
             writeln!(f)?;
-            writeln!(f, "_Verdict rule: threshold goes at the loss rate where decode_error_count first jumps; if no jump, keep 0.10._")?;
+            writeln!(
+                f,
+                "_Verdict rule: threshold goes at the loss rate where decode_error_count first jumps; if no jump, keep 0.10._"
+            )?;
             writeln!(f)?;
         }
     }
@@ -452,7 +473,10 @@ pub(crate) fn write(
                 )?;
             }
             writeln!(f)?;
-            writeln!(f, "_Replaces M3.6c Table 9 for realistic-cwnd analyses. tc-shaped via netem+tbf inside the container._")?;
+            writeln!(
+                f,
+                "_Replaces M3.6c Table 9 for realistic-cwnd analyses. tc-shaped via netem+tbf inside the container._"
+            )?;
             writeln!(f)?;
         }
     }
@@ -477,7 +501,10 @@ pub(crate) fn write(
                 "## 14. Headroom sweep (HEADROOM_MIN_BYTES_PER_US) — M3.7b"
             )?;
             writeln!(f)?;
-            writeln!(f, "| Threshold B/µs | Shape | Capture→paint median ms | Headroom fires | Mode switches | PixelPerfect |")?;
+            writeln!(
+                f,
+                "| Threshold B/µs | Shape | Capture→paint median ms | Headroom fires | Mode switches | PixelPerfect |"
+            )?;
             writeln!(f, "|---:|---|---:|---:|---:|---:|")?;
             for (_name, s) in &rows {
                 let label = s.sweep_axis_label.as_deref().unwrap_or("?");
@@ -503,7 +530,10 @@ pub(crate) fn write(
                 )?;
             }
             writeln!(f)?;
-            writeln!(f, "_Verdict rule: pick the lowest threshold whose latency stays acceptable across all 3 shaping points._")?;
+            writeln!(
+                f,
+                "_Verdict rule: pick the lowest threshold whose latency stays acceptable across all 3 shaping points._"
+            )?;
             writeln!(f)?;
         }
     }

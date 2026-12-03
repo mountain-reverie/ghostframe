@@ -88,11 +88,7 @@ impl ReportState {
         let clock_tick = {
             // SAFETY: `sysconf` takes an integer name and has no memory preconditions.
             let raw = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-            if raw > 0 {
-                raw as f64
-            } else {
-                100.0
-            }
+            if raw > 0 { raw as f64 } else { 100.0 }
         };
         let (cpu_mean, cpu_peak) = compute_cpu(&r.proc_samples, clock_tick);
         let rss_max_kb = r.proc_samples.iter().map(|s| s.rss_kb).max().unwrap_or(0);

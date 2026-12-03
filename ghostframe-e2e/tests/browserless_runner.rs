@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use ghostframe_client_net::ClientNetEvent;
 use ghostframe_e2e::harness::browserless::{
-    run_browserless, BrowserlessScene, FrameScript, SceneLoad, DEFAULT_CADENCE_US,
+    BrowserlessScene, DEFAULT_CADENCE_US, FrameScript, SceneLoad, run_browserless,
 };
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, DropPlan, DropRule, NetProfile};

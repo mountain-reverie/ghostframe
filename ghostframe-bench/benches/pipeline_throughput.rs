@@ -5,12 +5,12 @@
 //!
 //! These have no GPU dependency, so they run on every CI machine.
 
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
 
-use ghostframe_lib::tile::{DirtyTracker, BPP, TILE_SIZE};
+use ghostframe_lib::tile::{BPP, DirtyTracker, TILE_SIZE};
 use ghostframe_lib::transport::protocol::{
-    fragment_frame, fragment_tile, max_fragment_payload, Codec, TileFragmentInputs,
+    Codec, TileFragmentInputs, fragment_frame, fragment_tile, max_fragment_payload,
 };
 
 const FRAME_SIZES: &[(u32, u32)] = &[

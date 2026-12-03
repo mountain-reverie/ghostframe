@@ -49,13 +49,14 @@
 
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use image::RgbImage;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::process_env::set_env;
 use super::scene::{
-    launch_scenario_stack, monotonic_now_ns, parse_server_telemetry, FrameMode, SceneSpec,
-    ServerTelemetryRecord,
+    FrameMode, SceneSpec, ServerTelemetryRecord, launch_scenario_stack, monotonic_now_ns,
+    parse_server_telemetry,
 };
 
 /// A scrolling run whose window holds fewer telemetry frames than this did
@@ -269,17 +270,28 @@ fn analyse_during(
     }
 }
 
-pub async fn run_scroll_run(spec: &ScrollRunSpec, render: RefRender<'_>) -> Result<Value> {
+/// Run one scroll scene.
+///
+/// # Safety
+/// The scene is configured through the process environment ([`set_env`]), so the
+/// caller must be the only driver in its process, call this one scene at a time,
+/// and have no thread that reads or writes the environment outside `std::env`
+/// (a C or cgo caller of `getenv`/`setenv`) while it runs the configuration
+/// below, which is at its start, before the scene's containers and page start.
+pub async unsafe fn run_scroll_run(spec: &ScrollRunSpec, render: RefRender<'_>) -> Result<Value> {
     let (w, h) = (spec.width, spec.height);
     // Environment consumed by the container entrypoint / the page. CDF53 and
     // 30 fps are what produce the PixelPerfect signal (see codec_report).
-    std::env::set_var("GHOSTFRAME_ENABLE_CDF53", "1");
-    std::env::set_var("CAPTURE_FPS", spec.fps.to_string());
-    std::env::set_var("GHOSTFRAME_DRM_MODE", format!("{w}x{h}"));
-    std::env::set_var("GHOSTFRAME_SCENE_PAGE_QUERY", "e2e=lossless");
-    std::env::set_var("SHAPE_BANDWIDTH_KBPS", spec.bandwidth_kbps.to_string());
-    std::env::set_var("SHAPE_DELAY_MS", spec.delay_ms.to_string());
-    std::env::set_var("SHAPE_LOSS_PCT", spec.loss_pct.to_string());
+    // SAFETY: this function's own contract (see `# Safety`).
+    unsafe {
+        set_env("GHOSTFRAME_ENABLE_CDF53", "1");
+        set_env("CAPTURE_FPS", spec.fps.to_string());
+        set_env("GHOSTFRAME_DRM_MODE", format!("{w}x{h}"));
+        set_env("GHOSTFRAME_SCENE_PAGE_QUERY", "e2e=lossless");
+        set_env("SHAPE_BANDWIDTH_KBPS", spec.bandwidth_kbps.to_string());
+        set_env("SHAPE_DELAY_MS", spec.delay_ms.to_string());
+        set_env("SHAPE_LOSS_PCT", spec.loss_pct.to_string());
+    }
 
     let scene = SceneSpec {
         name: "scroll_text",

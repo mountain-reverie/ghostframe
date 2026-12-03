@@ -14,7 +14,7 @@
 //! framing — those are `pub` specifically so this harness can share them.
 
 use ghostframe_lib::transport::ghostbridge::{
-    encode_frame, parse_frame_rest, UdpPacket, MAX_FRAME_LEN,
+    MAX_FRAME_LEN, UdpPacket, encode_frame, parse_frame_rest,
 };
 use std::io;
 use std::net::SocketAddr;

@@ -9,8 +9,8 @@
 
 use ghostframe_client_net::ClientNet;
 use ghostframe_protocol::stats::{
-    ServerFrameReader, StatsSample, StatsSchema, StatsSubscribe, SERVER_MSG_STATS_SAMPLE,
-    SERVER_MSG_STATS_SCHEMA,
+    SERVER_MSG_STATS_SAMPLE, SERVER_MSG_STATS_SCHEMA, ServerFrameReader, StatsSample, StatsSchema,
+    StatsSubscribe,
 };
 use std::time::Duration;
 

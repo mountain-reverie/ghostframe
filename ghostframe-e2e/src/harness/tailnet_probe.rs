@@ -14,9 +14,9 @@ use std::os::unix::io::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
-use ghostframe_lib::transport::ghostbridge::{encode_frame, parse_frame_rest, MAX_FRAME_LEN};
+use ghostframe_lib::transport::ghostbridge::{MAX_FRAME_LEN, encode_frame, parse_frame_rest};
 
 use crate::harness::containers::TestNode;
 

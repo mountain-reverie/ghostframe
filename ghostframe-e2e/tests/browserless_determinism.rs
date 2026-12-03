@@ -30,8 +30,8 @@
 use std::time::Duration;
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless, BrowserlessResult, BrowserlessScene, FrameScript, SceneLoad,
-    DEFAULT_CADENCE_US,
+    BrowserlessResult, BrowserlessScene, DEFAULT_CADENCE_US, FrameScript, SceneLoad,
+    run_browserless,
 };
 use ghostframe_e2e::harness::load_profile::gradient_tile;
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
@@ -493,7 +493,7 @@ async fn a_rich_scene_is_reproducible_from_its_seed() {
 #[tokio::test(start_paused = true)]
 async fn an_impaired_scene_with_frame_cost_is_reproducible_from_its_seed() {
     use ghostframe_e2e::harness::browserless::{
-        run_browserless_with_options, LinkOverrides, RunOptions,
+        LinkOverrides, RunOptions, run_browserless_with_options,
     };
     let opts = RunOptions {
         frame_cost: Some(Duration::from_millis(7)),

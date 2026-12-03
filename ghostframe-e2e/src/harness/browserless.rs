@@ -74,12 +74,12 @@ use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
 use ghostframe_lib::encoder::h264_harness::PcmMode;
 use ghostframe_lib::transport::ghostbridge::encode_frame;
 use ghostframe_lib::transport::io_bridge::{
-    mem_stream_pair, H264Report, InjectedFrame, InjectedH264, IoBridge, MemStream,
+    H264Report, InjectedFrame, InjectedH264, IoBridge, MemStream, mem_stream_pair,
 };
 use ghostframe_lib::transport::quic::QuicServer;
 
 use crate::harness::framebuffer::FrameBuffer;
-use crate::harness::scene_tiles::{encode_tile, TileSpec};
+use crate::harness::scene_tiles::{TileSpec, encode_tile};
 use crate::netsim::pump::parse_frames;
 use crate::netsim::{NetProfile, NetSim, SocketPairPump, Verdict};
 
@@ -1678,7 +1678,7 @@ async fn drive_session(
     // the in-flight heap). A macro because it touches a dozen locals and is
     // called from both modes' receive paths.
     macro_rules! handle_s2c {
-        ($pkt:expr) => {{
+        ($pkt:expr_2021) => {{
             let pkt = $pkt;
             let t = now_us(base);
             let bin = (t / OFFERED_BIN_US) as usize;
@@ -1873,10 +1873,10 @@ async fn drive_session(
             // in, as the product's would be (no delay, never fails), so the
             // client core's frame ack (0x0A) is exercised end to end in every
             // H.264 scene.
-            if h264_display.is_none() {
-                if let ClientNetEvent::Core(CoreEvent::NeedsH264 { frame_seq, .. }) = ev {
-                    decode_queue.push_back((now_us(base) + PERFECT_DECODER_LATENCY_US, *frame_seq));
-                }
+            if h264_display.is_none()
+                && let ClientNetEvent::Core(CoreEvent::NeedsH264 { frame_seq, .. }) = ev
+            {
+                decode_queue.push_back((now_us(base) + PERFECT_DECODER_LATENCY_US, *frame_seq));
             }
             if let ClientNetEvent::Core(CoreEvent::TileReady {
                 frame_seq,
@@ -1946,72 +1946,68 @@ async fn drive_session(
             next_inject_at_us = Some(session_ready_at_us + HELLO_GRACE_US);
         }
 
-        if session_ready {
-            if let Some(due_at) = next_inject_at_us {
-                if now_us(base) >= due_at {
-                    let spacing_us;
-                    if next_frame_idx < frames.len() {
-                        inject_frame(
-                            scene,
-                            next_frame_idx,
-                            &frames[next_frame_idx],
-                            cadence_us,
-                            &mut generations,
-                            inject_tx,
-                            opts.frame_cost,
-                            h264_script.filter(|_| {
-                                !quiet_frames
-                                    .is_some_and(|(from, to)| (from..to).contains(&next_frame_idx))
-                                    && !matches!(&scene.load, SceneLoad::H264(h)
+        if session_ready
+            && let Some(due_at) = next_inject_at_us
+            && now_us(base) >= due_at
+        {
+            let spacing_us;
+            if next_frame_idx < frames.len() {
+                inject_frame(
+                    scene,
+                    next_frame_idx,
+                    &frames[next_frame_idx],
+                    cadence_us,
+                    &mut generations,
+                    inject_tx,
+                    opts.frame_cost,
+                    h264_script.filter(|_| {
+                        !quiet_frames.is_some_and(|(from, to)| (from..to).contains(&next_frame_idx))
+                            && !matches!(&scene.load, SceneLoad::H264(h)
                                         if h.in_tile_phase(next_frame_idx))
-                            }),
-                        )
-                        .await
-                        .map_err(|e| {
-                            anyhow!("seed {seed}: frame {next_frame_idx} injection failed: {e}")
-                        })?;
-                        injections.push((now_us(base), false));
-                        next_frame_idx += 1;
-                        spacing_us = cadence_us;
-                    } else {
-                        // the frame list is exhausted, but `scene.duration`
-                        // may still have plenty of virtual time left, and a
-                        // datagram dropped on its one and only send attempt
-                        // needs *something* to keep giving it a chance to
-                        // land. `IoBridge::pump_admission` (which serves the
-                        // server-side RTO wheel that actually resends a
-                        // dropped, unacked tile datagram) runs after every
-                        // loop turn, but a turn needs an event to happen at
-                        // all, and nothing wakes the loop for an RTO
-                        // deadline. In production the capture loop
-                        // free-runs for as long as a client stays connected
-                        // (regardless of screen dirtiness), so there is
-                        // always a turn soon. This harness has no such
-                        // free-running capture loop: once the frame list
-                        // runs out, nothing would otherwise ever call
-                        // `apply_injected_frame` again. Sending an
-                        // empty-work `InjectedFrame` on the `cadence_us`
-                        // cadence, the same spacing as the frames, has no
-                        // tile content to enqueue, but still reaches `apply_injected_frame`'s
-                        // admission pass -- this is the harness's substitute
-                        // for "a client stays connected and capture keeps
-                        // ticking", not a new behavior IoBridge doesn't
-                        // already have.
-                        inject_heartbeat(heartbeat_seq, cadence_us, inject_tx)
-                            .await
-                            .map_err(|e| {
-                                anyhow!(
-                                    "seed {seed}: heartbeat {heartbeat_seq} injection failed: {e}"
-                                )
-                            })?;
-                        injections.push((now_us(base), true));
-                        heartbeat_seq += 1;
-                        spacing_us = cadence_us;
-                    }
-                    next_inject_at_us = Some(due_at + spacing_us);
-                    moved = true;
-                }
+                    }),
+                )
+                .await
+                .map_err(|e| {
+                    anyhow!("seed {seed}: frame {next_frame_idx} injection failed: {e}")
+                })?;
+                injections.push((now_us(base), false));
+                next_frame_idx += 1;
+                spacing_us = cadence_us;
+            } else {
+                // the frame list is exhausted, but `scene.duration`
+                // may still have plenty of virtual time left, and a
+                // datagram dropped on its one and only send attempt
+                // needs *something* to keep giving it a chance to
+                // land. `IoBridge::pump_admission` (which serves the
+                // server-side RTO wheel that actually resends a
+                // dropped, unacked tile datagram) runs after every
+                // loop turn, but a turn needs an event to happen at
+                // all, and nothing wakes the loop for an RTO
+                // deadline. In production the capture loop
+                // free-runs for as long as a client stays connected
+                // (regardless of screen dirtiness), so there is
+                // always a turn soon. This harness has no such
+                // free-running capture loop: once the frame list
+                // runs out, nothing would otherwise ever call
+                // `apply_injected_frame` again. Sending an
+                // empty-work `InjectedFrame` on the `cadence_us`
+                // cadence, the same spacing as the frames, has no
+                // tile content to enqueue, but still reaches `apply_injected_frame`'s
+                // admission pass -- this is the harness's substitute
+                // for "a client stays connected and capture keeps
+                // ticking", not a new behavior IoBridge doesn't
+                // already have.
+                inject_heartbeat(heartbeat_seq, cadence_us, inject_tx)
+                    .await
+                    .map_err(|e| {
+                        anyhow!("seed {seed}: heartbeat {heartbeat_seq} injection failed: {e}")
+                    })?;
+                injections.push((now_us(base), true));
+                heartbeat_seq += 1;
+                spacing_us = cadence_us;
             }
+            next_inject_at_us = Some(due_at + spacing_us);
+            moved = true;
         }
 
         // Stepped: one turn of the server's loop for everything now in its
@@ -2041,12 +2037,12 @@ async fn drive_session(
 
         // Fire an already-due ClientNet timeout, then look again from the top.
         let mut timer_fired = false;
-        if let Some(deadline_us) = client.poll_timeout() {
-            if now_us(base) >= deadline_us {
-                client.on_timeout(now_us(base));
-                moved = true;
-                timer_fired = true;
-            }
+        if let Some(deadline_us) = client.poll_timeout()
+            && now_us(base) >= deadline_us
+        {
+            client.on_timeout(now_us(base));
+            moved = true;
+            timer_fired = true;
         }
         // Concurrent mode keeps the pre-stepping loop shape exactly: only a
         // fired timer restarts the iteration, because every other path goes

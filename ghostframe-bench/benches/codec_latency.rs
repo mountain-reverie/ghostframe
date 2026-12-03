@@ -5,7 +5,7 @@
 //! below. H.264 has no per-tile row: it is a whole-frame stream
 //! (libva-direct, openh264) with its own tests, not a tile codec.
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 
 #[cfg(feature = "m3")]
 use ghostframe_bench::fixtures;
@@ -56,7 +56,7 @@ impl BenchEncoder for PalRleEncoder {
     }
     fn encode(&mut self, tile_bgra: &[u8]) -> Vec<u8> {
         use ghostframe_lib::encoder::pal_rle::{
-            encode_pal_rle_payload, PaletteEntry, MAX_PALETTE_COUNT,
+            MAX_PALETTE_COUNT, PaletteEntry, encode_pal_rle_payload,
         };
 
         // Extract unique colors from the BGRA tile.

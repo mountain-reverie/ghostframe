@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use ghostframe_client_net::ClientNetEvent;
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, H264Load, LinkOverrides,
-    RunOptions, SceneLoad, DEFAULT_CADENCE_US,
+    BrowserlessResult, BrowserlessScene, DEFAULT_CADENCE_US, H264Load, LinkOverrides, RunOptions,
+    SceneLoad, run_browserless_with_options,
 };
-use ghostframe_e2e::harness::h264_scene::{pcm_load, Pattern};
+use ghostframe_e2e::harness::h264_scene::{Pattern, pcm_load};
 use ghostframe_e2e::harness::load_profile::{Churn, LoadProfile, PRODUCTION_CADENCE_US};
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, DropPlan, NetProfile};
 use ghostframe_lib::config::FecBlockParams;
@@ -140,9 +140,18 @@ async fn premise_loss_reports_arrive_and_count_loss() {
         let l = &lossy.transport;
         println!(
             "FECA premise 3% seed={seed:#x} reports={} lost_pre_fec={} p_hat_ppm={} changes={} sized={} saturated={} r8={} r64={} k_max={} t_ms={} skips={} trim={}",
-            l.loss_reports, l.report_lost_pre_fec_total, l.adapt.p_hat_ppm, l.adapt.changes,
-            l.adapt.blocks_sized, l.adapt.saturated, l.adapt.r_at_k8, l.adapt.r_at_k64,
-            l.adapt.k_max, l.adapt.t_ms, l.adapt.congestion_skips, l.adapt.trim_steps
+            l.loss_reports,
+            l.report_lost_pre_fec_total,
+            l.adapt.p_hat_ppm,
+            l.adapt.changes,
+            l.adapt.blocks_sized,
+            l.adapt.saturated,
+            l.adapt.r_at_k8,
+            l.adapt.r_at_k64,
+            l.adapt.k_max,
+            l.adapt.t_ms,
+            l.adapt.congestion_skips,
+            l.adapt.trim_steps
         );
         assert!(l.loss_reports > 0, "seed {seed:#x}");
         assert!(l.report_lost_pre_fec_total > 0, "seed {seed:#x}");
@@ -821,10 +830,10 @@ fn frames_late(r: &BrowserlessResult) -> (usize, usize, usize) {
     let mut seen = std::collections::HashSet::new();
     let mut lat: Vec<u64> = Vec::new();
     for rec in &run.display {
-        if seen.insert(rec.frame_seq) {
-            if let Some(t) = ts.get(&rec.frame_seq) {
-                lat.push(rec.at_us.saturating_sub(*t));
-            }
+        if seen.insert(rec.frame_seq)
+            && let Some(t) = ts.get(&rec.frame_seq)
+        {
+            lat.push(rec.at_us.saturating_sub(*t));
         }
     }
     let floor = lat.iter().copied().min().unwrap_or(0);

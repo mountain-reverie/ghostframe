@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
-use ghostframe_lib::transport::protocol::{fragment_tile, Codec, TileFragmentInputs};
+use ghostframe_lib::transport::protocol::{Codec, TileFragmentInputs, fragment_tile};
 use ghostframe_lib::transport::reliable_emitter::traits::{DatagramSender, SendOutcome};
 use ghostframe_lib::transport::reliable_emitter::{EmitKey, ReliableTileEmitter};
 use ghostframe_lib::transport::scheduler::{Scheduler, TileWork, WorkState};
@@ -235,7 +235,16 @@ fn main() {
             );
             println!(
                 "{:<8} {:>6} {:>7} | {:>8.3} {:>8.3} {:>8.3} {:>8.3} | {:>8.3} {:>8.3} {:>8.3} | {:>9.2} {:>11.0}",
-                label, p, s.datagrams, mtk, mfr, msu, mdr, mto, mn, mx,
+                label,
+                p,
+                s.datagrams,
+                mtk,
+                mfr,
+                msu,
+                mdr,
+                mto,
+                mn,
+                mx,
                 s.allocs as f64 / s.datagrams as f64,
                 s.bytes as f64 / s.datagrams as f64
             );

@@ -25,10 +25,10 @@
 //! agree with itself: `header_ref_mismatches` is not asserted here, and
 //! `refs_to_undisplayed` measures how stale the encoder's picture of the
 //! client is, not whether the stream is right.
-use super::refs_scenes::{run_on, DropRun, RTT_US, SECS, SEEDS, VERDICT_US};
+use super::refs_scenes::{DropRun, RTT_US, SECS, SEEDS, VERDICT_US, run_on};
 use super::*;
-use ghostframe_e2e::harness::h264_scene::{pcm_load, H264Outcome, Pattern, FREEZE_GAP_FRAMES};
-use ghostframe_lib::encoder::h264_harness::{openh264_library, openh264_rate_refusals, PcmMode};
+use ghostframe_e2e::harness::h264_scene::{FREEZE_GAP_FRAMES, H264Outcome, Pattern, pcm_load};
+use ghostframe_lib::encoder::h264_harness::{PcmMode, openh264_library, openh264_rate_refusals};
 
 fn oh(scene_change_every: u32) -> H264Load {
     oh_canvas(scene_change_every, 0, 0)

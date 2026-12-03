@@ -71,8 +71,9 @@ use ghostframe_cli::chord::{Chord, Prefix};
 use ghostframe_cli::commands::run_window_loop;
 use ghostframe_cli::window;
 use ghostframe_client_native::{Client, Config};
+use ghostframe_e2e::harness::process_env::{set_env, unset_env};
 use ghostframe_e2e::harness::{
-    read_server_logs_stripped, setup_e2e_server, spawn_weston_headless, E2eServerSpec,
+    E2eServerSpec, read_server_logs_stripped, setup_e2e_server, spawn_weston_headless,
 };
 
 /// How many real, compositor-accepted presents this test waits for before
@@ -80,8 +81,14 @@ use ghostframe_e2e::harness::{
 /// pass this the way it could for a "process stayed alive" assertion.
 const FRAMES_TO_OBSERVE: u64 = 3;
 
+/// Both tests here write the process environment (`WAYLAND_DISPLAY`,
+/// `XDG_RUNTIME_DIR`, `DISPLAY`) and share one process, and libtest runs tests
+/// on parallel threads by default: whichever test holds this runs alone.
+static ENV_OWNER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread")]
 async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
+    let _env_owner = ENV_OWNER.lock().await;
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
@@ -117,9 +124,17 @@ async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
         "[phase] pointing WAYLAND_DISPLAY at weston's socket ({}), unsetting DISPLAY",
         weston.wayland_display
     );
-    std::env::set_var("WAYLAND_DISPLAY", &weston.wayland_display);
-    std::env::set_var("XDG_RUNTIME_DIR", weston.runtime_dir());
-    std::env::remove_var("DISPLAY");
+    // SAFETY: `ENV_OWNER` keeps the other test of this binary out of the process, and
+    // std serialises the Rust readers. The tsnet node's Go runtime reads its own
+    // snapshot, and its one write to libc's `environ` (`envknob.Setenv`) completed
+    // inside `setup_e2e_server`. NOT proven: that no Go or cgo thread calls libc
+    // `getenv` right now (same caveat as the note above `main` in `codec_report`).
+    // `window::open` below is what reads these variables.
+    unsafe {
+        set_env("WAYLAND_DISPLAY", &weston.wayland_display);
+        set_env("XDG_RUNTIME_DIR", weston.runtime_dir());
+        unset_env("DISPLAY");
+    }
 
     eprintln!("[phase] opening the window backend");
     let mut backend =
@@ -303,6 +318,7 @@ async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
 #[ignore = "long-running (~45s of steady frames + container/Weston setup); \
             run manually to feed the M2 §5 fence-export decision, see doc comment"]
 async fn measure_publish_frame_pacing() {
+    let _env_owner = ENV_OWNER.lock().await;
     // How long to hold the loop open collecting frames, once frames start
     // arriving. Not "30-60s of wall clock from process start" -- container
     // + tsnet + Weston setup alone costs real time (~70s on this machine)
@@ -369,9 +385,17 @@ async fn measure_publish_frame_pacing() {
 
     eprintln!("[phase] spawning headless weston");
     let weston = spawn_weston_headless().expect("spawn weston (is the weston package installed?)");
-    std::env::set_var("WAYLAND_DISPLAY", &weston.wayland_display);
-    std::env::set_var("XDG_RUNTIME_DIR", weston.runtime_dir());
-    std::env::remove_var("DISPLAY");
+    // SAFETY: `ENV_OWNER` keeps the other test of this binary out of the process, and
+    // std serialises the Rust readers. The tsnet node's Go runtime reads its own
+    // snapshot, and its one write to libc's `environ` (`envknob.Setenv`) completed
+    // inside `setup_e2e_server`. NOT proven: that no Go or cgo thread calls libc
+    // `getenv` right now (same caveat as the note above `main` in `codec_report`).
+    // `window::open` below is what reads these variables.
+    unsafe {
+        set_env("WAYLAND_DISPLAY", &weston.wayland_display);
+        set_env("XDG_RUNTIME_DIR", weston.runtime_dir());
+        unset_env("DISPLAY");
+    }
 
     eprintln!("[phase] opening the window backend");
     let mut backend =

@@ -20,10 +20,10 @@
 use std::time::Duration;
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, H264Load, RunOptions,
-    SceneLoad, DEFAULT_CADENCE_US,
+    BrowserlessResult, BrowserlessScene, DEFAULT_CADENCE_US, H264Load, RunOptions, SceneLoad,
+    run_browserless_with_options,
 };
-use ghostframe_e2e::harness::h264_scene::{pcm_load, Pattern};
+use ghostframe_e2e::harness::h264_scene::{Pattern, pcm_load};
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, DropPlan, NetProfile};
 use ghostframe_lib::encoder::h264_harness::{PcmMode, PcmRateModel};
 use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass;

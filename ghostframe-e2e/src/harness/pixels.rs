@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 
 /// Decode a PNG byte stream (from either `BrowserSession::screenshot` impl)
 /// into an `image::RgbaImage` for SSIM comparison.

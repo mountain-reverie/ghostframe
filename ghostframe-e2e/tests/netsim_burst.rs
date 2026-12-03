@@ -8,8 +8,8 @@
 //! rng draw order does not make them fail by luck.
 
 use ghostframe_e2e::netsim::{
-    BurstConfig, BurstDirection, GilbertElliott, NetProfile, NetSim, Verdict, BURST_QUANTUM_US,
-    REFERENCE_DATAGRAM_INTERVAL_US,
+    BURST_QUANTUM_US, BurstConfig, BurstDirection, GilbertElliott, NetProfile, NetSim,
+    REFERENCE_DATAGRAM_INTERVAL_US, Verdict,
 };
 use std::collections::HashMap;
 
@@ -328,7 +328,7 @@ fn infeasible_inputs_are_rejected() {
     assert!(f(0.05, 4.0, 1.0).is_ok());
 }
 
-fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     let m: HashMap<String, String> = pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -350,9 +350,11 @@ fn env_unset_means_none() {
         BurstConfig::from_lookup(BurstDirection::Inbound, &g).unwrap(),
         None
     );
-    assert!(BurstConfig::from_lookup(BurstDirection::Outbound, &g)
-        .unwrap()
-        .is_some());
+    assert!(
+        BurstConfig::from_lookup(BurstDirection::Outbound, &g)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

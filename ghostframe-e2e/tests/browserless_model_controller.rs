@@ -21,17 +21,17 @@
 //! --test-threads=1`
 
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, FrameScript, LinkOverrides,
-    RunOptions, SceneLoad,
+    BrowserlessResult, BrowserlessScene, FrameScript, LinkOverrides, RunOptions, SceneLoad,
+    run_browserless_with_options,
 };
 use ghostframe_e2e::harness::cc_probe as cc;
 use ghostframe_e2e::harness::load_profile::{
-    gradient_tile, Churn, LoadProfile, PRODUCTION_CADENCE_US,
+    Churn, LoadProfile, PRODUCTION_CADENCE_US, gradient_tile,
 };
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, NetProfile};
 use ghostframe_lib::config::ModelSettings;
-use ghostframe_lib::transport::model_controller::{model_window, RTT_WINDOW};
+use ghostframe_lib::transport::model_controller::{RTT_WINDOW, model_window};
 use std::time::Duration;
 
 const S: u64 = 1_000_000;

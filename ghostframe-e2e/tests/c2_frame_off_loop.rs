@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 
 use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
 use ghostframe_e2e::netsim::SocketPairPump;
+use ghostframe_lib::FrameSubmission;
 use ghostframe_lib::transport::io_bridge::{
     AnalyseError, Analysed, Cdf53Encoded, Control, FrameBackend, IoBridge, OwnedPalRle,
     PixelSource, TileOut, TileRequest, TileTimings,
 };
 use ghostframe_lib::transport::quic::QuicServer;
-use ghostframe_lib::FrameSubmission;
 
 const BUSY: Duration = Duration::from_millis(250);
 
@@ -243,7 +243,9 @@ async fn a_frame_in_the_backend_does_not_hold_the_event_loop() {
                 }
             }
         }
-        println!("METRIC off_loop {kind} probes_inside={inside} answered_before_window_end={answered_in_time}");
+        println!(
+            "METRIC off_loop {kind} probes_inside={inside} answered_before_window_end={answered_in_time}"
+        );
         assert!(
             windows.iter().filter(|w| w.0 == kind).count() >= 3,
             "premise: the backend ran {kind} at least 3 times ({windows:?})"

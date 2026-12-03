@@ -51,8 +51,8 @@ use std::time::{Duration, Instant};
 
 use ghostframe_client_native::{Client, Config, DebugFrameBytes};
 use ghostframe_e2e::harness::{
-    read_server_logs_stripped, report_acked_ref_outcome, setup_e2e_server,
-    wait_for_acked_ref_outcome, E2eServerSpec,
+    E2eServerSpec, read_server_logs_stripped, report_acked_ref_outcome, setup_e2e_server,
+    wait_for_acked_ref_outcome,
 };
 
 #[path = "common/client_wait.rs"]

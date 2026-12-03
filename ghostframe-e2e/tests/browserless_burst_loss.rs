@@ -22,8 +22,8 @@ use std::time::Duration;
 use ghostframe_client_net::ClientNetEvent;
 use ghostframe_e2e::harness::browserless::FrameScript;
 use ghostframe_e2e::harness::browserless::{
-    run_browserless_with_options, BrowserlessResult, BrowserlessScene, LinkOverrides, RunOptions,
-    SceneLoad,
+    BrowserlessResult, BrowserlessScene, LinkOverrides, RunOptions, SceneLoad,
+    run_browserless_with_options,
 };
 
 /// Run a scene with the given link overrides and default options.
@@ -34,7 +34,7 @@ async fn run_browserless_with_links(
     run_browserless_with_options(scene, links, RunOptions::default()).await
 }
 use ghostframe_e2e::harness::load_profile::{
-    gradient_tile, Churn, LoadProfile, PRODUCTION_CADENCE_US,
+    Churn, LoadProfile, PRODUCTION_CADENCE_US, gradient_tile,
 };
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
 use ghostframe_e2e::netsim::{DropPlan, DropRule, GilbertElliott, NetProfile};
@@ -1088,7 +1088,10 @@ async fn p4_spurious_share_of_loss_path_resends_under_iid_loss() {
         let share = lossy.loss_path_resends_original_first as f64 / lossy.loss_path_resends as f64;
         println!(
             "P4 {n}: loss_path_resends={} loss_path_resends_original_first={} (loss_path_resends_spurious={} loss_path_resends_useful={}) share={share:.4}",
-            lossy.loss_path_resends, lossy.loss_path_resends_original_first, lossy.loss_path_resends_spurious, lossy.loss_path_resends_useful
+            lossy.loss_path_resends,
+            lossy.loss_path_resends_original_first,
+            lossy.loss_path_resends_spurious,
+            lossy.loss_path_resends_useful
         );
         fired += lossy.loss_path_resends;
         original_first += lossy.loss_path_resends_original_first;
@@ -1164,7 +1167,15 @@ async fn a_lossy_screen_converges_under_the_evidence_gated_tail_sweep() {
         let c = &r.client_cdf53;
         println!(
             "RC5 seed={seed:#x}: dropped={} nack_hit={} nack_miss={} loss_path_resends={} loss_path_resends_useful={} tiles={} complete={} partial={} gave_up={}",
-            r.s2c_datagrams_dropped, r.nack_hit, r.nack_miss, r.loss_path_resends, r.loss_path_resends_useful, c.tiles, c.complete, c.partial, c.gave_up
+            r.s2c_datagrams_dropped,
+            r.nack_hit,
+            r.nack_miss,
+            r.loss_path_resends,
+            r.loss_path_resends_useful,
+            c.tiles,
+            c.complete,
+            c.partial,
+            c.gave_up
         );
         assert!(
             r.s2c_datagrams_dropped > 0,
@@ -1237,7 +1248,14 @@ async fn a_lost_final_pass_is_repaired_by_the_loss_path_since_the_sweep_has_no_e
     let c = &r.client_cdf53;
     println!(
         "RC5TAIL drops_fired={:?} loss_path_resends={} nack_hit={} nack_miss={} tiles={} complete={} partial={} gave_up={}",
-        r.drops_fired, r.loss_path_resends, r.nack_hit, r.nack_miss, c.tiles, c.complete, c.partial, c.gave_up
+        r.drops_fired,
+        r.loss_path_resends,
+        r.nack_hit,
+        r.nack_miss,
+        c.tiles,
+        c.complete,
+        c.partial,
+        c.gave_up
     );
     assert!(
         r.drops_fired.iter().any(|&n| n > 0),
