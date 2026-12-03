@@ -571,6 +571,9 @@ pub struct IoBridge {
     /// Feedback messages of an unknown type (lifetime count; rate-limited warn).
     unknown_feedback_types: u64,
     /// When each of the three counters above last warned (see `warn_due`).
+    /// These four `*_warned_at` stamps are on the real clock (`log_limit`'s
+    /// limiter is wall-clock by design); every other `Instant` of the bridge is
+    /// `now_std()`. Nothing compares the two.
     decode_error_warned_at: Option<std::time::Instant>,
     input_subkind_warned_at: Option<std::time::Instant>,
     feedback_type_warned_at: Option<std::time::Instant>,

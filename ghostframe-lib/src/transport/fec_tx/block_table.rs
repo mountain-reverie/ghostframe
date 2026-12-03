@@ -2667,11 +2667,15 @@ mod clock_tests {
     #[test]
     fn the_table_clock_starts_at_the_callers_now() {
         let base = Instant::now();
-        let behind = base - Duration::from_secs(3600);
-        let t = BlockTable::new(behind);
-        assert_eq!(t.now, behind, "seeded from the argument");
-        let mut t = BlockTable::new(behind);
-        t.tick(behind + Duration::from_secs(1));
-        assert_eq!(t.now, behind + Duration::from_secs(1));
+        let ahead = base + Duration::from_secs(3600);
+        let t = BlockTable::new(ahead);
+        assert_eq!(t.now, ahead, "seeded from the argument");
+        // The clock only moves forward: a later reading moves it, an earlier
+        // one does not.
+        let mut t = BlockTable::new(base);
+        t.tick(base + Duration::from_secs(1));
+        assert_eq!(t.now, base + Duration::from_secs(1));
+        t.tick(base);
+        assert_eq!(t.now, base + Duration::from_secs(1), "never backwards");
     }
 }

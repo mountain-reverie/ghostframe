@@ -329,7 +329,7 @@ fn elapsed_us(t0: std::time::Instant) -> u64 {
 
 #[allow(
     clippy::disallowed_methods,
-    reason = "times lock waits and worker calls on the worker thread: real CPU/wall cost, not protocol time, and the worker has no tokio clock"
+    reason = "times each worker call (`t0`): real CPU cost on the worker thread, not protocol time; the worker has no tokio clock"
 )]
 fn run_worker(
     mut backend: Box<dyn FrameBackend>,
