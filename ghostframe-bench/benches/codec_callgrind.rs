@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Deterministic instruction-count tracking for protocol primitives.
 //!
-//! iai-callgrind runs each function under valgrind --tool=callgrind and
+//! gungraun runs each function under valgrind --tool=callgrind and
 //! reports instruction counts that don't vary between runs — perfect for
 //! catching regressions in CI without flakiness.
 //!
@@ -12,9 +12,9 @@
 //! body. This is intentional — the goal is to detect regressions in the
 //! full call cost including allocator pressure. If a future change wants
 //! to isolate the serialization kernel from allocation cost, switch to
-//! `#[bench::name(setup_fn())]` per the iai-callgrind setup-fn pattern.
+//! `#[bench::name(setup_fn())]` per the gungraun setup-fn pattern.
 
-use iai_callgrind::{library_benchmark, library_benchmark_group, main};
+use gungraun::{library_benchmark, library_benchmark_group, main};
 
 use ghostframe_lib::transport::protocol::{
     fragment_frame, fragment_tile, max_fragment_payload, Codec, DatagramHeader, FrameHeader,

@@ -1,24 +1,22 @@
 # ghostframe-bench benches
 
-Three Criterion / iai-callgrind suites covering the M3 §12 codec-comparison
+Three Criterion / gungraun suites covering the M3 §12 codec-comparison
 requirements and the §9.4 latency/throughput tracking obligations.
 
 | Bench | Tool | Requires |
 |---|---|---|
 | `codec_latency` | Criterion | `--features gpu-bench` for H.264; otherwise no-op |
 | `pipeline_throughput` | Criterion | nothing (CPU only) |
-| `codec_callgrind` | iai-callgrind | `valgrind` installed, and `iai-callgrind-runner` at the library's exact version (below) |
+| `codec_callgrind` | gungraun | `valgrind` installed, and `gungraun-runner` at the library's exact version (below) |
 
-`iai-callgrind` runs a `iai-callgrind-runner` binary, and the two must be the
-same version: `ghostframe-bench/Cargo.toml` says which (`cargo tree -p
-ghostframe-bench -e dev | grep iai`), and `Cargo.lock` has the patch release.
+`gungraun` (the renamed `iai-callgrind`) runs a `gungraun-runner` binary, and the
+two must be the same version: `ghostframe-bench/Cargo.toml` says which (`cargo
+tree -p ghostframe-bench -e dev | grep gungraun`), and `Cargo.lock` has the
+patch release.
 
 ```
-cargo install iai-callgrind-runner --version <that version> --locked
+cargo install gungraun-runner --version <that version> --locked
 ```
-
-Upstream renamed the project to `gungraun`; moving `codec_callgrind` to it is a
-separate change.
 
 ## Running
 
