@@ -18,8 +18,7 @@
 //! - the record types the estimator is fed with or that summarise ACK latency
 //!   (`BweSample`, `TierLatencyStats`, `PassTier`) and the constants that size
 //!   them;
-//! - the harness-only estimator accessors `bwe_snapshot` and
-//!   `bwe_publish_handle`.
+//! - the harness-only estimator accessor `bwe_snapshot`.
 //!
 //! Not here, deliberately: the `BweWrapper` itself (`crate::transport::bwe`);
 //! the event loop that drains `bwe_samples_buffer` into the estimator and
@@ -443,19 +442,6 @@ impl IoBridge {
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn bwe_snapshot(&self) -> crate::transport::bwe::BweSnapshot {
         self.bwe.snapshot()
-    }
-
-    /// Clone of the `Arc` behind `bwe_publish`, for a caller that is about
-    /// to move `self` into a `spawn_local`d task (as the browserless
-    /// harness does with `IoBridge::run`) and needs a way to read the BWE
-    /// estimate back out afterwards. See `bwe_publish`'s doc comment on the
-    /// ownership problem this solves: `bwe_snapshot()` above takes `&self`,
-    /// which is unreachable once the bridge is owned by a spawned task.
-    /// Call this *before* the move; read the clone's contents *after*
-    /// aborting the task.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn bwe_publish_handle(&self) -> Arc<std::sync::Mutex<crate::transport::bwe::BweSnapshot>> {
-        self.bwe_publish.clone()
     }
 
     /// Update the suspension debounce from `fb`, recompute
