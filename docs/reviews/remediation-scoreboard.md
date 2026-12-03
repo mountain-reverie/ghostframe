@@ -313,7 +313,7 @@ plan, section 3.
 | LD-2 | High | B/C/D | `ld/quic-errors`, `ld/gpu-error`, `ld/bridge-error` | 2a pr #379, 2b pr #355, 2c pr #426 |
 | LD-3 | High | D | `ld/harness-snapshot`, `ld/harness-hooks`, `ld/harness-cfg-arms` | open |
 | LD-4 | Med | B | `ld/dead-code` | pr #352, #368 (io_bridge remainder) |
-| LD-5 | Med | D | `ld/tile-coord` (D11, R6) | open |
+| LD-5 | Med | D | `ld/tile-coord` (D11, R6) | pr #429 |
 | LD-6 | Med | C/D | `ld/gpu-setup-split`, `ld/gpu-setup-guard`, `ld/gpu-frame-split`, `ld/emit-log-*`, `ld/iob-split-emit` | 6 `new_inner` split: pr #383, leak guard: pr #387, frame split: pr #390 |
 | LD-7 | Med | D | `ld/pub-surface`, `ld/c-api` (D2 decided: move C API to `ghostframe-server-capi`) | open |
 | LD-8 | Low/Med | B | `ld/config-threading` | pr #366; VAAPI device threaded: pr #409 |
