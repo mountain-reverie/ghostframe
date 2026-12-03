@@ -110,6 +110,10 @@ pub struct ClientWarns {
     peer_settings: WarnLimiter,
 }
 
+/// The longest reason a CLOSE_WEBTRANSPORT_SESSION capsule may carry
+/// (draft-ietf-webtrans-http3: 1024 bytes).
+const MAX_CLOSE_REASON_BYTES: usize = 1024;
+
 /// Sans-IO WebTransport handshake state for one QUIC connection.
 pub struct WebTransportServer {
     /// Rate limits for the warns a peer can trigger at will.
@@ -617,6 +621,62 @@ impl WebTransportServer {
         self.session_stream
             .and_then(|s| VarInt::from_u64(u64::from(s) / 4).ok())
             .map_or(0, |v| v.size())
+    }
+
+    /// Tell the peer the session is over, in the way a browser reports it: a
+    /// CLOSE_WEBTRANSPORT_SESSION capsule (type 0x2843, a 32-bit code and a
+    /// UTF-8 reason of at most 1024 bytes) in an HTTP/3 DATA frame on the
+    /// CONNECT stream, then the end of that stream.
+    ///
+    /// Without it a QUIC close alone reaches a browser as a lost connection:
+    /// Chromium rejects the `closed` promise with "Connection lost." and the
+    /// application code (our 0x6701 to 0x6705) never arrives.
+    ///
+    /// Sans-IO: this only queues the bytes. A QUIC `close` made in the same
+    /// turn discards them unsent (quinn-proto drops queued stream data once
+    /// the connection is closing), so the caller closes the connection after
+    /// a transmit, ideally on `StreamEvent::Finished` for the CONNECT stream
+    /// or after a short timeout. It is best effort: a lost packet still
+    /// leaves the browser with "Connection lost.". After a call the caller
+    /// sends nothing more on the session.
+    ///
+    /// Returns `false` when there is no session, or quinn took only part of
+    /// the frame (the connection-wide flow-control window is shared with
+    /// every other stream, so a backlog elsewhere can cause it). A partial
+    /// frame would corrupt the stream, so the stream is reset instead and the
+    /// caller closes the connection as before.
+    pub fn close_session(&mut self, conn: &mut Connection, code: u32, reason: &str) -> bool {
+        let Some(sid) = self.session_stream else {
+            return false;
+        };
+        let mut end = reason.len().min(MAX_CLOSE_REASON_BYTES);
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut capsule = BytesMut::new();
+        web_transport_proto::Capsule::CloseWebTransportSession {
+            code,
+            reason: reason[..end].to_owned(),
+        }
+        .encode(&mut capsule);
+        let mut frame = BytesMut::new();
+        web_transport_proto::Frame::DATA.encode(&mut frame);
+        VarInt::try_from(capsule.len())
+            .expect("a capsule of at most 1 KiB fits a varint")
+            .encode(&mut frame);
+        frame.extend_from_slice(&capsule);
+        match conn.send_stream(sid).write(&frame) {
+            Ok(n) if n == frame.len() => conn.send_stream(sid).finish().is_ok(),
+            Ok(_) => {
+                // Part of a DATA frame is queued: a reset keeps it from being
+                // delivered as the start of one.
+                let _ = conn
+                    .send_stream(sid)
+                    .reset(quinn_proto::VarInt::from_u32(0));
+                false
+            }
+            Err(_) => false,
+        }
     }
 
     /// Drain all queued feedback data received on non-session bidi streams.
@@ -1824,5 +1884,138 @@ mod tests {
         let policy = Arc::new(OriginPolicy::new("box.example", &[]).0);
         let wt = WebTransportServer::with_origin_policy(policy);
         assert_eq!(wt.connect_response(&req).status.as_u16(), 403);
+    }
+
+    // ── The session close a browser can read ────────────────────────────────
+
+    /// What the client sees on the CONNECT stream after the server's
+    /// `close_session`: every byte it read, and whether the stream ended.
+    fn read_connect_stream(
+        pair: &mut crate::transport::quic_pair::Pair,
+        sid: StreamId,
+    ) -> (Vec<u8>, bool) {
+        let mut rs = pair.client.recv_stream(sid);
+        let mut chunks = rs.read(true).expect("a readable stream");
+        let (mut bytes, mut fin) = (Vec::new(), false);
+        loop {
+            match chunks.next(usize::MAX) {
+                Ok(Some(c)) => bytes.extend_from_slice(&c.bytes),
+                Ok(None) => {
+                    fin = true;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = chunks.finalize();
+        (bytes, fin)
+    }
+
+    /// The capsule inside the one HTTP/3 DATA frame of `bytes`.
+    fn capsule_of(bytes: &[u8]) -> web_transport_proto::Capsule {
+        let mut buf = bytes;
+        let (frame, mut payload) =
+            web_transport_proto::Frame::read(&mut buf).expect("one complete frame");
+        assert_eq!(frame, web_transport_proto::Frame::DATA);
+        let capsule = web_transport_proto::Capsule::decode(&mut payload).expect("a capsule");
+        assert!(buf.is_empty(), "nothing after the frame");
+        capsule
+    }
+
+    /// A browser reports a QUIC close alone as a lost connection (Chromium
+    /// rejects `closed` with "Connection lost."), so the server's own codes
+    /// (0x6701 to 0x6705) only reach the page in this capsule.
+    #[test]
+    fn close_session_sends_the_code_in_a_capsule_and_ends_the_connect_stream() {
+        use crate::transport::quic_pair::Pair;
+        let mut pair = Pair::new(100_000);
+        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
+        pair.client.send_stream(sid).write(&[0u8]).expect("room");
+        pair.step_all(std::time::Duration::from_millis(5));
+        let mut wt = WebTransportServer::new();
+
+        assert!(
+            !wt.close_session(pair.server_conn(), 0x6705, "x"),
+            "no session, nothing to close"
+        );
+
+        wt.session_stream = Some(sid);
+        assert!(wt.close_session(pair.server_conn(), 0x6705, "session start rate limit"));
+        pair.step_all(std::time::Duration::from_millis(5));
+
+        let (bytes, fin) = read_connect_stream(&mut pair, sid);
+        assert!(fin, "the CONNECT stream ends after the capsule");
+        assert_eq!(
+            capsule_of(&bytes),
+            web_transport_proto::Capsule::CloseWebTransportSession {
+                code: 0x6705,
+                reason: "session start rate limit".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn close_session_cuts_a_long_reason_at_a_character_boundary() {
+        use crate::transport::quic_pair::Pair;
+        let mut pair = Pair::new(100_000);
+        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
+        pair.client.send_stream(sid).write(&[0u8]).expect("room");
+        pair.step_all(std::time::Duration::from_millis(5));
+        let mut wt = WebTransportServer::new();
+        wt.session_stream = Some(sid);
+        // 1023 ASCII bytes then a 2-byte character: the limit (1024) falls in
+        // the middle of it.
+        let reason = format!("{}\u{e9}", "a".repeat(1023));
+        assert!(wt.close_session(pair.server_conn(), 0x6704, &reason));
+        pair.step_all(std::time::Duration::from_millis(5));
+        let (bytes, _) = read_connect_stream(&mut pair, sid);
+        match capsule_of(&bytes) {
+            web_transport_proto::Capsule::CloseWebTransportSession { code, reason } => {
+                assert_eq!(code, 0x6704);
+                assert_eq!(reason, "a".repeat(1023));
+            }
+            other => panic!("not a close capsule: {other:?}"),
+        }
+    }
+
+    /// The limit is 1024 bytes, not 1023: an all-ASCII reason one past it
+    /// comes back at exactly 1024.
+    #[test]
+    fn close_session_keeps_exactly_1024_bytes_of_the_reason() {
+        use crate::transport::quic_pair::Pair;
+        let mut pair = Pair::new(100_000);
+        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
+        pair.client.send_stream(sid).write(&[0u8]).expect("room");
+        pair.step_all(std::time::Duration::from_millis(5));
+        let mut wt = WebTransportServer::new();
+        wt.session_stream = Some(sid);
+        assert!(wt.close_session(pair.server_conn(), 1, &"b".repeat(1025)));
+        pair.step_all(std::time::Duration::from_millis(5));
+        let (bytes, _) = read_connect_stream(&mut pair, sid);
+        match capsule_of(&bytes) {
+            web_transport_proto::Capsule::CloseWebTransportSession { reason, .. } => {
+                assert_eq!(reason.len(), 1024)
+            }
+            other => panic!("not a close capsule: {other:?}"),
+        }
+    }
+
+    /// A client that stopped reading the CONNECT stream: nothing is queued,
+    /// and the caller is told to close the connection the old way.
+    #[test]
+    fn close_session_reports_a_stream_the_peer_stopped() {
+        use crate::transport::quic_pair::Pair;
+        let mut pair = Pair::new(100_000);
+        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
+        pair.client.send_stream(sid).write(&[0u8]).expect("room");
+        pair.step_all(std::time::Duration::from_millis(5));
+        let _ = pair
+            .client
+            .recv_stream(sid)
+            .stop(quinn_proto::VarInt::from_u32(0));
+        pair.step_all(std::time::Duration::from_millis(5));
+        let mut wt = WebTransportServer::new();
+        wt.session_stream = Some(sid);
+        assert!(!wt.close_session(pair.server_conn(), 0x6704, "access revoked"));
     }
 }
