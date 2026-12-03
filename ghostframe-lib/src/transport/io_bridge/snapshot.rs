@@ -162,14 +162,60 @@ mod tests {
         b.probes_abandoned = 6;
         b.reliable_emitter.stats.nack_hit = 13;
         b.frame_acks_received = 17;
+        b.frame_acks_malformed = 23;
+        b.frame_acks_dropped = 29;
+        b.acks_blacked_out = 31;
+        b.h264.stalled = true;
         b.transport_probe.cwnd = 19;
+        b.instr.losses_declared = 37;
+        // Four distinct pairs: a swap of the two tiers, or of the two
+        // intervals, shows.
+        b.critical_latency_stats.count = 1;
+        b.refinement_latency_stats.count = 2;
+        b.queued_critical_latency_stats.count = 3;
+        b.queued_refinement_latency_stats.count = 4;
         b.publish_snapshot();
         let s = rx.borrow().clone();
         assert_eq!(s.send_errs, 11);
         assert_eq!(s.probes, (5, 6));
         assert_eq!(s.emitter.nack_hit, 13);
         assert_eq!(s.h264.frame_acks_received, 17);
-        assert_eq!(s.transport.cwnd, 19);
+        assert_eq!(s.h264.frame_acks_malformed, 23);
+        assert_eq!(s.h264.frame_acks_dropped, 29);
+        assert_eq!(s.h264.acks_blacked_out, 31);
+        assert!(s.h264.stalled);
+        assert_eq!(s.transport.cwnd, 19, "carried through `..transport_probe`");
+        assert_eq!(
+            s.transport.instr.ledger_losses_declared, 37,
+            "`instr` is recomputed by `instrument_summary`, not carried"
+        );
+        assert_eq!(
+            (s.latency.0.count, s.latency.1.count),
+            (1, 2),
+            "(critical, refinement)"
+        );
+        assert_eq!(
+            (s.queued_latency.0.count, s.queued_latency.1.count),
+            (3, 4),
+            "(critical, refinement), queued_at -> ACK"
+        );
         assert_eq!(s.bwe.bitrate_bps, b.bwe.snapshot().bitrate_bps);
+    }
+
+    /// The snapshot goes out on every turn, through the production
+    /// `post_turn`, with the BWE sample buffer empty (the bug the harness
+    /// comment warns about: publishing only when the estimator had a sample
+    /// leaves the final read stale).
+    #[tokio::test]
+    async fn post_turn_publishes_every_turn_even_with_no_bwe_samples() {
+        let mut b = bridge();
+        let rx = b.snapshot_rx();
+        assert!(b.bwe_samples_buffer.is_empty(), "premise: nothing to drain");
+        b.datagram_send_errs = 41;
+        b.post_turn().await.expect("post_turn");
+        assert_eq!(rx.borrow().send_errs, 41);
+        b.datagram_send_errs = 43;
+        b.post_turn().await.expect("post_turn");
+        assert_eq!(rx.borrow().send_errs, 43, "the second turn replaced it");
     }
 }
