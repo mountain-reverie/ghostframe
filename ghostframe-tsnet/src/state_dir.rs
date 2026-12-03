@@ -125,7 +125,7 @@ impl StateLock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn tmp(label: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("gf-statedir-{label}-{}", std::process::id()));

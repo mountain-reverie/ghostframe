@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use ghostframe_cli::geometry::{map_pointer, Placement};
+use ghostframe_cli::geometry::{Placement, map_pointer};
 
 #[test]
 fn a_smaller_image_is_centred() {

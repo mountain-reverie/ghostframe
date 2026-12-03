@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use clap::Parser;
 use ghostframe_cli::chord::Prefix;
-use ghostframe_cli::cli::{parse_prefix, Cli, Command};
+use ghostframe_cli::cli::{Cli, Command, parse_prefix};
 
 #[test]
 fn connect_defaults_to_443_and_the_safe_prefix() {
@@ -70,14 +70,16 @@ fn login_rejects_an_authkey_on_argv() {
 
 #[test]
 fn stdin_and_file_are_mutually_exclusive() {
-    assert!(Cli::try_parse_from([
-        "ghostframe",
-        "login",
-        "--authkey-stdin",
-        "--authkey-file",
-        "/k"
-    ])
-    .is_err());
+    assert!(
+        Cli::try_parse_from([
+            "ghostframe",
+            "login",
+            "--authkey-stdin",
+            "--authkey-file",
+            "/k"
+        ])
+        .is_err()
+    );
 }
 
 #[test]

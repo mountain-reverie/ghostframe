@@ -22,7 +22,7 @@
 //! [`encode_frame`] are shared between the sync and async paths so there's
 //! exactly one implementation of the wire format.
 
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::io::{FromRawFd, IntoRawFd, RawFd};
@@ -32,7 +32,7 @@ mod identity;
 pub mod state_dir;
 pub use identity::{PeerAuthorizerFn, PeerIdentity, WhoIsClient, WhoIsError};
 
-extern "C" {
+unsafe extern "C" {
     fn gbridge_new(
         hostname: *const c_char,
         authkey: *const c_char,
@@ -85,7 +85,9 @@ pub(crate) const WEB_STATUS_LISTEN_FAILED: c_int = -22;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebServerError {
-    #[error("tailnet has no HTTPS-eligible domains; enable HTTPS at https://login.tailscale.com/admin/dns")]
+    #[error(
+        "tailnet has no HTTPS-eligible domains; enable HTTPS at https://login.tailscale.com/admin/dns"
+    )]
     HttpsCertsDisabled,
     #[error("ghostbridge web listener bind failed")]
     ListenFailed,

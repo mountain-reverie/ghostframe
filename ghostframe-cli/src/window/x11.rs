@@ -81,12 +81,12 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
 use x11rb::atom_manager;
 use x11rb::connection::Connection as X11Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::dri3::ConnectionExt as Dri3ConnectionExt;
 use x11rb::protocol::present;
 use x11rb::protocol::present::ConnectionExt as PresentConnectionExt;
 use x11rb::protocol::xfixes::{self, ConnectionExt as XfixesConnectionExt};
 use x11rb::protocol::xproto::{self, ConnectionExt as XprotoConnectionExt};
-use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 use x11rb::xcb_ffi::XCBConnection;
 
@@ -643,10 +643,10 @@ impl X11Backend {
             let event = conn
                 .wait_for_event()
                 .map_err(|e| WindowError::X11(format!("waiting for the initial configure: {e}")))?;
-            if let Event::ConfigureNotify(ev) = event {
-                if ev.window == window {
-                    break (u32::from(ev.width), u32::from(ev.height));
-                }
+            if let Event::ConfigureNotify(ev) = event
+                && ev.window == window
+            {
+                break (u32::from(ev.width), u32::from(ev.height));
             }
         };
 
@@ -775,13 +775,12 @@ impl X11Backend {
     /// re-importing, if the buffer's shape changed under a resize) only
     /// when necessary. Mirrors `wayland.rs`'s `AppData::buffer_for`.
     fn pixmap_for(&mut self, frame: &PublishedFrame) -> Result<xproto::Pixmap, WindowError> {
-        if let Some(cached) = self.pixmaps.get(&frame.buffer_id) {
-            if cached.width == frame.width
-                && cached.height == frame.height
-                && cached.modifier == frame.modifier
-            {
-                return Ok(cached.pixmap);
-            }
+        if let Some(cached) = self.pixmaps.get(&frame.buffer_id)
+            && cached.width == frame.width
+            && cached.height == frame.height
+            && cached.modifier == frame.modifier
+        {
+            return Ok(cached.pixmap);
         }
 
         check_dri3_format(frame.drm_format)?;
@@ -1338,10 +1337,11 @@ mod tests {
     #[test]
     fn an_executed_present_settles_itself() {
         let mut c = chain_with_2_in_flight();
-        assert!(c
-            .damage(Some(&since(2, 64)))
-            .unwrap()
-            .contains(&px(0, 0, 32, 32)));
+        assert!(
+            c.damage(Some(&since(2, 64)))
+                .unwrap()
+                .contains(&px(0, 0, 32, 32))
+        );
         c.on_complete(2, false);
         assert_eq!(c.damage(Some(&since(2, 64))), Some(vec![px(64, 0, 32, 32)]));
     }

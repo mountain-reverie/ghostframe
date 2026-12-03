@@ -5,8 +5,8 @@
 //! These are lookups only. The access rule itself is the embedder's (for the
 //! server, `ghostframe-lib`'s `peer_auth`); nothing here decides anything.
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{GhostbridgeError, GhostbridgeHandle};
 
@@ -22,7 +22,7 @@ type RawPeerAuthorizer = unsafe extern "C" fn(
     tags_csv: *const c_char,
 ) -> i32;
 
-extern "C" {
+unsafe extern "C" {
     fn gbridge_whois(sd: c_int, addr: *const c_char, buf: *mut c_char, buf_len: usize) -> c_int;
     fn gbridge_self_identity(sd: c_int, buf: *mut c_char, buf_len: usize) -> c_int;
     fn gbridge_set_peer_authorizer(sd: c_int, f: RawPeerAuthorizer, ctx: *mut c_void) -> c_int;
