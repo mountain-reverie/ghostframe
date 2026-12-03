@@ -50,7 +50,7 @@ pub use types::*;
 use ghostframe_client_native::{Client, ClientError, ClientEvent, Config};
 use std::collections::HashMap;
 use std::ffi::CStr;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, RwLock, RwLockReadGuard, TryLockError};
 
 /// The revision of this C ABI: struct layouts, enum widths and the
@@ -201,7 +201,7 @@ unsafe fn fill_message(dst: *mut [libc::c_char; 256], msg: &str) {
 /// # Safety
 /// `cfg` must be null or point to a valid, readable `gf_client_config`.
 /// `out` must be null or point to a valid, writable `*mut gf_client`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_create(
     cfg: *const gf_client_config,
     out: *mut *mut gf_client,
@@ -252,7 +252,7 @@ pub unsafe extern "C" fn gf_client_create(
 /// # Safety
 /// `c` must be null or a pointer previously returned by
 /// [`gf_client_create`] and not yet passed to `gf_client_destroy`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_destroy(c: *mut gf_client) {
     guard_void(move || {
         if c.is_null() {
@@ -272,7 +272,7 @@ pub unsafe extern "C" fn gf_client_destroy(c: *mut gf_client) {
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_event_fd(c: *const gf_client) -> i32 {
     catch_unwind(AssertUnwindSafe(move || {
         if c.is_null() {
@@ -295,7 +295,7 @@ pub unsafe extern "C" fn gf_client_event_fd(c: *const gf_client) -> i32 {
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_supports_h264(c: *const gf_client) -> bool {
     catch_unwind(AssertUnwindSafe(move || {
         if c.is_null() {
@@ -317,7 +317,7 @@ pub unsafe extern "C" fn gf_client_supports_h264(c: *const gf_client) -> bool {
 /// # Safety
 /// `c` and `out` must each be null or point to valid memory as documented
 /// on their types.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_next_event(
     c: *const gf_client,
     out: *mut gf_event,
@@ -406,7 +406,7 @@ pub unsafe extern "C" fn gf_client_next_event(
 /// # Safety
 /// `c` and `host` must each be null or point to valid memory as documented
 /// on their types; `host` must be NUL-terminated.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_connect(
     c: *mut gf_client,
     host: *const libc::c_char,
@@ -441,7 +441,7 @@ pub unsafe extern "C" fn gf_client_connect(
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_disconnect(c: *mut gf_client) -> gf_result {
     guard(gf_result::GF_ERR_INVALID, move || {
         if c.is_null() {
@@ -476,7 +476,7 @@ pub unsafe extern "C" fn gf_client_disconnect(c: *mut gf_client) -> gf_result {
 /// # Safety
 /// `c` and `out` must each be null or point to valid memory as documented
 /// on their types.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_acquire_frame(
     c: *const gf_client,
     out: *mut gf_frame,
@@ -583,7 +583,7 @@ pub unsafe extern "C" fn gf_client_acquire_frame(
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_release_frame(c: *const gf_client, frame_id: u32) {
     guard_void(move || {
         if c.is_null() {
@@ -642,7 +642,7 @@ fn with_connected_client(c: *const gf_client, f: impl FnOnce(&Client)) -> gf_res
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_request_display_mode(
     c: *const gf_client,
     width: u16,
@@ -655,7 +655,7 @@ pub unsafe extern "C" fn gf_client_request_display_mode(
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_push_pointer_motion(
     c: *const gf_client,
     x: i16,
@@ -669,7 +669,7 @@ pub unsafe extern "C" fn gf_client_push_pointer_motion(
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_push_pointer_button(
     c: *const gf_client,
     x: i16,
@@ -684,7 +684,7 @@ pub unsafe extern "C" fn gf_client_push_pointer_button(
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_push_wheel(c: *const gf_client, dx: i16, dy: i16) -> gf_result {
     with_connected_client(c, |cl| cl.push_wheel(dx, dy))
 }
@@ -694,7 +694,7 @@ pub unsafe extern "C" fn gf_client_push_wheel(c: *const gf_client, dx: i16, dy: 
 ///
 /// # Safety
 /// `c` must be null or a valid, live `gf_client` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_client_push_key(
     c: *const gf_client,
     keysym: u32,
@@ -708,7 +708,7 @@ pub unsafe extern "C" fn gf_client_push_key(
 /// # Safety
 /// `major`, `minor` and `patch` must each be null or a valid, writable
 /// `u32` pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_version(major: *mut u32, minor: *mut u32, patch: *mut u32) {
     guard_void(move || {
         let parts: Vec<u32> = env!("CARGO_PKG_VERSION")
@@ -741,7 +741,7 @@ pub unsafe extern "C" fn gf_version(major: *mut u32, minor: *mut u32, patch: *mu
 /// The revision of the C ABI of the library actually loaded: compare with
 /// `GF_ABI_VERSION` from the header the host was built against. A different
 /// number means the layouts or rules this header describes do not hold.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn gf_abi_version() -> u32 {
     GF_ABI_VERSION
 }
@@ -754,7 +754,7 @@ pub extern "C" fn gf_abi_version() -> u32 {
 /// # Safety
 /// Callable with any value; `unsafe` only for consistency with the rest of
 /// the `extern "C"` surface.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_result_str(r: u32) -> *const libc::c_char {
     let s: &[u8] = match r {
         x if x == gf_result::GF_OK as u32 => b"GF_OK\0",

@@ -24,7 +24,7 @@
 //! a single `u32` through it before any reference to the struct is formed.
 
 use crate::types::gf_result;
-use std::mem::{size_of, MaybeUninit};
+use std::mem::{MaybeUninit, size_of};
 
 /// The most a caller may claim for a struct. Revision 1's are all under 300
 /// bytes; a claim past this is an uninitialised `struct_size` or a hostile one,
