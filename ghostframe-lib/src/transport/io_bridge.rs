@@ -1605,7 +1605,7 @@ impl IoBridge {
             outbound_bandwidth_cap: lib_config
                 .transport
                 .outbound_bandwidth_cap_bps
-                .map(crate::transport::bandwidth_cap::BandwidthCap::new),
+                .map(|bps| crate::transport::bandwidth_cap::BandwidthCap::new(bps, now_std())),
             #[cfg(any(test, feature = "test-loss-injection"))]
             test_force_bytes_per_us: lib_config.transport.test_force_bytes_per_us,
             #[cfg(any(test, feature = "test-loss-injection"))]
@@ -1713,7 +1713,7 @@ impl IoBridge {
             },
             emitted_meta: HashMap::new(),
             pending_bundles: Default::default(),
-            block_table: Default::default(),
+            block_table: crate::transport::fec_tx::block_table::BlockTable::new(now_std()),
             fec_adapt: Some(crate::transport::fec_tx::adapt::FecAdapt::new()),
             pending_repairs: Default::default(),
             block_tx: Default::default(),
@@ -3220,6 +3220,9 @@ mod config_threading_tests;
 #[path = "io_bridge/vaapi_device_tests.rs"]
 mod vaapi_device_tests;
 
+#[cfg(test)]
+#[path = "io_bridge/bridge_clock_tests.rs"]
+mod bridge_clock_tests;
 #[cfg(test)]
 #[path = "io_bridge/bridge_error_tests.rs"]
 mod bridge_error_tests;

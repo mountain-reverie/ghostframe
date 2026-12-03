@@ -133,7 +133,7 @@ impl IoBridge {
 
     /// Read the numbers one sample is built from. One place, so the table and
     /// the bridge cannot disagree about a source.
-    fn stats_inputs(&self, handle: ConnectionHandle) -> StatsInputs {
+    pub(super) fn stats_inputs(&self, handle: ConnectionHandle) -> StatsInputs {
         let rtt = if self.reliable_emitter.rtt.has_sample() {
             Some(self.reliable_emitter.rtt.srtt())
         } else {
@@ -149,12 +149,9 @@ impl IoBridge {
         };
         StatsInputs {
             rtt_ms: rtt.map_or(0.0, |d| d.as_secs_f64() * 1e3),
-            // Real clock on purpose: `session_started_at` is a real-clock
-            // stamp (see `on_connection_gone`'s `session_secs`).
+            // The bridge clock, like `session_started_at` it is measured from.
             uptime_s: self.session_started_at.map_or(0.0, |t| {
-                std::time::Instant::now()
-                    .saturating_duration_since(t)
-                    .as_secs_f64()
+                now_std().saturating_duration_since(t).as_secs_f64()
             }),
             bwe_bps: self.bwe.snapshot().bitrate_bps as f64,
             rate_target_bps: f64::from(self.h264.stats.rate_target_bps),

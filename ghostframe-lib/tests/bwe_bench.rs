@@ -8,6 +8,11 @@
 //! Deterministic. Unlike the browserless scenes this is a pure function of
 //! its inputs, so any failure here reproduces exactly from the source.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the bench builds its own simulated time base with Instant::now(); it holds no bridge state (ghostframe-lib/clippy.toml targets the bridge's clock)"
+)]
+
 use ghostframe_lib::transport::bwe::{AckArrival, BweWrapper, ProbeRequest};
 use ghostframe_lib::transport::reliable_emitter::cache::ProbeTag;
 use std::time::{Duration, Instant};

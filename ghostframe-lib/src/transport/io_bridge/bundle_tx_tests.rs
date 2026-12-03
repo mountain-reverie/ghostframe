@@ -335,7 +335,10 @@ async fn a_lost_bundle_requests_a_retransmit_of_every_tile_in_it() {
 async fn the_bandwidth_cap_runs_on_bundles_and_the_drop_plan_on_records() {
     let mut b = framed_bridge();
     // A cap that admits nothing: every bundle is consumed, not sent.
-    b.outbound_bandwidth_cap = Some(crate::transport::bandwidth_cap::BandwidthCap::new(1));
+    b.outbound_bandwidth_cap = Some(crate::transport::bandwidth_cap::BandwidthCap::new(
+        1,
+        now_std(),
+    ));
     submit_tiles(&mut b, 6);
     send_all(&mut b);
     assert_eq!(b.sent_frames_for_test.len(), 2, "2 bundles offered");

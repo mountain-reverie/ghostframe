@@ -413,7 +413,7 @@ impl IoBridge {
         // must not leak into the new session.
         if incumbent != Some(from) {
             self.reset_session_instruments(from);
-            let now = std::time::Instant::now();
+            let now = now_std();
             tracing::info!(
                 target: LOG_TARGET,
                 ?from,
@@ -495,7 +495,7 @@ impl IoBridge {
         // clear_cache() below used to discard all of it silently.
         let discarded = self.reliable_emitter.pending_cache_entries();
         let discarded_bytes = self.reliable_emitter.bytes_in_flight();
-        let now = std::time::Instant::now();
+        let now = now_std();
         tracing::info!(
             target: LOG_TARGET,
             ?handle,
@@ -600,7 +600,7 @@ impl IoBridge {
         // Without `gap_secs` that interval could only be inferred from
         // timestamps, which is exactly the arithmetic you do not want to be
         // doing while reading a field report.
-        let now = std::time::Instant::now();
+        let now = now_std();
         tracing::info!(
             target: LOG_TARGET,
             ?handle,
@@ -741,7 +741,7 @@ impl IoBridge {
         // other way a session ends and a reader should not have to know which
         // happened to find the same facts. session_secs/discarded_* are read
         // BEFORE clear_cache() below, which is what destroys them.
-        let now = std::time::Instant::now();
+        let now = now_std();
         tracing::info!(
             target: LOG_TARGET,
             ?handle,

@@ -18,6 +18,13 @@
     reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
 )]
 #![allow(unreachable_pub, reason = "pub(crate) pass owned by LD")]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "tests build their own time bases with Instant::now(); ghostframe-lib/clippy.toml disallows it to keep bridge state on tokio's clock, and tests hold no bridge state of their own"
+    )
+)]
 #![allow(
     unsafe_op_in_unsafe_fn,
     reason = "remaining hits: capture/gpu_pipeline/* (#369, LD-B) and capture/pipeline_builder.rs (LD-B), ffi.rs (the server C API, planned to move to its own crate); wrapping an unsafe fn body re-indents it"
