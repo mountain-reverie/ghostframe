@@ -9,16 +9,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use ghostframe_client_core::cdf53_coverage::frame_seq_is_newer;
 use ghostframe_client_core::Event;
+use ghostframe_client_core::cdf53_coverage::frame_seq_is_newer;
 use ghostframe_render::TileRenderer;
 use js_sys::{Array, Promise, Reflect, Uint8Array};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{future_to_promise, JsFuture};
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 use super::h264::H264Blit;
-use super::logic::{pick_canvas_format, should_skip_paint, summarize_us, Cdf53Mode, PaintInputs};
+use super::logic::{Cdf53Mode, PaintInputs, pick_canvas_format, should_skip_paint, summarize_us};
 use super::present::Present;
 use super::raw;
 use super::route::TileSink;
@@ -193,10 +193,10 @@ impl WebRenderer {
             device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
                 let msg = e.to_string();
                 web_sys::console::error_1(&JsValue::from_str(&format!("[webgpu] {msg}")));
-                if let Ok(mut v) = sink.lock() {
-                    if v.len() < 64 {
-                        v.push(msg);
-                    }
+                if let Ok(mut v) = sink.lock()
+                    && v.len() < 64
+                {
+                    v.push(msg);
                 }
             }));
         }

@@ -30,9 +30,9 @@
 //! guessing, and callers treat `None` as "no opinion".
 
 use ghostframe_h264_syntax::{
-    escape_rbsp, parse_sps_rbsp, unescape_nal, BitReader, BitWriter, NAL_SPS,
+    BitReader, BitWriter, NAL_SPS, escape_rbsp, parse_sps_rbsp, unescape_nal,
 };
-pub use ghostframe_h264_syntax::{nal_spans, BitstreamRestriction, NalSpan, Sps};
+pub use ghostframe_h264_syntax::{BitstreamRestriction, NalSpan, Sps, nal_spans};
 
 /// Parse an SPS NAL (header byte included, still escaped).
 pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
@@ -175,8 +175,8 @@ mod tests {
         w.bit(0); // overscan
         w.bit(0); // video signal
         w.bit(0); // chroma loc
-                  // timing_info: its two mostly-zero 32-bit fields escape, so only the
-                  // `pad_zeros` variant carries them.
+        // timing_info: its two mostly-zero 32-bit fields escape, so only the
+        // `pad_zeros` variant carries them.
         w.bit(u32::from(pad_zeros));
         if pad_zeros {
             for i in 0..64 {

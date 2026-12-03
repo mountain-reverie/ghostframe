@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use ghostframe_client_core::H264Outcome;
 use ghostframe_client_wasm::app::decoder::FrameDecoder;
-use ghostframe_client_wasm::app::webcodecs::{frame_seq_of, WebCodec};
+use ghostframe_client_wasm::app::webcodecs::{WebCodec, frame_seq_of};
 use ghostframe_client_wasm::web::raw::close_frame;
 use js_sys::{Function, Promise};
 use wasm_bindgen::JsValue;

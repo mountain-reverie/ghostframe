@@ -103,7 +103,7 @@ async fn a_refused_frame_size_leaves_the_renderer_unchanged() {
 async fn datagrams_reach_the_renderer_without_their_bytes_reaching_js() {
     use ghostframe_client_wasm::core::{client_config, feed_datagrams, new_client_core};
     use ghostframe_protocol::protocol::{
-        fragment_tile, Codec, TileFragmentInputs, TILE_DATAGRAM_FLAG,
+        Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile,
     };
 
     let datagrams = fragment_tile(
@@ -412,7 +412,7 @@ async fn a_palrle_error_on_a_static_screen_is_still_reported() {
     );
 }
 
-use ghostframe_client_core::cdf53_prevalidate::{prevalidate_cdf53, PrevalidatedCdf53};
+use ghostframe_client_core::cdf53_prevalidate::{PrevalidatedCdf53, prevalidate_cdf53};
 use ghostframe_client_core::cdf53_tile_state::Cdf53TileState;
 use ghostframe_protocol::codec::cdf53 as codec;
 
@@ -482,7 +482,11 @@ async fn paint_cdf53(mode: &str) -> (WebRenderer, Vec<u8>) {
 #[wasm_bindgen_test]
 async fn cdf53_on_the_gpu_matches_the_cpu_decoder_exactly_and_the_forced_path_uses_the_cpu() {
     let (gpu, gpu_px) = paint_cdf53("auto").await;
-    assert_eq!(gpu.cdf53_path(), "gpu", "this browser must pass the CDF 5/3 self-test in `try_enable_cdf53_gpu` (else only the fallback is tested)");
+    assert_eq!(
+        gpu.cdf53_path(),
+        "gpu",
+        "this browser must pass the CDF 5/3 self-test in `try_enable_cdf53_gpu` (else only the fallback is tested)"
+    );
     let (cpu, cpu_px) = paint_cdf53("cpu").await;
     assert_eq!(cpu.cdf53_path(), "cpu");
 
@@ -647,9 +651,11 @@ async fn the_debug_handles_expose_the_framebuffer_texture_the_e2e_reads() {
         .unwrap()
         .as_f64();
     assert_eq!((w, hh), (Some(96.0), Some(64.0)));
-    assert!(!js_sys::Reflect::get(&h, &"device".into())
-        .unwrap()
-        .is_undefined());
+    assert!(
+        !js_sys::Reflect::get(&h, &"device".into())
+            .unwrap()
+            .is_undefined()
+    );
     // `newestTileSeq` is an `Option`: absent until a tile has been noted.
     r.apply(solid(7, 1, 1, RED)).unwrap();
     let state = r.debug_state().unwrap();

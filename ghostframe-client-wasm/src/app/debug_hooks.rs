@@ -19,7 +19,7 @@ use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use serde::Serialize;
 use wasm_bindgen::closure::WasmClosure;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{future_to_promise, JsFuture};
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 use crate::app::capped::{CappedCount, MAX_RECORDED_ENTRIES};
 use crate::app::recorder::{LogEntry, Recorder};

@@ -14,10 +14,11 @@ pub fn pick_cert_hashes(
     listed: Option<&[Option<String>]>,
     single: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    if let Some(list) = listed {
-        if !list.is_empty() && list.iter().all(|h| h.as_deref().is_some_and(is_hex_hash)) {
-            return Ok(list.iter().flatten().cloned().collect());
-        }
+    if let Some(list) = listed
+        && !list.is_empty()
+        && list.iter().all(|h| h.as_deref().is_some_and(is_hex_hash))
+    {
+        return Ok(list.iter().flatten().cloned().collect());
     }
     match single {
         Some(h) if is_hex_hash(h) => Ok(vec![h.to_string()]),

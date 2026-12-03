@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ghostframe_client_wasm::app::bootstrap::bootstrap;
-use ghostframe_client_wasm::app::streams::{pump_stream, LoggedWriter};
+use ghostframe_client_wasm::app::streams::{LoggedWriter, pump_stream};
 use js_sys::{Array, Function, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -258,7 +258,7 @@ async fn bootstrap_names_a_missing_cert_hash() {
 
 mod page_dom {
     use ghostframe_client_wasm::app::dom::{
-        pin_canvas, show_disconnected_overlay, PageLog, LOG_LINES,
+        LOG_LINES, PageLog, pin_canvas, show_disconnected_overlay,
     };
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::*;

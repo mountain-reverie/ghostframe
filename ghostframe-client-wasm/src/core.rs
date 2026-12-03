@@ -118,12 +118,12 @@ pub(crate) fn datagram_counts(core: &ClientCore) -> (u32, u32) {
 mod moved_from_vitest {
     use super::*;
     use ghostframe_client_core::H264Outcome;
-    use ghostframe_client_core::{frame_one, frame_plain, Event, PollOutput, ResetReason};
-    use ghostframe_protocol::eviction::{build_eviction_datagram, EvictionReason};
+    use ghostframe_client_core::{Event, PollOutput, ResetReason, frame_one, frame_plain};
+    use ghostframe_protocol::eviction::{EvictionReason, build_eviction_datagram};
     use ghostframe_protocol::fec::feedback::BundleAckBatch;
     use ghostframe_protocol::protocol::{
-        build_frame_dimensions_datagram, fragment_tile, Codec, TileFragmentInputs, NO_ACK,
-        TILE_DATAGRAM_FLAG,
+        Codec, NO_ACK, TILE_DATAGRAM_FLAG, TileFragmentInputs, build_frame_dimensions_datagram,
+        fragment_tile,
     };
 
     fn core_with(indices_raw: bool, h264: bool, payload: bool) -> ClientCore {
@@ -232,9 +232,11 @@ mod moved_from_vitest {
             expected.extend(seq.handle_datagram(d, 1000 + 3000 * i as u64));
         }
         // Non-vacuous: the scene must complete tiles.
-        assert!(expected
-            .iter()
-            .any(|e| matches!(e, Event::TileReady { .. })));
+        assert!(
+            expected
+                .iter()
+                .any(|e| matches!(e, Event::TileReady { .. }))
+        );
         let expected: Vec<String> = expected.iter().map(|e| format!("{e:?}")).collect();
 
         let mut batch = core_with(false, false, false);
@@ -258,16 +260,16 @@ mod moved_from_vitest {
         core.on_timeout(1_000_000);
         let mut v = Vec::new();
         for o in drain(core, 1_000_000) {
-            if let PollOutput::Datagram(b) = o {
-                if b[0] == 0x08 {
-                    let batch = BundleAckBatch::decode(&b).unwrap();
-                    v.extend(
-                        batch
-                            .entries
-                            .iter()
-                            .map(|e| (e.bundle_seq, e.arrival_time_ms_lo16)),
-                    );
-                }
+            if let PollOutput::Datagram(b) = o
+                && b[0] == 0x08
+            {
+                let batch = BundleAckBatch::decode(&b).unwrap();
+                v.extend(
+                    batch
+                        .entries
+                        .iter()
+                        .map(|e| (e.bundle_seq, e.arrival_time_ms_lo16)),
+                );
             }
         }
         v
@@ -322,10 +324,12 @@ mod moved_from_vitest {
         let frags = tile(7, 3, 4, Codec::Solid, 0, &[0; 4], 8);
         assert!(!frags.is_empty());
         for f in frags {
-            assert!(!core
-                .handle_datagram(&frame_one(f), 0)
-                .iter()
-                .any(|e| matches!(e, Event::Evicted { .. })));
+            assert!(
+                !core
+                    .handle_datagram(&frame_one(f), 0)
+                    .iter()
+                    .any(|e| matches!(e, Event::Evicted { .. }))
+            );
         }
     }
 
@@ -336,16 +340,16 @@ mod moved_from_vitest {
         core.on_timeout(now_us);
         let mut seqs = Vec::new();
         for o in drain(core, now_us) {
-            if let PollOutput::Datagram(b) = o {
-                if b[0] == 0x08 {
-                    seqs.extend(
-                        BundleAckBatch::decode(&b)
-                            .unwrap()
-                            .entries
-                            .iter()
-                            .map(|e| e.bundle_seq),
-                    );
-                }
+            if let PollOutput::Datagram(b) = o
+                && b[0] == 0x08
+            {
+                seqs.extend(
+                    BundleAckBatch::decode(&b)
+                        .unwrap()
+                        .entries
+                        .iter()
+                        .map(|e| e.bundle_seq),
+                );
             }
         }
         seqs.sort_unstable();

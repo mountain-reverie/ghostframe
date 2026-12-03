@@ -213,9 +213,10 @@ mod tests {
             ]
         );
         out.clear();
-        assert!(s
-            .on_routed(solid(1, 1, vec![1, 2, 3, 4]), &mut out)
-            .is_some());
+        assert!(
+            s.on_routed(solid(1, 1, vec![1, 2, 3, 4]), &mut out)
+                .is_some()
+        );
         assert!(out.is_empty());
     }
 

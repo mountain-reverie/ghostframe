@@ -50,8 +50,10 @@ mod tests {
         assert_eq!(CLOSE_CODE_ACCESS_REVOKED, 26372);
         assert_eq!(CLOSE_CODE_SESSION_START_RATE_LIMITED, 26373);
         assert_eq!(close_overlay_message(Some(0x6704)), Some("Access revoked"));
-        assert!(close_overlay_message(Some(0x6705))
-            .is_some_and(|m| m.contains("Too many") && m.contains("reload")));
+        assert!(
+            close_overlay_message(Some(0x6705))
+                .is_some_and(|m| m.contains("Too many") && m.contains("reload"))
+        );
         assert_eq!(close_overlay_message(Some(0x6701)), None);
         assert_eq!(close_overlay_message(Some(0x6702)), None);
         assert_eq!(close_overlay_message(Some(0x6703)), None);

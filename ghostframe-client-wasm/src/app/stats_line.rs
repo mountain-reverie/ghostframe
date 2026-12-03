@@ -76,11 +76,12 @@ impl StatsLine {
     /// every mode, not only under `?e2e`: the field is a live diagnostic.
     pub fn note_events(&mut self, records: &[Routed]) {
         for r in records {
-            if let Routed::Passthrough(WasmEvent::DecodeError { codec, code, .. }) = r {
-                if *codec == Codec::Cdf53 as u8 && is_cdf53_error(*code) {
-                    self.cdf53_fails = self.cdf53_fails.saturating_add(1);
-                    self.cdf53_last = Some(*code);
-                }
+            if let Routed::Passthrough(WasmEvent::DecodeError { codec, code, .. }) = r
+                && *codec == Codec::Cdf53 as u8
+                && is_cdf53_error(*code)
+            {
+                self.cdf53_fails = self.cdf53_fails.saturating_add(1);
+                self.cdf53_last = Some(*code);
             }
         }
     }

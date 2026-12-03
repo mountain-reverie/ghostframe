@@ -11,7 +11,7 @@
 use ghostframe_client_core::{Event, TileData};
 use serde::Serialize;
 
-use crate::boundary::{expand_wire_planes, WasmEvent};
+use crate::boundary::{WasmEvent, expand_wire_planes};
 use crate::web::limits::check_frame_dimensions;
 
 /// Leading payload bytes a slim record carries.
@@ -254,11 +254,7 @@ mod tests {
                 _ => false,
             };
             self.seen.push(ev);
-            if fails {
-                Err("boom".into())
-            } else {
-                Ok(())
-            }
+            if fails { Err("boom".into()) } else { Ok(()) }
         }
     }
 
@@ -291,21 +287,23 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match &out[..] {
-            [Routed::Tile(SlimEvent::TilePayload {
-                frame_seq: 9,
-                tile_x: 1,
-                tile_y: 2,
-                data:
-                    SlimTileData::PalRle {
-                        palette_id: 3,
-                        count: 2,
-                        wire_flags: 0b11,
-                        indices,
-                        len,
-                    },
-                error: None,
-                ..
-            })] => {
+            [
+                Routed::Tile(SlimEvent::TilePayload {
+                    frame_seq: 9,
+                    tile_x: 1,
+                    tile_y: 2,
+                    data:
+                        SlimTileData::PalRle {
+                            palette_id: 3,
+                            count: 2,
+                            wire_flags: 0b11,
+                            indices,
+                            len,
+                        },
+                    error: None,
+                    ..
+                }),
+            ] => {
                 assert_eq!(*len, 512);
                 assert_eq!(indices.len(), SAMPLE_LEN);
                 assert_eq!(indices[..4], [0, 1, 2, 3]);

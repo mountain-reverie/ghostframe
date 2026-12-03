@@ -5,7 +5,7 @@ use common::{
     admitting_server, client_ip, connected_session, install_gate, owner_identity, pinned_hash,
     pump, shuttle,
 };
-use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent, CONNECT_TIMEOUT_US};
+use ghostframe_client_net::{CONNECT_TIMEOUT_US, ClientNet, ClientNetConfig, ClientNetEvent};
 use ghostframe_lib::transport::peer_auth::{PeerIdentity, PeerLookup, WhoIsError};
 use ghostframe_lib::transport::quic::QuicServer;
 use std::net::{Ipv6Addr, SocketAddr};

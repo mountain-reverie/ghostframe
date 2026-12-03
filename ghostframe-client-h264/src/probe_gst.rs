@@ -27,8 +27,8 @@
 //! Sessions begin in H.264 mode, so a false positive is a black window rather
 //! than a degraded one.
 
-use crate::v4l2_device;
 use crate::H264Error;
+use crate::v4l2_device;
 
 /// The device this backend decodes on by default: whichever `/dev/videoN`
 /// enumerates `S264`.

@@ -20,7 +20,7 @@ extern "C" {
     pub fn create_sampler(this: &RawDevice, descriptor: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = createShaderModule)]
     pub fn create_shader_module(this: &RawDevice, descriptor: &JsValue)
-        -> Result<JsValue, JsValue>;
+    -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = createRenderPipeline)]
     pub fn create_render_pipeline(
         this: &RawDevice,

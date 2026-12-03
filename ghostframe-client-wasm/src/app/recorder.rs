@@ -325,11 +325,11 @@ impl Recorder {
             self.first_recv_order.push_back(frame_seq);
             // rAF (the only drain) stops in a hidden tab while datagrams keep
             // arriving: bound the map.
-            if self.first_recv_ms.len() > MAX_PENDING_FRAME_STAMPS {
-                if let Some(oldest) = self.first_recv_order.pop_front() {
-                    self.first_recv_ms.remove(&oldest);
-                    self.pending_frame_paint.remove(&oldest);
-                }
+            if self.first_recv_ms.len() > MAX_PENDING_FRAME_STAMPS
+                && let Some(oldest) = self.first_recv_order.pop_front()
+            {
+                self.first_recv_ms.remove(&oldest);
+                self.pending_frame_paint.remove(&oldest);
             }
         }
         if self
@@ -658,10 +658,11 @@ mod tests {
             max_seen = max_seen.max(r.first_recv_ms.len());
             assert!(r.first_recv_ms.len() <= MAX_PENDING_FRAME_STAMPS);
             assert_eq!(r.first_recv_order.len(), r.first_recv_ms.len());
-            assert!(r
-                .pending_frame_paint
-                .iter()
-                .all(|s| r.first_recv_ms.contains_key(s)));
+            assert!(
+                r.pending_frame_paint
+                    .iter()
+                    .all(|s| r.first_recv_ms.contains_key(s))
+            );
         }
         // The bound was reached, so the checks above were not vacuous.
         assert_eq!(max_seen, MAX_PENDING_FRAME_STAMPS);
@@ -693,11 +694,12 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(r
-            .health
-            .snapshot()
-            .first
-            .starts_with("renderer.palette: palette 4: nope"));
+        assert!(
+            r.health
+                .snapshot()
+                .first
+                .starts_with("renderer.palette: palette 4: nope")
+        );
     }
 
     /// Source: `hooks.ts` `rendererError` and `swallowed`.

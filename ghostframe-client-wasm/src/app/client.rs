@@ -9,28 +9,28 @@ use ghostframe_client_core::{ClientCore, PollOutput};
 use ghostframe_web_ui::CoreBackend;
 use js_sys::{Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{console, Document, HtmlCanvasElement, HtmlElement, WritableStreamDefaultWriter};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{Document, HtmlCanvasElement, HtmlElement, WritableStreamDefaultWriter, console};
 
-use crate::app::batch::{flush_decision, DatagramBatch, FlushDecision, FLUSH_FALLBACK_MS};
+use crate::app::batch::{DatagramBatch, FLUSH_FALLBACK_MS, FlushDecision, flush_decision};
 use crate::app::bootstrap::bootstrap;
 use crate::app::close::close_overlay_message;
 use crate::app::debug_hooks::{self, DebugHandles};
-use crate::app::decoder::{not_output_warning, FrameDecoder};
-use crate::app::dom::{page_flags, pin_canvas, show_disconnected_overlay, PageLog};
+use crate::app::decoder::{FrameDecoder, not_output_warning};
+use crate::app::dom::{PageLog, page_flags, pin_canvas, show_disconnected_overlay};
 use crate::app::hooks::{HookCall, HookSink};
 use crate::app::input::attach_input;
 use crate::app::js::{StreamPair, WebTransport};
 use crate::app::page::PageFlags;
 use crate::app::recorder::{LogEntry, Recorder};
-use crate::app::session::{nacks_in, Action, Drained, Session};
+use crate::app::session::{Action, Drained, Session, nacks_in};
 use crate::app::stats_line::{StatsInputs, StatsLine};
-use crate::app::streams::{pump_stream, LoggedWriter, RepairStatusStream};
-use crate::app::webcodecs::{frame_seq_of, OnError, OnOutput, WebCodec};
+use crate::app::streams::{LoggedWriter, RepairStatusStream, pump_stream};
+use crate::app::webcodecs::{OnError, OnOutput, WebCodec, frame_seq_of};
 use crate::core::{client_config, datagram_counts, feed_datagrams, new_client_core};
 use crate::web::raw::{close_frame, js_message};
 use crate::web::renderer::WebRenderer;
-use crate::web::route::{route, Routed};
+use crate::web::route::{Routed, route};
 
 /// `None` for an unrecognised discriminant: the caller drops the report
 /// rather than panicking, since a panic aborts the whole wasm module.
@@ -247,13 +247,13 @@ impl App {
         match flush_decision(self.batch.len(), hidden, self.flush_timer.get().is_some()) {
             FlushDecision::Now => self.flush_datagrams(),
             FlushDecision::ArmTimer => {
-                if let Some(w) = web_sys::window() {
-                    if let Ok(h) = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                if let Some(w) = web_sys::window()
+                    && let Ok(h) = w.set_timeout_with_callback_and_timeout_and_arguments_0(
                         self.timer_cb.as_ref().unchecked_ref(),
                         FLUSH_FALLBACK_MS,
-                    ) {
-                        self.flush_timer.set(Some(h));
-                    }
+                    )
+                {
+                    self.flush_timer.set(Some(h));
                 }
             }
             FlushDecision::Wait => {}
@@ -261,10 +261,10 @@ impl App {
     }
 
     fn clear_flush_timer(&mut self) {
-        if let Some(h) = self.flush_timer.take() {
-            if let Some(w) = web_sys::window() {
-                w.clear_timeout_with_handle(h);
-            }
+        if let Some(h) = self.flush_timer.take()
+            && let Some(w) = web_sys::window()
+        {
+            w.clear_timeout_with_handle(h);
         }
     }
 
@@ -358,10 +358,10 @@ impl App {
                 }
             }
         }
-        if let Some(d) = self.decoder.as_mut() {
-            if let Err(e) = d.decode(payload, key, frame_seq) {
-                self.swallowed(e);
-            }
+        if let Some(d) = self.decoder.as_mut()
+            && let Err(e) = d.decode(payload, key, frame_seq)
+        {
+            self.swallowed(e);
         }
         self.apply_decoder_notes();
     }
@@ -504,10 +504,10 @@ impl App {
             ) else {
                 continue;
             };
-            if let Some(bytes) = self.decode_errors.report(codec, x, y, code, now_us()) {
-                if let Some(f) = &self.decode_error_feedback {
-                    f.write(&bytes);
-                }
+            if let Some(bytes) = self.decode_errors.report(codec, x, y, code, now_us())
+                && let Some(f) = &self.decode_error_feedback
+            {
+                f.write(&bytes);
             }
         }
         // Frames actually presented, for the stats panel's painted-fps row.

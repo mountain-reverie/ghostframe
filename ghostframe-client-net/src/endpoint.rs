@@ -157,12 +157,11 @@ impl ClientEndpoint {
             }
 
             for (ch, event) in endpoint_events {
-                if let Some(conn_event) = self.endpoint.handle_event(ch, event) {
-                    if let Some((c, conn)) = self.conn.as_mut() {
-                        if *c == ch {
-                            conn.handle_event(conn_event);
-                        }
-                    }
+                if let Some(conn_event) = self.endpoint.handle_event(ch, event)
+                    && let Some((c, conn)) = self.conn.as_mut()
+                    && *c == ch
+                {
+                    conn.handle_event(conn_event);
                 }
             }
         }
