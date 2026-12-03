@@ -143,7 +143,7 @@ impl DemandWindow {
         if self.frames.is_empty() {
             self.sum = 0.0;
         }
-        (self.sum.max(0.0) * 8.0 * 1e6 / DEMAND_WINDOW_US as f64) as u64
+        crate::narrow::f64_u64(self.sum.max(0.0) * 8.0 * 1e6 / DEMAND_WINDOW_US as f64)
     }
 
     pub fn clear(&mut self) {

@@ -172,7 +172,7 @@ impl SlotMap {
     }
 
     pub fn acked_count(&self, tile_x: u8, tile_y: u8, generation: u8) -> u8 {
-        self.acked_mask(tile_x, tile_y, generation).count_ones() as u8
+        u8::try_from(self.acked_mask(tile_x, tile_y, generation).count_ones()).unwrap_or(u8::MAX)
     }
 
     /// `present_mask` names the passes that must be acked, bit *i* set ⇒

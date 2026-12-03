@@ -17,6 +17,7 @@
 //! Not here: the emission tail (`dispatch_dirty_tiles_via_scheduler`,
 //! `drain_scheduler_into_quinn`), which stays in `io_bridge.rs`;
 //! `FrameSendStats` and `WT_VARINT_OVERHEAD`, which are shared with it.
+#![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
 use super::*;
 
@@ -107,7 +108,7 @@ pub(crate) fn apply_gpu_metrics(
         return;
     };
     let m = tracker.get_mut(tx, ty);
-    m.unique_colors = entry.count.min(u16::MAX as u32) as u16;
+    m.unique_colors = u16::try_from(entry.count).unwrap_or(u16::MAX);
     m.edge_density = entry.edge_density_thou as f32 / 1000.0;
 }
 
@@ -128,7 +129,7 @@ impl Lap {
         let Some(prev) = self.0 else { return 0 };
         let now = std::time::Instant::now();
         self.0 = Some(now);
-        now.duration_since(prev).as_nanos() as u64
+        crate::narrow::ns(now.duration_since(prev))
     }
 
     /// Microseconds since the previous lap.
@@ -256,6 +257,13 @@ impl IoBridge {
         // (modesetting-FB fallback uploads them into a HOST_VISIBLE VkImage).
         // Without this, CPU-pixel frames hit `process_frame_cpu`, which
         // has no classifier and sends every tile as CDF 5/3.
+        // The wire names a tile by one byte per axis: a picture with more than
+        // 254 tiles on an axis would send column 256 as column 0. Refuse it
+        // here, once, before any pipeline sees it.
+        if let Err(too_large) = TileGrid::try_new(frame.width, frame.height) {
+            self.refuse_oversized_frame(&frame, too_large);
+            return;
+        }
         let has_gpu_input = frame.dmabuf_fd.is_some()
             || !frame.pixels.is_empty()
             || frame.content == crate::frame_damage::Content::Unchanged;
@@ -306,13 +314,45 @@ impl IoBridge {
             clippy::disallowed_methods,
             reason = "t0 above is deliberately std::time::Instant::now(), not now_std() -- this probe measures real CPU time spent inside process_frame(), which must keep advancing even while the harness's virtual clock is paused"
         )]
-        let dt_us = t0.elapsed().as_micros() as u64;
+        let dt_us = crate::narrow::us(t0.elapsed());
         tracing::trace!(
             target: "ghostframe::io_bridge::diag",
             dt_us,
             path,
             "[BRIDGE] process_frame EXIT"
         );
+    }
+
+    /// Drop a frame whose picture the wire cannot address: count it
+    /// (`frames_refused_grid` on `cumulative emit`), tell the feedback sink it
+    /// was dropped, and warn when the size changes or `warn_due` says so.
+    fn refuse_oversized_frame(&mut self, frame: &FrameSubmission, why: crate::tile::GridTooLarge) {
+        self.frames_refused_grid = self.frames_refused_grid.saturating_add(1);
+        let total = self.frames_refused_grid;
+        let new_size = self.last_refused_grid != Some((frame.width, frame.height));
+        self.last_refused_grid = Some((frame.width, frame.height));
+        let due = Self::warn_due(total, &mut self.grid_refusal_warned_at);
+        if new_size || due {
+            tracing::warn!(
+                target: LOG_TARGET,
+                total,
+                width = frame.width,
+                height = frame.height,
+                "frame refused: {why}"
+            );
+        } else {
+            tracing::debug!(
+                target: LOG_TARGET,
+                total,
+                width = frame.width,
+                height = frame.height,
+                "frame refused: {why}"
+            );
+        }
+        self.publish_dropped(&FrameMeta::of(frame));
+        // As for a frame dropped with no session: the GPU never saw it, so a
+        // hinted upload would miss the tile rows it named.
+        self.backend_apply(Control::ForgetDamage);
     }
 
     /// Takes the one-shot BGRA frame-dump path, leaving `None` behind so a
@@ -711,8 +751,15 @@ impl IoBridge {
             // never incremented — so a `passes_sent == max_passes` gate
             // never fires. The live `reliable_emitter` cache, the scheduler
             // ACK bitmap and the refinement queue are the source of truth.
-            let tile_x = (idx as u32 % cols) as u8;
-            let tile_y = (idx as u32 / cols) as u8;
+            let Some(crate::tile::TileCoord {
+                x: tile_x,
+                y: tile_y,
+            }) = u32::try_from(idx)
+                .ok()
+                .and_then(|i| crate::tile::TileCoord::from_flat(i, cols))
+            else {
+                continue;
+            };
             // RTO still has cached entries → it's pumping retransmits, not
             // stranded.
             if self
@@ -732,7 +779,7 @@ impl IoBridge {
             if unacked == 0 {
                 continue;
             }
-            out.push(idx as u32);
+            out.push(crate::narrow::u32_sat(idx));
         }
         out
     }
@@ -1475,7 +1522,7 @@ impl IoBridge {
         // / `exit_sustain_micros` advance with virtual time exactly like
         // every other deadline in this file.
         let now = now_std();
-        let now_us = now.duration_since(self.epoch).as_micros() as u64;
+        let now_us = crate::narrow::us(now.duration_since(self.epoch));
         // The H.264 transport's stall flag and the encoder latch are inputs of
         // this decision. A per-size "unavailable" ends with the size.
         self.note_gpu_cushion_frame();
@@ -1485,11 +1532,13 @@ impl IoBridge {
         // in H.264 (once per frame, not per-tile dispatch work).
         let repaint_bytes = if prev_mode == FrameMode::H264 {
             let fp = self.classifier.first_pass();
-            self.metrics_tracker
-                .metrics()
-                .iter()
-                .map(|m| fp.state_bytes(crate::tile::first_pass::repaint_state(m)))
-                .sum::<f64>() as u64
+            crate::narrow::f64_u64(
+                self.metrics_tracker
+                    .metrics()
+                    .iter()
+                    .map(|m| fp.state_bytes(crate::tile::first_pass::repaint_state(m)))
+                    .sum::<f64>(),
+            )
         } else {
             0
         };
@@ -1635,8 +1684,15 @@ impl IoBridge {
         let mut sweep_present_total: u32 = 0;
         let mut sweep_tile_count: u32 = 0;
         for idx in 0..tile_count {
-            let tile_x = (idx as u32 % cols) as u8;
-            let tile_y = (idx as u32 / cols) as u8;
+            let Some(crate::tile::TileCoord {
+                x: tile_x,
+                y: tile_y,
+            }) = u32::try_from(idx)
+                .ok()
+                .and_then(|i| crate::tile::TileCoord::from_flat(i, cols))
+            else {
+                continue;
+            };
             let present_passes = {
                 let tm = self.metrics_tracker.get(tile_x as u32, tile_y as u32);
                 match tm.codec_state {
@@ -1766,7 +1822,7 @@ impl IoBridge {
         }
         self.h264
             .tracker
-            .on_frame_sent(seq, is_idr, datagrams.len() as u16);
+            .on_frame_sent(seq, is_idr, crate::narrow::u16_sat(datagrams.len()));
         self.h264.stats.frames_sent += 1;
 
         self.cumulative_datagrams_emitted.h264 = self
@@ -1781,8 +1837,11 @@ impl IoBridge {
             self.open_probe_window_for_burst(now);
         }
 
-        let h264_wire_bytes: u32 = datagrams.iter().map(|dg| dg.len() as u32).sum();
-        let frag_count = datagrams.len() as u16;
+        let h264_wire_bytes: u32 = datagrams
+            .iter()
+            .map(|dg| crate::narrow::u32_sat(dg.len()))
+            .sum();
+        let frag_count = crate::narrow::u16_sat(datagrams.len());
         let queued_at = now;
         // A P frame of an acked-reference stream sent while a probe window is
         // open is part of its burst (it was coded at the window's rate, see
@@ -1815,7 +1874,7 @@ impl IoBridge {
             self.reliable_emitter.submit_h264_fragment(
                 crate::transport::reliable_emitter::h264::H264Submit {
                     frame_seq: seq,
-                    frag_idx: i as u16,
+                    frag_idx: crate::narrow::u16_sat(i),
                     is_idr,
                     bytes: bytes::Bytes::from(dg),
                     queued_at,
@@ -1888,7 +1947,12 @@ impl IoBridge {
         } = tile;
         let trace_on = stage_trace_enabled();
         let mut lap = Lap::new(trace_on);
-        let grid = TileGrid::new(frame.width, frame.height);
+        // `process_frame` refused any picture the wire's tile coordinates
+        // cannot address before it was analysed.
+        let Ok(grid) = TileGrid::try_new(frame.width, frame.height) else {
+            debug_assert!(false, "an oversized frame reached the tile emitter");
+            return;
+        };
 
         // Phase A — serial palette-table allocation per dirty PalRle-feasible tile.
         let cols = grid.cols;
@@ -2071,8 +2135,13 @@ impl IoBridge {
             .zip(cdf53_escalation)
             .enumerate()
         {
-            let tile_x = (flat_tile_idx % cols) as u8;
-            let tile_y = (flat_tile_idx / cols) as u8;
+            let Some(crate::tile::TileCoord {
+                x: tile_x,
+                y: tile_y,
+            }) = crate::tile::TileCoord::from_flat(flat_tile_idx, cols)
+            else {
+                continue;
+            };
             let is_stranded = slot < stranded_count;
             let codec_state = self
                 .metrics_tracker
@@ -2203,9 +2272,8 @@ impl IoBridge {
         // tile mode was spending 83 ms a frame on bookkeeping for
         // tiles the cost model prices at 0.05 us each, and nothing
         // in the log said where a frame's time went.
-        let dispatch_us = std::time::Instant::now()
-            .duration_since(dispatch_started)
-            .as_micros() as u64;
+        let dispatch_us =
+            crate::narrow::us(std::time::Instant::now().duration_since(dispatch_started));
         tracing::debug!(
             target: LOG_TARGET,
             frame_seq = seq,
@@ -2293,7 +2361,7 @@ impl IoBridge {
             // the very first log, fall back to a sensible window
             // (1 s) so the first rate isn't divided by zero.
             let dt_ms = match prev_at {
-                Some(p) => now.duration_since(p).as_millis().max(1) as u64,
+                Some(p) => crate::narrow::ms(now.duration_since(p)).max(1),
                 None => 1000,
             };
             let bps_crit = (self.bytes_emitted_critical.saturating_sub(prev_crit))
@@ -2342,9 +2410,9 @@ impl IoBridge {
                 cumulative_bytes_refinement = self.bytes_emitted_refinement,
                 cumulative_bytes_h264 = self.bytes_emitted_h264,
                 // The classifier's learned first-pass wire bytes per tile.
-                fp_solid_bytes = self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Solid).round() as u32,
-                fp_palrle_bytes = self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::PalRle).round() as u32,
-                fp_cdf53_bytes = self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Cdf53).round() as u32,
+                fp_solid_bytes = crate::narrow::f64_u32(self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Solid).round()),
+                fp_palrle_bytes = crate::narrow::f64_u32(self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::PalRle).round()),
+                fp_cdf53_bytes = crate::narrow::f64_u32(self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Cdf53).round()),
                 "bwe periodic snapshot"
             );
         }
@@ -2364,6 +2432,7 @@ impl IoBridge {
             tracing::info!(
                 target: LOG_TARGET,
                 frame_seq = seq,
+                frames_refused_grid = self.frames_refused_grid,
                 emitted_solid = c.solid,
                 emitted_palrle = c.palrle,
                 emitted_cdf53 = c.cdf53,
@@ -2502,14 +2571,14 @@ impl IoBridge {
                     self.reliable_emitter
                         .rtt
                         .min_rtt()
-                        .map_or(-1, |d| d.as_micros() as i64),
+                        .map_or(-1, crate::narrow::us_i64),
                 ),
                 rto_ack_latency_p95_us = self
                     .ack_latency_tracker
                     .p95()
-                    .map(|d| d.as_micros() as i64)
+                    .map(crate::narrow::us_i64)
                     .unwrap_or(-1),
-                pto_us = self.reliable_emitter.pto().as_micros() as u64,
+                pto_us = crate::narrow::us(self.reliable_emitter.pto()),
                 // BWE Stage 2.1: same population, measured from
                 // `queued_at` (when the work became available to
                 // the scheduler) instead of `last_sent_at`. This is
@@ -3005,7 +3074,12 @@ impl IoBridge {
                 continue;
             };
             let mut palette = PaletteEntry {
-                count: raw.count as u8,
+                // GPU-written: never more colours than the entry holds.
+                count: crate::narrow::u8_sat(
+                    usize::try_from(raw.count)
+                        .unwrap_or(usize::MAX)
+                        .min(raw.colors.len()),
+                ),
                 ..Default::default()
             };
             for i in 0..palette.count as usize {

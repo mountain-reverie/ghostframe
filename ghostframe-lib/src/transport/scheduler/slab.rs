@@ -55,7 +55,7 @@ impl<T> Slab<T> {
                 version: e.version,
             };
         }
-        let index = self.entries.len() as u32;
+        let index = u32::try_from(self.entries.len()).expect("a slab never holds 2^32 entries");
         self.entries.push(Entry {
             version: 1,
             value: Some(value),
@@ -104,7 +104,8 @@ impl<T> Slab<T> {
         for (i, e) in self.entries.iter_mut().enumerate() {
             if e.value.take().is_some() {
                 e.version = e.version.wrapping_add(1);
-                self.free.push(i as u32);
+                self.free
+                    .push(u32::try_from(i).expect("a slab never holds 2^32 entries"));
             }
         }
         self.live = 0;

@@ -11,6 +11,7 @@
 //! - `emit_frame_dimensions` and `compute_max_datagram_size`;
 //! - `apply_injected_frame`, the browserless harness' stand-in for capture.
 //!
+#![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
 use super::*;
 
@@ -179,7 +180,7 @@ impl IoBridge {
                     self.cancel_in_flight_for_tile(key.tile_x, key.tile_y);
                     self.ensure_baseline_invalidated();
                     // The whole baseline is gone: the repaint is not demand.
-                    let now_us = now.duration_since(self.epoch).as_micros() as u64;
+                    let now_us = crate::narrow::us(now.duration_since(self.epoch));
                     self.classifier.note_repaint(now_us);
                 }
                 Some(Content::H264Frag {
@@ -449,7 +450,7 @@ impl IoBridge {
                     // Report the whole GPU baseline as stale so the next frame
                     // marks these tiles dirty again and they are retried.
                     self.backend_apply(Control::InvalidateBaseline(1));
-                    let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
+                    let now_us = crate::narrow::us(now_std().duration_since(self.epoch));
                     self.classifier.note_repaint(now_us);
                     None
                 }
@@ -493,12 +494,19 @@ impl IoBridge {
             // PalRle emission still queued would keep its palette reference
             // and carry count for good, and a full table is what sends tiles
             // here.
-            self.cancel_in_flight_for_tile(x as u8, y as u8);
-            let (_, superseded) = self.scheduler.bump_generation_collecting(x as u8, y as u8);
-            self.settle_superseded_palettes(x as u8, y as u8, &superseded);
+            // A tile of a validated grid always fits the wire; one that does not
+            // is dropped, never aliased onto another tile.
+            let Some(crate::tile::TileCoord { x: wx, y: wy }) = crate::tile::TileCoord::new(x, y)
+            else {
+                debug_assert!(false, "tile ({x}, {y}) is outside the wire's grid");
+                continue;
+            };
+            self.cancel_in_flight_for_tile(wx, wy);
+            let (_, superseded) = self.scheduler.bump_generation_collecting(wx, wy);
+            self.settle_superseded_palettes(wx, wy, &superseded);
             self.commit_tile_to_cdf53(
-                x as u8,
-                y as u8,
+                wx,
+                wy,
                 e.present_passes,
                 e.passes,
                 frame::Cdf53Source::Dirty,
@@ -606,10 +614,17 @@ impl IoBridge {
             // call (replaces the Task 20 set_cancel_callback machinery, which
             // captured a raw pointer to self.reliable_emitter that dangled when
             // the bridge was moved out of `new`).
-            self.cancel_in_flight_for_tile(tile_x as u8, tile_y as u8);
-            let (gen, superseded) = self
-                .scheduler
-                .bump_generation_collecting(tile_x as u8, tile_y as u8);
+            let Some(crate::tile::TileCoord { x: wx, y: wy }) =
+                crate::tile::TileCoord::new(tile_x, tile_y)
+            else {
+                debug_assert!(
+                    false,
+                    "tile ({tile_x}, {tile_y}) is outside the wire's grid"
+                );
+                continue;
+            };
+            self.cancel_in_flight_for_tile(wx, wy);
+            let (gen, superseded) = self.scheduler.bump_generation_collecting(wx, wy);
             self.bump_count_accumulator.priority_path =
                 self.bump_count_accumulator.priority_path.saturating_add(1);
             // New generation: tile is eligible for re-escalation.
@@ -620,7 +635,7 @@ impl IoBridge {
                     .get_mut(tile_x, tile_y)
                     .already_escalated_this_gen = false;
             }
-            self.settle_superseded_palettes(tile_x as u8, tile_y as u8, &superseded);
+            self.settle_superseded_palettes(wx, wy, &superseded);
             // Only a Solid tile (one pixel) or a PalRle tile (already
             // encoded) is sent here. Everything else went through the CDF 5/3
             // fallback above, so reaching this point with another state means
@@ -659,8 +674,8 @@ impl IoBridge {
             let now = now_std();
             self.scheduler.enqueue_at(
                 TileWork {
-                    tile_x: tile_x as u8,
-                    tile_y: tile_y as u8,
+                    tile_x: wx,
+                    tile_y: wy,
                     generation: gen,
                     pass_idx: 0,
                     total_passes: 1,
@@ -856,7 +871,10 @@ impl IoBridge {
                         Codec::H264 | Codec::Skip => {}
                     }
                 }
-                let tile_wire_bytes: u32 = datagrams.iter().map(|dg| dg.len() as u32).sum();
+                let tile_wire_bytes: u32 = datagrams
+                    .iter()
+                    .map(|dg| crate::narrow::u32_sat(dg.len()))
+                    .sum();
                 tile_wire_bytes_total = tile_wire_bytes;
                 stats.total_wire_bytes = stats.total_wire_bytes.saturating_add(tile_wire_bytes);
                 total_wire_bytes_sent =
@@ -1012,7 +1030,7 @@ impl IoBridge {
     pub(super) fn reencode_tile_fresh(&mut self, tile_x: u8, tile_y: u8) {
         self.cancel_in_flight_for_tile(tile_x, tile_y);
         self.ensure_baseline_invalidated();
-        let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
+        let now_us = crate::narrow::us(now_std().duration_since(self.epoch));
         self.classifier.note_repaint(now_us);
     }
 
@@ -1175,7 +1193,7 @@ impl IoBridge {
             // Width/height come from the scheduler grid fixed at construction
             // (`cols`/`rows` above) scaled by the same `crate::tile::TILE_SIZE`
             // (32px) edge the real capture path derives its grid from
-            // (`tile::mod.rs`'s `TileGrid::new`).
+            // (`tile::mod.rs`'s `TileGrid::try_new`).
             self.emit_frame_dimensions(
                 inj.seq,
                 inj.timestamp_us,

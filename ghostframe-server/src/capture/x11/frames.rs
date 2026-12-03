@@ -366,6 +366,7 @@ impl X11Frames {
         let root = screen.root;
         let (width, height) = (screen.width_in_pixels, screen.height_in_pixels);
         check_pixel_format(conn.setup(), screen)?;
+        check_screen_size(width, height)?;
 
         // XFixes needs its version negotiated before GetCursorImage. Without
         // it the frame is still correct, minus the cursor.
@@ -533,6 +534,12 @@ impl X11Frames {
             .reply()
             .map_err(io::Error::other)?;
         if let Some((w, h)) = resize_needed((self.width, self.height), (geom.width, geom.height)) {
+            // The operator grew the screen past what the tile grid can
+            // address while we run: do not adopt it (every frame would be
+            // grabbed, 50+ MB each, and refused by the bridge). The capture
+            // failure budget ends the daemon, and its restart refuses at
+            // connect with the same message and exit code 2.
+            check_screen_size(w, h)?;
             tracing::info!(
                 old_width = self.width,
                 old_height = self.height,
@@ -1094,6 +1101,30 @@ impl X11Frames {
     }
 }
 
+/// Refuse a screen wider or taller than the wire's tile grid can address
+/// (`ghostframe_lib::tile::MAX_SERVED_DIMENSION`, 254 tiles of 32 px).
+///
+/// Attach mode captures whatever size the operator's X screen has: four
+/// 2560-wide monitors are 10240 px, and every frame of that would be refused
+/// by the server, leaving a client with a blank canvas and a journal full of
+/// refusals. Say so once, at start, and exit as for any session that can never
+/// be captured (`Unsupported`). Cropping to the first 8128 px is a product
+/// decision for the owner, not made here.
+fn check_screen_size(width: u16, height: u16) -> io::Result<()> {
+    let max = ghostframe_lib::tile::MAX_SERVED_DIMENSION;
+    if u32::from(width) > max || u32::from(height) > max {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "the X screen is {width}x{height}; the server serves at most {max} px per axis \
+                 (254 tiles of 32 px, the wire's one-byte tile coordinates). Shrink the \
+                 screen, or capture a smaller session"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse a display whose root is not little-endian 32 bits per pixel.
 ///
 /// Everything downstream reads BGRX at `width * 4` per row. A 16 bpp root
@@ -1292,6 +1323,23 @@ mod tests {
                 scanline_pad: 32,
             }],
             roots: vec![screen],
+        }
+    }
+
+    #[test]
+    fn a_screen_wider_than_the_tile_grid_is_unsupported() {
+        assert!(
+            check_screen_size(8128, 8128).is_ok(),
+            "254 tiles is the limit"
+        );
+        for (w, h) in [(8129, 1080), (1920, 8129), (10240, 1440)] {
+            let e = check_screen_size(w, h).expect_err("more than 254 tiles an axis");
+            assert_eq!(
+                e.kind(),
+                io::ErrorKind::Unsupported,
+                "{w}x{h}: exit 2, not a retry"
+            );
+            assert!(e.to_string().contains("8128"), "{e}");
         }
     }
 

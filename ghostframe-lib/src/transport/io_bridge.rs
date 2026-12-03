@@ -809,6 +809,13 @@ pub struct IoBridge {
     session_starts: session::StartBucket,
     /// HELLOs refused by `session_starts`, for the rate-limited warn.
     session_start_refusals: u64,
+    /// Frames dropped because the picture needs more tiles on an axis than the
+    /// wire's one-byte coordinates can name (lifetime count; rate-limited warn).
+    frames_refused_grid: u64,
+    /// The size of the last refused frame, so a new size always warns, and
+    /// when the warn last fired.
+    last_refused_grid: Option<(u32, u32)>,
+    grid_refusal_warned_at: Option<std::time::Instant>,
     /// When the refusal was last warned about (the warn is time-limited).
     session_start_refusal_warned_at: Option<std::time::Instant>,
     /// Persistent palette table for PalRLE codec emission. M3.2a single-client
@@ -1634,6 +1641,9 @@ impl IoBridge {
             last_takeover_at: None,
             session_starts: session::StartBucket::default(),
             session_start_refusals: 0,
+            frames_refused_grid: 0,
+            last_refused_grid: None,
+            grid_refusal_warned_at: None,
             session_start_refusal_warned_at: None,
             palette_table: crate::encoder::pal_rle::PaletteTable::new(),
             client_caps: crate::transport::client_caps::ClientCapabilities::default(),
@@ -3188,6 +3198,9 @@ fn parse_listen_port(listen_addr: &str) -> Result<u16, BridgeError> {
 #[path = "io_bridge/tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "io_bridge/tile_coord_tests.rs"]
+mod tile_coord_tests;
 #[cfg(test)]
 #[path = "io_bridge/unchanged_oracle_tests.rs"]
 mod unchanged_oracle_tests;

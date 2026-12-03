@@ -115,7 +115,7 @@ pub unsafe extern "C" fn gf_server_new(
 
 /// Submit a frame for tiling and transmission.
 /// Returns 0 on success, -1 on failure (including a null argument, or a frame
-/// geometry that is zero, larger than 16384 per edge, has a stride below
+/// geometry that is zero, larger than 8128 per edge, has a stride below
 /// `width * 4`, or spans 4 GiB or more).
 ///
 /// # Safety
@@ -186,7 +186,7 @@ fn guarded<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
 /// Largest frame edge accepted over the C boundary. Downstream tiling sizes
 /// its state from `cols * rows` in u32, so unbounded dimensions from a caller
 /// would wrap or demand gigabytes before any pixel is read.
-const MAX_FRAME_DIM: u32 = 16384;
+const MAX_FRAME_DIM: u32 = crate::tile::MAX_SERVED_DIMENSION;
 
 /// Validate a caller-supplied frame geometry and return the byte length of
 /// the pixel buffer (`stride * height`), or `None` if it is unusable.
@@ -334,6 +334,9 @@ mod tests {
         // Stride too small for the row: would read short rows.
         assert_eq!(frame_byte_len(10, 10, 39), None);
         assert_eq!(frame_byte_len(MAX_FRAME_DIM + 1, 10, u32::MAX), None);
+        // The grid's limit: 254 tiles of 32 px.
+        assert_eq!(MAX_FRAME_DIM, 8128);
+        assert!(frame_byte_len(MAX_FRAME_DIM, 10, MAX_FRAME_DIM * 4).is_some());
     }
 
     /// `copy_frame` is what `gf_server_submit_frame` calls: a bad geometry

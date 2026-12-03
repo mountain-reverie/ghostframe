@@ -4,6 +4,7 @@
 //! Per M3.1 umbrella, this is the single point of dispatch for every tile-codec
 //! emission. M3.1 ships single-pass codecs only; the `pass_idx`/`total_passes`
 //! fields are reserved for M3.3 progressive refinement.
+#![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
 use crate::transport::protocol::Codec;
 use std::collections::VecDeque;
@@ -548,7 +549,7 @@ impl Scheduler {
     /// path calls it directly, since it supplies its own generations.
     pub fn supersede_pending_for_tile(&mut self, tile_x: u8, tile_y: u8) {
         self.slots.clear_label(tile_x, tile_y);
-        for p in 0..PASS_SLOTS as u8 {
+        for p in 0..crate::narrow::u8_sat(PASS_SLOTS) {
             if let Some(h) = self.slots.handle(tile_x, tile_y, p) {
                 if let Some(w) = self.work.get_mut(h) {
                     if matches!(w.state, WorkState::Pending | WorkState::InFlight) {
@@ -736,7 +737,7 @@ impl Scheduler {
     /// they're not stuck, just unsent. O(queue) — cheap because queue is
     /// pruned every drain cycle.
     pub fn refinement_queue_holds_tile(&self, tile_x: u8, tile_y: u8) -> bool {
-        (0..PASS_SLOTS as u8).any(|p| {
+        (0..crate::narrow::u8_sat(PASS_SLOTS)).any(|p| {
             self.slots
                 .handle(tile_x, tile_y, p)
                 .and_then(|h| self.work.get(h))
@@ -811,7 +812,7 @@ impl Scheduler {
         tile_y: u8,
     ) -> (u8, Vec<ResolvedTileWork>) {
         let mut resolved: Vec<ResolvedTileWork> = Vec::new();
-        for p in 0..PASS_SLOTS as u8 {
+        for p in 0..crate::narrow::u8_sat(PASS_SLOTS) {
             let Some(h) = self.slots.handle(tile_x, tile_y, p) else {
                 continue;
             };
@@ -918,7 +919,7 @@ impl Scheduler {
         recovery_owned: &dyn Fn(u8, u8, u8) -> bool,
     ) -> Vec<TileWork> {
         let fraction = self.refinement_bandwidth_fraction;
-        let mut refinement_budget = (budget_bytes as f32 * fraction) as usize;
+        let mut refinement_budget = crate::narrow::f32_usize(budget_bytes as f32 * fraction);
         self.last_refinement_budget = refinement_budget;
         let mut priority_budget = budget_bytes.saturating_sub(refinement_budget);
 
@@ -963,7 +964,7 @@ impl Scheduler {
 
         self.delivery_window_emitted = self
             .delivery_window_emitted
-            .saturating_add(emitted.len() as u32);
+            .saturating_add(crate::narrow::u32_sat(emitted.len()));
         self.maybe_adjust_refinement_fraction();
 
         emitted
@@ -1279,9 +1280,9 @@ impl Scheduler {
         passes: Vec<Vec<u8>>,
         now: Instant,
     ) {
-        let total = passes.len() as u8;
+        let total = crate::narrow::u8_sat(passes.len());
         for (pass_idx, payload) in passes.into_iter().enumerate() {
-            let pass_idx = pass_idx as u8;
+            let pass_idx = crate::narrow::u8_sat(pass_idx);
             self.supersede_live_handle(tile_x, tile_y, pass_idx);
             let w = TileWork {
                 tile_x,
@@ -1364,7 +1365,7 @@ impl Scheduler {
                 tile_y,
                 generation: gen,
                 pass_idx,
-                total_passes: crate::encoder::cdf53::CDF53_PASS_COUNT as u8,
+                total_passes: crate::narrow::u8_sat(crate::encoder::cdf53::CDF53_PASS_COUNT),
                 codec: Codec::Cdf53,
                 payload,
                 queued_at: now,

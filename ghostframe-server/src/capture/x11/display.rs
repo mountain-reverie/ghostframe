@@ -1119,7 +1119,14 @@ fn mm_for_scale(px: u16, scale_milli: u16) -> u32 {
 /// **Malformed input is ignored, not fatal.** A typo in a unit file must not
 /// stop the daemon serving; it warns and keeps the hardware ceiling. Failing
 /// closed here would turn a cosmetic mistake into an outage.
+///
+/// **Never above the tile grid.** Whatever the hardware or the operator says,
+/// the ceiling is at most `MAX_SERVED_DIMENSION` (8128 px, 254 tiles) per axis:
+/// a mode the wire's one-byte tile coordinates cannot address is never offered
+/// to a client (`clamp_and_align_mode` applies the same limit again).
 fn clamp_ceiling(hardware: (u16, u16), raw: Option<&str>) -> (u16, u16) {
+    let grid = u16::try_from(ghostframe_lib::tile::MAX_SERVED_DIMENSION).unwrap_or(u16::MAX);
+    let hardware = (hardware.0.min(grid), hardware.1.min(grid));
     let Some(raw) = raw else {
         return hardware;
     };
@@ -1273,16 +1280,28 @@ mod tests {
     }
 
     #[test]
-    fn unset_means_no_clamp() {
-        assert_eq!(clamp_ceiling((16384, 16384), None), (16384, 16384));
+    fn unset_means_no_operator_clamp() {
+        assert_eq!(clamp_ceiling((4096, 2160), None), (4096, 2160));
+    }
+
+    /// The tile grid's limit (254 tiles of 32 px) binds whatever the hardware
+    /// or the operator says: a 16384 px RandR ceiling is reported as 8128, so
+    /// DISPLAY_INFO never offers a mode the wire cannot address.
+    #[test]
+    fn the_ceiling_never_exceeds_the_tile_grid() {
+        assert_eq!(clamp_ceiling((16384, 16384), None), (8128, 8128));
+        assert_eq!(clamp_ceiling((16384, 4096), None), (8128, 4096));
+        assert_eq!(clamp_ceiling((16384, 16384), Some("none")), (8128, 8128));
+        assert_eq!(
+            clamp_ceiling((16384, 16384), Some("20000x20000")),
+            (8128, 8128)
+        );
+        assert_eq!(clamp_ceiling((8128, 8128), None), (8128, 8128));
     }
 
     #[test]
     fn a_wxh_value_lowers_the_ceiling() {
-        assert_eq!(
-            clamp_ceiling((16384, 16384), Some("1920x1080")),
-            (1920, 1080)
-        );
+        assert_eq!(clamp_ceiling((4096, 2160), Some("1920x1080")), (1920, 1080));
     }
 
     #[test]
@@ -1307,7 +1326,7 @@ mod tests {
     fn none_disables_the_clamp() {
         // The documented escape hatch, for an operator who has decided the
         // recovery view no longer needs protecting.
-        assert_eq!(clamp_ceiling((16384, 16384), Some("none")), (16384, 16384));
+        assert_eq!(clamp_ceiling((4096, 2160), Some("none")), (4096, 2160));
     }
 
     #[test]
@@ -1316,8 +1335,8 @@ mod tests {
         // these logs a warning and leaves the hardware ceiling in place.
         for bad in ["", "1920", "1920x", "x1080", "1920*1080", "abcxdef", "0x0"] {
             assert_eq!(
-                clamp_ceiling((16384, 16384), Some(bad)),
-                (16384, 16384),
+                clamp_ceiling((4096, 2160), Some(bad)),
+                (4096, 2160),
                 "input {bad:?} should have been ignored"
             );
         }
