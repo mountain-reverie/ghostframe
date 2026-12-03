@@ -75,10 +75,10 @@
 //! `ExportRing` waits after each publish today, but a flush can submit without
 //! publishing, and that wait is expected to go away.
 
+use crate::GpuError;
 use crate::upload_slab::{SlabMap, SlabSource};
 use crate::wgpu_ctx::WgpuContext;
-use crate::GpuError;
-use ghostframe_client_core::{TileOut, TileSink, TILE_ROW_BYTES};
+use ghostframe_client_core::{TILE_ROW_BYTES, TileOut, TileSink};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};

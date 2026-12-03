@@ -28,23 +28,23 @@
 //! measured, not assumed: see `tests/upload_bench.rs` and the
 //! `PAN_MESA_DEBUG=perf` notes in the commit that introduced this file.
 
+use crate::GpuError;
 use crate::dmabuf::{
-    cpu_access_hooks_are_noops, dma_buf_sync, drm_driver_name, DMA_BUF_SYNC_END,
-    DMA_BUF_SYNC_START, DMA_BUF_SYNC_WRITE, DRM_FORMAT_MOD_LINEAR,
+    DMA_BUF_SYNC_END, DMA_BUF_SYNC_START, DMA_BUF_SYNC_WRITE, DRM_FORMAT_MOD_LINEAR,
+    cpu_access_hooks_are_noops, dma_buf_sync, drm_driver_name,
 };
 use crate::egl_ffi::{
-    EglImageFns, GlTexFns, EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT,
-    EGL_DMA_BUF_PLANE0_PITCH_EXT, EGL_HEIGHT, EGL_LINUX_DMA_BUF_EXT, EGL_LINUX_DRM_FOURCC_EXT,
-    EGL_NONE_I, EGL_WIDTH, GL_LINEAR, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER,
+    EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT,
+    EGL_HEIGHT, EGL_LINUX_DMA_BUF_EXT, EGL_LINUX_DRM_FOURCC_EXT, EGL_NONE_I, EGL_WIDTH,
+    EglImageFns, GL_LINEAR, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER, GlTexFns,
 };
 use crate::egl_ffi::{EglImageKhr, PfnEglDestroyImageKhr, PfnGlDeleteTextures};
 use crate::export::{
-    gbm_bo_create, gbm_bo_destroy, gbm_bo_get_fd, gbm_bo_get_modifier, gbm_bo_get_stride,
-    gbm_create_device, gbm_device_destroy, GbmBo, GbmDevice, GBM_BO_USE_LINEAR,
-    GBM_BO_USE_RENDERING, RENDER_NODE,
+    GBM_BO_USE_LINEAR, GBM_BO_USE_RENDERING, GbmBo, GbmDevice, RENDER_NODE, gbm_bo_create,
+    gbm_bo_destroy, gbm_bo_get_fd, gbm_bo_get_modifier, gbm_bo_get_stride, gbm_create_device,
+    gbm_device_destroy,
 };
 use crate::wgpu_ctx::{EglCtx, WgpuContext};
-use crate::GpuError;
 use std::ffi::c_void;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;

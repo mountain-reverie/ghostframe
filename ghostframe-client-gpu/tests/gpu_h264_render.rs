@@ -485,10 +485,10 @@ fn parse_log(buf: &[u8]) -> Vec<LogLine> {
                     map_us,
                 });
             }
-        } else if line.contains("reference picture lost") {
-            if let Some(seq) = field_u64(line, "frame_seq=") {
-                out.push(LogLine::GapDetected(seq as u32));
-            }
+        } else if line.contains("reference picture lost")
+            && let Some(seq) = field_u64(line, "frame_seq=")
+        {
+            out.push(LogLine::GapDetected(seq as u32));
         }
     }
     out

@@ -20,7 +20,8 @@
 //! A buffer that has never been filled (`filled_at_gen == None`) forces a
 //! full-surface blit, since there is no watermark to diff from.
 
-use crate::coalesce::{coalesce, Rect};
+use crate::GpuError;
+use crate::coalesce::{Rect, coalesce};
 use crate::dirty::DirtyHistory;
 use crate::export::{ExportedImage, PlaneLayout};
 use crate::export_copy::ExportCopy;
@@ -28,7 +29,6 @@ use crate::export_copy::ExportCopy;
 use crate::fence::ExportFence;
 use crate::framebuffer::Framebuffer;
 use crate::wgpu_ctx::WgpuContext;
-use crate::GpuError;
 use ghostframe_protocol::tile::TILE_SIZE;
 use std::collections::HashMap;
 
@@ -133,7 +133,7 @@ pub enum CopyPath {
 /// the frame's one submit instead of costing a second.
 pub(crate) struct PublishPlan {
     buffer_id: u32,
-    gen: u64,
+    generation: u64,
     pixel_rects: Vec<Rect>,
     /// The same damage as `pixel_rects`, as the tiles it is made of.
     tiles: Vec<(u32, u32)>,
@@ -456,7 +456,7 @@ impl ExportRing {
         // "a buffer happened to be free" instead of "publish was called",
         // which is a harder invariant to reason about under an in-flight
         // ring that regularly returns `None`.
-        let gen = self.history.advance();
+        let generation = self.history.advance();
 
         // TODO(vulkan): a free buffer is one the host has released, but the
         // host's last read of it may still be queued (PresentIdleNotify is sent
@@ -509,7 +509,7 @@ impl ExportRing {
 
         Some(PublishPlan {
             buffer_id,
-            gen,
+            generation,
             pixel_rects,
             tiles,
             since_previous,
@@ -622,7 +622,7 @@ impl ExportRing {
     ) -> Result<PublishedFrame, GpuError> {
         let PublishPlan {
             buffer_id,
-            gen,
+            generation,
             pixel_rects,
             since_previous,
             ..
@@ -652,14 +652,14 @@ impl ExportRing {
         waited?;
         {
             let buf = &mut self.buffers[buffer_id as usize];
-            buf.filled_at_gen = Some(gen);
+            buf.filled_at_gen = Some(generation);
             buf.in_flight = true;
         }
 
         let frame_id = self.next_frame_id;
         self.next_frame_id = self.next_frame_id.wrapping_add(1);
         self.in_flight.insert(frame_id, buffer_id);
-        self.last_publish = Some((frame_id, gen));
+        self.last_publish = Some((frame_id, generation));
 
         let exported = &self.buffers[buffer_id as usize].exported;
         Ok(PublishedFrame {

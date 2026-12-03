@@ -105,8 +105,8 @@ fn a_tile_list_that_fits_still_takes_the_kernel_when_forced() {
 #[test]
 fn an_export_image_keeps_its_device_alive() {
     use ghostframe_client_gpu::export::ExportedImage;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     struct SetOnDrop(Arc<AtomicBool>);
     impl Drop for SetOnDrop {

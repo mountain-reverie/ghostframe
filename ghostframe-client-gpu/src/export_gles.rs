@@ -69,18 +69,18 @@
 //! Single-plane only. A multi-plane linear import would need the PLANE1/2
 //! attribute triples, which nothing here produces — `Rgba8Unorm` is one plane.
 
+use crate::GpuError;
 use crate::dmabuf::{
-    choose_modifier, dma_buf_sync, DMA_BUF_SYNC_END, DMA_BUF_SYNC_READ, DMA_BUF_SYNC_START,
-    DRM_FORMAT_MOD_LINEAR,
+    DMA_BUF_SYNC_END, DMA_BUF_SYNC_READ, DMA_BUF_SYNC_START, DRM_FORMAT_MOD_LINEAR,
+    choose_modifier, dma_buf_sync,
 };
 use crate::egl_ffi::{
-    EglImageFns, EglImageKhr, GlTexFns, PfnEglDestroyImageKhr, PfnGlDeleteTextures,
     EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT,
-    EGL_HEIGHT, EGL_LINUX_DMA_BUF_EXT, EGL_LINUX_DRM_FOURCC_EXT, EGL_NONE_I, EGL_WIDTH, GL_LINEAR,
-    GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER,
+    EGL_HEIGHT, EGL_LINUX_DMA_BUF_EXT, EGL_LINUX_DRM_FOURCC_EXT, EGL_NONE_I, EGL_WIDTH,
+    EglImageFns, EglImageKhr, GL_LINEAR, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+    GL_TEXTURE_MIN_FILTER, GlTexFns, PfnEglDestroyImageKhr, PfnGlDeleteTextures,
 };
 use crate::wgpu_ctx::{EglCtx, WgpuContext};
-use crate::GpuError;
 use std::ffi::c_void;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -127,7 +127,7 @@ pub(crate) struct GbmBo {
 // `pub(crate)`: `upload_slab_gles` allocates its slabs through the same five
 // entry points rather than declaring them a second time.
 #[link(name = "gbm")]
-extern "C" {
+unsafe extern "C" {
     pub(crate) fn gbm_create_device(fd: i32) -> *mut GbmDevice;
     pub(crate) fn gbm_device_destroy(dev: *mut GbmDevice);
     pub(crate) fn gbm_bo_create(

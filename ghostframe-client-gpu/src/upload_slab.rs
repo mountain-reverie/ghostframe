@@ -47,8 +47,8 @@
 //! [`SlabMap::end_cpu_write`] have nothing to do, and the decode thread need
 //! not know which backend it is on.
 
-use crate::wgpu_ctx::WgpuContext;
 use crate::GpuError;
+use crate::wgpu_ctx::WgpuContext;
 use ash::vk;
 use std::sync::Arc;
 

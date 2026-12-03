@@ -211,7 +211,9 @@ pub enum GpuError {
     /// can never hand `publish` a free one, so the client would connect
     /// successfully and then never show a frame -- a failure mode much
     /// harder to notice than a rejected config.
-    #[error("export_buffers must be at least 1 (got 0); a client with zero export buffers can never publish a frame")]
+    #[error(
+        "export_buffers must be at least 1 (got 0); a client with zero export buffers can never publish a frame"
+    )]
     NoExportBuffers,
 
     /// The device failed or was lost while the renderer was waiting on it

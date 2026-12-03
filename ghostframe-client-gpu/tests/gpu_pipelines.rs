@@ -285,10 +285,12 @@ fn palrle_errors_do_not_leak_between_decodes() {
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
-    assert!(!pipe
-        .take_errors(&ctx.device, &ctx.queue)
-        .expect("gpu ok")
-        .is_empty());
+    assert!(
+        !pipe
+            .take_errors(&ctx.device, &ctx.queue)
+            .expect("gpu ok")
+            .is_empty()
+    );
 
     // A clean decode must not still report the previous failure.
     pipe.decode(

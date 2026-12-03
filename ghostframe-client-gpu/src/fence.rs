@@ -23,8 +23,8 @@
 //! does not do on its own; `WgpuContext::new` adds it when the driver has it,
 //! and [`ExportFence::new`] reports why not when it was left out.
 
-use crate::wgpu_ctx::WgpuContext;
 use crate::GpuError;
+use crate::wgpu_ctx::WgpuContext;
 use ash::vk;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};

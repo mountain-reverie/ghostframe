@@ -46,7 +46,7 @@ pub use event::ClientEvent;
 use event::EventQueue;
 use net_thread::{NetCommand, NetThreadArgs};
 use render_thread::{RenderMsg, RenderThreadArgs};
-use supervise::{spawn_supervised, Role, SessionCtl, ThreadSet};
+use supervise::{Role, SessionCtl, ThreadSet, spawn_supervised};
 
 /// Errors surfaced by this crate's public API.
 #[derive(Debug, thiserror::Error)]

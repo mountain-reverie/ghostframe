@@ -26,16 +26,16 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use ghostframe_client_core::Event as CoreEvent;
-use ghostframe_client_gpu::renderer::{frame_fits, Renderer};
+use ghostframe_client_gpu::renderer::{Renderer, frame_fits};
 use ghostframe_client_gpu::ring::PublishedFrame;
 use ghostframe_client_gpu::upload_pool::{SlotAllocator, SlotRef, UploadPool};
 use ghostframe_client_gpu::wgpu_ctx::WgpuContext;
 
+use crate::DebugFrameBytes;
 use crate::backlog::{CountedRx, CountedTx};
 use crate::event::{ClientEvent, EventQueue};
 use crate::frame_clock::{FrameClock, Pace};
 use crate::supervise::ThreadFailure;
-use crate::DebugFrameBytes;
 
 /// Default export-ring buffer count used when [`crate::Config::n_export_buffers`]
 /// is `0`. Kept here, in the caller, rather than inside `Renderer` -- the
@@ -270,12 +270,10 @@ fn handle_slab_tile(
     let taken = renderer
         .as_mut()
         .is_some_and(|r| r.apply_slot_tile(frame_seq, tile_x, tile_y, slot));
-    if !taken {
-        if let Some(pool) = pool {
-            let mut counts = vec![0u32; pool.slab_count()];
-            counts[slot.slab()] = 1;
-            pool.retire_now(&counts);
-        }
+    if !taken && let Some(pool) = pool {
+        let mut counts = vec![0u32; pool.slab_count()];
+        counts[slot.slab()] = 1;
+        pool.retire_now(&counts);
     }
     taken
 }

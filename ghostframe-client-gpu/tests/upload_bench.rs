@@ -601,7 +601,9 @@ fn mixed_batch_flush_and_publish() {
     };
     run(10, 0); // warm-up: pipeline compile, buffer growth
     let ms = run(100, 10);
-    eprintln!("\nmixed batch (240 solid, 240 palrle, 120+64 TileReady, 3 cdf53): flush+publish {ms:.2} ms/frame");
+    eprintln!(
+        "\nmixed batch (240 solid, 240 palrle, 120+64 TileReady, 3 cdf53): flush+publish {ms:.2} ms/frame"
+    );
 }
 
 /// Scattered damage into an export buffer: the render-pass blit against the
