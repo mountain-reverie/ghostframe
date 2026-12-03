@@ -597,7 +597,7 @@ pub struct BrowserlessResult {
     /// scheduler queueing delay that `critical_latency_count`'s interval
     /// cannot see (it starts only when a pass last left the wire). Read
     /// from `BridgeSnapshot::queued_latency`, same
-    /// cell/republish/read-after-abort pattern as `critical_latency_count`.
+    /// snapshot/read-after-abort pattern as `critical_latency_count`.
     pub queued_critical_latency_count: u64,
     /// Mean of `(received_at - queued_at)` in microseconds across
     /// `queued_critical_latency_count` samples. Always >= the

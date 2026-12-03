@@ -330,7 +330,7 @@ impl IoBridge {
     /// `self` into a `spawn_local`'d task (as the browserless harness does
     /// with `IoBridge::run`) and needs a way to both drive the plan from
     /// inside `send_to_all_sessions` and read its fired-count back out
-    /// afterwards. Unlike `bwe_publish_handle` and friends, the `Arc` here
+    /// afterwards. Unlike the snapshot (`snapshot_rx`), the `Arc` here
     /// originates with the *caller* (it already holds the rules to enforce)
     /// rather than with the bridge, so this is a setter rather than a
     /// handle getter — but the reason an `Arc<Mutex<_>>` is needed at all is
