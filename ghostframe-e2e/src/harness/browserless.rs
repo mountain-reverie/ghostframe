@@ -74,7 +74,7 @@ use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
 use ghostframe_lib::encoder::h264_harness::PcmMode;
 use ghostframe_lib::transport::ghostbridge::encode_frame;
 use ghostframe_lib::transport::io_bridge::{
-    H264Report, InjectedFrame, InjectedH264, IoBridge, MemStream, mem_stream_pair,
+    BridgeSnapshot, H264Report, InjectedFrame, InjectedH264, IoBridge, MemStream, mem_stream_pair,
 };
 use ghostframe_lib::transport::quic::QuicServer;
 
@@ -403,8 +403,7 @@ pub enum HarnessMode {
 /// Where `drive_session` reads the delivery-rate sampler from and writes its
 /// two series (windowed max over all samples, and over unpaced ones).
 struct DeliverySeries<'a> {
-    cell:
-        &'a std::sync::Arc<std::sync::Mutex<ghostframe_lib::transport::io_bridge::TransportProbe>>,
+    snapshot: &'a tokio::sync::watch::Receiver<BridgeSnapshot>,
     max: &'a mut Vec<(u64, u64)>,
     unpaced: &'a mut Vec<(u64, u64)>,
 }
@@ -537,8 +536,8 @@ pub struct BrowserlessResult {
     pub bwe_samples_seen: u64,
     /// Total retransmit attempts the server's `ReliableTileEmitter` made
     /// (RTO-driven + NACK-driven combined), read from
-    /// `IoBridge::emitter_stats_publish_handle()` after the bridge task is
-    /// aborted — same cell/republish/read-after-abort pattern as
+    /// `BridgeSnapshot::emitter` after the bridge task is
+    /// aborted — same snapshot/read-after-abort pattern as
     /// `bwe_estimate_bps` above (see that field's construction site for the
     /// mechanics). A scene asserting this is non-zero is claiming the
     /// retransmit path was actually exercised; **zero is ambiguous** — it
@@ -564,8 +563,8 @@ pub struct BrowserlessResult {
     /// Number of ACKed critical-tier (CDF53 passes 0-3) samples that fed
     /// `critical_latency_mean_us`/`critical_latency_max_us`/
     /// `critical_latency_buckets`. Read from
-    /// `IoBridge::latency_stats_publish_handle()` after the bridge task is
-    /// aborted — same cell/republish/read-after-abort pattern as
+    /// `BridgeSnapshot::latency` after the bridge task is
+    /// aborted — same snapshot/read-after-abort pattern as
     /// `bwe_estimate_bps` (BWE Stage 2.0 baseline measurement). Zero here
     /// means passes 0-3 were never ACKed in this scene — a pacer built on
     /// top of this baseline would have nothing to optimise for.
@@ -597,7 +596,7 @@ pub struct BrowserlessResult {
     /// available to the scheduler, so this additionally captures
     /// scheduler queueing delay that `critical_latency_count`'s interval
     /// cannot see (it starts only when a pass last left the wire). Read
-    /// from `IoBridge::queued_latency_stats_publish_handle()`, same
+    /// from `BridgeSnapshot::queued_latency`, same
     /// cell/republish/read-after-abort pattern as `critical_latency_count`.
     pub queued_critical_latency_count: u64,
     /// Mean of `(received_at - queued_at)` in microseconds across
@@ -621,8 +620,8 @@ pub struct BrowserlessResult {
     pub queued_refinement_latency_buckets: [u64; 8],
     /// Cumulative count of probe windows (BWE Stage 2.4) that closed having
     /// met both `min_probes` and `min_bytes`, read from
-    /// `IoBridge::probe_stats_publish_handle()` after the bridge task is
-    /// aborted — same cell/republish/read-after-abort pattern as
+    /// `BridgeSnapshot::probes` after the bridge task is
+    /// aborted — same snapshot/read-after-abort pattern as
     /// `bwe_estimate_bps`. **Zero here alongside a zero
     /// `probes_abandoned` means the probe window never opened at all** —
     /// goog_cc's `ProbeController` never requested a cluster during this
@@ -681,7 +680,7 @@ pub struct BrowserlessResult {
     /// RTO fires whose pass was repaired by the retransmission.
     pub loss_path_resends_useful: u64,
     /// quinn path stats, send-queue depth and the client's feedback totals,
-    /// from `IoBridge::transport_probe_publish_handle()`. `transport.samples
+    /// from `BridgeSnapshot::transport`. `transport.samples
     /// == 0` means the probe never read a live connection.
     pub transport: ghostframe_lib::transport::io_bridge::TransportProbe,
     /// The client's own pre-FEC loss, loss-run histogram and recoveries.
@@ -1103,36 +1102,15 @@ async fn run_inner(
     };
     // `bridge` is moved wholesale into the spawned task below, so a plain
     // `&self` accessor on it (`IoBridge::bwe_snapshot`) is unreachable from
-    // this function afterwards — there is no way to call back into a value
-    // a spawned task owns. Clone the `Arc` behind `IoBridge::bwe_publish`
-    // *before* the move; `run()`'s loop republishes into it on every
-    // iteration, and this function reads the clone's contents after
-    // `bridge_handle.abort()`. See `bwe_publish`'s doc comment in
-    // `io_bridge.rs` for the full picture — this is option (a) from that
-    // comment, chosen because it doesn't disturb the existing `spawn_local`
-    // + abort shape the bring-up tests already depend on.
-    let bwe_cell = bridge.bwe_publish_handle();
+    // this function afterwards. Take a receiver on its snapshot *before* the
+    // move: `run()` publishes one every turn, `borrow()` serves the mid-run
+    // pollers (the estimate, the transport probe), and the receiver still
+    // reads the last value after `bridge_handle.abort()` drops the sender.
+    // See `io_bridge/snapshot.rs`.
+    let snapshot_rx = bridge.snapshot_rx();
     // Observes the server-side HELLO'd-session count; see `drive_session`.
     let server_live_rx = bridge.connected_session_count_handle();
-    // Same reasoning, same pattern, for the reliable emitter's retransmit
-    // counters — see `emitter_stats_publish`'s doc comment in `io_bridge.rs`.
-    let emitter_stats_cell = bridge.emitter_stats_publish_handle();
-    // Same reasoning, same pattern, for the per-tier ACK latency stats
-    // (BWE Stage 2.0 baseline measurement) — see `latency_stats_publish`'s
-    // doc comment in `io_bridge.rs`.
-    let latency_stats_cell = bridge.latency_stats_publish_handle();
-    // Same reasoning, same pattern, for the `queued_at -> ACK` per-tier
-    // latency stats (BWE Stage 2.1) — see
-    // `queued_latency_stats_publish`'s doc comment in `io_bridge.rs`.
-    let queued_latency_stats_cell = bridge.queued_latency_stats_publish_handle();
-    // Same reasoning, same pattern, for the probe-window counters (BWE
-    // Stage 2.4) — see `probe_stats_publish`'s doc comment in
-    // `io_bridge.rs`.
-    let probe_stats_cell = bridge.probe_stats_publish_handle();
     let pass0_cell = bridge.pass0_sent_handle();
-    let transport_probe_cell = bridge.transport_probe_publish_handle();
-    let send_errs_cell = bridge.send_errs_publish_handle();
-    let h264_cell = bridge.h264_stats_publish_handle();
     let pcm_log = bridge.h264_pcm_log_handle();
     // Same ownership problem, opposite direction: this `Arc` originates
     // here (it already holds `scene.drops`'s rules), and `set_drop_plan`
@@ -1235,11 +1213,11 @@ async fn run_inner(
         &scene,
         &inject_tx,
         &mut framebuffer,
-        &bwe_cell,
+        &snapshot_rx,
         &mut bwe_estimate_samples,
         &mut injections,
         DeliverySeries {
-            cell: &transport_probe_cell,
+            snapshot: &snapshot_rx,
             max: &mut delivery_rate_samples,
             unpaced: &mut delivery_rate_unpaced_samples,
         },
@@ -1270,19 +1248,16 @@ async fn run_inner(
     ) = outcome?;
 
     let stale_generation_tiles = framebuffer.stale_frame_tiles();
-    let bwe_snapshot = *bwe_cell.lock().expect("bwe_publish mutex poisoned");
-    let emitter_stats = *emitter_stats_cell
-        .lock()
-        .expect("emitter_stats_publish mutex poisoned");
-    let (critical_latency, refinement_latency) = *latency_stats_cell
-        .lock()
-        .expect("latency_stats_publish mutex poisoned");
-    let (queued_critical_latency, queued_refinement_latency) = *queued_latency_stats_cell
-        .lock()
-        .expect("queued_latency_stats_publish mutex poisoned");
-    let transport = *transport_probe_cell
-        .lock()
-        .expect("transport_probe_publish mutex poisoned");
+    let BridgeSnapshot {
+        bwe: bwe_snapshot,
+        emitter: emitter_stats,
+        h264,
+        transport,
+        send_errs: send_datagram_errs,
+        latency: (critical_latency, refinement_latency),
+        queued_latency: (queued_critical_latency, queued_refinement_latency),
+        probes: (probes_completed, probes_abandoned),
+    } = snapshot_rx.borrow().clone();
     // Which losses goog_cc was told of, by class [queue, local, path].
     println!(
         "LOSSCLASS declared={} flushed={} confirmed={:?} unconfirmed={:?}",
@@ -1295,11 +1270,7 @@ async fn run_inner(
         "PROBEBURST removed={} by[tile,h264,pad][win,drain]={:?}",
         transport.instr.ledger_losses_probe_burst, transport.instr.ledger_losses_probe_burst_by,
     );
-    let send_datagram_errs = *send_errs_cell.lock().expect("send_errs mutex poisoned");
     let tiles_with_pass0_sent = pass0_cell.lock().unwrap().len();
-    let (probes_completed, probes_abandoned) = *probe_stats_cell
-        .lock()
-        .expect("probe_stats_publish mutex poisoned");
     let drops_fired = drop_plan_cell
         .lock()
         .expect("drop_plan mutex poisoned")
@@ -1310,7 +1281,6 @@ async fn run_inner(
         .expect("drop_plan mutex poisoned")
         .frame_drops()
         .to_vec();
-    let h264 = *h264_cell.lock().expect("h264_stats_publish mutex poisoned");
     let h264_pcm = h264_display.map(|d| {
         let truth = std::mem::take(&mut *pcm_log.lock().expect("pcm log poisoned"));
         crate::harness::h264_scene::H264Run {
@@ -1481,7 +1451,7 @@ async fn drive_session(
     scene: &BrowserlessScene,
     inject_tx: &mpsc::Sender<InjectedFrame>,
     framebuffer: &mut FrameBuffer,
-    bwe_cell: &std::sync::Arc<std::sync::Mutex<ghostframe_lib::transport::bwe::BweSnapshot>>,
+    snapshot_rx: &tokio::sync::watch::Receiver<BridgeSnapshot>,
     bwe_samples: &mut Vec<(u64, u64)>,
     injections: &mut Vec<(u64, bool)>,
     delivery: DeliverySeries<'_>,
@@ -1738,20 +1708,12 @@ async fn drive_session(
         iter += 1;
         let vt_now = now_us(base);
         if vt_now >= next_bwe_sample_us {
-            // `run()` republishes into this cell every iteration of its own
-            // loop, so reading it here is a live sample rather than the
-            // post-abort final one `run_browserless` takes.
-            let bps = bwe_cell
-                .lock()
-                .expect("bwe_publish mutex poisoned")
-                .bitrate_bps;
+            // `run()` publishes a snapshot every turn of its own loop, so
+            // reading it here is a live sample rather than the post-abort
+            // final one `run_browserless` takes.
+            let bps = snapshot_rx.borrow().bwe.bitrate_bps;
             bwe_samples.push((vt_now, bps));
-            let d = delivery
-                .cell
-                .lock()
-                .expect("transport_probe_publish mutex poisoned")
-                .instr
-                .delivery;
+            let d = delivery.snapshot.borrow().transport.instr.delivery;
             delivery.max.push((vt_now, d.max_bps));
             delivery.unpaced.push((vt_now, d.max_unpaced_bps));
             next_bwe_sample_us = vt_now + 100_000;

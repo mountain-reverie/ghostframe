@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Test and browserless-harness entry points on `IoBridge`: the `*_for_test`
-//! constructors, the drop-plan setter, the `*_publish_handle` accessors that
-//! clone the `Arc`s a caller reads back after moving the bridge into a task,
-//! the injection drains and the scheduler peeks.
+//! constructors, the drop-plan setter, the injection drains and the scheduler
+//! peeks. What a caller reads back after moving the bridge into a task is
+//! `IoBridge::snapshot_rx` (`snapshot.rs`).
 //!
 //! Every item here keeps its own `#[cfg(any(test, feature =
 //! "browserless-harness"))]` attribute; the module itself is not gated, so
@@ -10,7 +10,7 @@
 //! exception is `hold_injected_frame`, which `IoBridge::run`'s injected arm
 //! calls unconditionally (that arm is compiled in every build, and dead in
 //! production, where `inject_rx` is `None`). The
-//! bandwidth-estimator accessors (`bwe_snapshot`, `bwe_publish_handle`, ...)
+//! bandwidth-estimator accessors (`bwe_snapshot`, ...)
 //! live in `bwe_glue.rs` and the `set_tick_budget_floor_bytes` setter in
 //! `pacing.rs`.
 //!
@@ -360,14 +360,6 @@ impl IoBridge {
         self.inbound_read_log = Some(log);
     }
 
-    /// Clone of the `Arc` behind `transport_probe_publish`: quinn path stats,
-    /// send-queue depth and the client's feedback totals. Same pattern as
-    /// `emitter_stats_publish_handle`.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn transport_probe_publish_handle(&self) -> Arc<std::sync::Mutex<TransportProbe>> {
-        self.transport_probe_publish.clone()
-    }
-
     /// Drop every acknowledgement datagram that arrives in `[from, until)`
     /// (see `ack_blackout`).
     #[cfg(any(test, feature = "test-loss-injection"))]
@@ -401,71 +393,6 @@ impl IoBridge {
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_ignore_tile_nacks(&mut self, ignore: bool) {
         self.ignore_tile_nacks = ignore;
-    }
-
-    /// Clone of the `Arc` behind `emitter_stats_publish`, for a caller that
-    /// is about to move `self` into a `spawn_local`'d task and needs a way
-    /// to read the reliable-emitter counters back out afterwards. See
-    /// `emitter_stats_publish`'s doc comment — same ownership problem as
-    /// `bwe_publish_handle`, same fix. Call this *before* the move; read
-    /// the clone's contents *after* aborting the task.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn emitter_stats_publish_handle(
-        &self,
-    ) -> Arc<std::sync::Mutex<crate::transport::reliable_emitter::emitter::EmitterStats>> {
-        self.emitter_stats_publish.clone()
-    }
-
-    /// Clone of the `Arc` behind `h264_stats_publish`: the H.264 transport
-    /// counters (IDRs by cause, verdicts, holds, skipped frames, the ledger
-    /// accounting), read back after the bridge task is aborted. Same pattern
-    /// as [`Self::emitter_stats_publish_handle`].
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn h264_stats_publish_handle(&self) -> Arc<std::sync::Mutex<H264Report>> {
-        self.h264_stats_publish.clone()
-    }
-
-    /// Clone of the `Arc` behind `send_errs_publish` — cumulative
-    /// `send_datagram` failures, overwhelmingly `Blocked`. Same
-    /// ownership problem and fix as `emitter_stats_publish_handle`.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn send_errs_publish_handle(&self) -> Arc<std::sync::Mutex<u64>> {
-        self.send_errs_publish.clone()
-    }
-
-    /// Clone of the `Arc` behind `latency_stats_publish` — `(critical,
-    /// refinement)` — for a caller that is about to move `self` into a
-    /// `spawn_local`'d task and needs a way to read the per-tier ACK
-    /// latency stats back out afterwards. Same ownership problem and fix
-    /// as `bwe_publish_handle` / `emitter_stats_publish_handle`. Call this
-    /// *before* the move; read the clone's contents *after* aborting the
-    /// task.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn latency_stats_publish_handle(
-        &self,
-    ) -> Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>> {
-        self.latency_stats_publish.clone()
-    }
-
-    /// Clone of the `Arc` behind `queued_latency_stats_publish` — `(critical,
-    /// refinement)` `queued_at -> ACK` stats (BWE Stage 2.1). Same
-    /// ownership problem and fix as `latency_stats_publish_handle`; call
-    /// this *before* the move, read the clone's contents *after* aborting
-    /// the task.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn queued_latency_stats_publish_handle(
-        &self,
-    ) -> Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>> {
-        self.queued_latency_stats_publish.clone()
-    }
-
-    /// Clone of the `Arc` behind `probe_stats_publish` — `(probes_completed,
-    /// probes_abandoned)` (BWE Stage 2.4). Same ownership problem and fix as
-    /// `latency_stats_publish_handle`; call this *before* the move, read the
-    /// clone's contents *after* aborting the task.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn probe_stats_publish_handle(&self) -> Arc<std::sync::Mutex<(u64, u64)>> {
-        self.probe_stats_publish.clone()
     }
 
     /// Clone of the scheduler's record of tiles that have had a pass 0 sent.

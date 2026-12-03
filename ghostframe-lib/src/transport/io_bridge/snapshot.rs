@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What the browserless harness reads back from a running bridge.
+//!
+//! `IoBridge::run` owns the bridge for its whole life once `spawn_local`d, so
+//! a plain `&self` accessor is unreachable from the harness, and the final
+//! counters are wanted after the task is aborted. The bridge publishes one
+//! [`BridgeSnapshot`] per turn into a `tokio::sync::watch` channel; the harness
+//! takes a receiver *before* the move ([`IoBridge::snapshot_rx`]) and reads
+//! `borrow()` while the scene runs (the estimate, the transport probe) or after
+//! `abort()`: a `watch` receiver keeps the last value when the sender is dropped.
+//!
+//! This replaces eight `Arc<Mutex<..>>` cells, each with its own getter, that
+//! the harness had to clone one by one before the move (review 2026-11-25,
+//! LD-3a).
+//!
+//! The snapshot is published on **every** turn, not only when the bandwidth
+//! estimator had a sample to drain: the harness reads it after `abort()` at a
+//! point in virtual time it does not control relative to the loop, so it must
+//! always hold *a* current snapshot.
+
+use super::*;
+
+/// The harness's view of a bridge at the end of its last turn.
+#[derive(Debug, Clone)]
+pub struct BridgeSnapshot {
+    /// The bandwidth estimate and its inputs.
+    pub bwe: crate::transport::bwe::BweSnapshot,
+    /// Reliable-emitter counters: retransmits, NACKs, RTO fires. Kept apart
+    /// from `bwe`: they are a reliability-layer concept, not an estimator's.
+    pub emitter: crate::transport::reliable_emitter::emitter::EmitterStats,
+    /// The H.264 transport counters (IDRs by cause, verdicts, holds, skipped
+    /// frames, the ledger accounting).
+    pub h264: H264Report,
+    /// quinn path stats, send-queue depth and the client's feedback totals.
+    pub transport: TransportProbe,
+    /// Cumulative `send_datagram` failures, overwhelmingly `Blocked`: the
+    /// signal that proves a scene provoked the back-pressure path.
+    pub send_errs: u64,
+    /// `(critical, refinement)` ACK latency, `last_sent_at -> ACK`.
+    pub latency: (TierLatencyStats, TierLatencyStats),
+    /// `(critical, refinement)` ACK latency, `queued_at -> ACK`: adds the
+    /// scheduler's queueing delay that `latency` cannot see.
+    pub queued_latency: (TierLatencyStats, TierLatencyStats),
+    /// `(probes_completed, probes_abandoned)`: a scene reporting zero of both
+    /// means the probe window never opened.
+    pub probes: (u64, u64),
+}
+
+impl BridgeSnapshot {
+    /// What a bridge reports before its first turn.
+    pub(super) fn initial(now: std::time::Instant) -> Self {
+        Self {
+            bwe: crate::transport::bwe::BweWrapper::new(
+                crate::transport::bwe::BweWrapper::INITIAL_BPS,
+                now,
+            )
+            .snapshot(),
+            emitter: Default::default(),
+            h264: H264Report::default(),
+            transport: TransportProbe::default(),
+            send_errs: 0,
+            latency: Default::default(),
+            queued_latency: Default::default(),
+            probes: (0, 0),
+        }
+    }
+}
+
+impl IoBridge {
+    /// A receiver on the bridge's snapshot. Take it *before* moving the bridge
+    /// into a task; `borrow()` it while the scene runs, or after `abort()`.
+    pub fn snapshot_rx(&self) -> watch::Receiver<BridgeSnapshot> {
+        self.snapshot_tx.subscribe()
+    }
+
+    /// Publish this turn's snapshot. `send_replace` stores the value whether or
+    /// not a receiver is alive, so the last one survives the sender's drop.
+    pub(super) fn publish_snapshot(&mut self) {
+        let mut emitter = self.reliable_emitter.stats;
+        emitter.cache_entries = self.reliable_emitter.pending_cache_entries();
+        let snapshot = BridgeSnapshot {
+            bwe: self.bwe.snapshot(),
+            emitter,
+            h264: H264Report {
+                stats: self.h264.stats,
+                // H.264 fragments only: a FEC repair frame is a ledger record
+                // too, and is not an H.264 transmission (`tx_recorded`).
+                ledger_records: self.transmission_ledger.count_outstanding(|c| {
+                    matches!(
+                        c,
+                        crate::transport::reliable_emitter::Content::H264Frag { .. }
+                    )
+                }),
+                probe_cache_fragments: self.reliable_emitter.h264.len(),
+                stalled: self.h264.stalled,
+                refs: self.h264_refs_report(),
+                frame_acks_received: self.frame_acks_received,
+                frame_acks_malformed: self.frame_acks_malformed,
+                #[cfg(any(test, feature = "test-loss-injection"))]
+                frame_acks_dropped: self.frame_acks_dropped,
+                #[cfg(not(any(test, feature = "test-loss-injection")))]
+                frame_acks_dropped: 0,
+                #[cfg(any(test, feature = "test-loss-injection"))]
+                acks_blacked_out: self.acks_blacked_out,
+                #[cfg(not(any(test, feature = "test-loss-injection")))]
+                acks_blacked_out: 0,
+            },
+            transport: TransportProbe {
+                instr: self.instrument_summary(),
+                adapt: self.adapt_probe().unwrap_or_default(),
+                ..self.transport_probe
+            },
+            send_errs: self.datagram_send_errs,
+            latency: (self.critical_latency_stats, self.refinement_latency_stats),
+            queued_latency: (
+                self.queued_critical_latency_stats,
+                self.queued_refinement_latency_stats,
+            ),
+            probes: (self.probes_completed, self.probes_abandoned),
+        };
+        self.snapshot_tx.send_replace(snapshot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::UnixStream;
+
+    fn bridge() -> IoBridge {
+        let (ours, _peer) = UnixStream::pair().expect("pair");
+        let server = QuicServer::new().expect("server");
+        IoBridge::new_with_stream_for_test(ours, server)
+    }
+
+    /// The abort property: the harness reads after the bridge is gone, and sees
+    /// the *last* turn's snapshot, not the first.
+    #[tokio::test]
+    async fn a_receiver_reads_the_last_snapshot_after_the_bridge_is_dropped() {
+        let mut b = bridge();
+        let rx = b.snapshot_rx();
+        assert_eq!(rx.borrow().send_errs, 0, "the initial snapshot");
+        b.datagram_send_errs = 3;
+        b.publish_snapshot();
+        b.datagram_send_errs = 7;
+        b.probes_completed = 2;
+        b.publish_snapshot();
+        drop(b);
+        let s = rx.borrow();
+        assert_eq!(s.send_errs, 7, "the second publish, not the first");
+        assert_eq!(s.probes, (2, 0));
+    }
+
+    /// Every field reaches the snapshot from its own source: a field wired to
+    /// the wrong counter would pass a test that sets one value.
+    #[tokio::test]
+    async fn each_field_is_published_from_its_own_source() {
+        let mut b = bridge();
+        let rx = b.snapshot_rx();
+        b.datagram_send_errs = 11;
+        b.probes_completed = 5;
+        b.probes_abandoned = 6;
+        b.reliable_emitter.stats.nack_hit = 13;
+        b.frame_acks_received = 17;
+        b.transport_probe.cwnd = 19;
+        b.publish_snapshot();
+        let s = rx.borrow().clone();
+        assert_eq!(s.send_errs, 11);
+        assert_eq!(s.probes, (5, 6));
+        assert_eq!(s.emitter.nack_hit, 13);
+        assert_eq!(s.h264.frame_acks_received, 17);
+        assert_eq!(s.transport.cwnd, 19);
+        assert_eq!(s.bwe.bitrate_bps, b.bwe.snapshot().bitrate_bps);
+    }
+}

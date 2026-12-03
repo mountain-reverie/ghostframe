@@ -147,6 +147,12 @@ use frame::{
 mod harness;
 
 #[cfg(any(test, feature = "browserless-harness"))]
+#[path = "io_bridge/snapshot.rs"]
+mod snapshot;
+#[cfg(any(test, feature = "browserless-harness"))]
+pub use snapshot::BridgeSnapshot;
+
+#[cfg(any(test, feature = "browserless-harness"))]
 #[path = "io_bridge/mem_stream.rs"]
 mod mem_stream;
 #[cfg(any(test, feature = "browserless-harness"))]
@@ -610,6 +616,10 @@ pub struct IoBridge {
     /// Pre-encoded tile work injected by the browserless harness, bypassing
     /// capture and classification. `None` in production.
     inject_rx: Option<mpsc::Receiver<InjectedFrame>>,
+    /// What the browserless harness reads back from the running bridge: one
+    /// snapshot per turn (`snapshot.rs`).
+    #[cfg(any(test, feature = "browserless-harness"))]
+    snapshot_tx: watch::Sender<BridgeSnapshot>,
     /// State carried between turns of the event loop; see [`LoopState`].
     loop_state: LoopState,
     /// Harness only: an injected frame that carries a `cost` waits here for
@@ -884,16 +894,6 @@ pub struct IoBridge {
     /// which can be longer than the emitter's cache entry for the same key: see
     /// the `fragment_coverage` module doc for the five cases.
     fragment_coverage: crate::transport::fragment_coverage::FragmentCoverageMap,
-    /// Republished copy of `datagram_send_errs`, for a harness that needs to
-    /// read it back after the bridge has moved into a spawned task.
-    ///
-    /// `SendDatagramError::Blocked` is the signal this whole area turns on:
-    /// quinn only emits `DatagramsUnblocked` after one, and
-    /// `send_to_all_sessions` currently drops the rejected datagram. A test
-    /// asserting anything about that path must be able to prove Blocked
-    /// actually happened, or it passes on a scene that never provoked it.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    send_errs_publish: Arc<std::sync::Mutex<u64>>,
     /// Inbound datagrams whose `InboundKind` has no route on this path.
     ///
     /// The routing match that feeds this used to end in `_ =>
@@ -924,10 +924,6 @@ pub struct IoBridge {
     /// `process_closed_blocks` sizes repairs from. `None` is PLAIN. Changed
     /// only through `apply_fec_live`, at a block boundary.
     fec_live: Option<crate::config::FecBlockParams>,
-    /// Shared cell the browserless harness reads the final H.264 counters
-    /// from; same read-after-abort pattern as `emitter_stats_publish`.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    h264_stats_publish: Arc<std::sync::Mutex<H264Report>>,
     /// When the last client-requested IDR (reset request 0x09) was honoured;
     /// requests inside `RESET_REQUEST_MIN_INTERVAL` of it are dropped.
     last_reset_request_idr_at: Option<std::time::Instant>,
@@ -1077,10 +1073,6 @@ pub struct IoBridge {
     /// The ledger loss gate (`fec_tx::queue_loss`): which losses are the
     /// stream's own queue's or quinn's, for the adaptive FEC controller.
     queue_loss: crate::transport::fec_tx::queue_loss::QueueLossClassifier,
-    /// Harness read-back of `transport_probe`, same pattern as the other
-    /// `*_publish` cells.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    transport_probe_publish: Arc<std::sync::Mutex<TransportProbe>>,
     /// Losses the ledger declared, held until the client's LOSS_REPORT counts
     /// a gap for them (`fec_tx::loss_confirm`). A stall's phantom losses are
     /// never confirmed, so never reach goog_cc.
@@ -1192,64 +1184,6 @@ pub struct IoBridge {
     /// alongside genuine encoder/scheduler backlog (not just idle gaps)
     /// would indicate probing is broken rather than merely unexercised.
     probes_abandoned: u64,
-    /// Shared cell the browserless harness reads the final `BweSnapshot`
-    /// from, after aborting the `run()` task.
-    ///
-    /// `run()` owns `self` for its whole lifetime once `spawn_local`d, so a
-    /// plain `&self` accessor (`bwe_snapshot`, below) is unreachable from
-    /// the harness once the bridge has been moved into the task — there is
-    /// no way to call back into a value a spawned task owns. This cell is
-    /// the workaround: the harness clones the `Arc` via
-    /// `bwe_publish_handle()` *before* moving `bridge` into `spawn_local`,
-    /// `run()`'s loop republishes into it on every iteration (see the
-    /// `sample_all_path_stats`/BWE-drain block), and the harness reads the
-    /// clone after `bridge_handle.abort()`. Cfg-gated identically to
-    /// `bwe_snapshot` since both exist for the same caller.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    bwe_publish: Arc<std::sync::Mutex<crate::transport::bwe::BweSnapshot>>,
-    /// Shared cell the browserless harness reads the final
-    /// `reliable_emitter::EmitterStats` from, after aborting the `run()`
-    /// task. Parallel to `bwe_publish` above and for the identical reason:
-    /// `run()` owns `self` for its whole lifetime once `spawn_local`'d, so
-    /// a plain `&self` accessor is unreachable from the harness once the
-    /// bridge has moved into the task. The harness clones the `Arc` via
-    /// `emitter_stats_publish_handle()` *before* moving `bridge` into
-    /// `spawn_local`, `run()` republishes into it every iteration, and the
-    /// harness reads the clone after `abort()`.
-    ///
-    /// Kept as a separate cell rather than folded into `BweSnapshot`:
-    /// retransmit/NACK/RTO counts are a reliability-layer concept, not a
-    /// bandwidth-estimator concept, and conflating the two would make
-    /// "the BWE snapshot" mean two unrelated things.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    emitter_stats_publish:
-        Arc<std::sync::Mutex<crate::transport::reliable_emitter::emitter::EmitterStats>>,
-    /// Shared cell the browserless harness reads the final per-tier ACK
-    /// latency stats from, after aborting the `run()` task. `(critical,
-    /// refinement)`. Same cell/republish/read-after-abort pattern as
-    /// `bwe_publish` and `emitter_stats_publish` above, and for the
-    /// identical ownership reason — see `bwe_publish`'s doc comment.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    latency_stats_publish: Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>>,
-    /// Same publish-cell pattern as `latency_stats_publish`, for the
-    /// `queued_at -> ACK` pair (BWE Stage 2.1) — `queued_at` is when the
-    /// underlying `TileWork` became available to the scheduler, so this
-    /// interval additionally captures scheduler queueing delay that
-    /// `latency_stats_publish`'s `last_sent_at -> ACK` cannot see. Kept
-    /// alongside, not instead of, `latency_stats_publish`: the latter is
-    /// what would reveal a pacer overfilling the link and causing wire
-    /// queueing.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    queued_latency_stats_publish: Arc<std::sync::Mutex<(TierLatencyStats, TierLatencyStats)>>,
-    /// Shared cell the browserless harness reads the final probe-window
-    /// counters from, after aborting the `run()` task: `(probes_completed,
-    /// probes_abandoned)`. Same cell/republish/read-after-abort pattern as
-    /// `bwe_publish` above and for the identical ownership reason — see
-    /// that field's doc comment. Added for BWE Stage 2.4 Task 5's
-    /// measurement: a scene run reporting zero of both means the probe
-    /// window never opened, which the harness has no other way to see.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    probe_stats_publish: Arc<std::sync::Mutex<(u64, u64)>>,
     /// Cumulative bytes of CDF53 critical-tier (passes 0-3) datagrams
     /// emitted since startup. Counts every successful emit including
     /// retransmits, because the BWE-side rate computation should reflect
@@ -1579,6 +1513,8 @@ impl IoBridge {
                 diag_last_heartbeat: now_std(),
                 inbound_streak: 0,
             },
+            #[cfg(any(test, feature = "browserless-harness"))]
+            snapshot_tx: watch::channel(BridgeSnapshot::initial(now_std())).0,
             frame_rx: None,
             inject_rx: None,
             held: None,
@@ -1679,14 +1615,10 @@ impl IoBridge {
             },
             fec_mode: crate::config::FecMode::Adaptive,
             fec_live: None,
-            #[cfg(any(test, feature = "browserless-harness"))]
-            h264_stats_publish: Arc::new(std::sync::Mutex::new(H264Report::default())),
             last_reset_request_idr_at: None,
             reset_requests_received: 0,
             reset_requests_honoured: 0,
             reset_requests_rate_limited: 0,
-            #[cfg(any(test, feature = "browserless-harness"))]
-            send_errs_publish: Arc::new(std::sync::Mutex::new(0)),
             last_emitted_dimensions: None,
             dimensions_retransmits_left: 0,
             #[cfg(test)]
@@ -1737,8 +1669,6 @@ impl IoBridge {
             black_holes_seen: 0,
             discarded_unstamped: Vec::new(),
             queue_loss: Default::default(),
-            #[cfg(any(test, feature = "browserless-harness"))]
-            transport_probe_publish: Arc::new(std::sync::Mutex::new(TransportProbe::default())),
             loss_confirm: Default::default(),
             pending_losses: Vec::new(),
             late_acked: std::collections::HashSet::new(),
@@ -1767,48 +1697,6 @@ impl IoBridge {
             active_probe: None,
             probes_completed: 0,
             probes_abandoned: 0,
-            // Throwaway estimator solely to obtain the same starting
-            // `BweSnapshot` (`bwe.snapshot()` right above is unavailable
-            // here — `self` doesn't exist yet inside this literal). Cheap:
-            // `BweWrapper::new` just seeds a GoogCC controller's initial
-            // state, and this field only exists under `cfg(test)` /
-            // `browserless-harness` anyway.
-            #[cfg(any(test, feature = "browserless-harness"))]
-            bwe_publish: Arc::new(std::sync::Mutex::new(
-                crate::transport::bwe::BweWrapper::new(
-                    crate::transport::bwe::BweWrapper::INITIAL_BPS,
-                    now_std(),
-                )
-                .snapshot(),
-            )),
-            // Same cfg-gate and same reasoning as `bwe_publish` above; seeded
-            // with `EmitterStats::default()` since there's no throwaway
-            // instance needed here (unlike the BWE estimator, default stats
-            // are simply all-zero).
-            #[cfg(any(test, feature = "browserless-harness"))]
-            emitter_stats_publish: Arc::new(std::sync::Mutex::new(
-                crate::transport::reliable_emitter::emitter::EmitterStats::default(),
-            )),
-            // Same cfg-gate and reasoning again, for the per-tier latency
-            // stats — see `latency_stats_publish`'s doc comment.
-            #[cfg(any(test, feature = "browserless-harness"))]
-            latency_stats_publish: Arc::new(std::sync::Mutex::new((
-                TierLatencyStats::default(),
-                TierLatencyStats::default(),
-            ))),
-            // Same cfg-gate and reasoning, for the `queued_at -> ACK`
-            // per-tier latency stats (BWE Stage 2.1) — see
-            // `queued_latency_stats_publish`'s doc comment.
-            #[cfg(any(test, feature = "browserless-harness"))]
-            queued_latency_stats_publish: Arc::new(std::sync::Mutex::new((
-                TierLatencyStats::default(),
-                TierLatencyStats::default(),
-            ))),
-            // Same cfg-gate and reasoning, for the probe-window counters —
-            // see `probe_stats_publish`'s doc comment. Both start at zero,
-            // matching `probes_completed`/`probes_abandoned` above.
-            #[cfg(any(test, feature = "browserless-harness"))]
-            probe_stats_publish: Arc::new(std::sync::Mutex::new((0u64, 0u64))),
             bytes_emitted_critical: 0,
             bytes_emitted_refinement: 0,
             bytes_emitted_h264: 0,
@@ -2942,58 +2830,10 @@ impl IoBridge {
             self.model_after_feedback();
         }
 
-        // Republish into `bwe_publish` every iteration, not only when
-        // `bwe_samples_buffer` had something to drain: the browserless
-        // harness reads this after `bridge_handle.abort()`, at a point
-        // in virtual time it does not control relative to this loop, so
-        // the cell must always hold *a* current snapshot rather than
-        // only being current on iterations that happened to update the
-        // estimate. See `bwe_publish`'s doc comment.
+        // Every iteration, not only when `bwe_samples_buffer` had something
+        // to drain: see `snapshot.rs`.
         #[cfg(any(test, feature = "browserless-harness"))]
-        {
-            *self.bwe_publish.lock().unwrap() = self.bwe.snapshot();
-            let mut published = self.reliable_emitter.stats;
-            published.cache_entries = self.reliable_emitter.pending_cache_entries();
-            *self.emitter_stats_publish.lock().unwrap() = published;
-            *self.h264_stats_publish.lock().unwrap() = H264Report {
-                stats: self.h264.stats,
-                // H.264 fragments only: a FEC repair frame is a ledger record
-                // too, and is not an H.264 transmission (`tx_recorded`).
-                ledger_records: self.transmission_ledger.count_outstanding(|c| {
-                    matches!(
-                        c,
-                        crate::transport::reliable_emitter::Content::H264Frag { .. }
-                    )
-                }),
-                probe_cache_fragments: self.reliable_emitter.h264.len(),
-                stalled: self.h264.stalled,
-                refs: self.h264_refs_report(),
-                frame_acks_received: self.frame_acks_received,
-                frame_acks_malformed: self.frame_acks_malformed,
-                #[cfg(any(test, feature = "test-loss-injection"))]
-                frame_acks_dropped: self.frame_acks_dropped,
-                #[cfg(not(any(test, feature = "test-loss-injection")))]
-                frame_acks_dropped: 0,
-                #[cfg(any(test, feature = "test-loss-injection"))]
-                acks_blacked_out: self.acks_blacked_out,
-                #[cfg(not(any(test, feature = "test-loss-injection")))]
-                acks_blacked_out: 0,
-            };
-            *self.send_errs_publish.lock().unwrap() = self.datagram_send_errs;
-            *self.latency_stats_publish.lock().unwrap() =
-                (self.critical_latency_stats, self.refinement_latency_stats);
-            *self.queued_latency_stats_publish.lock().unwrap() = (
-                self.queued_critical_latency_stats,
-                self.queued_refinement_latency_stats,
-            );
-            *self.transport_probe_publish.lock().unwrap() = TransportProbe {
-                instr: self.instrument_summary(),
-                adapt: self.adapt_probe().unwrap_or_default(),
-                ..self.transport_probe
-            };
-            *self.probe_stats_publish.lock().unwrap() =
-                (self.probes_completed, self.probes_abandoned);
-        }
+        self.publish_snapshot();
         Ok(())
     }
 
