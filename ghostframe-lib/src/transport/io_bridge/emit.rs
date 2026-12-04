@@ -865,78 +865,10 @@ impl IoBridge {
                 },
                 &work.payload,
             )];
-            // Record fragment coverage: one record per tile-pass (not per
-            // fragment), keyed (frame_seq, tile, pass). It is kept
-            // alongside the retransmit cache on purpose, not as a
-            // leftover: it outlives the cache entry after supersession,
-            // `retire_stuck` and `clear_cache`, and late ACKs read it
-            // (see the `fragment_coverage` module docs).
-            let n = datagrams.len();
-            // Declared outside the `if n > 0` block so that the per-tier
-            // byte counters below (Phase 1 Task 6) can read it after the
-            // block closes.
-            let mut tile_wire_bytes_total: u32 = 0;
-            if n > 0 {
-                let palette_id = if work.codec == Codec::PalRle {
-                    // PalRle payload byte 1 is the persistent palette slot id
-                    // (byte 0 is the bundled-flag); guarded against malformed
-                    // payloads via .get().
-                    work.payload.get(1).copied()
-                } else {
-                    None
-                };
-                // Byte 0 bit 0 is the bundled flag (see `pal_rle::decode`).
-                // Recorded so the acknowledgement path decrements
-                // `in_flight_carrying` only for the emissions that
-                // incremented it.
-                let palette_bundled = work.codec == Codec::PalRle
-                    && work.payload.first().is_some_and(|f| f & 0x01 != 0);
-                let coverage: crate::transport::fragment_coverage::CoverageList =
-                    smallvec![crate::transport::fragment_coverage::FragmentCoverage {
-                        tile_x: work.tile_x,
-                        tile_y: work.tile_y,
-                        generation: work.generation,
-                        pass_idx: work.pass_idx,
-                        codec: work.codec,
-                        palette_id,
-                        palette_bundled,
-                        // `acquire_or_allocate` took a reference for this
-                        // emission whether or not it carries the palette.
-                        palette_held: palette_id.is_some(),
-                    }];
-                let key = (frame_seq_with_flag, work.tile_x, work.tile_y, work.pass_idx);
-                self.tile.fragment_coverage.record(key, coverage);
-                if work.pass_idx == 0 {
-                    stats.tile_count = stats.tile_count.saturating_add(1);
-                    match work.codec {
-                        Codec::Solid => {
-                            stats.codec_histogram.solid =
-                                stats.codec_histogram.solid.saturating_add(1);
-                        }
-                        Codec::PalRle => {
-                            stats.codec_histogram.palrle =
-                                stats.codec_histogram.palrle.saturating_add(1);
-                        }
-                        Codec::Cdf53 => {
-                            stats.codec_histogram.cdf53 =
-                                stats.codec_histogram.cdf53.saturating_add(1);
-                        }
-                        // No histogram bucket: H264 is counted on the
-                        // whole-frame path, Skip emits no datagram. Listed so
-                        // a new codec cannot go uncounted without someone
-                        // deciding that it should.
-                        Codec::H264 | Codec::Skip => {}
-                    }
-                }
-                let tile_wire_bytes: u32 = datagrams
-                    .iter()
-                    .map(|dg| crate::narrow::u32_sat(dg.len()))
-                    .sum();
-                tile_wire_bytes_total = tile_wire_bytes;
-                stats.total_wire_bytes = stats.total_wire_bytes.saturating_add(tile_wire_bytes);
-                total_wire_bytes_sent =
-                    total_wire_bytes_sent.saturating_add(tile_wire_bytes as usize);
-            }
+            let tile_wire_bytes_total =
+                self.record_tile_emission(&work, frame_seq_with_flag, &datagrams, &mut stats);
+            total_wire_bytes_sent =
+                total_wire_bytes_sent.saturating_add(tile_wire_bytes_total as usize);
             if !is_retry {
                 let slot = match work.codec {
                     Codec::Solid => Some(0),
@@ -960,53 +892,7 @@ impl IoBridge {
             // wire-attempts; loss between emit and client is then
             // `(emitted - send_errs) - client.rx`.
             let n_dg = datagrams.len() as u64;
-            match work.codec {
-                Codec::Solid => {
-                    self.telemetry.cumulative_datagrams_emitted.solid = self
-                        .telemetry
-                        .cumulative_datagrams_emitted
-                        .solid
-                        .saturating_add(n_dg);
-                }
-                Codec::PalRle => {
-                    self.telemetry.cumulative_datagrams_emitted.palrle = self
-                        .telemetry
-                        .cumulative_datagrams_emitted
-                        .palrle
-                        .saturating_add(n_dg);
-                }
-                Codec::Cdf53 => {
-                    self.telemetry.cumulative_datagrams_emitted.cdf53 = self
-                        .telemetry
-                        .cumulative_datagrams_emitted
-                        .cdf53
-                        .saturating_add(n_dg);
-                    // Per-tier byte attribution (Phase 1 Task 6). Uses the
-                    // real total wire bytes summed from each datagram fragment
-                    // (headers included), set in `tile_wire_bytes_total` above.
-                    // Counts every successful emit including retransmits so the
-                    // BWE consumer's rate computation reflects actual wire
-                    // utilization, not initial-emit accounting.
-                    let bytes_this_tile = tile_wire_bytes_total as u64;
-                    match pass_tier(work.pass_idx) {
-                        PassTier::Critical => {
-                            self.telemetry.bytes_emitted_critical = self
-                                .telemetry
-                                .bytes_emitted_critical
-                                .saturating_add(bytes_this_tile);
-                        }
-                        PassTier::Refinement => {
-                            self.telemetry.bytes_emitted_refinement = self
-                                .telemetry
-                                .bytes_emitted_refinement
-                                .saturating_add(bytes_this_tile);
-                        }
-                    }
-                }
-                // Same reasoning as the histogram above: no per-codec
-                // datagram counter for these, stated rather than defaulted.
-                Codec::H264 | Codec::Skip => {}
-            }
+            self.count_emitted_datagrams(&work, n_dg, tile_wire_bytes_total);
             // Hand every fragment to the reliable emitter under the
             // same EmitKey (the per-tile-pass identity used by ACK/NACK).
             // Use `frame_seq_with_flag` (= seq | TILE_DATAGRAM_FLAG) so
@@ -1024,33 +910,214 @@ impl IoBridge {
                 work.tile_y,
                 work.pass_idx,
             );
-            for dg in datagrams {
-                // BWE Stage 2.4: tag this datagram for the active probe
-                // window, if any -- mirrors `queued_at`'s treatment above:
-                // the tag travels with the pass from here through
-                // `CacheEntry` to the ACK path. `bytes_sent_before` is the
-                // cluster's running total *before* this datagram (goog_cc's
-                // `probe_cluster_bytes_sent` semantics), so it must be read
-                // before `bytes_sent` is advanced by this datagram's size.
-                let dg_len = crate::transport::fec_tx::packer::Packer::lone_bundle_len(
-                    dg.len(),
-                    self.fec.probe_bundle_kind(),
-                ) as i64;
-                let probe_tag = self.rate.active_probe.as_mut().map(|p| {
-                    let tag = crate::transport::reliable_emitter::cache::ProbeTag {
-                        id: p.id,
-                        min_probes: p.min_probes,
-                        min_bytes: p.min_bytes,
-                        bytes_sent_before: p.bytes_sent,
-                    };
-                    p.bytes_sent = p.bytes_sent.saturating_add(dg_len);
-                    p.packets_sent = p.packets_sent.saturating_add(1);
-                    tag
-                });
-                items.push((key, bytes::Bytes::from(dg), work.queued_at, probe_tag));
-                retry_flags.push(is_retry);
-            }
+            self.queue_tile_datagrams(
+                &work,
+                key,
+                datagrams,
+                is_retry,
+                &mut items,
+                &mut retry_flags,
+            );
         }
+        self.submit_drained_tiles(fp_obs, items, &retry_flags, now);
+        (stats, total_wire_bytes_sent, drained_count)
+    }
+
+    /// Record one drained tile pass: its fragment coverage, the per-frame codec
+    /// histogram and wire bytes. Returns the wire bytes of its datagrams.
+    fn record_tile_emission(
+        &mut self,
+        work: &crate::transport::scheduler::TileWork,
+        frame_seq_with_flag: u32,
+        datagrams: &[Vec<u8>],
+        stats: &mut FrameSendStats,
+    ) -> u32 {
+        // Record fragment coverage: one record per tile-pass (not per
+        // fragment), keyed (frame_seq, tile, pass). It is kept
+        // alongside the retransmit cache on purpose, not as a
+        // leftover: it outlives the cache entry after supersession,
+        // `retire_stuck` and `clear_cache`, and late ACKs read it
+        // (see the `fragment_coverage` module docs).
+        let n = datagrams.len();
+        // Declared outside the `if n > 0` block so that it can be returned
+        // to the caller, which hands it to the per-tier byte counters
+        // (Phase 1 Task 6).
+        let mut tile_wire_bytes_total: u32 = 0;
+        if n > 0 {
+            let palette_id = if work.codec == Codec::PalRle {
+                // PalRle payload byte 1 is the persistent palette slot id
+                // (byte 0 is the bundled-flag); guarded against malformed
+                // payloads via .get().
+                work.payload.get(1).copied()
+            } else {
+                None
+            };
+            // Byte 0 bit 0 is the bundled flag (see `pal_rle::decode`).
+            // Recorded so the acknowledgement path decrements
+            // `in_flight_carrying` only for the emissions that
+            // incremented it.
+            let palette_bundled =
+                work.codec == Codec::PalRle && work.payload.first().is_some_and(|f| f & 0x01 != 0);
+            let coverage: crate::transport::fragment_coverage::CoverageList =
+                smallvec![crate::transport::fragment_coverage::FragmentCoverage {
+                    tile_x: work.tile_x,
+                    tile_y: work.tile_y,
+                    generation: work.generation,
+                    pass_idx: work.pass_idx,
+                    codec: work.codec,
+                    palette_id,
+                    palette_bundled,
+                    // `acquire_or_allocate` took a reference for this
+                    // emission whether or not it carries the palette.
+                    palette_held: palette_id.is_some(),
+                }];
+            let key = (frame_seq_with_flag, work.tile_x, work.tile_y, work.pass_idx);
+            self.tile.fragment_coverage.record(key, coverage);
+            if work.pass_idx == 0 {
+                stats.tile_count = stats.tile_count.saturating_add(1);
+                match work.codec {
+                    Codec::Solid => {
+                        stats.codec_histogram.solid = stats.codec_histogram.solid.saturating_add(1);
+                    }
+                    Codec::PalRle => {
+                        stats.codec_histogram.palrle =
+                            stats.codec_histogram.palrle.saturating_add(1);
+                    }
+                    Codec::Cdf53 => {
+                        stats.codec_histogram.cdf53 = stats.codec_histogram.cdf53.saturating_add(1);
+                    }
+                    // No histogram bucket: H264 is counted on the
+                    // whole-frame path, Skip emits no datagram. Listed so
+                    // a new codec cannot go uncounted without someone
+                    // deciding that it should.
+                    Codec::H264 | Codec::Skip => {}
+                }
+            }
+            let tile_wire_bytes: u32 = datagrams
+                .iter()
+                .map(|dg| crate::narrow::u32_sat(dg.len()))
+                .sum();
+            tile_wire_bytes_total = tile_wire_bytes;
+            stats.total_wire_bytes = stats.total_wire_bytes.saturating_add(tile_wire_bytes);
+        }
+        tile_wire_bytes_total
+    }
+
+    /// Bump the cumulative per-codec datagram counters and the per-tier byte counters
+    /// for one drained tile pass.
+    fn count_emitted_datagrams(
+        &mut self,
+        work: &crate::transport::scheduler::TileWork,
+        n_dg: u64,
+        tile_wire_bytes_total: u32,
+    ) {
+        match work.codec {
+            Codec::Solid => {
+                self.telemetry.cumulative_datagrams_emitted.solid = self
+                    .telemetry
+                    .cumulative_datagrams_emitted
+                    .solid
+                    .saturating_add(n_dg);
+            }
+            Codec::PalRle => {
+                self.telemetry.cumulative_datagrams_emitted.palrle = self
+                    .telemetry
+                    .cumulative_datagrams_emitted
+                    .palrle
+                    .saturating_add(n_dg);
+            }
+            Codec::Cdf53 => {
+                self.telemetry.cumulative_datagrams_emitted.cdf53 = self
+                    .telemetry
+                    .cumulative_datagrams_emitted
+                    .cdf53
+                    .saturating_add(n_dg);
+                // Per-tier byte attribution (Phase 1 Task 6). Uses the
+                // real total wire bytes summed from each datagram fragment
+                // (headers included), passed in as `tile_wire_bytes_total`.
+                // Counts every successful emit including retransmits so the
+                // BWE consumer's rate computation reflects actual wire
+                // utilization, not initial-emit accounting.
+                let bytes_this_tile = tile_wire_bytes_total as u64;
+                match pass_tier(work.pass_idx) {
+                    PassTier::Critical => {
+                        self.telemetry.bytes_emitted_critical = self
+                            .telemetry
+                            .bytes_emitted_critical
+                            .saturating_add(bytes_this_tile);
+                    }
+                    PassTier::Refinement => {
+                        self.telemetry.bytes_emitted_refinement = self
+                            .telemetry
+                            .bytes_emitted_refinement
+                            .saturating_add(bytes_this_tile);
+                    }
+                }
+            }
+            // Same reasoning as the histogram in `record_tile_emission`: no per-codec
+            // datagram counter for these, stated rather than defaulted.
+            Codec::H264 | Codec::Skip => {}
+        }
+    }
+
+    /// Tag each datagram of a drained tile pass for the active probe window and queue it
+    /// for the reliable emitter.
+    fn queue_tile_datagrams(
+        &mut self,
+        work: &crate::transport::scheduler::TileWork,
+        key: crate::transport::reliable_emitter::EmitKey,
+        datagrams: Vec<Vec<u8>>,
+        is_retry: bool,
+        items: &mut Vec<(
+            crate::transport::reliable_emitter::EmitKey,
+            bytes::Bytes,
+            std::time::Instant,
+            Option<crate::transport::reliable_emitter::cache::ProbeTag>,
+        )>,
+        retry_flags: &mut Vec<bool>,
+    ) {
+        for dg in datagrams {
+            // BWE Stage 2.4: tag this datagram for the active probe
+            // window, if any -- mirrors `queued_at`'s treatment in `drain_scheduler_into_quinn`:
+            // the tag travels with the pass from here through
+            // `CacheEntry` to the ACK path. `bytes_sent_before` is the
+            // cluster's running total *before* this datagram (goog_cc's
+            // `probe_cluster_bytes_sent` semantics), so it must be read
+            // before `bytes_sent` is advanced by this datagram's size.
+            let dg_len = crate::transport::fec_tx::packer::Packer::lone_bundle_len(
+                dg.len(),
+                self.fec.probe_bundle_kind(),
+            ) as i64;
+            let probe_tag = self.rate.active_probe.as_mut().map(|p| {
+                let tag = crate::transport::reliable_emitter::cache::ProbeTag {
+                    id: p.id,
+                    min_probes: p.min_probes,
+                    min_bytes: p.min_bytes,
+                    bytes_sent_before: p.bytes_sent,
+                };
+                p.bytes_sent = p.bytes_sent.saturating_add(dg_len);
+                p.packets_sent = p.packets_sent.saturating_add(1);
+                tag
+            });
+            items.push((key, bytes::Bytes::from(dg), work.queued_at, probe_tag));
+            retry_flags.push(is_retry);
+        }
+    }
+
+    /// Feed the first-pass calibration to the classifier and submit the drained batch to the
+    /// reliable emitter.
+    fn submit_drained_tiles(
+        &mut self,
+        fp_obs: [(u64, u32); 3],
+        items: Vec<(
+            crate::transport::reliable_emitter::EmitKey,
+            bytes::Bytes,
+            std::time::Instant,
+            Option<crate::transport::reliable_emitter::cache::ProbeTag>,
+        )>,
+        retry_flags: &[bool],
+        now: std::time::Instant,
+    ) {
         {
             use crate::tile::first_pass::FirstPassKind as K;
             for (i, kind) in [K::Solid, K::PalRle, K::Cdf53].into_iter().enumerate() {
@@ -1061,9 +1128,8 @@ impl IoBridge {
         // Submit the batch (stamps wire_seq, caches).
         self.wire
             .reliable_emitter
-            .submit_batch_marking_retries(items, &retry_flags, now);
+            .submit_batch_marking_retries(items, retry_flags, now);
         self.drain_reliable_emitter(now);
-        (stats, total_wire_bytes_sent, drained_count)
     }
 
     /// The transport's half of superseding a tile: forget what the retransmit
