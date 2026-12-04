@@ -127,6 +127,12 @@ impl<T> Default for LossConfirmer<T> {
 }
 
 impl<T> LossConfirmer<T> {
+    /// The counters, for a test that sets them to known values.
+    #[cfg(test)]
+    pub(crate) fn stats_mut(&mut self) -> &mut LossConfirmStats {
+        &mut self.stats
+    }
+
     pub(crate) fn stats(&self) -> LossConfirmStats {
         self.stats
     }

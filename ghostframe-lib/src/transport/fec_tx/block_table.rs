@@ -531,6 +531,12 @@ impl BlockTable {
         }
     }
 
+    /// The counters, for a test that sets them to known values.
+    #[cfg(test)]
+    pub(crate) fn stats_mut(&mut self) -> &mut BlockStats {
+        &mut self.stats
+    }
+
     pub(crate) fn stats(&self) -> &BlockStats {
         &self.stats
     }

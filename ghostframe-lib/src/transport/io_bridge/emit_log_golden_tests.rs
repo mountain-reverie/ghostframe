@@ -25,9 +25,14 @@ fn bridge() -> IoBridge {
 
 /// The text of the events of one `log_cumulative_emit` call on the fixed state.
 fn logged() -> String {
+    logged_with_values().0
+}
+
+/// The text, and the values `set_distinct_counters` wrote.
+fn logged_with_values() -> (String, Vec<u64>) {
     let mut b = bridge();
     b.diagnostics.diagnose_color_hist = true;
-    set_distinct_counters(&mut b);
+    let set_values = set_distinct_counters(&mut b);
     let text =
         crate::tracing_test_support::captured_text("ghostframe_lib=info,ghostframe=info", || {
             b.log_cumulative_emit(CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES)
@@ -39,7 +44,7 @@ fn logged() -> String {
         out.push_str(&mask_global(line));
         out.push('\n');
     }
-    out
+    (out, set_values)
 }
 
 /// Replace the value of `openh264_rate_refused=<digits>` (a process-global).
@@ -61,11 +66,13 @@ fn mask_global(line: &str) -> String {
 /// field, so a field wired to the wrong source (or two swapped) shows in the
 /// golden. Counters derived from richer state (the ledger, the instruments,
 /// the FEC block table) keep their fresh-bridge values.
-fn set_distinct_counters(b: &mut IoBridge) {
+fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     let mut n: u64 = 1000;
+    let mut set_values: Vec<u64> = Vec::new();
     macro_rules! set {
         ($($place:expr),+ $(,)?) => {$(
             n += 1;
+            set_values.push(n);
             $place = n as _;
         )+};
     }
@@ -180,10 +187,156 @@ fn set_distinct_counters(b: &mut IoBridge) {
     set!(b.fec_in.repair_requests_rx);
     set!(b.fec_in.repair_status_malformed);
     set!(b.fec_in.loss_reports_rx);
+    set!(b.transmission_ledger.stats_mut().unknown_acks);
+    set!(b.transmission_ledger.stats_mut().capacity_evictions);
+    set!(b.transmission_ledger.stats_mut().acked_after_declared_lost);
+    set!(b.transmission_ledger.stats_mut().tombstone_evictions);
+    set!(b.transmission_ledger.stats_mut().expired_before_departure);
+    set!(b.transmission_ledger.stats_mut().departures_stamped);
+    set!(b.transmission_ledger.stats_mut().evicted_before_departure);
+    set!(b.transmission_ledger.stats_mut().forgotten_before_departure);
+    set!(b.transmission_ledger.stats_mut().forgotten_without_verdict);
+    set!(b.transmission_ledger.stats_mut().lost_packet_threshold);
+    set!(b.transmission_ledger.stats_mut().lost_time_threshold);
+    set!(b.transmission_ledger.stats_mut().lost_pto);
+    set!(b.transmission_ledger.stats_mut().spurious_losses);
+    set!(b.transmission_ledger.stats_mut().lost_records);
+    set!(b.transmission_ledger.stats_mut().spurious_lost_records);
+    set!(b.transmission_ledger.stats_mut().k_pkt);
+    set!(b.transmission_ledger.stats_mut().k_pkt_raises);
+    set!(b.transmission_ledger.stats_mut().reo_wnd_us);
+    set!(b.transmission_ledger.stats_mut().reo_wnd_raises);
+    set!(b.transmission_ledger.stats_mut().reo_learned_packet);
+    set!(b.transmission_ledger.stats_mut().reo_learned_time);
+    set!(b.transmission_ledger.stats_mut().spurious_disp_max);
+    set!(b.transmission_ledger.stats_mut().spurious_gap_us_max);
+    set!(b.transmission_ledger.stats_mut().reo_depth);
+    set!(b.transmission_ledger.stats_mut().reo_stall_skips);
+    set!(b.transmission_ledger.stats_mut().reo_judged_depth);
+    set!(b.transmission_ledger.stats_mut().reo_judged_quiet);
+    set!(b.block_table.stats_mut().block_evicted);
+    set!(b.block_table.stats_mut().cached_bytes_peak);
+    set!(b.block_table.stats_mut().block_closed_late_trigger);
+    set!(b.block_table.stats_mut().request_unknown);
+    set!(b.block_table.stats_mut().request_before_close);
+    set!(b.block_table.stats_mut().request_over_cap);
+    set!(b.block_table.stats_mut().request_malformed);
+    set!(b.block_table.stats_mut().request_holds_all);
+    set!(b.block_table.stats_mut().have_mismatch);
+    set!(b.block_table.stats_mut().declined_unknown);
+    set!(b.block_table.stats_mut().declined_k_mismatch);
+    set!(b.block_table.stats_mut().declined_bitmap_extra);
+    set!(b.block_table.stats_mut().blocks_without_repairs);
+    set!(b.block_table.stats_mut().deferral_alarm_h264);
+    set!(b.block_table.stats_mut().t_def_fired);
+    set!(b.block_table.stats_mut().t_lr_fired);
+    set!(b.block_table.stats_mut().recovered_after_release);
+    set!(b.block_table.stats_mut().late_ack_after_release);
+    set!(b.block_table.stats_mut().closed_accounted);
+    set!(b.block_table.stats_mut().closed_declined);
+    set!(b.block_table.stats_mut().closed_declined_late);
+    set!(b.block_table.stats_mut().closed_handed_off);
+    set!(b.block_table.stats_mut().closed_timed_out);
+    set!(b.loss_confirm.stats_mut().confirmed);
+    set!(b.loss_confirm.stats_mut().unconfirmed);
+    set!(b.loss_confirm.stats_mut().withdrawn);
+    set!(b.loss_confirm.stats_mut().gaps_unspent);
+    set!(b.queue_loss.stats_mut().queue_losses);
+    set!(b.queue_loss.stats_mut().local_losses);
+    set!(b.queue_loss.stats_mut().local_discards);
+    set!(b.queue_loss.stats_mut().black_holes);
+    set!(b.queue_loss.stats_mut().losses_excused);
+    set!(b.queue_loss.stats_mut().losses_skipped);
+    set!(b.queue_loss.stats_mut().withdrawn);
+    set!(b.queue_loss.stats_mut().expired);
+    set!(b.queue_loss.stats_mut().debits);
+    set!(b.queue_loss.stats_mut().debits_paid);
+    set!(b.queue_loss.stats_mut().clock_resets);
+    set!(b.queue_loss.stats_mut().verdicts_behind_report);
+    set!(b.queue_loss.stats_mut().credits_behind_report);
+    set!(b.h264.refs_counters.plans);
+    set!(b.h264.refs_counters.holds);
+    set!(b.h264.refs_counters.epoch_dropped);
+    set!(b.h264.refs_counters.backend_failures);
+    set!(b.h264.refs_counters.client_resets);
+    set!(b.h264.refs_counters.frame_acks_applied);
+    set!(b.h264.refs_counters.decoded_bits);
+    set!(b.h264.refs_counters.refused_bits);
+    set!(b.h264.refs_counters.reentries);
+    set!(b.h264.refs_counters.reentry_bytes);
+    set!(b.h264.refs_counters.anchor_age_ms);
+    set!(b.h264.refs_counters.rate_updates);
+    set!(b.h264.refs_counters.rate_applies_up);
+    set!(b.h264.refs_counters.rate_applies_down);
+    set!(b.h264.refs_counters.rate_sends);
+    set!(b.h264.refs_counters.rate_sends_window);
+    set!(b.h264.refs_counters.probe_raise_windows);
+    set!(b.h264.refs_counters.probe_raise_frames);
+    set!(b.h264.refs_counters.probe_raise_bytes);
+    set!(b.h264.refs_counters.raised_frame_lost);
+    set!(b.h264.refs_counters.raised_frames_acked);
+    set!(b.h264.refs_counters.raised_delivery_us_sum);
+    set!(b.h264.refs_counters.raised_delivery_us_max);
+    set!(b.h264.refs_counters.verdicts);
+    set!(b.h264.refs_counters.mtu_retired);
+    set!(b.h264.refs_counters.mtu_retired_idr);
+    set!(b.h264.refs_counters.backend_demotions);
+    set!(b.h264.refs_counters.unavailable_events);
+    set!(b.reliable_emitter.stats.source_emitted);
+    set!(b.reliable_emitter.stats.emission_queue_peak);
+    set!(b.reliable_emitter.stats.loss_path_resends_original_first);
+    set!(b.reliable_emitter.stats.loss_retransmits);
+    set!(b.reliable_emitter.stats.pto_probe_retransmits);
+    set!(b.reliable_emitter.stats.handoff_retransmits);
+    set!(b.reliable_emitter.stats.pto_fires);
+    set!(b.reliable_emitter.stats.verdict_content_gone);
+    set!(b.reliable_emitter.stats.h264_fragments_submitted);
+    set!(b.reliable_emitter.stats.h264_pad_datagrams);
+    set!(b.reliable_emitter.stats.h264_p_verdicts_not_resent);
+    set!(b.reliable_emitter.stats.h264_ack_hits);
+    set!(b.reliable_emitter.stats.h264_ack_misses);
+    set!(b.reliable_emitter.stats.h264_cache_dropped);
+    set!(b.reliable_emitter.stats.h264_queue_purged);
+    set!(b.reliable_emitter.stats.verdict_newer_in_flight);
+    set!(b.reliable_emitter.stats.verdict_already_queued);
+    set!(b.reliable_emitter.stats.verdict_deferred_to_pto);
+    set!(b.reliable_emitter.stats.spurious_loss);
+    set!(b.reliable_emitter.stats.spurious_pto);
+    set!(b.reliable_emitter.stats.resend_origin_resets);
+    set!(b.critical_latency_stats.count);
+    set!(b.critical_latency_stats.sum_us);
+    set!(b.critical_latency_stats.max_us);
+    for v in b.critical_latency_stats.buckets.iter_mut() {
+        set!(*v);
+    }
+    set!(b.refinement_latency_stats.count);
+    set!(b.refinement_latency_stats.sum_us);
+    set!(b.refinement_latency_stats.max_us);
+    for v in b.refinement_latency_stats.buckets.iter_mut() {
+        set!(*v);
+    }
+    set!(b.queued_critical_latency_stats.count);
+    set!(b.queued_critical_latency_stats.sum_us);
+    set!(b.queued_critical_latency_stats.max_us);
+    for v in b.queued_critical_latency_stats.buckets.iter_mut() {
+        set!(*v);
+    }
+    set!(b.queued_refinement_latency_stats.count);
+    set!(b.queued_refinement_latency_stats.sum_us);
+    set!(b.queued_refinement_latency_stats.max_us);
+    for v in b.queued_refinement_latency_stats.buckets.iter_mut() {
+        set!(*v);
+    }
+    set!(b.reliable_emitter.cache.stats.lru_eviction);
+    set!(b.adaptation_context.bytes_per_us);
+    set!(b.adaptation_context.smoothed_rtt_us);
+    set!(b.bump_count_accumulator.priority_path);
+    set!(b.bump_count_accumulator.cdf53_dirty_path);
+    set!(b.bump_count_accumulator.cdf53_escalation_path);
     for cause in b.h264.stats.idr_by_cause.iter_mut() {
         set!(*cause);
     }
-    let _ = n;
+    set_values
 }
 
 /// The lines are exactly the golden: names, order and values.
@@ -198,12 +351,14 @@ async fn the_cumulative_emit_lines_are_the_golden() {
     );
 }
 
-/// The premise: every event is there, and the distinct values reached the
-/// lines (a golden of a state where every counter reads 0 would pass for any
-/// wiring of the fields).
+/// The premise: every event is there, and every value `set_distinct_counters`
+/// wrote is read back on a line. A golden of a state where counters read 0
+/// would pass for any wiring of the fields; a set value that no line shows
+/// is either unlogged (listed below, on purpose) or a source the golden
+/// cannot check.
 #[tokio::test]
-async fn the_golden_covers_every_event_and_carries_distinct_values() {
-    let got = logged();
+async fn the_golden_covers_every_event_and_reads_back_every_set_value() {
+    let (got, set_values) = logged_with_values();
     let events = [
         "cumulative emit (",
         "delivery rate (",
@@ -212,6 +367,7 @@ async fn the_golden_covers_every_event_and_carries_distinct_values() {
         "fec v2 blocks (",
         "fec v2 adapt (",
         "h264 stats (",
+        "h264 refs (",
         "loss path (",
         "bump counts (",
         "unique-colors histogram",
@@ -224,20 +380,61 @@ async fn the_golden_covers_every_event_and_carries_distinct_values() {
         events.len(),
         "an unexpected extra event"
     );
-    // Distinct counters read back: ack_hit/ack_miss etc. are set to different
-    // numbers and the line shows each field with its own.
-    let values: Vec<&str> = got
-        .split_whitespace()
-        .filter_map(|w| w.split_once('=').map(|(_, v)| v))
-        .filter(|v| v.parse::<u64>().is_ok_and(|n| n > 1000))
-        .collect();
-    let distinct: std::collections::HashSet<_> = values.iter().collect();
-    assert!(
-        distinct.len() >= 100,
-        "only {} distinct set values on the lines ({} read)",
-        distinct.len(),
-        values.len()
+    let shown = |v: u64| {
+        got.split_whitespace().any(|w| {
+            w.split_once('=')
+                .is_some_and(|(_, x)| x == v.to_string() || x == format!("{v}.0"))
+        })
+    };
+    let seen = set_values.iter().filter(|&&v| shown(v)).count();
+    assert_eq!(
+        seen,
+        SET_VALUES_ON_A_LINE,
+        "how many of the {} set values some line shows",
+        set_values.len()
     );
+}
+
+/// How many of the values `set_distinct_counters` writes some line reads
+/// back. The rest are counters of the structs it fills whole that no line of
+/// `log_cumulative_emit` shows (the ledger's `forgotten_without_verdict`, the
+/// refs counters the `h264 refs` line leaves out, ...), or that a line shows
+/// from derived state (`cache_entries`, `k_pkt`). A refactor that stops
+/// reading a source drops this number; one that starts reading another raises
+/// it; either way the golden changes too, and this says which kind it was.
+const SET_VALUES_ON_A_LINE: usize = 200;
+
+/// The rate limit and the accumulator resets: one call logs, a second inside
+/// the interval does not, and the next interval logs the bump counts and the
+/// histogram from zero. A refactor that drops the guard, the stamp or a reset
+/// would pass the golden alone, whose one call is at `seq == INTERVAL`.
+#[tokio::test]
+async fn the_cadence_and_the_resets_hold() {
+    let mut b = bridge();
+    b.diagnostics.diagnose_color_hist = true;
+    b.last_cumulative_emit_log_frame = 5_000;
+    b.bump_count_accumulator.priority_path = 7;
+    b.color_histogram_accumulator.bucket_1 = 9;
+    let first = crate::tracing_test_support::captured_text("ghostframe_lib=info", || {
+        b.log_cumulative_emit(5_000 + CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES);
+    });
+    assert!(first.contains("frame_seq=5060"), "{first}");
+    assert!(first.contains("bumps_priority_path=7"), "{first}");
+    assert!(first.contains("colors_1=9"), "{first}");
+    assert_eq!(b.last_cumulative_emit_log_frame, 5_060, "the stamp moved");
+    let inside = crate::tracing_test_support::captured_text("ghostframe_lib=info", || {
+        b.log_cumulative_emit(5_061);
+    });
+    assert_eq!(inside, "", "inside the interval nothing is logged");
+    let next = crate::tracing_test_support::captured_text("ghostframe_lib=info", || {
+        b.log_cumulative_emit(5_060 + CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES);
+    });
+    assert!(next.contains("frame_seq=5120"), "{next}");
+    assert!(
+        next.contains("bumps_priority_path=0"),
+        "reset after a log: {next}"
+    );
+    assert!(next.contains("colors_1=0"), "reset after a log: {next}");
 }
 
 #[test]
