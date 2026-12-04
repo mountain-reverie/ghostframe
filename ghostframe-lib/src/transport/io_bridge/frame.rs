@@ -2139,110 +2139,8 @@ impl IoBridge {
             let (tile_x, tile_y) = (tile.tile_x, tile.tile_y);
             #[cfg(feature = "cdf53-diag")]
             let coeffs_i16 = &tile.coeffs_i16;
-            // M3.3b diagnostic: when GHOSTFRAME_CDF53_DIFF_TILE=X,Y is
-            // set, log a one-shot side-by-side comparison of GPU vs
-            // CPU `cdf53::forward(tile_bgra)` for that tile. Gated
-            // behind the `cdf53-diag` cargo feature so production
-            // builds skip the config check entirely.
             #[cfg(feature = "cdf53-diag")]
-            if let Some((target_x, target_y)) = self.diagnostics.cdf53_diff_tile {
-                if tile_x as u32 == target_x && tile_y as u32 == target_y {
-                    let tile_bgra =
-                        grid.extract_tile(pixels, frame.stride, tile_x as u32, tile_y as u32);
-                    let cpu_coeffs = crate::encoder::cdf53::forward(&tile_bgra);
-                    // B↔R swap hypothesis: build a fake tile where B and R are
-                    // swapped in the BGRA buffer, then CPU-forward it. If the GPU
-                    // result matches THIS, the shader's rgba8/bgra8 mismatch is
-                    // swapping channel 0 (B) with channel 2 (R).
-                    let mut tile_swapped = tile_bgra.clone();
-                    for px in tile_swapped.chunks_exact_mut(4) {
-                        px.swap(0, 2); // swap B and R bytes
-                    }
-                    let cpu_coeffs_swapped = crate::encoder::cdf53::forward(&tile_swapped);
-                    // Sample tile pixels (first 8 BGRA px).
-                    let bgra_head: Vec<u8> = tile_bgra.iter().take(32).copied().collect();
-                    tracing::info!(
-                        target: "ghostframe::cdf53::diff",
-                        tile_x = tile_x,
-                        tile_y = tile_y,
-                        "cdf53.diff.tile_bgra_head_32 = {:?}",
-                        bgra_head
-                    );
-                    let mut n_diff_per_ch = [0usize; 3];
-                    let mut n_match_swapped_per_ch = [0usize; 3];
-                    let mut shown = 0usize;
-                    for i in 0..crate::encoder::cdf53::CDF53_TOTAL_COEFFS {
-                        let ch = i / 1024;
-                        if coeffs_i16[i] != cpu_coeffs[i] {
-                            n_diff_per_ch[ch] += 1;
-                            if shown < 100 {
-                                tracing::info!(
-                                    target: "ghostframe::cdf53::diff",
-                                    tile_x = tile_x,
-                                    tile_y = tile_y,
-                                    "cdf53.diff coef[{i}] ch={} idx={} gpu={} cpu={} diff={} cpu_swap={}",
-                                    ch,
-                                    i % 1024,
-                                    coeffs_i16[i],
-                                    cpu_coeffs[i],
-                                    coeffs_i16[i] as i32 - cpu_coeffs[i] as i32,
-                                    cpu_coeffs_swapped[i],
-                                );
-                                shown += 1;
-                            }
-                        }
-                        if coeffs_i16[i] == cpu_coeffs_swapped[i] {
-                            n_match_swapped_per_ch[ch] += 1;
-                        }
-                    }
-                    let n_diff = n_diff_per_ch.iter().sum::<usize>();
-                    // Per-subband mismatches (channel 0 / B only — quickest signal).
-                    // Subband ranges in per-channel layout:
-                    //   [0..16] LL3, [16..32] HL3, [32..48] LH3, [48..64] HH3,
-                    //   [64..128] HL2, [128..192] LH2, [192..256] HH2,
-                    //   [256..512] HL1, [512..768] LH1, [768..1024] HH1.
-                    // Per-channel per-subband breakdown. Subband boundaries
-                    // are within each channel's 1024-coefficient block.
-                    let mut sb_diff = [[0usize; 10]; 3];
-                    let band_ranges = [
-                        (0, 16),
-                        (16, 32),
-                        (32, 48),
-                        (48, 64),
-                        (64, 128),
-                        (128, 192),
-                        (192, 256),
-                        (256, 512),
-                        (512, 768),
-                        (768, 1024),
-                    ];
-                    for (ch, ch_diff) in sb_diff.iter_mut().enumerate() {
-                        let base = ch * 1024;
-                        for (b, (lo, hi)) in band_ranges.iter().enumerate() {
-                            for i in *lo..*hi {
-                                if coeffs_i16[base + i] != cpu_coeffs[base + i] {
-                                    ch_diff[b] += 1;
-                                }
-                            }
-                        }
-                    }
-                    tracing::info!(
-                        target: "ghostframe::cdf53::diff",
-                        tile_x = tile_x,
-                        tile_y = tile_y,
-                        "cdf53.diff.summary total_diffs={n_diff}/3072 per_ch_diff={:?} per_ch_match_swapped={:?}",
-                        n_diff_per_ch,
-                        n_match_swapped_per_ch,
-                    );
-                    tracing::info!(
-                        target: "ghostframe::cdf53::diff",
-                        tile_x = tile_x,
-                        tile_y = tile_y,
-                        "cdf53.diff.subbands (LL3 HL3 LH3 HH3 HL2 LH2 HH2 HL1 LH1 HH1): ch0={:?} ch1={:?} ch2={:?}",
-                        sb_diff[0], sb_diff[1], sb_diff[2],
-                    );
-                }
-            }
+            self.cdf53_diff_tile_log(&grid, pixels, frame.stride, tile_x, tile_y, coeffs_i16);
             self.commit_tile_to_cdf53(
                 tile_x,
                 tile_y,
@@ -2268,64 +2166,12 @@ impl IoBridge {
         //    passes don't get discarded by a fresh-gen reset.
         //  - H264 (M3.3c): tiles in H264 state being promoted to
         //    Cdf53 for the first time on this generation.
-        debug_assert_eq!(
-            escalation_candidates.len(),
-            cdf53_escalation.len(),
-            "a backend returns one escalation result per candidate"
+        self.commit_cdf53_escalations(
+            cols,
+            &escalation_candidates,
+            cdf53_escalation,
+            stranded_count,
         );
-        for (slot, (&flat_tile_idx, encoded)) in escalation_candidates
-            .iter()
-            .zip(cdf53_escalation)
-            .enumerate()
-        {
-            let Some(crate::tile::TileCoord {
-                x: tile_x,
-                y: tile_y,
-            }) = crate::tile::TileCoord::from_flat(flat_tile_idx, cols)
-            else {
-                continue;
-            };
-            let is_stranded = slot < stranded_count;
-            let codec_state = self
-                .tile
-                .metrics_tracker
-                .get(tile_x as u32, tile_y as u32)
-                .codec_state;
-            if !is_stranded {
-                // H264-escalation slot: skip if the dirty path
-                // already promoted this tile to Cdf53 in this
-                // SAME frame. Re-firing would bump again,
-                // supersede the just-enqueued passes, emit 14
-                // duplicate cdf53.emit lines, and waste a GPU
-                // forward dispatch with the same coefficients. The
-                // backend skips encoding these; this is the same
-                // check against the state after the dirty commits.
-                if matches!(codec_state, crate::tile::CodecState::Cdf53 { .. }) {
-                    continue;
-                }
-            }
-            let Some(encoded) = encoded else {
-                continue;
-            };
-            if is_stranded {
-                self.stranded_reenqueue(
-                    tile_x,
-                    tile_y,
-                    codec_state,
-                    encoded.present_passes,
-                    encoded.passes,
-                );
-                continue;
-            }
-            // H264 escalation path (existing).
-            self.commit_tile_to_cdf53(
-                tile_x,
-                tile_y,
-                encoded.present_passes,
-                encoded.passes,
-                Cdf53Source::Escalation,
-            );
-        }
 
         #[cfg(feature = "cdf53-diag")]
         if self.diagnostics.cdf53_dump_pending {
@@ -2466,6 +2312,192 @@ impl IoBridge {
             codec_h264 = stats.codec_histogram.h264,
             "frame.last_send"
         );
+    }
+
+    /// The `cdf53-diag` GPU-versus-CPU comparison of one dirty tile (called from
+    /// `emit_tile_codec_frame`).
+    #[cfg(feature = "cdf53-diag")]
+    fn cdf53_diff_tile_log(
+        &self,
+        grid: &TileGrid,
+        pixels: &[u8],
+        stride: u32,
+        tile_x: u8,
+        tile_y: u8,
+        coeffs_i16: &[i16],
+    ) {
+        // M3.3b diagnostic: when GHOSTFRAME_CDF53_DIFF_TILE=X,Y is
+        // set, log a one-shot side-by-side comparison of GPU vs
+        // CPU `cdf53::forward(tile_bgra)` for that tile. Gated
+        // behind the `cdf53-diag` cargo feature so production
+        // builds skip the config check entirely.
+        #[cfg(feature = "cdf53-diag")]
+        if let Some((target_x, target_y)) = self.diagnostics.cdf53_diff_tile {
+            if tile_x as u32 == target_x && tile_y as u32 == target_y {
+                let tile_bgra = grid.extract_tile(pixels, stride, tile_x as u32, tile_y as u32);
+                let cpu_coeffs = crate::encoder::cdf53::forward(&tile_bgra);
+                // B↔R swap hypothesis: build a fake tile where B and R are
+                // swapped in the BGRA buffer, then CPU-forward it. If the GPU
+                // result matches THIS, the shader's rgba8/bgra8 mismatch is
+                // swapping channel 0 (B) with channel 2 (R).
+                let mut tile_swapped = tile_bgra.clone();
+                for px in tile_swapped.chunks_exact_mut(4) {
+                    px.swap(0, 2); // swap B and R bytes
+                }
+                let cpu_coeffs_swapped = crate::encoder::cdf53::forward(&tile_swapped);
+                // Sample tile pixels (first 8 BGRA px).
+                let bgra_head: Vec<u8> = tile_bgra.iter().take(32).copied().collect();
+                tracing::info!(
+                    target: "ghostframe::cdf53::diff",
+                    tile_x = tile_x,
+                    tile_y = tile_y,
+                    "cdf53.diff.tile_bgra_head_32 = {:?}",
+                    bgra_head
+                );
+                let mut n_diff_per_ch = [0usize; 3];
+                let mut n_match_swapped_per_ch = [0usize; 3];
+                let mut shown = 0usize;
+                for i in 0..crate::encoder::cdf53::CDF53_TOTAL_COEFFS {
+                    let ch = i / 1024;
+                    if coeffs_i16[i] != cpu_coeffs[i] {
+                        n_diff_per_ch[ch] += 1;
+                        if shown < 100 {
+                            tracing::info!(
+                                target: "ghostframe::cdf53::diff",
+                                tile_x = tile_x,
+                                tile_y = tile_y,
+                                "cdf53.diff coef[{i}] ch={} idx={} gpu={} cpu={} diff={} cpu_swap={}",
+                                ch,
+                                i % 1024,
+                                coeffs_i16[i],
+                                cpu_coeffs[i],
+                                coeffs_i16[i] as i32 - cpu_coeffs[i] as i32,
+                                cpu_coeffs_swapped[i],
+                            );
+                            shown += 1;
+                        }
+                    }
+                    if coeffs_i16[i] == cpu_coeffs_swapped[i] {
+                        n_match_swapped_per_ch[ch] += 1;
+                    }
+                }
+                let n_diff = n_diff_per_ch.iter().sum::<usize>();
+                // Per-subband mismatches (channel 0 / B only — quickest signal).
+                // Subband ranges in per-channel layout:
+                //   [0..16] LL3, [16..32] HL3, [32..48] LH3, [48..64] HH3,
+                //   [64..128] HL2, [128..192] LH2, [192..256] HH2,
+                //   [256..512] HL1, [512..768] LH1, [768..1024] HH1.
+                // Per-channel per-subband breakdown. Subband boundaries
+                // are within each channel's 1024-coefficient block.
+                let mut sb_diff = [[0usize; 10]; 3];
+                let band_ranges = [
+                    (0, 16),
+                    (16, 32),
+                    (32, 48),
+                    (48, 64),
+                    (64, 128),
+                    (128, 192),
+                    (192, 256),
+                    (256, 512),
+                    (512, 768),
+                    (768, 1024),
+                ];
+                for (ch, ch_diff) in sb_diff.iter_mut().enumerate() {
+                    let base = ch * 1024;
+                    for (b, (lo, hi)) in band_ranges.iter().enumerate() {
+                        for i in *lo..*hi {
+                            if coeffs_i16[base + i] != cpu_coeffs[base + i] {
+                                ch_diff[b] += 1;
+                            }
+                        }
+                    }
+                }
+                tracing::info!(
+                    target: "ghostframe::cdf53::diff",
+                    tile_x = tile_x,
+                    tile_y = tile_y,
+                    "cdf53.diff.summary total_diffs={n_diff}/3072 per_ch_diff={:?} per_ch_match_swapped={:?}",
+                    n_diff_per_ch,
+                    n_match_swapped_per_ch,
+                );
+                tracing::info!(
+                    target: "ghostframe::cdf53::diff",
+                    tile_x = tile_x,
+                    tile_y = tile_y,
+                    "cdf53.diff.subbands (LL3 HL3 LH3 HH3 HL2 LH2 HH2 HL1 LH1 HH1): ch0={:?} ch1={:?} ch2={:?}",
+                    sb_diff[0], sb_diff[1], sb_diff[2],
+                );
+            }
+        }
+    }
+
+    /// The post-fence Phase B of `emit_tile_codec_frame`: enqueue the escalation
+    /// candidates' passes (stranded re-emissions first, then H.264 promotions).
+    fn commit_cdf53_escalations(
+        &mut self,
+        cols: u32,
+        escalation_candidates: &[u32],
+        cdf53_escalation: Vec<Option<Cdf53Encoded>>,
+        stranded_count: usize,
+    ) {
+        debug_assert_eq!(
+            escalation_candidates.len(),
+            cdf53_escalation.len(),
+            "a backend returns one escalation result per candidate"
+        );
+        for (slot, (&flat_tile_idx, encoded)) in escalation_candidates
+            .iter()
+            .zip(cdf53_escalation)
+            .enumerate()
+        {
+            let Some(crate::tile::TileCoord {
+                x: tile_x,
+                y: tile_y,
+            }) = crate::tile::TileCoord::from_flat(flat_tile_idx, cols)
+            else {
+                continue;
+            };
+            let is_stranded = slot < stranded_count;
+            let codec_state = self
+                .tile
+                .metrics_tracker
+                .get(tile_x as u32, tile_y as u32)
+                .codec_state;
+            if !is_stranded {
+                // H264-escalation slot: skip if the dirty path
+                // already promoted this tile to Cdf53 in this
+                // SAME frame. Re-firing would bump again,
+                // supersede the just-enqueued passes, emit 14
+                // duplicate cdf53.emit lines, and waste a GPU
+                // forward dispatch with the same coefficients. The
+                // backend skips encoding these; this is the same
+                // check against the state after the dirty commits.
+                if matches!(codec_state, crate::tile::CodecState::Cdf53 { .. }) {
+                    continue;
+                }
+            }
+            let Some(encoded) = encoded else {
+                continue;
+            };
+            if is_stranded {
+                self.stranded_reenqueue(
+                    tile_x,
+                    tile_y,
+                    codec_state,
+                    encoded.present_passes,
+                    encoded.passes,
+                );
+                continue;
+            }
+            // H264 escalation path (existing).
+            self.commit_tile_to_cdf53(
+                tile_x,
+                tile_y,
+                encoded.present_passes,
+                encoded.passes,
+                Cdf53Source::Escalation,
+            );
+        }
     }
 
     /// Periodic transport diagnostics: the throttled `cumulative emit` family
