@@ -2860,6 +2860,9 @@ mod bridge_clock_tests;
 #[path = "io_bridge/bridge_error_tests.rs"]
 mod bridge_error_tests;
 #[cfg(test)]
+#[path = "io_bridge/close_capsule_tests.rs"]
+mod close_capsule_tests;
+#[cfg(test)]
 #[path = "io_bridge/coverage_pin_tests.rs"]
 mod coverage_pin_tests;
 #[cfg(test)]
