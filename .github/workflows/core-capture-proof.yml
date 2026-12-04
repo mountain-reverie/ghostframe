@@ -1,0 +1,43 @@
+# THROWAWAY proof (branch investigate/core-capture-proof, never merged): a real Go
+# runtime fatal error (a signal handler without SA_ONSTACK, see
+# .github/proof) goes through the same composite action and script as the
+# e2e job, to show that a core and a summary are collected and uploaded.
+name: core-capture-proof
+on:
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/workflows/_setup-go
+      - name: Build the crashing program
+        working-directory: .github/proof
+        run: |
+          go build -buildmode=c-archive -o libwork.a work.go
+          gcc -O1 host.c libwork.a -o /tmp/proof-host -lpthread
+      - name: Enable core dumps and the Go crash traceback
+        uses: ./.github/workflows/_go-crash-capture
+        with:
+          phase: enable
+      - name: Crash (expected to fail)
+        id: crash
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ulimit -c unlimited || true
+          SECS=30 GOMAXPROCS=4 /tmp/proof-host plain 2>&1 | tee /tmp/ghostframe-cargo-test.log
+      - name: Collect the core of the crashed program
+        if: steps.crash.outcome == 'failure'
+        uses: ./.github/workflows/_go-crash-capture
+        with:
+          phase: collect
+          binaries: /tmp/proof-host
+      - name: The crash happened and was captured
+        run: |
+          test "${{ steps.crash.outcome }}" = failure
+          ls -l /tmp/go-crash-capture /tmp/cores
