@@ -2869,6 +2869,9 @@ mod coverage_pin_tests;
 #[path = "io_bridge/display_ceiling_tests.rs"]
 mod display_ceiling_tests;
 #[cfg(test)]
+#[path = "io_bridge/emit_log_golden_tests.rs"]
+mod emit_log_golden_tests;
+#[cfg(test)]
 #[path = "io_bridge/frame_outputs_tests.rs"]
 mod frame_outputs_tests;
 #[cfg(test)]

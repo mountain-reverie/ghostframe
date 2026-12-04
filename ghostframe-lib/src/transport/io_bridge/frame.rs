@@ -2440,7 +2440,7 @@ impl IoBridge {
 
     /// Throttled cumulative per-codec emission line and bump-count/histogram
     /// diagnostics; the comment above its call site explains the numbers.
-    fn log_cumulative_emit(&mut self, seq: u32) {
+    pub(super) fn log_cumulative_emit(&mut self, seq: u32) {
         if seq.wrapping_sub(self.last_cumulative_emit_log_frame)
             >= CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES
         {
