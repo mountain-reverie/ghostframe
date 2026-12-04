@@ -29,6 +29,7 @@ use std::os::unix::io::{FromRawFd, IntoRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 mod identity;
+pub mod signals;
 pub mod state_dir;
 pub use identity::{PeerAuthorizerFn, PeerIdentity, WhoIsClient, WhoIsError};
 
