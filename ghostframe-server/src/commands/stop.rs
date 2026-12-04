@@ -26,10 +26,19 @@ pub(crate) struct StopSignals {
 
 impl StopSignals {
     pub(crate) fn install() -> std::io::Result<Self> {
-        Ok(Self {
+        let sigs = Self {
             term: signal(SignalKind::terminate())?,
             int: signal(SignalKind::interrupt())?,
-        })
+        };
+        // The Go runtime inside this process runs goroutines on small stacks
+        // of its own threads, and tokio registers these handlers without
+        // `SA_ONSTACK`: a signal landing on such a thread would push its
+        // frame onto a goroutine stack and overrun it. Hardening: see
+        // `ghostframe_tsnet::signals`.
+        for signo in [libc::SIGTERM, libc::SIGINT] {
+            ghostframe_tsnet::signals::ensure_onstack(signo)?;
+        }
+        Ok(sigs)
     }
 
     /// The number of the first stop signal to arrive.
@@ -127,6 +136,33 @@ mod tests {
         })
         .await;
         assert_eq!(signo.load(Ordering::SeqCst), libc::SIGINT);
+    }
+
+    /// The handlers run on the alternate signal stack: the Go runtime in this
+    /// process runs goroutines on small stacks, and a signal frame pushed onto
+    /// one overruns it. tokio registers its handlers without `SA_ONSTACK`, so
+    /// `install` has to add it.
+    #[tokio::test]
+    async fn the_stop_handlers_use_the_alternate_stack() {
+        let _sigs = StopSignals::install().expect("install");
+        for signo in [libc::SIGTERM, libc::SIGINT] {
+            // SAFETY: plain data, then a read-only `sigaction` into it.
+            let action = unsafe {
+                let mut a: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(signo, std::ptr::null(), &mut a), 0);
+                a
+            };
+            assert_ne!(
+                action.sa_sigaction,
+                libc::SIG_DFL,
+                "signal {signo} has no handler"
+            );
+            assert_ne!(
+                action.sa_flags & libc::SA_ONSTACK,
+                0,
+                "signal {signo}'s handler lacks SA_ONSTACK"
+            );
+        }
     }
 
     /// The real signals reach the future: once installed, a SIGTERM or SIGINT
