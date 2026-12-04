@@ -178,7 +178,7 @@ Gating items for Wave D: **EC-4 step 6, UF-8 7a–7f, WP-5 (5b), LD-B #5–#8, N
 | io_bridge | the LD-C stack, LD PRs 9 to 25 (row 11) | Freeze window, about 2 to 3 weeks. Every pure move is checked against the `DETERMINISM-DIGEST` hashes, an unchanged test count and byte-identical stats lines (LD-6's golden test, PR 15, lands first). |
 | lib unsafe | UF PRs 8a–8d `chore/uf-unsafe-lints-lib-*` | After LD-B, and never in flight alongside an LD PR on `gpu_pipeline/frame.rs`. |
 | surface | LD PR 26 `ld/pub-surface`, then LD PR 27 `ld/c-api` (per D2; R3), then LD PRs 28–31 comment sweeps (Haiku) | After row 11. |
-| edition | EC PR 12 `ec/edition-2024-<crate>`, one crate per PR, ghostframe-lib last | Check that cbindgen accepts `#[unsafe(no_mangle)]`; that support is UNVERIFIED. Keep lib and capi on 2021 if the header diff is not empty. |
+| edition | EC PR 12 `ec/edition-2024-<crate>`, one crate per PR, ghostframe-lib last | cbindgen 0.29.2 accepts `#[unsafe(no_mangle)]` (verified on capi, pr #428: identical header). Done for every crate but lib; lib's header diff must still be empty before it moves. |
 
 AV-9 (a view-only role) is not scheduled. It becomes a design doc if D7 says
 so.

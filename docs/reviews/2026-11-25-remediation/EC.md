@@ -523,8 +523,9 @@ set `edition = "2024"` (or `edition.workspace = true` once EC-7 lands), then cli
 tests. Known work, from grep:
 - `unsafe extern "C" {`: 8 extern blocks.
 - `#[unsafe(no_mangle)]`: 21 `#[no_mangle]`, in `ghostframe-lib/src/ffi.rs` and capi. cbindgen
-  must parse `#[unsafe(no_mangle)]`. **UNVERIFIED for cbindgen 0.29.2**; check that the
-  header diff is empty after migration. If it is not, keep `edition = "2021"` for lib
+  must parse `#[unsafe(no_mangle)]`. **Verified for cbindgen 0.29.2 on capi (2026-12-02):**
+  with the header deleted and `build.rs` rerun, the regenerated header is byte-identical
+  (pr #428); lib's `ffi.rs` still needs its own header diff when its turn comes. If it is not, keep `edition = "2021"` for lib
   and capi.
 - `gen` becomes reserved: 80 identifier uses (scheduler.rs 41, io_bridge/frame.rs 13,
   coverage_pin_tests.rs 20, client-gpu ring.rs 6, render dirty.rs 5). `cargo fix`
