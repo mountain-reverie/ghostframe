@@ -2450,7 +2450,7 @@ impl IoBridge {
             let tp = self.transport_probe;
             let ins = self.instrument_summary();
             CumulativeEmitLine::new(self, seq, c, es, tp, &ins).log();
-            // Their own events: `cumulative emit` is at tracing's field limit.
+            // Their own events: `cumulative emit` had reached tracing's macro recursion limit.
             DeliveryRateLine::new(seq, &ins).log();
             H264FeedbackLine::new(self, seq).log();
             FecInboundLine::new(self, seq, tp).log();

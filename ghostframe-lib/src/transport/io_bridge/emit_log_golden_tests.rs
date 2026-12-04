@@ -437,6 +437,50 @@ async fn the_cadence_and_the_resets_hold() {
     assert!(next.contains("colors_1=0"), "reset after a log: {next}");
 }
 
+/// The journal is also read as JSON (`ghostframe-server`'s `log_json`), where a
+/// numeric field logged with the wrong mode (`dbg` or `disp` instead of `val`)
+/// becomes a string while the plain text stays the same. The fields that are
+/// strings in the JSON are exactly these.
+#[tokio::test]
+async fn the_json_strings_are_the_fields_that_were_always_strings() {
+    let mut b = bridge();
+    b.diagnostics.diagnose_color_hist = true;
+    set_distinct_counters(&mut b);
+    let lines =
+        crate::tracing_test_support::captured("ghostframe_lib=info,ghostframe=info", || {
+            b.log_cumulative_emit(CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES)
+        });
+    let mut strings: Vec<String> = lines
+        .iter()
+        .flat_map(|l| {
+            l.fields
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, v)| v.is_string() && k.as_str() != "message")
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    strings.sort();
+    strings.dedup();
+    assert_eq!(strings, EXPECTED_JSON_STRINGS);
+}
+
+/// `Debug`-recorded values (the bucket arrays, `loss_confirm`, the loss
+/// classes), `rtt_est` (a `Display` string) and the `&'static str` fields.
+const EXPECTED_JSON_STRINGS: &[&str] = &[
+    "adapt_state",
+    "backend",
+    "critical_latency_buckets",
+    "h264_unavailable",
+    "loss_class_confirmed",
+    "loss_class_unconfirmed",
+    "loss_confirm",
+    "refinement_latency_buckets",
+    "rtt_est",
+];
+
 #[test]
 #[ignore = "regenerates emit_log_golden.txt; run it on purpose"]
 fn regenerate_the_cumulative_emit_golden() {
