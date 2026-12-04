@@ -27,6 +27,9 @@ knobs=(
     GHOSTFRAME_SKIP_PALETTE_SESSION_RESET
     GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP
     GHOSTFRAME_TEST_FORCE_BYTES_PER_US
+    # The cdf53-diag knobs: off in a daemon, so their parsers never run.
+    GHOSTFRAME_CDF53_DIFF_TILE
+    GHOSTFRAME_CDF53_DUMP_PENDING
     'software Vulkan permitted (test build)'
     # The browserless harness's injected-frame types (ld/harness-hooks): their
     # drop glue names them in a binary that is not stripped.

@@ -1182,10 +1182,15 @@ pub(crate) enum SchedulerEmissionPolicy {
 
 impl SchedulerEmissionPolicy {
     /// The test-only route, which bypasses budgeting and sends everything.
-    /// `TestCdf53All` exists only under `cfg(test)`, so in any other build this
-    /// is `false` for the one variant there is.
+    /// `TestCdf53All` exists only under `cfg(test)`, so a daemon's one variant
+    /// is `false`. Exhaustive on purpose: a new production variant must say
+    /// what it is here instead of defaulting to the test route.
     fn is_test_route(&self) -> bool {
-        !matches!(self, Self::GpuClassifierDriven)
+        match self {
+            #[cfg(test)]
+            Self::TestCdf53All => true,
+            Self::GpuClassifierDriven => false,
+        }
     }
 }
 
