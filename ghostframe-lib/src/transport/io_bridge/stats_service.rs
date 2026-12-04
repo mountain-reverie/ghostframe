@@ -8,6 +8,103 @@
 //! is sent before a subscribe or after an unsubscribe.
 
 use super::*;
+
+/// What the bridge counts and measures: the transport probe, the instruments, the cumulative
+/// emission counters and the latency trackers. Moved out of `IoBridge` as it was (LD-1 P1d).
+pub(super) struct Telemetry {
+    /// Transport measurements (see `transport_probe`). Measurement only.
+    pub(super) transport_probe: TransportProbe,
+    /// D1 instruments (offered bytes by class, FIFO series,
+    /// budget-binding counts, ECN). Measurement only, never read by a decision.
+    pub(super) instr: transport_probe::Instruments,
+    /// Lifetime counters of datagrams handed to `send_datagram` per codec.
+    /// Counted post-fragmentation, regardless of send success — the
+    /// `datagram_send_errs` counter above tracks the failure subset. The
+    /// purpose is to give us a server-side number directly comparable to
+    /// the client's cumulative `rx{r:.. s:.. p:.. c:.. h:..}` stats so we
+    /// can tell whether un-rendered tiles are server-side (never emitted),
+    /// quinn-side (Blocked → counted in `datagram_send_errs`), or
+    /// wire-side (emitted minus errs > client rx).
+    pub(super) cumulative_datagrams_emitted: CumulativeEmitCounters,
+    /// Last frame seq at which we logged the cumulative-emit counters.
+    /// Used to throttle the periodic `cumulative emit` log to once per
+    /// `CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES` frames (≈ 2 s at 30 fps).
+    pub(super) last_cumulative_emit_log_frame: u32,
+    /// Per-frame unique-color histogram accumulator, gated by
+    /// `GHOSTFRAME_DIAGNOSE_COLOR_HIST=1`. Buckets dirty-tile
+    /// `unique_colors` values to answer "is the background really
+    /// breaking the 16-color PalRle threshold per 32×32 tile, or is the
+    /// classifier sending tiles to Cdf53 that should have been PalRle?".
+    pub(super) color_histogram_accumulator: UniqueColorHistogram,
+    /// Per-frame bump counts, reset on every `cumulative emit` log.
+    /// Drives the "did the server keep bumping generations after the
+    /// initial burst?" question that the client's
+    /// `cdf53-coverage: refined=0/14p` distribution surfaced — repeated
+    /// `bump_generation` mid-refinement supersedes the prior
+    /// generation's pending passes (`drain_*` queues `retain` Superseded
+    /// entries on the next tick), so a tile that keeps getting marked
+    /// dirty never finishes any single generation's 14-pass burst.
+    /// Counters are total (across all tiles), separated by emission path
+    /// so we can correlate with the scheduler-emission-policy site
+    /// (`dispatch_dirty_tiles_via_scheduler` line 1007: priority-queue
+    /// path, non-cdf53 codecs only; Phase B dirty-cdf53 line 2630;
+    /// Phase B escalation line 2711).
+    pub(super) bump_count_accumulator: BumpCountAccumulator,
+    /// Cumulative bytes of CDF53 critical-tier (passes 0-3) datagrams
+    /// emitted since startup. Counts every successful emit including
+    /// retransmits, because the BWE-side rate computation should reflect
+    /// actual wire utilization. Reset never; the per-second logger
+    /// derives rates from the snapshot delta.
+    pub(super) bytes_emitted_critical: u64,
+    /// Cumulative bytes of CDF53 refinement-tier (passes 4-13) datagrams
+    /// emitted since startup. Same semantics as `bytes_emitted_critical`.
+    pub(super) bytes_emitted_refinement: u64,
+    /// Wire bytes of H.264 frames (fragments) sent since startup.
+    /// Cumulative like the tile counters above, which are tile-only.
+    pub(super) bytes_emitted_h264: u64,
+    /// Per-tier ACK round-trip latency stats (BWE Stage 2.0 baseline
+    /// measurement). See `TierLatencyStats`'s doc comment for the exact
+    /// latency expression and the drain site in `run()` for where it's
+    /// computed.
+    pub(super) critical_latency_stats: TierLatencyStats,
+    /// Same as `critical_latency_stats`, for `PassTier::Refinement`.
+    pub(super) refinement_latency_stats: TierLatencyStats,
+    /// `queued_at -> ACK` per-tier latency stats (BWE Stage 2.1). Same
+    /// accumulation site (`run()`'s `bwe_samples_buffer` drain) as
+    /// `critical_latency_stats`, but measured from `BweSample::queued_at`
+    /// (via `CacheEntry::queued_at`, ultimately `TileWork::queued_at`)
+    /// rather than `last_sent_at`. This is the interval scheduler
+    /// prioritisation (pass-major drain, and later tier budgeting)
+    /// actually shortens: `last_sent_at -> ACK` starts only when a pass
+    /// leaves, so it cannot see queueing delay incurred before that.
+    pub(super) queued_critical_latency_stats: TierLatencyStats,
+    /// Same as `queued_critical_latency_stats`, for `PassTier::Refinement`.
+    pub(super) queued_refinement_latency_stats: TierLatencyStats,
+    /// Rolling enqueue -> ACK latency window. Statistics only: recorded once
+    /// per sample at the same drain site as the `*_latency_stats` fields
+    /// above (`ack_latency_us`, before it's routed to a per-tier bucket) and
+    /// logged as `rto_ack_latency_p95_us`. It used to set the retransmission
+    /// deadline (p95 x 2); that is now `reliable_emitter.rtt`'s probe
+    /// timeout, from departure-based samples. See `ack_latency::AckLatencyTracker`.
+    pub(super) ack_latency_tracker: crate::transport::ack_latency::AckLatencyTracker,
+    /// Snapshot of (critical, refinement) byte counters at the previous
+    /// periodic-log tick, used to derive per-window rates without
+    /// polluting the cumulative counters.
+    pub(super) bytes_emitted_snapshot: (u64, u64, u64),
+}
+
+/// The statistics service: the sessions subscribed to the stats stream and its counters. Moved
+/// out of `IoBridge` as it was (LD-1 P1d); the logic over it stays in `stats_service.rs`.
+pub(super) struct StatsService {
+    /// Stats subscriptions, by connection handle. Cleared per handle by
+    /// `forget_session`; see `stats_service`.
+    pub(super) stats_sessions: HashMap<ConnectionHandle, StatsSession>,
+    /// What the stats service has done (cumulative).
+    pub(super) stats_counters: StatsCounters,
+    /// The last schema id handed out. Process-wide and monotonic (skipping 0),
+    /// so a schema from a new connection never repeats one the client saw.
+    pub(super) stats_schema_seq: u16,
+}
 use crate::transport::stats_table::{self, StatsInputs};
 use crate::transport::webtransport::StatsWrite;
 use ghostframe_protocol::stats::StatsSample;
@@ -63,14 +160,14 @@ impl IoBridge {
             .wt_sessions
             .get_mut(&from)
             .is_some_and(|wt| wt.note_stats_subscribe());
-        let st = self.stats_sessions.entry(from).or_default();
+        let st = self.stats.stats_sessions.entry(from).or_default();
         st.subscribed = on;
         st.schema_pending = on;
         st.next_sample_at = None;
         st.drop_logged = false;
         tracing::debug!(target: LOG_TARGET, ?from, on, pinned, "stats subscription changed");
         if !on {
-            let c = self.stats_counters;
+            let c = self.stats.stats_counters;
             tracing::debug!(
                 target: LOG_TARGET,
                 ?from,
@@ -87,8 +184,8 @@ impl IoBridge {
     /// A `STATS_SUBSCRIBE` that did not decode: counted always, logged once
     /// per session. The message is fixed-length, so the caller still skips it.
     pub(super) fn note_malformed_stats_subscribe(&mut self, from: ConnectionHandle) {
-        self.stats_counters.subscribes_malformed += 1;
-        let st = self.stats_sessions.entry(from).or_default();
+        self.stats.stats_counters.subscribes_malformed += 1;
+        let st = self.stats.stats_sessions.entry(from).or_default();
         if !st.malformed_logged {
             st.malformed_logged = true;
             tracing::warn!(
@@ -103,19 +200,19 @@ impl IoBridge {
 impl IoBridge {
     /// The next schema id: process-wide, monotonic, never 0.
     fn next_stats_schema_id(&mut self) -> u16 {
-        self.stats_schema_seq = self.stats_schema_seq.wrapping_add(1);
-        if self.stats_schema_seq == 0 {
-            self.stats_schema_seq = 1;
+        self.stats.stats_schema_seq = self.stats.stats_schema_seq.wrapping_add(1);
+        if self.stats.stats_schema_seq == 0 {
+            self.stats.stats_schema_seq = 1;
         }
-        self.stats_schema_seq
+        self.stats.stats_schema_seq
     }
 
     /// Note that a frame could not be sent. The counters say how often; this
     /// puts one INFO line in a stock journal the first time per subscription
     /// (see `StatsSession::drop_logged`). `true` when it logged.
     fn note_stats_drop(&mut self, handle: ConnectionHandle, why: &str) -> bool {
-        let c = self.stats_counters;
-        let st = self.stats_sessions.entry(handle).or_default();
+        let c = self.stats.stats_counters;
+        let st = self.stats.stats_sessions.entry(handle).or_default();
         if st.drop_logged {
             return false;
         }
@@ -154,7 +251,7 @@ impl IoBridge {
             uptime_s: self.sessions.session_started_at.map_or(0.0, |t| {
                 now_std().saturating_duration_since(t).as_secs_f64()
             }),
-            bwe_bps: self.bwe.snapshot().bitrate_bps as f64,
+            bwe_bps: self.rate.bwe.snapshot().bitrate_bps as f64,
             rate_target_bps: f64::from(self.h264.stats.rate_target_bps),
             sent_bytes: self
                 .sessions
@@ -168,7 +265,7 @@ impl IoBridge {
             mode_reason: self.mode.classifier.last_decision_reason(),
             h264_backend,
             loss_path_resends: self.wire.reliable_emitter.stats.loss_path_resends as f64,
-            loss_verdicts: self.instr.losses_declared as f64,
+            loss_verdicts: self.telemetry.instr.losses_declared as f64,
             nacks_received: (self.wire.reliable_emitter.stats.nack_hit
                 + self.wire.reliable_emitter.stats.nack_miss) as f64,
         }
@@ -178,7 +275,7 @@ impl IoBridge {
     /// stream.
     fn write_stats_counted(&mut self, handle: ConnectionHandle, frame: &[u8]) -> bool {
         #[cfg(test)]
-        if let Some(log) = self.stats_capture_for_test.as_mut() {
+        if let Some(log) = self.hooks.test.stats_capture_for_test.as_mut() {
             log.push((handle, frame.to_vec()));
             return true;
         }
@@ -192,12 +289,12 @@ impl IoBridge {
         match outcome {
             StatsWrite::Written => true,
             StatsWrite::Blocked => {
-                self.stats_counters.frames_blocked += 1;
+                self.stats.stats_counters.frames_blocked += 1;
                 self.note_stats_drop(handle, "stream blocked");
                 false
             }
             StatsWrite::NoStream | StatsWrite::StreamGone => {
-                self.stats_counters.frames_no_stream += 1;
+                self.stats.stats_counters.frames_no_stream += 1;
                 self.note_stats_drop(handle, "no stats stream");
                 false
             }
@@ -211,7 +308,7 @@ impl IoBridge {
     /// when nothing is held.
     fn flush_held_stats_tails(&mut self) {
         #[cfg(test)]
-        if self.stats_capture_for_test.is_some() {
+        if self.hooks.test.stats_capture_for_test.is_some() {
             return;
         }
         for (h, wt) in self.sessions.wt_sessions.iter_mut() {
@@ -222,7 +319,7 @@ impl IoBridge {
                 // A tail dropped because the stream is gone is a frame lost
                 // to a missing stream, like any other.
                 if wt.flush_stats_tail(conn) == StatsWrite::StreamGone {
-                    self.stats_counters.frames_no_stream += 1;
+                    self.stats.stats_counters.frames_no_stream += 1;
                 }
             }
         }
@@ -242,6 +339,7 @@ impl IoBridge {
     pub(super) fn service_stats(&mut self, now: std::time::Instant) {
         self.flush_held_stats_tails();
         let any_due = self
+            .stats
             .stats_sessions
             .values()
             .any(|s| s.subscribed && s.next_sample_at.is_none_or(|t| now >= t));
@@ -249,6 +347,7 @@ impl IoBridge {
             return;
         }
         let mut handles: Vec<ConnectionHandle> = self
+            .stats
             .stats_sessions
             .iter()
             .filter(|(_, s)| s.subscribed)
@@ -256,7 +355,7 @@ impl IoBridge {
             .collect();
         handles.sort_by_key(|h| h.0);
         for h in handles {
-            let Some(st) = self.stats_sessions.get_mut(&h) else {
+            let Some(st) = self.stats.stats_sessions.get_mut(&h) else {
                 continue;
             };
             if st.next_sample_at.is_some_and(|t| now < t) {
@@ -269,16 +368,16 @@ impl IoBridge {
             if schema_pending {
                 let id = self.next_stats_schema_id();
                 let Ok(frame) = stats_table::schema(id).try_encode_frame() else {
-                    self.stats_counters.encode_failures += 1;
+                    self.stats.stats_counters.encode_failures += 1;
                     self.note_stats_drop(h, "schema does not encode");
                     continue;
                 };
                 if !self.write_stats_counted(h, &frame) {
                     continue;
                 }
-                self.stats_counters.schemas_sent += 1;
+                self.stats.stats_counters.schemas_sent += 1;
                 schema_id = Some(id);
-                if let Some(st) = self.stats_sessions.get_mut(&h) {
+                if let Some(st) = self.stats.stats_sessions.get_mut(&h) {
                     st.schema_pending = false;
                     st.schema_id = schema_id;
                 }
@@ -293,19 +392,20 @@ impl IoBridge {
                 values: self.stats_inputs(h).values(),
             };
             let Ok(frame) = sample.try_encode_frame() else {
-                self.stats_counters.encode_failures += 1;
+                self.stats.stats_counters.encode_failures += 1;
                 self.note_stats_drop(h, "sample does not encode");
                 continue;
             };
             if self.write_stats_counted(h, &frame) {
-                self.stats_counters.samples_sent += 1;
+                self.stats.stats_counters.samples_sent += 1;
             }
         }
     }
 
     /// When the service next has something to do, for the event loop's timer.
     pub(super) fn stats_next_due(&self) -> Option<std::time::Instant> {
-        self.stats_sessions
+        self.stats
+            .stats_sessions
             .values()
             .filter(|s| s.subscribed)
             .map(|s| s.next_sample_at.unwrap_or_else(now_std))
@@ -328,18 +428,25 @@ mod tests {
             .wt_sessions
             .insert(h, WebTransportServer::default());
         b.sessions.last_hello_from = Some(h);
-        b.stats_capture_for_test = Some(Vec::new());
+        b.hooks.test.stats_capture_for_test = Some(Vec::new());
         (b, h)
     }
 
     #[tokio::test]
     async fn a_subscribe_message_turns_the_subscription_on_and_off() {
         let (mut b, h) = bridge().await;
-        assert!(b.stats_sessions.is_empty(), "no state before a subscribe");
+        assert!(
+            b.stats.stats_sessions.is_empty(),
+            "no state before a subscribe"
+        );
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
-        assert!(b.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
+        assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
         b.dispatch_feedback_bytes(h, &[0x0B, 0]);
-        assert!(b.stats_sessions.get(&h).is_some_and(|s| !s.subscribed));
+        assert!(b
+            .stats
+            .stats_sessions
+            .get(&h)
+            .is_some_and(|s| !s.subscribed));
     }
 
     #[tokio::test]
@@ -351,7 +458,7 @@ mod tests {
             .insert(stranger, WebTransportServer::default());
         b.dispatch_feedback_bytes(stranger, &[0x0B, 1]);
         assert!(
-            b.stats_sessions.is_empty(),
+            b.stats.stats_sessions.is_empty(),
             "only the live session may switch the stream on: the existing HELLO gate"
         );
     }
@@ -362,12 +469,15 @@ mod tests {
         // `on` = 7 is malformed; the message is fixed-length, so the valid
         // subscribe behind it in the same read must still be applied.
         b.dispatch_feedback_bytes(h, &[0x0B, 7, 0x0B, 1]);
-        assert!(b.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
-        assert_eq!(b.stats_counters.subscribes_malformed, 1);
+        assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
+        assert_eq!(b.stats.stats_counters.subscribes_malformed, 1);
         b.dispatch_feedback_bytes(h, &[0x0B, 9]);
-        assert_eq!(b.stats_counters.subscribes_malformed, 2);
+        assert_eq!(b.stats.stats_counters.subscribes_malformed, 2);
         assert!(
-            b.stats_sessions.get(&h).is_some_and(|s| s.malformed_logged),
+            b.stats
+                .stats_sessions
+                .get(&h)
+                .is_some_and(|s| s.malformed_logged),
             "the log line is once per session; the count is not"
         );
     }
@@ -376,9 +486,12 @@ mod tests {
     async fn a_subscribe_split_across_reads_is_applied_when_whole() {
         let (mut b, h) = bridge().await;
         b.dispatch_feedback_bytes(h, &[0x0B]);
-        assert!(b.stats_sessions.is_empty(), "half a message does nothing");
+        assert!(
+            b.stats.stats_sessions.is_empty(),
+            "half a message does nothing"
+        );
         b.dispatch_feedback_bytes(h, &[1]);
-        assert!(b.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
+        assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
     }
 
     #[tokio::test]
@@ -387,10 +500,10 @@ mod tests {
         // into whichever connection gets this handle next.
         let (mut b, h) = bridge().await;
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
-        assert!(b.stats_sessions.contains_key(&h));
+        assert!(b.stats.stats_sessions.contains_key(&h));
         b.forget_session(h);
         assert!(
-            !b.stats_sessions.contains_key(&h),
+            !b.stats.stats_sessions.contains_key(&h),
             "forget_session must clear the stats subscription"
         );
     }
@@ -402,7 +515,13 @@ mod tests {
 
     /// Everything captured since the last call, decoded as `(type, payload)`.
     fn captured(b: &mut IoBridge) -> Vec<(u8, Vec<u8>)> {
-        let raw = std::mem::take(b.stats_capture_for_test.as_mut().expect("capture is on"));
+        let raw = std::mem::take(
+            b.hooks
+                .test
+                .stats_capture_for_test
+                .as_mut()
+                .expect("capture is on"),
+        );
         let mut r = ServerFrameReader::default();
         for (_, f) in raw {
             r.push(&f);
@@ -455,7 +574,7 @@ mod tests {
         b.service_stats(now);
         b.service_stats(now + std::time::Duration::from_secs(5));
         assert!(captured(&mut b).is_empty());
-        assert_eq!(b.stats_counters, StatsCounters::default());
+        assert_eq!(b.stats.stats_counters, StatsCounters::default());
     }
 
     #[tokio::test]
@@ -472,8 +591,8 @@ mod tests {
         let sample = decode_sample(&frames[1], &schema);
         assert_eq!(sample.schema_id, schema.schema_id);
         assert_eq!(sample.values.len(), schema.metrics.len());
-        assert_eq!(b.stats_counters.schemas_sent, 1);
-        assert_eq!(b.stats_counters.samples_sent, 1);
+        assert_eq!(b.stats.stats_counters.schemas_sent, 1);
+        assert_eq!(b.stats.stats_counters.samples_sent, 1);
     }
 
     #[tokio::test]
@@ -562,7 +681,7 @@ mod tests {
         b.wire.reliable_emitter.stats.loss_path_resends = 5;
         b.wire.reliable_emitter.stats.nack_hit = 2;
         b.wire.reliable_emitter.stats.nack_miss = 3;
-        b.instr.losses_declared = 9;
+        b.telemetry.instr.losses_declared = 9;
         b.wire
             .reliable_emitter
             .rtt
@@ -591,7 +710,7 @@ mod tests {
         assert!(num(&schema, &s, "ghostframe.session.uptime") >= 5.0);
         assert_eq!(
             num(&schema, &s, "ghostframe.bwe.estimate"),
-            b.bwe.snapshot().bitrate_bps as f64,
+            b.rate.bwe.snapshot().bitrate_bps as f64,
             "the estimate is the bridge's own, not a copy that can drift"
         );
         assert!(
@@ -634,7 +753,7 @@ mod tests {
     async fn a_dropped_frame_is_logged_once_per_subscription() {
         let (mut b, h) = bridge().await;
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
-        assert!(!b.stats_sessions[&h].drop_logged);
+        assert!(!b.stats.stats_sessions[&h].drop_logged);
         assert!(
             b.note_stats_drop(h, "stream blocked"),
             "the first drop is the one that logs"
@@ -643,7 +762,7 @@ mod tests {
             !b.note_stats_drop(h, "stream blocked"),
             "later drops stay quiet"
         );
-        assert!(b.stats_sessions[&h].drop_logged);
+        assert!(b.stats.stats_sessions[&h].drop_logged);
         // A reopened panel is a new subscription and may log again.
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
         assert!(b.note_stats_drop(h, "stream blocked"));
@@ -657,7 +776,7 @@ mod tests {
             .wt_sessions
             .insert(other, WebTransportServer::default());
         // A session that unsubscribed after being sent a schema.
-        b.stats_sessions.insert(
+        b.stats.stats_sessions.insert(
             other,
             StatsSession {
                 subscribed: false,
@@ -667,7 +786,12 @@ mod tests {
         );
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
         b.service_stats(now_std());
-        let raw = b.stats_capture_for_test.as_ref().expect("capture is on");
+        let raw = b
+            .hooks
+            .test
+            .stats_capture_for_test
+            .as_ref()
+            .expect("capture is on");
         assert!(
             !raw.is_empty(),
             "premise: the subscribed session was served"
@@ -705,7 +829,7 @@ mod tests {
         let mut pair = Pair::new(65536);
         let h = pair.server_handle;
         let (mut b, _) = bridge().await;
-        b.stats_capture_for_test = None;
+        b.hooks.test.stats_capture_for_test = None;
         b.sessions.wt_sessions.clear();
         b.sessions
             .wt_sessions
@@ -740,7 +864,7 @@ mod tests {
             .unwrap()
             .test_feed_feedback_stream(sid, &[0x0B, 1]);
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
-        assert!(b.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
+        assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
 
         // The client does not read: write frames until the window is full.
         let frame = StatsSample {
@@ -765,7 +889,11 @@ mod tests {
 
         // The panel switches off: nothing is due, no frame will be written.
         b.dispatch_feedback_bytes(h, &[0x0B, 0]);
-        assert!(b.stats_sessions.get(&h).is_some_and(|s| !s.subscribed));
+        assert!(b
+            .stats
+            .stats_sessions
+            .get(&h)
+            .is_some_and(|s| !s.subscribed));
 
         // Only the loop turn's `service_stats` runs while the client drains.
         let mut reader = ServerFrameReader::default();

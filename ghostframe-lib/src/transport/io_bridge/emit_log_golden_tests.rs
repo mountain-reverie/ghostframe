@@ -76,10 +76,10 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
             $place = n as _;
         )+};
     }
-    set!(b.cumulative_datagrams_emitted.cdf53);
-    set!(b.cumulative_datagrams_emitted.h264);
-    set!(b.cumulative_datagrams_emitted.palrle);
-    set!(b.cumulative_datagrams_emitted.solid);
+    set!(b.telemetry.cumulative_datagrams_emitted.cdf53);
+    set!(b.telemetry.cumulative_datagrams_emitted.h264);
+    set!(b.telemetry.cumulative_datagrams_emitted.palrle);
+    set!(b.telemetry.cumulative_datagrams_emitted.solid);
     set!(b.wire.reliable_emitter.stats.ack_hit);
     set!(b.wire.reliable_emitter.stats.ack_miss);
     set!(b.wire.reliable_emitter.stats.generation_replacements);
@@ -97,17 +97,17 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.wire.reliable_emitter.stats.stuck_entries_retired);
     set!(b.wire.reliable_emitter.stats.h264_idr_resends);
     set!(b.wire.reliable_emitter.stats.h264_probe_resends);
-    set!(b.transport_probe.client_received);
-    set!(b.transport_probe.client_recovered);
-    set!(b.transport_probe.congestion_events);
-    set!(b.transport_probe.cwnd);
-    set!(b.transport_probe.lost_packets);
-    set!(b.transport_probe.max_queue_bytes);
-    set!(b.transport_probe.queue_bytes);
-    set!(b.transport_probe.report_lost_pre_fec);
-    set!(b.transport_probe.report_recovered);
-    set!(b.transport_probe.report_residual);
-    set!(b.transport_probe.sent_packets);
+    set!(b.telemetry.transport_probe.client_received);
+    set!(b.telemetry.transport_probe.client_recovered);
+    set!(b.telemetry.transport_probe.congestion_events);
+    set!(b.telemetry.transport_probe.cwnd);
+    set!(b.telemetry.transport_probe.lost_packets);
+    set!(b.telemetry.transport_probe.max_queue_bytes);
+    set!(b.telemetry.transport_probe.queue_bytes);
+    set!(b.telemetry.transport_probe.report_lost_pre_fec);
+    set!(b.telemetry.transport_probe.report_recovered);
+    set!(b.telemetry.transport_probe.report_residual);
+    set!(b.telemetry.transport_probe.sent_packets);
     set!(b.fec.block_tx.alarms);
     set!(b.fec.block_tx.closed_declined);
     set!(b.fec.block_tx.closed_empty);
@@ -130,11 +130,11 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.fec.block_tx.request_rows_sent);
     set!(b.fec.block_tx.requests_served);
     set!(b.h264.stats.app_probes);
-    set!(b.color_histogram_accumulator.bucket_1);
-    set!(b.color_histogram_accumulator.bucket_2_4);
-    set!(b.color_histogram_accumulator.bucket_5_16);
-    set!(b.color_histogram_accumulator.bucket_overflow);
-    set!(b.color_histogram_accumulator.bucket_unknown);
+    set!(b.telemetry.color_histogram_accumulator.bucket_1);
+    set!(b.telemetry.color_histogram_accumulator.bucket_2_4);
+    set!(b.telemetry.color_histogram_accumulator.bucket_5_16);
+    set!(b.telemetry.color_histogram_accumulator.bucket_overflow);
+    set!(b.telemetry.color_histogram_accumulator.bucket_unknown);
     set!(b.h264.stats.content_lost_deadline);
     set!(b.h264.stats.content_lost_decline);
     set!(b.h264.stats.frame_cap_bytes);
@@ -173,13 +173,13 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.h264.stats.verdicts_p_frag);
     set!(b.h264.stats.verdicts_parked_by_fec);
     set!(b.wire.datagram_send_errs);
-    set!(b.frame_acks_malformed);
-    set!(b.frame_acks_received);
+    set!(b.h264.frame_acks_malformed);
+    set!(b.h264.frame_acks_received);
     set!(b.frame_path.frames_refused_grid);
     set!(b.loss.pending_losses_retracted);
-    set!(b.reset_requests_honoured);
-    set!(b.reset_requests_rate_limited);
-    set!(b.reset_requests_received);
+    set!(b.h264.reset_requests_honoured);
+    set!(b.h264.reset_requests_rate_limited);
+    set!(b.h264.reset_requests_received);
     set!(b.fec.fec_in.content_rejected_rx);
     set!(b.fec.fec_in.content_rejected_unknown);
     set!(b.fec.fec_in.recovered_rx);
@@ -333,36 +333,41 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.wire.reliable_emitter.stats.spurious_loss);
     set!(b.wire.reliable_emitter.stats.spurious_pto);
     set!(b.wire.reliable_emitter.stats.resend_origin_resets);
-    set!(b.critical_latency_stats.count);
-    set!(b.critical_latency_stats.sum_us);
-    set!(b.critical_latency_stats.max_us);
-    for v in b.critical_latency_stats.buckets.iter_mut() {
+    set!(b.telemetry.critical_latency_stats.count);
+    set!(b.telemetry.critical_latency_stats.sum_us);
+    set!(b.telemetry.critical_latency_stats.max_us);
+    for v in b.telemetry.critical_latency_stats.buckets.iter_mut() {
         set!(*v);
     }
-    set!(b.refinement_latency_stats.count);
-    set!(b.refinement_latency_stats.sum_us);
-    set!(b.refinement_latency_stats.max_us);
-    for v in b.refinement_latency_stats.buckets.iter_mut() {
+    set!(b.telemetry.refinement_latency_stats.count);
+    set!(b.telemetry.refinement_latency_stats.sum_us);
+    set!(b.telemetry.refinement_latency_stats.max_us);
+    for v in b.telemetry.refinement_latency_stats.buckets.iter_mut() {
         set!(*v);
     }
-    set!(b.queued_critical_latency_stats.count);
-    set!(b.queued_critical_latency_stats.sum_us);
-    set!(b.queued_critical_latency_stats.max_us);
-    for v in b.queued_critical_latency_stats.buckets.iter_mut() {
+    set!(b.telemetry.queued_critical_latency_stats.count);
+    set!(b.telemetry.queued_critical_latency_stats.sum_us);
+    set!(b.telemetry.queued_critical_latency_stats.max_us);
+    for v in b.telemetry.queued_critical_latency_stats.buckets.iter_mut() {
         set!(*v);
     }
-    set!(b.queued_refinement_latency_stats.count);
-    set!(b.queued_refinement_latency_stats.sum_us);
-    set!(b.queued_refinement_latency_stats.max_us);
-    for v in b.queued_refinement_latency_stats.buckets.iter_mut() {
+    set!(b.telemetry.queued_refinement_latency_stats.count);
+    set!(b.telemetry.queued_refinement_latency_stats.sum_us);
+    set!(b.telemetry.queued_refinement_latency_stats.max_us);
+    for v in b
+        .telemetry
+        .queued_refinement_latency_stats
+        .buckets
+        .iter_mut()
+    {
         set!(*v);
     }
     set!(b.wire.reliable_emitter.cache.stats.lru_eviction);
     set!(b.mode.adaptation_context.bytes_per_us);
     set!(b.mode.adaptation_context.smoothed_rtt_us);
-    set!(b.bump_count_accumulator.priority_path);
-    set!(b.bump_count_accumulator.cdf53_dirty_path);
-    set!(b.bump_count_accumulator.cdf53_escalation_path);
+    set!(b.telemetry.bump_count_accumulator.priority_path);
+    set!(b.telemetry.bump_count_accumulator.cdf53_dirty_path);
+    set!(b.telemetry.bump_count_accumulator.cdf53_escalation_path);
     for cause in b.h264.stats.idr_by_cause.iter_mut() {
         set!(*cause);
     }
@@ -442,16 +447,19 @@ const SET_VALUES_ON_A_LINE: usize = 200;
 async fn the_cadence_and_the_resets_hold() {
     let mut b = bridge();
     b.diagnostics.diagnose_color_hist = true;
-    b.last_cumulative_emit_log_frame = 5_000;
-    b.bump_count_accumulator.priority_path = 7;
-    b.color_histogram_accumulator.bucket_1 = 9;
+    b.telemetry.last_cumulative_emit_log_frame = 5_000;
+    b.telemetry.bump_count_accumulator.priority_path = 7;
+    b.telemetry.color_histogram_accumulator.bucket_1 = 9;
     let first = crate::tracing_test_support::captured_text("ghostframe_lib=info", || {
         b.log_cumulative_emit(5_000 + CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES);
     });
     assert!(first.contains("frame_seq=5060"), "{first}");
     assert!(first.contains("bumps_priority_path=7"), "{first}");
     assert!(first.contains("colors_1=9"), "{first}");
-    assert_eq!(b.last_cumulative_emit_log_frame, 5_060, "the stamp moved");
+    assert_eq!(
+        b.telemetry.last_cumulative_emit_log_frame, 5_060,
+        "the stamp moved"
+    );
     let inside = crate::tracing_test_support::captured_text("ghostframe_lib=info", || {
         b.log_cumulative_emit(5_061);
     });

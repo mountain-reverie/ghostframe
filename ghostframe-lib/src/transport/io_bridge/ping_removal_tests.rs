@@ -18,8 +18,8 @@ async fn live_bridge() -> IoBridge {
         .wt_sessions
         .insert(H, WebTransportServer::default());
     b.sessions.last_hello_from = Some(H);
-    b.test_wire = Some(bundle_tx::TestWire::default());
-    b.forced_raw_datagram_size_for_test = Some(1000);
+    b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
+    b.hooks.test.forced_raw_datagram_size_for_test = Some(1000);
     b
 }
 
@@ -29,13 +29,13 @@ async fn a_ping_datagram_that_reaches_dispatch_is_unroutable_and_unanswered() {
     // Premise: the wire counter moves when the server does send a datagram.
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     b.flush_bundles();
-    let before = b.test_wire.as_ref().unwrap().cum;
+    let before = b.hooks.test.test_wire.as_ref().unwrap().cum;
     assert!(before > 0, "premise: a sent datagram is counted");
 
     b.dispatch_inbound_datagram(H, b"ping");
     b.flush_bundles();
     assert_eq!(
-        b.test_wire.as_ref().unwrap().cum,
+        b.hooks.test.test_wire.as_ref().unwrap().cum,
         before,
         "nothing was sent in answer"
     );

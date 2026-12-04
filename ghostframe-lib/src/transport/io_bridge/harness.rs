@@ -18,6 +18,41 @@
 
 use super::*;
 
+/// The unit-test knobs and logs that lived on `IoBridge` as `*_for_test` fields. Moved as they were
+/// (LD-1 P1d); the struct-level `#[cfg(test)]` replaces the per-field ones.
+#[cfg(test)]
+pub(crate) struct TestHooks {
+    /// Unit tests only: every datagram handed to `send_counted`, in order,
+    /// whether or not a session was there to take it.
+    pub(crate) sent_log_for_test: Vec<Vec<u8>>,
+    /// Unit tests only: what `live_fifo_depth` reports, so a test can stand
+    /// the gate saturated without a handshaked connection.
+    pub(crate) forced_fifo_depth_for_test: Option<usize>,
+    /// Unit tests only: the largest datagram payload the drain accepts. It
+    /// replaces the limit AFTER the WebTransport framing is subtracted from
+    /// quinn's size, so it bypasses that arithmetic; see
+    /// `forced_raw_datagram_size_for_test` to exercise it.
+    pub(crate) forced_datagram_limit_for_test: Option<usize>,
+    /// Unit tests only: what quinn's `datagrams().max_size()` reports (framing
+    /// included), so the drain's own `raw - framing` arithmetic runs without a
+    /// handshaked connection.
+    pub(crate) forced_raw_datagram_size_for_test: Option<usize>,
+    /// Which `select!` arm each `run()` iteration took, in order. The arm
+    /// *order* is the behaviour under test and leaves no other trace: with
+    /// every source ready the loop drains them all inside one poll.
+    pub(super) loop_arm_trace: Vec<LoopArm>,
+    /// Unit tests only: when `Some`, stats frames are recorded here and
+    /// reported as written instead of going to a connection.
+    pub(super) stats_capture_for_test: Option<Vec<(ConnectionHandle, Vec<u8>)>>,
+    pub(super) test_commit_dg_size: Option<usize>,
+    /// Unit tests only: every bundle handed to quinn (or the test wire).
+    pub(crate) sent_frames_for_test: Vec<Vec<u8>>,
+    /// Unit tests only: stands in for the quinn connection when framing is on
+    /// and a unit bridge has none: `blocked` refuses every bundle, `cum` is
+    /// the accepted byte counter (frame plus one byte of framing each).
+    pub(crate) test_wire: Option<bundle_tx::TestWire>,
+}
+
 /// Everything the unit tests and the browserless harness bolt onto an
 /// `IoBridge`: loss injectors and ack blackouts, the drop plan, the hold and
 /// read logs, the inline peer lookups. One field of the bridge (`hooks`)
@@ -61,6 +96,9 @@ pub(crate) struct HarnessHooks {
     /// Harness only: answer peer lookups in place instead of on a task.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub(crate) inline_peer_lookups: bool,
+    /// Unit tests only: what the tests read and force on the bridge.
+    #[cfg(test)]
+    pub(crate) test: TestHooks,
 }
 
 /// The loss, blackout, cap and one-shot-injection knobs of the e2e container

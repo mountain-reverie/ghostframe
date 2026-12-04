@@ -669,8 +669,10 @@ impl IoBridge {
             .bump_generation_collecting(tile_x, tile_y);
         self.settle_superseded_palettes(tile_x, tile_y, &superseded);
         let counter = match source {
-            Cdf53Source::Dirty => &mut self.bump_count_accumulator.cdf53_dirty_path,
-            Cdf53Source::Escalation => &mut self.bump_count_accumulator.cdf53_escalation_path,
+            Cdf53Source::Dirty => &mut self.telemetry.bump_count_accumulator.cdf53_dirty_path,
+            Cdf53Source::Escalation => {
+                &mut self.telemetry.bump_count_accumulator.cdf53_escalation_path
+            }
         };
         *counter = counter.saturating_add(1);
         // (Old generation Cdf53 in-flight coverage is now
@@ -1316,7 +1318,7 @@ impl IoBridge {
         }
         // A test bridge has no live quinn connection to size datagrams from.
         #[cfg(test)]
-        if let Some(n) = self.test_commit_dg_size {
+        if let Some(n) = self.hooks.test.test_commit_dg_size {
             return Some(n.min(inflight.max_dg_size));
         }
         self.compute_max_datagram_size()
@@ -1687,25 +1689,32 @@ impl IoBridge {
         for &(tx, ty) in &dirty_xy {
             let uc = self.tile.metrics_tracker.get(tx, ty).unique_colors;
             if uc == crate::tile::UNIQUE_COLORS_UNKNOWN {
-                self.color_histogram_accumulator.bucket_unknown = self
+                self.telemetry.color_histogram_accumulator.bucket_unknown = self
+                    .telemetry
                     .color_histogram_accumulator
                     .bucket_unknown
                     .saturating_add(1);
             } else if uc == 1 {
-                self.color_histogram_accumulator.bucket_1 =
-                    self.color_histogram_accumulator.bucket_1.saturating_add(1);
+                self.telemetry.color_histogram_accumulator.bucket_1 = self
+                    .telemetry
+                    .color_histogram_accumulator
+                    .bucket_1
+                    .saturating_add(1);
             } else if uc <= 4 {
-                self.color_histogram_accumulator.bucket_2_4 = self
+                self.telemetry.color_histogram_accumulator.bucket_2_4 = self
+                    .telemetry
                     .color_histogram_accumulator
                     .bucket_2_4
                     .saturating_add(1);
             } else if uc <= 16 {
-                self.color_histogram_accumulator.bucket_5_16 = self
+                self.telemetry.color_histogram_accumulator.bucket_5_16 = self
+                    .telemetry
                     .color_histogram_accumulator
                     .bucket_5_16
                     .saturating_add(1);
             } else {
-                self.color_histogram_accumulator.bucket_overflow = self
+                self.telemetry.color_histogram_accumulator.bucket_overflow = self
+                    .telemetry
                     .color_histogram_accumulator
                     .bucket_overflow
                     .saturating_add(1);
@@ -1956,7 +1965,8 @@ impl IoBridge {
             .on_frame_sent(seq, is_idr, crate::narrow::u16_sat(datagrams.len()));
         self.h264.stats.frames_sent += 1;
 
-        self.cumulative_datagrams_emitted.h264 = self
+        self.telemetry.cumulative_datagrams_emitted.h264 = self
+            .telemetry
             .cumulative_datagrams_emitted
             .h264
             .saturating_add(datagrams.len() as u64);
@@ -1982,6 +1992,7 @@ impl IoBridge {
         let lone_kind = self.probe_bundle_kind();
         for (i, dg) in datagrams.into_iter().enumerate() {
             let probe = self
+                .rate
                 .active_probe
                 .as_mut()
                 .filter(|p| is_idr || tag_p && now < p.ends_at)
@@ -2020,7 +2031,7 @@ impl IoBridge {
             // This holds it for any tagged datagram, a legacy-stream IDR
             // that claimed a window included (intended: its burst is the same
             // burst; before the raise only padding held the ceiling).
-            self.bwe.hold_ceiling(now, h264_rate::PAD_CEILING_HOLD);
+            self.rate.bwe.hold_ceiling(now, h264_rate::PAD_CEILING_HOLD);
         }
         // A probe window an IDR claimed, or one a P frame may claim, is
         // filled up to the cluster with padding (see `h264_probe_pad`).
@@ -2032,7 +2043,8 @@ impl IoBridge {
         self.pump_admission();
 
         // M3.5 bench telemetry: H264 frame completed — all fragments handed on.
-        self.bytes_emitted_h264 = self
+        self.telemetry.bytes_emitted_h264 = self
+            .telemetry
             .bytes_emitted_h264
             .saturating_add(u64::from(h264_wire_bytes));
         tracing::info!(
@@ -2490,13 +2502,14 @@ impl IoBridge {
         // emission from any of this.
         let now = now_std();
         let bwe_log_due = self
+            .rate
             .bwe_log_last_at
             .is_none_or(|last| now.duration_since(last).as_millis() >= 1000);
         if bwe_log_due {
-            let prev_at = self.bwe_log_last_at;
-            self.bwe_log_last_at = Some(now);
-            let bwe_snap = self.bwe.snapshot();
-            let (prev_crit, prev_refn, prev_h264) = self.bytes_emitted_snapshot;
+            let prev_at = self.rate.bwe_log_last_at;
+            self.rate.bwe_log_last_at = Some(now);
+            let bwe_snap = self.rate.bwe.snapshot();
+            let (prev_crit, prev_refn, prev_h264) = self.telemetry.bytes_emitted_snapshot;
             // Compute dt against the previous log's instant — on
             // the very first log, fall back to a sensible window
             // (1 s) so the first rate isn't divided by zero.
@@ -2504,22 +2517,28 @@ impl IoBridge {
                 Some(p) => crate::narrow::ms(now.duration_since(p)).max(1),
                 None => 1000,
             };
-            let bps_crit = (self.bytes_emitted_critical.saturating_sub(prev_crit))
+            let bps_crit = (self
+                .telemetry
+                .bytes_emitted_critical
+                .saturating_sub(prev_crit))
+            .saturating_mul(8)
+            .saturating_mul(1000)
+                / dt_ms;
+            let bps_refn = (self
+                .telemetry
+                .bytes_emitted_refinement
+                .saturating_sub(prev_refn))
+            .saturating_mul(8)
+            .saturating_mul(1000)
+                / dt_ms;
+            let bps_h264 = (self.telemetry.bytes_emitted_h264.saturating_sub(prev_h264))
                 .saturating_mul(8)
                 .saturating_mul(1000)
                 / dt_ms;
-            let bps_refn = (self.bytes_emitted_refinement.saturating_sub(prev_refn))
-                .saturating_mul(8)
-                .saturating_mul(1000)
-                / dt_ms;
-            let bps_h264 = (self.bytes_emitted_h264.saturating_sub(prev_h264))
-                .saturating_mul(8)
-                .saturating_mul(1000)
-                / dt_ms;
-            self.bytes_emitted_snapshot = (
-                self.bytes_emitted_critical,
-                self.bytes_emitted_refinement,
-                self.bytes_emitted_h264,
+            self.telemetry.bytes_emitted_snapshot = (
+                self.telemetry.bytes_emitted_critical,
+                self.telemetry.bytes_emitted_refinement,
+                self.telemetry.bytes_emitted_h264,
             );
             tracing::info!(
                 target: "ghostframe::bwe",
@@ -2546,9 +2565,9 @@ impl IoBridge {
                 bps_critical = bps_crit,
                 bps_refinement = bps_refn,
                 bps_h264 = bps_h264,
-                cumulative_bytes_critical = self.bytes_emitted_critical,
-                cumulative_bytes_refinement = self.bytes_emitted_refinement,
-                cumulative_bytes_h264 = self.bytes_emitted_h264,
+                cumulative_bytes_critical = self.telemetry.bytes_emitted_critical,
+                cumulative_bytes_refinement = self.telemetry.bytes_emitted_refinement,
+                cumulative_bytes_h264 = self.telemetry.bytes_emitted_h264,
                 // The classifier's learned first-pass wire bytes per tile.
                 fp_solid_bytes = crate::narrow::f64_u32(self.mode.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Solid).round()),
                 fp_palrle_bytes = crate::narrow::f64_u32(self.mode.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::PalRle).round()),
@@ -2561,13 +2580,13 @@ impl IoBridge {
     /// Throttled cumulative per-codec emission line and bump-count/histogram
     /// diagnostics; the comment above its call site explains the numbers.
     pub(super) fn log_cumulative_emit(&mut self, seq: u32) {
-        if seq.wrapping_sub(self.last_cumulative_emit_log_frame)
+        if seq.wrapping_sub(self.telemetry.last_cumulative_emit_log_frame)
             >= CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES
         {
-            self.last_cumulative_emit_log_frame = seq;
-            let c = self.cumulative_datagrams_emitted;
+            self.telemetry.last_cumulative_emit_log_frame = seq;
+            let c = self.telemetry.cumulative_datagrams_emitted;
             let es = self.wire.reliable_emitter.stats;
-            let tp = self.transport_probe;
+            let tp = self.telemetry.transport_probe;
             let ins = self.instrument_summary();
             CumulativeEmitLine::new(self, seq, c, es, tp, &ins).log();
             // Their own events: `cumulative emit` had reached tracing's macro recursion limit.
@@ -2596,15 +2615,15 @@ impl IoBridge {
                 H264RefsLine::new(seq, &r).log();
             }
             LossPathLine::new(seq, &ins).log();
-            let b = self.bump_count_accumulator;
+            let b = self.telemetry.bump_count_accumulator;
             let refinement_queue_len = self.tile.scheduler.refinement_queue_len();
             BumpCountsLine::new(seq, b, refinement_queue_len).log();
-            self.bump_count_accumulator = BumpCountAccumulator::default();
+            self.telemetry.bump_count_accumulator = BumpCountAccumulator::default();
 
             if self.diagnostics.diagnose_color_hist {
-                let h = self.color_histogram_accumulator;
+                let h = self.telemetry.color_histogram_accumulator;
                 ColorHistogramLine::new(seq, h).log();
-                self.color_histogram_accumulator = UniqueColorHistogram::default();
+                self.telemetry.color_histogram_accumulator = UniqueColorHistogram::default();
             }
         }
     }

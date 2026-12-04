@@ -576,7 +576,7 @@ impl IoBridge {
     /// `handle_probe_and_estimate_bitrate`, keyed by the packet's id alone),
     /// and applies the result like one it asked for.
     fn h264_start_app_probe(&mut self, now: Instant) {
-        let est = self.bwe.snapshot().bitrate_bps;
+        let est = self.rate.bwe.snapshot().bitrate_bps;
         let p = &mut self.h264.app_probe;
         let due = match p.next_at {
             None => {
@@ -687,16 +687,20 @@ impl IoBridge {
         {
             return None;
         }
-        if self.active_probe.is_none() {
+        if self.rate.active_probe.is_none() {
             if !self.h264_pad_allowed(now, 0) {
                 return None;
             }
             self.open_probe_window_for_burst(now);
-            if self.active_probe.is_none() {
+            if self.rate.active_probe.is_none() {
                 self.h264_start_app_probe(now);
             }
         }
-        let p = self.active_probe.as_ref().filter(|p| now < p.ends_at)?;
+        let p = self
+            .rate
+            .active_probe
+            .as_ref()
+            .filter(|p| now < p.ends_at)?;
         // The window's rate is for the whole stream, repairs included; the
         // encoder is given the media share, as `base_bps` is.
         let raised =
@@ -713,7 +717,7 @@ impl IoBridge {
         }) {
             return None;
         }
-        self.bwe.hold_ceiling(now, PAD_CEILING_HOLD);
+        self.rate.bwe.hold_ceiling(now, PAD_CEILING_HOLD);
         Some((raised, id))
     }
 
@@ -752,10 +756,10 @@ impl IoBridge {
         // to the top-up of a window an IDR claimed. A P frame that finds a
         // window already open and short (its own earlier padding is in the
         // queue, so the "empty queue" test would always refuse) continues it.
-        if self.active_probe.is_none() && !self.h264_pad_allowed(now, own_bytes) {
+        if self.rate.active_probe.is_none() && !self.h264_pad_allowed(now, own_bytes) {
             return;
         }
-        if self.active_probe.is_none() {
+        if self.rate.active_probe.is_none() {
             // There is no scheduled IDR to be the burst; one the manager has
             // already planned is.
             let idr_soon = self
@@ -767,14 +771,14 @@ impl IoBridge {
                 return;
             }
             self.open_probe_window_for_burst(now);
-            if self.active_probe.is_none() {
+            if self.rate.active_probe.is_none() {
                 self.h264_start_app_probe(now);
             }
         }
         // An open window, however it was claimed (an IDR, or just above), is
         // topped up to the cluster's size: an IDR smaller than the cluster
         // would otherwise end the window under-filled and waste the probe.
-        let Some(p) = self.active_probe.as_mut().filter(|p| now < p.ends_at) else {
+        let Some(p) = self.rate.active_probe.as_mut().filter(|p| now < p.ends_at) else {
             return;
         };
         // A window the raise is using is carried partly by its frames still to
@@ -819,7 +823,7 @@ impl IoBridge {
         // (a 1 Mbit/s link was measured skipping a third more frames). A
         // cluster too big for that is left under-filled and abandoned, as a
         // burst too small for it always was.
-        let est_bytes = (self.bwe.snapshot().bitrate_bps / 8) as f64;
+        let est_bytes = (self.rate.bwe.snapshot().bitrate_bps / 8) as f64;
         let by_estimate = (est_bytes * PAD_MAX_ESTIMATE_SECS) as usize;
         let cap = (PAD_MAX_BYTES.min(by_estimate) as i64 / len).max(1);
         // And never past the pad ring: when it is full, stop padding rather
@@ -849,7 +853,7 @@ impl IoBridge {
         // keep the estimate ceiling from reading that as a saturated, silent
         // path for the window plus what the queue it builds and a round trip
         // can add.
-        self.bwe.hold_ceiling(now, PAD_CEILING_HOLD);
+        self.rate.bwe.hold_ceiling(now, PAD_CEILING_HOLD);
         self.h264.stats.probe_padding_windows += 1;
         self.h264.stats.probe_padding_datagrams += n as u64;
         self.h264.stats.probe_padding_bytes += bytes;
@@ -946,16 +950,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_application_probes_at_two_and_a_half_times_the_estimate_every_five_seconds() {
         let mut b = padding_bridge().await;
-        let est = b.bwe.snapshot().bitrate_bps;
+        let est = b.rate.bwe.snapshot().bitrate_bps;
         // The first look arms the cadence; the start-up ladder is goog_cc's.
         b.h264_probe_pad(now_std(), false, 0);
-        assert!(b.active_probe.is_none() && b.h264.stats.app_probes == 0);
+        assert!(b.rate.active_probe.is_none() && b.h264.stats.app_probes == 0);
         tokio::time::advance(APP_PROBE_INTERVAL - Duration::from_millis(1)).await;
         b.h264_probe_pad(now_std(), false, 0);
-        assert!(b.active_probe.is_none(), "not yet");
+        assert!(b.rate.active_probe.is_none(), "not yet");
         tokio::time::advance(Duration::from_millis(2)).await;
         b.h264_probe_pad(now_std(), false, 0);
-        let p = b.active_probe.expect("the cluster is open");
+        let p = b.rate.active_probe.expect("the cluster is open");
         assert!(
             p.id >= 1_000_000_000,
             "an id goog_cc never issues: {}",
@@ -1008,14 +1012,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_probe_chain_goes_on_while_the_estimate_follows_and_ends_when_it_does_not() {
         let mut b = padding_bridge().await;
-        let est = b.bwe.snapshot().bitrate_bps;
+        let est = b.rate.bwe.snapshot().bitrate_bps;
         b.h264_probe_pad(now_std(), false, 0); // arms
         tokio::time::advance(APP_PROBE_INTERVAL).await;
         b.h264_probe_pad(now_std(), false, 0);
         assert_eq!(b.h264.stats.app_probes, 1);
         // The window closes; the estimate did not move (it is under 0.7 x the
         // 2 x target): the chain ends, the next probe is an interval away.
-        b.active_probe = None;
+        b.rate.active_probe = None;
         b.wire.reliable_emitter.purge_queued_h264(|_| true); // the pads went out
         tokio::time::advance(APP_PROBE_CHAIN_GAP).await;
         b.h264_probe_pad(now_std(), false, 0);
@@ -1030,7 +1034,7 @@ mod tests {
         // estimate reached the last target by lowering the bar to it.
         let last = b.h264.app_probe.last_target.expect("a target");
         assert!(last >= est * 2);
-        b.active_probe = None;
+        b.rate.active_probe = None;
         b.h264.app_probe.last_target = Some(est); // the estimate "reached" it
         b.wire.reliable_emitter.purge_queued_h264(|_| true);
         tokio::time::advance(APP_PROBE_CHAIN_GAP).await;
@@ -1038,7 +1042,7 @@ mod tests {
         assert_eq!(b.h264.stats.app_probes, 3, "the chain went on");
         // A chained probe is at 2x, the first of a chain was at 2.5x (literals,
         // so a change to either constant fails here).
-        let chained = b.active_probe.expect("the chained cluster is open");
+        let chained = b.rate.active_probe.expect("the chained cluster is open");
         assert_eq!(chained.target_rate_bps, (est as f64 * 2.0) as u64);
     }
 
@@ -1064,16 +1068,16 @@ mod tests {
         );
         let own = 0; // this frame's own bytes: none, so the queue is a backlog
         b.h264_probe_pad(t, false, own);
-        assert!(b.active_probe.is_none(), "behind a backlog");
+        assert!(b.rate.active_probe.is_none(), "behind a backlog");
         // The queue holds only the frame just sent: allowed.
         let queued = b.wire.reliable_emitter.queued_h264_bytes();
         // ... but not right after a rate cut.
         b.h264.last_cut_at = Some(t);
         b.h264_probe_pad(t, false, queued);
-        assert!(b.active_probe.is_none(), "within 3 s of a cut");
+        assert!(b.rate.active_probe.is_none(), "within 3 s of a cut");
         tokio::time::advance(PAD_QUIET_AFTER_CUT).await;
         b.h264_probe_pad(now_std(), false, queued);
-        assert!(b.active_probe.is_some(), "quiet again");
+        assert!(b.rate.active_probe.is_some(), "quiet again");
         assert_eq!(b.h264.stats.app_probes, 1);
     }
 
@@ -1148,22 +1152,22 @@ mod tests {
     async fn the_cluster_is_sized_to_what_padding_can_fill_and_skipped_when_it_cannot() {
         for (est, skipped) in [(30_000_000u64, false), (100_000_000, true)] {
             let mut b = padding_bridge().await;
-            b.bwe.restore_from(now_std(), est);
-            while b.bwe.take_probe_request().is_some() {} // goog_cc's own are not under test
+            b.rate.bwe.restore_from(now_std(), est);
+            while b.rate.bwe.take_probe_request().is_some() {} // goog_cc's own are not under test
             assert!(
-                b.bwe.snapshot().bitrate_bps >= est / 2,
+                b.rate.bwe.snapshot().bitrate_bps >= est / 2,
                 "premise: the estimate is high"
             );
             b.h264_probe_pad(now_std(), false, 0); // arms
             tokio::time::advance(APP_PROBE_INTERVAL).await;
             b.h264_probe_pad(now_std(), false, 0);
             if skipped {
-                assert!(b.active_probe.is_none());
+                assert!(b.rate.active_probe.is_none());
                 assert_eq!(b.h264.stats.app_probes_skipped, 1, "counted");
                 assert_eq!(b.h264.stats.app_probes, 0);
                 continue;
             }
-            let p = b.active_probe.expect("a cluster is open at 30 Mbit/s");
+            let p = b.rate.active_probe.expect("a cluster is open at 30 Mbit/s");
             let want = (p.min_bytes as f64 * PAD_MARGIN) as usize;
             assert!(
                 want <= PAD_MAX_BYTES,

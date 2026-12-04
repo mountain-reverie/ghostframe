@@ -388,7 +388,7 @@ impl IoBridge {
         if let Some(a) = self.fec.fec_adapt.as_mut() {
             a.reset_session();
         }
-        self.bwe_samples_at_session_reset = self.bwe.snapshot().samples_seen;
+        self.rate.bwe_samples_at_session_reset = self.rate.bwe.snapshot().samples_seen;
         self.mode.adaptation_context.estimate_known = false;
         self.tile.scheduler.clear();
         #[cfg(any(test, feature = "test-loss-injection"))]
@@ -403,8 +403,8 @@ impl IoBridge {
             );
         }
         self.mode.frame_mode = crate::tile::FrameMode::H264;
-        self.last_h264_frame_seq = None;
-        self.last_reset_request_idr_at = None;
+        self.h264.last_h264_frame_seq = None;
+        self.h264.last_reset_request_idr_at = None;
         // The previous session's H.264 frames, hold, probe cache and queued
         // fragments are not the new client's.
         self.reset_h264_session();
@@ -718,7 +718,7 @@ impl IoBridge {
         if self.sessions.last_hello_from == Some(handle)
             || self.loss.departures_handle == Some(handle)
         {
-            self.instr.reset_session_scope(0);
+            self.telemetry.instr.reset_session_scope(0);
             self.release_departures();
             // The H.264 frame tracker, IDR hold, rate limit and queued
             // fragments are session state too, and the handle may be reused.
@@ -731,7 +731,7 @@ impl IoBridge {
             .retain(|(h, _), _| *h != handle);
         self.sessions.close_deadlines.remove(&handle);
         self.access.rechecker.forget(&handle);
-        self.stats_sessions.remove(&handle);
+        self.stats.stats_sessions.remove(&handle);
         if self.sessions.last_hello_from == Some(handle) {
             self.sessions.last_hello_from = None;
         }
@@ -889,13 +889,15 @@ impl IoBridge {
                         // notice usually goes to a session that is no longer it.
                         if self.sessions.last_hello_from == Some(handle) {
                             let framing = wt.datagram_framing_len();
-                            self.instr
-                                .offered
-                                .bill(WireClass::Control, frame.len(), framing);
+                            self.telemetry.instr.offered.bill(
+                                WireClass::Control,
+                                frame.len(),
+                                framing,
+                            );
                             // Billed to the bucket after the fact, like every
                             // datagram that does not wait in a queue.
-                            self.admission.charge(frame.len() + framing);
-                            self.instr.admission.soft_charged_bytes +=
+                            self.rate.admission.charge(frame.len() + framing);
+                            self.telemetry.instr.admission.soft_charged_bytes +=
                                 (frame.len() + framing) as u64;
                         }
                     }

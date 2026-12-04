@@ -68,7 +68,7 @@ impl IoBridge {
         // `retire_oversize`), and nothing inside a datagram can be refitted.
         let fit_limit = self.live_max_dg().map(|max_dg| self.inner_limit(max_dg));
         #[cfg(test)]
-        let fit_limit = self.forced_datagram_limit_for_test.or(fit_limit);
+        let fit_limit = self.hooks.test.forced_datagram_limit_for_test.or(fit_limit);
         // A sealed bundle quinn refused stands in front of everything: no
         // record is taken from the queue until it is accepted (nothing is
         // admitted into a full send buffer, and nothing is sent out of order).
@@ -89,7 +89,7 @@ impl IoBridge {
                 continue;
             }
             let mut charged = 0usize;
-            if let Some(gate) = self.gate {
+            if let Some(gate) = self.rate.gate {
                 if let Some(depth) = self.live_fifo_depth() {
                     let depth = depth + self.unsent_bundle_bytes();
                     // A record costs its length prefix here; the frame header
@@ -110,10 +110,16 @@ impl IoBridge {
                         | WireClass::Repair
                         | WireClass::Control => AdmitClass::Critical,
                     };
-                    match admit_one(&mut self.admission, admit_class, wire, depth, gate.d_target) {
+                    match admit_one(
+                        &mut self.rate.admission,
+                        admit_class,
+                        wire,
+                        depth,
+                        gate.d_target,
+                    ) {
                         Admit::Go => {
                             charged = wire;
-                            self.instr.admission.charged_bytes += wire as u64;
+                            self.telemetry.instr.admission.charged_bytes += wire as u64;
                         }
                         Admit::Depth => {
                             self.wire.reliable_emitter.hold_emission(emission);
@@ -133,8 +139,8 @@ impl IoBridge {
             ) && charged > 0
             {
                 // Refused by quinn: nothing was sent, so nothing is owed.
-                self.admission.refund(charged);
-                self.instr.admission.charged_bytes -= charged as u64;
+                self.rate.admission.refund(charged);
+                self.telemetry.instr.admission.charged_bytes -= charged as u64;
             }
             if !self
                 .wire
@@ -324,7 +330,7 @@ impl IoBridge {
     /// own side effects and arithmetic.
     pub(super) fn live_max_datagram_size_raw(&mut self) -> Option<usize> {
         #[cfg(test)]
-        if let Some(raw) = self.forced_raw_datagram_size_for_test {
+        if let Some(raw) = self.hooks.test.forced_raw_datagram_size_for_test {
             return Some(raw);
         }
         let handle = self.live_send_handle()?;
@@ -375,7 +381,7 @@ impl IoBridge {
         wire_seq: Option<u32>,
     ) -> crate::transport::reliable_emitter::traits::SendOutcome {
         #[cfg(test)]
-        self.sent_log_for_test.push(dg.to_vec());
+        self.hooks.test.sent_log_for_test.push(dg.to_vec());
         // The bandwidth cap models the link, so it runs on sealed bundles
         // (`bundle_tx`); the two hooks below model content loss and stay per
         // record, before packing.
@@ -666,8 +672,11 @@ impl IoBridge {
             };
             self.cancel_in_flight_for_tile(wx, wy);
             let (gen, superseded) = self.tile.scheduler.bump_generation_collecting(wx, wy);
-            self.bump_count_accumulator.priority_path =
-                self.bump_count_accumulator.priority_path.saturating_add(1);
+            self.telemetry.bump_count_accumulator.priority_path = self
+                .telemetry
+                .bump_count_accumulator
+                .priority_path
+                .saturating_add(1);
             // New generation: tile is eligible for re-escalation.
             // Guard with a bounds check to stay safe when metrics_tracker has
             // not yet been sized (e.g. a unit-test bridge).
@@ -953,18 +962,25 @@ impl IoBridge {
             let n_dg = datagrams.len() as u64;
             match work.codec {
                 Codec::Solid => {
-                    self.cumulative_datagrams_emitted.solid =
-                        self.cumulative_datagrams_emitted.solid.saturating_add(n_dg);
+                    self.telemetry.cumulative_datagrams_emitted.solid = self
+                        .telemetry
+                        .cumulative_datagrams_emitted
+                        .solid
+                        .saturating_add(n_dg);
                 }
                 Codec::PalRle => {
-                    self.cumulative_datagrams_emitted.palrle = self
+                    self.telemetry.cumulative_datagrams_emitted.palrle = self
+                        .telemetry
                         .cumulative_datagrams_emitted
                         .palrle
                         .saturating_add(n_dg);
                 }
                 Codec::Cdf53 => {
-                    self.cumulative_datagrams_emitted.cdf53 =
-                        self.cumulative_datagrams_emitted.cdf53.saturating_add(n_dg);
+                    self.telemetry.cumulative_datagrams_emitted.cdf53 = self
+                        .telemetry
+                        .cumulative_datagrams_emitted
+                        .cdf53
+                        .saturating_add(n_dg);
                     // Per-tier byte attribution (Phase 1 Task 6). Uses the
                     // real total wire bytes summed from each datagram fragment
                     // (headers included), set in `tile_wire_bytes_total` above.
@@ -974,11 +990,14 @@ impl IoBridge {
                     let bytes_this_tile = tile_wire_bytes_total as u64;
                     match pass_tier(work.pass_idx) {
                         PassTier::Critical => {
-                            self.bytes_emitted_critical =
-                                self.bytes_emitted_critical.saturating_add(bytes_this_tile);
+                            self.telemetry.bytes_emitted_critical = self
+                                .telemetry
+                                .bytes_emitted_critical
+                                .saturating_add(bytes_this_tile);
                         }
                         PassTier::Refinement => {
-                            self.bytes_emitted_refinement = self
+                            self.telemetry.bytes_emitted_refinement = self
+                                .telemetry
                                 .bytes_emitted_refinement
                                 .saturating_add(bytes_this_tile);
                         }
@@ -1017,7 +1036,7 @@ impl IoBridge {
                     dg.len(),
                     self.probe_bundle_kind(),
                 ) as i64;
-                let probe_tag = self.active_probe.as_mut().map(|p| {
+                let probe_tag = self.rate.active_probe.as_mut().map(|p| {
                     let tag = crate::transport::reliable_emitter::cache::ProbeTag {
                         id: p.id,
                         min_probes: p.min_probes,

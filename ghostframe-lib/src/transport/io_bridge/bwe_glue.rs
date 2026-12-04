@@ -320,7 +320,7 @@ impl IoBridge {
     /// hang open forever waiting for the next sample.
     ///
     /// `take_probe_request()` only ever returns `Some` in the same tick
-    /// `self.bwe.update()` ran (it's populated by `absorb`, which only
+    /// `self.rate.bwe.update()` ran (it's populated by `absorb`, which only
     /// runs from inside `update()`), so in practice the "open" half of
     /// this only fires from ticks that also drained `bwe_samples_buffer` —
     /// but polling unconditionally costs nothing and keeps the "close"
@@ -353,10 +353,10 @@ impl IoBridge {
     /// fast capacity estimate is worth the most.
     pub(super) fn open_probe_window_for_burst(&mut self, now: std::time::Instant) {
         // An open window is already collecting; never replace it mid-flight.
-        if self.active_probe.is_some() {
+        if self.rate.active_probe.is_some() {
             return;
         }
-        let Some(req) = self.bwe.take_probe_request() else {
+        let Some(req) = self.rate.bwe.take_probe_request() else {
             return;
         };
         self.open_probe_cluster(
@@ -396,7 +396,7 @@ impl IoBridge {
             now + duration,
             now + duration + PROBE_BURST_DRAIN,
         );
-        self.active_probe = Some(ActiveProbe {
+        self.rate.active_probe = Some(ActiveProbe {
             id,
             target_rate_bps,
             ends_at: now + duration,
@@ -423,9 +423,9 @@ impl IoBridge {
     pub(super) fn poll_probe_window(&mut self, now: std::time::Instant) {
         // Padding nobody acknowledged is forgotten on the loop's tick.
         self.wire.reliable_emitter.expire_h264_pad(now);
-        let is_due = matches!(&self.active_probe, Some(p) if now >= p.ends_at);
+        let is_due = matches!(&self.rate.active_probe, Some(p) if now >= p.ends_at);
         if is_due {
-            let probe = self.active_probe.take().expect("checked Some above");
+            let probe = self.rate.active_probe.take().expect("checked Some above");
             self.close_probe_window(probe);
         }
     }
@@ -437,8 +437,8 @@ impl IoBridge {
     /// bug — no padding is ever sent to force completion.
     pub(super) fn close_probe_window(&mut self, probe: ActiveProbe) {
         self.publish_model_window(false);
-        let n = self.instr.probe_windows_closed as usize;
-        if let Some(slot) = self.instr.probe_windows.get_mut(n) {
+        let n = self.telemetry.instr.probe_windows_closed as usize;
+        if let Some(slot) = self.telemetry.instr.probe_windows.get_mut(n) {
             *slot = crate::transport::instruments::ProbeWindow {
                 target_bps: probe.target_rate_bps,
                 duration_us: probe
@@ -450,9 +450,9 @@ impl IoBridge {
                 starved: probe.starved,
             };
         }
-        self.instr.probe_windows_closed += 1;
+        self.telemetry.instr.probe_windows_closed += 1;
         if probe.packets_sent >= probe.min_probes && probe.bytes_sent >= probe.min_bytes {
-            self.probes_completed += 1;
+            self.rate.probes_completed += 1;
             tracing::debug!(
                 target: LOG_TARGET,
                 probe_id = probe.id,
@@ -461,7 +461,7 @@ impl IoBridge {
                 "bwe: probe cluster window completed"
             );
         } else {
-            self.probes_abandoned += 1;
+            self.rate.probes_abandoned += 1;
             tracing::debug!(
                 target: LOG_TARGET,
                 probe_id = probe.id,
@@ -482,7 +482,7 @@ impl IoBridge {
     /// estimate, production has no reason to reach in.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn bwe_snapshot(&self) -> crate::transport::bwe::BweSnapshot {
-        self.bwe.snapshot()
+        self.rate.bwe.snapshot()
     }
 
     /// Update the suspension debounce from `fb`, recompute
@@ -554,8 +554,8 @@ impl IoBridge {
             |b| table.protected_block(b),
         );
         self.fec.block_tx.protected_timer_suppressed += out.protected_suppressed;
-        self.instr.losses_declared += out.lost.len() as u64;
-        self.instr.loss_retx_requested += out.retx_queued;
+        self.telemetry.instr.losses_declared += out.lost.len() as u64;
+        self.telemetry.instr.loss_retx_requested += out.retx_queued;
         self.note_h264_verdicts(&out.lost, now);
         for (wire_seq, tx) in out.lost {
             self.report_loss(wire_seq, tx);
@@ -617,7 +617,7 @@ impl IoBridge {
 
     /// The client counted a gap for this loss: it goes to goog_cc.
     pub(super) fn confirm_loss(&mut self, l: PendingLoss) {
-        self.instr.loss_class_confirmed[l.class.counter_index()] += 1;
+        self.telemetry.instr.loss_class_confirmed[l.class.counter_index()] += 1;
         self.loss.pending_losses.push(l);
     }
 
@@ -648,7 +648,7 @@ impl IoBridge {
         }
         let newest = self.loss.transmission_ledger.newest_recorded();
         for l in self.loss.loss_confirm.expire(now_ms, newest) {
-            self.instr.loss_class_unconfirmed[l.class.counter_index()] += 1;
+            self.telemetry.instr.loss_class_unconfirmed[l.class.counter_index()] += 1;
         }
     }
 
@@ -658,7 +658,7 @@ impl IoBridge {
     pub(crate) fn declare_lost_for_test(&mut self, wire_seqs: &[u32]) {
         for ws in wire_seqs {
             if let Some(tx) = self.loss.transmission_ledger.declare_lost_by_pto(*ws) {
-                self.instr.losses_declared += 1;
+                self.telemetry.instr.losses_declared += 1;
                 self.report_loss(*ws, tx);
             }
         }
@@ -685,8 +685,8 @@ impl IoBridge {
         self.fec.block_tx.cause = block_tx::RowCause::Pto;
         self.execute_block_actions(actions);
         self.fec.block_tx.cause = block_tx::RowCause::Other;
-        self.instr.pto_probes_requested += out.retx_queued;
-        self.instr.losses_declared += out.lost.len() as u64;
+        self.telemetry.instr.pto_probes_requested += out.retx_queued;
+        self.telemetry.instr.losses_declared += out.lost.len() as u64;
         self.h264.stats.tx_forgotten += out.forgotten_h264_records;
         self.note_h264_verdicts(&out.lost, now);
         for (wire_seq, tx) in out.lost {
@@ -766,7 +766,7 @@ impl IoBridge {
         let bytes_per_us = (self.model_rate_bytes_per_s() / 1e6) as f32;
         // The headroom guard reads the estimate itself, not the
         // probe-inclusive model rate.
-        let snap = self.bwe.snapshot();
+        let snap = self.rate.bwe.snapshot();
         let bwe_estimate_bps = snap.bitrate_bps;
         // The estimate counts as measured once it has left its initial value
         // and a feedback sample has arrived since the session reset.
@@ -775,7 +775,7 @@ impl IoBridge {
             allow(unused_mut, reason = "only the test-loss-injection build reassigns it")
         )]
         let mut estimate_known = snap.bitrate_bps != crate::transport::bwe::BweWrapper::INITIAL_BPS
-            && snap.samples_seen > self.bwe_samples_at_session_reset;
+            && snap.samples_seen > self.rate.bwe_samples_at_session_reset;
         // The test override replaces the *classifier's* view of the headroom.
         #[cfg(any(test, feature = "test-loss-injection"))]
         let (bytes_per_us, bwe_estimate_bps) = match self.hooks.loss.test_force_bytes_per_us {
@@ -799,7 +799,8 @@ impl IoBridge {
 
     /// `at` in ms on the bridge's own clock (`bwe_epoch`).
     pub(super) fn bwe_ms(&self, at: std::time::Instant) -> u64 {
-        at.saturating_duration_since(self.bwe_epoch).as_millis() as u64
+        at.saturating_duration_since(self.rate.bwe_epoch)
+            .as_millis() as u64
     }
 
     /// Read the live smoothed RTT from the HELLO'd connection and feed it to

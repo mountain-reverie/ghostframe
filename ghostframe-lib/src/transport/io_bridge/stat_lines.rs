@@ -230,9 +230,9 @@ stat_line! {
         // (Stage 2) is measured against: pass 0-3 latency
         // should drop without pass 4-13 throughput
         // regressing.
-        val critical_latency_count: u64 = this.critical_latency_stats.count,
-        val critical_latency_mean_us: u64 = this.critical_latency_stats.mean_us(),
-        val critical_latency_max_us: u64 = this.critical_latency_stats.max_us,
+        val critical_latency_count: u64 = this.telemetry.critical_latency_stats.count,
+        val critical_latency_mean_us: u64 = this.telemetry.critical_latency_stats.mean_us(),
+        val critical_latency_max_us: u64 = this.telemetry.critical_latency_stats.max_us,
         // Bucket counts for `[0-5, 5-10, 10-20, 20-50,
         // 50-100, 100-200, 200-500, 500+]` ms (see
         // `LATENCY_BUCKET_BOUNDS_MS`), populated since
@@ -240,11 +240,11 @@ stat_line! {
         // alone hid exactly the distribution shape (29 ms
         // mean, 103 ms max) that made a fixed 40 ms RTO
         // deadline fire constantly.
-        dbg critical_latency_buckets: [u64; 8] = this.critical_latency_stats.buckets,
-        val refinement_latency_count: u64 = this.refinement_latency_stats.count,
-        val refinement_latency_mean_us: u64 = this.refinement_latency_stats.mean_us(),
-        val refinement_latency_max_us: u64 = this.refinement_latency_stats.max_us,
-        dbg refinement_latency_buckets: [u64; 8] = this.refinement_latency_stats.buckets,
+        dbg critical_latency_buckets: [u64; 8] = this.telemetry.critical_latency_stats.buckets,
+        val refinement_latency_count: u64 = this.telemetry.refinement_latency_stats.count,
+        val refinement_latency_mean_us: u64 = this.telemetry.refinement_latency_stats.mean_us(),
+        val refinement_latency_max_us: u64 = this.telemetry.refinement_latency_stats.max_us,
+        dbg refinement_latency_buckets: [u64; 8] = this.telemetry.refinement_latency_stats.buckets,
         // The retransmission deadline's inputs and output (RFC 9002
         // estimator, `pto::pto_for_attempt`): smoothed RTT, its
         // variance and the minimum, all from departure-based
@@ -262,7 +262,7 @@ stat_line! {
                         .map_or(-1, crate::narrow::us_i64),
                 ),
         val rto_ack_latency_p95_us: i64 = this
-                    .ack_latency_tracker
+                    .telemetry.ack_latency_tracker
                     .p95()
                     .map(crate::narrow::us_i64)
                     .unwrap_or(-1),
@@ -273,12 +273,12 @@ stat_line! {
         // the interval scheduler prioritisation actually
         // shortens; always >= the corresponding
         // `*_latency_*_us` field above for the same sample.
-        val queued_critical_latency_count: u64 = this.queued_critical_latency_stats.count,
-        val queued_critical_latency_mean_us: u64 = this.queued_critical_latency_stats.mean_us(),
-        val queued_critical_latency_max_us: u64 = this.queued_critical_latency_stats.max_us,
-        val queued_refinement_latency_count: u64 = this.queued_refinement_latency_stats.count,
-        val queued_refinement_latency_mean_us: u64 = this.queued_refinement_latency_stats.mean_us(),
-        val queued_refinement_latency_max_us: u64 = this.queued_refinement_latency_stats.max_us,
+        val queued_critical_latency_count: u64 = this.telemetry.queued_critical_latency_stats.count,
+        val queued_critical_latency_mean_us: u64 = this.telemetry.queued_critical_latency_stats.mean_us(),
+        val queued_critical_latency_max_us: u64 = this.telemetry.queued_critical_latency_stats.max_us,
+        val queued_refinement_latency_count: u64 = this.telemetry.queued_refinement_latency_stats.count,
+        val queued_refinement_latency_mean_us: u64 = this.telemetry.queued_refinement_latency_stats.mean_us(),
+        val queued_refinement_latency_max_us: u64 = this.telemetry.queued_refinement_latency_stats.max_us,
         // The floor under the admission rate (a datagram a tick,
         // unless a test pinned it). Logged on the existing 60-frame
         // cadence rather than per frame: journald's RateLimitBurst
@@ -395,11 +395,11 @@ stat_line! {
     "h264 client feedback (frame acks and reset requests; cumulative)",
     new(this: &IoBridge, seq: u32) {
         val frame_seq: u32 = seq,
-        val frame_acks_received: u64 = this.frame_acks_received,
-        val frame_acks_malformed: u64 = this.frame_acks_malformed,
-        val reset_requests_received: u64 = this.reset_requests_received,
-        val reset_requests_honoured: u64 = this.reset_requests_honoured,
-        val reset_requests_rate_limited: u64 = this.reset_requests_rate_limited,
+        val frame_acks_received: u64 = this.h264.frame_acks_received,
+        val frame_acks_malformed: u64 = this.h264.frame_acks_malformed,
+        val reset_requests_received: u64 = this.h264.reset_requests_received,
+        val reset_requests_honoured: u64 = this.h264.reset_requests_honoured,
+        val reset_requests_rate_limited: u64 = this.h264.reset_requests_rate_limited,
     }
 }
 
@@ -571,7 +571,7 @@ stat_line! {
         val tx_judged_lost: u64 = h.tx_judged_lost,
         val tx_forgotten: u64 = h.tx_forgotten,
         val tx_acked_late: u64 = h.tx_acked_late,
-        val bwe_samples_seen: u64 = this.bwe.snapshot().samples_seen,
+        val bwe_samples_seen: u64 = this.rate.bwe.snapshot().samples_seen,
     }
 }
 

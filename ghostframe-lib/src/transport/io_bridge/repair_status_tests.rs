@@ -90,6 +90,7 @@ fn effects(b: &IoBridge) -> Effects {
         ledger_unknown_acks: b.loss.transmission_ledger.stats().unknown_acks,
         ledger_acked_after_lost: b.loss.transmission_ledger.stats().acked_after_declared_lost,
         bwe_samples: b
+            .rate
             .bwe_samples_buffer
             .iter()
             .map(|s| (s.size_bytes, s.client_arrival_ms_lo16, s.probe.is_some()))
@@ -288,8 +289,12 @@ async fn recovered_does_not_touch_the_loss_window() {
     let rc = c.loss.loss_window.rate(now_us);
     assert_eq!(ra, 0.0);
     assert_eq!(rc, 0.0, "a delivery-only window reads zero loss either way");
-    assert_eq!(c.bwe_samples_buffer.len(), 3, "premise: the ack path ran");
-    assert_eq!(a.bwe_samples_buffer.len(), 0);
+    assert_eq!(
+        c.rate.bwe_samples_buffer.len(),
+        3,
+        "premise: the ack path ran"
+    );
+    assert_eq!(a.rate.bwe_samples_buffer.len(), 0);
 }
 
 #[tokio::test]
@@ -417,7 +422,7 @@ async fn declined_loss_report_and_repair_request_are_counted() {
     .encode();
     b.dispatch_inbound_datagram(H, &lr);
     assert_eq!(b.fec.fec_in.loss_reports_rx, 1);
-    let p = b.transport_probe;
+    let p = b.telemetry.transport_probe;
     assert_eq!(
         (p.report_lost_pre_fec, p.report_recovered, p.report_residual),
         (7, 5, 2)
@@ -426,7 +431,7 @@ async fn declined_loss_report_and_repair_request_are_counted() {
     // A malformed one is counted apart and keeps the last good values.
     b.dispatch_inbound_datagram(H, &lr[..10]);
     assert_eq!(b.fec.fec_in.loss_reports_malformed, 1);
-    assert_eq!(b.transport_probe.report_lost_pre_fec, 7);
+    assert_eq!(b.telemetry.transport_probe.report_lost_pre_fec, 7);
 }
 
 fn status_bytes(records: &[StatusRecord]) -> Vec<u8> {

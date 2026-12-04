@@ -107,7 +107,7 @@ impl IoBridge {
                 // The receiver's own count of what it never got: the only
                 // loss goog_cc is told of (`fec_tx::loss_confirm`), in every mode.
                 self.confirm_losses_from_report(r.last_bundle_seq, r.lost_pre_fec);
-                let p = &mut self.transport_probe;
+                let p = &mut self.telemetry.transport_probe;
                 p.loss_reports += 1;
                 p.report_lost_pre_fec = r.lost_pre_fec;
                 p.report_lost_pre_fec_total += u64::from(r.lost_pre_fec);
@@ -116,10 +116,10 @@ impl IoBridge {
                 // Measurement, in every mode: the reports with a loss, and of
                 // those the ones read under a standing queue (the predicate
                 // `congestion_skips` counts).
-                let queue = self.bwe.standing_queue();
+                let queue = self.rate.bwe.standing_queue();
                 if r.lost_pre_fec > 0 {
-                    self.transport_probe.reports_with_loss += 1;
-                    self.transport_probe.report_queue_reads += u64::from(queue);
+                    self.telemetry.transport_probe.reports_with_loss += 1;
+                    self.telemetry.transport_probe.report_queue_reads += u64::from(queue);
                 }
                 if self.fec.fec_adapt.is_some() {
                     let now_us = self.wire.reliable_emitter.emit_us64(now_std());
@@ -130,7 +130,7 @@ impl IoBridge {
                         now_ms,
                         queue,
                     );
-                    let rate = self.bwe.snapshot().bitrate_bps;
+                    let rate = self.rate.bwe.snapshot().bitrate_bps;
                     let max_dg = self.live_max_dg().unwrap_or(1200);
                     if let Some(a) = self.fec.fec_adapt.as_mut() {
                         a.on_report_excusing(&r, queue, excused, rate, max_dg, now_us);

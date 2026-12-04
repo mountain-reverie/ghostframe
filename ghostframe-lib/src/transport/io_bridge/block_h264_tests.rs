@@ -60,8 +60,8 @@ async fn h264_blocks_bridge(srtt_ms: u64) -> IoBridge {
         .wt_sessions
         .insert(H, WebTransportServer::default());
     b.sessions.last_hello_from = Some(H);
-    b.test_wire = Some(bundle_tx::TestWire::default());
-    b.forced_raw_datagram_size_for_test = Some(RAW);
+    b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
+    b.hooks.test.forced_raw_datagram_size_for_test = Some(RAW);
     b.set_fec_blocks_for_test(Some(FecBlockParams {
         k_max: 64,
         t_ms: 5,
@@ -82,7 +82,9 @@ async fn h264_blocks_bridge(srtt_ms: u64) -> IoBridge {
 type SourceView = (u32, u16, Vec<(u32, u16)>);
 
 fn sources(b: &IoBridge) -> Vec<SourceView> {
-    b.sent_frames_for_test
+    b.hooks
+        .test
+        .sent_frames_for_test
         .iter()
         .filter_map(|f| match parse(f).unwrap() {
             Frame::Source(s) => Some((
@@ -107,6 +109,8 @@ fn sources(b: &IoBridge) -> Vec<SourceView> {
 fn stamp_all(b: &mut IoBridge) {
     b.record_emitted_transmissions(now_std());
     let ids: Vec<u32> = b
+        .hooks
+        .test
         .sent_frames_for_test
         .iter()
         .map(|f| match parse(f).unwrap() {
@@ -171,7 +175,7 @@ async fn a_fragment_fec_rebuilds_never_reaches_the_manager_as_lost_even_at_srtt_
     let t0 = now_std();
     b.expire_transmissions(t0 + Duration::from_millis(200));
     assert!(
-        b.instr.losses_declared >= 1,
+        b.telemetry.instr.losses_declared >= 1,
         "premise: a verdict was issued"
     );
     assert!(b.h264.stats.tx_judged_lost >= 1);

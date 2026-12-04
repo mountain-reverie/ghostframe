@@ -203,7 +203,7 @@ impl IoBridge {
             .wt_sessions
             .get(&handle)
             .map_or(0, |wt| wt.datagram_bytes_enqueued());
-        self.instr.reset_session_scope(base);
+        self.telemetry.instr.reset_session_scope(base);
         // The previous live session's queue is gone with it.
         self.release_departures();
     }
@@ -242,7 +242,7 @@ impl IoBridge {
         self.loss.pending_losses.clear();
         self.loss.loss_confirm.reset_session();
         self.loss.late_acked.clear();
-        self.instr.flushed = Default::default();
+        self.telemetry.instr.flushed = Default::default();
         // The sampler's `delivered` and ordinals belong to the session that
         // is gone, and the ledger reset above dropped the marks it issued:
         // one place resets both.
@@ -270,12 +270,12 @@ impl IoBridge {
             self.park_emitted(e);
         }
         if recorded {
-            self.bwe.note_offered(now, self.fec.offered_wire_bytes);
+            self.rate.bwe.note_offered(now, self.fec.offered_wire_bytes);
         }
     }
 
     fn pacer_limited_now(&self) -> bool {
-        pacer_limited_term(self.last_admission_term)
+        pacer_limited_term(self.rate.last_admission_term)
     }
 
     /// The adaptive controller's readings with the ledger loss gate's
@@ -430,10 +430,11 @@ impl IoBridge {
             .get(&handle)
             .map_or(0, |wt| wt.datagram_bytes_enqueued());
         let now = super::now_std();
-        self.instr.fifo.record(now, queued);
-        self.instr.quinn_bytes_enqueued = enqueued.saturating_sub(self.instr.session_bytes_base);
-        self.instr.quinn_bytes_queued = queued;
-        let p = &mut self.transport_probe;
+        self.telemetry.instr.fifo.record(now, queued);
+        self.telemetry.instr.quinn_bytes_enqueued =
+            enqueued.saturating_sub(self.telemetry.instr.session_bytes_base);
+        self.telemetry.instr.quinn_bytes_queued = queued;
+        let p = &mut self.telemetry.transport_probe;
         p.cwnd = stats.path.cwnd;
         p.lost_packets = stats.path.lost_packets;
         p.sent_packets = stats.path.sent_packets;
@@ -474,7 +475,7 @@ impl IoBridge {
         let ledger = &mut self.loss.transmission_ledger;
         let emitter = &mut self.wire.reliable_emitter;
         let sampler = &mut self.loss.delivery_sampler;
-        let pacer_limited = pacer_limited_term(self.last_admission_term);
+        let pacer_limited = pacer_limited_term(self.rate.last_admission_term);
         let marked_before = sampler.marked();
         self.loss
             .departures
@@ -497,7 +498,7 @@ impl IoBridge {
 
     /// Snapshot every instrument.
     pub(super) fn instrument_summary(&self) -> InstrumentSummary {
-        let i = &self.instr;
+        let i = &self.telemetry.instr;
         // Mirror the session counter against what was still queued at the
         // last reading; both are as of the last `update_transport_probe`.
         let lag = &self.loss.departures.lag;
@@ -631,7 +632,7 @@ impl IoBridge {
             model: self.model_probe(),
             probe_windows: i.probe_windows,
             probe_windows_closed: i.probe_windows_closed,
-            bwe: self.bwe.snapshot().stats,
+            bwe: self.rate.bwe.snapshot().stats,
             delivery: self.loss.delivery_sampler.stats(super::now_std()),
         }
     }
@@ -641,7 +642,7 @@ impl IoBridge {
         &mut self,
         fb: &crate::transport::feedback::ReceiverFeedback,
     ) {
-        let p = &mut self.transport_probe;
+        let p = &mut self.telemetry.transport_probe;
         p.client_received += u64::from(fb.datagrams_received);
         p.client_recovered += u64::from(fb.datagrams_recovered_fec);
     }
