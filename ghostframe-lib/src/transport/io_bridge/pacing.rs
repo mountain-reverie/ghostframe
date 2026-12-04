@@ -205,7 +205,7 @@ impl IoBridge {
     /// The WebTransport framing the live session adds to every datagram.
     pub(super) fn live_framing_len(&self) -> usize {
         self.live_send_handle()
-            .and_then(|h| self.wt_sessions.get(&h))
+            .and_then(|h| self.sessions.wt_sessions.get(&h))
             .map_or(1, |wt| wt.datagram_framing_len())
     }
 

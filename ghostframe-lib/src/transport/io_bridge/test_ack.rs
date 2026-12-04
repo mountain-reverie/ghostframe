@@ -24,11 +24,11 @@ pub(crate) const RAW: usize = 1_400;
 /// PLAIN bundles and the ledger is keyed by bundle. A unit bridge has no quinn
 /// connection; without this its sends are consumed with no ledger entry.
 pub(crate) fn attach_test_wire(b: &mut IoBridge) {
-    b.wt_sessions.insert(
+    b.sessions.wt_sessions.insert(
         LIVE,
         crate::transport::webtransport::WebTransportServer::default(),
     );
-    b.last_hello_from = Some(LIVE);
+    b.sessions.last_hello_from = Some(LIVE);
     b.test_wire = Some(super::bundle_tx::TestWire::default());
     b.forced_raw_datagram_size_for_test = Some(RAW);
 }

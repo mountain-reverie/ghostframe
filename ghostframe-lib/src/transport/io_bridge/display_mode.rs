@@ -11,6 +11,39 @@
 
 use super::*;
 
+/// What the host provides: input injection, display control and the feedback sink.
+pub(crate) struct HostIo {
+    /// Production-only handle for browser-driven input injection (see
+    /// `transport::input_inject`). `None` on the test paths whose
+    /// `IoBridge` constructor doesn't take an injector — the
+    /// `INPUT_MSG_TYPE` dispatch arm silently skips messages when this
+    /// is `None`.
+    pub(crate) input_injector: Option<Arc<dyn crate::transport::input_inject::InputInjector>>,
+    /// What the live session holds down, so the session's end can release it
+    /// (AV-4; see `session.rs`, `release_held_input`). Only events applied to
+    /// an injector are noted.
+    pub(super) held_input: crate::transport::input_inject::HeldInput,
+    /// Production handle for server-side display control (X RandR; see
+    /// `transport::display::DisplayController`). `None` until a later M4b
+    /// task wires `XrandrDisplay` in -- the `DISPLAY_MODE_MSG_TYPE` dispatch
+    /// arm silently drops requests when this is `None`, mirroring
+    /// `input_injector`'s pattern.
+    pub(crate) display_controller: Option<Arc<dyn crate::transport::display::DisplayController>>,
+    /// Where the full compare's verdict on each frame goes, for the server's
+    /// damage safety net. `None` on the paths that have no such consumer.
+    pub(crate) feedback: Option<Arc<crate::feedback::FeedbackSink>>,
+    /// Scale most recently advertised by `DisplayInfoMsg`. Carried forward
+    /// into every subsequent `set_output` call so a later resize doesn't
+    /// silently reset the user's DPI. Defaults to `DEFAULT_SCALE_MILLI`
+    /// (1.0) so a client that never sends `DisplayInfo` sees no change.
+    pub(super) display_scale_milli: u16,
+    /// A `DisplayMode` request awaiting its debounce deadline. Overwritten
+    /// (not queued) by every new `DisplayMode`, which is what collapses a
+    /// resize drag's continuous stream of requests into a single applied
+    /// change. `on_timeout` clears this once it fires.
+    pub(super) pending_display_mode: Option<PendingDisplayMode>,
+}
+
 /// How long to wait after the last `DisplayMode` before applying it.
 ///
 /// **A guess, not a measurement.** Roughly the pause a person makes on
@@ -70,7 +103,7 @@ pub(super) fn clamp_and_align_mode(
 
 impl IoBridge {
     pub(crate) fn on_timeout(&mut self, now_us: u64) {
-        let Some(pending) = self.pending_display_mode.as_ref() else {
+        let Some(pending) = self.host.pending_display_mode.as_ref() else {
             return;
         };
         // Diagnostic for the open M4b defect: the e2e shows a pending mode
@@ -85,7 +118,7 @@ impl IoBridge {
             now_us,
             deadline_us = pending.deadline_us,
             due = now_us >= pending.deadline_us,
-            has_controller = self.display_controller.is_some(),
+            has_controller = self.host.display_controller.is_some(),
             "m4b-diag: on_timeout saw a pending display mode"
         );
         if now_us < pending.deadline_us {
@@ -96,12 +129,13 @@ impl IoBridge {
             height: requested_h,
             ..
         } = self
+            .host
             .pending_display_mode
             .take()
             .expect("checked Some above");
-        if let Some(ctl) = self.display_controller.as_ref() {
+        if let Some(ctl) = self.host.display_controller.as_ref() {
             let (width, height) = clamp_and_align_mode(requested_w, requested_h, ctl.ceiling());
-            match ctl.set_output(width, height, self.display_scale_milli) {
+            match ctl.set_output(width, height, self.host.display_scale_milli) {
                 Ok(()) => {
                     tracing::info!(
                         target: LOG_TARGET,
@@ -109,7 +143,7 @@ impl IoBridge {
                         requested_h,
                         width,
                         height,
-                        scale_milli = self.display_scale_milli,
+                        scale_milli = self.host.display_scale_milli,
                         "display mode applied"
                     );
                 }

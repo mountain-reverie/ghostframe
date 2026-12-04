@@ -15,7 +15,7 @@ async fn make_bridge_for_test() -> IoBridge {
 /// Test-only helper: make `h` the HELLO'd (live) session without
 /// running `apply_hello`'s side effects.
 fn make_live(bridge: &mut IoBridge, h: ConnectionHandle) {
-    bridge.last_hello_from = Some(h);
+    bridge.sessions.last_hello_from = Some(h);
 }
 
 /// Test-only helper: attach a fresh (disconnected) WebTransport session
@@ -23,7 +23,10 @@ fn make_live(bridge: &mut IoBridge, h: ConnectionHandle) {
 /// test that needs to attach a session mid-test (e.g. simulating a
 /// reconnect on a new handle).
 fn attach_session(bridge: &mut IoBridge, h: ConnectionHandle) {
-    bridge.wt_sessions.insert(h, WebTransportServer::default());
+    bridge
+        .sessions
+        .wt_sessions
+        .insert(h, WebTransportServer::default());
 }
 
 /// Test-only helper: construct an IoBridge with a WebTransport session
@@ -40,17 +43,17 @@ async fn connection_established_starts_the_session_clock() {
     let h = ConnectionHandle(3);
     let mut bridge = test_bridge_with_sessions(&[]).await;
     assert!(
-        bridge.session_started_at.is_none(),
+        bridge.sessions.session_started_at.is_none(),
         "no session has begun yet"
     );
     bridge.on_connection_established(h);
     assert!(
-        bridge.session_started_at.is_none(),
+        bridge.sessions.session_started_at.is_none(),
         "a connection that has not sent HELLO is not a session yet"
     );
     bridge.apply_hello(h, hello(false));
     assert!(
-        bridge.session_started_at.is_some(),
+        bridge.sessions.session_started_at.is_some(),
         "session_secs would report None for a live session"
     );
 }
@@ -61,16 +64,16 @@ async fn eviction_ends_the_session_and_opens_the_gap() {
     let mut bridge = test_bridge_with_sessions(&[h]).await;
     bridge.on_connection_established(h);
     bridge.apply_hello(h, hello(false));
-    assert!(bridge.last_disconnect_at.is_none());
+    assert!(bridge.sessions.last_disconnect_at.is_none());
 
     bridge.evict_session(h, EvictionReason::DisplacedByNewSession);
 
     assert!(
-        bridge.session_started_at.is_none(),
+        bridge.sessions.session_started_at.is_none(),
         "a session that ended must not keep reporting a duration"
     );
     assert!(
-        bridge.last_disconnect_at.is_some(),
+        bridge.sessions.last_disconnect_at.is_some(),
         "without this the next connect reports gap_secs=None and the \
          serving-nobody interval stays invisible"
     );
@@ -85,12 +88,12 @@ async fn a_reconnect_can_measure_the_gap_it_followed() {
     bridge.on_connection_established(h);
     bridge.apply_hello(h, hello(false));
     bridge.evict_session(h, EvictionReason::DisplacedByNewSession);
-    let disconnected_at = bridge.last_disconnect_at.expect("set by eviction");
+    let disconnected_at = bridge.sessions.last_disconnect_at.expect("set by eviction");
 
     let h2 = ConnectionHandle(6);
     bridge.on_connection_established(h2);
     bridge.apply_hello(h2, hello(false));
-    let started_at = bridge.session_started_at.expect("set by connect");
+    let started_at = bridge.sessions.session_started_at.expect("set by connect");
     assert!(
         started_at >= disconnected_at,
         "gap_secs is computed as connect - last_disconnect; a negative \
@@ -124,6 +127,7 @@ async fn refresh_publishes_transitions_but_not_unchanged_counts() {
     );
 
     bridge
+        .sessions
         .wt_sessions
         .get_mut(&h)
         .expect("session attached above")
@@ -147,6 +151,7 @@ async fn refresh_publishes_transitions_but_not_unchanged_counts() {
     );
 
     bridge
+        .sessions
         .wt_sessions
         .get_mut(&h)
         .expect("session attached above")
@@ -395,7 +400,7 @@ async fn hello_coalesced_with_the_webtransport_header_makes_the_session_live() {
     wire.extend_from_slice(&hello);
 
     let sid = StreamId::new(Side::Client, Dir::Bi, 1);
-    let wt = bridge.wt_sessions.get_mut(&handle).unwrap();
+    let wt = bridge.sessions.wt_sessions.get_mut(&handle).unwrap();
     wt.test_feed_feedback_stream(sid, &wire);
     let queued = wt.drain_feedback();
     assert_eq!(queued.len(), 1, "premise: the read reached the queue");
@@ -482,16 +487,16 @@ async fn a_second_hello_evicts_the_incumbent() {
     let mut bridge = test_bridge_with_sessions(&[first, second]).await;
 
     bridge.apply_hello(first, hello(true));
-    assert!(bridge.wt_sessions.contains_key(&first));
+    assert!(bridge.sessions.wt_sessions.contains_key(&first));
 
     bridge.apply_hello(second, hello(true));
 
     assert!(
-        !bridge.wt_sessions.contains_key(&first),
+        !bridge.sessions.wt_sessions.contains_key(&first),
         "the incumbent must be dropped when a second client identifies itself"
     );
     assert!(
-        bridge.wt_sessions.contains_key(&second),
+        bridge.sessions.wt_sessions.contains_key(&second),
         "the newcomer must survive its own arrival"
     );
 }
@@ -537,7 +542,7 @@ async fn establishing_a_second_connection_does_not_disturb_an_existing_session()
     bridge.on_connection_established(ConnectionHandle(9));
 
     assert!(
-        bridge.wt_sessions.contains_key(&incumbent),
+        bridge.sessions.wt_sessions.contains_key(&incumbent),
         "a second connection establishing must not displace an existing session"
     );
     assert_eq!(
@@ -563,7 +568,7 @@ async fn re_hello_from_the_same_session_does_not_evict_itself() {
     bridge.apply_hello(only, hello(false));
     bridge.apply_hello(only, hello(true));
 
-    assert!(bridge.wt_sessions.contains_key(&only));
+    assert!(bridge.sessions.wt_sessions.contains_key(&only));
     assert!(
         bridge.current_client_caps().supports_h264,
         "the second HELLO's capabilities must still be applied"
@@ -601,13 +606,13 @@ async fn reconnect_ends_with_one_session_and_a_cleared_emitter_cache() {
     bridge.apply_hello(reconnected, hello(true));
 
     assert_eq!(
-        bridge.wt_sessions.len(),
+        bridge.sessions.wt_sessions.len(),
         1,
         "exactly one live session must remain after the reconnect"
     );
-    assert!(bridge.wt_sessions.contains_key(&reconnected));
+    assert!(bridge.sessions.wt_sessions.contains_key(&reconnected));
     assert!(
-        !bridge.wt_sessions.contains_key(&old),
+        !bridge.sessions.wt_sessions.contains_key(&old),
         "the pre-reload session must be gone"
     );
     assert_eq!(
@@ -1343,13 +1348,13 @@ async fn next_worker_message(bridge: &mut IoBridge) -> Option<FromWorker> {
 #[tokio::test]
 async fn session_reset_queues_invalidate_and_ends_the_epoch() {
     let (mut bridge, _peer, _log) = recording_bridge();
-    let before = bridge.session_epoch;
+    let before = bridge.sessions.session_epoch;
     bridge.fire_session_reset(ConnectionHandle(0));
     assert_eq!(
         bridge.pending_controls,
         vec![Control::InvalidateBaseline(20)]
     );
-    assert_eq!(bridge.session_epoch, before + 1);
+    assert_eq!(bridge.sessions.session_epoch, before + 1);
 }
 
 /// A frame dropped before the GPU stage (no session to send to) never
@@ -1374,7 +1379,7 @@ async fn a_frame_whose_session_ended_in_flight_is_discarded_and_the_baseline_inv
     let analysed = next_worker_message(&mut bridge).await.expect("analysed");
     assert!(matches!(analysed, FromWorker::Analysed { .. }));
 
-    bridge.session_epoch += 1; // the session ended while the GPU worked
+    bridge.sessions.session_epoch += 1; // the session ended while the GPU worked
     bridge.on_frame_worker_message(analysed);
     assert!(bridge.in_flight.is_some(), "the discard is still in flight");
     let discarded = next_worker_message(&mut bridge).await.expect("discarded");
@@ -1472,7 +1477,7 @@ fn stale_inflight(stage: frame::InFlightStage) -> InFlight {
 async fn a_stale_tile_result_is_dropped_and_invalidates_the_baseline() {
     let (mut bridge, _peer, _log) = recording_bridge();
     bridge.test_commit_dg_size = Some(1200);
-    bridge.session_epoch = 1;
+    bridge.sessions.session_epoch = 1;
     let out = TileOut {
         pixels: Ok(PixelSource::Frame),
         palrle: OwnedPalRle::default(),
@@ -1595,7 +1600,7 @@ async fn a_frame_with_dirty_tiles_does_not_announce_its_dimensions_at_analysis()
     bridge.on_frame_worker_message(analysed);
     assert!(bridge.in_flight.is_some(), "the frame is being finished");
     assert_eq!(
-        bridge.last_emitted_dimensions, None,
+        bridge.sessions.last_emitted_dimensions, None,
         "dimensions wait for the commit"
     );
 }
@@ -1808,7 +1813,7 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
         let stale = [old, 1, 7, 0, 0, 0, 0, 0];
         bridge.dispatch_inbound_datagram(live, &stale);
         assert_eq!(
-            bridge.unroutable_inbound_datagrams, 1,
+            bridge.sessions.unroutable_inbound_datagrams, 1,
             "0x{old:02x} is counted"
         );
         assert_eq!(bridge.transmission_ledger.len(), 1, "0x{old:02x} resolved");
@@ -1823,7 +1828,7 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
         .encode();
         assert_eq!(v4[0], 0x08);
         bridge.dispatch_inbound_datagram(live, &v4);
-        assert_eq!(bridge.unroutable_inbound_datagrams, 1);
+        assert_eq!(bridge.sessions.unroutable_inbound_datagrams, 1);
         assert_eq!(bridge.transmission_ledger.len(), 0, "ACK v4 resolves it");
     }
 }
@@ -2049,11 +2054,12 @@ async fn session_reset_skips_first_hello_fires_on_takeover_not_on_rehello() {
 
     // Merely being connected (no HELLO) fires nothing and latches nothing.
     bridge
+        .sessions
         .wt_sessions
         .get_mut(&handle_a)
         .expect("wt session")
         .test_set_connected(true);
-    assert!(!bridge.has_seen_prior_session);
+    assert!(!bridge.sessions.has_seen_prior_session);
     assert!(bridge.palette_table.delivered.contains(7));
 
     // FIRST ever HELLO: the reset body is skipped (tests that rely on
@@ -2064,7 +2070,10 @@ async fn session_reset_skips_first_hello_fires_on_takeover_not_on_rehello() {
         bridge.palette_table.delivered.contains(7),
         "first HELLO: reset body skipped"
     );
-    assert!(bridge.has_seen_prior_session, "latch set by first HELLO");
+    assert!(
+        bridge.sessions.has_seen_prior_session,
+        "latch set by first HELLO"
+    );
 
     // Re-HELLO from the SAME handle is not a new session: no reset.
     bridge.apply_hello(handle_a, hello(false));
@@ -2092,15 +2101,15 @@ async fn takeover_clears_pending_display_mode_and_scale() {
     let b = ConnectionHandle(9);
     attach_session(&mut bridge, b);
     bridge.apply_hello(a, hello(false));
-    bridge.display_scale_milli = 2000;
-    bridge.pending_display_mode = Some(PendingDisplayMode {
+    bridge.host.display_scale_milli = 2000;
+    bridge.host.pending_display_mode = Some(PendingDisplayMode {
         width: 800,
         height: 600,
         deadline_us: 1,
     });
     bridge.apply_hello(b, hello(false));
-    assert!(bridge.pending_display_mode.is_none());
-    assert_eq!(bridge.display_scale_milli, DEFAULT_SCALE_MILLI);
+    assert!(bridge.host.pending_display_mode.is_none());
+    assert_eq!(bridge.host.display_scale_milli, DEFAULT_SCALE_MILLI);
 }
 
 // Former home of `skip_palette_session_reset_from_env_parses`: moved to
@@ -3296,7 +3305,7 @@ async fn dispatch_feedback_bytes_routes_input_to_injector() {
     });
     let mut bridge = make_bridge_for_test().await;
     make_live(&mut bridge, ConnectionHandle(0));
-    bridge.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
+    bridge.host.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
     // pointer-move (0x05 0x01 x=100 y=200) — 100 = 0x0064, 200 = 0x00c8
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0x05, 0x01, 0x00, 0x64, 0x00, 0xc8]);
@@ -3337,7 +3346,7 @@ async fn dispatch_feedback_bytes_sizes_every_input_kind_and_clears_on_unknown() 
     let injector = Arc::new(Counting::default());
     let mut bridge = make_bridge_for_test().await;
     make_live(&mut bridge, ConnectionHandle(0));
-    bridge.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
+    bridge.host.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
     for sub_kind in 1u8..=5 {
         let n = InputMsg::required_len(sub_kind).expect("known sub-kind");
@@ -3398,7 +3407,7 @@ async fn dispatch_feedback_bytes_reassembles_split_input_message() {
     });
     let mut bridge = make_bridge_for_test().await;
     make_live(&mut bridge, ConnectionHandle(0));
-    bridge.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
+    bridge.host.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
     // PointerButton x=100 y=200 button=1 down=true → 8 bytes total:
     //   [0x05, 0x02, 0x00, 0x64, 0x00, 0xc8, 0x01, 0x01]
@@ -3439,7 +3448,7 @@ async fn dispatch_feedback_bytes_clears_buf_on_unknown_msg_type() {
     });
     let mut bridge = make_bridge_for_test().await;
     make_live(&mut bridge, ConnectionHandle(0));
-    bridge.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
+    bridge.host.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0xff, 0xaa, 0xbb]);
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0x05, 0x01, 0x00, 0x0a, 0x00, 0x14]);
@@ -3879,7 +3888,7 @@ async fn injected_frame_dimensions_derive_from_the_fixed_grid() {
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 5, 3);
 
     assert_eq!(
-        bridge.last_emitted_dimensions, None,
+        bridge.sessions.last_emitted_dimensions, None,
         "no dimensions message has been emitted yet"
     );
 
@@ -3893,7 +3902,7 @@ async fn injected_frame_dimensions_derive_from_the_fixed_grid() {
     );
 
     assert_eq!(
-        bridge.last_emitted_dimensions,
+        bridge.sessions.last_emitted_dimensions,
         Some((160, 96)),
         "dimensions must be derived from the fixed grid × TILE_SIZE"
     );
@@ -3921,7 +3930,7 @@ async fn frame_dimensions_are_sent_while_the_depth_gate_is_saturated() {
         "the dimensions datagram must go out although the FIFO is at D_target"
     );
     assert_eq!(
-        bridge.dimensions_retransmits_left,
+        bridge.sessions.dimensions_retransmits_left,
         FRAME_DIMENSIONS_RETRANSMITS - 1,
         "and the send is spent"
     );
@@ -4642,7 +4651,7 @@ async fn a_pending_display_mode_arms_the_event_loop_wakeup() {
 
     let (mut bridge, handle) = test_bridge_with_one_session().await;
     let ctl = Arc::new(RecordingController::default());
-    bridge.display_controller = Some(ctl.clone());
+    bridge.host.display_controller = Some(ctl.clone());
 
     assert!(
         bridge.next_wake_deadline().is_none(),
@@ -4673,7 +4682,7 @@ async fn a_display_mode_request_reaches_the_controller() {
 
     let (mut bridge, handle) = test_bridge_with_one_session().await;
     let ctl = Arc::new(RecordingController::default());
-    bridge.display_controller = Some(ctl.clone());
+    bridge.host.display_controller = Some(ctl.clone());
 
     let mut buf = Vec::new();
     DisplayModeMsg {
@@ -4695,7 +4704,7 @@ async fn rapid_resizes_collapse_to_one_change() {
 
     let (mut bridge, handle) = test_bridge_with_one_session().await;
     let ctl = Arc::new(RecordingController::default());
-    bridge.display_controller = Some(ctl.clone());
+    bridge.host.display_controller = Some(ctl.clone());
 
     for w in [1000u16, 1100, 1200, 1280] {
         let mut buf = Vec::new();
@@ -4727,7 +4736,7 @@ async fn a_width_is_aligned_down_to_the_cvt_granularity() {
 
     let (mut bridge, handle) = test_bridge_with_one_session().await;
     let ctl = Arc::new(RecordingController::default());
-    bridge.display_controller = Some(ctl.clone());
+    bridge.host.display_controller = Some(ctl.clone());
 
     let mut buf = Vec::new();
     DisplayModeMsg {
@@ -4751,7 +4760,7 @@ async fn a_tiny_window_does_not_collapse_to_nothing() {
 
     let (mut bridge, handle) = test_bridge_with_one_session().await;
     let ctl = Arc::new(RecordingController::default());
-    bridge.display_controller = Some(ctl.clone());
+    bridge.host.display_controller = Some(ctl.clone());
 
     let mut buf = Vec::new();
     DisplayModeMsg {
@@ -4775,7 +4784,7 @@ async fn a_mode_above_the_ceiling_is_clamped_not_rejected() {
 
     let (mut bridge, handle) = test_bridge_with_one_session().await;
     let ctl = Arc::new(RecordingController::with_ceiling(4096, 2160));
-    bridge.display_controller = Some(ctl.clone());
+    bridge.host.display_controller = Some(ctl.clone());
 
     let mut buf = Vec::new();
     DisplayModeMsg {
@@ -4802,7 +4811,7 @@ async fn the_scale_from_display_info_is_applied_to_later_modes() {
 
     let (mut bridge, handle) = test_bridge_with_one_session().await;
     let ctl = Arc::new(RecordingController::default());
-    bridge.display_controller = Some(ctl.clone());
+    bridge.host.display_controller = Some(ctl.clone());
 
     let mut info = Vec::new();
     DisplayInfoMsg {
@@ -4992,16 +5001,16 @@ async fn gate_display_info_only_from_the_live_session() {
     }
     .encode(&mut buf);
     bridge.dispatch_feedback_bytes(other, &buf);
-    assert_eq!(bridge.display_scale_milli, DEFAULT_SCALE_MILLI);
+    assert_eq!(bridge.host.display_scale_milli, DEFAULT_SCALE_MILLI);
     bridge.dispatch_feedback_bytes(live, &buf);
-    assert_eq!(bridge.display_scale_milli, 2000);
+    assert_eq!(bridge.host.display_scale_milli, 2000);
 }
 
 #[tokio::test]
 async fn gate_display_mode_only_from_the_live_session() {
     use crate::transport::display::DisplayModeMsg;
     let (mut bridge, live, other) = live_and_other().await;
-    bridge.display_controller = Some(Arc::new(RecordingController::default()));
+    bridge.host.display_controller = Some(Arc::new(RecordingController::default()));
     let mut buf = Vec::new();
     DisplayModeMsg {
         width: 1280,
@@ -5009,9 +5018,9 @@ async fn gate_display_mode_only_from_the_live_session() {
     }
     .encode(&mut buf);
     bridge.dispatch_feedback_bytes(other, &buf);
-    assert!(bridge.pending_display_mode.is_none());
+    assert!(bridge.host.pending_display_mode.is_none());
     bridge.dispatch_feedback_bytes(live, &buf);
-    assert!(bridge.pending_display_mode.is_some());
+    assert!(bridge.host.pending_display_mode.is_some());
 }
 
 /// Records pointer moves; shared by the input gate tests.
@@ -5032,7 +5041,7 @@ impl crate::transport::input_inject::InputInjector for MoveRecorder {
 async fn gate_input_only_from_the_live_session() {
     let (mut bridge, live, other) = live_and_other().await;
     let rec = Arc::new(MoveRecorder::default());
-    bridge.input_injector =
+    bridge.host.input_injector =
         Some(rec.clone() as Arc<dyn crate::transport::input_inject::InputInjector>);
     let mv = [0x05, 0x01, 0x00, 0x64, 0x00, 0xc8];
     bridge.dispatch_feedback_bytes(other, &mv);
@@ -5061,7 +5070,7 @@ async fn gate_hello_then_display_info_in_one_buffer_is_accepted() {
     bridge.dispatch_feedback_bytes(other, &buf);
     assert_eq!(bridge.last_hello_from(), Some(other));
     assert_eq!(
-        bridge.display_scale_milli, 1500,
+        bridge.host.display_scale_milli, 1500,
         "the gate is per message: a HELLO makes the sender live for what follows"
     );
 }
@@ -5070,7 +5079,7 @@ async fn gate_hello_then_display_info_in_one_buffer_is_accepted() {
 async fn gate_non_live_first_byte_non_hello_discards_the_buffer() {
     let (mut bridge, live, other) = live_and_other().await;
     let rec = Arc::new(MoveRecorder::default());
-    bridge.input_injector =
+    bridge.host.input_injector =
         Some(rec.clone() as Arc<dyn crate::transport::input_inject::InputInjector>);
     // A full INPUT followed by a HELLO: the HELLO must NOT be reached,
     // the whole buffer goes.
@@ -5078,17 +5087,17 @@ async fn gate_non_live_first_byte_non_hello_discards_the_buffer() {
     hello(false).encode(&mut buf);
     bridge.dispatch_feedback_bytes(other, &buf);
     assert!(rec.moves.lock().unwrap().is_empty());
-    assert_eq!(bridge.non_live_feedback_drops, 1);
+    assert_eq!(bridge.sessions.non_live_feedback_drops, 1);
     assert_eq!(bridge.last_hello_from(), Some(live), "no takeover");
     assert!(
-        !bridge.feedback_recv_bufs.contains_key(&other),
+        !bridge.sessions.feedback_recv_bufs.contains_key(&other),
         "nothing retained for a non-live sender"
     );
 
     // A lone partial non-HELLO header is discarded too, not retained.
     bridge.dispatch_feedback_bytes(other, &[crate::transport::feedback::FEEDBACK_MSG_TYPE]);
-    assert!(!bridge.feedback_recv_bufs.contains_key(&other));
-    assert_eq!(bridge.non_live_feedback_drops, 2);
+    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&other));
+    assert_eq!(bridge.sessions.non_live_feedback_drops, 2);
 
     // And the sender is not wedged: a HELLO still gets through.
     let mut h = Vec::new();
@@ -5101,7 +5110,7 @@ async fn gate_non_live_first_byte_non_hello_discards_the_buffer() {
 async fn feedback_buffers_are_per_handle() {
     let (mut bridge, live, other) = live_and_other().await;
     let rec = Arc::new(MoveRecorder::default());
-    bridge.input_injector =
+    bridge.host.input_injector =
         Some(rec.clone() as Arc<dyn crate::transport::input_inject::InputInjector>);
     let mut h = Vec::new();
     hello(true).encode(&mut h);
@@ -5111,7 +5120,7 @@ async fn feedback_buffers_are_per_handle() {
     bridge.dispatch_feedback_bytes(live, &[0x05, 0x01, 0x00]);
     // other: first byte of a HELLO, interleaved.
     bridge.dispatch_feedback_bytes(other, &h[..1]);
-    assert_eq!(bridge.feedback_recv_bufs.len(), 2);
+    assert_eq!(bridge.sessions.feedback_recv_bufs.len(), 2);
     // live finishes its message; with one shared buffer this would have
     // parsed other's HELLO byte as part of the move.
     bridge.dispatch_feedback_bytes(live, &[0x64, 0x00, 0xc8]);
@@ -5123,9 +5132,9 @@ async fn feedback_buffers_are_per_handle() {
 
     // forget_session drops the handle's buffer.
     bridge.dispatch_feedback_bytes(other, &[0x05, 0x01]);
-    assert!(bridge.feedback_recv_bufs.contains_key(&other));
+    assert!(bridge.sessions.feedback_recv_bufs.contains_key(&other));
     bridge.forget_session(other);
-    assert!(!bridge.feedback_recv_bufs.contains_key(&other));
+    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&other));
 }
 
 /// Seed one un-ACKed emitter entry and record its transmission, as the
@@ -5175,7 +5184,7 @@ async fn gate_ack_datagram_only_from_the_live_session() {
         bridge.reliable_emitter.cache.get(&key).is_some(),
         "an ACK from a non-live session must not release the cache entry"
     );
-    assert_eq!(bridge.non_live_datagram_drops, 1);
+    assert_eq!(bridge.sessions.non_live_datagram_drops, 1);
 
     bridge.dispatch_inbound_datagram(live, &dg);
     assert!(
@@ -5210,7 +5219,7 @@ async fn connection_loss_of_a_stale_handle_keeps_the_live_sessions_cache() {
     let (mut bridge, live, other) = live_and_other().await;
     let (_key, _) = seed_unacked_entry(&mut bridge, 1);
     assert_eq!(bridge.reliable_emitter.pending_cache_entries(), 1);
-    let started = bridge.session_started_at;
+    let started = bridge.sessions.session_started_at;
     assert!(started.is_some());
 
     bridge.on_connection_gone(other, "scanner timed out");
@@ -5220,14 +5229,14 @@ async fn connection_loss_of_a_stale_handle_keeps_the_live_sessions_cache() {
         "a never-HELLO'd connection dying must not wipe the live cache"
     );
     assert_eq!(bridge.last_hello_from(), Some(live));
-    assert!(bridge.session_started_at.is_some());
-    assert!(bridge.last_disconnect_at.is_none());
+    assert!(bridge.sessions.session_started_at.is_some());
+    assert!(bridge.sessions.last_disconnect_at.is_none());
 
     bridge.on_connection_gone(live, "closed");
     assert_eq!(bridge.reliable_emitter.pending_cache_entries(), 0);
     assert_eq!(bridge.last_hello_from(), None);
-    assert!(bridge.session_started_at.is_none());
-    assert!(bridge.last_disconnect_at.is_some());
+    assert!(bridge.sessions.session_started_at.is_none());
+    assert!(bridge.sessions.last_disconnect_at.is_some());
 }
 
 #[tokio::test]
@@ -5236,6 +5245,7 @@ async fn connected_count_requires_hello() {
     let mut bridge = test_bridge_with_sessions(&[h]).await;
     let rx = bridge.connected_session_count_handle();
     bridge
+        .sessions
         .wt_sessions
         .get_mut(&h)
         .expect("attached")
@@ -5258,6 +5268,7 @@ async fn only_the_live_connected_session_is_a_send_target() {
     assert_eq!(bridge.live_connected_handle(), None);
     // A connected non-live session is never a target.
     bridge
+        .sessions
         .wt_sessions
         .get_mut(&other)
         .expect("attached")
@@ -5266,6 +5277,7 @@ async fn only_the_live_connected_session_is_a_send_target() {
     // Live and connected: the target (a unit bridge has no quinn
     // connection, so the full send handle stays None).
     bridge
+        .sessions
         .wt_sessions
         .get_mut(&live)
         .expect("attached")
@@ -5291,7 +5303,7 @@ async fn hello_deadline_is_armed_cleared_swept_and_wakes_the_loop() {
 
     bridge.arm_hello_deadline(h, t0);
     assert_eq!(
-        bridge.close_deadlines.get(&h).map(|d| d.code),
+        bridge.sessions.close_deadlines.get(&h).map(|d| d.code),
         Some(CLOSE_CODE_NO_HELLO)
     );
     assert_eq!(
@@ -5302,14 +5314,14 @@ async fn hello_deadline_is_armed_cleared_swept_and_wakes_the_loop() {
 
     // A sweep before the deadline leaves it alone.
     bridge.sweep_close_deadlines(t0 + HELLO_DEADLINE / 2);
-    assert!(bridge.close_deadlines.contains_key(&h));
-    assert!(bridge.wt_sessions.contains_key(&h));
+    assert!(bridge.sessions.close_deadlines.contains_key(&h));
+    assert!(bridge.sessions.wt_sessions.contains_key(&h));
 
     // A sweep after it closes (no quinn conn in a unit bridge) and forgets.
     bridge.sweep_close_deadlines(t0 + HELLO_DEADLINE + std::time::Duration::from_millis(1));
-    assert!(!bridge.close_deadlines.contains_key(&h));
+    assert!(!bridge.sessions.close_deadlines.contains_key(&h));
     assert!(
-        !bridge.wt_sessions.contains_key(&h),
+        !bridge.sessions.wt_sessions.contains_key(&h),
         "sweep forgets the handle"
     );
 }
@@ -5339,11 +5351,11 @@ async fn a_second_takeover_inside_the_interval_is_refused_and_the_newcomer_close
     assert!(bridge.is_live(b), "incumbent must be untouched");
     assert!(!bridge.is_live(c), "newcomer must not become live");
     assert_eq!(
-        bridge.close_deadlines.get(&c).map(|d| d.code),
+        bridge.sessions.close_deadlines.get(&c).map(|d| d.code),
         Some(CLOSE_CODE_TAKEOVER_RATE_LIMITED)
     );
     // Once the interval has passed, c may take over.
-    bridge.last_takeover_at = Some(
+    bridge.sessions.last_takeover_at = Some(
         std::time::Instant::now() - TAKEOVER_MIN_INTERVAL - std::time::Duration::from_millis(1),
     );
     bridge.apply_hello(c, hello(false));
@@ -5371,12 +5383,12 @@ async fn hello_removes_the_never_hello_deadline() {
     let mut bridge = test_bridge_with_sessions(&[h]).await;
     bridge.arm_hello_deadline(h, std::time::Instant::now());
     bridge.apply_hello(h, hello(false));
-    assert!(!bridge.close_deadlines.contains_key(&h));
+    assert!(!bridge.sessions.close_deadlines.contains_key(&h));
     // And the deadline set up at accept survives on_connection_established.
     let g = ConnectionHandle(33);
     bridge.arm_hello_deadline(g, std::time::Instant::now());
     bridge.on_connection_established(g);
-    assert!(bridge.close_deadlines.contains_key(&g));
+    assert!(bridge.sessions.close_deadlines.contains_key(&g));
 }
 
 #[tokio::test]
@@ -5384,8 +5396,9 @@ async fn eviction_schedules_a_close_after_forgetting_the_session() {
     let (mut bridge, live, _other) = live_and_other().await;
     let t0 = std::time::Instant::now();
     bridge.evict_session(live, EvictionReason::DisplacedByNewSession);
-    assert!(!bridge.wt_sessions.contains_key(&live));
+    assert!(!bridge.sessions.wt_sessions.contains_key(&live));
     let d = bridge
+        .sessions
         .close_deadlines
         .get(&live)
         .copied()
@@ -5395,7 +5408,7 @@ async fn eviction_schedules_a_close_after_forgetting_the_session() {
     assert!(bridge.next_wake_deadline().is_some());
     // The sweep can close a handle whose wt_sessions entry is gone.
     bridge.sweep_close_deadlines(d.at);
-    assert!(!bridge.close_deadlines.contains_key(&live));
+    assert!(!bridge.sessions.close_deadlines.contains_key(&live));
 }
 
 #[test]
@@ -5444,11 +5457,11 @@ async fn takeover_via_apply_hello_leaves_session_started_at_set() {
     let second = ConnectionHandle(9);
     let mut bridge = test_bridge_with_sessions(&[first, second]).await;
     bridge.apply_hello(first, hello(false));
-    assert!(bridge.session_started_at.is_some());
+    assert!(bridge.sessions.session_started_at.is_some());
     bridge.apply_hello(second, hello(false));
     assert_eq!(bridge.last_hello_from(), Some(second));
     assert!(
-        bridge.session_started_at.is_some(),
+        bridge.sessions.session_started_at.is_some(),
         "evicting the incumbent must not erase the newcomer's start stamp"
     );
 }
@@ -5463,10 +5476,10 @@ async fn hello_from_a_forgotten_handle_is_ignored() {
     bridge.apply_hello(gone, hello(true));
     assert_eq!(bridge.last_hello_from(), Some(live));
     assert!(
-        bridge.wt_sessions.contains_key(&live),
+        bridge.sessions.wt_sessions.contains_key(&live),
         "a forgotten handle's HELLO must not evict the incumbent"
     );
-    assert!(bridge.session_started_at.is_some());
+    assert!(bridge.sessions.session_started_at.is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -5475,7 +5488,12 @@ async fn eviction_close_deadline_uses_the_virtual_clock() {
     tokio::time::advance(std::time::Duration::from_secs(30)).await;
     let t0 = now_std();
     bridge.evict_session(live, EvictionReason::DisplacedByNewSession);
-    let d = bridge.close_deadlines.get(&live).copied().expect("armed");
+    let d = bridge
+        .sessions
+        .close_deadlines
+        .get(&live)
+        .copied()
+        .expect("armed");
     assert!(
         d.at >= t0 + EVICT_CLOSE_GRACE,
         "deadline must be on the same clock the sweep compares against"
@@ -5493,14 +5511,14 @@ async fn a_reused_handle_after_reap_is_not_live() {
     // Reaped by handle_timeout (no ConnectionLost): same cleanup.
     bridge.on_connection_gone(h, "idle");
     assert!(!bridge.is_live(h));
-    assert!(!bridge.wt_sessions.contains_key(&h));
-    assert!(!bridge.feedback_recv_bufs.contains_key(&h));
+    assert!(!bridge.sessions.wt_sessions.contains_key(&h));
+    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&h));
 
     // quinn hands the slab key to a new connection: it starts clean.
     bridge.on_connection_established(h);
     assert!(!bridge.is_live(h));
     let rec = Arc::new(MoveRecorder::default());
-    bridge.input_injector =
+    bridge.host.input_injector =
         Some(rec.clone() as Arc<dyn crate::transport::input_inject::InputInjector>);
     bridge.dispatch_feedback_bytes(h, &[0x05, 0x01, 0x00, 0x64, 0x00, 0xc8]);
     assert!(rec.moves.lock().unwrap().is_empty());
@@ -5516,7 +5534,7 @@ async fn establishing_over_a_stale_live_entry_clears_it() {
     bridge.dispatch_feedback_bytes(h, &[0x05, 0x01]);
     bridge.on_connection_established(h);
     assert!(!bridge.is_live(h));
-    assert!(!bridge.feedback_recv_bufs.contains_key(&h));
+    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&h));
 }
 
 /// `enqueue_cdf53_generation` is shared by the dirty-tile and escalation
@@ -6811,7 +6829,7 @@ mod recheck_answers {
             Arc::new(Background),
             Arc::new(DenialLog::new()),
         ));
-        bridge.rechecker.track(h, ip, t0);
+        bridge.access.rechecker.track(h, ip, t0);
         bridge
     }
 
@@ -6824,14 +6842,17 @@ mod recheck_answers {
         let ip: std::net::IpAddr = "100.64.0.2".parse().unwrap();
         let t0 = now_std() - std::time::Duration::from_secs(30);
         let mut bridge = tracked_bridge(h, ip, t0).await;
-        let due = bridge.rechecker.next_due().unwrap();
+        let due = bridge.access.rechecker.next_due().unwrap();
 
         // A new-connection lookup is running when the re-check comes due.
         let gate = bridge.server.peer_gate_mut();
         gate.check(ip, now_std(), true);
         let old = gate.take_stamped_requests();
         assert_eq!(old.len(), 1);
-        let _ = bridge.rechecker.run_due(bridge.server.peer_gate_mut(), due);
+        let _ = bridge
+            .access
+            .rechecker
+            .run_due(bridge.server.peer_gate_mut(), due);
         let fresh = bridge.server.peer_gate_mut().take_stamped_requests();
         assert_eq!(fresh.len(), 1, "the re-check starts its own lookup");
 
@@ -6841,11 +6862,11 @@ mod recheck_answers {
             .await
             .unwrap();
         assert_eq!(
-            bridge.rechecker.next_due(),
+            bridge.access.rechecker.next_due(),
             Some(due + crate::transport::peer_auth::DEFAULT_RECHECK_INTERVAL),
             "a stale answer must not move the schedule"
         );
-        assert!(!bridge.close_deadlines.contains_key(&h));
+        assert!(!bridge.sessions.close_deadlines.contains_key(&h));
 
         // The fresh lookup says the peer is a stranger: closed.
         bridge
@@ -6853,7 +6874,7 @@ mod recheck_answers {
             .await
             .unwrap();
         assert_eq!(
-            bridge.close_deadlines.get(&h).map(|d| d.code),
+            bridge.sessions.close_deadlines.get(&h).map(|d| d.code),
             Some(session::CLOSE_CODE_ACCESS_REVOKED)
         );
     }
@@ -7403,7 +7424,7 @@ async fn the_dirty_set_and_a_failed_frame_reach_the_feedback_sink() {
     let (mut bridge, _peer) = bridge_with_backend(backend);
     let sink = Arc::new(FeedbackSink::new());
     sink.enable();
-    bridge.feedback = Some(sink.clone());
+    bridge.host.feedback = Some(sink.clone());
 
     let mut frame = tiny_frame(); // 64x64: a 2x2 tile grid
     frame.timestamp_us = 42;
@@ -7422,7 +7443,7 @@ async fn the_dirty_set_and_a_failed_frame_reach_the_feedback_sink() {
         ..Default::default()
     };
     let (mut bridge, _peer) = bridge_with_backend(backend);
-    bridge.feedback = Some(sink.clone());
+    bridge.host.feedback = Some(sink.clone());
     let mut frame = tiny_frame();
     frame.timestamp_us = 43;
     bridge.start_analysis(frame, 1, 1200, Vec::new(), 0);
@@ -7451,7 +7472,7 @@ async fn a_refused_unchanged_tick_is_dropped_without_counting_a_gpu_failure() {
         let (mut bridge, _peer) = bridge_with_backend(backend);
         let sink = Arc::new(FeedbackSink::new());
         sink.enable();
-        bridge.feedback = Some(sink.clone());
+        bridge.host.feedback = Some(sink.clone());
         bridge.start_analysis(tiny_frame(), 1, 1200, Vec::new(), 0);
         let msg = next_worker_message(&mut bridge).await.expect("failed");
         bridge.on_frame_worker_message(msg);
@@ -7659,13 +7680,13 @@ async fn reset_requests_with_no_acked_reference_session_are_counted_and_ignored(
 async fn a_no_decoder_reset_request_turns_h264_off_for_the_session() {
     use ghostframe_protocol::feedback_stream::ResetReason;
     let mut bridge = live_refs_bridge().await;
-    assert!(bridge.adaptation_context.supports_h264 || bridge.client_caps.supports_h264);
+    assert!(bridge.adaptation_context.supports_h264 || bridge.sessions.client_caps.supports_h264);
     bridge.dispatch_feedback_bytes(
         ConnectionHandle(0),
         &reset_request_bytes(ResetReason::NoDecoder, 1),
     );
     assert!(!bridge.adaptation_context.supports_h264);
-    assert!(!bridge.client_caps.supports_h264);
+    assert!(!bridge.sessions.client_caps.supports_h264);
     assert_eq!(bridge.reset_requests_honoured, 0, "no IDR for it");
 }
 
@@ -7731,7 +7752,7 @@ async fn frame_acks_are_counted_and_ignored() {
     bridge.dispatch_inbound_datagram(ConnectionHandle(0), &long);
     assert_eq!(bridge.frame_acks_received, 1);
     assert_eq!(bridge.frame_acks_malformed, 2);
-    assert_eq!(bridge.unroutable_inbound_datagrams, 0);
+    assert_eq!(bridge.sessions.unroutable_inbound_datagrams, 0);
 }
 
 #[tokio::test]
@@ -7780,8 +7801,8 @@ async fn refs_bridge(
     let (mut bridge, peer) = bridge_with_backend(backend);
     test_ack::attach_test_wire(&mut bridge);
     bridge.test_commit_dg_size = Some(1_200);
-    bridge.client_caps.supports_h264 = true;
-    bridge.client_caps.h264_acked_ref = true;
+    bridge.sessions.client_caps.supports_h264 = true;
+    bridge.sessions.client_caps.h264_acked_ref = true;
     (bridge, log, peer)
 }
 
@@ -8152,7 +8173,7 @@ async fn a_failing_backend_restarts_with_an_idr_and_is_given_up_on_after_three()
 #[tokio::test]
 async fn a_client_without_the_v2_feedback_is_not_served_h264() {
     let (mut bridge, log, _peer) = refs_bridge(PlannedMode::Coded).await;
-    bridge.client_caps.h264_acked_ref = false;
+    bridge.sessions.client_caps.h264_acked_ref = false;
     refs_frame(&mut bridge, 1).await;
     assert!(!log_has(&log, "finish_h264_planned"));
     assert!(log_has(&log, "finish_discard"));
@@ -8391,8 +8412,8 @@ fn acked_refs_bridge() -> IoBridge {
     let (mut bridge, _peer) = bridge_with_backend(RecordingBackend::default());
     test_ack::attach_test_wire(&mut bridge);
     bridge.test_commit_dg_size = Some(1_200);
-    bridge.client_caps.supports_h264 = true;
-    bridge.client_caps.h264_acked_ref = true;
+    bridge.sessions.client_caps.supports_h264 = true;
+    bridge.sessions.client_caps.h264_acked_ref = true;
     bridge
 }
 
@@ -8408,7 +8429,7 @@ async fn a_later_client_without_the_v2_feedback_is_not_served_by_the_old_manager
     bridge.fire_session_reset(ConnectionHandle(0));
     assert!(bridge.h264.refs.is_none(), "the session's manager is gone");
     // The new client is HELLO'd without 0x04.
-    bridge.client_caps.h264_acked_ref = false;
+    bridge.sessions.client_caps.h264_acked_ref = false;
     assert!(!bridge.h264_refs_live());
     assert!(!bridge.h264_refs_report().active);
     bridge.handle_reset_request(
@@ -8705,7 +8726,7 @@ async fn a_client_with_no_decoder_turns_h264_off_without_an_idr() {
         },
         now_std(),
     );
-    assert!(!bridge.client_caps.supports_h264);
+    assert!(!bridge.sessions.client_caps.supports_h264);
     assert!(!bridge.adaptation_context.supports_h264);
     assert_eq!(bridge.h264.refs.as_ref().unwrap().mgr.epoch(), epoch);
     assert_eq!(bridge.h264_refs_report().client_resets, 0);
@@ -8741,7 +8762,7 @@ async fn a_result_for_a_changed_session_is_lost_and_restarts_the_stream() {
     let epoch = bridge.h264.refs.as_ref().unwrap().mgr.epoch();
     // The session changes while the worker is encoding (the manager keeps its
     // epoch: only the loop's session epoch moved).
-    bridge.session_epoch += 1;
+    bridge.sessions.session_epoch += 1;
     let msg = next_worker_message(&mut bridge).await.expect("finished");
     bridge.on_frame_worker_message(msg);
     assert!(sent_frame_headers(&bridge).is_empty());
@@ -9632,8 +9653,8 @@ async fn observed_bridge(
     let (mut bridge, peer) = bridge_with_backend(backend);
     test_ack::attach_test_wire(&mut bridge);
     bridge.test_commit_dg_size = Some(1_200);
-    bridge.client_caps.supports_h264 = true;
-    bridge.client_caps.h264_acked_ref = true;
+    bridge.sessions.client_caps.supports_h264 = true;
+    bridge.sessions.client_caps.h264_acked_ref = true;
     (bridge, log, script_h, sim, peer)
 }
 
@@ -9888,7 +9909,7 @@ async fn an_encoded_frame_that_cannot_be_sent_is_recovered_in_observed_mode() {
     assert!(matches!(msg, FromWorker::Analysed { .. }), "premise");
     let inflight = bridge.in_flight.take().expect("a frame in flight");
     bridge.finish_h264_arm(inflight, false, Default::default());
-    bridge.session_epoch += 1;
+    bridge.sessions.session_epoch += 1;
     let msg = next_worker_message(&mut bridge).await.expect("finished");
     bridge.on_frame_worker_message(msg);
     assert!(

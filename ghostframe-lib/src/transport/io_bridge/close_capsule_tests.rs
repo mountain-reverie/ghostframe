@@ -58,7 +58,7 @@ impl Rig {
         let mut bridge = IoBridge::new_with_stream_for_test(ours, server);
         let mut wt = WebTransportServer::new();
         wt.set_session_stream_for_test(sid);
-        bridge.wt_sessions.insert(handle, wt);
+        bridge.sessions.wt_sessions.insert(handle, wt);
         Self {
             bridge,
             pair,
@@ -120,6 +120,7 @@ impl Rig {
     fn deadline(&self) -> CloseDeadline {
         *self
             .bridge
+            .sessions
             .close_deadlines
             .get(&self.handle)
             .expect("a close deadline")
@@ -140,8 +141,8 @@ impl Rig {
 #[tokio::test(start_paused = true)]
 async fn a_refused_session_start_sends_0x6705_in_a_capsule_before_the_close() {
     let mut r = Rig::new();
-    r.bridge.has_seen_prior_session = true;
-    while r.bridge.session_starts.take(now_std()) {}
+    r.bridge.sessions.has_seen_prior_session = true;
+    while r.bridge.sessions.session_starts.take(now_std()) {}
     r.bridge.apply_hello(r.handle, hello());
     let armed_at = now_std();
 
@@ -172,8 +173,8 @@ async fn a_refused_session_start_sends_0x6705_in_a_capsule_before_the_close() {
 #[tokio::test(start_paused = true)]
 async fn the_sweep_before_the_transmit_does_not_eat_the_capsule() {
     let mut r = Rig::new();
-    r.bridge.has_seen_prior_session = true;
-    while r.bridge.session_starts.take(now_std()) {}
+    r.bridge.sessions.has_seen_prior_session = true;
+    while r.bridge.sessions.session_starts.take(now_std()) {}
     r.bridge.apply_hello(r.handle, hello());
     // The turn: sweep (nothing is due), then the transmit.
     r.bridge.sweep_close_deadlines(now_std());
@@ -199,8 +200,8 @@ async fn the_sweep_before_the_transmit_does_not_eat_the_capsule() {
 #[tokio::test(start_paused = true)]
 async fn a_hello_after_a_refusal_leaves_the_refusal_alone() {
     let mut r = Rig::new();
-    r.bridge.last_hello_from = Some(ConnectionHandle(99));
-    r.bridge.last_takeover_at = Some(now_std());
+    r.bridge.sessions.last_hello_from = Some(ConnectionHandle(99));
+    r.bridge.sessions.last_takeover_at = Some(now_std());
     r.bridge.apply_hello(r.handle, hello());
     let first = r.deadline();
     r.bridge.apply_hello(r.handle, hello());
@@ -214,8 +215,8 @@ async fn a_hello_after_a_refusal_leaves_the_refusal_alone() {
 async fn a_refused_takeover_sends_0x6703_in_a_capsule() {
     let mut r = Rig::new();
     let incumbent = ConnectionHandle(99);
-    r.bridge.last_hello_from = Some(incumbent);
-    r.bridge.last_takeover_at = Some(now_std());
+    r.bridge.sessions.last_hello_from = Some(incumbent);
+    r.bridge.sessions.last_takeover_at = Some(now_std());
     r.bridge.apply_hello(r.handle, hello());
 
     assert_eq!(r.deadline().code, CLOSE_CODE_TAKEOVER_RATE_LIMITED);
@@ -231,9 +232,9 @@ async fn a_refused_takeover_sends_0x6703_in_a_capsule() {
 async fn without_a_session_the_close_is_immediate_and_there_is_no_capsule() {
     let mut r = Rig::new();
     let now = now_std();
-    r.bridge.wt_sessions.clear();
-    r.bridge.has_seen_prior_session = true;
-    while r.bridge.session_starts.take(now) {}
+    r.bridge.sessions.wt_sessions.clear();
+    r.bridge.sessions.has_seen_prior_session = true;
+    while r.bridge.sessions.session_starts.take(now) {}
     // `apply_hello` ignores a HELLO from a connection with no session; arm the
     // close the way it would have.
     r.bridge

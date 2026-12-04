@@ -56,10 +56,11 @@ async fn live_bridge(ctl: Arc<CountingController>) -> (IoBridge, ConnectionHandl
     let mut bridge = IoBridge::new_with_stream_for_test(ours, server);
     let handle = ConnectionHandle(0);
     bridge
+        .sessions
         .wt_sessions
         .insert(handle, WebTransportServer::default());
-    bridge.last_hello_from = Some(handle);
-    bridge.display_controller = Some(ctl as Arc<dyn DisplayController>);
+    bridge.sessions.last_hello_from = Some(handle);
+    bridge.host.display_controller = Some(ctl as Arc<dyn DisplayController>);
     (bridge, handle)
 }
 
@@ -79,7 +80,7 @@ async fn display_mode_requests_query_the_ceiling_once_per_apply() {
         "dispatching a DisplayMode must not query the controller"
     );
     assert!(
-        bridge.pending_display_mode.is_some(),
+        bridge.host.pending_display_mode.is_some(),
         "premise: the requests were stored, not dropped"
     );
 
@@ -109,7 +110,7 @@ async fn a_request_before_the_deadline_asks_nothing() {
     assert_eq!(ctl.ceiling_calls.load(Ordering::SeqCst), 0);
     assert!(ctl.outputs.lock().unwrap().is_empty());
     assert!(
-        bridge.pending_display_mode.is_some(),
+        bridge.host.pending_display_mode.is_some(),
         "still pending: the debounce has not elapsed"
     );
 }

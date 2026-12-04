@@ -24,8 +24,10 @@ fn bridge() -> IoBridge {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
     let mut b = IoBridge::new_with_stream_for_test(ours, server);
-    b.wt_sessions.insert(H, WebTransportServer::default());
-    b.last_hello_from = Some(H);
+    b.sessions
+        .wt_sessions
+        .insert(H, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(H);
     b
 }
 
@@ -155,7 +157,7 @@ async fn an_ack_v4_datagram_is_routed_not_counted_unroutable() {
     }
     .encode();
     b.dispatch_inbound_datagram(H, &dg);
-    assert_eq!(b.unroutable_inbound_datagrams, 0);
+    assert_eq!(b.sessions.unroutable_inbound_datagrams, 0);
     assert_eq!(b.reliable_emitter.stats.ack_hit, 1);
 }
 
@@ -416,7 +418,7 @@ async fn declined_loss_report_and_repair_request_are_counted() {
         (p.report_lost_pre_fec, p.report_recovered, p.report_residual),
         (7, 5, 2)
     );
-    assert_eq!(b.unroutable_inbound_datagrams, 0);
+    assert_eq!(b.sessions.unroutable_inbound_datagrams, 0);
     // A malformed one is counted apart and keeps the last good values.
     b.dispatch_inbound_datagram(H, &lr[..10]);
     assert_eq!(b.fec_in.loss_reports_malformed, 1);
@@ -432,7 +434,8 @@ fn status_bytes(records: &[StatusRecord]) -> Vec<u8> {
 }
 
 fn feed(b: &mut IoBridge, sid: StreamId, bytes: &[u8]) {
-    b.wt_sessions
+    b.sessions
+        .wt_sessions
         .get_mut(&H)
         .unwrap()
         .test_feed_feedback_stream(sid, bytes);
@@ -471,7 +474,11 @@ async fn a_status_stream_split_across_reads_is_parsed_and_a_feedback_stream_next
     }
     .encode(&mut hello);
     feed(&mut b, fb, &hello);
-    assert_eq!(b.last_hello_from, Some(H), "feedback parsed as before");
+    assert_eq!(
+        b.sessions.last_hello_from,
+        Some(H),
+        "feedback parsed as before"
+    );
     feed(&mut b, status, c);
     assert_eq!(b.fec_in.recovered_rx, 1);
     assert_eq!(b.fec_in.repair_status_malformed, 0);
@@ -509,19 +516,23 @@ async fn status_records_from_a_session_that_is_not_live_are_dropped_and_forget_c
     wire.extend(status_bytes(&[StatusRecord::ContentRejected(vec![(
         ws[0], 0,
     )])]));
-    b.last_hello_from = None;
+    b.sessions.last_hello_from = None;
     feed(&mut b, sid, &wire);
     assert_eq!(b.fec_in.content_rejected_rx, 0, "not live: dropped");
-    assert!(b.status_streams.is_empty());
+    assert!(b.sessions.status_streams.is_empty());
 
-    b.last_hello_from = Some(H);
+    b.sessions.last_hello_from = Some(H);
     let other = StreamId::new(Side::Client, Dir::Bi, 5);
     feed(&mut b, other, &wire);
     assert_eq!(b.fec_in.content_rejected_rx, 1);
-    assert_eq!(b.status_streams.len(), 1, "premise: a reader exists");
+    assert_eq!(
+        b.sessions.status_streams.len(),
+        1,
+        "premise: a reader exists"
+    );
     b.forget_session(H);
     assert!(
-        b.status_streams.is_empty(),
+        b.sessions.status_streams.is_empty(),
         "forget_session clears the readers"
     );
 }
@@ -537,7 +548,7 @@ async fn a_finished_status_stream_frees_its_slot_so_the_client_can_reopen_one() 
         feed(&mut b, stream(i), &tagged);
     }
     assert_eq!(
-        b.status_streams.len(),
+        b.sessions.status_streams.len(),
         8,
         "premise: the per-handle cap is full"
     );
@@ -552,13 +563,14 @@ async fn a_finished_status_stream_frees_its_slot_so_the_client_can_reopen_one() 
     );
 
     // The client finished its first stream.
-    b.wt_sessions
+    b.sessions
+        .wt_sessions
         .get_mut(&H)
         .unwrap()
         .test_end_stream(stream(0));
     b.dispatch_drained_feedback();
     assert_eq!(
-        b.status_streams.len(),
+        b.sessions.status_streams.len(),
         7,
         "the closed stream's slot is freed"
     );

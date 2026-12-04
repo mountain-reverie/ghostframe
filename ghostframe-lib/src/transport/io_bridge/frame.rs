@@ -874,7 +874,7 @@ impl IoBridge {
         }
         self.in_flight = Some(InFlight {
             seq,
-            epoch: self.session_epoch,
+            epoch: self.sessions.session_epoch,
             meta,
             max_dg_size,
             stage: InFlightStage::Analysing { pre_us },
@@ -883,7 +883,7 @@ impl IoBridge {
 
     /// Tell the damage safety net this frame never reached a compare.
     fn publish_dropped(&self, meta: &FrameMeta) {
-        if let Some(sink) = self.feedback.as_ref().filter(|s| s.is_enabled()) {
+        if let Some(sink) = self.host.feedback.as_ref().filter(|s| s.is_enabled()) {
             sink.publish(crate::feedback::FrameFeedback::dropped(
                 meta.timestamp_us,
                 meta.width,
@@ -1003,7 +1003,7 @@ impl IoBridge {
             }
             FromWorker::AnalyseFailed { error, .. } => {
                 self.publish_dropped(&inflight.meta);
-                if inflight.epoch != self.session_epoch {
+                if inflight.epoch != self.sessions.session_epoch {
                     return;
                 }
                 // An unchanged tick the backend could not honour: the dropped
@@ -1066,7 +1066,7 @@ impl IoBridge {
         // The session ended or was reset while the GPU worked: the frame's
         // dirty tiles belong to a client that is gone. Its baseline advanced
         // already, so make the next frame repaint everything.
-        if epoch != self.session_epoch {
+        if epoch != self.sessions.session_epoch {
             self.publish_dropped(&inflight.meta);
             self.ensure_baseline_invalidated();
             self.send_finish(
@@ -1078,7 +1078,7 @@ impl IoBridge {
         }
         let mut lap = Lap::new(stage_trace_enabled());
 
-        if let Some(sink) = self.feedback.as_ref().filter(|s| s.is_enabled()) {
+        if let Some(sink) = self.host.feedback.as_ref().filter(|s| s.is_enabled()) {
             sink.publish(crate::feedback::FrameFeedback::from_dirty(
                 inflight.meta.timestamp_us,
                 inflight.meta.width,
@@ -1201,7 +1201,7 @@ impl IoBridge {
     /// no live session remains. Re-read here because the path MTU can shrink
     /// while the worker runs; the smaller value wins.
     pub(super) fn commit_max_datagram_size(&mut self, inflight: &InFlight) -> Option<usize> {
-        if inflight.epoch != self.session_epoch {
+        if inflight.epoch != self.sessions.session_epoch {
             return None;
         }
         // A test bridge has no live quinn connection to size datagrams from.
@@ -1979,7 +1979,7 @@ impl IoBridge {
         let phase_a_us = lap.lap();
 
         // Phase B — rayon parallel encode.
-        let caps = self.client_caps;
+        let caps = self.sessions.client_caps;
         #[cfg(any(test, feature = "test-loss-injection"))]
         let inject = self.hooks.loss.oob_inject_at;
         #[cfg(not(any(test, feature = "test-loss-injection")))]

@@ -148,8 +148,10 @@ fn input_unknown_subkind() -> [u8; 2] {
 async fn unknown_input_subkinds_are_rate_limited() {
     let (mut b, _peer) = bridge();
     let h = ConnectionHandle(0);
-    b.wt_sessions.insert(h, WebTransportServer::default());
-    b.last_hello_from = Some(h);
+    b.sessions
+        .wt_sessions
+        .insert(h, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(h);
 
     let lines = captured("trace", || {
         for _ in 0..200 {
@@ -174,8 +176,10 @@ async fn unknown_input_subkinds_are_rate_limited() {
 async fn unknown_feedback_types_are_rate_limited() {
     let (mut b, _peer) = bridge();
     let h = ConnectionHandle(0);
-    b.wt_sessions.insert(h, WebTransportServer::default());
-    b.last_hello_from = Some(h);
+    b.sessions
+        .wt_sessions
+        .insert(h, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(h);
 
     let lines = captured("trace", || {
         for _ in 0..200 {

@@ -59,6 +59,7 @@ impl IoBridge {
     /// everything and owes nothing.
     pub(super) fn apply_stats_subscribe(&mut self, from: ConnectionHandle, on: bool) {
         let pinned = self
+            .sessions
             .wt_sessions
             .get_mut(&from)
             .is_some_and(|wt| wt.note_stats_subscribe());
@@ -150,12 +151,13 @@ impl IoBridge {
         StatsInputs {
             rtt_ms: rtt.map_or(0.0, |d| d.as_secs_f64() * 1e3),
             // The bridge clock, like `session_started_at` it is measured from.
-            uptime_s: self.session_started_at.map_or(0.0, |t| {
+            uptime_s: self.sessions.session_started_at.map_or(0.0, |t| {
                 now_std().saturating_duration_since(t).as_secs_f64()
             }),
             bwe_bps: self.bwe.snapshot().bitrate_bps as f64,
             rate_target_bps: f64::from(self.h264.stats.rate_target_bps),
             sent_bytes: self
+                .sessions
                 .wt_sessions
                 .get(&handle)
                 .map_or(0, |wt| wt.datagram_bytes_enqueued()) as f64,
@@ -181,7 +183,7 @@ impl IoBridge {
             return true;
         }
         let outcome = match (
-            self.wt_sessions.get_mut(&handle),
+            self.sessions.wt_sessions.get_mut(&handle),
             self.server.connections.get_mut(&handle),
         ) {
             (Some(wt), Some(conn)) => wt.write_stats_frame(conn, frame),
@@ -212,7 +214,7 @@ impl IoBridge {
         if self.stats_capture_for_test.is_some() {
             return;
         }
-        for (h, wt) in self.wt_sessions.iter_mut() {
+        for (h, wt) in self.sessions.wt_sessions.iter_mut() {
             if wt.stats_tail_len() == 0 {
                 continue;
             }
@@ -322,8 +324,10 @@ mod tests {
         let server = QuicServer::new().expect("QuicServer::new");
         let mut b = IoBridge::new_with_stream_for_test(our_end, server);
         let h = ConnectionHandle(0);
-        b.wt_sessions.insert(h, WebTransportServer::default());
-        b.last_hello_from = Some(h);
+        b.sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
+        b.sessions.last_hello_from = Some(h);
         b.stats_capture_for_test = Some(Vec::new());
         (b, h)
     }
@@ -342,7 +346,8 @@ mod tests {
     async fn a_subscribe_from_a_session_that_never_said_hello_is_ignored() {
         let (mut b, _h) = bridge().await;
         let stranger = ConnectionHandle(5);
-        b.wt_sessions
+        b.sessions
+            .wt_sessions
             .insert(stranger, WebTransportServer::default());
         b.dispatch_feedback_bytes(stranger, &[0x0B, 1]);
         assert!(
@@ -539,8 +544,10 @@ mod tests {
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
         b.forget_session(h);
         // The same handle, a different connection, which never subscribed.
-        b.wt_sessions.insert(h, WebTransportServer::default());
-        b.last_hello_from = Some(h);
+        b.sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
+        b.sessions.last_hello_from = Some(h);
         b.service_stats(now_std() + std::time::Duration::from_secs(5));
         assert!(
             captured(&mut b).is_empty(),
@@ -559,7 +566,7 @@ mod tests {
         b.reliable_emitter
             .rtt
             .on_sample(std::time::Duration::from_millis(40));
-        b.session_started_at =
+        b.sessions.session_started_at =
             std::time::Instant::now().checked_sub(std::time::Duration::from_secs(5));
         b.frame_mode = crate::tile::FrameMode::TileCodec;
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
@@ -645,7 +652,9 @@ mod tests {
     async fn an_unsubscribed_session_gets_nothing_while_another_is_served() {
         let (mut b, h) = bridge().await;
         let other = ConnectionHandle(1);
-        b.wt_sessions.insert(other, WebTransportServer::default());
+        b.sessions
+            .wt_sessions
+            .insert(other, WebTransportServer::default());
         // A session that unsubscribed after being sent a schema.
         b.stats_sessions.insert(
             other,
@@ -696,9 +705,11 @@ mod tests {
         let h = pair.server_handle;
         let (mut b, _) = bridge().await;
         b.stats_capture_for_test = None;
-        b.wt_sessions.clear();
-        b.wt_sessions.insert(h, WebTransportServer::default());
-        b.last_hello_from = Some(h);
+        b.sessions.wt_sessions.clear();
+        b.sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
+        b.sessions.last_hello_from = Some(h);
         // The bridge owns the pair's server from here on.
         std::mem::swap(&mut b.server, &mut pair.server);
 
@@ -722,7 +733,8 @@ mod tests {
             .streams()
             .accept(quinn_proto::Dir::Bi);
         assert_eq!(accepted, Some(sid), "premise: the server sees the stream");
-        b.wt_sessions
+        b.sessions
+            .wt_sessions
             .get_mut(&h)
             .unwrap()
             .test_feed_feedback_stream(sid, &[0x0B, 1]);
@@ -743,11 +755,11 @@ mod tests {
                 panic!("a frame was refused before any tail was held (frame {i})");
             }
             written += 1;
-            if b.wt_sessions[&h].stats_tail_len() > 0 {
+            if b.sessions.wt_sessions[&h].stats_tail_len() > 0 {
                 break;
             }
         }
-        let owed = b.wt_sessions[&h].stats_tail_len();
+        let owed = b.sessions.wt_sessions[&h].stats_tail_len();
         assert!(owed > 0, "premise: a partial write left a tail");
 
         // The panel switches off: nothing is due, no frame will be written.
@@ -772,12 +784,12 @@ mod tests {
                 frames += 1;
             }
             b.service_stats(pair.now);
-            if b.wt_sessions[&h].stats_tail_len() == 0 {
+            if b.sessions.wt_sessions[&h].stats_tail_len() == 0 {
                 break;
             }
         }
         assert_eq!(
-            b.wt_sessions[&h].stats_tail_len(),
+            b.sessions.wt_sessions[&h].stats_tail_len(),
             0,
             "service_stats must flush the held tail by itself"
         );

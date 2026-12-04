@@ -62,14 +62,14 @@ fn finishing_tile(dirty_xy: Vec<(u32, u32)>) -> InFlight {
 async fn decode_error_before_the_first_frame_is_dropped_not_a_panic() {
     let (mut bridge, _peer) = bridge();
     let h = ConnectionHandle(1);
-    bridge.last_hello_from = Some(h);
+    bridge.sessions.last_hello_from = Some(h);
     assert_eq!(bridge.metrics_tracker.cols(), 0, "the grid starts empty");
     bridge.palette_table.delivered.insert(PALETTE);
 
     // The wire form: type 0x04, codec, tile_x, tile_y, error code 3.
     bridge.dispatch_feedback_bytes(h, &[0x04, 2, 0, 0, 3]);
 
-    assert_eq!(bridge.decode_errors_out_of_grid, 1);
+    assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 1);
     assert!(
         bridge.palette_table.delivered.contains(PALETTE),
         "an error for a tile that does not exist acts on nothing"
@@ -128,7 +128,7 @@ async fn decode_error_never_panics_and_never_aliases_for_any_coordinate() {
         "the sweep reached every in-grid tile"
     );
     assert_eq!(
-        bridge.decode_errors_out_of_grid,
+        bridge.inbound_diag.decode_errors_out_of_grid,
         65536 - u64::from(COLS * ROWS)
     );
 }
@@ -145,14 +145,17 @@ async fn an_out_of_grid_error_is_counted_whatever_its_code() {
         tile_y: 0,
         error_code: DecodeErrorCode::IndexOob as u8,
     });
-    assert_eq!(bridge.decode_errors_out_of_grid, 1);
+    assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 1);
     bridge.handle_decode_error(DecodeErrorMsg {
         codec: 2,
         tile_x: 3,
         tile_y: 3,
         error_code: DecodeErrorCode::IndexOob as u8,
     });
-    assert_eq!(bridge.decode_errors_out_of_grid, 1, "tile (3, 3) exists");
+    assert_eq!(
+        bridge.inbound_diag.decode_errors_out_of_grid, 1,
+        "tile (3, 3) exists"
+    );
 }
 
 /// An error for a tile that is in flight waits for the commit. A flood of
@@ -162,7 +165,7 @@ async fn an_out_of_grid_error_is_counted_whatever_its_code() {
 async fn deferred_decode_errors_are_deduplicated_and_cleared_by_a_session_reset() {
     let (mut bridge, _peer) = bridge();
     let h = ConnectionHandle(1);
-    bridge.last_hello_from = Some(h);
+    bridge.sessions.last_hello_from = Some(h);
     bridge.metrics_tracker.resize(2, 2);
     bridge.metrics_tracker.get_mut(1, 1).codec_state = CodecState::PalRle {
         palette_id: PALETTE,
@@ -177,7 +180,7 @@ async fn deferred_decode_errors_are_deduplicated_and_cleared_by_a_session_reset(
         1,
         "1000 identical errors are one deferred recovery"
     );
-    assert_eq!(bridge.decode_errors_out_of_grid, 0);
+    assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 0);
 
     bridge.fire_session_reset(h);
     assert!(
@@ -191,7 +194,7 @@ async fn deferred_decode_errors_are_deduplicated_and_cleared_by_a_session_reset(
 async fn forgetting_the_live_session_clears_its_deferred_decode_errors() {
     let (mut bridge, _peer) = bridge();
     let h = ConnectionHandle(1);
-    bridge.last_hello_from = Some(h);
+    bridge.sessions.last_hello_from = Some(h);
     bridge.metrics_tracker.resize(2, 2);
     bridge.in_flight = Some(finishing_tile(vec![(0, 1)]));
     bridge.handle_decode_error(thin_uncached(0, 1));
@@ -206,7 +209,7 @@ async fn forgetting_the_live_session_clears_its_deferred_decode_errors() {
 async fn forgetting_another_session_keeps_the_live_sessions_deferred_errors() {
     let (mut bridge, _peer) = bridge();
     let live = ConnectionHandle(1);
-    bridge.last_hello_from = Some(live);
+    bridge.sessions.last_hello_from = Some(live);
     bridge.metrics_tracker.resize(2, 2);
     bridge.in_flight = Some(finishing_tile(vec![(0, 1)]));
     bridge.handle_decode_error(thin_uncached(0, 1));
@@ -241,7 +244,7 @@ async fn a_deferred_error_replayed_into_a_smaller_grid_acts_on_nothing() {
     bridge.on_frame_worker_message(FromWorker::Discarded { seq: 1 });
 
     assert!(bridge.deferred_decode_errors.is_empty(), "the replay ran");
-    assert_eq!(bridge.decode_errors_out_of_grid, 0);
+    assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 0);
     assert!(
         bridge.palette_table.delivered.contains(PALETTE),
         "the replay acted on no tile"
@@ -355,7 +358,7 @@ async fn index_oob_rebundles_the_palette_and_reencodes_the_tile() {
         bridge.classifier.repaint_grace_until_us().is_some(),
         "the repaint is not demand"
     );
-    assert_eq!(bridge.decode_errors_out_of_grid, 0);
+    assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 0);
 }
 
 /// Code 3 stays a rebundle only: no tile is cancelled, no repaint is queued.
@@ -385,7 +388,7 @@ async fn an_out_of_grid_index_oob_acts_on_nothing() {
         bridge.handle_decode_error(index_oob(x, y));
     }
 
-    assert_eq!(bridge.decode_errors_out_of_grid, 4);
+    assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 4);
     assert!(bridge.palette_table.delivered.contains(PALETTE));
     assert!(bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
     assert!(bridge.reliable_emitter.has_cache_entries_for_tile(3, 3));

@@ -14,8 +14,10 @@ async fn live_bridge() -> IoBridge {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
     let mut b = IoBridge::new_with_stream_for_test(ours, server);
-    b.wt_sessions.insert(H, WebTransportServer::default());
-    b.last_hello_from = Some(H);
+    b.sessions
+        .wt_sessions
+        .insert(H, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(H);
     b.test_wire = Some(bundle_tx::TestWire::default());
     b.forced_raw_datagram_size_for_test = Some(1000);
     b
@@ -38,7 +40,7 @@ async fn a_ping_datagram_that_reaches_dispatch_is_unroutable_and_unanswered() {
         "nothing was sent in answer"
     );
     assert_eq!(
-        b.unroutable_inbound_datagrams, 1,
+        b.sessions.unroutable_inbound_datagrams, 1,
         "it is not a protocol datagram"
     );
 }

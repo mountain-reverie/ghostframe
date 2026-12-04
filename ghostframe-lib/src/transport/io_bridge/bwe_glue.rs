@@ -686,7 +686,7 @@ impl IoBridge {
     /// goog_cc estimator a plausibility reference.
     pub(super) fn live_path_rtt(&self) -> Option<std::time::Duration> {
         select_live_rtt(
-            self.last_hello_from,
+            self.sessions.last_hello_from,
             self.server
                 .connections
                 .iter()
@@ -746,6 +746,7 @@ impl IoBridge {
         // Only the HELLO'd session's path feeds the classifier: an
         // unauthenticated connection must not steer bandwidth estimates.
         let rtt_us = self
+            .sessions
             .last_hello_from
             .and_then(|h| self.server.connections.get(&h))
             .map(|conn| conn.stats().path.rtt.as_secs_f32() * 1_000_000.0);
