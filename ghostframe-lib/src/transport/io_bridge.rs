@@ -85,6 +85,7 @@ mod stats_service;
 
 #[path = "io_bridge/block_tx.rs"]
 mod block_tx;
+use block_tx::FecTx;
 
 #[path = "io_bridge/ack_dispatch.rs"]
 mod ack_dispatch;
@@ -95,10 +96,11 @@ pub(crate) mod test_ack;
 mod bwe_glue;
 #[cfg(test)]
 use bwe_glue::select_live_rtt;
+use bwe_glue::LossPath;
 pub use bwe_glue::TierLatencyStats;
 use bwe_glue::{
-    pass_tier, ActiveProbe, BweSample, PassTier, PendingLoss, BWE_SAMPLES_BUFFER_CAPACITY,
-    MAX_PENDING_LOSSES, TRANSMISSION_LEDGER_CAPACITY,
+    pass_tier, ActiveProbe, BweSample, PassTier, BWE_SAMPLES_BUFFER_CAPACITY, MAX_PENDING_LOSSES,
+    TRANSMISSION_LEDGER_CAPACITY,
 };
 
 #[path = "io_bridge/model_glue.rs"]
@@ -581,15 +583,8 @@ pub struct IoBridge {
     /// H.264 as a member of the transport: frame tracker, IDR hold and
     /// request policy, counters. See `h264_tx`.
     h264: H264Tx,
-    /// The FEC block mode, fixed for the process: always adaptive in the
-    /// daemon; tests and the harness may set another.
-    /// `fec_mode.machinery()` says the block table, the ACK hooks and the
-    /// repair service run. See `block_tx` for which guard reads which.
-    fec_mode: crate::config::FecMode,
-    /// The block parameters in force now: what the packer closes by and what
-    /// `process_closed_blocks` sizes repairs from. `None` is PLAIN. Changed
-    /// only through `apply_fec_live`, at a block boundary.
-    fec_live: Option<crate::config::FecBlockParams>,
+    /// FEC v2 on the send side: the mode in force, the block table, the adaptive controller, the repairs queued and their counters (`block_tx.rs`).
+    fec: FecTx,
     /// When the last client-requested IDR (reset request 0x09) was honoured;
     /// requests inside `RESET_REQUEST_MIN_INTERVAL` of it are dropped.
     last_reset_request_idr_at: Option<std::time::Instant>,
@@ -601,15 +596,6 @@ pub struct IoBridge {
     sessions: Sessions,
     /// What the host provides: input injection, display control, the feedback sink (`display_mode.rs`).
     pub(crate) host: HostIo,
-    /// Counters for the rev 6 inbound feedback.
-    fec_in: repair_status::FecInboundStats,
-    /// Server-side block state; empty with FEC off.
-    block_table: crate::transport::fec_tx::block_table::BlockTable,
-    /// The adaptive controller (`FecMode::Adaptive` only).
-    fec_adapt: Option<crate::transport::fec_tx::adapt::FecAdapt>,
-    /// Encoded REPAIR frames waiting for admission, oldest first.
-    pending_repairs: std::collections::VecDeque<block_tx::RepairJob>,
-    block_tx: block_tx::BlockTxStats,
     /// Unit tests only: every bundle handed to quinn (or the test wire).
     #[cfg(test)]
     pub(crate) sent_frames_for_test: Vec<Vec<u8>>,
@@ -618,9 +604,6 @@ pub struct IoBridge {
     /// the accepted byte counter (frame plus one byte of framing each).
     #[cfg(test)]
     pub(crate) test_wire: Option<bundle_tx::TestWire>,
-    /// Cumulative wire bytes of the transmissions recorded in the ledger: what
-    /// the estimator counts of what was sent. See `BweSnapshot::payload_fraction`.
-    offered_wire_bytes: f64,
     /// The model controller's glue: the rate the window must carry, the
     /// idle-restart policy and the persistent-congestion notice.
     model: model_glue::ModelGlue,
@@ -629,44 +612,11 @@ pub struct IoBridge {
     /// D1 instruments (offered bytes by class, FIFO series,
     /// budget-binding counts, ECN). Measurement only, never read by a decision.
     instr: transport_probe::Instruments,
-    /// F2: when each datagram left quinn's FIFO for the wire (see
-    /// `transport::departure`). Not an instrument: the ledger's loss clock
-    /// and the emitter's retransmission timer start from what it stamps.
-    departures: crate::transport::departure::DepartureTracker,
-    /// The connection `departures` mirrors; a different one starts it afresh.
-    departures_handle: Option<ConnectionHandle>,
-    /// The live connection's `black_holes_detected` as last read, and the
-    /// bundles it discarded that still await their departure stamp
-    /// (`check_black_hole`).
-    black_holes_seen: u64,
-    discarded_unstamped: Vec<u32>,
-    /// The ledger loss gate (`fec_tx::queue_loss`): which losses are the
-    /// stream's own queue's or quinn's, for the adaptive FEC controller.
-    queue_loss: crate::transport::fec_tx::queue_loss::QueueLossClassifier,
-    /// Losses the ledger declared, held until the client's LOSS_REPORT counts
-    /// a gap for them (`fec_tx::loss_confirm`). A stall's phantom losses are
-    /// never confirmed, so never reach goog_cc.
-    loss_confirm: crate::transport::fec_tx::loss_confirm::LossConfirmer<PendingLoss>,
-    /// Confirmed losses awaiting a feedback report with at least one
-    /// acknowledgement to travel in. See the drain site.
-    pending_losses: Vec<PendingLoss>,
-    /// `wire_seq`s acknowledged late this turn while a loss was pending;
-    /// drained by `retract_late_acked_losses`.
-    late_acked: std::collections::HashSet<u32>,
-    /// Pending losses withdrawn because the transmission was acknowledged late.
-    pending_losses_retracted: u64,
-    /// Per-transmission accounting. Deliberately not the retransmit cache:
-    /// that one is content-scoped and emptied by supersession, which is what
-    /// hid most losses from the estimator.
-    transmission_ledger: crate::transport::transmission_ledger::TransmissionLedger,
-    /// Per-transmission delivery-rate samples (D1 PR-6b). Observability only:
-    /// nothing reads it to decide anything.
-    delivery_sampler: crate::transport::delivery_sampler::DeliverySampler,
+    /// The loss path: the transmission ledger, the departure mirror, the loss confirmer and what is parked until it rules (`bwe_glue.rs`).
+    loss: LossPath,
     /// The term that set the admission rate at the last pass: tags the next
     /// departures for the sampler (pacer-limited samples are not the path).
     last_admission_term: crate::transport::instruments::BudgetTerm,
-    /// The ledger's verdicts as a rate: `adaptation_context.loss_rate`.
-    loss_window: crate::transport::loss_window::LossWindow,
     /// Lifetime counters of datagrams handed to `send_datagram` per codec.
     /// Counted post-fragmentation, regardless of send success — the
     /// `datagram_send_errs` counter above tracks the failure subset. The
@@ -1154,8 +1104,16 @@ impl IoBridge {
                 vaapi_device: lib_config.transport.vaapi_device.clone(),
                 ..H264Tx::default()
             },
-            fec_mode: crate::config::FecMode::Adaptive,
-            fec_live: None,
+            fec: FecTx {
+                fec_mode: crate::config::FecMode::Adaptive,
+                fec_live: None,
+                fec_in: Default::default(),
+                block_table: crate::transport::fec_tx::block_table::BlockTable::new(now_std()),
+                fec_adapt: Some(crate::transport::fec_tx::adapt::FecAdapt::new()),
+                pending_repairs: Default::default(),
+                block_tx: Default::default(),
+                offered_wire_bytes: 0.0,
+            },
             last_reset_request_idr_at: None,
             reset_requests_received: 0,
             reset_requests_honoured: 0,
@@ -1201,36 +1159,34 @@ impl IoBridge {
                 display_scale_milli: DEFAULT_SCALE_MILLI,
                 pending_display_mode: None,
             },
-            fec_in: Default::default(),
-            block_table: crate::transport::fec_tx::block_table::BlockTable::new(now_std()),
-            fec_adapt: Some(crate::transport::fec_tx::adapt::FecAdapt::new()),
-            pending_repairs: Default::default(),
-            block_tx: Default::default(),
             #[cfg(test)]
             sent_frames_for_test: Vec::new(),
             #[cfg(test)]
             test_wire: None,
-            offered_wire_bytes: 0.0,
             model,
             transport_probe: TransportProbe::default(),
             instr: Default::default(),
-            departures: Default::default(),
-            departures_handle: None,
-            black_holes_seen: 0,
-            discarded_unstamped: Vec::new(),
-            queue_loss: Default::default(),
-            loss_confirm: Default::default(),
-            pending_losses: Vec::new(),
-            late_acked: std::collections::HashSet::new(),
-            pending_losses_retracted: 0,
-            transmission_ledger:
-                crate::transport::transmission_ledger::TransmissionLedger::with_rto_probe(
-                    TRANSMISSION_LEDGER_CAPACITY,
-                    lib_config.diagnostics.rto_probe,
+            loss: LossPath {
+                departures: Default::default(),
+                departures_handle: None,
+                black_holes_seen: 0,
+                discarded_unstamped: Vec::new(),
+                queue_loss: Default::default(),
+                loss_confirm: Default::default(),
+                pending_losses: Vec::new(),
+                late_acked: std::collections::HashSet::new(),
+                pending_losses_retracted: 0,
+                transmission_ledger:
+                    crate::transport::transmission_ledger::TransmissionLedger::with_rto_probe(
+                        TRANSMISSION_LEDGER_CAPACITY,
+                        lib_config.diagnostics.rto_probe,
+                    ),
+                delivery_sampler: crate::transport::delivery_sampler::DeliverySampler::new(
+                    now_std(),
                 ),
-            delivery_sampler: crate::transport::delivery_sampler::DeliverySampler::new(now_std()),
+                loss_window: crate::transport::loss_window::LossWindow::new(),
+            },
             last_admission_term: crate::transport::instruments::BudgetTerm::Floor,
-            loss_window: crate::transport::loss_window::LossWindow::new(),
             cumulative_datagrams_emitted: CumulativeEmitCounters::default(),
             last_cumulative_emit_log_frame: 0,
             color_histogram_accumulator: UniqueColorHistogram::default(),
@@ -1689,11 +1645,9 @@ impl IoBridge {
         // And for the time rule of loss detection: a hole with too few
         // departures behind it for the packet rule is declared when it is 9/8
         // of a round trip old, not at the probe timeout.
-        let loss_time =
-            self.transmission_ledger
-                .next_loss_time(crate::transport::loss_path::time_threshold(
-                    &self.wire.reliable_emitter.rtt,
-                ));
+        let loss_time = self.loss.transmission_ledger.next_loss_time(
+            crate::transport::loss_path::time_threshold(&self.wire.reliable_emitter.rtt),
+        );
         // And for a pass a verdict declined to resend, which has its own
         // backed-off deadline.
         let deferred = self.wire.reliable_emitter.next_deferred_due();
@@ -2272,9 +2226,13 @@ impl IoBridge {
         // Bounded: if acknowledgements never resume the session is dead
         // and the backlog is worthless. Oldest go first — a stale loss
         // describes a send time the estimator has long since moved past.
-        let overflow = self.pending_losses.len().saturating_sub(MAX_PENDING_LOSSES);
+        let overflow = self
+            .loss
+            .pending_losses
+            .len()
+            .saturating_sub(MAX_PENDING_LOSSES);
         if overflow > 0 {
-            self.pending_losses.drain(..overflow);
+            self.loss.pending_losses.drain(..overflow);
             self.instr.losses_overflowed += overflow as u64;
         }
         if !self.bwe_samples_buffer.is_empty() {
@@ -2342,7 +2300,7 @@ impl IoBridge {
             // on. Read before `update` so it reflects the state the
             // feedback describes.
             let in_flight = self.wire.reliable_emitter.bytes_in_flight();
-            let mut reported = std::mem::take(&mut self.pending_losses);
+            let mut reported = std::mem::take(&mut self.loss.pending_losses);
             let before = reported.len();
             for l in reported.iter().filter(|l| l.in_probe_burst) {
                 if let Some(b) = l.burst {

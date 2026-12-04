@@ -304,11 +304,11 @@ impl IoBridge {
     /// selects the off control arm or fixed parameters). Meant for a bridge with nothing open.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_fec_mode_for_test(&mut self, mode: crate::config::FecMode) {
-        self.fec_mode = mode;
-        self.fec_live = mode.initial_live();
-        self.fec_adapt = matches!(mode, crate::config::FecMode::Adaptive)
+        self.fec.fec_mode = mode;
+        self.fec.fec_live = mode.initial_live();
+        self.fec.fec_adapt = matches!(mode, crate::config::FecMode::Adaptive)
             .then(crate::transport::fec_tx::adapt::FecAdapt::new);
-        self.wire.packer.set_blocks(self.fec_live);
+        self.wire.packer.set_blocks(self.fec.fec_live);
     }
 
     /// Allow (`true`, the default) or forbid the adaptive controller's frame
@@ -316,8 +316,8 @@ impl IoBridge {
     /// `set_fec_mode_for_test`.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_fec_frame_notch_for_test(&mut self, frame: bool) {
-        if self.fec_adapt.is_some() {
-            self.fec_adapt = Some(crate::transport::fec_tx::adapt::FecAdapt::with_frame_notch(
+        if self.fec.fec_adapt.is_some() {
+            self.fec.fec_adapt = Some(crate::transport::fec_tx::adapt::FecAdapt::with_frame_notch(
                 frame,
             ));
         }

@@ -48,7 +48,7 @@ fn seed(b: &mut IoBridge, n: u32) -> Vec<u32> {
     }
     let mut out = Vec::new();
     for e in b.wire.reliable_emitter.take_transmissions() {
-        b.transmission_ledger.record_departed(
+        b.loss.transmission_ledger.record_departed(
             e.wire_seq,
             now,
             crate::transport::transmission_ledger::Transmission {
@@ -85,17 +85,17 @@ fn effects(b: &IoBridge) -> Effects {
         ack_hit: b.wire.reliable_emitter.stats.ack_hit,
         ack_miss: b.wire.reliable_emitter.stats.ack_miss,
         cache_entries: b.wire.reliable_emitter.pending_cache_entries(),
-        ledger_records: b.transmission_ledger.len(),
-        ledger_tombstones: b.transmission_ledger.tombstone_len(),
-        ledger_unknown_acks: b.transmission_ledger.stats().unknown_acks,
-        ledger_acked_after_lost: b.transmission_ledger.stats().acked_after_declared_lost,
+        ledger_records: b.loss.transmission_ledger.len(),
+        ledger_tombstones: b.loss.transmission_ledger.tombstone_len(),
+        ledger_unknown_acks: b.loss.transmission_ledger.stats().unknown_acks,
+        ledger_acked_after_lost: b.loss.transmission_ledger.stats().acked_after_declared_lost,
         bwe_samples: b
             .bwe_samples_buffer
             .iter()
             .map(|s| (s.size_bytes, s.client_arrival_ms_lo16, s.probe.is_some()))
             .collect(),
         srtt_samples: b.wire.reliable_emitter.rtt.samples(),
-        pending_losses: b.pending_losses.len(),
+        pending_losses: b.loss.pending_losses.len(),
     }
 }
 
@@ -107,7 +107,7 @@ fn run_ack() -> Effects {
     let ws = seed(&mut b, 5);
     b.declare_lost_for_test(&[ws[4]]);
     assert_eq!(
-        b.transmission_ledger.tombstone_len(),
+        b.loss.transmission_ledger.tombstone_len(),
         1,
         "premise: a late ack"
     );
@@ -177,14 +177,14 @@ async fn a_blackout_swallows_an_ack_v4_datagram_and_a_malformed_one_does_nothing
     b.dispatch_inbound_datagram(H, &dg);
     assert_eq!(b.hooks.loss.acks_blacked_out, 1);
     assert_eq!(b.wire.reliable_emitter.stats.ack_hit, 0, "swallowed");
-    assert_eq!(b.transmission_ledger.len(), 1);
+    assert_eq!(b.loss.transmission_ledger.len(), 1);
 
     b.hooks.loss.ack_blackout = None;
     let mut bad = dg.clone();
     bad.push(0xFF); // trailing byte
     b.dispatch_inbound_datagram(H, &bad);
     assert_eq!(b.wire.reliable_emitter.stats.ack_hit, 0);
-    assert_eq!(b.transmission_ledger.len(), 1);
+    assert_eq!(b.loss.transmission_ledger.len(), 1);
     b.dispatch_inbound_datagram(H, &dg);
     assert_eq!(
         b.wire.reliable_emitter.stats.ack_hit, 1,
@@ -226,18 +226,18 @@ async fn recovered_releases_content_and_moves_no_transport_counter() {
     let mut b = bridge();
     let ws = seed(&mut b, 4);
     b.declare_lost_for_test(&[ws[3]]);
-    let pending_losses_before = b.pending_losses.len();
+    let pending_losses_before = b.loss.pending_losses.len();
     let before = effects(&b);
     assert_eq!(before.cache_entries, 4, "premise: content is held");
     assert!(before.bwe_samples.is_empty());
-    let delivery_before = b.delivery_sampler.stats(now_std());
+    let delivery_before = b.loss.delivery_sampler.stats(now_std());
     let tombstone_before = before.ledger_tombstones;
 
     b.handle_status_record(StatusRecord::Recovered(vec![ws[0], ws[3], 0x00DE_ADBE]));
 
     let after = effects(&b);
-    assert_eq!(b.fec_in.recovered_rx, 3);
-    assert_eq!(b.fec_in.recovered_unknown, 1);
+    assert_eq!(b.fec.fec_in.recovered_rx, 3);
+    assert_eq!(b.fec.fec_in.recovered_unknown, 1);
     assert_eq!(
         after.cache_entries, 2,
         "the live and the tombstoned pass released"
@@ -247,15 +247,15 @@ async fn recovered_releases_content_and_moves_no_transport_counter() {
     assert!(after.bwe_samples.is_empty(), "no BWE sample");
     assert_eq!(after.srtt_samples, before.srtt_samples, "no RTT");
     assert_eq!(after.pending_losses, pending_losses_before);
-    assert_eq!(b.delivery_sampler.stats(now_std()), delivery_before);
+    assert_eq!(b.loss.delivery_sampler.stats(now_std()), delivery_before);
     // The ledger entry is read, never consumed: still outstanding (the live
     // one) and still tombstoned (the late one), no spurious-loss accounting.
     assert_eq!(after.ledger_records, before.ledger_records);
     assert_eq!(after.ledger_tombstones, tombstone_before);
     assert_eq!(after.ledger_acked_after_lost, 0);
     assert_eq!(after.ledger_unknown_acks, before.ledger_unknown_acks);
-    assert!(b.transmission_ledger.peek(ws[0]).is_some());
-    assert!(b.transmission_ledger.peek(ws[3]).is_some());
+    assert!(b.loss.transmission_ledger.peek(ws[0]).is_some());
+    assert!(b.loss.transmission_ledger.peek(ws[3]).is_some());
 }
 
 #[tokio::test]
@@ -284,8 +284,8 @@ async fn recovered_does_not_touch_the_loss_window() {
         .reliable_emitter
         .emit_us(now_std())
         .wrapping_add(10_000_000);
-    let ra = a.loss_window.rate(now_us);
-    let rc = c.loss_window.rate(now_us);
+    let ra = a.loss.loss_window.rate(now_us);
+    let rc = c.loss.loss_window.rate(now_us);
     assert_eq!(ra, 0.0);
     assert_eq!(rc, 0.0, "a delivery-only window reads zero loss either way");
     assert_eq!(c.bwe_samples_buffer.len(), 3, "premise: the ack path ran");
@@ -298,9 +298,9 @@ async fn content_rejected_of_a_live_tile_record_leaves_the_bundle_alone() {
     let ws = seed(&mut b, 2);
     assert_eq!(b.mode.classifier.repaint_grace_until_us(), None, "premise");
     b.handle_status_record(StatusRecord::ContentRejected(vec![(ws[1], 0)]));
-    assert_eq!(b.fec_in.content_rejected_rx, 1);
-    assert_eq!(b.fec_in.content_rejected_unknown, 0);
-    assert_eq!(b.fec_in.content_rejected_tile, 1);
+    assert_eq!(b.fec.fec_in.content_rejected_rx, 1);
+    assert_eq!(b.fec.fec_in.content_rejected_unknown, 0);
+    assert_eq!(b.fec.fec_in.content_rejected_tile, 1);
     assert!(
         b.mode.classifier.repaint_grace_until_us().is_some(),
         "the full repaint is not demand"
@@ -308,7 +308,7 @@ async fn content_rejected_of_a_live_tile_record_leaves_the_bundle_alone() {
     // A rejection is not a verdict on the bundle, and nothing is resent from
     // the cache: the tile is re-encoded fresh.
     assert_eq!(b.wire.reliable_emitter.stats.loss_path_resends, 0);
-    assert!(b.transmission_ledger.peek(ws[1]).is_some());
+    assert!(b.loss.transmission_ledger.peek(ws[1]).is_some());
 }
 
 #[tokio::test]
@@ -324,14 +324,17 @@ async fn content_rejected_after_the_ack_is_found_in_the_recent_ring() {
     .encode();
     b.dispatch_inbound_datagram(H, &dg);
     assert!(
-        b.transmission_ledger.peek(ws[0]).is_none(),
+        b.loss.transmission_ledger.peek(ws[0]).is_none(),
         "premise: resolved"
     );
     assert_eq!(b.wire.recent_bundles.len(), 1);
     b.handle_status_record(StatusRecord::ContentRejected(vec![(ws[0], 0)]));
-    assert_eq!(b.fec_in.content_rejected_rx, 1);
-    assert_eq!(b.fec_in.content_rejected_unknown, 0, "found in the ring");
-    assert_eq!(b.fec_in.content_rejected_tile, 1);
+    assert_eq!(b.fec.fec_in.content_rejected_rx, 1);
+    assert_eq!(
+        b.fec.fec_in.content_rejected_unknown, 0,
+        "found in the ring"
+    );
+    assert_eq!(b.fec.fec_in.content_rejected_tile, 1);
 }
 
 #[tokio::test]
@@ -345,9 +348,9 @@ async fn content_rejected_of_a_declared_lost_bundle_is_found_too() {
         b.wire.recent_bundles.get(ws[0]).is_some(),
         "the verdict filled the ring"
     );
-    b.transmission_ledger.reset_session();
+    b.loss.transmission_ledger.reset_session();
     b.handle_status_record(StatusRecord::ContentRejected(vec![(ws[0], 0)]));
-    assert_eq!(b.fec_in.content_rejected_unknown, 0);
+    assert_eq!(b.fec.fec_in.content_rejected_unknown, 0);
 }
 
 #[tokio::test]
@@ -358,8 +361,8 @@ async fn content_rejected_unknown_bundle_or_record_is_counted() {
         (0x0BAD_0001, 0),
         (ws[0], 5),
     ]));
-    assert_eq!(b.fec_in.content_rejected_rx, 2);
-    assert_eq!(b.fec_in.content_rejected_unknown, 2);
+    assert_eq!(b.fec.fec_in.content_rejected_rx, 2);
+    assert_eq!(b.fec.fec_in.content_rejected_unknown, 2);
 }
 
 #[tokio::test]
@@ -390,7 +393,7 @@ async fn declined_loss_report_and_repair_request_are_counted() {
         k: 8,
         missing: vec![0x01],
     });
-    assert_eq!(b.fec_in.declined_rx, 1);
+    assert_eq!(b.fec.fec_in.declined_rx, 1);
 
     let rr = RepairRequest {
         entries: vec![RepairAsk {
@@ -402,7 +405,7 @@ async fn declined_loss_report_and_repair_request_are_counted() {
     }
     .encode();
     b.dispatch_inbound_datagram(H, &rr);
-    assert_eq!(b.fec_in.repair_requests_rx, 1);
+    assert_eq!(b.fec.fec_in.repair_requests_rx, 1);
 
     let lr = LossReport {
         received: 90,
@@ -413,7 +416,7 @@ async fn declined_loss_report_and_repair_request_are_counted() {
     }
     .encode();
     b.dispatch_inbound_datagram(H, &lr);
-    assert_eq!(b.fec_in.loss_reports_rx, 1);
+    assert_eq!(b.fec.fec_in.loss_reports_rx, 1);
     let p = b.transport_probe;
     assert_eq!(
         (p.report_lost_pre_fec, p.report_recovered, p.report_residual),
@@ -422,7 +425,7 @@ async fn declined_loss_report_and_repair_request_are_counted() {
     assert_eq!(b.sessions.unroutable_inbound_datagrams, 0);
     // A malformed one is counted apart and keeps the last good values.
     b.dispatch_inbound_datagram(H, &lr[..10]);
-    assert_eq!(b.fec_in.loss_reports_malformed, 1);
+    assert_eq!(b.fec.fec_in.loss_reports_malformed, 1);
     assert_eq!(b.transport_probe.report_lost_pre_fec, 7);
 }
 
@@ -459,10 +462,10 @@ async fn a_status_stream_split_across_reads_is_parsed_and_a_feedback_stream_next
     let (a, c) = wire.split_at(wire.len() - 3);
     feed(&mut b, status, a);
     assert_eq!(
-        b.fec_in.content_rejected_rx, 1,
+        b.fec.fec_in.content_rejected_rx, 1,
         "the whole first record landed"
     );
-    assert_eq!(b.fec_in.recovered_rx, 0, "the second is still partial");
+    assert_eq!(b.fec.fec_in.recovered_rx, 0, "the second is still partial");
     // The ordinary feedback stream (a HELLO would change the session; use an
     // input message type the parser accepts and counts) interleaves.
     let mut hello = Vec::new();
@@ -481,8 +484,8 @@ async fn a_status_stream_split_across_reads_is_parsed_and_a_feedback_stream_next
         "feedback parsed as before"
     );
     feed(&mut b, status, c);
-    assert_eq!(b.fec_in.recovered_rx, 1);
-    assert_eq!(b.fec_in.repair_status_malformed, 0);
+    assert_eq!(b.fec.fec_in.recovered_rx, 1);
+    assert_eq!(b.fec.fec_in.repair_status_malformed, 0);
 }
 
 #[tokio::test]
@@ -492,20 +495,20 @@ async fn a_malformed_status_stream_is_warned_once_counted_and_then_ignored() {
     let sid = StreamId::new(Side::Client, Dir::Bi, 1);
     // Unknown record type 0x7E.
     feed(&mut b, sid, &[0xF5, 0x7E, 0x04, 0x00, 1, 2, 3, 4]);
-    assert_eq!(b.fec_in.repair_status_malformed, 1);
+    assert_eq!(b.fec.fec_in.repair_status_malformed, 1);
     // A valid record afterwards on the same stream is ignored, and the stream
     // is not counted again.
     let good = status_bytes(&[StatusRecord::ContentRejected(vec![(ws[0], 0)])]);
     feed(&mut b, sid, &good);
     feed(&mut b, sid, &[0x7E, 0x00, 0x00]);
-    assert_eq!(b.fec_in.content_rejected_rx, 0);
-    assert_eq!(b.fec_in.repair_status_malformed, 1);
+    assert_eq!(b.fec.fec_in.content_rejected_rx, 0);
+    assert_eq!(b.fec.fec_in.repair_status_malformed, 1);
     // Another stream of the same session still works.
     let other = StreamId::new(Side::Client, Dir::Bi, 5);
     let mut wire = vec![0xF5];
     wire.extend(good);
     feed(&mut b, other, &wire);
-    assert_eq!(b.fec_in.content_rejected_rx, 1);
+    assert_eq!(b.fec.fec_in.content_rejected_rx, 1);
 }
 
 #[tokio::test]
@@ -519,13 +522,13 @@ async fn status_records_from_a_session_that_is_not_live_are_dropped_and_forget_c
     )])]));
     b.sessions.last_hello_from = None;
     feed(&mut b, sid, &wire);
-    assert_eq!(b.fec_in.content_rejected_rx, 0, "not live: dropped");
+    assert_eq!(b.fec.fec_in.content_rejected_rx, 0, "not live: dropped");
     assert!(b.sessions.status_streams.is_empty());
 
     b.sessions.last_hello_from = Some(H);
     let other = StreamId::new(Side::Client, Dir::Bi, 5);
     feed(&mut b, other, &wire);
-    assert_eq!(b.fec_in.content_rejected_rx, 1);
+    assert_eq!(b.fec.fec_in.content_rejected_rx, 1);
     assert_eq!(
         b.sessions.status_streams.len(),
         1,
@@ -559,7 +562,7 @@ async fn a_finished_status_stream_frees_its_slot_so_the_client_can_reopen_one() 
     )])]));
     feed(&mut b, stream(9), &late);
     assert_eq!(
-        b.fec_in.content_rejected_rx, 0,
+        b.fec.fec_in.content_rejected_rx, 0,
         "premise: a ninth stream is refused while eight are held"
     );
 
@@ -578,7 +581,7 @@ async fn a_finished_status_stream_frees_its_slot_so_the_client_can_reopen_one() 
 
     feed(&mut b, stream(10), &late);
     assert_eq!(
-        b.fec_in.content_rejected_rx, 1,
+        b.fec.fec_in.content_rejected_rx, 1,
         "a reopened stream is served"
     );
 }

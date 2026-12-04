@@ -195,8 +195,8 @@ impl IoBridge {
     /// tracker does not (the eviction notice sent just before a session is
     /// forgotten) reads as its overhead too many, never too few.
     pub(super) fn fifo_payload(&self, handle: ConnectionHandle, held: u64) -> u64 {
-        if self.departures_handle == Some(handle) {
-            self.departures.queued_payload(held)
+        if self.loss.departures_handle == Some(handle) {
+            self.loss.departures.queued_payload(held)
         } else {
             held
         }
@@ -268,7 +268,7 @@ impl IoBridge {
             || self.wire.reliable_emitter.pending_nack_count() > 0
             || self.wire.reliable_emitter.pending_loss_count() > 0
             || self.wire.reliable_emitter.pto_due(now)
-            || !self.pending_repairs.is_empty()
+            || !self.fec.pending_repairs.is_empty()
             || (self.tile.last_drain_frame_context.is_some()
                 && self.tile.scheduler.has_pending_work())
     }
@@ -384,11 +384,11 @@ impl IoBridge {
         // Rev 6 framing: every pump ends with no open bundle. With blocks on,
         // a pump that ran dry (nothing built, held back or queued) closes the
         // open block: its last bundle is LAST and the repairs follow.
-        let repairs_before = self.block_tx.repairs_sent;
+        let repairs_before = self.fec.block_tx.repairs_sent;
         // The Empty close follows the live parameters; the repair service
         // follows the machinery (a repair queued before a switch to PLAIN
         // must still leave).
-        if self.fec_live.is_some() {
+        if self.fec.fec_live.is_some() {
             let dry = stop == Stop::Empty
                 && !self.admission_backlog(now)
                 && self.wire.pending_bundles.is_empty();
@@ -409,7 +409,7 @@ impl IoBridge {
             }
         }
         out.admitted = (self.instr.admission.datagrams_admitted - admitted_before) as usize
-            + (self.block_tx.repairs_sent - repairs_before) as usize;
+            + (self.fec.block_tx.repairs_sent - repairs_before) as usize;
         // A pass that ran out of work before the cluster was full: the frame
         // was smaller than the probe, and a short fill says nothing about the
         // rate.
@@ -451,7 +451,7 @@ impl IoBridge {
                     self.instr.budget.gate_tokens += 1;
                     // The bucket refills by time alone; nothing else will
                     // wake the loop for it.
-                    let need = if let Some(j) = self.pending_repairs.front() {
+                    let need = if let Some(j) = self.fec.pending_repairs.front() {
                         j.len() + framing
                     } else if self.wire.reliable_emitter.emission_queue_len() > 0 {
                         mtu
