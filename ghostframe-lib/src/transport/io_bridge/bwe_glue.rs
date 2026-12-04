@@ -458,13 +458,14 @@ impl IoBridge {
     ) {
         self.note_client_feedback(&fb);
         let suspended = fb.suspension_detected;
-        self.recent_suspension_flags = [self.recent_suspension_flags[1], suspended];
-        self.adaptation_context.suspended =
-            self.recent_suspension_flags[0] || self.recent_suspension_flags[1];
-        self.adaptation_context.last_update_seq =
-            self.adaptation_context.last_update_seq.wrapping_add(1);
-        self.classifier
-            .set_adaptation_context(self.adaptation_context);
+        self.mode.recent_suspension_flags = [self.mode.recent_suspension_flags[1], suspended];
+        self.mode.adaptation_context.suspended =
+            self.mode.recent_suspension_flags[0] || self.mode.recent_suspension_flags[1];
+        self.mode.adaptation_context.last_update_seq =
+            self.mode.adaptation_context.last_update_seq.wrapping_add(1);
+        self.mode
+            .classifier
+            .set_adaptation_context(self.mode.adaptation_context);
     }
 
     /// Withdraw the pending loss of every transmission that has since been
@@ -643,14 +644,15 @@ impl IoBridge {
     /// is being sent, which is what lets a held measurement lapse.
     fn refresh_loss_rate(&mut self, now: std::time::Instant) {
         let rate = self.loss_window.rate(self.reliable_emitter.emit_us(now));
-        if rate == self.adaptation_context.loss_rate {
+        if rate == self.mode.adaptation_context.loss_rate {
             return;
         }
-        self.adaptation_context.loss_rate = rate;
-        self.adaptation_context.last_update_seq =
-            self.adaptation_context.last_update_seq.wrapping_add(1);
-        self.classifier
-            .set_adaptation_context(self.adaptation_context);
+        self.mode.adaptation_context.loss_rate = rate;
+        self.mode.adaptation_context.last_update_seq =
+            self.mode.adaptation_context.last_update_seq.wrapping_add(1);
+        self.mode
+            .classifier
+            .set_adaptation_context(self.mode.adaptation_context);
     }
 
     /// Compute `bytes_per_us` from a `(cwnd_bytes, smoothed_rtt_us)` snapshot,
@@ -725,14 +727,15 @@ impl IoBridge {
             }
             None => (bytes_per_us, bwe_estimate_bps),
         };
-        self.adaptation_context.bytes_per_us = bytes_per_us;
-        self.adaptation_context.bwe_estimate_bps = bwe_estimate_bps;
-        self.adaptation_context.estimate_known = estimate_known;
-        self.adaptation_context.smoothed_rtt_us = smoothed_rtt_us;
-        self.adaptation_context.last_update_seq =
-            self.adaptation_context.last_update_seq.wrapping_add(1);
-        self.classifier
-            .set_adaptation_context(self.adaptation_context);
+        self.mode.adaptation_context.bytes_per_us = bytes_per_us;
+        self.mode.adaptation_context.bwe_estimate_bps = bwe_estimate_bps;
+        self.mode.adaptation_context.estimate_known = estimate_known;
+        self.mode.adaptation_context.smoothed_rtt_us = smoothed_rtt_us;
+        self.mode.adaptation_context.last_update_seq =
+            self.mode.adaptation_context.last_update_seq.wrapping_add(1);
+        self.mode
+            .classifier
+            .set_adaptation_context(self.mode.adaptation_context);
     }
 
     /// `at` in ms on the bridge's own clock (`bwe_epoch`).

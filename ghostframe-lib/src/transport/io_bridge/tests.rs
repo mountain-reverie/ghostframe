@@ -306,7 +306,7 @@ async fn h264_is_enabled_by_hello_bits_1_and_2_together() {
             },
         );
         assert_eq!(
-            bridge.classifier.adaptation_context().supports_h264,
+            bridge.mode.classifier.adaptation_context().supports_h264,
             expect,
             "bit1={supports_h264} bit2={h264_acked_ref}"
         );
@@ -335,7 +335,7 @@ async fn apply_hello_propagates_h264_capability_to_classifier() {
         },
     );
     assert!(!bridge.current_client_caps().supports_h264);
-    assert!(!bridge.classifier.adaptation_context().supports_h264);
+    assert!(!bridge.mode.classifier.adaptation_context().supports_h264);
 
     bridge.apply_hello(
         ConnectionHandle(0),
@@ -348,7 +348,7 @@ async fn apply_hello_propagates_h264_capability_to_classifier() {
         },
     );
     assert!(bridge.current_client_caps().supports_h264);
-    assert!(bridge.classifier.adaptation_context().supports_h264);
+    assert!(bridge.mode.classifier.adaptation_context().supports_h264);
 }
 
 #[tokio::test]
@@ -728,6 +728,7 @@ async fn injected_frame_supersedes_prior_work_for_the_same_tile() {
     bridge.apply_injected_frame(frame_of(1, work_for(1, vec![9, 9, 9, 255])));
 
     let live: Vec<_> = bridge
+        .tile
         .scheduler
         .queue_states_for_test()
         .into_iter()
@@ -858,7 +859,7 @@ async fn dispatch_feedback_updates_adaptation_context() {
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     make_live(&mut bridge, ConnectionHandle(0));
-    let initial_seq = bridge.adaptation_context.last_update_seq;
+    let initial_seq = bridge.mode.adaptation_context.last_update_seq;
     let fb = crate::transport::feedback::ReceiverFeedback {
         timestamp_ns: 1_000_000,
         datagrams_received: 800,
@@ -868,11 +869,11 @@ async fn dispatch_feedback_updates_adaptation_context() {
     let mut buf = Vec::new();
     fb.encode(&mut buf);
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &buf);
-    assert!(bridge.adaptation_context.last_update_seq > initial_seq);
+    assert!(bridge.mode.adaptation_context.last_update_seq > initial_seq);
     // The feedback's own loss counts are deliberately not the source of
     // `loss_rate`: see `the_classifiers_loss_rate_is_the_ledgers_verdict`.
-    assert_eq!(bridge.adaptation_context.loss_rate, 0.0);
-    assert!(bridge.adaptation_context.suspended);
+    assert_eq!(bridge.mode.adaptation_context.loss_rate, 0.0);
+    assert!(bridge.mode.adaptation_context.suspended);
 }
 
 #[tokio::test]
@@ -882,7 +883,7 @@ async fn process_frame_increments_frame_seq() {
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
-    assert_eq!(bridge.frame_seq, 0);
+    assert_eq!(bridge.frame_path.frame_seq, 0);
     assert!(bridge.frame_rx.is_some());
 
     let make_frame = || FrameSubmission {
@@ -898,10 +899,10 @@ async fn process_frame_increments_frame_seq() {
     };
 
     bridge.process_frame(make_frame());
-    assert_eq!(bridge.frame_seq, 1);
+    assert_eq!(bridge.frame_path.frame_seq, 1);
 
     bridge.process_frame(make_frame());
-    assert_eq!(bridge.frame_seq, 2);
+    assert_eq!(bridge.frame_path.frame_seq, 2);
 }
 
 /// The GPU-path TileCodec branch must not emit zero-filled tiles when
@@ -918,7 +919,7 @@ async fn process_frame_no_panic_on_empty_pixels_no_dmabuf_no_session() {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    bridge.frame_mode = crate::tile::FrameMode::TileCodec;
+    bridge.mode.frame_mode = crate::tile::FrameMode::TileCodec;
 
     let frame = FrameSubmission {
         width: 64,
@@ -932,7 +933,7 @@ async fn process_frame_no_panic_on_empty_pixels_no_dmabuf_no_session() {
         capture_done_ns: 0,
     };
     bridge.process_frame(frame);
-    assert!(bridge.frame_seq > 0, "frame_seq must advance");
+    assert!(bridge.frame_path.frame_seq > 0, "frame_seq must advance");
 }
 
 // Note: Task 11 CPU-path scheduler integration is not unit-testable without
@@ -1003,9 +1004,9 @@ async fn iobridge_holds_scheduler_zero_sized_on_construction() {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    assert_eq!(bridge.scheduler.cols(), 0);
-    assert_eq!(bridge.scheduler.rows(), 0);
-    assert_eq!(bridge.scheduler.queue_len(), 0);
+    assert_eq!(bridge.tile.scheduler.cols(), 0);
+    assert_eq!(bridge.tile.scheduler.rows(), 0);
+    assert_eq!(bridge.tile.scheduler.queue_len(), 0);
 }
 
 #[derive(Clone, Copy)]
@@ -1207,11 +1208,11 @@ fn recording_bridge() -> (IoBridge, UnixStream, Arc<std::sync::Mutex<Vec<String>
 async fn the_cdf53_fallback_forwards_its_tiles_through_the_backend_in_one_call() {
     use crate::tile::CodecState;
     let (mut bridge, _peer, log) = recording_bridge();
-    bridge.scheduler.resize(4, 4);
-    bridge.metrics_tracker.resize(4, 4);
-    bridge.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Skip;
-    bridge.metrics_tracker.get_mut(1, 0).codec_state = CodecState::H264 { frames_in_h264: 1 };
-    bridge.metrics_tracker.get_mut(2, 0).codec_state = CodecState::Solid;
+    bridge.tile.scheduler.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
+    bridge.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Skip;
+    bridge.tile.metrics_tracker.get_mut(1, 0).codec_state = CodecState::H264 { frames_in_h264: 1 };
+    bridge.tile.metrics_tracker.get_mut(2, 0).codec_state = CodecState::Solid;
     let pixels = vec![0x40u8; 128 * 128 * 4];
     let grid = TileGrid::new(128, 128);
     let _ = bridge.dispatch_dirty_tiles_via_scheduler(
@@ -1264,12 +1265,12 @@ async fn a_tile_falling_back_from_queued_palrle_releases_its_palette() {
     use crate::transport::protocol::Codec;
     use crate::transport::scheduler::{TileWork, WorkState};
     let (mut bridge, _peer, _log) = recording_bridge();
-    bridge.scheduler.resize(4, 4);
-    bridge.metrics_tracker.resize(4, 4);
-    bridge.palette_table.ref_count[9] = 1;
-    bridge.palette_table.in_flight_carrying[9] = 1;
-    bridge.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
-    bridge.scheduler.enqueue_at(
+    bridge.tile.scheduler.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
+    bridge.tile.palette_table.ref_count[9] = 1;
+    bridge.tile.palette_table.in_flight_carrying[9] = 1;
+    bridge.tile.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
+    bridge.tile.scheduler.enqueue_at(
         TileWork {
             tile_x: 0,
             tile_y: 0,
@@ -1285,10 +1286,10 @@ async fn a_tile_falling_back_from_queued_palrle_releases_its_palette() {
         now_std(),
     );
     // Phase A downgraded the tile (table full): no PalRle state, no payload.
-    bridge.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Skip;
+    bridge.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Skip;
     fallback_dispatch(&mut bridge, &[(0, 0)]);
-    assert_eq!(bridge.palette_table.in_flight_carrying[9], 0);
-    assert_eq!(bridge.palette_table.ref_count[9], 0);
+    assert_eq!(bridge.tile.palette_table.in_flight_carrying[9], 0);
+    assert_eq!(bridge.tile.palette_table.ref_count[9], 0);
 }
 
 /// A failed forward must not panic or send Raw, and must arrange a retry.
@@ -1301,19 +1302,20 @@ async fn a_failed_cdf53_forward_sends_nothing_and_requests_a_retry() {
     };
     let log = backend.log.clone();
     let (mut bridge, _peer) = bridge_with_backend(backend);
-    bridge.scheduler.resize(4, 4);
-    bridge.metrics_tracker.resize(4, 4);
-    bridge.metrics_tracker.get_mut(1, 1).codec_state = CodecState::Skip;
+    bridge.tile.scheduler.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
+    bridge.tile.metrics_tracker.get_mut(1, 1).codec_state = CodecState::Skip;
     fallback_dispatch(&mut bridge, &[(1, 1)]);
-    assert!(bridge.scheduler.peek_for_test().is_empty(), "no Raw");
-    assert!(bridge.scheduler.refinement_peek_for_test().is_empty());
+    assert!(bridge.tile.scheduler.peek_for_test().is_empty(), "no Raw");
+    assert!(bridge.tile.scheduler.refinement_peek_for_test().is_empty());
     // The retry control is queued for the worker, behind the failed request.
     assert!(
         bridge
+            .frame_path
             .pending_controls
             .contains(&Control::InvalidateBaseline(1)),
         "{:?} / {:?}",
-        bridge.pending_controls,
+        bridge.frame_path.pending_controls,
         log.lock().unwrap()
     );
 }
@@ -1334,7 +1336,7 @@ fn tiny_frame() -> FrameSubmission {
 
 /// Wait for the worker's next message (it runs on its own thread).
 async fn next_worker_message(bridge: &mut IoBridge) -> Option<FromWorker> {
-    let rx = &mut bridge.frame_pipeline.as_mut().unwrap().rx;
+    let rx = &mut bridge.frame_path.frame_pipeline.as_mut().unwrap().rx;
     tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
         .await
         .expect("the worker answered within 5 s")
@@ -1351,7 +1353,7 @@ async fn session_reset_queues_invalidate_and_ends_the_epoch() {
     let before = bridge.sessions.session_epoch;
     bridge.fire_session_reset(ConnectionHandle(0));
     assert_eq!(
-        bridge.pending_controls,
+        bridge.frame_path.pending_controls,
         vec![Control::InvalidateBaseline(20)]
     );
     assert_eq!(bridge.sessions.session_epoch, before + 1);
@@ -1364,8 +1366,14 @@ async fn session_reset_queues_invalidate_and_ends_the_epoch() {
 async fn a_frame_dropped_before_the_gpu_stage_makes_the_worker_forget_damage() {
     let (mut bridge, _peer, _log) = recording_bridge();
     bridge.process_frame(tiny_frame());
-    assert!(bridge.in_flight.is_none(), "nothing went to the worker");
-    assert_eq!(bridge.pending_controls, vec![Control::ForgetDamage]);
+    assert!(
+        bridge.frame_path.in_flight.is_none(),
+        "nothing went to the worker"
+    );
+    assert_eq!(
+        bridge.frame_path.pending_controls,
+        vec![Control::ForgetDamage]
+    );
 }
 
 /// A frame whose session ended while the worker held it is not committed: the
@@ -1375,17 +1383,20 @@ async fn a_frame_dropped_before_the_gpu_stage_makes_the_worker_forget_damage() {
 async fn a_frame_whose_session_ended_in_flight_is_discarded_and_the_baseline_invalidated() {
     let (mut bridge, _peer, log) = recording_bridge();
     bridge.start_analysis(tiny_frame(), 1, 1200, Vec::new(), 0);
-    assert!(bridge.in_flight.is_some());
+    assert!(bridge.frame_path.in_flight.is_some());
     let analysed = next_worker_message(&mut bridge).await.expect("analysed");
     assert!(matches!(analysed, FromWorker::Analysed { .. }));
 
     bridge.sessions.session_epoch += 1; // the session ended while the GPU worked
     bridge.on_frame_worker_message(analysed);
-    assert!(bridge.in_flight.is_some(), "the discard is still in flight");
+    assert!(
+        bridge.frame_path.in_flight.is_some(),
+        "the discard is still in flight"
+    );
     let discarded = next_worker_message(&mut bridge).await.expect("discarded");
     assert!(matches!(discarded, FromWorker::Discarded { .. }));
     bridge.on_frame_worker_message(discarded);
-    assert!(bridge.in_flight.is_none());
+    assert!(bridge.frame_path.in_flight.is_none());
 
     assert_eq!(
         *log.lock().unwrap(),
@@ -1431,7 +1442,7 @@ async fn a_failed_gpu_stage_returns_the_frame_and_clears_the_flight() {
     let msg = next_worker_message(&mut bridge).await.unwrap();
     assert!(matches!(msg, FromWorker::AnalyseFailed { .. }));
     bridge.on_frame_worker_message(msg);
-    assert!(bridge.in_flight.is_none());
+    assert!(bridge.frame_path.in_flight.is_none());
     assert!(bridge.fatal.is_none());
 }
 
@@ -1500,7 +1511,7 @@ async fn a_stale_tile_result_is_dropped_and_invalidates_the_baseline() {
         0,
     );
     assert_eq!(
-        bridge.pending_controls,
+        bridge.frame_path.pending_controls,
         vec![Control::InvalidateBaseline(1)]
     );
 }
@@ -1534,7 +1545,7 @@ async fn a_tile_result_with_no_live_session_left_is_dropped() {
     let (mut bridge, _peer, _log) = recording_bridge();
     bridge.on_tile_done(tile_inflight(), empty_tile_out(), Default::default(), 0);
     assert_eq!(
-        bridge.pending_controls,
+        bridge.frame_path.pending_controls,
         vec![Control::InvalidateBaseline(1)]
     );
 }
@@ -1548,7 +1559,7 @@ async fn a_path_mtu_that_shrank_below_a_fragment_drops_the_tile_frame() {
     bridge.test_commit_dg_size = Some(10);
     bridge.on_tile_done(tile_inflight(), empty_tile_out(), Default::default(), 0);
     assert_eq!(
-        bridge.pending_controls,
+        bridge.frame_path.pending_controls,
         vec![Control::InvalidateBaseline(1)]
     );
 }
@@ -1598,7 +1609,10 @@ async fn a_frame_with_dirty_tiles_does_not_announce_its_dimensions_at_analysis()
     bridge.start_analysis(tiny_frame(), 1, 1200, Vec::new(), 0);
     let analysed = next_worker_message(&mut bridge).await.unwrap();
     bridge.on_frame_worker_message(analysed);
-    assert!(bridge.in_flight.is_some(), "the frame is being finished");
+    assert!(
+        bridge.frame_path.in_flight.is_some(),
+        "the frame is being finished"
+    );
     assert_eq!(
         bridge.sessions.last_emitted_dimensions, None,
         "dimensions wait for the commit"
@@ -1612,10 +1626,10 @@ async fn a_decode_error_for_a_tile_in_flight_waits_for_the_commit() {
     use crate::tile::CodecState;
     use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
     let (mut bridge, _peer, _log) = recording_bridge();
-    bridge.metrics_tracker.resize(2, 2);
-    bridge.metrics_tracker.get_mut(1, 1).codec_state = CodecState::PalRle { palette_id: 5 };
-    bridge.palette_table.delivered.insert(5);
-    bridge.in_flight = Some(stale_inflight(frame::InFlightStage::FinishingTile {
+    bridge.tile.metrics_tracker.resize(2, 2);
+    bridge.tile.metrics_tracker.get_mut(1, 1).codec_state = CodecState::PalRle { palette_id: 5 };
+    bridge.tile.palette_table.delivered.insert(5);
+    bridge.frame_path.in_flight = Some(stale_inflight(frame::InFlightStage::FinishingTile {
         dirty_xy: vec![(1, 1)],
         max_frag: 1000,
         escalation_candidates: Vec::new(),
@@ -1630,19 +1644,19 @@ async fn a_decode_error_for_a_tile_in_flight_waits_for_the_commit() {
         error_code: DecodeErrorCode::ThinUncachedPalette as u8,
     });
     assert!(
-        bridge.palette_table.delivered.contains(5),
+        bridge.tile.palette_table.delivered.contains(5),
         "not handled while the tile's frame is in flight"
     );
-    assert_eq!(bridge.deferred_decode_errors.len(), 1);
+    assert_eq!(bridge.frame_path.deferred_decode_errors.len(), 1);
 
     // The frame ends (here a discard): the error is handled against the
     // committed state.
     let (mut b, _p, _l) = (bridge, _peer, _log);
-    b.in_flight = Some(stale_inflight(frame::InFlightStage::FinishingDiscard));
+    b.frame_path.in_flight = Some(stale_inflight(frame::InFlightStage::FinishingDiscard));
     b.on_frame_worker_message(FromWorker::Discarded { seq: 1 });
-    assert!(b.deferred_decode_errors.is_empty());
+    assert!(b.frame_path.deferred_decode_errors.is_empty());
     assert!(
-        !b.palette_table.delivered.contains(5),
+        !b.tile.palette_table.delivered.contains(5),
         "handled once the frame is done"
     );
 }
@@ -1723,10 +1737,10 @@ async fn dispatch_ack_datagram_cdf53_increments_counter() {
     // resizes in lockstep with the dirty-detection grid (io_bridge.rs:1910)
     // before any tile can be acknowledged. `SlotMap` is dense, so a tile
     // outside the grid has no slot to record into — size the grid first.
-    bridge.scheduler.resize(8, 10);
+    bridge.tile.scheduler.resize(8, 10);
     // An acknowledgement only writes the mask of the tile's *live*
     // generation, and the coverage entry below names generation 1.
-    bridge.scheduler.bump_generation(7, 9);
+    bridge.tile.scheduler.bump_generation(7, 9);
     // Record coverage as if the server had just emitted a Cdf53 pass.
     let cov: crate::transport::fragment_coverage::CoverageList =
         smallvec::smallvec![crate::transport::fragment_coverage::FragmentCoverage {
@@ -1740,7 +1754,7 @@ async fn dispatch_ack_datagram_cdf53_increments_counter() {
             palette_held: false,
         }];
     // Key: (frame_seq=100, tile_x=7, tile_y=9, pass_idx=0)
-    bridge.fragment_coverage.record((100, 7, 9, 0), cov);
+    bridge.tile.fragment_coverage.record((100, 7, 9, 0), cov);
 
     bridge.seed_transmission_for_test(
         1000,
@@ -1755,7 +1769,7 @@ async fn dispatch_ack_datagram_cdf53_increments_counter() {
     bridge.dispatch_ack_v4_datagram(&batch.encode());
 
     assert_eq!(
-        bridge.scheduler.cdf53_passes_acked_for_test(7, 9, 1),
+        bridge.tile.scheduler.cdf53_passes_acked_for_test(7, 9, 1),
         1,
         "Cdf53 counter incremented exactly once"
     );
@@ -1779,7 +1793,10 @@ async fn dispatch_ack_datagram_missing_coverage_is_noop() {
     };
     // Should not panic, should not modify any state.
     bridge.dispatch_ack_v4_datagram(&batch.encode());
-    assert_eq!(bridge.scheduler.cdf53_passes_acked_for_test(0, 0, 0), 0,);
+    assert_eq!(
+        bridge.tile.scheduler.cdf53_passes_acked_for_test(0, 0, 0),
+        0,
+    );
 }
 
 /// `dispatch_ack_v4_datagram` ignores datagrams that are not ACK v4 (it only
@@ -1964,13 +1981,13 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
         bridge.dispatch_ack_v4_datagram(&env.encode());
     }
     // Acknowledgements alone say nothing about loss.
-    assert_eq!(bridge.adaptation_context.loss_rate, 0.0);
+    assert_eq!(bridge.mode.adaptation_context.loss_rate, 0.0);
 
     // Declared lost (three or more later departures were acknowledged past
     // each of them), but not yet beyond recall: still no reading.
     bridge.expire_transmissions(now_std());
     assert_eq!(bridge.instr.losses_declared, 80);
-    assert_eq!(bridge.adaptation_context.loss_rate, 0.0);
+    assert_eq!(bridge.mode.adaptation_context.loss_rate, 0.0);
 
     // One of them turns up after all: the last unacknowledged one (fewer
     // than an FEC distance of departures later, so it cannot be a recovery).
@@ -1984,9 +2001,9 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
 
     tokio::time::advance(crate::transport::loss_window::SETTLE).await;
     bridge.expire_transmissions(now_std());
-    let rate = bridge.adaptation_context.loss_rate;
+    let rate = bridge.mode.adaptation_context.loss_rate;
     assert_eq!(rate, 79.0 / 400.0);
-    assert_eq!(bridge.classifier.adaptation_context().loss_rate, rate);
+    assert_eq!(bridge.mode.classifier.adaptation_context().loss_rate, rate);
     assert!(rate > crate::tile::classifier::LOSS_OVERRIDE_THRESHOLD);
 }
 
@@ -1999,7 +2016,7 @@ async fn dispatch_via_scheduler_cpu_policy_enqueues_cdf53_tiles() {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    bridge.metrics_tracker.resize(2, 2);
+    bridge.tile.metrics_tracker.resize(2, 2);
 
     let pixels = vec![0xAAu8; 64 * 64 * 4];
     let grid = TileGrid::new(64, 64);
@@ -2028,7 +2045,7 @@ async fn dispatch_via_scheduler_cpu_policy_enqueues_cdf53_tiles() {
         );
     }
     assert!(
-        bridge.scheduler.peek_for_test().is_empty(),
+        bridge.tile.scheduler.peek_for_test().is_empty(),
         "no tile-codec work: the CPU policy has no tile encoders"
     );
 }
@@ -2050,7 +2067,7 @@ async fn session_reset_skips_first_hello_fires_on_takeover_not_on_rehello() {
     let handle_a = ConnectionHandle(0);
     let handle_b = ConnectionHandle(1);
     let mut bridge = test_bridge_with_sessions(&[handle_a, handle_b]).await;
-    bridge.palette_table.delivered.insert(7);
+    bridge.tile.palette_table.delivered.insert(7);
 
     // Merely being connected (no HELLO) fires nothing and latches nothing.
     bridge
@@ -2060,14 +2077,14 @@ async fn session_reset_skips_first_hello_fires_on_takeover_not_on_rehello() {
         .expect("wt session")
         .test_set_connected(true);
     assert!(!bridge.sessions.has_seen_prior_session);
-    assert!(bridge.palette_table.delivered.contains(7));
+    assert!(bridge.tile.palette_table.delivered.contains(7));
 
     // FIRST ever HELLO: the reset body is skipped (tests that rely on
     // classifier/scheduler state surviving first connect keep working),
     // but the latch is set.
     bridge.apply_hello(handle_a, hello(false));
     assert!(
-        bridge.palette_table.delivered.contains(7),
+        bridge.tile.palette_table.delivered.contains(7),
         "first HELLO: reset body skipped"
     );
     assert!(
@@ -2078,21 +2095,21 @@ async fn session_reset_skips_first_hello_fires_on_takeover_not_on_rehello() {
     // Re-HELLO from the SAME handle is not a new session: no reset.
     bridge.apply_hello(handle_a, hello(false));
     assert!(
-        bridge.palette_table.delivered.contains(7),
+        bridge.tile.palette_table.delivered.contains(7),
         "re-HELLO from the live handle must not reset"
     );
 
     // Takeover by a new handle: reset fires.
     bridge.apply_hello(handle_b, hello(false));
     assert!(
-        !bridge.palette_table.delivered.contains(7),
+        !bridge.tile.palette_table.delivered.contains(7),
         "takeover: reset body MUST fire (delivered cleared)"
     );
 
     // Re-arm; re-HELLO from the new live handle: still no re-fire.
-    bridge.palette_table.delivered.insert(7);
+    bridge.tile.palette_table.delivered.insert(7);
     bridge.apply_hello(handle_b, hello(false));
-    assert!(bridge.palette_table.delivered.contains(7));
+    assert!(bridge.tile.palette_table.delivered.contains(7));
 }
 
 #[tokio::test]
@@ -2128,9 +2145,9 @@ async fn dispatch_via_scheduler_gpu_policy_emits_solid_for_solid_state() {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    bridge.scheduler.resize(2, 2);
-    bridge.metrics_tracker.resize(2, 2);
-    bridge.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Solid;
+    bridge.tile.scheduler.resize(2, 2);
+    bridge.tile.metrics_tracker.resize(2, 2);
+    bridge.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Solid;
 
     let pixels = vec![0xBBu8; 64 * 64 * 4];
     let grid = TileGrid::new(64, 64);
@@ -2150,7 +2167,7 @@ async fn dispatch_via_scheduler_gpu_policy_emits_solid_for_solid_state() {
         None,
     );
 
-    let queued = bridge.scheduler.peek_for_test();
+    let queued = bridge.tile.scheduler.peek_for_test();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].codec, Codec::Solid);
     assert_eq!(queued[0].payload.len(), 4, "Solid is 4 bytes BGRA");
@@ -2287,9 +2304,9 @@ async fn ack_for_a_thin_palrle_tile_leaves_the_carry_count_alone() {
 
     // One bundled emission is outstanding, holding one acquire, and so is
     // the thin one about to be acknowledged: every emission takes one.
-    bridge.palette_table.ref_count[9] = 2;
-    bridge.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
-    bridge.palette_table.in_flight_carrying[9] = 1;
+    bridge.tile.palette_table.ref_count[9] = 2;
+    bridge.tile.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
+    bridge.tile.palette_table.in_flight_carrying[9] = 1;
 
     // A *thin* emission of the same palette is acknowledged. It carried no
     // palette, so it never raised the count, but it did take the acquire.
@@ -2304,7 +2321,7 @@ async fn ack_for_a_thin_palrle_tile_leaves_the_carry_count_alone() {
             palette_bundled: false,
             palette_held: true,
         }];
-    bridge.fragment_coverage.record((301, 2, 3, 0), cov);
+    bridge.tile.fragment_coverage.record((301, 2, 3, 0), cov);
     bridge.seed_transmission_for_test(
         2001,
         crate::transport::reliable_emitter::EmitKey::new(301, 2, 3, 0),
@@ -2318,15 +2335,15 @@ async fn ack_for_a_thin_palrle_tile_leaves_the_carry_count_alone() {
     bridge.dispatch_ack_v4_datagram(&batch.encode());
 
     assert_eq!(
-        bridge.palette_table.in_flight_carrying[9], 1,
+        bridge.tile.palette_table.in_flight_carrying[9], 1,
         "a thin emission must not decrement the bundled emission's carry count"
     );
     assert_eq!(
-        bridge.palette_table.ref_count[9], 1,
+        bridge.tile.palette_table.ref_count[9], 1,
         "a thin emission gives back exactly its own acquire, not the bundled one's"
     );
     assert!(
-        bridge.palette_table.delivered.contains(9),
+        bridge.tile.palette_table.delivered.contains(9),
         "a thin emission arriving still proves the receiver has the palette"
     );
 }
@@ -2342,26 +2359,26 @@ async fn io_bridge_constructs_with_empty_palette_table() {
 
     for id in 0..crate::encoder::pal_rle::PALETTE_TABLE_SLOTS {
         assert_eq!(
-            bridge.palette_table.slot_state[id],
+            bridge.tile.palette_table.slot_state[id],
             crate::encoder::pal_rle::SlotState::Empty,
             "slot {id} must start Empty"
         );
         assert!(
-            bridge.palette_table.entries[id].is_none(),
+            bridge.tile.palette_table.entries[id].is_none(),
             "slot {id} entries must start None"
         );
         assert_eq!(
-            bridge.palette_table.ref_count[id], 0,
+            bridge.tile.palette_table.ref_count[id], 0,
             "slot {id} ref_count must start 0"
         );
     }
     // Spot-check that the delivered bitset contains no ids.
     assert!(
-        !bridge.palette_table.delivered.contains(0),
+        !bridge.tile.palette_table.delivered.contains(0),
         "delivered[0] must start false"
     );
     assert!(
-        !bridge.palette_table.delivered.contains(255),
+        !bridge.tile.palette_table.delivered.contains(255),
         "delivered[255] must start false"
     );
 }
@@ -2374,8 +2391,8 @@ async fn phase_a_allocates_and_marks_bundled_for_first_emission() {
     let server = QuicServer::new().expect("QuicServer::new failed");
     let mut bridge = IoBridge::new_with_stream_for_test(our_end, server);
     let cols = 4;
-    bridge.metrics_tracker.resize(cols, 2);
-    bridge.metrics_tracker.get_mut(0, 0).codec_state = CodecState::PalRle { palette_id: 0 };
+    bridge.tile.metrics_tracker.resize(cols, 2);
+    bridge.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::PalRle { palette_id: 0 };
 
     let compact_list = vec![0u32];
     let per_tile_id = vec![0u8];
@@ -2410,8 +2427,8 @@ async fn phase_a_allocates_and_marks_bundled_for_first_emission() {
     assert_eq!(preps[0].palette.colors[0], [10, 20, 30, 255]);
     assert!(preps[0].bundled, "first emission must bundle");
     assert_eq!(preps[0].palette_id, 0);
-    assert_eq!(bridge.palette_table.in_flight_carrying[0], 1);
-    assert!(!bridge.palette_table.delivered.contains(0));
+    assert_eq!(bridge.tile.palette_table.in_flight_carrying[0], 1);
+    assert!(!bridge.tile.palette_table.delivered.contains(0));
 }
 
 #[tokio::test]
@@ -2423,17 +2440,17 @@ async fn phase_a_marks_thin_when_delivered_already_set() {
     let server = QuicServer::new().expect("QuicServer::new failed");
     let mut bridge = IoBridge::new_with_stream_for_test(our_end, server);
     let cols = 4;
-    bridge.metrics_tracker.resize(cols, 2);
-    bridge.metrics_tracker.get_mut(0, 0).codec_state = CodecState::PalRle { palette_id: 0 };
+    bridge.tile.metrics_tracker.resize(cols, 2);
+    bridge.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::PalRle { palette_id: 0 };
 
     // Pre-populate persistent slot 3 with exact palette + delivered=true.
     let mut p = PaletteEntry::default();
     p.colors[0] = [10, 20, 30, 255];
     p.count = 1;
-    bridge.palette_table.entries[3] = Some(p);
-    bridge.palette_table.slot_state[3] = crate::encoder::pal_rle::SlotState::FreeButCached;
-    bridge.palette_table.delivered.insert(3);
-    bridge.palette_table.free_lru.push_back(3);
+    bridge.tile.palette_table.entries[3] = Some(p);
+    bridge.tile.palette_table.slot_state[3] = crate::encoder::pal_rle::SlotState::FreeButCached;
+    bridge.tile.palette_table.delivered.insert(3);
+    bridge.tile.palette_table.free_lru.push_back(3);
 
     let compact_list = vec![0u32];
     let per_tile_id = vec![0u8];
@@ -2462,7 +2479,7 @@ async fn phase_a_marks_thin_when_delivered_already_set() {
     assert_eq!(preps.len(), 1);
     assert_eq!(preps[0].palette_id, 3, "find_matching should hit slot 3");
     assert!(!preps[0].bundled, "delivered=true → thin payload");
-    assert_eq!(bridge.palette_table.in_flight_carrying[3], 0);
+    assert_eq!(bridge.tile.palette_table.in_flight_carrying[3], 0);
 }
 
 #[tokio::test]
@@ -2473,8 +2490,8 @@ async fn phase_a_falls_back_to_raw_on_sentinel() {
     let server = QuicServer::new().expect("QuicServer::new failed");
     let mut bridge = IoBridge::new_with_stream_for_test(our_end, server);
     let cols = 4;
-    bridge.metrics_tracker.resize(cols, 2);
-    bridge.metrics_tracker.get_mut(0, 0).codec_state = CodecState::PalRle { palette_id: 0 };
+    bridge.tile.metrics_tracker.resize(cols, 2);
+    bridge.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::PalRle { palette_id: 0 };
 
     let compact_list = vec![0u32];
     let per_tile_id = vec![0xFFu8]; // overflow sentinel
@@ -2493,10 +2510,10 @@ async fn phase_a_falls_back_to_raw_on_sentinel() {
 
     assert!(preps.is_empty());
     assert_eq!(
-        bridge.metrics_tracker.get(0, 0).codec_state,
+        bridge.tile.metrics_tracker.get(0, 0).codec_state,
         CodecState::Skip
     );
-    assert_eq!(bridge.palette_table.stats_frame.fell_back_to_raw, 1);
+    assert_eq!(bridge.tile.palette_table.stats_frame.fell_back_to_raw, 1);
 }
 
 #[test]
@@ -2542,14 +2559,14 @@ async fn ack_for_palrle_tile_sets_delivered_and_decrements_in_flight() {
     let server = QuicServer::new().expect("QuicServer::new failed");
     let mut bridge = IoBridge::new_with_stream_for_test(our_end, server);
     // Resize scheduler so tile (0,0) is in-bounds.
-    bridge.scheduler.resize(1, 1);
+    bridge.tile.scheduler.resize(1, 1);
 
     let mut p = PaletteEntry::default();
     p.colors[0] = [1, 2, 3, 255];
     p.count = 1;
-    bridge.palette_table.entries[7] = Some(p);
-    bridge.palette_table.slot_state[7] = SlotState::Held;
-    bridge.palette_table.in_flight_carrying[7] = 1;
+    bridge.tile.palette_table.entries[7] = Some(p);
+    bridge.tile.palette_table.slot_state[7] = SlotState::Held;
+    bridge.tile.palette_table.in_flight_carrying[7] = 1;
 
     // Record coverage as if the server emitted a PalRle tile with palette_id=7.
     let cov: crate::transport::fragment_coverage::CoverageList =
@@ -2564,7 +2581,7 @@ async fn ack_for_palrle_tile_sets_delivered_and_decrements_in_flight() {
             palette_held: true,
         }];
     // Key: (frame_seq=200, tile_x=0, tile_y=0, pass_idx=0)
-    bridge.fragment_coverage.record((200, 0, 0, 0), cov);
+    bridge.tile.fragment_coverage.record((200, 0, 0, 0), cov);
 
     bridge.seed_transmission_for_test(
         1003,
@@ -2578,8 +2595,8 @@ async fn ack_for_palrle_tile_sets_delivered_and_decrements_in_flight() {
     };
     bridge.dispatch_ack_v4_datagram(&batch.encode());
 
-    assert!(bridge.palette_table.delivered.contains(7));
-    assert_eq!(bridge.palette_table.in_flight_carrying[7], 0);
+    assert!(bridge.tile.palette_table.delivered.contains(7));
+    assert_eq!(bridge.tile.palette_table.in_flight_carrying[7], 0);
 }
 
 #[tokio::test]
@@ -2589,15 +2606,15 @@ async fn ack_for_palrle_tile_releases_ref_count() {
     let (our_end, _peer) = UnixStream::pair().expect("UnixStream::pair failed");
     let server = QuicServer::new().expect("QuicServer::new failed");
     let mut bridge = IoBridge::new_with_stream_for_test(our_end, server);
-    bridge.scheduler.resize(1, 1);
+    bridge.tile.scheduler.resize(1, 1);
 
     let mut p = PaletteEntry::default();
     p.colors[0] = [1, 2, 3, 255];
     p.count = 1;
-    bridge.palette_table.entries[5] = Some(p);
-    bridge.palette_table.slot_state[5] = SlotState::Held;
-    bridge.palette_table.ref_count[5] = 1;
-    bridge.palette_table.in_flight_carrying[5] = 1;
+    bridge.tile.palette_table.entries[5] = Some(p);
+    bridge.tile.palette_table.slot_state[5] = SlotState::Held;
+    bridge.tile.palette_table.ref_count[5] = 1;
+    bridge.tile.palette_table.in_flight_carrying[5] = 1;
 
     // Record coverage as if the server emitted a PalRle tile with
     // palette_id=5, carrying the palette inline. Bundled specifically:
@@ -2616,7 +2633,7 @@ async fn ack_for_palrle_tile_releases_ref_count() {
             palette_held: true,
         }];
     // Key: (frame_seq=201, tile_x=0, tile_y=0, pass_idx=0)
-    bridge.fragment_coverage.record((201, 0, 0, 0), cov);
+    bridge.tile.fragment_coverage.record((201, 0, 0, 0), cov);
 
     bridge.seed_transmission_for_test(
         1004,
@@ -2631,11 +2648,11 @@ async fn ack_for_palrle_tile_releases_ref_count() {
     bridge.dispatch_ack_v4_datagram(&batch.encode());
 
     assert_eq!(
-        bridge.palette_table.ref_count[5], 0,
+        bridge.tile.palette_table.ref_count[5], 0,
         "ACK must release the Phase A acquire"
     );
     assert_eq!(
-        bridge.palette_table.slot_state[5],
+        bridge.tile.palette_table.slot_state[5],
         SlotState::FreeButCached,
         "slot must transition to FreeButCached after ref_count reaches 0"
     );
@@ -2750,10 +2767,10 @@ async fn feedback_stream_parses_hello_then_feedback_then_decode_error() {
         count: 1,
         colors: [[10, 20, 30, 255]; 16],
     };
-    bridge.palette_table.write_bytes(7, &pal);
-    bridge.palette_table.delivered.insert(7);
-    bridge.metrics_tracker.resize(8, 8);
-    bridge.metrics_tracker.get_mut(3, 4).codec_state =
+    bridge.tile.palette_table.write_bytes(7, &pal);
+    bridge.tile.palette_table.delivered.insert(7);
+    bridge.tile.metrics_tracker.resize(8, 8);
+    bridge.tile.metrics_tracker.get_mut(3, 4).codec_state =
         crate::tile::CodecState::PalRle { palette_id: 7 };
 
     // Concatenated stream: HELLO (2 B) + FEEDBACK (18 B) + DECODE_ERROR (5 B) = 25 bytes
@@ -2793,7 +2810,7 @@ async fn feedback_stream_parses_hello_then_feedback_then_decode_error() {
 
     // DECODE_ERROR with code 3 cleared the delivered bit (via force_rebundle):
     assert!(
-        !bridge.palette_table.delivered.contains(7),
+        !bridge.tile.palette_table.delivered.contains(7),
         "ERR_THIN_UNCACHED_PALETTE must clear delivered bit via force_rebundle"
     );
 }
@@ -2813,10 +2830,10 @@ async fn decode_error_3_triggers_force_rebundle() {
         count: 1,
         colors: [[10, 20, 30, 255]; 16],
     };
-    bridge.palette_table.write_bytes(5, &pal);
-    bridge.palette_table.delivered.insert(5);
-    bridge.metrics_tracker.resize(8, 8);
-    bridge.metrics_tracker.get_mut(3, 4).codec_state = CodecState::PalRle { palette_id: 5 };
+    bridge.tile.palette_table.write_bytes(5, &pal);
+    bridge.tile.palette_table.delivered.insert(5);
+    bridge.tile.metrics_tracker.resize(8, 8);
+    bridge.tile.metrics_tracker.get_mut(3, 4).codec_state = CodecState::PalRle { palette_id: 5 };
 
     // Simulate client reporting thin-uncached for that tile.
     let msg = DecodeErrorMsg {
@@ -2829,7 +2846,7 @@ async fn decode_error_3_triggers_force_rebundle() {
 
     // delivered bit must be cleared so the next emission rebundles.
     assert!(
-        !bridge.palette_table.delivered.contains(5),
+        !bridge.tile.palette_table.delivered.contains(5),
         "force_rebundle should clear the delivered bit for palette_id=5"
     );
 }
@@ -2845,10 +2862,10 @@ async fn decode_error_other_codes_no_op_on_palette_table() {
         count: 1,
         colors: [[10, 20, 30, 255]; 16],
     };
-    bridge.palette_table.write_bytes(5, &pal);
-    bridge.palette_table.delivered.insert(5);
-    bridge.metrics_tracker.resize(8, 8);
-    bridge.metrics_tracker.get_mut(3, 4).codec_state = CodecState::PalRle { palette_id: 5 };
+    bridge.tile.palette_table.write_bytes(5, &pal);
+    bridge.tile.palette_table.delivered.insert(5);
+    bridge.tile.metrics_tracker.resize(8, 8);
+    bridge.tile.metrics_tracker.get_mut(3, 4).codec_state = CodecState::PalRle { palette_id: 5 };
 
     let msg = DecodeErrorMsg {
         codec: 2,
@@ -2861,7 +2878,7 @@ async fn decode_error_other_codes_no_op_on_palette_table() {
     // Code 6 is log-only — delivered must remain set. (Code 5 recovers; see
     // `decode_error_tests::index_oob_rebundles_the_palette_and_reencodes_the_tile`.)
     assert!(
-        bridge.palette_table.delivered.contains(5),
+        bridge.tile.palette_table.delivered.contains(5),
         "ERR_RLE_OVERSHOOT should not clear delivered bit (log-only)"
     );
 }
@@ -2909,9 +2926,9 @@ async fn escalation_sweep_returns_expected_candidates() {
 
     // Simulate what process_frame_gpu does: stash on IoBridge.
     let mut bridge = make_bridge_for_test().await;
-    bridge.cdf53_escalation_candidates_this_frame = candidates.clone();
+    bridge.frame_path.cdf53_escalation_candidates_this_frame = candidates.clone();
     assert_eq!(
-        bridge.cdf53_escalation_candidates_this_frame,
+        bridge.frame_path.cdf53_escalation_candidates_this_frame,
         vec![0u32, 1, 2],
         "stashed candidates must match what the sweep returned"
     );
@@ -3056,7 +3073,7 @@ async fn frame_last_send_event_format() {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    bridge.metrics_tracker.resize(1, 1);
+    bridge.tile.metrics_tracker.resize(1, 1);
 
     // Non-zero, non-uniform pixels: a 32×32 frame = 1 tile.
     let mut pixels = vec![0u8; 32 * 32 * 4];
@@ -3148,16 +3165,16 @@ async fn sample_quic_path_stats_updates_bytes_per_us_and_rtt() {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    let initial_seq = bridge.adaptation_context.last_update_seq;
+    let initial_seq = bridge.mode.adaptation_context.last_update_seq;
     // Inject a path-stats snapshot manually (the wire to a real quinn
     // Connection is exercised by integration tests, not this unit).
     bridge.apply_path_stats_snapshot(/* smoothed_rtt_us */ 12_000.0);
-    assert!(bridge.adaptation_context.last_update_seq > initial_seq);
-    assert!(bridge.adaptation_context.bytes_per_us > 0.0);
-    assert!((bridge.adaptation_context.smoothed_rtt_us - 12_000.0).abs() < 1e-6);
+    assert!(bridge.mode.adaptation_context.last_update_seq > initial_seq);
+    assert!(bridge.mode.adaptation_context.bytes_per_us > 0.0);
+    assert!((bridge.mode.adaptation_context.smoothed_rtt_us - 12_000.0).abs() < 1e-6);
     // The classifier reads the estimate, in bytes per microsecond.
     let expect = (bridge.model_rate_bytes_per_s() / 1e6) as f32;
-    assert!((bridge.adaptation_context.bytes_per_us - expect).abs() < 1e-6);
+    assert!((bridge.mode.adaptation_context.bytes_per_us - expect).abs() < 1e-6);
 }
 
 /// The first probe ladder is never capped by a reading taken before any
@@ -3277,9 +3294,9 @@ async fn test_force_bytes_per_us_overrides_path_stats() {
 
     // Verify AdaptationContext reflects the forced value.
     assert!(
-        (bridge.adaptation_context.bytes_per_us - 0.1).abs() < 0.01,
+        (bridge.mode.adaptation_context.bytes_per_us - 0.1).abs() < 0.01,
         "got {}",
-        bridge.adaptation_context.bytes_per_us
+        bridge.mode.adaptation_context.bytes_per_us
     );
 }
 
@@ -3528,7 +3545,7 @@ async fn frame_mode_exit_dwell_tracks_virtual_time_via_bridge_epoch() {
         estimate_known: true,
         ..Default::default()
     };
-    let mut fixed = bridge.classifier.clone();
+    let mut fixed = bridge.mode.classifier.clone();
     fixed.set_adaptation_context(known);
     let mut fixed_mode = FrameMode::H264;
     for _ in 0..51 {
@@ -3892,8 +3909,8 @@ async fn injected_frame_dimensions_derive_from_the_fixed_grid() {
         "no dimensions message has been emitted yet"
     );
 
-    let cols = bridge.scheduler.cols();
-    let rows = bridge.scheduler.rows();
+    let cols = bridge.tile.scheduler.cols();
+    let rows = bridge.tile.scheduler.rows();
     bridge.emit_frame_dimensions(
         1,
         0,
@@ -3958,7 +3975,7 @@ async fn an_admission_pass_drains_stranded_injected_work() {
     // Queue work directly, simulating tile work an injected frame
     // enqueued but a budget-limited pass did not reach.
     for (tile_x, tile_y) in [(0u8, 0u8), (1, 0)] {
-        bridge.scheduler.enqueue(TileWork {
+        bridge.tile.scheduler.enqueue(TileWork {
             tile_x,
             tile_y,
             generation: 0,
@@ -3980,11 +3997,11 @@ async fn an_admission_pass_drains_stranded_injected_work() {
     // Before any frame has left its identity the pass has nothing to tag the
     // work with, and sends none.
     bridge.pump_admission();
-    for (_, _, state) in bridge.scheduler.queue_states_for_test() {
+    for (_, _, state) in bridge.tile.scheduler.queue_states_for_test() {
         assert_eq!(state, WorkState::Pending);
     }
 
-    bridge.last_drain_frame_context = Some(DrainFrameContext {
+    bridge.tile.last_drain_frame_context = Some(DrainFrameContext {
         seq: 7,
         timestamp_us: 123,
         max_frag: 1200,
@@ -3995,7 +4012,7 @@ async fn an_admission_pass_drains_stranded_injected_work() {
     // in the queue (for potential RTO retry) rather than removing it --
     // so "drained" is observed as a state transition, not queue
     // shrinkage.
-    let states = bridge.scheduler.queue_states_for_test();
+    let states = bridge.tile.scheduler.queue_states_for_test();
     assert_eq!(states.len(), 2, "both tiles remain in the priority queue");
     for (tile_x, tile_y, state) in &states {
         assert_eq!(
@@ -4042,7 +4059,7 @@ async fn stranded_reenqueue_skips_tiles_still_pending_in_the_queue() {
     // never drained/sent. This is the "merely unsent" case the
     // stranded escalation must not duplicate.
     for pass_idx in 0..max_passes {
-        bridge.scheduler.enqueue_refinement_work_at(
+        bridge.tile.scheduler.enqueue_refinement_work_at(
             TileWork {
                 tile_x,
                 tile_y,
@@ -4059,7 +4076,7 @@ async fn stranded_reenqueue_skips_tiles_still_pending_in_the_queue() {
         );
     }
 
-    let before = bridge.scheduler.refinement_queue_len();
+    let before = bridge.tile.scheduler.refinement_queue_len();
     assert_eq!(
         before, max_passes as usize,
         "queue seeded with one Pending entry per pass"
@@ -4073,7 +4090,7 @@ async fn stranded_reenqueue_skips_tiles_still_pending_in_the_queue() {
     let passes: Vec<(u8, Vec<u8>)> = (0..max_passes).map(|i| (i, vec![i; 4])).collect();
     bridge.stranded_reenqueue(tile_x, tile_y, codec_state, present_passes, passes);
 
-    let after = bridge.scheduler.refinement_queue_len();
+    let after = bridge.tile.scheduler.refinement_queue_len();
     assert_eq!(
         after, before,
         "stranded re-enqueue must not duplicate passes still Pending \
@@ -4098,10 +4115,11 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
     bridge
+        .tile
         .scheduler
         .set_retry_after(std::time::Duration::from_millis(150));
 
-    bridge.scheduler.enqueue_at(
+    bridge.tile.scheduler.enqueue_at(
         TileWork {
             tile_x: 2,
             tile_y: 1,
@@ -4192,13 +4210,13 @@ async fn a_tile_still_in_the_refinement_queue_is_not_a_stranded_candidate() {
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
-    bridge.metrics_tracker.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
 
     let present_passes: u16 = 0b0011_1110_0001;
     let long_idle = crate::tile::escalation::IDLE_THRESHOLD + 1;
     let (queued, stranded) = ((2u8, 1u8), (3u8, 3u8));
     for (x, y) in [queued, stranded] {
-        let m = bridge.metrics_tracker.get_mut(x as u32, y as u32);
+        let m = bridge.tile.metrics_tracker.get_mut(x as u32, y as u32);
         m.codec_state = crate::tile::CodecState::Cdf53 {
             passes_sent: 0,
             present_passes,
@@ -4206,7 +4224,7 @@ async fn a_tile_still_in_the_refinement_queue_is_not_a_stranded_candidate() {
         m.idle_frames = long_idle;
     }
     // One of the two still has a pass waiting to be sent.
-    bridge.scheduler.enqueue_refinement_work_at(
+    bridge.tile.scheduler.enqueue_refinement_work_at(
         TileWork {
             tile_x: queued.0,
             tile_y: queued.1,
@@ -4862,11 +4880,12 @@ async fn full_screen_change_costs_in_proportion_to_the_screen() {
         let (_tx, rx) = mpsc::channel(1);
         let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
         let grid = TileGrid::new(w, h);
-        bridge.metrics_tracker.resize(grid.cols, grid.rows);
+        bridge.tile.metrics_tracker.resize(grid.cols, grid.rows);
         let mut dirty = Vec::new();
         for y in 0..grid.rows {
             for x in 0..grid.cols {
-                bridge.metrics_tracker.get_mut(x, y).codec_state = crate::tile::CodecState::Solid;
+                bridge.tile.metrics_tracker.get_mut(x, y).codec_state =
+                    crate::tile::CodecState::Solid;
                 dirty.push((x, y));
             }
         }
@@ -4895,7 +4914,7 @@ async fn full_screen_change_costs_in_proportion_to_the_screen() {
             }
         }
         assert_eq!(
-            bridge.scheduler.queue_len(),
+            bridge.tile.scheduler.queue_len(),
             dirty.len(),
             "premise: the link is slower than the screen, so a backlog \
              of one item per tile is what each frame has to supersede"
@@ -4942,18 +4961,18 @@ async fn gate_feedback_only_from_the_live_session() {
     let mut buf = Vec::new();
     fb.encode(&mut buf);
 
-    let seq0 = bridge.adaptation_context.last_update_seq;
+    let seq0 = bridge.mode.adaptation_context.last_update_seq;
     bridge.dispatch_feedback_bytes(other, &buf);
-    assert_eq!(bridge.adaptation_context.last_update_seq, seq0);
+    assert_eq!(bridge.mode.adaptation_context.last_update_seq, seq0);
     assert!(
-        !bridge.adaptation_context.suspended,
+        !bridge.mode.adaptation_context.suspended,
         "non-live feedback ignored"
     );
 
     bridge.dispatch_feedback_bytes(live, &buf);
-    assert!(bridge.adaptation_context.last_update_seq > seq0);
+    assert!(bridge.mode.adaptation_context.last_update_seq > seq0);
     assert!(
-        bridge.adaptation_context.suspended,
+        bridge.mode.adaptation_context.suspended,
         "live feedback honoured"
     );
 }
@@ -4962,9 +4981,9 @@ async fn gate_feedback_only_from_the_live_session() {
 async fn gate_decode_error_only_from_the_live_session() {
     use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
     let (mut bridge, live, other) = live_and_other().await;
-    bridge.palette_table.delivered.insert(7);
-    bridge.metrics_tracker.resize(8, 8);
-    bridge.metrics_tracker.get_mut(3, 4).codec_state =
+    bridge.tile.palette_table.delivered.insert(7);
+    bridge.tile.metrics_tracker.resize(8, 8);
+    bridge.tile.metrics_tracker.get_mut(3, 4).codec_state =
         crate::tile::CodecState::PalRle { palette_id: 7 };
     let mut buf = Vec::new();
     DecodeErrorMsg {
@@ -4977,12 +4996,12 @@ async fn gate_decode_error_only_from_the_live_session() {
 
     bridge.dispatch_feedback_bytes(other, &buf);
     assert!(
-        bridge.palette_table.delivered.contains(7),
+        bridge.tile.palette_table.delivered.contains(7),
         "non-live DECODE_ERROR must not touch the palette"
     );
     bridge.dispatch_feedback_bytes(live, &buf);
     assert!(
-        !bridge.palette_table.delivered.contains(7),
+        !bridge.tile.palette_table.delivered.contains(7),
         "live DECODE_ERROR is honoured"
     );
 }
@@ -5738,12 +5757,13 @@ async fn escalation_commit_marks_the_generation_used_and_a_dirty_commit_clears_i
     use crate::transport::io_bridge::frame::Cdf53Source;
 
     let mut bridge = make_bridge_for_test().await;
-    bridge.metrics_tracker.resize(2, 2);
-    bridge.scheduler.resize(2, 2);
+    bridge.tile.metrics_tracker.resize(2, 2);
+    bridge.tile.scheduler.resize(2, 2);
     let (present, passes) = crate::encoder::cdf53::encode_passes_sparse(&[0i16; 3072]);
 
     // Tile (0,0): dirty commit over a stale `true`. Tile (1,0): escalation.
     bridge
+        .tile
         .metrics_tracker
         .get_mut(0, 0)
         .already_escalated_this_gen = true;
@@ -5753,13 +5773,13 @@ async fn escalation_commit_marks_the_generation_used_and_a_dirty_commit_clears_i
     // Later both tiles are re-encoded as H.264 and sit idle; only the sweep's
     // view of them is under test.
     for x in 0..2 {
-        let m = bridge.metrics_tracker.get_mut(x, 0);
+        let m = bridge.tile.metrics_tracker.get_mut(x, 0);
         assert!(matches!(m.codec_state, CodecState::Cdf53 { .. }));
         m.codec_state = CodecState::H264 { frames_in_h264: 5 };
         m.idle_frames = 31;
     }
     assert_eq!(
-        detect_escalation_candidates(&bridge.metrics_tracker, 16),
+        detect_escalation_candidates(&bridge.tile.metrics_tracker, 16),
         vec![0u32],
         "the dirty-committed tile may escalate again; the escalated one may not"
     );
@@ -6342,10 +6362,13 @@ async fn pre_wrap_sample_send_time_equals_the_emitted_stamp() {
 async fn phase_a_skips_compact_list_entries_it_cannot_resolve() {
     use crate::tile::CodecState;
     let mut bridge = make_bridge_for_test().await;
-    bridge.metrics_tracker.resize(2, 2);
+    bridge.tile.metrics_tracker.resize(2, 2);
     for t in 0..4u32 {
-        bridge.metrics_tracker.get_mut(t % 2, t / 2).codec_state =
-            CodecState::PalRle { palette_id: 0 };
+        bridge
+            .tile
+            .metrics_tracker
+            .get_mut(t % 2, t / 2)
+            .codec_state = CodecState::PalRle { palette_id: 0 };
     }
     let palette_set = vec![
         crate::capture::gpu_pipeline::FramePaletteEntryRaw {
@@ -6385,11 +6408,12 @@ async fn phase_a_skips_compact_list_entries_it_cannot_resolve() {
         .is_empty());
     // Nothing was acquired by any of the skipped entries.
     assert!(bridge
+        .tile
         .palette_table
         .in_flight_carrying
         .iter()
         .all(|&c| c == 0));
-    assert!(bridge.palette_table.ref_count.iter().all(|&c| c == 0));
+    assert!(bridge.tile.palette_table.ref_count.iter().all(|&c| c == 0));
     // A palette-id slice shorter than the list: the second entry is skipped, the first still works.
     let preps =
         bridge.phase_a_palette_allocation(2, &[0, 1], &ids, &folded, &palette_set, &indices);
@@ -6411,9 +6435,9 @@ async fn acking_a_superseded_bundled_emission_does_not_release_its_palette_twice
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
-    bridge.palette_table.ref_count[9] = 2;
-    bridge.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
-    bridge.palette_table.in_flight_carrying[9] = 2;
+    bridge.tile.palette_table.ref_count[9] = 2;
+    bridge.tile.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
+    bridge.tile.palette_table.in_flight_carrying[9] = 2;
     let cov: crate::transport::fragment_coverage::CoverageList =
         smallvec::smallvec![crate::transport::fragment_coverage::FragmentCoverage {
             tile_x: 2,
@@ -6425,7 +6449,7 @@ async fn acking_a_superseded_bundled_emission_does_not_release_its_palette_twice
             palette_bundled: true,
             palette_held: true,
         }];
-    bridge.fragment_coverage.record((301, 2, 3, 0), cov);
+    bridge.tile.fragment_coverage.record((301, 2, 3, 0), cov);
     bridge.seed_transmission_for_test(
         2001,
         crate::transport::reliable_emitter::EmitKey::new(301, 2, 3, 0),
@@ -6443,8 +6467,8 @@ async fn acking_a_superseded_bundled_emission_does_not_release_its_palette_twice
         via_ack: false,
     }];
     bridge.settle_superseded_palettes(2, 3, &superseded);
-    assert_eq!(bridge.palette_table.in_flight_carrying[9], 1);
-    assert_eq!(bridge.palette_table.ref_count[9], 1);
+    assert_eq!(bridge.tile.palette_table.in_flight_carrying[9], 1);
+    assert_eq!(bridge.tile.palette_table.ref_count[9], 1);
 
     // The superseded datagram turns out to have arrived.
     let batch = test_ack::AckBatch {
@@ -6456,15 +6480,15 @@ async fn acking_a_superseded_bundled_emission_does_not_release_its_palette_twice
     bridge.dispatch_ack_v4_datagram(&batch.encode());
 
     assert_eq!(
-        bridge.palette_table.in_flight_carrying[9], 1,
+        bridge.tile.palette_table.in_flight_carrying[9], 1,
         "B is still carrying the palette"
     );
     assert_eq!(
-        bridge.palette_table.ref_count[9], 1,
+        bridge.tile.palette_table.ref_count[9], 1,
         "B still holds its reference"
     );
     assert!(
-        bridge.palette_table.delivered.contains(9),
+        bridge.tile.palette_table.delivered.contains(9),
         "the ack still proves the receiver has the palette"
     );
 }
@@ -6479,9 +6503,9 @@ async fn superseding_a_thin_emission_leaves_the_carry_count_alone() {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    bridge.palette_table.ref_count[9] = 2;
-    bridge.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
-    bridge.palette_table.in_flight_carrying[9] = 1; // one bundled emission elsewhere
+    bridge.tile.palette_table.ref_count[9] = 2;
+    bridge.tile.palette_table.slot_state[9] = crate::encoder::pal_rle::SlotState::Held;
+    bridge.tile.palette_table.in_flight_carrying[9] = 1; // one bundled emission elsewhere
     let thin = [ResolvedTileWork {
         tile_x: 2,
         tile_y: 3,
@@ -6493,7 +6517,7 @@ async fn superseding_a_thin_emission_leaves_the_carry_count_alone() {
         via_ack: false,
     }];
     bridge.settle_superseded_palettes(2, 3, &thin);
-    assert_eq!(bridge.palette_table.in_flight_carrying[9], 1);
+    assert_eq!(bridge.tile.palette_table.in_flight_carrying[9], 1);
 }
 
 /// The tile arm's commit step: the backend's dirty CDF 5/3 tiles are enqueued
@@ -6503,8 +6527,8 @@ async fn superseding_a_thin_emission_leaves_the_carry_count_alone() {
 async fn the_tile_arm_commits_the_backends_cdf53_results_and_skips_what_it_skipped() {
     const W: u32 = 128;
     let (mut bridge, _peer, _log) = recording_bridge();
-    bridge.scheduler.resize(4, 4);
-    bridge.metrics_tracker.resize(4, 4);
+    bridge.tile.scheduler.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
     let frame = FrameSubmission {
         width: W,
         height: W,
@@ -6545,16 +6569,16 @@ async fn the_tile_arm_commits_the_backends_cdf53_results_and_skips_what_it_skipp
         1000,
     );
     assert!(
-        bridge.scheduler.refinement_queue_holds_tile(1, 1)
-            || bridge.scheduler.generation_for(1, 1) > 0,
+        bridge.tile.scheduler.refinement_queue_holds_tile(1, 1)
+            || bridge.tile.scheduler.generation_for(1, 1) > 0,
         "the dirty CDF 5/3 tile was committed"
     );
     assert!(
-        bridge.scheduler.generation_for(2, 2) > 0,
+        bridge.tile.scheduler.generation_for(2, 2) > 0,
         "the encoded escalation slot started a new generation"
     );
     assert_eq!(
-        bridge.scheduler.generation_for(3, 3),
+        bridge.tile.scheduler.generation_for(3, 3),
         0,
         "the slot the backend skipped was not committed"
     );
@@ -6565,8 +6589,8 @@ async fn the_tile_arm_commits_the_backends_cdf53_results_and_skips_what_it_skipp
 async fn the_worker_pre_encodes_exactly_the_tiles_no_tile_encoder_carries() {
     use crate::tile::CodecState;
     let (mut bridge, _peer, _log) = recording_bridge();
-    bridge.metrics_tracker.resize(3, 2);
-    let set = |b: &mut IoBridge, x, y, s| b.metrics_tracker.get_mut(x, y).codec_state = s;
+    bridge.tile.metrics_tracker.resize(3, 2);
+    let set = |b: &mut IoBridge, x, y, s| b.tile.metrics_tracker.get_mut(x, y).codec_state = s;
     set(&mut bridge, 0, 0, CodecState::Skip);
     set(&mut bridge, 1, 0, CodecState::H264 { frames_in_h264: 3 });
     set(&mut bridge, 2, 0, CodecState::PixelPerfect);
@@ -6599,11 +6623,12 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
     const W: u32 = 128;
     let (mut bridge, _peer, log) = recording_bridge();
     bridge.test_commit_dg_size = Some(1200);
-    bridge.scheduler.resize(4, 4);
-    bridge.metrics_tracker.resize(4, 4);
+    bridge.tile.scheduler.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
     let all: Vec<(u32, u32)> = (0..4).flat_map(|y| (0..4).map(move |x| (x, y))).collect();
     for &(x, y) in &all {
-        bridge.metrics_tracker.get_mut(x, y).codec_state = CodecState::H264 { frames_in_h264: 9 };
+        bridge.tile.metrics_tracker.get_mut(x, y).codec_state =
+            CodecState::H264 { frames_in_h264: 9 };
     }
     // What the worker returns for them: every tile, already encoded.
     let enc = |v: u8| Cdf53Encoded {
@@ -6640,7 +6665,12 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
     bridge.on_tile_done(inflight, out, vec![0x40; (W * W * 4) as usize].into(), 0);
 
     assert_eq!(
-        bridge.frame_pipeline.as_ref().unwrap().forward_requests(),
+        bridge
+            .frame_path
+            .frame_pipeline
+            .as_ref()
+            .unwrap()
+            .forward_requests(),
         0,
         "no blocking Forward request"
     );
@@ -6653,7 +6683,7 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
     );
     for &(x, y) in &all {
         assert!(
-            bridge.scheduler.generation_for(x as u8, y as u8) > 0,
+            bridge.tile.scheduler.generation_for(x as u8, y as u8) > 0,
             "tile ({x},{y}) was committed as CDF 5/3"
         );
     }
@@ -6678,8 +6708,8 @@ async fn the_finish_request_lists_the_tiles_the_loop_classified_as_fallback() {
     let backend = RecordingBackend::default();
     let log = backend.log.clone();
     let (mut bridge, _peer) = bridge_with_backend(backend);
-    bridge.metrics_tracker.resize(4, 4);
-    let set = |b: &mut IoBridge, x, y, s| b.metrics_tracker.get_mut(x, y).codec_state = s;
+    bridge.tile.metrics_tracker.resize(4, 4);
+    let set = |b: &mut IoBridge, x, y, s| b.tile.metrics_tracker.get_mut(x, y).codec_state = s;
     set(&mut bridge, 0, 0, CodecState::Skip);
     set(&mut bridge, 1, 0, CodecState::H264 { frames_in_h264: 2 });
     set(&mut bridge, 2, 0, CodecState::Solid);
@@ -6694,7 +6724,7 @@ async fn the_finish_request_lists_the_tiles_the_loop_classified_as_fallback() {
     // And the worker hands it to the backend as the request's fallback list.
     bridge.start_analysis(tiny_frame(), 1, 1200, Vec::new(), 0);
     let analysed = next_worker_message(&mut bridge).await.unwrap();
-    let inflight = bridge.in_flight.take().unwrap();
+    let inflight = bridge.frame_path.in_flight.take().unwrap();
     drop(analysed);
     bridge.send_finish(inflight, action, frame::InFlightStage::FinishingDiscard);
     let _done = next_worker_message(&mut bridge).await.unwrap();
@@ -6714,12 +6744,17 @@ async fn the_finish_request_lists_the_tiles_the_loop_classified_as_fallback() {
 async fn a_fallback_tile_the_worker_did_not_encode_still_asks_for_it() {
     use crate::tile::CodecState;
     let (mut bridge, _peer, log) = recording_bridge();
-    bridge.scheduler.resize(4, 4);
-    bridge.metrics_tracker.resize(4, 4);
-    bridge.metrics_tracker.get_mut(1, 1).codec_state = CodecState::Skip;
+    bridge.tile.scheduler.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
+    bridge.tile.metrics_tracker.get_mut(1, 1).codec_state = CodecState::Skip;
     fallback_dispatch(&mut bridge, &[(1, 1)]);
     assert_eq!(
-        bridge.frame_pipeline.as_ref().unwrap().forward_requests(),
+        bridge
+            .frame_path
+            .frame_pipeline
+            .as_ref()
+            .unwrap()
+            .forward_requests(),
         1
     );
     assert!(log
@@ -7476,7 +7511,7 @@ async fn a_refused_unchanged_tick_is_dropped_without_counting_a_gpu_failure() {
         bridge.start_analysis(tiny_frame(), 1, 1200, Vec::new(), 0);
         let msg = next_worker_message(&mut bridge).await.expect("failed");
         bridge.on_frame_worker_message(msg);
-        assert_eq!(bridge.gpu_analyse_failures, counted);
+        assert_eq!(bridge.frame_path.gpu_analyse_failures, counted);
         let mut got = Vec::new();
         sink.drain_into(&mut got);
         assert_eq!(got.len(), 1);
@@ -7556,8 +7591,8 @@ async fn an_h264_frame_drives_the_periodic_transport_logs() {
 #[tokio::test]
 async fn a_tile_frame_drives_the_periodic_transport_logs() {
     let (mut bridge, _peer, _log) = recording_bridge();
-    bridge.scheduler.resize(4, 4);
-    bridge.metrics_tracker.resize(4, 4);
+    bridge.tile.scheduler.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
     let frame = FrameSubmission {
         width: 128,
         height: 128,
@@ -7661,7 +7696,7 @@ async fn reset_requests_with_no_acked_reference_session_are_counted_and_ignored(
     use ghostframe_protocol::feedback_stream::ResetReason;
     let (mut bridge, _peer) = bridge_with_backend(RecordingBackend::default());
     make_live(&mut bridge, ConnectionHandle(0));
-    bridge.pending_controls.clear();
+    bridge.frame_path.pending_controls.clear();
     for reason in [
         ResetReason::Resolution,
         ResetReason::DecoderFailure,
@@ -7671,7 +7706,7 @@ async fn reset_requests_with_no_acked_reference_session_are_counted_and_ignored(
     }
     assert_eq!(bridge.reset_requests_received, 3);
     assert_eq!(bridge.reset_requests_honoured, 0, "no manager to restart");
-    assert!(bridge.pending_controls.is_empty());
+    assert!(bridge.frame_path.pending_controls.is_empty());
 }
 
 /// "No decoder" is the one reason an IDR cannot help: H.264 is off for the
@@ -7680,12 +7715,14 @@ async fn reset_requests_with_no_acked_reference_session_are_counted_and_ignored(
 async fn a_no_decoder_reset_request_turns_h264_off_for_the_session() {
     use ghostframe_protocol::feedback_stream::ResetReason;
     let mut bridge = live_refs_bridge().await;
-    assert!(bridge.adaptation_context.supports_h264 || bridge.sessions.client_caps.supports_h264);
+    assert!(
+        bridge.mode.adaptation_context.supports_h264 || bridge.sessions.client_caps.supports_h264
+    );
     bridge.dispatch_feedback_bytes(
         ConnectionHandle(0),
         &reset_request_bytes(ResetReason::NoDecoder, 1),
     );
-    assert!(!bridge.adaptation_context.supports_h264);
+    assert!(!bridge.mode.adaptation_context.supports_h264);
     assert!(!bridge.sessions.client_caps.supports_h264);
     assert_eq!(bridge.reset_requests_honoured, 0, "no IDR for it");
 }
@@ -7720,7 +7757,7 @@ async fn reset_requests_survive_stream_splits_and_neighbours() {
 async fn a_reset_request_from_a_session_that_never_said_hello_does_nothing() {
     use ghostframe_protocol::feedback_stream::ResetReason;
     let (mut bridge, _peer) = bridge_with_backend(RecordingBackend::default());
-    bridge.pending_controls.clear();
+    bridge.frame_path.pending_controls.clear();
     bridge.dispatch_feedback_bytes(
         ConnectionHandle(9),
         &reset_request_bytes(ResetReason::DecoderFailure, 1),
@@ -7811,7 +7848,11 @@ async fn refs_frame(bridge: &mut IoBridge, seq: u32) {
     bridge.start_analysis(tiny_frame(), seq, 1_200, Vec::new(), 0);
     let msg = next_worker_message(bridge).await.expect("analysed");
     assert!(matches!(msg, FromWorker::Analysed { .. }), "premise");
-    let inflight = bridge.in_flight.take().expect("a frame in flight");
+    let inflight = bridge
+        .frame_path
+        .in_flight
+        .take()
+        .expect("a frame in flight");
     bridge.finish_h264_arm(inflight, false, Default::default());
     let msg = next_worker_message(bridge).await.expect("finished");
     bridge.on_frame_worker_message(msg);
@@ -7910,7 +7951,11 @@ async fn an_empty_h264_frame_is_discarded_without_a_plan_and_not_counted_as_skip
     let (mut bridge, log, _peer) = refs_bridge(PlannedMode::Coded).await;
     bridge.start_analysis(tiny_frame(), 1, 1_200, Vec::new(), 0);
     let _ = next_worker_message(&mut bridge).await.expect("analysed");
-    let inflight = bridge.in_flight.take().expect("a frame in flight");
+    let inflight = bridge
+        .frame_path
+        .in_flight
+        .take()
+        .expect("a frame in flight");
     log.lock().unwrap().clear();
     bridge.finish_h264_arm(inflight, true, Default::default());
     let msg = next_worker_message(&mut bridge).await.expect("finished");
@@ -7970,18 +8015,19 @@ async fn a_verdict_on_a_p_fragment_is_recovered_from_the_anchor_not_an_idr() {
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(1, 1, 0));
     refs_frame(&mut bridge, 2).await;
     assert!(log_has(&log, "finish_h264_planned seq=2 idr=false"));
-    bridge.pending_controls.clear();
+    bridge.frame_path.pending_controls.clear();
     bridge.note_h264_verdict(2, 0, now_std());
     assert_eq!(bridge.h264.stats.frames_suspect, 1);
     // A screen that stops changing now makes no capture with dirty tiles: the
     // next capture is made whole so the recovery frame has something to carry.
     assert!(
         bridge
+            .frame_path
             .pending_controls
             .iter()
             .any(|c| matches!(c, Control::InvalidateBaseline(_))),
         "{:?}",
-        bridge.pending_controls
+        bridge.frame_path.pending_controls
     );
     refs_frame(&mut bridge, 3).await;
     assert!(log_has(&log, "finish_h264_planned seq=3 idr=false"));
@@ -8065,7 +8111,11 @@ async fn a_result_of_an_older_plan_epoch_is_dropped() {
     let (mut bridge, _log, _peer) = refs_bridge(PlannedMode::Coded).await;
     bridge.start_analysis(tiny_frame(), 1, 1_200, Vec::new(), 0);
     let _ = next_worker_message(&mut bridge).await.expect("analysed");
-    let inflight = bridge.in_flight.take().expect("a frame in flight");
+    let inflight = bridge
+        .frame_path
+        .in_flight
+        .take()
+        .expect("a frame in flight");
     bridge.finish_h264_arm(inflight, false, Default::default());
     // The client resets while the worker encodes.
     bridge.h264_refs_client_reset(ghostframe_protocol::feedback_stream::ResetReason::GateReset);
@@ -8090,7 +8140,7 @@ async fn a_machine_with_no_h264_encoder_latches_h264_off_for_the_process() {
         bridge.h264.availability,
         h264_refs::H264Availability::Process
     );
-    assert!(bridge.adaptation_context.h264_encoder_unavailable);
+    assert!(bridge.mode.adaptation_context.h264_encoder_unavailable);
     assert!(
         !log_has(&log, "finish_h264 "),
         "there is no other H.264 path to fall back to"
@@ -8104,7 +8154,7 @@ async fn a_machine_with_no_h264_encoder_latches_h264_off_for_the_process() {
         bridge.h264.availability,
         h264_refs::H264Availability::Process
     );
-    assert!(bridge.adaptation_context.h264_encoder_unavailable);
+    assert!(bridge.mode.adaptation_context.h264_encoder_unavailable);
     assert!(!bridge.h264_refs_active());
 }
 
@@ -8120,7 +8170,7 @@ async fn a_picture_size_no_encoder_codes_is_unavailable_for_that_size_only() {
         bridge.h264.availability,
         h264_refs::H264Availability::Config { dims: (64, 64) }
     );
-    assert!(bridge.adaptation_context.h264_encoder_unavailable);
+    assert!(bridge.mode.adaptation_context.h264_encoder_unavailable);
     assert!(!bridge.h264_refs_active());
     assert_eq!(bridge.h264_refs_report().unavailable_events, 1);
     // Pipelined frames that were classified H.264 before the flag got the
@@ -8139,7 +8189,7 @@ async fn a_picture_size_no_encoder_codes_is_unavailable_for_that_size_only() {
     // The same size stays off (and a new session does not change that).
     bridge.reset_h264_session();
     bridge.classify_dirty_tiles(&analysed, &meta_of(64, 64), 1, 1, 2);
-    assert!(bridge.adaptation_context.h264_encoder_unavailable);
+    assert!(bridge.mode.adaptation_context.h264_encoder_unavailable);
     assert!(!bridge.h264_refs_active());
     // A frame of a different size clears it, through the real decision.
     bridge.classify_dirty_tiles(&analysed, &meta_of(32, 32), 1, 1, 3);
@@ -8147,7 +8197,7 @@ async fn a_picture_size_no_encoder_codes_is_unavailable_for_that_size_only() {
         bridge.h264.availability,
         h264_refs::H264Availability::Available
     );
-    assert!(!bridge.adaptation_context.h264_encoder_unavailable);
+    assert!(!bridge.mode.adaptation_context.h264_encoder_unavailable);
     assert!(bridge.h264_refs_active());
 }
 
@@ -8681,7 +8731,7 @@ async fn repeated_encoder_faults_without_a_p_anchor_make_h264_unavailable() {
     );
     bridge.h264_refs_encoder_failed();
     assert!(bridge.h264_refs_active());
-    bridge.pending_controls.clear();
+    bridge.frame_path.pending_controls.clear();
     bridge.h264_refs_encoder_failed();
     assert!(!bridge.h264_refs_active());
     assert!(bridge.h264.refs.is_none());
@@ -8689,7 +8739,7 @@ async fn repeated_encoder_faults_without_a_p_anchor_make_h264_unavailable() {
         bridge.h264.availability,
         h264_refs::H264Availability::Process
     );
-    assert!(bridge.adaptation_context.h264_encoder_unavailable);
+    assert!(bridge.mode.adaptation_context.h264_encoder_unavailable);
 }
 
 /// Further verdicts on a frame already suspect do nothing more.
@@ -8702,12 +8752,15 @@ async fn a_second_verdict_on_a_suspect_frame_changes_nothing() {
     plan_commit(&mut bridge, 1).expect("a P");
     bridge.note_h264_verdict(1, 0, now_std());
     let (r, s) = (bridge.h264_refs_report(), bridge.h264.stats);
-    bridge.pending_controls.clear();
+    bridge.frame_path.pending_controls.clear();
     bridge.note_h264_verdict(1, 1, now_std());
     assert_eq!(bridge.h264_refs_report().verdicts, r.verdicts);
     assert_eq!(bridge.h264.stats.frames_suspect, s.frames_suspect);
     assert_eq!(bridge.h264.stats.queue_purged, s.queue_purged);
-    assert!(bridge.pending_controls.is_empty(), "no new invalidate");
+    assert!(
+        bridge.frame_path.pending_controls.is_empty(),
+        "no new invalidate"
+    );
 }
 
 /// No decoder: an IDR cannot help. H.264 is off for the session, nothing is
@@ -8717,7 +8770,7 @@ async fn a_client_with_no_decoder_turns_h264_off_without_an_idr() {
     use ghostframe_protocol::feedback_stream::{ResetReason, ResetRequest};
     let mut bridge = acked_refs_bridge();
     plan_commit(&mut bridge, 0).expect("the IDR");
-    bridge.pending_controls.clear();
+    bridge.frame_path.pending_controls.clear();
     let epoch = bridge.h264.refs.as_ref().unwrap().mgr.epoch();
     bridge.handle_reset_request(
         ResetRequest {
@@ -8727,7 +8780,7 @@ async fn a_client_with_no_decoder_turns_h264_off_without_an_idr() {
         now_std(),
     );
     assert!(!bridge.sessions.client_caps.supports_h264);
-    assert!(!bridge.adaptation_context.supports_h264);
+    assert!(!bridge.mode.adaptation_context.supports_h264);
     assert_eq!(bridge.h264.refs.as_ref().unwrap().mgr.epoch(), epoch);
     assert_eq!(bridge.h264_refs_report().client_resets, 0);
 }
@@ -8757,7 +8810,11 @@ async fn a_result_for_a_changed_session_is_lost_and_restarts_the_stream() {
     let (mut bridge, _log, _peer) = refs_bridge(PlannedMode::Coded).await;
     bridge.start_analysis(tiny_frame(), 1, 1_200, Vec::new(), 0);
     let _ = next_worker_message(&mut bridge).await.expect("analysed");
-    let inflight = bridge.in_flight.take().expect("a frame in flight");
+    let inflight = bridge
+        .frame_path
+        .in_flight
+        .take()
+        .expect("a frame in flight");
     bridge.finish_h264_arm(inflight, false, Default::default());
     let epoch = bridge.h264.refs.as_ref().unwrap().mgr.epoch();
     // The session changes while the worker is encoding (the manager keeps its
@@ -8814,13 +8871,13 @@ async fn refuse_until_stalled(bridge: &mut IoBridge) -> u32 {
 async fn leaving_h264_clears_the_refs_stall_and_the_return_recovers() {
     let mut bridge = acked_refs_bridge();
     let last = refuse_until_stalled(&mut bridge).await;
-    assert!(bridge.adaptation_context.h264_stalled);
+    assert!(bridge.mode.adaptation_context.h264_stalled);
     bridge.abandon_h264_inflight(last + 1, now_std());
     assert!(
         !bridge.update_h264_stall(now_std()),
         "only later frames count"
     );
-    assert!(!bridge.adaptation_context.h264_stalled);
+    assert!(!bridge.mode.adaptation_context.h264_stalled);
     // A tile stretch of two seconds, then the return: a recovery P from the
     // anchor, which the (now cooperative) client decodes.
     tokio::time::advance(std::time::Duration::from_secs(2)).await;
@@ -8883,7 +8940,7 @@ async fn a_frame_ack_blackout_with_the_transport_acks_flowing_is_not_a_stall() {
             !bridge.update_h264_stall(now_std()),
             "stalled at frame {seq} with only the frame feedback missing"
         );
-        assert!(!bridge.adaptation_context.h264_stalled);
+        assert!(!bridge.mode.adaptation_context.h264_stalled);
     }
     // Now the client says it refused: no progress, and the flag follows.
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(seq - 1, 1u64 << (seq - 1), 1));
@@ -8897,7 +8954,7 @@ async fn a_frame_ack_blackout_with_the_transport_acks_flowing_is_not_a_stall() {
         stalled |= bridge.update_h264_stall(now_std());
     }
     assert!(stalled, "refusals with no decode must stall");
-    assert!(bridge.adaptation_context.h264_stalled);
+    assert!(bridge.mode.adaptation_context.h264_stalled);
 }
 
 /// A backend whose IDRs work and whose P frames all fail: each IDR is decoded
@@ -9195,12 +9252,12 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
             palette_bundled: false,
             palette_held: false,
         }];
-    bridge.fragment_coverage.record((5, 3, 4, 0), cov);
-    bridge.pending_controls.clear();
+    bridge.tile.fragment_coverage.record((5, 3, 4, 0), cov);
+    bridge.frame_path.pending_controls.clear();
     // Premises: the pass is stored, covered, and a drain would offer it.
     assert!(bridge.reliable_emitter.has_cache_entries_for_tile(3, 4));
-    assert_eq!(bridge.fragment_coverage.len(), 1);
-    assert!(bridge.frame_pipeline.is_some());
+    assert_eq!(bridge.tile.fragment_coverage.len(), 1);
+    assert!(bridge.frame_path.frame_pipeline.is_some());
     let offered = bridge.sent_log_for_test.len();
 
     bridge.forced_datagram_limit_for_test = Some(10);
@@ -9212,9 +9269,10 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
     assert_eq!(bridge.h264.stats.oversize_untracked, 0);
     assert_eq!(bridge.h264.stats.tx_forgotten, 0, "not an H.264 fragment");
     assert!(!bridge.reliable_emitter.has_cache_entries_for_tile(3, 4));
-    assert_eq!(bridge.fragment_coverage.len(), 0, "coverage dropped");
+    assert_eq!(bridge.tile.fragment_coverage.len(), 0, "coverage dropped");
     assert!(bridge.transmission_ledger.is_empty(), "forgotten");
     assert!(bridge
+        .frame_path
         .pending_controls
         .contains(&Control::InvalidateBaseline(1)));
 }
@@ -9845,7 +9903,7 @@ async fn libva_direct_at_its_fault_limit_demotes_to_openh264() {
         h264_refs::H264Availability::Available,
         "the latch is not set"
     );
-    assert!(!bridge.adaptation_context.h264_encoder_unavailable);
+    assert!(!bridge.mode.adaptation_context.h264_encoder_unavailable);
     // The next frame is the demotion's IDR, from openh264, asked for openh264.
     refs_frame(&mut bridge, 5).await;
     let r = bridge.h264_refs_report();
@@ -9889,7 +9947,7 @@ async fn openh264_at_its_fault_limit_latches_h264_off() {
         bridge.h264.availability,
         h264_refs::H264Availability::Process
     );
-    assert!(bridge.adaptation_context.h264_encoder_unavailable);
+    assert!(bridge.mode.adaptation_context.h264_encoder_unavailable);
     assert_eq!(r.unavailable_events, 1, "{r:?}");
 }
 
@@ -9907,7 +9965,11 @@ async fn an_encoded_frame_that_cannot_be_sent_is_recovered_in_observed_mode() {
     bridge.start_analysis(tiny_frame(), 3, 1_200, Vec::new(), 0);
     let msg = next_worker_message(&mut bridge).await.expect("analysed");
     assert!(matches!(msg, FromWorker::Analysed { .. }), "premise");
-    let inflight = bridge.in_flight.take().expect("a frame in flight");
+    let inflight = bridge
+        .frame_path
+        .in_flight
+        .take()
+        .expect("a frame in flight");
     bridge.finish_h264_arm(inflight, false, Default::default());
     bridge.sessions.session_epoch += 1;
     let msg = next_worker_message(&mut bridge).await.expect("finished");
@@ -10006,14 +10068,14 @@ async fn the_estimate_is_unknown_until_a_sample_follows_the_session_reset() {
     // The real session reset takes its baseline from the samples so far.
     bridge.fire_session_reset(ConnectionHandle(0));
     bridge.apply_path_stats_snapshot(1_000.0);
-    assert!(!bridge.adaptation_context.estimate_known);
+    assert!(!bridge.mode.adaptation_context.estimate_known);
 
     // One more sample after the reset.
     let t1 = t0 + std::time::Duration::from_millis(40);
     bridge.bwe.update(&records, &[], t1, 14_400);
     assert!(bridge.bwe.snapshot().samples_seen > snap.samples_seen);
     bridge.apply_path_stats_snapshot(1_000.0);
-    assert!(bridge.adaptation_context.estimate_known);
+    assert!(bridge.mode.adaptation_context.estimate_known);
 }
 
 /// A routine `InvalidateBaseline(1)` (a held frame, a loss verdict) in H.264
@@ -10026,7 +10088,7 @@ async fn a_routine_baseline_invalidation_marks_one_frame_not_a_grace() {
     bridge.backend_apply(Control::InvalidateBaseline(1));
     bridge.note_gpu_cushion_frame();
     assert_eq!(
-        bridge.classifier.repaint_grace_until_us(),
+        bridge.mode.classifier.repaint_grace_until_us(),
         None,
         "a cushion frame must not open the 1 s grace"
     );
@@ -10037,14 +10099,22 @@ async fn a_routine_baseline_invalidation_marks_one_frame_not_a_grace() {
         };
         2040
     ];
-    bridge.classifier.set_screen(2040, 0);
-    bridge.classifier.decide_inner(0, &full, FrameMode::H264);
-    assert_eq!(bridge.classifier.last_demand_bps(), 0, "the marked frame");
+    bridge.mode.classifier.set_screen(2040, 0);
     bridge
+        .mode
+        .classifier
+        .decide_inner(0, &full, FrameMode::H264);
+    assert_eq!(
+        bridge.mode.classifier.last_demand_bps(),
+        0,
+        "the marked frame"
+    );
+    bridge
+        .mode
         .classifier
         .decide_inner(33_333, &full, FrameMode::H264);
     assert!(
-        bridge.classifier.last_demand_bps() > 0,
+        bridge.mode.classifier.last_demand_bps() > 0,
         "the frames after it are demand"
     );
 }
@@ -10101,16 +10171,17 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
         bridge.transmission_ledger.peek(e.wire_seq).is_none(),
         "premise: acked"
     );
-    bridge.pending_controls.clear();
+    bridge.frame_path.pending_controls.clear();
 
     bridge.handle_status_record(StatusRecord::ContentRejected(vec![(e.wire_seq, 0)]));
 
     assert!(
         bridge
+            .frame_path
             .pending_controls
             .contains(&Control::InvalidateBaseline(1)),
         "the tile is re-encoded fresh: {:?}",
-        bridge.pending_controls
+        bridge.frame_path.pending_controls
     );
     assert_eq!(bridge.fec_in.content_rejected_tile, 1);
     assert_eq!(bridge.fec_in.content_rejected_unknown, 0);

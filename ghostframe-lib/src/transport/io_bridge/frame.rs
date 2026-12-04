@@ -21,6 +21,83 @@
 
 use super::*;
 
+/// The frame in flight and the frame worker: sequence numbers, dirty tracking, the pipeline and its cushions.
+pub(super) struct FramePath {
+    /// Monotonically increasing frame sequence number (wrapping).
+    pub(super) frame_seq: u32,
+    /// Per-tile dirty detection.
+    pub(super) dirty_tracker: DirtyTracker,
+    /// Remaining frames to force all-dirty after a new session connects.
+    /// QUIC slow-start can only deliver a fraction of tiles in the first burst;
+    /// forcing dirty for several frames lets the congestion window open.
+    pub(super) force_dirty_frames: u32,
+    /// The GPU path's copy of the baseline cushion that lives on the frame
+    /// worker (`GpuFrameProcessor::force_all_dirty_remaining`): set to the
+    /// longest `InvalidateBaseline` queued, counted down once per classified
+    /// frame, so each cushion frame can be marked a repaint.
+    pub(super) gpu_cushion_left: u32,
+    /// Consecutive frames the GPU backend failed to analyse; reset on success.
+    /// Only used to keep the warning from flooding the journal.
+    pub(super) gpu_analyse_failures: u32,
+    /// Frames dropped because the picture needs more tiles on an axis than the
+    /// wire's one-byte coordinates can name (lifetime count; rate-limited warn).
+    pub(super) frames_refused_grid: u64,
+    /// The size of the last refused frame, so a new size always warns, and
+    /// when the warn last fired.
+    pub(super) last_refused_grid: Option<(u32, u32)>,
+    pub(super) grid_refusal_warned_at: Option<std::time::Instant>,
+    /// M3.3c idle-escalation: flat tile indices from the most recent per-frame
+    /// sweep. Stashed here so Task 10's post-fence Phase B can read the list
+    /// and update `already_escalated_this_gen` after the GPU work returns.
+    pub(super) cdf53_escalation_candidates_this_frame: Vec<u32>,
+    /// Phase 1.5-B stranded-CDF53 recovery: flat tile indices of tiles in
+    /// `CodecState::Cdf53` whose ACK bitmap (`Scheduler::cdf53_unacked_pass_mask`)
+    /// shows passes still unacked AND the retransmit cache holds no
+    /// entries for them (RTO has nothing to fire — cache must have been
+    /// drained by `cancel_for_tile` or `clear`, since with Phase 1.5-A v2
+    /// the client only ACKs successfully-prevalidated passes).
+    /// Detected per-frame just before `set_escalation_candidates`, fed
+    /// into the same GPU coefficient pipeline, and dispatched by Phase B
+    /// as the "stranded" branch (re-enqueue only the unacked passes at
+    /// the EXISTING generation — no `bump_generation`, no
+    /// `cancel_for_tile`).
+    pub(super) cdf53_stranded_candidates_this_frame: Vec<u32>,
+    /// The GPU and encoder work of a frame (Vulkan dirty detection and
+    /// analysis, VA-API H.264, CDF 5/3 pass encoding). `None` without a GPU,
+    /// in which case frames take the CPU path. See `frame_backend` and
+    /// `frame_worker`.
+    pub(super) frame_pipeline: Option<FramePipeline>,
+    /// The frame the worker holds, if any. At most one: the frame arm of
+    /// `run` is off until it has been committed.
+    pub(super) in_flight: Option<InFlight>,
+    /// Hardware controls (`invalidate_baseline`, `request_keyframe`) waiting
+    /// to ride along with the next message to the worker, in issue order.
+    pub(super) pending_controls: Vec<Control>,
+    /// CDF 5/3 fallback tiles the worker already encoded for the frame being
+    /// committed; consumed by `commit_cdf53_fallback`.
+    pub(super) precomputed_fallback: HashMap<(u32, u32), Cdf53Encoded>,
+    /// Tiles a client decode error named while their frame was being
+    /// committed; handled once it is. A set, so a flood of the same error is
+    /// one entry and the size is bounded by the grid. Cleared with the
+    /// session.
+    pub(super) deferred_decode_errors: std::collections::BTreeSet<(u8, u8)>,
+}
+
+/// The frame-mode decision: the classifier, the last mode, the adaptation context and the suspension flags.
+pub(super) struct Mode {
+    /// Cost-aware frame-mode + per-tile classifier.
+    pub(super) classifier: crate::tile::Classifier,
+    /// Last-emitted frame mode (carried across frames for hysteresis).
+    pub(super) frame_mode: crate::tile::FrameMode,
+    /// Live signal vector pushed to `classifier.set_adaptation_context()`
+    /// after every `dispatch_feedback_bytes` or `sample_quic_path_stats`.
+    /// M3.6a wires it; M3.6b's policy reads the non-bytes_per_us fields.
+    pub(super) adaptation_context: crate::tile::classifier::AdaptationContext,
+    /// Last two windows' `suspension_detected` flag, OR'd into
+    /// `adaptation_context.suspended` to debounce single-window flaps.
+    pub(super) recent_suspension_flags: [bool; 2],
+}
+
 /// Bytes every H.264 fragment is cut short of the datagram limit. It was the
 /// room for the XOR parity's group header; the parity is gone, but the number
 /// stays because the population gates in `browserless_h264` are knife-edge
@@ -275,7 +352,7 @@ impl IoBridge {
         let has_gpu_input = frame.dmabuf_fd.is_some()
             || !frame.pixels.is_empty()
             || frame.content == crate::frame_damage::Content::Unchanged;
-        let path = if has_gpu_input && self.frame_pipeline.is_some() {
+        let path = if has_gpu_input && self.frame_path.frame_pipeline.is_some() {
             "gpu"
         } else if cfg!(test) && frame.content == crate::frame_damage::Content::Unchanged {
             // The CPU test path compares pixels; an unchanged tick has none.
@@ -306,7 +383,7 @@ impl IoBridge {
             path,
             "[BRIDGE] process_frame ENTER"
         );
-        if has_gpu_input && self.frame_pipeline.is_some() {
+        if has_gpu_input && self.frame_path.frame_pipeline.is_some() {
             self.begin_gpu_frame(frame);
         } else {
             // No GPU backend: the server refuses to start without one, so this
@@ -339,11 +416,11 @@ impl IoBridge {
     /// (`frames_refused_grid` on `cumulative emit`), tell the feedback sink it
     /// was dropped, and warn when the size changes or `warn_due` says so.
     fn refuse_oversized_frame(&mut self, frame: &FrameSubmission, why: crate::tile::GridTooLarge) {
-        self.frames_refused_grid = self.frames_refused_grid.saturating_add(1);
-        let total = self.frames_refused_grid;
-        let new_size = self.last_refused_grid != Some((frame.width, frame.height));
-        self.last_refused_grid = Some((frame.width, frame.height));
-        let due = Self::warn_due(total, &mut self.grid_refusal_warned_at);
+        self.frame_path.frames_refused_grid = self.frame_path.frames_refused_grid.saturating_add(1);
+        let total = self.frame_path.frames_refused_grid;
+        let new_size = self.frame_path.last_refused_grid != Some((frame.width, frame.height));
+        self.frame_path.last_refused_grid = Some((frame.width, frame.height));
+        let due = Self::warn_due(total, &mut self.frame_path.grid_refusal_warned_at);
         if new_size || due {
             tracing::warn!(
                 target: LOG_TARGET,
@@ -380,8 +457,8 @@ impl IoBridge {
     /// runtime path: production has no software encoder.
     #[cfg(test)]
     fn process_frame_cpu(&mut self, frame: FrameSubmission) {
-        self.frame_seq = ghostframe_protocol::seq::next(self.frame_seq);
-        let seq = self.frame_seq;
+        self.frame_path.frame_seq = ghostframe_protocol::seq::next(self.frame_path.frame_seq);
+        let seq = self.frame_path.frame_seq;
         self.process_frame_cpu_at(frame, seq, true);
     }
 
@@ -444,13 +521,13 @@ impl IoBridge {
         // be silently dropped by congestion control. Use no-commit mode so
         // dropped tiles remain dirty on subsequent frames until the congestion
         // window opens up enough to deliver them all.
-        let no_commit = self.force_dirty_frames > 0;
+        let no_commit = self.frame_path.force_dirty_frames > 0;
         if no_commit {
-            self.force_dirty_frames -= 1;
+            self.frame_path.force_dirty_frames -= 1;
             // Every cushion frame is a repaint, however slowly frames come:
             // at 2 fps the 20 frames outlast the one-off 1 s grace. Marked
             // one at a time: a 1 s window would hide real motion.
-            self.classifier.note_repaint_frame();
+            self.mode.classifier.note_repaint_frame();
         }
 
         // Determine dirty tiles (only after confirming we have a connected session).
@@ -464,21 +541,29 @@ impl IoBridge {
         // static regions — leaving solid/text/gradient tiles committed as zeros and
         // never retransmitted. A full scan at the transition commits every tile.
         let dirty_tiles = if no_commit {
-            self.dirty_tracker.update_no_commit(
+            self.frame_path.dirty_tracker.update_no_commit(
                 &frame.pixels,
                 frame.stride,
                 frame.width,
                 frame.height,
             )
-        } else if !self.dirty_tracker.has_been_committed() {
+        } else if !self.frame_path.dirty_tracker.has_been_committed() {
             // First commit frame: full scan so every tile is flushed from baseline.
-            self.dirty_tracker
-                .update(&frame.pixels, frame.stride, frame.width, frame.height)
+            self.frame_path.dirty_tracker.update(
+                &frame.pixels,
+                frame.stride,
+                frame.width,
+                frame.height,
+            )
         } else {
             // The test path compares every tile whatever `frame.damage` says:
             // damage narrows the GPU path's upload and compare only.
-            self.dirty_tracker
-                .update(&frame.pixels, frame.stride, frame.width, frame.height)
+            self.frame_path.dirty_tracker.update(
+                &frame.pixels,
+                frame.stride,
+                frame.width,
+                frame.height,
+            )
         };
 
         if dirty_tiles.is_empty() {
@@ -486,8 +571,10 @@ impl IoBridge {
         }
 
         // Also sync metrics_tracker grid so it stays aligned with dirty_tracker.
-        if self.metrics_tracker.cols() != grid.cols || self.metrics_tracker.rows() != grid.rows {
-            self.metrics_tracker.resize(grid.cols, grid.rows);
+        if self.tile.metrics_tracker.cols() != grid.cols
+            || self.tile.metrics_tracker.rows() != grid.rows
+        {
+            self.tile.metrics_tracker.resize(grid.cols, grid.rows);
         }
 
         // Route through the shared scheduler-dispatch helper. CPU path sends
@@ -543,7 +630,10 @@ impl IoBridge {
         source: Cdf53Source,
     ) {
         self.enqueue_cdf53_generation(tile_x, tile_y, present_passes, passes, source);
-        let tm = self.metrics_tracker.get_mut(tile_x as u32, tile_y as u32);
+        let tm = self
+            .tile
+            .metrics_tracker
+            .get_mut(tile_x as u32, tile_y as u32);
         tm.codec_state = crate::tile::CodecState::Cdf53 {
             passes_sent: 0,
             present_passes,
@@ -573,7 +663,10 @@ impl IoBridge {
         // Collect what the bump supersedes so a PalRle emission still in
         // flight gives back its palette reference and carry count: with no
         // ACK coming they would otherwise stay held until session reset.
-        let (gen, superseded) = self.scheduler.bump_generation_collecting(tile_x, tile_y);
+        let (gen, superseded) = self
+            .tile
+            .scheduler
+            .bump_generation_collecting(tile_x, tile_y);
         self.settle_superseded_palettes(tile_x, tile_y, &superseded);
         let counter = match source {
             Cdf53Source::Dirty => &mut self.bump_count_accumulator.cdf53_dirty_path,
@@ -610,7 +703,7 @@ impl IoBridge {
             );
         }
         let payloads: Vec<Vec<u8>> = passes.into_iter().map(|(_, p)| p).collect();
-        self.scheduler.enqueue_refinement_subset_at(
+        self.tile.scheduler.enqueue_refinement_subset_at(
             tile_x,
             tile_y,
             gen,
@@ -655,17 +748,22 @@ impl IoBridge {
         if !matches!(codec_state, crate::tile::CodecState::Cdf53 { .. }) {
             return; // Should not happen — detection enforced.
         }
-        let gen = self.scheduler.generation_for(tile_x, tile_y);
-        let unacked = self
-            .scheduler
-            .cdf53_unacked_pass_mask(tile_x, tile_y, gen, present_passes);
+        let gen = self.tile.scheduler.generation_for(tile_x, tile_y);
+        let unacked =
+            self.tile
+                .scheduler
+                .cdf53_unacked_pass_mask(tile_x, tile_y, gen, present_passes);
         if unacked == 0 {
             return; // Race: client ACKed everything between detect and dispatch.
         }
         // Still queued means unsent, not stranded: re-enqueueing here
         // would emit the same pass twice. `refinement_queue_holds_tile`
         // was written for this check and was never called.
-        if self.scheduler.refinement_queue_holds_tile(tile_x, tile_y) {
+        if self
+            .tile
+            .scheduler
+            .refinement_queue_holds_tile(tile_x, tile_y)
+        {
             return;
         }
         let only_unacked: Vec<(u8, Vec<u8>)> = passes
@@ -700,7 +798,7 @@ impl IoBridge {
         let payloads: Vec<Vec<u8>> = only_unacked.into_iter().map(|(_, p)| p).collect();
         // Use the index-preserving variant so the scheduler enqueues the
         // correct pass_idx for each retained payload (not 0..N).
-        self.scheduler.enqueue_refinement_subset_at(
+        self.tile.scheduler.enqueue_refinement_subset_at(
             tile_x,
             tile_y,
             gen,
@@ -739,8 +837,8 @@ impl IoBridge {
     /// occupancy, both transport-layer state.
     pub(super) fn detect_stranded_cdf53_tiles(&self, limit: usize) -> Vec<u32> {
         let mut out = Vec::new();
-        let cols = self.metrics_tracker.cols();
-        for (idx, m) in self.metrics_tracker.metrics().iter().enumerate() {
+        let cols = self.tile.metrics_tracker.cols();
+        for (idx, m) in self.tile.metrics_tracker.metrics().iter().enumerate() {
             if out.len() >= limit {
                 break;
             }
@@ -781,12 +879,17 @@ impl IoBridge {
                 continue;
             }
             // Still queued → unsent, not stranded.
-            if self.scheduler.refinement_queue_holds_tile(tile_x, tile_y) {
+            if self
+                .tile
+                .scheduler
+                .refinement_queue_holds_tile(tile_x, tile_y)
+            {
                 continue;
             }
-            let gen = self.scheduler.generation_for(tile_x, tile_y);
+            let gen = self.tile.scheduler.generation_for(tile_x, tile_y);
             let unacked =
-                self.scheduler
+                self.tile
+                    .scheduler
                     .cdf53_unacked_pass_mask(tile_x, tile_y, gen, present_passes);
             if unacked == 0 {
                 continue;
@@ -813,10 +916,13 @@ impl IoBridge {
     /// Between the steps the loop serves the network, timers and everything
     /// else; the frame arm of `IoBridge::run` stays off until step 3 is done.
     fn begin_gpu_frame(&mut self, frame: FrameSubmission) {
-        debug_assert!(self.in_flight.is_none(), "one frame in flight at a time");
+        debug_assert!(
+            self.frame_path.in_flight.is_none(),
+            "one frame in flight at a time"
+        );
         let mut lap = Lap::new(stage_trace_enabled());
-        self.frame_seq = ghostframe_protocol::seq::next(self.frame_seq);
-        let seq = self.frame_seq;
+        self.frame_path.frame_seq = ghostframe_protocol::seq::next(self.frame_path.frame_seq);
+        let seq = self.frame_path.frame_seq;
 
         let max_dg_size = match self.compute_max_datagram_size() {
             Some(sz) => sz,
@@ -855,9 +961,9 @@ impl IoBridge {
         pre_us: u64,
     ) {
         let meta = FrameMeta::of(&frame);
-        let controls = std::mem::take(&mut self.pending_controls);
+        let controls = std::mem::take(&mut self.frame_path.pending_controls);
         let want_diag = self.diagnostics.diagnose_gpu_pipeline;
-        let sent = self.frame_pipeline.as_ref().is_some_and(|p| {
+        let sent = self.frame_path.frame_pipeline.as_ref().is_some_and(|p| {
             p.send(ToWorker::Analyse {
                 seq,
                 frame,
@@ -872,7 +978,7 @@ impl IoBridge {
             ));
             return;
         }
-        self.in_flight = Some(InFlight {
+        self.frame_path.in_flight = Some(InFlight {
             seq,
             epoch: self.sessions.session_epoch,
             meta,
@@ -895,20 +1001,20 @@ impl IoBridge {
     /// Queue a hardware control for the worker; it is applied, in order, before
     /// the next message runs. No-op without a frame worker.
     pub(super) fn backend_apply(&mut self, control: Control) {
-        if self.frame_pipeline.is_some() {
+        if self.frame_path.frame_pipeline.is_some() {
             if let Control::InvalidateBaseline(n) = control {
-                self.gpu_cushion_left = self.gpu_cushion_left.max(n);
+                self.frame_path.gpu_cushion_left = self.frame_path.gpu_cushion_left.max(n);
             }
-            self.pending_controls.push(control);
+            self.frame_path.pending_controls.push(control);
         }
     }
 
     /// One classified GPU-path frame: while the worker's baseline cushion
     /// runs, the frame is a repaint, not demand (see `gpu_cushion_left`).
     pub(super) fn note_gpu_cushion_frame(&mut self) {
-        if self.gpu_cushion_left > 0 {
-            self.gpu_cushion_left -= 1;
-            self.classifier.note_repaint_frame();
+        if self.frame_path.gpu_cushion_left > 0 {
+            self.frame_path.gpu_cushion_left -= 1;
+            self.mode.classifier.note_repaint_frame();
         }
     }
 
@@ -917,6 +1023,7 @@ impl IoBridge {
     /// (the processor keeps the last value it is given).
     pub(super) fn ensure_baseline_invalidated(&mut self) {
         if !self
+            .frame_path
             .pending_controls
             .iter()
             .any(|c| matches!(c, Control::InvalidateBaseline(_)))
@@ -931,8 +1038,8 @@ impl IoBridge {
         action: FinishAction,
         stage: InFlightStage,
     ) {
-        let controls = std::mem::take(&mut self.pending_controls);
-        let sent = self.frame_pipeline.as_ref().is_some_and(|p| {
+        let controls = std::mem::take(&mut self.frame_path.pending_controls);
+        let sent = self.frame_path.frame_pipeline.as_ref().is_some_and(|p| {
             p.send(ToWorker::Finish {
                 seq: inflight.seq,
                 action,
@@ -946,7 +1053,7 @@ impl IoBridge {
             return;
         }
         inflight.stage = stage;
-        self.in_flight = Some(inflight);
+        self.frame_path.in_flight = Some(inflight);
     }
 
     /// A message from the frame worker, for the frame in flight.
@@ -954,8 +1061,9 @@ impl IoBridge {
         self.handle_frame_worker_message(msg);
         // Decode errors that named a tile of the frame that was being committed
         // wait for the commit, so they see the tile's real codec state.
-        if self.in_flight.is_none() && !self.deferred_decode_errors.is_empty() {
-            for (x, y) in std::mem::take(&mut self.deferred_decode_errors) {
+        if self.frame_path.in_flight.is_none() && !self.frame_path.deferred_decode_errors.is_empty()
+        {
+            for (x, y) in std::mem::take(&mut self.frame_path.deferred_decode_errors) {
                 self.recover_from_decode_error(x, y);
             }
         }
@@ -965,14 +1073,14 @@ impl IoBridge {
     /// codec states are tentative until it is committed.
     pub(super) fn tile_is_in_flight(&self, x: u8, y: u8) -> bool {
         matches!(
-            self.in_flight.as_ref().map(|f| &f.stage),
+            self.frame_path.in_flight.as_ref().map(|f| &f.stage),
             Some(InFlightStage::FinishingTile { dirty_xy, .. })
                 if dirty_xy.contains(&(x as u32, y as u32))
         )
     }
 
     fn handle_frame_worker_message(&mut self, msg: FromWorker) {
-        let Some(inflight) = self.in_flight.take() else {
+        let Some(inflight) = self.frame_path.in_flight.take() else {
             self.fatal = Some(BridgeError::FrameWorker(
                 "the frame worker answered with no frame in flight".into(),
             ));
@@ -998,7 +1106,7 @@ impl IoBridge {
                 worker_us,
                 ..
             } => {
-                self.gpu_analyse_failures = 0;
+                self.frame_path.gpu_analyse_failures = 0;
                 self.on_analysed(inflight, *analysed, worker_us)
             }
             FromWorker::AnalyseFailed { error, .. } => {
@@ -1016,12 +1124,13 @@ impl IoBridge {
                 // No software path: a frame the GPU cannot analyse is dropped.
                 // The next frame re-reports its dirty tiles against the same
                 // baseline, so nothing is lost for good.
-                self.gpu_analyse_failures = self.gpu_analyse_failures.saturating_add(1);
-                if log_gpu_failure(self.gpu_analyse_failures) {
+                self.frame_path.gpu_analyse_failures =
+                    self.frame_path.gpu_analyse_failures.saturating_add(1);
+                if log_gpu_failure(self.frame_path.gpu_analyse_failures) {
                     tracing::warn!(
                         target: LOG_TARGET,
                         seq,
-                        consecutive = self.gpu_analyse_failures,
+                        consecutive = self.frame_path.gpu_analyse_failures,
                         "GPU process_frame failed, frame skipped: {error}"
                     );
                 }
@@ -1224,8 +1333,9 @@ impl IoBridge {
         dirty_xy: &[(u32, u32)],
     ) -> (FinishAction, Vec<u32>, usize) {
         let escalation_candidates =
-            std::mem::take(&mut self.cdf53_escalation_candidates_this_frame);
-        let stranded_count = std::mem::take(&mut self.cdf53_stranded_candidates_this_frame).len();
+            std::mem::take(&mut self.frame_path.cdf53_escalation_candidates_this_frame);
+        let stranded_count =
+            std::mem::take(&mut self.frame_path.cdf53_stranded_candidates_this_frame).len();
         let slots: Vec<EscalationSlot> = escalation_candidates
             .iter()
             .enumerate()
@@ -1233,7 +1343,8 @@ impl IoBridge {
                 tile_idx,
                 stranded: slot < stranded_count,
                 tile_is_cdf53: matches!(
-                    self.metrics_tracker
+                    self.tile
+                        .metrics_tracker
                         .get(tile_idx % cols, tile_idx / cols)
                         .codec_state,
                     crate::tile::CodecState::Cdf53 { .. }
@@ -1265,7 +1376,7 @@ impl IoBridge {
             .copied()
             .filter(|&(x, y)| {
                 matches!(
-                    self.metrics_tracker.get(x, y).codec_state,
+                    self.tile.metrics_tracker.get(x, y).codec_state,
                     crate::tile::CodecState::Skip
                         | crate::tile::CodecState::H264 { .. }
                         | crate::tile::CodecState::PixelPerfect
@@ -1387,8 +1498,8 @@ impl IoBridge {
         let mut lap = Lap::new(stage_trace_enabled());
         // Hand the worker's pre-encoded fallback tiles to the dispatch below,
         // which takes the ones it needs and asks the worker for the rest.
-        self.precomputed_fallback.clear();
-        self.precomputed_fallback.extend(cdf53_fallback);
+        self.frame_path.precomputed_fallback.clear();
+        self.frame_path.precomputed_fallback.extend(cdf53_fallback);
         self.emit_tile_codec_frame(
             &dirty_xy,
             &inflight.meta,
@@ -1405,7 +1516,7 @@ impl IoBridge {
             inflight.seq,
             max_frag,
         );
-        self.precomputed_fallback.clear();
+        self.frame_path.precomputed_fallback.clear();
         let emit_us = lap.lap();
         tracing::trace!(
             target: "ghostframe::io_bridge::diag",
@@ -1413,7 +1524,7 @@ impl IoBridge {
             pre_us = trace.pre_us, gpu_us = trace.gpu_us, classify_us = trace.classify_us,
             worker_finish_us = worker_us, emit_us,
             blocking_forwards_total = self
-                .frame_pipeline
+                .frame_path.frame_pipeline
                 .as_ref()
                 .map_or(0, |p| p.forward_requests()),
             "[BRIDGE] frame.stages"
@@ -1434,10 +1545,10 @@ impl IoBridge {
         // still H264 on the transition frame, so escalation fires on the
         // SECOND TileCodec frame. Acceptable — refinement queries run
         // every frame and there are plenty of cycles to escalate.
-        let frame_mode_eligible = matches!(self.frame_mode, crate::tile::FrameMode::TileCodec);
+        let frame_mode_eligible = matches!(self.mode.frame_mode, crate::tile::FrameMode::TileCodec);
         let h264_candidates = if frame_mode_eligible {
             crate::tile::detect_escalation_candidates(
-                &self.metrics_tracker,
+                &self.tile.metrics_tracker,
                 crate::capture::gpu_pipeline::MAX_ESCALATION_PER_FRAME,
             )
         } else {
@@ -1466,8 +1577,8 @@ impl IoBridge {
         candidates.extend(&stranded_candidates);
         candidates.extend(&h264_candidates);
         candidates.truncate(crate::capture::gpu_pipeline::MAX_ESCALATION_PER_FRAME);
-        self.cdf53_escalation_candidates_this_frame = candidates.clone();
-        self.cdf53_stranded_candidates_this_frame = stranded_candidates;
+        self.frame_path.cdf53_escalation_candidates_this_frame = candidates.clone();
+        self.frame_path.cdf53_stranded_candidates_this_frame = stranded_candidates;
         candidates
     }
 
@@ -1494,19 +1605,19 @@ impl IoBridge {
         // Keep metrics_tracker AND scheduler grids in sync with dirty-detection
         // (before the early return on empty dirty_xy, so the scheduler stays
         // consistent even when no tiles are dispatched this frame).
-        if self.metrics_tracker.cols() != cols || self.metrics_tracker.rows() != rows {
-            self.metrics_tracker.resize(cols, rows);
-            self.scheduler.resize(cols, rows);
+        if self.tile.metrics_tracker.cols() != cols || self.tile.metrics_tracker.rows() != rows {
+            self.tile.metrics_tracker.resize(cols, rows);
+            self.tile.scheduler.resize(cols, rows);
         }
         // Always update per-tile metrics — idle_frames advances on every frame,
         // EMA decays toward 0 when tiles aren't dirty.
-        self.metrics_tracker.record_frame(&dirty_xy);
+        self.tile.metrics_tracker.record_frame(&dirty_xy);
 
         // Populate GPU-derived metrics (unique_colors, edge_density) for the dirty
         // tiles from the tile_analysis buffer. The classifier rule for PalRLE
         // (and Solid, post-M3.1) reads these.
         for (&(tx, ty), entry) in dirty_xy.iter().zip(analysis.dirty_analysis.iter()) {
-            apply_gpu_metrics(&mut self.metrics_tracker, tx, ty, entry.as_ref());
+            apply_gpu_metrics(&mut self.tile.metrics_tracker, tx, ty, entry.as_ref());
         }
 
         // Classify each dirty tile. An empty dirty set adds no demand.
@@ -1514,7 +1625,7 @@ impl IoBridge {
         let tentative: Vec<crate::tile::CodecState> = dirty_xy
             .iter()
             .map(|&(tx, ty)| {
-                let m = self.metrics_tracker.get(tx, ty);
+                let m = self.tile.metrics_tracker.get(tx, ty);
                 let prev = m.codec_state;
                 classify_tile(m, &prev)
             })
@@ -1522,7 +1633,7 @@ impl IoBridge {
 
         // Capture previous mode before evaluating the classifier, so the
         // keyframe-request guard below can compare prev vs. new.
-        let prev_mode = self.frame_mode;
+        let prev_mode = self.mode.frame_mode;
 
         // Always evaluate mode — empty tentative drives the exit-sustain counter.
         // `decide_frame_mode` (no `_at`) reads `Classifier`'s own
@@ -1543,9 +1654,10 @@ impl IoBridge {
         // What a full repaint would cost in the tile codec, summed only while
         // in H.264 (once per frame, not per-tile dispatch work).
         let repaint_bytes = if prev_mode == FrameMode::H264 {
-            let fp = self.classifier.first_pass();
+            let fp = self.mode.classifier.first_pass();
             crate::narrow::f64_u64(
-                self.metrics_tracker
+                self.tile
+                    .metrics_tracker
                     .metrics()
                     .iter()
                     .map(|m| fp.state_bytes(crate::tile::first_pass::repaint_state(m)))
@@ -1554,14 +1666,15 @@ impl IoBridge {
         } else {
             0
         };
-        self.classifier.set_screen(cols * rows, repaint_bytes);
+        self.mode.classifier.set_screen(cols * rows, repaint_bytes);
         let new_mode = self
+            .mode
             .classifier
             .decide_frame_mode_at(now_us, &tentative, prev_mode);
 
         // Persist tentative state back into per-tile metrics for dirty tiles only.
         for (i, &(tx, ty)) in dirty_xy.iter().enumerate() {
-            self.metrics_tracker.get_mut(tx, ty).codec_state = tentative[i];
+            self.tile.metrics_tracker.get_mut(tx, ty).codec_state = tentative[i];
         }
 
         // Accumulate the per-dirty-tile unique-color histogram. Cheap
@@ -1571,7 +1684,7 @@ impl IoBridge {
         // the motivation (verify the "is the textured background really
         // > 16 colors per 32×32 tile?" hypothesis).
         for &(tx, ty) in &dirty_xy {
-            let uc = self.metrics_tracker.get(tx, ty).unique_colors;
+            let uc = self.tile.metrics_tracker.get(tx, ty).unique_colors;
             if uc == crate::tile::UNIQUE_COLORS_UNKNOWN {
                 self.color_histogram_accumulator.bucket_unknown = self
                     .color_histogram_accumulator
@@ -1602,7 +1715,7 @@ impl IoBridge {
         // GHOSTFRAME_DIAGNOSE_TILES=1 (or =true).  Parseable by downstream awk.
         if self.diagnostics.diagnose_tiles {
             for &(tx, ty) in &dirty_xy {
-                let m = self.metrics_tracker.get(tx, ty);
+                let m = self.tile.metrics_tracker.get(tx, ty);
                 tracing::info!(
                     target: "ghostframe::diagnose",
                     tile_x = tx,
@@ -1614,10 +1727,10 @@ impl IoBridge {
             }
         }
 
-        if new_mode != self.frame_mode {
+        if new_mode != self.mode.frame_mode {
             tracing::info!(
                 target: LOG_TARGET,
-                prev = ?self.frame_mode,
+                prev = ?self.mode.frame_mode,
                 new = ?new_mode,
                 seq,
                 "classifier flipped frame mode"
@@ -1646,10 +1759,10 @@ impl IoBridge {
             }
             if prev_mode == FrameMode::H264
                 && new_mode == FrameMode::TileCodec
-                && self.frame_pipeline.is_some()
+                && self.frame_path.frame_pipeline.is_some()
             {
                 self.backend_apply(Control::InvalidateBaseline(1));
-                self.classifier.note_repaint(now_us);
+                self.mode.classifier.note_repaint(now_us);
                 tracing::info!(
                     target: LOG_TARGET,
                     seq,
@@ -1660,14 +1773,14 @@ impl IoBridge {
               // while it ran; mark them as a repaint all the same.
             if prev_mode == FrameMode::H264
                 && new_mode == FrameMode::TileCodec
-                && self.frame_pipeline.is_none()
+                && self.frame_path.frame_pipeline.is_none()
             {
-                self.classifier.note_repaint(now_us);
+                self.mode.classifier.note_repaint(now_us);
             }
         }
 
         // Update frame mode for next frame's hysteresis reference.
-        self.frame_mode = new_mode;
+        self.mode.frame_mode = new_mode;
 
         // M3.5 bench telemetry — emit after classifier picks the mode for this frame.
         // target: "ghostframe::bench" lets the bench filter independently of the
@@ -1706,7 +1819,7 @@ impl IoBridge {
                 continue;
             };
             let present_passes = {
-                let tm = self.metrics_tracker.get(tile_x as u32, tile_y as u32);
+                let tm = self.tile.metrics_tracker.get(tile_x as u32, tile_y as u32);
                 match tm.codec_state {
                     crate::tile::CodecState::Cdf53 { present_passes, .. } => present_passes,
                     // Cdf53-only sweep: a tile in any other state has no
@@ -1719,16 +1832,21 @@ impl IoBridge {
                     | crate::tile::CodecState::Skip => continue,
                 }
             };
-            let gen = self.scheduler.generation_for(tile_x, tile_y);
-            let acked = self.scheduler.cdf53_passes_acked_count(tile_x, tile_y, gen);
+            let gen = self.tile.scheduler.generation_for(tile_x, tile_y);
+            let acked = self
+                .tile
+                .scheduler
+                .cdf53_passes_acked_count(tile_x, tile_y, gen);
             sweep_acked_total = sweep_acked_total.saturating_add(acked as u32);
             sweep_present_total = sweep_present_total.saturating_add(present_passes.count_ones());
             sweep_tile_count = sweep_tile_count.saturating_add(1);
             if self
+                .tile
                 .scheduler
                 .tile_fully_acked(tile_x, tile_y, gen, present_passes)
             {
-                self.metrics_tracker
+                self.tile
+                    .metrics_tracker
                     .get_mut(tile_x as u32, tile_y as u32)
                     .codec_state = crate::tile::CodecState::PixelPerfect;
                 // Diagnostic: emit one info log line per transition so
@@ -2156,6 +2274,7 @@ impl IoBridge {
             };
             let is_stranded = slot < stranded_count;
             let codec_state = self
+                .tile
                 .metrics_tracker
                 .get(tile_x as u32, tile_y as u32)
                 .codec_state;
@@ -2205,8 +2324,8 @@ impl IoBridge {
             // anything. `e2e_refinement_cancel` kept passing only
             // because slow tile frames pushed the server into H.264,
             // where this dump stops and its last line stays put.
-            let in_flight = self.fragment_coverage.snapshot();
-            let snap = self.scheduler.pending_refinement_snapshot(&in_flight);
+            let in_flight = self.tile.fragment_coverage.snapshot();
+            let snap = self.tile.scheduler.pending_refinement_snapshot(&in_flight);
             tracing::info!(
                 target: "ghostframe::cdf53::diff",
                 "cdf53.pending_snapshot {:?}",
@@ -2236,8 +2355,8 @@ impl IoBridge {
             target: LOG_TARGET,
             frame_seq = seq,
             dirty_tiles = dirty_xy.len(),
-            priority_queue_len = self.scheduler.queue_len(),
-            refinement_deficit_tiles = self.scheduler.refinement_deficit_tiles(),
+            priority_queue_len = self.tile.scheduler.queue_len(),
+            refinement_deficit_tiles = self.tile.scheduler.refinement_deficit_tiles(),
             max_frag = max_frag,
             "process_frame_gpu: about to dispatch"
         );
@@ -2304,7 +2423,7 @@ impl IoBridge {
             codec_palrle = stats.codec_histogram.palrle,
             codec_cdf53 = stats.codec_histogram.cdf53,
             codec_h264 = stats.codec_histogram.h264,
-            refinement_deficit_after = self.scheduler.refinement_deficit_tiles(),
+            refinement_deficit_after = self.tile.scheduler.refinement_deficit_tiles(),
             send_datagram_errs_total = self.datagram_send_errs,
             "process_frame_gpu: dispatch returned"
         );
@@ -2314,12 +2433,12 @@ impl IoBridge {
         // Frame stats — emit per design Section 4.
         tracing::debug!(
             target: "palrle.frame",
-            reused_or_allocated = self.palette_table.stats_frame.reused_or_allocated,
-            fell_back_to_raw = self.palette_table.stats_frame.fell_back_to_raw,
+            reused_or_allocated = self.tile.palette_table.stats_frame.reused_or_allocated,
+            fell_back_to_raw = self.tile.palette_table.stats_frame.fell_back_to_raw,
             unique_frame_palettes = frame_palette_set_count,
             "palrle frame stats"
         );
-        self.palette_table.stats_frame = Default::default();
+        self.tile.palette_table.stats_frame = Default::default();
 
         // M3.5 bench telemetry: timestamp of the last datagram handed to QUIC.
         tracing::info!(
@@ -2430,9 +2549,9 @@ impl IoBridge {
                 cumulative_bytes_refinement = self.bytes_emitted_refinement,
                 cumulative_bytes_h264 = self.bytes_emitted_h264,
                 // The classifier's learned first-pass wire bytes per tile.
-                fp_solid_bytes = crate::narrow::f64_u32(self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Solid).round()),
-                fp_palrle_bytes = crate::narrow::f64_u32(self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::PalRle).round()),
-                fp_cdf53_bytes = crate::narrow::f64_u32(self.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Cdf53).round()),
+                fp_solid_bytes = crate::narrow::f64_u32(self.mode.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Solid).round()),
+                fp_palrle_bytes = crate::narrow::f64_u32(self.mode.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::PalRle).round()),
+                fp_cdf53_bytes = crate::narrow::f64_u32(self.mode.classifier.first_pass().tile_bytes_of(crate::tile::first_pass::FirstPassKind::Cdf53).round()),
                 "bwe periodic snapshot"
             );
         }
@@ -2477,7 +2596,7 @@ impl IoBridge {
             }
             LossPathLine::new(seq, &ins).log();
             let b = self.bump_count_accumulator;
-            let refinement_queue_len = self.scheduler.refinement_queue_len();
+            let refinement_queue_len = self.tile.scheduler.refinement_queue_len();
             BumpCountsLine::new(seq, b, refinement_queue_len).log();
             self.bump_count_accumulator = BumpCountAccumulator::default();
 
@@ -2514,13 +2633,13 @@ impl IoBridge {
 
             // The list is written by the GPU. An index off the grid would
             // panic in `metrics_tracker`; skip it like the Cdf53 path does.
-            if tx >= self.metrics_tracker.cols() || ty >= self.metrics_tracker.rows() {
+            if tx >= self.tile.metrics_tracker.cols() || ty >= self.tile.metrics_tracker.rows() {
                 continue;
             }
 
             // Honour the classifier's actual decision.
             if !matches!(
-                self.metrics_tracker.get(tx, ty).codec_state,
+                self.tile.metrics_tracker.get(tx, ty).codec_state,
                 CodecState::PalRle { .. }
             ) {
                 continue;
@@ -2533,8 +2652,8 @@ impl IoBridge {
             };
             if pal_id_local == 0xFF {
                 // Stage 2a sentinel — frame-palette-set overflow.
-                self.metrics_tracker.get_mut(tx, ty).codec_state = CodecState::Skip;
-                self.palette_table.stats_frame.fell_back_to_raw += 1;
+                self.tile.metrics_tracker.get_mut(tx, ty).codec_state = CodecState::Skip;
+                self.tile.palette_table.stats_frame.fell_back_to_raw += 1;
                 continue;
             }
             let Some(&folded) = folded_into.get(pal_id_local as usize) else {
@@ -2567,17 +2686,17 @@ impl IoBridge {
                 ];
             }
 
-            match self.palette_table.acquire_or_allocate(&palette) {
+            match self.tile.palette_table.acquire_or_allocate(&palette) {
                 Some(id) => {
-                    let bundled = !self.palette_table.delivered.contains(id);
+                    let bundled = !self.tile.palette_table.delivered.contains(id);
                     if bundled {
-                        self.palette_table.in_flight_carrying[id as usize] += 1;
+                        self.tile.palette_table.in_flight_carrying[id as usize] += 1;
                     }
                     let mut indices = [0u8; 512];
                     indices.copy_from_slice(tile_indices);
-                    self.metrics_tracker.get_mut(tx, ty).codec_state =
+                    self.tile.metrics_tracker.get_mut(tx, ty).codec_state =
                         CodecState::PalRle { palette_id: id };
-                    self.palette_table.stats_frame.reused_or_allocated += 1;
+                    self.tile.palette_table.stats_frame.reused_or_allocated += 1;
                     preps.push(PalRleTileWorkPrep {
                         tile_xy: (tx, ty),
                         indices,
@@ -2587,8 +2706,8 @@ impl IoBridge {
                     });
                 }
                 None => {
-                    self.metrics_tracker.get_mut(tx, ty).codec_state = CodecState::Skip;
-                    self.palette_table.stats_frame.fell_back_to_raw += 1;
+                    self.tile.metrics_tracker.get_mut(tx, ty).codec_state = CodecState::Skip;
+                    self.tile.palette_table.stats_frame.fell_back_to_raw += 1;
                 }
             }
         }

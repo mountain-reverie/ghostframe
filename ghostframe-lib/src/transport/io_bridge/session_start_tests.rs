@@ -45,9 +45,9 @@ fn drain(bucket: &mut StartBucket, now: Instant) -> u32 {
 /// `apply_hello`, reporting whether it ran `fire_session_reset` (which sets
 /// `force_dirty_frames`).
 fn hello_ran_a_reset(bridge: &mut IoBridge, h: ConnectionHandle) -> bool {
-    bridge.force_dirty_frames = 0;
+    bridge.frame_path.force_dirty_frames = 0;
     bridge.apply_hello(h, hello());
-    bridge.force_dirty_frames != 0
+    bridge.frame_path.force_dirty_frames != 0
 }
 
 #[test]

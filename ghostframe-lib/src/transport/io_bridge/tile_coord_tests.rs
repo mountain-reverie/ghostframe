@@ -36,20 +36,23 @@ fn bridge() -> IoBridge {
 #[tokio::test]
 async fn a_picture_wider_than_254_tiles_is_refused_and_counted() {
     let mut b = bridge();
-    let seq_before = b.frame_seq;
+    let seq_before = b.frame_path.frame_seq;
     b.process_frame(frame(8224, 64));
-    assert_eq!(b.frames_refused_grid, 1);
-    assert_eq!(b.last_refused_grid, Some((8224, 64)));
-    assert_eq!(b.frame_seq, seq_before, "no sequence number was spent");
+    assert_eq!(b.frame_path.frames_refused_grid, 1);
+    assert_eq!(b.frame_path.last_refused_grid, Some((8224, 64)));
+    assert_eq!(
+        b.frame_path.frame_seq, seq_before,
+        "no sequence number was spent"
+    );
     assert!(
-        b.grid_refusal_warned_at.is_some(),
+        b.frame_path.grid_refusal_warned_at.is_some(),
         "the first refusal of a size warns and stamps the limiter"
     );
     // A tall one too, and the count keeps going.
     b.process_frame(frame(64, 8224));
     b.process_frame(frame(64, 8224));
-    assert_eq!(b.frames_refused_grid, 3);
-    assert_eq!(b.last_refused_grid, Some((64, 8224)));
+    assert_eq!(b.frame_path.frames_refused_grid, 3);
+    assert_eq!(b.frame_path.last_refused_grid, Some((64, 8224)));
 }
 
 /// The control: the widest picture the grid can address is not refused, so the
@@ -58,7 +61,7 @@ async fn a_picture_wider_than_254_tiles_is_refused_and_counted() {
 async fn a_picture_of_exactly_254_tiles_is_not_refused() {
     let mut b = bridge();
     b.process_frame(frame(8128, 32));
-    assert_eq!(b.frames_refused_grid, 0);
+    assert_eq!(b.frame_path.frames_refused_grid, 0);
 }
 
 /// A client's DisplayMode request is clamped to the grid even when the

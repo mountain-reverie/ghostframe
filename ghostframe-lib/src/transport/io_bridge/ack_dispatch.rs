@@ -522,7 +522,7 @@ impl IoBridge {
             // the ledger since the entry named a transmission.
             let e = emit_key;
             let key = (e.frame_seq, e.tile_x, e.tile_y, e.pass_idx);
-            let coverage = match self.fragment_coverage.take(key) {
+            let coverage = match self.tile.fragment_coverage.take(key) {
                 Some(c) => c,
                 None => {
                     tracing::debug!(
@@ -544,7 +544,7 @@ impl IoBridge {
                 // (commit de37a83) dropped this transition; without
                 // it Solid/Raw/PalRle work stays InFlight
                 // forever and the entire grid re-emits every frame.
-                self.scheduler.mark_acked(
+                self.tile.scheduler.mark_acked(
                     entry.tile_x,
                     entry.tile_y,
                     entry.generation,
@@ -560,7 +560,7 @@ impl IoBridge {
                             pass_idx = entry.pass_idx,
                             "ack_cdf53_pass"
                         );
-                        self.scheduler.record_cdf53_ack(
+                        self.tile.scheduler.record_cdf53_ack(
                             entry.tile_x,
                             entry.tile_y,
                             entry.generation,
@@ -578,8 +578,8 @@ impl IoBridge {
                             // recorded for thin emissions too: a thin
                             // one arriving proves the receiver already
                             // had the palette.
-                            if !self.palette_table.delivered.contains(pid) {
-                                self.palette_table.delivered.insert(pid);
+                            if !self.tile.palette_table.delivered.contains(pid) {
+                                self.tile.palette_table.delivered.insert(pid);
                             }
                             // Two different things were taken at encode time.
                             // The reference (`acquire_or_allocate`) was taken
@@ -590,8 +590,8 @@ impl IoBridge {
                             // Supersession already gave both back and cleared
                             // these flags.
                             if entry.palette_bundled {
-                                let cnt = self.palette_table.in_flight_carrying[pid_usize];
-                                self.palette_table.in_flight_carrying[pid_usize] =
+                                let cnt = self.tile.palette_table.in_flight_carrying[pid_usize];
+                                self.tile.palette_table.in_flight_carrying[pid_usize] =
                                     cnt.saturating_sub(1);
                                 if cnt == 0 {
                                     tracing::warn!(
@@ -601,8 +601,10 @@ impl IoBridge {
                                     );
                                 }
                             }
-                            if entry.palette_held && self.palette_table.ref_count[pid_usize] > 0 {
-                                self.palette_table.release(pid);
+                            if entry.palette_held
+                                && self.tile.palette_table.ref_count[pid_usize] > 0
+                            {
+                                self.tile.palette_table.release(pid);
                             }
                         }
                     }
@@ -672,6 +674,7 @@ impl IoBridge {
                 .holds_pass(k.tile_x, k.tile_y, k.pass_idx)
             {
                 if self
+                    .tile
                     .scheduler
                     .refinement_queue_holds_tile(k.tile_x, k.tile_y)
                 {

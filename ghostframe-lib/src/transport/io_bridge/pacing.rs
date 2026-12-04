@@ -268,7 +268,8 @@ impl IoBridge {
             || self.reliable_emitter.pending_loss_count() > 0
             || self.reliable_emitter.pto_due(now)
             || !self.pending_repairs.is_empty()
-            || (self.last_drain_frame_context.is_some() && self.scheduler.has_pending_work())
+            || (self.tile.last_drain_frame_context.is_some()
+                && self.tile.scheduler.has_pending_work())
     }
 
     /// One admission pass: refill the bucket, then serve the classes in
@@ -302,7 +303,8 @@ impl IoBridge {
         }
         self.instr.budget.note_rate(rate.term);
         self.last_admission_term = rate.term;
-        self.scheduler
+        self.tile
+            .scheduler
             .set_item_overhead(TILE_DATAGRAM_HEADERS + framing);
         self.reliable_emitter.set_wire_overhead(framing);
 
@@ -355,7 +357,7 @@ impl IoBridge {
                         // The scheduler serves its critical tier before its
                         // refinement tier inside one call, so the two classes are
                         // one pull and `Refinement` has nothing of its own.
-                        AdmitClass::Critical => match self.last_drain_frame_context {
+                        AdmitClass::Critical => match self.tile.last_drain_frame_context {
                             Some(ctx) => {
                                 let (stats, bytes, count) = self.drain_scheduler_into_quinn(
                                     ctx.seq,
@@ -511,8 +513,9 @@ impl IoBridge {
     /// the whole cache, so every `STUCK_SWEEP_EVERY_TICKS` calls.
     pub(super) fn sweep_stuck_entries(&mut self) {
         let tick_now = now_std();
-        self.stuck_sweep_counter = self.stuck_sweep_counter.wrapping_add(1);
+        self.tile.stuck_sweep_counter = self.tile.stuck_sweep_counter.wrapping_add(1);
         if !self
+            .tile
             .stuck_sweep_counter
             .is_multiple_of(STUCK_SWEEP_EVERY_TICKS)
         {
@@ -541,11 +544,11 @@ impl IoBridge {
                  Sustained non-zero here means acknowledgements are not \
                  retiring content the normal way — check ledger_unknown_acks."
             );
-            self.force_dirty_frames = self.force_dirty_frames.max(2);
+            self.frame_path.force_dirty_frames = self.frame_path.force_dirty_frames.max(2);
             self.backend_apply(Control::InvalidateBaseline(2));
             // The forced repaint is not demand.
             let now_us = tick_now.duration_since(self.epoch).as_micros() as u64;
-            self.classifier.note_repaint(now_us);
+            self.mode.classifier.note_repaint(now_us);
         }
     }
 
@@ -597,10 +600,12 @@ impl IoBridge {
         // The scheduler re-sends an un-acknowledged priority tile once this
         // has elapsed. Set here, on the path every emission shares, so the
         // capture and injected paths cannot disagree about it.
-        self.scheduler.set_retry_after(self.priority_retry_after());
+        self.tile
+            .scheduler
+            .set_retry_after(self.priority_retry_after());
         // Later passes, with no frame of their own, tag the work they pull
         // with this one's identity.
-        self.last_drain_frame_context = Some(DrainFrameContext {
+        self.tile.last_drain_frame_context = Some(DrainFrameContext {
             seq,
             timestamp_us,
             max_frag,

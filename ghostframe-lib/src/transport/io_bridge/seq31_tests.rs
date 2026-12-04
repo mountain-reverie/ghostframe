@@ -28,7 +28,7 @@ fn pixel_frame() -> FrameSubmission {
 impl IoBridge {
     /// Put the process-wide frame counter anywhere in the space.
     fn set_frame_seq_for_test(&mut self, v: u32) {
-        self.frame_seq = v;
+        self.frame_path.frame_seq = v;
     }
 }
 
@@ -43,7 +43,7 @@ async fn the_frame_counter_wraps_inside_31_bits() {
     let mut seen = Vec::new();
     for _ in 0..5 {
         bridge.process_frame(pixel_frame());
-        seen.push(bridge.frame_seq);
+        seen.push(bridge.frame_path.frame_seq);
     }
     assert_eq!(seen, [0x7FFF_FFFE, 0x7FFF_FFFF, 0, 1, 2]);
     assert!(

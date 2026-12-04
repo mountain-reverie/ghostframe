@@ -122,7 +122,7 @@ stat_line! {
     "cumulative emit (datagrams handed to quinn since startup, per codec)",
     new(this: &IoBridge, seq: u32, c: CumulativeEmitCounters, es: EmitterStats, tp: TransportProbe, ins: &InstrumentSummary) {
         val frame_seq: u32 = seq,
-        val frames_refused_grid: u64 = this.frames_refused_grid,
+        val frames_refused_grid: u64 = this.frame_path.frames_refused_grid,
         val emitted_solid: u64 = c.solid,
         val emitted_palrle: u64 = c.palrle,
         val emitted_cdf53: u64 = c.cdf53,
@@ -285,8 +285,8 @@ stat_line! {
         // drops a burst wholesale and leaves a hole that reads as a
         // stalled loop, which has already cost one misdiagnosis here.
         val tick_budget_floor_bytes: usize = this.tick_budget_floor(),
-        val bytes_per_us: f32 = this.adaptation_context.bytes_per_us,
-        val smoothed_rtt_us: f32 = this.adaptation_context.smoothed_rtt_us,
+        val bytes_per_us: f32 = this.mode.adaptation_context.bytes_per_us,
+        val smoothed_rtt_us: f32 = this.mode.adaptation_context.smoothed_rtt_us,
         val pending_losses_retracted: u64 = this.pending_losses_retracted,
         // Held (declared lost, no LOSS_REPORT gap yet), confirmed, dropped
         // unconfirmed, withdrawn by a late ack, and gaps no verdict took.

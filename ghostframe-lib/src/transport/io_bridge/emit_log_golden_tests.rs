@@ -175,7 +175,7 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.datagram_send_errs);
     set!(b.frame_acks_malformed);
     set!(b.frame_acks_received);
-    set!(b.frames_refused_grid);
+    set!(b.frame_path.frames_refused_grid);
     set!(b.pending_losses_retracted);
     set!(b.reset_requests_honoured);
     set!(b.reset_requests_rate_limited);
@@ -328,8 +328,8 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
         set!(*v);
     }
     set!(b.reliable_emitter.cache.stats.lru_eviction);
-    set!(b.adaptation_context.bytes_per_us);
-    set!(b.adaptation_context.smoothed_rtt_us);
+    set!(b.mode.adaptation_context.bytes_per_us);
+    set!(b.mode.adaptation_context.smoothed_rtt_us);
     set!(b.bump_count_accumulator.priority_path);
     set!(b.bump_count_accumulator.cdf53_dirty_path);
     set!(b.bump_count_accumulator.cdf53_escalation_path);
