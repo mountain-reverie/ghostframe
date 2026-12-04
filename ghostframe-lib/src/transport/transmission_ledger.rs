@@ -526,6 +526,12 @@ impl TransmissionLedger {
         }
     }
 
+    /// The counters, for a test that sets them to known values.
+    #[cfg(test)]
+    pub fn stats_mut(&mut self) -> &mut LedgerStats {
+        &mut self.stats
+    }
+
     pub fn k_pkt(&self) -> u64 {
         self.k_pkt
     }
