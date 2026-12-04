@@ -35,6 +35,33 @@ pub const CONNECT_TIMEOUT_US: u64 = 10_000_000;
 
 /// How many more bytes of response may be buffered: one past the cap, which
 /// is enough to see it exceeded and never more.
+/// Most bytes of the server's close notice kept once the session is
+/// established: an HTTP/3 DATA frame holding one CLOSE_WEBTRANSPORT_SESSION
+/// capsule (a 4-byte code and a reason of at most 1024 bytes, plus a few bytes
+/// of headers). Anything past it is read and dropped.
+const MAX_CLOSE_NOTICE_BYTES: usize = 2048;
+
+fn notice_room_for(buffered: usize) -> usize {
+    MAX_CLOSE_NOTICE_BYTES.saturating_sub(buffered)
+}
+
+/// The code and reason of a CLOSE_WEBTRANSPORT_SESSION capsule in an HTTP/3
+/// DATA frame at the start of `bytes`, if that is what they are.
+fn close_notice(bytes: &[u8]) -> Option<(u32, String)> {
+    let mut buf = bytes;
+    let (frame, mut payload) = web_transport_proto::Frame::read(&mut buf).ok()?;
+    if frame != web_transport_proto::Frame::DATA {
+        return None;
+    }
+    match web_transport_proto::Capsule::decode(&mut payload).ok()? {
+        web_transport_proto::Capsule::CloseWebTransportSession { code, reason } => {
+            Some((code, reason))
+        }
+        web_transport_proto::Capsule::Grease { .. }
+        | web_transport_proto::Capsule::Unknown { .. } => None,
+    }
+}
+
 fn room_for(buffered: usize) -> usize {
     (MAX_CONNECT_RESPONSE_BYTES + 1).saturating_sub(buffered)
 }
@@ -55,6 +82,11 @@ pub(crate) enum ConnectOutcome {
     /// The server finished or reset the CONNECT stream after accepting the
     /// session. Under the WebTransport draft that ends the session.
     Closed,
+    /// The same, after a CLOSE_WEBTRANSPORT_SESSION capsule: the code and
+    /// reason the server closed with. A browser reads exactly this; a server
+    /// that sends it closes the QUIC connection a moment later, so this is the
+    /// first the client hears of the code.
+    ClosedByServer { code: u32, reason: String },
 }
 
 /// Where the handshake is. An outcome is reported on the way out of
@@ -190,7 +222,8 @@ impl WebTransportHandshake {
         // the flow-control credit still goes back.
         let keep = match self.state {
             State::Waiting { .. } => room_for(self.response_buf.len()),
-            State::Idle | State::Established | State::Finished => 0,
+            State::Established => notice_room_for(self.response_buf.len()),
+            State::Idle | State::Finished => 0,
         };
         match drain_stream(conn, sid, keep) {
             Ok((bytes, fin)) => self.feed(&bytes, fin),
@@ -225,9 +258,17 @@ impl WebTransportHandshake {
             State::Idle => ConnectOutcome::Pending,
             State::Finished => ConnectOutcome::Pending,
             State::Established => {
+                let room = notice_room_for(self.response_buf.len());
+                self.response_buf
+                    .extend_from_slice(&bytes[..bytes.len().min(room)]);
                 if fin {
                     self.state = State::Finished;
-                    ConnectOutcome::Closed
+                    let notice = close_notice(&self.response_buf);
+                    self.response_buf = BytesMut::new();
+                    match notice {
+                        Some((code, reason)) => ConnectOutcome::ClosedByServer { code, reason },
+                        None => ConnectOutcome::Closed,
+                    }
                 } else {
                     ConnectOutcome::Pending
                 }
@@ -262,7 +303,9 @@ impl WebTransportHandshake {
                         self.response_buf = BytesMut::new();
                         ConnectOutcome::Accepted { closed: fin }
                     }
-                    ConnectOutcome::Rejected(_) | ConnectOutcome::Closed => {
+                    ConnectOutcome::Rejected(_)
+                    | ConnectOutcome::Closed
+                    | ConnectOutcome::ClosedByServer { .. } => {
                         self.give_up();
                         outcome
                     }
@@ -474,7 +517,7 @@ mod tests {
 
     /// The outcome is reported once. After `Accepted`, later bytes on the
     /// CONNECT stream must not re-decode the old response and report it
-    /// again (a second `Connected` in the embedder), and must not be kept.
+    /// again (a second `Connected` in the embedder), and must not be kept past the close-notice bound.
     #[test]
     fn accept_is_reported_once() {
         let mut hs = waiting();
@@ -493,7 +536,13 @@ mod tests {
                 "Accepted reported again"
             );
         }
-        assert!(hs.response_buf.is_empty(), "bytes after accept are dropped");
+        // What follows the accepting response is kept, up to the size of a
+        // close notice (see `MAX_CLOSE_NOTICE_BYTES`), and never re-decoded
+        // as a response.
+        assert!(
+            hs.response_buf.len() <= MAX_CLOSE_NOTICE_BYTES,
+            "bytes after accept are bounded"
+        );
         assert_eq!(hs.deadline_us(), None);
     }
 
@@ -523,6 +572,100 @@ mod tests {
         assert!(matches!(hs.feed(&[], true), ConnectOutcome::Closed));
         assert!(matches!(hs.feed(&[], true), ConnectOutcome::Pending));
         assert_eq!(hs.deadline_us(), None);
+    }
+
+    /// The bytes a server's `close_session` writes on the CONNECT stream: one
+    /// HTTP/3 DATA frame holding a CLOSE_WEBTRANSPORT_SESSION capsule.
+    fn close_notice_bytes(code: u32, reason: &str) -> Vec<u8> {
+        let mut capsule = BytesMut::new();
+        web_transport_proto::Capsule::CloseWebTransportSession {
+            code,
+            reason: reason.to_owned(),
+        }
+        .encode(&mut capsule);
+        let mut frame = BytesMut::new();
+        web_transport_proto::Frame::DATA.encode(&mut frame);
+        web_transport_proto::VarInt::try_from(capsule.len())
+            .expect("a small capsule")
+            .encode(&mut frame);
+        frame.extend_from_slice(&capsule);
+        frame.to_vec()
+    }
+
+    fn established() -> WebTransportHandshake {
+        let mut hs = waiting();
+        assert!(matches!(
+            hs.feed(&ok_response(), false),
+            ConnectOutcome::Accepted { closed: false }
+        ));
+        hs
+    }
+
+    /// A browser reads the server's close code from the capsule, and so does
+    /// this client: the QUIC close that follows comes after the stream's FIN,
+    /// and the FIN alone used to be reported as "session stream closed".
+    #[test]
+    fn a_close_capsule_with_the_fin_reports_the_servers_code() {
+        let mut hs = established();
+        let out = hs.feed(&close_notice_bytes(0x6704, "access revoked"), true);
+        match out {
+            ConnectOutcome::ClosedByServer { code, reason } => {
+                assert_eq!((code, reason.as_str()), (0x6704, "access revoked"));
+            }
+            other => panic!("expected the server's code, got {other:?}"),
+        }
+        assert!(
+            matches!(hs.feed(&[], true), ConnectOutcome::Pending),
+            "once"
+        );
+    }
+
+    /// The capsule can arrive in pieces, and the FIN after them.
+    #[test]
+    fn a_close_capsule_split_across_reads_is_assembled() {
+        let bytes = close_notice_bytes(0x6705, "session start rate limit");
+        let (a, b) = bytes.split_at(5);
+        let mut hs = established();
+        assert!(matches!(hs.feed(a, false), ConnectOutcome::Pending));
+        assert!(matches!(hs.feed(b, false), ConnectOutcome::Pending));
+        assert!(matches!(
+            hs.feed(&[], true),
+            ConnectOutcome::ClosedByServer { code: 0x6705, .. }
+        ));
+    }
+
+    /// Anything else on the stream before the FIN (not a DATA frame, not a
+    /// close capsule, cut off) is still just a closed session.
+    #[test]
+    fn a_stream_that_ends_without_a_close_capsule_is_closed_without_a_code() {
+        for junk in [
+            &b""[..],
+            &b"\x01\x02\x03"[..],
+            &close_notice_bytes(1, "x")[..4],
+        ] {
+            let mut hs = established();
+            assert!(
+                matches!(hs.feed(junk, true), ConnectOutcome::Closed),
+                "{junk:?}"
+            );
+        }
+    }
+
+    /// What is kept is bounded: a server that writes a lot after accepting
+    /// does not grow the buffer, and the notice read from the front is still
+    /// the capsule.
+    #[test]
+    fn the_close_notice_buffer_is_bounded() {
+        let mut hs = established();
+        let mut bytes = close_notice_bytes(0x6701, "evicted");
+        bytes.resize(MAX_CLOSE_NOTICE_BYTES * 8, 0xAA);
+        assert!(matches!(
+            hs.feed(&bytes, true),
+            ConnectOutcome::ClosedByServer { code: 0x6701, .. }
+        ));
+        let mut hs = established();
+        assert!(matches!(hs.feed(&bytes, false), ConnectOutcome::Pending));
+        assert!(hs.response_buf.len() <= MAX_CLOSE_NOTICE_BYTES);
     }
 
     /// A FIN in the same read as the accepting response is not lost: nothing

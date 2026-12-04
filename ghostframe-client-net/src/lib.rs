@@ -517,6 +517,21 @@ impl ClientNet {
                             ConnectOutcome::Closed => {
                                 end_session = Some(SESSION_STREAM_CLOSED.into());
                             }
+                            // The server's own code, read from the capsule it
+                            // sent before closing; reported as quinn reports
+                            // an application close, which is what it was
+                            // before the server wrote capsules.
+                            ConnectOutcome::ClosedByServer { code, reason } => {
+                                end_session = Some(
+                                    quinn_proto::ConnectionError::ApplicationClosed(
+                                        quinn_proto::ApplicationClose {
+                                            error_code: quinn_proto::VarInt::from_u32(code),
+                                            reason: Bytes::from(reason.into_bytes()),
+                                        },
+                                    )
+                                    .to_string(),
+                                );
+                            }
                         }
                     }
                 }

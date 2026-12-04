@@ -5618,11 +5618,15 @@ async fn e2e_bench_web_paint_us() -> Result<()> {
 async fn e2e_refused_session_start_reaches_the_page_as_a_close_code() -> Result<()> {
     let setup = setup_e2e_webgpu("--solid-red").await?;
     let mut last_text = String::new();
-    // About 10 reloads exhaust the burst plus what 1.1 s intervals refill;
-    // 24 is generous.
-    for attempt in 0..24 {
+    // One reload per ~1.05 s: just over the takeover interval (1 s, a faster
+    // one is refused with 0x6703, which the page does not explain) and well
+    // under the 2 s a session start refills. The bucket (4 starts) runs dry
+    // after about 9 reloads at that pace; a slow machine whose reload alone
+    // takes 1.5 s needs 16, so the cap is 40.
+    for attempt in 0..40 {
+        let started = tokio::time::Instant::now();
         setup.page().reload().await?;
-        tokio::time::sleep(Duration::from_millis(1100)).await;
+        tokio::time::sleep(Duration::from_millis(1050).saturating_sub(started.elapsed())).await;
         let text: String = setup
             .page()
             .evaluate("(document.body && document.body.innerText) || ''")
