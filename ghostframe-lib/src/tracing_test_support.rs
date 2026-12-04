@@ -89,3 +89,26 @@ pub(crate) fn captured(filter: &str, f: impl FnOnce()) -> Vec<Line> {
         })
         .collect()
 }
+
+/// Run `f` under the plain (non-JSON) formatter at `filter`: every event as one
+/// line, `LEVEL target: message field=value ...`, the fields in the order the
+/// event declared them. No timestamps and no colours, so the text is a function
+/// of what was logged. Where the order and the exact rendering of the fields
+/// matter (the journal lines the e2e and the docs parse), not the parsed
+/// [`Line`]s of [`captured`], whose JSON object sorts its keys.
+pub(crate) fn captured_text(filter: &str, f: impl FnOnce()) -> String {
+    use tracing_subscriber::util::SubscriberInitExt;
+    let cap = Capture::default();
+    let _pin = pin_dispatcher_registry();
+    let guard = tracing_subscriber::fmt()
+        .with_writer(cap.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_target(true)
+        .with_env_filter(filter)
+        .set_default();
+    f();
+    drop(guard);
+    let bytes = cap.0.lock().unwrap().clone();
+    String::from_utf8(bytes).expect("utf8")
+}
