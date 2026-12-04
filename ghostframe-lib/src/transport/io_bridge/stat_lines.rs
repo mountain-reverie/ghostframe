@@ -372,7 +372,7 @@ stat_line! {
 stat_line! {
     /// The `delivery rate` event (observability only).
     ///
-    /// Its own event: the macro above is at tracing's field limit.
+    /// Its own event: `cumulative emit` had reached tracing's macro recursion limit.
     DeliveryRateLine, target: LOG_TARGET,
     "delivery rate (per-transmission samples, bits/s; observability only)",
     new(seq: u32, ins: &InstrumentSummary) {
@@ -390,7 +390,7 @@ stat_line! {
     /// The `h264 client feedback` event: frame acks and reset requests.
     ///
     /// H.264 wire v2 client feedback (frame acks 0x0A, reset requests
-    /// 0x09), a separate event at the same cadence for the same reason.
+    /// 0x09), a separate event at the same cadence.
     H264FeedbackLine, target: LOG_TARGET,
     "h264 client feedback (frame acks and reset requests; cumulative)",
     new(this: &IoBridge, seq: u32) {
@@ -408,7 +408,7 @@ stat_line! {
     ///
     /// FEC v2 rev 6 inbound feedback (repair-status stream, REPAIR_REQUEST,
     /// LOSS_REPORT). A separate event at the `cumulative emit` cadence: that
-    /// statement is at tracing's field limit. `client_*` are the last
+    /// statement had reached tracing's macro recursion limit. `client_*` are the last
     /// LOSS_REPORT's counts (datagrams lost before repair, rebuilt, lost after).
     FecInboundLine, target: LOG_TARGET,
     "fec v2 inbound (status stream, repair requests, last loss report; cumulative)",
