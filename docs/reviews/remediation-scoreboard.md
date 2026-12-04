@@ -333,7 +333,7 @@ plan, section 3.
 | EC-1 | High | B | `ec/test-feature-isolation` | pr #356 |
 | EC-2 | Med | B | `ec/crypto-single-provider` | pr #362 |
 | EC-3 | Med | B | `ec/cargo-deny` (D3) | pr #363; advisories (quinn-proto, rustls): pr #405 |
-| EC-4 | Med | C/D | `ec/lints-table`, `ec/lints-<crate>`, `ec/edition-2024-<crate>` | pr #375, #377, #380, #382, #385, #388 (steps 1-6 of 6; edition-2024 track not started); lib temp allows removed: pr #410 |
+| EC-4 | Med | C/D | `ec/lints-table`, `ec/lints-<crate>`, `ec/edition-2024-<crate>` | pr #375, #377, #380, #382, #385, #388 (steps 1-6 of 6); lib temp allows removed: pr #410; edition 2024 for every crate but `ghostframe-lib`: pr #420, #422, #423, #425, #428, #431, #432, #433 (`ghostframe-lib` waits for the LD-C stack) |
 | EC-5 | Med | A/B | `ec/go-hermetic` | pr #336 |
 | EC-6 | Med | D | folded into `ld/c-api` (D2 decided 2026-11-25: keep, move to `ghostframe-server-capi`) | open |
 | EC-7 | Low/Med | B | `ec/manifest-policy` (D8) | pr #350 |
@@ -341,4 +341,4 @@ plan, section 3.
 | EC-9 | Low | C | `ec/spirv-gate` | in-review: pr #401 |
 | EC-10 | Low | C | `ec/e2e-dedupe` | in-review: pr #413 |
 | EC-11 | Low | A | `ec/repo-hygiene` | pr #335 |
-| EC-12 | Low | C | `ec/e2e-dedupe` | in-review: criterion pr #413; iai-callgrind -> gungraun open |
+| EC-12 | Low | C | `ec/e2e-dedupe` | criterion pr #413; iai-callgrind -> gungraun pr #424 (it also fixed `codec_callgrind`'s panicking tile benchmark) |
