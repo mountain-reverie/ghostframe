@@ -466,6 +466,22 @@ pub(super) struct H264Tx {
     /// The log the scene reads (design T3).
     #[cfg(feature = "browserless-harness")]
     pub(super) pcm_log: crate::encoder::h264_harness::PcmLog,
+    /// Well-formed H.264 frame acks (datagram 0x0A) received. Counted and
+    /// otherwise ignored until the H.264 ledger consumes them.
+    pub(super) frame_acks_received: u64,
+    /// Frame-ack datagrams that failed to decode.
+    pub(super) frame_acks_malformed: u64,
+    /// `frame_seq` of the last H.264 frame sent; the next P frame names it as
+    /// its reference. Cleared when the session resets (the next frame is then
+    /// an IDR).
+    pub(super) last_h264_frame_seq: Option<u32>,
+    /// When the last client-requested IDR (reset request 0x09) was honoured;
+    /// requests inside `RESET_REQUEST_MIN_INTERVAL` of it are dropped.
+    pub(super) last_reset_request_idr_at: Option<std::time::Instant>,
+    /// Reset requests received / honoured / rate-limited (cumulative).
+    pub(super) reset_requests_received: u64,
+    pub(super) reset_requests_honoured: u64,
+    pub(super) reset_requests_rate_limited: u64,
 }
 
 impl H264Tx {
@@ -510,7 +526,7 @@ impl IoBridge {
         let rate = self.admission_rate().bytes_per_sec;
         let frame_period_s = SCHEDULER_TICK_INTERVAL_US / 1_000_000.0;
         let per_frame = (rate * frame_period_s) as usize;
-        let two_depths = self.gate.map_or(0, |g| 2 * g.d_target);
+        let two_depths = self.rate.gate.map_or(0, |g| 2 * g.d_target);
         let limit = per_frame
             .max(two_depths)
             .max(self.wire.last_max_datagram_size.unwrap_or(1200));
@@ -1245,7 +1261,7 @@ mod tests {
     /// `(wire_seq, frame_seq, frag_idx)` of every tracked frame datagram sent
     /// since `from` in the bridge's send log.
     fn tracked_sent(b: &IoBridge, from: usize) -> Vec<(u32, u32, u16)> {
-        b.sent_log_for_test[from..]
+        b.hooks.test.sent_log_for_test[from..]
             .iter()
             .filter(|d| d.len() >= 22 && d[0] & 0x80 == 0)
             .filter_map(|d| {
@@ -1297,8 +1313,8 @@ mod tests {
         // Nothing drains from here: the FIFO stands at the gate. Frame 3 and 4
         // wait in the queue, recorded but never departed.
         depart(&mut b, &first);
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
-        let mark = b.sent_log_for_test.len();
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        let mark = b.hooks.test.sent_log_for_test.len();
         send(&mut b, 3, false);
         send(&mut b, 4, false);
         assert_eq!(tracked_sent(&b, mark).len(), 0, "premise: all held back");
@@ -1313,8 +1329,8 @@ mod tests {
         );
         // Acknowledge all of frame 1 and half of frame 2; the rest is judged
         // lost by the threshold once later departures are acknowledged.
-        b.forced_fifo_depth_for_test = None;
-        let mark = b.sent_log_for_test.len();
+        b.hooks.test.forced_fifo_depth_for_test = None;
+        let mark = b.hooks.test.sent_log_for_test.len();
         b.pump_admission();
         let idr5 = tracked_sent(&b, mark);
         depart(&mut b, &idr5);
@@ -1390,7 +1406,7 @@ mod tests {
         assert!(!b.h264_backlog_exceeded(), "empty queue");
 
         // The FIFO is at the gate: frames pile up in the queue.
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         let mut seq = 2;
         while !b.h264_backlog_exceeded() {
             send(&mut b, seq, false);
@@ -1399,7 +1415,7 @@ mod tests {
         }
         assert!(seq > 2, "the first frame after an empty queue is encoded");
         // The queue drains: frames are encoded again.
-        b.forced_fifo_depth_for_test = None;
+        b.hooks.test.forced_fifo_depth_for_test = None;
         b.pump_admission();
         assert_eq!(
             b.wire.reliable_emitter.queued_h264_bytes(),
@@ -1438,7 +1454,7 @@ mod tests {
     async fn fragments_larger_than_the_connection_now_takes_are_retired_not_offered() {
         let mut b = bridge().await;
         // The gate holds everything back, as a standing FIFO does.
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         send(&mut b, 2, false);
         b.record_emitted_transmissions(now_std());
@@ -1454,16 +1470,20 @@ mod tests {
         // waits for the packer (the ledger is keyed by bundle).
         assert!(queued > 0 && biggest > 100);
         assert!(!b.wire.emitted_meta.is_empty());
-        let offered = b.sent_log_for_test.len();
+        let offered = b.hooks.test.sent_log_for_test.len();
 
-        b.forced_datagram_limit_for_test = Some(1);
+        b.hooks.test.forced_datagram_limit_for_test = Some(1);
         let stop = b.drain_reliable_emitter(now_std());
 
         assert!(
             matches!(stop, pacing::Stop::Empty),
             "an unsendable datagram must not stop the drain"
         );
-        assert_eq!(b.sent_log_for_test.len(), offered, "nothing is offered");
+        assert_eq!(
+            b.hooks.test.sent_log_for_test.len(),
+            offered,
+            "nothing is offered"
+        );
         assert_eq!(b.wire.reliable_emitter.queued_h264_bytes(), 0);
         assert!(b.h264.stats.oversize_h264 > 0);
         assert_eq!(b.h264.stats.send_too_large, 0);
@@ -1486,7 +1506,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_limit_is_quinns_size_less_the_framing() {
         let mut b = bridge().await;
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         b.record_emitted_transmissions(now_std());
         let biggest = (0u16..)
@@ -1506,12 +1526,12 @@ mod tests {
         use ghostframe_protocol::fec::frame::{FEC_RECORDS_HEADROOM, FEC_RECORD_LEN_PREFIX};
         let raw = biggest + framing + FEC_RECORDS_HEADROOM + FEC_RECORD_LEN_PREFIX;
         // Exactly fits: nothing is retired.
-        b.forced_raw_datagram_size_for_test = Some(raw);
+        b.hooks.test.forced_raw_datagram_size_for_test = Some(raw);
         b.drain_reliable_emitter(now_std());
         assert_eq!(b.h264.stats.oversize_h264, 0, "a datagram at the limit");
 
         // One byte less: the biggest no longer fits.
-        b.forced_raw_datagram_size_for_test = Some(raw - 1);
+        b.hooks.test.forced_raw_datagram_size_for_test = Some(raw - 1);
         b.drain_reliable_emitter(now_std());
         assert!(b.h264.stats.oversize_h264 > 0, "one byte over");
         assert_eq!(b.h264.stats.send_too_large, 0);
@@ -1524,7 +1544,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_oversize_fragment_with_no_ledger_record_is_still_recovered() {
         let mut b = bridge().await;
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         b.record_emitted_transmissions(now_std());
         let wss: Vec<u32> = (0u16..)
@@ -1536,7 +1556,7 @@ mod tests {
         }
         assert!(b.wire.emitted_meta.is_empty());
 
-        b.forced_datagram_limit_for_test = Some(1);
+        b.hooks.test.forced_datagram_limit_for_test = Some(1);
         b.drain_reliable_emitter(now_std());
 
         // Every fragment is recognised by its header, not counted as untracked.
@@ -1550,7 +1570,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_retired_pad_is_not_counted_as_a_forgotten_fragment() {
         let mut b = bridge().await;
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         let template = b
             .wire
@@ -1571,7 +1591,7 @@ mod tests {
         assert!(!b.wire.reliable_emitter.pads.is_empty(), "the pad is held");
         // Purge the fragments the usual way so only the pad remains queued
         // beyond them, then retire everything.
-        b.forced_datagram_limit_for_test = Some(1);
+        b.hooks.test.forced_datagram_limit_for_test = Some(1);
         b.drain_reliable_emitter(now_std());
         assert_eq!(b.h264.stats.oversize_pad, 1);
         let frags = b.h264.stats.oversize_h264;
@@ -1590,14 +1610,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_limit_that_every_datagram_meets_retires_nothing() {
         let mut b = bridge().await;
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         b.record_emitted_transmissions(now_std());
-        let offered = b.sent_log_for_test.len();
-        b.forced_datagram_limit_for_test = Some(usize::MAX);
-        b.forced_fifo_depth_for_test = None;
+        let offered = b.hooks.test.sent_log_for_test.len();
+        b.hooks.test.forced_datagram_limit_for_test = Some(usize::MAX);
+        b.hooks.test.forced_fifo_depth_for_test = None;
         b.pump_admission();
-        assert!(b.sent_log_for_test.len() > offered, "the fragments went");
+        assert!(
+            b.hooks.test.sent_log_for_test.len() > offered,
+            "the fragments went"
+        );
         assert_eq!(b.h264.stats.oversize_h264, 0);
     }
 
@@ -1605,7 +1628,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_idr_purges_the_fragments_of_the_frames_it_supersedes() {
         let mut b = bridge().await;
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, false);
         send(&mut b, 2, false);
         let stale = b.wire.reliable_emitter.queued_h264_bytes();
@@ -1614,7 +1637,7 @@ mod tests {
         let after = b.wire.reliable_emitter.queued_h264_bytes();
         let idr_only = {
             let mut c = bridge().await;
-            c.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+            c.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
             send(&mut c, 3, true);
             c.wire.reliable_emitter.queued_h264_bytes()
         };
@@ -1630,7 +1653,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_session_reset_clears_every_piece_of_h264_state() {
         let mut b = bridge().await;
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         send(&mut b, 2, false);
         // Premises: all of it is populated.
@@ -1658,7 +1681,7 @@ mod tests {
         let mut b = bridge().await;
         let h = ConnectionHandle(4);
         b.sessions.last_hello_from = Some(h);
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         assert!(!b.wire.reliable_emitter.h264.is_empty());
         b.forget_session(h);
@@ -1675,11 +1698,12 @@ mod tests {
         send(&mut b, 1, true);
         let sent = tracked_sent(&b, 0);
         depart(&mut b, &sent);
-        assert!(b.bwe_samples_buffer.is_empty());
+        assert!(b.rate.bwe_samples_buffer.is_empty());
         let ws: Vec<u32> = sent.iter().map(|x| x.0).collect();
         ack(&mut b, &ws);
-        assert_eq!(b.bwe_samples_buffer.len(), sent.len());
+        assert_eq!(b.rate.bwe_samples_buffer.len(), sent.len());
         assert!(b
+            .rate
             .bwe_samples_buffer
             .iter()
             .all(|s| s.tier == PassTier::Critical && s.size_bytes > 0));
@@ -1697,7 +1721,7 @@ mod tests {
     async fn an_idr_burst_and_a_p_frame_inside_the_window_are_probe_material() {
         let mut b = bridge().await;
         let now = now_std();
-        b.active_probe = Some(ActiveProbe {
+        b.rate.active_probe = Some(ActiveProbe {
             id: 7,
             target_rate_bps: 8_000_000,
             ends_at: now + Duration::from_secs(10),
@@ -1709,7 +1733,7 @@ mod tests {
             starved: false,
         });
         send(&mut b, 1, true);
-        let after_idr = b.active_probe.as_ref().unwrap().packets_sent;
+        let after_idr = b.rate.active_probe.as_ref().unwrap().packets_sent;
         assert!(after_idr > 0, "premise: the IDR's fragments were tagged");
         assert!(b
             .wire
@@ -1721,7 +1745,7 @@ mod tests {
             .is_some());
         send(&mut b, 2, false);
         assert!(
-            b.active_probe.as_ref().unwrap().packets_sent > after_idr,
+            b.rate.active_probe.as_ref().unwrap().packets_sent > after_idr,
             "a P frame inside the window is part of its burst"
         );
         assert!(b
@@ -1733,10 +1757,10 @@ mod tests {
             .probe
             .is_some());
         tokio::time::advance(Duration::from_secs(11)).await;
-        let before = b.active_probe.as_ref().unwrap().packets_sent;
+        let before = b.rate.active_probe.as_ref().unwrap().packets_sent;
         send(&mut b, 3, false);
         assert_eq!(
-            b.active_probe.as_ref().unwrap().packets_sent,
+            b.rate.active_probe.as_ref().unwrap().packets_sent,
             before,
             "after the window's end nothing is tagged"
         );
@@ -1844,10 +1868,13 @@ mod tests {
         // server's own 2 s limit: every one is honoured, none is limited.
         b.handle_reset_request(req, t0);
         b.handle_reset_request(req, t0 + ms(2_200));
-        assert_eq!(b.reset_requests_honoured, 2, "premise: both honoured");
+        assert_eq!(b.h264.reset_requests_honoured, 2, "premise: both honoured");
         assert!(!b.update_h264_stall(t0 + ms(2_200)), "two do not stall");
         b.handle_reset_request(req, t0 + ms(4_400));
-        assert_eq!(b.reset_requests_honoured, 3, "premise: the third honoured");
+        assert_eq!(
+            b.h264.reset_requests_honoured, 3,
+            "premise: the third honoured"
+        );
         let t = t0 + ms(4_400);
         assert!(b.update_h264_stall(t));
         assert_eq!(b.h264.stats.stalls_reset, 1);
@@ -1882,14 +1909,14 @@ mod tests {
             b.handle_reset_request(req, t);
             assert!(!b.update_h264_stall(t), "request {i}");
         }
-        assert_eq!(b.reset_requests_honoured, 6, "premise: all honoured");
+        assert_eq!(b.h264.reset_requests_honoured, 6, "premise: all honoured");
         // A burst inside the 2 s limit makes one IDR, not three.
         let mut b = refs_live_bridge().await;
         let t0 = now_std();
         for i in 0..5u64 {
             b.handle_reset_request(req, t0 + ms(i * 100));
         }
-        assert_eq!(b.reset_requests_honoured, 1, "premise: one honoured");
+        assert_eq!(b.h264.reset_requests_honoured, 1, "premise: one honoured");
         assert!(!b.update_h264_stall(t0 + ms(400)));
     }
 
@@ -1928,7 +1955,7 @@ mod tests {
         b.mode.frame_mode = FrameMode::H264;
         // Nothing drains: the fragments sit in the emission queue and the
         // probe cache, and the IDR's hold is open.
-        b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+        b.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         for seq in 2..=40 {
             send(&mut b, seq, false);
@@ -1998,7 +2025,7 @@ mod tests {
     async fn the_classifier_is_given_the_bandwidth_estimate() {
         let mut b = bridge().await;
         b.apply_path_stats_snapshot(20_000.0);
-        let est = b.bwe.snapshot().bitrate_bps;
+        let est = b.rate.bwe.snapshot().bitrate_bps;
         assert!(est > 0, "premise: the estimator has an estimate");
         assert_eq!(b.mode.adaptation_context.bwe_estimate_bps, est);
         assert_eq!(b.mode.classifier.adaptation_context().bwe_estimate_bps, est);

@@ -141,7 +141,7 @@ impl IoBridge {
         // Phase 1 Task 5: we ALSO extract OWD samples here, before
         // on_ack removes the cache entries. The cache lookup below
         // recovers the server's emit time from `CacheEntry::last_sent_at`
-        // (monotonic µs since `self.bwe_epoch`) and pairs it with the
+        // (monotonic µs since `self.rate.bwe_epoch`) and pairs it with the
         // client's echoed arrival_time_ms_lo16 (u16 wall-clock-ms
         // wrapped). Reading `last_sent_at` rather than the stamp
         // baked into the cached datagram bytes matters on retransmit:
@@ -270,7 +270,7 @@ impl IoBridge {
                                 self.wire.reliable_emitter.note_ack_origin(k, record_ws);
                             }
                         }
-                        let was_flushed = self.instr.flushed.take(id);
+                        let was_flushed = self.telemetry.instr.flushed.take(id);
                         // The network did deliver it, only late: its bytes count
                         // as delivered for the rate sample.
                         if let Some((mark, departed)) = rate {
@@ -292,7 +292,7 @@ impl IoBridge {
                         // Observability: was goog_cc already told this was
                         // lost?
                         if was_flushed {
-                            self.instr.late_acked_after_flush += 1;
+                            self.telemetry.instr.late_acked_after_flush += 1;
                         }
                         // Not lost, so there is nothing for a report to confirm.
                         self.loss.loss_confirm.withdraw(id);
@@ -451,7 +451,7 @@ impl IoBridge {
             // so this is per-record queueing, not per-tile.
             {
                 let now_us = now_for_samples
-                    .saturating_duration_since(self.bwe_epoch)
+                    .saturating_duration_since(self.rate.bwe_epoch)
                     .as_micros() as u64;
                 let mut queued: SmallVec<[(PassTier, u64); 4]> = SmallVec::new();
                 for &(_, content) in tx.records.iter() {
@@ -466,7 +466,7 @@ impl IoBridge {
                     let since_us = self
                         .cached_queued_at_and_probe(&content)
                         .map(|(q, _)| {
-                            q.saturating_duration_since(self.bwe_epoch).as_micros() as u64
+                            q.saturating_duration_since(self.rate.bwe_epoch).as_micros() as u64
                         })
                         .unwrap_or(tx.emit_us);
                     queued.push((tier, since_us));
@@ -474,14 +474,17 @@ impl IoBridge {
                 for (tier, since_us) in queued {
                     let latency = now_us.saturating_sub(since_us);
                     match tier {
-                        PassTier::Critical => self.queued_critical_latency_stats.record(latency),
-                        PassTier::Refinement => {
-                            self.queued_refinement_latency_stats.record(latency)
+                        PassTier::Critical => {
+                            self.telemetry.queued_critical_latency_stats.record(latency)
                         }
+                        PassTier::Refinement => self
+                            .telemetry
+                            .queued_refinement_latency_stats
+                            .record(latency),
                     }
                 }
             }
-            if self.bwe_samples_buffer.len() >= BWE_SAMPLES_BUFFER_CAPACITY {
+            if self.rate.bwe_samples_buffer.len() >= BWE_SAMPLES_BUFFER_CAPACITY {
                 break;
             }
             // One sample per transmission. `tile_key` / `content` read its
@@ -509,7 +512,7 @@ impl IoBridge {
             } else {
                 PassTier::Refinement
             };
-            self.bwe_samples_buffer.push(BweSample {
+            self.rate.bwe_samples_buffer.push(BweSample {
                 wire_seq: id,
                 tier,
                 server_emit_us,
@@ -692,9 +695,9 @@ impl IoBridge {
                     .scheduler
                     .refinement_queue_holds_tile(k.tile_x, k.tile_y)
                 {
-                    self.instr.nack_miss_pending += 1;
+                    self.telemetry.instr.nack_miss_pending += 1;
                 } else {
-                    self.instr.nack_miss_not_owed += 1;
+                    self.telemetry.instr.nack_miss_not_owed += 1;
                 }
             }
         }
@@ -720,7 +723,7 @@ impl IoBridge {
         }
         match crate::transport::protocol::FrameAck::decode(dg) {
             Ok(ack) => {
-                self.frame_acks_received = self.frame_acks_received.saturating_add(1);
+                self.h264.frame_acks_received = self.h264.frame_acks_received.saturating_add(1);
                 self.h264_refs_frame_ack(ack.newest_seq, ack.decoded_mask, ack.refused_mask);
                 tracing::debug!(
                     target: LOG_TARGET,
@@ -731,7 +734,7 @@ impl IoBridge {
                 );
             }
             Err(e) => {
-                self.frame_acks_malformed = self.frame_acks_malformed.saturating_add(1);
+                self.h264.frame_acks_malformed = self.h264.frame_acks_malformed.saturating_add(1);
                 tracing::debug!(target: LOG_TARGET, error = %e, "malformed frame ack; dropped");
             }
         }

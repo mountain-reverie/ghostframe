@@ -79,7 +79,7 @@ impl IoBridge {
         let mut emitter = self.wire.reliable_emitter.stats;
         emitter.cache_entries = self.wire.reliable_emitter.pending_cache_entries();
         let snapshot = BridgeSnapshot {
-            bwe: self.bwe.snapshot(),
+            bwe: self.rate.bwe.snapshot(),
             emitter,
             h264: H264Report {
                 stats: self.h264.stats,
@@ -94,8 +94,8 @@ impl IoBridge {
                 probe_cache_fragments: self.wire.reliable_emitter.h264.len(),
                 stalled: self.h264.stalled,
                 refs: self.h264_refs_report(),
-                frame_acks_received: self.frame_acks_received,
-                frame_acks_malformed: self.frame_acks_malformed,
+                frame_acks_received: self.h264.frame_acks_received,
+                frame_acks_malformed: self.h264.frame_acks_malformed,
                 #[cfg(any(test, feature = "test-loss-injection"))]
                 frame_acks_dropped: self.hooks.loss.frame_acks_dropped,
                 #[cfg(not(any(test, feature = "test-loss-injection")))]
@@ -108,15 +108,18 @@ impl IoBridge {
             transport: TransportProbe {
                 instr: self.instrument_summary(),
                 adapt: self.adapt_probe().unwrap_or_default(),
-                ..self.transport_probe
+                ..self.telemetry.transport_probe
             },
             send_errs: self.wire.datagram_send_errs,
-            latency: (self.critical_latency_stats, self.refinement_latency_stats),
-            queued_latency: (
-                self.queued_critical_latency_stats,
-                self.queued_refinement_latency_stats,
+            latency: (
+                self.telemetry.critical_latency_stats,
+                self.telemetry.refinement_latency_stats,
             ),
-            probes: (self.probes_completed, self.probes_abandoned),
+            queued_latency: (
+                self.telemetry.queued_critical_latency_stats,
+                self.telemetry.queued_refinement_latency_stats,
+            ),
+            probes: (self.rate.probes_completed, self.rate.probes_abandoned),
         };
         self.snapshot_tx.send_replace(snapshot);
     }
@@ -143,7 +146,7 @@ mod tests {
         b.wire.datagram_send_errs = 3;
         b.publish_snapshot();
         b.wire.datagram_send_errs = 7;
-        b.probes_completed = 2;
+        b.rate.probes_completed = 2;
         b.publish_snapshot();
         drop(b);
         let s = rx.borrow();
@@ -158,22 +161,22 @@ mod tests {
         let mut b = bridge();
         let rx = b.snapshot_rx();
         b.wire.datagram_send_errs = 11;
-        b.probes_completed = 5;
-        b.probes_abandoned = 6;
+        b.rate.probes_completed = 5;
+        b.rate.probes_abandoned = 6;
         b.wire.reliable_emitter.stats.nack_hit = 13;
-        b.frame_acks_received = 17;
-        b.frame_acks_malformed = 23;
+        b.h264.frame_acks_received = 17;
+        b.h264.frame_acks_malformed = 23;
         b.hooks.loss.frame_acks_dropped = 29;
         b.hooks.loss.acks_blacked_out = 31;
         b.h264.stalled = true;
-        b.transport_probe.cwnd = 19;
-        b.instr.losses_declared = 37;
+        b.telemetry.transport_probe.cwnd = 19;
+        b.telemetry.instr.losses_declared = 37;
         // Four distinct pairs: a swap of the two tiers, or of the two
         // intervals, shows.
-        b.critical_latency_stats.count = 1;
-        b.refinement_latency_stats.count = 2;
-        b.queued_critical_latency_stats.count = 3;
-        b.queued_refinement_latency_stats.count = 4;
+        b.telemetry.critical_latency_stats.count = 1;
+        b.telemetry.refinement_latency_stats.count = 2;
+        b.telemetry.queued_critical_latency_stats.count = 3;
+        b.telemetry.queued_refinement_latency_stats.count = 4;
         b.publish_snapshot();
         let s = rx.borrow().clone();
         assert_eq!(s.send_errs, 11);
@@ -199,7 +202,7 @@ mod tests {
             (3, 4),
             "(critical, refinement), queued_at -> ACK"
         );
-        assert_eq!(s.bwe.bitrate_bps, b.bwe.snapshot().bitrate_bps);
+        assert_eq!(s.bwe.bitrate_bps, b.rate.bwe.snapshot().bitrate_bps);
     }
 
     /// The snapshot goes out on every turn, through the production
@@ -210,7 +213,10 @@ mod tests {
     async fn post_turn_publishes_every_turn_even_with_no_bwe_samples() {
         let mut b = bridge();
         let rx = b.snapshot_rx();
-        assert!(b.bwe_samples_buffer.is_empty(), "premise: nothing to drain");
+        assert!(
+            b.rate.bwe_samples_buffer.is_empty(),
+            "premise: nothing to drain"
+        );
         b.wire.datagram_send_errs = 41;
         b.post_turn().await.expect("post_turn");
         assert_eq!(rx.borrow().send_errs, 41);

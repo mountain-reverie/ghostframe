@@ -30,7 +30,7 @@ async fn bridge() -> IoBridge {
         .wt_sessions
         .insert(H, WebTransportServer::default());
     b.sessions.last_hello_from = Some(H);
-    b.test_wire = Some(bundle_tx::TestWire::default());
+    b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
     b.sessions.client_caps.supports_h264 = true;
     b.sessions.client_caps.h264_acked_ref = true;
     b

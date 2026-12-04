@@ -268,7 +268,7 @@ impl IoBridge {
             return;
         }
         let closes = self.fec.block_table.take_close_log();
-        let rate = self.bwe.snapshot().bitrate_bps;
+        let rate = self.rate.bwe.snapshot().bitrate_bps;
         let max_dg = self.live_max_dg().unwrap_or(1200);
         let fps = self.h264.fps;
         let live = self.fec.fec_live;
@@ -633,17 +633,17 @@ impl IoBridge {
             if !self.drive_pending_bundles() {
                 return pacing::Stop::Rejected;
             }
-            if let Some(gate) = self.gate {
+            if let Some(gate) = self.rate.gate {
                 if let Some(depth) = self.live_fifo_depth() {
                     let depth = depth + self.unsent_bundle_bytes();
                     match admit_one(
-                        &mut self.admission,
+                        &mut self.rate.admission,
                         AdmitClass::Critical,
                         len,
                         depth,
                         gate.d_target,
                     ) {
-                        Admit::Go => self.instr.admission.charged_bytes += len as u64,
+                        Admit::Go => self.telemetry.instr.admission.charged_bytes += len as u64,
                         Admit::Depth => return pacing::Stop::Depth,
                         Admit::Tokens => return pacing::Stop::Tokens,
                     }
@@ -691,7 +691,8 @@ impl IoBridge {
             // ceiling reads a saturated sender as unsaturated. Every repair row
             // (block close, REPAIR_REQUEST, PTO, T_lr) is sent from here.
             self.fec.offered_wire_bytes += sealed.bytes.len() as f64;
-            self.bwe
+            self.rate
+                .bwe
                 .note_offered(now_std(), self.fec.offered_wire_bytes);
             self.wire.pending_bundles.push_back(sealed);
             if !self.drive_pending_bundles() {

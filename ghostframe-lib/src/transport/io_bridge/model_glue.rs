@@ -63,10 +63,11 @@ impl IoBridge {
     /// The estimate and the open probe's rate (zero with none), each in
     /// billed bytes per second.
     fn model_rate_parts(&self) -> (f64, f64) {
-        let snap = self.bwe.snapshot();
+        let snap = self.rate.bwe.snapshot();
         let tokens =
             |bps: u64| pacing::countable_to_token_bps(bps, snap.payload_fraction) as f64 / 8.0;
         let probe = self
+            .rate
             .active_probe
             .as_ref()
             .map_or(0.0, |p| tokens(p.target_rate_bps));
@@ -78,7 +79,7 @@ impl IoBridge {
     /// opens or closes, and when a restart begins.
     pub(super) fn publish_model_window(&mut self, fresh_feedback: bool) {
         let (rate, probe) = self.model_rate_parts();
-        let m = &mut self.model;
+        let m = &mut self.rate.model;
         m.cell
             .publish(rate as u64, m.restart.gain(), probe as u64, fresh_feedback);
     }
@@ -104,8 +105,8 @@ impl IoBridge {
 
     /// `model_before_admission` once there is work: the policy and its effect.
     pub(super) fn model_restart_at(&mut self, now: std::time::Instant) {
-        let snap = self.bwe.snapshot();
-        let m = &mut self.model;
+        let snap = self.rate.bwe.snapshot();
+        let m = &mut self.rate.model;
         let resume = m.restart.on_send(now);
         if resume == Resume::No {
             return;
@@ -121,17 +122,17 @@ impl IoBridge {
             .restart
             .cold_rate_bps(held_bps, crate::transport::bwe::BweWrapper::INITIAL_BPS);
         if resume == Resume::Cold {
-            self.instr.model_restarts_cold += 1;
+            self.telemetry.instr.model_restarts_cold += 1;
             tracing::debug!(
                 target: LOG_TARGET, held_bps, cold_bps,
                 "model: cold restart, resuming from a fraction of the held rate"
             );
             // A held rate under the cold one is not raised.
             if cold_bps < held_bps {
-                self.bwe.restart_from(now, cold_bps);
+                self.rate.bwe.restart_from(now, cold_bps);
             }
         } else {
-            self.instr.model_restarts_hold += 1;
+            self.telemetry.instr.model_restarts_hold += 1;
             tracing::debug!(target: LOG_TARGET, held_bps, "model: restart, holding the rate");
         }
         self.publish_model_window(false);
@@ -140,9 +141,9 @@ impl IoBridge {
     /// The estimator heard feedback: a restart ends, a collapsed window is
     /// restored, and the new estimate reaches the window.
     pub(super) fn model_after_feedback(&mut self) {
-        let snap = self.bwe.snapshot();
+        let snap = self.rate.bwe.snapshot();
         let stale = !self.model_window_limit_is_load();
-        let m = &mut self.model;
+        let m = &mut self.rate.model;
         m.restart.on_feedback();
         if let Some((base, _)) = m.cell.rtts() {
             let now = now_std();
@@ -153,7 +154,7 @@ impl IoBridge {
                 stale,
                 base,
             ) {
-                self.bwe.restore_from(now, bps);
+                self.rate.bwe.restore_from(now, bps);
             }
         }
         self.publish_model_window(true);
@@ -180,7 +181,7 @@ impl IoBridge {
     /// with it the ceiling's lifts and cuts, depend on when the client
     /// acknowledges.
     pub(super) fn model_note_gated_pass(&mut self, bank_dropped: f64) {
-        self.model.forfeited += bank_dropped;
+        self.rate.model.forfeited += bank_dropped;
     }
 
     /// Whether a window-limited pass was limited by load rather than by a
@@ -189,7 +190,7 @@ impl IoBridge {
     /// change, a competitor's queue), its acknowledged rate says nothing about
     /// the path, and counting it as saturated would walk the estimate down.
     pub(super) fn model_window_limit_is_load(&self) -> bool {
-        let m = &self.model;
+        let m = &self.rate.model;
         m.cell.rtts().is_none_or(|(min, srtt)| {
             srtt.as_secs_f64()
                 <= m.cell.gain()
@@ -199,14 +200,14 @@ impl IoBridge {
 
     /// Tokens counted as spent that were forfeited to the window.
     pub(super) fn model_forfeited(&self) -> f64 {
-        self.model.forfeited
+        self.rate.model.forfeited
     }
 
     /// Report persistent congestion the controller counted since the last
     /// look. The window has already collapsed; this is the log line and the
     /// place a future consumer (the estimator) would be told.
     pub(super) fn model_note_persistent_congestion(&mut self) {
-        let m = &mut self.model;
+        let m = &mut self.rate.model;
         let n = m.cell.stats().persistent_congestion_events;
         if n > m.persistent_seen {
             tracing::warn!(
@@ -219,10 +220,10 @@ impl IoBridge {
     }
 
     pub(super) fn model_probe(&self) -> ModelProbe {
-        let m = &self.model;
+        let m = &self.rate.model;
         ModelProbe {
-            restarts_hold: self.instr.model_restarts_hold,
-            restarts_cold: self.instr.model_restarts_cold,
+            restarts_hold: self.telemetry.instr.model_restarts_hold,
+            restarts_cold: self.telemetry.instr.model_restarts_cold,
             rate_bytes_per_s: m.cell.rate_bytes_per_s(),
             gain_milli: (m.cell.gain() * 1000.0).round() as u64,
             stats: m.cell.stats(),
@@ -233,7 +234,7 @@ impl IoBridge {
     /// controller's counters after the bridge has moved into its task.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn model_cell_handle(&self) -> Arc<ModelCell> {
-        self.model.cell.clone()
+        self.rate.model.cell.clone()
     }
 }
 
@@ -265,7 +266,7 @@ mod tests {
                 probe: None,
             })
             .collect();
-        bridge.bwe.update(&records, &[], at, 14_400);
+        bridge.rate.bwe.update(&records, &[], at, 14_400);
         bridge.model_after_feedback();
     }
 
@@ -280,7 +281,7 @@ mod tests {
         // the estimate, so the floor cannot be what the assertion reads.
         bridge.set_tick_budget_floor_bytes(1_200);
         bridge.apply_path_stats_snapshot(333_000.0);
-        let snap = bridge.bwe.snapshot();
+        let snap = bridge.rate.bwe.snapshot();
         assert_eq!(
             snap.bitrate_bps,
             crate::transport::bwe::BweWrapper::INITIAL_BPS
@@ -311,7 +312,7 @@ mod tests {
         assert_eq!(cell.rate_bytes_per_s(), est, "published after feedback");
 
         let probe_bps = 60_000_000u64;
-        bridge.active_probe = Some(ActiveProbe {
+        bridge.rate.active_probe = Some(ActiveProbe {
             id: 7,
             target_rate_bps: probe_bps,
             ends_at: t0 + Duration::from_secs(1),
@@ -323,7 +324,7 @@ mod tests {
             starved: false,
         });
         bridge.publish_model_window(false);
-        let f = bridge.bwe.snapshot().payload_fraction;
+        let f = bridge.rate.bwe.snapshot().payload_fraction;
         assert_eq!(
             cell.probe_rate(),
             (probe_bps as f64 / f / 8.0) as u64,
@@ -334,7 +335,7 @@ mod tests {
             est,
             "and the estimate is unchanged"
         );
-        let probe = bridge.active_probe.take().expect("open");
+        let probe = bridge.rate.active_probe.take().expect("open");
         bridge.close_probe_window(probe);
         assert_eq!(cell.probe_rate(), 0, "and lets it go");
         assert_eq!(
@@ -355,9 +356,10 @@ mod tests {
         feed(&mut bridge, t0 + Duration::from_millis(20));
         // A validated 40 Mbit/s: the estimator continues from it.
         bridge
+            .rate
             .bwe
             .restart_from(t0 + Duration::from_millis(30), 40_000_000);
-        let held = bridge.bwe.snapshot().bitrate_bps;
+        let held = bridge.rate.bwe.snapshot().bitrate_bps;
         assert!(held > 30_000_000, "premise: a high held rate ({held})");
         let cell = bridge.model_cell_handle();
         let sent = |b: &mut IoBridge, at| b.model_restart_at(at);
@@ -376,7 +378,7 @@ mod tests {
         let p = bridge.model_probe();
         assert_eq!((p.restarts_hold, p.restarts_cold), (1, 0));
         assert_eq!(
-            bridge.bwe.snapshot().bitrate_bps,
+            bridge.rate.bwe.snapshot().bitrate_bps,
             held,
             "held through a short idle"
         );
@@ -388,7 +390,7 @@ mod tests {
         sent(&mut bridge, t0 + Duration::from_millis(4_200));
         let p = bridge.model_probe();
         assert_eq!((p.restarts_hold, p.restarts_cold), (1, 1));
-        let resumed = bridge.bwe.snapshot().bitrate_bps;
+        let resumed = bridge.rate.bwe.snapshot().bitrate_bps;
         assert!(
             (resumed as f64) < 0.3 * held as f64 && resumed >= 2_000_000,
             "cold restart resumed at {resumed} from {held}"
@@ -446,9 +448,9 @@ mod tests {
     /// the base round trip and the current one the pacer compares.
     async fn grid_bridge_with_rtt(rtt: Duration) -> IoBridge {
         let mut bridge = model_bridge_with_grid().await;
-        bridge.bwe.note_path_rtt(Duration::from_millis(20));
+        bridge.rate.bwe.note_path_rtt(Duration::from_millis(20));
         feed(&mut bridge, std::time::Instant::now());
-        bridge.bwe.note_path_rtt(rtt);
+        bridge.rate.bwe.note_path_rtt(rtt);
         bridge
     }
 
@@ -471,7 +473,7 @@ mod tests {
         // and the round trip is 1.4 x the base one and 8 ms over it: a queue.
         let mut gated = grid_bridge_with_rtt(Duration::from_millis(28)).await;
         queue_two_tiles(&mut gated);
-        gated.forced_fifo_depth_for_test = Some(10_000_000);
+        gated.hooks.test.forced_fifo_depth_for_test = Some(10_000_000);
         let cell = gated.model_cell_handle();
         cell.note_rtts(Duration::from_millis(20), Duration::from_millis(28));
         gated.pump_admission();
@@ -481,24 +483,28 @@ mod tests {
         );
         let forfeited = gated.model_forfeited();
         assert!(forfeited > 1_000.0, "the bank was counted ({forfeited} B)");
-        assert_eq!(gated.admission.available(), 0, "and dropped");
+        assert_eq!(gated.rate.admission.available(), 0, "and dropped");
 
         // The same stop with the round trip at the base one: the window
         // held the flow, the link showed nothing. Dropped, not counted.
         let mut quiet = grid_bridge_with_rtt(Duration::from_millis(21)).await;
         queue_two_tiles(&mut quiet);
-        quiet.forced_fifo_depth_for_test = Some(10_000_000);
+        quiet.hooks.test.forced_fifo_depth_for_test = Some(10_000_000);
         let cell = quiet.model_cell_handle();
         cell.note_rtts(Duration::from_millis(20), Duration::from_millis(21));
         quiet.pump_admission();
         assert_eq!(quiet.model_forfeited(), 0.0, "no queue: not saturation");
-        assert_eq!(quiet.admission.available(), 0, "but the bank is dropped");
+        assert_eq!(
+            quiet.rate.admission.available(),
+            0,
+            "but the bank is dropped"
+        );
 
         // A round trip that has outgrown the window is not load: nothing
         // counted, though the queue stands.
         let mut stale = grid_bridge_with_rtt(Duration::from_millis(80)).await;
         queue_two_tiles(&mut stale);
-        stale.forced_fifo_depth_for_test = Some(10_000_000);
+        stale.hooks.test.forced_fifo_depth_for_test = Some(10_000_000);
         let cell = stale.model_cell_handle();
         cell.note_rtts(Duration::from_millis(20), Duration::from_millis(80));
         stale.pump_admission();

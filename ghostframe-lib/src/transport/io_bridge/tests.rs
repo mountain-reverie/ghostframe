@@ -1487,7 +1487,7 @@ fn stale_inflight(stage: frame::InFlightStage) -> InFlight {
 #[tokio::test]
 async fn a_stale_tile_result_is_dropped_and_invalidates_the_baseline() {
     let (mut bridge, _peer, _log) = recording_bridge();
-    bridge.test_commit_dg_size = Some(1200);
+    bridge.hooks.test.test_commit_dg_size = Some(1200);
     bridge.sessions.session_epoch = 1;
     let out = TileOut {
         pixels: Ok(PixelSource::Frame),
@@ -1556,7 +1556,7 @@ async fn a_tile_result_with_no_live_session_left_is_dropped() {
 #[tokio::test]
 async fn a_path_mtu_that_shrank_below_a_fragment_drops_the_tile_frame() {
     let (mut bridge, _peer, _log) = recording_bridge();
-    bridge.test_commit_dg_size = Some(10);
+    bridge.hooks.test.test_commit_dg_size = Some(10);
     bridge.on_tile_done(tile_inflight(), empty_tile_out(), Default::default(), 0);
     assert_eq!(
         bridge.frame_path.pending_controls,
@@ -1995,7 +1995,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
     // Declared lost (three or more later departures were acknowledged past
     // each of them), but not yet beyond recall: still no reading.
     bridge.expire_transmissions(now_std());
-    assert_eq!(bridge.instr.losses_declared, 80);
+    assert_eq!(bridge.telemetry.instr.losses_declared, 80);
     assert_eq!(bridge.mode.adaptation_context.loss_rate, 0.0);
 
     // One of them turns up after all: the last unacknowledged one (fewer
@@ -3207,7 +3207,7 @@ async fn the_first_probe_ladder_is_never_capped_whatever_the_handshake_cost() {
         let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
         // quinn is the limit on every turn, and the path is busy, at quinn's
         // initial 333 ms RTT.
-        bridge.forced_fifo_depth_for_test = Some(1_200);
+        bridge.hooks.test.forced_fifo_depth_for_test = Some(1_200);
         for _ in 0..turns_before_feedback {
             bridge.apply_path_stats_snapshot(333_000.0);
         }
@@ -3222,13 +3222,13 @@ async fn the_first_probe_ladder_is_never_capped_whatever_the_handshake_cost() {
                 probe: None,
             })
             .collect();
-        bridge.bwe.update(
+        bridge.rate.bwe.update(
             &records,
             &[],
             t0 + std::time::Duration::from_millis(20),
             14_400,
         );
-        let stats = bridge.bwe.snapshot().stats;
+        let stats = bridge.rate.bwe.snapshot().stats;
         assert!(
             stats.probe_requests >= 2,
             "{turns_before_feedback} turns: no ladder was requested ({stats:?})"
@@ -3596,7 +3596,7 @@ async fn frame_mode_exit_dwell_tracks_virtual_time_via_bridge_epoch() {
 }
 
 /// Production-wiring coverage for the BWE chain: `dispatch_ack_datagram`
-/// → `bwe_samples_buffer.push` → `run()`'s drain → `self.bwe.update(...)`.
+/// → `bwe_samples_buffer.push` → `run()`'s drain → `self.rate.bwe.update(...)`.
 ///
 /// This was deleted in 6bf7e09 (`feat(bwe): back BweWrapper with real
 /// GoogCC instead of EWMA`) alongside its sibling
@@ -3608,7 +3608,7 @@ async fn frame_mode_exit_dwell_tracks_virtual_time_via_bridge_epoch() {
 /// real ACK batch through the production `dispatch_ack_datagram` entry
 /// point (the same one real inbound ACK_BATCH datagrams reach), then
 /// running the bridge's actual `run()` event loop so the buffered
-/// samples drain through the real `self.bwe.update(&records,
+/// samples drain through the real `self.rate.bwe.update(&records,
 /// now_std())` call — proves something independent of which estimator
 /// backs `BweWrapper`: that the wiring from wire bytes to the
 /// estimator's input actually works. Nothing replaced that proof when
@@ -3647,7 +3647,7 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
     // entry point (populating `bwe_samples_buffer` exactly as a real
     // inbound ACK would), then run one iteration of the bridge's real
     // `run()` loop so the buffer drains through the production
-    // `self.bwe.update(&records, now_std())` call.
+    // `self.rate.bwe.update(&records, now_std())` call.
     async fn feed_one_ack_round(
         bridge: &mut IoBridge,
         peer: &mut UnixStream,
@@ -3707,7 +3707,7 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
         // yields. `run()` processes the one queued inbound frame (which
         // errors out harmlessly), falls through the always-drain
         // section — where the real `bwe_samples_buffer` drain and
-        // `self.bwe.update(&records, now_std())` call live — and then
+        // `self.rate.bwe.update(&records, now_std())` call live — and then
         // blocks again at the top-level `select!` waiting for the next
         // event. The yield branch wins once that happens, so `run()`'s
         // future is dropped and `bridge` is ours again afterward.
@@ -3729,7 +3729,7 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
     // estimator's MIN_SAMPLES_FOR_ESTIMATE gate. This alone proves the
     // real ACK path populated the buffer and the real loop drained it.
     feed_one_ack_round(&mut bridge, &mut peer, 0, 50).await;
-    let snap1 = bridge.bwe.snapshot();
+    let snap1 = bridge.rate.bwe.snapshot();
     assert_eq!(
         snap1.samples_seen, 50,
         "the real dispatch_ack_datagram -> bwe_samples_buffer -> run() \
@@ -3743,7 +3743,7 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
     // Round 2: another 50 acks, stamped with the now-advanced virtual
     // clock via the *same* production call sites.
     feed_one_ack_round(&mut bridge, &mut peer, 1_000, 50).await;
-    let snap2 = bridge.bwe.snapshot();
+    let snap2 = bridge.rate.bwe.snapshot();
     assert_eq!(
         snap2.samples_seen, 100,
         "the real dispatch_ack_datagram -> bwe_samples_buffer -> run() \
@@ -3820,6 +3820,8 @@ async fn inbound_is_read_before_a_waiting_frame() {
     run_until_idle(&mut bridge).await;
 
     let order: Vec<LoopArm> = bridge
+        .hooks
+        .test
         .loop_arm_trace
         .iter()
         .copied()
@@ -3871,7 +3873,7 @@ async fn a_flood_of_inbound_still_lets_a_frame_through() {
 
     run_until_idle(&mut bridge).await;
 
-    let trace = &bridge.loop_arm_trace;
+    let trace = &bridge.hooks.test.loop_arm_trace;
     let frame_at = trace
         .iter()
         .position(|a| *a == LoopArm::Injected)
@@ -3948,14 +3950,14 @@ async fn frame_dimensions_are_sent_while_the_depth_gate_is_saturated() {
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 5, 3);
-    bridge.gate = Some(pacing::GateParams { d_target: 2_500 });
-    bridge.forced_fifo_depth_for_test = Some(2_500); // at the bound: the gate refuses
+    bridge.rate.gate = Some(pacing::GateParams { d_target: 2_500 });
+    bridge.hooks.test.forced_fifo_depth_for_test = Some(2_500); // at the bound: the gate refuses
     assert_eq!(bridge.live_fifo_depth(), Some(2_500));
 
     bridge.emit_frame_dimensions(1, 0, 160, 96);
 
     assert!(
-        !bridge.sent_log_for_test.is_empty(),
+        !bridge.hooks.test.sent_log_for_test.is_empty(),
         "the dimensions datagram must go out although the FIFO is at D_target"
     );
     assert_eq!(
@@ -5621,8 +5623,14 @@ async fn enqueue_cdf53_generation_source_selects_counter_and_log_label() {
     bridge.enqueue_cdf53_generation(1, 1, present, passes(), Cdf53Source::Dirty);
     bridge.enqueue_cdf53_generation(1, 1, present, passes(), Cdf53Source::Dirty);
     bridge.enqueue_cdf53_generation(2, 2, present, passes(), Cdf53Source::Dirty);
-    assert_eq!(bridge.bump_count_accumulator.cdf53_dirty_path, 3);
-    assert_eq!(bridge.bump_count_accumulator.cdf53_escalation_path, 0);
+    assert_eq!(bridge.telemetry.bump_count_accumulator.cdf53_dirty_path, 3);
+    assert_eq!(
+        bridge
+            .telemetry
+            .bump_count_accumulator
+            .cdf53_escalation_path,
+        0
+    );
     let logs = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
     assert_eq!(logs.matches("\"source\":\"dirty\"").count(), 6, "{logs}");
     assert_eq!(
@@ -5634,8 +5642,14 @@ async fn enqueue_cdf53_generation_source_selects_counter_and_log_label() {
 
     // Escalation: one bump, two log lines.
     bridge.enqueue_cdf53_generation(3, 3, present, passes(), Cdf53Source::Escalation);
-    assert_eq!(bridge.bump_count_accumulator.cdf53_dirty_path, 3);
-    assert_eq!(bridge.bump_count_accumulator.cdf53_escalation_path, 1);
+    assert_eq!(bridge.telemetry.bump_count_accumulator.cdf53_dirty_path, 3);
+    assert_eq!(
+        bridge
+            .telemetry
+            .bump_count_accumulator
+            .cdf53_escalation_path,
+        1
+    );
     let logs = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
     assert_eq!(
         logs.matches("\"source\":\"escalation\"").count(),
@@ -6017,8 +6031,8 @@ async fn a_late_ack_after_the_flush_is_counted_apart_from_one_before_it() {
         2,
         "declared, not yet reported"
     );
-    assert_eq!(bridge.instr.losses_declared, 2);
-    assert_eq!(bridge.instr.losses_flushed, 0);
+    assert_eq!(bridge.telemetry.instr.losses_declared, 2);
+    assert_eq!(bridge.telemetry.instr.losses_flushed, 0);
 
     // A live acknowledgement gives goog_cc a report to carry the losses.
     bridge
@@ -6028,7 +6042,7 @@ async fn a_late_ack_after_the_flush_is_counted_apart_from_one_before_it() {
     bridge.dispatch_ack_v4_datagram(&ack(43));
     bridge.post_turn().await.expect("post_turn");
     assert!(bridge.loss.pending_losses.is_empty(), "flushed to goog_cc");
-    assert_eq!(bridge.instr.losses_flushed, 2);
+    assert_eq!(bridge.telemetry.instr.losses_flushed, 2);
 
     // Now the first "lost" transmission turns out to have arrived.
     bridge.dispatch_ack_v4_datagram(&ack(41));
@@ -6130,15 +6144,26 @@ async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
     bridge.dispatch_loss_report_datagram(&loss_report(35, 0));
     live_ack(&mut bridge);
     bridge.post_turn().await.expect("post_turn");
-    assert_eq!(bridge.instr.losses_declared, 10);
-    assert_eq!(bridge.instr.losses_flushed, 0, "phantoms are not reported");
+    assert_eq!(bridge.telemetry.instr.losses_declared, 10);
+    assert_eq!(
+        bridge.telemetry.instr.losses_flushed, 0,
+        "phantoms are not reported"
+    );
     assert_eq!(bridge.loss.loss_confirm.held_len(), 10);
     // A report that counts two: exactly two are reported, the rest stay held.
     bridge.dispatch_loss_report_datagram(&loss_report(35, 2));
     live_ack(&mut bridge);
     bridge.post_turn().await.expect("post_turn");
-    assert_eq!(bridge.instr.losses_flushed, 2);
-    assert_eq!(bridge.instr.loss_class_confirmed.iter().sum::<u64>(), 2);
+    assert_eq!(bridge.telemetry.instr.losses_flushed, 2);
+    assert_eq!(
+        bridge
+            .telemetry
+            .instr
+            .loss_class_confirmed
+            .iter()
+            .sum::<u64>(),
+        2
+    );
     assert_eq!(bridge.loss.loss_confirm.held_len(), 8);
     // Nobody confirms the rest: they are counted as unconfirmed, not reported.
     // Through the loop's own expiry: not yet at the hard maximum age (the
@@ -6150,8 +6175,16 @@ async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
         now_ms + crate::transport::fec_tx::loss_confirm::MAX_AGE_MS + 1,
     );
     assert_eq!(bridge.loss.loss_confirm.held_len(), 0);
-    assert_eq!(bridge.instr.loss_class_unconfirmed.iter().sum::<u64>(), 8);
-    assert_eq!(bridge.instr.losses_flushed, 2);
+    assert_eq!(
+        bridge
+            .telemetry
+            .instr
+            .loss_class_unconfirmed
+            .iter()
+            .sum::<u64>(),
+        8
+    );
+    assert_eq!(bridge.telemetry.instr.losses_flushed, 2);
 }
 
 /// A confirmed loss is withheld from goog_cc when it is probe padding or left
@@ -6216,11 +6249,14 @@ async fn a_probe_burst_withholds_padding_and_the_window_but_not_the_drain() {
     .encode();
     bridge.dispatch_ack_v4_datagram(&ack);
     bridge.post_turn().await.expect("post_turn");
-    assert_eq!(bridge.instr.losses_probe_burst, 3, "50, 52 and 54");
-    assert_eq!(bridge.instr.losses_flushed, 2, "51 and 53");
+    assert_eq!(
+        bridge.telemetry.instr.losses_probe_burst, 3,
+        "50, 52 and 54"
+    );
+    assert_eq!(bridge.telemetry.instr.losses_flushed, 2, "51 and 53");
     for (ws, withheld) in [(50, true), (51, false), (52, true), (53, false), (54, true)] {
         assert_eq!(
-            bridge.instr.flushed.take(ws),
+            bridge.telemetry.instr.flushed.take(ws),
             !withheld,
             "wire_seq {ws}: withheld = {withheld}"
         );
@@ -6250,14 +6286,14 @@ async fn a_forgotten_session_does_not_leak_its_mirror_into_a_reused_handle() {
     bridge.note_bundle_enqueued(h, &control_bundle(100), 2, 102, 102);
     bridge.note_bundle_enqueued(h, &control_bundle(100), 2, 204, 204);
     assert_eq!(bridge.loss.departures.len(), 2);
-    assert_eq!(bridge.instr.offered.total(), 204);
+    assert_eq!(bridge.telemetry.instr.offered.total(), 204);
 
     bridge.forget_session(h);
     assert!(
         bridge.loss.departures.is_empty(),
         "forgotten session's mirror"
     );
-    assert_eq!(bridge.instr.offered.total(), 0);
+    assert_eq!(bridge.telemetry.instr.offered.total(), 0);
     assert_eq!(bridge.loss.departures_handle, None);
 
     // The same handle, a new connection whose counter starts again.
@@ -6283,7 +6319,7 @@ async fn bwe_sample_send_time_is_not_the_wrapped_emit_clock() {
     let base = now_std()
         .checked_sub(std::time::Duration::from_secs(80 * 60))
         .expect("monotonic clock has 80 minutes of history");
-    bridge.bwe_epoch = base;
+    bridge.rate.bwe_epoch = base;
     bridge.wire.reliable_emitter.time_base = base;
 
     let now = now_std();
@@ -6322,8 +6358,8 @@ async fn bwe_sample_send_time_is_not_the_wrapped_emit_clock() {
     };
     bridge.dispatch_ack_v4_datagram(&batch.encode());
 
-    assert_eq!(bridge.bwe_samples_buffer.len(), 1);
-    let s = &bridge.bwe_samples_buffer[0];
+    assert_eq!(bridge.rate.bwe_samples_buffer.len(), 1);
+    let s = &bridge.rate.bwe_samples_buffer[0];
     let err = s.server_emit_us.abs_diff(true_us);
     assert!(
         err < 1_000_000,
@@ -6343,7 +6379,7 @@ async fn pending_loss_send_time_is_not_the_wrapped_emit_clock() {
     let base = now_std()
         .checked_sub(std::time::Duration::from_secs(80 * 60))
         .expect("monotonic clock has 80 minutes of history");
-    bridge.bwe_epoch = base;
+    bridge.rate.bwe_epoch = base;
     bridge.wire.reliable_emitter.time_base = base;
     let now = now_std();
     let mut frag = vec![0u8; 20];
@@ -6421,7 +6457,7 @@ async fn pre_wrap_sample_send_time_equals_the_emitted_stamp() {
         }],
     };
     bridge.dispatch_ack_v4_datagram(&batch.encode());
-    assert_eq!(bridge.bwe_samples_buffer[0].server_emit_us, 1_234_000);
+    assert_eq!(bridge.rate.bwe_samples_buffer[0].server_emit_us, 1_234_000);
 }
 
 // ---- T14: the GPU-written compact list is not trusted ----
@@ -6693,7 +6729,7 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
     use crate::tile::CodecState;
     const W: u32 = 128;
     let (mut bridge, _peer, log) = recording_bridge();
-    bridge.test_commit_dg_size = Some(1200);
+    bridge.hooks.test.test_commit_dg_size = Some(1200);
     bridge.tile.scheduler.resize(4, 4);
     bridge.tile.metrics_tracker.resize(4, 4);
     let all: Vec<(u32, u32)> = (0..4).flat_map(|y| (0..4).map(move |x| (x, y))).collect();
@@ -7014,20 +7050,20 @@ async fn ungated_accepts_at_or_above_the_depth_target_are_counted() {
     let server = QuicServer::new().expect("QuicServer::new");
     let (_tx, rx) = mpsc::channel(8);
     let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
-    bridge.gate = Some(pacing::GateParams { d_target: 2_000 });
+    bridge.rate.gate = Some(pacing::GateParams { d_target: 2_000 });
     let h = ConnectionHandle(0);
     // A lone control frame of 1,000 bytes: no records, so ungated.
     let e = |queued: u64| (control_bundle(1_000), queued);
     // The FIFO stood at 500 before this one (1,502 after): below.
     let (b, q) = e(1_502);
     bridge.note_bundle_enqueued(h, &b, 2, q, q);
-    assert_eq!(bridge.instr.admission.ungated_at_depth, 0);
+    assert_eq!(bridge.telemetry.instr.admission.ungated_at_depth, 0);
     // It stood at 2,000 before (3,002 after): at the target.
     let (b, q) = e(3_002);
     bridge.note_bundle_enqueued(h, &b, 2, q, q);
-    assert_eq!(bridge.instr.admission.ungated_at_depth, 1);
-    assert_eq!(bridge.instr.admission.depth_violations, 0);
-    assert_eq!(bridge.instr.admission.soft_charged_bytes, 2_004);
+    assert_eq!(bridge.telemetry.instr.admission.ungated_at_depth, 1);
+    assert_eq!(bridge.telemetry.instr.admission.depth_violations, 0);
+    assert_eq!(bridge.telemetry.instr.admission.soft_charged_bytes, 2_004);
 }
 
 // ---- F3: the loss clock and the estimator's send times start at departure ----
@@ -7068,7 +7104,7 @@ async fn a_queued_transmission_is_not_declared_lost_and_a_departed_one_is_report
     );
     // 42 and 43 by the packet rule, 44 and 45 by the time rule (a minute old,
     // behind the acknowledged 46).
-    assert_eq!(bridge.instr.losses_declared, 4, "42 to 45");
+    assert_eq!(bridge.telemetry.instr.losses_declared, 4, "42 to 45");
     assert_eq!(bridge.loss.transmission_ledger.departed(41), Some(false));
     bridge.loss.pending_losses.clear();
 
@@ -7113,8 +7149,8 @@ async fn an_acknowledged_transmission_reaches_the_estimator_at_its_departure_tim
         }],
     };
     bridge.dispatch_ack_v4_datagram(&batch.encode());
-    assert_eq!(bridge.bwe_samples_buffer.len(), 1);
-    let s = &bridge.bwe_samples_buffer[0];
+    assert_eq!(bridge.rate.bwe_samples_buffer.len(), 1);
+    let s = &bridge.rate.bwe_samples_buffer[0];
     assert_eq!(s.depart_us, 9_000, "the estimator's send time");
     assert_eq!(
         s.server_emit_us, 1_000,
@@ -7372,7 +7408,7 @@ async fn a_new_session_does_not_inherit_the_old_sessions_verdicts() {
         bridge.loss.pending_losses.is_empty(),
         "the old session's transmissions were declared lost into the new one"
     );
-    assert_eq!(bridge.instr.losses_declared, 0);
+    assert_eq!(bridge.telemetry.instr.losses_declared, 0);
 }
 
 // ---- F4 part 2: a verdict contradicted by a late acknowledgement is undone ----
@@ -7493,18 +7529,18 @@ async fn the_probe_timeout_is_a_wake_deadline() {
     // turn. The probe runs before the admission pump, so the pump hands the
     // retransmission to the transport now and not at some later wake.
     bridge.post_turn().await.expect("post_turn");
-    let sent_before = bridge.sent_log_for_test.len();
+    let sent_before = bridge.hooks.test.sent_log_for_test.len();
     assert_eq!(sent_before, 1, "premise: the original has been sent");
     tokio::time::advance(pto).await;
     bridge.post_turn().await.expect("post_turn");
-    assert_eq!(bridge.instr.pto_probes_requested, 1);
+    assert_eq!(bridge.telemetry.instr.pto_probes_requested, 1);
     assert_eq!(
         bridge.wire.reliable_emitter.pending_loss_count(),
         0,
         "the probe's retransmission was not left waiting for another turn"
     );
     assert_eq!(
-        bridge.sent_log_for_test.len(),
+        bridge.hooks.test.sent_log_for_test.len(),
         sent_before + 1,
         "and it reached the transport in the turn that queued it"
     );
@@ -7675,8 +7711,8 @@ async fn an_h264_frame_drives_the_periodic_transport_logs() {
         capture_done_ns: 0,
         unchanged: false,
     };
-    assert_eq!(bridge.last_cumulative_emit_log_frame, 0);
-    assert!(bridge.bwe_log_last_at.is_none());
+    assert_eq!(bridge.telemetry.last_cumulative_emit_log_frame, 0);
+    assert!(bridge.rate.bwe_log_last_at.is_none());
     // Inside the throttle window: nothing is logged, the marker stays put.
     bridge.send_h264_frame(
         H264Out {
@@ -7688,7 +7724,7 @@ async fn an_h264_frame_drives_the_periodic_transport_logs() {
         1200,
         idr_described(),
     );
-    assert_eq!(bridge.last_cumulative_emit_log_frame, 0);
+    assert_eq!(bridge.telemetry.last_cumulative_emit_log_frame, 0);
     // Past it: the cumulative line fires and the marker advances.
     bridge.send_h264_frame(
         H264Out {
@@ -7701,16 +7737,16 @@ async fn an_h264_frame_drives_the_periodic_transport_logs() {
         p_described(),
     );
     assert_eq!(
-        bridge.last_cumulative_emit_log_frame,
+        bridge.telemetry.last_cumulative_emit_log_frame,
         CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES
     );
     assert!(
-        bridge.bwe_log_last_at.is_some(),
+        bridge.rate.bwe_log_last_at.is_some(),
         "the BWE snapshot fired in H.264 mode"
     );
-    assert!(bridge.cumulative_datagrams_emitted.h264 > 0);
+    assert!(bridge.telemetry.cumulative_datagrams_emitted.h264 > 0);
     assert!(
-        bridge.bytes_emitted_h264 > 0 && bridge.bytes_emitted_snapshot.2 > 0,
+        bridge.telemetry.bytes_emitted_h264 > 0 && bridge.telemetry.bytes_emitted_snapshot.2 > 0,
         "the H.264 byte counter feeds bps_h264"
     );
 }
@@ -7741,7 +7777,7 @@ async fn a_tile_frame_drives_the_periodic_transport_logs() {
         timings: TileTimings::default(),
         frame_palette_set_count: 0,
     };
-    assert_eq!(bridge.last_cumulative_emit_log_frame, 0);
+    assert_eq!(bridge.telemetry.last_cumulative_emit_log_frame, 0);
     bridge.emit_tile_codec_frame(
         &[],
         &frame::FrameMeta::of(&frame),
@@ -7751,10 +7787,10 @@ async fn a_tile_frame_drives_the_periodic_transport_logs() {
         1000,
     );
     assert_eq!(
-        bridge.last_cumulative_emit_log_frame,
+        bridge.telemetry.last_cumulative_emit_log_frame,
         CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES
     );
-    assert!(bridge.bwe_log_last_at.is_some());
+    assert!(bridge.rate.bwe_log_last_at.is_some());
 }
 
 // ---------------------------------------------------------------------------
@@ -7788,7 +7824,7 @@ async fn a_decoder_failure_reset_request_starts_one_plan_epoch_per_two_seconds()
     let msg = reset_request_bytes(ResetReason::DecoderFailure, 77);
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &msg);
     assert_eq!(
-        bridge.reset_requests_honoured, 1,
+        bridge.h264.reset_requests_honoured, 1,
         "first request is honoured"
     );
     assert_eq!(
@@ -7805,18 +7841,21 @@ async fn a_decoder_failure_reset_request_starts_one_plan_epoch_per_two_seconds()
     // A burst inside the window is answered by the IDR already requested.
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &msg);
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &msg);
-    assert_eq!(bridge.reset_requests_honoured, 1);
-    assert_eq!(bridge.reset_requests_received, 3);
-    assert_eq!(bridge.reset_requests_rate_limited, 2);
+    assert_eq!(bridge.h264.reset_requests_honoured, 1);
+    assert_eq!(bridge.h264.reset_requests_received, 3);
+    assert_eq!(bridge.h264.reset_requests_rate_limited, 2);
 
     // Past the window the next one acts again. Drive the handler with a
     // synthetic clock rather than sleeping.
-    let t0 = bridge.last_reset_request_idr_at.expect("recorded");
+    let t0 = bridge.h264.last_reset_request_idr_at.expect("recorded");
     let req = ghostframe_protocol::feedback_stream::ResetRequest::decode(&msg).unwrap();
     bridge.handle_reset_request(req, t0 + std::time::Duration::from_millis(1999));
-    assert_eq!(bridge.reset_requests_honoured, 1, "1.999 s is still inside");
+    assert_eq!(
+        bridge.h264.reset_requests_honoured, 1,
+        "1.999 s is still inside"
+    );
     bridge.handle_reset_request(req, t0 + std::time::Duration::from_secs(2));
-    assert_eq!(bridge.reset_requests_honoured, 2, "2 s later it acts");
+    assert_eq!(bridge.h264.reset_requests_honoured, 2, "2 s later it acts");
 }
 
 #[tokio::test]
@@ -7832,8 +7871,11 @@ async fn reset_requests_with_no_acked_reference_session_are_counted_and_ignored(
     ] {
         bridge.dispatch_feedback_bytes(ConnectionHandle(0), &reset_request_bytes(reason, 1));
     }
-    assert_eq!(bridge.reset_requests_received, 3);
-    assert_eq!(bridge.reset_requests_honoured, 0, "no manager to restart");
+    assert_eq!(bridge.h264.reset_requests_received, 3);
+    assert_eq!(
+        bridge.h264.reset_requests_honoured, 0,
+        "no manager to restart"
+    );
     assert!(bridge.frame_path.pending_controls.is_empty());
 }
 
@@ -7852,7 +7894,7 @@ async fn a_no_decoder_reset_request_turns_h264_off_for_the_session() {
     );
     assert!(!bridge.mode.adaptation_context.supports_h264);
     assert!(!bridge.sessions.client_caps.supports_h264);
-    assert_eq!(bridge.reset_requests_honoured, 0, "no IDR for it");
+    assert_eq!(bridge.h264.reset_requests_honoured, 0, "no IDR for it");
 }
 
 #[tokio::test]
@@ -7870,13 +7912,13 @@ async fn reset_requests_survive_stream_splits_and_neighbours() {
     all.extend_from_slice(&good);
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &all[..4]);
     assert_eq!(
-        bridge.reset_requests_honoured, 0,
+        bridge.h264.reset_requests_honoured, 0,
         "incomplete message waits"
     );
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &all[4..]);
-    assert_eq!(bridge.reset_requests_honoured, 1);
+    assert_eq!(bridge.h264.reset_requests_honoured, 1);
     assert_eq!(
-        bridge.reset_requests_received, 1,
+        bridge.h264.reset_requests_received, 1,
         "the undefined one is not counted"
     );
 }
@@ -7890,8 +7932,8 @@ async fn a_reset_request_from_a_session_that_never_said_hello_does_nothing() {
         ConnectionHandle(9),
         &reset_request_bytes(ResetReason::DecoderFailure, 1),
     );
-    assert_eq!(bridge.reset_requests_honoured, 0);
-    assert_eq!(bridge.reset_requests_received, 0);
+    assert_eq!(bridge.h264.reset_requests_honoured, 0);
+    assert_eq!(bridge.h264.reset_requests_received, 0);
 }
 
 #[tokio::test]
@@ -7908,15 +7950,15 @@ async fn frame_acks_are_counted_and_ignored() {
     }
     .encode(&mut dg);
     bridge.dispatch_inbound_datagram(ConnectionHandle(0), &dg);
-    assert_eq!(bridge.frame_acks_received, 1);
+    assert_eq!(bridge.h264.frame_acks_received, 1);
 
     // Truncated and over-long acks are malformed, not routed elsewhere.
     bridge.dispatch_inbound_datagram(ConnectionHandle(0), &dg[..FRAME_ACK_SIZE - 1]);
     let mut long = dg.clone();
     long.push(0);
     bridge.dispatch_inbound_datagram(ConnectionHandle(0), &long);
-    assert_eq!(bridge.frame_acks_received, 1);
-    assert_eq!(bridge.frame_acks_malformed, 2);
+    assert_eq!(bridge.h264.frame_acks_received, 1);
+    assert_eq!(bridge.h264.frame_acks_malformed, 2);
     assert_eq!(bridge.sessions.unroutable_inbound_datagrams, 0);
 }
 
@@ -7926,15 +7968,15 @@ async fn the_reset_request_window_is_cleared_by_a_session_reset() {
     let mut bridge = live_refs_bridge().await;
     let msg = reset_request_bytes(ResetReason::DecoderFailure, 1);
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &msg);
-    assert_eq!(bridge.reset_requests_honoured, 1);
+    assert_eq!(bridge.h264.reset_requests_honoured, 1);
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &msg);
-    assert_eq!(bridge.reset_requests_honoured, 1, "inside the window");
+    assert_eq!(bridge.h264.reset_requests_honoured, 1, "inside the window");
     bridge.fire_session_reset(ConnectionHandle(0));
     // The new session's own manager.
     plan_commit(&mut bridge, 2).expect("the new session's IDR");
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &msg);
     assert_eq!(
-        bridge.reset_requests_honoured, 2,
+        bridge.h264.reset_requests_honoured, 2,
         "a new session starts a new window"
     );
 }
@@ -7965,7 +8007,7 @@ async fn refs_bridge(
     let log = backend.log.clone();
     let (mut bridge, peer) = bridge_with_backend(backend);
     test_ack::attach_test_wire(&mut bridge);
-    bridge.test_commit_dg_size = Some(1_200);
+    bridge.hooks.test.test_commit_dg_size = Some(1_200);
     bridge.sessions.client_caps.supports_h264 = true;
     bridge.sessions.client_caps.h264_acked_ref = true;
     (bridge, log, peer)
@@ -7990,6 +8032,8 @@ async fn refs_frame(bridge: &mut IoBridge, seq: u32) {
 /// frame datagram sent so far, parity included.
 fn sent_frame_headers(bridge: &IoBridge) -> Vec<(u32, u16, u16, u8, u8, u32)> {
     bridge
+        .hooks
+        .test
         .sent_log_for_test
         .iter()
         .filter(|d| d.len() >= 22 && d[0] & 0x80 == 0)
@@ -8195,7 +8239,7 @@ async fn a_frame_ack_reaches_the_manager_and_overrides_a_verdict() {
     refs_frame(&mut bridge, 3).await;
     let r = bridge.h264_refs_report();
     assert_eq!(r.recoveries, 0, "the decoded bit won: {r:?}");
-    assert_eq!(bridge.frame_acks_received, 2);
+    assert_eq!(bridge.h264.frame_acks_received, 2);
 }
 
 /// A reset request, of any reason, is a new plan epoch beginning with an IDR,
@@ -8224,7 +8268,7 @@ async fn a_reset_request_starts_a_new_plan_epoch_with_an_idr() {
         t0 + std::time::Duration::from_millis(1_999),
     );
     assert_eq!(bridge.h264_refs_report().client_resets, 1, "rate limited");
-    assert_eq!(bridge.reset_requests_rate_limited, 1);
+    assert_eq!(bridge.h264.reset_requests_rate_limited, 1);
     refs_frame(&mut bridge, 2).await;
     assert!(log_has(&log, "finish_h264_planned seq=2 idr=true"));
     assert_eq!(
@@ -8589,7 +8633,7 @@ fn plan_commit(bridge: &mut IoBridge, seq: u32) -> Option<crate::encoder::h264::
 fn acked_refs_bridge() -> IoBridge {
     let (mut bridge, _peer) = bridge_with_backend(RecordingBackend::default());
     test_ack::attach_test_wire(&mut bridge);
-    bridge.test_commit_dg_size = Some(1_200);
+    bridge.hooks.test.test_commit_dg_size = Some(1_200);
     bridge.sessions.client_caps.supports_h264 = true;
     bridge.sessions.client_caps.h264_acked_ref = true;
     bridge
@@ -8617,8 +8661,8 @@ async fn a_later_client_without_the_v2_feedback_is_not_served_by_the_old_manager
         },
         now_std(),
     );
-    assert_eq!(bridge.reset_requests_received, 1);
-    assert_eq!(bridge.reset_requests_honoured, 0);
+    assert_eq!(bridge.h264.reset_requests_received, 1);
+    assert_eq!(bridge.h264.reset_requests_honoured, 0);
     assert_eq!(bridge.h264_refs_report().client_resets, 0);
     assert!(bridge.h264.refs.is_none(), "no manager was made for it");
 }
@@ -8635,7 +8679,7 @@ async fn a_backed_up_queue_skips_the_plan_and_an_idr_runs_past_it() {
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(0, 1, 0));
     assert_eq!(bridge.h264.stats.frames_skipped_backpressure, 0, "premise");
     // The FIFO is at the gate: planned frames pile up in the queue.
-    bridge.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+    bridge.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
     let mut seq = 1;
     while bridge.h264.stats.frames_skipped_backpressure == 0 {
         tokio::time::advance(std::time::Duration::from_millis(33)).await;
@@ -8682,6 +8726,8 @@ async fn big_idr_after_refusals(bridge: &mut IoBridge) -> Vec<u32> {
     au.payload = vec![0xA5; 40_000];
     assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
     let ws: Vec<u32> = bridge
+        .hooks
+        .test
         .sent_log_for_test
         .iter()
         .filter(|d| d.len() >= 22 && d[0] & 0x80 == 0)
@@ -9220,15 +9266,19 @@ async fn a_refusal_newer_than_the_last_decode_raises_the_refusal_flag() {
 /// path MTU fell below what the queued fragments were cut for). Asserts the
 /// drain empties and nothing is offered; returns the datagrams offered so far.
 fn refs_oversize_drain(bridge: &mut IoBridge) -> usize {
-    let offered = bridge.sent_log_for_test.len();
-    bridge.forced_datagram_limit_for_test = Some(1);
+    let offered = bridge.hooks.test.sent_log_for_test.len();
+    bridge.hooks.test.forced_datagram_limit_for_test = Some(1);
     let stop = bridge.drain_reliable_emitter(now_std());
     assert!(
         matches!(stop, pacing::Stop::Empty),
         "an unsendable datagram must not stop the drain"
     );
-    assert_eq!(bridge.sent_log_for_test.len(), offered, "nothing offered");
-    bridge.forced_datagram_limit_for_test = None;
+    assert_eq!(
+        bridge.hooks.test.sent_log_for_test.len(),
+        offered,
+        "nothing offered"
+    );
+    bridge.hooks.test.forced_datagram_limit_for_test = None;
     offered
 }
 
@@ -9243,7 +9293,7 @@ async fn refs_session_oversize_p_fragment_is_suspect_and_recovers_from_the_ancho
     ack_every_fragment(&mut bridge, 0);
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(0, 1, 0));
     assert_eq!(bridge.h264_refs_report().anchors_confirmed, 1, "premise");
-    bridge.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+    bridge.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
     tokio::time::advance(std::time::Duration::from_millis(33)).await;
     plan_commit(&mut bridge, 1).expect("a P");
     bridge.record_emitted_transmissions(now_std());
@@ -9290,7 +9340,7 @@ async fn refs_session_oversize_p_fragment_is_suspect_and_recovers_from_the_ancho
 async fn refs_session_oversize_idr_fragment_abandons_the_idr_and_sends_it_again() {
     use crate::encoder::h264::tracker::{FrameState, PicKind};
     let mut bridge = acked_refs_bridge();
-    bridge.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+    bridge.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
     plan_commit(&mut bridge, 0).expect("the IDR");
     bridge.record_emitted_transmissions(now_std());
     assert!(
@@ -9316,7 +9366,7 @@ async fn refs_session_oversize_idr_fragment_abandons_the_idr_and_sends_it_again(
     // At once, not after the IDR's timeout, and cut for the new size (the
     // connection now takes `NEW_DG`, which the commit reads).
     const NEW_DG: usize = 1_000;
-    bridge.test_commit_dg_size = Some(NEW_DG);
+    bridge.hooks.test.test_commit_dg_size = Some(NEW_DG);
     tokio::time::advance(std::time::Duration::from_millis(33)).await;
     let now = now_std();
     let req = bridge
@@ -9334,18 +9384,18 @@ async fn refs_session_oversize_idr_fragment_abandons_the_idr_and_sends_it_again(
     // Every datagram of the new IDR fits the new size: drain with that limit
     // and nothing more is retired.
     let retired = bridge.h264.stats.oversize_h264;
-    let offered = bridge.sent_log_for_test.len();
+    let offered = bridge.hooks.test.sent_log_for_test.len();
     bridge.record_emitted_transmissions(now_std());
-    bridge.forced_datagram_limit_for_test = Some(NEW_DG);
-    bridge.forced_fifo_depth_for_test = None;
+    bridge.hooks.test.forced_datagram_limit_for_test = Some(NEW_DG);
+    bridge.hooks.test.forced_fifo_depth_for_test = None;
     bridge.pump_admission();
-    bridge.forced_datagram_limit_for_test = None;
+    bridge.hooks.test.forced_datagram_limit_for_test = None;
     assert_eq!(
         bridge.wire.reliable_emitter.queued_h264_bytes(),
         0,
         "all sent"
     );
-    let sent = &bridge.sent_log_for_test[offered..];
+    let sent = &bridge.hooks.test.sent_log_for_test[offered..];
     assert!(
         sent.len() > 1,
         "the IDR went out in fragments: {}",
@@ -9376,7 +9426,7 @@ async fn refs_session_oversize_idr_fragment_abandons_the_idr_and_sends_it_again(
 async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
     use crate::transport::reliable_emitter::EmitKey;
     let (mut bridge, _peer) = bridge_with_backend(RecordingBackend::default());
-    bridge.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+    bridge.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
     let key = EmitKey::new(5, 3, 4, 0);
     let t = std::time::Instant::now();
     bridge
@@ -9403,13 +9453,17 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
         .has_cache_entries_for_tile(3, 4));
     assert_eq!(bridge.tile.fragment_coverage.len(), 1);
     assert!(bridge.frame_path.frame_pipeline.is_some());
-    let offered = bridge.sent_log_for_test.len();
+    let offered = bridge.hooks.test.sent_log_for_test.len();
 
-    bridge.forced_datagram_limit_for_test = Some(10);
+    bridge.hooks.test.forced_datagram_limit_for_test = Some(10);
     let stop = bridge.drain_reliable_emitter(now_std());
 
     assert!(matches!(stop, pacing::Stop::Empty));
-    assert_eq!(bridge.sent_log_for_test.len(), offered, "nothing offered");
+    assert_eq!(
+        bridge.hooks.test.sent_log_for_test.len(),
+        offered,
+        "nothing offered"
+    );
     assert_eq!(bridge.h264.stats.oversize_tile, 1);
     assert_eq!(bridge.h264.stats.oversize_untracked, 0);
     assert_eq!(bridge.h264.stats.tx_forgotten, 0, "not an H.264 fragment");
@@ -9494,9 +9548,9 @@ fn raise_bridge() -> (IoBridge, u32) {
     assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
     ack_every_fragment(&mut bridge, 0);
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(0, 1, 0));
-    while bridge.bwe.take_probe_request().is_some() {}
+    while bridge.rate.bwe.take_probe_request().is_some() {}
     // The first IDR may have claimed a window; start from none.
-    bridge.active_probe = None;
+    bridge.rate.active_probe = None;
     bridge.h264.app_probe.next_at = Some(now + std::time::Duration::from_secs(3600));
     let bps = bridge.h264.rate.applied().expect("a rate is in force");
     (bridge, bps)
@@ -9549,9 +9603,9 @@ async fn p_frames_in_a_probe_window_are_coded_at_the_windows_rate() {
             } else {
                 assert_eq!(req.rate.bps, base, "no raise: the normal rate");
             }
-            let before = b.active_probe.as_ref().map_or(0, |p| p.bytes_sent);
+            let before = b.rate.active_probe.as_ref().map_or(0, |p| p.bytes_sent);
             commit_p(&mut b, &req, 3_000);
-            let after = b.active_probe.as_ref().map_or(0, |p| p.bytes_sent);
+            let after = b.rate.active_probe.as_ref().map_or(0, |p| p.bytes_sent);
             if raise_on {
                 assert!(
                     after - before >= 3_000,
@@ -9562,7 +9616,7 @@ async fn p_frames_in_a_probe_window_are_coded_at_the_windows_rate() {
                 // No P fragment has been acknowledged yet, so there is no
                 // padding template: the hold is the raise's own.
                 assert_eq!(
-                    b.bwe.ceiling_held(now_std()),
+                    b.rate.bwe.ceiling_held(now_std()),
                     raise_on,
                     "the ceiling is held for a window real frames claimed"
                 );
@@ -9785,7 +9839,7 @@ async fn the_raise_opens_no_window_after_a_cut_behind_a_backlog_or_on_a_reorderi
                 "premise: no padding yet"
             );
             assert!(
-                b.active_probe.is_some(),
+                b.rate.active_probe.is_some(),
                 "premise: the app probe opened a window"
             );
             assert!(
@@ -9794,7 +9848,7 @@ async fn the_raise_opens_no_window_after_a_cut_behind_a_backlog_or_on_a_reorderi
                 req.rate.bps
             );
         } else {
-            assert!(b.active_probe.is_none(), "{case}: no window");
+            assert!(b.rate.active_probe.is_none(), "{case}: no window");
             assert_eq!(req.rate.bps, before, "{case}: no raise");
         }
     }
@@ -9815,16 +9869,17 @@ async fn an_idr_that_claims_a_probe_window_holds_the_ceiling() {
         5,
         40_000,
     );
-    assert!(!bridge.bwe.ceiling_held(t), "premise: not held before");
+    assert!(!bridge.rate.bwe.ceiling_held(t), "premise: not held before");
     plan_commit(&mut bridge, 0).expect("the IDR");
     assert!(
         bridge
+            .rate
             .active_probe
             .as_ref()
             .is_some_and(|p| p.bytes_sent > 0),
         "premise: the IDR was tagged into the window"
     );
-    assert!(bridge.bwe.ceiling_held(now_std()));
+    assert!(bridge.rate.bwe.ceiling_held(now_std()));
 }
 
 // ---------------------------------------------------------------------------
@@ -9858,7 +9913,7 @@ async fn observed_bridge(
     let log = backend.log.clone();
     let (mut bridge, peer) = bridge_with_backend(backend);
     test_ack::attach_test_wire(&mut bridge);
-    bridge.test_commit_dg_size = Some(1_200);
+    bridge.hooks.test.test_commit_dg_size = Some(1_200);
     bridge.sessions.client_caps.supports_h264 = true;
     bridge.sessions.client_caps.h264_acked_ref = true;
     (bridge, log, script_h, sim, peer)
@@ -10197,16 +10252,17 @@ async fn the_estimate_is_unknown_until_a_sample_follows_the_session_reset() {
             probe: None,
         })
         .collect();
-    bridge.bwe.update(
+    bridge.rate.bwe.update(
         &records,
         &[],
         t0 + std::time::Duration::from_millis(20),
         14_400,
     );
     bridge
+        .rate
         .bwe
         .restart_from(t0 + std::time::Duration::from_millis(20), 12_000_000);
-    let snap = bridge.bwe.snapshot();
+    let snap = bridge.rate.bwe.snapshot();
     assert!(snap.samples_seen > 0, "the fixture fed no samples");
     assert_ne!(
         snap.bitrate_bps,
@@ -10220,8 +10276,8 @@ async fn the_estimate_is_unknown_until_a_sample_follows_the_session_reset() {
 
     // One more sample after the reset.
     let t1 = t0 + std::time::Duration::from_millis(40);
-    bridge.bwe.update(&records, &[], t1, 14_400);
-    assert!(bridge.bwe.snapshot().samples_seen > snap.samples_seen);
+    bridge.rate.bwe.update(&records, &[], t1, 14_400);
+    assert!(bridge.rate.bwe.snapshot().samples_seen > snap.samples_seen);
     bridge.apply_path_stats_snapshot(1_000.0);
     assert!(bridge.mode.adaptation_context.estimate_known);
 }
@@ -10407,16 +10463,16 @@ async fn a_sealed_bundle_refused_as_too_large_abandons_its_idr() {
     use crate::encoder::h264::tracker::FrameState;
     let mut bridge = acked_refs_bridge();
     // Hold the fragments in the emitter until the wire refuses.
-    bridge.forced_fifo_depth_for_test = Some(usize::MAX / 2);
+    bridge.hooks.test.forced_fifo_depth_for_test = Some(usize::MAX / 2);
     plan_commit(&mut bridge, 0).expect("the IDR");
     bridge.record_emitted_transmissions(now_std());
-    bridge.forced_fifo_depth_for_test = None;
-    bridge.test_wire.as_mut().unwrap().too_large = true;
+    bridge.hooks.test.forced_fifo_depth_for_test = None;
+    bridge.hooks.test.test_wire.as_mut().unwrap().too_large = true;
     bridge.drain_reliable_emitter(now_std());
     bridge.flush_bundles();
 
     assert_eq!(
-        bridge.test_wire.as_ref().unwrap().cum,
+        bridge.hooks.test.test_wire.as_ref().unwrap().cum,
         0,
         "premise: none sent"
     );

@@ -29,23 +29,27 @@ pub(crate) fn attach_test_wire(b: &mut IoBridge) {
         crate::transport::webtransport::WebTransportServer::default(),
     );
     b.sessions.last_hello_from = Some(LIVE);
-    b.test_wire = Some(super::bundle_tx::TestWire::default());
-    b.forced_raw_datagram_size_for_test = Some(RAW);
+    b.hooks.test.test_wire = Some(super::bundle_tx::TestWire::default());
+    b.hooks.test.forced_raw_datagram_size_for_test = Some(RAW);
 }
 
 /// The `bundle_seq` of the sent frame that carried the record `ws`. Seals the
 /// open bundle first, so a record just sent is found.
 pub(crate) fn bundle_of(b: &mut IoBridge, ws: u32) -> Option<u32> {
     b.flush_bundles();
-    b.sent_frames_for_test.iter().find_map(|f| match parse(f) {
-        Ok(Frame::Plain(p)) => records(p.records)
-            .any(|r| {
-                let r = r.expect("a record");
-                u32::from_be_bytes(r[8..12].try_into().unwrap()) == ws
-            })
-            .then_some(p.bundle_seq),
-        _ => None,
-    })
+    b.hooks
+        .test
+        .sent_frames_for_test
+        .iter()
+        .find_map(|f| match parse(f) {
+            Ok(Frame::Plain(p)) => records(p.records)
+                .any(|r| {
+                    let r = r.expect("a record");
+                    u32::from_be_bytes(r[8..12].try_into().unwrap()) == ws
+                })
+                .then_some(p.bundle_seq),
+            _ => None,
+        })
 }
 
 /// The `bundle_seq`s of the sent frames that carried a fragment of the H.264
@@ -54,6 +58,8 @@ pub(crate) fn bundle_of(b: &mut IoBridge, ws: u32) -> Option<u32> {
 pub(crate) fn bundles_of_h264_frame(b: &mut IoBridge, frame_seq: u32) -> Vec<u32> {
     b.flush_bundles();
     let mut out: Vec<u32> = b
+        .hooks
+        .test
         .sent_frames_for_test
         .iter()
         .filter_map(|f| match parse(f) {

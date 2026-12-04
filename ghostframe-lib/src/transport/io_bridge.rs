@@ -82,6 +82,7 @@ mod bundle_tx;
 use bundle_tx::Wire;
 #[path = "io_bridge/stats_service.rs"]
 mod stats_service;
+use stats_service::{StatsService, Telemetry};
 
 #[path = "io_bridge/block_tx.rs"]
 mod block_tx;
@@ -108,6 +109,7 @@ mod model_glue;
 
 #[path = "io_bridge/pacing.rs"]
 mod pacing;
+use pacing::RateCtl;
 pub(crate) use pacing::SCHEDULER_TICK_INTERVAL_US;
 
 #[path = "io_bridge/emit.rs"]
@@ -501,231 +503,32 @@ pub struct IoBridge {
     /// dwell timers (`enter_sustain_micros` / `exit_sustain_micros`).
     /// Stamped once at construction; never reset.
     epoch: std::time::Instant,
-    /// Reference instant for `BweSample::server_emit_us`. Arbitrary but
-    /// stable for the session — the estimator uses deltas only.
-    bwe_epoch: std::time::Instant,
+    /// The rate side: the bandwidth estimator and its samples, the probes, the admission bucket and the model controller glue (`pacing.rs`).
+    rate: RateCtl,
     /// The tile codec path: the work scheduler, per-tile metrics, the palette table and fragment coverage (`emit.rs`).
     tile: TileTx,
-    /// Unit tests only: every datagram handed to `send_counted`, in order,
-    /// whether or not a session was there to take it.
-    #[cfg(test)]
-    pub(crate) sent_log_for_test: Vec<Vec<u8>>,
-    /// Unit tests only: what `live_fifo_depth` reports, so a test can stand
-    /// the gate saturated without a handshaked connection.
-    #[cfg(test)]
-    pub(crate) forced_fifo_depth_for_test: Option<usize>,
-    /// Unit tests only: the largest datagram payload the drain accepts. It
-    /// replaces the limit AFTER the WebTransport framing is subtracted from
-    /// quinn's size, so it bypasses that arithmetic; see
-    /// `forced_raw_datagram_size_for_test` to exercise it.
-    #[cfg(test)]
-    pub(crate) forced_datagram_limit_for_test: Option<usize>,
-    /// Unit tests only: what quinn's `datagrams().max_size()` reports (framing
-    /// included), so the drain's own `raw - framing` arithmetic runs without a
-    /// handshaked connection.
-    #[cfg(test)]
-    pub(crate) forced_raw_datagram_size_for_test: Option<usize>,
-
-    /// Lower bound applied to the admission rate; `None` derives it from the
-    /// live MTU (`tick_budget_floor`).
-    ///
-    /// A field rather than a bare constant because a flat floor is not a
-    /// neutral safety net: 256 KiB per 33.3 ms tick is 7.86 MB/s, so a floor
-    /// that size dominates the estimate on every link this system serves.
-    /// Varying the floor is how a test overdrives the path on purpose.
-    tick_budget_floor_bytes: Option<usize>,
 
     /// The send side of the rev 6 framing: the reliable emitter, the packer, the bundles parked for quinn and their bookkeeping (`bundle_tx.rs`).
     wire: Wire,
-    /// The one admission bucket every byte class is billed against. See
-    /// `transport::admission`.
-    admission: crate::transport::admission::AdmissionBucket,
-    /// The depth gate's parameters, set by each admission pass. `None` until
-    /// the first pass, which leaves the gate open (a bridge driven directly,
-    /// without a pass, sends as it always did).
-    gate: Option<pacing::GateParams>,
-    /// When admission next has something it can do without any new input:
-    /// the instant the bucket affords the datagram it is holding back. The
-    /// loop's timer arm sleeps to the earliest of this and the QUIC timer.
-    admission_wake: Option<std::time::Instant>,
-    /// Which `select!` arm each `run()` iteration took, in order. The arm
-    /// *order* is the behaviour under test and leaves no other trace: with
-    /// every source ready the loop drains them all inside one poll.
-    #[cfg(test)]
-    loop_arm_trace: Vec<LoopArm>,
-    /// Stats subscriptions, by connection handle. Cleared per handle by
-    /// `forget_session`; see `stats_service`.
-    stats_sessions: HashMap<ConnectionHandle, stats_service::StatsSession>,
-    /// What the stats service has done (cumulative).
-    stats_counters: stats_service::StatsCounters,
-    /// The last schema id handed out. Process-wide and monotonic (skipping 0),
-    /// so a schema from a new connection never repeats one the client saw.
-    stats_schema_seq: u16,
-    /// Unit tests only: when `Some`, stats frames are recorded here and
-    /// reported as written instead of going to a connection.
-    #[cfg(test)]
-    stats_capture_for_test: Option<Vec<(ConnectionHandle, Vec<u8>)>>,
+    /// The statistics service: the sessions subscribed to the stats stream and its counters (`stats_service.rs`).
+    stats: StatsService,
     /// The frame in flight and the frame worker: sequence numbers, dirty tracking, the pipeline and its cushions (`frame.rs`).
     frame_path: FramePath,
     /// A failure `run` must stop on (the frame worker died).
     fatal: Option<BridgeError>,
-    #[cfg(test)]
-    test_commit_dg_size: Option<usize>,
-    /// Well-formed H.264 frame acks (datagram 0x0A) received. Counted and
-    /// otherwise ignored until the H.264 ledger consumes them.
-    frame_acks_received: u64,
-    /// Frame-ack datagrams that failed to decode.
-    frame_acks_malformed: u64,
-    /// `frame_seq` of the last H.264 frame sent; the next P frame names it as
-    /// its reference. Cleared when the session resets (the next frame is then
-    /// an IDR).
-    last_h264_frame_seq: Option<u32>,
     /// H.264 as a member of the transport: frame tracker, IDR hold and
     /// request policy, counters. See `h264_tx`.
     h264: H264Tx,
     /// FEC v2 on the send side: the mode in force, the block table, the adaptive controller, the repairs queued and their counters (`block_tx.rs`).
     fec: FecTx,
-    /// When the last client-requested IDR (reset request 0x09) was honoured;
-    /// requests inside `RESET_REQUEST_MIN_INTERVAL` of it are dropped.
-    last_reset_request_idr_at: Option<std::time::Instant>,
-    /// Reset requests received / honoured / rate-limited (cumulative).
-    reset_requests_received: u64,
-    reset_requests_honoured: u64,
-    reset_requests_rate_limited: u64,
     /// Who is connected, and the session lifecycle bookkeeping (`session.rs`).
     sessions: Sessions,
     /// What the host provides: input injection, display control, the feedback sink (`display_mode.rs`).
     pub(crate) host: HostIo,
-    /// Unit tests only: every bundle handed to quinn (or the test wire).
-    #[cfg(test)]
-    pub(crate) sent_frames_for_test: Vec<Vec<u8>>,
-    /// Unit tests only: stands in for the quinn connection when framing is on
-    /// and a unit bridge has none: `blocked` refuses every bundle, `cum` is
-    /// the accepted byte counter (frame plus one byte of framing each).
-    #[cfg(test)]
-    pub(crate) test_wire: Option<bundle_tx::TestWire>,
-    /// The model controller's glue: the rate the window must carry, the
-    /// idle-restart policy and the persistent-congestion notice.
-    model: model_glue::ModelGlue,
-    /// Transport measurements (see `transport_probe`). Measurement only.
-    transport_probe: TransportProbe,
-    /// D1 instruments (offered bytes by class, FIFO series,
-    /// budget-binding counts, ECN). Measurement only, never read by a decision.
-    instr: transport_probe::Instruments,
+    /// What the bridge counts and measures: the transport probe, the instruments, the cumulative emission counters and the latency trackers (`stats_service.rs`).
+    telemetry: Telemetry,
     /// The loss path: the transmission ledger, the departure mirror, the loss confirmer and what is parked until it rules (`bwe_glue.rs`).
     loss: LossPath,
-    /// The term that set the admission rate at the last pass: tags the next
-    /// departures for the sampler (pacer-limited samples are not the path).
-    last_admission_term: crate::transport::instruments::BudgetTerm,
-    /// Lifetime counters of datagrams handed to `send_datagram` per codec.
-    /// Counted post-fragmentation, regardless of send success — the
-    /// `datagram_send_errs` counter above tracks the failure subset. The
-    /// purpose is to give us a server-side number directly comparable to
-    /// the client's cumulative `rx{r:.. s:.. p:.. c:.. h:..}` stats so we
-    /// can tell whether un-rendered tiles are server-side (never emitted),
-    /// quinn-side (Blocked → counted in `datagram_send_errs`), or
-    /// wire-side (emitted minus errs > client rx).
-    cumulative_datagrams_emitted: CumulativeEmitCounters,
-    /// Last frame seq at which we logged the cumulative-emit counters.
-    /// Used to throttle the periodic `cumulative emit` log to once per
-    /// `CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES` frames (≈ 2 s at 30 fps).
-    last_cumulative_emit_log_frame: u32,
-    /// Per-frame unique-color histogram accumulator, gated by
-    /// `GHOSTFRAME_DIAGNOSE_COLOR_HIST=1`. Buckets dirty-tile
-    /// `unique_colors` values to answer "is the background really
-    /// breaking the 16-color PalRle threshold per 32×32 tile, or is the
-    /// classifier sending tiles to Cdf53 that should have been PalRle?".
-    color_histogram_accumulator: UniqueColorHistogram,
-    /// Per-frame bump counts, reset on every `cumulative emit` log.
-    /// Drives the "did the server keep bumping generations after the
-    /// initial burst?" question that the client's
-    /// `cdf53-coverage: refined=0/14p` distribution surfaced — repeated
-    /// `bump_generation` mid-refinement supersedes the prior
-    /// generation's pending passes (`drain_*` queues `retain` Superseded
-    /// entries on the next tick), so a tile that keeps getting marked
-    /// dirty never finishes any single generation's 14-pass burst.
-    /// Counters are total (across all tiles), separated by emission path
-    /// so we can correlate with the scheduler-emission-policy site
-    /// (`dispatch_dirty_tiles_via_scheduler` line 1007: priority-queue
-    /// path, non-cdf53 codecs only; Phase B dirty-cdf53 line 2630;
-    /// Phase B escalation line 2711).
-    bump_count_accumulator: BumpCountAccumulator,
-    /// Rolling buffer of one-way-delay samples derived from ACK
-    /// envelopes (Phase 1 Task 5). Drained periodically into the Bwe
-    /// estimator (Task 8) and into per-tier `TierLatencyStats` (BWE Stage
-    /// 2.0). Bounded by `BWE_SAMPLES_BUFFER_CAPACITY`; under high ACK
-    /// load excess samples are dropped (the consumer doesn't need
-    /// every single sample for a useful estimate).
-    bwe_samples_buffer: Vec<BweSample>,
-    /// `bwe` samples seen when the current session was reset; `estimate_known`
-    /// needs one more.
-    bwe_samples_at_session_reset: u64,
-    /// Bandwidth-estimator wrapper. Phase 1: runs in PASSIVE mode — we
-    /// feed it ACK arrivals and read its estimate for the periodic log,
-    /// but the estimate doesn't drive emission yet. Phase 2 will plug
-    /// `bwe.snapshot().bitrate_bps` into the pacer.
-    bwe: crate::transport::bwe::BweWrapper,
-    /// The probe cluster window currently open (BWE Stage 2.4), if any. See
-    /// `ActiveProbe`'s doc comment and `poll_probe_window`.
-    active_probe: Option<ActiveProbe>,
-    /// Cumulative count of probe windows that closed having met both
-    /// `min_probes` and `min_bytes` (BWE Stage 2.4). Paired with
-    /// `probes_abandoned` — exactly one of the two increments per closed
-    /// window, in `poll_probe_window`'s `close_probe_window`.
-    probes_completed: u64,
-    /// Cumulative count of probe windows that closed *without* meeting
-    /// both thresholds. Per the design's "No padding" section, this is the
-    /// **expected** outcome on an idle link — the server never generates
-    /// filler to complete a probe, so an under-filled window is discarded
-    /// by goog_cc's own estimator (`probe_bitrate_estimator.rs:137`) and
-    /// silently means nothing without this counter. A non-zero rate here
-    /// alongside genuine encoder/scheduler backlog (not just idle gaps)
-    /// would indicate probing is broken rather than merely unexercised.
-    probes_abandoned: u64,
-    /// Cumulative bytes of CDF53 critical-tier (passes 0-3) datagrams
-    /// emitted since startup. Counts every successful emit including
-    /// retransmits, because the BWE-side rate computation should reflect
-    /// actual wire utilization. Reset never; the per-second logger
-    /// derives rates from the snapshot delta.
-    bytes_emitted_critical: u64,
-    /// Cumulative bytes of CDF53 refinement-tier (passes 4-13) datagrams
-    /// emitted since startup. Same semantics as `bytes_emitted_critical`.
-    bytes_emitted_refinement: u64,
-    /// Wire bytes of H.264 frames (fragments) sent since startup.
-    /// Cumulative like the tile counters above, which are tile-only.
-    bytes_emitted_h264: u64,
-    /// Per-tier ACK round-trip latency stats (BWE Stage 2.0 baseline
-    /// measurement). See `TierLatencyStats`'s doc comment for the exact
-    /// latency expression and the drain site in `run()` for where it's
-    /// computed.
-    critical_latency_stats: TierLatencyStats,
-    /// Same as `critical_latency_stats`, for `PassTier::Refinement`.
-    refinement_latency_stats: TierLatencyStats,
-    /// `queued_at -> ACK` per-tier latency stats (BWE Stage 2.1). Same
-    /// accumulation site (`run()`'s `bwe_samples_buffer` drain) as
-    /// `critical_latency_stats`, but measured from `BweSample::queued_at`
-    /// (via `CacheEntry::queued_at`, ultimately `TileWork::queued_at`)
-    /// rather than `last_sent_at`. This is the interval scheduler
-    /// prioritisation (pass-major drain, and later tier budgeting)
-    /// actually shortens: `last_sent_at -> ACK` starts only when a pass
-    /// leaves, so it cannot see queueing delay incurred before that.
-    queued_critical_latency_stats: TierLatencyStats,
-    /// Same as `queued_critical_latency_stats`, for `PassTier::Refinement`.
-    queued_refinement_latency_stats: TierLatencyStats,
-    /// Rolling enqueue -> ACK latency window. Statistics only: recorded once
-    /// per sample at the same drain site as the `*_latency_stats` fields
-    /// above (`ack_latency_us`, before it's routed to a per-tier bucket) and
-    /// logged as `rto_ack_latency_p95_us`. It used to set the retransmission
-    /// deadline (p95 x 2); that is now `reliable_emitter.rtt`'s probe
-    /// timeout, from departure-based samples. See `ack_latency::AckLatencyTracker`.
-    ack_latency_tracker: crate::transport::ack_latency::AckLatencyTracker,
-    /// Snapshot of (critical, refinement) byte counters at the previous
-    /// periodic-log tick, used to derive per-window rates without
-    /// polluting the cumulative counters.
-    bytes_emitted_snapshot: (u64, u64, u64),
-    /// Wall-clock instant of the previous periodic-log tick. None until
-    /// the first log fires.
-    bwe_log_last_at: Option<std::time::Instant>,
     /// Diagnostic logging / one-shot dump toggles, parsed once at
     /// construction from the `LibConfig` the caller supplied. Ungated in
     /// every build — see `DiagnosticsConfig::from_lookup`'s doc comment for
@@ -944,8 +747,8 @@ impl IoBridge {
     #[cfg(any(test, feature = "browserless-harness"))]
     fn install_model_controller(&mut self, settings: crate::config::ModelSettings) {
         let (model, bwe) = Self::model_controller_parts(&mut self.server, settings);
-        self.model = model;
-        self.bwe = bwe;
+        self.rate.model = model;
+        self.rate.bwe = bwe;
     }
 
     fn base_with(
@@ -1022,6 +825,18 @@ impl IoBridge {
                 arm_picked: false,
                 #[cfg(any(test, feature = "browserless-harness"))]
                 inline_peer_lookups: false,
+                #[cfg(test)]
+                test: harness::TestHooks {
+                    sent_log_for_test: Vec::new(),
+                    forced_fifo_depth_for_test: None,
+                    forced_datagram_limit_for_test: None,
+                    forced_raw_datagram_size_for_test: None,
+                    loop_arm_trace: Vec::new(),
+                    stats_capture_for_test: None,
+                    test_commit_dg_size: None,
+                    sent_frames_for_test: Vec::new(),
+                    test_wire: None,
+                },
             },
             frame_rx: None,
             mode: Mode {
@@ -1031,7 +846,22 @@ impl IoBridge {
                 recent_suspension_flags: [false, false],
             },
             epoch: now_std(),
-            bwe_epoch: now_std(),
+            rate: RateCtl {
+                bwe_epoch: now_std(),
+                tick_budget_floor_bytes: None,
+                admission: crate::transport::admission::AdmissionBucket::new(),
+                gate: None,
+                admission_wake: None,
+                model,
+                last_admission_term: crate::transport::instruments::BudgetTerm::Floor,
+                bwe_samples_buffer: Vec::with_capacity(BWE_SAMPLES_BUFFER_CAPACITY),
+                bwe_samples_at_session_reset: 0,
+                bwe,
+                active_probe: None,
+                probes_completed: 0,
+                probes_abandoned: 0,
+                bwe_log_last_at: None,
+            },
             tile: TileTx {
                 metrics_tracker: crate::tile::MetricsTracker::new(0, 0),
                 scheduler: crate::transport::scheduler::Scheduler::new(0, 0),
@@ -1042,7 +872,6 @@ impl IoBridge {
                 ),
                 last_drain_frame_context: None,
             },
-            tick_budget_floor_bytes: None,
             wire: Wire {
                 last_max_datagram_size: None,
                 recent_bundles: Default::default(),
@@ -1064,16 +893,11 @@ impl IoBridge {
                         &lib_config.diagnostics,
                     ),
             },
-            admission: crate::transport::admission::AdmissionBucket::new(),
-            admission_wake: None,
-            gate: None,
-            #[cfg(test)]
-            loop_arm_trace: Vec::new(),
-            stats_sessions: HashMap::new(),
-            stats_counters: stats_service::StatsCounters::default(),
-            stats_schema_seq: 0,
-            #[cfg(test)]
-            stats_capture_for_test: None,
+            stats: StatsService {
+                stats_sessions: HashMap::new(),
+                stats_counters: stats_service::StatsCounters::default(),
+                stats_schema_seq: 0,
+            },
             frame_path: FramePath {
                 frame_seq: 0,
                 dirty_tracker: DirtyTracker::new(0, 0),
@@ -1092,11 +916,6 @@ impl IoBridge {
                 deferred_decode_errors: std::collections::BTreeSet::new(),
             },
             fatal: None,
-            #[cfg(test)]
-            test_commit_dg_size: None,
-            frame_acks_received: 0,
-            frame_acks_malformed: 0,
-            last_h264_frame_seq: None,
             h264: H264Tx {
                 fps: h264_fps,
                 backend: h264_backend,
@@ -1114,18 +933,6 @@ impl IoBridge {
                 block_tx: Default::default(),
                 offered_wire_bytes: 0.0,
             },
-            last_reset_request_idr_at: None,
-            reset_requests_received: 0,
-            reset_requests_honoured: 0,
-            reset_requests_rate_limited: 0,
-            #[cfg(test)]
-            sent_log_for_test: Vec::new(),
-            #[cfg(test)]
-            forced_fifo_depth_for_test: None,
-            #[cfg(test)]
-            forced_datagram_limit_for_test: None,
-            #[cfg(test)]
-            forced_raw_datagram_size_for_test: None,
             sessions: Sessions {
                 wt_sessions: HashMap::new(),
                 last_hello_from: None,
@@ -1159,13 +966,23 @@ impl IoBridge {
                 display_scale_milli: DEFAULT_SCALE_MILLI,
                 pending_display_mode: None,
             },
-            #[cfg(test)]
-            sent_frames_for_test: Vec::new(),
-            #[cfg(test)]
-            test_wire: None,
-            model,
-            transport_probe: TransportProbe::default(),
-            instr: Default::default(),
+            telemetry: Telemetry {
+                transport_probe: TransportProbe::default(),
+                instr: Default::default(),
+                cumulative_datagrams_emitted: CumulativeEmitCounters::default(),
+                last_cumulative_emit_log_frame: 0,
+                color_histogram_accumulator: UniqueColorHistogram::default(),
+                bump_count_accumulator: BumpCountAccumulator::default(),
+                bytes_emitted_critical: 0,
+                bytes_emitted_refinement: 0,
+                bytes_emitted_h264: 0,
+                critical_latency_stats: TierLatencyStats::default(),
+                refinement_latency_stats: TierLatencyStats::default(),
+                queued_critical_latency_stats: TierLatencyStats::default(),
+                queued_refinement_latency_stats: TierLatencyStats::default(),
+                ack_latency_tracker: crate::transport::ack_latency::AckLatencyTracker::new(),
+                bytes_emitted_snapshot: (0, 0, 0),
+            },
             loss: LossPath {
                 departures: Default::default(),
                 departures_handle: None,
@@ -1186,27 +1003,6 @@ impl IoBridge {
                 ),
                 loss_window: crate::transport::loss_window::LossWindow::new(),
             },
-            last_admission_term: crate::transport::instruments::BudgetTerm::Floor,
-            cumulative_datagrams_emitted: CumulativeEmitCounters::default(),
-            last_cumulative_emit_log_frame: 0,
-            color_histogram_accumulator: UniqueColorHistogram::default(),
-            bump_count_accumulator: BumpCountAccumulator::default(),
-            bwe_samples_at_session_reset: 0,
-            bwe_samples_buffer: Vec::with_capacity(BWE_SAMPLES_BUFFER_CAPACITY),
-            bwe,
-            active_probe: None,
-            probes_completed: 0,
-            probes_abandoned: 0,
-            bytes_emitted_critical: 0,
-            bytes_emitted_refinement: 0,
-            bytes_emitted_h264: 0,
-            critical_latency_stats: TierLatencyStats::default(),
-            refinement_latency_stats: TierLatencyStats::default(),
-            queued_critical_latency_stats: TierLatencyStats::default(),
-            queued_refinement_latency_stats: TierLatencyStats::default(),
-            ack_latency_tracker: crate::transport::ack_latency::AckLatencyTracker::new(),
-            bytes_emitted_snapshot: (0, 0, 0),
-            bwe_log_last_at: None,
             diagnostics: lib_config.diagnostics,
             access: Access {
                 rechecker: SessionRechecker::new(lib_config.access.recheck_interval),
@@ -1637,7 +1433,7 @@ impl IoBridge {
             .map(|p| self.epoch + std::time::Duration::from_micros(p.deadline_us));
         let close = self.sessions.close_deadlines.values().map(|d| d.at).min();
         let recheck = self.access.rechecker.next_due();
-        let admission = self.admission_wake;
+        let admission = self.rate.admission_wake;
         // The probe timeout is a real deadline: with a static screen after a
         // lost final pass there is no frame and no heartbeat to run it, and the
         // loop would sleep through it.
@@ -1830,7 +1626,7 @@ impl IoBridge {
     ) {
         use ghostframe_protocol::feedback_stream::ResetReason;
 
-        self.reset_requests_received = self.reset_requests_received.saturating_add(1);
+        self.h264.reset_requests_received = self.h264.reset_requests_received.saturating_add(1);
         // No decoder: an IDR cannot help. H.264 is unavailable for the rest of
         // the session (the classifier falls back to the tile codec), whatever
         // the policy.
@@ -1847,15 +1643,16 @@ impl IoBridge {
         // plan epoch, which begins with an IDR. The same rate limit applies.
         if self.h264_refs_live() {
             let limited = self
+                .h264
                 .last_reset_request_idr_at
                 .is_some_and(|t| now.saturating_duration_since(t) < RESET_REQUEST_MIN_INTERVAL);
             if limited {
-                self.reset_requests_rate_limited =
-                    self.reset_requests_rate_limited.saturating_add(1);
+                self.h264.reset_requests_rate_limited =
+                    self.h264.reset_requests_rate_limited.saturating_add(1);
                 return;
             }
-            self.last_reset_request_idr_at = Some(now);
-            self.reset_requests_honoured = self.reset_requests_honoured.saturating_add(1);
+            self.h264.last_reset_request_idr_at = Some(now);
+            self.h264.reset_requests_honoured = self.h264.reset_requests_honoured.saturating_add(1);
             self.note_h264_reset_honoured(now);
             tracing::info!(
                 frame_seq = msg.frame_seq,
@@ -1960,7 +1757,7 @@ impl IoBridge {
                     self.loop_state.diag_timeout_arm += 1;
                     self.mark_arm_picked();
                     #[cfg(test)]
-                    self.loop_arm_trace.push(LoopArm::Timeout);
+                    self.hooks.test.loop_arm_trace.push(LoopArm::Timeout);
                     let reaped = self.server.handle_timeout(now_std());
                     self.check_black_hole();
                     for handle in reaped {
@@ -1975,7 +1772,7 @@ impl IoBridge {
                 looked_up = self.access.peer_lookup_rx.recv() => {
                     self.mark_arm_picked();
                     #[cfg(test)]
-                    self.loop_arm_trace.push(LoopArm::PeerLookup);
+                    self.hooks.test.loop_arm_trace.push(LoopArm::PeerLookup);
                     if let Some((ip, stamp, lookup)) = looked_up {
                         self.apply_peer_lookup(ip, stamp, lookup).await?;
                     }
@@ -2005,7 +1802,7 @@ impl IoBridge {
                     self.loop_state.inbound_streak += 1;
                     self.mark_arm_picked();
                     #[cfg(test)]
-                    self.loop_arm_trace.push(LoopArm::Inbound);
+                    self.hooks.test.loop_arm_trace.push(LoopArm::Inbound);
                     match read_res {
                         Ok(_) => {
                             let header = self.loop_state.header;
@@ -2040,7 +1837,7 @@ impl IoBridge {
                     self.loop_state.inbound_streak = 0;
                     self.mark_arm_picked();
                     #[cfg(test)]
-                    self.loop_arm_trace.push(LoopArm::FrameResult);
+                    self.hooks.test.loop_arm_trace.push(LoopArm::FrameResult);
                     match result {
                         Some(msg) => self.on_frame_worker_message(msg),
                         None => {
@@ -2069,7 +1866,7 @@ impl IoBridge {
                     self.loop_state.inbound_streak = 0;
                     self.mark_arm_picked();
                     #[cfg(test)]
-                    self.loop_arm_trace.push(LoopArm::Frame);
+                    self.hooks.test.loop_arm_trace.push(LoopArm::Frame);
                     if let Some(frame) = frame {
                         self.process_frame(frame);
                     } else {
@@ -2091,7 +1888,7 @@ impl IoBridge {
                     self.loop_state.inbound_streak = 0;
                     self.mark_arm_picked();
                     #[cfg(test)]
-                    self.loop_arm_trace.push(LoopArm::Injected);
+                    self.hooks.test.loop_arm_trace.push(LoopArm::Injected);
                     self.on_injected(injected);
                 }
 
@@ -2100,7 +1897,7 @@ impl IoBridge {
                     self.loop_state.inbound_streak = 0;
                     self.mark_arm_picked();
                     #[cfg(test)]
-                    self.loop_arm_trace.push(LoopArm::InjectedHeld);
+                    self.hooks.test.loop_arm_trace.push(LoopArm::InjectedHeld);
                     self.on_held_over();
                 }
 
@@ -2233,26 +2030,27 @@ impl IoBridge {
             .saturating_sub(MAX_PENDING_LOSSES);
         if overflow > 0 {
             self.loss.pending_losses.drain(..overflow);
-            self.instr.losses_overflowed += overflow as u64;
+            self.telemetry.instr.losses_overflowed += overflow as u64;
         }
-        if !self.bwe_samples_buffer.is_empty() {
+        if !self.rate.bwe_samples_buffer.is_empty() {
             use crate::transport::bwe::AckArrival;
-            let mut records: Vec<AckArrival> = Vec::with_capacity(self.bwe_samples_buffer.len());
+            let mut records: Vec<AckArrival> =
+                Vec::with_capacity(self.rate.bwe_samples_buffer.len());
             // BWE Stage 2.0: accumulate per-tier ACK round-trip latency
             // while draining, instead of discarding `tier` and
             // `received_at` in a bare `.map()`. Both `received_at` and
             // `server_emit_us` are on the *server's* monotonic clock
-            // (`self.bwe_epoch`), so this is an emit-to-ACK-receipt
+            // (`self.rate.bwe_epoch`), so this is an emit-to-ACK-receipt
             // round trip, not a one-way delay — deliberately: pacing
             // (Stage 2) reduces queueing delay for critical passes, and
             // this round trip is what surfaces that. Do NOT substitute
             // `client_arrival_ms_lo16` here — it's on the client's clock
             // with an unknown epoch, which is exactly what
             // `implausible_rtt_samples` (Stage 1) exists to detect.
-            for s in self.bwe_samples_buffer.drain(..) {
+            for s in self.rate.bwe_samples_buffer.drain(..) {
                 let elapsed_since_epoch_us = s
                     .received_at
-                    .saturating_duration_since(self.bwe_epoch)
+                    .saturating_duration_since(self.rate.bwe_epoch)
                     .as_micros() as u64;
                 // `server_emit_us` is `ReliableTileEmitter::emit_us64`: the
                 // emitter's clock at full width. The datagram header carries
@@ -2269,13 +2067,18 @@ impl IoBridge {
                 let ack_latency_us =
                     (elapsed_since_epoch_us as u32).wrapping_sub(s.server_emit_us as u32) as u64;
                 match s.tier {
-                    PassTier::Critical => self.critical_latency_stats.record(ack_latency_us),
-                    PassTier::Refinement => self.refinement_latency_stats.record(ack_latency_us),
+                    PassTier::Critical => {
+                        self.telemetry.critical_latency_stats.record(ack_latency_us)
+                    }
+                    PassTier::Refinement => self
+                        .telemetry
+                        .refinement_latency_stats
+                        .record(ack_latency_us),
                 }
                 // Observability only now: the rolling p95 no longer decides
                 // anything (D1 F4 part 1). Enqueue -> ACK includes the host's
                 // own queue and censors exactly its slowest samples.
-                self.ack_latency_tracker.record(ack_latency_us);
+                self.telemetry.ack_latency_tracker.record(ack_latency_us);
                 // The retransmission deadline's sample: ACK receipt minus the
                 // transmission's departure from quinn's FIFO (RFC 9002 §5).
                 // `depart_us` is `server_emit_us` when the transmission was
@@ -2293,7 +2096,7 @@ impl IoBridge {
             // quinn already measures path RTT for the scheduler; reuse it
             // as the reference for the estimator's plausibility check.
             if let Some(rtt) = self.live_path_rtt() {
-                self.bwe.note_path_rtt(rtt);
+                self.rate.bwe.note_path_rtt(rtt);
             }
             // Real in-flight bytes rather than a hardcoded zero, so
             // goog_cc's congestion-window pushback has something to act
@@ -2310,20 +2113,22 @@ impl IoBridge {
                         BurstKind::H264 => 1,
                         BurstKind::Pad => 2,
                     };
-                    self.instr.losses_probe_burst_by[k][usize::from(!b.in_window)] += 1;
+                    self.telemetry.instr.losses_probe_burst_by[k][usize::from(!b.in_window)] += 1;
                 }
             }
             reported.retain(|l| !l.in_probe_burst);
-            self.instr.losses_probe_burst += (before - reported.len()) as u64;
-            self.instr.losses_flushed += reported.len() as u64;
+            self.telemetry.instr.losses_probe_burst += (before - reported.len()) as u64;
+            self.telemetry.instr.losses_flushed += reported.len() as u64;
             for l in &reported {
-                self.instr.flushed.insert(l.wire_seq);
+                self.telemetry.instr.flushed.insert(l.wire_seq);
             }
             let losses: Vec<(u32, u64, usize)> = reported
                 .into_iter()
                 .map(|l| (l.wire_seq, l.emit_us, l.wire_bytes))
                 .collect();
-            self.bwe.update(&records, &losses, now_std(), in_flight);
+            self.rate
+                .bwe
+                .update(&records, &losses, now_std(), in_flight);
             self.model_after_feedback();
         }
 
@@ -2381,7 +2186,7 @@ impl IoBridge {
         let now = now_std();
         let mut buf: Vec<u8> = Vec::with_capacity(QUIC_SCRATCH);
         let server = &mut self.server;
-        let ecn = &mut self.instr.ecn;
+        let ecn = &mut self.telemetry.instr.ecn;
         let written = write_batched(&mut self.stream, OUTBOUND_BATCH_BYTES, |batch| {
             buf.clear();
             let transmit = server.poll_transmit(now, 1, &mut buf)?;

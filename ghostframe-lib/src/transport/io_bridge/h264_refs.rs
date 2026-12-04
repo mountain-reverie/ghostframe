@@ -1160,7 +1160,7 @@ impl IoBridge {
             self.h264.rate_send_times.pop_front();
         }
         self.h264.refs_counters.rate_sends_window = self.h264.rate_send_times.len() as u64;
-        let snap = self.bwe.snapshot();
+        let snap = self.rate.bwe.snapshot();
         let estimate = snap.bitrate_bps;
         // Distress: the congestion controller is limiting the estimate for
         // loss, or a queue has stood on the path for `SPIKE_QUEUE_PERSIST`
@@ -1170,7 +1170,7 @@ impl IoBridge {
         // go on most step-ups and cut sustained use of the headroom from 69 to
         // 12 of 96); one that outlasts the burst is the stream sending past the
         // path.
-        let queue = self.bwe.standing_queue();
+        let queue = self.rate.bwe.standing_queue();
         let since = &mut self.h264.queue_since;
         if queue {
             since.get_or_insert(now);

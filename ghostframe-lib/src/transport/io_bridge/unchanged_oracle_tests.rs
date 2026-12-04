@@ -370,7 +370,7 @@ async fn run(damage_mode: bool) -> Run {
         rx,
     );
     bridge.set_frame_backend(Box::new(backend));
-    bridge.test_commit_dg_size = Some(1200);
+    bridge.hooks.test.test_commit_dg_size = Some(1200);
     let _peer = tokio::net::UnixStream::from_std(peer).unwrap();
 
     let mut snaps = Vec::new();

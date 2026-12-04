@@ -27,8 +27,8 @@ fn framed_bridge() -> IoBridge {
         .wt_sessions
         .insert(H, WebTransportServer::default());
     b.sessions.last_hello_from = Some(H);
-    b.test_wire = Some(bundle_tx::TestWire::default());
-    b.forced_raw_datagram_size_for_test = Some(RAW);
+    b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
+    b.hooks.test.forced_raw_datagram_size_for_test = Some(RAW);
     b
 }
 
@@ -92,8 +92,12 @@ async fn a_frame_of_tiles_leaves_as_fewer_larger_plain_bundles() {
     submit_tiles(&mut b, 10);
     send_all(&mut b);
 
-    assert_eq!(b.sent_log_for_test.len(), 10, "records are logged pre-pack");
-    let frames = &b.sent_frames_for_test;
+    assert_eq!(
+        b.hooks.test.sent_log_for_test.len(),
+        10,
+        "records are logged pre-pack"
+    );
+    let frames = &b.hooks.test.sent_frames_for_test;
     assert_eq!(frames.len(), 4, "3 + 3 + 3 + 1");
     let mut seen: Vec<u32> = Vec::new();
     for f in frames {
@@ -103,7 +107,13 @@ async fn a_frame_of_tiles_leaves_as_fewer_larger_plain_bundles() {
             seen.push(wire_seq_of(&r));
         }
     }
-    let mut want: Vec<u32> = b.sent_log_for_test.iter().map(|d| wire_seq_of(d)).collect();
+    let mut want: Vec<u32> = b
+        .hooks
+        .test
+        .sent_log_for_test
+        .iter()
+        .map(|d| wire_seq_of(d))
+        .collect();
     want.sort_unstable();
     seen.sort_unstable();
     assert_eq!(seen, want, "every record leaves exactly once");
@@ -120,6 +130,8 @@ async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_eve
     submit_tiles(&mut b, 10);
     send_all(&mut b);
     let seqs: Vec<u32> = b
+        .hooks
+        .test
         .sent_frames_for_test
         .iter()
         .map(|f| frame_seq(f))
@@ -140,7 +152,7 @@ async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_eve
         let want = if i < 3 { 3 } else { 1 };
         assert_eq!(tx.records.len(), want);
         assert!(tx.records().all(|(_, c)| matches!(c, Content::Tile(_))));
-        assert_eq!(tx.wire_bytes, b.sent_frames_for_test[i].len());
+        assert_eq!(tx.wire_bytes, b.hooks.test.sent_frames_for_test[i].len());
     }
     assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 10);
 
@@ -155,7 +167,11 @@ async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_eve
         "every tile of every acknowledged bundle is released"
     );
     assert_eq!(b.loss.transmission_ledger.len(), 0);
-    assert_eq!(b.bwe_samples_buffer.len(), 4, "one BWE sample per bundle");
+    assert_eq!(
+        b.rate.bwe_samples_buffer.len(),
+        4,
+        "one BWE sample per bundle"
+    );
 }
 
 #[tokio::test]
@@ -176,7 +192,7 @@ async fn a_probe_pad_is_alone_in_its_bundle() {
     submit_tiles(&mut b, 2);
     send_all(&mut b);
 
-    let frames = &b.sent_frames_for_test;
+    let frames = &b.hooks.test.sent_frames_for_test;
     assert_eq!(frames.len(), 3, "2 tiles, the pad, 2 tiles");
     assert_eq!(frame_records(&frames[0]).len(), 2);
     let pad = frame_records(&frames[1]);
@@ -209,25 +225,28 @@ async fn offered_bytes_equal_what_quinn_accepted_under_framing() {
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     b.flush_bundles();
 
-    let cum = b.test_wire.as_ref().unwrap().cum;
+    let cum = b.hooks.test.test_wire.as_ref().unwrap().cum;
     assert!(cum > 0);
     assert_eq!(
-        b.instr.offered.total(),
+        b.telemetry.instr.offered.total(),
         cum,
         "records + 2, the frame header and the framing as Control"
     );
     // One bundle is one datagram, however many records (and billing
     // entries) it carries.
-    assert_eq!(b.instr.offered.bundles, b.sent_frames_for_test.len() as u64);
+    assert_eq!(
+        b.telemetry.instr.offered.bundles,
+        b.hooks.test.sent_frames_for_test.len() as u64
+    );
     assert!(
-        b.instr.offered.datagrams.iter().sum::<u64>() > b.instr.offered.bundles,
+        b.telemetry.instr.offered.datagrams.iter().sum::<u64>() > b.telemetry.instr.offered.bundles,
         "premise: bundles hold several records"
     );
     // Every byte billed to the bucket is a byte offered: records at the
     // drain (not run under a gate here), the rest as soft charges.
     let recs: u64 = [WireClass::Critical, WireClass::H264, WireClass::Control]
         .iter()
-        .map(|c| b.instr.offered.of(*c))
+        .map(|c| b.telemetry.instr.offered.of(*c))
         .sum();
     assert!(recs > 0);
 }
@@ -238,11 +257,11 @@ async fn frame_dimensions_and_a_lone_datagram_leave_as_lone_plain_frames() {
     submit_tiles(&mut b, 2);
     b.drain_reliable_emitter(now_std());
     // The two tiles are still in the open bundle.
-    assert!(b.sent_frames_for_test.is_empty());
+    assert!(b.hooks.test.sent_frames_for_test.is_empty());
 
     b.emit_frame_dimensions(7, 0, 160, 96);
     let dims = crate::transport::protocol::build_frame_dimensions_datagram(7, 0, 160, 96);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     assert_eq!(
         frames.len(),
         2,
@@ -253,7 +272,7 @@ async fn frame_dimensions_and_a_lone_datagram_leave_as_lone_plain_frames() {
 
     let lone = [0x05u8, 9, 9, 9];
     b.send_lone_datagram_for_test(H, &lone);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     assert_eq!(frames.len(), 3);
     assert_eq!(frame_records(&frames[2]), vec![lone.to_vec()]);
     // Bundle sequence numbers are one run across all of them.
@@ -265,7 +284,7 @@ async fn frame_dimensions_and_a_lone_datagram_leave_as_lone_plain_frames() {
 async fn a_blocked_send_loses_no_record() {
     let mut b = framed_bridge();
     submit_tiles(&mut b, 10);
-    b.test_wire.as_mut().unwrap().blocked = true;
+    b.hooks.test.test_wire.as_mut().unwrap().blocked = true;
 
     let stop = b.drain_reliable_emitter(now_std());
     assert!(
@@ -285,19 +304,21 @@ async fn a_blocked_send_loses_no_record() {
         .sum::<usize>();
     assert!(held >= 3);
     assert_eq!(
-        b.test_wire.as_ref().unwrap().cum,
+        b.hooks.test.test_wire.as_ref().unwrap().cum,
         0,
         "nothing reached the wire"
     );
 
-    b.test_wire.as_mut().unwrap().blocked = false;
-    b.sent_frames_for_test.clear();
+    b.hooks.test.test_wire.as_mut().unwrap().blocked = false;
+    b.hooks.test.sent_frames_for_test.clear();
     // The retry goes first, then the rest of the queue.
     send_all(&mut b);
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
 
     let mut seen: Vec<u32> = b
+        .hooks
+        .test
         .sent_frames_for_test
         .iter()
         .flat_map(|f| frame_records(f))
@@ -310,6 +331,8 @@ async fn a_blocked_send_loses_no_record() {
     assert_eq!(seen.len(), 10, "and none is lost");
     // Bundles reached the wire in sequence order.
     let seqs: Vec<u32> = b
+        .hooks
+        .test
         .sent_frames_for_test
         .iter()
         .map(|f| frame_seq(f))
@@ -323,6 +346,8 @@ async fn a_lost_bundle_requests_a_retransmit_of_every_tile_in_it() {
     submit_tiles(&mut b, 15);
     send_all(&mut b);
     let seqs: Vec<u32> = b
+        .hooks
+        .test
         .sent_frames_for_test
         .iter()
         .map(|f| frame_seq(f))
@@ -333,13 +358,16 @@ async fn a_lost_bundle_requests_a_retransmit_of_every_tile_in_it() {
     }
     // Bundles 1..=4 arrive; bundle 0 is overtaken by K_PKT of them.
     ack_v4(&mut b, &seqs[1..]);
-    assert_eq!(b.instr.loss_retx_requested, 0);
+    assert_eq!(b.telemetry.instr.loss_retx_requested, 0);
 
     b.expire_transmissions(now_std());
 
-    assert_eq!(b.instr.losses_declared, 1, "one verdict, for the bundle");
     assert_eq!(
-        b.instr.loss_retx_requested, 3,
+        b.telemetry.instr.losses_declared, 1,
+        "one verdict, for the bundle"
+    );
+    assert_eq!(
+        b.telemetry.instr.loss_retx_requested, 3,
         "one retransmit request per tile record of the lost bundle"
     );
     // And they are built: the tick turns the requests into datagrams.
@@ -361,10 +389,24 @@ async fn the_bandwidth_cap_runs_on_bundles_and_the_drop_plan_on_records() {
     ));
     submit_tiles(&mut b, 6);
     send_all(&mut b);
-    assert_eq!(b.sent_frames_for_test.len(), 2, "2 bundles offered");
-    assert_eq!(b.test_wire.as_ref().unwrap().cum, 0, "none reached quinn");
+    assert_eq!(
+        b.hooks.test.sent_frames_for_test.len(),
+        2,
+        "2 bundles offered"
+    );
+    assert_eq!(
+        b.hooks.test.test_wire.as_ref().unwrap().cum,
+        0,
+        "none reached quinn"
+    );
     assert_eq!(b.loss.transmission_ledger.len(), 2);
-    for s in b.sent_frames_for_test.iter().map(|f| frame_seq(f)) {
+    for s in b
+        .hooks
+        .test
+        .sent_frames_for_test
+        .iter()
+        .map(|f| frame_seq(f))
+    {
         assert_eq!(
             b.loss.transmission_ledger.departed(s),
             Some(true),
@@ -387,7 +429,7 @@ async fn a_record_dropped_by_the_plan_is_a_lost_transmission_and_is_retransmitte
     ]))));
     submit_tiles(&mut b, 15);
     send_all(&mut b);
-    let sent: Vec<Vec<u8>> = b.sent_frames_for_test.clone();
+    let sent: Vec<Vec<u8>> = b.hooks.test.sent_frames_for_test.clone();
     let seqs: Vec<u32> = sent.iter().map(|f| frame_seq(f)).collect();
     let in_bundles: usize = sent.iter().map(|f| frame_records(f).len()).sum();
     assert_eq!(in_bundles, 14, "premise: one record never reached a bundle");
@@ -410,7 +452,7 @@ async fn a_record_dropped_by_the_plan_is_a_lost_transmission_and_is_retransmitte
     ack_v4(&mut b, &later);
     b.expire_transmissions(now_std());
     assert!(
-        b.instr.loss_retx_requested >= 1,
+        b.telemetry.instr.loss_retx_requested >= 1,
         "the dropped record is retransmitted"
     );
     let mut n = 0;
@@ -425,7 +467,10 @@ async fn forgetting_the_live_session_resets_the_packer() {
     let mut b = framed_bridge();
     submit_tiles(&mut b, 2);
     b.drain_reliable_emitter(now_std());
-    assert!(b.sent_frames_for_test.is_empty(), "records are open");
+    assert!(
+        b.hooks.test.sent_frames_for_test.is_empty(),
+        "records are open"
+    );
     b.forget_session(H);
     assert!(b.wire.packer.flush(0).is_none(), "the open bundle is gone");
     assert!(b.wire.pending_bundles.is_empty());
@@ -444,7 +489,7 @@ async fn record_limit_sizes_the_drain_and_the_frame_path() {
         .reliable_emitter
         .submit_one(EmitKey::new(1, 0, 0, 0), dg.into(), now, None, now);
     b.drain_reliable_emitter(now);
-    assert!(b.sent_frames_for_test.is_empty());
+    assert!(b.hooks.test.sent_frames_for_test.is_empty());
     assert_eq!(b.h264.stats.oversize_tile, 1);
     assert!(b.wire.emitted_meta.is_empty());
 }
@@ -481,11 +526,11 @@ async fn short_bundles_back_to_back_in_a_busy_fifo_are_counted() {
     let mut fifo = 0u64;
     accept_bundle(&mut b, &mut fifo, 300);
     assert_eq!(
-        b.instr.admission.short_bundle_shared_risk, 0,
+        b.telemetry.instr.admission.short_bundle_shared_risk, 0,
         "the FIFO was empty before the first"
     );
     accept_bundle(&mut b, &mut fifo, 300);
-    assert_eq!(b.instr.admission.short_bundle_shared_risk, 1);
+    assert_eq!(b.telemetry.instr.admission.short_bundle_shared_risk, 1);
 
     // A full-size bundle between two short ones breaks the pair.
     let mut b = framed_bridge();
@@ -493,7 +538,7 @@ async fn short_bundles_back_to_back_in_a_busy_fifo_are_counted() {
     accept_bundle(&mut b, &mut fifo, 300);
     accept_bundle(&mut b, &mut fifo, 990);
     accept_bundle(&mut b, &mut fifo, 300);
-    assert_eq!(b.instr.admission.short_bundle_shared_risk, 0);
+    assert_eq!(b.telemetry.instr.admission.short_bundle_shared_risk, 0);
 }
 
 #[tokio::test]
@@ -510,11 +555,15 @@ async fn a_sealed_bundle_refused_as_too_large_gives_its_tiles_and_pad_back() {
     b.wire
         .reliable_emitter
         .submit_h264_pad(&template, probe, now_std());
-    b.test_wire.as_mut().unwrap().too_large = true;
+    b.hooks.test.test_wire.as_mut().unwrap().too_large = true;
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
 
-    assert_eq!(b.test_wire.as_ref().unwrap().cum, 0, "premise: none sent");
+    assert_eq!(
+        b.hooks.test.test_wire.as_ref().unwrap().cum,
+        0,
+        "premise: none sent"
+    );
     assert!(
         b.wire.pending_bundles.is_empty(),
         "the bundles are consumed"
@@ -534,7 +583,7 @@ async fn a_sealed_bundle_refused_as_too_large_gives_its_tiles_and_pad_back() {
 async fn a_standing_refusal_is_counted_once_and_stops_the_drain_before_the_next_record() {
     let mut b = framed_bridge();
     submit_tiles(&mut b, 12);
-    b.test_wire.as_mut().unwrap().blocked = true;
+    b.hooks.test.test_wire.as_mut().unwrap().blocked = true;
 
     let stop = b.drain_reliable_emitter(now_std());
     assert!(matches!(stop, pacing::Stop::Rejected));
@@ -568,9 +617,9 @@ async fn a_standing_refusal_is_counted_once_and_stops_the_drain_before_the_next_
     );
 
     // A refusal of the next bundle is a second one.
-    b.test_wire.as_mut().unwrap().blocked = false;
+    b.hooks.test.test_wire.as_mut().unwrap().blocked = false;
     assert!(b.flush_bundles(), "the wire takes the waiting bundle");
-    b.test_wire.as_mut().unwrap().blocked = true;
+    b.hooks.test.test_wire.as_mut().unwrap().blocked = true;
     b.drain_reliable_emitter(now_std());
     assert_eq!(b.wire.datagram_send_errs, 2);
 }
@@ -600,7 +649,7 @@ async fn a_record_without_parked_meta_is_ledgered_from_its_header() {
     b.send_counted_framed(&dg, WireClass::H264, Some(77));
     assert!(b.flush_bundles());
 
-    let id = frame_seq(&b.sent_frames_for_test[0]);
+    let id = frame_seq(&b.hooks.test.sent_frames_for_test[0]);
     let tx = b.loss.transmission_ledger.peek(id).expect("ledgered");
     assert_eq!(
         tx.records.as_slice(),
@@ -613,7 +662,7 @@ async fn a_record_without_parked_meta_is_ledgered_from_its_header() {
         )]
     );
     assert!(
-        b.instr.offered.of(WireClass::H264) >= 120,
+        b.telemetry.instr.offered.of(WireClass::H264) >= 120,
         "billed as its class"
     );
 }
@@ -626,7 +675,7 @@ async fn an_acknowledged_lone_control_bundle_is_a_bwe_sample() {
     let mut b = framed_bridge();
     b.emit_frame_dimensions(1, 0, 160, 96);
     b.flush_bundles();
-    let id = frame_seq(&b.sent_frames_for_test[0]);
+    let id = frame_seq(&b.hooks.test.sent_frames_for_test[0]);
     assert!(
         b.loss
             .transmission_ledger
@@ -639,11 +688,14 @@ async fn an_acknowledged_lone_control_bundle_is_a_bwe_sample() {
     b.stamp_departure(id, now_std());
     ack_v4(&mut b, &[id]);
 
-    assert_eq!(b.bwe_samples_buffer.len(), 1);
-    let s = &b.bwe_samples_buffer[0];
+    assert_eq!(b.rate.bwe_samples_buffer.len(), 1);
+    let s = &b.rate.bwe_samples_buffer[0];
     assert_eq!(s.tier, PassTier::Critical);
     assert!(s.probe.is_none());
-    assert_eq!(s.size_bytes as usize, b.sent_frames_for_test[0].len());
+    assert_eq!(
+        s.size_bytes as usize,
+        b.hooks.test.sent_frames_for_test[0].len()
+    );
 }
 
 /// A REPAIR frame of `payload_len` bytes as the bridge will build one in D4b:
@@ -680,11 +732,11 @@ fn repair_bundle(
 #[tokio::test(start_paused = true)]
 async fn a_repair_bundle_is_one_recordless_transmission_billed_as_repair() {
     let mut b = framed_bridge();
-    b.admission.refill(now_std(), 1_000_000.0, 1_000);
+    b.rate.admission.refill(now_std(), 1_000_000.0, 1_000);
     let seq = b.wire.packer.alloc_seq();
     let rb = repair_bundle(seq, 200);
     let len = rb.bytes.len();
-    let banked = b.admission.available();
+    let banked = b.rate.admission.available();
 
     b.queue_bundles(smallvec::smallvec![rb]);
     assert_eq!(
@@ -707,29 +759,33 @@ async fn a_repair_bundle_is_one_recordless_transmission_billed_as_repair() {
 
     assert!(b.drive_pending_bundles(), "the wire accepts");
     assert!(b.wire.pending_bundles.is_empty());
-    let cum = b.test_wire.as_ref().unwrap().cum;
+    let cum = b.hooks.test.test_wire.as_ref().unwrap().cum;
     assert!(cum > 0);
-    assert_eq!(b.instr.offered.of(WireClass::Repair), len as u64);
+    assert_eq!(b.telemetry.instr.offered.of(WireClass::Repair), len as u64);
     assert_eq!(
-        b.instr.offered.of(WireClass::Control),
+        b.telemetry.instr.offered.of(WireClass::Control),
         0,
         "not double billed"
     );
-    assert_eq!(b.instr.offered.total(), cum, "offered == quinn enqueued");
     assert_eq!(
-        banked - b.admission.available(),
+        b.telemetry.instr.offered.total(),
+        cum,
+        "offered == quinn enqueued"
+    );
+    assert_eq!(
+        banked - b.rate.admission.available(),
         b.live_framing_len(),
         "the bucket is charged the framing only"
     );
     assert_eq!(
-        b.instr.admission.soft_charged_bytes,
+        b.telemetry.instr.admission.soft_charged_bytes,
         b.live_framing_len() as u64
     );
 
     b.stamp_departure(seq, now_std());
     ack_v4(&mut b, &[seq]);
-    assert_eq!(b.bwe_samples_buffer.len(), 1, "one BWE sample");
-    assert_eq!(b.bwe_samples_buffer[0].size_bytes as usize, len);
+    assert_eq!(b.rate.bwe_samples_buffer.len(), 1, "one BWE sample");
+    assert_eq!(b.rate.bwe_samples_buffer[0].size_bytes as usize, len);
 }
 
 #[tokio::test(start_paused = true)]
@@ -741,6 +797,8 @@ async fn a_lost_repair_bundle_retransmits_nothing() {
     submit_tiles(&mut b, 15);
     send_all(&mut b);
     let tile_seqs: Vec<u32> = b
+        .hooks
+        .test
         .sent_frames_for_test
         .iter()
         .skip(1)
@@ -756,8 +814,14 @@ async fn a_lost_repair_bundle_retransmits_nothing() {
 
     b.expire_transmissions(now_std());
 
-    assert_eq!(b.instr.losses_declared, 1, "premise: the verdict happened");
-    assert_eq!(b.instr.loss_retx_requested, 0, "no record, no retransmit");
+    assert_eq!(
+        b.telemetry.instr.losses_declared, 1,
+        "premise: the verdict happened"
+    );
+    assert_eq!(
+        b.telemetry.instr.loss_retx_requested, 0,
+        "no record, no retransmit"
+    );
     let mut n = 0;
     b.wire
         .reliable_emitter
@@ -843,7 +907,7 @@ async fn fec_off_sent_frames_match_the_r6c_golden() {
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
-    let (n, digest) = frames_digest(&b.sent_frames_for_test);
+    let (n, digest) = frames_digest(&b.hooks.test.sent_frames_for_test);
     println!("GOLDEN frames={n} digest={digest:#018x}");
     assert_eq!((n, digest), (GOLDEN_FRAMES, GOLDEN_DIGEST));
 }
@@ -872,7 +936,7 @@ async fn the_run_limit_counts_only_protected_source_bundles() {
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
-    let n = b.sent_frames_for_test.len() as u64;
+    let n = b.hooks.test.sent_frames_for_test.len() as u64;
     let counted = b.fec.fec_adapt.as_ref().unwrap().sent_for_test();
     assert!(counted > 0, "premise: tile bundles were counted");
     // The scene sealed a pad bundle, a frame-dimensions frame and a lone datagram
@@ -907,7 +971,7 @@ async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
-    let (n, digest) = frames_digest(&b.sent_frames_for_test);
+    let (n, digest) = frames_digest(&b.hooks.test.sent_frames_for_test);
     println!("GOLDEN frames={n} digest={digest:#018x}");
     assert_eq!((n, digest), (GOLDEN_FRAMES, GOLDEN_DIGEST));
 }
@@ -956,7 +1020,7 @@ async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
-    let (n, digest) = frames_digest(&b.sent_frames_for_test);
+    let (n, digest) = frames_digest(&b.hooks.test.sent_frames_for_test);
     println!("GOLDEN frames={n} digest={digest:#018x}");
     assert_eq!((n, digest), (GOLDEN_FRAMES, GOLDEN_DIGEST));
 }

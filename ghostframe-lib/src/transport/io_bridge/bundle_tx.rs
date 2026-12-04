@@ -121,7 +121,7 @@ impl IoBridge {
     pub(super) fn offer_to_live(&mut self, dg: &[u8]) -> Offer {
         #[cfg(test)]
         if self.live_send_handle().is_none() {
-            if let Some(w) = self.test_wire.as_mut() {
+            if let Some(w) = self.hooks.test.test_wire.as_mut() {
                 if w.too_large {
                     return Offer::Refused(quinn_proto::SendDatagramError::TooLarge);
                 }
@@ -198,7 +198,7 @@ impl IoBridge {
     /// Whether a send to the live session can happen at all.
     pub(super) fn framed_sink_present(&self) -> bool {
         #[cfg(test)]
-        if self.test_wire.is_some() {
+        if self.hooks.test.test_wire.is_some() {
             return true;
         }
         self.live_send_handle().is_some()
@@ -467,7 +467,7 @@ impl IoBridge {
     /// nobody to send to, or too large to ever send).
     fn send_one_bundle(&mut self, b: &SealedBundle) -> bool {
         #[cfg(test)]
-        self.sent_frames_for_test.push(b.bytes.clone());
+        self.hooks.test.sent_frames_for_test.push(b.bytes.clone());
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some(cap) = self.hooks.loss.outbound_bandwidth_cap.as_mut() {
             if !cap.try_consume(b.bytes.len(), now_std()) {
@@ -569,24 +569,25 @@ impl IoBridge {
             .sum();
         let control_dg = b.bytes.len().saturating_sub(records_wire);
         let control_wire = control_dg + framing;
-        let d_target = self.gate.map(|g| g.d_target as u64);
+        let d_target = self.rate.gate.map(|g| g.d_target as u64);
         let over = d_target.is_some_and(|d| queued.saturating_sub(wire as u64) >= d);
         if !b.records.is_empty() {
             if over {
-                self.instr.admission.depth_violations += 1;
+                self.telemetry.instr.admission.depth_violations += 1;
             }
-            self.instr.admission.datagrams_admitted += b.records.len() as u64;
+            self.telemetry.instr.admission.datagrams_admitted += b.records.len() as u64;
         } else if over {
-            self.instr.admission.ungated_at_depth += 1;
+            self.telemetry.instr.admission.ungated_at_depth += 1;
         }
         // A REPAIR frame paid its whole length when it was admitted
         // (`AdmitClass::Critical`), so only the QUIC framing is charged here.
         let repair = b.kind == BundleKind::Repair;
         let soft_charge = if repair { framing } else { control_wire };
-        self.admission.charge(soft_charge);
-        self.instr.admission.soft_charged_bytes += soft_charge as u64;
+        self.rate.admission.charge(soft_charge);
+        self.telemetry.instr.admission.soft_charged_bytes += soft_charge as u64;
         for r in &b.records {
-            self.instr
+            self.telemetry
+                .instr
                 .offered
                 .bill(r.class, r.len + FEC_RECORD_LEN_PREFIX, 0);
         }
@@ -595,9 +596,10 @@ impl IoBridge {
         } else {
             (WireClass::Control, control_dg)
         };
-        self.instr.offered.bill(class, dg, framing);
-        self.instr.offered.bundles += 1;
-        self.instr.fifo_peak_at_enqueue = self.instr.fifo_peak_at_enqueue.max(queued);
+        self.telemetry.instr.offered.bill(class, dg, framing);
+        self.telemetry.instr.offered.bundles += 1;
+        self.telemetry.instr.fifo_peak_at_enqueue =
+            self.telemetry.instr.fifo_peak_at_enqueue.max(queued);
         // Short bundles back to back in a non-empty FIFO can share a QUIC
         // packet; `queued` includes this bundle, so the FIFO before it is
         // `queued - wire`.
@@ -606,7 +608,7 @@ impl IoBridge {
             .is_some_and(|max_dg| b.bytes.len() + 64 < max_dg);
         let fifo_before = queued.saturating_sub(wire as u64);
         if short && self.wire.last_enqueued_was_short && fifo_before > 0 {
-            self.instr.admission.short_bundle_shared_risk += 1;
+            self.telemetry.instr.admission.short_bundle_shared_risk += 1;
         }
         self.wire.last_enqueued_was_short = short;
         self.track_enqueue(handle, Some(b.bundle_seq), cum);

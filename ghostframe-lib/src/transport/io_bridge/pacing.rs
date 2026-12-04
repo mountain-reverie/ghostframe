@@ -27,6 +27,75 @@
 //! Must not: decode ACKs or feedback, update the loss signal, or decide session lifetime.
 
 use super::*;
+
+/// The rate side: the bandwidth estimator and its samples, the probes, the admission bucket and
+/// the model controller glue. Moved out of `IoBridge` as it was (LD-1 P1d); the logic over it
+/// stays in `pacing.rs`, `bwe_glue.rs` and `model_glue.rs`.
+pub(super) struct RateCtl {
+    /// Reference instant for `BweSample::server_emit_us`. Arbitrary but
+    /// stable for the session — the estimator uses deltas only.
+    pub(super) bwe_epoch: std::time::Instant,
+    /// Lower bound applied to the admission rate; `None` derives it from the
+    /// live MTU (`tick_budget_floor`).
+    ///
+    /// A field rather than a bare constant because a flat floor is not a
+    /// neutral safety net: 256 KiB per 33.3 ms tick is 7.86 MB/s, so a floor
+    /// that size dominates the estimate on every link this system serves.
+    /// Varying the floor is how a test overdrives the path on purpose.
+    pub(super) tick_budget_floor_bytes: Option<usize>,
+    /// The one admission bucket every byte class is billed against. See
+    /// `transport::admission`.
+    pub(super) admission: crate::transport::admission::AdmissionBucket,
+    /// The depth gate's parameters, set by each admission pass. `None` until
+    /// the first pass, which leaves the gate open (a bridge driven directly,
+    /// without a pass, sends as it always did).
+    pub(super) gate: Option<GateParams>,
+    /// When admission next has something it can do without any new input:
+    /// the instant the bucket affords the datagram it is holding back. The
+    /// loop's timer arm sleeps to the earliest of this and the QUIC timer.
+    pub(super) admission_wake: Option<std::time::Instant>,
+    /// The model controller's glue: the rate the window must carry, the
+    /// idle-restart policy and the persistent-congestion notice.
+    pub(super) model: model_glue::ModelGlue,
+    /// The term that set the admission rate at the last pass: tags the next
+    /// departures for the sampler (pacer-limited samples are not the path).
+    pub(super) last_admission_term: BudgetTerm,
+    /// Rolling buffer of one-way-delay samples derived from ACK
+    /// envelopes (Phase 1 Task 5). Drained periodically into the Bwe
+    /// estimator (Task 8) and into per-tier `TierLatencyStats` (BWE Stage
+    /// 2.0). Bounded by `BWE_SAMPLES_BUFFER_CAPACITY`; under high ACK
+    /// load excess samples are dropped (the consumer doesn't need
+    /// every single sample for a useful estimate).
+    pub(super) bwe_samples_buffer: Vec<BweSample>,
+    /// `bwe` samples seen when the current session was reset; `estimate_known`
+    /// needs one more.
+    pub(super) bwe_samples_at_session_reset: u64,
+    /// Bandwidth-estimator wrapper. Phase 1: runs in PASSIVE mode — we
+    /// feed it ACK arrivals and read its estimate for the periodic log,
+    /// but the estimate doesn't drive emission yet. Phase 2 will plug
+    /// `bwe.snapshot().bitrate_bps` into the pacer.
+    pub(super) bwe: crate::transport::bwe::BweWrapper,
+    /// The probe cluster window currently open (BWE Stage 2.4), if any. See
+    /// `ActiveProbe`'s doc comment and `poll_probe_window`.
+    pub(super) active_probe: Option<ActiveProbe>,
+    /// Cumulative count of probe windows that closed having met both
+    /// `min_probes` and `min_bytes` (BWE Stage 2.4). Paired with
+    /// `probes_abandoned` — exactly one of the two increments per closed
+    /// window, in `poll_probe_window`'s `close_probe_window`.
+    pub(super) probes_completed: u64,
+    /// Cumulative count of probe windows that closed *without* meeting
+    /// both thresholds. Per the design's "No padding" section, this is the
+    /// **expected** outcome on an idle link — the server never generates
+    /// filler to complete a probe, so an under-filled window is discarded
+    /// by goog_cc's own estimator (`probe_bitrate_estimator.rs:137`) and
+    /// silently means nothing without this counter. A non-zero rate here
+    /// alongside genuine encoder/scheduler backlog (not just idle gaps)
+    /// would indicate probing is broken rather than merely unexercised.
+    pub(super) probes_abandoned: u64,
+    /// Wall-clock instant of the previous periodic-log tick. None until
+    /// the first log fires.
+    pub(super) bwe_log_last_at: Option<std::time::Instant>,
+}
 use crate::transport::admission::{depth_target, pull_in_priority, AdmitClass};
 use crate::transport::departure::fifo_bytes;
 use crate::transport::instruments::BudgetTerm;
@@ -178,7 +247,7 @@ impl IoBridge {
     /// tracker mirrors (quinn `datagrams.rs`).
     pub(super) fn live_fifo_depth(&mut self) -> Option<usize> {
         #[cfg(test)]
-        if let Some(d) = self.forced_fifo_depth_for_test {
+        if let Some(d) = self.hooks.test.forced_fifo_depth_for_test {
             return Some(d);
         }
         let capacity = self.server.datagram_send_buffer();
@@ -239,9 +308,9 @@ impl IoBridge {
     /// under it, a datagram a tick, so a tile can always make progress.
     pub(super) fn admission_rate(&self) -> AdmissionRate {
         let tick_s = SCHEDULER_TICK_INTERVAL_US / 1_000_000.0;
-        let snap = self.bwe.snapshot();
+        let snap = self.rate.bwe.snapshot();
         let est = countable_to_token_bps(snap.bitrate_bps, snap.payload_fraction) as f64 / 8.0;
-        let probe = self.active_probe.as_ref().map_or(0.0, |p| {
+        let probe = self.rate.active_probe.as_ref().map_or(0.0, |p| {
             countable_to_token_bps(p.target_rate_bps, snap.payload_fraction) as f64 / 8.0
         });
         let floor = self.tick_budget_floor() as f64 / tick_s;
@@ -292,24 +361,24 @@ impl IoBridge {
         let rate = self.admission_rate();
         let mtu = self.wire_mtu();
         let framing = self.live_framing_len();
-        self.admission.refill(now, rate.bytes_per_sec, mtu);
+        self.rate.admission.refill(now, rate.bytes_per_sec, mtu);
         let d_target = depth_target(rate.bytes_per_sec, mtu);
-        self.gate = Some(GateParams { d_target });
+        self.rate.gate = Some(GateParams { d_target });
         {
-            let a = &mut self.instr.admission;
+            let a = &mut self.telemetry.instr.admission;
             a.pumps += 1;
             a.d_target_last = d_target as u64;
             a.mtu = mtu as u64;
             a.d_target_max = a.d_target_max.max(d_target as u64);
         }
-        self.instr.budget.note_rate(rate.term);
-        self.last_admission_term = rate.term;
+        self.telemetry.instr.budget.note_rate(rate.term);
+        self.rate.last_admission_term = rate.term;
         self.tile
             .scheduler
             .set_item_overhead(TILE_DATAGRAM_HEADERS + framing);
         self.wire.reliable_emitter.set_wire_overhead(framing);
 
-        let admitted_before = self.instr.admission.datagrams_admitted;
+        let admitted_before = self.telemetry.instr.admission.datagrams_admitted;
         // What an earlier pass built and could not send goes first.
         let mut stop = self.drain_reliable_emitter(now);
         let mut passes = 0;
@@ -322,7 +391,7 @@ impl IoBridge {
                 stop = Stop::Depth;
                 break;
             }
-            let tokens = self.admission.available();
+            let tokens = self.rate.admission.available();
             if tokens < MIN_PULL_BYTES {
                 stop = Stop::Tokens;
                 break;
@@ -408,13 +477,14 @@ impl IoBridge {
                 stop = s;
             }
         }
-        out.admitted = (self.instr.admission.datagrams_admitted - admitted_before) as usize
+        out.admitted = (self.telemetry.instr.admission.datagrams_admitted - admitted_before)
+            as usize
             + (self.fec.block_tx.repairs_sent - repairs_before) as usize;
         // A pass that ran out of work before the cluster was full: the frame
         // was smaller than the probe, and a short fill says nothing about the
         // rate.
         if stop == Stop::Empty {
-            if let Some(p) = self.active_probe.as_mut() {
+            if let Some(p) = self.rate.active_probe.as_mut() {
                 p.starved |= p.bytes_sent < p.min_bytes;
             }
         }
@@ -422,33 +492,33 @@ impl IoBridge {
         // before the forfeit decision below and not only when feedback drains,
         // or it is stale for a whole gap.
         if let Some(rtt) = self.live_path_rtt() {
-            self.bwe.note_path_rtt(rtt);
+            self.rate.bwe.note_path_rtt(rtt);
         }
         // What the bucket granted and what was spent of it, for the estimate
         // ceiling: it applies only to a sender that used its grant. A pass the
         // window stopped forfeits its bank; it counts as spent only with a
         // queue on the path.
         if stop == Stop::Depth && self.admission_backlog(now) && self.model_window_limit_is_load() {
-            let dropped = self.admission.forfeit_bank();
-            if self.bwe.standing_queue() {
+            let dropped = self.rate.admission.forfeit_bank();
+            if self.rate.bwe.standing_queue() {
                 self.model_note_gated_pass(dropped);
             }
         }
-        self.bwe.note_admission(
+        self.rate.bwe.note_admission(
             now,
-            self.admission.granted_total(),
-            self.admission.spent_total() + self.model_forfeited(),
+            self.rate.admission.granted_total(),
+            self.rate.admission.spent_total() + self.model_forfeited(),
         );
 
         // What held the rest back, and when to look again.
-        self.admission_wake = None;
+        self.rate.admission_wake = None;
         // Only a pass that stopped early has anything to account for.
         if stop != Stop::Empty && self.admission_backlog(now) {
             match stop {
-                Stop::Depth => self.instr.budget.gate_depth += 1,
-                Stop::Rejected => self.instr.budget.gate_rejected += 1,
+                Stop::Depth => self.telemetry.instr.budget.gate_depth += 1,
+                Stop::Rejected => self.telemetry.instr.budget.gate_rejected += 1,
                 Stop::Tokens => {
-                    self.instr.budget.gate_tokens += 1;
+                    self.telemetry.instr.budget.gate_tokens += 1;
                     // The bucket refills by time alone; nothing else will
                     // wake the loop for it.
                     let need = if let Some(j) = self.fec.pending_repairs.front() {
@@ -459,11 +529,12 @@ impl IoBridge {
                         MIN_PULL_BYTES
                     };
                     let wait = self
+                        .rate
                         .admission
                         .time_until(need, rate.bytes_per_sec)
                         .unwrap_or(std::time::Duration::from_millis(33))
                         .max(token_wake_floor(mtu, rate.bytes_per_sec));
-                    self.admission_wake = Some(now + wait);
+                    self.rate.admission_wake = Some(now + wait);
                 }
                 Stop::Empty => {}
             }
@@ -497,15 +568,15 @@ impl IoBridge {
         let Some(depth) = self.live_fifo_depth() else {
             return;
         };
-        if self.admission.available() < self.wire_mtu() {
+        if self.rate.admission.available() < self.wire_mtu() {
             return;
         }
         if !self.admission_backlog(now_std()) {
             return;
         }
-        self.instr.admission.backlog_turns += 1;
+        self.telemetry.instr.admission.backlog_turns += 1;
         if depth == 0 {
-            self.instr.admission.starved_turns += 1;
+            self.telemetry.instr.admission.starved_turns += 1;
         }
     }
 
@@ -559,7 +630,7 @@ impl IoBridge {
     /// path rather than with a constant chosen for a link speed we do not
     /// serve -- see `SCHEDULER_TICK_BUDGET_FLOOR_DATAGRAMS`.
     pub(super) fn tick_budget_floor(&self) -> usize {
-        if let Some(explicit) = self.tick_budget_floor_bytes {
+        if let Some(explicit) = self.rate.tick_budget_floor_bytes {
             return explicit;
         }
         self.wire
@@ -623,7 +694,7 @@ impl IoBridge {
     /// the bandwidth-derived budget binding at all.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_tick_budget_floor_bytes(&mut self, bytes: usize) {
-        self.tick_budget_floor_bytes = Some(bytes);
+        self.rate.tick_budget_floor_bytes = Some(bytes);
     }
 }
 

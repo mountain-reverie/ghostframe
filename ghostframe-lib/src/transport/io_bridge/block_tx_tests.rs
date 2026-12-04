@@ -22,8 +22,8 @@ fn blocks_bridge(k_max: u8, t_ms: u8, r: u8) -> IoBridge {
         .wt_sessions
         .insert(H, WebTransportServer::default());
     b.sessions.last_hello_from = Some(H);
-    b.test_wire = Some(bundle_tx::TestWire::default());
-    b.forced_raw_datagram_size_for_test = Some(RAW);
+    b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
+    b.hooks.test.forced_raw_datagram_size_for_test = Some(RAW);
     b.set_fec_blocks_for_test(Some(FecBlockParams { k_max, t_ms, r }));
     b
 }
@@ -67,7 +67,7 @@ async fn tiles_leave_as_sources_and_an_empty_close_sends_repairs_the_real_block_
     let mut b = blocks_bridge(64, 5, 2);
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     assert_eq!(kinds(&frames), ["S", "S", "S", "S", "R", "R"]);
     assert_eq!(b.fec.block_tx.closed_empty, 1);
     assert_eq!(b.fec.block_tx.repairs_sent, 2);
@@ -82,8 +82,13 @@ async fn tiles_leave_as_sources_and_an_empty_close_sends_repairs_the_real_block_
         .collect();
     assert_eq!(lasts, [false, false, false, true]);
 
-    let want: std::collections::BTreeSet<Vec<u8>> =
-        b.sent_log_for_test.iter().map(|d| d.to_vec()).collect();
+    let want: std::collections::BTreeSet<Vec<u8>> = b
+        .hooks
+        .test
+        .sent_log_for_test
+        .iter()
+        .map(|d| d.to_vec())
+        .collect();
     assert_eq!(want.len(), 10, "premise: ten distinct records");
     for dropped in 0..4 {
         let mut store = BlockStore::new();
@@ -104,16 +109,16 @@ async fn tiles_leave_as_sources_and_an_empty_close_sends_repairs_the_real_block_
 async fn a_pump_that_stops_on_tokens_does_not_close_and_the_next_dry_pump_closes_the_block() {
     let mut b = blocks_bridge(64, 5, 1);
     submit_tiles(&mut b, 3, None);
-    b.forced_fifo_depth_for_test = Some(0);
+    b.hooks.test.forced_fifo_depth_for_test = Some(0);
     let now = now_std();
-    b.admission.refill(now, 1e6, 1500);
-    let have = b.admission.available();
+    b.rate.admission.refill(now, 1e6, 1500);
+    let have = b.rate.admission.available();
     // Less than MIN_PULL_BYTES once the three records are paid for.
-    assert!(b.admission.try_take(have - 3 * (TILE_LEN + 2) - 100));
+    assert!(b.rate.admission.try_take(have - 3 * (TILE_LEN + 2) - 100));
     b.pump_admission();
     assert_eq!(b.fec.block_tx.closed_empty, 0, "a Tokens stop never closes");
     assert_eq!(b.fec.block_tx.repairs_sent, 0);
-    assert_eq!(kinds(&b.sent_frames_for_test), ["S"]);
+    assert_eq!(kinds(&b.hooks.test.sent_frames_for_test), ["S"]);
     // Tokens again, and the pump runs dry: it has no open bundle left to mark
     // LAST (every pump flushed), but the block is open and the emitter has
     // nothing left, so the dry pump closes it (Empty, not T).
@@ -124,19 +129,19 @@ async fn a_pump_that_stops_on_tokens_does_not_close_and_the_next_dry_pump_closes
     assert_eq!(b.fec.block_tx.closed_empty, 1);
     b.service_blocks(now_std());
     assert_eq!(b.fec.block_tx.closed_time, 0);
-    assert_eq!(kinds(&b.sent_frames_for_test), ["S", "R"]);
+    assert_eq!(kinds(&b.hooks.test.sent_frames_for_test), ["S", "R"]);
 }
 
 #[tokio::test]
 async fn an_empty_close_whose_repair_gets_tokens_arms_a_wake_and_the_repair_leaves_when_it_fires() {
     let mut b = blocks_bridge(64, 5, 1);
     submit_tiles(&mut b, 3, None);
-    b.forced_fifo_depth_for_test = Some(0);
+    b.hooks.test.forced_fifo_depth_for_test = Some(0);
     let now = now_std();
-    b.admission.refill(now, 1e6, 1500);
-    let have = b.admission.available();
+    b.rate.admission.refill(now, 1e6, 1500);
+    let have = b.rate.admission.available();
     // 600 tokens after the records: above MIN_PULL_BYTES, below the repair.
-    assert!(b.admission.try_take(have - 3 * (TILE_LEN + 2) - 600));
+    assert!(b.rate.admission.try_take(have - 3 * (TILE_LEN + 2) - 600));
     b.pump_admission();
     assert_eq!(
         b.fec.block_tx.closed_empty, 1,
@@ -147,17 +152,18 @@ async fn an_empty_close_whose_repair_gets_tokens_arms_a_wake_and_the_repair_leav
         1,
         "the repair waits for tokens"
     );
-    assert_eq!(kinds(&b.sent_frames_for_test), ["S"]);
+    assert_eq!(kinds(&b.hooks.test.sent_frames_for_test), ["S"]);
     let wake = b
+        .rate
         .admission_wake
         .expect("the Empty close's Tokens stop armed a wake");
     assert!(wake > now);
-    assert_eq!(b.instr.budget.gate_tokens, 1);
+    assert_eq!(b.telemetry.instr.budget.gate_tokens, 1);
     // The wake fires: the bucket has refilled.
     std::thread::sleep(wake.saturating_duration_since(now_std()) + Duration::from_millis(2));
     b.pump_admission();
     assert!(b.fec.pending_repairs.is_empty());
-    assert_eq!(kinds(&b.sent_frames_for_test), ["S", "R"]);
+    assert_eq!(kinds(&b.hooks.test.sent_frames_for_test), ["S", "R"]);
 }
 
 #[tokio::test]
@@ -166,11 +172,11 @@ async fn a_refused_source_stays_ahead_of_its_repairs_and_a_queued_repair_counts_
     submit_tiles(&mut b, 4, None);
     b.drain_reliable_emitter(now_std());
     assert_eq!(
-        kinds(&b.sent_frames_for_test),
+        kinds(&b.hooks.test.sent_frames_for_test),
         ["S"],
         "one sealed, one open"
     );
-    b.test_wire.as_mut().unwrap().blocked = true;
+    b.hooks.test.test_wire.as_mut().unwrap().blocked = true;
     b.close_block_on_empty();
     // The second source closed the block at k_max and quinn refused it: the
     // repair is queued, not sealed, and not ahead of it.
@@ -179,10 +185,10 @@ async fn a_refused_source_stays_ahead_of_its_repairs_and_a_queued_repair_counts_
     assert_eq!(b.service_pending_repairs(), pacing::Stop::Rejected);
     assert_eq!(b.wire.pending_bundles.len(), 1);
     assert_eq!(b.fec.pending_repairs.len(), 1);
-    b.test_wire.as_mut().unwrap().blocked = false;
+    b.hooks.test.test_wire.as_mut().unwrap().blocked = false;
     assert_eq!(b.service_pending_repairs(), pacing::Stop::Empty);
     // `sent_frames_for_test` logs refused offers too: the repair is last.
-    let k = kinds(&b.sent_frames_for_test);
+    let k = kinds(&b.hooks.test.sent_frames_for_test);
     assert_eq!(k.last(), Some(&"R"));
     assert!(k[..k.len() - 1].iter().all(|x| *x == "S"), "{k:?}");
 
@@ -190,7 +196,7 @@ async fn a_refused_source_stays_ahead_of_its_repairs_and_a_queued_repair_counts_
     let mut b = blocks_bridge(2, 5, 1);
     submit_tiles(&mut b, 6, None);
     b.drain_reliable_emitter(now_std());
-    b.test_wire.as_mut().unwrap().blocked = true;
+    b.hooks.test.test_wire.as_mut().unwrap().blocked = true;
     submit_tiles(&mut b, 0, None);
     // A new block's repair, queued behind a refusal.
     b.fec.pending_repairs.push_back(block_tx::RepairJob {
@@ -213,15 +219,15 @@ async fn the_t_close_is_a_wake_deadline_and_sends_repairs_without_last() {
     submit_tiles(&mut b, 3, None);
     b.drain_reliable_emitter(now_std());
     assert!(b.flush_bundles());
-    assert_eq!(kinds(&b.sent_frames_for_test), ["S"]);
+    assert_eq!(kinds(&b.hooks.test.sent_frames_for_test), ["S"]);
     let now = now_std();
     let at = b.block_t_deadline().expect("an open block arms T");
     assert!(at <= now + Duration::from_millis(6));
     assert!(b.next_wake_deadline().expect("a wake") <= at + Duration::from_millis(1));
     b.service_blocks(now + Duration::from_millis(10));
     assert_eq!(b.fec.block_tx.closed_time, 1);
-    assert_eq!(kinds(&b.sent_frames_for_test), ["S", "R"]);
-    match parse(&b.sent_frames_for_test[0]).unwrap() {
+    assert_eq!(kinds(&b.hooks.test.sent_frames_for_test), ["S", "R"]);
+    match parse(&b.hooks.test.sent_frames_for_test[0]).unwrap() {
         Frame::Source(s) => assert!(!s.last, "T closes without LAST"),
         _ => unreachable!(),
     }
@@ -237,16 +243,16 @@ async fn offered_bytes_equal_what_quinn_accepted_with_repairs() {
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
     assert_eq!(b.fec.block_tx.repairs_sent, 2);
-    let cum = b.test_wire.as_ref().unwrap().cum;
-    assert_eq!(b.instr.offered.total(), cum);
-    assert!(b.instr.offered.of(WireClass::Repair) > 0);
+    let cum = b.hooks.test.test_wire.as_ref().unwrap().cum;
+    assert_eq!(b.telemetry.instr.offered.total(), cum);
+    assert!(b.telemetry.instr.offered.of(WireClass::Repair) > 0);
 }
 
 /// What `payload_fraction` reads, from the bridge's side: the bytes goog_cc is
 /// told were offered over the bytes the bridge billed (the admission bucket
 /// charges every one of them, repairs included).
 fn offered_share(b: &IoBridge) -> f64 {
-    b.fec.offered_wire_bytes / b.instr.offered.total() as f64
+    b.fec.offered_wire_bytes / b.telemetry.instr.offered.total() as f64
 }
 
 /// A repair row is charged tokens and is recorded in the ledger (so it is
@@ -266,9 +272,9 @@ fn assert_repairs_are_offered(mut on: IoBridge, tiles: u32) {
         "premise: no repairs with FEC off"
     );
     assert!(on.fec.block_tx.repairs_sent >= 2, "premise: repairs flowed");
-    let repair = on.instr.offered.of(WireClass::Repair);
+    let repair = on.telemetry.instr.offered.of(WireClass::Repair);
     assert!(
-        repair as f64 > 0.15 * on.instr.offered.total() as f64,
+        repair as f64 > 0.15 * on.telemetry.instr.offered.total() as f64,
         "premise: repairs are a visible share of the bytes billed"
     );
     // Every repair wire byte is offered ...
@@ -337,16 +343,18 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     assert!(b.flush_bundles());
     assert!(
-        kinds(&b.sent_frames_for_test).iter().all(|k| *k == "P"),
+        kinds(&b.hooks.test.sent_frames_for_test)
+            .iter()
+            .all(|k| *k == "P"),
         "{:?}",
-        kinds(&b.sent_frames_for_test)
+        kinds(&b.hooks.test.sent_frames_for_test)
     );
     assert_eq!(b.fec.block_tx.repairs_sent, 0);
     assert_eq!(b.wire.packer.take_closed().len(), 0);
 
     // A probe-tagged first send is a SOURCE alone in its bundle, and the
     // cluster's byte count uses the SOURCE header.
-    let n = b.sent_frames_for_test.len();
+    let n = b.hooks.test.sent_frames_for_test.len();
     let tag = ProbeTag {
         id: 2,
         min_probes: 1,
@@ -356,7 +364,7 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
     submit_tiles(&mut b, 1, Some(tag));
     b.drain_reliable_emitter(now_std());
     assert!(b.flush_bundles());
-    let f = &b.sent_frames_for_test[n];
+    let f = &b.hooks.test.sent_frames_for_test[n];
     assert!(matches!(parse(f).unwrap(), Frame::Source(_)));
     assert_eq!(
         f.len(),
@@ -437,10 +445,15 @@ async fn a_repair_request_gets_fresh_rows_the_real_block_store_decodes() {
     let mut b = blocks_bridge(64, 5, 2);
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     let (id, _, _) = first_block(&frames);
-    let want: std::collections::BTreeSet<Vec<u8>> =
-        b.sent_log_for_test.iter().map(|d| d.to_vec()).collect();
+    let want: std::collections::BTreeSet<Vec<u8>> = b
+        .hooks
+        .test
+        .sent_log_for_test
+        .iter()
+        .map(|d| d.to_vec())
+        .collect();
     // The client holds source 0 and both planned repairs (3 of k = 4).
     let mut store = BlockStore::new();
     let mut got = std::collections::BTreeSet::new();
@@ -460,7 +473,7 @@ async fn a_repair_request_gets_fresh_rows_the_real_block_store_decodes() {
         },
     );
     b.service_pending_repairs();
-    let after = b.sent_frames_for_test.clone();
+    let after = b.hooks.test.sent_frames_for_test.clone();
     assert_eq!(repair_rows(&after[6..]), [2], "one fresh row, idx 2");
     let Frame::Repair(r) = parse(&after[6]).unwrap() else {
         panic!("repair")
@@ -501,11 +514,16 @@ async fn a_request_from_a_client_that_does_not_know_k_is_served_to_k() {
     // The T close: no LAST on any source.
     b.service_blocks(now_std() + Duration::from_millis(10));
     assert_eq!(b.fec.block_tx.closed_time, 1);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     assert_eq!(kinds(&frames), ["S", "S", "S", "S", "R", "R"]);
     let (id, _, _) = first_block(&frames);
-    let want: std::collections::BTreeSet<Vec<u8>> =
-        b.sent_log_for_test.iter().map(|d| d.to_vec()).collect();
+    let want: std::collections::BTreeSet<Vec<u8>> = b
+        .hooks
+        .test
+        .sent_log_for_test
+        .iter()
+        .map(|d| d.to_vec())
+        .collect();
     // The two trailing sources and both repairs are lost: the client holds
     // two sources, sees neither LAST nor a repair, so it asks for one row.
     let mut store = BlockStore::new();
@@ -526,7 +544,7 @@ async fn a_request_from_a_client_that_does_not_know_k_is_served_to_k() {
         },
     );
     b.service_pending_repairs();
-    let after = b.sent_frames_for_test.clone();
+    let after = b.hooks.test.sent_frames_for_test.clone();
     assert_eq!(repair_rows(&after[6..]), [2, 3], "k - have = 2 rows");
     for f in &after[6..] {
         for rec in store.on_datagram(f, 1_000).records {
@@ -550,13 +568,13 @@ async fn a_dropped_repair_leaves_no_bundle_seq_gap() {
             2,
             "premise: both repairs queued"
         );
-        let (_, seqs, _) = first_block(&b.sent_frames_for_test.clone());
+        let (_, seqs, _) = first_block(&b.hooks.test.sent_frames_for_test.clone());
         let last_source = *seqs.iter().max().unwrap();
         if no_sink {
             b.sessions.wt_sessions.clear();
-            b.test_wire = None;
+            b.hooks.test.test_wire = None;
         } else {
-            b.forced_raw_datagram_size_for_test = Some(250);
+            b.hooks.test.forced_raw_datagram_size_for_test = Some(250);
         }
         b.service_pending_repairs();
         assert!(b.fec.pending_repairs.is_empty());
@@ -574,7 +592,7 @@ async fn a_request_past_r_plus_4_rows_or_for_an_unknown_block_sends_nothing() {
     let mut b = blocks_bridge(64, 5, 2);
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let (id, _, _) = first_block(&b.sent_frames_for_test.clone());
+    let (id, _, _) = first_block(&b.hooks.test.sent_frames_for_test.clone());
     ask(
         &mut b,
         RepairAsk {
@@ -587,7 +605,7 @@ async fn a_request_past_r_plus_4_rows_or_for_an_unknown_block_sends_nothing() {
     b.service_pending_repairs();
     assert_eq!(b.fec.block_tx.request_rows_sent, 6, "capped at r + 4");
     assert_eq!(b.fec.block_table.stats().request_over_cap, 1);
-    let sent = b.sent_frames_for_test.len();
+    let sent = b.hooks.test.sent_frames_for_test.len();
     ask(
         &mut b,
         RepairAsk {
@@ -607,7 +625,11 @@ async fn a_request_past_r_plus_4_rows_or_for_an_unknown_block_sends_nothing() {
         },
     );
     b.service_pending_repairs();
-    assert_eq!(b.sent_frames_for_test.len(), sent, "no more rows");
+    assert_eq!(
+        b.hooks.test.sent_frames_for_test.len(),
+        sent,
+        "no more rows"
+    );
     assert_eq!(b.fec.block_table.stats().request_unknown, 1);
 }
 
@@ -616,7 +638,7 @@ async fn declined_hands_off_every_unaccounted_source_whatever_the_bitmap_says() 
     let mut b = blocks_bridge(64, 5, 2);
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     let (id, seqs, counts) = first_block(&frames);
     ack_ids(&mut b, &seqs[..1]);
     // An empty bitmap: the client did not know k, so it names nothing.
@@ -633,7 +655,7 @@ async fn declined_hands_off_every_unaccounted_source_whatever_the_bitmap_says() 
     assert_eq!(b.fec.block_table.open_blocks(), 0);
     // They leave as PLAIN frames through the ordinary drain.
     send_retransmits(&mut b);
-    let plain = kinds(&b.sent_frames_for_test[6..])
+    let plain = kinds(&b.hooks.test.sent_frames_for_test[6..])
         .iter()
         .filter(|k| **k == "P")
         .count();
@@ -650,7 +672,7 @@ async fn a_block_whose_symbols_all_vanish_hands_off_at_its_deadline() {
     converge_rtt(&mut b, 20);
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let (_, _, counts) = first_block(&b.sent_frames_for_test.clone());
+    let (_, _, counts) = first_block(&b.hooks.test.sent_frames_for_test.clone());
     let total: usize = counts.iter().sum();
     let t0 = now_std();
     b.service_blocks(t0 + Duration::from_millis(5));
@@ -663,7 +685,7 @@ async fn a_block_whose_symbols_all_vanish_hands_off_at_its_deadline() {
     assert_eq!(b.fec.block_tx.handoffs as usize, total);
     assert_eq!(b.fec.block_table.open_blocks(), 0);
     send_retransmits(&mut b);
-    let n_plain = kinds(&b.sent_frames_for_test)
+    let n_plain = kinds(&b.hooks.test.sent_frames_for_test)
         .iter()
         .filter(|k| **k == "P")
         .count();
@@ -681,10 +703,14 @@ async fn t_lr_sends_one_repair_and_does_not_re_arm() {
     assert_eq!(b.fec.block_table.stats().t_lr_fired, 0);
     b.service_blocks(t0 + Duration::from_millis(85));
     assert_eq!(b.fec.block_table.stats().t_lr_fired, 1);
-    assert_eq!(repair_rows(&b.sent_frames_for_test), [0, 1, 2]);
+    assert_eq!(repair_rows(&b.hooks.test.sent_frames_for_test), [0, 1, 2]);
     assert_eq!(b.fec.block_tx.handoffs, 0, "still inside the deadline");
     b.service_blocks(t0 + Duration::from_millis(90));
-    assert_eq!(repair_rows(&b.sent_frames_for_test), [0, 1, 2], "once only");
+    assert_eq!(
+        repair_rows(&b.hooks.test.sent_frames_for_test),
+        [0, 1, 2],
+        "once only"
+    );
     assert_causes(&b, [2, 0, 0, 1, 0]);
 }
 
@@ -724,7 +750,7 @@ async fn an_mtu_close_with_no_repairs_hands_off_at_once() {
     submit_tiles(&mut b, 6, None);
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
-    b.forced_raw_datagram_size_for_test = Some(200);
+    b.hooks.test.forced_raw_datagram_size_for_test = Some(200);
     assert!(b.wire.packer.close_now());
     b.process_closed_blocks(Some(block_tx::CloseWhy::Mtu));
     assert!(
@@ -761,6 +787,8 @@ fn submit_tiles_at(b: &mut IoBridge, x: u8, n: u32) {
 /// judge a loss and the PTO needs one to arm).
 fn stamp_all(b: &mut IoBridge) {
     let seqs: Vec<u32> = b
+        .hooks
+        .test
         .sent_frames_for_test
         .iter()
         .map(|f| match parse(f).unwrap() {
@@ -783,7 +811,7 @@ fn block_with_one_lost_source() -> (IoBridge, u16, Vec<u32>) {
     submit_tiles(&mut b, 30, None);
     send_and_close(&mut b);
     stamp_all(&mut b);
-    let (id, seqs, _) = first_block(&b.sent_frames_for_test.clone());
+    let (id, seqs, _) = first_block(&b.hooks.test.sent_frames_for_test.clone());
     assert!(
         seqs.len() >= 6,
         "premise: several sources, got {}",
@@ -798,18 +826,21 @@ async fn a_lost_protected_tile_source_is_not_retransmitted_by_the_loss_path() {
     let (mut b, _, seqs) = block_with_one_lost_source();
     b.expire_transmissions(now_std() + Duration::from_millis(500));
     assert!(
-        b.instr.losses_declared >= 1,
+        b.telemetry.instr.losses_declared >= 1,
         "premise: the source was declared lost"
     );
-    assert_eq!(b.instr.loss_retx_requested, 0, "no loss-path retransmit");
+    assert_eq!(
+        b.telemetry.instr.loss_retx_requested, 0,
+        "no loss-path retransmit"
+    );
     assert!(b.fec.block_tx.protected_timer_suppressed > 0);
     assert_eq!(b.wire.reliable_emitter.stats.handoff_retransmits, 0);
     // The client's RECOVERED releases it; nothing was ever resent.
-    let before = b.sent_frames_for_test.len();
+    let before = b.hooks.test.sent_frames_for_test.len();
     b.handle_status_record(StatusRecord::Recovered(vec![seqs[0]]));
     send_retransmits(&mut b);
     assert_eq!(
-        b.sent_frames_for_test.len(),
+        b.hooks.test.sent_frames_for_test.len(),
         before,
         "no retransmit ever went out"
     );
@@ -821,14 +852,14 @@ async fn with_the_repairs_lost_too_the_deadline_hands_off_and_a_lost_handoff_is_
     let (mut b, _, seqs) = block_with_one_lost_source();
     let t0 = now_std();
     b.expire_transmissions(t0 + Duration::from_millis(500));
-    assert_eq!(b.instr.loss_retx_requested, 0);
+    assert_eq!(b.telemetry.instr.loss_retx_requested, 0);
     // The deadline: the unaccounted source goes to ARQ as a PLAIN hand-off.
     b.service_blocks(t0 + Duration::from_secs(2));
     assert!(b.fec.block_tx.handoff_queued > 0, "the block handed off");
-    let before = b.sent_frames_for_test.len();
+    let before = b.hooks.test.sent_frames_for_test.len();
     send_retransmits(&mut b);
     stamp_all(&mut b);
-    let new = &b.sent_frames_for_test[before..];
+    let new = &b.hooks.test.sent_frames_for_test[before..];
     assert!(kinds(new).contains(&"P"), "it arrived as a PLAIN frame");
     let handoff_seq = match parse(
         new.iter()
@@ -849,10 +880,10 @@ async fn with_the_repairs_lost_too_the_deadline_hands_off_and_a_lost_handoff_is_
     // Later traffic is acknowledged past it: the hand-off is lost and the
     // ordinary loss path retransmits it, per transmission.
     submit_tiles_at(&mut b, 9, 30);
-    let from = b.sent_frames_for_test.len();
+    let from = b.hooks.test.sent_frames_for_test.len();
     send_and_close(&mut b);
     stamp_all(&mut b);
-    let later: Vec<u32> = b.sent_frames_for_test[from..]
+    let later: Vec<u32> = b.hooks.test.sent_frames_for_test[from..]
         .iter()
         .filter_map(|f| match parse(f).unwrap() {
             Frame::Source(s) => Some(s.bundle_seq),
@@ -861,10 +892,10 @@ async fn with_the_repairs_lost_too_the_deadline_hands_off_and_a_lost_handoff_is_
         .collect();
     assert!(later.len() >= 5, "premise: enough later sources");
     ack_ids(&mut b, &later);
-    let before_req = b.instr.loss_retx_requested;
+    let before_req = b.telemetry.instr.loss_retx_requested;
     b.expire_transmissions(t0 + Duration::from_secs(3));
     assert!(
-        b.instr.loss_retx_requested > before_req,
+        b.telemetry.instr.loss_retx_requested > before_req,
         "a lost hand-off is retransmitted by the loss path"
     );
 }
@@ -876,7 +907,7 @@ async fn a_lost_repair_retransmits_nothing() {
     submit_tiles(&mut b, 30, None);
     send_and_close(&mut b);
     stamp_all(&mut b);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     let (_, seqs, _) = first_block(&frames);
     let repair_seq = frames
         .iter()
@@ -893,11 +924,11 @@ async fn a_lost_repair_retransmits_nothing() {
     }));
     // A newer bundle, acknowledged, to put the repair behind the threshold.
     submit_tiles_at(&mut b, 9, 30);
-    let from = b.sent_frames_for_test.len();
+    let from = b.hooks.test.sent_frames_for_test.len();
     send_and_close(&mut b);
     stamp_all(&mut b);
     ids.extend(
-        b.sent_frames_for_test[from..]
+        b.hooks.test.sent_frames_for_test[from..]
             .iter()
             .filter_map(|f| match parse(f).unwrap() {
                 Frame::Source(s) => Some(s.bundle_seq),
@@ -905,13 +936,16 @@ async fn a_lost_repair_retransmits_nothing() {
             }),
     );
     ack_ids(&mut b, &ids);
-    let lost_before = b.instr.losses_declared;
+    let lost_before = b.telemetry.instr.losses_declared;
     b.expire_transmissions(now_std() + Duration::from_millis(500));
     assert!(
-        b.instr.losses_declared > lost_before,
+        b.telemetry.instr.losses_declared > lost_before,
         "premise: the repair was declared lost"
     );
-    assert_eq!(b.instr.loss_retx_requested, 0, "and nothing was queued");
+    assert_eq!(
+        b.telemetry.instr.loss_retx_requested, 0,
+        "and nothing was queued"
+    );
     assert_eq!(b.wire.reliable_emitter.stats.handoff_retransmits, 0);
 }
 
@@ -922,16 +956,19 @@ async fn the_pto_answers_a_protected_candidate_with_a_repair_row_not_a_source() 
     submit_tiles(&mut b, 30, None);
     send_and_close(&mut b);
     stamp_all(&mut b);
-    assert_eq!(repair_rows(&b.sent_frames_for_test), [0, 1]);
-    let before = b.sent_frames_for_test.len();
+    assert_eq!(repair_rows(&b.hooks.test.sent_frames_for_test), [0, 1]);
+    let before = b.hooks.test.sent_frames_for_test.len();
     let t = now_std() + Duration::from_secs(2);
     b.poll_pto(t);
     assert_eq!(b.fec.block_tx.pto_repair_rows, 1, "one block, one new row");
-    assert_eq!(b.instr.pto_probes_requested, 0, "no source was probed");
+    assert_eq!(
+        b.telemetry.instr.pto_probes_requested, 0,
+        "no source was probed"
+    );
     send_retransmits(&mut b);
     b.service_pending_repairs();
     b.flush_bundles();
-    let new = b.sent_frames_for_test[before..].to_vec();
+    let new = b.hooks.test.sent_frames_for_test[before..].to_vec();
     assert_eq!(kinds(&new), ["R"], "a repair, and no source or plain frame");
     assert_eq!(repair_rows(&new), [2], "the next unused row");
     assert!(b.fec.block_tx.protected_timer_suppressed > 0);
@@ -945,7 +982,7 @@ async fn the_pto_skips_a_deferred_block_and_counts_its_rows_against_the_cap() {
     submit_tiles(&mut b, 30, None);
     send_and_close(&mut b);
     stamp_all(&mut b);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     let (_, seqs, _) = first_block(&frames);
     let k = seqs.len();
     // k - 1 sources and one repair: held == k, one source missing: Deferred.
@@ -960,18 +997,18 @@ async fn the_pto_skips_a_deferred_block_and_counts_its_rows_against_the_cap() {
     ids.push(repair_seq);
     assert_eq!(ids.len(), k);
     ack_ids(&mut b, &ids);
-    let before = b.sent_frames_for_test.len();
+    let before = b.hooks.test.sent_frames_for_test.len();
     b.poll_pto(now_std() + Duration::from_secs(2));
     assert_eq!(
         b.fec.block_tx.pto_repair_rows, 0,
         "a deferred block is skipped"
     );
     assert_eq!(
-        b.instr.pto_probes_requested, 0,
+        b.telemetry.instr.pto_probes_requested, 0,
         "and its source is not resent"
     );
     send_retransmits(&mut b);
-    assert_eq!(b.sent_frames_for_test.len(), before);
+    assert_eq!(b.hooks.test.sent_frames_for_test.len(), before);
 }
 
 // ---- E2: machinery versus live parameters ----------------------------------
@@ -987,8 +1024,8 @@ fn adaptive_bridge() -> IoBridge {
 
 /// Tokens for a pump, no queue-depth gate.
 fn open_gate(b: &mut IoBridge) {
-    b.forced_fifo_depth_for_test = Some(0);
-    b.admission.refill(now_std(), 1e7, 100_000);
+    b.hooks.test.forced_fifo_depth_for_test = Some(0);
+    b.rate.admission.refill(now_std(), 1e7, 100_000);
 }
 
 #[tokio::test]
@@ -1002,16 +1039,16 @@ async fn setting_live_none_while_a_block_is_open_still_sends_that_blocks_repairs
     );
     b.apply_fec_live(None);
     b.service_pending_repairs();
-    let k = kinds(&b.sent_frames_for_test);
+    let k = kinds(&b.hooks.test.sent_frames_for_test);
     assert_eq!(k.iter().filter(|x| **x == "R").count(), 2, "{k:?}");
     assert_eq!(b.fec.block_tx.repairs_sent, 2);
     assert!(b.fec.fec_live.is_none() && b.fec_machinery());
     // The next frame is PLAIN.
-    let n = b.sent_frames_for_test.len();
+    let n = b.hooks.test.sent_frames_for_test.len();
     submit_tiles(&mut b, 3, None);
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
-    assert!(kinds(&b.sent_frames_for_test[n..])
+    assert!(kinds(&b.hooks.test.sent_frames_for_test[n..])
         .iter()
         .all(|x| *x == "P"));
 }
@@ -1042,9 +1079,9 @@ async fn with_live_none_and_machinery_on_a_probe_record_is_plain_and_a_pump_neve
     for _ in 0..3 {
         b.pump_admission();
     }
-    assert_eq!(kinds(&b.sent_frames_for_test), ["P"]);
+    assert_eq!(kinds(&b.hooks.test.sent_frames_for_test), ["P"]);
     assert_eq!(
-        b.sent_frames_for_test[0].len(),
+        b.hooks.test.sent_frames_for_test[0].len(),
         crate::transport::fec_tx::packer::Packer::lone_bundle_len(TILE_LEN, BundleKind::Plain),
         "the byte count of a probe cluster is the PLAIN one"
     );
@@ -1067,9 +1104,9 @@ async fn a_repair_queued_before_the_switch_to_none_leaves_and_old_acks_are_still
     open_gate(&mut b);
     b.pump_admission();
     assert!(b.fec.pending_repairs.is_empty(), "the repair left");
-    assert_eq!(repair_rows(&b.sent_frames_for_test).len(), 2);
+    assert_eq!(repair_rows(&b.hooks.test.sent_frames_for_test).len(), 2);
     // A late ACK of every source still closes the block.
-    let (_, seqs, _) = first_block(&b.sent_frames_for_test.clone());
+    let (_, seqs, _) = first_block(&b.hooks.test.sent_frames_for_test.clone());
     assert_eq!(b.fec.block_table.open_blocks(), 1, "premise");
     ack_ids(&mut b, &seqs);
     assert_eq!(b.fec.block_table.open_blocks(), 0, "the ACK hook ran");
@@ -1080,7 +1117,7 @@ async fn a_declined_for_an_old_block_is_handled_with_live_none() {
     let mut b = blocks_bridge(64, 5, 2);
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let (id, _, counts) = first_block(&b.sent_frames_for_test.clone());
+    let (id, _, counts) = first_block(&b.hooks.test.sent_frames_for_test.clone());
     b.apply_fec_live(None);
     b.handle_status_record(StatusRecord::Declined {
         block_id: id,
@@ -1150,8 +1187,8 @@ async fn adaptive_with_no_live_params_sends_the_bytes_fec_off_sends() {
             .collect()
     };
     let (a, b) = (
-        mask(&off.sent_frames_for_test),
-        mask(&ada.sent_frames_for_test),
+        mask(&off.hooks.test.sent_frames_for_test),
+        mask(&ada.hooks.test.sent_frames_for_test),
     );
     let (a, b) = (&a, &b);
     assert!(a.len() >= 4, "premise: frames were sent, got {}", a.len());
@@ -1199,7 +1236,7 @@ async fn a_report_above_the_floor_makes_the_next_block_carry_r_for_k_repairs_the
     assert!(b.fec.fec_live.is_some(), "engaged by a 5 % report");
     submit_tiles(&mut b, 40, None);
     send_and_close(&mut b);
-    let frames = b.sent_frames_for_test.clone();
+    let frames = b.hooks.test.sent_frames_for_test.clone();
     let k = count(&frames, "S");
     assert!(k > 4, "premise: a real block, k = {k}");
     let est = b.fec.fec_adapt.as_ref().unwrap().estimator();
@@ -1208,8 +1245,13 @@ async fn a_report_above_the_floor_makes_the_next_block_carry_r_for_k_repairs_the
         .r;
     assert!(want >= 1);
     assert_eq!(count(&frames, "R"), usize::from(want), "r_for(k) repairs");
-    let want_set: std::collections::BTreeSet<Vec<u8>> =
-        b.sent_log_for_test.iter().map(|d| d.to_vec()).collect();
+    let want_set: std::collections::BTreeSet<Vec<u8>> = b
+        .hooks
+        .test
+        .sent_log_for_test
+        .iter()
+        .map(|d| d.to_vec())
+        .collect();
     let mut store = BlockStore::new();
     let mut got = std::collections::BTreeSet::new();
     for (i, f) in frames.iter().enumerate() {
@@ -1234,7 +1276,7 @@ async fn a_report_below_the_floor_leaves_every_frame_plain() {
     assert!(b.fec.fec_live.is_none());
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let k = kinds(&b.sent_frames_for_test);
+    let k = kinds(&b.hooks.test.sent_frames_for_test);
     assert!(!k.is_empty() && k.iter().all(|x| *x == "P"), "{k:?}");
 }
 
@@ -1250,7 +1292,7 @@ async fn a_change_applied_mid_block_loses_no_repair() {
         "premise: a block is open"
     );
     assert_eq!(
-        count(&b.sent_frames_for_test, "R"),
+        count(&b.hooks.test.sent_frames_for_test, "R"),
         0,
         "premise: no repair yet"
     );
@@ -1263,7 +1305,7 @@ async fn a_change_applied_mid_block_loses_no_repair() {
     assert!(b.fec.fec_live.is_none(), "released");
     b.service_pending_repairs();
     assert!(
-        count(&b.sent_frames_for_test, "R") >= 1,
+        count(&b.hooks.test.sent_frames_for_test, "R") >= 1,
         "the open block closed under its old parameters and its repair left"
     );
 }
@@ -1291,9 +1333,9 @@ async fn five_percent_loss_engages_even_with_congestion_events_rising_and_a_stan
     let mut a = adaptive_bridge();
     for _ in 0..4 {
         send_report(&mut a, 1000, 0, [0; 8]);
-        a.transport_probe.congestion_events += 3;
+        a.telemetry.transport_probe.congestion_events += 3;
     }
-    a.transport_probe.congestion_events += 3;
+    a.telemetry.transport_probe.congestion_events += 3;
     send_report(&mut a, 950, 50, [50, 0, 0, 0, 0, 0, 0, 0]);
     let ea = a.fec.fec_adapt.as_ref().unwrap().estimator();
     assert_eq!(ea.reports_seen(), 5);
@@ -1361,7 +1403,7 @@ async fn every_source_carries_the_span_its_knob_implies() {
         let mut b = blocks_bridge(64, t_ms, 2);
         submit_tiles(&mut b, 10, None);
         send_and_close(&mut b);
-        let (adv, _) = adv_and_hints(&b.sent_frames_for_test);
+        let (adv, _) = adv_and_hints(&b.hooks.test.sent_frames_for_test);
         assert!(!adv.is_empty(), "premise: sources were sent");
         assert!(
             adv.iter().all(|&c| c != 0),
@@ -1388,7 +1430,7 @@ async fn every_repair_carries_a_hint_no_lower_than_the_round_trip_and_zero_befor
     );
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let (_, hints) = adv_and_hints(&b.sent_frames_for_test);
+    let (_, hints) = adv_and_hints(&b.hooks.test.sent_frames_for_test);
     assert_eq!(hints.len(), 2, "premise: repairs were sent");
     assert!(
         hints.iter().all(|&h| h == 0),
@@ -1398,10 +1440,10 @@ async fn every_repair_carries_a_hint_no_lower_than_the_round_trip_and_zero_befor
     converge_rtt(&mut b, 20);
     let srtt_us = b.wire.reliable_emitter.rtt.srtt().as_micros() as u64;
     assert!(srtt_us > 0);
-    b.sent_frames_for_test.clear();
+    b.hooks.test.sent_frames_for_test.clear();
     submit_tiles(&mut b, 10, None);
     send_and_close(&mut b);
-    let (_, hints) = adv_and_hints(&b.sent_frames_for_test);
+    let (_, hints) = adv_and_hints(&b.hooks.test.sent_frames_for_test);
     assert_eq!(hints.len(), 2, "premise: repairs were sent");
     for h in hints {
         assert_ne!(h, 0, "a sample exists: the hint says so");
