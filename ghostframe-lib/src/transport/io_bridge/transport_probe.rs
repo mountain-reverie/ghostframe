@@ -224,17 +224,17 @@ impl IoBridge {
         // session would otherwise be declared lost into the next connection's
         // estimator, and its adapted threshold would carry over.
         self.transmission_ledger.reset_session();
-        self.recent_bundles.clear();
+        self.wire.recent_bundles.clear();
         // Rev 6 framing: the packer's open bundle and sequence, the bundles
         // quinn has not taken and the parked record meta are the old
         // session's too.
-        self.packer.reset();
+        self.wire.packer.reset();
         self.block_table.reset();
         self.pending_repairs.clear();
-        self.pending_bundles.clear();
-        self.last_refused_bundle = None;
-        self.last_enqueued_was_short = false;
-        self.emitted_meta.clear();
+        self.wire.pending_bundles.clear();
+        self.wire.last_refused_bundle = None;
+        self.wire.last_enqueued_was_short = false;
+        self.wire.emitted_meta.clear();
         // And what was waiting to be reported about it: a loss of the old
         // path handed to the new connection's estimator at its first
         // acknowledgement, and the late-ack marks that name the old session's
@@ -256,7 +256,7 @@ impl IoBridge {
     /// the end of the turn.
     pub(super) fn record_emitted_transmissions(&mut self, now: std::time::Instant) {
         let mut recorded = false;
-        for e in self.reliable_emitter.take_transmissions() {
+        for e in self.wire.reliable_emitter.take_transmissions() {
             self.offered_wire_bytes += e.wire_bytes as f64;
             recorded = true;
             if matches!(
@@ -305,7 +305,7 @@ impl IoBridge {
         let pacer_limited = self.pacer_limited_now();
         stamp_departure_in(
             &mut self.transmission_ledger,
-            &mut self.reliable_emitter,
+            &mut self.wire.reliable_emitter,
             &mut self.delivery_sampler,
             pacer_limited,
             wire_seq,
@@ -469,7 +469,7 @@ impl IoBridge {
         };
         let queued = fifo_bytes(capacity, conn.datagrams().send_buffer_space()) as u64;
         let ledger = &mut self.transmission_ledger;
-        let emitter = &mut self.reliable_emitter;
+        let emitter = &mut self.wire.reliable_emitter;
         let sampler = &mut self.delivery_sampler;
         let pacer_limited = pacer_limited_term(self.last_admission_term);
         let marked_before = sampler.marked();
@@ -567,15 +567,15 @@ impl IoBridge {
             nack_miss_pending: i.nack_miss_pending,
             nack_miss_not_owed: i.nack_miss_not_owed,
             pto_probes_requested: i.pto_probes_requested,
-            pto_fires: self.reliable_emitter.stats.pto_fires,
-            loss_retransmits: self.reliable_emitter.stats.loss_retransmits,
-            pto_probe_retransmits: self.reliable_emitter.stats.pto_probe_retransmits,
-            verdict_content_gone: self.reliable_emitter.stats.verdict_content_gone,
-            verdict_newer_in_flight: self.reliable_emitter.stats.verdict_newer_in_flight,
-            verdict_already_queued: self.reliable_emitter.stats.verdict_already_queued,
-            verdict_deferred_to_pto: self.reliable_emitter.stats.verdict_deferred_to_pto,
-            spurious_loss: self.reliable_emitter.stats.spurious_loss,
-            spurious_pto: self.reliable_emitter.stats.spurious_pto,
+            pto_fires: self.wire.reliable_emitter.stats.pto_fires,
+            loss_retransmits: self.wire.reliable_emitter.stats.loss_retransmits,
+            pto_probe_retransmits: self.wire.reliable_emitter.stats.pto_probe_retransmits,
+            verdict_content_gone: self.wire.reliable_emitter.stats.verdict_content_gone,
+            verdict_newer_in_flight: self.wire.reliable_emitter.stats.verdict_newer_in_flight,
+            verdict_already_queued: self.wire.reliable_emitter.stats.verdict_already_queued,
+            verdict_deferred_to_pto: self.wire.reliable_emitter.stats.verdict_deferred_to_pto,
+            spurious_loss: self.wire.reliable_emitter.stats.spurious_loss,
+            spurious_pto: self.wire.reliable_emitter.stats.spurious_pto,
             ledger_unknown_acks: self.transmission_ledger.stats().unknown_acks,
             ledger_tombstone_evictions: self.transmission_ledger.stats().tombstone_evictions,
             ledger_lost_packet_threshold: self.transmission_ledger.stats().lost_packet_threshold,
@@ -604,8 +604,12 @@ impl IoBridge {
                 .saturating_sub(self.pending_losses_retracted)
                 .saturating_sub(i.late_acked_after_flush),
             ecn: i.ecn,
-            generation_replacements: self.reliable_emitter.stats.generation_replacements,
-            loss_path_resends_superseded: self.reliable_emitter.stats.loss_path_resends_superseded,
+            generation_replacements: self.wire.reliable_emitter.stats.generation_replacements,
+            loss_path_resends_superseded: self
+                .wire
+                .reliable_emitter
+                .stats
+                .loss_path_resends_superseded,
             model: self.model_probe(),
             probe_windows: i.probe_windows,
             probe_windows_closed: i.probe_windows_closed,

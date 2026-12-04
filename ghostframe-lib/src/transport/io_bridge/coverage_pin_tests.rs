@@ -54,7 +54,7 @@ fn work(codec: Codec, generation: u8, pass_idx: u8, payload: Vec<u8>) -> TileWor
 fn record_transmissions(b: &mut IoBridge) -> Vec<(u32, EmitKey)> {
     let now = now_std();
     let mut out = Vec::new();
-    for e in b.reliable_emitter.take_transmissions() {
+    for e in b.wire.reliable_emitter.take_transmissions() {
         b.transmission_ledger.record_departed(
             e.wire_seq,
             now,
@@ -186,7 +186,7 @@ async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_f
         drain(&mut b, 10, 100).is_empty(),
         "200 bytes into 100: not sent"
     );
-    assert!(!b.reliable_emitter.has_cache_entries_for_tile(TX, TY));
+    assert!(!b.wire.reliable_emitter.has_cache_entries_for_tile(TX, TY));
 
     let gen = b.tile.scheduler.bump_generation(TX, TY);
     b.tile.scheduler.enqueue_refinement_subset_at(
@@ -304,7 +304,7 @@ async fn a_superseded_bundled_palrle_ack_proves_delivery_without_a_second_releas
         "precondition: supersession settled it once"
     );
     assert!(
-        b.reliable_emitter.cache.get(&sent[0].1).is_none(),
+        b.wire.reliable_emitter.cache.get(&sent[0].1).is_none(),
         "precondition: the emitter let go of the superseded emission"
     );
 
@@ -344,7 +344,7 @@ async fn a_retired_bundled_palrle_ack_still_releases_its_carry() {
     let mut b = bridge();
     let sent = emit_palrle(&mut b, 10, true, 1);
     let now = now_std();
-    let retired = b.reliable_emitter.retire_stuck(
+    let retired = b.wire.reliable_emitter.retire_stuck(
         now + std::time::Duration::from_secs(600),
         std::time::Duration::from_secs(60),
     );
@@ -383,7 +383,7 @@ async fn a_late_cdf53_ack_after_a_cdf53_commit_still_credits_the_window() {
         "precondition: the generation moved"
     );
     assert!(
-        b.reliable_emitter.cache.get(&sent[0].1).is_none(),
+        b.wire.reliable_emitter.cache.get(&sent[0].1).is_none(),
         "precondition: the emitter let go of the emission"
     );
 
@@ -451,7 +451,7 @@ async fn dirtying_one_tile_leaves_another_tiles_cdf53_ack_intact() {
 async fn an_ack_after_the_cache_was_cleared_still_completes_its_bookkeeping() {
     let mut b = bridge();
     let sent = emit_palrle(&mut b, 10, true, 1);
-    b.reliable_emitter.clear_cache();
+    b.wire.reliable_emitter.clear_cache();
 
     ack(&mut b, &[sent[0].0]);
 
@@ -481,7 +481,7 @@ async fn a_cdf53_commit_settles_a_bundled_palrle_emission_once() {
         (1, 1),
         "the commit gave this emission's carry and reference back"
     );
-    assert!(b.reliable_emitter.cache.get(&sent[0].1).is_none());
+    assert!(b.wire.reliable_emitter.cache.get(&sent[0].1).is_none());
 
     ack(&mut b, &[sent[0].0]);
 
@@ -552,7 +552,7 @@ async fn a_retired_solid_ack_still_marks_its_scheduler_work_acked() {
         .scheduler
         .enqueue_at(work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]), now_std());
     let sent = drain(&mut b, 10, 1200);
-    let retired = b.reliable_emitter.retire_stuck(
+    let retired = b.wire.reliable_emitter.retire_stuck(
         now_std() + std::time::Duration::from_secs(600),
         std::time::Duration::from_secs(60),
     );
@@ -577,7 +577,7 @@ async fn a_retired_cdf53_ack_still_credits_the_pass() {
     let mut b = bridge();
     let (gen, sent) = emit_cdf53(&mut b, 10, 200);
     let before = b.tile.scheduler.delivery_window_acked_for_test();
-    let retired = b.reliable_emitter.retire_stuck(
+    let retired = b.wire.reliable_emitter.retire_stuck(
         now_std() + std::time::Duration::from_secs(600),
         std::time::Duration::from_secs(60),
     );

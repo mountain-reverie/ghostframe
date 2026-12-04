@@ -24,6 +24,57 @@
 //!    `Control`, so `offered_total == quinn_bytes_enqueued` holds.
 
 use super::*;
+
+/// The send side of the rev 6 framing: the reliable emitter (tile and H.264 fragments both go
+/// through it), the packer, the bundles parked for quinn and their bookkeeping.
+/// Moved out of `IoBridge` as it was (LD-1 P1c); the logic over it stays in `bundle_tx.rs`.
+pub(super) struct Wire {
+    /// Most recent result of `compute_max_datagram_size`, so the budget
+    /// floor can be expressed in datagrams rather than in bytes.
+    pub(super) last_max_datagram_size: Option<usize>,
+    /// The last bundles that left the ledger, for a late CONTENT_REJECTED.
+    pub(super) recent_bundles: ack_dispatch::RecentBundles,
+    /// The live session's packer.
+    pub(super) packer: Packer,
+    /// Per-record facts the emitter reported at build time, by record
+    /// `wire_seq`, until `send_counted` hands the record to the packer. With
+    /// framing on `record_emitted_transmissions` fills this instead of the
+    /// ledger (the ledger is keyed by bundle).
+    pub(super) emitted_meta: HashMap<u32, EmittedDatagram>,
+    /// Sealed bundles quinn has not taken yet, oldest first. Their ledger
+    /// records exist; they are sent before anything newer.
+    pub(super) pending_bundles: std::collections::VecDeque<SealedBundle>,
+    /// Whether the last bundle quinn accepted was short (see
+    /// `note_bundle_enqueued`). Cleared with the packer.
+    pub(super) last_enqueued_was_short: bool,
+    /// Lifetime counter of `send_datagram` Errs (Blocked / TooLarge /
+    /// Disabled / UnsupportedByPeer). The Blocked case fires whenever the
+    /// QUIC send buffer is full — at session start while cwnd is small,
+    /// or any time tile-burst emission outruns drain. Without surfacing
+    /// these, server-side packet loss from QUIC backpressure is silent:
+    /// the receiver-side `loss_rate` doesn't include datagrams that
+    /// never left the host.
+    pub(super) datagram_send_errs: u64,
+    /// The bundle quinn last refused, so a refusal that stands is one count.
+    pub(super) last_refused_bundle: Option<u32>,
+    /// Whether we've already logged a `warn!` for the first send-datagram
+    /// error of the process's life. Subsequent errors increment the
+    /// counter but log at `debug` to avoid 30 Hz warn-spam under
+    /// sustained backpressure.
+    pub(super) datagram_send_err_first_logged: bool,
+    /// Reliable tile emitter — owns wire_seq allocation, retransmit
+    /// caching, and RTO bookkeeping. Fed by
+    /// `drain_scheduler_into_quinn` via `submit_batch`; drained to the
+    /// wire by `drain_reliable_emitter`, through
+    /// `send_to_all_sessions`. Cancellation on bump_generation is wired
+    /// by direct paired `cancel_for_tile` calls at every
+    /// `scheduler.bump_generation*` site (see
+    /// `dispatch_dirty_tiles_via_scheduler`, dirty-cdf53 Phase B, and
+    /// escalation Phase B). `fragment_coverage` is not retired into it:
+    /// the emitter owns retransmission, coverage owns the ACK metadata,
+    /// and coverage outlives the cache entry (see that module's doc).
+    pub(super) reliable_emitter: crate::transport::reliable_emitter::ReliableTileEmitter,
+}
 use crate::transport::departure::{fifo_bytes, FIFO_DATAGRAM_OVERHEAD};
 use crate::transport::fec_tx::packer::{BundleKind, Packer, RecordMeta, SealedBundle};
 use crate::transport::reliable_emitter::emitter::EmittedDatagram;
@@ -130,13 +181,14 @@ impl IoBridge {
     /// stand at `D_target` when the next one is accepted.
     pub(super) fn unsent_bundle_bytes(&self) -> usize {
         let framing = self.live_framing_len();
-        let open = self.packer.open_bytes();
+        let open = self.wire.packer.open_bytes();
         let open = if open == 0 {
             0
         } else {
-            open + self.packer.open_header_len() + framing
+            open + self.wire.packer.open_header_len() + framing
         };
         open + self
+            .wire
             .pending_bundles
             .iter()
             .map(|b| b.bytes.len() + framing)
@@ -167,20 +219,20 @@ impl IoBridge {
 
     /// Move what the emitter built into `emitted_meta`.
     pub(super) fn park_emitted(&mut self, e: EmittedDatagram) {
-        if self.emitted_meta.len() >= EMITTED_META_CAP {
+        if self.wire.emitted_meta.len() >= EMITTED_META_CAP {
             tracing::warn!(
                 target: LOG_TARGET,
-                entries = self.emitted_meta.len(),
+                entries = self.wire.emitted_meta.len(),
                 "emitted-record meta table full, clearing it"
             );
-            self.emitted_meta.clear();
+            self.wire.emitted_meta.clear();
         }
-        self.emitted_meta.insert(e.wire_seq, e);
+        self.wire.emitted_meta.insert(e.wire_seq, e);
     }
 
     /// A record has no ledger entry of its own, only its parked meta.
     pub(super) fn take_undeparted_record(&mut self, wire_seq: u32) -> Option<Transmission> {
-        let e = self.emitted_meta.remove(&wire_seq)?;
+        let e = self.wire.emitted_meta.remove(&wire_seq)?;
         Some(Transmission::single(
             e.emit_us,
             e.wire_bytes,
@@ -203,10 +255,10 @@ impl IoBridge {
         let Some(ws) = wire_seq else { return };
         let now = now_std();
         self.record_emitted_transmissions(now);
-        let Some(e) = self.emitted_meta.remove(&ws) else {
+        let Some(e) = self.wire.emitted_meta.remove(&ws) else {
             return;
         };
-        let bundle_seq = self.packer.alloc_seq();
+        let bundle_seq = self.wire.packer.alloc_seq();
         let wire_bytes = dg_len
             + ghostframe_protocol::fec::frame::FEC_PLAIN_HEADER_LEN
             + FEC_RECORD_LEN_PREFIX
@@ -233,26 +285,26 @@ impl IoBridge {
             return SendOutcome::Rejected;
         }
         let now = now_std();
-        let now_us = self.reliable_emitter.emit_us64(now);
+        let now_us = self.wire.reliable_emitter.emit_us64(now);
         let max_dg = match self.live_max_dg() {
             Some(m) if self.framed_sink_present() => m,
             _ => {
                 // No live session: consumed, as without framing.
                 if let Some(ws) = wire_seq {
-                    self.emitted_meta.remove(&ws);
+                    self.wire.emitted_meta.remove(&ws);
                 }
                 return SendOutcome::Sent;
             }
         };
         // A path that shrank closes the open block at its current size.
-        if self.packer.close_for_mtu(max_dg) {
+        if self.wire.packer.close_for_mtu(max_dg) {
             self.process_closed_blocks(Some(block_tx::CloseWhy::Mtu));
         }
         let meta = wire_seq.and_then(|ws| {
-            if !self.emitted_meta.contains_key(&ws) {
+            if !self.wire.emitted_meta.contains_key(&ws) {
                 self.record_emitted_transmissions(now);
             }
-            self.emitted_meta.remove(&ws)
+            self.wire.emitted_meta.remove(&ws)
         });
         // A record whose parked meta is gone (the table was cleared, or a hook
         // took it) is still a record: its header says what it carries, so it
@@ -264,7 +316,7 @@ impl IoBridge {
             Some(EmittedDatagram {
                 wire_seq: ws,
                 content,
-                emit_us: self.reliable_emitter.emit_us64(now),
+                emit_us: self.wire.reliable_emitter.emit_us64(now),
                 wire_bytes: dg.len(),
             })
         });
@@ -285,10 +337,10 @@ impl IoBridge {
                         WireClass::Critical | WireClass::Refinement | WireClass::H264
                     ),
                 };
-                self.packer.push(dg, meta, max_dg, now_us)
+                self.wire.packer.push(dg, meta, max_dg, now_us)
             }
             // A control datagram (frame dimensions): a lone PLAIN frame.
-            None => self.packer.lone(dg, max_dg, now_us),
+            None => self.wire.packer.lone(dg, max_dg, now_us),
         };
         self.queue_bundles(sealed);
         // Repairs of a block this record closed follow its last source.
@@ -351,7 +403,7 @@ impl IoBridge {
             // pad, a retransmission and a control frame never do, and
             // counting them read a stream sending 7.5 Mbit/s as one with
             // twice the block width.
-            let now_us = self.reliable_emitter.emit_us64(now_std());
+            let now_us = self.wire.reliable_emitter.emit_us64(now_std());
             let sources = sealed.iter().filter(|b| Self::is_source_bundle(b)).count();
             if let Some(a) = self.fec_adapt.as_mut() {
                 for _ in 0..sources {
@@ -362,7 +414,7 @@ impl IoBridge {
         for b in sealed {
             self.record_bundle(&b);
             self.note_source_sealed(&b);
-            self.pending_bundles.push_back(b);
+            self.wire.pending_bundles.push_back(b);
         }
         self.process_closed_blocks(None);
     }
@@ -372,7 +424,7 @@ impl IoBridge {
         let now = now_std();
         let emit_us = if b.records.is_empty() {
             // A lone control frame: stamp it like any transmission.
-            self.reliable_emitter.emit_us64(now)
+            self.wire.reliable_emitter.emit_us64(now)
         } else {
             b.emit_us
         };
@@ -392,8 +444,8 @@ impl IoBridge {
     /// Seal the open bundle and offer every pending one to quinn. True when
     /// none is left standing.
     pub(super) fn flush_bundles(&mut self) -> bool {
-        let now_us = self.reliable_emitter.emit_us64(now_std());
-        if let Some(b) = self.packer.flush(now_us) {
+        let now_us = self.wire.reliable_emitter.emit_us64(now_std());
+        if let Some(b) = self.wire.packer.flush(now_us) {
             self.queue_bundles(SmallVec::from_elem(b, 1));
         }
         self.drive_pending_bundles()
@@ -402,9 +454,9 @@ impl IoBridge {
     /// Offer pending bundles oldest first. False when quinn refused one: it
     /// stays at the head and is retried on the next call.
     pub(super) fn drive_pending_bundles(&mut self) -> bool {
-        while let Some(b) = self.pending_bundles.pop_front() {
+        while let Some(b) = self.wire.pending_bundles.pop_front() {
             if !self.send_one_bundle(&b) {
-                self.pending_bundles.push_front(b);
+                self.wire.pending_bundles.push_front(b);
                 return false;
             }
         }
@@ -472,13 +524,13 @@ impl IoBridge {
         if matches!(e, quinn_proto::SendDatagramError::TooLarge) {
             self.h264.stats.send_too_large += 1;
         }
-        if self.last_refused_bundle == Some(b.bundle_seq) {
+        if self.wire.last_refused_bundle == Some(b.bundle_seq) {
             return;
         }
-        self.last_refused_bundle = Some(b.bundle_seq);
-        self.datagram_send_errs = self.datagram_send_errs.saturating_add(1);
-        if !self.datagram_send_err_first_logged {
-            self.datagram_send_err_first_logged = true;
+        self.wire.last_refused_bundle = Some(b.bundle_seq);
+        self.wire.datagram_send_errs = self.wire.datagram_send_errs.saturating_add(1);
+        if !self.wire.datagram_send_err_first_logged {
+            self.wire.datagram_send_err_first_logged = true;
             tracing::warn!(
                 target: LOG_TARGET,
                 error = ?e,
@@ -548,10 +600,10 @@ impl IoBridge {
             .live_max_dg()
             .is_some_and(|max_dg| b.bytes.len() + 64 < max_dg);
         let fifo_before = queued.saturating_sub(wire as u64);
-        if short && self.last_enqueued_was_short && fifo_before > 0 {
+        if short && self.wire.last_enqueued_was_short && fifo_before > 0 {
             self.instr.admission.short_bundle_shared_risk += 1;
         }
-        self.last_enqueued_was_short = short;
+        self.wire.last_enqueued_was_short = short;
         self.track_enqueue(handle, Some(b.bundle_seq), cum);
     }
 }

@@ -80,23 +80,23 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.cumulative_datagrams_emitted.h264);
     set!(b.cumulative_datagrams_emitted.palrle);
     set!(b.cumulative_datagrams_emitted.solid);
-    set!(b.reliable_emitter.stats.ack_hit);
-    set!(b.reliable_emitter.stats.ack_miss);
-    set!(b.reliable_emitter.stats.generation_replacements);
-    set!(b.reliable_emitter.stats.loss_path_resends);
-    set!(b.reliable_emitter.stats.loss_path_resends_spurious);
-    set!(b.reliable_emitter.stats.loss_path_resends_superseded);
-    set!(b.reliable_emitter.stats.loss_path_resends_useful);
-    set!(b.reliable_emitter.stats.nack_deduped);
-    set!(b.reliable_emitter.stats.nack_hit);
-    set!(b.reliable_emitter.stats.nack_miss);
-    set!(b.reliable_emitter.stats.nack_resolved_by_content);
-    set!(b.reliable_emitter.stats.retransmit_attempts_total);
-    set!(b.reliable_emitter.stats.retransmit_by_nack);
-    set!(b.reliable_emitter.stats.send_rejected);
-    set!(b.reliable_emitter.stats.stuck_entries_retired);
-    set!(b.reliable_emitter.stats.h264_idr_resends);
-    set!(b.reliable_emitter.stats.h264_probe_resends);
+    set!(b.wire.reliable_emitter.stats.ack_hit);
+    set!(b.wire.reliable_emitter.stats.ack_miss);
+    set!(b.wire.reliable_emitter.stats.generation_replacements);
+    set!(b.wire.reliable_emitter.stats.loss_path_resends);
+    set!(b.wire.reliable_emitter.stats.loss_path_resends_spurious);
+    set!(b.wire.reliable_emitter.stats.loss_path_resends_superseded);
+    set!(b.wire.reliable_emitter.stats.loss_path_resends_useful);
+    set!(b.wire.reliable_emitter.stats.nack_deduped);
+    set!(b.wire.reliable_emitter.stats.nack_hit);
+    set!(b.wire.reliable_emitter.stats.nack_miss);
+    set!(b.wire.reliable_emitter.stats.nack_resolved_by_content);
+    set!(b.wire.reliable_emitter.stats.retransmit_attempts_total);
+    set!(b.wire.reliable_emitter.stats.retransmit_by_nack);
+    set!(b.wire.reliable_emitter.stats.send_rejected);
+    set!(b.wire.reliable_emitter.stats.stuck_entries_retired);
+    set!(b.wire.reliable_emitter.stats.h264_idr_resends);
+    set!(b.wire.reliable_emitter.stats.h264_probe_resends);
     set!(b.transport_probe.client_received);
     set!(b.transport_probe.client_recovered);
     set!(b.transport_probe.congestion_events);
@@ -172,7 +172,7 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.h264.stats.verdicts_idr_frag);
     set!(b.h264.stats.verdicts_p_frag);
     set!(b.h264.stats.verdicts_parked_by_fec);
-    set!(b.datagram_send_errs);
+    set!(b.wire.datagram_send_errs);
     set!(b.frame_acks_malformed);
     set!(b.frame_acks_received);
     set!(b.frame_path.frames_refused_grid);
@@ -282,27 +282,32 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.h264.refs_counters.mtu_retired_idr);
     set!(b.h264.refs_counters.backend_demotions);
     set!(b.h264.refs_counters.unavailable_events);
-    set!(b.reliable_emitter.stats.source_emitted);
-    set!(b.reliable_emitter.stats.emission_queue_peak);
-    set!(b.reliable_emitter.stats.loss_path_resends_original_first);
-    set!(b.reliable_emitter.stats.loss_retransmits);
-    set!(b.reliable_emitter.stats.pto_probe_retransmits);
-    set!(b.reliable_emitter.stats.handoff_retransmits);
-    set!(b.reliable_emitter.stats.pto_fires);
-    set!(b.reliable_emitter.stats.verdict_content_gone);
-    set!(b.reliable_emitter.stats.h264_fragments_submitted);
-    set!(b.reliable_emitter.stats.h264_pad_datagrams);
-    set!(b.reliable_emitter.stats.h264_p_verdicts_not_resent);
-    set!(b.reliable_emitter.stats.h264_ack_hits);
-    set!(b.reliable_emitter.stats.h264_ack_misses);
-    set!(b.reliable_emitter.stats.h264_cache_dropped);
-    set!(b.reliable_emitter.stats.h264_queue_purged);
-    set!(b.reliable_emitter.stats.verdict_newer_in_flight);
-    set!(b.reliable_emitter.stats.verdict_already_queued);
-    set!(b.reliable_emitter.stats.verdict_deferred_to_pto);
-    set!(b.reliable_emitter.stats.spurious_loss);
-    set!(b.reliable_emitter.stats.spurious_pto);
-    set!(b.reliable_emitter.stats.resend_origin_resets);
+    set!(b.wire.reliable_emitter.stats.source_emitted);
+    set!(b.wire.reliable_emitter.stats.emission_queue_peak);
+    set!(
+        b.wire
+            .reliable_emitter
+            .stats
+            .loss_path_resends_original_first
+    );
+    set!(b.wire.reliable_emitter.stats.loss_retransmits);
+    set!(b.wire.reliable_emitter.stats.pto_probe_retransmits);
+    set!(b.wire.reliable_emitter.stats.handoff_retransmits);
+    set!(b.wire.reliable_emitter.stats.pto_fires);
+    set!(b.wire.reliable_emitter.stats.verdict_content_gone);
+    set!(b.wire.reliable_emitter.stats.h264_fragments_submitted);
+    set!(b.wire.reliable_emitter.stats.h264_pad_datagrams);
+    set!(b.wire.reliable_emitter.stats.h264_p_verdicts_not_resent);
+    set!(b.wire.reliable_emitter.stats.h264_ack_hits);
+    set!(b.wire.reliable_emitter.stats.h264_ack_misses);
+    set!(b.wire.reliable_emitter.stats.h264_cache_dropped);
+    set!(b.wire.reliable_emitter.stats.h264_queue_purged);
+    set!(b.wire.reliable_emitter.stats.verdict_newer_in_flight);
+    set!(b.wire.reliable_emitter.stats.verdict_already_queued);
+    set!(b.wire.reliable_emitter.stats.verdict_deferred_to_pto);
+    set!(b.wire.reliable_emitter.stats.spurious_loss);
+    set!(b.wire.reliable_emitter.stats.spurious_pto);
+    set!(b.wire.reliable_emitter.stats.resend_origin_resets);
     set!(b.critical_latency_stats.count);
     set!(b.critical_latency_stats.sum_us);
     set!(b.critical_latency_stats.max_us);
@@ -327,7 +332,7 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     for v in b.queued_refinement_latency_stats.buckets.iter_mut() {
         set!(*v);
     }
-    set!(b.reliable_emitter.cache.stats.lru_eviction);
+    set!(b.wire.reliable_emitter.cache.stats.lru_eviction);
     set!(b.mode.adaptation_context.bytes_per_us);
     set!(b.mode.adaptation_context.smoothed_rtt_us);
     set!(b.bump_count_accumulator.priority_path);

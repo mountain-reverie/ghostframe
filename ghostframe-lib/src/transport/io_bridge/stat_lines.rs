@@ -127,7 +127,7 @@ stat_line! {
         val emitted_palrle: u64 = c.palrle,
         val emitted_cdf53: u64 = c.cdf53,
         val emitted_h264: u64 = c.h264,
-        val send_datagram_errs_total: u64 = this.datagram_send_errs,
+        val send_datagram_errs_total: u64 = this.wire.datagram_send_errs,
         val loss_path_resends: u64 = es.loss_path_resends,
         // Split, not summed. This was logged as a single
         // `nack_received = nack_hit + nack_miss`, which cannot
@@ -191,14 +191,14 @@ stat_line! {
         // events, not the aggregate counter.
         val emitter_ack_hits: u64 = es.ack_hit,
         val emitter_ack_misses: u64 = es.ack_miss,
-        val cache_lru_eviction: u64 = this.reliable_emitter.cache.stats.lru_eviction,
+        val cache_lru_eviction: u64 = this.wire.reliable_emitter.cache.stats.lru_eviction,
         val retransmit_attempts_total: u64 = es.retransmit_attempts_total,
         // Per-window snapshot of un-ACKed tile-passes still in
         // the emitter cache awaiting RTO retry. Steady-state
         // ~0 when the link is healthy; persistent >0 means
         // the long-tail un-deliverable passes that the
         // client should be NACKing.
-        val cache_pending_entries: usize = this.reliable_emitter.pending_cache_entries(),
+        val cache_pending_entries: usize = this.wire.reliable_emitter.pending_cache_entries(),
         // Sustained growth here means acknowledgements are not
         // retiring content the normal way -- the sweep is a
         // backstop, not the intended mechanism.
@@ -253,10 +253,10 @@ stat_line! {
         // kept as a statistic; -1 means no measurement yet.
         disp rtt_est: String = format!(
                     "n={} srtt_us={} rttvar_us={} min_us={}",
-                    this.reliable_emitter.rtt.samples(),
-                    this.reliable_emitter.rtt.srtt().as_micros(),
-                    this.reliable_emitter.rtt.rttvar().as_micros(),
-                    this.reliable_emitter
+                    this.wire.reliable_emitter.rtt.samples(),
+                    this.wire.reliable_emitter.rtt.srtt().as_micros(),
+                    this.wire.reliable_emitter.rtt.rttvar().as_micros(),
+                    this.wire.reliable_emitter
                         .rtt
                         .min_rtt()
                         .map_or(-1, crate::narrow::us_i64),
@@ -266,7 +266,7 @@ stat_line! {
                     .p95()
                     .map(crate::narrow::us_i64)
                     .unwrap_or(-1),
-        val pto_us: u64 = crate::narrow::us(this.reliable_emitter.pto()),
+        val pto_us: u64 = crate::narrow::us(this.wire.reliable_emitter.pto()),
         // BWE Stage 2.1: same population, measured from
         // `queued_at` (when the work became available to
         // the scheduler) instead of `last_sent_at`. This is
@@ -564,8 +564,8 @@ stat_line! {
         val stalls_inflight: u64 = h.stalls_inflight,
         val stalls_no_progress: u64 = h.stalls_no_progress,
         val stalls_reset: u64 = h.stalls_reset,
-        val queued_bytes: usize = this.reliable_emitter.queued_h264_bytes(),
-        val cache_fragments: usize = this.reliable_emitter.h264.len(),
+        val queued_bytes: usize = this.wire.reliable_emitter.queued_h264_bytes(),
+        val cache_fragments: usize = this.wire.reliable_emitter.h264.len(),
         val tx_recorded: u64 = h.tx_recorded,
         val tx_acked_live: u64 = h.tx_acked_live,
         val tx_judged_lost: u64 = h.tx_judged_lost,

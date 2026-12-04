@@ -30,11 +30,11 @@ async fn the_emitters_backoff_ceiling_comes_from_the_lib_config() {
     .await;
     // No RTT sample yet: the initial-RTT PTO is 1004 ms, over the ceiling, so
     // the answer is the ceiling when it was threaded and 1004 ms when not.
-    assert_eq!(configured.reliable_emitter.pto_at(0), ceiling);
+    assert_eq!(configured.wire.reliable_emitter.pto_at(0), ceiling);
 
     let default = bridge_with(LibConfig::default()).await;
     assert_eq!(
-        default.reliable_emitter.pto_at(0),
+        default.wire.reliable_emitter.pto_at(0),
         Duration::from_millis(1004),
         "premise: the default bridge is not capped at 700 ms"
     );
@@ -43,9 +43,11 @@ async fn the_emitters_backoff_ceiling_comes_from_the_lib_config() {
 #[tokio::test]
 async fn no_rto_comes_from_the_lib_config_diagnostics() {
     let ask = |mut bridge: IoBridge| {
-        bridge
-            .reliable_emitter
-            .request_retransmit(EmitKey::new(1, 0, 0, 0), 0, RetxCause::Loss)
+        bridge.wire.reliable_emitter.request_retransmit(
+            EmitKey::new(1, 0, 0, 0),
+            0,
+            RetxCause::Loss,
+        )
     };
     let off = bridge_with(LibConfig {
         diagnostics: DiagnosticsConfig {

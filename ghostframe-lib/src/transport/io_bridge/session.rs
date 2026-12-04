@@ -578,7 +578,7 @@ impl IoBridge {
                 gap_secs = self
                     .sessions.last_disconnect_at
                     .map(|t| now.saturating_duration_since(t).as_secs_f32()),
-                carried_pending_entries = self.reliable_emitter.pending_cache_entries(),
+                carried_pending_entries = self.wire.reliable_emitter.pending_cache_entries(),
                 "session live"
             );
             // One client at a time. A second client identifying itself
@@ -653,8 +653,8 @@ impl IoBridge {
         // Everything needed to reconstruct the gap later: how long this
         // session lasted, and how much undelivered state died with it.
         // clear_cache() below used to discard all of it silently.
-        let discarded = self.reliable_emitter.pending_cache_entries();
-        let discarded_bytes = self.reliable_emitter.bytes_in_flight();
+        let discarded = self.wire.reliable_emitter.pending_cache_entries();
+        let discarded_bytes = self.wire.reliable_emitter.bytes_in_flight();
         let now = now_std();
         tracing::info!(
             target: LOG_TARGET,
@@ -678,7 +678,7 @@ impl IoBridge {
             // occupy memory or fire spurious retransmits for the next
             // client. ReliableTileEmitter is shared across sessions; the
             // design has one live client at a time.
-            self.reliable_emitter.clear_cache();
+            self.wire.reliable_emitter.clear_cache();
         }
     }
 
@@ -769,7 +769,7 @@ impl IoBridge {
             gap_secs = self
                 .sessions.last_disconnect_at
                 .map(|t| now.saturating_duration_since(t).as_secs_f32()),
-            carried_pending_entries = self.reliable_emitter.pending_cache_entries(),
+            carried_pending_entries = self.wire.reliable_emitter.pending_cache_entries(),
             "connection established"
         );
         // Backstop against a reused slab key: quinn recycles handles, so any
@@ -853,10 +853,10 @@ impl IoBridge {
                     else {
                         break;
                     };
-                    let now_us = self.reliable_emitter.emit_us64(now_std());
+                    let now_us = self.wire.reliable_emitter.emit_us64(now_std());
                     let mut scratch;
                     let packer = if framed_live {
-                        &mut self.packer
+                        &mut self.wire.packer
                     } else {
                         scratch = crate::transport::fec_tx::packer::Packer::new();
                         &mut scratch
@@ -917,8 +917,8 @@ impl IoBridge {
             session_secs = self
                 .sessions.session_started_at
                 .map(|t| now.saturating_duration_since(t).as_secs_f32()),
-            discarded_pending_entries = self.reliable_emitter.pending_cache_entries(),
-            discarded_bytes = self.reliable_emitter.bytes_in_flight(),
+            discarded_pending_entries = self.wire.reliable_emitter.pending_cache_entries(),
+            discarded_bytes = self.wire.reliable_emitter.bytes_in_flight(),
             "evicting session"
         );
         self.sessions.session_started_at = None;
@@ -929,7 +929,7 @@ impl IoBridge {
         // scoped to `handle` -- clearing it here is correct only because
         // of the one-client-at-a-time invariant this method enforces; a
         // future multi-client design would need a per-session cache.
-        self.reliable_emitter.clear_cache();
+        self.wire.reliable_emitter.clear_cache();
         self.forget_session(handle);
         // Close the QUIC connection once the notice has had time to leave.
         // Inserted AFTER forget_session, which clears the handle's entry;

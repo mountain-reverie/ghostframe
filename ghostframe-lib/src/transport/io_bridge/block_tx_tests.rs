@@ -34,8 +34,13 @@ fn submit_tiles(b: &mut IoBridge, n: u32, probe: Option<ProbeTag>) {
         let mut dg = vec![0u8; TILE_LEN];
         dg[0] = 0x80;
         dg[16..20].copy_from_slice(&i.to_be_bytes());
-        b.reliable_emitter
-            .submit_one(EmitKey::new(100 + i, 1, 2, 0), dg.into(), now, probe, now);
+        b.wire.reliable_emitter.submit_one(
+            EmitKey::new(100 + i, 1, 2, 0),
+            dg.into(),
+            now,
+            probe,
+            now,
+        );
     }
 }
 
@@ -162,10 +167,10 @@ async fn a_refused_source_stays_ahead_of_its_repairs_and_a_queued_repair_counts_
     b.close_block_on_empty();
     // The second source closed the block at k_max and quinn refused it: the
     // repair is queued, not sealed, and not ahead of it.
-    assert_eq!(b.pending_bundles.len(), 1);
+    assert_eq!(b.wire.pending_bundles.len(), 1);
     assert_eq!(b.pending_repairs.len(), 1);
     assert_eq!(b.service_pending_repairs(), pacing::Stop::Rejected);
-    assert_eq!(b.pending_bundles.len(), 1);
+    assert_eq!(b.wire.pending_bundles.len(), 1);
     assert_eq!(b.pending_repairs.len(), 1);
     b.test_wire.as_mut().unwrap().blocked = false;
     assert_eq!(b.service_pending_repairs(), pacing::Stop::Empty);
@@ -191,7 +196,7 @@ async fn a_refused_source_stays_ahead_of_its_repairs_and_a_queued_repair_counts_
     });
     let before = b.unsent_bundle_bytes();
     b.service_pending_repairs();
-    assert_eq!(b.pending_bundles.len(), 1);
+    assert_eq!(b.wire.pending_bundles.len(), 1);
     assert!(b.unsent_bundle_bytes() >= before + 400);
 }
 
@@ -317,7 +322,8 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
         min_bytes: 1,
         bytes_sent_before: 0,
     };
-    b.reliable_emitter
+    b.wire
+        .reliable_emitter
         .submit_h264_pad(&template, probe, now_std());
     b.drain_reliable_emitter(now_std());
     b.emit_frame_dimensions(3, 0, 160, 96);
@@ -329,7 +335,7 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
         kinds(&b.sent_frames_for_test)
     );
     assert_eq!(b.block_tx.repairs_sent, 0);
-    assert_eq!(b.packer.take_closed().len(), 0);
+    assert_eq!(b.wire.packer.take_closed().len(), 0);
 
     // A probe-tagged first send is a SOURCE alone in its bundle, and the
     // cluster's byte count uses the SOURCE header.
@@ -403,7 +409,8 @@ fn repair_rows(frames: &[Vec<u8>]) -> Vec<u8> {
 /// then send them.
 fn send_retransmits(b: &mut IoBridge) {
     let mut n = 0;
-    b.reliable_emitter
+    b.wire
+        .reliable_emitter
         .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
@@ -411,7 +418,10 @@ fn send_retransmits(b: &mut IoBridge) {
 
 fn converge_rtt(b: &mut IoBridge, ms: u64) {
     for _ in 0..40 {
-        b.reliable_emitter.rtt.on_sample(Duration::from_millis(ms));
+        b.wire
+            .reliable_emitter
+            .rtt
+            .on_sample(Duration::from_millis(ms));
     }
 }
 
@@ -541,7 +551,7 @@ async fn a_dropped_repair_leaves_no_bundle_seq_gap() {
         assert!(b.pending_repairs.is_empty());
         assert_eq!(b.block_tx.repairs_sent, 0, "premise: nothing was sent");
         assert_eq!(
-            b.packer.alloc_seq(),
+            b.wire.packer.alloc_seq(),
             last_source + 1,
             "no bundle_seq was spent on a repair that never left (no_sink: {no_sink})"
         );
@@ -617,7 +627,10 @@ async fn declined_hands_off_every_unaccounted_source_whatever_the_bitmap_says() 
         .filter(|k| **k == "P")
         .count();
     assert!(plain > 0, "hand-off retransmits are PLAIN frames");
-    assert_eq!(b.reliable_emitter.stats.handoff_retransmits as usize, owed);
+    assert_eq!(
+        b.wire.reliable_emitter.stats.handoff_retransmits as usize,
+        owed
+    );
 }
 
 #[tokio::test]
@@ -667,21 +680,25 @@ async fn declined_for_a_block_still_sending_closes_the_packers_open_block() {
     submit_tiles(&mut b, 5, None);
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
-    let id = b.packer.open_block_id().expect("a block is open");
+    let id = b.wire.packer.open_block_id().expect("a block is open");
     b.handle_status_record(StatusRecord::Declined {
         block_id: id,
         reason: DeclineReason::Pruned,
         k: 0,
         missing: vec![],
     });
-    assert_eq!(b.packer.open_block_id(), None, "no later source joins it");
+    assert_eq!(
+        b.wire.packer.open_block_id(),
+        None,
+        "no later source joins it"
+    );
     assert_eq!(b.block_tx.closed_declined, 1);
     assert!(b.block_tx.handoffs > 0);
     assert_eq!(b.block_tx.repairs_sent + b.pending_repairs.len() as u64, 0);
     // A new source starts a new block.
     submit_tiles(&mut b, 1, None);
     b.drain_reliable_emitter(now_std());
-    assert_ne!(b.packer.open_block_id(), Some(id));
+    assert_ne!(b.wire.packer.open_block_id(), Some(id));
 }
 
 #[tokio::test]
@@ -691,7 +708,7 @@ async fn an_mtu_close_with_no_repairs_hands_off_at_once() {
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
     b.forced_raw_datagram_size_for_test = Some(200);
-    assert!(b.packer.close_now());
+    assert!(b.wire.packer.close_now());
     b.process_closed_blocks(Some(block_tx::CloseWhy::Mtu));
     assert!(
         b.block_tx.repairs_dropped_mtu > 0,
@@ -710,8 +727,13 @@ fn submit_tiles_at(b: &mut IoBridge, x: u8, n: u32) {
         let mut dg = vec![0u8; TILE_LEN];
         dg[0] = 0x80;
         dg[16..20].copy_from_slice(&i.to_be_bytes());
-        b.reliable_emitter
-            .submit_one(EmitKey::new(500 + i, x, 7, 0), dg.into(), now, None, now);
+        b.wire.reliable_emitter.submit_one(
+            EmitKey::new(500 + i, x, 7, 0),
+            dg.into(),
+            now,
+            None,
+            now,
+        );
     }
 }
 
@@ -761,7 +783,7 @@ async fn a_lost_protected_tile_source_is_not_retransmitted_by_the_loss_path() {
     );
     assert_eq!(b.instr.loss_retx_requested, 0, "no loss-path retransmit");
     assert!(b.block_tx.protected_timer_suppressed > 0);
-    assert_eq!(b.reliable_emitter.stats.handoff_retransmits, 0);
+    assert_eq!(b.wire.reliable_emitter.stats.handoff_retransmits, 0);
     // The client's RECOVERED releases it; nothing was ever resent.
     let before = b.sent_frames_for_test.len();
     b.handle_status_record(StatusRecord::Recovered(vec![seqs[0]]));
@@ -870,7 +892,7 @@ async fn a_lost_repair_retransmits_nothing() {
         "premise: the repair was declared lost"
     );
     assert_eq!(b.instr.loss_retx_requested, 0, "and nothing was queued");
-    assert_eq!(b.reliable_emitter.stats.handoff_retransmits, 0);
+    assert_eq!(b.wire.reliable_emitter.stats.handoff_retransmits, 0);
 }
 
 #[tokio::test]
@@ -952,7 +974,7 @@ async fn setting_live_none_while_a_block_is_open_still_sends_that_blocks_repairs
     submit_tiles(&mut b, 10, None);
     b.drain_reliable_emitter(now_std());
     assert!(
-        b.packer.open_block_id().is_some(),
+        b.wire.packer.open_block_id().is_some(),
         "premise: a block is open"
     );
     b.apply_fec_live(None);
@@ -1015,7 +1037,7 @@ async fn a_repair_queued_before_the_switch_to_none_leaves_and_old_acks_are_still
     b.close_block_on_empty(); // repairs queued, not yet sent
     assert!(!b.pending_repairs.is_empty(), "premise");
     b.fec_live = None;
-    b.packer.set_blocks(None);
+    b.wire.packer.set_blocks(None);
     open_gate(&mut b);
     b.pump_admission();
     assert!(b.pending_repairs.is_empty(), "the repair left");
@@ -1192,7 +1214,7 @@ async fn a_change_applied_mid_block_loses_no_repair() {
     submit_tiles(&mut b, 10, None);
     b.drain_reliable_emitter(now_std());
     assert!(
-        b.packer.open_block_id().is_some(),
+        b.wire.packer.open_block_id().is_some(),
         "premise: a block is open"
     );
     assert_eq!(
@@ -1204,7 +1226,7 @@ async fn a_change_applied_mid_block_loses_no_repair() {
     // the block is open (the harshest change).
     send_report(&mut b, 60_000, 0, [0; 8]);
     send_report(&mut b, 60_000, 0, [0; 8]);
-    let now_us = b.reliable_emitter.emit_us64(now_std());
+    let now_us = b.wire.reliable_emitter.emit_us64(now_std());
     b.adapt_step(now_us + 5_100_000);
     assert!(b.fec_live.is_none(), "released");
     b.service_pending_repairs();
@@ -1222,12 +1244,12 @@ async fn adapt_tick_releases_on_a_quiet_link_after_the_dwell() {
     send_report(&mut b, 60_000, 0, [0; 8]);
     send_report(&mut b, 60_000, 0, [0; 8]);
     assert!(b.fec_live.is_some(), "inside the dwell the loss stays");
-    let now_us = b.reliable_emitter.emit_us64(now_std());
+    let now_us = b.wire.reliable_emitter.emit_us64(now_std());
     b.adapt_step(now_us + 1_000_000);
     assert!(b.fec_live.is_some(), "still inside the dwell");
     b.adapt_step(now_us + 5_100_000);
     assert!(b.fec_live.is_none(), "released with no report");
-    assert_eq!(b.packer.open_block_id(), None);
+    assert_eq!(b.wire.packer.open_block_id(), None);
 }
 
 #[tokio::test]
@@ -1329,7 +1351,7 @@ async fn every_repair_carries_a_hint_no_lower_than_the_round_trip_and_zero_befor
     ];
     let mut b = blocks_bridge(64, 5, 2);
     assert!(
-        !b.reliable_emitter.rtt.has_sample(),
+        !b.wire.reliable_emitter.rtt.has_sample(),
         "premise: no sample yet"
     );
     submit_tiles(&mut b, 10, None);
@@ -1342,7 +1364,7 @@ async fn every_repair_carries_a_hint_no_lower_than_the_round_trip_and_zero_befor
     );
 
     converge_rtt(&mut b, 20);
-    let srtt_us = b.reliable_emitter.rtt.srtt().as_micros() as u64;
+    let srtt_us = b.wire.reliable_emitter.rtt.srtt().as_micros() as u64;
     assert!(srtt_us > 0);
     b.sent_frames_for_test.clear();
     submit_tiles(&mut b, 10, None);
@@ -1434,9 +1456,12 @@ async fn the_open_source_bundle_counts_its_source_header_toward_the_depth_gate()
     let mut b = blocks_bridge(64, 5, 2);
     submit_tiles(&mut b, 1, None);
     b.drain_reliable_emitter(now_std());
-    let open = b.packer.open_bytes();
+    let open = b.wire.packer.open_bytes();
     assert!(open > 0, "premise: a record waits in the open bundle");
-    assert!(b.pending_bundles.is_empty(), "premise: nothing sealed yet");
+    assert!(
+        b.wire.pending_bundles.is_empty(),
+        "premise: nothing sealed yet"
+    );
     assert_eq!(
         b.unsent_bundle_bytes(),
         open + ghostframe_protocol::fec::frame::FEC_SOURCE_HEADER_LEN + b.live_framing_len()
@@ -1450,9 +1475,12 @@ async fn the_open_plain_bundle_counts_its_plain_header_toward_the_depth_gate() {
     let mut b = adaptive_bridge();
     submit_tiles(&mut b, 1, None);
     b.drain_reliable_emitter(now_std());
-    let open = b.packer.open_bytes();
+    let open = b.wire.packer.open_bytes();
     assert!(open > 0, "premise: a record waits in the open bundle");
-    assert!(b.pending_bundles.is_empty(), "premise: nothing sealed yet");
+    assert!(
+        b.wire.pending_bundles.is_empty(),
+        "premise: nothing sealed yet"
+    );
     assert_eq!(
         b.unsent_bundle_bytes(),
         open + ghostframe_protocol::fec::frame::FEC_PLAIN_HEADER_LEN + b.live_framing_len()

@@ -122,7 +122,7 @@ impl IoBridge {
                     self.transport_probe.report_queue_reads += u64::from(queue);
                 }
                 if self.fec_adapt.is_some() {
-                    let now_us = self.reliable_emitter.emit_us64(now_std());
+                    let now_us = self.wire.reliable_emitter.emit_us64(now_std());
                     let now_ms = self.bwe_ms(now_std());
                     let excused =
                         self.queue_loss
@@ -245,7 +245,8 @@ impl IoBridge {
             .peek(id)
             .map(|t| t.records.get(usize::from(idx)).copied())
             .or_else(|| {
-                self.recent_bundles
+                self.wire
+                    .recent_bundles
                     .get(id)
                     .map(|r| r.get(usize::from(idx)).copied())
             })
@@ -294,7 +295,7 @@ impl IoBridge {
             .flat_map(|(tx, _, _)| tx.records())
             .filter_map(|(_, c)| c.tile())
             .collect();
-        self.reliable_emitter.on_ack(&emit_keys);
+        self.wire.reliable_emitter.on_ack(&emit_keys);
         let items: Vec<(crate::transport::reliable_emitter::Content, Option<bool>)> = found
             .iter()
             .flat_map(|(tx, _, _)| tx.records().map(|(_, c)| (c, None)))

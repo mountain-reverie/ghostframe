@@ -222,7 +222,7 @@ impl IoBridge {
             self.process_closed_blocks(Some(CloseWhy::Empty));
         }
         self.fec_live = params;
-        self.packer.set_blocks(params);
+        self.wire.packer.set_blocks(params);
     }
 
     /// One controller step (adaptive mode; a no-op otherwise): read the
@@ -293,7 +293,7 @@ impl IoBridge {
     /// cause when the caller knows it; otherwise a block of `k_max` sources
     /// closed on size and any other on Empty.
     pub(super) fn process_closed_blocks(&mut self, forced: Option<CloseWhy>) {
-        let closed = self.packer.take_closed();
+        let closed = self.wire.packer.take_closed();
         if closed.is_empty() {
             return;
         }
@@ -329,7 +329,7 @@ impl IoBridge {
             let (mut trim, mut rule) = (0, 0);
             let r = match self.fec_adapt.as_mut() {
                 Some(a) => {
-                    let r = a.r_for_block(u32::from(k), self.reliable_emitter.emit_us64(now));
+                    let r = a.r_for_block(u32::from(k), self.wire.reliable_emitter.emit_us64(now));
                     (trim, rule) = (a.last_trim(), a.last_base());
                     r
                 }
@@ -408,7 +408,7 @@ impl IoBridge {
                 Action::HandOffTile { records, .. } => {
                     for (ws, content) in records {
                         self.block_tx.handoffs += 1;
-                        let r = self.reliable_emitter.request_retransmit(
+                        let r = self.wire.reliable_emitter.request_retransmit(
                             content,
                             ws,
                             RetxCause::Handoff,
@@ -487,7 +487,7 @@ impl IoBridge {
 
     /// The path numbers the table's deadlines are built from.
     fn block_rtt(&mut self) -> Rtt {
-        let e = &self.reliable_emitter.rtt;
+        let e = &self.wire.reliable_emitter.rtt;
         let (srtt, rttvar, max_ack_delay, has_sample) =
             (e.srtt(), e.rttvar(), e.max_ack_delay(), e.has_sample());
         Rtt {
@@ -502,7 +502,7 @@ impl IoBridge {
     /// The RTT hint code a REPAIR carries now: the smallest code at least
     /// the smoothed round trip, 0 (unknown) before the first sample.
     fn rtt_hint_now(&self) -> u8 {
-        let e = &self.reliable_emitter.rtt;
+        let e = &self.wire.reliable_emitter.rtt;
         if !e.has_sample() {
             return 0;
         }
@@ -549,7 +549,7 @@ impl IoBridge {
             self.block_tx.declined_handled += 1;
         }
         self.execute_block_actions(a);
-        if self.packer.open_block_id() == Some(block_id) && self.packer.close_now() {
+        if self.wire.packer.open_block_id() == Some(block_id) && self.wire.packer.close_now() {
             self.process_closed_blocks(Some(CloseWhy::Declined));
         }
     }
@@ -620,7 +620,7 @@ impl IoBridge {
             }
             let job = self.pending_repairs.pop_front().expect("front exists");
             // Allocated here, when it is certain to be sealed and offered.
-            let bundle_seq = self.packer.alloc_seq();
+            let bundle_seq = self.wire.packer.alloc_seq();
             let rtt_hint = self.rtt_hint_now();
             self.block_table.note_hint_sent(rtt_hint, now_std());
             let bytes = RepairFrame {
@@ -660,7 +660,7 @@ impl IoBridge {
             // (block close, REPAIR_REQUEST, PTO, T_lr) is sent from here.
             self.offered_wire_bytes += sealed.bytes.len() as f64;
             self.bwe.note_offered(now_std(), self.offered_wire_bytes);
-            self.pending_bundles.push_back(sealed);
+            self.wire.pending_bundles.push_back(sealed);
             if !self.drive_pending_bundles() {
                 return pacing::Stop::Rejected;
             }
@@ -672,10 +672,10 @@ impl IoBridge {
     /// as LAST and its block closes; with no open bundle, an open block
     /// (its sources sealed in earlier pumps) closes without LAST.
     pub(super) fn close_block_on_empty(&mut self) {
-        let now_us = self.reliable_emitter.emit_us64(now_std());
-        if let Some(b) = self.packer.flush_closing(now_us) {
+        let now_us = self.wire.reliable_emitter.emit_us64(now_std());
+        if let Some(b) = self.wire.packer.flush_closing(now_us) {
             self.queue_bundles(smallvec::SmallVec::from_elem(b, 1));
-        } else if self.packer.close_now() {
+        } else if self.wire.packer.close_now() {
             // Every source of the block was sealed in an earlier pump: no
             // bundle left to carry LAST, but the emitter has nothing more, so
             // the block closes now (rev 6 4 rule 3), not on T.
@@ -690,9 +690,9 @@ impl IoBridge {
         if !self.fec_machinery() {
             return;
         }
-        let now_us = self.reliable_emitter.emit_us64(now);
+        let now_us = self.wire.reliable_emitter.emit_us64(now);
         self.adapt_step(now_us);
-        if self.packer.close_if_due(now_us) {
+        if self.wire.packer.close_if_due(now_us) {
             self.process_closed_blocks(Some(CloseWhy::Time));
         }
         let rtt = self.block_rtt();
@@ -714,9 +714,9 @@ impl IoBridge {
 
     /// When the open block's T elapses, for `next_wake_deadline`.
     pub(super) fn block_t_deadline(&self) -> Option<std::time::Instant> {
-        let at_us = self.packer.t_close_at_us()?;
+        let at_us = self.wire.packer.t_close_at_us()?;
         let now = now_std();
-        let left = at_us.saturating_sub(self.reliable_emitter.emit_us64(now));
+        let left = at_us.saturating_sub(self.wire.reliable_emitter.emit_us64(now));
         Some(now + std::time::Duration::from_micros(left))
     }
 }

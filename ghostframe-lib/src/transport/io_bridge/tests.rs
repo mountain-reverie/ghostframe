@@ -528,14 +528,14 @@ async fn establishing_a_second_connection_does_not_disturb_an_existing_session()
     // old prune's comment described: a live retransmit-cache entry
     // that a wrongful eviction would incorrectly clear.
     let now = std::time::Instant::now();
-    bridge.reliable_emitter.submit_one(
+    bridge.wire.reliable_emitter.submit_one(
         crate::transport::reliable_emitter::EmitKey::new(1, 0, 0, 0),
         bytes::Bytes::from_static(&[0u8; 16]),
         now,
         None,
         now,
     );
-    assert_eq!(bridge.reliable_emitter.pending_cache_entries(), 1);
+    assert_eq!(bridge.wire.reliable_emitter.pending_cache_entries(), 1);
 
     // A second, distinct QUIC connection establishes -- e.g. a port
     // scan or an abandoned handshake -- and never sends HELLO.
@@ -551,7 +551,7 @@ async fn establishing_a_second_connection_does_not_disturb_an_existing_session()
         "attribution must survive an unrelated connection establishing"
     );
     assert_eq!(
-        bridge.reliable_emitter.pending_cache_entries(),
+        bridge.wire.reliable_emitter.pending_cache_entries(),
         1,
         "the incumbent's pending entries must not be cleared by an unrelated connection"
     );
@@ -590,14 +590,14 @@ async fn reconnect_ends_with_one_session_and_a_cleared_emitter_cache() {
     // the "thousands of un-ACKable pending entries" the old prune's
     // comment described.
     let now = std::time::Instant::now();
-    bridge.reliable_emitter.submit_one(
+    bridge.wire.reliable_emitter.submit_one(
         crate::transport::reliable_emitter::EmitKey::new(1, 0, 0, 0),
         bytes::Bytes::from_static(&[0u8; 16]),
         now,
         None,
         now,
     );
-    assert_eq!(bridge.reliable_emitter.pending_cache_entries(), 1);
+    assert_eq!(bridge.wire.reliable_emitter.pending_cache_entries(), 1);
 
     // Simulate a page reload: a new QUIC connection (new handle) is
     // accepted, then the newcomer sends HELLO.
@@ -621,7 +621,7 @@ async fn reconnect_ends_with_one_session_and_a_cleared_emitter_cache() {
         "attribution must point at the reconnected session, not the evicted one"
     );
     assert_eq!(
-        bridge.reliable_emitter.pending_cache_entries(),
+        bridge.wire.reliable_emitter.pending_cache_entries(),
         0,
         "the old session's un-ACKable pending entries must not survive the reconnect"
     );
@@ -1862,7 +1862,7 @@ async fn tile_nack_routes_to_emitter() {
     // Pre-seed the emitter cache with one entry so on_nack has something
     // to look up.
     let key = crate::transport::reliable_emitter::EmitKey::new(1, 0, 0, 0);
-    bridge.reliable_emitter.submit_one(
+    bridge.wire.reliable_emitter.submit_one(
         key,
         bytes::Bytes::from(vec![0u8; 25]),
         std::time::Instant::now(),
@@ -1880,7 +1880,7 @@ async fn tile_nack_routes_to_emitter() {
     let mut buf = Vec::new();
     nack_env.encode(&mut buf);
     bridge.dispatch_tile_nack_datagram(&buf);
-    assert_eq!(bridge.reliable_emitter.stats.nack_hit, 1);
+    assert_eq!(bridge.wire.reliable_emitter.stats.nack_hit, 1);
 }
 
 /// An inbound ACK_BATCH (0x03) envelope routes each entry into
@@ -1894,7 +1894,7 @@ async fn ack_routes_through_emitter_dropping_cache() {
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
     let key = crate::transport::reliable_emitter::EmitKey::new(1, 0, 0, 0);
-    bridge.reliable_emitter.submit_one(
+    bridge.wire.reliable_emitter.submit_one(
         key,
         bytes::Bytes::from(vec![0u8; 25]),
         std::time::Instant::now(),
@@ -1904,7 +1904,7 @@ async fn ack_routes_through_emitter_dropping_cache() {
     // Acknowledge the transmission the emitter actually allocated,
     // recorded into the ledger as the production drain would.
     let ledger_now = now_std();
-    let emitted = bridge.reliable_emitter.take_transmissions();
+    let emitted = bridge.wire.reliable_emitter.take_transmissions();
     assert_eq!(emitted.len(), 1, "one datagram was submitted");
     for e in &emitted {
         bridge.transmission_ledger.record_departed(
@@ -1926,8 +1926,8 @@ async fn ack_routes_through_emitter_dropping_cache() {
         }],
     };
     bridge.dispatch_ack_v4_datagram(&ack_env.encode());
-    assert_eq!(bridge.reliable_emitter.stats.ack_hit, 1);
-    assert!(bridge.reliable_emitter.cache.get(&key).is_none());
+    assert_eq!(bridge.wire.reliable_emitter.stats.ack_hit, 1);
+    assert!(bridge.wire.reliable_emitter.cache.get(&key).is_none());
 }
 
 /// `loss_override` reads `adaptation_context.loss_rate`. Every tile here
@@ -1950,7 +1950,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
             wire_seq,
             now,
             crate::transport::transmission_ledger::Transmission {
-                emit_us: bridge.reliable_emitter.emit_us64(now),
+                emit_us: bridge.wire.reliable_emitter.emit_us64(now),
                 wire_bytes: 25,
                 records: smallvec::smallvec![(
                     wire_seq,
@@ -2040,7 +2040,10 @@ async fn dispatch_via_scheduler_cpu_policy_enqueues_cdf53_tiles() {
     // evidence is what the emitter now holds for each tile.
     for (x, y) in [(0u8, 0u8), (1, 1)] {
         assert!(
-            bridge.reliable_emitter.has_cache_entries_for_tile(x, y),
+            bridge
+                .wire
+                .reliable_emitter
+                .has_cache_entries_for_tile(x, y),
             "tile ({x},{y}) must have been sent"
         );
     }
@@ -3251,7 +3254,7 @@ async fn the_budget_floor_is_one_datagram_not_a_fixed_quarter_megabyte() {
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
 
-    bridge.last_max_datagram_size = Some(1_200);
+    bridge.wire.last_max_datagram_size = Some(1_200);
 
     assert_eq!(
         bridge.tick_budget_floor(),
@@ -3652,7 +3655,7 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
             // fragment is long enough to look like a real tile datagram.
             let mut frag = vec![0u8; 20];
             frag[12..16].copy_from_slice(&1_000_000u32.to_be_bytes());
-            bridge.reliable_emitter.submit_one(
+            bridge.wire.reliable_emitter.submit_one(
                 key,
                 bytes::Bytes::from(frag),
                 now_std(),
@@ -3665,7 +3668,7 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
         // than declaring a mapping — recording them the same way the
         // production drain does.
         let ledger_now = now_std();
-        for e in bridge.reliable_emitter.take_transmissions() {
+        for e in bridge.wire.reliable_emitter.take_transmissions() {
             bridge.transmission_ledger.record_departed(
                 e.wire_seq,
                 ledger_now,
@@ -4138,7 +4141,7 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
     let (_, _, first) = bridge.drain_scheduler_into_quinn(1, 0, 1200, usize::MAX);
     assert_eq!(first, 1, "the tile goes out once");
     assert!(
-        bridge.reliable_emitter.holds_pass(2, 1, 0),
+        bridge.wire.reliable_emitter.holds_pass(2, 1, 0),
         "precondition: emitting it put it in the retransmit cache"
     );
 
@@ -4154,10 +4157,10 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
 
     // The cache loses it without an acknowledgement -- what a
     // `ConnectionLost` wipe does. Nothing else will ever resend it.
-    bridge.reliable_emitter.clear_cache();
+    bridge.wire.reliable_emitter.clear_cache();
     let (_, _, recovered) = bridge.drain_scheduler_into_quinn(3, 0, 1200, usize::MAX);
     assert_eq!(recovered, 1, "the fallback must bring the tile back");
-    assert!(bridge.reliable_emitter.holds_pass(2, 1, 0));
+    assert!(bridge.wire.reliable_emitter.holds_pass(2, 1, 0));
 }
 
 /// The scheduler's retry gate is the reliable emitter's own probe timeout,
@@ -4178,15 +4181,20 @@ async fn the_priority_retry_gate_is_the_emitters_probe_timeout() {
     // A first sample replaces it: 6 ms is a fast path plus the client's 5 ms
     // flush, 6 + 4 x 3 + 5.
     bridge
+        .wire
         .reliable_emitter
         .rtt
         .on_sample(Duration::from_millis(6));
     assert_eq!(bridge.priority_retry_after(), Duration::from_millis(23));
-    assert_eq!(bridge.priority_retry_after(), bridge.reliable_emitter.pto());
+    assert_eq!(
+        bridge.priority_retry_after(),
+        bridge.wire.reliable_emitter.pto()
+    );
 
     // And it stretches when round trips are genuinely slow.
     for _ in 0..200 {
         bridge
+            .wire
             .reliable_emitter
             .rtt
             .on_sample(Duration::from_millis(400));
@@ -5165,9 +5173,10 @@ fn seed_unacked_entry(
     let key = crate::transport::reliable_emitter::EmitKey::new(frame_seq, 0, 0, 0);
     let t = std::time::Instant::now();
     bridge
+        .wire
         .reliable_emitter
         .submit_one(key, bytes::Bytes::from(vec![0u8; 25]), t, None, t);
-    let emitted = bridge.reliable_emitter.take_transmissions();
+    let emitted = bridge.wire.reliable_emitter.take_transmissions();
     assert_eq!(emitted.len(), 1);
     let ledger_now = now_std();
     for e in &emitted {
@@ -5200,14 +5209,14 @@ async fn gate_ack_datagram_only_from_the_live_session() {
 
     bridge.dispatch_inbound_datagram(other, &dg);
     assert!(
-        bridge.reliable_emitter.cache.get(&key).is_some(),
+        bridge.wire.reliable_emitter.cache.get(&key).is_some(),
         "an ACK from a non-live session must not release the cache entry"
     );
     assert_eq!(bridge.sessions.non_live_datagram_drops, 1);
 
     bridge.dispatch_inbound_datagram(live, &dg);
     assert!(
-        bridge.reliable_emitter.cache.get(&key).is_none(),
+        bridge.wire.reliable_emitter.cache.get(&key).is_none(),
         "the live session's ACK releases it"
     );
 }
@@ -5228,22 +5237,22 @@ async fn gate_nack_datagram_only_from_the_live_session() {
     .encode(&mut dg);
 
     bridge.dispatch_inbound_datagram(other, &dg);
-    assert_eq!(bridge.reliable_emitter.stats.nack_hit, 0);
+    assert_eq!(bridge.wire.reliable_emitter.stats.nack_hit, 0);
     bridge.dispatch_inbound_datagram(live, &dg);
-    assert_eq!(bridge.reliable_emitter.stats.nack_hit, 1);
+    assert_eq!(bridge.wire.reliable_emitter.stats.nack_hit, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_loss_of_a_stale_handle_keeps_the_live_sessions_cache() {
     let (mut bridge, live, other) = live_and_other().await;
     let (_key, _) = seed_unacked_entry(&mut bridge, 1);
-    assert_eq!(bridge.reliable_emitter.pending_cache_entries(), 1);
+    assert_eq!(bridge.wire.reliable_emitter.pending_cache_entries(), 1);
     let started = bridge.sessions.session_started_at;
     assert!(started.is_some());
 
     bridge.on_connection_gone(other, "scanner timed out");
     assert_eq!(
-        bridge.reliable_emitter.pending_cache_entries(),
+        bridge.wire.reliable_emitter.pending_cache_entries(),
         1,
         "a never-HELLO'd connection dying must not wipe the live cache"
     );
@@ -5252,7 +5261,7 @@ async fn connection_loss_of_a_stale_handle_keeps_the_live_sessions_cache() {
     assert!(bridge.sessions.last_disconnect_at.is_none());
 
     bridge.on_connection_gone(live, "closed");
-    assert_eq!(bridge.reliable_emitter.pending_cache_entries(), 0);
+    assert_eq!(bridge.wire.reliable_emitter.pending_cache_entries(), 0);
     assert_eq!(bridge.last_hello_from(), None);
     assert!(bridge.sessions.session_started_at.is_none());
     assert!(bridge.sessions.last_disconnect_at.is_some());
@@ -6213,19 +6222,19 @@ async fn bwe_sample_send_time_is_not_the_wrapped_emit_clock() {
         .checked_sub(std::time::Duration::from_secs(80 * 60))
         .expect("monotonic clock has 80 minutes of history");
     bridge.bwe_epoch = base;
-    bridge.reliable_emitter.time_base = base;
+    bridge.wire.reliable_emitter.time_base = base;
 
     let now = now_std();
     let mut frag = vec![0u8; 20];
     frag[0] = 0x80; // stamped
-    bridge.reliable_emitter.submit_one(
+    bridge.wire.reliable_emitter.submit_one(
         crate::transport::reliable_emitter::EmitKey::new(1, 1, 2, 0),
         bytes::Bytes::from(frag),
         now,
         None,
         now,
     );
-    let sent = bridge.reliable_emitter.take_transmissions();
+    let sent = bridge.wire.reliable_emitter.take_transmissions();
     assert_eq!(sent.len(), 1);
     let true_us = now.duration_since(base).as_micros() as u64;
     assert!(
@@ -6273,11 +6282,11 @@ async fn pending_loss_send_time_is_not_the_wrapped_emit_clock() {
         .checked_sub(std::time::Duration::from_secs(80 * 60))
         .expect("monotonic clock has 80 minutes of history");
     bridge.bwe_epoch = base;
-    bridge.reliable_emitter.time_base = base;
+    bridge.wire.reliable_emitter.time_base = base;
     let now = now_std();
     let mut frag = vec![0u8; 20];
     frag[0] = 0x80;
-    bridge.reliable_emitter.submit_one(
+    bridge.wire.reliable_emitter.submit_one(
         crate::transport::reliable_emitter::EmitKey::new(1, 1, 2, 0),
         bytes::Bytes::from(frag),
         now,
@@ -6285,7 +6294,7 @@ async fn pending_loss_send_time_is_not_the_wrapped_emit_clock() {
         now,
     );
     let mut first_ws = 0;
-    for e in bridge.reliable_emitter.take_transmissions() {
+    for e in bridge.wire.reliable_emitter.take_transmissions() {
         first_ws = e.wire_seq;
         bridge.transmission_ledger.record_departed(
             e.wire_seq,
@@ -6319,17 +6328,17 @@ async fn pre_wrap_sample_send_time_equals_the_emitted_stamp() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
     let now = now_std();
-    bridge.reliable_emitter.time_base = now - std::time::Duration::from_millis(1234);
+    bridge.wire.reliable_emitter.time_base = now - std::time::Duration::from_millis(1234);
     let mut frag = vec![0u8; 20];
     frag[0] = 0x80;
-    bridge.reliable_emitter.submit_one(
+    bridge.wire.reliable_emitter.submit_one(
         crate::transport::reliable_emitter::EmitKey::new(1, 1, 2, 0),
         bytes::Bytes::from(frag),
         now,
         None,
         now,
     );
-    let sent = bridge.reliable_emitter.take_transmissions();
+    let sent = bridge.wire.reliable_emitter.take_transmissions();
     let e = sent[0];
     assert_eq!(e.emit_us, 1_234_000);
     bridge.transmission_ledger.record_departed(
@@ -6972,7 +6981,7 @@ async fn a_queued_transmission_is_not_declared_lost_and_a_departed_one_is_report
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("monotonic clock has 60 s of history");
     // The emitter's clock starts a minute ago, so "5 ms in" is a minute ago.
-    bridge.reliable_emitter.time_base = long_ago;
+    bridge.wire.reliable_emitter.time_base = long_ago;
     let base = long_ago;
     bridge
         .transmission_ledger
@@ -7021,7 +7030,7 @@ async fn a_queued_transmission_is_not_declared_lost_and_a_departed_one_is_report
 async fn an_acknowledged_transmission_reaches_the_estimator_at_its_departure_time() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
-    let base = bridge.reliable_emitter.time_base;
+    let base = bridge.wire.reliable_emitter.time_base;
     let now = now_std();
     bridge
         .transmission_ledger
@@ -7281,25 +7290,27 @@ async fn a_spurious_verdict_is_retracted_and_its_round_trip_is_not_a_sample() {
     use crate::transport::io_bridge::test_ack::{AckBatch, AckEntry};
     let mut bridge = make_bridge_for_test().await;
     bridge
+        .wire
         .reliable_emitter
         .rtt
         .on_sample(std::time::Duration::from_millis(40));
-    let srtt_before = bridge.reliable_emitter.rtt.srtt();
+    let srtt_before = bridge.wire.reliable_emitter.rtt.srtt();
     let now = now_std();
     bridge.transmission_ledger.record_departed(
         7,
         now,
-        ledger_tx(bridge.reliable_emitter.emit_us64(now), 1_200, 7),
+        ledger_tx(bridge.wire.reliable_emitter.emit_us64(now), 1_200, 7),
     );
     bridge.declare_lost_for_test(&[7]);
     bridge.dispatch_loss_report_datagram(&loss_report(7, 1));
     assert_eq!(bridge.pending_losses.len(), 1, "premise: declared lost");
     // The path was silent: the probe backoff is up.
-    bridge.reliable_emitter.note_pto_fire(now);
+    bridge.wire.reliable_emitter.note_pto_fire(now);
     bridge
+        .wire
         .reliable_emitter
         .note_pto_fire(now + std::time::Duration::from_secs(1));
-    assert_eq!(bridge.reliable_emitter.rtt.pto_count(), 2, "premise");
+    assert_eq!(bridge.wire.reliable_emitter.rtt.pto_count(), 2, "premise");
 
     // A second later the "lost" datagram is acknowledged.
     tokio::time::advance(std::time::Duration::from_millis(900)).await;
@@ -7317,15 +7328,19 @@ async fn a_spurious_verdict_is_retracted_and_its_round_trip_is_not_a_sample() {
         "retracted before it reached goog_cc"
     );
     assert_eq!(bridge.pending_losses_retracted, 1);
-    assert_eq!(bridge.reliable_emitter.rtt.pto_count(), 0, "backoff reset");
+    assert_eq!(
+        bridge.wire.reliable_emitter.rtt.pto_count(),
+        0,
+        "backoff reset"
+    );
     // The late round trip is NOT a sample: it includes the time the verdict
     // beat it by.
     assert_eq!(
-        bridge.reliable_emitter.rtt.srtt(),
+        bridge.wire.reliable_emitter.rtt.srtt(),
         srtt_before,
         "a late acknowledgement must not move srtt"
     );
-    assert_eq!(bridge.reliable_emitter.rtt.samples(), 1);
+    assert_eq!(bridge.wire.reliable_emitter.rtt.samples(), 1);
     assert_eq!(bridge.transmission_ledger.stats().spurious_losses, 1);
 }
 
@@ -7336,6 +7351,7 @@ async fn a_spurious_verdict_is_retracted_and_its_round_trip_is_not_a_sample() {
 async fn the_probe_timeout_is_a_wake_deadline() {
     let mut bridge = make_bridge_for_test().await;
     bridge
+        .wire
         .reliable_emitter
         .rtt
         .on_sample(std::time::Duration::from_millis(40));
@@ -7349,9 +7365,10 @@ async fn the_probe_timeout_is_a_wake_deadline() {
     let mut frag = vec![0u8; 20];
     frag[0] = 0x80;
     bridge
+        .wire
         .reliable_emitter
         .submit_one(key, bytes::Bytes::from(frag), now, None, now);
-    for e in bridge.reliable_emitter.take_transmissions() {
+    for e in bridge.wire.reliable_emitter.take_transmissions() {
         bridge.transmission_ledger.record_departed(
             e.wire_seq,
             now,
@@ -7363,9 +7380,9 @@ async fn the_probe_timeout_is_a_wake_deadline() {
                 dep_idx: None,
             },
         );
-        bridge.reliable_emitter.on_departed(e.wire_seq, now);
+        bridge.wire.reliable_emitter.on_departed(e.wire_seq, now);
     }
-    let pto = bridge.reliable_emitter.pto();
+    let pto = bridge.wire.reliable_emitter.pto();
     assert_eq!(
         bridge.next_wake_deadline(),
         Some(now + pto),
@@ -7381,7 +7398,7 @@ async fn the_probe_timeout_is_a_wake_deadline() {
     bridge.post_turn().await.expect("post_turn");
     assert_eq!(bridge.instr.pto_probes_requested, 1);
     assert_eq!(
-        bridge.reliable_emitter.pending_loss_count(),
+        bridge.wire.reliable_emitter.pending_loss_count(),
         0,
         "the probe's retransmission was not left waiting for another turn"
     );
@@ -7400,10 +7417,11 @@ async fn the_probe_timeout_is_a_wake_deadline() {
 async fn the_loss_time_of_a_hole_is_a_wake_deadline() {
     let mut bridge = make_bridge_for_test().await;
     bridge
+        .wire
         .reliable_emitter
         .rtt
         .on_sample(std::time::Duration::from_millis(40));
-    let thr = crate::transport::loss_path::time_threshold(&bridge.reliable_emitter.rtt);
+    let thr = crate::transport::loss_path::time_threshold(&bridge.wire.reliable_emitter.rtt);
     assert_eq!(thr, std::time::Duration::from_millis(45));
     let now = now_std();
     for ws in 0..3u32 {
@@ -7435,7 +7453,7 @@ async fn the_loss_path_counters_reach_the_instrument_summary() {
         .transmission_ledger
         .record_departed(1, now, ledger_tx(1_000, 1_200, 1));
     bridge.declare_lost_for_test(&[1]);
-    bridge.reliable_emitter.note_pto_fire(now);
+    bridge.wire.reliable_emitter.note_pto_fire(now);
     let s = bridge.instrument_summary();
     assert_eq!((s.k_pkt, s.loss_by_pto, s.pto_fires), (3, 1, 1));
     assert_eq!(
@@ -9116,7 +9134,10 @@ async fn refs_session_oversize_p_fragment_is_suspect_and_recovers_from_the_ancho
     tokio::time::advance(std::time::Duration::from_millis(33)).await;
     plan_commit(&mut bridge, 1).expect("a P");
     bridge.record_emitted_transmissions(now_std());
-    assert!(bridge.reliable_emitter.queued_h264_bytes() > 0, "premise");
+    assert!(
+        bridge.wire.reliable_emitter.queued_h264_bytes() > 0,
+        "premise"
+    );
     assert!(bridge.h264_refs_live(), "premise");
     let before = bridge.h264_refs_report();
 
@@ -9130,7 +9151,7 @@ async fn refs_session_oversize_p_fragment_is_suspect_and_recovers_from_the_ancho
         bridge.h264.refs.as_ref().unwrap().mgr.frame_state(1),
         Some(FrameState::Suspect)
     );
-    assert_eq!(bridge.reliable_emitter.queued_h264_bytes(), 0);
+    assert_eq!(bridge.wire.reliable_emitter.queued_h264_bytes(), 0);
     assert!(bridge.transmission_ledger.is_empty(), "forgotten");
     assert_eq!(bridge.h264.stats.tx_judged_lost, 0);
     assert_eq!(bridge.h264.stats.send_too_large, 0);
@@ -9159,7 +9180,10 @@ async fn refs_session_oversize_idr_fragment_abandons_the_idr_and_sends_it_again(
     bridge.forced_fifo_depth_for_test = Some(usize::MAX / 2);
     plan_commit(&mut bridge, 0).expect("the IDR");
     bridge.record_emitted_transmissions(now_std());
-    assert!(bridge.reliable_emitter.queued_h264_bytes() > 0, "premise");
+    assert!(
+        bridge.wire.reliable_emitter.queued_h264_bytes() > 0,
+        "premise"
+    );
     // Premise: while the IDR is in flight the manager holds.
     assert!(bridge
         .h264_refs_plan(1, (64, 64), now_std(), false)
@@ -9203,7 +9227,11 @@ async fn refs_session_oversize_idr_fragment_abandons_the_idr_and_sends_it_again(
     bridge.forced_fifo_depth_for_test = None;
     bridge.pump_admission();
     bridge.forced_datagram_limit_for_test = None;
-    assert_eq!(bridge.reliable_emitter.queued_h264_bytes(), 0, "all sent");
+    assert_eq!(
+        bridge.wire.reliable_emitter.queued_h264_bytes(),
+        0,
+        "all sent"
+    );
     let sent = &bridge.sent_log_for_test[offered..];
     assert!(
         sent.len() > 1,
@@ -9239,6 +9267,7 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
     let key = EmitKey::new(5, 3, 4, 0);
     let t = std::time::Instant::now();
     bridge
+        .wire
         .reliable_emitter
         .submit_one(key, bytes::Bytes::from(vec![0u8; 300]), t, None, t);
     let cov: crate::transport::fragment_coverage::CoverageList =
@@ -9255,7 +9284,10 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
     bridge.tile.fragment_coverage.record((5, 3, 4, 0), cov);
     bridge.frame_path.pending_controls.clear();
     // Premises: the pass is stored, covered, and a drain would offer it.
-    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(3, 4));
+    assert!(bridge
+        .wire
+        .reliable_emitter
+        .has_cache_entries_for_tile(3, 4));
     assert_eq!(bridge.tile.fragment_coverage.len(), 1);
     assert!(bridge.frame_path.frame_pipeline.is_some());
     let offered = bridge.sent_log_for_test.len();
@@ -9268,7 +9300,10 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
     assert_eq!(bridge.h264.stats.oversize_tile, 1);
     assert_eq!(bridge.h264.stats.oversize_untracked, 0);
     assert_eq!(bridge.h264.stats.tx_forgotten, 0, "not an H.264 fragment");
-    assert!(!bridge.reliable_emitter.has_cache_entries_for_tile(3, 4));
+    assert!(!bridge
+        .wire
+        .reliable_emitter
+        .has_cache_entries_for_tile(3, 4));
     assert_eq!(bridge.tile.fragment_coverage.len(), 0, "coverage dropped");
     assert!(bridge.transmission_ledger.is_empty(), "forgotten");
     assert!(bridge
@@ -9589,7 +9624,7 @@ async fn the_raise_opens_no_window_after_a_cut_behind_a_backlog_or_on_a_reorderi
                 let dgs =
                     crate::transport::protocol::fragment_frame(99, 0, false, &[1u8; 800], 1200)
                         .unwrap();
-                b.reliable_emitter.submit_h264_fragment(
+                b.wire.reliable_emitter.submit_h264_fragment(
                     crate::transport::reliable_emitter::h264::H264Submit {
                         frame_seq: 99,
                         frag_idx: 0,
@@ -10130,7 +10165,7 @@ async fn a_routine_baseline_invalidation_marks_one_frame_not_a_grace() {
 fn rejected_h264_target(bridge: &IoBridge, ids: &[u32], frame_seq: u32) -> (u32, u8) {
     use crate::transport::reliable_emitter::Content;
     for id in ids {
-        let recs = bridge.recent_bundles.get(*id).expect("ring holds it");
+        let recs = bridge.wire.recent_bundles.get(*id).expect("ring holds it");
         for (i, (_, c)) in recs.iter().enumerate() {
             if matches!(c, Content::H264Frag { frame_seq: f, .. } if *f == frame_seq) {
                 return (*id, i as u8);
@@ -10151,9 +10186,10 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
     let mut frag = vec![0u8; 20];
     frag[12..16].copy_from_slice(&1_000_000u32.to_be_bytes());
     bridge
+        .wire
         .reliable_emitter
         .submit_one(key, bytes::Bytes::from(frag), now, None, now);
-    let e = bridge.reliable_emitter.take_transmissions().remove(0);
+    let e = bridge.wire.reliable_emitter.take_transmissions().remove(0);
     assert_eq!(e.content, Content::Tile(key), "premise");
     bridge.transmission_ledger.record_departed(
         e.wire_seq,
@@ -10287,5 +10323,5 @@ async fn a_sealed_bundle_refused_as_too_large_abandons_its_idr() {
         bridge.h264.refs.as_ref().unwrap().mgr.frame_state(0),
         Some(FrameState::Dead)
     );
-    assert_eq!(bridge.reliable_emitter.queued_h264_bytes(), 0);
+    assert_eq!(bridge.wire.reliable_emitter.queued_h264_bytes(), 0);
 }

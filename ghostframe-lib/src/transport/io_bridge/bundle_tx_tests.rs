@@ -39,8 +39,13 @@ fn submit_tiles(b: &mut IoBridge, n: u32) {
         let mut dg = vec![0u8; TILE_LEN];
         dg[0] = 0x80; // a tile datagram
         dg[16..20].copy_from_slice(&i.to_be_bytes());
-        b.reliable_emitter
-            .submit_one(EmitKey::new(100 + i, 1, 2, 0), dg.into(), now, None, now);
+        b.wire.reliable_emitter.submit_one(
+            EmitKey::new(100 + i, 1, 2, 0),
+            dg.into(),
+            now,
+            None,
+            now,
+        );
     }
 }
 
@@ -102,9 +107,9 @@ async fn a_frame_of_tiles_leaves_as_fewer_larger_plain_bundles() {
     want.sort_unstable();
     seen.sort_unstable();
     assert_eq!(seen, want, "every record leaves exactly once");
-    assert!(b.pending_bundles.is_empty());
+    assert!(b.wire.pending_bundles.is_empty());
     assert!(
-        b.emitted_meta.is_empty(),
+        b.wire.emitted_meta.is_empty(),
         "every record's meta was consumed"
     );
 }
@@ -133,7 +138,7 @@ async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_eve
         assert!(tx.records().all(|(_, c)| matches!(c, Content::Tile(_))));
         assert_eq!(tx.wire_bytes, b.sent_frames_for_test[i].len());
     }
-    assert_eq!(b.reliable_emitter.pending_cache_entries(), 10);
+    assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 10);
 
     for s in &seqs {
         b.stamp_departure(*s, now_std());
@@ -141,7 +146,7 @@ async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_eve
     ack_v4(&mut b, &seqs);
 
     assert_eq!(
-        b.reliable_emitter.pending_cache_entries(),
+        b.wire.reliable_emitter.pending_cache_entries(),
         0,
         "every tile of every acknowledged bundle is released"
     );
@@ -161,7 +166,9 @@ async fn a_probe_pad_is_alone_in_its_bundle() {
         min_bytes: 1,
         bytes_sent_before: 0,
     };
-    b.reliable_emitter.submit_h264_pad(&template, probe, now);
+    b.wire
+        .reliable_emitter
+        .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 2);
     send_all(&mut b);
 
@@ -190,7 +197,9 @@ async fn offered_bytes_equal_what_quinn_accepted_under_framing() {
         min_bytes: 1,
         bytes_sent_before: 0,
     };
-    b.reliable_emitter.submit_h264_pad(&template, probe, now);
+    b.wire
+        .reliable_emitter
+        .submit_h264_pad(&template, probe, now);
     send_all(&mut b);
     b.emit_frame_dimensions(1, 0, 160, 96);
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
@@ -260,8 +269,12 @@ async fn a_blocked_send_loses_no_record() {
         "a standing refusal stops the drain"
     );
     b.flush_bundles();
-    assert!(!b.pending_bundles.is_empty(), "the refused bundle is kept");
+    assert!(
+        !b.wire.pending_bundles.is_empty(),
+        "the refused bundle is kept"
+    );
     let held: usize = b
+        .wire
         .pending_bundles
         .iter()
         .map(|p| p.records.len())
@@ -327,10 +340,11 @@ async fn a_lost_bundle_requests_a_retransmit_of_every_tile_in_it() {
     );
     // And they are built: the tick turns the requests into datagrams.
     let mut n = 0;
-    b.reliable_emitter
+    b.wire
+        .reliable_emitter
         .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
     assert_eq!(n, 3);
-    assert_eq!(b.reliable_emitter.stats.loss_retransmits, 3);
+    assert_eq!(b.wire.reliable_emitter.stats.loss_retransmits, 3);
 }
 
 #[tokio::test]
@@ -396,7 +410,8 @@ async fn a_record_dropped_by_the_plan_is_a_lost_transmission_and_is_retransmitte
         "the dropped record is retransmitted"
     );
     let mut n = 0;
-    b.reliable_emitter
+    b.wire
+        .reliable_emitter
         .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
     assert!(n >= 1);
 }
@@ -408,8 +423,8 @@ async fn forgetting_the_live_session_resets_the_packer() {
     b.drain_reliable_emitter(now_std());
     assert!(b.sent_frames_for_test.is_empty(), "records are open");
     b.forget_session(H);
-    assert!(b.packer.flush(0).is_none(), "the open bundle is gone");
-    assert!(b.pending_bundles.is_empty());
+    assert!(b.wire.packer.flush(0).is_none(), "the open bundle is gone");
+    assert!(b.wire.pending_bundles.is_empty());
 }
 
 #[tokio::test]
@@ -421,12 +436,13 @@ async fn record_limit_sizes_the_drain_and_the_frame_path() {
     let now = now_std();
     let mut dg = vec![0u8; limit + 1];
     dg[0] = 0x80;
-    b.reliable_emitter
+    b.wire
+        .reliable_emitter
         .submit_one(EmitKey::new(1, 0, 0, 0), dg.into(), now, None, now);
     b.drain_reliable_emitter(now);
     assert!(b.sent_frames_for_test.is_empty());
     assert_eq!(b.h264.stats.oversize_tile, 1);
-    assert!(b.emitted_meta.is_empty());
+    assert!(b.wire.emitted_meta.is_empty());
 }
 
 fn ghostframe_lib_packer_limit(max_dg: usize) -> usize {
@@ -487,14 +503,18 @@ async fn a_sealed_bundle_refused_as_too_large_gives_its_tiles_and_pad_back() {
         min_bytes: 1,
         bytes_sent_before: 0,
     };
-    b.reliable_emitter
+    b.wire
+        .reliable_emitter
         .submit_h264_pad(&template, probe, now_std());
     b.test_wire.as_mut().unwrap().too_large = true;
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
 
     assert_eq!(b.test_wire.as_ref().unwrap().cum, 0, "premise: none sent");
-    assert!(b.pending_bundles.is_empty(), "the bundles are consumed");
+    assert!(
+        b.wire.pending_bundles.is_empty(),
+        "the bundles are consumed"
+    );
     assert!(b.transmission_ledger.is_empty(), "forgotten, not judged");
     assert_eq!(b.h264.stats.oversize_tile, 2, "each tile record is retired");
     assert_eq!(b.h264.stats.oversize_pad, 1);
@@ -511,10 +531,13 @@ async fn a_standing_refusal_is_counted_once_and_stops_the_drain_before_the_next_
 
     let stop = b.drain_reliable_emitter(now_std());
     assert!(matches!(stop, pacing::Stop::Rejected));
-    assert_eq!(b.datagram_send_errs, 1, "premise: the refusal was counted");
+    assert_eq!(
+        b.wire.datagram_send_errs, 1,
+        "premise: the refusal was counted"
+    );
     b.flush_bundles(); // seals the open bundle behind the refused one
-    let waiting = b.pending_bundles.len();
-    let queued = b.reliable_emitter.emission_queue_len();
+    let waiting = b.wire.pending_bundles.len();
+    let queued = b.wire.reliable_emitter.emission_queue_len();
     assert!(
         waiting > 0 && queued > 0,
         "premise: a bundle waits, work remains"
@@ -526,10 +549,13 @@ async fn a_standing_refusal_is_counted_once_and_stops_the_drain_before_the_next_
         ));
         b.flush_bundles();
     }
-    assert_eq!(b.datagram_send_errs, 1, "the same refusal, counted once");
-    assert_eq!(b.pending_bundles.len(), waiting);
     assert_eq!(
-        b.reliable_emitter.emission_queue_len(),
+        b.wire.datagram_send_errs, 1,
+        "the same refusal, counted once"
+    );
+    assert_eq!(b.wire.pending_bundles.len(), waiting);
+    assert_eq!(
+        b.wire.reliable_emitter.emission_queue_len(),
         queued,
         "no record is taken while a bundle waits"
     );
@@ -539,7 +565,7 @@ async fn a_standing_refusal_is_counted_once_and_stops_the_drain_before_the_next_
     assert!(b.flush_bundles(), "the wire takes the waiting bundle");
     b.test_wire.as_mut().unwrap().blocked = true;
     b.drain_reliable_emitter(now_std());
-    assert_eq!(b.datagram_send_errs, 2);
+    assert_eq!(b.wire.datagram_send_errs, 2);
 }
 
 /// A record with a `wire_seq` but no parked meta (the meta table was cleared)
@@ -562,7 +588,7 @@ async fn a_record_without_parked_meta_is_ledgered_from_its_header() {
     }
     .encode(&mut dg);
     dg.resize(120, 0);
-    assert!(b.emitted_meta.is_empty(), "premise: no parked meta");
+    assert!(b.wire.emitted_meta.is_empty(), "premise: no parked meta");
 
     b.send_counted_framed(&dg, WireClass::H264, Some(77));
     assert!(b.flush_bundles());
@@ -647,7 +673,7 @@ fn repair_bundle(
 async fn a_repair_bundle_is_one_recordless_transmission_billed_as_repair() {
     let mut b = framed_bridge();
     b.admission.refill(now_std(), 1_000_000.0, 1_000);
-    let seq = b.packer.alloc_seq();
+    let seq = b.wire.packer.alloc_seq();
     let rb = repair_bundle(seq, 200);
     let len = rb.bytes.len();
     let banked = b.admission.available();
@@ -662,7 +688,7 @@ async fn a_repair_bundle_is_one_recordless_transmission_billed_as_repair() {
     );
 
     assert!(b.drive_pending_bundles(), "the wire accepts");
-    assert!(b.pending_bundles.is_empty());
+    assert!(b.wire.pending_bundles.is_empty());
     let cum = b.test_wire.as_ref().unwrap().cum;
     assert!(cum > 0);
     assert_eq!(b.instr.offered.of(WireClass::Repair), len as u64);
@@ -691,7 +717,7 @@ async fn a_repair_bundle_is_one_recordless_transmission_billed_as_repair() {
 #[tokio::test(start_paused = true)]
 async fn a_lost_repair_bundle_retransmits_nothing() {
     let mut b = framed_bridge();
-    let seq = b.packer.alloc_seq();
+    let seq = b.wire.packer.alloc_seq();
     b.queue_bundles(smallvec::smallvec![repair_bundle(seq, 100)]);
     assert!(b.drive_pending_bundles());
     submit_tiles(&mut b, 15);
@@ -708,17 +734,18 @@ async fn a_lost_repair_bundle_retransmits_nothing() {
     }
     // The tiles after it arrive; the repair is overtaken by K_PKT of them.
     ack_v4(&mut b, &tile_seqs);
-    let before = b.reliable_emitter.emission_queue_len();
+    let before = b.wire.reliable_emitter.emission_queue_len();
 
     b.expire_transmissions(now_std());
 
     assert_eq!(b.instr.losses_declared, 1, "premise: the verdict happened");
     assert_eq!(b.instr.loss_retx_requested, 0, "no record, no retransmit");
     let mut n = 0;
-    b.reliable_emitter
+    b.wire
+        .reliable_emitter
         .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
     assert_eq!(n, 0);
-    assert_eq!(b.reliable_emitter.emission_queue_len(), before);
+    assert_eq!(b.wire.reliable_emitter.emission_queue_len(), before);
 }
 
 const GOLDEN_FRAMES: usize = 12;
@@ -789,7 +816,9 @@ async fn fec_off_sent_frames_match_the_r6c_golden() {
         min_bytes: 1,
         bytes_sent_before: 0,
     };
-    b.reliable_emitter.submit_h264_pad(&template, probe, now);
+    b.wire
+        .reliable_emitter
+        .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 4);
     send_all(&mut b);
     b.emit_frame_dimensions(3, 0, 160, 96);
@@ -816,7 +845,9 @@ async fn the_run_limit_counts_only_protected_source_bundles() {
         min_bytes: 1,
         bytes_sent_before: 0,
     };
-    b.reliable_emitter.submit_h264_pad(&template, probe, now);
+    b.wire
+        .reliable_emitter
+        .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 4);
     send_all(&mut b);
     b.emit_frame_dimensions(3, 0, 160, 96);
@@ -849,7 +880,9 @@ async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
         min_bytes: 1,
         bytes_sent_before: 0,
     };
-    b.reliable_emitter.submit_h264_pad(&template, probe, now);
+    b.wire
+        .reliable_emitter
+        .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 4);
     send_all(&mut b);
     b.emit_frame_dimensions(3, 0, 160, 96);
@@ -895,7 +928,9 @@ async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
         min_bytes: 1,
         bytes_sent_before: 0,
     };
-    b.reliable_emitter.submit_h264_pad(&template, probe, now);
+    b.wire
+        .reliable_emitter
+        .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 4);
     send_all(&mut b);
     b.emit_frame_dimensions(3, 0, 160, 96);

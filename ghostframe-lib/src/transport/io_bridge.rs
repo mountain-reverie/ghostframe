@@ -79,6 +79,7 @@ use session::{
 
 #[path = "io_bridge/bundle_tx.rs"]
 mod bundle_tx;
+use bundle_tx::Wire;
 #[path = "io_bridge/stats_service.rs"]
 mod stats_service;
 
@@ -532,9 +533,8 @@ pub struct IoBridge {
     /// Varying the floor is how a test overdrives the path on purpose.
     tick_budget_floor_bytes: Option<usize>,
 
-    /// Most recent result of `compute_max_datagram_size`, so the budget
-    /// floor can be expressed in datagrams rather than in bytes.
-    last_max_datagram_size: Option<usize>,
+    /// The send side of the rev 6 framing: the reliable emitter, the packer, the bundles parked for quinn and their bookkeeping (`bundle_tx.rs`).
+    wire: Wire,
     /// The one admission bucket every byte class is billed against. See
     /// `transport::admission`.
     admission: crate::transport::admission::AdmissionBucket,
@@ -603,15 +603,6 @@ pub struct IoBridge {
     pub(crate) host: HostIo,
     /// Counters for the rev 6 inbound feedback.
     fec_in: repair_status::FecInboundStats,
-    /// The last bundles that left the ledger, for a late CONTENT_REJECTED.
-    recent_bundles: ack_dispatch::RecentBundles,
-    /// The live session's packer.
-    packer: crate::transport::fec_tx::packer::Packer,
-    /// Per-record facts the emitter reported at build time, by record
-    /// `wire_seq`, until `send_counted` hands the record to the packer. With
-    /// framing on `record_emitted_transmissions` fills this instead of the
-    /// ledger (the ledger is keyed by bundle).
-    emitted_meta: HashMap<u32, crate::transport::reliable_emitter::emitter::EmittedDatagram>,
     /// Server-side block state; empty with FEC off.
     block_table: crate::transport::fec_tx::block_table::BlockTable,
     /// The adaptive controller (`FecMode::Adaptive` only).
@@ -619,12 +610,6 @@ pub struct IoBridge {
     /// Encoded REPAIR frames waiting for admission, oldest first.
     pending_repairs: std::collections::VecDeque<block_tx::RepairJob>,
     block_tx: block_tx::BlockTxStats,
-    /// Sealed bundles quinn has not taken yet, oldest first. Their ledger
-    /// records exist; they are sent before anything newer.
-    pending_bundles: std::collections::VecDeque<crate::transport::fec_tx::packer::SealedBundle>,
-    /// Whether the last bundle quinn accepted was short (see
-    /// `note_bundle_enqueued`). Cleared with the packer.
-    last_enqueued_was_short: bool,
     /// Unit tests only: every bundle handed to quinn (or the test wire).
     #[cfg(test)]
     pub(crate) sent_frames_for_test: Vec<Vec<u8>>,
@@ -633,21 +618,6 @@ pub struct IoBridge {
     /// the accepted byte counter (frame plus one byte of framing each).
     #[cfg(test)]
     pub(crate) test_wire: Option<bundle_tx::TestWire>,
-    /// Lifetime counter of `send_datagram` Errs (Blocked / TooLarge /
-    /// Disabled / UnsupportedByPeer). The Blocked case fires whenever the
-    /// QUIC send buffer is full — at session start while cwnd is small,
-    /// or any time tile-burst emission outruns drain. Without surfacing
-    /// these, server-side packet loss from QUIC backpressure is silent:
-    /// the receiver-side `loss_rate` doesn't include datagrams that
-    /// never left the host.
-    datagram_send_errs: u64,
-    /// The bundle quinn last refused, so a refusal that stands is one count.
-    last_refused_bundle: Option<u32>,
-    /// Whether we've already logged a `warn!` for the first send-datagram
-    /// error of the process's life. Subsequent errors increment the
-    /// counter but log at `debug` to avoid 30 Hz warn-spam under
-    /// sustained backpressure.
-    datagram_send_err_first_logged: bool,
     /// Cumulative wire bytes of the transmissions recorded in the ledger: what
     /// the estimator counts of what was sent. See `BweSnapshot::payload_fraction`.
     offered_wire_bytes: f64,
@@ -730,18 +700,6 @@ pub struct IoBridge {
     /// path, non-cdf53 codecs only; Phase B dirty-cdf53 line 2630;
     /// Phase B escalation line 2711).
     bump_count_accumulator: BumpCountAccumulator,
-    /// Reliable tile emitter — owns wire_seq allocation, retransmit
-    /// caching, and RTO bookkeeping. Fed by
-    /// `drain_scheduler_into_quinn` via `submit_batch`; drained to the
-    /// wire by `drain_reliable_emitter`, through
-    /// `send_to_all_sessions`. Cancellation on bump_generation is wired
-    /// by direct paired `cancel_for_tile` calls at every
-    /// `scheduler.bump_generation*` site (see
-    /// `dispatch_dirty_tiles_via_scheduler`, dirty-cdf53 Phase B, and
-    /// escalation Phase B). `fragment_coverage` is not retired into it:
-    /// the emitter owns retransmission, coverage owns the ACK metadata,
-    /// and coverage outlives the cache entry (see that module's doc).
-    pub(crate) reliable_emitter: crate::transport::reliable_emitter::ReliableTileEmitter,
     /// Rolling buffer of one-way-delay samples derived from ACK
     /// envelopes (Phase 1 Task 5). Drained periodically into the Bwe
     /// estimator (Task 8) and into per-tier `TierLatencyStats` (BWE Stage
@@ -1135,7 +1093,27 @@ impl IoBridge {
                 last_drain_frame_context: None,
             },
             tick_budget_floor_bytes: None,
-            last_max_datagram_size: None,
+            wire: Wire {
+                last_max_datagram_size: None,
+                recent_bundles: Default::default(),
+                packer: {
+                    let mut p = crate::transport::fec_tx::packer::Packer::default();
+                    p.set_blocks(None);
+                    p
+                },
+                emitted_meta: HashMap::new(),
+                pending_bundles: Default::default(),
+                last_enqueued_was_short: false,
+                datagram_send_errs: 0,
+                last_refused_bundle: None,
+                datagram_send_err_first_logged: false,
+                reliable_emitter:
+                    crate::transport::reliable_emitter::ReliableTileEmitter::with_config(
+                        now_std(),
+                        lib_config.transport.emitter,
+                        &lib_config.diagnostics,
+                    ),
+            },
             admission: crate::transport::admission::AdmissionBucket::new(),
             admission_wake: None,
             gate: None,
@@ -1224,26 +1202,14 @@ impl IoBridge {
                 pending_display_mode: None,
             },
             fec_in: Default::default(),
-            recent_bundles: Default::default(),
-            packer: {
-                let mut p = crate::transport::fec_tx::packer::Packer::default();
-                p.set_blocks(None);
-                p
-            },
-            emitted_meta: HashMap::new(),
-            pending_bundles: Default::default(),
             block_table: crate::transport::fec_tx::block_table::BlockTable::new(now_std()),
             fec_adapt: Some(crate::transport::fec_tx::adapt::FecAdapt::new()),
             pending_repairs: Default::default(),
             block_tx: Default::default(),
-            last_enqueued_was_short: false,
             #[cfg(test)]
             sent_frames_for_test: Vec::new(),
             #[cfg(test)]
             test_wire: None,
-            datagram_send_errs: 0,
-            last_refused_bundle: None,
-            datagram_send_err_first_logged: false,
             offered_wire_bytes: 0.0,
             model,
             transport_probe: TransportProbe::default(),
@@ -1269,11 +1235,6 @@ impl IoBridge {
             last_cumulative_emit_log_frame: 0,
             color_histogram_accumulator: UniqueColorHistogram::default(),
             bump_count_accumulator: BumpCountAccumulator::default(),
-            reliable_emitter: crate::transport::reliable_emitter::ReliableTileEmitter::with_config(
-                now_std(),
-                lib_config.transport.emitter,
-                &lib_config.diagnostics,
-            ),
             bwe_samples_at_session_reset: 0,
             bwe_samples_buffer: Vec::with_capacity(BWE_SAMPLES_BUFFER_CAPACITY),
             bwe,
@@ -1724,18 +1685,18 @@ impl IoBridge {
         // The probe timeout is a real deadline: with a static screen after a
         // lost final pass there is no frame and no heartbeat to run it, and the
         // loop would sleep through it.
-        let pto = self.reliable_emitter.pto_deadline();
+        let pto = self.wire.reliable_emitter.pto_deadline();
         // And for the time rule of loss detection: a hole with too few
         // departures behind it for the packet rule is declared when it is 9/8
         // of a round trip old, not at the probe timeout.
         let loss_time =
             self.transmission_ledger
                 .next_loss_time(crate::transport::loss_path::time_threshold(
-                    &self.reliable_emitter.rtt,
+                    &self.wire.reliable_emitter.rtt,
                 ));
         // And for a pass a verdict declined to resend, which has its own
         // backed-off deadline.
-        let deferred = self.reliable_emitter.next_deferred_due();
+        let deferred = self.wire.reliable_emitter.next_deferred_due();
         let stats = self.stats_next_due();
         // The T close of the open FEC block (none with FEC off).
         let block_t = self.block_t_deadline();
@@ -2365,7 +2326,8 @@ impl IoBridge {
                 // of milliseconds.
                 let rtt_us =
                     (elapsed_since_epoch_us as u32).wrapping_sub(s.depart_us as u32) as u64;
-                self.reliable_emitter
+                self.wire
+                    .reliable_emitter
                     .rtt
                     .on_sample(std::time::Duration::from_micros(rtt_us));
                 records.push(s.ack_arrival());
@@ -2379,7 +2341,7 @@ impl IoBridge {
             // goog_cc's congestion-window pushback has something to act
             // on. Read before `update` so it reflects the state the
             // feedback describes.
-            let in_flight = self.reliable_emitter.bytes_in_flight();
+            let in_flight = self.wire.reliable_emitter.bytes_in_flight();
             let mut reported = std::mem::take(&mut self.pending_losses);
             let before = reported.len();
             for l in reported.iter().filter(|l| l.in_probe_burst) {

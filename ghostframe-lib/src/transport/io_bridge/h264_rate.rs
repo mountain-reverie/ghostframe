@@ -534,7 +534,7 @@ impl IoBridge {
     pub(super) fn h264_reset_probing(&mut self) {
         self.h264.app_probe = AppProbe::default();
         self.h264.queue_since = None;
-        self.reliable_emitter.pads.clear();
+        self.wire.reliable_emitter.pads.clear();
     }
 
     /// Whether the rate was cut within [`PAD_QUIET_AFTER_CUT`].
@@ -553,7 +553,8 @@ impl IoBridge {
         if self.h264_cut_recent(now) {
             return false;
         }
-        self.reliable_emitter
+        self.wire
+            .reliable_emitter
             .queued_h264_bytes()
             .saturating_sub(own_bytes)
             == 0
@@ -824,7 +825,7 @@ impl IoBridge {
         // And never past the pad ring: when it is full, stop padding rather
         // than evict entries that still carry a probe tag.
         let free = (crate::transport::reliable_emitter::h264::PAD_RING_CAP
-            .saturating_sub(self.reliable_emitter.pads.len())) as i64;
+            .saturating_sub(self.wire.reliable_emitter.pads.len())) as i64;
         let n = by_bytes.max(by_count).clamp(1, cap).min(free);
         if n <= 0 {
             return;
@@ -839,7 +840,10 @@ impl IoBridge {
             };
             p.bytes_sent = p.bytes_sent.saturating_add(len);
             p.packets_sent = p.packets_sent.saturating_add(1);
-            bytes += self.reliable_emitter.submit_h264_pad(&template, tag, now) as u64;
+            bytes += self
+                .wire
+                .reliable_emitter
+                .submit_h264_pad(&template, tag, now) as u64;
         }
         // The burst spends the whole grant before any of it is acknowledged:
         // keep the estimate ceiling from reading that as a saturated, silent
@@ -982,7 +986,7 @@ mod tests {
             p.min_bytes
         );
         assert_eq!(
-            b.reliable_emitter.pads.len() as u64,
+            b.wire.reliable_emitter.pads.len() as u64,
             b.h264.stats.probe_padding_datagrams
         );
         // Never counted as frame data.
@@ -1012,7 +1016,7 @@ mod tests {
         // The window closes; the estimate did not move (it is under 0.7 x the
         // 2 x target): the chain ends, the next probe is an interval away.
         b.active_probe = None;
-        b.reliable_emitter.purge_queued_h264(|_| true); // the pads went out
+        b.wire.reliable_emitter.purge_queued_h264(|_| true); // the pads went out
         tokio::time::advance(APP_PROBE_CHAIN_GAP).await;
         b.h264_probe_pad(now_std(), false, 0);
         assert_eq!(b.h264.stats.app_probes, 1, "the chain ended");
@@ -1028,7 +1032,7 @@ mod tests {
         assert!(last >= est * 2);
         b.active_probe = None;
         b.h264.app_probe.last_target = Some(est); // the estimate "reached" it
-        b.reliable_emitter.purge_queued_h264(|_| true);
+        b.wire.reliable_emitter.purge_queued_h264(|_| true);
         tokio::time::advance(APP_PROBE_CHAIN_GAP).await;
         b.h264_probe_pad(now_std(), false, 0);
         assert_eq!(b.h264.stats.app_probes, 3, "the chain went on");
@@ -1047,7 +1051,7 @@ mod tests {
         // A backlog: an H.264 fragment of another frame still queued.
         let dgs =
             crate::transport::protocol::fragment_frame(9, 0, false, &[1u8; 800], 1200).unwrap();
-        b.reliable_emitter.submit_h264_fragment(
+        b.wire.reliable_emitter.submit_h264_fragment(
             crate::transport::reliable_emitter::h264::H264Submit {
                 frame_seq: 9,
                 frag_idx: 0,
@@ -1062,7 +1066,7 @@ mod tests {
         b.h264_probe_pad(t, false, own);
         assert!(b.active_probe.is_none(), "behind a backlog");
         // The queue holds only the frame just sent: allowed.
-        let queued = b.reliable_emitter.queued_h264_bytes();
+        let queued = b.wire.reliable_emitter.queued_h264_bytes();
         // ... but not right after a rate cut.
         b.h264.last_cut_at = Some(t);
         b.h264_probe_pad(t, false, queued);
@@ -1079,9 +1083,9 @@ mod tests {
         b.h264_probe_pad(now_std(), false, 0);
         tokio::time::advance(APP_PROBE_INTERVAL).await;
         b.h264_probe_pad(now_std(), false, 0);
-        assert!(!b.reliable_emitter.pads.is_empty());
+        assert!(!b.wire.reliable_emitter.pads.is_empty());
         b.h264_reset_probing();
-        assert!(b.reliable_emitter.pads.is_empty());
+        assert!(b.wire.reliable_emitter.pads.is_empty());
         assert!(
             b.h264.app_probe.next_at.is_none(),
             "the cadence starts over"
@@ -1128,13 +1132,13 @@ mod tests {
         tokio::time::advance(APP_PROBE_INTERVAL).await;
         b.h264_probe_pad(now_std(), false, 0);
         assert!(
-            !b.reliable_emitter.pads.is_empty(),
+            !b.wire.reliable_emitter.pads.is_empty(),
             "premise: padding in flight"
         );
         let applied = b.h264.rate.applied();
         assert!(applied.is_some());
         b.abandon_h264_inflight(7, now_std());
-        assert!(b.reliable_emitter.pads.is_empty());
+        assert!(b.wire.reliable_emitter.pads.is_empty());
         assert!(b.h264.app_probe.next_at.is_none() && b.h264.app_probe.last_target.is_none());
         assert_eq!(b.h264.rate.applied(), applied, "the encoder keeps its rate");
         assert!(b.h264.rate.ewma_bps.is_none(), "the estimate starts over");
@@ -1192,10 +1196,10 @@ mod tests {
         };
         let template = bytes::Bytes::from(vec![0u8; 1200]);
         for _ in 0..PAD_RING_CAP {
-            b.reliable_emitter.submit_h264_pad(&template, tag, t);
+            b.wire.reliable_emitter.submit_h264_pad(&template, tag, t);
         }
-        let oldest = b.reliable_emitter.take_transmissions()[0].wire_seq;
-        assert!(b.reliable_emitter.pads.get(oldest).is_some());
+        let oldest = b.wire.reliable_emitter.take_transmissions()[0].wire_seq;
+        assert!(b.wire.reliable_emitter.pads.get(oldest).is_some());
         b.open_probe_cluster(t, 78, 4_000_000, APP_PROBE_DURATION, 5, 50_000);
         let before = b.h264.stats.probe_padding_datagrams;
         b.h264_probe_pad(t, false, 0);
@@ -1204,7 +1208,7 @@ mod tests {
             "full: no padding"
         );
         assert!(
-            b.reliable_emitter.pads.get(oldest).is_some(),
+            b.wire.reliable_emitter.pads.get(oldest).is_some(),
             "and no tagged entry was evicted"
         );
         // A pad judged lost leaves the ring.
@@ -1219,16 +1223,25 @@ mod tests {
             dep_idx: None,
         };
         b.note_h264_verdicts(&[(oldest, lost_tx)], t);
-        assert!(b.reliable_emitter.pads.get(oldest).is_none(), "judged lost");
+        assert!(
+            b.wire.reliable_emitter.pads.get(oldest).is_none(),
+            "judged lost"
+        );
         // A purged pad leaves it too.
-        let next = b.reliable_emitter.pads.len();
+        let next = b.wire.reliable_emitter.pads.len();
         assert_eq!(next, PAD_RING_CAP - 1);
-        let ws2 = b.reliable_emitter.take_transmissions().len(); // none left to take; keep the call honest
+        let ws2 = b.wire.reliable_emitter.take_transmissions().len(); // none left to take; keep the call honest
         let _ = ws2;
         let some_ws = oldest.wrapping_add(1);
-        assert!(b.reliable_emitter.pads.get(some_ws).is_some(), "premise");
+        assert!(
+            b.wire.reliable_emitter.pads.get(some_ws).is_some(),
+            "premise"
+        );
         b.forget_purged(&[some_ws]);
-        assert!(b.reliable_emitter.pads.get(some_ws).is_none(), "purged");
+        assert!(
+            b.wire.reliable_emitter.pads.get(some_ws).is_none(),
+            "purged"
+        );
     }
 
     // ---- step_in_place (acked-reference sessions) ----

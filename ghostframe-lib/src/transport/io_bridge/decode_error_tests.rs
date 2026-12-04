@@ -311,7 +311,7 @@ fn oob_bridge() -> (IoBridge, UnixStream) {
     bridge.tile.palette_table.delivered.insert(PALETTE);
     let now = now_std();
     for (seq, x, y) in [(1u32, 1u8, 2u8), (2, 3, 3)] {
-        bridge.reliable_emitter.submit_one(
+        bridge.wire.reliable_emitter.submit_one(
             EmitKey::new(seq, x, y, 0),
             bytes::Bytes::from(vec![0u8; 20]),
             now,
@@ -326,8 +326,14 @@ fn oob_bridge() -> (IoBridge, UnixStream) {
 /// that never had anything to recover.
 fn assert_oob_premises(bridge: &IoBridge) {
     assert!(bridge.tile.palette_table.delivered.contains(PALETTE));
-    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
-    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(3, 3));
+    assert!(bridge
+        .wire
+        .reliable_emitter
+        .has_cache_entries_for_tile(1, 2));
+    assert!(bridge
+        .wire
+        .reliable_emitter
+        .has_cache_entries_for_tile(3, 3));
     assert_eq!(bridge.mode.classifier.repaint_grace_until_us(), None);
     assert!(bridge.frame_path.pending_controls.is_empty());
 }
@@ -349,11 +355,17 @@ async fn index_oob_rebundles_the_palette_and_reencodes_the_tile() {
         "the palette is bundled again with its next emission"
     );
     assert!(
-        !bridge.reliable_emitter.has_cache_entries_for_tile(1, 2),
+        !bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(1, 2),
         "a pass for the dropped tile is not retransmitted after the fresh one"
     );
     assert!(
-        bridge.reliable_emitter.has_cache_entries_for_tile(3, 3),
+        bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(3, 3),
         "another tile's pass is untouched"
     );
     assert_eq!(
@@ -379,7 +391,10 @@ async fn thin_uncached_still_only_rebundles() {
     bridge.handle_decode_error(thin_uncached(1, 2));
 
     assert!(!bridge.tile.palette_table.delivered.contains(PALETTE));
-    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
+    assert!(bridge
+        .wire
+        .reliable_emitter
+        .has_cache_entries_for_tile(1, 2));
     assert!(bridge.frame_path.pending_controls.is_empty());
     assert_eq!(bridge.mode.classifier.repaint_grace_until_us(), None);
 }
@@ -397,8 +412,14 @@ async fn an_out_of_grid_index_oob_acts_on_nothing() {
 
     assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 4);
     assert!(bridge.tile.palette_table.delivered.contains(PALETTE));
-    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(1, 2));
-    assert!(bridge.reliable_emitter.has_cache_entries_for_tile(3, 3));
+    assert!(bridge
+        .wire
+        .reliable_emitter
+        .has_cache_entries_for_tile(1, 2));
+    assert!(bridge
+        .wire
+        .reliable_emitter
+        .has_cache_entries_for_tile(3, 3));
     assert!(bridge.frame_path.pending_controls.is_empty());
     assert_eq!(bridge.mode.classifier.repaint_grace_until_us(), None);
 }
@@ -427,7 +448,10 @@ async fn a_deferred_index_oob_reencodes_now_and_rebundles_after_the_commit() {
         "nothing reads tentative codec state"
     );
     assert!(
-        !bridge.reliable_emitter.has_cache_entries_for_tile(1, 2),
+        !bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(1, 2),
         "the re-encode did not wait"
     );
     assert_eq!(
@@ -440,7 +464,7 @@ async fn a_deferred_index_oob_reencodes_now_and_rebundles_after_the_commit() {
     // The commit admits a fresh pass for the tile. The replay must not cancel
     // it.
     let now = now_std();
-    bridge.reliable_emitter.submit_one(
+    bridge.wire.reliable_emitter.submit_one(
         EmitKey::new(9, 1, 2, 0),
         bytes::Bytes::from(vec![0u8; 20]),
         now,
@@ -459,7 +483,10 @@ async fn a_deferred_index_oob_reencodes_now_and_rebundles_after_the_commit() {
     );
     assert!(!bridge.tile.palette_table.delivered.contains(PALETTE));
     assert!(
-        bridge.reliable_emitter.has_cache_entries_for_tile(1, 2),
+        bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(1, 2),
         "the replay left the commit's fresh pass alone"
     );
     assert_eq!(
