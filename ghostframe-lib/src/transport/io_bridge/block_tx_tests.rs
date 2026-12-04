@@ -368,7 +368,10 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
     assert!(matches!(parse(f).unwrap(), Frame::Source(_)));
     assert_eq!(
         f.len(),
-        crate::transport::fec_tx::packer::Packer::lone_bundle_len(TILE_LEN, b.probe_bundle_kind())
+        crate::transport::fec_tx::packer::Packer::lone_bundle_len(
+            TILE_LEN,
+            b.fec.probe_bundle_kind()
+        )
     );
 }
 
@@ -1018,7 +1021,7 @@ use crate::config::FecMode;
 fn adaptive_bridge() -> IoBridge {
     let mut b = blocks_bridge(64, 5, 2);
     b.set_fec_mode_for_test(FecMode::Adaptive);
-    assert!(b.fec_machinery() && b.fec.fec_live.is_none(), "premise");
+    assert!(b.fec.fec_machinery() && b.fec.fec_live.is_none(), "premise");
     b
 }
 
@@ -1042,7 +1045,7 @@ async fn setting_live_none_while_a_block_is_open_still_sends_that_blocks_repairs
     let k = kinds(&b.hooks.test.sent_frames_for_test);
     assert_eq!(k.iter().filter(|x| **x == "R").count(), 2, "{k:?}");
     assert_eq!(b.fec.block_tx.repairs_sent, 2);
-    assert!(b.fec.fec_live.is_none() && b.fec_machinery());
+    assert!(b.fec.fec_live.is_none() && b.fec.fec_machinery());
     // The next frame is PLAIN.
     let n = b.hooks.test.sent_frames_for_test.len();
     submit_tiles(&mut b, 3, None);
@@ -1059,15 +1062,15 @@ async fn with_live_none_and_machinery_on_a_probe_record_is_plain_and_a_pump_neve
     // The cluster's byte count (emit.rs and frame.rs read this) is the PLAIN
     // bundle's while nothing is live, the SOURCE's once something is.
     use crate::transport::fec_tx::packer::BundleKind;
-    assert_eq!(b.probe_bundle_kind(), BundleKind::Plain);
+    assert_eq!(b.fec.probe_bundle_kind(), BundleKind::Plain);
     b.apply_fec_live(Some(FecBlockParams {
         k_max: 64,
         t_ms: 5,
         r: 2,
     }));
-    assert_eq!(b.probe_bundle_kind(), BundleKind::Source);
+    assert_eq!(b.fec.probe_bundle_kind(), BundleKind::Source);
     b.apply_fec_live(None);
-    assert_eq!(b.probe_bundle_kind(), BundleKind::Plain);
+    assert_eq!(b.fec.probe_bundle_kind(), BundleKind::Plain);
     let tag = ProbeTag {
         id: 2,
         min_probes: 1,
@@ -1202,7 +1205,7 @@ async fn adaptive_with_no_live_params_sends_the_bytes_fec_off_sends() {
 #[tokio::test]
 async fn fixed_mode_is_machinery_and_live_at_once() {
     let b = blocks_bridge(64, 5, 2);
-    assert!(b.fec_machinery());
+    assert!(b.fec.fec_machinery());
     assert_eq!(b.fec.fec_live, b.fec.fec_mode.initial_live());
     assert!(b.fec.fec_live.is_some());
 }

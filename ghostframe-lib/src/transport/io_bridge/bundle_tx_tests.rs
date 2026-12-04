@@ -878,7 +878,7 @@ fn frames_digest(frames: &[Vec<u8>]) -> (usize, u64) {
 async fn a_new_bridge_defaults_to_the_adaptive_controller() {
     let b = framed_bridge();
     assert_eq!(b.fec.fec_mode, crate::config::FecMode::Adaptive);
-    assert!(b.fec_machinery() && b.fec.fec_adapt.is_some() && b.fec.fec_live.is_none());
+    assert!(b.fec.fec_machinery() && b.fec.fec_adapt.is_some() && b.fec.fec_live.is_none());
 }
 
 /// FEC-off byte identity (R6-d D2 step 0). The scene is scripted and the
@@ -952,7 +952,7 @@ async fn the_run_limit_counts_only_protected_source_bundles() {
 async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
     let mut b = framed_bridge();
     b.set_fec_mode_for_test(crate::config::FecMode::Adaptive);
-    assert!(b.fec_machinery() && b.fec.fec_live.is_none(), "premise");
+    assert!(b.fec.fec_machinery() && b.fec.fec_live.is_none(), "premise");
     submit_tiles(&mut b, 10);
     let now = now_std();
     let template = bytes::Bytes::from(vec![7u8; 100]);
@@ -982,7 +982,7 @@ async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
 async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
     let mut b = framed_bridge();
     b.set_fec_mode_for_test(crate::config::FecMode::Adaptive);
-    assert!(b.fec_machinery() && b.fec.fec_live.is_none(), "premise");
+    assert!(b.fec.fec_machinery() && b.fec.fec_live.is_none(), "premise");
     for _ in 0..3 {
         let lr = ghostframe_protocol::fec::feedback::LossReport {
             received: 5000,

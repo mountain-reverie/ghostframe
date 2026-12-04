@@ -437,7 +437,7 @@ impl IoBridge {
             }
         }
         if rate_policy {
-            self.note_rate_send(now, rate);
+            self.h264.note_rate_send(now, rate);
         }
         let cap = if is_idr {
             rate.idr_max_bytes
@@ -460,119 +460,6 @@ impl IoBridge {
             openh264_lib: self.h264.openh264_lib.clone(),
             vaapi_device: self.h264.vaapi_device.clone(),
         }))
-    }
-
-    /// Count a re-send of the rate buffers: the backend is told a target other
-    /// than the last it was told. That is a rate the policy moved, and also
-    /// the frame that enters a probe window (the window's rate) and the first
-    /// one after it (back to the normal rate), each of which costs the VCE a
-    /// first-frame dip.
-    fn note_rate_send(&mut self, now: Instant, rate: RateTarget) {
-        if self.h264.last_planned_rate == Some(rate) {
-            return;
-        }
-        self.h264.last_planned_rate = Some(rate);
-        self.h264.refs_counters.rate_sends += 1;
-        self.h264.rate_send_times.push_back(now);
-        self.h264.refs_counters.rate_sends_window = self.h264.rate_send_times.len() as u64;
-    }
-
-    /// A frame coded at a probe window's rate goes out: count it and follow it
-    /// to its acknowledgement or its first verdict.
-    fn note_raised_sent(&mut self, seq: u32, len: usize, now: Instant) {
-        let Some(st) = self.h264.refs.as_mut() else {
-            return;
-        };
-        let Some((s, window)) = st.inflight_raised.take() else {
-            return;
-        };
-        if s != seq {
-            return;
-        }
-        let c = &mut self.h264.refs_counters;
-        if st.raise_window != Some(window) {
-            st.raise_window = Some(window);
-            st.raise_window_frames = 0;
-            c.probe_raise_windows += 1;
-        }
-        st.raise_window_frames += 1;
-        c.probe_raise_frames += 1;
-        c.probe_raise_bytes += len as u64;
-        if st.raised.len() >= RAISED_TRACKED {
-            st.raised.pop_front();
-        }
-        st.raised.push_back(RaisedFrame {
-            frame_seq: seq,
-            sent_at: now,
-            lost: false,
-        });
-    }
-
-    /// A raised frame was fully acknowledged.
-    pub(super) fn note_raised_acked(&mut self, frame_seq: u32, now: Instant) {
-        let Some(st) = self.h264.refs.as_mut() else {
-            return;
-        };
-        let Some(i) = st.raised.iter().position(|r| r.frame_seq == frame_seq) else {
-            return;
-        };
-        let r = st.raised.remove(i).expect("position just found");
-        let us = now.saturating_duration_since(r.sent_at).as_micros() as u64;
-        let c = &mut self.h264.refs_counters;
-        c.raised_frames_acked += 1;
-        c.raised_delivery_us_sum += us;
-        c.raised_delivery_us_max = c.raised_delivery_us_max.max(us);
-    }
-
-    /// A verdict named a fragment of a P frame: if it was a raised one, it is
-    /// counted (once per frame).
-    pub(super) fn note_raised_lost(&mut self, frame_seq: u32, now: Instant) {
-        let Some(st) = self.h264.refs.as_mut() else {
-            return;
-        };
-        if let Some(r) = st
-            .raised
-            .iter_mut()
-            .find(|r| r.frame_seq == frame_seq && !r.lost)
-        {
-            r.lost = true;
-            self.h264.raise_paused_until = Some(now + RAISE_LOSS_PAUSE);
-            self.h264.refs_counters.raised_frame_lost += 1;
-        }
-    }
-
-    /// Whether the path has shown reordering lately (a late acknowledgement
-    /// within [`RAISE_REORDER_MEMORY`] or twice that): the raise keeps off.
-    pub(super) fn h264_reordering_lately(&mut self, now: Instant) -> bool {
-        let late = self.h264.stats.tx_acked_late;
-        let Some(st) = self.h264.refs.as_mut() else {
-            return false;
-        };
-        match st.late_ckpt[1] {
-            Some((t, _)) if now.saturating_duration_since(t) < RAISE_REORDER_MEMORY => {}
-            None => st.late_ckpt = [Some((now, late)); 2],
-            _ => {
-                st.late_ckpt[0] = st.late_ckpt[1];
-                st.late_ckpt[1] = Some((now, late));
-            }
-        }
-        st.late_ckpt[0].is_some_and(|(_, n)| late > n)
-    }
-
-    /// Hold the frame to the cap its plan carried: counted, never acted on.
-    fn note_frame_cap(&mut self, seq: u32, len: usize) {
-        let cap = self
-            .h264
-            .refs
-            .as_mut()
-            .and_then(|st| st.inflight_cap.take())
-            .filter(|(s, c)| *s == seq && *c > 0);
-        let Some((_, cap)) = cap else {
-            return;
-        };
-        let pct = (len as u64 * 100 / u64::from(cap)).min(u64::from(u32::MAX)) as u32;
-        self.h264.stats.max_cap_ratio_pct = self.h264.stats.max_cap_ratio_pct.max(pct);
-        self.h264.stats.frames_over_cap += u64::from(pct > OVER_CAP_PCT);
     }
 
     /// The backend made `au` for `plan`: send it and tell the manager. Returns
@@ -642,8 +529,8 @@ impl IoBridge {
         if au.meta.encode_us > 0 {
             self.h264.encode_us.record(u64::from(au.meta.encode_us));
         }
-        self.note_frame_cap(seq, len);
-        self.note_raised_sent(seq, len, now);
+        self.h264.note_frame_cap(seq, len);
+        self.h264.note_raised_sent(seq, len, now);
         let frags = self.send_h264_frame(
             H264Out {
                 payload: au.payload,
@@ -1314,4 +1201,118 @@ impl IoBridge {
 
     #[cfg(not(feature = "browserless-harness"))]
     pub(super) fn publish_refs_counters(&self) {}
+}
+
+impl H264Tx {
+    /// Count a re-send of the rate buffers: the backend is told a target other
+    /// than the last it was told. That is a rate the policy moved, and also
+    /// the frame that enters a probe window (the window's rate) and the first
+    /// one after it (back to the normal rate), each of which costs the VCE a
+    /// first-frame dip.
+    fn note_rate_send(&mut self, now: Instant, rate: RateTarget) {
+        if self.last_planned_rate == Some(rate) {
+            return;
+        }
+        self.last_planned_rate = Some(rate);
+        self.refs_counters.rate_sends += 1;
+        self.rate_send_times.push_back(now);
+        self.refs_counters.rate_sends_window = self.rate_send_times.len() as u64;
+    }
+
+    /// A frame coded at a probe window's rate goes out: count it and follow it
+    /// to its acknowledgement or its first verdict.
+    fn note_raised_sent(&mut self, seq: u32, len: usize, now: Instant) {
+        let Some(st) = self.refs.as_mut() else {
+            return;
+        };
+        let Some((s, window)) = st.inflight_raised.take() else {
+            return;
+        };
+        if s != seq {
+            return;
+        }
+        let c = &mut self.refs_counters;
+        if st.raise_window != Some(window) {
+            st.raise_window = Some(window);
+            st.raise_window_frames = 0;
+            c.probe_raise_windows += 1;
+        }
+        st.raise_window_frames += 1;
+        c.probe_raise_frames += 1;
+        c.probe_raise_bytes += len as u64;
+        if st.raised.len() >= RAISED_TRACKED {
+            st.raised.pop_front();
+        }
+        st.raised.push_back(RaisedFrame {
+            frame_seq: seq,
+            sent_at: now,
+            lost: false,
+        });
+    }
+
+    /// A raised frame was fully acknowledged.
+    pub(super) fn note_raised_acked(&mut self, frame_seq: u32, now: Instant) {
+        let Some(st) = self.refs.as_mut() else {
+            return;
+        };
+        let Some(i) = st.raised.iter().position(|r| r.frame_seq == frame_seq) else {
+            return;
+        };
+        let r = st.raised.remove(i).expect("position just found");
+        let us = now.saturating_duration_since(r.sent_at).as_micros() as u64;
+        let c = &mut self.refs_counters;
+        c.raised_frames_acked += 1;
+        c.raised_delivery_us_sum += us;
+        c.raised_delivery_us_max = c.raised_delivery_us_max.max(us);
+    }
+
+    /// A verdict named a fragment of a P frame: if it was a raised one, it is
+    /// counted (once per frame).
+    pub(super) fn note_raised_lost(&mut self, frame_seq: u32, now: Instant) {
+        let Some(st) = self.refs.as_mut() else {
+            return;
+        };
+        if let Some(r) = st
+            .raised
+            .iter_mut()
+            .find(|r| r.frame_seq == frame_seq && !r.lost)
+        {
+            r.lost = true;
+            self.raise_paused_until = Some(now + RAISE_LOSS_PAUSE);
+            self.refs_counters.raised_frame_lost += 1;
+        }
+    }
+
+    /// Whether the path has shown reordering lately (a late acknowledgement
+    /// within [`RAISE_REORDER_MEMORY`] or twice that): the raise keeps off.
+    pub(super) fn h264_reordering_lately(&mut self, now: Instant) -> bool {
+        let late = self.stats.tx_acked_late;
+        let Some(st) = self.refs.as_mut() else {
+            return false;
+        };
+        match st.late_ckpt[1] {
+            Some((t, _)) if now.saturating_duration_since(t) < RAISE_REORDER_MEMORY => {}
+            None => st.late_ckpt = [Some((now, late)); 2],
+            _ => {
+                st.late_ckpt[0] = st.late_ckpt[1];
+                st.late_ckpt[1] = Some((now, late));
+            }
+        }
+        st.late_ckpt[0].is_some_and(|(_, n)| late > n)
+    }
+
+    /// Hold the frame to the cap its plan carried: counted, never acted on.
+    fn note_frame_cap(&mut self, seq: u32, len: usize) {
+        let cap = self
+            .refs
+            .as_mut()
+            .and_then(|st| st.inflight_cap.take())
+            .filter(|(s, c)| *s == seq && *c > 0);
+        let Some((_, cap)) = cap else {
+            return;
+        };
+        let pct = (len as u64 * 100 / u64::from(cap)).min(u64::from(u32::MAX)) as u32;
+        self.stats.max_cap_ratio_pct = self.stats.max_cap_ratio_pct.max(pct);
+        self.stats.frames_over_cap += u64::from(pct > OVER_CAP_PCT);
+    }
 }

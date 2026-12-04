@@ -11,7 +11,7 @@
 //! Everything is read on the loop side (`sample_all_path_stats` already holds
 //! the live connection); the frame worker never touches it.
 
-use super::IoBridge;
+use super::{IoBridge, RateCtl, Telemetry};
 use crate::transport::departure::fifo_bytes;
 use crate::transport::instruments::{
     AdmissionCounters, BudgetBinding, EcnObservation, FifoSeries, InstrumentSummary, OfferedBytes,
@@ -274,10 +274,6 @@ impl IoBridge {
         }
     }
 
-    fn pacer_limited_now(&self) -> bool {
-        pacer_limited_term(self.rate.last_admission_term)
-    }
-
     /// The adaptive controller's readings with the ledger loss gate's
     /// counters; `None` when the bridge is not adaptive.
     pub(super) fn adapt_probe(&self) -> Option<FecAdaptProbe> {
@@ -302,7 +298,7 @@ impl IoBridge {
     /// `wire_seq` left for the wire at `at`: give its ledger record a departure
     /// ledger record and the timer on its cache entry.
     pub(super) fn stamp_departure(&mut self, wire_seq: u32, at: std::time::Instant) {
-        let pacer_limited = self.pacer_limited_now();
+        let pacer_limited = self.rate.pacer_limited_now();
         stamp_departure_in(
             &mut self.loss.transmission_ledger,
             &mut self.wire.reliable_emitter,
@@ -636,15 +632,23 @@ impl IoBridge {
             delivery: self.loss.delivery_sampler.stats(super::now_std()),
         }
     }
+}
 
+impl Telemetry {
     /// Add one `ReceiverFeedback` to the client-side totals.
     pub(super) fn note_client_feedback(
         &mut self,
         fb: &crate::transport::feedback::ReceiverFeedback,
     ) {
-        let p = &mut self.telemetry.transport_probe;
+        let p = &mut self.transport_probe;
         p.client_received += u64::from(fb.datagrams_received);
         p.client_recovered += u64::from(fb.datagrams_recovered_fec);
+    }
+}
+
+impl RateCtl {
+    fn pacer_limited_now(&self) -> bool {
+        pacer_limited_term(self.last_admission_term)
     }
 }
 

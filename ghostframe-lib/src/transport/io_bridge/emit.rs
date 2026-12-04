@@ -1034,7 +1034,7 @@ impl IoBridge {
                 // before `bytes_sent` is advanced by this datagram's size.
                 let dg_len = crate::transport::fec_tx::packer::Packer::lone_bundle_len(
                     dg.len(),
-                    self.probe_bundle_kind(),
+                    self.fec.probe_bundle_kind(),
                 ) as i64;
                 let probe_tag = self.rate.active_probe.as_mut().map(|p| {
                     let tag = crate::transport::reliable_emitter::cache::ProbeTag {

@@ -229,13 +229,6 @@ impl crate::transport::instruments::BlockRepairSplit {
 }
 
 impl IoBridge {
-    /// Block machinery on (`fec_mode`), as opposed to blocks being live now
-    /// (`fec_live`): blocks and repairs sent earlier stay outstanding while
-    /// the live parameters are `None`, so the table and ACK hooks follow this.
-    pub(super) fn fec_machinery(&self) -> bool {
-        self.fec.fec_mode.machinery()
-    }
-
     /// Switches the live block parameters at a block boundary: the open block
     /// closes under the parameters it was built with (so `process_closed_blocks`
     /// still reads its `r`), then `params` take over. Setting `None` first
@@ -244,7 +237,7 @@ impl IoBridge {
         if self.fec.fec_live == params {
             return;
         }
-        if self.fec_machinery() {
+        if self.fec.fec_machinery() {
             self.close_block_on_empty();
             self.process_closed_blocks(Some(CloseWhy::Empty));
         }
@@ -288,17 +281,6 @@ impl IoBridge {
         let live = self.fec.fec_live;
         if let Some(a) = self.fec.fec_adapt.as_mut() {
             a.note_applied(live);
-        }
-    }
-
-    /// Bundle kind of a probe-tagged first send: a lone SOURCE only while
-    /// blocks are live (follows `fec_live`, else the cluster's byte count
-    /// drifts by 4 bytes per packet).
-    pub(super) fn probe_bundle_kind(&self) -> BundleKind {
-        if self.fec.fec_live.is_some() {
-            BundleKind::Source
-        } else {
-            BundleKind::Plain
         }
     }
 
@@ -474,46 +456,8 @@ impl IoBridge {
             }
         }
         for (id, r) in rows {
-            self.queue_repair_rows(id, &r);
+            self.fec.queue_repair_rows(id, &r);
         }
-    }
-
-    /// Encodes `rows` of block `id` from the table's symbols in one call and
-    /// queues each as a repair job (admitted by `service_pending_repairs`).
-    fn queue_repair_rows(&mut self, id: BlockId, rows: &[u8]) {
-        let (Some((k, _)), Some(symbols)) = (
-            self.fec.block_table.params(id),
-            self.fec.block_table.symbols(id),
-        ) else {
-            self.fec.block_tx.repair_rows_no_block += rows.len() as u64;
-            return;
-        };
-        let refs: Vec<&[u8]> = symbols.iter().map(Vec::as_slice).collect();
-        let sum_len: u32 = symbols.iter().map(|s| s.len() as u32).sum();
-        let cause = self.fec.block_tx.cause;
-        let payloads = match ghostframe_protocol::fec::codec::encode_repairs(&refs, rows) {
-            Ok(p) => p,
-            Err(e) => {
-                self.fec.block_tx.encode_failed += 1;
-                tracing::warn!(target: LOG_TARGET, error = %e, "FEC repair encode failed");
-                return;
-            }
-        };
-        for (&row, payload) in rows.iter().zip(payloads) {
-            self.fec.pending_repairs.push_back(RepairJob {
-                block_id: id,
-                k,
-                row,
-                payload,
-                cause,
-                sum_len,
-            });
-        }
-        self.fec.block_tx.repairs_queued_peak = self
-            .fec
-            .block_tx
-            .repairs_queued_peak
-            .max(self.fec.pending_repairs.len() as u64);
     }
 
     /// The path numbers the table's deadlines are built from.
@@ -544,7 +488,7 @@ impl IoBridge {
 
     /// ACK arrivals for the blocks (every entry, live or late).
     pub(super) fn blocks_on_arrivals(&mut self, entries: &[(u32, u16)]) {
-        if !self.fec_machinery() {
+        if !self.fec.fec_machinery() {
             return;
         }
         let now = now_std();
@@ -556,7 +500,7 @@ impl IoBridge {
 
     /// RECOVERED named these bundles: sources the client rebuilt.
     pub(super) fn blocks_on_recovered(&mut self, ids: &[u32]) {
-        if !self.fec_machinery() {
+        if !self.fec.fec_machinery() {
             return;
         }
         let now = now_std();
@@ -570,7 +514,7 @@ impl IoBridge {
     /// a cross-check). A block still taking sources closes in the packer so
     /// no later source joins it.
     pub(super) fn blocks_on_declined(&mut self, block_id: u16, k: u8, missing: &[u8]) {
-        if !self.fec_machinery() {
+        if !self.fec.fec_machinery() {
             return;
         }
         let now = now_std();
@@ -590,7 +534,7 @@ impl IoBridge {
         &mut self,
         asks: &[ghostframe_protocol::fec::feedback::RepairAsk],
     ) {
-        if !self.fec_machinery() {
+        if !self.fec.fec_machinery() {
             return;
         }
         let now = now_std();
@@ -721,7 +665,7 @@ impl IoBridge {
     /// The T close, and a retry of repairs that were refused earlier. Run
     /// once per loop turn.
     pub(super) fn service_blocks(&mut self, now: std::time::Instant) {
-        if !self.fec_machinery() {
+        if !self.fec.fec_machinery() {
             return;
         }
         let now_us = self.wire.reliable_emitter.emit_us64(now);
@@ -745,17 +689,73 @@ impl IoBridge {
         self.service_pending_repairs();
     }
 
-    /// The earliest block deadline (`T_lr`, release, alarms), for
-    /// `next_wake_deadline`.
-    pub(super) fn block_release_deadline(&mut self) -> Option<std::time::Instant> {
-        self.fec.block_table.next_deadline()
-    }
-
     /// When the open block's T elapses, for `next_wake_deadline`.
     pub(super) fn block_t_deadline(&self) -> Option<std::time::Instant> {
         let at_us = self.wire.packer.t_close_at_us()?;
         let now = now_std();
         let left = at_us.saturating_sub(self.wire.reliable_emitter.emit_us64(now));
         Some(now + std::time::Duration::from_micros(left))
+    }
+}
+
+impl FecTx {
+    /// Block machinery on (`fec_mode`), as opposed to blocks being live now
+    /// (`fec_live`): blocks and repairs sent earlier stay outstanding while
+    /// the live parameters are `None`, so the table and ACK hooks follow this.
+    pub(super) fn fec_machinery(&self) -> bool {
+        self.fec_mode.machinery()
+    }
+
+    /// Bundle kind of a probe-tagged first send: a lone SOURCE only while
+    /// blocks are live (follows `fec_live`, else the cluster's byte count
+    /// drifts by 4 bytes per packet).
+    pub(super) fn probe_bundle_kind(&self) -> BundleKind {
+        if self.fec_live.is_some() {
+            BundleKind::Source
+        } else {
+            BundleKind::Plain
+        }
+    }
+
+    /// The earliest block deadline (`T_lr`, release, alarms), for
+    /// `next_wake_deadline`.
+    pub(super) fn block_release_deadline(&mut self) -> Option<std::time::Instant> {
+        self.block_table.next_deadline()
+    }
+
+    /// Encodes `rows` of block `id` from the table's symbols in one call and
+    /// queues each as a repair job (admitted by `service_pending_repairs`).
+    fn queue_repair_rows(&mut self, id: BlockId, rows: &[u8]) {
+        let (Some((k, _)), Some(symbols)) =
+            (self.block_table.params(id), self.block_table.symbols(id))
+        else {
+            self.block_tx.repair_rows_no_block += rows.len() as u64;
+            return;
+        };
+        let refs: Vec<&[u8]> = symbols.iter().map(Vec::as_slice).collect();
+        let sum_len: u32 = symbols.iter().map(|s| s.len() as u32).sum();
+        let cause = self.block_tx.cause;
+        let payloads = match ghostframe_protocol::fec::codec::encode_repairs(&refs, rows) {
+            Ok(p) => p,
+            Err(e) => {
+                self.block_tx.encode_failed += 1;
+                tracing::warn!(target: LOG_TARGET, error = %e, "FEC repair encode failed");
+                return;
+            }
+        };
+        for (&row, payload) in rows.iter().zip(payloads) {
+            self.pending_repairs.push_back(RepairJob {
+                block_id: id,
+                k,
+                row,
+                payload,
+                cause,
+                sum_len,
+            });
+        }
+        self.block_tx.repairs_queued_peak = self
+            .block_tx
+            .repairs_queued_peak
+            .max(self.pending_repairs.len() as u64);
     }
 }

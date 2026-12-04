@@ -469,7 +469,7 @@ impl IoBridge {
         } else {
             self.flush_bundles();
         }
-        if self.fec_machinery() {
+        if self.fec.fec_machinery() {
             // Refused for Tokens or Depth after an Empty pump, that is why
             // this pump stopped, and the wake below is sized to the repair.
             let s = self.service_pending_repairs();

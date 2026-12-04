@@ -1451,7 +1451,7 @@ impl IoBridge {
         // The T close of the open FEC block (none with FEC off).
         let block_t = self.block_t_deadline();
         // And for a block's `T_lr` repair, deadline release and alarms.
-        let block_release = self.block_release_deadline();
+        let block_release = self.fec.block_release_deadline();
         [
             quic,
             display,
