@@ -1,0 +1,59 @@
+name: Capture a Go runtime crash in the e2e process
+description: >
+  Two phases. `enable` makes a crashing process leave a core and a Go
+  traceback: GOTRACEBACK=crash for the rest of the job, and
+  kernel.core_pattern pointing at /tmp/cores. (The step that runs the tests
+  must also run `ulimit -c unlimited`: a limit cannot be raised from another
+  step.) `collect`, run on failure, finds the core of the test binary, prints a
+  summary and uploads the core, the binary and what is needed to symbolise
+  them as the artifact `go-crash-core`, for 7 days. A job without a crash
+  uploads nothing. See docs/go-crash-cores.md for the analysis.
+
+inputs:
+  phase:
+    description: enable | collect
+    required: true
+  binaries:
+    description: Candidate test executables, space separated (globs are expanded by the caller's shell)
+    required: false
+    default: ''
+  log:
+    description: The test run's output file
+    required: false
+    default: /tmp/ghostframe-cargo-test.log
+
+runs:
+  using: composite
+  steps:
+    - name: Enable core dumps and the Go crash traceback
+      if: inputs.phase == 'enable'
+      shell: bash
+      run: |
+        echo "GOTRACEBACK=crash" >> "$GITHUB_ENV"
+        mkdir -p /tmp/cores
+        chmod 1777 /tmp/cores
+        sudo systemctl stop apport.service > /dev/null 2>&1 || true
+        sudo sysctl -w kernel.core_pattern='/tmp/cores/core.%e.%p.%t'
+        cat /proc/sys/kernel/core_pattern
+        ulimit -Hc
+
+    - name: Collect the core of a crashed test binary
+      id: collect
+      if: inputs.phase == 'collect'
+      shell: bash
+      env:
+        BINARIES: ${{ inputs.binaries }}
+        LOG: ${{ inputs.log }}
+      run: |
+        # shellcheck disable=SC2086
+        ci/collect-go-crash.sh /tmp/cores /tmp/go-crash-capture "$LOG" $BINARIES
+
+    - name: Upload the core, the binary and the summary
+      if: inputs.phase == 'collect' && steps.collect.outputs.found == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: go-crash-core
+        path: /tmp/go-crash-capture/
+        retention-days: 7
+        # already zstd
+        compression-level: 0

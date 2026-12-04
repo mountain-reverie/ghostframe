@@ -414,13 +414,29 @@ jobs:
       # reader finds it, not as `#[ignore]` on the tests themselves -- see
       # `ghostframe-client-gpu/README.md`'s test-target table for the full
       # breakdown and how to run them locally.
+      # A Go runtime crash in the test binary (four so far, see
+      # docs/go-crash-cores.md) leaves a core and a goroutine dump, kept as the
+      # `go-crash-core` artifact. Nothing is uploaded when the job does not crash.
+      - name: Enable core dumps and the Go crash traceback
+        uses: ./.github/workflows/_go-crash-capture
+        with:
+          phase: enable
+
       - name: Run e2e tests (VKMS-gated subset skipped)
         run: |
           set -o pipefail
+          ulimit -c unlimited || true
           cargo test -p ghostframe-e2e --test e2e -- \
             --test-threads=1 \
             ${{ steps.skip-args.outputs.args }} \
             2>&1 | tee /tmp/ghostframe-cargo-test.log
+
+      - name: Collect the core of a crashed test binary
+        if: failure()
+        uses: ./.github/workflows/_go-crash-capture
+        with:
+          phase: collect
+          binaries: target/debug/deps/e2e-*
 
       - name: Capture container logs on failure
         if: failure()
