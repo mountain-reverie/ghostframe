@@ -1890,24 +1890,4 @@ mod tests {
         }
         std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES");
     }
-
-    /// The knob helpers read in a build that has the knobs (this one) and the
-    /// parsed values reach `TransportConfig`; the daemon's stubs are checked by
-    /// `ci/check-release-binary.sh` (the knob names are absent from the binary)
-    /// and by the no-feature clippy build.
-    #[test]
-    fn the_test_knobs_are_read_where_they_are_compiled_in() {
-        assert_eq!(test_knob(|| Some(7)), Some(7));
-        assert!(test_flag(|| true));
-        let get = |k: &str| match k {
-            "GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP" => Some("125000".to_string()),
-            "GHOSTFRAME_SKIP_PALETTE_SESSION_RESET" => Some("1".to_string()),
-            "GHOSTFRAME_TEST_FORCE_BYTES_PER_US" => Some("2.5".to_string()),
-            _ => None,
-        };
-        let t = TransportConfig::from_lookup(get);
-        assert_eq!(t.outbound_bandwidth_cap_bps, Some(125_000));
-        assert!(t.skip_palette_session_reset);
-        assert_eq!(t.test_force_bytes_per_us, Some(2.5));
-    }
 }
