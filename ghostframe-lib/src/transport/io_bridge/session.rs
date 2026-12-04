@@ -54,9 +54,11 @@ pub(super) const CLOSE_CODE_ACCESS_REVOKED: u32 = 0x6704;
 /// starting too fast (see [`StartBucket`]).
 pub(super) const CLOSE_CODE_SESSION_START_RATE_LIMITED: u32 = 0x6705;
 
-/// Grace before the QUIC close of a revoked session: none. Unlike an
-/// eviction there is no notice to flush to a peer that is no longer allowed.
-const REVOKE_CLOSE_GRACE: std::time::Duration = std::time::Duration::ZERO;
+/// Between queueing a close capsule (the code a browser reads from its
+/// `closed` promise) and closing the connection: quinn-proto drops queued
+/// stream data once the connection is closing, so the capsule has to be
+/// transmitted first. One turn of the loop does it; this is the margin.
+pub(super) const CLOSE_CAPSULE_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Minimum time between one HELLO displacing a live session and the next.
 /// Each takeover evicts the incumbent and runs the session reset (palette,
@@ -118,6 +120,19 @@ impl StartBucket {
         } else {
             false
         }
+    }
+}
+
+/// The reason text of a server-initiated close, on the QUIC CONNECTION_CLOSE
+/// and in the WebTransport close capsule.
+pub(super) fn close_reason(code: u32) -> &'static str {
+    match code {
+        CLOSE_CODE_EVICTED => "evicted",
+        CLOSE_CODE_NO_HELLO => "no HELLO before deadline",
+        CLOSE_CODE_TAKEOVER_RATE_LIMITED => "session takeover rate limit",
+        CLOSE_CODE_SESSION_START_RATE_LIMITED => "session start rate limit",
+        CLOSE_CODE_ACCESS_REVOKED => "access revoked",
+        _ => "closed",
     }
 }
 
@@ -345,13 +360,7 @@ impl IoBridge {
                 "HELLO would displace the live session again within {:?}; closing the newcomer",
                 TAKEOVER_MIN_INTERVAL
             );
-            self.close_deadlines.insert(
-                from,
-                CloseDeadline {
-                    at: now,
-                    code: CLOSE_CODE_TAKEOVER_RATE_LIMITED,
-                },
-            );
+            self.arm_close(from, CLOSE_CODE_TAKEOVER_RATE_LIMITED, now);
             return;
         }
         // Exactly the HELLOs that will run `fire_session_reset` below: a new
@@ -384,13 +393,7 @@ impl IoBridge {
                     "session start refused"
                 );
             }
-            self.close_deadlines.insert(
-                from,
-                CloseDeadline {
-                    at: now,
-                    code: CLOSE_CODE_SESSION_START_RATE_LIMITED,
-                },
-            );
+            self.arm_close(from, CLOSE_CODE_SESSION_START_RATE_LIMITED, now);
             return;
         }
         if takeover {
@@ -735,6 +738,10 @@ impl IoBridge {
                         }
                     }
                 }
+                // After the notices, on the same session: a browser's `closed`
+                // resolves with the eviction code. The 1 s `EVICT_CLOSE_GRACE`
+                // below lets it leave before the QUIC close.
+                wt.close_session(conn, CLOSE_CODE_EVICTED, close_reason(CLOSE_CODE_EVICTED));
             }
         }
         // Same shape as the `connection lost` line, because an eviction is the
@@ -823,16 +830,62 @@ impl IoBridge {
             ?handle,
             "peer no longer passes the access rule; closing its session"
         );
+        // The capsule first: `on_connection_gone` drops the session it is
+        // written on.
+        let capsule = self.queue_close_capsule(handle, CLOSE_CODE_ACCESS_REVOKED);
         // Server-wide cleanup for the live session, then the close itself.
         // Inserted AFTER forget_session, which clears the handle's entry.
         self.on_connection_gone(handle, "access revoked");
+        let at = if capsule {
+            now + CLOSE_CAPSULE_GRACE
+        } else {
+            now
+        };
         self.close_deadlines.insert(
             handle,
             CloseDeadline {
-                at: now + REVOKE_CLOSE_GRACE,
+                at,
                 code: CLOSE_CODE_ACCESS_REVOKED,
             },
         );
+    }
+
+    /// Queue the WebTransport CLOSE_WEBTRANSPORT_SESSION capsule for `handle`,
+    /// so a browser's `closed` promise resolves with `code` and the reason
+    /// instead of rejecting on a bare QUIC close ("Connection lost."). `false`
+    /// when the handle has no live session or the capsule did not fit.
+    fn queue_close_capsule(&mut self, handle: ConnectionHandle, code: u32) -> bool {
+        match (
+            self.server.connections.get_mut(&handle),
+            self.wt_sessions.get_mut(&handle),
+        ) {
+            (Some(conn), Some(wt)) => wt.close_session(conn, code, close_reason(code)),
+            _ => false,
+        }
+    }
+
+    /// Close `handle` with `code` at `at`: write the close capsule now, and,
+    /// when it was queued, push the QUIC close back by [`CLOSE_CAPSULE_GRACE`]
+    /// so the capsule leaves first.
+    fn arm_close(&mut self, handle: ConnectionHandle, code: u32, at: std::time::Instant) {
+        let at = if self.queue_close_capsule(handle, code) {
+            at.max(now_std() + CLOSE_CAPSULE_GRACE)
+        } else {
+            at
+        };
+        self.close_deadlines
+            .insert(handle, CloseDeadline { at, code });
+    }
+
+    /// `arm_close` for a test that has no session to refuse a HELLO on.
+    #[cfg(test)]
+    pub(super) fn arm_close_for_test(
+        &mut self,
+        handle: ConnectionHandle,
+        code: u32,
+        at: std::time::Instant,
+    ) {
+        self.arm_close(handle, code, at);
     }
 
     /// Arm the never-HELLO deadline for a freshly accepted connection.
@@ -870,14 +923,7 @@ impl IoBridge {
         for (handle, d) in due {
             self.close_deadlines.remove(&handle);
             if let Some(conn) = self.server.connections.get_mut(&handle) {
-                let reason: &'static [u8] = match d.code {
-                    CLOSE_CODE_EVICTED => b"evicted",
-                    CLOSE_CODE_NO_HELLO => b"no HELLO before deadline",
-                    CLOSE_CODE_TAKEOVER_RATE_LIMITED => b"session takeover rate limit",
-                    CLOSE_CODE_SESSION_START_RATE_LIMITED => b"session start rate limit",
-                    CLOSE_CODE_ACCESS_REVOKED => b"access revoked",
-                    _ => b"closed",
-                };
+                let reason = close_reason(d.code).as_bytes();
                 tracing::info!(target: LOG_TARGET, ?handle, code = d.code, "closing connection at deadline");
                 conn.close(
                     now,

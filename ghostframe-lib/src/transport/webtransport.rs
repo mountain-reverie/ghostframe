@@ -679,6 +679,14 @@ impl WebTransportServer {
         }
     }
 
+    /// Name `sid` as the session's CONNECT stream, as a handshake would, for a
+    /// test that drives `close_session` through the bridge on a real
+    /// connection.
+    #[cfg(test)]
+    pub(crate) fn set_session_stream_for_test(&mut self, sid: StreamId) {
+        self.session_stream = Some(sid);
+    }
+
     /// Drain all queued feedback data received on non-session bidi streams.
     pub fn drain_feedback(&mut self) -> Vec<(StreamId, Vec<u8>)> {
         std::mem::take(&mut self.feedback_queue)

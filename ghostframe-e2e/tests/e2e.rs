@@ -5605,3 +5605,37 @@ async fn e2e_bench_web_paint_us() -> Result<()> {
     }
     Ok(())
 }
+
+/// A browser reports a bare QUIC close as "Connection lost." and never reads
+/// the code, so the server's own close codes only reach the page in a
+/// CLOSE_WEBTRANSPORT_SESSION capsule. Reload the page faster than the server's
+/// session-start bucket refills (4 starts, one more per 2 s): the newcomer that
+/// is refused must show the 0x6705 overlay ("Too many connections ...").
+///
+/// Without the capsule `closed` rejects, the web client's `closeCode` is never
+/// read, and the page shows nothing; the body text stays at "Connection lost.".
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_refused_session_start_reaches_the_page_as_a_close_code() -> Result<()> {
+    let setup = setup_e2e_webgpu("--solid-red").await?;
+    let mut last_text = String::new();
+    // About 10 reloads exhaust the burst plus what 1.1 s intervals refill;
+    // 24 is generous.
+    for attempt in 0..24 {
+        setup.page().reload().await?;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let text: String = setup
+            .page()
+            .evaluate("(document.body && document.body.innerText) || ''")
+            .await?
+            .into_value()
+            .unwrap_or_default();
+        if text.contains("Too many connections") {
+            eprintln!("attempt {attempt}: the 0x6705 overlay is on the page");
+            return Ok(());
+        }
+        last_text = text;
+    }
+    panic!(
+        "no reload was refused with a close code the page could read; last page text:\n{last_text}"
+    );
+}
