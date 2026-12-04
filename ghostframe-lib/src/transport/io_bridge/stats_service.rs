@@ -180,55 +180,9 @@ impl IoBridge {
             );
         }
     }
-
-    /// A `STATS_SUBSCRIBE` that did not decode: counted always, logged once
-    /// per session. The message is fixed-length, so the caller still skips it.
-    pub(super) fn note_malformed_stats_subscribe(&mut self, from: ConnectionHandle) {
-        self.stats.stats_counters.subscribes_malformed += 1;
-        let st = self.stats.stats_sessions.entry(from).or_default();
-        if !st.malformed_logged {
-            st.malformed_logged = true;
-            tracing::warn!(
-                target: LOG_TARGET,
-                ?from,
-                "malformed stats subscribe; ignored (logged once per session)"
-            );
-        }
-    }
 }
 
 impl IoBridge {
-    /// The next schema id: process-wide, monotonic, never 0.
-    fn next_stats_schema_id(&mut self) -> u16 {
-        self.stats.stats_schema_seq = self.stats.stats_schema_seq.wrapping_add(1);
-        if self.stats.stats_schema_seq == 0 {
-            self.stats.stats_schema_seq = 1;
-        }
-        self.stats.stats_schema_seq
-    }
-
-    /// Note that a frame could not be sent. The counters say how often; this
-    /// puts one INFO line in a stock journal the first time per subscription
-    /// (see `StatsSession::drop_logged`). `true` when it logged.
-    fn note_stats_drop(&mut self, handle: ConnectionHandle, why: &str) -> bool {
-        let c = self.stats.stats_counters;
-        let st = self.stats.stats_sessions.entry(handle).or_default();
-        if st.drop_logged {
-            return false;
-        }
-        st.drop_logged = true;
-        tracing::info!(
-            target: LOG_TARGET,
-            ?handle,
-            why,
-            frames_blocked = c.frames_blocked,
-            frames_no_stream = c.frames_no_stream,
-            encode_failures = c.encode_failures,
-            "stats frame dropped (logged once per subscription; the counters keep running)"
-        );
-        true
-    }
-
     /// Read the numbers one sample is built from. One place, so the table and
     /// the bridge cannot disagree about a source.
     pub(super) fn stats_inputs(&self, handle: ConnectionHandle) -> StatsInputs {
@@ -290,12 +244,12 @@ impl IoBridge {
             StatsWrite::Written => true,
             StatsWrite::Blocked => {
                 self.stats.stats_counters.frames_blocked += 1;
-                self.note_stats_drop(handle, "stream blocked");
+                self.stats.note_stats_drop(handle, "stream blocked");
                 false
             }
             StatsWrite::NoStream | StatsWrite::StreamGone => {
                 self.stats.stats_counters.frames_no_stream += 1;
-                self.note_stats_drop(handle, "no stats stream");
+                self.stats.note_stats_drop(handle, "no stats stream");
                 false
             }
         }
@@ -366,10 +320,10 @@ impl IoBridge {
             let mut schema_id = st.schema_id;
 
             if schema_pending {
-                let id = self.next_stats_schema_id();
+                let id = self.stats.next_stats_schema_id();
                 let Ok(frame) = stats_table::schema(id).try_encode_frame() else {
                     self.stats.stats_counters.encode_failures += 1;
-                    self.note_stats_drop(h, "schema does not encode");
+                    self.stats.note_stats_drop(h, "schema does not encode");
                     continue;
                 };
                 if !self.write_stats_counted(h, &frame) {
@@ -393,7 +347,7 @@ impl IoBridge {
             };
             let Ok(frame) = sample.try_encode_frame() else {
                 self.stats.stats_counters.encode_failures += 1;
-                self.note_stats_drop(h, "sample does not encode");
+                self.stats.note_stats_drop(h, "sample does not encode");
                 continue;
             };
             if self.write_stats_counted(h, &frame) {
@@ -401,11 +355,57 @@ impl IoBridge {
             }
         }
     }
+}
+impl StatsService {
+    /// A `STATS_SUBSCRIBE` that did not decode: counted always, logged once
+    /// per session. The message is fixed-length, so the caller still skips it.
+    pub(super) fn note_malformed_stats_subscribe(&mut self, from: ConnectionHandle) {
+        self.stats_counters.subscribes_malformed += 1;
+        let st = self.stats_sessions.entry(from).or_default();
+        if !st.malformed_logged {
+            st.malformed_logged = true;
+            tracing::warn!(
+                target: LOG_TARGET,
+                ?from,
+                "malformed stats subscribe; ignored (logged once per session)"
+            );
+        }
+    }
+
+    /// The next schema id: process-wide, monotonic, never 0.
+    fn next_stats_schema_id(&mut self) -> u16 {
+        self.stats_schema_seq = self.stats_schema_seq.wrapping_add(1);
+        if self.stats_schema_seq == 0 {
+            self.stats_schema_seq = 1;
+        }
+        self.stats_schema_seq
+    }
+
+    /// Note that a frame could not be sent. The counters say how often; this
+    /// puts one INFO line in a stock journal the first time per subscription
+    /// (see `StatsSession::drop_logged`). `true` when it logged.
+    fn note_stats_drop(&mut self, handle: ConnectionHandle, why: &str) -> bool {
+        let c = self.stats_counters;
+        let st = self.stats_sessions.entry(handle).or_default();
+        if st.drop_logged {
+            return false;
+        }
+        st.drop_logged = true;
+        tracing::info!(
+            target: LOG_TARGET,
+            ?handle,
+            why,
+            frames_blocked = c.frames_blocked,
+            frames_no_stream = c.frames_no_stream,
+            encode_failures = c.encode_failures,
+            "stats frame dropped (logged once per subscription; the counters keep running)"
+        );
+        true
+    }
 
     /// When the service next has something to do, for the event loop's timer.
     pub(super) fn stats_next_due(&self) -> Option<std::time::Instant> {
-        self.stats
-            .stats_sessions
+        self.stats_sessions
             .values()
             .filter(|s| s.subscribed)
             .map(|s| s.next_sample_at.unwrap_or_else(now_std))
@@ -755,17 +755,17 @@ mod tests {
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
         assert!(!b.stats.stats_sessions[&h].drop_logged);
         assert!(
-            b.note_stats_drop(h, "stream blocked"),
+            b.stats.note_stats_drop(h, "stream blocked"),
             "the first drop is the one that logs"
         );
         assert!(
-            !b.note_stats_drop(h, "stream blocked"),
+            !b.stats.note_stats_drop(h, "stream blocked"),
             "later drops stay quiet"
         );
         assert!(b.stats.stats_sessions[&h].drop_logged);
         // A reopened panel is a new subscription and may log again.
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
-        assert!(b.note_stats_drop(h, "stream blocked"));
+        assert!(b.stats.note_stats_drop(h, "stream blocked"));
     }
 
     #[tokio::test]

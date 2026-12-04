@@ -408,7 +408,7 @@ impl IoBridge {
             starved: false,
         });
         // The window must carry the probe, or quinn clips the cluster.
-        self.publish_model_window(false);
+        self.rate.publish_model_window(false);
     }
 
     /// Close the active probe window once its duration is up.
@@ -436,7 +436,7 @@ impl IoBridge {
     /// why under-filling is the expected outcome on an idle link, not a
     /// bug — no padding is ever sent to force completion.
     pub(super) fn close_probe_window(&mut self, probe: ActiveProbe) {
-        self.publish_model_window(false);
+        self.rate.publish_model_window(false);
         let n = self.telemetry.instr.probe_windows_closed as usize;
         if let Some(slot) = self.telemetry.instr.probe_windows.get_mut(n) {
             *slot = crate::transport::instruments::ProbeWindow {
@@ -763,7 +763,7 @@ impl IoBridge {
         if smoothed_rtt_us <= 0.0 {
             return;
         }
-        let bytes_per_us = (self.model_rate_bytes_per_s() / 1e6) as f32;
+        let bytes_per_us = (self.rate.model_rate_bytes_per_s() / 1e6) as f32;
         // The headroom guard reads the estimate itself, not the
         // probe-inclusive model rate.
         let snap = self.rate.bwe.snapshot();
@@ -816,7 +816,7 @@ impl IoBridge {
         if let Some(rtt_us) = rtt_us {
             self.apply_path_stats_snapshot(rtt_us);
         }
-        self.model_note_persistent_congestion();
+        self.rate.model_note_persistent_congestion();
         self.update_transport_probe();
     }
 }

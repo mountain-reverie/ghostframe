@@ -498,16 +498,19 @@ impl IoBridge {
         // ceiling: it applies only to a sender that used its grant. A pass the
         // window stopped forfeits its bank; it counts as spent only with a
         // queue on the path.
-        if stop == Stop::Depth && self.admission_backlog(now) && self.model_window_limit_is_load() {
+        if stop == Stop::Depth
+            && self.admission_backlog(now)
+            && self.rate.model_window_limit_is_load()
+        {
             let dropped = self.rate.admission.forfeit_bank();
             if self.rate.bwe.standing_queue() {
-                self.model_note_gated_pass(dropped);
+                self.rate.model_note_gated_pass(dropped);
             }
         }
         self.rate.bwe.note_admission(
             now,
             self.rate.admission.granted_total(),
-            self.rate.admission.spent_total() + self.model_forfeited(),
+            self.rate.admission.spent_total() + self.rate.model_forfeited(),
         );
 
         // What held the rest back, and when to look again.

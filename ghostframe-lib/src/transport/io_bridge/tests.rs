@@ -3185,7 +3185,7 @@ async fn sample_quic_path_stats_updates_bytes_per_us_and_rtt() {
     assert!(bridge.mode.adaptation_context.bytes_per_us > 0.0);
     assert!((bridge.mode.adaptation_context.smoothed_rtt_us - 12_000.0).abs() < 1e-6);
     // The classifier reads the estimate, in bytes per microsecond.
-    let expect = (bridge.model_rate_bytes_per_s() / 1e6) as f32;
+    let expect = (bridge.rate.model_rate_bytes_per_s() / 1e6) as f32;
     assert!((bridge.mode.adaptation_context.bytes_per_us - expect).abs() < 1e-6);
 }
 
@@ -4728,7 +4728,7 @@ async fn a_display_mode_request_reaches_the_controller() {
     }
     .encode(&mut buf);
     bridge.dispatch_feedback_bytes(handle, &buf);
-    bridge.on_timeout(debounce_elapsed_us());
+    bridge.host.on_timeout(debounce_elapsed_us());
 
     assert_eq!(ctl.outputs(), vec![(1280, 800, 1000)]);
 }
@@ -4752,7 +4752,7 @@ async fn rapid_resizes_collapse_to_one_change() {
         .encode(&mut buf);
         bridge.dispatch_feedback_bytes(handle, &buf);
     }
-    bridge.on_timeout(debounce_elapsed_us());
+    bridge.host.on_timeout(debounce_elapsed_us());
 
     assert_eq!(
         ctl.outputs().len(),
@@ -4782,7 +4782,7 @@ async fn a_width_is_aligned_down_to_the_cvt_granularity() {
     }
     .encode(&mut buf);
     bridge.dispatch_feedback_bytes(handle, &buf);
-    bridge.on_timeout(debounce_elapsed_us());
+    bridge.host.on_timeout(debounce_elapsed_us());
 
     assert_eq!(
         ctl.outputs(),
@@ -4806,7 +4806,7 @@ async fn a_tiny_window_does_not_collapse_to_nothing() {
     }
     .encode(&mut buf);
     bridge.dispatch_feedback_bytes(handle, &buf);
-    bridge.on_timeout(debounce_elapsed_us());
+    bridge.host.on_timeout(debounce_elapsed_us());
 
     let (w, h, _) = ctl.outputs()[0];
     assert!(
@@ -4830,7 +4830,7 @@ async fn a_mode_above_the_ceiling_is_clamped_not_rejected() {
     }
     .encode(&mut buf);
     bridge.dispatch_feedback_bytes(handle, &buf);
-    bridge.on_timeout(debounce_elapsed_us());
+    bridge.host.on_timeout(debounce_elapsed_us());
 
     assert_eq!(
         ctl.outputs(),
@@ -4868,7 +4868,7 @@ async fn the_scale_from_display_info_is_applied_to_later_modes() {
     }
     .encode(&mut mode);
     bridge.dispatch_feedback_bytes(handle, &mode);
-    bridge.on_timeout(debounce_elapsed_us());
+    bridge.host.on_timeout(debounce_elapsed_us());
 
     assert_eq!(ctl.outputs(), vec![(1280, 800, 1500)]);
 }
