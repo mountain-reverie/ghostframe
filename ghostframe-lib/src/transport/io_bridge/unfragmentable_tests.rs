@@ -73,7 +73,7 @@ async fn an_ordinary_frame_is_sent_and_queued() {
     assert_eq!(b.h264.stats.frames_sent, 1);
     assert_eq!(b.h264.stats.frames_unfragmentable, 0);
     assert!(
-        !b.reliable_emitter.h264.is_empty(),
+        !b.wire.reliable_emitter.h264.is_empty(),
         "its fragments were cached for the loss path"
     );
 }
@@ -93,11 +93,11 @@ async fn a_frame_that_cannot_be_fragmented_is_counted_unsent_and_the_idr_replann
     assert_eq!(b.h264.stats.frames_unfragmentable, 1);
     assert_eq!(b.h264.stats.frames_sent, 0, "no frame was recorded as sent");
     assert!(
-        b.reliable_emitter.h264.is_empty(),
+        b.wire.reliable_emitter.h264.is_empty(),
         "nothing of it was cached"
     );
     assert_eq!(
-        b.reliable_emitter.queued_h264_bytes(),
+        b.wire.reliable_emitter.queued_h264_bytes(),
         0,
         "nothing of it was queued"
     );

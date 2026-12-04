@@ -308,7 +308,7 @@ impl IoBridge {
         self.fec_live = mode.initial_live();
         self.fec_adapt = matches!(mode, crate::config::FecMode::Adaptive)
             .then(crate::transport::fec_tx::adapt::FecAdapt::new);
-        self.packer.set_blocks(self.fec_live);
+        self.wire.packer.set_blocks(self.fec_live);
     }
 
     /// Allow (`true`, the default) or forbid the adaptive controller's frame

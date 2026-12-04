@@ -70,7 +70,8 @@ async fn h264_blocks_bridge(srtt_ms: u64) -> IoBridge {
     b.sessions.client_caps.supports_h264 = true;
     b.sessions.client_caps.h264_acked_ref = true;
     for _ in 0..40 {
-        b.reliable_emitter
+        b.wire
+            .reliable_emitter
             .rtt
             .on_sample(Duration::from_millis(srtt_ms));
     }
@@ -141,7 +142,7 @@ async fn p_frame_with_one_lost_source(srtt_ms: u64) -> (IoBridge, u16, u32, (u32
     let all = sources(&b);
     let p: Vec<_> = all[mark..].to_vec();
     assert_eq!(
-        b.reliable_emitter.h264.is_idr(f2),
+        b.wire.reliable_emitter.h264.is_idr(f2),
         Some(false),
         "premise: a P frame"
     );
@@ -200,7 +201,7 @@ async fn a_declined_fragment_reaches_the_manager_exactly_once_and_a_parked_verdi
     assert_eq!(b.h264.stats.frames_suspect, 0);
     // A parked verdict has not purged or dropped the frame's fragments.
     assert!(
-        b.reliable_emitter.h264.get(frame, frag).is_some(),
+        b.wire.reliable_emitter.h264.get(frame, frag).is_some(),
         "the cache still holds the fragment"
     );
     b.handle_status_record(StatusRecord::Declined {
@@ -211,7 +212,7 @@ async fn a_declined_fragment_reaches_the_manager_exactly_once_and_a_parked_verdi
     });
     assert_eq!(b.h264.stats.content_lost_decline, 1);
     assert_eq!(b.h264.stats.frames_suspect, 1, "its frame is suspect, once");
-    assert!(b.reliable_emitter.h264.get(frame, frag).is_none());
+    assert!(b.wire.reliable_emitter.h264.get(frame, frag).is_none());
     // A second DECLINED, the deadline and a late verdict add nothing.
     b.handle_status_record(StatusRecord::Declined {
         block_id: blk,
@@ -281,19 +282,24 @@ async fn an_idr_fragment_a_block_gave_up_on_is_handed_off_not_reported_to_the_ma
     let mut b = h264_blocks_bridge(20).await;
     let idr = send(&mut b, 0, 3000);
     stamp_all(&mut b);
-    assert_eq!(b.reliable_emitter.h264.is_idr(idr), Some(true), "premise");
+    assert_eq!(
+        b.wire.reliable_emitter.h264.is_idr(idr),
+        Some(true),
+        "premise"
+    );
     let frags = sources(&b).iter().map(|s| s.2.len()).sum::<usize>();
     assert!(frags >= 3, "premise: several fragments, got {frags}");
-    assert_eq!(b.reliable_emitter.stats.handoff_retransmits, 0);
+    assert_eq!(b.wire.reliable_emitter.stats.handoff_retransmits, 0);
     // Nothing is acknowledged: the block's deadline releases every fragment.
     b.service_blocks(now_std() + Duration::from_secs(60));
     assert_eq!(b.h264.stats.content_lost_deadline as usize, frags);
     assert_eq!(b.h264.stats.frames_suspect, 0, "the manager heard nothing");
     let mut n = 0;
-    b.reliable_emitter
+    b.wire
+        .reliable_emitter
         .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
     assert_eq!(
-        b.reliable_emitter.stats.handoff_retransmits as usize, frags,
+        b.wire.reliable_emitter.stats.handoff_retransmits as usize, frags,
         "every IDR fragment was sent again as a hand-off"
     );
 }

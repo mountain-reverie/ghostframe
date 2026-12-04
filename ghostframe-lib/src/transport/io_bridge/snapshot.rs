@@ -76,8 +76,8 @@ impl IoBridge {
     /// Publish this turn's snapshot. `send_replace` stores the value whether or
     /// not a receiver is alive, so the last one survives the sender's drop.
     pub(super) fn publish_snapshot(&mut self) {
-        let mut emitter = self.reliable_emitter.stats;
-        emitter.cache_entries = self.reliable_emitter.pending_cache_entries();
+        let mut emitter = self.wire.reliable_emitter.stats;
+        emitter.cache_entries = self.wire.reliable_emitter.pending_cache_entries();
         let snapshot = BridgeSnapshot {
             bwe: self.bwe.snapshot(),
             emitter,
@@ -91,7 +91,7 @@ impl IoBridge {
                         crate::transport::reliable_emitter::Content::H264Frag { .. }
                     )
                 }),
-                probe_cache_fragments: self.reliable_emitter.h264.len(),
+                probe_cache_fragments: self.wire.reliable_emitter.h264.len(),
                 stalled: self.h264.stalled,
                 refs: self.h264_refs_report(),
                 frame_acks_received: self.frame_acks_received,
@@ -110,7 +110,7 @@ impl IoBridge {
                 adapt: self.adapt_probe().unwrap_or_default(),
                 ..self.transport_probe
             },
-            send_errs: self.datagram_send_errs,
+            send_errs: self.wire.datagram_send_errs,
             latency: (self.critical_latency_stats, self.refinement_latency_stats),
             queued_latency: (
                 self.queued_critical_latency_stats,
@@ -140,9 +140,9 @@ mod tests {
         let mut b = bridge();
         let rx = b.snapshot_rx();
         assert_eq!(rx.borrow().send_errs, 0, "the initial snapshot");
-        b.datagram_send_errs = 3;
+        b.wire.datagram_send_errs = 3;
         b.publish_snapshot();
-        b.datagram_send_errs = 7;
+        b.wire.datagram_send_errs = 7;
         b.probes_completed = 2;
         b.publish_snapshot();
         drop(b);
@@ -157,10 +157,10 @@ mod tests {
     async fn each_field_is_published_from_its_own_source() {
         let mut b = bridge();
         let rx = b.snapshot_rx();
-        b.datagram_send_errs = 11;
+        b.wire.datagram_send_errs = 11;
         b.probes_completed = 5;
         b.probes_abandoned = 6;
-        b.reliable_emitter.stats.nack_hit = 13;
+        b.wire.reliable_emitter.stats.nack_hit = 13;
         b.frame_acks_received = 17;
         b.frame_acks_malformed = 23;
         b.hooks.loss.frame_acks_dropped = 29;
@@ -211,10 +211,10 @@ mod tests {
         let mut b = bridge();
         let rx = b.snapshot_rx();
         assert!(b.bwe_samples_buffer.is_empty(), "premise: nothing to drain");
-        b.datagram_send_errs = 41;
+        b.wire.datagram_send_errs = 41;
         b.post_turn().await.expect("post_turn");
         assert_eq!(rx.borrow().send_errs, 41);
-        b.datagram_send_errs = 43;
+        b.wire.datagram_send_errs = 43;
         b.post_turn().await.expect("post_turn");
         assert_eq!(rx.borrow().send_errs, 43, "the second turn replaced it");
     }

@@ -659,7 +659,7 @@ impl IoBridge {
         // Drop emitter retransmit state in lock-step (see
         // dispatch_dirty_tiles_via_scheduler for the
         // dangling-pointer rationale).
-        self.reliable_emitter.cancel_for_tile(tile_x, tile_y);
+        self.wire.reliable_emitter.cancel_for_tile(tile_x, tile_y);
         // Collect what the bump supersedes so a PalRle emission still in
         // flight gives back its palette reference and carry count: with no
         // ACK coming they would otherwise stay held until session reset.
@@ -873,6 +873,7 @@ impl IoBridge {
             // RTO still has cached entries → it's pumping retransmits, not
             // stranded.
             if self
+                .wire
                 .reliable_emitter
                 .has_cache_entries_for_tile(tile_x, tile_y)
             {
@@ -2001,7 +2002,7 @@ impl IoBridge {
                     p.packets_sent = p.packets_sent.saturating_add(1);
                     tag
                 });
-            self.reliable_emitter.submit_h264_fragment(
+            self.wire.reliable_emitter.submit_h264_fragment(
                 crate::transport::reliable_emitter::h264::H264Submit {
                     frame_seq: seq,
                     frag_idx: crate::narrow::u16_sat(i),
@@ -2024,8 +2025,8 @@ impl IoBridge {
         // A probe window an IDR claimed, or one a P frame may claim, is
         // filled up to the cluster with padding (see `h264_probe_pad`).
         self.h264_probe_pad(now, is_idr, h264_wire_bytes as usize);
-        self.reliable_emitter.expire_h264_pad(now);
-        self.reliable_emitter.trim_h264_cache();
+        self.wire.reliable_emitter.expire_h264_pad(now);
+        self.wire.reliable_emitter.trim_h264_cache();
         // Through the admission gate: what the bucket and quinn's FIFO depth
         // allow goes now, the rest waits in the queue for a later pass.
         self.pump_admission();
@@ -2424,7 +2425,7 @@ impl IoBridge {
             codec_cdf53 = stats.codec_histogram.cdf53,
             codec_h264 = stats.codec_histogram.h264,
             refinement_deficit_after = self.tile.scheduler.refinement_deficit_tiles(),
-            send_datagram_errs_total = self.datagram_send_errs,
+            send_datagram_errs_total = self.wire.datagram_send_errs,
             "process_frame_gpu: dispatch returned"
         );
 
@@ -2565,7 +2566,7 @@ impl IoBridge {
         {
             self.last_cumulative_emit_log_frame = seq;
             let c = self.cumulative_datagrams_emitted;
-            let es = self.reliable_emitter.stats;
+            let es = self.wire.reliable_emitter.stats;
             let tp = self.transport_probe;
             let ins = self.instrument_summary();
             CumulativeEmitLine::new(self, seq, c, es, tp, &ins).log();
@@ -2584,7 +2585,7 @@ impl IoBridge {
             }
             {
                 let h = &self.h264.stats;
-                let em = &self.reliable_emitter.stats;
+                let em = &self.wire.reliable_emitter.stats;
                 let refs = self.h264_refs_report();
                 H264StatsLine::new(self, seq, h, em, &refs).log();
             }

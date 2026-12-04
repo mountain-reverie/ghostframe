@@ -212,7 +212,8 @@ impl IoBridge {
     /// One datagram on the wire, framing included: the floor of `D_target`
     /// and the size the bucket is sized for.
     fn wire_mtu(&self) -> usize {
-        self.last_max_datagram_size
+        self.wire
+            .last_max_datagram_size
             .unwrap_or(SCHEDULER_TICK_BUDGET_FLOOR_FALLBACK_BYTES)
             + Self::WT_VARINT_OVERHEAD
     }
@@ -263,10 +264,10 @@ impl IoBridge {
     /// in the scheduler. A scheduler with no frame identity to tag its work
     /// with has nothing it can send.
     pub(super) fn admission_backlog(&self, now: std::time::Instant) -> bool {
-        self.reliable_emitter.emission_queue_len() > 0
-            || self.reliable_emitter.pending_nack_count() > 0
-            || self.reliable_emitter.pending_loss_count() > 0
-            || self.reliable_emitter.pto_due(now)
+        self.wire.reliable_emitter.emission_queue_len() > 0
+            || self.wire.reliable_emitter.pending_nack_count() > 0
+            || self.wire.reliable_emitter.pending_loss_count() > 0
+            || self.wire.reliable_emitter.pto_due(now)
             || !self.pending_repairs.is_empty()
             || (self.tile.last_drain_frame_context.is_some()
                 && self.tile.scheduler.has_pending_work())
@@ -306,7 +307,7 @@ impl IoBridge {
         self.tile
             .scheduler
             .set_item_overhead(TILE_DATAGRAM_HEADERS + framing);
-        self.reliable_emitter.set_wire_overhead(framing);
+        self.wire.reliable_emitter.set_wire_overhead(framing);
 
         let admitted_before = self.instr.admission.datagrams_admitted;
         // What an earlier pass built and could not send goes first.
@@ -338,7 +339,7 @@ impl IoBridge {
                     |class, remaining| match class {
                         AdmitClass::NackRepair => {
                             let mut n = 0;
-                            self.reliable_emitter.tick_nacks_budgeted(
+                            self.wire.reliable_emitter.tick_nacks_budgeted(
                                 now,
                                 usize::MAX,
                                 remaining,
@@ -347,7 +348,7 @@ impl IoBridge {
                         }
                         AdmitClass::Retransmit => {
                             let mut n = 0;
-                            self.reliable_emitter.tick_loss_budgeted(
+                            self.wire.reliable_emitter.tick_loss_budgeted(
                                 now,
                                 usize::MAX,
                                 remaining,
@@ -390,7 +391,7 @@ impl IoBridge {
         if self.fec_live.is_some() {
             let dry = stop == Stop::Empty
                 && !self.admission_backlog(now)
-                && self.pending_bundles.is_empty();
+                && self.wire.pending_bundles.is_empty();
             if dry {
                 self.close_block_on_empty();
             } else {
@@ -452,7 +453,7 @@ impl IoBridge {
                     // wake the loop for it.
                     let need = if let Some(j) = self.pending_repairs.front() {
                         j.len() + framing
-                    } else if self.reliable_emitter.emission_queue_len() > 0 {
+                    } else if self.wire.reliable_emitter.emission_queue_len() > 0 {
                         mtu
                     } else {
                         MIN_PULL_BYTES
@@ -522,6 +523,7 @@ impl IoBridge {
             return;
         }
         let retired = self
+            .wire
             .reliable_emitter
             .retire_stuck(tick_now, STUCK_ENTRY_AGE);
         if !retired.is_empty() {
@@ -537,7 +539,7 @@ impl IoBridge {
             tracing::warn!(
                 target: LOG_TARGET,
                 retired = retired.len(),
-                pending_after = self.reliable_emitter.pending_cache_entries(),
+                pending_after = self.wire.reliable_emitter.pending_cache_entries(),
                 age_s = STUCK_ENTRY_AGE.as_secs(),
                 "retired stuck retransmit entries and forced a re-dirty; \
                  each was costing a retransmit every RTO_BACKOFF_MAX forever. \
@@ -560,7 +562,8 @@ impl IoBridge {
         if let Some(explicit) = self.tick_budget_floor_bytes {
             return explicit;
         }
-        self.last_max_datagram_size
+        self.wire
+            .last_max_datagram_size
             .unwrap_or(SCHEDULER_TICK_BUDGET_FLOOR_FALLBACK_BYTES)
             .saturating_mul(SCHEDULER_TICK_BUDGET_FLOOR_DATAGRAMS)
     }
@@ -574,7 +577,7 @@ impl IoBridge {
     /// acknowledgements and is not seeded from the transport. See
     /// `Scheduler::set_retry_after`.
     pub(super) fn priority_retry_after(&self) -> std::time::Duration {
-        self.reliable_emitter.pto()
+        self.wire.reliable_emitter.pto()
     }
 
     /// The frame-time entry into the admission pass: tell it which frame the

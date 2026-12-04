@@ -181,7 +181,7 @@ impl IoBridge {
         // latency, measured on the same clock the probe timeout uses.
         self.log_ack_probes(entries, &resolved, now_for_samples);
         self.record_ack_bwe_samples(&ids, &resolved, now_for_samples);
-        self.reliable_emitter.on_ack(&emit_keys);
+        self.wire.reliable_emitter.on_ack(&emit_keys);
         self.apply_h264_acks(&resolved, now_for_samples);
         self.apply_ack_coverage(&resolved);
     }
@@ -212,6 +212,7 @@ impl IoBridge {
         now_for_samples: std::time::Instant,
     ) -> (Vec<u32>, Vec<ResolvedAck>) {
         let min_rtt = self
+            .wire
             .reliable_emitter
             .rtt
             .min_rtt()
@@ -230,7 +231,7 @@ impl IoBridge {
                         // At dispatch, not when the samples are drained later
                         // in the turn: the probe timeout runs before the
                         // drain and must see this acknowledgement.
-                        self.reliable_emitter.note_ack(now_for_samples);
+                        self.wire.reliable_emitter.note_ack(now_for_samples);
                         if let Some((mark, departed)) = rate {
                             self.delivery_sampler.on_acked(
                                 &mark,
@@ -242,13 +243,13 @@ impl IoBridge {
                         // Per record, under the record's own wire_seq.
                         for (record_ws, content) in tx.records() {
                             if let Some(k) = content.tile() {
-                                self.reliable_emitter.note_ack_origin(k, record_ws);
+                                self.wire.reliable_emitter.note_ack_origin(k, record_ws);
                             }
                         }
                         // One loss-window sample per record the transmission carried.
                         self.loss_window
                             .record(tx.emit_us as u32, false, tx.records.len() as u32);
-                        self.recent_bundles.remember(id, &tx);
+                        self.wire.recent_bundles.remember(id, &tx);
                         // Whatever the FEC mode: the estimator's loss filter reads it too.
                         if let Some(dep_us) = tx.depart_us {
                             let now_ms = self.bwe_ms(now_for_samples);
@@ -258,10 +259,10 @@ impl IoBridge {
                         Some((id, (tx, arrival_lo16, false)))
                     }
                     Some(Resolution::Late { tx }) => {
-                        self.reliable_emitter.note_ack(now_for_samples);
+                        self.wire.reliable_emitter.note_ack(now_for_samples);
                         for (record_ws, content) in tx.records() {
                             if let Some(k) = content.tile() {
-                                self.reliable_emitter.note_ack_origin(k, record_ws);
+                                self.wire.reliable_emitter.note_ack_origin(k, record_ws);
                             }
                         }
                         let was_flushed = self.instr.flushed.take(id);
@@ -281,7 +282,7 @@ impl IoBridge {
                             let now_ms = self.bwe_ms(now_for_samples);
                             self.queue_loss.on_late_ack(id, now_ms);
                         }
-                        self.recent_bundles.remember(id, &tx);
+                        self.wire.recent_bundles.remember(id, &tx);
                         // Observability: was goog_cc already told this was
                         // lost?
                         if was_flushed {
@@ -299,7 +300,8 @@ impl IoBridge {
                             eprintln!(
                                 "RTOPROBE late_ack ws={} age_us={}",
                                 id,
-                                self.reliable_emitter
+                                self.wire
+                                    .reliable_emitter
                                     .emit_us(now_for_samples)
                                     .wrapping_sub(tx.emit_us as u32)
                             );
@@ -341,11 +343,12 @@ impl IoBridge {
             );
         }
         if self.diagnostics.rto_probe {
-            let ack_us = self.reliable_emitter.emit_us(now_for_samples) as i64;
+            let ack_us = self.wire.reliable_emitter.emit_us(now_for_samples) as i64;
             for (tx, _, _) in resolved.iter() {
                 for (_, c) in tx.records() {
                     let Some(k) = c.tile() else { continue };
                     let codec = self
+                        .wire
                         .reliable_emitter
                         .cache
                         .get(&k)
@@ -375,6 +378,7 @@ impl IoBridge {
         use crate::transport::reliable_emitter::Content;
         match content {
             Content::Tile(k) => self
+                .wire
                 .reliable_emitter
                 .cache
                 .get(k)
@@ -383,11 +387,13 @@ impl IoBridge {
                 frame_seq,
                 frag_idx,
             } => self
+                .wire
                 .reliable_emitter
                 .h264
                 .get(*frame_seq, *frag_idx)
                 .map(|e| (e.queued_at, e.probe)),
             Content::Pad(ws) => self
+                .wire
                 .reliable_emitter
                 .pads
                 .get(*ws)
@@ -670,6 +676,7 @@ impl IoBridge {
                 self.block_tx.nack_on_protected += 1;
             }
             if !self
+                .wire
                 .reliable_emitter
                 .holds_pass(k.tile_x, k.tile_y, k.pass_idx)
             {
@@ -684,7 +691,7 @@ impl IoBridge {
                 }
             }
         }
-        self.reliable_emitter.on_nack(&entries, now_std());
+        self.wire.reliable_emitter.on_nack(&entries, now_std());
     }
 
     #[cfg(test)]

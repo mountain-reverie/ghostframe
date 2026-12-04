@@ -513,8 +513,8 @@ impl IoBridge {
         let two_depths = self.gate.map_or(0, |g| 2 * g.d_target);
         let limit = per_frame
             .max(two_depths)
-            .max(self.last_max_datagram_size.unwrap_or(1200));
-        self.reliable_emitter.queued_h264_bytes() > limit
+            .max(self.wire.last_max_datagram_size.unwrap_or(1200));
+        self.wire.reliable_emitter.queued_h264_bytes() > limit
     }
 
     /// An H.264 frame is out of the encoder: count it. The plan names the
@@ -536,9 +536,9 @@ impl IoBridge {
         // The ledger must hold what the emitter has reported before it can
         // forget any of it.
         self.record_emitted_transmissions(now);
-        let before = self.reliable_emitter.stats.h264_queue_purged;
-        let wire_seqs = self.reliable_emitter.supersede_h264_before(frame_seq);
-        self.h264.stats.queue_purged += self.reliable_emitter.stats.h264_queue_purged - before;
+        let before = self.wire.reliable_emitter.stats.h264_queue_purged;
+        let wire_seqs = self.wire.reliable_emitter.supersede_h264_before(frame_seq);
+        self.h264.stats.queue_purged += self.wire.reliable_emitter.stats.h264_queue_purged - before;
         self.forget_purged(&wire_seqs);
     }
 
@@ -555,7 +555,7 @@ impl IoBridge {
             }
             // A purged pad never left: its ring entry has no acknowledgement
             // to wait for.
-            self.reliable_emitter.pads.remove(*ws);
+            self.wire.reliable_emitter.pads.remove(*ws);
         }
     }
 
@@ -597,7 +597,7 @@ impl IoBridge {
             if let Content::Pad(ws) = content {
                 // Padding: its probe tag has been read (before this); the
                 // entry has nothing more to do.
-                self.reliable_emitter.pads.remove(ws);
+                self.wire.reliable_emitter.pads.remove(ws);
                 continue;
             }
             let Content::H264Frag {
@@ -615,20 +615,20 @@ impl IoBridge {
             self.h264.last_ack_progress = Some(now);
             // Keep a small P-frame fragment's bytes for probe padding before
             // the acknowledgement releases it.
-            if self.reliable_emitter.h264.is_idr(frame_seq) == Some(false) {
-                if let Some(e) = self.reliable_emitter.h264.get(frame_seq, frag_idx) {
+            if self.wire.reliable_emitter.h264.is_idr(frame_seq) == Some(false) {
+                if let Some(e) = self.wire.reliable_emitter.h264.get(frame_seq, frag_idx) {
                     if e.datagram.len() >= h264_rate::PAD_MIN_TEMPLATE_BYTES {
                         self.h264.pad_template = Some(e.datagram.clone());
                     }
                 }
             }
-            self.reliable_emitter.on_h264_ack(frame_seq, frag_idx);
+            self.wire.reliable_emitter.on_h264_ack(frame_seq, frag_idx);
             // An IDR draining on a slow link is progress.
             // A P frame's fragment acknowledged is progress too, until the client
             // has refused something since it last decoded: a 0x0A blackout with
             // the transport acks flowing is not a stall.
             if self.h264_refs_live()
-                && (self.reliable_emitter.h264.is_idr(frame_seq) == Some(true)
+                && (self.wire.reliable_emitter.h264.is_idr(frame_seq) == Some(true)
                     || !self.h264.refused_since_decode)
             {
                 self.h264.decode_clock = Some(now);
@@ -742,7 +742,7 @@ impl IoBridge {
             LostCause::Deadline => self.h264.stats.content_lost_deadline += 1,
         }
         if is_idr {
-            let _ = self.reliable_emitter.request_retransmit(
+            let _ = self.wire.reliable_emitter.request_retransmit(
                 Content::H264Frag {
                     frame_seq,
                     frag_idx,
@@ -890,7 +890,7 @@ impl IoBridge {
                     // A pad judged lost: its tag will not be read. The burst it was
                     // part of overran the path: a raise in its place would have
                     // lost real frames.
-                    self.reliable_emitter.pads.remove(pad_ws);
+                    self.wire.reliable_emitter.pads.remove(pad_ws);
                     self.h264.raise_paused_until = Some(now + h264_refs::RAISE_LOSS_PAUSE);
                     self.h264.stats.pads_lost += 1;
                     continue;
@@ -1119,8 +1119,8 @@ impl IoBridge {
     pub(super) fn reset_h264_session(&mut self) {
         self.h264.reset_session();
         self.h264_reset_probing();
-        self.reliable_emitter.h264.clear();
-        let wire_seqs = self.reliable_emitter.purge_queued_h264(|_| true);
+        self.wire.reliable_emitter.h264.clear();
+        let wire_seqs = self.wire.reliable_emitter.purge_queued_h264(|_| true);
         // The ledger is reset with the session by its callers; there is
         // nothing to take back from it.
         let _ = wire_seqs;
@@ -1302,7 +1302,7 @@ mod tests {
         send(&mut b, 4, false);
         assert_eq!(tracked_sent(&b, mark).len(), 0, "premise: all held back");
         b.record_emitted_transmissions(now_std());
-        let queued = b.reliable_emitter.queued_h264_bytes();
+        let queued = b.wire.reliable_emitter.queued_h264_bytes();
         assert!(queued > 0, "premise: fragments are queued");
         // An IDR at 5 supersedes 3 and 4 (and the cached 1 and 2).
         send(&mut b, 5, true);
@@ -1401,7 +1401,7 @@ mod tests {
         b.forced_fifo_depth_for_test = None;
         b.pump_admission();
         assert_eq!(
-            b.reliable_emitter.queued_h264_bytes(),
+            b.wire.reliable_emitter.queued_h264_bytes(),
             0,
             "premise: drained"
         );
@@ -1417,14 +1417,15 @@ mod tests {
         for seq in 1..=(H264_CACHE_FRAMES as u32 + 40) {
             send(&mut b, seq, seq == 1);
         }
-        assert_eq!(b.reliable_emitter.h264.frames(), H264_CACHE_FRAMES);
-        assert!(b.reliable_emitter.h264.get(1, 0).is_none());
+        assert_eq!(b.wire.reliable_emitter.h264.frames(), H264_CACHE_FRAMES);
+        assert!(b.wire.reliable_emitter.h264.get(1, 0).is_none());
         assert!(b
+            .wire
             .reliable_emitter
             .h264
             .get(H264_CACHE_FRAMES as u32 + 40, 0)
             .is_some());
-        assert!(b.reliable_emitter.stats.h264_cache_dropped > 0);
+        assert!(b.wire.reliable_emitter.stats.h264_cache_dropped > 0);
     }
 
     /// The path MTU falls below the size queued fragments were cut for. They
@@ -1440,8 +1441,9 @@ mod tests {
         send(&mut b, 1, true);
         send(&mut b, 2, false);
         b.record_emitted_transmissions(now_std());
-        let queued = b.reliable_emitter.queued_h264_bytes();
+        let queued = b.wire.reliable_emitter.queued_h264_bytes();
         let biggest = b
+            .wire
             .reliable_emitter
             .h264
             .get(1, 0)
@@ -1450,7 +1452,7 @@ mod tests {
         // Premises: there is something to retire, and the records' bookkeeping
         // waits for the packer (the ledger is keyed by bundle).
         assert!(queued > 0 && biggest > 100);
-        assert!(!b.emitted_meta.is_empty());
+        assert!(!b.wire.emitted_meta.is_empty());
         let offered = b.sent_log_for_test.len();
 
         b.forced_datagram_limit_for_test = Some(1);
@@ -1461,19 +1463,19 @@ mod tests {
             "an unsendable datagram must not stop the drain"
         );
         assert_eq!(b.sent_log_for_test.len(), offered, "nothing is offered");
-        assert_eq!(b.reliable_emitter.queued_h264_bytes(), 0);
+        assert_eq!(b.wire.reliable_emitter.queued_h264_bytes(), 0);
         assert!(b.h264.stats.oversize_h264 > 0);
         assert_eq!(b.h264.stats.send_too_large, 0);
         assert!(
-            b.emitted_meta.is_empty() && b.transmission_ledger.is_empty(),
+            b.wire.emitted_meta.is_empty() && b.transmission_ledger.is_empty(),
             "forgotten, not left to be judged lost"
         );
         assert_eq!(b.h264.stats.tx_judged_lost, 0);
-        assert!(b.reliable_emitter.h264.get(1, 0).is_none());
+        assert!(b.wire.reliable_emitter.h264.get(1, 0).is_none());
 
         // The IDR for the new size supersedes what is left.
         send(&mut b, 3, true);
-        assert!(b.reliable_emitter.h264.get(2, 0).is_none());
+        assert!(b.wire.reliable_emitter.h264.get(2, 0).is_none());
     }
 
     /// The limit is derived from quinn's size as the drain really does it:
@@ -1487,10 +1489,16 @@ mod tests {
         send(&mut b, 1, true);
         b.record_emitted_transmissions(now_std());
         let biggest = (0u16..)
-            .map_while(|i| b.reliable_emitter.h264.get(1, i).map(|e| e.datagram.len()))
+            .map_while(|i| {
+                b.wire
+                    .reliable_emitter
+                    .h264
+                    .get(1, i)
+                    .map(|e| e.datagram.len())
+            })
             .max()
             .expect("the IDR is cached");
-        assert!(biggest > 100 && b.reliable_emitter.queued_h264_bytes() > 0);
+        assert!(biggest > 100 && b.wire.reliable_emitter.queued_h264_bytes() > 0);
         let framing = b.live_framing_len();
         assert!(framing >= 1);
 
@@ -1519,13 +1527,13 @@ mod tests {
         send(&mut b, 1, true);
         b.record_emitted_transmissions(now_std());
         let wss: Vec<u32> = (0u16..)
-            .map_while(|i| b.reliable_emitter.h264.get(1, i).map(|e| e.latest_ws))
+            .map_while(|i| b.wire.reliable_emitter.h264.get(1, i).map(|e| e.latest_ws))
             .collect();
         assert!(!wss.is_empty());
         for ws in &wss {
-            assert!(b.emitted_meta.remove(ws).is_some());
+            assert!(b.wire.emitted_meta.remove(ws).is_some());
         }
-        assert!(b.emitted_meta.is_empty());
+        assert!(b.wire.emitted_meta.is_empty());
 
         b.forced_datagram_limit_for_test = Some(1);
         b.drain_reliable_emitter(now_std());
@@ -1533,7 +1541,7 @@ mod tests {
         // Every fragment is recognised by its header, not counted as untracked.
         assert_eq!(b.h264.stats.oversize_h264, wss.len() as u64);
         assert_eq!(b.h264.stats.tx_forgotten, 0);
-        assert!(b.reliable_emitter.h264.get(1, 0).is_none());
+        assert!(b.wire.reliable_emitter.h264.get(1, 0).is_none());
     }
 
     /// A retired probe pad is not an H.264 fragment: it must not enter the
@@ -1544,6 +1552,7 @@ mod tests {
         b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         let template = b
+            .wire
             .reliable_emitter
             .h264
             .get(1, 0)
@@ -1555,9 +1564,10 @@ mod tests {
             min_bytes: 1,
             bytes_sent_before: 0,
         };
-        b.reliable_emitter
+        b.wire
+            .reliable_emitter
             .submit_h264_pad(&template, tag, now_std());
-        assert!(!b.reliable_emitter.pads.is_empty(), "the pad is held");
+        assert!(!b.wire.reliable_emitter.pads.is_empty(), "the pad is held");
         // Purge the fragments the usual way so only the pad remains queued
         // beyond them, then retire everything.
         b.forced_datagram_limit_for_test = Some(1);
@@ -1569,7 +1579,10 @@ mod tests {
             b.h264.stats.tx_forgotten, frags,
             "only fragments are counted"
         );
-        assert!(b.reliable_emitter.pads.is_empty(), "the pad is released");
+        assert!(
+            b.wire.reliable_emitter.pads.is_empty(),
+            "the pad is released"
+        );
     }
 
     /// Datagrams that still fit are sent as before, whatever else is retired.
@@ -1594,22 +1607,22 @@ mod tests {
         b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, false);
         send(&mut b, 2, false);
-        let stale = b.reliable_emitter.queued_h264_bytes();
+        let stale = b.wire.reliable_emitter.queued_h264_bytes();
         assert!(stale > 0);
         send(&mut b, 3, true);
-        let after = b.reliable_emitter.queued_h264_bytes();
+        let after = b.wire.reliable_emitter.queued_h264_bytes();
         let idr_only = {
             let mut c = bridge().await;
             c.forced_fifo_depth_for_test = Some(usize::MAX / 2);
             send(&mut c, 3, true);
-            c.reliable_emitter.queued_h264_bytes()
+            c.wire.reliable_emitter.queued_h264_bytes()
         };
         assert_eq!(after, idr_only, "only the IDR's own datagrams remain");
         assert!(b.h264.stats.queue_purged > 0);
         assert!(b.h264.stats.tx_forgotten > 0);
         // Nothing of the old frames is cached for the probe either.
-        assert!(b.reliable_emitter.h264.get(1, 0).is_none());
-        assert!(b.reliable_emitter.h264.get(3, 0).is_some());
+        assert!(b.wire.reliable_emitter.h264.get(1, 0).is_none());
+        assert!(b.wire.reliable_emitter.h264.get(3, 0).is_some());
     }
 
     /// Every new piece of state is per session: a new session starts clean.
@@ -1620,17 +1633,17 @@ mod tests {
         send(&mut b, 1, true);
         send(&mut b, 2, false);
         // Premises: all of it is populated.
-        assert!(b.reliable_emitter.queued_h264_bytes() > 0);
-        assert!(!b.reliable_emitter.h264.is_empty());
+        assert!(b.wire.reliable_emitter.queued_h264_bytes() > 0);
+        assert!(!b.wire.reliable_emitter.h264.is_empty());
         assert_eq!(b.h264.tracker.is_complete(1), Some(false));
         let counted = b.h264.stats.frames_sent;
 
         b.fire_session_reset(ConnectionHandle(0));
 
         assert_eq!(b.h264.tracker.is_complete(1), None, "frame tracker");
-        assert!(b.reliable_emitter.h264.is_empty(), "probe cache");
+        assert!(b.wire.reliable_emitter.h264.is_empty(), "probe cache");
         assert_eq!(
-            b.reliable_emitter.queued_h264_bytes(),
+            b.wire.reliable_emitter.queued_h264_bytes(),
             0,
             "queued fragments"
         );
@@ -1646,10 +1659,10 @@ mod tests {
         b.sessions.last_hello_from = Some(h);
         b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
-        assert!(!b.reliable_emitter.h264.is_empty());
+        assert!(!b.wire.reliable_emitter.h264.is_empty());
         b.forget_session(h);
-        assert!(b.reliable_emitter.h264.is_empty());
-        assert_eq!(b.reliable_emitter.queued_h264_bytes(), 0);
+        assert!(b.wire.reliable_emitter.h264.is_empty());
+        assert_eq!(b.wire.reliable_emitter.queued_h264_bytes(), 0);
         assert_eq!(b.h264.tracker.is_complete(1), None);
     }
 
@@ -1670,7 +1683,7 @@ mod tests {
             .iter()
             .all(|s| s.tier == PassTier::Critical && s.size_bytes > 0));
         assert!(
-            b.reliable_emitter.h264.is_empty(),
+            b.wire.reliable_emitter.h264.is_empty(),
             "and the entries are released"
         );
         assert_eq!(b.h264.tracker.is_complete(1), Some(true));
@@ -1697,13 +1710,27 @@ mod tests {
         send(&mut b, 1, true);
         let after_idr = b.active_probe.as_ref().unwrap().packets_sent;
         assert!(after_idr > 0, "premise: the IDR's fragments were tagged");
-        assert!(b.reliable_emitter.h264.get(1, 0).unwrap().probe.is_some());
+        assert!(b
+            .wire
+            .reliable_emitter
+            .h264
+            .get(1, 0)
+            .unwrap()
+            .probe
+            .is_some());
         send(&mut b, 2, false);
         assert!(
             b.active_probe.as_ref().unwrap().packets_sent > after_idr,
             "a P frame inside the window is part of its burst"
         );
-        assert!(b.reliable_emitter.h264.get(2, 0).unwrap().probe.is_some());
+        assert!(b
+            .wire
+            .reliable_emitter
+            .h264
+            .get(2, 0)
+            .unwrap()
+            .probe
+            .is_some());
         tokio::time::advance(Duration::from_secs(11)).await;
         let before = b.active_probe.as_ref().unwrap().packets_sent;
         send(&mut b, 3, false);
@@ -1712,7 +1739,14 @@ mod tests {
             before,
             "after the window's end nothing is tagged"
         );
-        assert!(b.reliable_emitter.h264.get(3, 0).unwrap().probe.is_none());
+        assert!(b
+            .wire
+            .reliable_emitter
+            .h264
+            .get(3, 0)
+            .unwrap()
+            .probe
+            .is_none());
     }
 
     // ---- h264_stalled (A5) ----
@@ -1900,17 +1934,24 @@ mod tests {
         }
         b.record_emitted_transmissions(now_std());
         assert!(
-            b.reliable_emitter.queued_h264_bytes() > 0,
+            b.wire.reliable_emitter.queued_h264_bytes() > 0,
             "premise: queued"
         );
-        assert!(!b.reliable_emitter.h264.is_empty(), "premise: cached");
+        assert!(!b.wire.reliable_emitter.h264.is_empty(), "premise: cached");
         let analysed = Analysed::default();
         let (_, prev, new) = b.classify_dirty_tiles(&analysed, &meta(), 4, 4, 100);
         assert_eq!((prev, new), (FrameMode::H264, FrameMode::TileCodec));
         assert_eq!(b.mode.frame_mode, FrameMode::TileCodec);
         // The abandoned H.264 does not compete with the tile repaint.
-        assert_eq!(b.reliable_emitter.queued_h264_bytes(), 0, "queue purged");
-        assert!(b.reliable_emitter.h264.is_empty(), "probe cache dropped");
+        assert_eq!(
+            b.wire.reliable_emitter.queued_h264_bytes(),
+            0,
+            "queue purged"
+        );
+        assert!(
+            b.wire.reliable_emitter.h264.is_empty(),
+            "probe cache dropped"
+        );
         assert_eq!(b.h264.stats.stalls_inflight, 1);
         // The next decision: the abandoned frames no longer count, so the
         // flag is down; the classifier still holds H264 off.

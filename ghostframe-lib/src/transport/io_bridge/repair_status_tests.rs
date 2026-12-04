@@ -38,7 +38,7 @@ fn seed(b: &mut IoBridge, n: u32) -> Vec<u32> {
     for i in 0..n {
         let mut frag = vec![0u8; 20];
         frag[12..16].copy_from_slice(&1_000_000u32.to_be_bytes());
-        b.reliable_emitter.submit_one(
+        b.wire.reliable_emitter.submit_one(
             EmitKey::new(100 + i, 1, 2, 0),
             bytes::Bytes::from(frag),
             now,
@@ -47,7 +47,7 @@ fn seed(b: &mut IoBridge, n: u32) -> Vec<u32> {
         );
     }
     let mut out = Vec::new();
-    for e in b.reliable_emitter.take_transmissions() {
+    for e in b.wire.reliable_emitter.take_transmissions() {
         b.transmission_ledger.record_departed(
             e.wire_seq,
             now,
@@ -82,9 +82,9 @@ struct Effects {
 
 fn effects(b: &IoBridge) -> Effects {
     Effects {
-        ack_hit: b.reliable_emitter.stats.ack_hit,
-        ack_miss: b.reliable_emitter.stats.ack_miss,
-        cache_entries: b.reliable_emitter.pending_cache_entries(),
+        ack_hit: b.wire.reliable_emitter.stats.ack_hit,
+        ack_miss: b.wire.reliable_emitter.stats.ack_miss,
+        cache_entries: b.wire.reliable_emitter.pending_cache_entries(),
         ledger_records: b.transmission_ledger.len(),
         ledger_tombstones: b.transmission_ledger.tombstone_len(),
         ledger_unknown_acks: b.transmission_ledger.stats().unknown_acks,
@@ -94,7 +94,7 @@ fn effects(b: &IoBridge) -> Effects {
             .iter()
             .map(|s| (s.size_bytes, s.client_arrival_ms_lo16, s.probe.is_some()))
             .collect(),
-        srtt_samples: b.reliable_emitter.rtt.samples(),
+        srtt_samples: b.wire.reliable_emitter.rtt.samples(),
         pending_losses: b.pending_losses.len(),
     }
 }
@@ -158,7 +158,7 @@ async fn an_ack_v4_datagram_is_routed_not_counted_unroutable() {
     .encode();
     b.dispatch_inbound_datagram(H, &dg);
     assert_eq!(b.sessions.unroutable_inbound_datagrams, 0);
-    assert_eq!(b.reliable_emitter.stats.ack_hit, 1);
+    assert_eq!(b.wire.reliable_emitter.stats.ack_hit, 1);
 }
 
 #[tokio::test]
@@ -176,18 +176,18 @@ async fn a_blackout_swallows_an_ack_v4_datagram_and_a_malformed_one_does_nothing
     b.hooks.loss.ack_blackout = Some((now, now + std::time::Duration::from_secs(60)));
     b.dispatch_inbound_datagram(H, &dg);
     assert_eq!(b.hooks.loss.acks_blacked_out, 1);
-    assert_eq!(b.reliable_emitter.stats.ack_hit, 0, "swallowed");
+    assert_eq!(b.wire.reliable_emitter.stats.ack_hit, 0, "swallowed");
     assert_eq!(b.transmission_ledger.len(), 1);
 
     b.hooks.loss.ack_blackout = None;
     let mut bad = dg.clone();
     bad.push(0xFF); // trailing byte
     b.dispatch_inbound_datagram(H, &bad);
-    assert_eq!(b.reliable_emitter.stats.ack_hit, 0);
+    assert_eq!(b.wire.reliable_emitter.stats.ack_hit, 0);
     assert_eq!(b.transmission_ledger.len(), 1);
     b.dispatch_inbound_datagram(H, &dg);
     assert_eq!(
-        b.reliable_emitter.stats.ack_hit, 1,
+        b.wire.reliable_emitter.stats.ack_hit, 1,
         "control: the good one lands"
     );
 }
@@ -210,7 +210,7 @@ async fn the_inbound_loss_injector_applies_to_ack_v4() {
     }
     .encode();
     b.dispatch_inbound_datagram(H, &dg);
-    assert_eq!(b.reliable_emitter.stats.ack_hit, 0);
+    assert_eq!(b.wire.reliable_emitter.stats.ack_hit, 0);
     // Control: an injector that matches only 0x06 lets the 0x08 through.
     b.hooks.loss.inbound_loss = Some(crate::transport::loss_injection::LossInjector::new(
         1.0,
@@ -218,7 +218,7 @@ async fn the_inbound_loss_injector_applies_to_ack_v4() {
         1,
     ));
     b.dispatch_inbound_datagram(H, &dg);
-    assert_eq!(b.reliable_emitter.stats.ack_hit, 1);
+    assert_eq!(b.wire.reliable_emitter.stats.ack_hit, 1);
 }
 
 #[tokio::test]
@@ -280,6 +280,7 @@ async fn recovered_does_not_touch_the_loss_window() {
     .encode();
     c.dispatch_inbound_datagram(H, &dg);
     let now_us = a
+        .wire
         .reliable_emitter
         .emit_us(now_std())
         .wrapping_add(10_000_000);
@@ -306,7 +307,7 @@ async fn content_rejected_of_a_live_tile_record_leaves_the_bundle_alone() {
     );
     // A rejection is not a verdict on the bundle, and nothing is resent from
     // the cache: the tile is re-encoded fresh.
-    assert_eq!(b.reliable_emitter.stats.loss_path_resends, 0);
+    assert_eq!(b.wire.reliable_emitter.stats.loss_path_resends, 0);
     assert!(b.transmission_ledger.peek(ws[1]).is_some());
 }
 
@@ -326,7 +327,7 @@ async fn content_rejected_after_the_ack_is_found_in_the_recent_ring() {
         b.transmission_ledger.peek(ws[0]).is_none(),
         "premise: resolved"
     );
-    assert_eq!(b.recent_bundles.len(), 1);
+    assert_eq!(b.wire.recent_bundles.len(), 1);
     b.handle_status_record(StatusRecord::ContentRejected(vec![(ws[0], 0)]));
     assert_eq!(b.fec_in.content_rejected_rx, 1);
     assert_eq!(b.fec_in.content_rejected_unknown, 0, "found in the ring");
@@ -341,7 +342,7 @@ async fn content_rejected_of_a_declared_lost_bundle_is_found_too() {
     // Take the tombstone away as an acknowledgement would not: evict via
     // reset is wrong, so read the ring only by blanking the ledger side.
     assert!(
-        b.recent_bundles.get(ws[0]).is_some(),
+        b.wire.recent_bundles.get(ws[0]).is_some(),
         "the verdict filled the ring"
     );
     b.transmission_ledger.reset_session();

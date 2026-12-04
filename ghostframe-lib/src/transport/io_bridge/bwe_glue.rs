@@ -381,7 +381,7 @@ impl IoBridge {
     /// is nothing to measure a link with.
     pub(super) fn poll_probe_window(&mut self, now: std::time::Instant) {
         // Padding nobody acknowledged is forgotten on the loop's tick.
-        self.reliable_emitter.expire_h264_pad(now);
+        self.wire.reliable_emitter.expire_h264_pad(now);
         let is_due = matches!(&self.active_probe, Some(p) if now >= p.ends_at);
         if is_due {
             let probe = self.active_probe.take().expect("checked Some above");
@@ -506,7 +506,7 @@ impl IoBridge {
         let table = &self.block_table;
         let out = crate::transport::loss_path::detect(
             &mut self.transmission_ledger,
-            &mut self.reliable_emitter,
+            &mut self.wire.reliable_emitter,
             now,
             |b| table.protected_block(b),
         );
@@ -560,7 +560,7 @@ impl IoBridge {
         self.loss_window
             .record(tx.emit_us as u32, true, tx.records.len() as u32);
         // CONTENT_REJECTED may still name it once its tombstone is gone.
-        self.recent_bundles.remember(wire_seq, &tx);
+        self.wire.recent_bundles.remember(wire_seq, &tx);
     }
 
     /// The client counted a gap for this loss: it goes to goog_cc.
@@ -613,7 +613,7 @@ impl IoBridge {
         let table = &self.block_table;
         let Some(out) = crate::transport::loss_path::probe(
             &mut self.transmission_ledger,
-            &mut self.reliable_emitter,
+            &mut self.wire.reliable_emitter,
             now,
             |b| table.protected_block(b),
         ) else {
@@ -643,7 +643,9 @@ impl IoBridge {
     /// classifier. Called once per loop turn, so it also runs while nothing
     /// is being sent, which is what lets a held measurement lapse.
     fn refresh_loss_rate(&mut self, now: std::time::Instant) {
-        let rate = self.loss_window.rate(self.reliable_emitter.emit_us(now));
+        let rate = self
+            .loss_window
+            .rate(self.wire.reliable_emitter.emit_us(now));
         if rate == self.mode.adaptation_context.loss_rate {
             return;
         }

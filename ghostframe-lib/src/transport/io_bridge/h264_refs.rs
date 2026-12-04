@@ -369,7 +369,7 @@ impl IoBridge {
 
     fn refs_state(&mut self) -> &mut RefsState {
         let interval = Duration::from_secs_f64(1.0 / f64::from(self.h264.fps.max(1)));
-        let srtt = self.reliable_emitter.rtt.srtt();
+        let srtt = self.wire.reliable_emitter.rtt.srtt();
         self.h264
             .refs
             .get_or_insert_with(|| RefsState::new(interval, srtt))
@@ -388,7 +388,7 @@ impl IoBridge {
         if rate_policy {
             self.h264_rate_step_refs(now);
         }
-        let srtt = self.reliable_emitter.rtt.srtt();
+        let srtt = self.wire.reliable_emitter.rtt.srtt();
         let st = self.refs_state();
         if st.dims.is_some_and(|d| d != dims) {
             st.mgr.resolution_change();
@@ -398,7 +398,7 @@ impl IoBridge {
         // stop one; everything else waits for the queue to drain.
         if st.mgr.pending_idr().is_none() && self.h264_backlog_exceeded() {
             self.h264.stats.frames_skipped_backpressure += 1;
-            if !self.reliable_emitter.pads.is_empty() {
+            if !self.wire.reliable_emitter.pads.is_empty() {
                 self.h264.stats.frames_skipped_pad += 1;
             }
             return None;
@@ -1010,11 +1010,14 @@ impl IoBridge {
             }
         }
         self.record_emitted_transmissions(now);
-        let before = self.reliable_emitter.stats.h264_queue_purged;
-        let wire_seqs = self.reliable_emitter.purge_queued_h264(|f| f == frame_seq);
-        self.h264.stats.queue_purged += self.reliable_emitter.stats.h264_queue_purged - before;
+        let before = self.wire.reliable_emitter.stats.h264_queue_purged;
+        let wire_seqs = self
+            .wire
+            .reliable_emitter
+            .purge_queued_h264(|f| f == frame_seq);
+        self.h264.stats.queue_purged += self.wire.reliable_emitter.stats.h264_queue_purged - before;
         self.forget_purged(&wire_seqs);
-        self.reliable_emitter.drop_h264_frame(frame_seq);
+        self.wire.reliable_emitter.drop_h264_frame(frame_seq);
         self.ensure_baseline_invalidated();
         self.publish_refs_counters();
     }
@@ -1045,11 +1048,14 @@ impl IoBridge {
             }
         }
         self.record_emitted_transmissions(now);
-        let before = self.reliable_emitter.stats.h264_queue_purged;
-        let wire_seqs = self.reliable_emitter.purge_queued_h264(|f| f == frame_seq);
-        self.h264.stats.queue_purged += self.reliable_emitter.stats.h264_queue_purged - before;
+        let before = self.wire.reliable_emitter.stats.h264_queue_purged;
+        let wire_seqs = self
+            .wire
+            .reliable_emitter
+            .purge_queued_h264(|f| f == frame_seq);
+        self.h264.stats.queue_purged += self.wire.reliable_emitter.stats.h264_queue_purged - before;
         self.forget_purged(&wire_seqs);
-        self.reliable_emitter.drop_h264_frame(frame_seq);
+        self.wire.reliable_emitter.drop_h264_frame(frame_seq);
         self.ensure_baseline_invalidated();
         self.publish_refs_counters();
     }
@@ -1070,7 +1076,7 @@ impl IoBridge {
             Some(Rejected::IdrDecoded) => true,
             Some(Rejected::Idr) => {
                 // The IDR owed is a new epoch's: its old fragments go.
-                self.reliable_emitter.drop_h264_frame(frame_seq);
+                self.wire.reliable_emitter.drop_h264_frame(frame_seq);
                 self.ensure_baseline_invalidated();
                 self.publish_refs_counters();
                 true
@@ -1086,9 +1092,12 @@ impl IoBridge {
                     }
                 }
                 self.record_emitted_transmissions(now);
-                let wire_seqs = self.reliable_emitter.purge_queued_h264(|f| f == frame_seq);
+                let wire_seqs = self
+                    .wire
+                    .reliable_emitter
+                    .purge_queued_h264(|f| f == frame_seq);
                 self.forget_purged(&wire_seqs);
-                self.reliable_emitter.drop_h264_frame(frame_seq);
+                self.wire.reliable_emitter.drop_h264_frame(frame_seq);
                 self.ensure_baseline_invalidated();
                 self.publish_refs_counters();
                 true
@@ -1176,7 +1185,7 @@ impl IoBridge {
         // of the estimate the policy reads (see `RatePolicy::set_overhead`).
         let rho = {
             let (src, rep) = (self.block_tx.source_bytes, self.block_tx.repair_bytes);
-            let now_us = self.reliable_emitter.emit_us64(now);
+            let now_us = self.wire.reliable_emitter.emit_us64(now);
             let live = self.fec_live.is_some();
             self.block_tx.rho.update(now_us, src, rep, live)
         };

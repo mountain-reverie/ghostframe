@@ -72,7 +72,7 @@ impl IoBridge {
         // A sealed bundle quinn refused stands in front of everything: no
         // record is taken from the queue until it is accepted (nothing is
         // admitted into a full send buffer, and nothing is sent out of order).
-        if !self.pending_bundles.is_empty() && !self.drive_pending_bundles() {
+        if !self.wire.pending_bundles.is_empty() && !self.drive_pending_bundles() {
             return pacing::Stop::Rejected;
         }
         // Repairs that could not go when their block closed go before any
@@ -81,7 +81,7 @@ impl IoBridge {
         if repairs != pacing::Stop::Empty {
             return repairs;
         }
-        while let Some(emission) = self.reliable_emitter.next_emission() {
+        while let Some(emission) = self.wire.reliable_emitter.next_emission() {
             let Emission::Source(bytes, class) = &emission;
             let (bytes, class) = (bytes.clone(), *class);
             if fit_limit.is_some_and(|limit| bytes.len() > limit) {
@@ -116,11 +116,11 @@ impl IoBridge {
                             self.instr.admission.charged_bytes += wire as u64;
                         }
                         Admit::Depth => {
-                            self.reliable_emitter.hold_emission(emission);
+                            self.wire.reliable_emitter.hold_emission(emission);
                             return pacing::Stop::Depth;
                         }
                         Admit::Tokens => {
-                            self.reliable_emitter.hold_emission(emission);
+                            self.wire.reliable_emitter.hold_emission(emission);
                             return pacing::Stop::Tokens;
                         }
                     }
@@ -136,12 +136,16 @@ impl IoBridge {
                 self.admission.refund(charged);
                 self.instr.admission.charged_bytes -= charged as u64;
             }
-            if !self.reliable_emitter.settle_emission(emission, outcome) {
+            if !self
+                .wire
+                .reliable_emitter
+                .settle_emission(emission, outcome)
+            {
                 return pacing::Stop::Rejected;
             }
             // The record is in a bundle that quinn just refused: stop before
             // offering the next one rather than after.
-            if !self.pending_bundles.is_empty() {
+            if !self.wire.pending_bundles.is_empty() {
                 return pacing::Stop::Rejected;
             }
         }
@@ -225,7 +229,7 @@ impl IoBridge {
                         self.h264.stats.tx_forgotten += 1;
                     }
                     self.h264.stats.oversize_h264 += 1;
-                    self.reliable_emitter.h264.remove(frame_seq, frag_idx);
+                    self.wire.reliable_emitter.h264.remove(frame_seq, frag_idx);
                     // The frame is lost as far as the manager is concerned,
                     // and it picks the recovery; once per frame.
                     if self.h264_refs_live() && !retired_frames.contains(&frame_seq) {
@@ -235,7 +239,7 @@ impl IoBridge {
                 }
                 Some(Content::Pad(ws)) => {
                     self.h264.stats.oversize_pad += 1;
-                    self.reliable_emitter.pads.remove(ws);
+                    self.wire.reliable_emitter.pads.remove(ws);
                 }
                 None => self.h264.stats.oversize_untracked += 1,
             }
@@ -341,7 +345,7 @@ impl IoBridge {
         // Cached so `tick_budget_floor` can size itself in datagrams from
         // `&self`. Calling `compute_max_datagram_size` there instead would
         // re-run `refresh_connected_session_count` a second time per tick.
-        self.last_max_datagram_size = out;
+        self.wire.last_max_datagram_size = out;
         out
     }
 
@@ -649,7 +653,7 @@ impl IoBridge {
             // Drop retransmit/cache state in the reliable emitter in lock-step
             // with scheduler supersession. Paired with every bump_generation*
             // call (replaces the Task 20 set_cancel_callback machinery, which
-            // captured a raw pointer to self.reliable_emitter that dangled when
+            // captured a raw pointer to self.wire.reliable_emitter that dangled when
             // the bridge was moved out of `new`).
             let Some(crate::tile::TileCoord { x: wx, y: wy }) =
                 crate::tile::TileCoord::new(tile_x, tile_y)
@@ -786,7 +790,7 @@ impl IoBridge {
         // The emitter owns recovery for whatever it still has cached; the
         // scheduler re-sends only what the emitter has let go of. See
         // `Scheduler::tick_at_with`.
-        let emitter = &self.reliable_emitter;
+        let emitter = &self.wire.reliable_emitter;
         let drained = self
             .tile
             .scheduler
@@ -1036,7 +1040,8 @@ impl IoBridge {
             }
         }
         // Submit the batch (stamps wire_seq, caches).
-        self.reliable_emitter
+        self.wire
+            .reliable_emitter
             .submit_batch_marking_retries(items, &retry_flags, now);
         self.drain_reliable_emitter(now);
         (stats, total_wire_bytes_sent, drained_count)
@@ -1059,7 +1064,7 @@ impl IoBridge {
     /// reporting them as pending until LRU eviction. See
     /// `FragmentCoverageMap::drop_cdf53_for_tile`.
     pub(super) fn cancel_in_flight_for_tile(&mut self, tile_x: u8, tile_y: u8) {
-        self.reliable_emitter.cancel_for_tile(tile_x, tile_y);
+        self.wire.reliable_emitter.cancel_for_tile(tile_x, tile_y);
         self.tile
             .fragment_coverage
             .drop_cdf53_for_tile(tile_x, tile_y);

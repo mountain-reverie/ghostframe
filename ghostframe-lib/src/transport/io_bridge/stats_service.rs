@@ -135,8 +135,8 @@ impl IoBridge {
     /// Read the numbers one sample is built from. One place, so the table and
     /// the bridge cannot disagree about a source.
     pub(super) fn stats_inputs(&self, handle: ConnectionHandle) -> StatsInputs {
-        let rtt = if self.reliable_emitter.rtt.has_sample() {
-            Some(self.reliable_emitter.rtt.srtt())
+        let rtt = if self.wire.reliable_emitter.rtt.has_sample() {
+            Some(self.wire.reliable_emitter.rtt.srtt())
         } else {
             // Before the first acknowledgement sample: quinn's own path RTT.
             self.live_path_rtt()
@@ -167,10 +167,10 @@ impl IoBridge {
             },
             mode_reason: self.mode.classifier.last_decision_reason(),
             h264_backend,
-            loss_path_resends: self.reliable_emitter.stats.loss_path_resends as f64,
+            loss_path_resends: self.wire.reliable_emitter.stats.loss_path_resends as f64,
             loss_verdicts: self.instr.losses_declared as f64,
-            nacks_received: (self.reliable_emitter.stats.nack_hit
-                + self.reliable_emitter.stats.nack_miss) as f64,
+            nacks_received: (self.wire.reliable_emitter.stats.nack_hit
+                + self.wire.reliable_emitter.stats.nack_miss) as f64,
         }
     }
 
@@ -559,11 +559,12 @@ mod tests {
     async fn a_sample_reads_the_live_counters() {
         let (mut b, h) = bridge().await;
         // Distinct non-zero values, so a swapped source cannot pass.
-        b.reliable_emitter.stats.loss_path_resends = 5;
-        b.reliable_emitter.stats.nack_hit = 2;
-        b.reliable_emitter.stats.nack_miss = 3;
+        b.wire.reliable_emitter.stats.loss_path_resends = 5;
+        b.wire.reliable_emitter.stats.nack_hit = 2;
+        b.wire.reliable_emitter.stats.nack_miss = 3;
         b.instr.losses_declared = 9;
-        b.reliable_emitter
+        b.wire
+            .reliable_emitter
             .rtt
             .on_sample(std::time::Duration::from_millis(40));
         b.sessions.session_started_at =
