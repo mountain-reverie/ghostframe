@@ -145,8 +145,14 @@ use frame::{
 
 #[path = "io_bridge/harness.rs"]
 mod harness;
+#[path = "io_bridge/stat_lines.rs"]
+mod stat_lines;
 #[cfg(any(test, feature = "browserless-harness"))]
 pub use harness::{HoldLog, InjectedFrame, InjectedH264};
+use stat_lines::{
+    BumpCountsLine, ColorHistogramLine, CumulativeEmitLine, DeliveryRateLine, FecAdaptLine,
+    FecBlocksLine, FecInboundLine, H264FeedbackLine, H264RefsLine, H264StatsLine, LossPathLine,
+};
 
 #[cfg(any(test, feature = "browserless-harness"))]
 #[path = "io_bridge/snapshot.rs"]

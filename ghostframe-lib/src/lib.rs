@@ -29,6 +29,11 @@
     unsafe_op_in_unsafe_fn,
     reason = "remaining hits: capture/gpu_pipeline/* (#369, LD-B) and capture/pipeline_builder.rs (LD-B), ffi.rs (the server C API, planned to move to its own crate); wrapping an unsafe fn body re-indents it"
 )]
+// `tracing::info!` expands its field list by recursion, one level per field. The
+// `cumulative emit` line has 121 fields and sat just under the default limit of
+// 128; it is now written by `stat_line!` (io_bridge/stat_lines.rs), whose own
+// expansion is one more level.
+#![recursion_limit = "256"]
 
 pub mod capture;
 pub mod config;
