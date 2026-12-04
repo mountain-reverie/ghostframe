@@ -526,29 +526,23 @@ impl TransportConfig {
             outbound_loss: loss_injector_from_lookup("OUTBOUND", &get),
             #[cfg(any(test, feature = "test-loss-injection"))]
             inbound_loss: loss_injector_from_lookup("INBOUND", &get),
-            #[cfg(any(test, feature = "test-loss-injection"))]
-            outbound_bandwidth_cap_bps: get("GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP")
-                .and_then(|s| s.parse::<u64>().ok())
-                .filter(|v| *v != 0),
-            #[cfg(not(any(test, feature = "test-loss-injection")))]
-            outbound_bandwidth_cap_bps: None,
-            #[cfg(any(test, feature = "test-loss-injection"))]
-            oob_inject_at: oob_inject_at_from_lookup(&get),
-            #[cfg(not(any(test, feature = "test-loss-injection")))]
-            oob_inject_at: None,
-            #[cfg(any(test, feature = "test-loss-injection"))]
-            skip_palette_session_reset: matches!(
-                get("GHOSTFRAME_SKIP_PALETTE_SESSION_RESET").as_deref(),
-                Some("1") | Some("true")
-            ),
-            #[cfg(not(any(test, feature = "test-loss-injection")))]
-            skip_palette_session_reset: false,
-            #[cfg(any(test, feature = "test-loss-injection"))]
-            test_force_bytes_per_us: get("GHOSTFRAME_TEST_FORCE_BYTES_PER_US")
-                .and_then(|s| s.parse::<f32>().ok())
-                .filter(|v| *v > 0.0),
-            #[cfg(not(any(test, feature = "test-loss-injection")))]
-            test_force_bytes_per_us: None,
+            outbound_bandwidth_cap_bps: test_knob(|| {
+                get("GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|v| *v != 0)
+            }),
+            oob_inject_at: test_knob(|| oob_inject_at_from_lookup(&get)),
+            skip_palette_session_reset: test_flag(|| {
+                matches!(
+                    get("GHOSTFRAME_SKIP_PALETTE_SESSION_RESET").as_deref(),
+                    Some("1") | Some("true")
+                )
+            }),
+            test_force_bytes_per_us: test_knob(|| {
+                get("GHOSTFRAME_TEST_FORCE_BYTES_PER_US")
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .filter(|v| *v > 0.0)
+            }),
             model: ModelSettings::from_lookup(&get),
             h264_backend: H264BackendChoice::parse(get("GHOSTFRAME_H264_BACKEND").as_deref()),
             openh264_lib: openh264_lib_from_lookup(&get),
@@ -656,7 +650,6 @@ fn loss_injector_from_lookup(
 /// comma). Returns `None` when the env var is unset or unparseable. The
 /// resulting coordinate is stored on `IoBridge` and consumed (set to `None`)
 /// the first time the matching tile is encoded.
-#[cfg(any(test, feature = "test-loss-injection"))]
 fn oob_inject_at_from_lookup(get: &impl Fn(&str) -> Option<String>) -> Option<(u32, u32)> {
     let raw = get("GHOSTFRAME_INJECT_OOB_PALRLE")?;
     let mut parts = raw.split(',');
@@ -669,7 +662,6 @@ fn oob_inject_at_from_lookup(get: &impl Fn(&str) -> Option<String>) -> Option<(u
 /// comma, whitespace around each number trimmed). Returns `None` when the
 /// env var is unset or unparseable. Mirrors the former inline parsing at
 /// `io_bridge.rs:3215-3218`.
-#[cfg(feature = "cdf53-diag")]
 fn cdf53_diff_tile_from_lookup(get: &impl Fn(&str) -> Option<String>) -> Option<(u32, u32)> {
     let spec = get("GHOSTFRAME_CDF53_DIFF_TILE")?;
     let (sx, sy) = spec.split_once(',')?;
@@ -756,18 +748,9 @@ impl DiagnosticsConfig {
                 Some("1") | Some("true")
             ),
             // Writes screen contents to a caller-chosen path: test builds only.
-            #[cfg(any(test, feature = "test-loss-injection"))]
-            dump_frame_path: get("GHOSTFRAME_DUMP_FRAME"),
-            #[cfg(not(any(test, feature = "test-loss-injection")))]
-            dump_frame_path: None,
-            #[cfg(feature = "cdf53-diag")]
-            cdf53_diff_tile: cdf53_diff_tile_from_lookup(&get),
-            #[cfg(not(feature = "cdf53-diag"))]
-            cdf53_diff_tile: None,
-            #[cfg(feature = "cdf53-diag")]
-            cdf53_dump_pending: get("GHOSTFRAME_CDF53_DUMP_PENDING").is_some(),
-            #[cfg(not(feature = "cdf53-diag"))]
-            cdf53_dump_pending: false,
+            dump_frame_path: test_knob(|| get("GHOSTFRAME_DUMP_FRAME")),
+            cdf53_diff_tile: diag_knob(|| cdf53_diff_tile_from_lookup(&get)),
+            cdf53_dump_pending: diag_flag(|| get("GHOSTFRAME_CDF53_DUMP_PENDING").is_some()),
             rto_probe: get("GHOSTFRAME_RTO_PROBE").is_some_and(|v| v == "1"),
             ack_order_probe: get("GHOSTFRAME_ACK_ORDER_PROBE").is_some_and(|v| v == "1"),
             #[cfg(any(test, feature = "test-loss-injection"))]
@@ -1011,6 +994,53 @@ pub fn datagram_send_buffer_bytes() -> usize {
         None
     }
     override_bytes().unwrap_or(DEFAULT)
+}
+
+/// A test knob's value: what `read` parses in a build with the test knobs
+/// (`test-loss-injection`, or unit tests), `None` in a daemon, whose knobs are
+/// compiled out and whose `read` is never run. One place for the build switch
+/// instead of a `cfg` and a `cfg(not)` arm per field.
+#[cfg(any(test, feature = "test-loss-injection"))]
+fn test_knob<T>(read: impl FnOnce() -> Option<T>) -> Option<T> {
+    read()
+}
+
+#[cfg(not(any(test, feature = "test-loss-injection")))]
+fn test_knob<T>(_read: impl FnOnce() -> Option<T>) -> Option<T> {
+    None
+}
+
+/// [`test_knob`] for a switch: `false` in a daemon.
+#[cfg(any(test, feature = "test-loss-injection"))]
+fn test_flag(read: impl FnOnce() -> bool) -> bool {
+    read()
+}
+
+#[cfg(not(any(test, feature = "test-loss-injection")))]
+fn test_flag(_read: impl FnOnce() -> bool) -> bool {
+    false
+}
+
+/// [`test_knob`] for the `cdf53-diag` feature's knobs.
+#[cfg(feature = "cdf53-diag")]
+fn diag_knob<T>(read: impl FnOnce() -> Option<T>) -> Option<T> {
+    read()
+}
+
+#[cfg(not(feature = "cdf53-diag"))]
+fn diag_knob<T>(_read: impl FnOnce() -> Option<T>) -> Option<T> {
+    None
+}
+
+/// [`diag_knob`] for a switch.
+#[cfg(feature = "cdf53-diag")]
+fn diag_flag(read: impl FnOnce() -> bool) -> bool {
+    read()
+}
+
+#[cfg(not(feature = "cdf53-diag"))]
+fn diag_flag(_read: impl FnOnce() -> bool) -> bool {
+    false
 }
 
 /// Whether this build of `ghostframe-lib` was compiled with its test knobs
@@ -1859,5 +1889,25 @@ mod tests {
             );
         }
         std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES");
+    }
+
+    /// The knob helpers read in a build that has the knobs (this one) and the
+    /// parsed values reach `TransportConfig`; the daemon's stubs are checked by
+    /// `ci/check-release-binary.sh` (the knob names are absent from the binary)
+    /// and by the no-feature clippy build.
+    #[test]
+    fn the_test_knobs_are_read_where_they_are_compiled_in() {
+        assert_eq!(test_knob(|| Some(7)), Some(7));
+        assert!(test_flag(|| true));
+        let get = |k: &str| match k {
+            "GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP" => Some("125000".to_string()),
+            "GHOSTFRAME_SKIP_PALETTE_SESSION_RESET" => Some("1".to_string()),
+            "GHOSTFRAME_TEST_FORCE_BYTES_PER_US" => Some("2.5".to_string()),
+            _ => None,
+        };
+        let t = TransportConfig::from_lookup(get);
+        assert_eq!(t.outbound_bandwidth_cap_bps, Some(125_000));
+        assert!(t.skip_palette_session_reset);
+        assert_eq!(t.test_force_bytes_per_us, Some(2.5));
     }
 }
