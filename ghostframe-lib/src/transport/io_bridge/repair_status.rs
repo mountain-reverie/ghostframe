@@ -103,7 +103,7 @@ impl IoBridge {
     pub(crate) fn dispatch_loss_report_datagram(&mut self, dg: &[u8]) {
         match LossReport::decode(dg) {
             Ok(r) => {
-                self.fec_in.loss_reports_rx += 1;
+                self.fec.fec_in.loss_reports_rx += 1;
                 // The receiver's own count of what it never got: the only
                 // loss goog_cc is told of (`fec_tx::loss_confirm`), in every mode.
                 self.confirm_losses_from_report(r.last_bundle_seq, r.lost_pre_fec);
@@ -121,22 +121,25 @@ impl IoBridge {
                     self.transport_probe.reports_with_loss += 1;
                     self.transport_probe.report_queue_reads += u64::from(queue);
                 }
-                if self.fec_adapt.is_some() {
+                if self.fec.fec_adapt.is_some() {
                     let now_us = self.wire.reliable_emitter.emit_us64(now_std());
                     let now_ms = self.bwe_ms(now_std());
-                    let excused =
-                        self.queue_loss
-                            .excuse(r.lost_pre_fec, r.last_bundle_seq, now_ms, queue);
+                    let excused = self.loss.queue_loss.excuse(
+                        r.lost_pre_fec,
+                        r.last_bundle_seq,
+                        now_ms,
+                        queue,
+                    );
                     let rate = self.bwe.snapshot().bitrate_bps;
                     let max_dg = self.live_max_dg().unwrap_or(1200);
-                    if let Some(a) = self.fec_adapt.as_mut() {
+                    if let Some(a) = self.fec.fec_adapt.as_mut() {
                         a.on_report_excusing(&r, queue, excused, rate, max_dg, now_us);
                     }
                     self.adapt_step(now_us);
                 }
             }
             Err(e) => {
-                self.fec_in.loss_reports_malformed += 1;
+                self.fec.fec_in.loss_reports_malformed += 1;
                 tracing::debug!(target: LOG_TARGET, error = %e, "malformed loss report; dropped");
             }
         }
@@ -147,11 +150,11 @@ impl IoBridge {
     pub(crate) fn dispatch_repair_request_datagram(&mut self, dg: &[u8]) {
         match RepairRequest::decode(dg) {
             Ok(req) => {
-                self.fec_in.repair_requests_rx += 1;
+                self.fec.fec_in.repair_requests_rx += 1;
                 self.blocks_on_repair_request(&req.entries);
             }
             Err(e) => {
-                self.fec_in.repair_requests_malformed += 1;
+                self.fec.fec_in.repair_requests_malformed += 1;
                 tracing::debug!(target: LOG_TARGET, error = %e, "malformed repair request; dropped");
             }
         }
@@ -194,7 +197,7 @@ impl IoBridge {
             }
             Err(e) => {
                 st.failed = true;
-                self.fec_in.repair_status_malformed += 1;
+                self.fec.fec_in.repair_status_malformed += 1;
                 crate::transport::log_limit::warn_limited!(
                     self.inbound_diag.status_malformed_warns,
                     target: LOG_TARGET,
@@ -221,7 +224,7 @@ impl IoBridge {
                 k,
                 missing,
             } => {
-                self.fec_in.declined_rx += 1;
+                self.fec.fec_in.declined_rx += 1;
                 tracing::debug!(target: LOG_TARGET, block_id, ?reason, "repair declined");
                 self.blocks_on_declined(block_id, k, &missing);
             }
@@ -239,8 +242,9 @@ impl IoBridge {
     /// recent-bundle ring.
     fn on_content_rejected(&mut self, id: u32, idx: u8) {
         use crate::transport::reliable_emitter::Content;
-        self.fec_in.content_rejected_rx += 1;
+        self.fec.fec_in.content_rejected_rx += 1;
         let record = self
+            .loss
             .transmission_ledger
             .peek(id)
             .map(|t| t.records.get(usize::from(idx)).copied())
@@ -252,23 +256,23 @@ impl IoBridge {
             })
             .flatten();
         let Some((_, content)) = record else {
-            self.fec_in.content_rejected_unknown += 1;
+            self.fec.fec_in.content_rejected_unknown += 1;
             return;
         };
         match content {
             Content::Tile(key) => {
-                self.fec_in.content_rejected_tile += 1;
+                self.fec.fec_in.content_rejected_tile += 1;
                 self.reencode_tile_fresh(key.tile_x, key.tile_y);
             }
             Content::H264Frag { frame_seq, .. } => {
                 if self.h264_refs_content_rejected(frame_seq, now_std()) {
-                    self.fec_in.content_rejected_h264 += 1;
+                    self.fec.fec_in.content_rejected_h264 += 1;
                 } else {
-                    self.fec_in.content_rejected_unknown += 1;
+                    self.fec.fec_in.content_rejected_unknown += 1;
                 }
             }
             // Padding carries nothing the picture needs.
-            Content::Pad(_) => self.fec_in.content_rejected_unknown += 1,
+            Content::Pad(_) => self.fec.fec_in.content_rejected_unknown += 1,
         }
     }
 
@@ -284,10 +288,10 @@ impl IoBridge {
         let now = now_std();
         let mut found = Vec::new();
         for &id in ids {
-            self.fec_in.recovered_rx += 1;
-            match self.transmission_ledger.peek(id) {
+            self.fec.fec_in.recovered_rx += 1;
+            match self.loss.transmission_ledger.peek(id) {
                 Some(tx) => found.push((tx.clone(), 0u16, false)),
-                None => self.fec_in.recovered_unknown += 1,
+                None => self.fec.fec_in.recovered_unknown += 1,
             }
         }
         let emit_keys: Vec<crate::transport::reliable_emitter::EmitKey> = found

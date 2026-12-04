@@ -155,6 +155,7 @@ async fn p_frame_with_one_lost_source(srtt_ms: u64) -> (IoBridge, u16, u32, (u32
 fn identity_holds(b: &IoBridge) {
     let s = b.h264.stats;
     let out = b
+        .loss
         .transmission_ledger
         .count_outstanding(|c| matches!(c, Content::H264Frag { .. })) as u64;
     assert_eq!(
@@ -183,7 +184,7 @@ async fn a_fragment_fec_rebuilds_never_reaches_the_manager_as_lost_even_at_srtt_
     // The client rebuilt it: RECOVERED. Then every deadline passes.
     b.handle_status_record(StatusRecord::Recovered(vec![seq]));
     b.service_blocks(t0 + Duration::from_secs(60));
-    assert_eq!(b.block_tx.content_lost_h264, 0, "never reported lost");
+    assert_eq!(b.fec.block_tx.content_lost_h264, 0, "never reported lost");
     assert_eq!(b.h264.stats.frames_suspect, 0);
     assert_eq!(b.h264.stats.content_lost_deadline, 0);
     let st = b.h264.refs.as_ref().unwrap().mgr.stats();
@@ -221,7 +222,7 @@ async fn a_declined_fragment_reaches_the_manager_exactly_once_and_a_parked_verdi
         missing: vec![],
     });
     b.service_blocks(t0 + Duration::from_secs(60));
-    assert_eq!(b.block_tx.content_lost_h264, 1);
+    assert_eq!(b.fec.block_tx.content_lost_h264, 1);
     assert_eq!(b.h264.stats.content_lost_decline, 1);
     assert_eq!(b.h264.stats.content_lost_deadline, 0);
     let _ = seq;

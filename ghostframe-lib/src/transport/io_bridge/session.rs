@@ -385,7 +385,7 @@ impl IoBridge {
         self.mode.classifier.reset();
         // The previous client's send rate and held run limit are not the new
         // client's.
-        if let Some(a) = self.fec_adapt.as_mut() {
+        if let Some(a) = self.fec.fec_adapt.as_mut() {
             a.reset_session();
         }
         self.bwe_samples_at_session_reset = self.bwe.snapshot().samples_seen;
@@ -715,7 +715,9 @@ impl IoBridge {
         }
         // The session-scoped instruments describe this connection; quinn
         // reuses handles, so a stale mirror would alias the next one.
-        if self.sessions.last_hello_from == Some(handle) || self.departures_handle == Some(handle) {
+        if self.sessions.last_hello_from == Some(handle)
+            || self.loss.departures_handle == Some(handle)
+        {
             self.instr.reset_session_scope(0);
             self.release_departures();
             // The H.264 frame tracker, IDR hold, rate limit and queued

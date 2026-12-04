@@ -85,7 +85,7 @@ impl IoBridge {
                 stats: self.h264.stats,
                 // H.264 fragments only: a FEC repair frame is a ledger record
                 // too, and is not an H.264 transmission (`tx_recorded`).
-                ledger_records: self.transmission_ledger.count_outstanding(|c| {
+                ledger_records: self.loss.transmission_ledger.count_outstanding(|c| {
                     matches!(
                         c,
                         crate::transport::reliable_emitter::Content::H264Frag { .. }

@@ -215,22 +215,22 @@ impl IoBridge {
     /// so the estimator hears nothing about them. Quinn reuses handles, so a
     /// stale tracker would alias the next connection.
     pub(super) fn release_departures(&mut self) {
-        self.departures = Default::default();
-        self.departures_handle = None;
-        self.black_holes_seen = 0;
-        self.discarded_unstamped.clear();
-        self.queue_loss.reset_session();
+        self.loss.departures = Default::default();
+        self.loss.departures_handle = None;
+        self.loss.black_holes_seen = 0;
+        self.loss.discarded_unstamped.clear();
+        self.loss.queue_loss.reset_session();
         // The whole ledger, not just what never left: records of the old
         // session would otherwise be declared lost into the next connection's
         // estimator, and its adapted threshold would carry over.
-        self.transmission_ledger.reset_session();
+        self.loss.transmission_ledger.reset_session();
         self.wire.recent_bundles.clear();
         // Rev 6 framing: the packer's open bundle and sequence, the bundles
         // quinn has not taken and the parked record meta are the old
         // session's too.
         self.wire.packer.reset();
-        self.block_table.reset();
-        self.pending_repairs.clear();
+        self.fec.block_table.reset();
+        self.fec.pending_repairs.clear();
         self.wire.pending_bundles.clear();
         self.wire.last_refused_bundle = None;
         self.wire.last_enqueued_was_short = false;
@@ -239,14 +239,14 @@ impl IoBridge {
         // path handed to the new connection's estimator at its first
         // acknowledgement, and the late-ack marks that name the old session's
         // wire_seqs.
-        self.pending_losses.clear();
-        self.loss_confirm.reset_session();
-        self.late_acked.clear();
+        self.loss.pending_losses.clear();
+        self.loss.loss_confirm.reset_session();
+        self.loss.late_acked.clear();
         self.instr.flushed = Default::default();
         // The sampler's `delivered` and ordinals belong to the session that
         // is gone, and the ledger reset above dropped the marks it issued:
         // one place resets both.
-        self.delivery_sampler =
+        self.loss.delivery_sampler =
             crate::transport::delivery_sampler::DeliverySampler::new(super::now_std());
     }
 
@@ -257,7 +257,7 @@ impl IoBridge {
     pub(super) fn record_emitted_transmissions(&mut self, now: std::time::Instant) {
         let mut recorded = false;
         for e in self.wire.reliable_emitter.take_transmissions() {
-            self.offered_wire_bytes += e.wire_bytes as f64;
+            self.fec.offered_wire_bytes += e.wire_bytes as f64;
             recorded = true;
             if matches!(
                 e.content,
@@ -270,7 +270,7 @@ impl IoBridge {
             self.park_emitted(e);
         }
         if recorded {
-            self.bwe.note_offered(now, self.offered_wire_bytes);
+            self.bwe.note_offered(now, self.fec.offered_wire_bytes);
         }
     }
 
@@ -281,8 +281,8 @@ impl IoBridge {
     /// The adaptive controller's readings with the ledger loss gate's
     /// counters; `None` when the bridge is not adaptive.
     pub(super) fn adapt_probe(&self) -> Option<FecAdaptProbe> {
-        let mut p = self.fec_adapt.as_ref()?.probe();
-        let q = self.queue_loss.stats();
+        let mut p = self.fec.fec_adapt.as_ref()?.probe();
+        let q = self.loss.queue_loss.stats();
         p.queue_losses = q.queue_losses;
         p.local_discards = q.local_discards;
         p.black_holes = q.black_holes;
@@ -304,9 +304,9 @@ impl IoBridge {
     pub(super) fn stamp_departure(&mut self, wire_seq: u32, at: std::time::Instant) {
         let pacer_limited = self.pacer_limited_now();
         stamp_departure_in(
-            &mut self.transmission_ledger,
+            &mut self.loss.transmission_ledger,
             &mut self.wire.reliable_emitter,
-            &mut self.delivery_sampler,
+            &mut self.loss.delivery_sampler,
             pacer_limited,
             wire_seq,
             at,
@@ -325,7 +325,7 @@ impl IoBridge {
         wire_seq: Option<u32>,
         cum_enqueued: u64,
     ) {
-        match self.departures_handle {
+        match self.loss.departures_handle {
             Some(h) if h == handle => {}
             other => {
                 // A different connection than the tracker describes. Quinn
@@ -337,10 +337,10 @@ impl IoBridge {
                 if other.is_some() {
                     self.release_departures();
                 }
-                self.departures_handle = Some(handle);
+                self.loss.departures_handle = Some(handle);
                 // A black hole this connection had before the tracker began
                 // discarded nothing the tracker holds.
-                self.black_holes_seen = self
+                self.loss.black_holes_seen = self
                     .server
                     .connections
                     .get_mut(&handle)
@@ -348,7 +348,7 @@ impl IoBridge {
             }
         }
         let now = super::now_std();
-        if let Some(pushed_out) = self.departures.on_enqueue(wire_seq, cum_enqueued, now) {
+        if let Some(pushed_out) = self.loss.departures.on_enqueue(wire_seq, cum_enqueued, now) {
             // The backstop cap; see `TRACKER_CAP`.
             self.stamp_departure(pushed_out, now);
         }
@@ -375,18 +375,18 @@ impl IoBridge {
     /// guarantee a check before every enqueue gave, at one stats read per
     /// inbound packet or timer instead of one per datagram.
     pub(super) fn check_black_hole(&mut self) {
-        let Some(handle) = self.departures_handle else {
+        let Some(handle) = self.loss.departures_handle else {
             return;
         };
         let Some(conn) = self.server.connections.get_mut(&handle) else {
             return;
         };
         let total = conn.stats().path.black_holes_detected;
-        if total == self.black_holes_seen {
+        if total == self.loss.black_holes_seen {
             return;
         }
-        let rose = total > self.black_holes_seen;
-        self.black_holes_seen = total;
+        let rose = total > self.loss.black_holes_seen;
+        self.loss.black_holes_seen = total;
         if !rose {
             return;
         }
@@ -394,7 +394,10 @@ impl IoBridge {
             return;
         };
         let mut gone = Vec::new();
-        let n = self.departures.discard_oversized(max, |ws| gone.extend(ws));
+        let n = self
+            .loss
+            .departures
+            .discard_oversized(max, |ws| gone.extend(ws));
         tracing::info!(
             target: super::LOG_TARGET,
             black_holes = total,
@@ -402,8 +405,8 @@ impl IoBridge {
             discarded = n,
             "quinn's MTU black-hole detector discarded queued datagrams locally"
         );
-        self.queue_loss.on_local_discard(&gone, n);
-        self.discarded_unstamped.extend(gone);
+        self.loss.queue_loss.on_local_discard(&gone, n);
+        self.loss.discarded_unstamped.extend(gone);
     }
 
     /// Read the live session's quinn stats and send-queue depth.
@@ -445,16 +448,16 @@ impl IoBridge {
     /// timer for each transmission among them, at `now`, the instant given to
     /// `poll_transmit`. Does nothing while the tracker is empty.
     pub(super) fn poll_departures(&mut self, now: std::time::Instant) {
-        if !self.discarded_unstamped.is_empty() {
+        if !self.loss.discarded_unstamped.is_empty() {
             self.record_emitted_transmissions(now);
-            for ws in std::mem::take(&mut self.discarded_unstamped) {
+            for ws in std::mem::take(&mut self.loss.discarded_unstamped) {
                 self.stamp_departure(ws, now);
             }
         }
-        let Some(handle) = self.departures_handle else {
+        let Some(handle) = self.loss.departures_handle else {
             return;
         };
-        if self.departures.is_empty() {
+        if self.loss.departures.is_empty() {
             return;
         }
         // Everything stamped below was built before it was sent, but the
@@ -468,12 +471,13 @@ impl IoBridge {
             return;
         };
         let queued = fifo_bytes(capacity, conn.datagrams().send_buffer_space()) as u64;
-        let ledger = &mut self.transmission_ledger;
+        let ledger = &mut self.loss.transmission_ledger;
         let emitter = &mut self.wire.reliable_emitter;
-        let sampler = &mut self.delivery_sampler;
+        let sampler = &mut self.loss.delivery_sampler;
         let pacer_limited = pacer_limited_term(self.last_admission_term);
         let marked_before = sampler.marked();
-        self.departures
+        self.loss
+            .departures
             .on_poll(wt.datagram_bytes_enqueued(), queued, now, |ws, _| {
                 if let Some(ws) = ws {
                     stamp_departure_in(ledger, emitter, sampler, pacer_limited, ws, now);
@@ -483,11 +487,11 @@ impl IoBridge {
         // left nothing behind in admission and nothing queued in quinn, so
         // the sender, not the path, ran out of work. `queued` is the FIFO
         // after the batch; admission's own backlog is the F1 signal.
-        if self.delivery_sampler.marked() != marked_before
+        if self.loss.delivery_sampler.marked() != marked_before
             && queued == 0
             && !self.admission_backlog(now)
         {
-            self.delivery_sampler.note_no_backlog();
+            self.loss.delivery_sampler.note_no_backlog();
         }
     }
 
@@ -496,8 +500,12 @@ impl IoBridge {
         let i = &self.instr;
         // Mirror the session counter against what was still queued at the
         // last reading; both are as of the last `update_transport_probe`.
-        let lag = &self.departures.lag;
-        let late_total = self.transmission_ledger.stats().acked_after_declared_lost;
+        let lag = &self.loss.departures.lag;
+        let late_total = self
+            .loss
+            .transmission_ledger
+            .stats()
+            .acked_after_declared_lost;
         InstrumentSummary {
             window_us: i.fifo.window_us(),
             fifo_samples: i.fifo.samples(),
@@ -508,61 +516,67 @@ impl IoBridge {
             quinn_limited_turns: i.fifo.nonempty(),
             quinn_limited_us: i.fifo.nonempty_us(),
             ledger_expired_before_departure: self
+                .loss
                 .transmission_ledger
                 .stats()
                 .expired_before_departure,
-            ledger_departures_stamped: self.transmission_ledger.stats().departures_stamped,
+            ledger_departures_stamped: self.loss.transmission_ledger.stats().departures_stamped,
             ledger_evicted_before_departure: self
+                .loss
                 .transmission_ledger
                 .stats()
                 .evicted_before_departure,
-            loss_by_packet_threshold: self.transmission_ledger.stats().lost_packet_threshold,
-            loss_by_time_threshold: self.transmission_ledger.stats().lost_time_threshold,
-            loss_by_pto: self.transmission_ledger.stats().lost_pto,
-            ledger_spurious_losses: self.transmission_ledger.stats().spurious_losses,
-            ledger_lost_records: self.transmission_ledger.stats().lost_records,
-            ledger_spurious_lost_records: self.transmission_ledger.stats().spurious_lost_records,
-            k_pkt: self.transmission_ledger.stats().k_pkt,
-            k_pkt_raises: self.transmission_ledger.stats().k_pkt_raises,
-            block_handoffs: self.block_tx.handoffs,
-            block_handoff_queued: self.block_tx.handoff_queued,
-            block_requests_served: self.block_tx.requests_served,
-            block_request_rows_sent: self.block_tx.request_rows_sent,
-            block_declined_handled: self.block_tx.declined_handled,
-            block_protected_timer_suppressed: self.block_tx.protected_timer_suppressed,
-            block_pto_repair_rows: self.block_tx.pto_repair_rows,
-            block_nack_on_protected: self.block_tx.nack_on_protected,
-            block_t_lr_fired: self.block_table.stats().t_lr_fired,
-            block_deferral_timeout: self.block_table.stats().deferral_alarm_h264,
-            block_content_lost_h264: self.block_tx.content_lost_h264,
-            block_closed_accounted: self.block_table.stats().closed_accounted,
-            block_closed_declined: self.block_table.stats().closed_declined,
-            block_closed_declined_late: self.block_table.stats().closed_declined_late,
-            block_evicted: self.block_table.stats().block_evicted,
-            block_cached_bytes_peak: self.block_table.stats().cached_bytes_peak,
-            block_closed_handed_off: self.block_table.stats().closed_handed_off,
-            block_closed_timed_out: self.block_table.stats().closed_timed_out,
-            block_packed: self.block_tx.closed_kmax
-                + self.block_tx.closed_time
-                + self.block_tx.closed_empty
-                + self.block_tx.closed_mtu,
-            block_k_sum: self.block_tx.k_sum,
-            block_k_buckets: self.block_tx.k_buckets,
-            block_repairs_sent: self.block_tx.repairs_sent,
-            block_split: self.block_tx.split,
-            fec_recovered_rx: self.fec_in.recovered_rx,
-            fec_declined_rx: self.fec_in.declined_rx,
-            fec_repair_requests_rx: self.fec_in.repair_requests_rx,
-            reo_wnd_us: self.transmission_ledger.stats().reo_wnd_us,
-            reo_wnd_raises: self.transmission_ledger.stats().reo_wnd_raises,
-            reo_learned_packet: self.transmission_ledger.stats().reo_learned_packet,
-            reo_learned_time: self.transmission_ledger.stats().reo_learned_time,
-            spurious_gap_us_max: self.transmission_ledger.stats().spurious_gap_us_max,
-            spurious_disp_max: self.transmission_ledger.stats().spurious_disp_max,
-            reo_depth: self.transmission_ledger.stats().reo_depth,
-            reo_stall_skips: self.transmission_ledger.stats().reo_stall_skips,
-            reo_judged_depth: self.transmission_ledger.stats().reo_judged_depth,
-            reo_judged_quiet: self.transmission_ledger.stats().reo_judged_quiet,
+            loss_by_packet_threshold: self.loss.transmission_ledger.stats().lost_packet_threshold,
+            loss_by_time_threshold: self.loss.transmission_ledger.stats().lost_time_threshold,
+            loss_by_pto: self.loss.transmission_ledger.stats().lost_pto,
+            ledger_spurious_losses: self.loss.transmission_ledger.stats().spurious_losses,
+            ledger_lost_records: self.loss.transmission_ledger.stats().lost_records,
+            ledger_spurious_lost_records: self
+                .loss
+                .transmission_ledger
+                .stats()
+                .spurious_lost_records,
+            k_pkt: self.loss.transmission_ledger.stats().k_pkt,
+            k_pkt_raises: self.loss.transmission_ledger.stats().k_pkt_raises,
+            block_handoffs: self.fec.block_tx.handoffs,
+            block_handoff_queued: self.fec.block_tx.handoff_queued,
+            block_requests_served: self.fec.block_tx.requests_served,
+            block_request_rows_sent: self.fec.block_tx.request_rows_sent,
+            block_declined_handled: self.fec.block_tx.declined_handled,
+            block_protected_timer_suppressed: self.fec.block_tx.protected_timer_suppressed,
+            block_pto_repair_rows: self.fec.block_tx.pto_repair_rows,
+            block_nack_on_protected: self.fec.block_tx.nack_on_protected,
+            block_t_lr_fired: self.fec.block_table.stats().t_lr_fired,
+            block_deferral_timeout: self.fec.block_table.stats().deferral_alarm_h264,
+            block_content_lost_h264: self.fec.block_tx.content_lost_h264,
+            block_closed_accounted: self.fec.block_table.stats().closed_accounted,
+            block_closed_declined: self.fec.block_table.stats().closed_declined,
+            block_closed_declined_late: self.fec.block_table.stats().closed_declined_late,
+            block_evicted: self.fec.block_table.stats().block_evicted,
+            block_cached_bytes_peak: self.fec.block_table.stats().cached_bytes_peak,
+            block_closed_handed_off: self.fec.block_table.stats().closed_handed_off,
+            block_closed_timed_out: self.fec.block_table.stats().closed_timed_out,
+            block_packed: self.fec.block_tx.closed_kmax
+                + self.fec.block_tx.closed_time
+                + self.fec.block_tx.closed_empty
+                + self.fec.block_tx.closed_mtu,
+            block_k_sum: self.fec.block_tx.k_sum,
+            block_k_buckets: self.fec.block_tx.k_buckets,
+            block_repairs_sent: self.fec.block_tx.repairs_sent,
+            block_split: self.fec.block_tx.split,
+            fec_recovered_rx: self.fec.fec_in.recovered_rx,
+            fec_declined_rx: self.fec.fec_in.declined_rx,
+            fec_repair_requests_rx: self.fec.fec_in.repair_requests_rx,
+            reo_wnd_us: self.loss.transmission_ledger.stats().reo_wnd_us,
+            reo_wnd_raises: self.loss.transmission_ledger.stats().reo_wnd_raises,
+            reo_learned_packet: self.loss.transmission_ledger.stats().reo_learned_packet,
+            reo_learned_time: self.loss.transmission_ledger.stats().reo_learned_time,
+            spurious_gap_us_max: self.loss.transmission_ledger.stats().spurious_gap_us_max,
+            spurious_disp_max: self.loss.transmission_ledger.stats().spurious_disp_max,
+            reo_depth: self.loss.transmission_ledger.stats().reo_depth,
+            reo_stall_skips: self.loss.transmission_ledger.stats().reo_stall_skips,
+            reo_judged_depth: self.loss.transmission_ledger.stats().reo_judged_depth,
+            reo_judged_quiet: self.loss.transmission_ledger.stats().reo_judged_quiet,
             loss_retx_requested: i.loss_retx_requested,
             nack_miss_pending: i.nack_miss_pending,
             nack_miss_not_owed: i.nack_miss_not_owed,
@@ -576,10 +590,14 @@ impl IoBridge {
             verdict_deferred_to_pto: self.wire.reliable_emitter.stats.verdict_deferred_to_pto,
             spurious_loss: self.wire.reliable_emitter.stats.spurious_loss,
             spurious_pto: self.wire.reliable_emitter.stats.spurious_pto,
-            ledger_unknown_acks: self.transmission_ledger.stats().unknown_acks,
-            ledger_tombstone_evictions: self.transmission_ledger.stats().tombstone_evictions,
-            ledger_lost_packet_threshold: self.transmission_ledger.stats().lost_packet_threshold,
-            ledger_lost_time_threshold: self.transmission_ledger.stats().lost_time_threshold,
+            ledger_unknown_acks: self.loss.transmission_ledger.stats().unknown_acks,
+            ledger_tombstone_evictions: self.loss.transmission_ledger.stats().tombstone_evictions,
+            ledger_lost_packet_threshold: self
+                .loss
+                .transmission_ledger
+                .stats()
+                .lost_packet_threshold,
+            ledger_lost_time_threshold: self.loss.transmission_ledger.stats().lost_time_threshold,
             offered: i.offered,
             quinn_bytes_enqueued: i.quinn_bytes_enqueued,
             quinn_bytes_departed: i.quinn_bytes_enqueued.saturating_sub(i.quinn_bytes_queued),
@@ -587,8 +605,8 @@ impl IoBridge {
             lag_p50_us: lag.quantile_us(0.5),
             lag_p95_us: lag.quantile_us(0.95),
             lag_max_us: lag.max_us(),
-            mirror_len: self.departures.len() as u64,
-            mirror_overflowed: self.departures.overflowed,
+            mirror_len: self.loss.departures.len() as u64,
+            mirror_overflowed: self.loss.departures.overflowed,
             budget: i.budget,
             admission: i.admission,
             ledger_losses_declared: i.losses_declared,
@@ -598,10 +616,10 @@ impl IoBridge {
             ledger_loss_class_confirmed: i.loss_class_confirmed,
             ledger_loss_class_unconfirmed: i.loss_class_unconfirmed,
             ledger_losses_overflowed: i.losses_overflowed,
-            late_acked_before_flush: self.pending_losses_retracted,
+            late_acked_before_flush: self.loss.pending_losses_retracted,
             late_acked_after_flush: i.late_acked_after_flush,
             late_acked_unreported: late_total
-                .saturating_sub(self.pending_losses_retracted)
+                .saturating_sub(self.loss.pending_losses_retracted)
                 .saturating_sub(i.late_acked_after_flush),
             ecn: i.ecn,
             generation_replacements: self.wire.reliable_emitter.stats.generation_replacements,
@@ -614,7 +632,7 @@ impl IoBridge {
             probe_windows: i.probe_windows,
             probe_windows_closed: i.probe_windows_closed,
             bwe: self.bwe.snapshot().stats,
-            delivery: self.delivery_sampler.stats(super::now_std()),
+            delivery: self.loss.delivery_sampler.stats(super::now_std()),
         }
     }
 

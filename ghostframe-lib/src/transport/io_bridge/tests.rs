@@ -1824,6 +1824,7 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
         test_ack::attach_test_wire(&mut bridge);
         let live = test_ack::LIVE;
         bridge
+            .loss
             .transmission_ledger
             .record_departed(7, now_std(), ledger_tx(1_000, 1_200, 7));
         // [type, count 1, id 7 (LE), arrival 0 (LE)]: the 0x06 layout.
@@ -1833,7 +1834,11 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
             bridge.sessions.unroutable_inbound_datagrams, 1,
             "0x{old:02x} is counted"
         );
-        assert_eq!(bridge.transmission_ledger.len(), 1, "0x{old:02x} resolved");
+        assert_eq!(
+            bridge.loss.transmission_ledger.len(),
+            1,
+            "0x{old:02x} resolved"
+        );
 
         // Control: the same entry as ACK v4 releases it.
         let v4 = test_ack::AckBatch {
@@ -1846,7 +1851,11 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
         assert_eq!(v4[0], 0x08);
         bridge.dispatch_inbound_datagram(live, &v4);
         assert_eq!(bridge.sessions.unroutable_inbound_datagrams, 1);
-        assert_eq!(bridge.transmission_ledger.len(), 0, "ACK v4 resolves it");
+        assert_eq!(
+            bridge.loss.transmission_ledger.len(),
+            0,
+            "ACK v4 resolves it"
+        );
     }
 }
 
@@ -1907,7 +1916,7 @@ async fn ack_routes_through_emitter_dropping_cache() {
     let emitted = bridge.wire.reliable_emitter.take_transmissions();
     assert_eq!(emitted.len(), 1, "one datagram was submitted");
     for e in &emitted {
-        bridge.transmission_ledger.record_departed(
+        bridge.loss.transmission_ledger.record_departed(
             e.wire_seq,
             ledger_now,
             crate::transport::transmission_ledger::Transmission {
@@ -1946,7 +1955,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
     let mut acked = Vec::new();
     for wire_seq in 0..400u32 {
         let now = now_std();
-        bridge.transmission_ledger.record_departed(
+        bridge.loss.transmission_ledger.record_departed(
             wire_seq,
             now,
             crate::transport::transmission_ledger::Transmission {
@@ -3669,7 +3678,7 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
         // production drain does.
         let ledger_now = now_std();
         for e in bridge.wire.reliable_emitter.take_transmissions() {
-            bridge.transmission_ledger.record_departed(
+            bridge.loss.transmission_ledger.record_departed(
                 e.wire_seq,
                 ledger_now,
                 crate::transport::transmission_ledger::Transmission {
@@ -5180,7 +5189,7 @@ fn seed_unacked_entry(
     assert_eq!(emitted.len(), 1);
     let ledger_now = now_std();
     for e in &emitted {
-        bridge.transmission_ledger.record_departed(
+        bridge.loss.transmission_ledger.record_departed(
             e.wire_seq,
             ledger_now,
             crate::transport::transmission_ledger::Transmission {
@@ -5823,14 +5832,16 @@ async fn a_late_ack_retracts_the_pending_loss_it_contradicts() {
     let mut bridge = make_bridge_for_test().await;
     let t0 = now_std();
     bridge
+        .loss
         .transmission_ledger
         .record_departed(41, t0, ledger_tx(1_000, 1_200, 1));
     bridge
+        .loss
         .transmission_ledger
         .record_departed(42, t0, ledger_tx(2_000, 900, 2));
     bridge.declare_lost_for_test(&[41, 42]);
     bridge.dispatch_loss_report_datagram(&loss_report(42, 2));
-    assert_eq!(bridge.pending_losses.len(), 2, "both declared lost");
+    assert_eq!(bridge.loss.pending_losses.len(), 2, "both declared lost");
 
     // Only wire_seq 41 turns out to have arrived.
     let batch = AckBatch {
@@ -5842,14 +5853,19 @@ async fn a_late_ack_retracts_the_pending_loss_it_contradicts() {
     bridge.dispatch_ack_v4_datagram(&batch.encode());
     bridge.retract_late_acked_losses();
 
-    let left: Vec<u32> = bridge.pending_losses.iter().map(|l| l.wire_seq).collect();
+    let left: Vec<u32> = bridge
+        .loss
+        .pending_losses
+        .iter()
+        .map(|l| l.wire_seq)
+        .collect();
     assert_eq!(
         left,
         vec![42],
         "the loss of the acknowledged transmission must not reach the estimator"
     );
-    assert_eq!(bridge.pending_losses_retracted, 1);
-    assert!(bridge.late_acked.is_empty(), "bounded to one turn");
+    assert_eq!(bridge.loss.pending_losses_retracted, 1);
+    assert!(bridge.loss.late_acked.is_empty(), "bounded to one turn");
 }
 
 /// Identical (emit_us, bytes) twins are told apart by wire_seq: acknowledging
@@ -5861,6 +5877,7 @@ async fn a_late_ack_withdraws_its_own_loss_among_identical_twins() {
     let t0 = now_std();
     for ws in [10, 11, 12] {
         bridge
+            .loss
             .transmission_ledger
             .record_departed(ws, t0, ledger_tx(5_000, 1_200, ws));
     }
@@ -5874,7 +5891,12 @@ async fn a_late_ack_withdraws_its_own_loss_among_identical_twins() {
     };
     bridge.dispatch_ack_v4_datagram(&batch.encode());
     bridge.retract_late_acked_losses();
-    let left: Vec<u32> = bridge.pending_losses.iter().map(|l| l.wire_seq).collect();
+    let left: Vec<u32> = bridge
+        .loss
+        .pending_losses
+        .iter()
+        .map(|l| l.wire_seq)
+        .collect();
     assert_eq!(left, vec![10, 12]);
 }
 
@@ -5886,14 +5908,16 @@ async fn a_late_ack_for_an_already_flushed_loss_is_a_no_op() {
     let mut bridge = make_bridge_for_test().await;
     let t0 = now_std();
     bridge
+        .loss
         .transmission_ledger
         .record_departed(1, t0, ledger_tx(1_000, 1_200, 1));
     bridge
+        .loss
         .transmission_ledger
         .record_departed(2, t0, ledger_tx(2_000, 1_200, 2));
     bridge.declare_lost_for_test(&[1, 2]);
     bridge.dispatch_loss_report_datagram(&loss_report(2, 2));
-    bridge.pending_losses.retain(|l| l.wire_seq != 1); // wire_seq 1 was flushed
+    bridge.loss.pending_losses.retain(|l| l.wire_seq != 1); // wire_seq 1 was flushed
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 1,
@@ -5902,9 +5926,9 @@ async fn a_late_ack_for_an_already_flushed_loss_is_a_no_op() {
     };
     bridge.dispatch_ack_v4_datagram(&batch.encode());
     bridge.retract_late_acked_losses();
-    assert_eq!(bridge.pending_losses.len(), 1);
-    assert_eq!(bridge.pending_losses_retracted, 0);
-    assert!(bridge.late_acked.is_empty());
+    assert_eq!(bridge.loss.pending_losses.len(), 1);
+    assert_eq!(bridge.loss.pending_losses_retracted, 0);
+    assert!(bridge.loss.late_acked.is_empty());
 }
 
 /// The same, through the production turn: a loss expires in one `post_turn`,
@@ -5919,9 +5943,11 @@ async fn post_turn_withdraws_the_loss_of_a_late_acked_transmission() {
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("monotonic clock has 60 s of history");
     bridge
+        .loss
         .transmission_ledger
         .record_departed(41, long_ago, ledger_tx(1_000, 1_200, 1));
     bridge
+        .loss
         .transmission_ledger
         .record_departed(42, long_ago, ledger_tx(2_000, 900, 2));
     bridge.declare_lost_for_test(&[41, 42]);
@@ -5929,7 +5955,7 @@ async fn post_turn_withdraws_the_loss_of_a_late_acked_transmission() {
 
     bridge.post_turn().await.expect("post_turn");
     assert_eq!(
-        bridge.pending_losses.len(),
+        bridge.loss.pending_losses.len(),
         2,
         "both declared, no sample to flush them"
     );
@@ -5943,9 +5969,14 @@ async fn post_turn_withdraws_the_loss_of_a_late_acked_transmission() {
     bridge.dispatch_ack_v4_datagram(&batch.encode());
     bridge.post_turn().await.expect("post_turn");
 
-    let left: Vec<u32> = bridge.pending_losses.iter().map(|l| l.wire_seq).collect();
+    let left: Vec<u32> = bridge
+        .loss
+        .pending_losses
+        .iter()
+        .map(|l| l.wire_seq)
+        .collect();
     assert_eq!(left, vec![42]);
-    assert_eq!(bridge.pending_losses_retracted, 1);
+    assert_eq!(bridge.loss.pending_losses_retracted, 1);
 }
 
 /// Instrument: a loss is "late-acked after the flush" only if goog_cc was
@@ -5970,28 +6001,33 @@ async fn a_late_ack_after_the_flush_is_counted_apart_from_one_before_it() {
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("monotonic clock has 60 s of history");
     for ws in [41, 42] {
-        bridge.transmission_ledger.record_departed(
+        bridge.loss.transmission_ledger.record_departed(
             ws,
             long_ago,
             ledger_tx(1_000 * ws as u64, 1_200, ws),
         );
     }
     bridge.declare_lost_for_test(&[41, 42]);
-    assert!(bridge.pending_losses.is_empty(), "held until a report");
+    assert!(bridge.loss.pending_losses.is_empty(), "held until a report");
     // The client counts both as gaps.
     bridge.dispatch_loss_report_datagram(&loss_report(42, 2));
     bridge.post_turn().await.expect("post_turn");
-    assert_eq!(bridge.pending_losses.len(), 2, "declared, not yet reported");
+    assert_eq!(
+        bridge.loss.pending_losses.len(),
+        2,
+        "declared, not yet reported"
+    );
     assert_eq!(bridge.instr.losses_declared, 2);
     assert_eq!(bridge.instr.losses_flushed, 0);
 
     // A live acknowledgement gives goog_cc a report to carry the losses.
     bridge
+        .loss
         .transmission_ledger
         .record_departed(43, now_std(), ledger_tx(43_000, 1_200, 43));
     bridge.dispatch_ack_v4_datagram(&ack(43));
     bridge.post_turn().await.expect("post_turn");
-    assert!(bridge.pending_losses.is_empty(), "flushed to goog_cc");
+    assert!(bridge.loss.pending_losses.is_empty(), "flushed to goog_cc");
     assert_eq!(bridge.instr.losses_flushed, 2);
 
     // Now the first "lost" transmission turns out to have arrived.
@@ -6017,11 +6053,12 @@ async fn a_late_ack_withdraws_a_loss_still_awaiting_its_report() {
     let t0 = now_std();
     for ws in [10, 11] {
         bridge
+            .loss
             .transmission_ledger
             .record_departed(ws, t0, ledger_tx(5_000, 1_200, ws));
     }
     bridge.declare_lost_for_test(&[10, 11]);
-    assert_eq!(bridge.loss_confirm.held_len(), 2);
+    assert_eq!(bridge.loss.loss_confirm.held_len(), 2);
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 10,
@@ -6029,9 +6066,18 @@ async fn a_late_ack_withdraws_a_loss_still_awaiting_its_report() {
         }],
     };
     bridge.dispatch_ack_v4_datagram(&batch.encode());
-    assert_eq!(bridge.loss_confirm.held_len(), 1, "10 arrived: not lost");
+    assert_eq!(
+        bridge.loss.loss_confirm.held_len(),
+        1,
+        "10 arrived: not lost"
+    );
     bridge.dispatch_loss_report_datagram(&loss_report(11, 1));
-    let left: Vec<u32> = bridge.pending_losses.iter().map(|l| l.wire_seq).collect();
+    let left: Vec<u32> = bridge
+        .loss
+        .pending_losses
+        .iter()
+        .map(|l| l.wire_seq)
+        .collect();
     assert_eq!(left, vec![11]);
 }
 
@@ -6057,7 +6103,7 @@ async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
         .expect("monotonic clock has 60 s of history");
     // Ten verdicts at once, as a stalled ack path makes.
     for ws in 20..30u32 {
-        bridge.transmission_ledger.record_departed(
+        bridge.loss.transmission_ledger.record_departed(
             ws,
             long_ago,
             ledger_tx(1_000 * u64::from(ws), 1_200, ws),
@@ -6066,9 +6112,11 @@ async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
     let all: Vec<u32> = (20..30).collect();
     bridge.declare_lost_for_test(&all);
     let live_ack = |bridge: &mut IoBridge| {
-        bridge
-            .transmission_ledger
-            .record_departed(40, now_std(), ledger_tx(40_000, 1_200, 40));
+        bridge.loss.transmission_ledger.record_departed(
+            40,
+            now_std(),
+            ledger_tx(40_000, 1_200, 40),
+        );
         let ack = AckBatch {
             entries: vec![AckEntry {
                 wire_seq: 40,
@@ -6084,24 +6132,24 @@ async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
     bridge.post_turn().await.expect("post_turn");
     assert_eq!(bridge.instr.losses_declared, 10);
     assert_eq!(bridge.instr.losses_flushed, 0, "phantoms are not reported");
-    assert_eq!(bridge.loss_confirm.held_len(), 10);
+    assert_eq!(bridge.loss.loss_confirm.held_len(), 10);
     // A report that counts two: exactly two are reported, the rest stay held.
     bridge.dispatch_loss_report_datagram(&loss_report(35, 2));
     live_ack(&mut bridge);
     bridge.post_turn().await.expect("post_turn");
     assert_eq!(bridge.instr.losses_flushed, 2);
     assert_eq!(bridge.instr.loss_class_confirmed.iter().sum::<u64>(), 2);
-    assert_eq!(bridge.loss_confirm.held_len(), 8);
+    assert_eq!(bridge.loss.loss_confirm.held_len(), 8);
     // Nobody confirms the rest: they are counted as unconfirmed, not reported.
     // Through the loop's own expiry: not yet at the hard maximum age (the
     // stream has sent nothing past them), then past it.
     let now_ms = bridge.bwe_ms(now_std());
     bridge.expire_unconfirmed_losses_at(now_ms);
-    assert_eq!(bridge.loss_confirm.held_len(), 8, "too young to drop");
+    assert_eq!(bridge.loss.loss_confirm.held_len(), 8, "too young to drop");
     bridge.expire_unconfirmed_losses_at(
         now_ms + crate::transport::fec_tx::loss_confirm::MAX_AGE_MS + 1,
     );
-    assert_eq!(bridge.loss_confirm.held_len(), 0);
+    assert_eq!(bridge.loss.loss_confirm.held_len(), 0);
     assert_eq!(bridge.instr.loss_class_unconfirmed.iter().sum::<u64>(), 8);
     assert_eq!(bridge.instr.losses_flushed, 2);
 }
@@ -6122,30 +6170,41 @@ async fn a_probe_burst_withholds_padding_and_the_window_but_not_the_drain() {
         .expect("monotonic clock has 60 s of history");
     // A window of 50 ms from t0 and 300 ms of drain after it.
     bridge
+        .loss
         .transmission_ledger
         .mark_probe_window(t0, t0 + ms(50), t0 + ms(350));
     let pad = |ws: u32| Transmission::single(1_000, 1_200, ws, Content::Pad(ws), None, None);
     // 50: tile in the window. 51: tile in the drain. 52: pad in the drain.
     // 53: tile long after. 54: pad in the window.
     bridge
+        .loss
         .transmission_ledger
         .record_departed(50, t0 + ms(10), ledger_tx(1_000, 1_200, 50));
     bridge
+        .loss
         .transmission_ledger
         .record_departed(51, t0 + ms(200), ledger_tx(1_000, 1_200, 51));
     bridge
+        .loss
         .transmission_ledger
         .record_departed(52, t0 + ms(200), pad(52));
     bridge
+        .loss
         .transmission_ledger
         .record_departed(53, t0 + ms(900), ledger_tx(1_000, 1_200, 53));
     bridge
+        .loss
         .transmission_ledger
         .record_departed(54, t0 + ms(20), pad(54));
     bridge.declare_lost_for_test(&[50, 51, 52, 53, 54]);
     bridge.dispatch_loss_report_datagram(&loss_report(60, 5));
-    assert_eq!(bridge.pending_losses.len(), 5, "all five are confirmed");
+    assert_eq!(
+        bridge.loss.pending_losses.len(),
+        5,
+        "all five are confirmed"
+    );
     bridge
+        .loss
         .transmission_ledger
         .record_departed(70, now_std(), ledger_tx(40_000, 1_200, 70));
     let ack = AckBatch {
@@ -6190,18 +6249,21 @@ async fn a_forgotten_session_does_not_leak_its_mirror_into_a_reused_handle() {
     let mut bridge = test_bridge_with_sessions(&[h]).await;
     bridge.note_bundle_enqueued(h, &control_bundle(100), 2, 102, 102);
     bridge.note_bundle_enqueued(h, &control_bundle(100), 2, 204, 204);
-    assert_eq!(bridge.departures.len(), 2);
+    assert_eq!(bridge.loss.departures.len(), 2);
     assert_eq!(bridge.instr.offered.total(), 204);
 
     bridge.forget_session(h);
-    assert!(bridge.departures.is_empty(), "forgotten session's mirror");
+    assert!(
+        bridge.loss.departures.is_empty(),
+        "forgotten session's mirror"
+    );
     assert_eq!(bridge.instr.offered.total(), 0);
-    assert_eq!(bridge.departures_handle, None);
+    assert_eq!(bridge.loss.departures_handle, None);
 
     // The same handle, a new connection whose counter starts again.
     bridge.note_bundle_enqueued(h, &control_bundle(100), 2, 102, 102);
     assert_eq!(
-        bridge.departures.len(),
+        bridge.loss.departures.len(),
         1,
         "no stale entry from the old one"
     );
@@ -6241,7 +6303,7 @@ async fn bwe_sample_send_time_is_not_the_wrapped_emit_clock() {
         true_us > u32::MAX as u64,
         "the fixture must be past the wrap"
     );
-    bridge.transmission_ledger.record_departed(
+    bridge.loss.transmission_ledger.record_departed(
         sent[0].wire_seq,
         now,
         crate::transport::transmission_ledger::Transmission {
@@ -6296,7 +6358,7 @@ async fn pending_loss_send_time_is_not_the_wrapped_emit_clock() {
     let mut first_ws = 0;
     for e in bridge.wire.reliable_emitter.take_transmissions() {
         first_ws = e.wire_seq;
-        bridge.transmission_ledger.record_departed(
+        bridge.loss.transmission_ledger.record_departed(
             e.wire_seq,
             now,
             crate::transport::transmission_ledger::Transmission {
@@ -6310,12 +6372,12 @@ async fn pending_loss_send_time_is_not_the_wrapped_emit_clock() {
     }
     bridge.declare_lost_for_test(&[first_ws]);
     bridge.dispatch_loss_report_datagram(&loss_report(first_ws, 1));
-    assert_eq!(bridge.pending_losses.len(), 1);
+    assert_eq!(bridge.loss.pending_losses.len(), 1);
     let true_us = now.duration_since(base).as_micros() as u64;
     assert!(
-        bridge.pending_losses[0].emit_us.abs_diff(true_us) < 1_000_000,
+        bridge.loss.pending_losses[0].emit_us.abs_diff(true_us) < 1_000_000,
         "pending loss send time {} vs true {}",
-        bridge.pending_losses[0].emit_us,
+        bridge.loss.pending_losses[0].emit_us,
         true_us
     );
 }
@@ -6341,7 +6403,7 @@ async fn pre_wrap_sample_send_time_equals_the_emitted_stamp() {
     let sent = bridge.wire.reliable_emitter.take_transmissions();
     let e = sent[0];
     assert_eq!(e.emit_us, 1_234_000);
-    bridge.transmission_ledger.record_departed(
+    bridge.loss.transmission_ledger.record_departed(
         e.wire_seq,
         now,
         crate::transport::transmission_ledger::Transmission {
@@ -6984,42 +7046,48 @@ async fn a_queued_transmission_is_not_declared_lost_and_a_departed_one_is_report
     bridge.wire.reliable_emitter.time_base = long_ago;
     let base = long_ago;
     bridge
+        .loss
         .transmission_ledger
         .record(41, long_ago, ledger_tx(1_000, 1_200, 1));
     // Five later transmissions leave and the last is acknowledged: the first
     // three of them are lost, and the queued one is not among them however old.
     for ws in 42..=46u32 {
         bridge
+            .loss
             .transmission_ledger
             .record_departed(ws, long_ago, ledger_tx(1_000, 1_200, ws));
     }
-    assert!(bridge.transmission_ledger.resolve(46).is_some());
+    assert!(bridge.loss.transmission_ledger.resolve(46).is_some());
     bridge.post_turn().await.expect("post_turn");
     // The client counts every gap it is asked about: whatever was declared is
     // let through, so the check below sees all of it.
     bridge.dispatch_loss_report_datagram(&loss_report(60, 100));
     assert!(
-        bridge.pending_losses.iter().all(|l| l.wire_seq != 41),
+        bridge.loss.pending_losses.iter().all(|l| l.wire_seq != 41),
         "a transmission still queued cannot have been lost"
     );
     // 42 and 43 by the packet rule, 44 and 45 by the time rule (a minute old,
     // behind the acknowledged 46).
     assert_eq!(bridge.instr.losses_declared, 4, "42 to 45");
-    assert_eq!(bridge.transmission_ledger.departed(41), Some(false));
-    bridge.pending_losses.clear();
+    assert_eq!(bridge.loss.transmission_ledger.departed(41), Some(false));
+    bridge.loss.pending_losses.clear();
 
     // It leaves 5 ms after the emitter's epoch, and is then declared lost.
     let left = base + std::time::Duration::from_millis(5);
     bridge.stamp_departure(41, left);
     bridge.declare_lost_for_test(&[41]);
     bridge.dispatch_loss_report_datagram(&loss_report(41, 1));
-    assert_eq!(bridge.pending_losses.len(), 1);
+    assert_eq!(bridge.loss.pending_losses.len(), 1);
     assert_eq!(
-        bridge.pending_losses[0].emit_us, 5_000,
+        bridge.loss.pending_losses[0].emit_us, 5_000,
         "reported against the departure (5 ms), not the build stamp (1 ms)"
     );
     assert_eq!(
-        bridge.transmission_ledger.stats().expired_before_departure,
+        bridge
+            .loss
+            .transmission_ledger
+            .stats()
+            .expired_before_departure,
         0
     );
 }
@@ -7033,6 +7101,7 @@ async fn an_acknowledged_transmission_reaches_the_estimator_at_its_departure_tim
     let base = bridge.wire.reliable_emitter.time_base;
     let now = now_std();
     bridge
+        .loss
         .transmission_ledger
         .record(7, now, ledger_tx(1_000, 1_200, 1));
     // Built at 1 ms, left at 9 ms.
@@ -7073,14 +7142,18 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
     let t0 = now - std::time::Duration::from_millis(40);
     for ws in 1..=4u32 {
         bridge
+            .loss
             .transmission_ledger
             .record(ws, t0, ledger_tx(1_000, 1_200, ws));
     }
     for ws in 1..=4u32 {
         bridge.stamp_departure(ws, t0 + std::time::Duration::from_millis(ws as u64));
     }
-    assert_eq!(bridge.delivery_sampler.marked(), 4);
-    assert_eq!(bridge.transmission_ledger.departed_bytes_in_flight(), 4_800);
+    assert_eq!(bridge.loss.delivery_sampler.marked(), 4);
+    assert_eq!(
+        bridge.loss.transmission_ledger.departed_bytes_in_flight(),
+        4_800
+    );
     let ack = |wss: std::ops::RangeInclusive<u32>| {
         AckBatch {
             entries: wss
@@ -7097,16 +7170,20 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
     // (zero threshold) declares them lost. Their bytes leave the tally and
     // they are never sampled.
     bridge.dispatch_ack_v4_datagram(&ack(4..=4));
-    let lost = bridge.transmission_ledger.detect_losses_at(
+    let lost = bridge.loss.transmission_ledger.detect_losses_at(
         now + std::time::Duration::from_secs(60),
         std::time::Duration::ZERO,
     );
     assert_eq!(lost.len(), 3, "premise: three holes behind the ack");
-    assert_eq!(bridge.transmission_ledger.departed_bytes_in_flight(), 0);
-    assert_eq!(bridge.delivery_sampler.stats(now_std()).acked, 1);
+    assert_eq!(
+        bridge.loss.transmission_ledger.departed_bytes_in_flight(),
+        0
+    );
+    assert_eq!(bridge.loss.delivery_sampler.stats(now_std()).acked, 1);
 
     for ws in 1..=4u32 {
         bridge
+            .loss
             .transmission_ledger
             .record(10 + ws, t0, ledger_tx(1_000, 1_200, ws));
         bridge.stamp_departure(
@@ -7114,18 +7191,24 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
             t0 + std::time::Duration::from_millis(10 + ws as u64),
         );
     }
-    assert_eq!(bridge.transmission_ledger.departed_bytes_in_flight(), 4_800);
+    assert_eq!(
+        bridge.loss.transmission_ledger.departed_bytes_in_flight(),
+        4_800
+    );
 
     bridge.dispatch_ack_v4_datagram(&ack(11..=13));
-    let st = bridge.delivery_sampler.stats(now_std());
+    let st = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!(st.acked, 4);
     assert_eq!(st.samples, 2, "one sample per acknowledgement batch");
     assert!(st.latest_bps > 0, "the sample carries a rate");
-    assert_eq!(bridge.transmission_ledger.departed_bytes_in_flight(), 1_200);
+    assert_eq!(
+        bridge.loss.transmission_ledger.departed_bytes_in_flight(),
+        1_200
+    );
 
     // A duplicate of the same batch resolves to nothing and samples nothing.
     bridge.dispatch_ack_v4_datagram(&ack(11..=13));
-    assert_eq!(bridge.delivery_sampler.stats(now_std()).samples, 2);
+    assert_eq!(bridge.loss.delivery_sampler.stats(now_std()).samples, 2);
 }
 
 /// A transmission declared lost and acknowledged after all was delivered by
@@ -7139,6 +7222,7 @@ async fn a_late_ack_of_a_declared_lost_transmission_is_still_sampled() {
     let t0 = now - std::time::Duration::from_millis(40);
     for ws in 1..=3u32 {
         bridge
+            .loss
             .transmission_ledger
             .record(ws, t0, ledger_tx(1_000, 1_200, ws));
         bridge.stamp_departure(ws, t0 + std::time::Duration::from_millis(ws as u64));
@@ -7153,20 +7237,24 @@ async fn a_late_ack_of_a_declared_lost_transmission_is_still_sampled() {
         .encode()
     };
     bridge.dispatch_ack_v4_datagram(&ack(3));
-    let lost = bridge.transmission_ledger.detect_losses_at(
+    let lost = bridge.loss.transmission_ledger.detect_losses_at(
         now + std::time::Duration::from_secs(60),
         std::time::Duration::ZERO,
     );
     assert_eq!(lost.len(), 2, "premise: 1 and 2 are declared lost");
-    let before = bridge.delivery_sampler.stats(now_std());
+    let before = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!((before.acked, before.samples), (1, 1));
 
     bridge.dispatch_ack_v4_datagram(&ack(2));
-    let after = bridge.delivery_sampler.stats(now_std());
+    let after = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!(after.acked, 2, "the late ack was folded in");
     assert_eq!(after.samples, 2, "and made a sample");
     assert_eq!(
-        bridge.transmission_ledger.stats().acked_after_declared_lost,
+        bridge
+            .loss
+            .transmission_ledger
+            .stats()
+            .acked_after_declared_lost,
         1,
         "premise: it went through the Late path"
     );
@@ -7183,6 +7271,7 @@ async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
     let t0 = now - std::time::Duration::from_millis(40);
     for ws in 1..=3u32 {
         bridge
+            .loss
             .transmission_ledger
             .record(ws, t0, ledger_tx(1_000, 1_200, ws));
         bridge.stamp_departure(ws, t0 + std::time::Duration::from_millis(ws as u64));
@@ -7197,21 +7286,21 @@ async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
         .encode()
     };
     bridge.dispatch_ack_v4_datagram(&ack(1));
-    let before = bridge.delivery_sampler.stats(now_std());
+    let before = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!(before.marked, 3);
     assert_eq!(before.samples, 1, "premise: the old sampler had state");
 
     bridge.release_departures();
 
-    let after = bridge.delivery_sampler.stats(now_std());
+    let after = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!(after.marked, 0, "a fresh sampler");
     assert_eq!(after.delivered_bytes, 0);
     // 2 and 3 departed under the old sampler. The ledger reset forgot them
     // (the same call resets both), so their acknowledgement is unknown and is
     // not sampled against the new sampler.
-    assert_eq!(bridge.transmission_ledger.departed(2), None);
+    assert_eq!(bridge.loss.transmission_ledger.departed(2), None);
     bridge.dispatch_ack_v4_datagram(&ack(2));
-    let st = bridge.delivery_sampler.stats(now_std());
+    let st = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!((st.acked, st.samples), (0, 0));
 }
 
@@ -7227,25 +7316,31 @@ async fn forgetting_a_session_clears_the_ledger() {
     let mut bridge = test_bridge_with_sessions(&[h]).await;
     let now = now_std();
     bridge
+        .loss
         .transmission_ledger
         .record(1, now, ledger_tx(1_000, 1_200, 1));
     bridge
+        .loss
         .transmission_ledger
         .record_departed(2, now, ledger_tx(2_000, 1_200, 2));
     bridge.track_enqueue(h, Some(1), 100);
-    assert_eq!(bridge.departures.len(), 1);
+    assert_eq!(bridge.loss.departures.len(), 1);
 
     bridge.forget_session(h);
 
-    assert!(bridge.departures.is_empty());
-    assert_eq!(bridge.departures_handle, None);
-    assert_eq!(bridge.transmission_ledger.departed(1), None, "discarded");
+    assert!(bridge.loss.departures.is_empty());
+    assert_eq!(bridge.loss.departures_handle, None);
     assert_eq!(
-        bridge.transmission_ledger.departed(2),
+        bridge.loss.transmission_ledger.departed(1),
+        None,
+        "discarded"
+    );
+    assert_eq!(
+        bridge.loss.transmission_ledger.departed(2),
         None,
         "and the departed"
     );
-    assert_eq!(bridge.transmission_ledger.len(), 0);
+    assert_eq!(bridge.loss.transmission_ledger.len(), 0);
 }
 
 /// A loss verdict from the old session cannot reach the new connection's
@@ -7259,20 +7354,22 @@ async fn a_new_session_does_not_inherit_the_old_sessions_verdicts() {
     // Five departures, the last acknowledged: two are lost, three outstanding.
     for ws in 0..5u32 {
         bridge
+            .loss
             .transmission_ledger
             .record_departed(ws, now, ledger_tx(1_000, 1_200, ws));
     }
-    assert!(bridge.transmission_ledger.resolve(4).is_some());
+    assert!(bridge.loss.transmission_ledger.resolve(4).is_some());
     bridge.track_enqueue(h, Some(1), 100);
     bridge.forget_session(h);
     // The new connection acknowledges one of its own.
     bridge
+        .loss
         .transmission_ledger
         .record_departed(100, now, ledger_tx(1_000, 1_200, 100));
-    assert!(bridge.transmission_ledger.resolve(100).is_some());
+    assert!(bridge.loss.transmission_ledger.resolve(100).is_some());
     bridge.expire_transmissions(now);
     assert!(
-        bridge.pending_losses.is_empty(),
+        bridge.loss.pending_losses.is_empty(),
         "the old session's transmissions were declared lost into the new one"
     );
     assert_eq!(bridge.instr.losses_declared, 0);
@@ -7296,14 +7393,18 @@ async fn a_spurious_verdict_is_retracted_and_its_round_trip_is_not_a_sample() {
         .on_sample(std::time::Duration::from_millis(40));
     let srtt_before = bridge.wire.reliable_emitter.rtt.srtt();
     let now = now_std();
-    bridge.transmission_ledger.record_departed(
+    bridge.loss.transmission_ledger.record_departed(
         7,
         now,
         ledger_tx(bridge.wire.reliable_emitter.emit_us64(now), 1_200, 7),
     );
     bridge.declare_lost_for_test(&[7]);
     bridge.dispatch_loss_report_datagram(&loss_report(7, 1));
-    assert_eq!(bridge.pending_losses.len(), 1, "premise: declared lost");
+    assert_eq!(
+        bridge.loss.pending_losses.len(),
+        1,
+        "premise: declared lost"
+    );
     // The path was silent: the probe backoff is up.
     bridge.wire.reliable_emitter.note_pto_fire(now);
     bridge
@@ -7324,10 +7425,10 @@ async fn a_spurious_verdict_is_retracted_and_its_round_trip_is_not_a_sample() {
     bridge.retract_late_acked_losses();
 
     assert!(
-        bridge.pending_losses.is_empty(),
+        bridge.loss.pending_losses.is_empty(),
         "retracted before it reached goog_cc"
     );
-    assert_eq!(bridge.pending_losses_retracted, 1);
+    assert_eq!(bridge.loss.pending_losses_retracted, 1);
     assert_eq!(
         bridge.wire.reliable_emitter.rtt.pto_count(),
         0,
@@ -7341,7 +7442,7 @@ async fn a_spurious_verdict_is_retracted_and_its_round_trip_is_not_a_sample() {
         "a late acknowledgement must not move srtt"
     );
     assert_eq!(bridge.wire.reliable_emitter.rtt.samples(), 1);
-    assert_eq!(bridge.transmission_ledger.stats().spurious_losses, 1);
+    assert_eq!(bridge.loss.transmission_ledger.stats().spurious_losses, 1);
 }
 
 /// The probe timeout is a wake deadline of the event loop: with a static
@@ -7369,7 +7470,7 @@ async fn the_probe_timeout_is_a_wake_deadline() {
         .reliable_emitter
         .submit_one(key, bytes::Bytes::from(frag), now, None, now);
     for e in bridge.wire.reliable_emitter.take_transmissions() {
-        bridge.transmission_ledger.record_departed(
+        bridge.loss.transmission_ledger.record_departed(
             e.wire_seq,
             now,
             crate::transport::transmission_ledger::Transmission {
@@ -7426,20 +7527,28 @@ async fn the_loss_time_of_a_hole_is_a_wake_deadline() {
     let now = now_std();
     for ws in 0..3u32 {
         bridge
+            .loss
             .transmission_ledger
             .record_departed(ws, now, ledger_tx(1_000, 1_200, ws));
     }
-    assert!(bridge.transmission_ledger.resolve(1).is_some());
-    assert!(bridge.transmission_ledger.resolve(2).is_some());
+    assert!(bridge.loss.transmission_ledger.resolve(1).is_some());
+    assert!(bridge.loss.transmission_ledger.resolve(2).is_some());
     // Hole at 0, two departures behind it: no packet verdict, a loss time.
     bridge.expire_transmissions(now);
-    assert!(bridge.pending_losses.is_empty());
+    assert!(bridge.loss.pending_losses.is_empty());
     assert_eq!(bridge.next_wake_deadline(), Some(now + thr));
     tokio::time::advance(thr).await;
     bridge.expire_transmissions(now_std());
     bridge.dispatch_loss_report_datagram(&loss_report(2, 1));
-    assert_eq!(bridge.pending_losses.len(), 1, "declared at the loss time");
-    assert_eq!(bridge.transmission_ledger.stats().lost_time_threshold, 1);
+    assert_eq!(
+        bridge.loss.pending_losses.len(),
+        1,
+        "declared at the loss time"
+    );
+    assert_eq!(
+        bridge.loss.transmission_ledger.stats().lost_time_threshold,
+        1
+    );
 }
 
 /// What the `loss path` journal event reads: the instrument summary carries the
@@ -7450,6 +7559,7 @@ async fn the_loss_path_counters_reach_the_instrument_summary() {
     let mut bridge = make_bridge_for_test().await;
     let now = now_std();
     bridge
+        .loss
         .transmission_ledger
         .record_departed(1, now, ledger_tx(1_000, 1_200, 1));
     bridge.declare_lost_for_test(&[1]);
@@ -8581,7 +8691,10 @@ async fn big_idr_after_refusals(bridge: &mut IoBridge) -> Vec<u32> {
         .collect();
     bridge.record_emitted_transmissions(now_std());
     for w in &ws {
-        bridge.transmission_ledger.mark_departed(*w, now_std(), 0);
+        bridge
+            .loss
+            .transmission_ledger
+            .mark_departed(*w, now_std(), 0);
     }
     ws
 }
@@ -9152,7 +9265,7 @@ async fn refs_session_oversize_p_fragment_is_suspect_and_recovers_from_the_ancho
         Some(FrameState::Suspect)
     );
     assert_eq!(bridge.wire.reliable_emitter.queued_h264_bytes(), 0);
-    assert!(bridge.transmission_ledger.is_empty(), "forgotten");
+    assert!(bridge.loss.transmission_ledger.is_empty(), "forgotten");
     assert_eq!(bridge.h264.stats.tx_judged_lost, 0);
     assert_eq!(bridge.h264.stats.send_too_large, 0);
 
@@ -9305,7 +9418,7 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
         .reliable_emitter
         .has_cache_entries_for_tile(3, 4));
     assert_eq!(bridge.tile.fragment_coverage.len(), 0, "coverage dropped");
-    assert!(bridge.transmission_ledger.is_empty(), "forgotten");
+    assert!(bridge.loss.transmission_ledger.is_empty(), "forgotten");
     assert!(bridge
         .frame_path
         .pending_controls
@@ -10191,7 +10304,7 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
         .submit_one(key, bytes::Bytes::from(frag), now, None, now);
     let e = bridge.wire.reliable_emitter.take_transmissions().remove(0);
     assert_eq!(e.content, Content::Tile(key), "premise");
-    bridge.transmission_ledger.record_departed(
+    bridge.loss.transmission_ledger.record_departed(
         e.wire_seq,
         now,
         crate::transport::transmission_ledger::Transmission {
@@ -10204,7 +10317,7 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
     );
     test_ack::ack_bundles(&mut bridge, &[e.wire_seq]);
     assert!(
-        bridge.transmission_ledger.peek(e.wire_seq).is_none(),
+        bridge.loss.transmission_ledger.peek(e.wire_seq).is_none(),
         "premise: acked"
     );
     bridge.frame_path.pending_controls.clear();
@@ -10219,8 +10332,8 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
         "the tile is re-encoded fresh: {:?}",
         bridge.frame_path.pending_controls
     );
-    assert_eq!(bridge.fec_in.content_rejected_tile, 1);
-    assert_eq!(bridge.fec_in.content_rejected_unknown, 0);
+    assert_eq!(bridge.fec.fec_in.content_rejected_tile, 1);
+    assert_eq!(bridge.fec.fec_in.content_rejected_unknown, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -10248,7 +10361,7 @@ async fn content_rejected_after_the_ack_makes_a_p_frame_suspect() {
     bridge.handle_status_record(StatusRecord::ContentRejected(vec![(id, idx)]));
 
     assert_eq!(state(&bridge), Some(FrameState::Suspect));
-    assert_eq!(bridge.fec_in.content_rejected_h264, 1);
+    assert_eq!(bridge.fec.fec_in.content_rejected_h264, 1);
     // A repeat is idempotent.
     bridge.handle_status_record(StatusRecord::ContentRejected(vec![(id, idx)]));
     assert_eq!(state(&bridge), Some(FrameState::Suspect));
@@ -10311,7 +10424,7 @@ async fn a_sealed_bundle_refused_as_too_large_abandons_its_idr() {
         bridge.h264.stats.oversize_h264 > 0,
         "premise: fragments retired"
     );
-    assert!(bridge.transmission_ledger.is_empty(), "forgotten");
+    assert!(bridge.loss.transmission_ledger.is_empty(), "forgotten");
     assert!(
         bridge.h264.stats.tx_forgotten >= bridge.h264.stats.oversize_h264,
         "each retired H.264 record is counted forgotten: {:?}",

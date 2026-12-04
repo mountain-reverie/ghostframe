@@ -1422,7 +1422,7 @@ mod tests {
     #[tokio::test]
     async fn engaging_fec_sets_no_last_cut_at_and_leaves_padding_allowed() {
         let mut b = padding_bridge().await;
-        b.fec_live = Some(crate::config::FecBlockParams {
+        b.fec.fec_live = Some(crate::config::FecBlockParams {
             k_max: 64,
             t_ms: 5,
             r: 1,
@@ -1436,8 +1436,8 @@ mod tests {
         // never reads as a cut even when the estimate itself is divided. At a
         // halving the divided estimate is a cut within the 1 s look-back.
         let step = |b: &mut IoBridge, ms: u64, src: u64, rep: u64| {
-            b.block_tx.source_bytes = src;
-            b.block_tx.repair_bytes = rep;
+            b.fec.block_tx.source_bytes = src;
+            b.fec.block_tx.repair_bytes = rep;
             b.h264_rate_step_refs(t + Duration::from_millis(ms));
         };
         for i in 1..=40u64 {

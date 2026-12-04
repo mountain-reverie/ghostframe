@@ -263,7 +263,7 @@ impl IoBridge {
             + ghostframe_protocol::fec::frame::FEC_PLAIN_HEADER_LEN
             + FEC_RECORD_LEN_PREFIX
             + self.live_framing_len();
-        self.transmission_ledger.record(
+        self.loss.transmission_ledger.record(
             bundle_seq,
             now,
             Transmission::single(e.emit_us, wire_bytes, e.wire_seq, e.content, None, None),
@@ -396,7 +396,7 @@ impl IoBridge {
 
     /// Record each sealed bundle in the ledger and queue it for quinn.
     pub(super) fn queue_bundles(&mut self, sealed: SmallVec<[SealedBundle; 2]>) {
-        if self.fec_adapt.is_some() {
+        if self.fec.fec_adapt.is_some() {
             // The sender's own rate: it bounds the block width the estimate
             // alone does not (see `FecAdapt::note_sent`). Only a bundle that
             // would join a block counts, whether or not blocks are live: a
@@ -405,7 +405,7 @@ impl IoBridge {
             // twice the block width.
             let now_us = self.wire.reliable_emitter.emit_us64(now_std());
             let sources = sealed.iter().filter(|b| Self::is_source_bundle(b)).count();
-            if let Some(a) = self.fec_adapt.as_mut() {
+            if let Some(a) = self.fec.fec_adapt.as_mut() {
                 for _ in 0..sources {
                     a.note_sent(now_us);
                 }
@@ -428,7 +428,7 @@ impl IoBridge {
         } else {
             b.emit_us
         };
-        self.transmission_ledger.record(
+        self.loss.transmission_ledger.record(
             b.bundle_seq,
             now,
             Transmission {
@@ -479,7 +479,9 @@ impl IoBridge {
         }
         match self.offer_to_live(&b.bytes) {
             Offer::NoSession => {
-                self.transmission_ledger.forget_undeparted(b.bundle_seq);
+                self.loss
+                    .transmission_ledger
+                    .forget_undeparted(b.bundle_seq);
                 true
             }
             Offer::Taken {
@@ -505,7 +507,10 @@ impl IoBridge {
                     len = b.bytes.len(),
                     "dropping a sealed bundle the path no longer carries"
                 );
-                let tracked = self.transmission_ledger.forget_undeparted(b.bundle_seq);
+                let tracked = self
+                    .loss
+                    .transmission_ledger
+                    .forget_undeparted(b.bundle_seq);
                 let contents = b.records.iter().map(|r| Some(r.content)).collect();
                 self.retire_oversize_contents(contents, tracked, now_std());
                 true

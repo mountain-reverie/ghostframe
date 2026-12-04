@@ -884,7 +884,7 @@ impl IoBridge {
             // One lookup per transmission: a source of an open FEC block owes
             // its content outcome to the block (RECOVERED, DECLINED or its
             // deadline), so the manager is not told yet. O(1).
-            let fec = self.block_table.on_verdict(*ws);
+            let fec = self.fec.block_table.on_verdict(*ws);
             for (_, content) in tx.records() {
                 if let Content::Pad(pad_ws) = content {
                     // A pad judged lost: its tag will not be read. The burst it was
@@ -900,7 +900,7 @@ impl IoBridge {
                     frag_idx,
                 } = content
                 {
-                    let in_burst = self.transmission_ledger.declared_lost_in_burst(*ws);
+                    let in_burst = self.loss.transmission_ledger.declared_lost_in_burst(*ws);
                     match fec {
                         VerdictAction::Pass => {
                             self.note_h264_verdict_in(frame_seq, frag_idx, now, in_burst);
@@ -915,7 +915,7 @@ impl IoBridge {
                 }
             }
             // The verdict is the ledger's last word on this bundle.
-            self.block_table.on_ledger_resolved(*ws);
+            self.fec.block_table.on_ledger_resolved(*ws);
         }
     }
 
@@ -1273,7 +1273,8 @@ mod tests {
     }
 
     fn h264_outstanding(b: &IoBridge) -> usize {
-        b.transmission_ledger
+        b.loss
+            .transmission_ledger
             .count_outstanding(|c| matches!(c, Content::H264Frag { .. }))
     }
 
@@ -1467,7 +1468,7 @@ mod tests {
         assert!(b.h264.stats.oversize_h264 > 0);
         assert_eq!(b.h264.stats.send_too_large, 0);
         assert!(
-            b.wire.emitted_meta.is_empty() && b.transmission_ledger.is_empty(),
+            b.wire.emitted_meta.is_empty() && b.loss.transmission_ledger.is_empty(),
             "forgotten, not left to be judged lost"
         );
         assert_eq!(b.h264.stats.tx_judged_lost, 0);

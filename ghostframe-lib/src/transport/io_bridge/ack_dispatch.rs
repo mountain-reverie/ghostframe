@@ -222,8 +222,9 @@ impl IoBridge {
             .filter_map(|&(id, arrival_lo16)| {
                 use crate::transport::transmission_ledger::Resolution;
                 // Read before `resolve_at` removes the record or tombstone.
-                let rate = self.transmission_ledger.rate_mark(id);
+                let rate = self.loss.transmission_ledger.rate_mark(id);
                 let r = match self
+                    .loss
                     .transmission_ledger
                     .resolve_at(id, Some((now_for_samples, min_rtt)))
                 {
@@ -233,7 +234,7 @@ impl IoBridge {
                         // drain and must see this acknowledgement.
                         self.wire.reliable_emitter.note_ack(now_for_samples);
                         if let Some((mark, departed)) = rate {
-                            self.delivery_sampler.on_acked(
+                            self.loss.delivery_sampler.on_acked(
                                 &mark,
                                 departed,
                                 tx.wire_bytes,
@@ -247,13 +248,17 @@ impl IoBridge {
                             }
                         }
                         // One loss-window sample per record the transmission carried.
-                        self.loss_window
-                            .record(tx.emit_us as u32, false, tx.records.len() as u32);
+                        self.loss.loss_window.record(
+                            tx.emit_us as u32,
+                            false,
+                            tx.records.len() as u32,
+                        );
                         self.wire.recent_bundles.remember(id, &tx);
                         // Whatever the FEC mode: the estimator's loss filter reads it too.
                         if let Some(dep_us) = tx.depart_us {
                             let now_ms = self.bwe_ms(now_for_samples);
-                            self.queue_loss
+                            self.loss
+                                .queue_loss
                                 .on_ack(id, arrival_lo16, dep_us / 1000, now_ms);
                         }
                         Some((id, (tx, arrival_lo16, false)))
@@ -269,18 +274,19 @@ impl IoBridge {
                         // The network did deliver it, only late: its bytes count
                         // as delivered for the rate sample.
                         if let Some((mark, departed)) = rate {
-                            self.delivery_sampler.on_acked(
+                            self.loss.delivery_sampler.on_acked(
                                 &mark,
                                 departed,
                                 tx.wire_bytes,
                                 now_for_samples,
                             );
                         }
-                        self.loss_window
+                        self.loss
+                            .loss_window
                             .retract(tx.emit_us as u32, tx.records.len() as u32);
-                        if self.fec_adapt.is_some() {
+                        if self.fec.fec_adapt.is_some() {
                             let now_ms = self.bwe_ms(now_for_samples);
-                            self.queue_loss.on_late_ack(id, now_ms);
+                            self.loss.queue_loss.on_late_ack(id, now_ms);
                         }
                         self.wire.recent_bundles.remember(id, &tx);
                         // Observability: was goog_cc already told this was
@@ -289,12 +295,12 @@ impl IoBridge {
                             self.instr.late_acked_after_flush += 1;
                         }
                         // Not lost, so there is nothing for a report to confirm.
-                        self.loss_confirm.withdraw(id);
+                        self.loss.loss_confirm.withdraw(id);
                         // Withdrawn from `pending_losses` once per turn
                         // (see `retract_late_acked_losses`); only worth
                         // noting when something is waiting there.
-                        if !self.pending_losses.is_empty() {
-                            self.late_acked.insert(id);
+                        if !self.loss.pending_losses.is_empty() {
+                            self.loss.late_acked.insert(id);
                         }
                         if self.diagnostics.rto_probe {
                             eprintln!(
@@ -317,7 +323,7 @@ impl IoBridge {
             })
             .unzip();
         // One rate sample per acknowledgement batch, as the draft has it.
-        self.delivery_sampler.end_ack(now_for_samples);
+        self.loss.delivery_sampler.end_ack(now_for_samples);
         // Blocks count arrivals, live or late, by bundle_seq.
         self.blocks_on_arrivals(entries);
         (ids, resolved)
@@ -670,10 +676,11 @@ impl IoBridge {
         for k in &entries {
             if self.fec_machinery()
                 && self
+                    .fec
                     .block_table
                     .tile_protected(k.tile_x, k.tile_y, k.pass_idx)
             {
-                self.block_tx.nack_on_protected += 1;
+                self.fec.block_tx.nack_on_protected += 1;
             }
             if !self
                 .wire

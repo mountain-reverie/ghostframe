@@ -37,6 +37,47 @@
 //! quinn send buffers.
 
 use super::*;
+
+/// The loss path: the transmission ledger, the departure mirror, the loss confirmer and the
+/// verdicts parked until it rules. Moved out of `IoBridge` as it was (LD-1 P1c); the logic
+/// over it stays in `bwe_glue.rs`.
+pub(super) struct LossPath {
+    /// F2: when each datagram left quinn's FIFO for the wire (see
+    /// `transport::departure`). Not an instrument: the ledger's loss clock
+    /// and the emitter's retransmission timer start from what it stamps.
+    pub(super) departures: crate::transport::departure::DepartureTracker,
+    /// The connection `departures` mirrors; a different one starts it afresh.
+    pub(super) departures_handle: Option<ConnectionHandle>,
+    /// The live connection's `black_holes_detected` as last read, and the
+    /// bundles it discarded that still await their departure stamp
+    /// (`check_black_hole`).
+    pub(super) black_holes_seen: u64,
+    pub(super) discarded_unstamped: Vec<u32>,
+    /// The ledger loss gate (`fec_tx::queue_loss`): which losses are the
+    /// stream's own queue's or quinn's, for the adaptive FEC controller.
+    pub(super) queue_loss: crate::transport::fec_tx::queue_loss::QueueLossClassifier,
+    /// Losses the ledger declared, held until the client's LOSS_REPORT counts
+    /// a gap for them (`fec_tx::loss_confirm`). A stall's phantom losses are
+    /// never confirmed, so never reach goog_cc.
+    pub(super) loss_confirm: crate::transport::fec_tx::loss_confirm::LossConfirmer<PendingLoss>,
+    /// Confirmed losses awaiting a feedback report with at least one
+    /// acknowledgement to travel in. See the drain site.
+    pub(super) pending_losses: Vec<PendingLoss>,
+    /// `wire_seq`s acknowledged late this turn while a loss was pending;
+    /// drained by `retract_late_acked_losses`.
+    pub(super) late_acked: std::collections::HashSet<u32>,
+    /// Pending losses withdrawn because the transmission was acknowledged late.
+    pub(super) pending_losses_retracted: u64,
+    /// Per-transmission accounting. Deliberately not the retransmit cache:
+    /// that one is content-scoped and emptied by supersession, which is what
+    /// hid most losses from the estimator.
+    pub(super) transmission_ledger: crate::transport::transmission_ledger::TransmissionLedger,
+    /// Per-transmission delivery-rate samples (D1 PR-6b). Observability only:
+    /// nothing reads it to decide anything.
+    pub(super) delivery_sampler: crate::transport::delivery_sampler::DeliverySampler,
+    /// The ledger's verdicts as a rate: `adaptation_context.loss_rate`.
+    pub(super) loss_window: crate::transport::loss_window::LossWindow,
+}
 use crate::transport::fec_tx::queue_loss::LossClass;
 use crate::transport::transmission_ledger::BurstKind;
 
@@ -350,7 +391,7 @@ impl IoBridge {
         );
         // The datagrams that depart in this window and just after it sit in
         // its queue: the loss path's time rule is patient with them.
-        self.transmission_ledger.mark_probe_window(
+        self.loss.transmission_ledger.mark_probe_window(
             now,
             now + duration,
             now + duration + PROBE_BURST_DRAIN,
@@ -483,13 +524,15 @@ impl IoBridge {
     /// `late_acked` is cleared unconditionally, so it is bounded by one turn's
     /// acknowledgements however long nothing is flushed.
     pub(super) fn retract_late_acked_losses(&mut self) {
-        if self.late_acked.is_empty() {
+        if self.loss.late_acked.is_empty() {
             return;
         }
-        let before = self.pending_losses.len();
-        let late = std::mem::take(&mut self.late_acked);
-        self.pending_losses.retain(|l| !late.contains(&l.wire_seq));
-        self.pending_losses_retracted += (before - self.pending_losses.len()) as u64;
+        let before = self.loss.pending_losses.len();
+        let late = std::mem::take(&mut self.loss.late_acked);
+        self.loss
+            .pending_losses
+            .retain(|l| !late.contains(&l.wire_seq));
+        self.loss.pending_losses_retracted += (before - self.loss.pending_losses.len()) as u64;
     }
 
     /// Declare lost what the acknowledgements received so far put out of
@@ -503,14 +546,14 @@ impl IoBridge {
     /// for anything the clock called overdue, whether the path was dropping or
     /// only queueing.
     pub(super) fn expire_transmissions(&mut self, now: std::time::Instant) {
-        let table = &self.block_table;
+        let table = &self.fec.block_table;
         let out = crate::transport::loss_path::detect(
-            &mut self.transmission_ledger,
+            &mut self.loss.transmission_ledger,
             &mut self.wire.reliable_emitter,
             now,
             |b| table.protected_block(b),
         );
-        self.block_tx.protected_timer_suppressed += out.protected_suppressed;
+        self.fec.block_tx.protected_timer_suppressed += out.protected_suppressed;
         self.instr.losses_declared += out.lost.len() as u64;
         self.instr.loss_retx_requested += out.retx_queued;
         self.note_h264_verdicts(&out.lost, now);
@@ -529,16 +572,20 @@ impl IoBridge {
     ) {
         // Read before the verdict, which consumes a local mark. Needs the
         // acknowledgement tracking, which runs whatever the FEC mode.
-        let class = self.queue_loss.peek_class(wire_seq, self.bwe_ms(now_std()));
-        if self.fec_adapt.is_some() {
+        let class = self
+            .loss
+            .queue_loss
+            .peek_class(wire_seq, self.bwe_ms(now_std()));
+        if self.fec.fec_adapt.is_some() {
             let now_ms = self.bwe_ms(now_std());
-            self.queue_loss
+            self.loss
+                .queue_loss
                 .on_verdict(wire_seq, !tx.records.is_empty(), now_ms);
         }
         // The loss is reported against the moment the datagram went out, the
         // same clock the acknowledgements' send times are on, not the moment
         // it was built.
-        let burst = self.transmission_ledger.probe_burst_class(wire_seq);
+        let burst = self.loss.transmission_ledger.probe_burst_class(wire_seq);
         // Withheld from goog_cc: probe padding, and whatever departed inside
         // the window itself. A datagram that left only in the drain after it
         // is judged as any other.
@@ -553,11 +600,16 @@ impl IoBridge {
         };
         // Held until the client's report counts a gap for it.
         let now_ms = self.bwe_ms(now_std());
-        let newest = self.transmission_ledger.newest_recorded();
-        if let Some(l) = self.loss_confirm.on_verdict(wire_seq, loss, now_ms, newest) {
+        let newest = self.loss.transmission_ledger.newest_recorded();
+        if let Some(l) = self
+            .loss
+            .loss_confirm
+            .on_verdict(wire_seq, loss, now_ms, newest)
+        {
             self.confirm_loss(l);
         }
-        self.loss_window
+        self.loss
+            .loss_window
             .record(tx.emit_us as u32, true, tx.records.len() as u32);
         // CONTENT_REJECTED may still name it once its tombstone is gone.
         self.wire.recent_bundles.remember(wire_seq, &tx);
@@ -566,14 +618,18 @@ impl IoBridge {
     /// The client counted a gap for this loss: it goes to goog_cc.
     pub(super) fn confirm_loss(&mut self, l: PendingLoss) {
         self.instr.loss_class_confirmed[l.class.counter_index()] += 1;
-        self.pending_losses.push(l);
+        self.loss.pending_losses.push(l);
     }
 
     /// A LOSS_REPORT reached `last_bundle_seq` and counted `gaps` gaps: the
     /// held losses it confirms go to goog_cc.
     pub(super) fn confirm_losses_from_report(&mut self, last_bundle_seq: u32, gaps: u16) {
         let now_ms = self.bwe_ms(now_std());
-        for l in self.loss_confirm.on_report(last_bundle_seq, gaps, now_ms) {
+        for l in self
+            .loss
+            .loss_confirm
+            .on_report(last_bundle_seq, gaps, now_ms)
+        {
             self.confirm_loss(l);
         }
     }
@@ -587,11 +643,11 @@ impl IoBridge {
 
     /// [`Self::expire_unconfirmed_losses`] at `now_ms` on the BWE clock.
     pub(super) fn expire_unconfirmed_losses_at(&mut self, now_ms: u64) {
-        if self.loss_confirm.is_idle() {
+        if self.loss.loss_confirm.is_idle() {
             return;
         }
-        let newest = self.transmission_ledger.newest_recorded();
-        for l in self.loss_confirm.expire(now_ms, newest) {
+        let newest = self.loss.transmission_ledger.newest_recorded();
+        for l in self.loss.loss_confirm.expire(now_ms, newest) {
             self.instr.loss_class_unconfirmed[l.class.counter_index()] += 1;
         }
     }
@@ -601,7 +657,7 @@ impl IoBridge {
     #[cfg(test)]
     pub(crate) fn declare_lost_for_test(&mut self, wire_seqs: &[u32]) {
         for ws in wire_seqs {
-            if let Some(tx) = self.transmission_ledger.declare_lost_by_pto(*ws) {
+            if let Some(tx) = self.loss.transmission_ledger.declare_lost_by_pto(*ws) {
                 self.instr.losses_declared += 1;
                 self.report_loss(*ws, tx);
             }
@@ -610,25 +666,25 @@ impl IoBridge {
 
     /// Run the probe timeout if it is due (see `loss_path::probe`).
     pub(super) fn poll_pto(&mut self, now: std::time::Instant) {
-        let table = &self.block_table;
+        let table = &self.fec.block_table;
         let Some(out) = crate::transport::loss_path::probe(
-            &mut self.transmission_ledger,
+            &mut self.loss.transmission_ledger,
             &mut self.wire.reliable_emitter,
             now,
             |b| table.protected_block(b),
         ) else {
             return;
         };
-        self.block_tx.protected_timer_suppressed += out.protected_suppressed;
-        self.block_tx.pto_repair_asks += out.repair_asks.len() as u64;
+        self.fec.block_tx.protected_timer_suppressed += out.protected_suppressed;
+        self.fec.block_tx.pto_repair_asks += out.repair_asks.len() as u64;
         let mut actions = Vec::new();
         for block in &out.repair_asks {
-            actions.extend(self.block_table.on_pto(*block));
+            actions.extend(self.fec.block_table.on_pto(*block));
         }
-        self.block_tx.pto_repair_rows += actions.len() as u64;
-        self.block_tx.cause = block_tx::RowCause::Pto;
+        self.fec.block_tx.pto_repair_rows += actions.len() as u64;
+        self.fec.block_tx.cause = block_tx::RowCause::Pto;
         self.execute_block_actions(actions);
-        self.block_tx.cause = block_tx::RowCause::Other;
+        self.fec.block_tx.cause = block_tx::RowCause::Other;
         self.instr.pto_probes_requested += out.retx_queued;
         self.instr.losses_declared += out.lost.len() as u64;
         self.h264.stats.tx_forgotten += out.forgotten_h264_records;
@@ -644,6 +700,7 @@ impl IoBridge {
     /// is being sent, which is what lets a held measurement lapse.
     fn refresh_loss_rate(&mut self, now: std::time::Instant) {
         let rate = self
+            .loss
             .loss_window
             .rate(self.wire.reliable_emitter.emit_us(now));
         if rate == self.mode.adaptation_context.loss_rate {
@@ -673,7 +730,7 @@ impl IoBridge {
         wire_seq: u32,
         key: crate::transport::reliable_emitter::EmitKey,
     ) {
-        self.transmission_ledger.record(
+        self.loss.transmission_ledger.record(
             wire_seq,
             now_std(),
             crate::transport::transmission_ledger::Transmission {

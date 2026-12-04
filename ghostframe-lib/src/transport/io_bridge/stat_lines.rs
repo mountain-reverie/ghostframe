@@ -217,11 +217,11 @@ stat_line! {
         // not the horizon, bound the ledger; every evicted
         // record is an ACK that can no longer land, which
         // strands its cache entry permanently.
-        val ledger_records: usize = this.transmission_ledger.len(),
-        val ledger_unknown_acks: u64 = this.transmission_ledger.stats().unknown_acks,
-        val ledger_capacity_evictions: u64 = this.transmission_ledger.stats().capacity_evictions,
-        val ledger_acked_after_declared_lost: u64 = this.transmission_ledger.stats().acked_after_declared_lost,
-        val ledger_tombstones: usize = this.transmission_ledger.tombstone_len(),
+        val ledger_records: usize = this.loss.transmission_ledger.len(),
+        val ledger_unknown_acks: u64 = this.loss.transmission_ledger.stats().unknown_acks,
+        val ledger_capacity_evictions: u64 = this.loss.transmission_ledger.stats().capacity_evictions,
+        val ledger_acked_after_declared_lost: u64 = this.loss.transmission_ledger.stats().acked_after_declared_lost,
+        val ledger_tombstones: usize = this.loss.transmission_ledger.tombstone_len(),
         // BWE Stage 2.0: per-tier ACK round-trip latency
         // (emit -> ACK receipt, server clock only — see
         // `TierLatencyStats`'s doc comment). Cumulative
@@ -287,11 +287,11 @@ stat_line! {
         val tick_budget_floor_bytes: usize = this.tick_budget_floor(),
         val bytes_per_us: f32 = this.mode.adaptation_context.bytes_per_us,
         val smoothed_rtt_us: f32 = this.mode.adaptation_context.smoothed_rtt_us,
-        val pending_losses_retracted: u64 = this.pending_losses_retracted,
+        val pending_losses_retracted: u64 = this.loss.pending_losses_retracted,
         // Held (declared lost, no LOSS_REPORT gap yet), confirmed, dropped
         // unconfirmed, withdrawn by a late ack, and gaps no verdict took.
-        val loss_confirm_held: usize = this.loss_confirm.held_len(),
-        dbg loss_confirm: crate::transport::fec_tx::loss_confirm::LossConfirmStats = this.loss_confirm.stats(),
+        val loss_confirm_held: usize = this.loss.loss_confirm.held_len(),
+        dbg loss_confirm: crate::transport::fec_tx::loss_confirm::LossConfirmStats = this.loss.loss_confirm.stats(),
         // D1 instruments (measurement only; see `transport::instruments`).
         // The offered-load, FIFO, departure-lag and quinn byte fields
         // cover the LIVE SESSION only (reset when another connection
@@ -414,13 +414,13 @@ stat_line! {
     "fec v2 inbound (status stream, repair requests, last loss report; cumulative)",
     new(this: &IoBridge, seq: u32, tp: TransportProbe) {
         val frame_seq: u32 = seq,
-        val content_rejected_rx: u64 = this.fec_in.content_rejected_rx,
-        val content_rejected_unknown: u64 = this.fec_in.content_rejected_unknown,
-        val recovered_rx: u64 = this.fec_in.recovered_rx,
-        val declined_rx: u64 = this.fec_in.declined_rx,
-        val repair_requests_rx: u64 = this.fec_in.repair_requests_rx,
-        val repair_status_malformed: u64 = this.fec_in.repair_status_malformed,
-        val loss_reports_rx: u64 = this.fec_in.loss_reports_rx,
+        val content_rejected_rx: u64 = this.fec.fec_in.content_rejected_rx,
+        val content_rejected_unknown: u64 = this.fec.fec_in.content_rejected_unknown,
+        val recovered_rx: u64 = this.fec.fec_in.recovered_rx,
+        val declined_rx: u64 = this.fec.fec_in.declined_rx,
+        val repair_requests_rx: u64 = this.fec.fec_in.repair_requests_rx,
+        val repair_status_malformed: u64 = this.fec.fec_in.repair_status_malformed,
+        val loss_reports_rx: u64 = this.fec.fec_in.loss_reports_rx,
         val client_lost_pre_fec: u16 = tp.report_lost_pre_fec,
         val client_recovered: u16 = tp.report_recovered,
         val client_residual: u16 = tp.report_residual,
@@ -445,11 +445,11 @@ stat_line! {
         val repairs_queued_peak: u64 = bt.repairs_queued_peak,
         val repairs_dropped_mtu: u64 = bt.repairs_dropped_mtu,
         val repair_encode_failed: u64 = bt.encode_failed,
-        val blocks_open: usize = this.block_table.open_blocks(),
-        val block_evicted: u64 = this.block_table.stats().block_evicted,
+        val blocks_open: usize = this.fec.block_table.open_blocks(),
+        val block_evicted: u64 = this.fec.block_table.stats().block_evicted,
         val blocks_closed_declined: u64 = bt.closed_declined,
-        val closed_declined: u64 = this.block_table.stats().closed_declined,
-        val closed_declined_late: u64 = this.block_table.stats().closed_declined_late,
+        val closed_declined: u64 = this.fec.block_table.stats().closed_declined,
+        val closed_declined_late: u64 = this.fec.block_table.stats().closed_declined_late,
         val block_content_lost_h264: u64 = bt.content_lost_h264,
         val block_handoffs: u64 = bt.handoffs,
         val block_handoff_queued: u64 = bt.handoff_queued,
@@ -460,13 +460,13 @@ stat_line! {
         val pto_repair_rows: u64 = bt.pto_repair_rows,
         val nack_on_protected: u64 = bt.nack_on_protected,
         val block_alarms: u64 = bt.alarms,
-        val block_t_lr_fired: u64 = this.block_table.stats().t_lr_fired,
-        val block_deferral_timeout: u64 = this.block_table.stats().deferral_alarm_h264,
-        val block_closed_late_trigger: u64 = this.block_table.stats().block_closed_late_trigger,
-        val block_request_unknown: u64 = this.block_table.stats().request_unknown,
-        val block_request_over_cap: u64 = this.block_table.stats().request_over_cap,
-        val block_have_mismatch: u64 = this.block_table.stats().have_mismatch,
-        val block_declined_k_mismatch: u64 = this.block_table.stats().declined_k_mismatch,
+        val block_t_lr_fired: u64 = this.fec.block_table.stats().t_lr_fired,
+        val block_deferral_timeout: u64 = this.fec.block_table.stats().deferral_alarm_h264,
+        val block_closed_late_trigger: u64 = this.fec.block_table.stats().block_closed_late_trigger,
+        val block_request_unknown: u64 = this.fec.block_table.stats().request_unknown,
+        val block_request_over_cap: u64 = this.fec.block_table.stats().request_over_cap,
+        val block_have_mismatch: u64 = this.fec.block_table.stats().have_mismatch,
+        val block_declined_k_mismatch: u64 = this.fec.block_table.stats().declined_k_mismatch,
     }
 }
 

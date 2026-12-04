@@ -127,12 +127,16 @@ async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_eve
     assert_eq!(seqs.len(), 4);
 
     assert_eq!(
-        b.transmission_ledger.len(),
+        b.loss.transmission_ledger.len(),
         4,
         "one per bundle, not per record"
     );
     for (i, s) in seqs.iter().enumerate() {
-        let tx = b.transmission_ledger.peek(*s).expect("recorded at seal");
+        let tx = b
+            .loss
+            .transmission_ledger
+            .peek(*s)
+            .expect("recorded at seal");
         let want = if i < 3 { 3 } else { 1 };
         assert_eq!(tx.records.len(), want);
         assert!(tx.records().all(|(_, c)| matches!(c, Content::Tile(_))));
@@ -150,7 +154,7 @@ async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_eve
         0,
         "every tile of every acknowledged bundle is released"
     );
-    assert_eq!(b.transmission_ledger.len(), 0);
+    assert_eq!(b.loss.transmission_ledger.len(), 0);
     assert_eq!(b.bwe_samples_buffer.len(), 4, "one BWE sample per bundle");
 }
 
@@ -180,7 +184,7 @@ async fn a_probe_pad_is_alone_in_its_bundle() {
     assert_eq!(pad[0].len(), 100);
     assert_eq!(frame_records(&frames[2]).len(), 2);
     let s = frame_seq(&frames[1]);
-    let tx = b.transmission_ledger.peek(s).expect("recorded");
+    let tx = b.loss.transmission_ledger.peek(s).expect("recorded");
     assert!(matches!(tx.records[0].1, Content::Pad(_)));
     assert_eq!(tx.records.len(), 1);
 }
@@ -359,10 +363,10 @@ async fn the_bandwidth_cap_runs_on_bundles_and_the_drop_plan_on_records() {
     send_all(&mut b);
     assert_eq!(b.sent_frames_for_test.len(), 2, "2 bundles offered");
     assert_eq!(b.test_wire.as_ref().unwrap().cum, 0, "none reached quinn");
-    assert_eq!(b.transmission_ledger.len(), 2);
+    assert_eq!(b.loss.transmission_ledger.len(), 2);
     for s in b.sent_frames_for_test.iter().map(|f| frame_seq(f)) {
         assert_eq!(
-            b.transmission_ledger.departed(s),
+            b.loss.transmission_ledger.departed(s),
             Some(true),
             "a capped bundle departs and is lost"
         );
@@ -393,7 +397,7 @@ async fn a_record_dropped_by_the_plan_is_a_lost_transmission_and_is_retransmitte
     assert_eq!(gap.len(), 1, "one bundle_seq is the dropped record's");
     let dropped = gap[0];
     assert_eq!(
-        b.transmission_ledger.departed(dropped),
+        b.loss.transmission_ledger.departed(dropped),
         Some(true),
         "the dropped record is on the books and departed"
     );
@@ -515,7 +519,10 @@ async fn a_sealed_bundle_refused_as_too_large_gives_its_tiles_and_pad_back() {
         b.wire.pending_bundles.is_empty(),
         "the bundles are consumed"
     );
-    assert!(b.transmission_ledger.is_empty(), "forgotten, not judged");
+    assert!(
+        b.loss.transmission_ledger.is_empty(),
+        "forgotten, not judged"
+    );
     assert_eq!(b.h264.stats.oversize_tile, 2, "each tile record is retired");
     assert_eq!(b.h264.stats.oversize_pad, 1);
 }
@@ -594,7 +601,7 @@ async fn a_record_without_parked_meta_is_ledgered_from_its_header() {
     assert!(b.flush_bundles());
 
     let id = frame_seq(&b.sent_frames_for_test[0]);
-    let tx = b.transmission_ledger.peek(id).expect("ledgered");
+    let tx = b.loss.transmission_ledger.peek(id).expect("ledgered");
     assert_eq!(
         tx.records.as_slice(),
         &[(
@@ -621,7 +628,8 @@ async fn an_acknowledged_lone_control_bundle_is_a_bwe_sample() {
     b.flush_bundles();
     let id = frame_seq(&b.sent_frames_for_test[0]);
     assert!(
-        b.transmission_ledger
+        b.loss
+            .transmission_ledger
             .peek(id)
             .expect("ledgered")
             .records
@@ -679,8 +687,18 @@ async fn a_repair_bundle_is_one_recordless_transmission_billed_as_repair() {
     let banked = b.admission.available();
 
     b.queue_bundles(smallvec::smallvec![rb]);
-    assert_eq!(b.transmission_ledger.len(), 1, "one ledger transmission");
-    assert!(b.transmission_ledger.peek(seq).unwrap().records.is_empty());
+    assert_eq!(
+        b.loss.transmission_ledger.len(),
+        1,
+        "one ledger transmission"
+    );
+    assert!(b
+        .loss
+        .transmission_ledger
+        .peek(seq)
+        .unwrap()
+        .records
+        .is_empty());
     assert_eq!(
         b.unsent_bundle_bytes(),
         len + b.live_framing_len(),
@@ -795,8 +813,8 @@ fn frames_digest(frames: &[Vec<u8>]) -> (usize, u64) {
 #[tokio::test]
 async fn a_new_bridge_defaults_to_the_adaptive_controller() {
     let b = framed_bridge();
-    assert_eq!(b.fec_mode, crate::config::FecMode::Adaptive);
-    assert!(b.fec_machinery() && b.fec_adapt.is_some() && b.fec_live.is_none());
+    assert_eq!(b.fec.fec_mode, crate::config::FecMode::Adaptive);
+    assert!(b.fec_machinery() && b.fec.fec_adapt.is_some() && b.fec.fec_live.is_none());
 }
 
 /// FEC-off byte identity (R6-d D2 step 0). The scene is scripted and the
@@ -855,14 +873,14 @@ async fn the_run_limit_counts_only_protected_source_bundles() {
     submit_tiles(&mut b, 7);
     send_all(&mut b);
     let n = b.sent_frames_for_test.len() as u64;
-    let counted = b.fec_adapt.as_ref().unwrap().sent_for_test();
+    let counted = b.fec.fec_adapt.as_ref().unwrap().sent_for_test();
     assert!(counted > 0, "premise: tile bundles were counted");
     // The scene sealed a pad bundle, a frame-dimensions frame and a lone datagram
     // besides the tiles: none of them is a source.
     assert!(counted + 3 <= n, "counted {counted} of {n} frames");
     // A new session starts the tracker over.
     b.fire_session_reset(H);
-    assert_eq!(b.fec_adapt.as_ref().unwrap().sent_for_test(), 0);
+    assert_eq!(b.fec.fec_adapt.as_ref().unwrap().sent_for_test(), 0);
 }
 
 /// Adaptive mode with nothing live is FEC off, byte for byte.
@@ -870,7 +888,7 @@ async fn the_run_limit_counts_only_protected_source_bundles() {
 async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
     let mut b = framed_bridge();
     b.set_fec_mode_for_test(crate::config::FecMode::Adaptive);
-    assert!(b.fec_machinery() && b.fec_live.is_none(), "premise");
+    assert!(b.fec_machinery() && b.fec.fec_live.is_none(), "premise");
     submit_tiles(&mut b, 10);
     let now = now_std();
     let template = bytes::Bytes::from(vec![7u8; 100]);
@@ -900,7 +918,7 @@ async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
 async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
     let mut b = framed_bridge();
     b.set_fec_mode_for_test(crate::config::FecMode::Adaptive);
-    assert!(b.fec_machinery() && b.fec_live.is_none(), "premise");
+    assert!(b.fec_machinery() && b.fec.fec_live.is_none(), "premise");
     for _ in 0..3 {
         let lr = ghostframe_protocol::fec::feedback::LossReport {
             received: 5000,
@@ -910,7 +928,8 @@ async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
         b.dispatch_inbound_datagram(H, &lr);
     }
     assert_eq!(
-        b.fec_adapt
+        b.fec
+            .fec_adapt
             .as_ref()
             .expect("adaptive")
             .estimator()
@@ -918,7 +937,7 @@ async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
         3,
         "premise: the controller saw the reports"
     );
-    assert!(b.fec_live.is_none());
+    assert!(b.fec.fec_live.is_none());
     submit_tiles(&mut b, 10);
     let now = now_std();
     let template = bytes::Bytes::from(vec![7u8; 100]);

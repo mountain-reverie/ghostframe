@@ -2576,7 +2576,7 @@ impl IoBridge {
             FecInboundLine::new(self, seq, tp).log();
             // FEC v2 rev 6 block send side (R6-d): closes by cause, repairs.
             if self.fec_machinery() {
-                let bt = self.block_tx;
+                let bt = self.fec.block_tx;
                 let closed = bt.closed_kmax + bt.closed_time + bt.closed_empty + bt.closed_mtu;
                 FecBlocksLine::new(self, seq, bt, closed).log();
                 if let Some(a) = self.adapt_probe() {

@@ -55,7 +55,7 @@ fn record_transmissions(b: &mut IoBridge) -> Vec<(u32, EmitKey)> {
     let now = now_std();
     let mut out = Vec::new();
     for e in b.wire.reliable_emitter.take_transmissions() {
-        b.transmission_ledger.record_departed(
+        b.loss.transmission_ledger.record_departed(
             e.wire_seq,
             now,
             crate::transport::transmission_ledger::Transmission {

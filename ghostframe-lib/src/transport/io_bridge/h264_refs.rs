@@ -1184,10 +1184,13 @@ impl IoBridge {
         // The planned repair overhead is paid out of the media rate, not out
         // of the estimate the policy reads (see `RatePolicy::set_overhead`).
         let rho = {
-            let (src, rep) = (self.block_tx.source_bytes, self.block_tx.repair_bytes);
+            let (src, rep) = (
+                self.fec.block_tx.source_bytes,
+                self.fec.block_tx.repair_bytes,
+            );
             let now_us = self.wire.reliable_emitter.emit_us64(now);
-            let live = self.fec_live.is_some();
-            self.block_tx.rho.update(now_us, src, rep, live)
+            let live = self.fec.fec_live.is_some();
+            self.fec.block_tx.rho.update(now_us, src, rep, live)
         };
         self.h264.rate.set_overhead(rho);
         let apply = self.h264.rate.step_in_place(now, estimate, distress);
