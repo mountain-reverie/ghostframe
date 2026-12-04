@@ -1,0 +1,192 @@
+# THROWAWAY (branch investigate/go-stack-bisect, never merged).
+# Looks for the Go runtime crash seen in the e2e job (traceback did not unwind
+# completely / unknown caller pc / invalid pointer found on stack) by looping
+# the tsnet node lifecycle, and varies one thing at a time against the baseline.
+# See ghostframe-tsnet/tests/bisect_loop.rs. ci, e2e and client-core are
+# switched to workflow_dispatch on this branch.
+name: bisect-go-crash
+
+on:
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: bisect-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # A Go fatal error prints every goroutine and aborts.
+  GOTRACEBACK: crash
+
+jobs:
+  images:
+    name: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Free disk space on the runner
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+      - uses: ./.github/workflows/_setup-system-deps
+      - uses: ./.github/workflows/_setup-go
+      - uses: ./.github/workflows/_setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          shared-key: e2e
+      - uses: ./.github/workflows/_build-web-client
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Build test-headscale image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: tests/containers/headscale/
+          file: tests/containers/headscale/Dockerfile
+          tags: ghostframe/test-headscale:latest
+          load: true
+          cache-from: type=gha,scope=test-headscale
+      - name: Build test-server image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: tests/containers/test-server/Dockerfile
+          tags: ghostframe/test-server:latest
+          load: true
+          cache-from: type=gha,scope=test-server
+      - name: Save the images
+        run: |
+          docker save ghostframe/test-headscale:latest ghostframe/test-server:latest | zstd -T0 -3 -o /tmp/images.tar.zst
+          ls -l /tmp/images.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: images
+          path: /tmp/images.tar.zst
+          retention-days: 3
+          compression-level: 0
+
+  build:
+    name: build-${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, tsprev, prebump]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      # tsprev: tailscale.com v1.104.2 (the version before 571cd4cc) on the
+      # current Go. prebump: the same tailscale on Go 1.27.3, what go.mod asked
+      # for then (v1.106.1 itself requires Go 1.27.4, so Go alone cannot be
+      # varied on top of the baseline's tailscale).
+      - name: Variant go.mod
+        run: |
+          case "${{ matrix.variant }}" in
+            base) ;;
+            tsprev)
+              git checkout 571cd4cc^ -- ghostbridge/go.mod ghostbridge/go.sum
+              sed -i 's/^go 1\.27\.3$/go 1.27.4/' ghostbridge/go.mod ;;
+            prebump)
+              git checkout 571cd4cc^ -- ghostbridge/go.mod ghostbridge/go.sum ;;
+          esac
+          head -5 ghostbridge/go.mod
+      - uses: ./.github/workflows/_setup-go
+      - run: go version
+      - uses: ./.github/workflows/_setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          shared-key: bisect-${{ matrix.variant }}
+      - name: Build the loop test
+        run: |
+          cargo test -p ghostframe-tsnet --test bisect_loop --no-run --message-format=json > /tmp/build.json
+          exe=$(jq -r 'select(.reason=="compiler-artifact" and .profile.test==true and (.target.name=="bisect_loop")) | .executable' /tmp/build.json | tail -1)
+          echo "exe=$exe"
+          mkdir -p /tmp/bin && cp "$exe" /tmp/bin/bisect_loop
+          ls -l /tmp/bin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: bin-${{ matrix.variant }}
+          path: /tmp/bin/bisect_loop
+          retention-days: 3
+
+  run:
+    name: run-${{ matrix.id }}
+    needs: [images, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { id: base-full-1, bin: base, mode: full, gogc: '', godebug: '' }
+          - { id: base-full-2, bin: base, mode: full, gogc: '', godebug: '' }
+          - { id: base-full-3, bin: base, mode: full, gogc: '', godebug: '' }
+          - { id: base-full-4, bin: base, mode: full, gogc: '', godebug: '' }
+          - { id: base-full-5, bin: base, mode: full, gogc: '', godebug: '' }
+          - { id: base-full-6, bin: base, mode: full, gogc: '', godebug: '' }
+          - { id: base-full-gogc10-1, bin: base, mode: full, gogc: '10', godebug: '' }
+          - { id: base-full-gogc10-2, bin: base, mode: full, gogc: '10', godebug: '' }
+          - { id: base-full-gogc10-3, bin: base, mode: full, gogc: '10', godebug: '' }
+          - { id: base-cheap-gogc10-1, bin: base, mode: cheap, gogc: '10', godebug: '' }
+          - { id: base-cheap-gogc10-2, bin: base, mode: cheap, gogc: '10', godebug: '' }
+          - { id: base-cheap-gogc10-3, bin: base, mode: cheap, gogc: '10', godebug: '' }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: images
+          path: /tmp/images
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: bin-${{ matrix.bin }}
+          path: /tmp/bin
+      - name: Load the images
+        run: |
+          zstd -d -c /tmp/images/images.tar.zst | docker load
+          chmod +x /tmp/bin/bisect_loop
+      - name: Loop the node lifecycle
+        env:
+          LOOP_SECS: '2400'
+          LOOP_MODE: ${{ matrix.mode }}
+          MATRIX_GOGC: ${{ matrix.gogc }}
+          MATRIX_GODEBUG: ${{ matrix.godebug }}
+        run: |
+          [ -n "$MATRIX_GOGC" ] && export GOGC="$MATRIX_GOGC"
+          [ -n "$MATRIX_GODEBUG" ] && export GODEBUG="$MATRIX_GODEBUG"
+          echo "GOTRACEBACK=$GOTRACEBACK GOGC=${GOGC:-} GODEBUG=${GODEBUG:-} LOOP_MODE=$LOOP_MODE"
+          lscpu | grep -E 'Model name|^CPU\(s\)|Flags' | sed 's/Flags.*\(avx512[a-z]*\).*/avx512: \1/' | head -4
+          set +e
+          timeout $((LOOP_SECS + 600)) /tmp/bin/bisect_loop --nocapture --test-threads=1 > /tmp/loop.log 2>&1
+          rc=$?
+          set -e
+          cycles=$(grep -a -o 'LOOP iteration [0-9]*' /tmp/loop.log | tail -1 | grep -o '[0-9]*$' || true)
+          cycles=${cycles:-0}
+          done_line=$(grep -a -c '^LOOP done' /tmp/loop.log || true)
+          fatal=$(grep -a -c '^fatal error\|^runtime: g[0-9]*: \|unexpected return pc\|^SIGSEGV\|^panic: runtime' /tmp/loop.log || true)
+          if [ "$done_line" -ge 1 ] && [ "$rc" -eq 0 ]; then outcome=clean; elif [ "$fatal" -ge 1 ]; then outcome=CRASH; else outcome=harness-error; fi
+          msg="RESULT id=${{ matrix.id }} bin=${{ matrix.bin }} mode=$LOOP_MODE gogc=${GOGC:-} godebug=${GODEBUG:-} cycles=$cycles rc=$rc outcome=$outcome"
+          echo "$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          grep -a -m3 '^fatal error' /tmp/loop.log | tee -a "$GITHUB_STEP_SUMMARY" || true
+          echo "outcome=$outcome" >> "$GITHUB_ENV"
+          gzip -9 /tmp/loop.log
+          [ "$outcome" = clean ]
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: log-${{ matrix.id }}
+          path: /tmp/loop.log.gz
+          retention-days: 7
+          if-no-files-found: ignore

@@ -1,7 +1,6 @@
 name: client-core
 on:
-  push: { branches: [master] }
-  pull_request:
+  workflow_dispatch:
 
 # The same as ci.yml and e2e.yml: a read-only token, and a newer push to the
 # same ref cancels the run it supersedes.
