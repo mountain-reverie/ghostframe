@@ -56,7 +56,7 @@ async fn only_the_two_recoverable_codes_act_on_the_tile() {
     for error_code in 0..=u8::MAX {
         let (mut bridge, _peer) = bridge();
         let h = ConnectionHandle(1);
-        bridge.last_hello_from = Some(h);
+        bridge.sessions.last_hello_from = Some(h);
         bridge.metrics_tracker.resize(2, 2);
         bridge.metrics_tracker.get_mut(1, 1).codec_state = CodecState::PalRle { palette_id: 5 };
         bridge.in_flight = Some(in_flight_tile());
@@ -72,7 +72,7 @@ async fn only_the_two_recoverable_codes_act_on_the_tile() {
         bridge.dispatch_feedback_bytes(h, &wire);
 
         assert_eq!(
-            bridge.decode_errors_received, 1,
+            bridge.inbound_diag.decode_errors_received, 1,
             "code {error_code}: every error is counted"
         );
         let expect = DecodeErrorCode::try_from(error_code)

@@ -56,8 +56,10 @@ async fn h264_blocks_bridge(srtt_ms: u64) -> IoBridge {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
     let mut b = IoBridge::new_with_stream_for_test(ours, server);
-    b.wt_sessions.insert(H, WebTransportServer::default());
-    b.last_hello_from = Some(H);
+    b.sessions
+        .wt_sessions
+        .insert(H, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(H);
     b.test_wire = Some(bundle_tx::TestWire::default());
     b.forced_raw_datagram_size_for_test = Some(RAW);
     b.set_fec_blocks_for_test(Some(FecBlockParams {
@@ -65,8 +67,8 @@ async fn h264_blocks_bridge(srtt_ms: u64) -> IoBridge {
         t_ms: 5,
         r: 2,
     }));
-    b.client_caps.supports_h264 = true;
-    b.client_caps.h264_acked_ref = true;
+    b.sessions.client_caps.supports_h264 = true;
+    b.sessions.client_caps.h264_acked_ref = true;
     for _ in 0..40 {
         b.reliable_emitter
             .rtt

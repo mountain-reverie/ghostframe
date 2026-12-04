@@ -8,7 +8,7 @@
 //! `client_caps`, `display_scale_milli` as set by HELLO, and the
 //! connected-session count watch), plus the `CloseDeadline` record and the
 //! HELLO deadline, eviction grace, QUIC close codes and takeover interval
-//! constants. The fields themselves stay on `IoBridge`. It also sequences the
+//! constants. The fields live in `Sessions` and `Access` below. It also sequences the
 //! per-session resets (`fire_session_reset`, `forget_session`) that clear
 //! state other subsystems keep per connection.
 //!
@@ -17,6 +17,144 @@
 //! tells the other subsystems to reset, nothing more.
 
 use super::*;
+
+/// Who is connected and the session lifecycle: the live session, its close deadlines,
+/// the start bucket, the capability and dimension state, the per-connection
+/// buffers. Moved out of `IoBridge` as it was (LD-1 P1a); the logic over it stays
+/// in this file.
+pub(super) struct Sessions {
+    /// Per-connection WebTransport handshake state.
+    pub(super) wt_sessions: HashMap<ConnectionHandle, WebTransportServer>,
+    /// Which session most recently sent HELLO. `None` until the first one
+    /// arrives. Note this does not make `client_caps` per-session — those
+    /// remain last-writer-wins; this field only names that writer, which is
+    /// what a later M4a task needs to tell an incumbent from a newcomer.
+    pub(super) last_hello_from: Option<ConnectionHandle>,
+    /// Connections that must be closed at a deadline: either a fresh
+    /// connection that has not sent HELLO yet ([`HELLO_DEADLINE`]), or an
+    /// evicted session given [`EVICT_CLOSE_GRACE`] to flush its notice.
+    /// Swept by `sweep_close_deadlines`. Cleared per handle by
+    /// `forget_session` (eviction re-inserts its entry afterwards).
+    pub(super) close_deadlines: HashMap<ConnectionHandle, CloseDeadline>,
+    /// Feedback-stream buffers discarded because the sender had not been
+    /// HELLO'd (lifetime count; rate-limited warn).
+    pub(super) non_live_feedback_drops: u64,
+    /// HELLOs refused as a takeover, and repair-status streams found
+    /// malformed (rate-limited warns), and the WebTransport handlers' own
+    /// limits, shared by every connection of this bridge.
+    pub(super) takeover_refusal_warns: crate::transport::log_limit::WarnLimiter,
+    pub(super) client_warns: crate::transport::webtransport::ClientWarns,
+    /// Inbound datagrams dropped because the sender was not the live
+    /// session (lifetime count; rate-limited warn).
+    pub(super) non_live_datagram_drops: u64,
+    /// Tracks whether ANY client has previously been the live (HELLO'd)
+    /// session on THIS `IoBridge` instance. Initial value `false`. Flips to
+    /// `true` permanently at the first HELLO takeover. Used to skip the reset body on the
+    /// FIRST connect (where dirty_tracker / classifier / scheduler /
+    /// etc. are in their initial-startup state and the test suite
+    /// implicitly depends on that state surviving session
+    /// establishment). Reconnects fire the reset body normally.
+    ///
+    /// **Lifecycle assumption**: this field is scoped to a single
+    /// `IoBridge` instance. The single-server-process model used in
+    /// production never recycles an IoBridge — each server boot
+    /// constructs a fresh one. If a future API ever exposes an
+    /// IoBridge::reset() (e.g. for config reload), this field MUST
+    /// be reset to `false` there.
+    pub(super) has_seen_prior_session: bool,
+    /// When the current session was established, for session-duration
+    /// reporting on disconnect. `None` between sessions.
+    pub(super) session_started_at: Option<std::time::Instant>,
+    /// When the last session ended, so the next connect can report how long
+    /// the server was serving nobody. `None` before the first disconnect.
+    pub(super) last_disconnect_at: Option<std::time::Instant>,
+    /// When a HELLO last displaced a live incumbent; see `TAKEOVER_MIN_INTERVAL`.
+    pub(super) last_takeover_at: Option<std::time::Instant>,
+    /// Session starts still allowed in this burst; see `StartBucket`.
+    pub(super) session_starts: StartBucket,
+    /// HELLOs refused by `session_starts`, for the rate-limited warn.
+    pub(super) session_start_refusals: u64,
+    /// When the refusal was last warned about (the warn is time-limited).
+    pub(super) session_start_refusal_warned_at: Option<std::time::Instant>,
+    /// Capabilities advertised by the connected client via HELLO. Defaults to
+    /// all-disabled until the client sends a HELLO message.
+    pub(super) client_caps: crate::transport::client_caps::ClientCapabilities,
+    /// Bumped when the live session ends or is reset. A frame in flight
+    /// started under an older epoch belongs to a client that is gone, and its
+    /// results are discarded.
+    pub(super) session_epoch: u64,
+    /// Inbound datagrams whose `InboundKind` has no route on this path.
+    ///
+    /// The routing match that feeds this used to end in `_ =>
+    /// dispatch_ack_datagram`, so every unrecognised, empty, or
+    /// wrong-direction datagram was handed to the ACK parser. Counting them
+    /// instead keeps the miscount visible: a non-zero value here means
+    /// something is arriving that nothing claims, which is worth knowing and
+    /// was previously indistinguishable from a malformed ACK.
+    pub(super) unroutable_inbound_datagrams: u64,
+    /// Last (width, height) the server emitted as a frame-dimensions datagram.
+    /// `None` means we've never emitted dimensions (first frame upcoming).
+    pub(super) last_emitted_dimensions: Option<(u32, u32)>,
+    /// Frames remaining in the current retransmit window for the dimensions
+    /// message. Each dimension change resets this to N=10. While > 0, every
+    /// frame re-emits the dimensions datagram; loss tolerance is 0.05^10 ≈ 1e-13.
+    pub(super) dimensions_retransmits_left: u8,
+    /// Count of `wt_sessions` entries whose handshake is currently up,
+    /// published to `GhostframeServer` so the capture loop in ghostframe-server can skip
+    /// capture work when no consumer exists. Refreshed inside
+    /// `compute_max_datagram_size` and in the run loop after handling events.
+    ///
+    /// A `watch` channel rather than an atomic so a capture loop can *park*
+    /// on the 0 → non-zero transition instead of polling it. Polling meant the
+    /// gate was only re-read once per poll interval, which put the whole
+    /// interval between a client connecting and the first frame being
+    /// scraped. `refresh_connected_session_count` notifies only on an actual
+    /// change, so the per-frame refresh does not wake parked waiters.
+    ///
+    /// Dropping this sender (i.e. the `IoBridge` event loop exiting) closes
+    /// the channel, which is how `GhostframeServer::wait_for_client` reports
+    /// that no client can ever arrive.
+    pub(super) connected_session_count: watch::Sender<usize>,
+    /// `true` while no `wt_sessions` entry is connected. Flips on transitions
+    /// so we can emit a single info-level log on each enter/leave instead of
+    /// once per dropped frame. Initial `true` (we start with zero sessions).
+    pub(super) was_idle: bool,
+    /// Accumulator for partial feedback-stream messages. QUIC stream reads
+    /// can split a single browser-side write into multiple chunks; we
+    /// buffer them here and only consume complete messages, leaving any
+    /// trailing partial in place for the next call. Cleared on garbage
+    /// (unknown msg_type or unknown INPUT sub-kind) so a corrupt byte
+    /// can't wedge the dispatcher forever.
+    ///
+    /// Keyed by sender: one connection's partial message must never be
+    /// completed by another connection's bytes. Removed in `forget_session`.
+    pub(super) feedback_recv_bufs:
+        HashMap<ConnectionHandle, ghostframe_protocol::feedback_stream::FeedbackStreamReader>,
+    /// One reader per repair-status stream (FEC v2 rev 6), keyed by the
+    /// connection and the stream. Removed in `forget_session`.
+    pub(super) status_streams:
+        HashMap<(ConnectionHandle, quinn_proto::StreamId), repair_status::StatusStream>,
+}
+
+/// The access policy: who may connect, the re-checks, the peer lookups in flight.
+pub(super) struct Access {
+    /// When each connected peer is next checked against the access rule
+    /// again (`GHOSTFRAME_ACCESS_RECHECK_SECS`). Pruned to the live
+    /// connections by `sweep_rechecks` and cleared per handle by
+    /// `forget_session`.
+    pub(super) rechecker: SessionRechecker<ConnectionHandle>,
+    /// Finished peer identity lookups, sent by the tasks
+    /// `spawn_peer_lookups` starts and applied by the `run` loop. Both ends
+    /// live here, so the channel never closes.
+    pub(super) peer_lookup_tx: mpsc::UnboundedSender<(std::net::IpAddr, u64, PeerLookup)>,
+    pub(super) peer_lookup_rx: mpsc::UnboundedReceiver<(std::net::IpAddr, u64, PeerLookup)>,
+    /// The access policy and denial log the QUIC gate uses, kept so the
+    /// web server can be given the same ones (`GhostframeServer::new`).
+    pub(super) peer_access: Option<(Arc<AccessPolicy>, Arc<DenialLog>)>,
+    /// Which `Origin` a WebTransport CONNECT may carry; handed to every new
+    /// `WebTransportServer`. The default admits no browser origin.
+    pub(super) origin_policy: Arc<crate::transport::origin::OriginPolicy>,
+}
 
 /// Scale before any `DisplayInfo` arrives. 1.0 -- the server's current
 /// behaviour, so a client that never negotiates sees no change.
@@ -169,20 +307,23 @@ impl IoBridge {
         // Only the HELLO'd session counts: a connected-but-unidentified
         // connection must not open the capture gate or receive data.
         let connected = usize::from(
-            self.last_hello_from
-                .and_then(|h| self.wt_sessions.get(&h))
+            self.sessions
+                .last_hello_from
+                .and_then(|h| self.sessions.wt_sessions.get(&h))
                 .is_some_and(|wt| wt.is_connected()),
         );
-        self.connected_session_count.send_if_modified(|current| {
-            if *current == connected {
-                false
-            } else {
-                *current = connected;
-                true
-            }
-        });
+        self.sessions
+            .connected_session_count
+            .send_if_modified(|current| {
+                if *current == connected {
+                    false
+                } else {
+                    *current = connected;
+                    true
+                }
+            });
         let now_idle = connected == 0;
-        if now_idle != self.was_idle {
+        if now_idle != self.sessions.was_idle {
             if now_idle {
                 tracing::info!(
                     target: LOG_TARGET,
@@ -191,14 +332,14 @@ impl IoBridge {
             } else {
                 tracing::info!(target: LOG_TARGET, connected, "client connected; resuming frame delivery");
             }
-            self.was_idle = now_idle;
+            self.sessions.was_idle = now_idle;
         }
     }
 
     /// Is `handle` the HELLO'd session? The authorisation predicate: only
     /// the live session may have its feedback honoured or receive data.
     pub(super) fn is_live(&self, handle: ConnectionHandle) -> bool {
-        self.last_hello_from == Some(handle)
+        self.sessions.last_hello_from == Some(handle)
     }
 
     /// The live session's handle iff it can also be sent to: its WebTransport
@@ -210,8 +351,12 @@ impl IoBridge {
 
     /// The live session's handle iff its WebTransport session is connected.
     pub(super) fn live_connected_handle(&self) -> Option<ConnectionHandle> {
-        let h = self.last_hello_from?;
-        self.wt_sessions.get(&h)?.is_connected().then_some(h)
+        let h = self.sessions.last_hello_from?;
+        self.sessions
+            .wt_sessions
+            .get(&h)?
+            .is_connected()
+            .then_some(h)
     }
 
     /// Reset per-session state on a new WebTransport session. Called by
@@ -232,7 +377,7 @@ impl IoBridge {
         // once the estimate is known and the tile codec's first pass fits
         // it (design 2026-11-07).
         // A frame the worker is still on belongs to the session being reset.
-        self.session_epoch += 1;
+        self.sessions.session_epoch += 1;
         self.dirty_tracker.reset();
         self.metrics_tracker.reset();
         // An error the previous client sent is not the new client's.
@@ -270,7 +415,7 @@ impl IoBridge {
         // Without this, the client's per-tile fallback resize
         // (gated on !frameDimensionsKnown) takes over and
         // re-introduces the canvas-resize-clears-tiles bug.
-        self.dimensions_retransmits_left = FRAME_DIMENSIONS_RETRANSMITS;
+        self.sessions.dimensions_retransmits_left = FRAME_DIMENSIONS_RETRANSMITS;
         // Slow-start cushion: 20 frames of all-tiles-dirty so a tile
         // dropped during QUIC slow-start re-emerges as dirty on the
         // next frame. Each path has its own implementation — CPU's
@@ -303,7 +448,7 @@ impl IoBridge {
     /// The client cannot decode H.264: stop offering it for this session. The
     /// next HELLO sets the capability afresh.
     pub(super) fn mark_h264_unavailable(&mut self) {
-        self.client_caps.supports_h264 = false;
+        self.sessions.client_caps.supports_h264 = false;
         self.adaptation_context.supports_h264 = false;
         self.adaptation_context.last_update_seq =
             self.adaptation_context.last_update_seq.wrapping_add(1);
@@ -323,7 +468,7 @@ impl IoBridge {
     /// Return the capabilities most recently advertised by the client via HELLO.
     /// Returns `ClientCapabilities::default()` until the first HELLO is received.
     pub fn current_client_caps(&self) -> crate::transport::client_caps::ClientCapabilities {
-        self.client_caps
+        self.sessions.client_caps
     }
 
     /// Update capabilities from a parsed HELLO message.
@@ -335,13 +480,14 @@ impl IoBridge {
         // A handle already forgotten (evicted earlier in the same collected
         // feedback batch) may still have a HELLO queued behind it. It has no
         // session to serve, so it must not become the live session.
-        if !self.wt_sessions.contains_key(&from) {
+        if !self.sessions.wt_sessions.contains_key(&from) {
             return;
         }
         // Already refused and waiting for its close: every further HELLO in
         // its buffer (2 bytes each, so thousands to a read) would otherwise
         // run the checks below, spend nothing, and log. The refusal stands.
         if self
+            .sessions
             .close_deadlines
             .get(&from)
             .is_some_and(|d| d.code == CLOSE_CODE_SESSION_START_RATE_LIMITED)
@@ -351,12 +497,12 @@ impl IoBridge {
         // Capture the previous value before overwriting it: the eviction
         // check below needs to know who held the session *before* this
         // HELLO, not `from` itself.
-        let incumbent = self.last_hello_from;
+        let incumbent = self.sessions.last_hello_from;
         let now = now_std();
         let takeover = incumbent.is_some_and(|i| i != from);
         if takeover && self.takeover_rate_limited(now) {
             crate::transport::log_limit::warn_limited!(
-                self.takeover_refusal_warns,
+                self.sessions.takeover_refusal_warns,
                 target: LOG_TARGET,
                 ?from,
                 ?incumbent,
@@ -370,20 +516,24 @@ impl IoBridge {
         // live session after the first ever. After the takeover check, so a
         // refused takeover spends no token, and before anything changes, so a
         // refused start releases nothing and displaces nobody.
-        if incumbent != Some(from) && self.has_seen_prior_session && !self.session_starts.take(now)
+        if incumbent != Some(from)
+            && self.sessions.has_seen_prior_session
+            && !self.sessions.session_starts.take(now)
         {
-            self.session_start_refusals = self.session_start_refusals.saturating_add(1);
+            self.sessions.session_start_refusals =
+                self.sessions.session_start_refusals.saturating_add(1);
             // A warn the first time and then at most every 10 s, whatever the
             // count: a refusal days after the first must still be visible.
             let warn_due = self
+                .sessions
                 .session_start_refusal_warned_at
                 .is_none_or(|t| now.saturating_duration_since(t) >= SESSION_START_WARN_INTERVAL);
             if warn_due {
-                self.session_start_refusal_warned_at = Some(now);
+                self.sessions.session_start_refusal_warned_at = Some(now);
                 tracing::warn!(
                     target: LOG_TARGET,
                     ?from,
-                    total = self.session_start_refusals,
+                    total = self.sessions.session_start_refusals,
                     "sessions are starting faster than {} per {:?}; closing the newcomer",
                     SESSION_START_BURST,
                     SESSION_START_REFILL * SESSION_START_BURST
@@ -392,7 +542,7 @@ impl IoBridge {
                 tracing::debug!(
                     target: LOG_TARGET,
                     ?from,
-                    total = self.session_start_refusals,
+                    total = self.sessions.session_start_refusals,
                     "session start refused"
                 );
             }
@@ -400,7 +550,7 @@ impl IoBridge {
             return;
         }
         if takeover {
-            self.last_takeover_at = Some(now);
+            self.sessions.last_takeover_at = Some(now);
         }
         // The incumbent's session ends here, but `last_hello_from` is about
         // to name the newcomer, so `forget_session` will no longer see the
@@ -410,9 +560,9 @@ impl IoBridge {
         if incumbent.is_some_and(|i| i != from) {
             self.release_held_input();
         }
-        self.last_hello_from = Some(from);
+        self.sessions.last_hello_from = Some(from);
         // The HELLO arrived: the never-HELLO deadline no longer applies.
-        self.close_deadlines.remove(&from);
+        self.sessions.close_deadlines.remove(&from);
 
         // A different connection becoming the live session is a takeover
         // (or the first ever). Per-session state of whoever came before
@@ -424,7 +574,7 @@ impl IoBridge {
                 target: LOG_TARGET,
                 ?from,
                 gap_secs = self
-                    .last_disconnect_at
+                    .sessions.last_disconnect_at
                     .map(|t| now.saturating_duration_since(t).as_secs_f32()),
                 carried_pending_entries = self.reliable_emitter.pending_cache_entries(),
                 "session live"
@@ -442,21 +592,21 @@ impl IoBridge {
             if let Some(incumbent) = incumbent {
                 self.evict_session(incumbent, EvictionReason::DisplacedByNewSession);
             }
-            self.session_started_at = Some(now);
-            self.pending_display_mode = None;
-            self.display_scale_milli = DEFAULT_SCALE_MILLI;
+            self.sessions.session_started_at = Some(now);
+            self.host.pending_display_mode = None;
+            self.host.display_scale_milli = DEFAULT_SCALE_MILLI;
         }
 
         // Reset per-session pipeline state for a new live session -- but not
         // for the first one ever (see `fire_session_reset`).
         if incumbent != Some(from) {
-            if self.has_seen_prior_session {
+            if self.sessions.has_seen_prior_session {
                 self.fire_session_reset(from);
             }
-            self.has_seen_prior_session = true;
+            self.sessions.has_seen_prior_session = true;
         }
 
-        self.client_caps = msg.caps;
+        self.sessions.client_caps = msg.caps;
         // Mirror the H.264 capability into the adaptation context so the
         // classifier's hard override sees it on the very next decision —
         // without this push, the classifier would still think the client
@@ -483,7 +633,7 @@ impl IoBridge {
     /// directly rather than through this accessor, which exists for tests.
     #[cfg(test)]
     pub(crate) fn last_hello_from(&self) -> Option<ConnectionHandle> {
-        self.last_hello_from
+        self.sessions.last_hello_from
     }
 
     /// Cleanup for a connection that is gone, whether quinn reported
@@ -495,7 +645,7 @@ impl IoBridge {
     /// retransmit cache or reset its clocks.
     pub(super) fn on_connection_gone(&mut self, handle: ConnectionHandle, reason: &str) {
         // Must be read before forget_session clears it.
-        let was_live = self.last_hello_from == Some(handle);
+        let was_live = self.sessions.last_hello_from == Some(handle);
         // Everything needed to reconstruct the gap later: how long this
         // session lasted, and how much undelivered state died with it.
         // clear_cache() below used to discard all of it silently.
@@ -508,7 +658,7 @@ impl IoBridge {
             reason,
             was_live,
             session_secs = self
-                .session_started_at
+                .sessions.session_started_at
                 .map(|t| now.saturating_duration_since(t).as_secs_f32()),
             discarded_pending_entries = if was_live { discarded } else { 0 },
             discarded_bytes = if was_live { discarded_bytes } else { 0 },
@@ -516,9 +666,9 @@ impl IoBridge {
         );
         self.forget_session(handle);
         if was_live {
-            self.session_epoch += 1;
-            self.session_started_at = None;
-            self.last_disconnect_at = Some(now);
+            self.sessions.session_epoch += 1;
+            self.sessions.session_started_at = None;
+            self.sessions.last_disconnect_at = Some(now);
             // Delivery-guarantee invariant: when the session ends,
             // un-ACKed tile-passes are no longer deliverable and must not
             // occupy memory or fire spurious retransmits for the next
@@ -533,13 +683,13 @@ impl IoBridge {
     /// (the keysyms are what the operator typed: see the INPUT arm of
     /// `dispatch_feedback_bytes`).
     pub(super) fn release_held_input(&mut self) {
-        if self.held_input.is_empty() {
+        if self.host.held_input.is_empty() {
             return;
         }
-        let Some(injector) = self.input_injector.as_ref() else {
+        let Some(injector) = self.host.input_injector.as_ref() else {
             return;
         };
-        let released = self.held_input.release_all(injector.as_ref());
+        let released = self.host.held_input.release_all(injector.as_ref());
         tracing::info!(
             target: LOG_TARGET,
             released,
@@ -551,31 +701,33 @@ impl IoBridge {
     /// a session must go through here: quinn reuses handles from a slab, so
     /// a forgotten entry can alias a future connection.
     pub(super) fn forget_session(&mut self, handle: ConnectionHandle) {
-        if self.last_hello_from == Some(handle) {
+        if self.sessions.last_hello_from == Some(handle) {
             // The live session is going: what it holds down is released.
             self.release_held_input();
             // The live session is going; a frame in flight is its.
-            self.session_epoch += 1;
+            self.sessions.session_epoch += 1;
             // So is an error it left waiting for that frame.
             self.deferred_decode_errors.clear();
         }
         // The session-scoped instruments describe this connection; quinn
         // reuses handles, so a stale mirror would alias the next one.
-        if self.last_hello_from == Some(handle) || self.departures_handle == Some(handle) {
+        if self.sessions.last_hello_from == Some(handle) || self.departures_handle == Some(handle) {
             self.instr.reset_session_scope(0);
             self.release_departures();
             // The H.264 frame tracker, IDR hold, rate limit and queued
             // fragments are session state too, and the handle may be reused.
             self.reset_h264_session();
         }
-        self.wt_sessions.remove(&handle);
-        self.feedback_recv_bufs.remove(&handle);
-        self.status_streams.retain(|(h, _), _| *h != handle);
-        self.close_deadlines.remove(&handle);
-        self.rechecker.forget(&handle);
+        self.sessions.wt_sessions.remove(&handle);
+        self.sessions.feedback_recv_bufs.remove(&handle);
+        self.sessions
+            .status_streams
+            .retain(|(h, _), _| *h != handle);
+        self.sessions.close_deadlines.remove(&handle);
+        self.access.rechecker.forget(&handle);
         self.stats_sessions.remove(&handle);
-        if self.last_hello_from == Some(handle) {
-            self.last_hello_from = None;
+        if self.sessions.last_hello_from == Some(handle) {
+            self.sessions.last_hello_from = None;
         }
     }
 
@@ -611,7 +763,7 @@ impl IoBridge {
             target: LOG_TARGET,
             ?handle,
             gap_secs = self
-                .last_disconnect_at
+                .sessions.last_disconnect_at
                 .map(|t| now.saturating_duration_since(t).as_secs_f32()),
             carried_pending_entries = self.reliable_emitter.pending_cache_entries(),
             "connection established"
@@ -620,19 +772,20 @@ impl IoBridge {
         // state a previous holder left behind must not alias this
         // connection. Keep the never-HELLO deadline armed at accept time.
         let armed = self
+            .sessions
             .close_deadlines
             .remove(&handle)
             .filter(|d| d.code == CLOSE_CODE_NO_HELLO);
         self.forget_session(handle);
         if let Some(d) = armed {
-            self.close_deadlines.insert(handle, d);
+            self.sessions.close_deadlines.insert(handle, d);
         }
         // `forget_session` also dropped the connection's re-check clock that
         // `sweep_close_deadlines` started at accept; start it again.
         self.track_recheck(handle, now_std());
-        let origin_policy = self.origin_policy.clone();
-        let client_warns = self.client_warns.clone();
-        let wt = self.wt_sessions.entry(handle).or_insert_with(|| {
+        let origin_policy = self.access.origin_policy.clone();
+        let client_warns = self.sessions.client_warns.clone();
+        let wt = self.sessions.wt_sessions.entry(handle).or_insert_with(|| {
             WebTransportServer::with_origin_policy(origin_policy).with_client_warns(client_warns)
         });
         if let Some(conn) = self.server.connections.get_mut(&handle) {
@@ -674,19 +827,19 @@ impl IoBridge {
     pub(super) fn evict_session(&mut self, handle: ConnectionHandle, reason: EvictionReason) {
         // A guess, not a measurement -- see this method's doc comment.
         const EVICTION_REPEATS: usize = 3;
-        self.session_epoch += 1;
+        self.sessions.session_epoch += 1;
 
         let datagram = build_eviction_datagram(reason);
         let mut notices_sent = 0usize;
         // Rev 6 framing: what the live session's packer still holds goes out
         // before the notice, and the notice is a lone PLAIN frame (framed by
         // a throwaway packer when `handle` is no longer the live session).
-        let framed_live = self.last_hello_from == Some(handle);
+        let framed_live = self.sessions.last_hello_from == Some(handle);
         if framed_live {
             self.flush_bundles();
         }
         if let Some(conn) = self.server.connections.get_mut(&handle) {
-            if let Some(wt) = self.wt_sessions.get_mut(&handle) {
+            if let Some(wt) = self.sessions.wt_sessions.get_mut(&handle) {
                 for _ in 0..EVICTION_REPEATS {
                     let Some(max_dg) = conn
                         .datagrams()
@@ -728,7 +881,7 @@ impl IoBridge {
                         // counts it.
                         // Only the live session's sends are billed: the
                         // notice usually goes to a session that is no longer it.
-                        if self.last_hello_from == Some(handle) {
+                        if self.sessions.last_hello_from == Some(handle) {
                             let framing = wt.datagram_framing_len();
                             self.instr
                                 .offered
@@ -758,14 +911,14 @@ impl IoBridge {
             ?reason,
             notices_sent,
             session_secs = self
-                .session_started_at
+                .sessions.session_started_at
                 .map(|t| now.saturating_duration_since(t).as_secs_f32()),
             discarded_pending_entries = self.reliable_emitter.pending_cache_entries(),
             discarded_bytes = self.reliable_emitter.bytes_in_flight(),
             "evicting session"
         );
-        self.session_started_at = None;
-        self.last_disconnect_at = Some(now);
+        self.sessions.session_started_at = None;
+        self.sessions.last_disconnect_at = Some(now);
         // Moved here from the old connect-time prune: the displaced
         // session's pending entries are un-ACKable, and left in place they
         // flood the link until RTO. `clear_cache()` is server-global, not
@@ -777,7 +930,7 @@ impl IoBridge {
         // Close the QUIC connection once the notice has had time to leave.
         // Inserted AFTER forget_session, which clears the handle's entry;
         // the sweep closes by handle and does not need `wt_sessions`.
-        self.close_deadlines.insert(
+        self.sessions.close_deadlines.insert(
             handle,
             CloseDeadline {
                 at: now_std() + EVICT_CLOSE_GRACE,
@@ -787,7 +940,8 @@ impl IoBridge {
     }
 
     fn takeover_rate_limited(&self, now: std::time::Instant) -> bool {
-        self.last_takeover_at
+        self.sessions
+            .last_takeover_at
             .is_some_and(|t| now.saturating_duration_since(t) < TAKEOVER_MIN_INTERVAL)
     }
 
@@ -800,10 +954,10 @@ impl IoBridge {
         // the full reconciliation below catches any that left without one
         // (a drained connection reaped by the server) and is only worth its
         // cost, a map over every connection, when something is due.
-        if self.rechecker.next_due().is_none_or(|due| due > now) {
+        if self.access.rechecker.next_due().is_none_or(|due| due > now) {
             return;
         }
-        self.rechecker.sync(
+        self.access.rechecker.sync(
             self.server
                 .connections
                 .iter()
@@ -813,7 +967,11 @@ impl IoBridge {
                 .map(|(h, c)| (*h, c.remote_address().ip())),
             now,
         );
-        for handle in self.rechecker.run_due(self.server.peer_gate_mut(), now) {
+        for handle in self
+            .access
+            .rechecker
+            .run_due(self.server.peer_gate_mut(), now)
+        {
             self.revoke_session(handle, now);
         }
     }
@@ -822,7 +980,9 @@ impl IoBridge {
     /// is gone or already tracked at the same address).
     fn track_recheck(&mut self, handle: ConnectionHandle, now: std::time::Instant) {
         if let Some(c) = self.server.connections.get(&handle) {
-            self.rechecker.track(handle, c.remote_address().ip(), now);
+            self.access
+                .rechecker
+                .track(handle, c.remote_address().ip(), now);
         }
     }
 
@@ -844,7 +1004,7 @@ impl IoBridge {
         } else {
             now
         };
-        self.close_deadlines.insert(
+        self.sessions.close_deadlines.insert(
             handle,
             CloseDeadline {
                 at,
@@ -860,7 +1020,7 @@ impl IoBridge {
     fn queue_close_capsule(&mut self, handle: ConnectionHandle, code: u32) -> bool {
         match (
             self.server.connections.get_mut(&handle),
-            self.wt_sessions.get_mut(&handle),
+            self.sessions.wt_sessions.get_mut(&handle),
         ) {
             (Some(conn), Some(wt)) => wt.close_session(conn, code, close_reason(code)),
             _ => false,
@@ -876,6 +1036,7 @@ impl IoBridge {
         // finished, so a second write would fail, be taken for "no capsule",
         // and pull the QUIC close forward over the first.
         if self
+            .sessions
             .close_deadlines
             .get(&handle)
             .is_some_and(|d| d.code == code)
@@ -887,7 +1048,8 @@ impl IoBridge {
         } else {
             at
         };
-        self.close_deadlines
+        self.sessions
+            .close_deadlines
             .insert(handle, CloseDeadline { at, code });
     }
 
@@ -904,7 +1066,7 @@ impl IoBridge {
 
     /// Arm the never-HELLO deadline for a freshly accepted connection.
     pub(super) fn arm_hello_deadline(&mut self, handle: ConnectionHandle, now: std::time::Instant) {
-        self.close_deadlines.insert(
+        self.sessions.close_deadlines.insert(
             handle,
             CloseDeadline {
                 at: now + HELLO_DEADLINE,
@@ -929,13 +1091,14 @@ impl IoBridge {
             self.track_recheck(handle, now);
         }
         let due: Vec<(ConnectionHandle, CloseDeadline)> = self
+            .sessions
             .close_deadlines
             .iter()
             .filter(|(_, d)| d.at <= now)
             .map(|(h, d)| (*h, *d))
             .collect();
         for (handle, d) in due {
-            self.close_deadlines.remove(&handle);
+            self.sessions.close_deadlines.remove(&handle);
             if let Some(conn) = self.server.connections.get_mut(&handle) {
                 let reason = close_reason(d.code).as_bytes();
                 tracing::info!(target: LOG_TARGET, ?handle, code = d.code, "closing connection at deadline");

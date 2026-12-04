@@ -28,7 +28,10 @@ async fn bridge_with(handles: &[ConnectionHandle]) -> IoBridge {
     let server = QuicServer::new().expect("server");
     let mut bridge = IoBridge::new_with_stream_for_test(ours, server);
     for &h in handles {
-        bridge.wt_sessions.insert(h, WebTransportServer::default());
+        bridge
+            .sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
     }
     bridge
 }
@@ -119,7 +122,7 @@ async fn a_reconnect_storm_is_cut_off_after_the_burst() {
         } else {
             assert!(!bridge.is_live(h), "a refused start is not live");
             assert_eq!(
-                bridge.close_deadlines.get(&h).map(|d| d.code),
+                bridge.sessions.close_deadlines.get(&h).map(|d| d.code),
                 Some(CLOSE_CODE_SESSION_START_RATE_LIMITED),
                 "{h:?} is closed with the start-rate code"
             );
@@ -131,7 +134,7 @@ async fn a_reconnect_storm_is_cut_off_after_the_burst() {
         "the burst's worth of resets ran, then every start was refused"
     );
     assert!(
-        bridge.session_start_refusals as usize >= handles.len() - 1 - resets,
+        bridge.sessions.session_start_refusals as usize >= handles.len() - 1 - resets,
         "the refusals were counted"
     );
 }
@@ -149,7 +152,7 @@ async fn a_start_after_the_refill_is_served_again() {
     // clock `apply_hello` does, so backdating its reference point is the same
     // as the time having passed).
     let past = now_std() - SESSION_START_REFILL - Duration::from_millis(50);
-    drain(&mut bridge.session_starts, past);
+    drain(&mut bridge.sessions.session_starts, past);
 
     bridge.forget_session(a);
     assert!(
@@ -182,7 +185,7 @@ async fn a_refused_start_displaces_nobody_and_releases_nothing() {
     let (a, b) = (ConnectionHandle(0), ConnectionHandle(1));
     let mut bridge = bridge_with(&[a, b]).await;
     let rec = Arc::new(Recorder::default());
-    bridge.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
+    bridge.host.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
     bridge.apply_hello(a, hello());
     // The incumbent holds Control.
     bridge.dispatch_feedback_bytes(a, &[0x05, 0x04, 0x00, 0x00, 0xff, 0xe3]);
@@ -191,9 +194,9 @@ async fn a_refused_start_displaces_nobody_and_releases_nothing() {
     // The bucket is empty, but the takeover interval has not been touched:
     // the takeover rule passes, the start bucket refuses.
     let now = now_std();
-    drain(&mut bridge.session_starts, now);
+    drain(&mut bridge.sessions.session_starts, now);
     assert!(
-        bridge.last_takeover_at.is_none(),
+        bridge.sessions.last_takeover_at.is_none(),
         "premise: no takeover yet"
     );
 
@@ -202,7 +205,7 @@ async fn a_refused_start_displaces_nobody_and_releases_nothing() {
     assert!(bridge.is_live(a), "the incumbent is untouched");
     assert!(!bridge.is_live(b));
     assert_eq!(
-        bridge.close_deadlines.get(&b).map(|d| d.code),
+        bridge.sessions.close_deadlines.get(&b).map(|d| d.code),
         Some(CLOSE_CODE_SESSION_START_RATE_LIMITED)
     );
     assert_eq!(
@@ -211,7 +214,7 @@ async fn a_refused_start_displaces_nobody_and_releases_nothing() {
         "a refused start must not release the incumbent's Control"
     );
     assert!(
-        bridge.last_takeover_at.is_none(),
+        bridge.sessions.last_takeover_at.is_none(),
         "a refused start is not a takeover and must not start the takeover interval"
     );
 }
@@ -229,13 +232,13 @@ async fn a_refused_takeover_spends_no_token() {
     bridge.apply_hello(c, hello()); // inside the takeover interval: refused
     assert!(bridge.is_live(b), "premise: the takeover was refused");
     assert_eq!(
-        bridge.close_deadlines.get(&c).map(|d| d.code),
+        bridge.sessions.close_deadlines.get(&c).map(|d| d.code),
         Some(CLOSE_CODE_TAKEOVER_RATE_LIMITED),
         "premise: refused by the takeover rule, not the bucket"
     );
 
     let now = now_std();
-    let left = drain(&mut bridge.session_starts, now);
+    let left = drain(&mut bridge.sessions.session_starts, now);
     assert_eq!(
         left,
         SESSION_START_BURST - 1,
@@ -252,7 +255,7 @@ async fn the_first_session_and_a_repeated_hello_cost_no_token() {
     }
     assert!(bridge.is_live(a));
     let now = now_std();
-    let left = drain(&mut bridge.session_starts, now);
+    let left = drain(&mut bridge.sessions.session_starts, now);
     assert_eq!(left, SESSION_START_BURST, "no token was spent");
 }
 
@@ -262,20 +265,26 @@ async fn a_refused_connection_sending_more_hellos_changes_nothing() {
     let mut bridge = bridge_with(&[a, b]).await;
     bridge.apply_hello(a, hello());
     let now = now_std();
-    drain(&mut bridge.session_starts, now);
+    drain(&mut bridge.sessions.session_starts, now);
     bridge.forget_session(a);
     bridge.apply_hello(b, hello());
-    assert_eq!(bridge.session_start_refusals, 1, "premise: b was refused");
+    assert_eq!(
+        bridge.sessions.session_start_refusals, 1,
+        "premise: b was refused"
+    );
 
     // A buffer of thousands of 2-byte HELLOs from the refused connection.
     for _ in 0..5000 {
         bridge.apply_hello(b, hello());
     }
 
-    assert_eq!(bridge.session_start_refusals, 1, "one refusal, one count");
+    assert_eq!(
+        bridge.sessions.session_start_refusals, 1,
+        "one refusal, one count"
+    );
     assert!(!bridge.is_live(b));
     assert_eq!(
-        bridge.close_deadlines.get(&b).map(|d| d.code),
+        bridge.sessions.close_deadlines.get(&b).map(|d| d.code),
         Some(CLOSE_CODE_SESSION_START_RATE_LIMITED)
     );
 }

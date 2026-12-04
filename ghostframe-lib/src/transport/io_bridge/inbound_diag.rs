@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Counters and rate limiters for what clients send that the bridge refuses.
+
+/// Counters and rate limiters for what a client sends that the bridge refuses or
+/// cannot decode (LD-1 P1a).
+pub(super) struct InboundDiag {
+    /// Client decode errors dropped because they named a tile the metrics grid
+    /// does not have (lifetime count; rate-limited debug log). The pair is
+    /// wire input; see `handle_decode_error`.
+    pub(super) decode_errors_out_of_grid: u64,
+    /// Client DECODE_ERRORs received, whatever they named (lifetime count).
+    /// Drives the warn on `ghostframe::bench`: the first and every 64th warn,
+    /// the rest log the same line at debug (the bench counts every one).
+    pub(super) decode_errors_received: u64,
+    /// INPUT messages with a sub-kind this build does not know (lifetime
+    /// count; rate-limited warns).
+    pub(super) unknown_input_subkinds: u64,
+    /// Feedback messages of an unknown type (lifetime count; rate-limited warn).
+    pub(super) unknown_feedback_types: u64,
+    /// When each of the three counters above last warned (see `warn_due`).
+    /// These four `*_warned_at` stamps are on the real clock (`log_limit`'s
+    /// limiter is wall-clock by design); every other `Instant` of the bridge is
+    /// `now_std()`. Nothing compares the two.
+    pub(super) decode_error_warned_at: Option<std::time::Instant>,
+    pub(super) input_subkind_warned_at: Option<std::time::Instant>,
+    pub(super) feedback_type_warned_at: Option<std::time::Instant>,
+    /// ACK v4 datagrams that failed to decode, and reset requests saying the
+    /// client has no H.264 decoder (lifetime counts; rate-limited warns).
+    pub(super) ack_decode_warns: crate::transport::log_limit::WarnLimiter,
+    pub(super) status_malformed_warns: crate::transport::log_limit::WarnLimiter,
+    pub(super) no_decoder_warns: crate::transport::log_limit::WarnLimiter,
+}

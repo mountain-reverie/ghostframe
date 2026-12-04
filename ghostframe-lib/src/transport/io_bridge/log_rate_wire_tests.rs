@@ -98,7 +98,9 @@ async fn a_refused_takeover_is_warned_about_rarely_and_always_logged() {
     let (mut b, _peer) = bridge();
     let [a, c, d] = [1, 2, 3].map(ConnectionHandle);
     for h in [a, c, d] {
-        b.wt_sessions.insert(h, WebTransportServer::default());
+        b.sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
     }
     b.apply_hello(a, hello());
     b.apply_hello(c, hello()); // an allowed takeover

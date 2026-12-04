@@ -74,10 +74,13 @@ async fn bridge_with(handles: &[ConnectionHandle]) -> (IoBridge, Arc<Recorder>) 
     let server = QuicServer::new().expect("server");
     let mut bridge = IoBridge::new_with_stream_for_test(ours, server);
     for &h in handles {
-        bridge.wt_sessions.insert(h, WebTransportServer::default());
+        bridge
+            .sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
     }
     let rec = Arc::new(Recorder::default());
-    bridge.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
+    bridge.host.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
     (bridge, rec)
 }
 
@@ -186,7 +189,7 @@ async fn a_released_session_leaves_nothing_for_the_next_one_to_release() {
 async fn without_an_injector_nothing_is_tracked_or_released() {
     let a = ConnectionHandle(0);
     let (mut bridge, _rec) = bridge_with(&[a]).await;
-    bridge.input_injector = None;
+    bridge.host.input_injector = None;
     bridge.apply_hello(a, hello());
     bridge.dispatch_feedback_bytes(a, &key_down(CONTROL_L));
 
@@ -195,7 +198,7 @@ async fn without_an_injector_nothing_is_tracked_or_released() {
     // Attached afterwards, the injector must not be handed a release for a
     // press it never saw.
     let rec = Arc::new(Recorder::default());
-    bridge.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
+    bridge.host.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
     bridge.release_held_input();
     assert!(rec.calls().is_empty());
 }
@@ -221,9 +224,12 @@ async fn the_event_loop_ending_releases_what_the_live_session_holds() {
     let (ours, peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
     let mut bridge = IoBridge::new_with_stream_for_test(ours, server);
-    bridge.wt_sessions.insert(a, WebTransportServer::default());
+    bridge
+        .sessions
+        .wt_sessions
+        .insert(a, WebTransportServer::default());
     let rec = Arc::new(Recorder::default());
-    bridge.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
+    bridge.host.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
     hold_control_and_button(&mut bridge, a);
     assert_eq!(rec.calls().len(), 2, "premise: two presses, no release");
 

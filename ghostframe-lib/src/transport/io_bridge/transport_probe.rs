@@ -199,6 +199,7 @@ impl IoBridge {
     /// A different connection just became the live session.
     pub(super) fn reset_session_instruments(&mut self, handle: ConnectionHandle) {
         let base = self
+            .sessions
             .wt_sessions
             .get(&handle)
             .map_or(0, |wt| wt.datagram_bytes_enqueued());
@@ -408,7 +409,7 @@ impl IoBridge {
     /// Read the live session's quinn stats and send-queue depth.
     pub(super) fn update_transport_probe(&mut self) {
         let capacity = self.server.datagram_send_buffer();
-        let Some(handle) = self.last_hello_from else {
+        let Some(handle) = self.sessions.last_hello_from else {
             return;
         };
         let Some(conn) = self.server.connections.get_mut(&handle) else {
@@ -421,6 +422,7 @@ impl IoBridge {
         // when it describes this connection.
         let queued = self.fifo_payload(handle, held);
         let enqueued = self
+            .sessions
             .wt_sessions
             .get(&handle)
             .map_or(0, |wt| wt.datagram_bytes_enqueued());
@@ -461,7 +463,7 @@ impl IoBridge {
         let capacity = self.server.datagram_send_buffer();
         let (Some(conn), Some(wt)) = (
             self.server.connections.get_mut(&handle),
-            self.wt_sessions.get(&handle),
+            self.sessions.wt_sessions.get(&handle),
         ) else {
             return;
         };

@@ -148,10 +148,10 @@ impl GhostframeServer {
 
         let mut bridge =
             IoBridge::new_with_frames(&config, listen_addr, frame_rx, lib_config).await?;
-        bridge.input_injector = input_injector;
-        bridge.display_controller = display_controller;
+        bridge.host.input_injector = input_injector;
+        bridge.host.display_controller = display_controller;
         let feedback = Arc::new(crate::feedback::FeedbackSink::new());
-        bridge.feedback = Some(feedback.clone());
+        bridge.host.feedback = Some(feedback.clone());
         let cert_hash = bridge.cert_hash_sha256().to_owned();
         let connected_session_count = bridge.connected_session_count_handle();
 

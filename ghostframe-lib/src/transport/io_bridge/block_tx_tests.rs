@@ -18,8 +18,10 @@ fn blocks_bridge(k_max: u8, t_ms: u8, r: u8) -> IoBridge {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
     let mut b = IoBridge::new_with_stream_for_test(ours, server);
-    b.wt_sessions.insert(H, WebTransportServer::default());
-    b.last_hello_from = Some(H);
+    b.sessions
+        .wt_sessions
+        .insert(H, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(H);
     b.test_wire = Some(bundle_tx::TestWire::default());
     b.forced_raw_datagram_size_for_test = Some(RAW);
     b.set_fec_blocks_for_test(Some(FecBlockParams { k_max, t_ms, r }));
@@ -530,7 +532,7 @@ async fn a_dropped_repair_leaves_no_bundle_seq_gap() {
         let (_, seqs, _) = first_block(&b.sent_frames_for_test.clone());
         let last_source = *seqs.iter().max().unwrap();
         if no_sink {
-            b.wt_sessions.clear();
+            b.sessions.wt_sessions.clear();
             b.test_wire = None;
         } else {
             b.forced_raw_datagram_size_for_test = Some(250);

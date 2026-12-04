@@ -1191,8 +1191,8 @@ mod tests {
     /// requests act on.
     async fn refs_live_bridge() -> IoBridge {
         let mut b = bridge().await;
-        b.client_caps.supports_h264 = true;
-        b.client_caps.h264_acked_ref = true;
+        b.sessions.client_caps.supports_h264 = true;
+        b.sessions.client_caps.h264_acked_ref = true;
         let _ = b.h264_refs_plan(0, (64, 64), now_std(), false);
         assert!(b.h264_refs_live(), "premise: a manager serves the session");
         b
@@ -1642,7 +1642,7 @@ mod tests {
     async fn forgetting_the_live_session_clears_the_h264_state_too() {
         let mut b = bridge().await;
         let h = ConnectionHandle(4);
-        b.last_hello_from = Some(h);
+        b.sessions.last_hello_from = Some(h);
         b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
         send(&mut b, 1, true);
         assert!(!b.reliable_emitter.h264.is_empty());

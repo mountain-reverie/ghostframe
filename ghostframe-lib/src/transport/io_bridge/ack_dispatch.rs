@@ -116,7 +116,7 @@ impl IoBridge {
             }
             Err(e) => {
                 crate::transport::log_limit::warn_limited!(
-                    self.ack_decode_warns,
+                    self.inbound_diag.ack_decode_warns,
                     target: "ghostframe::cdf53",
                     len = data.len(),
                     error = %e,
@@ -200,7 +200,8 @@ impl IoBridge {
             len = data.len(),
             "ack_datagram_superseded_revision"
         );
-        self.unroutable_inbound_datagrams = self.unroutable_inbound_datagrams.saturating_add(1);
+        self.sessions.unroutable_inbound_datagrams =
+            self.sessions.unroutable_inbound_datagrams.saturating_add(1);
     }
 
     /// Resolve each ACK entry against the transmission ledger, updating the
@@ -727,13 +728,15 @@ impl IoBridge {
     /// non-live sender is dropped and counted.
     pub(crate) fn dispatch_inbound_datagram(&mut self, from: ConnectionHandle, dg: &[u8]) {
         if !self.is_live(from) {
-            self.non_live_datagram_drops = self.non_live_datagram_drops.saturating_add(1);
-            if self.non_live_datagram_drops == 1 || self.non_live_datagram_drops.is_multiple_of(64)
+            self.sessions.non_live_datagram_drops =
+                self.sessions.non_live_datagram_drops.saturating_add(1);
+            if self.sessions.non_live_datagram_drops == 1
+                || self.sessions.non_live_datagram_drops.is_multiple_of(64)
             {
                 tracing::warn!(
                     target: LOG_TARGET,
                     ?from,
-                    total = self.non_live_datagram_drops,
+                    total = self.sessions.non_live_datagram_drops,
                     "datagram from a session that has not sent HELLO; dropped (rate-limited)"
                 );
             }
@@ -761,8 +764,8 @@ impl IoBridge {
             K::LossReport => self.dispatch_loss_report_datagram(dg),
             K::RepairRequest => self.dispatch_repair_request_datagram(dg),
             K::Empty | K::Unknown | K::Hello | K::FrameFragment | K::TileFragment => {
-                self.unroutable_inbound_datagrams =
-                    self.unroutable_inbound_datagrams.saturating_add(1);
+                self.sessions.unroutable_inbound_datagrams =
+                    self.sessions.unroutable_inbound_datagrams.saturating_add(1);
             }
         }
     }

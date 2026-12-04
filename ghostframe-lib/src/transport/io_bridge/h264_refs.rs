@@ -355,7 +355,8 @@ impl IoBridge {
     /// the v2 feedback, acked references are not switched off, and the backend
     /// has not turned out unable to execute plans.
     pub(super) fn h264_refs_active(&self) -> bool {
-        self.client_caps.h264_acked_ref && self.h264.availability == H264Availability::Available
+        self.sessions.client_caps.h264_acked_ref
+            && self.h264.availability == H264Availability::Available
     }
 
     /// Whether this session's frames are planned by a live manager: the

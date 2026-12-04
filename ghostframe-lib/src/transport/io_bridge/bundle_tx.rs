@@ -81,7 +81,7 @@ impl IoBridge {
                 }
                 w.cum += dg.len() as u64 + 1;
                 return Offer::Taken {
-                    handle: self.last_hello_from.unwrap_or(ConnectionHandle(0)),
+                    handle: self.sessions.last_hello_from.unwrap_or(ConnectionHandle(0)),
                     cum: w.cum,
                     framing: 1,
                     queued: 0,
@@ -93,7 +93,7 @@ impl IoBridge {
             return Offer::NoSession;
         };
         let (Some(wt), Some(conn)) = (
-            self.wt_sessions.get_mut(&handle),
+            self.sessions.wt_sessions.get_mut(&handle),
             self.server.connections.get_mut(&handle),
         ) else {
             return Offer::NoSession;
@@ -303,7 +303,7 @@ impl IoBridge {
     /// throwaway packer and sent unbilled, as eviction notices to it are.
     #[cfg(test)]
     pub(super) fn send_lone_datagram_for_test(&mut self, handle: ConnectionHandle, dg: &[u8]) {
-        if self.last_hello_from == Some(handle) && self.framed_sink_present() {
+        if self.sessions.last_hello_from == Some(handle) && self.framed_sink_present() {
             self.send_counted_framed(dg, WireClass::Control, None);
             return;
         }
@@ -316,7 +316,7 @@ impl IoBridge {
     #[cfg(test)]
     pub(super) fn send_scratch_lone(&mut self, handle: ConnectionHandle, dg: &[u8]) -> bool {
         let (Some(wt), Some(conn)) = (
-            self.wt_sessions.get_mut(&handle),
+            self.sessions.wt_sessions.get_mut(&handle),
             self.server.connections.get_mut(&handle),
         ) else {
             return false;

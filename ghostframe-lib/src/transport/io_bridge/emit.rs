@@ -377,12 +377,12 @@ impl IoBridge {
         width: u32,
         height: u32,
     ) {
-        let dims_changed = self.last_emitted_dimensions != Some((width, height));
+        let dims_changed = self.sessions.last_emitted_dimensions != Some((width, height));
         if dims_changed {
-            self.dimensions_retransmits_left = FRAME_DIMENSIONS_RETRANSMITS;
-            self.last_emitted_dimensions = Some((width, height));
+            self.sessions.dimensions_retransmits_left = FRAME_DIMENSIONS_RETRANSMITS;
+            self.sessions.last_emitted_dimensions = Some((width, height));
         }
-        if self.dimensions_retransmits_left > 0 {
+        if self.sessions.dimensions_retransmits_left > 0 {
             // Not behind the depth gate, like the eviction notice: ~20 bytes
             // that the client cannot do without (it refuses tiles larger than
             // the dimensions it knows). This runs once per frame, before the
@@ -398,7 +398,7 @@ impl IoBridge {
                 height,
             );
             self.send_to_all_sessions(&dg, WireClass::Control);
-            self.dimensions_retransmits_left -= 1;
+            self.sessions.dimensions_retransmits_left -= 1;
         }
     }
 

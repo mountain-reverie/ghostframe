@@ -27,7 +27,9 @@ fn bridge_with(handles: &[ConnectionHandle]) -> IoBridge {
     let server = QuicServer::new().expect("server");
     let mut b = IoBridge::new_with_stream_for_test(ours, server);
     for &h in handles {
-        b.wt_sessions.insert(h, WebTransportServer::default());
+        b.sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
         b.on_connection_established(h);
     }
     b
@@ -40,7 +42,7 @@ async fn a_session_stamp_is_on_the_bridge_clock_and_uptime_follows_virtual_time(
     let h = ConnectionHandle(1);
     let mut b = bridge_with(&[h]);
     b.apply_hello(h, hello());
-    assert_eq!(b.session_started_at, Some(now_std()));
+    assert_eq!(b.sessions.session_started_at, Some(now_std()));
 
     tokio::time::advance(Duration::from_secs(10)).await;
     let uptime = b.stats_inputs(h).uptime_s;
@@ -69,7 +71,7 @@ async fn connection_lost_reports_session_secs_in_virtual_time() {
         .as_f64()
         .expect("session_secs is set for a live session");
     assert!((secs - 10.0).abs() < 0.01, "session_secs = {secs}");
-    assert_eq!(b.last_disconnect_at, Some(now_std()));
+    assert_eq!(b.sessions.last_disconnect_at, Some(now_std()));
 }
 
 /// The next connection reports the gap since the disconnect in virtual time,
@@ -81,7 +83,9 @@ async fn connection_established_reports_gap_secs_in_virtual_time() {
     b.apply_hello(a, hello());
     b.on_connection_gone(a, "test");
     tokio::time::advance(Duration::from_secs(3)).await;
-    b.wt_sessions.insert(c, WebTransportServer::default());
+    b.sessions
+        .wt_sessions
+        .insert(c, WebTransportServer::default());
     let lines = crate::tracing_test_support::captured("ghostframe_lib=info", || {
         b.on_connection_established(c);
     });
@@ -101,8 +105,8 @@ async fn the_eviction_stamp_is_on_the_bridge_clock() {
     b.apply_hello(h, hello());
     tokio::time::advance(Duration::from_secs(10)).await;
     b.evict_session(h, EvictionReason::DisplacedByNewSession);
-    assert_eq!(b.last_disconnect_at, Some(now_std()));
-    assert!(b.session_started_at.is_none());
+    assert_eq!(b.sessions.last_disconnect_at, Some(now_std()));
+    assert!(b.sessions.session_started_at.is_none());
 }
 
 /// The three `Option<Instant>` fields of one struct share one clock: a
@@ -115,6 +119,6 @@ async fn all_three_session_stamps_share_one_clock() {
     b.apply_hello(a, hello());
     tokio::time::advance(Duration::from_secs(60)).await;
     b.apply_hello(c, hello());
-    assert_eq!(b.session_started_at, Some(now_std()));
-    assert_eq!(b.last_takeover_at, Some(now_std()));
+    assert_eq!(b.sessions.session_started_at, Some(now_std()));
+    assert_eq!(b.sessions.last_takeover_at, Some(now_std()));
 }

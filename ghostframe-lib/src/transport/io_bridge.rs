@@ -61,13 +61,16 @@ pub use error::BridgeError;
 
 #[path = "io_bridge/display_mode.rs"]
 mod display_mode;
-use display_mode::{PendingDisplayMode, DISPLAY_MODE_DEBOUNCE_US};
+use display_mode::{HostIo, PendingDisplayMode, DISPLAY_MODE_DEBOUNCE_US};
 #[cfg(test)]
 use display_mode::{MIN_MODE_HEIGHT, MIN_MODE_WIDTH};
 
+#[path = "io_bridge/inbound_diag.rs"]
+mod inbound_diag;
+use inbound_diag::InboundDiag;
 #[path = "io_bridge/session.rs"]
 mod session;
-use session::{CloseDeadline, DEFAULT_SCALE_MILLI};
+use session::{Access, Sessions, DEFAULT_SCALE_MILLI};
 #[cfg(test)]
 use session::{
     CLOSE_CODE_EVICTED, CLOSE_CODE_NO_HELLO, CLOSE_CODE_SESSION_START_RATE_LIMITED,
@@ -469,75 +472,8 @@ pub struct IoBridge {
     /// The local address of the UDP listener; passed as `local_ip` to
     /// quinn-proto.  M0: we only bind a single port so this is constant.
     local_addr: SocketAddr,
-    /// Per-connection WebTransport handshake state.
-    wt_sessions: HashMap<ConnectionHandle, WebTransportServer>,
-    /// Which session most recently sent HELLO. `None` until the first one
-    /// arrives. Note this does not make `client_caps` per-session — those
-    /// remain last-writer-wins; this field only names that writer, which is
-    /// what a later M4a task needs to tell an incumbent from a newcomer.
-    last_hello_from: Option<ConnectionHandle>,
-    /// Connections that must be closed at a deadline: either a fresh
-    /// connection that has not sent HELLO yet ([`HELLO_DEADLINE`]), or an
-    /// evicted session given [`EVICT_CLOSE_GRACE`] to flush its notice.
-    /// Swept by `sweep_close_deadlines`. Cleared per handle by
-    /// `forget_session` (eviction re-inserts its entry afterwards).
-    close_deadlines: HashMap<ConnectionHandle, CloseDeadline>,
-    /// When each connected peer is next checked against the access rule
-    /// again (`GHOSTFRAME_ACCESS_RECHECK_SECS`). Pruned to the live
-    /// connections by `sweep_rechecks` and cleared per handle by
-    /// `forget_session`.
-    rechecker: SessionRechecker<ConnectionHandle>,
-    /// Feedback-stream buffers discarded because the sender had not been
-    /// HELLO'd (lifetime count; rate-limited warn).
-    non_live_feedback_drops: u64,
-    /// Client decode errors dropped because they named a tile the metrics grid
-    /// does not have (lifetime count; rate-limited debug log). The pair is
-    /// wire input; see `handle_decode_error`.
-    decode_errors_out_of_grid: u64,
-    /// Client DECODE_ERRORs received, whatever they named (lifetime count).
-    /// Drives the warn on `ghostframe::bench`: the first and every 64th warn,
-    /// the rest log the same line at debug (the bench counts every one).
-    decode_errors_received: u64,
-    /// INPUT messages with a sub-kind this build does not know (lifetime
-    /// count; rate-limited warns).
-    unknown_input_subkinds: u64,
-    /// Feedback messages of an unknown type (lifetime count; rate-limited warn).
-    unknown_feedback_types: u64,
-    /// When each of the three counters above last warned (see `warn_due`).
-    /// These four `*_warned_at` stamps are on the real clock (`log_limit`'s
-    /// limiter is wall-clock by design); every other `Instant` of the bridge is
-    /// `now_std()`. Nothing compares the two.
-    decode_error_warned_at: Option<std::time::Instant>,
-    input_subkind_warned_at: Option<std::time::Instant>,
-    feedback_type_warned_at: Option<std::time::Instant>,
-    /// ACK v4 datagrams that failed to decode, and reset requests saying the
-    /// client has no H.264 decoder (lifetime counts; rate-limited warns).
-    ack_decode_warns: crate::transport::log_limit::WarnLimiter,
-    /// HELLOs refused as a takeover, and repair-status streams found
-    /// malformed (rate-limited warns), and the WebTransport handlers' own
-    /// limits, shared by every connection of this bridge.
-    takeover_refusal_warns: crate::transport::log_limit::WarnLimiter,
-    status_malformed_warns: crate::transport::log_limit::WarnLimiter,
-    client_warns: crate::transport::webtransport::ClientWarns,
-    no_decoder_warns: crate::transport::log_limit::WarnLimiter,
-    /// Inbound datagrams dropped because the sender was not the live
-    /// session (lifetime count; rate-limited warn).
-    non_live_datagram_drops: u64,
-    /// Tracks whether ANY client has previously been the live (HELLO'd)
-    /// session on THIS `IoBridge` instance. Initial value `false`. Flips to
-    /// `true` permanently at the first HELLO takeover. Used to skip the reset body on the
-    /// FIRST connect (where dirty_tracker / classifier / scheduler /
-    /// etc. are in their initial-startup state and the test suite
-    /// implicitly depends on that state surviving session
-    /// establishment). Reconnects fire the reset body normally.
-    ///
-    /// **Lifecycle assumption**: this field is scoped to a single
-    /// `IoBridge` instance. The single-server-process model used in
-    /// production never recycles an IoBridge — each server boot
-    /// constructs a fresh one. If a future API ever exposes an
-    /// IoBridge::reset() (e.g. for config reload), this field MUST
-    /// be reset to `false` there.
-    has_seen_prior_session: bool,
+    /// Counters and rate limiters for what clients send that the bridge refuses (`inbound_diag.rs`).
+    inbound_diag: InboundDiag,
     /// Inbound channel of captured frames to be fragmented and sent as datagrams.
     frame_rx: Option<mpsc::Receiver<FrameSubmission>>,
     /// What the browserless harness reads back from the running bridge: one
@@ -634,9 +570,6 @@ pub struct IoBridge {
     /// every source ready the loop drains them all inside one poll.
     #[cfg(test)]
     loop_arm_trace: Vec<LoopArm>,
-    /// When the current session was established, for session-duration
-    /// reporting on disconnect. `None` between sessions.
-    session_started_at: Option<std::time::Instant>,
     /// Stats subscriptions, by connection handle. Cleared per handle by
     /// `forget_session`; see `stats_service`.
     stats_sessions: HashMap<ConnectionHandle, stats_service::StatsSession>,
@@ -649,15 +582,6 @@ pub struct IoBridge {
     /// reported as written instead of going to a connection.
     #[cfg(test)]
     stats_capture_for_test: Option<Vec<(ConnectionHandle, Vec<u8>)>>,
-    /// When the last session ended, so the next connect can report how long
-    /// the server was serving nobody. `None` before the first disconnect.
-    last_disconnect_at: Option<std::time::Instant>,
-    /// When a HELLO last displaced a live incumbent; see `TAKEOVER_MIN_INTERVAL`.
-    last_takeover_at: Option<std::time::Instant>,
-    /// Session starts still allowed in this burst; see `StartBucket`.
-    session_starts: session::StartBucket,
-    /// HELLOs refused by `session_starts`, for the rate-limited warn.
-    session_start_refusals: u64,
     /// Frames dropped because the picture needs more tiles on an axis than the
     /// wire's one-byte coordinates can name (lifetime count; rate-limited warn).
     frames_refused_grid: u64,
@@ -665,14 +589,9 @@ pub struct IoBridge {
     /// when the warn last fired.
     last_refused_grid: Option<(u32, u32)>,
     grid_refusal_warned_at: Option<std::time::Instant>,
-    /// When the refusal was last warned about (the warn is time-limited).
-    session_start_refusal_warned_at: Option<std::time::Instant>,
     /// Persistent palette table for PalRLE codec emission. M3.2a single-client
     /// invariant — flat server-wide state.
     pub(crate) palette_table: crate::encoder::pal_rle::PaletteTable,
-    /// Capabilities advertised by the connected client via HELLO. Defaults to
-    /// all-disabled until the client sends a HELLO message.
-    client_caps: crate::transport::client_caps::ClientCapabilities,
     /// Live signal vector pushed to `classifier.set_adaptation_context()`
     /// after every `dispatch_feedback_bytes` or `sample_quic_path_stats`.
     /// M3.6a wires it; M3.6b's policy reads the non-bytes_per_us fields.
@@ -707,10 +626,6 @@ pub struct IoBridge {
     /// Hardware controls (`invalidate_baseline`, `request_keyframe`) waiting
     /// to ride along with the next message to the worker, in issue order.
     pending_controls: Vec<Control>,
-    /// Bumped when the live session ends or is reset. A frame in flight
-    /// started under an older epoch belongs to a client that is gone, and its
-    /// results are discarded.
-    session_epoch: u64,
     /// A failure `run` must stop on (the frame worker died).
     fatal: Option<BridgeError>,
     /// CDF 5/3 fallback tiles the worker already encoded for the frame being
@@ -730,15 +645,6 @@ pub struct IoBridge {
     /// which can be longer than the emitter's cache entry for the same key: see
     /// the `fragment_coverage` module doc for the five cases.
     fragment_coverage: crate::transport::fragment_coverage::FragmentCoverageMap,
-    /// Inbound datagrams whose `InboundKind` has no route on this path.
-    ///
-    /// The routing match that feeds this used to end in `_ =>
-    /// dispatch_ack_datagram`, so every unrecognised, empty, or
-    /// wrong-direction datagram was handed to the ACK parser. Counting them
-    /// instead keeps the miscount visible: a non-zero value here means
-    /// something is arriving that nothing claims, which is worth knowing and
-    /// was previously indistinguishable from a malformed ACK.
-    unroutable_inbound_datagrams: u64,
     /// Well-formed H.264 frame acks (datagram 0x0A) received. Counted and
     /// otherwise ignored until the H.264 ledger consumes them.
     frame_acks_received: u64,
@@ -767,76 +673,10 @@ pub struct IoBridge {
     reset_requests_received: u64,
     reset_requests_honoured: u64,
     reset_requests_rate_limited: u64,
-    /// Last (width, height) the server emitted as a frame-dimensions datagram.
-    /// `None` means we've never emitted dimensions (first frame upcoming).
-    last_emitted_dimensions: Option<(u32, u32)>,
-    /// Frames remaining in the current retransmit window for the dimensions
-    /// message. Each dimension change resets this to N=10. While > 0, every
-    /// frame re-emits the dimensions datagram; loss tolerance is 0.05^10 ≈ 1e-13.
-    dimensions_retransmits_left: u8,
-    /// Count of `wt_sessions` entries whose handshake is currently up,
-    /// published to `GhostframeServer` so the capture loop in ghostframe-server can skip
-    /// capture work when no consumer exists. Refreshed inside
-    /// `compute_max_datagram_size` and in the run loop after handling events.
-    ///
-    /// A `watch` channel rather than an atomic so a capture loop can *park*
-    /// on the 0 → non-zero transition instead of polling it. Polling meant the
-    /// gate was only re-read once per poll interval, which put the whole
-    /// interval between a client connecting and the first frame being
-    /// scraped. `refresh_connected_session_count` notifies only on an actual
-    /// change, so the per-frame refresh does not wake parked waiters.
-    ///
-    /// Dropping this sender (i.e. the `IoBridge` event loop exiting) closes
-    /// the channel, which is how `GhostframeServer::wait_for_client` reports
-    /// that no client can ever arrive.
-    connected_session_count: watch::Sender<usize>,
-    /// `true` while no `wt_sessions` entry is connected. Flips on transitions
-    /// so we can emit a single info-level log on each enter/leave instead of
-    /// once per dropped frame. Initial `true` (we start with zero sessions).
-    was_idle: bool,
-    /// Production-only handle for browser-driven input injection (see
-    /// `transport::input_inject`). `None` on the test paths whose
-    /// `IoBridge` constructor doesn't take an injector — the
-    /// `INPUT_MSG_TYPE` dispatch arm silently skips messages when this
-    /// is `None`.
-    pub(crate) input_injector: Option<Arc<dyn crate::transport::input_inject::InputInjector>>,
-    /// What the live session holds down, so the session's end can release it
-    /// (AV-4; see `session.rs`, `release_held_input`). Only events applied to
-    /// an injector are noted.
-    held_input: crate::transport::input_inject::HeldInput,
-    /// Production handle for server-side display control (X RandR; see
-    /// `transport::display::DisplayController`). `None` until a later M4b
-    /// task wires `XrandrDisplay` in -- the `DISPLAY_MODE_MSG_TYPE` dispatch
-    /// arm silently drops requests when this is `None`, mirroring
-    /// `input_injector`'s pattern.
-    pub(crate) display_controller: Option<Arc<dyn crate::transport::display::DisplayController>>,
-    /// Where the full compare's verdict on each frame goes, for the server's
-    /// damage safety net. `None` on the paths that have no such consumer.
-    pub(crate) feedback: Option<Arc<crate::feedback::FeedbackSink>>,
-    /// Scale most recently advertised by `DisplayInfoMsg`. Carried forward
-    /// into every subsequent `set_output` call so a later resize doesn't
-    /// silently reset the user's DPI. Defaults to `DEFAULT_SCALE_MILLI`
-    /// (1.0) so a client that never sends `DisplayInfo` sees no change.
-    display_scale_milli: u16,
-    /// A `DisplayMode` request awaiting its debounce deadline. Overwritten
-    /// (not queued) by every new `DisplayMode`, which is what collapses a
-    /// resize drag's continuous stream of requests into a single applied
-    /// change. `on_timeout` clears this once it fires.
-    pending_display_mode: Option<PendingDisplayMode>,
-    /// Accumulator for partial feedback-stream messages. QUIC stream reads
-    /// can split a single browser-side write into multiple chunks; we
-    /// buffer them here and only consume complete messages, leaving any
-    /// trailing partial in place for the next call. Cleared on garbage
-    /// (unknown msg_type or unknown INPUT sub-kind) so a corrupt byte
-    /// can't wedge the dispatcher forever.
-    ///
-    /// Keyed by sender: one connection's partial message must never be
-    /// completed by another connection's bytes. Removed in `forget_session`.
-    feedback_recv_bufs:
-        HashMap<ConnectionHandle, ghostframe_protocol::feedback_stream::FeedbackStreamReader>,
-    /// One reader per repair-status stream (FEC v2 rev 6), keyed by the
-    /// connection and the stream. Removed in `forget_session`.
-    status_streams: HashMap<(ConnectionHandle, quinn_proto::StreamId), repair_status::StatusStream>,
+    /// Who is connected, and the session lifecycle bookkeeping (`session.rs`).
+    sessions: Sessions,
+    /// What the host provides: input injection, display control, the feedback sink (`display_mode.rs`).
+    pub(crate) host: HostIo,
     /// Counters for the rev 6 inbound feedback.
     fec_in: repair_status::FecInboundStats,
     /// The last bundles that left the ledger, for a late CONTENT_REJECTED.
@@ -1069,17 +909,8 @@ pub struct IoBridge {
     /// every build — see `DiagnosticsConfig::from_lookup`'s doc comment for
     /// why these are live production toggles rather than test-only knobs.
     diagnostics: crate::config::DiagnosticsConfig,
-    /// Finished peer identity lookups, sent by the tasks
-    /// `spawn_peer_lookups` starts and applied by the `run` loop. Both ends
-    /// live here, so the channel never closes.
-    peer_lookup_tx: mpsc::UnboundedSender<(std::net::IpAddr, u64, PeerLookup)>,
-    peer_lookup_rx: mpsc::UnboundedReceiver<(std::net::IpAddr, u64, PeerLookup)>,
-    /// The access policy and denial log the QUIC gate uses, kept so the
-    /// web server can be given the same ones (`GhostframeServer::new`).
-    peer_access: Option<(Arc<AccessPolicy>, Arc<DenialLog>)>,
-    /// Which `Origin` a WebTransport CONNECT may carry; handed to every new
-    /// `WebTransportServer`. The default admits no browser origin.
-    origin_policy: Arc<crate::transport::origin::OriginPolicy>,
+    /// The access policy and the peer-lookup channel (`session.rs`).
+    access: Access,
 }
 
 /// Upper bound on one identity lookup, including its wait for a blocking
@@ -1318,25 +1149,18 @@ impl IoBridge {
             stream,
             server,
             local_addr: diffs.local_addr,
-            wt_sessions: HashMap::new(),
-            last_hello_from: None,
-            close_deadlines: HashMap::new(),
-            rechecker: SessionRechecker::new(lib_config.access.recheck_interval),
-            non_live_feedback_drops: 0,
-            decode_errors_out_of_grid: 0,
-            decode_errors_received: 0,
-            unknown_input_subkinds: 0,
-            unknown_feedback_types: 0,
-            decode_error_warned_at: None,
-            input_subkind_warned_at: None,
-            feedback_type_warned_at: None,
-            ack_decode_warns: Default::default(),
-            takeover_refusal_warns: Default::default(),
-            status_malformed_warns: Default::default(),
-            client_warns: Default::default(),
-            no_decoder_warns: Default::default(),
-            non_live_datagram_drops: 0,
-            has_seen_prior_session: false,
+            inbound_diag: InboundDiag {
+                decode_errors_out_of_grid: 0,
+                decode_errors_received: 0,
+                unknown_input_subkinds: 0,
+                unknown_feedback_types: 0,
+                decode_error_warned_at: None,
+                input_subkind_warned_at: None,
+                feedback_type_warned_at: None,
+                ack_decode_warns: Default::default(),
+                status_malformed_warns: Default::default(),
+                no_decoder_warns: Default::default(),
+            },
             loop_state: LoopState {
                 header: [0u8; 8],
                 diag_iters: 0,
@@ -1397,22 +1221,15 @@ impl IoBridge {
             gate: None,
             #[cfg(test)]
             loop_arm_trace: Vec::new(),
-            session_started_at: None,
             stats_sessions: HashMap::new(),
             stats_counters: stats_service::StatsCounters::default(),
             stats_schema_seq: 0,
             #[cfg(test)]
             stats_capture_for_test: None,
-            last_disconnect_at: None,
-            last_takeover_at: None,
-            session_starts: session::StartBucket::default(),
-            session_start_refusals: 0,
             frames_refused_grid: 0,
             last_refused_grid: None,
             grid_refusal_warned_at: None,
-            session_start_refusal_warned_at: None,
             palette_table: crate::encoder::pal_rle::PaletteTable::new(),
-            client_caps: crate::transport::client_caps::ClientCapabilities::default(),
             adaptation_context: crate::tile::classifier::AdaptationContext::default(),
             recent_suspension_flags: [false, false],
             cdf53_escalation_candidates_this_frame: Vec::new(),
@@ -1420,7 +1237,6 @@ impl IoBridge {
             frame_pipeline: diffs.frame_backend.map(FramePipeline::new),
             in_flight: None,
             pending_controls: Vec::new(),
-            session_epoch: 0,
             fatal: None,
             precomputed_fallback: HashMap::new(),
             #[cfg(test)]
@@ -1429,7 +1245,6 @@ impl IoBridge {
             fragment_coverage: crate::transport::fragment_coverage::FragmentCoverageMap::new(
                 crate::transport::fragment_coverage::FRAGMENT_COVERAGE_CAPACITY,
             ),
-            unroutable_inbound_datagrams: 0,
             frame_acks_received: 0,
             frame_acks_malformed: 0,
             last_h264_frame_seq: None,
@@ -1446,8 +1261,6 @@ impl IoBridge {
             reset_requests_received: 0,
             reset_requests_honoured: 0,
             reset_requests_rate_limited: 0,
-            last_emitted_dimensions: None,
-            dimensions_retransmits_left: 0,
             #[cfg(test)]
             sent_log_for_test: Vec::new(),
             #[cfg(test)]
@@ -1456,16 +1269,39 @@ impl IoBridge {
             forced_datagram_limit_for_test: None,
             #[cfg(test)]
             forced_raw_datagram_size_for_test: None,
-            connected_session_count: watch::Sender::new(0),
-            was_idle: true,
-            input_injector: None,
-            held_input: crate::transport::input_inject::HeldInput::default(),
-            display_controller: None,
-            feedback: None,
-            display_scale_milli: DEFAULT_SCALE_MILLI,
-            pending_display_mode: None,
-            feedback_recv_bufs: HashMap::new(),
-            status_streams: HashMap::new(),
+            sessions: Sessions {
+                wt_sessions: HashMap::new(),
+                last_hello_from: None,
+                close_deadlines: HashMap::new(),
+                non_live_feedback_drops: 0,
+                takeover_refusal_warns: Default::default(),
+                client_warns: Default::default(),
+                non_live_datagram_drops: 0,
+                has_seen_prior_session: false,
+                session_started_at: None,
+                last_disconnect_at: None,
+                last_takeover_at: None,
+                session_starts: session::StartBucket::default(),
+                session_start_refusals: 0,
+                session_start_refusal_warned_at: None,
+                client_caps: crate::transport::client_caps::ClientCapabilities::default(),
+                session_epoch: 0,
+                unroutable_inbound_datagrams: 0,
+                last_emitted_dimensions: None,
+                dimensions_retransmits_left: 0,
+                connected_session_count: watch::Sender::new(0),
+                was_idle: true,
+                feedback_recv_bufs: HashMap::new(),
+                status_streams: HashMap::new(),
+            },
+            host: HostIo {
+                input_injector: None,
+                held_input: crate::transport::input_inject::HeldInput::default(),
+                display_controller: None,
+                feedback: None,
+                display_scale_milli: DEFAULT_SCALE_MILLI,
+                pending_display_mode: None,
+            },
             fec_in: Default::default(),
             recent_bundles: Default::default(),
             packer: {
@@ -1535,10 +1371,13 @@ impl IoBridge {
             bytes_emitted_snapshot: (0, 0, 0),
             bwe_log_last_at: None,
             diagnostics: lib_config.diagnostics,
-            peer_lookup_tx,
-            peer_lookup_rx,
-            peer_access: None,
-            origin_policy: Arc::new(Default::default()),
+            access: Access {
+                rechecker: SessionRechecker::new(lib_config.access.recheck_interval),
+                peer_lookup_tx,
+                peer_lookup_rx,
+                peer_access: None,
+                origin_policy: Arc::new(Default::default()),
+            },
         }
     }
 
@@ -1636,9 +1475,9 @@ impl IoBridge {
                 frame_backend,
             },
         );
-        bridge.peer_access = Some((policy, denials));
+        bridge.access.peer_access = Some((policy, denials));
 
-        bridge.origin_policy = Arc::new(origins);
+        bridge.access.origin_policy = Arc::new(origins);
         Ok(bridge)
     }
 
@@ -1673,7 +1512,7 @@ impl IoBridge {
     /// `compute_max_datagram_size` and the run loop. See the struct field doc
     /// for why this is a channel and not an atomic.
     pub fn connected_session_count_handle(&self) -> watch::Receiver<usize> {
-        self.connected_session_count.subscribe()
+        self.sessions.connected_session_count.subscribe()
     }
 
     /// Borrow the GhostbridgeHandle for callers that need to issue out-of-band
@@ -1689,14 +1528,14 @@ impl IoBridge {
     /// web server to enforce too. `None` on the test-only constructors,
     /// which have no web server.
     pub fn peer_access(&self) -> Option<(Arc<AccessPolicy>, Arc<DenialLog>)> {
-        self.peer_access.clone()
+        self.access.peer_access.clone()
     }
 
     /// Start a background lookup for every peer the QUIC gate is holding a
     /// connection for. Each result comes back on `peer_lookup_rx`.
     fn spawn_peer_lookups(&mut self) {
         for (ip, stamp, source) in self.server.take_peer_lookups() {
-            let tx = self.peer_lookup_tx.clone();
+            let tx = self.access.peer_lookup_tx.clone();
             // A stepped bridge cannot wait on a spawned task and a blocking
             // thread: when the answer lands would depend on the OS scheduler.
             // The test sources answer from memory, so ask in place; the
@@ -1746,7 +1585,7 @@ impl IoBridge {
         for (dst, bytes) in self.server.resolve_peer(ip, &lookup, now) {
             self.stream.write_all(&encode_frame(&bytes, &dst)).await?;
         }
-        for handle in self.rechecker.apply(ip, &decision, now) {
+        for handle in self.access.rechecker.apply(ip, &decision, now) {
             self.revoke_session(handle, now);
         }
         Ok(())
@@ -1779,7 +1618,11 @@ impl IoBridge {
         //
         // The reader is per sender: bytes from one connection must never
         // complete a partial message from another.
-        let mut reader = self.feedback_recv_bufs.remove(&from).unwrap_or_default();
+        let mut reader = self
+            .sessions
+            .feedback_recv_bufs
+            .remove(&from)
+            .unwrap_or_default();
         reader.push(data);
 
         while let Some(msg_type) = reader.peek_type() {
@@ -1788,14 +1631,15 @@ impl IoBridge {
             // and a HELLO earlier in this same buffer can make it live for
             // what follows. Nothing else executes for a non-live sender.
             if msg_type != HELLO_MSG_TYPE && !self.is_live(from) {
-                self.non_live_feedback_drops = self.non_live_feedback_drops.saturating_add(1);
-                if self.non_live_feedback_drops == 1
-                    || self.non_live_feedback_drops.is_multiple_of(64)
+                self.sessions.non_live_feedback_drops =
+                    self.sessions.non_live_feedback_drops.saturating_add(1);
+                if self.sessions.non_live_feedback_drops == 1
+                    || self.sessions.non_live_feedback_drops.is_multiple_of(64)
                 {
                     tracing::warn!(
                         ?from,
                         msg_type,
-                        total = self.non_live_feedback_drops,
+                        total = self.sessions.non_live_feedback_drops,
                         "feedback-stream bytes from a session that has not sent HELLO; \
                          discarded (rate-limited)"
                     );
@@ -1810,9 +1654,10 @@ impl IoBridge {
                     break;
                 }
                 Next::Garbage(Garbage::UnknownType(unknown)) => {
-                    self.unknown_feedback_types = self.unknown_feedback_types.saturating_add(1);
-                    let total = self.unknown_feedback_types;
-                    if Self::warn_due(total, &mut self.feedback_type_warned_at) {
+                    self.inbound_diag.unknown_feedback_types =
+                        self.inbound_diag.unknown_feedback_types.saturating_add(1);
+                    let total = self.inbound_diag.unknown_feedback_types;
+                    if Self::warn_due(total, &mut self.inbound_diag.feedback_type_warned_at) {
                         tracing::warn!(
                             msg_type = unknown,
                             total,
@@ -1860,7 +1705,7 @@ impl IoBridge {
                         mm_height = msg.mm_height,
                         "display info"
                     );
-                    self.display_scale_milli = msg.scale_milli;
+                    self.host.display_scale_milli = msg.scale_milli;
                 }
                 Next::Msg(FeedbackMsg::DisplayMode(msg)) => {
                     // Store the request as the client sent it; the clamp
@@ -1871,14 +1716,14 @@ impl IoBridge {
                     // backend not wired in yet -- Task 4) has no ceiling
                     // to clamp against, so the request is dropped rather
                     // than guessed at.
-                    if self.display_controller.is_some() {
+                    if self.host.display_controller.is_some() {
                         let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
                         tracing::debug!(
                             requested_w = msg.width,
                             requested_h = msg.height,
                             "display mode requested; debounced"
                         );
-                        self.pending_display_mode = Some(PendingDisplayMode {
+                        self.host.pending_display_mode = Some(PendingDisplayMode {
                             width: msg.width,
                             height: msg.height,
                             deadline_us: now_us + DISPLAY_MODE_DEBOUNCE_US,
@@ -1892,15 +1737,15 @@ impl IoBridge {
                     Err(_) => self.note_malformed_stats_subscribe(from),
                 },
                 Next::Msg(FeedbackMsg::Input(msg)) => {
-                    let injected = self.input_injector.is_some();
+                    let injected = self.host.input_injector.is_some();
                     // `trace`, not `debug`: `?msg` carries the key codes, and at
                     // the default `ghostframe=debug` filter a debug line would
                     // write every keystroke into the journal. The input e2e
                     // reads this line from a trace-level container log.
                     tracing::trace!(?msg, injected, "input event dispatched");
-                    if let Some(injector) = self.input_injector.as_ref() {
+                    if let Some(injector) = self.host.input_injector.as_ref() {
                         apply_input(injector.as_ref(), &msg);
-                        self.held_input.note(&msg);
+                        self.host.held_input.note(&msg);
                     }
                 }
             }
@@ -1915,7 +1760,7 @@ impl IoBridge {
                 "retained feedback tail must be a partial message, not {} bytes",
                 reader.pending_len()
             );
-            self.feedback_recv_bufs.insert(from, reader);
+            self.sessions.feedback_recv_bufs.insert(from, reader);
         }
     }
 
@@ -1949,11 +1794,12 @@ impl IoBridge {
     fn next_wake_deadline(&mut self) -> Option<std::time::Instant> {
         let quic = self.server.next_timeout();
         let display = self
+            .host
             .pending_display_mode
             .as_ref()
             .map(|p| self.epoch + std::time::Duration::from_micros(p.deadline_us));
-        let close = self.close_deadlines.values().map(|d| d.at).min();
-        let recheck = self.rechecker.next_due();
+        let close = self.sessions.close_deadlines.values().map(|d| d.at).min();
+        let recheck = self.access.rechecker.next_due();
         let admission = self.admission_wake;
         // The probe timeout is a real deadline: with a static screen after a
         // lost final pass there is no frame and no heartbeat to run it, and the
@@ -2018,9 +1864,10 @@ impl IoBridge {
         // first and every 64th, at debug otherwise. They run at debug and
         // still see all of them; a stock deploy (`ghostframe=info`) gets 1
         // line in 64 from a client that floods.
-        self.decode_errors_received = self.decode_errors_received.saturating_add(1);
-        let total = self.decode_errors_received;
-        if Self::warn_due(total, &mut self.decode_error_warned_at) {
+        self.inbound_diag.decode_errors_received =
+            self.inbound_diag.decode_errors_received.saturating_add(1);
+        let total = self.inbound_diag.decode_errors_received;
+        if Self::warn_due(total, &mut self.inbound_diag.decode_error_warned_at) {
             tracing::warn!(
                 target: "ghostframe::bench",
                 codec = msg.codec,
@@ -2088,9 +1935,10 @@ impl IoBridge {
     /// Count an INPUT message with a sub-kind this build does not know. Warn
     /// when `warn_due`, debug otherwise: a client sends these at wire speed.
     fn note_unknown_input_subkind(&mut self, sub_kind: u8) {
-        self.unknown_input_subkinds = self.unknown_input_subkinds.saturating_add(1);
-        let total = self.unknown_input_subkinds;
-        if Self::warn_due(total, &mut self.input_subkind_warned_at) {
+        self.inbound_diag.unknown_input_subkinds =
+            self.inbound_diag.unknown_input_subkinds.saturating_add(1);
+        let total = self.inbound_diag.unknown_input_subkinds;
+        if Self::warn_due(total, &mut self.inbound_diag.input_subkind_warned_at) {
             tracing::warn!(
                 sub_kind,
                 total,
@@ -2108,15 +1956,22 @@ impl IoBridge {
     /// Count a client decode error for a tile outside the metrics grid. Debug
     /// log on the first and every 64th, like the other client-driven drops.
     fn note_decode_error_out_of_grid(&mut self, tile_x: u8, tile_y: u8) {
-        self.decode_errors_out_of_grid = self.decode_errors_out_of_grid.saturating_add(1);
-        if self.decode_errors_out_of_grid == 1 || self.decode_errors_out_of_grid.is_multiple_of(64)
+        self.inbound_diag.decode_errors_out_of_grid = self
+            .inbound_diag
+            .decode_errors_out_of_grid
+            .saturating_add(1);
+        if self.inbound_diag.decode_errors_out_of_grid == 1
+            || self
+                .inbound_diag
+                .decode_errors_out_of_grid
+                .is_multiple_of(64)
         {
             tracing::debug!(
                 tile_x,
                 tile_y,
                 cols = self.metrics_tracker.cols(),
                 rows = self.metrics_tracker.rows(),
-                total = self.decode_errors_out_of_grid,
+                total = self.inbound_diag.decode_errors_out_of_grid,
                 "client decode error names a tile outside the grid; dropped"
             );
         }
@@ -2141,7 +1996,7 @@ impl IoBridge {
         // the policy.
         if msg.reason == ResetReason::NoDecoder {
             crate::transport::log_limit::warn_limited!(
-                self.no_decoder_warns,
+                self.inbound_diag.no_decoder_warns,
                 frame_seq = msg.frame_seq,
                 "client has no H.264 decoder; H.264 is off for this session"
             );
@@ -2276,7 +2131,7 @@ impl IoBridge {
                 // connections held for it. Rare (once per new peer per
                 // cache TTL) and cheap, so it is not part of the
                 // inbound/frame fairness below.
-                looked_up = self.peer_lookup_rx.recv() => {
+                looked_up = self.access.peer_lookup_rx.recv() => {
                     self.mark_arm_picked();
                     #[cfg(test)]
                     self.loop_arm_trace.push(LoopArm::PeerLookup);
@@ -2718,7 +2573,7 @@ impl IoBridge {
                 Event::Stream(StreamEvent::Opened { dir }) => {
                     // Accept all newly-opened peer streams for this direction.
                     if let (Some(wt), Some(conn)) = (
-                        self.wt_sessions.get_mut(&handle),
+                        self.sessions.wt_sessions.get_mut(&handle),
                         self.server.connections.get_mut(&handle),
                     ) {
                         wt.on_stream_opened(conn, dir);
@@ -2727,7 +2582,7 @@ impl IoBridge {
 
                 Event::Stream(StreamEvent::Readable { id }) => {
                     if let (Some(wt), Some(conn)) = (
-                        self.wt_sessions.get_mut(&handle),
+                        self.sessions.wt_sessions.get_mut(&handle),
                         self.server.connections.get_mut(&handle),
                     ) {
                         wt.on_stream_readable(conn, id);
@@ -2740,7 +2595,7 @@ impl IoBridge {
                     // dispatch_inbound_datagram takes `&mut self`, which the
                     // wt+conn borrows here forbid.
                     let mut to_dispatch: Vec<Vec<u8>> = Vec::new();
-                    if let Some(wt) = self.wt_sessions.get_mut(&handle) {
+                    if let Some(wt) = self.sessions.wt_sessions.get_mut(&handle) {
                         if let Some(conn) = self.server.connections.get_mut(&handle) {
                             while let Some(payload) = wt.recv_datagram(conn) {
                                 to_dispatch.push(payload);

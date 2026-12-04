@@ -64,6 +64,7 @@ impl IoBridge {
     /// (best-effort; see `evict_session`), so it is not a wedge.
     pub(super) fn dispatch_drained_feedback(&mut self) {
         let feedback_data: Vec<(ConnectionHandle, StreamId, bool, Vec<u8>)> = self
+            .sessions
             .wt_sessions
             .iter_mut()
             .flat_map(|(&handle, wt)| {
@@ -75,6 +76,7 @@ impl IoBridge {
         // Read after the bytes were taken: what a stream said before it ended
         // is still in `feedback_data`, and is dispatched before its reader goes.
         let ended: Vec<(ConnectionHandle, StreamId)> = self
+            .sessions
             .wt_sessions
             .iter_mut()
             .flat_map(|(&handle, wt)| {
@@ -91,7 +93,7 @@ impl IoBridge {
             }
         }
         for key in ended {
-            self.status_streams.remove(&key);
+            self.sessions.status_streams.remove(&key);
         }
     }
 
@@ -165,11 +167,13 @@ impl IoBridge {
         data: &[u8],
     ) {
         if !self.is_live(from) {
-            self.non_live_feedback_drops = self.non_live_feedback_drops.saturating_add(1);
+            self.sessions.non_live_feedback_drops =
+                self.sessions.non_live_feedback_drops.saturating_add(1);
             return;
         }
-        if !self.status_streams.contains_key(&(from, sid)) {
+        if !self.sessions.status_streams.contains_key(&(from, sid)) {
             let held = self
+                .sessions
                 .status_streams
                 .keys()
                 .filter(|(h, _)| *h == from)
@@ -178,7 +182,7 @@ impl IoBridge {
                 return;
             }
         }
-        let st = self.status_streams.entry((from, sid)).or_default();
+        let st = self.sessions.status_streams.entry((from, sid)).or_default();
         if st.failed {
             return;
         }
@@ -192,7 +196,7 @@ impl IoBridge {
                 st.failed = true;
                 self.fec_in.repair_status_malformed += 1;
                 crate::transport::log_limit::warn_limited!(
-                    self.status_malformed_warns,
+                    self.inbound_diag.status_malformed_warns,
                     target: LOG_TARGET,
                     ?from,
                     ?sid,

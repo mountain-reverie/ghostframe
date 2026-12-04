@@ -23,8 +23,10 @@ fn framed_bridge() -> IoBridge {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
     let mut b = IoBridge::new_with_stream_for_test(ours, server);
-    b.wt_sessions.insert(H, WebTransportServer::default());
-    b.last_hello_from = Some(H);
+    b.sessions
+        .wt_sessions
+        .insert(H, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(H);
     b.test_wire = Some(bundle_tx::TestWire::default());
     b.forced_raw_datagram_size_for_test = Some(RAW);
     b
