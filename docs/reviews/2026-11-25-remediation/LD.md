@@ -1167,6 +1167,8 @@ changes rebase onto it, not the reverse):
 | 16 | `ld/emit-log-lines` | LD-6 `stat_line!` structs | yes (golden green) |
 | 17-20 | `ld/iob-group-{session,tile,wire,rate}` | LD-1 P1a-P1d | **yes** |
 | 21-23 | `ld/iob-leaf-{host-rate-stats,fec-h264,probe}` | LD-1 P2a-P2c | **yes** |
+
+*Revised by the 2026-12-04 design check (Opus; the field table above is a snapshot at `e85fb005`: +21 / -26 fields since).* The order is now: **17** `ld/iob-group-session` = `Sessions` (23 fields) + a new `InboundDiag` (`io_bridge/inbound_diag.rs`, 10) + `Access` (5) + `HostIo` (6, now with `held_input`); **18** `ld/iob-group-tile` = `TileTx` + `FramePath` (15, minus `held`, plus the three grid-refusal fields) + `Mode`; **19** split into **19a** `Wire` and **19b** `FecTx` + `LossPath` (about 1,100 access sites); **20** `ld/iob-group-rate` = `RateCtl` + `Telemetry` + `StatsService` + the 7 fields into `H264Tx` + `TestHooks` (as `#[cfg(test)] pub(crate) test: TestHooks` inside `hooks`); **21-23** become two method-scoped PRs, **P2a** (the `HostIo`, `StatsService` and `model_glue` leaves, after 17 and 20) and **P2b** (the `FecTx`, `H264Tx`, `Wire` and `LossPath` leaves, with `transport_probe` folded in); coordinators stay on `IoBridge`; **24** after 18-20; **25** privacy. Each sub-struct is declared at the slot of its earliest Drop-relevant field; the rewrite handles the `self.`, `b.`, `bridge.`, `r.bridge.` and `this.` receivers.
 | 24 | `ld/iob-split-emit` | LD-6 `emit_tile_codec_frame`, `drain_scheduler_into_quinn` | yes |
 | 25 | `ld/iob-privacy` | LD-1 P3 | no (visibility) |
 
