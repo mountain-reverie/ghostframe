@@ -340,16 +340,12 @@ impl IoBridge {
         }
         // Already refused and waiting for its close: every further HELLO in
         // its buffer (2 bytes each, so thousands to a read) would otherwise
-        // run the checks below, spend nothing, and log. The refusal stands,
-        // and so does its deadline: a second `arm_close` would find the
-        // capsule already written (its stream is finished), take that for "no
-        // capsule" and pull the QUIC close forward over it.
-        if self.close_deadlines.get(&from).is_some_and(|d| {
-            matches!(
-                d.code,
-                CLOSE_CODE_SESSION_START_RATE_LIMITED | CLOSE_CODE_TAKEOVER_RATE_LIMITED
-            )
-        }) {
+        // run the checks below, spend nothing, and log. The refusal stands.
+        if self
+            .close_deadlines
+            .get(&from)
+            .is_some_and(|d| d.code == CLOSE_CODE_SESSION_START_RATE_LIMITED)
+        {
             return;
         }
         // Capture the previous value before overwriting it: the eviction
@@ -875,6 +871,17 @@ impl IoBridge {
     /// when it was queued, push the QUIC close back by [`CLOSE_CAPSULE_GRACE`]
     /// so the capsule leaves first.
     fn arm_close(&mut self, handle: ConnectionHandle, code: u32, at: std::time::Instant) {
+        // The same close already pending (a repeat HELLO from a connection
+        // refused with 0x6703): its capsule is written and its stream
+        // finished, so a second write would fail, be taken for "no capsule",
+        // and pull the QUIC close forward over the first.
+        if self
+            .close_deadlines
+            .get(&handle)
+            .is_some_and(|d| d.code == code)
+        {
+            return;
+        }
         let at = if self.queue_close_capsule(handle, code) {
             at.max(now_std() + CLOSE_CAPSULE_GRACE)
         } else {
