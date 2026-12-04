@@ -57,7 +57,10 @@ pub(super) const CLOSE_CODE_SESSION_START_RATE_LIMITED: u32 = 0x6705;
 /// Between queueing a close capsule (the code a browser reads from its
 /// `closed` promise) and closing the connection: quinn-proto drops queued
 /// stream data once the connection is closing, so the capsule has to be
-/// transmitted first. One turn of the loop does it; this is the margin.
+/// transmitted first. The next `drain_outbound` hands it to quinn; this is the
+/// margin for that turn. Best effort: the capsule is stream data, so a lost
+/// packet or a full congestion window can still delay it past the close, and
+/// the browser then sees what it saw before ("Connection lost.").
 pub(super) const CLOSE_CAPSULE_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Minimum time between one HELLO displacing a live session and the next.
@@ -337,12 +340,16 @@ impl IoBridge {
         }
         // Already refused and waiting for its close: every further HELLO in
         // its buffer (2 bytes each, so thousands to a read) would otherwise
-        // run the checks below, spend nothing, and log. The refusal stands.
-        if self
-            .close_deadlines
-            .get(&from)
-            .is_some_and(|d| d.code == CLOSE_CODE_SESSION_START_RATE_LIMITED)
-        {
+        // run the checks below, spend nothing, and log. The refusal stands,
+        // and so does its deadline: a second `arm_close` would find the
+        // capsule already written (its stream is finished), take that for "no
+        // capsule" and pull the QUIC close forward over it.
+        if self.close_deadlines.get(&from).is_some_and(|d| {
+            matches!(
+                d.code,
+                CLOSE_CODE_SESSION_START_RATE_LIMITED | CLOSE_CODE_TAKEOVER_RATE_LIMITED
+            )
+        }) {
             return;
         }
         // Capture the previous value before overwriting it: the eviction

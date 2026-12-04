@@ -159,13 +159,54 @@ async fn a_refused_session_start_sends_0x6705_in_a_capsule_before_the_close() {
         Some((0x6705, close_reason(0x6705).to_owned())),
         "the code and the reason are on the CONNECT stream"
     );
-    assert!(
-        !r.pair.client.is_closed() && !r.pair.client.is_drained(),
-        "the connection is still open when the capsule is read"
-    );
 
     r.sweep_at_the_deadline();
     assert!(r.pair.client.is_closed(), "then the QUIC close arrives");
+}
+
+/// The order production runs them in: the sweep of a turn comes BEFORE the
+/// drain that hands the capsule to quinn. A close armed with no grace would be
+/// swept first and quinn would drop the capsule with the rest of the queued
+/// stream data. With the grace the sweep finds nothing due, the capsule is
+/// transmitted, and only then does the close fire.
+#[tokio::test(start_paused = true)]
+async fn the_sweep_before_the_transmit_does_not_eat_the_capsule() {
+    let mut r = Rig::new();
+    r.bridge.has_seen_prior_session = true;
+    while r.bridge.session_starts.take(now_std()) {}
+    r.bridge.apply_hello(r.handle, hello());
+    // The turn: sweep (nothing is due), then the transmit.
+    r.bridge.sweep_close_deadlines(now_std());
+    r.step(Duration::from_millis(5));
+    assert_eq!(
+        r.capsule().map(|c| c.0),
+        Some(0x6705),
+        "the capsule arrived"
+    );
+    assert!(
+        !r.pair.client.is_closed(),
+        "and the connection is still open when it did"
+    );
+    // The turn after the margin: the close fires.
+    tokio::time::advance(CLOSE_CAPSULE_GRACE + Duration::from_millis(1)).await;
+    r.bridge.sweep_close_deadlines(now_std().max(r.pair.now));
+    r.step(Duration::from_millis(5));
+    assert!(r.pair.client.is_closed());
+}
+
+/// A second HELLO from a connection already refused neither writes a second
+/// capsule nor pulls its close forward: the first refusal stands.
+#[tokio::test(start_paused = true)]
+async fn a_hello_after_a_refusal_leaves_the_refusal_alone() {
+    let mut r = Rig::new();
+    r.bridge.last_hello_from = Some(ConnectionHandle(99));
+    r.bridge.last_takeover_at = Some(now_std());
+    r.bridge.apply_hello(r.handle, hello());
+    let first = r.deadline();
+    r.bridge.apply_hello(r.handle, hello());
+    let again = r.deadline();
+    assert_eq!((first.code, first.at), (again.code, again.at));
+    assert!(again.at >= now_std() + CLOSE_CAPSULE_GRACE, "still waiting");
 }
 
 /// 0x6703: a HELLO that would displace the live session again too soon.
