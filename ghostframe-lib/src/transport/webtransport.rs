@@ -1888,6 +1888,29 @@ mod tests {
 
     // ── The session close a browser can read ────────────────────────────────
 
+    /// A client-opened bidi stream the server connection has accepted, as the
+    /// CONNECT stream is in production (`on_stream_opened` accepts it before
+    /// `session_stream` is set).
+    ///
+    /// The accept is not optional. quinn-proto counts the send half of a
+    /// remotely opened bidi stream in `send_streams` only at `accept()`, and
+    /// decrements it when the stream's last byte is acknowledged. Writing to
+    /// a stream nobody accepted makes that acknowledgement underflow the
+    /// counter (`attempt to subtract with overflow` in `stream_freed`),
+    /// whenever the client's ACK happens to arrive inside the test's clock
+    /// steps: about 2 % of runs, which is how this flaked.
+    fn open_connect_stream(pair: &mut crate::transport::quic_pair::Pair) -> StreamId {
+        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
+        pair.client.send_stream(sid).write(&[0u8]).expect("room");
+        pair.step_all(std::time::Duration::from_millis(5));
+        assert_eq!(
+            pair.server_conn().streams().accept(Dir::Bi),
+            Some(sid),
+            "premise: the server has seen the stream, and it is the one opened"
+        );
+        sid
+    }
+
     /// What the client sees on the CONNECT stream after the server's
     /// `close_session`: every byte it read, and whether the stream ended.
     fn read_connect_stream(
@@ -1929,9 +1952,7 @@ mod tests {
     fn close_session_sends_the_code_in_a_capsule_and_ends_the_connect_stream() {
         use crate::transport::quic_pair::Pair;
         let mut pair = Pair::new(100_000);
-        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
-        pair.client.send_stream(sid).write(&[0u8]).expect("room");
-        pair.step_all(std::time::Duration::from_millis(5));
+        let sid = open_connect_stream(&mut pair);
         let mut wt = WebTransportServer::new();
 
         assert!(
@@ -1958,9 +1979,7 @@ mod tests {
     fn close_session_cuts_a_long_reason_at_a_character_boundary() {
         use crate::transport::quic_pair::Pair;
         let mut pair = Pair::new(100_000);
-        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
-        pair.client.send_stream(sid).write(&[0u8]).expect("room");
-        pair.step_all(std::time::Duration::from_millis(5));
+        let sid = open_connect_stream(&mut pair);
         let mut wt = WebTransportServer::new();
         wt.session_stream = Some(sid);
         // 1023 ASCII bytes then a 2-byte character: the limit (1024) falls in
@@ -1984,9 +2003,7 @@ mod tests {
     fn close_session_keeps_exactly_1024_bytes_of_the_reason() {
         use crate::transport::quic_pair::Pair;
         let mut pair = Pair::new(100_000);
-        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
-        pair.client.send_stream(sid).write(&[0u8]).expect("room");
-        pair.step_all(std::time::Duration::from_millis(5));
+        let sid = open_connect_stream(&mut pair);
         let mut wt = WebTransportServer::new();
         wt.session_stream = Some(sid);
         assert!(wt.close_session(pair.server_conn(), 1, &"b".repeat(1025)));
@@ -2000,15 +2017,40 @@ mod tests {
         }
     }
 
+    /// The acknowledgement of the capsule's last byte is what ends the
+    /// server's send half. Wait long enough that the client's (delayed) ACK
+    /// is certain to arrive, instead of leaving it to chance as the other
+    /// tests do, and check the server saw the stream finish: `Finished` is
+    /// raised from the very code (`received_ack_of`) that underflowed when
+    /// the stream had not been accepted.
+    #[test]
+    fn close_session_stream_is_finished_once_the_client_acknowledges_it() {
+        use crate::transport::quic_pair::Pair;
+        let mut pair = Pair::new(100_000);
+        let sid = open_connect_stream(&mut pair);
+        let mut wt = WebTransportServer::new();
+        wt.session_stream = Some(sid);
+        assert!(wt.close_session(pair.server_conn(), 0x6705, "session start rate limit"));
+        let mut finished = false;
+        for _ in 0..10 {
+            pair.step_all(std::time::Duration::from_millis(100));
+            while let Some(ev) = pair.server_conn().poll() {
+                finished |= matches!(
+                    ev,
+                    quinn_proto::Event::Stream(quinn_proto::StreamEvent::Finished { id }) if id == sid
+                );
+            }
+        }
+        assert!(finished, "the client acknowledged the capsule and its end");
+    }
+
     /// A client that stopped reading the CONNECT stream: nothing is queued,
     /// and the caller is told to close the connection the old way.
     #[test]
     fn close_session_reports_a_stream_the_peer_stopped() {
         use crate::transport::quic_pair::Pair;
         let mut pair = Pair::new(100_000);
-        let sid = pair.client.streams().open(Dir::Bi).expect("a stream");
-        pair.client.send_stream(sid).write(&[0u8]).expect("room");
-        pair.step_all(std::time::Duration::from_millis(5));
+        let sid = open_connect_stream(&mut pair);
         let _ = pair
             .client
             .recv_stream(sid)
