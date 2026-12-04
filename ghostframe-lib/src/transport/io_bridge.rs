@@ -1367,7 +1367,7 @@ impl IoBridge {
                     Ok(msg) => self.apply_stats_subscribe(from, msg.on),
                     // Fixed length: the stream stays in step, so the
                     // message is skipped and the next one still parses.
-                    Err(_) => self.note_malformed_stats_subscribe(from),
+                    Err(_) => self.stats.note_malformed_stats_subscribe(from),
                 },
                 Next::Msg(FeedbackMsg::Input(msg)) => {
                     let injected = self.host.input_injector.is_some();
@@ -1447,7 +1447,7 @@ impl IoBridge {
         // And for a pass a verdict declined to resend, which has its own
         // backed-off deadline.
         let deferred = self.wire.reliable_emitter.next_deferred_due();
-        let stats = self.stats_next_due();
+        let stats = self.stats.stats_next_due();
         // The T close of the open FEC block (none with FEC off).
         let block_t = self.block_t_deadline();
         // And for a block's `T_lr` repair, deadline release and alarms.
@@ -2007,7 +2007,7 @@ impl IoBridge {
         // arm) -- not a second timing mechanism. Cheap no-op when
         // nothing is pending.
         let display_now_us = now_std().duration_since(self.epoch).as_micros() as u64;
-        self.on_timeout(display_now_us);
+        self.host.on_timeout(display_now_us);
 
         // Phase 1 Task 8: drain accumulated BWE samples (populated by
         // the ACK-receive path in Task 5) into the estimator. Cheap
@@ -2129,7 +2129,7 @@ impl IoBridge {
             self.rate
                 .bwe
                 .update(&records, &losses, now_std(), in_flight);
-            self.model_after_feedback();
+            self.rate.model_after_feedback();
         }
 
         // Every iteration, not only when `bwe_samples_buffer` had something

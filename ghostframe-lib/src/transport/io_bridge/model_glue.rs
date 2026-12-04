@@ -48,42 +48,6 @@ impl ModelGlue {
 }
 
 impl IoBridge {
-    /// `R`: what the estimator currently allows, as a rate of the bytes the
-    /// bucket bills (bytes per second). An open probe window raises it to the
-    /// probe's rate, so a probe is never clipped by the window or the bucket.
-    ///
-    /// The estimate and the probe target count payload; the bucket and the
-    /// window count every byte on the wire, so both are divided by the payload
-    /// fraction (`countable_to_token_bps`).
-    pub(super) fn model_rate_bytes_per_s(&self) -> f64 {
-        let (est, probe) = self.model_rate_parts();
-        est.max(probe)
-    }
-
-    /// The estimate and the open probe's rate (zero with none), each in
-    /// billed bytes per second.
-    fn model_rate_parts(&self) -> (f64, f64) {
-        let snap = self.rate.bwe.snapshot();
-        let tokens =
-            |bps: u64| pacing::countable_to_token_bps(bps, snap.payload_fraction) as f64 / 8.0;
-        let probe = self
-            .rate
-            .active_probe
-            .as_ref()
-            .map_or(0.0, |p| tokens(p.target_rate_bps));
-        (tokens(snap.bitrate_bps), probe)
-    }
-
-    /// Write `R_w` and `G` to the cell quinn's controller reads. Called when
-    /// the estimate moves (after each estimator update), when a probe window
-    /// opens or closes, and when a restart begins.
-    pub(super) fn publish_model_window(&mut self, fresh_feedback: bool) {
-        let (rate, probe) = self.model_rate_parts();
-        let m = &mut self.rate.model;
-        m.cell
-            .publish(rate as u64, m.restart.gain(), probe as u64, fresh_feedback);
-    }
-
     /// Run before an admission pass that has work to send: classify the gap
     /// since the last send and apply §6.6.
     ///
@@ -135,15 +99,69 @@ impl IoBridge {
             self.telemetry.instr.model_restarts_hold += 1;
             tracing::debug!(target: LOG_TARGET, held_bps, "model: restart, holding the rate");
         }
-        self.publish_model_window(false);
+        self.rate.publish_model_window(false);
+    }
+
+    pub(super) fn model_probe(&self) -> ModelProbe {
+        let m = &self.rate.model;
+        ModelProbe {
+            restarts_hold: self.telemetry.instr.model_restarts_hold,
+            restarts_cold: self.telemetry.instr.model_restarts_cold,
+            rate_bytes_per_s: m.cell.rate_bytes_per_s(),
+            gain_milli: (m.cell.gain() * 1000.0).round() as u64,
+            stats: m.cell.stats(),
+        }
+    }
+
+    /// The cell quinn's controller reads, for a harness that wants the
+    /// controller's counters after the bridge has moved into its task.
+    #[cfg(any(test, feature = "browserless-harness"))]
+    pub fn model_cell_handle(&self) -> Arc<ModelCell> {
+        self.rate.model.cell.clone()
+    }
+}
+impl RateCtl {
+    /// `R`: what the estimator currently allows, as a rate of the bytes the
+    /// bucket bills (bytes per second). An open probe window raises it to the
+    /// probe's rate, so a probe is never clipped by the window or the bucket.
+    ///
+    /// The estimate and the probe target count payload; the bucket and the
+    /// window count every byte on the wire, so both are divided by the payload
+    /// fraction (`countable_to_token_bps`).
+    pub(super) fn model_rate_bytes_per_s(&self) -> f64 {
+        let (est, probe) = self.model_rate_parts();
+        est.max(probe)
+    }
+
+    /// The estimate and the open probe's rate (zero with none), each in
+    /// billed bytes per second.
+    fn model_rate_parts(&self) -> (f64, f64) {
+        let snap = self.bwe.snapshot();
+        let tokens =
+            |bps: u64| pacing::countable_to_token_bps(bps, snap.payload_fraction) as f64 / 8.0;
+        let probe = self
+            .active_probe
+            .as_ref()
+            .map_or(0.0, |p| tokens(p.target_rate_bps));
+        (tokens(snap.bitrate_bps), probe)
+    }
+
+    /// Write `R_w` and `G` to the cell quinn's controller reads. Called when
+    /// the estimate moves (after each estimator update), when a probe window
+    /// opens or closes, and when a restart begins.
+    pub(super) fn publish_model_window(&mut self, fresh_feedback: bool) {
+        let (rate, probe) = self.model_rate_parts();
+        let m = &mut self.model;
+        m.cell
+            .publish(rate as u64, m.restart.gain(), probe as u64, fresh_feedback);
     }
 
     /// The estimator heard feedback: a restart ends, a collapsed window is
     /// restored, and the new estimate reaches the window.
     pub(super) fn model_after_feedback(&mut self) {
-        let snap = self.rate.bwe.snapshot();
+        let snap = self.bwe.snapshot();
         let stale = !self.model_window_limit_is_load();
-        let m = &mut self.rate.model;
+        let m = &mut self.model;
         m.restart.on_feedback();
         if let Some((base, _)) = m.cell.rtts() {
             let now = now_std();
@@ -154,7 +172,7 @@ impl IoBridge {
                 stale,
                 base,
             ) {
-                self.rate.bwe.restore_from(now, bps);
+                self.bwe.restore_from(now, bps);
             }
         }
         self.publish_model_window(true);
@@ -181,7 +199,7 @@ impl IoBridge {
     /// with it the ceiling's lifts and cuts, depend on when the client
     /// acknowledges.
     pub(super) fn model_note_gated_pass(&mut self, bank_dropped: f64) {
-        self.rate.model.forfeited += bank_dropped;
+        self.model.forfeited += bank_dropped;
     }
 
     /// Whether a window-limited pass was limited by load rather than by a
@@ -190,7 +208,7 @@ impl IoBridge {
     /// change, a competitor's queue), its acknowledged rate says nothing about
     /// the path, and counting it as saturated would walk the estimate down.
     pub(super) fn model_window_limit_is_load(&self) -> bool {
-        let m = &self.rate.model;
+        let m = &self.model;
         m.cell.rtts().is_none_or(|(min, srtt)| {
             srtt.as_secs_f64()
                 <= m.cell.gain()
@@ -200,14 +218,14 @@ impl IoBridge {
 
     /// Tokens counted as spent that were forfeited to the window.
     pub(super) fn model_forfeited(&self) -> f64 {
-        self.rate.model.forfeited
+        self.model.forfeited
     }
 
     /// Report persistent congestion the controller counted since the last
     /// look. The window has already collapsed; this is the log line and the
     /// place a future consumer (the estimator) would be told.
     pub(super) fn model_note_persistent_congestion(&mut self) {
-        let m = &mut self.rate.model;
+        let m = &mut self.model;
         let n = m.cell.stats().persistent_congestion_events;
         if n > m.persistent_seen {
             tracing::warn!(
@@ -217,24 +235,6 @@ impl IoBridge {
             );
             m.persistent_seen = n;
         }
-    }
-
-    pub(super) fn model_probe(&self) -> ModelProbe {
-        let m = &self.rate.model;
-        ModelProbe {
-            restarts_hold: self.telemetry.instr.model_restarts_hold,
-            restarts_cold: self.telemetry.instr.model_restarts_cold,
-            rate_bytes_per_s: m.cell.rate_bytes_per_s(),
-            gain_milli: (m.cell.gain() * 1000.0).round() as u64,
-            stats: m.cell.stats(),
-        }
-    }
-
-    /// The cell quinn's controller reads, for a harness that wants the
-    /// controller's counters after the bridge has moved into its task.
-    #[cfg(any(test, feature = "browserless-harness"))]
-    pub fn model_cell_handle(&self) -> Arc<ModelCell> {
-        self.rate.model.cell.clone()
     }
 }
 
@@ -267,7 +267,7 @@ mod tests {
             })
             .collect();
         bridge.rate.bwe.update(&records, &[], at, 14_400);
-        bridge.model_after_feedback();
+        bridge.rate.model_after_feedback();
     }
 
     /// The rate is the estimate, whatever the path reading says: a 333 ms
@@ -308,7 +308,7 @@ mod tests {
         let t0 = now_std();
         feed(&mut bridge, t0 + Duration::from_millis(20));
         let cell = bridge.model_cell_handle();
-        let est = bridge.model_rate_bytes_per_s() as u64;
+        let est = bridge.rate.model_rate_bytes_per_s() as u64;
         assert_eq!(cell.rate_bytes_per_s(), est, "published after feedback");
 
         let probe_bps = 60_000_000u64;
@@ -323,7 +323,7 @@ mod tests {
             opened_at: t0,
             starved: false,
         });
-        bridge.publish_model_window(false);
+        bridge.rate.publish_model_window(false);
         let f = bridge.rate.bwe.snapshot().payload_fraction;
         assert_eq!(
             cell.probe_rate(),
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(cell.probe_rate(), 0, "and lets it go");
         assert_eq!(
             cell.rate_bytes_per_s(),
-            bridge.model_rate_bytes_per_s() as u64
+            bridge.rate.model_rate_bytes_per_s() as u64
         );
         assert!(cell.rate_bytes_per_s() < 1_000_000, "back to the estimate");
     }
@@ -467,7 +467,11 @@ mod tests {
         let mut open = model_bridge_with_grid().await;
         queue_two_tiles(&mut open);
         open.pump_admission();
-        assert_eq!(open.model_forfeited(), 0.0, "an open gate forfeits nothing");
+        assert_eq!(
+            open.rate.model_forfeited(),
+            0.0,
+            "an open gate forfeits nothing"
+        );
 
         // The FIFO stands at the gate: the pass cannot send, work is waiting,
         // and the round trip is 1.4 x the base one and 8 ms over it: a queue.
@@ -481,7 +485,7 @@ mod tests {
             !gated.scheduler_peek_for_test().is_empty(),
             "premise: work is still waiting"
         );
-        let forfeited = gated.model_forfeited();
+        let forfeited = gated.rate.model_forfeited();
         assert!(forfeited > 1_000.0, "the bank was counted ({forfeited} B)");
         assert_eq!(gated.rate.admission.available(), 0, "and dropped");
 
@@ -493,7 +497,11 @@ mod tests {
         let cell = quiet.model_cell_handle();
         cell.note_rtts(Duration::from_millis(20), Duration::from_millis(21));
         quiet.pump_admission();
-        assert_eq!(quiet.model_forfeited(), 0.0, "no queue: not saturation");
+        assert_eq!(
+            quiet.rate.model_forfeited(),
+            0.0,
+            "no queue: not saturation"
+        );
         assert_eq!(
             quiet.rate.admission.available(),
             0,
@@ -508,7 +516,11 @@ mod tests {
         let cell = stale.model_cell_handle();
         cell.note_rtts(Duration::from_millis(20), Duration::from_millis(80));
         stale.pump_admission();
-        assert_eq!(stale.model_forfeited(), 0.0, "srtt 80 ms against 2 x 15 ms");
+        assert_eq!(
+            stale.rate.model_forfeited(),
+            0.0,
+            "srtt 80 ms against 2 x 15 ms"
+        );
     }
 
     /// The model-controller twin of `test_force_bytes_per_us_overrides_path_stats`:

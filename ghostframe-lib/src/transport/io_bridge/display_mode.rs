@@ -101,9 +101,9 @@ pub(super) fn clamp_and_align_mode(
     (w.max(MIN_MODE_WIDTH), h.max(MIN_MODE_HEIGHT))
 }
 
-impl IoBridge {
+impl HostIo {
     pub(crate) fn on_timeout(&mut self, now_us: u64) {
-        let Some(pending) = self.host.pending_display_mode.as_ref() else {
+        let Some(pending) = self.pending_display_mode.as_ref() else {
             return;
         };
         // Diagnostic for the open M4b defect: the e2e shows a pending mode
@@ -118,7 +118,7 @@ impl IoBridge {
             now_us,
             deadline_us = pending.deadline_us,
             due = now_us >= pending.deadline_us,
-            has_controller = self.host.display_controller.is_some(),
+            has_controller = self.display_controller.is_some(),
             "m4b-diag: on_timeout saw a pending display mode"
         );
         if now_us < pending.deadline_us {
@@ -129,13 +129,12 @@ impl IoBridge {
             height: requested_h,
             ..
         } = self
-            .host
             .pending_display_mode
             .take()
             .expect("checked Some above");
-        if let Some(ctl) = self.host.display_controller.as_ref() {
+        if let Some(ctl) = self.display_controller.as_ref() {
             let (width, height) = clamp_and_align_mode(requested_w, requested_h, ctl.ceiling());
-            match ctl.set_output(width, height, self.host.display_scale_milli) {
+            match ctl.set_output(width, height, self.display_scale_milli) {
                 Ok(()) => {
                     tracing::info!(
                         target: LOG_TARGET,
@@ -143,7 +142,7 @@ impl IoBridge {
                         requested_h,
                         width,
                         height,
-                        scale_milli = self.host.display_scale_milli,
+                        scale_milli = self.display_scale_milli,
                         "display mode applied"
                     );
                 }

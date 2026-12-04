@@ -85,7 +85,7 @@ async fn display_mode_requests_query_the_ceiling_once_per_apply() {
     );
 
     // Any time past the deadline: the real clock stamped it at dispatch.
-    bridge.on_timeout(u64::MAX);
+    bridge.host.on_timeout(u64::MAX);
 
     assert_eq!(
         ctl.ceiling_calls.load(Ordering::SeqCst),
@@ -105,7 +105,7 @@ async fn a_request_before_the_deadline_asks_nothing() {
     let (mut bridge, handle) = live_bridge(ctl.clone()).await;
     bridge.dispatch_feedback_bytes(handle, &mode_bytes(1280, 800));
 
-    bridge.on_timeout(0);
+    bridge.host.on_timeout(0);
 
     assert_eq!(ctl.ceiling_calls.load(Ordering::SeqCst), 0);
     assert!(ctl.outputs.lock().unwrap().is_empty());
