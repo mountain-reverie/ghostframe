@@ -497,7 +497,7 @@ impl IoBridge {
         &mut self,
         fb: crate::transport::feedback::ReceiverFeedback,
     ) {
-        self.note_client_feedback(&fb);
+        self.telemetry.note_client_feedback(&fb);
         let suspended = fb.suspension_detected;
         self.mode.recent_suspension_flags = [self.mode.recent_suspension_flags[1], suspended];
         self.mode.adaptation_context.suspended =

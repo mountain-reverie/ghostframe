@@ -537,20 +537,13 @@ impl IoBridge {
         self.wire.reliable_emitter.pads.clear();
     }
 
-    /// Whether the rate was cut within [`PAD_QUIET_AFTER_CUT`].
-    pub(super) fn h264_cut_recent(&self, now: Instant) -> bool {
-        self.h264
-            .last_cut_at
-            .is_some_and(|t| now.saturating_duration_since(t) < PAD_QUIET_AFTER_CUT)
-    }
-
     /// Whether padding may be queued now (design: bounded, never in the way).
     /// Not while the H.264 queue holds anything but the frame just queued
     /// (`own_bytes`), and not within [`PAD_QUIET_AFTER_CUT`] of a rate cut: the
     /// path is shrinking, probing it is the wrong moment, and it is also when
     /// the extra queue would cost frames.
     fn h264_pad_allowed(&self, now: Instant, own_bytes: usize) -> bool {
-        if self.h264_cut_recent(now) {
+        if self.h264.h264_cut_recent(now) {
             return false;
         }
         self.wire
@@ -631,20 +624,6 @@ impl IoBridge {
         self.open_probe_cluster(now, id, target, duration, APP_PROBE_MIN_PROBES, min_bytes);
     }
 
-    /// Whether the probe raise runs. Always, in production; the browserless
-    /// harness and the unit tests can switch it off as a mutation
-    /// (`InjectedH264::no_probe_raise`).
-    pub(super) fn h264_raise_enabled(&self) -> bool {
-        #[cfg(any(test, feature = "browserless-harness"))]
-        {
-            !self.h264.raise_mutated_off
-        }
-        #[cfg(not(any(test, feature = "browserless-harness")))]
-        {
-            true
-        }
-    }
-
     /// The rate a P frame is coded at while a probe window is open, if it is
     /// to be raised: `(bps, window id)`.
     ///
@@ -674,15 +653,15 @@ impl IoBridge {
     /// section 10). The estimate ceiling is held off for any window the raise
     /// uses.
     pub(super) fn h264_probe_raise(&mut self, now: Instant, base_bps: u32) -> Option<(u32, i32)> {
-        if !self.h264_raise_enabled() || !self.h264_refs_live() {
+        if !self.h264.h264_raise_enabled() || !self.h264_refs_live() {
             return None;
         }
         // The guards are looked at for every raised plan, not only when a
         // window opens: a cut, a late acknowledgement or a lost raised frame
         // inside the window ends the raise for it (the frames already raised
         // stay).
-        if self.h264_cut_recent(now)
-            || self.h264_reordering_lately(now)
+        if self.h264.h264_cut_recent(now)
+            || self.h264.h264_reordering_lately(now)
             || self.h264.raise_paused_until.is_some_and(|t| now < t)
         {
             return None;
@@ -857,6 +836,28 @@ impl IoBridge {
         self.h264.stats.probe_padding_windows += 1;
         self.h264.stats.probe_padding_datagrams += n as u64;
         self.h264.stats.probe_padding_bytes += bytes;
+    }
+}
+
+impl H264Tx {
+    /// Whether the rate was cut within [`PAD_QUIET_AFTER_CUT`].
+    pub(super) fn h264_cut_recent(&self, now: Instant) -> bool {
+        self.last_cut_at
+            .is_some_and(|t| now.saturating_duration_since(t) < PAD_QUIET_AFTER_CUT)
+    }
+
+    /// Whether the probe raise runs. Always, in production; the browserless
+    /// harness and the unit tests can switch it off as a mutation
+    /// (`InjectedH264::no_probe_raise`).
+    pub(super) fn h264_raise_enabled(&self) -> bool {
+        #[cfg(any(test, feature = "browserless-harness"))]
+        {
+            !self.raise_mutated_off
+        }
+        #[cfg(not(any(test, feature = "browserless-harness")))]
+        {
+            true
+        }
     }
 }
 
@@ -1451,7 +1452,7 @@ mod tests {
         assert!(after > 0 && after < before, "premise: {before} -> {after}");
         assert!(b.h264.last_cut_at.is_none());
         let end = t + Duration::from_millis(4_000);
-        assert!(!b.h264_cut_recent(end));
+        assert!(!b.h264.h264_cut_recent(end));
         assert!(b.h264_pad_allowed(end, 0));
     }
 

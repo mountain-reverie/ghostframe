@@ -578,7 +578,7 @@ impl IoBridge {
     /// The frame is fully acknowledged.
     fn on_h264_frame_acked(&mut self, frame_seq: u32, now: std::time::Instant) {
         self.h264.stats.frames_acked += 1;
-        self.note_raised_acked(frame_seq, now);
+        self.h264.note_raised_acked(frame_seq, now);
     }
 
     /// Resolved acknowledgements that named H.264 fragments: release their
@@ -718,7 +718,7 @@ impl IoBridge {
         if in_burst {
             self.h264.stats.p_verdicts_in_probe += 1;
         }
-        self.note_raised_lost(frame_seq, now);
+        self.h264.note_raised_lost(frame_seq, now);
         true
     }
 

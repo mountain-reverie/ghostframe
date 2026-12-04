@@ -677,7 +677,7 @@ impl IoBridge {
         // scheduler (not yet sent: the client asked early) or is simply not
         // owed any more (acknowledged, superseded, retired).
         for k in &entries {
-            if self.fec_machinery()
+            if self.fec.fec_machinery()
                 && self
                     .fec
                     .block_table

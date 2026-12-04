@@ -1987,9 +1987,9 @@ impl IoBridge {
         // A P frame of an acked-reference stream sent while a probe window is
         // open is part of its burst (it was coded at the window's rate, see
         // `h264_probe_raise`); on any other stream only an IDR is.
-        let tag_p = self.h264_raise_enabled();
+        let tag_p = self.h264.h264_raise_enabled();
         let mut tagged = false;
-        let lone_kind = self.probe_bundle_kind();
+        let lone_kind = self.fec.probe_bundle_kind();
         for (i, dg) in datagrams.into_iter().enumerate() {
             let probe = self
                 .rate
@@ -2594,7 +2594,7 @@ impl IoBridge {
             H264FeedbackLine::new(self, seq).log();
             FecInboundLine::new(self, seq, tp).log();
             // FEC v2 rev 6 block send side (R6-d): closes by cause, repairs.
-            if self.fec_machinery() {
+            if self.fec.fec_machinery() {
                 let bt = self.fec.block_tx;
                 let closed = bt.closed_kmax + bt.closed_time + bt.closed_empty + bt.closed_mtu;
                 FecBlocksLine::new(self, seq, bt, closed).log();

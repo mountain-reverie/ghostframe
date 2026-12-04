@@ -9804,7 +9804,10 @@ async fn the_raise_opens_no_window_after_a_cut_behind_a_backlog_or_on_a_reorderi
                 );
             }
             "reordering" => {
-                assert!(!b.h264_reordering_lately(now_std()), "premise: quiet path");
+                assert!(
+                    !b.h264.h264_reordering_lately(now_std()),
+                    "premise: quiet path"
+                );
                 b.h264.stats.tx_acked_late += 1;
             }
             "pad lost" => {
