@@ -20,8 +20,8 @@ fn bridge() -> IoBridge {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut b = IoBridge::new_with_frames_for_test(ours, server, rx);
-    b.scheduler.resize(4, 4);
-    b.metrics_tracker.resize(4, 4);
+    b.tile.scheduler.resize(4, 4);
+    b.tile.metrics_tracker.resize(4, 4);
     b
 }
 
@@ -111,7 +111,8 @@ fn assert_exact_cdf53(b: &IoBridge, pixels: &[u8], tx: u8, ty: u8) {
         "tile ({tx},{ty}) must decode exactly"
     );
     assert!(
-        b.scheduler
+        b.tile
+            .scheduler
             .peek_for_test()
             .iter()
             .all(|w| matches!(w.codec, Codec::Solid | Codec::PalRle)),
@@ -125,7 +126,7 @@ fn assert_exact_cdf53(b: &IoBridge, pixels: &[u8], tx: u8, ty: u8) {
 async fn a_palrle_tile_without_a_payload_goes_out_as_exact_cdf53() {
     let mut b = bridge();
     let px = frame();
-    b.metrics_tracker.get_mut(2, 1).codec_state = CodecState::PalRle { palette_id: 3 };
+    b.tile.metrics_tracker.get_mut(2, 1).codec_state = CodecState::PalRle { palette_id: 3 };
     let mut none = HashMap::new();
     dispatch(&mut b, &px, &[(2, 1)], Some(&mut none));
     assert_exact_cdf53(&b, &px, 2, 1);
@@ -136,11 +137,11 @@ async fn a_palrle_tile_without_a_payload_goes_out_as_exact_cdf53() {
 async fn a_palrle_tile_with_a_payload_stays_palrle() {
     let mut b = bridge();
     let px = frame();
-    b.metrics_tracker.get_mut(2, 1).codec_state = CodecState::PalRle { palette_id: 3 };
+    b.tile.metrics_tracker.get_mut(2, 1).codec_state = CodecState::PalRle { palette_id: 3 };
     let mut have = HashMap::new();
     have.insert((2u32, 1u32), vec![0u8, 3, 1, 2, 3, 4]);
     dispatch(&mut b, &px, &[(2, 1)], Some(&mut have));
-    let q = b.scheduler.peek_for_test();
+    let q = b.tile.scheduler.peek_for_test();
     assert_eq!(q.len(), 1);
     assert_eq!(q[0].codec, Codec::PalRle);
 }
@@ -151,7 +152,7 @@ async fn a_palrle_tile_with_a_payload_stays_palrle() {
 async fn an_h264_state_tile_goes_out_as_exact_cdf53() {
     let mut b = bridge();
     let px = frame();
-    b.metrics_tracker.get_mut(1, 3).codec_state = CodecState::H264 { frames_in_h264: 2 };
+    b.tile.metrics_tracker.get_mut(1, 3).codec_state = CodecState::H264 { frames_in_h264: 2 };
     dispatch(&mut b, &px, &[(1, 3)], None);
     assert_exact_cdf53(&b, &px, 1, 3);
 }
@@ -160,7 +161,7 @@ async fn an_h264_state_tile_goes_out_as_exact_cdf53() {
 async fn a_skip_state_dirty_tile_goes_out_as_exact_cdf53() {
     let mut b = bridge();
     let px = frame();
-    b.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Skip;
+    b.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Skip;
     dispatch(&mut b, &px, &[(0, 0)], None);
     assert_exact_cdf53(&b, &px, 0, 0);
 }
@@ -171,7 +172,7 @@ async fn a_skip_state_dirty_tile_goes_out_as_exact_cdf53() {
 async fn a_pixel_perfect_state_dirty_tile_goes_out_as_exact_cdf53() {
     let mut b = bridge();
     let px = frame();
-    b.metrics_tracker.get_mut(3, 3).codec_state = CodecState::PixelPerfect;
+    b.tile.metrics_tracker.get_mut(3, 3).codec_state = CodecState::PixelPerfect;
     dispatch(&mut b, &px, &[(3, 3)], None);
     assert_exact_cdf53(&b, &px, 3, 3);
 }
@@ -181,13 +182,14 @@ async fn a_pixel_perfect_state_dirty_tile_goes_out_as_exact_cdf53() {
 async fn mixed_tiles_route_independently() {
     let mut b = bridge();
     let px = frame();
-    b.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Solid;
-    b.metrics_tracker.get_mut(1, 0).codec_state = CodecState::Skip;
-    b.metrics_tracker.get_mut(2, 0).codec_state = CodecState::H264 { frames_in_h264: 1 };
+    b.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Solid;
+    b.tile.metrics_tracker.get_mut(1, 0).codec_state = CodecState::Skip;
+    b.tile.metrics_tracker.get_mut(2, 0).codec_state = CodecState::H264 { frames_in_h264: 1 };
     dispatch(&mut b, &px, &[(0, 0), (1, 0), (2, 0)], None);
     assert_exact_cdf53(&b, &px, 1, 0);
     assert_exact_cdf53(&b, &px, 2, 0);
     let solid: Vec<_> = b
+        .tile
         .scheduler
         .peek_for_test()
         .into_iter()

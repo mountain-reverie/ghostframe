@@ -378,31 +378,31 @@ impl IoBridge {
         // it (design 2026-11-07).
         // A frame the worker is still on belongs to the session being reset.
         self.sessions.session_epoch += 1;
-        self.dirty_tracker.reset();
-        self.metrics_tracker.reset();
+        self.frame_path.dirty_tracker.reset();
+        self.tile.metrics_tracker.reset();
         // An error the previous client sent is not the new client's.
-        self.deferred_decode_errors.clear();
-        self.classifier.reset();
+        self.frame_path.deferred_decode_errors.clear();
+        self.mode.classifier.reset();
         // The previous client's send rate and held run limit are not the new
         // client's.
         if let Some(a) = self.fec_adapt.as_mut() {
             a.reset_session();
         }
         self.bwe_samples_at_session_reset = self.bwe.snapshot().samples_seen;
-        self.adaptation_context.estimate_known = false;
-        self.scheduler.clear();
+        self.mode.adaptation_context.estimate_known = false;
+        self.tile.scheduler.clear();
         #[cfg(any(test, feature = "test-loss-injection"))]
         let preserve_delivered = self.hooks.loss.skip_palette_session_reset;
         #[cfg(not(any(test, feature = "test-loss-injection")))]
         let preserve_delivered = false;
-        self.palette_table.on_session_reset(preserve_delivered);
+        self.tile.palette_table.on_session_reset(preserve_delivered);
         if preserve_delivered {
             tracing::info!(
                 target: LOG_TARGET,
                 "test-hook: preserving palette_table.delivered across session reset (GHOSTFRAME_SKIP_PALETTE_SESSION_RESET=1)"
             );
         }
-        self.frame_mode = crate::tile::FrameMode::H264;
+        self.mode.frame_mode = crate::tile::FrameMode::H264;
         self.last_h264_frame_seq = None;
         self.last_reset_request_idr_at = None;
         // The previous session's H.264 frames, hold, probe cache and queued
@@ -425,11 +425,11 @@ impl IoBridge {
         //
         // Both are set unconditionally. Without a frame worker (unit tests
         // only) the backend control is a no-op.
-        self.force_dirty_frames = 20;
+        self.frame_path.force_dirty_frames = 20;
         self.backend_apply(Control::InvalidateBaseline(20));
         // The cushion's all-dirty frames are a repaint, not demand.
         let now_us = now_std().duration_since(self.epoch).as_micros() as u64;
-        self.classifier.note_repaint(now_us);
+        self.mode.classifier.note_repaint(now_us);
         // The new client's first H.264 frame is an IDR whatever the encoder
         // was doing: the manager's plan epoch (`reset_session`) says so.
         //
@@ -439,7 +439,7 @@ impl IoBridge {
         tracing::info!(
             target: LOG_TARGET,
             ?handle,
-            force_dirty_frames = self.force_dirty_frames,
+            force_dirty_frames = self.frame_path.force_dirty_frames,
             "session reset: dirty tracker, scheduler and palette cleared; \
              keyframe requested"
         );
@@ -449,20 +449,22 @@ impl IoBridge {
     /// next HELLO sets the capability afresh.
     pub(super) fn mark_h264_unavailable(&mut self) {
         self.sessions.client_caps.supports_h264 = false;
-        self.adaptation_context.supports_h264 = false;
-        self.adaptation_context.last_update_seq =
-            self.adaptation_context.last_update_seq.wrapping_add(1);
-        self.classifier
-            .set_adaptation_context(self.adaptation_context);
+        self.mode.adaptation_context.supports_h264 = false;
+        self.mode.adaptation_context.last_update_seq =
+            self.mode.adaptation_context.last_update_seq.wrapping_add(1);
+        self.mode
+            .classifier
+            .set_adaptation_context(self.mode.adaptation_context);
     }
 
     /// Tell the classifier whether any H.264 encoder can serve the stream.
     pub(super) fn set_h264_encoder_unavailable(&mut self, unavailable: bool) {
-        self.adaptation_context.h264_encoder_unavailable = unavailable;
-        self.adaptation_context.last_update_seq =
-            self.adaptation_context.last_update_seq.wrapping_add(1);
-        self.classifier
-            .set_adaptation_context(self.adaptation_context);
+        self.mode.adaptation_context.h264_encoder_unavailable = unavailable;
+        self.mode.adaptation_context.last_update_seq =
+            self.mode.adaptation_context.last_update_seq.wrapping_add(1);
+        self.mode
+            .classifier
+            .set_adaptation_context(self.mode.adaptation_context);
     }
 
     /// Return the capabilities most recently advertised by the client via HELLO.
@@ -613,11 +615,13 @@ impl IoBridge {
         // supports H.264 until the next path-stats / feedback ingest.
         // A client without the v2 feedback (HELLO 0x04) cannot be served: the
         // only H.264 path recovers by acked references, so it gets tiles.
-        self.adaptation_context.supports_h264 = msg.caps.supports_h264 && msg.caps.h264_acked_ref;
-        self.adaptation_context.last_update_seq =
-            self.adaptation_context.last_update_seq.wrapping_add(1);
-        self.classifier
-            .set_adaptation_context(self.adaptation_context);
+        self.mode.adaptation_context.supports_h264 =
+            msg.caps.supports_h264 && msg.caps.h264_acked_ref;
+        self.mode.adaptation_context.last_update_seq =
+            self.mode.adaptation_context.last_update_seq.wrapping_add(1);
+        self.mode
+            .classifier
+            .set_adaptation_context(self.mode.adaptation_context);
         tracing::info!(
             target: LOG_TARGET,
             ?from,
@@ -707,7 +711,7 @@ impl IoBridge {
             // The live session is going; a frame in flight is its.
             self.sessions.session_epoch += 1;
             // So is an error it left waiting for that frame.
-            self.deferred_decode_errors.clear();
+            self.frame_path.deferred_decode_errors.clear();
         }
         // The session-scoped instruments describe this connection; quinn
         // reuses handles, so a stale mirror would alias the next one.

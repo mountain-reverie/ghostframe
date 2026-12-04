@@ -17,6 +17,37 @@
 
 use super::*;
 
+/// The tile codec path: the work scheduler, the per-tile metrics, the palette table and fragment coverage.
+/// Moved out of `IoBridge` as it was (LD-1 P1b); the logic over it stays in `emit.rs`.
+pub(super) struct TileTx {
+    /// Per-tile metrics fed to the classifier each frame.
+    pub(super) metrics_tracker: crate::tile::MetricsTracker,
+    /// Round-robin tile-work scheduler shared by both CPU and GPU emission paths.
+    pub(super) scheduler: crate::transport::scheduler::Scheduler,
+    /// Ticks since startup, for `STUCK_SWEEP_EVERY_TICKS`.
+    pub(super) stuck_sweep_counter: u32,
+    /// Persistent palette table for PalRLE codec emission. M3.2a single-client
+    /// invariant — flat server-wide state.
+    pub(super) palette_table: crate::encoder::pal_rle::PaletteTable,
+    /// Per-tile-pass coverage map: (frame_seq, tile_x, tile_y, pass_idx) ->
+    /// tile metadata for a work item. Populated at emit time; consumed by
+    /// dispatch_ack_datagram on incoming ACKs. LRU-bounded by
+    /// FRAGMENT_COVERAGE_CAPACITY. Retention is until-ACKed-or-evicted,
+    /// which can be longer than the emitter's cache entry for the same key: see
+    /// the `fragment_coverage` module doc for the five cases.
+    pub(super) fragment_coverage: crate::transport::fragment_coverage::FragmentCoverageMap,
+    /// Frame identity from the most recent `drain_scheduler_into_quinn`
+    /// call, from any caller. Never cleared once set — it exists purely
+    /// so BWE Stage 2.4b's probe-window-open drain
+    /// (see `open_probe_window_for_burst`) has a valid `seq` /
+    /// `timestamp_us` / `max_frag` to tag its datagrams with. `None` until
+    /// the bridge's first drain; a probe window that opens before then
+    /// (e.g. racing session start) has nothing valid to stamp and skips
+    /// the immediate drain rather than fabricate a seq — see that
+    /// method's doc comment.
+    pub(super) last_drain_frame_context: Option<DrainFrameContext>,
+}
+
 impl IoBridge {
     /// Put what the reliable emitter has queued on the
     /// wire, through the admission gate: a datagram goes only while quinn's
@@ -183,7 +214,7 @@ impl IoBridge {
                     self.ensure_baseline_invalidated();
                     // The whole baseline is gone: the repaint is not demand.
                     let now_us = crate::narrow::us(now.duration_since(self.epoch));
-                    self.classifier.note_repaint(now_us);
+                    self.mode.classifier.note_repaint(now_us);
                 }
                 Some(Content::H264Frag {
                     frame_seq,
@@ -267,17 +298,18 @@ impl IoBridge {
             let pid_usize = pid as usize;
             any_palette = true;
             if s.palette_bundled {
-                let cnt = self.palette_table.in_flight_carrying[pid_usize];
-                self.palette_table.in_flight_carrying[pid_usize] = cnt.saturating_sub(1);
+                let cnt = self.tile.palette_table.in_flight_carrying[pid_usize];
+                self.tile.palette_table.in_flight_carrying[pid_usize] = cnt.saturating_sub(1);
             }
             // Release the acquire from Phase A. Supersession means the tile
             // work is dropped without ever being ACKed.
-            if self.palette_table.ref_count[pid_usize] > 0 {
-                self.palette_table.release(pid);
+            if self.tile.palette_table.ref_count[pid_usize] > 0 {
+                self.tile.palette_table.release(pid);
             }
         }
         if any_palette {
-            self.fragment_coverage
+            self.tile
+                .fragment_coverage
                 .unbundle_palrle_for_tile(tile_x, tile_y);
         }
     }
@@ -423,7 +455,7 @@ impl IoBridge {
         let mut encoded: HashMap<(u32, u32), Cdf53Encoded> = HashMap::new();
         let mut missing: Vec<(u32, u32)> = Vec::new();
         for &xy in tiles {
-            match self.precomputed_fallback.remove(&xy) {
+            match self.frame_path.precomputed_fallback.remove(&xy) {
                 Some(e) => {
                     encoded.insert(xy, e);
                 }
@@ -441,6 +473,7 @@ impl IoBridge {
             // A round trip to the frame worker, which owns the GPU. The loop
             // waits for it (see `FramePipeline::forward_cdf53_tiles`).
             let forwarded = self
+                .frame_path
                 .frame_pipeline
                 .as_ref()
                 .map(|p| p.forward_cdf53_tiles(&refs));
@@ -453,7 +486,7 @@ impl IoBridge {
                     // marks these tiles dirty again and they are retried.
                     self.backend_apply(Control::InvalidateBaseline(1));
                     let now_us = crate::narrow::us(now_std().duration_since(self.epoch));
-                    self.classifier.note_repaint(now_us);
+                    self.mode.classifier.note_repaint(now_us);
                     None
                 }
                 #[cfg(test)]
@@ -504,7 +537,7 @@ impl IoBridge {
                 continue;
             };
             self.cancel_in_flight_for_tile(wx, wy);
-            let (_, superseded) = self.scheduler.bump_generation_collecting(wx, wy);
+            let (_, superseded) = self.tile.scheduler.bump_generation_collecting(wx, wy);
             self.settle_superseded_palettes(wx, wy, &superseded);
             self.commit_tile_to_cdf53(
                 wx,
@@ -540,8 +573,8 @@ impl IoBridge {
             timestamp_us,
         } = frame;
         // Grid sync — keep scheduler in lockstep with the dirty-detection grid.
-        if self.scheduler.cols() != grid.cols || self.scheduler.rows() != grid.rows {
-            self.scheduler.resize(grid.cols, grid.rows);
+        if self.tile.scheduler.cols() != grid.cols || self.tile.scheduler.rows() != grid.rows {
+            self.tile.scheduler.resize(grid.cols, grid.rows);
         }
 
         use crate::transport::scheduler::{TileWork, WorkState};
@@ -570,13 +603,15 @@ impl IoBridge {
                 SchedulerEmissionPolicy::GpuClassifierDriven => dirty
                     .iter()
                     .copied()
-                    .filter(|&(x, y)| match self.metrics_tracker.get(x, y).codec_state {
-                        CodecState::Cdf53 { .. } | CodecState::Solid => false,
-                        CodecState::PalRle { .. } => !has_payload(&palrle_payloads, (x, y)),
-                        CodecState::H264 { .. } | CodecState::PixelPerfect | CodecState::Skip => {
-                            true
-                        }
-                    })
+                    .filter(
+                        |&(x, y)| match self.tile.metrics_tracker.get(x, y).codec_state {
+                            CodecState::Cdf53 { .. } | CodecState::Solid => false,
+                            CodecState::PalRle { .. } => !has_payload(&palrle_payloads, (x, y)),
+                            CodecState::H264 { .. }
+                            | CodecState::PixelPerfect
+                            | CodecState::Skip => true,
+                        },
+                    )
                     .collect(),
             };
             if !fallback.is_empty() {
@@ -601,7 +636,7 @@ impl IoBridge {
             // invalidate the refinement passes Phase B just enqueued.
             if matches!(policy, SchedulerEmissionPolicy::GpuClassifierDriven) {
                 use crate::tile::CodecState;
-                let codec_state = self.metrics_tracker.get(tile_x, tile_y).codec_state;
+                let codec_state = self.tile.metrics_tracker.get(tile_x, tile_y).codec_state;
                 if matches!(codec_state, CodecState::Cdf53 { .. }) {
                     // Cdf53 state → Phase B handles emission via
                     // the refinement queue (generation already bumped by Phase B).
@@ -626,14 +661,17 @@ impl IoBridge {
                 continue;
             };
             self.cancel_in_flight_for_tile(wx, wy);
-            let (gen, superseded) = self.scheduler.bump_generation_collecting(wx, wy);
+            let (gen, superseded) = self.tile.scheduler.bump_generation_collecting(wx, wy);
             self.bump_count_accumulator.priority_path =
                 self.bump_count_accumulator.priority_path.saturating_add(1);
             // New generation: tile is eligible for re-escalation.
             // Guard with a bounds check to stay safe when metrics_tracker has
             // not yet been sized (e.g. a unit-test bridge).
-            if tile_x < self.metrics_tracker.cols() && tile_y < self.metrics_tracker.rows() {
-                self.metrics_tracker
+            if tile_x < self.tile.metrics_tracker.cols()
+                && tile_y < self.tile.metrics_tracker.rows()
+            {
+                self.tile
+                    .metrics_tracker
                     .get_mut(tile_x, tile_y)
                     .already_escalated_this_gen = false;
             }
@@ -643,7 +681,7 @@ impl IoBridge {
             // fallback above, so reaching this point with another state means
             // the pre-pass and this match disagree.
             use crate::tile::CodecState;
-            let codec_state = self.metrics_tracker.get(tile_x, tile_y).codec_state;
+            let codec_state = self.tile.metrics_tracker.get(tile_x, tile_y).codec_state;
             let (codec, payload) = match codec_state {
                 CodecState::Solid => {
                     let solid = grid.first_pixel(pixels, stride, tile_x, tile_y);
@@ -674,7 +712,7 @@ impl IoBridge {
             };
 
             let now = now_std();
-            self.scheduler.enqueue_at(
+            self.tile.scheduler.enqueue_at(
                 TileWork {
                     tile_x: wx,
                     tile_y: wy,
@@ -739,7 +777,7 @@ impl IoBridge {
         // the budget/queue-dependent logic below, so a later probe-window
         // open always has the most recent valid `seq` to reuse — see
         // `DrainFrameContext` and `open_probe_window_for_burst`.
-        self.last_drain_frame_context = Some(DrainFrameContext {
+        self.tile.last_drain_frame_context = Some(DrainFrameContext {
             seq,
             timestamp_us,
             max_frag,
@@ -750,11 +788,12 @@ impl IoBridge {
         // `Scheduler::tick_at_with`.
         let emitter = &self.reliable_emitter;
         let drained = self
+            .tile
             .scheduler
             .tick_at_with(budget_bytes, now, &|x, y, p| emitter.holds_pass(x, y, p));
         let drained_count = drained.len();
         // Which of `drained` are scheduler re-sends (offered-load label only).
-        let retry_positions: Vec<usize> = self.scheduler.last_tick_retries().to_vec();
+        let retry_positions: Vec<usize> = self.tile.scheduler.last_tick_retries().to_vec();
         let mut stats = FrameSendStats::default();
         let mut total_wire_bytes_sent: usize = 0;
         // Build per-fragment (EmitKey, Bytes) items for the reliable
@@ -781,7 +820,10 @@ impl IoBridge {
             // The identity this tile's generation was first sent under, not
             // this frame's: see `SlotMap::label_or_assign`.
             let frame_seq_with_flag =
-                self.scheduler.frame_label(work.tile_x, work.tile_y, seq) | TILE_DATAGRAM_FLAG;
+                self.tile
+                    .scheduler
+                    .frame_label(work.tile_x, work.tile_y, seq)
+                    | TILE_DATAGRAM_FLAG;
             // A tile pass is one datagram: no payload exceeds `MAX_TILE_PAYLOAD`
             // and frame dispatch refuses a path too small for that, so this
             // check is a backstop for a caller that skipped it. It also bounds
@@ -850,7 +892,7 @@ impl IoBridge {
                         palette_held: palette_id.is_some(),
                     }];
                 let key = (frame_seq_with_flag, work.tile_x, work.tile_y, work.pass_idx);
-                self.fragment_coverage.record(key, coverage);
+                self.tile.fragment_coverage.record(key, coverage);
                 if work.pass_idx == 0 {
                     stats.tile_count = stats.tile_count.saturating_add(1);
                     match work.codec {
@@ -990,7 +1032,7 @@ impl IoBridge {
             use crate::tile::first_pass::FirstPassKind as K;
             for (i, kind) in [K::Solid, K::PalRle, K::Cdf53].into_iter().enumerate() {
                 let (bytes, tiles) = fp_obs[i];
-                self.classifier.observe_first_pass(kind, bytes, tiles);
+                self.mode.classifier.observe_first_pass(kind, bytes, tiles);
             }
         }
         // Submit the batch (stamps wire_seq, caches).
@@ -1018,7 +1060,9 @@ impl IoBridge {
     /// `FragmentCoverageMap::drop_cdf53_for_tile`.
     pub(super) fn cancel_in_flight_for_tile(&mut self, tile_x: u8, tile_y: u8) {
         self.reliable_emitter.cancel_for_tile(tile_x, tile_y);
-        self.fragment_coverage.drop_cdf53_for_tile(tile_x, tile_y);
+        self.tile
+            .fragment_coverage
+            .drop_cdf53_for_tile(tile_x, tile_y);
     }
 
     /// Re-encode a tile fresh: cancel what is in flight for it and invalidate
@@ -1033,6 +1077,6 @@ impl IoBridge {
         self.cancel_in_flight_for_tile(tile_x, tile_y);
         self.ensure_baseline_invalidated();
         let now_us = crate::narrow::us(now_std().duration_since(self.epoch));
-        self.classifier.note_repaint(now_us);
+        self.mode.classifier.note_repaint(now_us);
     }
 }

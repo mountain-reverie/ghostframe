@@ -347,14 +347,14 @@ impl IoBridge {
     /// bridge so `process_frame` takes the production GPU path.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_gpu_frame_processor_for_measurement(&mut self, p: GpuFrameProcessor) {
-        self.frame_pipeline = Some(FramePipeline::new(Box::new(GpuBackend::new(p))));
+        self.frame_path.frame_pipeline = Some(FramePipeline::new(Box::new(GpuBackend::new(p))));
     }
 
     /// Install a frame backend (a fake with controllable latency, or a
     /// recording one) in place of the GPU one.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_frame_backend(&mut self, backend: Box<dyn FrameBackend>) {
-        self.frame_pipeline = Some(FramePipeline::new(backend));
+        self.frame_path.frame_pipeline = Some(FramePipeline::new(backend));
     }
 
     /// Hold an injected frame for its `cost`: it is applied when the loop's
@@ -406,7 +406,7 @@ impl IoBridge {
         grid_rows: u32,
     ) -> Self {
         let mut bridge = Self::new_with_stream_for_test(stream, server);
-        bridge.scheduler.resize(grid_cols, grid_rows);
+        bridge.tile.scheduler.resize(grid_cols, grid_rows);
         bridge.hooks.inject_rx = Some(inject_rx);
         bridge
     }
@@ -586,7 +586,7 @@ impl IoBridge {
     /// Call before moving `self` into a task; read after aborting it.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn pass0_sent_handle(&self) -> Arc<std::sync::Mutex<std::collections::HashSet<(u8, u8)>>> {
-        self.scheduler.pass0_sent_handle()
+        self.tile.scheduler.pass0_sent_handle()
     }
 
     /// Drive exactly one injected frame: enqueue its work, then attempt the
@@ -639,7 +639,7 @@ impl IoBridge {
 
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn scheduler_peek_for_test(&self) -> Vec<crate::transport::scheduler::TileWork> {
-        self.scheduler.peek_for_test()
+        self.tile.scheduler.peek_for_test()
     }
 
     /// Same as `scheduler_peek_for_test`, but for `refinement_queue` — lets
@@ -647,7 +647,7 @@ impl IoBridge {
     /// queue rather than the FIFO one.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn scheduler_refinement_peek_for_test(&self) -> Vec<crate::transport::scheduler::TileWork> {
-        self.scheduler.refinement_peek_for_test()
+        self.tile.scheduler.refinement_peek_for_test()
     }
 }
 
@@ -792,9 +792,9 @@ impl IoBridge {
         // Tile work after H.264 frames is the classifier's H264 -> TileCodec
         // flip (`classify_and_dispatch`): what was in flight is abandoned. An
         // empty injection is a heartbeat, not a mode.
-        if !inj.work.is_empty() && self.frame_mode == crate::tile::FrameMode::H264 {
+        if !inj.work.is_empty() && self.mode.frame_mode == crate::tile::FrameMode::H264 {
             self.abandon_h264_inflight(inj.seq, now_std());
-            self.frame_mode = crate::tile::FrameMode::TileCodec;
+            self.mode.frame_mode = crate::tile::FrameMode::TileCodec;
         }
         // The scheduler grid is normally sized by the real capture path
         // (`dispatch_dirty_tiles_via_scheduler`, keyed off the frame's
@@ -815,8 +815,8 @@ impl IoBridge {
         // call site: tiles simply never converge, with no error anywhere.
         // Coordinates outside the fixed grid are a harness-author bug —
         // surface them loudly instead of growing around them.
-        let cols = self.scheduler.cols();
-        let rows = self.scheduler.rows();
+        let cols = self.tile.scheduler.cols();
+        let rows = self.tile.scheduler.rows();
         let mut enqueued_count = 0usize;
         // Accumulate out-of-grid tiles instead of logging per-tile: a
         // mis-sized harness grid injects whole frames of out-of-grid work
@@ -850,7 +850,9 @@ impl IoBridge {
                 // Without the latter the superseded generations' passes sit in
                 // the retransmit cache and are re-sent by RTO for up to 30 s.
                 self.cancel_in_flight_for_tile(coord.0, coord.1);
-                self.scheduler.supersede_pending_for_tile(coord.0, coord.1);
+                self.tile
+                    .scheduler
+                    .supersede_pending_for_tile(coord.0, coord.1);
                 superseded.push(coord);
             }
         }
@@ -874,9 +876,11 @@ impl IoBridge {
             // docs/specs/bwe-tier-latency-baseline.md's "Correction: the
             // harness never exercises pass-major ordering".
             if work.codec == Codec::Cdf53 {
-                self.scheduler.enqueue_refinement_work_at(work, now_std());
+                self.tile
+                    .scheduler
+                    .enqueue_refinement_work_at(work, now_std());
             } else {
-                self.scheduler.enqueue_at(work, now_std());
+                self.tile.scheduler.enqueue_at(work, now_std());
             }
             enqueued_count += 1;
         }

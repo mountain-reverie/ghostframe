@@ -29,7 +29,7 @@ const TICKS: u32 = 150;
 
 /// Wait for the worker's next message (it runs on its own thread).
 async fn next_worker_message(bridge: &mut IoBridge) -> Option<FromWorker> {
-    let rx = &mut bridge.frame_pipeline.as_mut().unwrap().rx;
+    let rx = &mut bridge.frame_path.frame_pipeline.as_mut().unwrap().rx;
     tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
         .await
         .expect("the worker answered within 5 s")
@@ -289,25 +289,29 @@ fn snapshot(b: &IoBridge, seen: &Seen, tick: usize) -> Snap {
     let n = (COLS * ROWS) as usize;
     Snap {
         tiles: (0..n as u32)
-            .map(|i| format!("{:?}", b.metrics_tracker.get(i % COLS, i / COLS)))
+            .map(|i| format!("{:?}", b.tile.metrics_tracker.get(i % COLS, i / COLS)))
             .collect(),
         generations: (0..n as u32)
             .map(|i| {
-                b.scheduler
+                b.tile
+                    .scheduler
                     .generation_for((i % COLS) as u8, (i / COLS) as u8)
             })
             .collect(),
         acked: (0..n as u32)
             .map(|i| {
                 let (x, y) = ((i % COLS) as u8, (i / COLS) as u8);
-                b.scheduler
-                    .cdf53_passes_acked_count(x, y, b.scheduler.generation_for(x, y))
+                b.tile.scheduler.cdf53_passes_acked_count(
+                    x,
+                    y,
+                    b.tile.scheduler.generation_for(x, y),
+                )
             })
             .collect(),
-        mode: format!("{:?}", b.frame_mode),
-        queue_len: b.scheduler.queue_len(),
-        queue: work_summary(b.scheduler.peek_for_test()),
-        refinement: work_summary(b.scheduler.refinement_peek_for_test()),
+        mode: format!("{:?}", b.mode.frame_mode),
+        queue_len: b.tile.scheduler.queue_len(),
+        queue: work_summary(b.tile.scheduler.peek_for_test()),
+        refinement: work_summary(b.tile.scheduler.refinement_peek_for_test()),
         escalation_asked: seen.escalation.get(tick).cloned().unwrap_or_default(),
         forwarded: seen
             .forwarded
@@ -377,6 +381,7 @@ async fn run(damage_mode: bool) -> Run {
         if tick == 45 {
             for t in [0u32, 1, 4, 11] {
                 bridge
+                    .tile
                     .metrics_tracker
                     .get_mut(t % COLS, t / COLS)
                     .codec_state = CodecState::H264 { frames_in_h264: 40 };
@@ -403,20 +408,20 @@ async fn run(damage_mode: bool) -> Run {
             capture_done_ns: 0,
         };
         unchanged_ticks += u32::from(unchanged);
-        bridge.frame_seq += 1;
-        let seq = bridge.frame_seq;
+        bridge.frame_path.frame_seq += 1;
+        let seq = bridge.frame_path.frame_seq;
         let candidates = bridge.collect_escalation_candidates();
         bridge.start_analysis(frame, seq, 1200, candidates, 0);
         // Analysed, then the finish.
         for _ in 0..2 {
             let msg = next_worker_message(&mut bridge).await.expect("worker");
             bridge.on_frame_worker_message(msg);
-            if bridge.in_flight.is_none() {
+            if bridge.frame_path.in_flight.is_none() {
                 break;
             }
         }
         assert!(
-            bridge.in_flight.is_none(),
+            bridge.frame_path.in_flight.is_none(),
             "tick {tick}: the frame finished"
         );
 
@@ -427,15 +432,18 @@ async fn run(damage_mode: bool) -> Run {
         // ACK dispatcher would.)
         for i in 0..COLS * ROWS {
             let (x, y) = ((i % COLS) as u8, (i / COLS) as u8);
-            let CodecState::Cdf53 { present_passes, .. } =
-                bridge.metrics_tracker.get(i % COLS, i / COLS).codec_state
+            let CodecState::Cdf53 { present_passes, .. } = bridge
+                .tile
+                .metrics_tracker
+                .get(i % COLS, i / COLS)
+                .codec_state
             else {
                 continue;
             };
-            let gen = bridge.scheduler.generation_for(x, y);
+            let gen = bridge.tile.scheduler.generation_for(x, y);
             for p in (0..16u8).filter(|p| present_passes & (1 << p) != 0) {
                 if (tick as usize * 5 + i as usize * 3 + usize::from(p) * 2).is_multiple_of(11) {
-                    bridge.scheduler.record_cdf53_ack(x, y, gen, p);
+                    bridge.tile.scheduler.record_cdf53_ack(x, y, gen, p);
                 }
             }
         }
@@ -444,7 +452,11 @@ async fn run(damage_mode: bool) -> Run {
     let pixel_perfect_tiles = (0..COLS * ROWS)
         .filter(|&i| {
             matches!(
-                bridge.metrics_tracker.get(i % COLS, i / COLS).codec_state,
+                bridge
+                    .tile
+                    .metrics_tracker
+                    .get(i % COLS, i / COLS)
+                    .codec_state,
                 CodecState::PixelPerfect
             )
         })

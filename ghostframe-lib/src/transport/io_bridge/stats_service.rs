@@ -161,11 +161,11 @@ impl IoBridge {
                 .wt_sessions
                 .get(&handle)
                 .map_or(0, |wt| wt.datagram_bytes_enqueued()) as f64,
-            frame_mode: match self.frame_mode {
+            frame_mode: match self.mode.frame_mode {
                 crate::tile::FrameMode::H264 => "h264",
                 crate::tile::FrameMode::TileCodec => "tile",
             },
-            mode_reason: self.classifier.last_decision_reason(),
+            mode_reason: self.mode.classifier.last_decision_reason(),
             h264_backend,
             loss_path_resends: self.reliable_emitter.stats.loss_path_resends as f64,
             loss_verdicts: self.instr.losses_declared as f64,
@@ -568,7 +568,7 @@ mod tests {
             .on_sample(std::time::Duration::from_millis(40));
         b.sessions.session_started_at =
             std::time::Instant::now().checked_sub(std::time::Duration::from_secs(5));
-        b.frame_mode = crate::tile::FrameMode::TileCodec;
+        b.mode.frame_mode = crate::tile::FrameMode::TileCodec;
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
         b.service_stats(now_std());
         let frames = captured(&mut b);

@@ -769,7 +769,7 @@ impl IoBridge {
     /// [`Self::note_h264_reset_honoured`]).
     pub(super) fn update_h264_stall(&mut self, now: std::time::Instant) -> bool {
         let in_flight = self.h264.tracker.unresolved(self.h264.in_flight_floor());
-        let bound = stall_inflight_bound(self.adaptation_context.smoothed_rtt_us);
+        let bound = stall_inflight_bound(self.mode.adaptation_context.smoothed_rtt_us);
         let over_bound = in_flight > bound;
         // Frames were sent since the client last decoded one, and it has not
         // for 500 ms: a client that refuses everything is stalled however well
@@ -811,12 +811,13 @@ impl IoBridge {
         }
         self.h264.stalled = stalled;
         self.h264.stall_eval_at = Some(now);
-        if self.adaptation_context.h264_stalled != stalled {
-            self.adaptation_context.h264_stalled = stalled;
-            self.adaptation_context.last_update_seq =
-                self.adaptation_context.last_update_seq.wrapping_add(1);
-            self.classifier
-                .set_adaptation_context(self.adaptation_context);
+        if self.mode.adaptation_context.h264_stalled != stalled {
+            self.mode.adaptation_context.h264_stalled = stalled;
+            self.mode.adaptation_context.last_update_seq =
+                self.mode.adaptation_context.last_update_seq.wrapping_add(1);
+            self.mode
+                .classifier
+                .set_adaptation_context(self.mode.adaptation_context);
         }
         stalled
     }
@@ -939,7 +940,7 @@ impl IoBridge {
     /// return.
     #[cfg(feature = "browserless-harness")]
     fn note_injected_h264_mode(&mut self) {
-        let prev = std::mem::replace(&mut self.frame_mode, crate::tile::FrameMode::H264);
+        let prev = std::mem::replace(&mut self.mode.frame_mode, crate::tile::FrameMode::H264);
         if prev == crate::tile::FrameMode::TileCodec && self.h264.stats.frames_sent > 0 {
             self.h264_refs_reentry(now_std());
         }
@@ -1728,7 +1729,7 @@ mod tests {
     }
 
     fn ctx_flag(b: &IoBridge) -> bool {
-        b.classifier.adaptation_context().h264_stalled
+        b.mode.classifier.adaptation_context().h264_stalled
     }
 
     /// (a): unresolved frames beyond `max(32, ceil(2 srtt / interval) + 8)`.
@@ -1762,7 +1763,7 @@ mod tests {
         // 1 s: 2 s of frames at 30 Hz = ceil(60.0006) = 61, plus 8.
         assert_eq!(stall_inflight_bound(1_000_000.0), 69);
         let mut b = bridge().await;
-        b.adaptation_context.smoothed_rtt_us = 1_000_000.0;
+        b.mode.adaptation_context.smoothed_rtt_us = 1_000_000.0;
         let t0 = now_std();
         send(&mut b, 1, true);
         for seq in 2..=37 {
@@ -1872,6 +1873,7 @@ mod tests {
         // The classifier, handed that context, takes the session to tile ...
         let now_us = 1_000_000;
         let mode = b
+            .mode
             .classifier
             .decide_frame_mode_at(now_us, &[], FrameMode::H264);
         assert_eq!(mode, FrameMode::TileCodec);
@@ -1888,7 +1890,7 @@ mod tests {
     async fn the_frame_decision_leaves_h264_when_stalled_and_stays_out() {
         use crate::tile::FrameMode;
         let mut b = bridge().await;
-        b.frame_mode = FrameMode::H264;
+        b.mode.frame_mode = FrameMode::H264;
         // Nothing drains: the fragments sit in the emission queue and the
         // probe cache, and the IDR's hold is open.
         b.forced_fifo_depth_for_test = Some(usize::MAX / 2);
@@ -1905,7 +1907,7 @@ mod tests {
         let analysed = Analysed::default();
         let (_, prev, new) = b.classify_dirty_tiles(&analysed, &meta(), 4, 4, 100);
         assert_eq!((prev, new), (FrameMode::H264, FrameMode::TileCodec));
-        assert_eq!(b.frame_mode, FrameMode::TileCodec);
+        assert_eq!(b.mode.frame_mode, FrameMode::TileCodec);
         // The abandoned H.264 does not compete with the tile repaint.
         assert_eq!(b.reliable_emitter.queued_h264_bytes(), 0, "queue purged");
         assert!(b.reliable_emitter.h264.is_empty(), "probe cache dropped");
@@ -1919,8 +1921,10 @@ mod tests {
         // The link is starved (the guard would put H264 back after its
         // 500 ms hold): evaluated every 100 ms, the session stays in tile
         // until 2 s after the stall, and only then comes back.
-        b.adaptation_context.bwe_estimate_bps = 100_000;
-        b.classifier.set_adaptation_context(b.adaptation_context);
+        b.mode.adaptation_context.bwe_estimate_bps = 100_000;
+        b.mode
+            .classifier
+            .set_adaptation_context(b.mode.adaptation_context);
         let mut seq = 102;
         for step in 1..=18 {
             tokio::time::advance(Duration::from_millis(100)).await;
@@ -1939,7 +1943,7 @@ mod tests {
             seq += 1;
         }
         assert_eq!(
-            b.frame_mode,
+            b.mode.frame_mode,
             FrameMode::H264,
             "the guard never brought H264 back after the holdoff"
         );
@@ -1954,13 +1958,13 @@ mod tests {
         b.apply_path_stats_snapshot(20_000.0);
         let est = b.bwe.snapshot().bitrate_bps;
         assert!(est > 0, "premise: the estimator has an estimate");
-        assert_eq!(b.adaptation_context.bwe_estimate_bps, est);
-        assert_eq!(b.classifier.adaptation_context().bwe_estimate_bps, est);
+        assert_eq!(b.mode.adaptation_context.bwe_estimate_bps, est);
+        assert_eq!(b.mode.classifier.adaptation_context().bwe_estimate_bps, est);
 
         b.hooks.loss.test_force_bytes_per_us = Some(0.1);
         b.apply_path_stats_snapshot(20_000.0);
         assert_eq!(
-            b.classifier.adaptation_context().bwe_estimate_bps,
+            b.mode.classifier.adaptation_context().bwe_estimate_bps,
             800_000,
             "0.1 B/us is 800 kbit/s"
         );

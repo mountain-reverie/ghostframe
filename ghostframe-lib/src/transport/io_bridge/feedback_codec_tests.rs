@@ -57,9 +57,10 @@ async fn only_the_two_recoverable_codes_act_on_the_tile() {
         let (mut bridge, _peer) = bridge();
         let h = ConnectionHandle(1);
         bridge.sessions.last_hello_from = Some(h);
-        bridge.metrics_tracker.resize(2, 2);
-        bridge.metrics_tracker.get_mut(1, 1).codec_state = CodecState::PalRle { palette_id: 5 };
-        bridge.in_flight = Some(in_flight_tile());
+        bridge.tile.metrics_tracker.resize(2, 2);
+        bridge.tile.metrics_tracker.get_mut(1, 1).codec_state =
+            CodecState::PalRle { palette_id: 5 };
+        bridge.frame_path.in_flight = Some(in_flight_tile());
 
         let mut wire = Vec::new();
         DecodeErrorMsg {
@@ -79,7 +80,7 @@ async fn only_the_two_recoverable_codes_act_on_the_tile() {
             .map(|c| recoverable.contains(&c))
             .unwrap_or(false);
         assert_eq!(
-            bridge.deferred_decode_errors.contains(&(1, 1)),
+            bridge.frame_path.deferred_decode_errors.contains(&(1, 1)),
             expect,
             "code {error_code}"
         );

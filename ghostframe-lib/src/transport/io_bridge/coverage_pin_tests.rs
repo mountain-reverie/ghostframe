@@ -30,7 +30,7 @@ fn bridge() -> IoBridge {
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut b = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
-    b.metrics_tracker.resize(4, 4);
+    b.tile.metrics_tracker.resize(4, 4);
     b
 }
 
@@ -94,8 +94,8 @@ fn ack(b: &mut IoBridge, wire_seqs: &[u32]) {
 /// Emit one Cdf53 pass for the tile at the tile's next generation. Returns
 /// that generation and the pass's transmissions.
 fn emit_cdf53(b: &mut IoBridge, seq: u32, payload_len: usize) -> (u8, Vec<(u32, EmitKey)>) {
-    let gen = b.scheduler.bump_generation(TX, TY);
-    b.scheduler.enqueue_refinement_subset_at(
+    let gen = b.tile.scheduler.bump_generation(TX, TY);
+    b.tile.scheduler.enqueue_refinement_subset_at(
         TX,
         TY,
         gen,
@@ -118,11 +118,11 @@ fn emit_palrle(
 ) -> Vec<(u32, EmitKey)> {
     let carrying = other_bundled + u32::from(bundled);
     // Every emission, thin or bundled, took one reference.
-    b.palette_table.ref_count[PID as usize] = (other_bundled + 1) as _;
-    b.palette_table.in_flight_carrying[PID as usize] = carrying as _;
-    b.palette_table.slot_state[PID as usize] = crate::encoder::pal_rle::SlotState::Held;
-    let gen = b.scheduler.generation_for(TX, TY);
-    b.scheduler.enqueue_at(
+    b.tile.palette_table.ref_count[PID as usize] = (other_bundled + 1) as _;
+    b.tile.palette_table.in_flight_carrying[PID as usize] = carrying as _;
+    b.tile.palette_table.slot_state[PID as usize] = crate::encoder::pal_rle::SlotState::Held;
+    let gen = b.tile.scheduler.generation_for(TX, TY);
+    b.tile.scheduler.enqueue_at(
         work(
             Codec::PalRle,
             gen,
@@ -157,11 +157,11 @@ fn dirty_the_tile(b: &mut IoBridge, seq: u32) {
 }
 
 fn carry(b: &IoBridge) -> u32 {
-    b.palette_table.in_flight_carrying[PID as usize]
+    b.tile.palette_table.in_flight_carrying[PID as usize]
 }
 
 fn refs(b: &IoBridge) -> u32 {
-    b.palette_table.ref_count[PID as usize]
+    b.tile.palette_table.ref_count[PID as usize]
 }
 
 // ---- a live acknowledgement ----
@@ -173,18 +173,30 @@ fn refs(b: &IoBridge) -> u32 {
 async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_fits_is_one_datagram(
 ) {
     let mut b = bridge();
-    let gen = b.scheduler.bump_generation(TX, TY);
-    b.scheduler
-        .enqueue_refinement_subset_at(TX, TY, gen, 0b1, vec![vec![0xCD; 200]], now_std());
+    let gen = b.tile.scheduler.bump_generation(TX, TY);
+    b.tile.scheduler.enqueue_refinement_subset_at(
+        TX,
+        TY,
+        gen,
+        0b1,
+        vec![vec![0xCD; 200]],
+        now_std(),
+    );
     assert!(
         drain(&mut b, 10, 100).is_empty(),
         "200 bytes into 100: not sent"
     );
     assert!(!b.reliable_emitter.has_cache_entries_for_tile(TX, TY));
 
-    let gen = b.scheduler.bump_generation(TX, TY);
-    b.scheduler
-        .enqueue_refinement_subset_at(TX, TY, gen, 0b1, vec![vec![0xCD; 200]], now_std());
+    let gen = b.tile.scheduler.bump_generation(TX, TY);
+    b.tile.scheduler.enqueue_refinement_subset_at(
+        TX,
+        TY,
+        gen,
+        0b1,
+        vec![vec![0xCD; 200]],
+        now_std(),
+    );
     assert_eq!(
         drain(&mut b, 11, 200).len(),
         1,
@@ -198,11 +210,14 @@ async fn a_repeated_cdf53_ack_credits_the_pass_once() {
     let mut b = bridge();
     let (gen, sent) = emit_cdf53(&mut b, 10, 200);
     let ws = sent[0].0;
-    let before = b.scheduler.delivery_window_acked_for_test();
+    let before = b.tile.scheduler.delivery_window_acked_for_test();
     ack(&mut b, &[ws]);
     ack(&mut b, &[ws]);
-    assert_eq!(b.scheduler.cdf53_passes_acked_for_test(TX, TY, gen), 1);
-    assert_eq!(b.scheduler.delivery_window_acked_for_test(), before + 1);
+    assert_eq!(b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, gen), 1);
+    assert_eq!(
+        b.tile.scheduler.delivery_window_acked_for_test(),
+        before + 1
+    );
 }
 
 /// A non-Cdf53 emission is marked acknowledged in the scheduler, which is
@@ -210,13 +225,15 @@ async fn a_repeated_cdf53_ack_credits_the_pass_once() {
 #[tokio::test(start_paused = true)]
 async fn acking_a_solid_tile_marks_its_scheduler_work_acked() {
     let mut b = bridge();
-    let gen = b.scheduler.generation_for(TX, TY);
-    b.scheduler
+    let gen = b.tile.scheduler.generation_for(TX, TY);
+    b.tile
+        .scheduler
         .enqueue_at(work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]), now_std());
     let sent = drain(&mut b, 10, 1200);
     assert_eq!(sent.len(), 1);
     let state = |b: &IoBridge| {
-        b.scheduler
+        b.tile
+            .scheduler
             .peek_for_test()
             .iter()
             .find(|w| w.tile_x == TX && w.tile_y == TY)
@@ -236,13 +253,13 @@ async fn acking_a_bundled_palrle_tile_releases_its_carry_and_reference() {
     let mut b = bridge();
     let sent = emit_palrle(&mut b, 10, true, 1);
     assert_eq!((carry(&b), refs(&b)), (2, 2), "precondition");
-    assert!(!b.palette_table.delivered.contains(PID));
+    assert!(!b.tile.palette_table.delivered.contains(PID));
 
     ack(&mut b, &[sent[0].0]);
 
     assert_eq!(carry(&b), 1, "this emission's carry, not the other's");
     assert_eq!(refs(&b), 1);
-    assert!(b.palette_table.delivered.contains(PID));
+    assert!(b.tile.palette_table.delivered.contains(PID));
 }
 
 /// A thin PalRle emission took a reference but no carry: delivery is
@@ -256,7 +273,7 @@ async fn acking_a_thin_palrle_tile_records_delivery_and_releases_only_its_refere
     ack(&mut b, &[sent[0].0]);
 
     assert_eq!((carry(&b), refs(&b)), (1, 1));
-    assert!(b.palette_table.delivered.contains(PID));
+    assert!(b.tile.palette_table.delivered.contains(PID));
 }
 
 /// An acknowledgement that names nothing the server emitted changes nothing.
@@ -266,7 +283,7 @@ async fn an_ack_for_an_unknown_transmission_changes_nothing() {
     let _ = emit_palrle(&mut b, 10, true, 0);
     ack(&mut b, &[0xDEAD_BEEF]);
     assert_eq!((carry(&b), refs(&b)), (1, 1));
-    assert!(!b.palette_table.delivered.contains(PID));
+    assert!(!b.tile.palette_table.delivered.contains(PID));
 }
 
 // ---- an emission that ended some other way, then is acknowledged ----
@@ -296,7 +313,7 @@ async fn a_superseded_bundled_palrle_ack_proves_delivery_without_a_second_releas
     assert_eq!(carry(&b), 1, "the other bundled emission still carries");
     assert_eq!(refs(&b), 1);
     assert!(
-        b.palette_table.delivered.contains(PID),
+        b.tile.palette_table.delivered.contains(PID),
         "the late ack still proves the receiver has the palette"
     );
 }
@@ -316,7 +333,7 @@ async fn a_superseded_thin_palrle_ack_still_proves_delivery() {
     );
     ack(&mut b, &[sent[0].0]);
     assert_eq!((carry(&b), refs(&b)), (1, 1), "no second release");
-    assert!(b.palette_table.delivered.contains(PID));
+    assert!(b.tile.palette_table.delivered.contains(PID));
 }
 
 /// The emitter gives up on an emission that stayed unacknowledged too long
@@ -337,7 +354,7 @@ async fn a_retired_bundled_palrle_ack_still_releases_its_carry() {
 
     assert_eq!(carry(&b), 1);
     assert_eq!(refs(&b), 1);
-    assert!(b.palette_table.delivered.contains(PID));
+    assert!(b.tile.palette_table.delivered.contains(PID));
 }
 
 /// The two ways a Cdf53 tile's emissions can be superseded differ in what a
@@ -351,7 +368,7 @@ async fn a_retired_bundled_palrle_ack_still_releases_its_carry() {
 async fn a_late_cdf53_ack_after_a_cdf53_commit_still_credits_the_window() {
     let mut b = bridge();
     let (gen, sent) = emit_cdf53(&mut b, 10, 200);
-    let before = b.scheduler.delivery_window_acked_for_test();
+    let before = b.tile.scheduler.delivery_window_acked_for_test();
 
     b.enqueue_cdf53_generation(
         TX,
@@ -361,7 +378,7 @@ async fn a_late_cdf53_ack_after_a_cdf53_commit_still_credits_the_window() {
         frame::Cdf53Source::Dirty,
     );
     assert_ne!(
-        b.scheduler.generation_for(TX, TY),
+        b.tile.scheduler.generation_for(TX, TY),
         gen,
         "precondition: the generation moved"
     );
@@ -372,9 +389,12 @@ async fn a_late_cdf53_ack_after_a_cdf53_commit_still_credits_the_window() {
 
     ack(&mut b, &[sent[0].0]);
 
-    assert_eq!(b.scheduler.delivery_window_acked_for_test(), before + 1);
     assert_eq!(
-        b.scheduler.cdf53_passes_acked_for_test(TX, TY, gen),
+        b.tile.scheduler.delivery_window_acked_for_test(),
+        before + 1
+    );
+    assert_eq!(
+        b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, gen),
         0,
         "the old generation's completeness mask is not the live one's"
     );
@@ -388,11 +408,11 @@ async fn a_late_cdf53_ack_after_a_dirty_re_encode_is_not_credited() {
     let mut b = bridge();
     let (_gen, sent) = emit_cdf53(&mut b, 10, 200);
     dirty_the_tile(&mut b, 11);
-    let before = b.scheduler.delivery_window_acked_for_test();
+    let before = b.tile.scheduler.delivery_window_acked_for_test();
 
     ack(&mut b, &[sent[0].0]);
 
-    assert_eq!(b.scheduler.delivery_window_acked_for_test(), before);
+    assert_eq!(b.tile.scheduler.delivery_window_acked_for_test(), before);
 }
 
 /// The dirty path drops only Cdf53 emissions' metadata: a PalRle emission of
@@ -401,16 +421,27 @@ async fn a_late_cdf53_ack_after_a_dirty_re_encode_is_not_credited() {
 #[tokio::test(start_paused = true)]
 async fn dirtying_one_tile_leaves_another_tiles_cdf53_ack_intact() {
     let mut b = bridge();
-    let other_gen = b.scheduler.bump_generation(0, 0);
-    b.scheduler
-        .enqueue_refinement_subset_at(0, 0, other_gen, 0b1, vec![vec![1; 100]], now_std());
+    let other_gen = b.tile.scheduler.bump_generation(0, 0);
+    b.tile.scheduler.enqueue_refinement_subset_at(
+        0,
+        0,
+        other_gen,
+        0b1,
+        vec![vec![1; 100]],
+        now_std(),
+    );
     let sent = drain(&mut b, 10, 1200);
     assert_eq!(sent.len(), 1);
 
     dirty_the_tile(&mut b, 11);
     ack(&mut b, &[sent[0].0]);
 
-    assert_eq!(b.scheduler.cdf53_passes_acked_for_test(0, 0, other_gen), 1);
+    assert_eq!(
+        b.tile
+            .scheduler
+            .cdf53_passes_acked_for_test(0, 0, other_gen),
+        1
+    );
 }
 
 /// Today the session's end empties the emitter's cache but nothing else, so
@@ -426,7 +457,7 @@ async fn an_ack_after_the_cache_was_cleared_still_completes_its_bookkeeping() {
 
     assert_eq!(carry(&b), 1);
     assert_eq!(refs(&b), 1);
-    assert!(b.palette_table.delivered.contains(PID));
+    assert!(b.tile.palette_table.delivered.contains(PID));
 }
 
 /// Re-committing a Cdf53 tile while a bundled PalRle emission of the same
@@ -455,7 +486,7 @@ async fn a_cdf53_commit_settles_a_bundled_palrle_emission_once() {
     ack(&mut b, &[sent[0].0]);
 
     assert_eq!((carry(&b), refs(&b)), (1, 1), "no second release");
-    assert!(b.palette_table.delivered.contains(PID));
+    assert!(b.tile.palette_table.delivered.contains(PID));
 }
 
 /// A PalRle emission is lost and the tile turns photographic: the Cdf53
@@ -496,7 +527,7 @@ async fn a_session_reset_forgets_an_unacked_thin_emission_without_a_double_relea
     let mut b = bridge();
     let old = emit_palrle(&mut b, 10, false, 0);
     assert_eq!(refs(&b), 1, "precondition");
-    b.palette_table.on_session_reset(false);
+    b.tile.palette_table.on_session_reset(false);
     assert_eq!(refs(&b), 0, "the reset zeroed the reference");
 
     // The new session emits under the same key, next to one other holder.
@@ -516,8 +547,9 @@ async fn a_session_reset_forgets_an_unacked_thin_emission_without_a_double_relea
 #[tokio::test(start_paused = true)]
 async fn a_retired_solid_ack_still_marks_its_scheduler_work_acked() {
     let mut b = bridge();
-    let gen = b.scheduler.generation_for(TX, TY);
-    b.scheduler
+    let gen = b.tile.scheduler.generation_for(TX, TY);
+    b.tile
+        .scheduler
         .enqueue_at(work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]), now_std());
     let sent = drain(&mut b, 10, 1200);
     let retired = b.reliable_emitter.retire_stuck(
@@ -529,6 +561,7 @@ async fn a_retired_solid_ack_still_marks_its_scheduler_work_acked() {
     ack(&mut b, &[sent[0].0]);
 
     let st = b
+        .tile
         .scheduler
         .peek_for_test()
         .iter()
@@ -543,7 +576,7 @@ async fn a_retired_solid_ack_still_marks_its_scheduler_work_acked() {
 async fn a_retired_cdf53_ack_still_credits_the_pass() {
     let mut b = bridge();
     let (gen, sent) = emit_cdf53(&mut b, 10, 200);
-    let before = b.scheduler.delivery_window_acked_for_test();
+    let before = b.tile.scheduler.delivery_window_acked_for_test();
     let retired = b.reliable_emitter.retire_stuck(
         now_std() + std::time::Duration::from_secs(600),
         std::time::Duration::from_secs(60),
@@ -552,8 +585,11 @@ async fn a_retired_cdf53_ack_still_credits_the_pass() {
 
     ack(&mut b, &[sent[0].0]);
 
-    assert_eq!(b.scheduler.cdf53_passes_acked_for_test(TX, TY, gen), 1);
-    assert_eq!(b.scheduler.delivery_window_acked_for_test(), before + 1);
+    assert_eq!(b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, gen), 1);
+    assert_eq!(
+        b.tile.scheduler.delivery_window_acked_for_test(),
+        before + 1
+    );
 }
 
 // ---- a long session of palette emissions ----
@@ -564,15 +600,16 @@ async fn a_retired_cdf53_ack_still_credits_the_pass() {
 fn palrle_round_trip(b: &mut IoBridge, palette: &crate::encoder::pal_rle::PaletteEntry, n: u32) {
     use crate::transport::fragment_coverage::FragmentCoverage;
     let id = b
+        .tile
         .palette_table
         .acquire_or_allocate(palette)
         .expect("a table whose references are all given back always has a slot");
-    let bundled = !b.palette_table.delivered.contains(id);
+    let bundled = !b.tile.palette_table.delivered.contains(id);
     if bundled {
-        b.palette_table.in_flight_carrying[id as usize] += 1;
+        b.tile.palette_table.in_flight_carrying[id as usize] += 1;
     }
     let key = (1000 + n, TX, TY, 0);
-    b.fragment_coverage.record(
+    b.tile.fragment_coverage.record(
         key,
         smallvec::smallvec![FragmentCoverage {
             tile_x: TX,
@@ -608,20 +645,27 @@ async fn a_long_session_of_acked_palette_emissions_returns_the_table_to_baseline
     for n in 0..768u32 {
         palrle_round_trip(&mut b, &palette_n(n), n);
         assert_eq!(
-            b.palette_table.ref_count.iter().sum::<u32>(),
+            b.tile.palette_table.ref_count.iter().sum::<u32>(),
             0,
             "palette {n}: its ack left a reference behind"
         );
-        assert_eq!(b.palette_table.in_flight_carrying.iter().sum::<u32>(), 0);
+        assert_eq!(
+            b.tile.palette_table.in_flight_carrying.iter().sum::<u32>(),
+            0
+        );
     }
     // The same palette, now delivered, re-emitted thin many times.
     for n in 0..2000u32 {
         palrle_round_trip(&mut b, &palette_n(767), 10_000 + n);
     }
-    assert_eq!(b.palette_table.ref_count.iter().sum::<u32>(), 0);
-    assert_eq!(b.palette_table.in_flight_carrying.iter().sum::<u32>(), 0);
+    assert_eq!(b.tile.palette_table.ref_count.iter().sum::<u32>(), 0);
+    assert_eq!(
+        b.tile.palette_table.in_flight_carrying.iter().sum::<u32>(),
+        0
+    );
     assert!(
-        b.palette_table
+        b.tile
+            .palette_table
             .slot_state
             .iter()
             .all(|s| *s != crate::encoder::pal_rle::SlotState::Held),

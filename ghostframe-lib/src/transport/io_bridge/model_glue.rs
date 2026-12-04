@@ -295,7 +295,7 @@ mod tests {
         );
         assert_eq!(rate.term, BudgetTerm::Pacer);
         // The classifier reads the same figure.
-        let bpu = bridge.adaptation_context.bytes_per_us as f64;
+        let bpu = bridge.mode.adaptation_context.bytes_per_us as f64;
         assert!((bpu * 1e6 - expect).abs() < 1.0, "classifier {bpu} B/us");
     }
 
@@ -413,7 +413,7 @@ mod tests {
         use crate::transport::protocol::Codec;
         use crate::transport::scheduler::{TileWork, WorkState};
         for (tile_x, tile_y) in [(0u8, 0u8), (1, 0)] {
-            bridge.scheduler.enqueue(TileWork {
+            bridge.tile.scheduler.enqueue(TileWork {
                 tile_x,
                 tile_y,
                 generation: 0,
@@ -426,7 +426,7 @@ mod tests {
                 state: WorkState::Pending,
             });
         }
-        bridge.last_drain_frame_context = Some(DrainFrameContext {
+        bridge.tile.last_drain_frame_context = Some(DrainFrameContext {
             seq: 7,
             timestamp_us: 123,
             max_frag: 1200,
@@ -515,9 +515,9 @@ mod tests {
         // A window whose cwnd/rtt is nowhere near 0.1, as the live model's rate is.
         bridge.apply_path_stats_snapshot(20_000.0);
         assert!(
-            (bridge.adaptation_context.bytes_per_us - 0.1).abs() < 0.001,
+            (bridge.mode.adaptation_context.bytes_per_us - 0.1).abs() < 0.001,
             "got {}",
-            bridge.adaptation_context.bytes_per_us
+            bridge.mode.adaptation_context.bytes_per_us
         );
     }
 }
