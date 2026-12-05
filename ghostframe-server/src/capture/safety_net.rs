@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The damage safety net: sweep, confirmation, trust (design 3.4).
+//! The damage safety net: sweep, confirmation, trust
+//! (`docs/specs/damage-driven-encoding-design.md`, section 3.4).
 //!
 //! Damage hints are only ever a claim. This module is what keeps a consumer of
 //! them honest, and in shadow mode what measures how honest they are before

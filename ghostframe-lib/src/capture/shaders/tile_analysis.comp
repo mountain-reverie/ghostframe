@@ -46,7 +46,7 @@ uint hash5(uint value) {
     return (value * 2654435761u) >> 27;
 }
 
-const uint EDGE_GRAD_THRESHOLD = 48u;  // see design O2
+const uint EDGE_GRAD_THRESHOLD = 48u;  // summed-RGB gradient above which a pixel is an edge
 
 shared uint slot_color[32];
 shared uint shared_sort_buf[16];

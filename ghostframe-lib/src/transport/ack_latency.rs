@@ -73,7 +73,7 @@ pub(crate) const WINDOW: usize = 256;
 
 /// Ring buffer of the most recent `WINDOW` ACK-latency samples
 /// (microseconds), with a percentile query. See the module doc for the
-/// design rationale.
+/// rationale.
 #[derive(Debug, Clone)]
 pub(crate) struct AckLatencyTracker {
     samples: [u64; WINDOW],

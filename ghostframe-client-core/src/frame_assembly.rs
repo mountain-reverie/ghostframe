@@ -200,7 +200,7 @@ impl ClientCore {
                 Some(a) => a,
                 None => return,
             };
-            // The gate decides (design 7.1). A frame it refuses is never
+            // The gate decides. A frame it refuses is never
             // decoded, and is reported as refused in the next frame ack.
             let reset_decoder = match self.h264_gate.on_frame(&asm.header, now_us) {
                 Verdict::Feed { reset_decoder } => reset_decoder,

@@ -31,7 +31,7 @@ use ffmpeg_sys_next as ffi;
 /// remember separately. Holding the lock for a guard's whole lifetime also
 /// means one holder briefly suppresses every other thread's ffmpeg logging
 /// -- an accepted cost, since the alternative is unsuppressable stderr
-/// noise on paths this design calls normal.
+/// noise on paths that are normal.
 pub(crate) struct QuietLogGuard {
     // The guarded data is `()` -- poisoning carries no meaning here, only
     // "some earlier guard-holder panicked while holding the lock".

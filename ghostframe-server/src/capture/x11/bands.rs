@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Row bands: a slot's grab set as full-width runs of pixel rows
-//! (design 3.1, "Grab primitive").
+//! (`docs/specs/damage-driven-encoding-design.md`, section 3.1).
 //!
 //! `ShmGetImage` writes a rectangle packed at `shmoffset`, not at its place
 //! in a larger image, so a rectangle cannot land in a persistent frame. A
@@ -25,7 +25,7 @@ pub(crate) const MAX_BANDS: usize = 16;
 ///
 /// 50 %: past it the bands save under half the copy yet still pay one
 /// request each, and a full grab is atomic where separate band requests can
-/// tear (design 3.1, M1). Typing, a cursor and the sweep slice (1/12 of the
+/// tear. Typing, a cursor and the sweep slice (1/12 of the
 /// rows) stay far below it; scrolling and video sit above it.
 pub(crate) const FULL_GRAB_ABOVE_PCT: u32 = 50;
 

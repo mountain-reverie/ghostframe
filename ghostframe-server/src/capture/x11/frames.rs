@@ -212,7 +212,8 @@ pub(crate) struct X11Frames {
     /// means a full grab.
     plan: Option<Plan>,
     /// Whether a believed tick with nothing to show may be sent as
-    /// [`Content::Unchanged`] (design 3.3). Off unless the consumer asks.
+    /// [`Content::Unchanged`]
+    /// (damage design note, section 3.3). Off unless the consumer asks.
     allow_unchanged: bool,
     /// The size of the last frame handed to the caller; `Unchanged` is only
     /// sent for that size, and not after a failed grab.
@@ -229,7 +230,8 @@ pub(crate) struct X11Frames {
     /// The grab set of each of the last [`AGE_RING`] ticks, indexed by
     /// `tick % AGE_RING`: damage, sweep slice and (for an `Unknown` or
     /// distrusted tick) everything. A slot last made current at tick `s` is
-    /// refreshed with the union of ticks `s+1..=t` (buffer age, design 3.1).
+    /// refreshed with the union of ticks `s+1..=t` (buffer age, damage design
+    /// note section 3.1).
     ring: Vec<AgeEntry>,
     /// Slots last made current before this tick have unknown age: set when
     /// the ring is cleared (resize, failed grab, a tick without a plan).
@@ -784,7 +786,8 @@ impl X11Frames {
         }
     }
 
-    /// Whether this tick has nothing to show the library (design 3.3): the
+    /// Whether this tick has nothing to show the library (damage design
+    /// note section 3.3): the
     /// plan is believed and names no damage and no cursor change, no sweep
     /// slice is due, and the last frame sent was of this size and was grabbed
     /// by a tick whose damage the library saw. The library's own baseline is
@@ -962,7 +965,8 @@ impl X11Frames {
     /// slot last made current at tick `held`.
     ///
     /// The set for the slot is the union of the grab sets of every tick since
-    /// it was last current (buffer age, design 3.1), plus the tiles under the
+    /// it was last current (buffer age, damage design note
+    /// section 3.1), plus the tiles under the
     /// cursor about to be blended. A slot of unknown or too old an age, an
     /// unbelievable tick, or a union above [`bands::FULL_GRAB_ABOVE_PCT`] of
     /// the rows gets the full grab.

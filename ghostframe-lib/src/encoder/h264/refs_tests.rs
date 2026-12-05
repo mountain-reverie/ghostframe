@@ -2,7 +2,7 @@
 //! T1 for the `RefManager`: a closed-loop simulation of server, network and
 //! client, with the real slice-header writer and parser in the path.
 //!
-//! The client is the design-7.1 gate in front of a [`DecoderModel`]. The gate
+//! The client is the reference gate in front of a [`DecoderModel`]. The gate
 //! knows only what the wire tells it (flags, `ref_frame_seq`, what it fed); the
 //! model knows what the slice header really references. A frame the gate
 //! admits must be read by the model as the picture the plan named: that is the
@@ -126,7 +126,8 @@ enum Ev {
     FragAck(u32, u16),
 }
 
-/// The client gate of design 7.1, from the wire alone.
+/// The client gate (`docs/design/h264-transport.md`
+/// section 7), from the wire alone.
 #[derive(Default)]
 struct Gate {
     good: HashSet<u32>,

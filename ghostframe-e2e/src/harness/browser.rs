@@ -3,8 +3,7 @@
 //!
 //! The two impls (`ChromiumSession` + `FirefoxSession`) wrap different
 //! underlying protocols (CDP and WebDriver respectively), but the test
-//! body never sees the difference. See
-//! `docs/superpowers/specs/2026-06-12-firefox-e2e-design.md`.
+//! body never sees the difference.
 
 use anyhow::Result;
 use async_trait::async_trait;

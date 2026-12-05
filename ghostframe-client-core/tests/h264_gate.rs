@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The H.264 reference gate (design 7.1) and the frame-ack window (6.2),
+//! The H.264 reference gate and the frame-ack window,
 //! driven through the public API. The scenarios mirror the closed-loop
 //! simulation in `ghostframe-lib`'s `encoder/h264/refs_tests.rs` (`Gate`),
 //! whose rule this is the real version of.
@@ -193,7 +193,7 @@ fn a_target_mark_alone_makes_a_stream_an_acked_reference_stream() {
     assert!(fed(g.on_frame(&st_mark_target(2, 1, 1), 0)));
     assert!(g.is_acked_ref_stream());
     // And so a refusal waits for the server's repair instead of asking for
-    // an IDR at once, as it would on a legacy stream.
+    // an IDR at once, as it would on a stream from a server that does not plan references.
     assert_eq!(
         g.on_frame(&st_mark_target(4, 3, 1), 10),
         Verdict::Refuse(RefuseCause::NoReference)
@@ -326,7 +326,7 @@ fn resolution_and_idr_causes_ask_for_nothing() {
     assert!(!g.is_good(1));
 }
 
-// --- legacy (removed Phase A) streams ------------------------------------------------
+// --- streams from a server that does not plan references ------------------------------------------------
 
 #[test]
 fn a_legacy_stream_is_fed_in_order_and_a_missing_reference_asks_for_an_idr_at_once() {

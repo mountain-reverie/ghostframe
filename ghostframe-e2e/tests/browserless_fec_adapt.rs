@@ -385,7 +385,7 @@ async fn iid_loss_on_an_unconstrained_link_is_not_gated() {
 /// controller does not read that congestion as random loss. The link drops from
 /// 6 MB/s to 300 kB/s at 4 s, behind a 200 ms tail-drop buffer.
 ///
-/// LIMIT (the plan's known one, measured here): at a tail-drop bottleneck the
+/// LIMIT (a known one, measured here): at a tail-drop bottleneck the
 /// queue has often drained by the time the client's report arrives, so only
 /// some intervals are gated (3 or 4 of 89 reports here) and a seed whose
 /// ungated losses are enough still engages. The assertion is therefore on the
@@ -1992,7 +1992,7 @@ async fn rtt_run(load: Load, rtt_ms: u64, seed: u64, arm: Arm) -> SweepRun {
 /// so the skip cannot apply (measured: 2 requests in about 500 blocks at
 /// 200 ms; the premise is at most 1 % of the closed blocks, not 0). Then
 /// `late_rows * 10 <= requests`, the three seeds pooled per cell: a run asks
-/// for 5 to 16 rows, so one late row is 6 to 20 % of it. The plan's 5 % was
+/// for 5 to 16 rows, so one late row is 6 to 20 % of it. A 5 % bound was
 /// revised to 10 % from the measured spread (2 of 32 at tile RTT 20 and 40,
 /// otherwise 0 of 20 to 40; the control, the pre-S1 constant window, reads
 /// 60 % or more). At 200 ms the longer windows must not cost blocks: no

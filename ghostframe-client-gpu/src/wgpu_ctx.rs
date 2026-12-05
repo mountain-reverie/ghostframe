@@ -155,8 +155,8 @@ impl DeviceHealth {
 ///
 /// So we require only `VULKAN_EXTERNAL_MEMORY_FD` and record explicit-modifier
 /// support separately. Without it the export path is limited to
-/// `DRM_FORMAT_MOD_LINEAR`, which every consumer can import and which the
-/// design already names as the universal fallback.
+/// `DRM_FORMAT_MOD_LINEAR`, which every consumer can import and which is
+/// the universal fallback.
 ///
 /// ## The escape hatch
 ///
@@ -208,8 +208,8 @@ pub struct WgpuContext {
     /// that lesson.
     ///
     /// An earlier draft of this comment said the GLES path imports each pool
-    /// frame once at setup and so needed no cache. That was the plan in the
-    /// design's §6.4; the implementation imports per decoded frame like the
+    /// frame once at setup and so needed no cache. That was the first plan;
+    /// the implementation imports per decoded frame like the
     /// Vulkan path does, because caching textures by fd needs invalidation when
     /// the decoder's pool is rebuilt and fds are recycled -- the defect class
     /// that has already cost this project two debugging sessions. Caching the

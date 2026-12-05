@@ -415,7 +415,7 @@ fn openh264_lib_from_lookup(get: &impl Fn(&str) -> Option<String>) -> Option<std
 pub(crate) const H264_DEFAULT_FPS: u32 = 30;
 
 /// Settings of the model controller: the window gain and the idle-restart
-/// policy of D1 design section 6.6.
+/// policy.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelSettings {
     /// `G`: the window is `G x R_w x (min_rtt + max_ack_delay)`. A BDP bound,

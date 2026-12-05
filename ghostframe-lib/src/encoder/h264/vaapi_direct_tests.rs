@@ -833,7 +833,7 @@ fn h264_direct_probe_result_is_cached() {
 
 // ------------------------------------------------------------ rate control
 //
-// B6 (design 4.3): the rate path against the real VCE. Local only, serial on
+// B6: the rate path against the real VCE. Local only, serial on
 // the GPU lock like every T4 test. The content is `source` at 720p, full
 // motion: about 1.7 Mbit/s is its QP 51 floor (S2), so every rate here is
 // above that. Each test states its premises (the rate buffers really went

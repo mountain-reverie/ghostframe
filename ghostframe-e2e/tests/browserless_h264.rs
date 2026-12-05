@@ -129,7 +129,7 @@ fn report(name: &str, r: &BrowserlessResult) {
 }
 
 /// The estimate a scene should end above: half of what it was before the
-/// disturbance (the design's bound for the acknowledgement stall; it is not
+/// disturbance (the bound for the acknowledgement stall; it is not
 /// tuned). What it is measured against: the stall's only loss events are
 /// verdicts on datagrams whose acknowledgements were lost (3 to 25 of ~400-600
 /// transmissions), which goog_cc's loss-based controller meets with a bounded
@@ -137,8 +137,8 @@ fn report(name: &str, r: &BrowserlessResult) {
 /// pre-stall ratio is 0.70 (seed 0x3301, quiet screen), against 0.5 here. The
 /// estimate of an application-limited sender wanders by itself (a stall-free
 /// control of the quiet scene dips to 0.60 of its pre-stall value between
-/// IDR bursts), so it is the end of the scene that is compared, as the design
-/// has it, not the minimum.
+/// IDR bursts), so it is the end of the scene that is compared, not the
+/// minimum.
 fn estimate_floor(pre_stall_bps: u64) -> u64 {
     pre_stall_bps / 2
 }
@@ -151,7 +151,7 @@ fn estimate_at(r: &BrowserlessResult, at_us: u64) -> u64 {
         .expect("a sample before the stall")
 }
 
-// ---- rate control (design PR A4) --------------------------------------------
+// ---- rate control --------------------------------------------
 
 /// Frames per second of the harness cadence (33.3 ms).
 const FPS: u32 = 30;
@@ -175,7 +175,7 @@ fn bottleneck_net(
     }
 }
 
-/// Scene P-B (design 4.3): a capacity step 2 -> 6 Mbit/s with the stream in
+/// Scene P-B: a capacity step 2 -> 6 Mbit/s with the stream in
 /// H.264 mode. The step is at `STEP_AT_US`; the scene runs long enough after
 /// it to observe the whole `T_UP` bound.
 ///
@@ -203,7 +203,7 @@ const CHATTER: [Option<Duration>; 3] = [None, Some(Duration::ZERO), Some(CHATTER
 const CHATTER_LATE: Duration = Duration::from_millis(8);
 /// The estimator's start rate, `BweWrapper::INITIAL_BPS`.
 const BWE_START_BPS: u64 = 2_000_000;
-/// `2 x MIN_TIME_BETWEEN_ALR_PROBES + 1 s`, the D1 P6b bound (design 4.3).
+/// `2 x MIN_TIME_BETWEEN_ALR_PROBES + 1 s`, the D1 P6b bound.
 const T_UP_US: u64 = 11_000_000;
 /// The seeds the P-B gates run: the first six of the 24 timelines
 /// 0x6701..=0x6718 that `p_b_seed_population` measures (the harness is
@@ -429,7 +429,7 @@ fn step_outcome(s: &StepRun) -> (Option<u64>, f64) {
     (reached, min_after as f64 / s.pre_min as f64)
 }
 
-/// P-B (design 4.3): after a capacity step 2 -> 6 Mbit/s, a CBR stream in H.264
+/// P-B: after a capacity step 2 -> 6 Mbit/s, a CBR stream in H.264
 /// mode finds the headroom. The estimate reaches `0.8 x 6` Mbit/s within
 /// `T_UP = 11 s` of the step and never falls under `0.8 x` its pre-step value
 /// meanwhile (the CBR loop is a feedback loop: a rate cut the estimator reads
@@ -637,7 +637,7 @@ struct StepSummary {
     /// the gates read `sus_use` there.
     reached: Option<u64>,
     /// The sustained metric (see [`sustained`]); `sus_use` is `None` on a
-    /// stream with no access-unit log (the legacy scripted encoder), which is
+    /// stream with no access-unit log (the scripted CBR encoder), which is
     /// judged on `reached`.
     sus_est: Option<u64>,
     sus_use: Option<u64>,
@@ -776,7 +776,7 @@ async fn step_summary_deep(
     }
 }
 
-/// The sustained step-up metric (design 4.3 as reviewed): `(sus_est, sus_use)`,
+/// The sustained step-up metric: `(sus_est, sus_use)`,
 /// microseconds from the step.
 ///
 ///  * `sus_est`: the first `t` on a 100 ms grid such that every estimate sample
@@ -1029,7 +1029,7 @@ async fn quiet_screen(seed: u64, chatter: Option<Duration>, delay_us: u64) -> (u
 /// 0.8 x 6 Mbit/s within 11 s, guard released, step-up p50/p90 (ms):
 ///
 /// | mode | reached | guard | step-up |
-/// | legacy (scripted CBR) | 94/95/95 | 92/96/89 | 2100/7100, 2400/5600, 4200/7000 |
+/// | scripted CBR | 94/95/95 | 92/96/89 | 2100/7100, 2400/5600, 4200/7000 |
 /// | refs, bps-only model, in place | 86/95/93 | 96/96/96 | 1900/12500, 2000/7600, 2000/7200 |
 /// | refs, bps-only model, Phase A | 89/91/86 | 96/96/96 | 1900/7300, 2000/7700, 5300/10500 |
 /// | refs, S2-calibrated full model (superseded), in place | 84/87/86 | 96/96/96 | 2000/11700, 2200/9700, 2300/10800 |
@@ -1082,7 +1082,7 @@ async fn quiet_screen(seed: u64, chatter: Option<Duration>, delay_us: u64) -> (u
 /// window's burst it costs headroom found (scene 9, shallow).
 ///
 /// No collapse in any. The twin never misses the guard (the 89/96 of the
-/// legacy gate is the legacy 8 ms row only). The full model is the gate's;
+/// scripted-CBR gate is its 8 ms row only). The full model is the gate's;
 /// its in-place policy now reaches the headroom as often as Phase A's (88/89/85
 /// against 90/86/86) and in a median 1.9 s against 5.5-5.9 s; the tail (p90
 /// 8.6-12.5 s against 7.3-11.8 s) is no better. Premise: probes were
@@ -1172,7 +1172,7 @@ const REFS_TWIN_PESSIMISTIC_ALLOWED_MISSES: [(usize, usize); 6] =
 type PopulationRow = (Option<Duration>, &'static [u64], u64);
 
 /// The gate over the rows of `p_b_population_never_collapses_and_finds_the_headroom_whenever_the_client_acks`
-/// for `mode`. `allowed_misses` is `None` for the legacy percentages, or, per
+/// for `mode`. `allowed_misses` is `None` for the percentage gates, or, per
 /// row, the misses tolerated for reaching the headroom and for the guard (rows
 /// are n = 24/8/8/15/6/4, so a percentage means little on the small ones).
 async fn population_gate(mode: StepMode, allowed_misses: Option<[(usize, usize); 6]>) {
@@ -1468,7 +1468,7 @@ async fn raise_totals(mode: StepMode, seeds: u64) -> RaiseTotals {
     t
 }
 
-/// Scene 9, probe step-up 2 -> 6 Mbit/s (design T3): the probe raise carries
+/// Scene 9, probe step-up 2 -> 6 Mbit/s (T3): the probe raise carries
 /// part of each probe window, so padding fills less of it.
 ///
 /// A property gate over 12 timelines of the P-B capacity step (`refs_cbr_load`):
@@ -1477,7 +1477,7 @@ async fn raise_totals(mode: StepMode, seeds: u64) -> RaiseTotals {
 /// pessimistic model (a raise yields 0.86 of what the VCE's profile gives it,
 /// its minimum). Measured over these 12 timelines, 2026-11-06, as shipped (no
 /// "padding judged" wait): 134 kB a window without the raise, 89 kB with it
-/// (66 %), 93 kB at yield 0.86 (70 %); the bounds leave 9 and 10 points. The share is not a design number:
+/// (66 %), 93 kB at yield 0.86 (70 %); the bounds leave 9 and 10 points. The share is not a tuned number:
 /// padding is sized for the shortfall after what the frames still to come are
 /// expected to carry (half an average frame each, `RAISE_EXPECTED_YIELD`), so a
 /// 100 ms window of three frames leaves about 60 to 70 % for padding, and the

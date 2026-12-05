@@ -6,7 +6,7 @@
 //! for the same reason: keep the protocol/`IoBridge` layer testable without
 //! a running display server). Everything X-specific -- RandR requests,
 //! modelines, millimetres -- stays inside this module; the trait itself
-//! must not gain an X concept. See the M4b design doc §5 and §7.
+//! must not gain an X concept.
 
 use std::io::Read as _;
 use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
@@ -33,8 +33,7 @@ use super::cvt;
 /// EDID through a root helper; a spike proved the kernel ignores
 /// `edid_override` on these connectors, because it consults the override
 /// only when a driver's `get_modes` returns zero modes and both VKMS and
-/// amdgpu's `virtual_display` use `drm_add_modes_noedid`. See the M4b
-/// design doc §10.
+/// amdgpu's `virtual_display` use `drm_add_modes_noedid`.
 pub(crate) struct XrandrDisplay {
     conn: RustConnection,
     root: u32,
@@ -1432,7 +1431,7 @@ mod live_tests {
     /// `xrandr --output screen --mode M` exactly, for a shrink and a grow.
     ///
     /// The expected sequences are xrandr 1.5.4's, recorded under Xvfb; the
-    /// desktop recordings in the plan's Task 1 have the same shape. They are
+    /// recordings from a real desktop have the same shape. They are
     /// pinned rather than compared against the installed xrandr because
     /// xrandr 1.5.2 (Ubuntu 24.04, so CI) orders a grow differently: it keeps
     /// the CRTC on while the screen grows, so it emits no `crtc off`,

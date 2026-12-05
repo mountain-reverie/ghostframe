@@ -686,7 +686,7 @@ impl ExportedImage {
                  pixels; only this diagnostic path needs linear. Getting a linear \
                  export needs the buffer allocated LINEAR up front (GBM) and \
                  rendered into, rather than exported from a wgpu-created \
-                 texture -- see the GLES/V4L2 design doc.",
+                 texture.",
                 self.modifier,
                 (self.modifier >> 56) & 0xff,
             )));

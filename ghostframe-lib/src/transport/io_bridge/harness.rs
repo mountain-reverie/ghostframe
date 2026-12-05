@@ -197,7 +197,8 @@ pub struct InjectedFrame {
 /// writer, or the real openh264 library), and the commit and send path
 /// (`send_h264_frame`: fragments, ledger, admission, probe cache) are
 /// production's. The client reassembles and decodes what it is given, and the
-/// result carries the truth log (design T3).
+/// result carries the truth log (the T3 scenes,
+/// `docs/design/h264-transport.md` section 10).
 #[cfg(any(test, feature = "browserless-harness"))]
 #[derive(Debug, Clone, Copy)]
 pub struct InjectedH264 {
@@ -294,7 +295,7 @@ impl IoBridge {
         lib_config: crate::config::LibConfig,
     ) -> Self {
         // Warm rayon's global thread pool so the first PalRLE-heavy frame
-        // doesn't pay thread-spin-up latency on the hot path (design Section 4).
+        // doesn't pay thread-spin-up latency on the hot path.
         IntoParallelIterator::into_par_iter(0..1u32).for_each(|_| {});
 
         let local_addr = "0.0.0.0:443".parse().unwrap();
@@ -315,7 +316,7 @@ impl IoBridge {
         )
     }
 
-    /// Rebuild the model controller (D1 design A) with these settings. Call
+    /// Rebuild the model controller (D1) with these settings. Call
     /// before the first connection; harness only, because production reads
     /// them through `LibConfig`.
     #[cfg(any(test, feature = "browserless-harness"))]

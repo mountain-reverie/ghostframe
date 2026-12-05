@@ -490,7 +490,8 @@ impl IoBridge {
             // One sample per transmission. `tile_key` / `content` read its
             // first record only, though a bundle may carry several; the
             // queueing samples above cover every record, and the tier and the
-            // cache read follow the plan's decision 6.
+            // cache read follow the same
+            // first-record rule.
             // A lone control bundle (frame dimensions) has no record
             // and no cache entry, but it was sent and it is acknowledged: it
             // is a sample like any other (it is reported lost otherwise, and

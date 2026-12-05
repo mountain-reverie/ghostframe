@@ -1259,8 +1259,6 @@ async fn e2e_palrle_oob_index() -> Result<()> {
 /// The 4s post-reset wait covers both phases (H.264 burst ~1s, handoff
 /// at ~1s, lossless repaint over the next ~250ms).
 ///
-/// Spec: docs/superpowers/specs/2026-05-25-h264-tilecodec-handoff-design.md
-///
 /// `page_url` is passed so that the session-reset is triggered by
 /// navigating to the same URL again (equivalent to a page reload for
 /// the purposes of the on_session_reset path — no CDP-specific reload
@@ -1492,9 +1490,8 @@ async fn e2e_codec_transition() -> Result<()> {
 // `writeTexture(origin.x=672, extent.width=32)` against a 700-wide
 // framebuffer tripping the "origin+size > texture.size" validation
 // and silently dropping the entire tile. Fix in commit `e78f081`
-// clips `writeRawTile`'s extent to fb bounds. Full Phase-1
-// diagnostic trail kept in-tree for future debugging — see
-// `docs/superpowers/specs/2026-05-17-edge-tiles-diagnose-fix-design.md`.
+// clips `writeRawTile`'s extent to fb bounds. The Phase-1 diagnostic
+// trail is kept in-tree for future debugging.
 //
 // Shared body for `e2e_edge_tiles_chromium` and `e2e_edge_tiles_firefox`.
 async fn e2e_edge_tiles_body<B: helpers::BrowserSession>(browser: &mut B) -> Result<()> {
@@ -2262,7 +2259,7 @@ async fn e2e_production_scale_with_loss_converges() -> Result<()> {
 /// `sweep_attempts` except a pass arriving, the server believes each tile
 /// complete because every pass it *sent* was ACKed, and
 /// `RetransmitCache::cancel_for_tile` has since dropped the cached passes
-/// anyway. So the design gap is real and this scene exhibits it.
+/// anyway. So the gap is real and this scene exhibits it.
 ///
 /// What it is NOT is the reported production symptom. That session showed
 /// `dirty_count=0` for minutes -- a *static* screen -- with tiles stale
@@ -3029,7 +3026,7 @@ async fn assert_region_rendered(
 /// a sibling test `e2e_resolution_change_via_protocol` will exercise the
 /// real protocol path.
 #[tokio::test]
-#[ignore = "blocked on resize support: encoder lazy-init stalls QUIC at 1024x768; web client canvas only grows. See docs/superpowers/plans/2026-04-27-e2e-resolution-change.md follow-up."]
+#[ignore = "blocked on resize support: encoder lazy-init stalls QUIC at 1024x768; web client canvas only grows; a resolution change through the protocol is the follow-up."]
 async fn e2e_resolution_change() -> Result<()> {
     // Phase A: 1024×768 — server starts in this mode (first entry in
     // xorg-multi.conf's Modes list).
@@ -4222,7 +4219,7 @@ async fn e2e_cdf53_server_gpu_vs_cpu_diff() -> Result<()> {
     Ok(())
 }
 
-/// M3.3 acceptance gate (umbrella spec `2026-04-28-m3-codec-suite-design.md`):
+/// M3.3 acceptance gate:
 /// SSIM on an idle region monotonically increases over time and converges to
 /// ≥0.999. Uses the three-stripe mode_switch static half (Solid + PalRle +
 /// Cdf53) and the post-mode-flip refinement window in cycle 1.
@@ -4829,8 +4826,8 @@ async fn stats_panel_rows(setup: &E2eSetup) -> Result<Vec<StatsRow>> {
 
 /// A real mouse click on the panel's edge tab (CDP scrolls it into view and
 /// presses at its centre), not a synthetic `.click()`: the tab cancels
-/// `mousedown`'s default to keep focus off itself (spec section 2.3), and only
-/// a real press goes through that path.
+/// `mousedown`'s default to keep focus off itself (`docs/specs/stats-panel-design.md`
+/// section 2.3), and only a real press goes through that path.
 ///
 /// Two checks around the click, so a failure names its cause instead of
 /// surfacing 15 s later as "no stats sample":
@@ -4899,7 +4896,8 @@ fn row_with_label<'a>(rows: &'a [StatsRow], needle: &str) -> Option<&'a StatsRow
 /// it applied. The silence assertions use frames, because a client that drops
 /// samples would hold the applied count still while the server kept sending.
 ///  - closed for 3 s -> frames 0 and samples 0: nothing is sent before a
-///    subscribe (spec section 1, "Only while the panel is open"). A server
+///    subscribe (`docs/specs/stats-panel-design.md` section 1,
+///    "Only while the panel is open"). A server
 ///    that sends without a subscribe produces a schema-less sample, which the
 ///    client rejects and which never moves `samples`; only `frames` sees it;
 ///  - after the click samples becomes non-zero: the subscribe reached the
@@ -5498,7 +5496,7 @@ async fn e2e_tailnet_listed_user_is_admitted() -> Result<()> {
 ///   GF_BENCH_MODE=4096x2160 GF_BENCH_SECS=30 \
 ///     cargo test -p ghostframe-e2e --test e2e e2e_bench_web_paint_us -- --ignored --exact --nocapture
 ///
-/// Prints (1) the spec's `__ghostframe_framePaints` latency, `raf - first
+/// Prints (1) the `__ghostframe_framePaints` latency, `raf - first
 /// receipt` per frame, from the two globals `codec_report` reads (so it works
 /// at any screen size), (2) the CPU time of the whole rAF tick
 /// (`__ghostframeTickUs`) and (3) the paint step alone (`__ghostframePaintUs`),
@@ -5537,7 +5535,7 @@ async fn e2e_bench_web_paint_us() -> Result<()> {
     let tick = stats("__ghostframeTickUs").await?;
     let paint = stats("__ghostframePaintUs").await?;
 
-    // The spec's metric, computed the way scene.rs's read_client_diagnostics does.
+    // The framePaints metric, computed the way scene.rs's read_client_diagnostics does.
     let tiles_json: String = setup
         .page()
         .evaluate("JSON.stringify(window.__ghostframeRecordedTiles || [])")
@@ -5594,7 +5592,7 @@ async fn e2e_bench_web_paint_us() -> Result<()> {
     // (see docs/specs/web-paint-bench.md). That is a fact to report, not a
     // failed run: the tick timing is what must be live.
     assert!(tick[0] > 0.0, "the bench observed nothing: tick {tick:?}");
-    // At 1080p the spec metric was live; do not let it go dark unnoticed.
+    // At 1080p the framePaints metric was live; do not let it go dark unnoticed.
     if mode == "1920x1080" || !paints.is_empty() {
         assert!(
             !lat.is_empty(),

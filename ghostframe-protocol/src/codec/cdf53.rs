@@ -607,8 +607,8 @@ pub fn decode_passes(passes: &[&[u8]]) -> Vec<i16> {
 
     // Parse each per-pass payload (3 channels of RLE-encoded bit-planes) into
     // a decoded, contiguous 384-byte bit-plane (128 bytes/channel × 3
-    // channels), bailing out (returning zeroed coefficients, matching the
-    // legacy behavior) on malformed input.
+    // channels), bailing out (returning zeroed coefficients) on
+    // malformed input.
     let mut decoded_planes: Vec<Vec<u8>> = Vec::with_capacity(passes.len());
     for (pass_idx, payload) in passes.iter().enumerate() {
         let mut plane = vec![0u8; CDF53_CHANNELS * (CDF53_COEFFS_PER_CHANNEL / 8)];

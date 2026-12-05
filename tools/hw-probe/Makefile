@@ -1,5 +1,5 @@
 # Hardware probes for the GLES / V4L2-stateless client port.
-# See README.md, and docs/superpowers/specs/2026-09-25-native-client-gles-v4l2-design.md
+# See README.md.
 #
 # Not part of the workspace build: these are diagnostics you run by hand on a
 # target machine, not something ghostframe links.
@@ -24,7 +24,7 @@ gbmprobe: gbmprobe.c
 expbuf_probe: expbuf_probe.c
 	$(CC) $(CFLAGS) $< -o $@
 
-# Print everything the design doc's "Measured baseline" table records.
+# Run every probe and print what it measured.
 run: $(PROBES)
 	@echo "=========== glprobe (GLES limits, EGL dmabuf) ==========="; ./glprobe || true
 	@echo; echo "=========== gbmprobe (can GBM allocate NV12?) ==========="; ./gbmprobe || true

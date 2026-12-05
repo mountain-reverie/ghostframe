@@ -685,7 +685,7 @@ mod a5_guard {
     use super::*;
     // The thresholds are spelled as literals on purpose: a test that reads
     // the constant would follow it wherever a regression moved it. They are
-    // the design's numbers (section 8): enter < 2.0 Mbit/s held 500 ms, exit
+    // the shipped numbers: enter < 2.0 Mbit/s held 500 ms, exit
     // > 3.0 Mbit/s held 1 s, re-entry 2 s after the stall flag clears.
     const ENTER_BPS: u64 = 2_000_000;
     const EXIT_BPS: u64 = 3_000_000;
@@ -1381,7 +1381,7 @@ mod a5_guard {
     }
 }
 
-/// The bandwidth rule (design 2026-11-07): H.264 only when the first pass
+/// The bandwidth rule: H.264 only when the first pass
 /// does not fit the estimate.
 mod bandwidth_fit {
     use super::*;

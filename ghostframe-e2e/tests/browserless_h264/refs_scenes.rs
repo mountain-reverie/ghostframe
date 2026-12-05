@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! T3 scenes on the real acked-reference policy (design 10, B5b).
+//! T3 scenes on the real acked-reference policy (`docs/design/h264-transport.md` section 10, B5b).
 //!
 //! The stream is planned by production's `RefManager` path: the manager, the
-//! wire header from the plan, the send path, the ledger feedback and the
+//! wire header the manager planned, the send path, the ledger feedback and the
 //! client's own 0x0A and 0x09 are all production's; the PCM backend stands in
 //! for the encoder (`encoder::h264_harness`). Every scene runs three seeds,
 //! states its premise (the loss fired, the reorder happened, the manager
@@ -839,7 +839,7 @@ async fn refs_scene_10_a_late_decoded_bit_never_confirms_an_overwritten_slot() {
 
 /// Probing without a periodic IDR: the application's own probe clusters and the
 /// padding that fills them still run on an acked-reference stream, so a capacity
-/// step-up has something to find (design 4.3). The burst used to be the GOP's
+/// step-up has something to find. The burst used to be the GOP's
 /// IDR; there is none now.
 #[tokio::test(start_paused = true)]
 async fn refs_probing_works_without_a_periodic_idr() {

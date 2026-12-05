@@ -32,7 +32,7 @@ tracing = { workspace = true }
 # has; `gstreamer-backend` is for a machine with no VA-API driver at all
 # (RK3399/rkvdec is the reference, reached via GStreamer's v4l2codecs). The two
 # share this crate's public API -- `H264Decoder`, `HwFrame`, `MappedFrame`,
-# `DmabufPlanes` -- and nothing else; see the GLES/V4L2 design §4.6 for why this
+# `DmabufPlanes` -- and nothing else; that is why this
 # is compile-time rather than a runtime choice.
 #
 # Named `gstreamer-backend` rather than `gstreamer` because the latter is already
@@ -54,7 +54,7 @@ gstreamer-backend = [
 # ground truth every oracle gates on -- `vainfo_reports_h264_vld` on VA-API,
 # `v4l2_enum_fmt_reports_h264_slice` on V4L2 (see probe.rs). Named
 # `test-support`, not `testclip`, because it now carries more than the clip
-# generator. Off by default: Task 3's review required exactly this, so the
+# generator. Off by default, so the
 # panicking clip encoder can never ship in a release build of a production
 # crate by accident.
 #

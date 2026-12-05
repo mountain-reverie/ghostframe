@@ -192,8 +192,8 @@ fn duplicate_success_arrivals_do_not_advance_last_change_us() {
     assert_eq!(out.nack_passes, Vec::<u8>::new());
 }
 
-// Representative case from the task brief (duplicate of the gap-detection
-// test above but kept verbatim per brief instructions).
+// Representative case (a duplicate of the gap-detection test above, kept
+// verbatim).
 #[test]
 fn gap_detection_nacks_missing_lower_passes() {
     let prev = CoverageEntry {

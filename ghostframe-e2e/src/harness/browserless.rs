@@ -174,7 +174,8 @@ pub struct H264Load {
     /// when the sender goes quiet, so a scene about the probe needs this.
     pub quiet: Option<(usize, usize)>,
     /// Where the frames come from: PCM-patch streams planned by the
-    /// `RefManager`, or the real openh264 library (design T3). The client
+    /// `RefManager`, or the real openh264 library (the T3 scenes, `docs/design/h264-transport.md`
+    /// section 10). The client
     /// decodes what it is given and the result carries the truth log and the
     /// client's records ([`BrowserlessResult::h264_pcm`]).
     pub pcm: PcmMode,
@@ -303,11 +304,11 @@ pub struct RunOptions {
     pub classical_kx: bool,
     /// Drop every acknowledgement datagram (0x06) the server receives in this
     /// window, `(from, until)` as offsets from the scene's start: the
-    /// acknowledgement stall of the design's scene 8. Nothing else on the
+    /// acknowledgement stall of T3 scene 8. Nothing else on the
     /// client-to-server path is touched (frame acks, feedback, QUIC itself).
     pub ack_blackout: Option<(Duration, Duration)>,
     /// Drop frame acks (0x0A) with this probability between the two offsets:
-    /// the loss of the frame feedback alone (design scene 3).
+    /// the loss of the frame feedback alone.
     pub frame_ack_loss: Option<(f64, Duration, Duration)>,
     /// Send a two-byte input message on the feedback stream this long after
     /// the client has been handed server datagrams: one extra ack-eliciting
@@ -632,8 +633,8 @@ pub struct BrowserlessResult {
     /// the scene (`Scheduler::pass0_sent_handle`).
     pub tiles_with_pass0_sent: usize,
     /// Cumulative count of probe windows that closed *without* meeting both
-    /// thresholds. Per the design's "No padding" section this is the
-    /// **expected** outcome on an idle link, not a bug — see
+    /// thresholds. On an idle link nothing pads a probe, so this is the
+    /// **expected** outcome there, not a bug — see
     /// `probes_completed`'s doc comment for the zero/zero case.
     pub probes_abandoned: u64,
     /// Datagrams each `DropRule` in `BrowserlessScene::drops` actually dropped,

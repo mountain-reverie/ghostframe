@@ -4,8 +4,7 @@
 //! Kept off the net thread deliberately. `ExportRing::publish` no longer waits
 //! for its blit, except with `GHOSTFRAME_BLOCKING_PUBLISH` or on a Vulkan device
 //! with no exportable semaphore, where it calls
-//! `device.poll(PollType::wait_indefinitely())` (see the design doc's section
-//! 5.5) -- a real GPU stall, not a fast path. If that lived
+//! `device.poll(PollType::wait_indefinitely())` -- a real GPU stall, not a fast path. If that lived
 //! on the same thread that owns `ClientNet`, a stall there would delay
 //! ACK/NACK batching and timer-driven feedback, and much of the M3
 //! transport stack is timing-sensitive. Splitting the threads means a GPU
@@ -150,10 +149,9 @@ struct CoreEventEnv<'a> {
 }
 
 /// Route one core event to the renderer, lazily constructing it on the
-/// first `FrameDimensions` (the earliest point at which a size is known --
-/// see the design doc's "Allocation timing" note). Returns whether a
-/// render-worthy change happened, i.e. whether `flush`+`publish` are worth
-/// running this batch.
+/// first `FrameDimensions` (the earliest point at which a size is known).
+/// Returns whether a render-worthy change happened, i.e. whether
+/// `flush`+`publish` are worth running this batch.
 fn handle_core_event(
     env: &CoreEventEnv<'_>,
     renderer: &mut Option<Renderer>,

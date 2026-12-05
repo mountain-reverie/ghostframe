@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `codec_report` CLI definition. See:
-//! `docs/superpowers/specs/2026-06-01-m3.5-bench-publication-design.md` §Layer B.
+//! `codec_report` CLI definition (the Layer B bench binary).
 
 use std::path::PathBuf;
 use std::time::Duration;

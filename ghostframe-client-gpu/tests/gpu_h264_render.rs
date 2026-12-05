@@ -2,7 +2,7 @@
 //! An access unit in, a plausible image in the framebuffer out.
 //!
 //! "Plausible", not "correct": this asserts wiring (something drew, luma
-//! and chroma both actually landed) rather than exact pixels. Task 8's Tier
+//! and chroma both actually landed) rather than exact pixels. The Tier
 //! A/B oracles in `nv12_oracle_tests.rs` already cover the NV12->RGBA
 //! arithmetic bit-exactly against a real GPU target; re-deriving that here
 //! from a lossy H.264 clip would only add tolerance, not coverage.
@@ -16,7 +16,7 @@
 //! Two more measurement harnesses live at the bottom of this file,
 //! `h264_mode_reentry_timing` and `h264_resolution_change_timing`: they
 //! settle the design question of whether the ~43.5ms session-start H.264
-//! cost (§10: `H264Decoder::new()` plus a cold surface-pool init inside the
+//! cost (`H264Decoder::new()` plus a cold surface-pool init inside the
 //! first `avcodec_send_packet`) recurs every time the server's classifier
 //! switches back into `FrameMode::H264` from `FrameMode::TileCodec`, or on a
 //! mid-session resolution change. See their doc comments for the harness
@@ -217,7 +217,7 @@ fn a_late_frame_is_drawn_by_poll_h264_without_another_access_unit() {
 
 /// Not a correctness test: this drives `Renderer` through enough 1920x1080
 /// decode/flush/publish/release cycles, at the production resolution, to
-/// give M3 design doc §10 real percentile samples -- `decode_h264`'s
+/// give real percentile samples -- `decode_h264`'s
 /// `decode_us` and `H264Decoder::new`'s `new_us` debug lines,
 /// `blit_h264_frame`'s `map_us` (the `vaSyncSurface` wait -- see that call
 /// site's doc comment for why `decode_us` alone understates the real decode
@@ -238,7 +238,7 @@ fn a_late_frame_is_drawn_by_poll_h264_without_another_access_unit() {
 /// processing that frame left. Both are worth having: unpaced shows the
 /// hardware's raw throughput ceiling, paced shows what a real session's
 /// steady arrival rate actually costs the render thread, which is the
-/// number the frame-budget question in design doc §10.6 needs.
+/// number the frame-budget question needs.
 ///
 /// Run with e.g.
 /// `RUST_LOG=ghostframe_client_gpu::renderer=debug,ghostframe_client_gpu::ring=debug
@@ -331,13 +331,13 @@ fn run_decode_and_publish_timing(paced: bool) {
 }
 
 #[test]
-#[ignore = "manual measurement harness for design doc §10, see run_decode_and_publish_timing's doc"]
+#[ignore = "manual measurement harness (H.264 render timing), see run_decode_and_publish_timing's doc"]
 fn decode_and_publish_timing_at_1920x1080_unpaced() {
     run_decode_and_publish_timing(false);
 }
 
 #[test]
-#[ignore = "manual measurement harness for design doc §10, see run_decode_and_publish_timing's doc"]
+#[ignore = "manual measurement harness (H.264 render timing), see run_decode_and_publish_timing's doc"]
 fn decode_and_publish_timing_at_1920x1080_paced_60hz() {
     run_decode_and_publish_timing(true);
 }
@@ -515,7 +515,7 @@ fn gap_detected_seqs(log: &[LogLine]) -> Vec<u32> {
 /// The `decode_us` this exact AU's `decoder.decode()` call cost. Unlike
 /// `map_us`, this needs no reordering-aware lookup: `decode_h264` logs it
 /// once per AU, unconditionally, immediately after that AU's own
-/// `decode()` call -- so if a cold-pool-init cost from Task 9's spec §10
+/// `decode()` call -- so if a cold-pool-init cost
 /// were going to show up anywhere, it is here, on the AU that actually
 /// called `avcodec_send_packet`, not on whichever later AU's `decode()`
 /// happens to trigger this picture's release.
@@ -655,7 +655,7 @@ fn drive_clip(renderer: &mut Renderer, ctx: &WgpuContext, clip: &[Vec<u8>], star
 /// `#[ignore]`d for the same reason as `decode_and_publish_timing_*`: a
 /// manual measurement harness, not a correctness gate.
 #[test]
-#[ignore = "manual measurement harness for design doc §10 (mode re-entry cost), see this test's doc"]
+#[ignore = "manual measurement harness (mode re-entry cost), see this test's doc"]
 fn h264_mode_reentry_timing() {
     let (log_buf, _guard) = capture_renderer_logs();
 
@@ -676,8 +676,8 @@ fn h264_mode_reentry_timing() {
     // baseline: frame 0 of the very first clip this process ever decodes
     // pays both `H264Decoder::new()` (captured separately as `new_us`) AND
     // the cold surface-pool init inside its first `decode()`/`map_dmabuf()`
-    // -- exactly the ~43.5ms session-start cost design doc §10 already
-    // documents, not steady state.
+    // -- exactly the ~43.5ms session-start cost, not
+    // steady state.
     const STEADY_SKIP: u32 = 5;
     const TRANSITIONS: usize = 3;
     const POST_TRANSITION_FRAMES: usize = 10;
@@ -788,8 +788,7 @@ fn h264_mode_reentry_timing() {
 /// `Renderer` resets or recreates `h264_decoder` on `Event::FrameDimensions`
 /// to pre-empt that.
 ///
-/// Production-plausible sizes: 1920x1080 -> 1280x720 -> 1920x1080, matching
-/// this task's brief. Two resolution changes, not one, so a second visit to
+/// Production-plausible sizes: 1920x1080 -> 1280x720 -> 1920x1080. Two resolution changes, not one, so a second visit to
 /// an already-seen size can be compared against the first visit to a new
 /// one -- if ffmpeg or the driver caches/reuses anything keyed by
 /// resolution, that would show up as the second change costing less than
@@ -804,7 +803,7 @@ fn h264_mode_reentry_timing() {
 ///
 /// `#[ignore]`d for the same reason as the harnesses above.
 #[test]
-#[ignore = "manual measurement harness for design doc §10 (resolution-change cost), see this test's doc"]
+#[ignore = "manual measurement harness (resolution-change cost), see this test's doc"]
 fn h264_resolution_change_timing() {
     let (log_buf, _guard) = capture_renderer_logs();
 
@@ -914,7 +913,7 @@ fn h264_resolution_change_timing() {
 // ---------------------------------------------------------------------
 // Native-client perf fix: open the H.264 decoder eagerly in `Renderer::new`
 // (gated on `Client::effective_h264`) instead of lazily on the first
-// `NeedsH264` event -- design doc §10.7/§10.8.
+// `NeedsH264` event.
 //
 // A pre-built hardware-frames pool, sized ahead of the stream's resolution,
 // was tried first and measured a zero (§10.7/§10.8's `prewarm_*` harnesses,
@@ -1008,8 +1007,8 @@ fn report_eager_open_scenario(label: &str, s: &EagerOpenScenario) {
 }
 
 /// M3 native-client perf task acceptance, half A: `open_h264_eagerly=true`.
-/// Design doc §10.2 measured the combined lazy-open hitch
-/// (`H264Decoder::new()` + first `decode()`) at ~43.4ms; the claim under
+/// The combined lazy-open hitch
+/// (`H264Decoder::new()` + first `decode()`) was measured at ~43.4ms; the claim under
 /// test is that eager open leaves only the first `decode()` cost on the
 /// first H.264 access unit's critical path, with `H264Decoder::new()` paid
 /// earlier, in `Renderer::new`, off of it.
@@ -1017,8 +1016,8 @@ fn report_eager_open_scenario(label: &str, s: &EagerOpenScenario) {
 /// Deliberately a *separate* `#[test]` from the lazy-open half below, not
 /// one test running both scenarios back to back: this GPU/driver has a
 /// real, reproducible "first VA-API decode activity in the process is
-/// disproportionately expensive, everything after is fast" effect (see
-/// design doc §10.7/§10.8's pre-warm investigation) that would make
+/// disproportionately expensive, everything after is fast" effect (a pre-warm
+/// investigation found it) that would make
 /// whichever scenario runs second in one process look artificially fast
 /// regardless of eager/lazy. Run each with its own `cargo test <name> --
 /// ignored --exact` invocation (a fresh process) for a clean comparison --

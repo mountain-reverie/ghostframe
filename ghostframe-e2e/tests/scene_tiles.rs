@@ -108,7 +108,7 @@ fn cdf53_passes_carry_real_distinct_data() {
     );
 }
 
-/// The plan never exercises the PalRle path at all; without this test the
+/// No other scene test exercises the PalRle path; without this test the
 /// path would ship untested and look complete.
 #[test]
 fn pal_rle_encodes_to_one_bundled_work_item() {
@@ -202,7 +202,7 @@ fn round_trip_solid_and_pal_rle() {
     }
 }
 
-/// The plan requires that tiles with more than 16 distinct colours panic
+/// Tiles with more than 16 distinct colours must panic
 /// at encode time, naming the offending count and tile coordinate, rather
 /// than a scene silently authoring a malformed palette.
 #[test]
@@ -231,9 +231,9 @@ fn pal_rle_panics_over_the_palette_limit() {
 
 /// Guards the `now_std()` stamping in `encode_tile`.
 ///
-/// The plan for this task said to fill `queued_at` with `Instant::now()`.
-/// That reads the wall clock, while every later netsim task runs under
-/// `#[tokio::test(start_paused = true)]` on tokio's virtual clock. The two
+/// Filling `queued_at` with `Instant::now()` reads the wall clock, while every
+/// netsim scene runs under `#[tokio::test(start_paused = true)]` on tokio's
+/// virtual clock. The two
 /// do not merely disagree — `Instant::duration_since` *saturates to zero*
 /// rather than erroring, so a wall-clock `queued_at` produces silently
 /// wrong retry and staleness timing that no assertion downstream would

@@ -10,7 +10,7 @@
 //! `model_window(R_w, min_rtt + max_ack_delay, G)`. Nothing is random and no
 //! clock is read, so the result is exact.
 //!
-//! The design's `T_react` bounds (section 6.6) are hand arithmetic on the
+//! The `T_react` bounds are hand arithmetic on the
 //! trendline's constants; this test is what settles them, and in particular
 //! whether the detector still sees a queue the window has flattened.
 

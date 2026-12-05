@@ -37,7 +37,8 @@ const LEGACY_UNITS: &[&str] = &[
     "ghostframe-wm.service",
     "ghostframe-xorg.service",
 ];
-/// Drop-in directories of legacy units (the 2026-10-29 stopgap lives in one).
+/// Drop-in directories of earlier pre-release units (the 2026-10-29 stopgap
+/// lives in one).
 const LEGACY_DROPIN_DIRS: &[&str] = &["ghostframe-xdaemon.service.d"];
 /// The old attach-mode autostart entry.
 /// The one file the 2026-10-29 stopgap put in the drop-in directory.
@@ -698,7 +699,7 @@ pub(crate) fn refuse_root(euid: u32, command: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `install`: see the design, section 3.1, for the steps. Order, and why:
+/// `install`: the steps, in order, and why:
 ///
 /// 1. Refuse root; require a reachable user manager (`show-environment`).
 ///    Nothing has been touched yet, so a failure here is free.
@@ -707,10 +708,10 @@ pub(crate) fn refuse_root(euid: u32, command: &str) -> Result<(), String> {
 ///    caller, so install still finishes).
 /// 3. Everything that does not depend on the old units being stopped:
 ///    binary, unit, autostart, `daemon-reload`, `enable`.
-/// 4. Stop every legacy unit by name, file or no file. A failure is fatal,
-///    and nothing below has happened: the legacy files are intact, so a
+/// 4. Stop every earlier pre-release unit by name, file or no file. A failure
+///    is fatal, and nothing below has happened: those files are intact, so a
 ///    re-run retries the stop.
-/// 5. Only now delete the legacy files and `daemon-reload` again.
+/// 5. Only now delete those files and `daemon-reload` again.
 /// 6. Only now, with the old xdaemon confirmed stopped, read its state and
 ///    adopt a registration that predates the marker.
 /// 7. Last: start the new service, if the node has joined.
@@ -1042,7 +1043,7 @@ fn remove_if_present(path: &Path, allow_dir: bool) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Every legacy unit to stop, by name: the fixed names whether or not their
+/// Every earlier pre-release unit to stop, by name: the fixed names whether or not their
 /// file exists (a loaded unit can outlive its file), plus any
 /// `ghostframe-xorg*.service` file present.
 fn legacy_stop_names(paths: &InstallPaths) -> Result<Vec<String>, String> {
@@ -1065,7 +1066,7 @@ fn legacy_stop_names(paths: &InstallPaths) -> Result<Vec<String>, String> {
 
 /// Delete the old installer's unit files, drop-ins, the `*.wants/` links
 /// `enable` made for them, and the old autostart entry. Only names in the
-/// legacy lists are touched; the units are already stopped.
+/// earlier-unit lists are touched; the units are already stopped.
 fn remove_legacy(paths: &InstallPaths, out: &mut dyn Write) -> Result<Vec<PathBuf>, String> {
     let mut removed = Vec::new();
     let entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(&paths.unit_dir) {
@@ -1114,7 +1115,7 @@ fn remove_legacy(paths: &InstallPaths, out: &mut dyn Write) -> Result<Vec<PathBu
                     removed.push(link.path());
                 }
             }
-            // `enable` of a legacy unit created this directory (e.g.
+            // `enable` of an earlier pre-release unit created this directory (e.g.
             // `ghostframe.target.wants`): remove it only if now empty.
             if name.strip_suffix(".wants").is_some_and(is_legacy_unit)
                 && std::fs::remove_dir(entry.path()).is_ok()
@@ -1256,7 +1257,7 @@ mod tests {
     }
 
     /// A sandbox: `root/home` is HOME, `root/sysroot` holds `etc/`, and a
-    /// canary that carries a legacy unit's *name* sits outside both. Every
+    /// canary that carries an earlier pre-release unit's *name* sits outside both. Every
     /// test ends by checking the canary survived.
     struct Sandbox {
         root: tempfile::TempDir,
@@ -1605,7 +1606,7 @@ mod tests {
         std::fs::write(dir.join("tailscaled.state"), map.to_string()).unwrap();
     }
 
-    /// The legacy layout the owner's machine has: the old unit, the stopgap
+    /// The pre-release layout the owner's machine has: the old unit, the stopgap
     /// drop-in, the headless units, the old autostart entry, a registered
     /// state with no marker.
     fn legacy_layout(sb: &Sandbox) -> Vec<PathBuf> {

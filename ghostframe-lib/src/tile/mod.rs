@@ -89,7 +89,7 @@ pub enum CodecState {
     },
     /// PalRLE-classified tile.
     ///
-    /// `palette_id` semantics depend on lifecycle position (design D8):
+    /// `palette_id` semantics depend on lifecycle position:
     /// - **Pre-Phase-A** (immediately after `classify_tile`): `palette_id == 0`
     ///   is a *feasibility placeholder* meaning "this tile is PalRLE-feasible,
     ///   no persistent slot allocated yet".

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Tests for the `framebuffer` harness module: the client-side tile store
-//! that Task 15's scene runner (`BrowserlessResult.framebuffer`) will use.
+//! that the scene runner (`BrowserlessResult.framebuffer`) uses.
 //!
 //! Payloads are produced with `harness::scene_tiles::encode_tile` so these
 //! tests exercise the same encoders the netsim scenes use, rather than

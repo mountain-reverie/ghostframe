@@ -203,7 +203,7 @@ fn tick(r: &mut WebRenderer, n: u64) -> PaintOutcome {
     r.paint_tick(n * 1_000).expect("paint tick")
 }
 
-/// Spec section 7, "H.264 ordering": tile N, picture N+1, tile N+2, then read
+/// H.264 ordering: tile N, picture N+1, tile N+2, then read
 /// the framebuffer back. A picture the ledger finds stale is dropped, so the
 /// order the GPU runs two overlapping draws in is only visible when neither is
 /// stale: the last tick draws a tile and a picture of the SAME frame_seq,

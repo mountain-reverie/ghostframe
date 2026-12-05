@@ -589,7 +589,7 @@ impl IoBridge {
                 "session live"
             );
             // One client at a time. A second client identifying itself
-            // displaces the incumbent, which is told why (M4a design §2, §3).
+            // displaces the incumbent, which is told why.
             //
             // Keyed on HELLO rather than on session accept: a connection that
             // never identifies itself -- a port scan, an abandoned handshake,
@@ -818,7 +818,7 @@ impl IoBridge {
     /// (`connection/mod.rs`, the DATAGRAM loop) -- at ~15 bytes each they
     /// normally share a single UDP packet and are lost together. They help
     /// only when other traffic splits them across packets. Real loss
-    /// resistance needs a reliable stream (M4a design §3), not a larger
+    /// resistance needs a reliable stream, not a larger
     /// number.
     ///
     /// No grace-period sleep before dropping the session: `forget_session`

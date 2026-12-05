@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `RefManager`: decides each H.264 frame's reference plan (design 3.2, 3.3).
+//! `RefManager`: decides each H.264 frame's reference plan.
 //!
 //! Pure: it sees frames sent and what the client reported, and answers with a
 //! [`FramePlan`]. Calls are strictly sequential, plans are not pipelined:
@@ -147,7 +147,7 @@ impl FramePlan {
         self.target.map(|t| t.seq())
     }
 
-    /// The wire's description of this frame (design 6.1): IDR, non-ref, mark
+    /// The wire's description of this frame: IDR, non-ref, mark
     /// and target-is-LT flags, the two slot indices, and the reference. The
     /// reference is `ref_seq`, what the backend really put in
     /// `RefPicList0[0]`, so the client gate checks the stream and not the
@@ -185,8 +185,8 @@ impl FramePlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Plan {
     Frame(FramePlan),
-    /// Nothing to send yet: the epoch's IDR is still being delivered (design
-    /// 5.4: no P frame until every IDR fragment is transport-acked). The
+    /// Nothing to send yet: the epoch's IDR is still being delivered (no P
+    /// frame until every IDR fragment is transport-acked). The
     /// caller skips the frame, as the Phase A hold does. Call again at the
     /// next frame; the manager re-sends the IDR itself if delivery stalls.
     Hold,
@@ -256,7 +256,7 @@ pub(crate) struct RefStats {
     pub deadline_suspects: u64,
     pub acks_unknown: u64,
     /// A decoded bit for a frame already judged suspect: the ledger's
-    /// hypothesis lost to the client's word (design 5.2).
+    /// hypothesis lost to the client's word.
     pub suspect_overridden: u64,
     /// Anchors confirmed that were not the IDR (the IDR is candidate 0 and
     /// every decoded IDR confirms it): the sign that P frames work.
@@ -725,7 +725,7 @@ impl RefManager {
         });
     }
 
-    /// The tile codec handed the screen back to H.264 (design 5.6). The first
+    /// The tile codec handed the screen back to H.264. The first
     /// frame is a re-root P from the newest confirmed anchor, whatever the
     /// healthy chain was; with no anchor the generic path probes or re-sends
     /// the IDR.
@@ -1123,7 +1123,7 @@ impl RefManager {
         if let Some(cause) = self.pending_idr {
             return Plan::Frame(self.idr_plan(frame_seq, cause));
         }
-        // No P frame until every IDR fragment is acknowledged (design 5.4):
+        // No P frame until every IDR fragment is acknowledged:
         // the client window would evict an unfinished IDR. Delivery that makes
         // no progress for a timeout is sent again.
         if self.idr_seq.is_some_and(|i| self.table.idr_incomplete(i)) {
@@ -1194,7 +1194,7 @@ impl RefManager {
                 // `prev` may be a marked candidate that was lost, so the
                 // client's slot can hold an older picture. The client gate's
                 // check of `ref_frame_seq` against its slot content is what
-                // makes that safe (design 7.1): it must not be weakened.
+                // makes that safe: it must not be weakened.
                 let mark = mark_due.filter(|&k| self.mark_fits(k, target));
                 Plan::Frame(self.p_plan(frame_seq, PicKind::Healthy, target, mark))
             }

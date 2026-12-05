@@ -8,8 +8,8 @@
 // are. The two files must change together; nothing else links them.
 //
 // NOT BT.709, and NOT limited range. The encoder writes full-range BT.601
-// and signals no VUI colour description at all. An earlier design document
-// claimed BT.709 limited; it was wrong.
+// and signals no VUI colour description at all. An earlier note claimed
+// BT.709 limited; it was wrong.
 //
 // DO NOT "simplify" 1.401687 / -0.343695 / -0.714169 / 1.772160 to the
 // textbook full-range BT.601 inverse (1.402 / -0.344136 / -0.714136 /
@@ -27,8 +27,8 @@
 // look smoother and be further from the source.
 //
 // Mirrored on the CPU in ghostframe-client-gpu/src/nv12_reference.rs, which
-// src/nv12_oracle_tests.rs asserts this against exactly, in two tiers (Task
-// 8; design doc §9.2): Rgba32Float bit-exact against the pre-quantisation
+// src/nv12_oracle_tests.rs asserts this against exactly, in two tiers:
+// Rgba32Float bit-exact against the pre-quantisation
 // arithmetic, and Rgba8Unorm exact against a measured model of this GPU's
 // compressed fp16 export path. No tolerance in either tier.
 

@@ -395,7 +395,7 @@ fn payload_mode_really_stores_the_palette_not_just_reports_it() {
     );
 }
 
-/// Pins the design's sharpest risk directly: `renderer.ts` used to guarantee
+/// Pins the sharpest risk of the port directly: `renderer.ts` used to guarantee
 /// a Bundled palette upsert landed before any thin tile referencing it by
 /// upserting mid-drain-loop. That loop is gone. The replacement claim is that
 /// `ClientCore` prevalidates in wire order and emits `PaletteUpdated` before

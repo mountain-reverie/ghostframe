@@ -2,7 +2,7 @@
 //! Records the RandR notifications a window manager receives.
 //!
 //! A window manager learns about a mode change only through these events, so
-//! "indistinguishable from `xrandr`" (ghostframe-server design, section 4) is
+//! "indistinguishable from `xrandr`" is
 //! checked by recording them: once around `xrandr --output O --mode M`, once
 //! around `XrandrDisplay::set_output`, and comparing.
 //!

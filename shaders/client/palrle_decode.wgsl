@@ -9,8 +9,8 @@
 // 256.  128 is the next step down and is what the native client needs: GLES
 // 3.1's minimum for that limit is 128, and Mali-T860 reports exactly 128, so
 // at 256 `request_device` fails outright on Midgard — no pipeline, no pixels,
-// and the failure names the device rather than this shader (GLES/V4L2 design
-// §5).  128 is valid in every browser too, since WebGPU guarantees 256.
+// and the failure names the device rather than this shader.
+// 128 is valid in every browser too, since WebGPU guarantees 256.
 // Enforced by
 // `shader_validation.rs::no_compute_shader_exceeds_the_portable_workgroup_limit`.
 //

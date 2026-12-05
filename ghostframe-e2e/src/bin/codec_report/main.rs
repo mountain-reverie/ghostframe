@@ -2,8 +2,6 @@
 //! `codec_report` — M3.5 Layer B bench binary. Drives the
 //! ghostframe-e2e harness against the configured scenes and emits
 //! a markdown report.
-//!
-//! Spec: docs/superpowers/specs/2026-06-01-m3.5-bench-publication-design.md.
 
 mod aggregate;
 mod bandwidth_matrix;

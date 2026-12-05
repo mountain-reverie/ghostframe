@@ -17,15 +17,15 @@
 //! - **`gstreamer-backend`** -- GStreamer, for a machine with no VA-API driver
 //!   at all. On the reference hardware (RK3399/rkvdec) that resolves to
 //!   `v4l2slh264dec` over the V4L2 Request API, but nothing here says so:
-//!   GStreamer picks the element and the device. See
-//!   `docs/superpowers/specs/2026-09-25-native-client-gles-v4l2-design.md`.
+//!   GStreamer picks the element and the device. `tools/hw-probe` measures
+//!   what a given board does.
 //!
 //! Both present [`decoder::H264Decoder`], [`decoder::HwFrame`],
 //! [`decoder::MappedFrame`] and [`probe::h264_decode_available`] with the same
 //! shapes, so `ghostframe-client-gpu`'s renderer drives one API and never asks
 //! which backend it got. They are compile-time exclusive rather than a runtime
 //! choice because they share no code below that surface -- the same reasoning
-//! as `ghostframe-client-gpu`'s `vulkan`/`gles` split (design §4.6).
+//! as `ghostframe-client-gpu`'s `vulkan`/`gles` split.
 //!
 //! **The `gstreamer-backend` needs GStreamer >= 1.24.1**, which is where
 //! `v4l2codecs` gained DMA_DRM caps -- the only way to *require* a decoded
@@ -107,7 +107,7 @@ pub mod v4l2_device;
 // alone would try to compile this against a crate that is not there.
 #[cfg(any(feature = "test-support", all(test, feature = "vaapi")))]
 pub mod testclip;
-// The hw-vs-sw decode oracle and the dmabuf-linearity check (spec §7.2).
+// The hw-vs-sw decode oracle and the dmabuf-linearity check.
 // Lives in `src/`, not `tests/*.rs`: it tests this crate's own behaviour,
 // and a `#[cfg(test)]` module in `src/` can see `testclip` and
 // `probe::vainfo_reports_h264_vld` directly with no feature and no

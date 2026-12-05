@@ -15,8 +15,7 @@
 //! reply), issues each request without checking its cookie, flushes once per
 //! batch, and reads the errors and `MappingNotify` events back afterwards.
 //!
-//! Spec: docs/superpowers/specs/2026-06-13-input-forwarding-design.md;
-//! review 2026-11-25 AV-3, AV-6, AV-7.
+//! Review 2026-11-25 AV-3, AV-6, AV-7.
 
 use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;

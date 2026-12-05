@@ -22,7 +22,7 @@
 //! paint loop re-invokes `tile()` each frame tick so that if the fixture ever
 //! becomes animated (e.g. time-seeded), the scanout will update automatically.
 //! For the current static implementation this results in identical bytes every
-//! tick — acceptable per M3.5 spec §Architecture ("pure-scene model").
+//! tick — acceptable for a pure-scene model.
 
 use crate::x11_sink::Scanout;
 

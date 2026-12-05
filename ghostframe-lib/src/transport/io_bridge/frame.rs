@@ -1929,8 +1929,8 @@ impl IoBridge {
     /// An IDR first supersedes every older frame: their cached and queued
     /// fragments are dropped. The `RefManager` holds the P frames behind it
     /// (`Plan::Hold`) until its own fragments are acknowledged. There is no
-    /// XOR parity: an acked-reference stream repairs from its anchor (design
-    /// D2). Returns the number of fragments, or 0 when the frame needs more
+    /// XOR parity: an acked-reference stream repairs from its anchor.
+    /// Returns the number of fragments, or 0 when the frame needs more
     /// than the protocol allows ([`fragment_frame_ref`] refused it): nothing is
     /// sent or recorded, and the caller tells the manager (`h264_refs_commit`).
     pub(super) fn send_h264_frame(
@@ -2035,7 +2035,7 @@ impl IoBridge {
         if tagged {
             // Real frames spend the grant before any of it is acknowledged,
             // as padding does: keep the ceiling from reading it as saturation.
-            // This holds it for any tagged datagram, a legacy-stream IDR
+            // This holds it for any tagged datagram, an IDR
             // that claimed a window included (intended: its burst is the same
             // burst; before the raise only padding held the ceiling).
             self.rate.bwe.hold_ceiling(now, h264_rate::PAD_CEILING_HOLD);
@@ -2296,7 +2296,7 @@ impl IoBridge {
 
         self.log_periodic_transport(seq);
 
-        // Frame stats — emit per design Section 4.
+        // Frame stats.
         tracing::debug!(
             target: "palrle.frame",
             reused_or_allocated = self.tile.palette_table.stats_frame.reused_or_allocated,
@@ -2803,7 +2803,7 @@ impl IoBridge {
     /// (`prevalidate_pal_rle`) rejects the index and reports
     /// `error_code = 5 (ERR_INDEX_OOB)`; the GPU shader's own check for the
     /// same condition is behind it and never sees this payload. The wire
-    /// format is documented in `palrle-codec-design.md`.
+    /// format is documented in `ghostframe-protocol`'s `codec/pal_rle.rs`.
     pub(crate) fn phase_b_encode_payloads_with_caps(
         preps: &[PalRleTileWorkPrep],
         caps: &crate::transport::client_caps::ClientCapabilities,

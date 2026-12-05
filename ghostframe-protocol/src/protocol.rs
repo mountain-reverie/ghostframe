@@ -728,7 +728,7 @@ pub fn max_frame_fragment_payload(max_datagram_size: usize) -> usize {
 // ---------------------------------------------------------------------------
 // TILE_NACK envelope (0x05)
 //
-// Wire format (spec §5.3):
+// Wire format:
 //   [0]       discriminator: u8  (= TILE_NACK_ENVELOPE = 0x05)
 //   [1]       count:         u8  (number of entries, ≤ TILE_NACK_MAX_ENTRIES)
 //   [2..]     count × NackEntry, each 7 bytes:

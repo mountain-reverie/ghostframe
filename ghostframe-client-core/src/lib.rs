@@ -221,7 +221,7 @@ pub struct ClientCore {
     /// session can be anywhere in the 31-bit space and must not be measured
     /// against a 0 (see `ghostframe_protocol::seq`).
     pub(crate) latest_full_frame_seq: Option<u32>,
-    /// Decides which completed access units reach the decoder (design 7.1).
+    /// Decides which completed access units reach the decoder.
     pub(crate) h264_gate: H264Gate,
     /// Outcome of the newest handled H.264 frames, reported in frame acks.
     pub(crate) frame_acks: h264_gate::FrameAckWindow,
@@ -366,8 +366,8 @@ impl ClientCore {
             )));
     }
 
-    /// Report what the decoder did with a frame a `NeedsH264` event handed it
-    /// (design 3.5): decoded means a picture with the frame's pts came out of
+    /// Report what the decoder did with a frame a `NeedsH264` event handed it:
+    /// decoded means a picture with the frame's pts came out of
     /// the call that consumed it. The frame joins the ack window; the frame ack
     /// (datagram 0x0A) leaves with the next ack batch (see [`Self::on_timeout`]).
     ///
@@ -411,7 +411,7 @@ impl ClientCore {
     /// Frames the decoder consumed without a same-call picture: the total, and
     /// the run since the last frame that did produce one. A long run while the
     /// decoder keeps producing older pictures is a decoder with output delay,
-    /// which the zero-delay assumption of the frame ack (design 3.5) does not
+    /// which the zero-delay assumption of the frame ack does not
     /// cover: every frame is reported refused although the stream plays.
     pub fn h264_not_output_stats(&self) -> (u64, u64) {
         (self.h264_not_output_total, self.h264_not_output_streak)

@@ -39,7 +39,7 @@ const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
 /// `DRM_FORMAT_MOD_INVALID`. On this GPU generation (GFX8) it is the only
 /// value `vaExportSurfaceHandle` can return, for a linear surface and a
-/// tiled one alike -- spec §7.1. §7.2 measured this specific GPU's surfaces
+/// tiled one alike. The oracle below measured this specific GPU's surfaces
 /// as linear at that layout despite the field saying nothing, which is why
 /// `assert_dmabuf_is_linear_at` treats INVALID as an assertable case rather
 /// than an unknown one below.
@@ -52,9 +52,9 @@ const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 /// Gating on `vaapi_h264_decode_available()` would be circular: since that
 /// probe decodes a real frame through `H264Decoder`, a regression in the
 /// decoder would make the probe return `false`, which would make every
-/// oracle skip and report green exactly when it should fail. Task 3's
-/// review rejected that circularity once already; it must not come back at
-/// every oracle.
+/// oracle skip and report green exactly when it should fail. That
+/// circularity was rejected once already; it must not come back at every
+/// oracle.
 ///
 /// Passes `crate::probe::RENDER_NODE` explicitly -- every test in this
 /// module opens the decoder through `H264Decoder::new()`, which opens
@@ -174,17 +174,18 @@ fn hardware_decode_matches_software_decode_exactly() {
 /// Is the exported dmabuf laid out exactly as its descriptor claims, at
 /// resolution `w`x`h`?
 ///
-/// The modifier field cannot answer this directly on GFX8 (spec §7.1), so
+/// The modifier field cannot answer this directly on GFX8, so
 /// this compares the bytes directly: `av_hwframe_transfer_data` is
 /// authoritative, and an mmap of the dmabuf at the descriptor's offsets and
 /// pitches must match it if -- and only if -- the surface is linear at that
 /// layout.
 ///
 /// **This asserts, it does not just print, on `LINEAR` and the
-/// GFX8-structural `INVALID`** (spec §7.2 measured both this GPU's decode
-/// surfaces as linear despite `INVALID` saying nothing on its own): a
-/// nonzero count there means the property §7.2 established no longer holds,
-/// and `import_nv12`'s zero-copy path (Task 6) needs re-evaluating before
+/// GFX8-structural `INVALID`** (this GPU's decode surfaces were measured
+/// as linear despite `INVALID` saying nothing on its own): a
+/// nonzero count there means the property that measurement established no
+/// longer holds,
+/// and `import_nv12`'s zero-copy path needs re-evaluating before
 /// it can be trusted again. A real tiled modifier is a different, legitimate
 /// outcome on other hardware this test also runs on -- comparing a tiled
 /// buffer against a linear read is *expected* to differ and says nothing
@@ -298,10 +299,10 @@ fn assert_dmabuf_is_linear_at(w: u32, h: u32) {
         assert_eq!(
             diff, 0,
             "[m3] dmabuf-vs-download {w}x{h}: {diff} of {total} bytes differ (luma \
-             {luma_diff}, chroma {chroma_diff}) at modifier=0x{modifier:016x}. Spec §7.2 \
-             established this GPU generation's decode surfaces are linear at the \
+             {luma_diff}, chroma {chroma_diff}) at modifier=0x{modifier:016x}. This GPU \
+             generation's decode surfaces have been measured as linear at the \
              descriptor's layout (LINEAR and the GFX8-structural INVALID both read as \
-             linear here) -- a nonzero count means that has changed, and Task 6's \
+             linear here) -- a nonzero count means that has changed, and the \
              zero-copy import path needs re-evaluating before it can be trusted."
         );
         eprintln!(

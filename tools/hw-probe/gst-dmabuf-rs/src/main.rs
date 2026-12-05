@@ -2,8 +2,8 @@
 //! Feasibility probe: does GStreamer's `v4l2slh264dec` hand out a dmabuf we can
 //! describe well enough to import, and are the pixels bit-exact?
 //!
-//! The question that matters is not "does it decode" -- the design doc already
-//! measured that with `gst-launch` -- but whether the *layout* comes out of
+//! The question that matters is not "does it decode" -- `gst-launch` already
+//! showed that -- but whether the *layout* comes out of
 //! GStreamer precisely enough to build a `DmabufPlanes` from: one fd, luma and
 //! chroma offsets, row pitches, total size. That is what `import_gles.rs` needs,
 //! and it is what the cros-codecs path had to derive by hand from

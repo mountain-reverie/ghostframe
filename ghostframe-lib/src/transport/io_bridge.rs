@@ -716,7 +716,7 @@ impl IoBridge {
         Self::base_with(stream, server, lib_config, diffs, model, bwe)
     }
 
-    /// The model controller (D1 design A): quinn's window becomes `W(R_w)`,
+    /// The model controller (D1): quinn's window becomes `W(R_w)`,
     /// the estimator is fed no capacity hint, and
     /// admission paces to `R`. Installs the controller on `server`, which must
     /// not have a connection yet: a connection keeps the controller it was
@@ -1077,7 +1077,7 @@ impl IoBridge {
         let local_addr = SocketAddr::new(bind_ip, port);
 
         // Warm rayon's global thread pool so the first PalRLE-heavy frame
-        // doesn't pay thread-spin-up latency on the hot path (design Section 4).
+        // doesn't pay thread-spin-up latency on the hot path.
         IntoParallelIterator::into_par_iter(0..1u32).for_each(|_| {});
 
         let (origins, rejected) = crate::transport::origin::OriginPolicy::new(

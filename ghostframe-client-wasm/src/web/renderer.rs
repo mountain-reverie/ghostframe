@@ -136,7 +136,7 @@ impl WebRenderer {
         canvas: web_sys::HtmlCanvasElement,
         mode: Cdf53Mode,
     ) -> Result<Self, String> {
-        // Design D2: WebGPU is required; its absence is fatal and named, so
+        // WebGPU is required; its absence is fatal and named, so
         // the client (`app::client`) can tell the user instead of showing a blank page.
         if !has_navigator_gpu() {
             return Err("WEBGPU_UNAVAILABLE: navigator.gpu is undefined".into());

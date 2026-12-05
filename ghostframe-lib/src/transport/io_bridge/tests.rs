@@ -3190,7 +3190,7 @@ async fn sample_quic_path_stats_updates_bytes_per_us_and_rtt() {
 }
 
 /// The first probe ladder is never capped by a reading taken before any
-/// feedback (design gate P6a, the glue half).
+/// feedback (gate P6a, the glue half).
 ///
 /// Before anything is measured quinn's window over its 333 ms initial RTT
 /// reads 288 kbit/s; nothing derived from it may reach the estimator, or the

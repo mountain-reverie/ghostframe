@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Oracle 2 (Task 8): the shipped `h264_nv12_blit.wgsl` against the CPU
-//! reference in `nv12_reference.rs`, in the two exact tiers design doc
-//! §9.1-9.3 measured this GPU actually needs -- not the plan's original
-//! single-tier "assert equal" oracle, which predates that measurement.
+//! reference in `nv12_reference.rs`, in the two exact tiers this GPU's measured
+//! behaviour needs -- not a single-tier "assert equal" oracle.
 //!
 //! **Tier A** renders to `Rgba32Float` and asserts f32 bit-equality against
 //! [`crate::nv12_reference::nv12_pixel_to_rgb_f32`]: that format receives
@@ -68,8 +67,8 @@
 //! cannot hard-fail on a missing device -- it has two audiences at once (a
 //! developer's own GPU machine, where a real failure must be loud, and a
 //! GPU-less CI runner, where "no device" is simply the expected case) and
-//! self-skips on `WgpuContext::new()` failing, same idiom the design plan's
-//! own Task 8 text used before this file existed. That does mean a
+//! self-skips on `WgpuContext::new()` failing, the usual idiom for GPU tests in
+//! this crate. That does mean a
 //! genuinely broken `WgpuContext::new()` would read as "skipped" here rather
 //! than "failed" -- the risk `gpu_import.rs` explicitly rejected self-skip
 //! over. Accepted specifically because every *other* GPU test in this crate
@@ -166,7 +165,7 @@ mod tests {
     }
 
     /// True when `ctx`'s adapter is AMD -- the only vendor `gpu_byte`'s
-    /// fp16-RTZ compressed-export model (design doc §9.1) is measured
+    /// fp16-RTZ compressed-export model is measured
     /// against. `0x1002` is AMD's PCI vendor ID; `WgpuContext` only enables
     /// the Vulkan backend, so `AdapterInfo::vendor` is always a real PCI
     /// vendor ID here, not a backend-specific substitute (see that field's
@@ -287,7 +286,7 @@ mod tests {
         assert_eq!(
             mismatches, 0,
             "{mismatches} of {compared} channel-samples differ bit-exactly from the CPU \
-             pre-quantisation reference on an Rgba32Float target (Tier A, design doc §9.2). \
+             pre-quantisation reference on an Rgba32Float target (Tier A). \
              First mismatch (x, y, channel, want, have): {first_bad:?}. This tier isolates \
              arithmetic from the AMD fp16-pack write path (no packing occurs for this \
              format), so any difference here is a real bug in the shader or the reference, \
@@ -317,7 +316,7 @@ mod tests {
         /// below, as a fraction of those compared.
         ///
         /// **This number is bounded from both sides by measurement, not
-        /// chosen.** Design doc §9.2 rejected a blanket 1-LSB tolerance for a
+        /// chosen.** A blanket 1-LSB tolerance is rejected for a
         /// specific reason: the one mutation subtle enough to need a gate --
         /// "correcting" the shader's matrix to the textbook full-range BT.601
         /// inverse, which its header spends a paragraph warning against --
@@ -396,8 +395,8 @@ mod tests {
         }
         // Alpha is a constant 1.0 write in this shader on every pixel, so it
         // is checked separately rather than inflating the "channel-samples
-        // compared" count the way it would not in design doc §9.2's own
-        // 50,331,648 = 256^3 * 3 (RGB only).
+        // compared" count the way it would not in the exhaustive
+        // sweep's 50,331,648 = 256^3 * 3 (RGB only).
         for y in [0, H / 2, H - 1] {
             for x in [0, W / 2, W - 1] {
                 let base = ((y * W + x) * 4) as usize;
@@ -426,8 +425,8 @@ mod tests {
             hard_failures,
             0,
             "{hard_failures} of {compared} channel-samples differ from the measured export \
-             model by MORE than one step, or on an adapter held to it exactly (Tier B, design \
-             doc §9.1-9.2; {} here). First (x, y, channel, want, have): {first_bad:?}.",
+             model by MORE than one step, or on an adapter held to it exactly (Tier B; \
+             {} here). First (x, y, channel, want, have): {first_bad:?}.",
             if amd {
                 "round_half_away(f16_rtz(v) * 255), exact"
             } else {
@@ -463,15 +462,14 @@ mod tests {
 
     /// Model of AMD's compressed fp16 ABGR export path for an `Rgba8Unorm`
     /// render target on GCN/Polaris (ACO's `v_cvt_pkrtz_f16_f32`, confirmed
-    /// at the ISA level -- design doc §9.1): the fragment shader's clamped
+    /// at the ISA level): the fragment shader's clamped
     /// `[0, 1]` channel value is packed to IEEE754 binary16 with ROUND
     /// TOWARD ZERO before the ROP's ordinary round-half-away-from-zero
     /// unorm8 write.
     ///
     /// Lives here, in the test, not in `nv12_reference.rs`: that file models
     /// a conformant write; this models one specific GPU's compressed-export
-    /// quirk, which is exactly the distinction design doc §9.2 draws between
-    /// the two tiers.
+    /// quirk, which is exactly the distinction between the two tiers.
     fn gpu_byte(v: f32) -> u8 {
         let packed = f16_bits_to_f32(f32_to_f16_rtz_bits(v));
         round_conformant(packed)

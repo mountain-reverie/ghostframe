@@ -307,7 +307,7 @@ mod tests {
         first_ack_us: u64,
         /// The sampler's readings at the last acknowledgement.
         final_stats: DeliveryRateStats,
-        /// quinn BBR's sample, for contrast (design D1 section 6, D): one
+        /// quinn BBR's sample, for contrast: one
         /// packet's bytes over the interval between two acknowledgement
         /// frames. Saturated runs only.
         quinn_like: Vec<(u64, u64)>,
@@ -511,7 +511,7 @@ mod tests {
         }
     }
 
-    /// The contrast the design relies on: on the same acknowledgements,
+    /// The contrast the model controller relies on: on the same acknowledgements,
     /// quinn BBR's sample reads about half the rate under ack-every-2 while
     /// the per-transmission sample reads the link. Proves the vector above
     /// can tell the two apart.

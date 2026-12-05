@@ -103,8 +103,8 @@ fn estimate_survives_a_timestamp_wrap() {
 
 // ── BWE Stage 2.4: probe clusters — the gate ────────────────────────────────
 //
-// Three different claims, per the design doc: (1) the config was read, (2)
-// packets were tagged, (3) the estimator accepted the cluster. Tasks 1-3
+// Three different claims: (1) the config was read, (2)
+// packets were tagged, (3) the estimator accepted the cluster. The tests above
 // proved (1) and (2) — a tagged `AckArrival` reaches `PacedPacketInfo`
 // intact. Only (3) means probing actually works, and
 // `probe_bitrate_estimator.rs:137` discards an under-filled cluster with no
