@@ -40,10 +40,9 @@ void main() {
     // logical name regardless of the underlying memory format. For a
     // B8G8R8A8_UNORM image bound as `rgba8`, .r returns the R channel
     // (third byte in memory), .b returns the B channel (first byte).
-    // The legacy comment here claimed the opposite, which routed red
-    // input through the blue YUV coefficients, producing the documented
-    // H.264 frame-mode R↔B-swap bug. Same convention as
-    // `cdf53_encode.comp`.
+    // Read `.r` as red and `.b` as blue: swapping them routes red input through
+    // the blue YUV coefficients, which swaps R and B in the H.264 output. Same
+    // convention as `cdf53_encode.comp`.
     float R = bgra.r;
     float G = bgra.g;
     float B = bgra.b;

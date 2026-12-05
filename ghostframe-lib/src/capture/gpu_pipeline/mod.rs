@@ -16,7 +16,7 @@
 //! convention), and refuses an analysis the processor has since superseded.
 //!
 //! [`diff`][GpuFrameProcessor::diff] is a thin wrapper that calls `process_frame`
-//! and returns only the dirty tile indices, preserving the old API.
+//! and returns only the dirty tile indices.
 
 use crate::frame_damage::FrameDamage;
 use ash::vk;
@@ -62,7 +62,7 @@ const SAD_THRESHOLD: u32 = 64;
 /// Matches `tile::UNIQUE_COLORS_UNKNOWN` (u16::MAX = 65535) cast to u32.
 const UNIQUE_COLORS_UNKNOWN_SENTINEL: u32 = u16::MAX as u32;
 
-/// M3.3c escalation cap: maximum number of idle-escalation candidates the
+/// Idle-escalation cap: maximum number of idle-escalation candidates the
 /// io_bridge will dispatch in a single frame. Bounds GPU memory for the
 /// dedicated escalation_coefficients_buffer (K × 3072 × 4 = 6 MB at K=512).
 pub(crate) const MAX_ESCALATION_PER_FRAME: usize = 512;
@@ -397,8 +397,8 @@ impl<'p> FrameOutputs<'p> {
     /// contain stale bytes from previous frames.
     ///
     /// Callers must NEVER iterate this slice linearly. Index into it using
-    /// values obtained from `per_tile_frame_palette_id_slice()` (Task 12+
-    /// will also consult `folded_into`). `FrameAnalysis::frame_palette_set_count`
+    /// values obtained from `per_tile_frame_palette_id_slice()`.
+    /// `FrameAnalysis::frame_palette_set_count`
     /// is the high-water mark of claimed slot IDs and is informational
     /// only (useful for stats / observability).
     pub fn frame_palette_set_slice(&self) -> &'p [FramePaletteEntryRaw] {
@@ -549,13 +549,13 @@ pub struct GpuFrameProcessor {
     // PalRLE compact pipeline (Stage 1.5)
     palrle_compact: ComputeStage,
     // HOST_VISIBLE | HOST_COHERENT, persistently mapped. One u32 per tile.
-    // Task 10b will read this pointer to retrieve the compact tile index list.
+    // `outputs` reads this pointer to retrieve the compact tile index list.
     palrle_compact_list: HostBuffer<u32>,
     // HOST_VISIBLE | HOST_COHERENT | TRANSFER_DST, persistently mapped. 4 bytes.
-    // Task 10b will read this pointer to retrieve the compact tile count.
+    // `outputs` reads this pointer to retrieve the compact tile count.
     palrle_compact_count: HostBuffer<u32>,
 
-    // Cdf53 compact pipeline (Stage 4a, added M3.3a)
+    // Cdf53 compact pipeline (Stage 4a)
     cdf53_compact: ComputeStage,
     // HOST_VISIBLE | HOST_COHERENT, persistently mapped. One u32 per tile.
     cdf53_compact_list_buffer: vk::Buffer,
@@ -568,15 +568,15 @@ pub struct GpuFrameProcessor {
     // `outputs` reads this to know how many Cdf53 tiles to process.
     pub(super) cdf53_compact_count_ptr: *const u32,
 
-    // Cdf53 indirect-args pipeline (Stage 4b, added M3.3a)
+    // Cdf53 indirect-args pipeline (Stage 4b)
     cdf53_dispatch_args: HostBuffer<u32>,
     // No CPU pointer — HOST_VISIBLE only for simple alloc; read by GPU via
     // vkCmdDispatchIndirect. Written once per frame by cdf53_indirect_args shader.
     cdf53_indirect_args: ComputeStage,
 
-    // Cdf53 coefficient buffer (Stage 4c, added M3.3a Task 7)
+    // Cdf53 coefficient buffer (Stage 4c)
     // max_tiles * 3 channels * 1024 i32 = max_tiles * 12 KiB.
-    // HOST_VISIBLE | HOST_COHERENT, persistently mapped for Phase B readback.
+    // HOST_VISIBLE | HOST_COHERENT, persistently mapped for the post-fence CPU readback.
     cdf53_coefficients_buffer: vk::Buffer,
     cdf53_coefficients_memory: vk::DeviceMemory,
     // Persistent CPU mapping of the coefficient buffer.
@@ -585,7 +585,7 @@ pub struct GpuFrameProcessor {
     // i32 to i16.
     pub(super) cdf53_coefficients_ptr: *const i32,
 
-    // M3.3c — idle-escalation second-dispatch resources. CPU writes the
+    // Idle-escalation second-dispatch resources. CPU writes the
     // escalation list + count via host-coherent buffer; second invocation of
     // the cdf53_forward shader reads them and writes coefficients
     // into the dedicated escalation_coefficients_buffer. K = MAX_ESCALATION_PER_FRAME
@@ -599,7 +599,7 @@ pub struct GpuFrameProcessor {
     pub(super) cdf53_escalation_coefficients_ptr: *const i32,
 
     // CDF 5/3 fallback forward (`forward_cdf53_tiles`): tiles the CPU rejected
-    // for PalRle after Phase A. Separate from the escalation buffers so the
+    // for PalRle after the palette-table pass. Separate from the escalation buffers so the
     // call never aliases a frame's escalation output, which matters as soon as
     // a backend pipelines frames (today `finish_tile` has already copied the
     // escalation coefficients out before the fallback runs).
@@ -613,7 +613,7 @@ pub struct GpuFrameProcessor {
     // PalRLE indirect-args pipeline (Stage 1.5b)
     palrle_indirect_args: ComputeStage,
     // HOST_VISIBLE | HOST_COHERENT, size = 12 bytes. Written by shader; used as
-    // INDIRECT_BUFFER for vkCmdDispatchIndirect in Task 10b.
+    // INDIRECT_BUFFER for vkCmdDispatchIndirect.
     palrle_indirect_args_buf: HostBuffer<u32>,
 
     // palette_fold pipeline (Stage 2a)
@@ -642,7 +642,7 @@ pub struct GpuFrameProcessor {
 
     // Stage 2b output: folded_into[i] encodes the best superset for slot i.
     // 256 × 4 = 1024 bytes. HOST_VISIBLE | HOST_COHERENT | STORAGE_BUFFER | TRANSFER_DST.
-    // Persistently mapped; Task 12b will read this after the Stage 2b dispatch.
+    // Persistently mapped; read after the Stage 2b dispatch.
     // Persistent CPU mapping of the folded_into buffer; pointed to by
     // FrameAnalysis::folded_into after Stage 2b dispatch.
     folded_into: HostBuffer<u32>,
@@ -1298,7 +1298,7 @@ impl Drop for GpuFrameProcessor {
             self.device
                 .free_memory(self.cdf53_coefficients_memory, None);
 
-            // M3.3c escalation buffers
+            // Idle-escalation buffers
             self.cdf53_escalation_list.destroy(&self.device);
             self.cdf53_fallback_list.destroy(&self.device);
             self.cdf53_fallback_coefficients.destroy(&self.device);

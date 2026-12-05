@@ -388,7 +388,7 @@ impl Drop for SetupGuard {
 }
 
 impl GpuFrameProcessor {
-    /// Stage 1: the loader, the instance, the chosen device, its queue and
+    /// The loader, the instance, the chosen device, its queue and
     /// the command pool.
     unsafe fn create_context(g: &mut SetupGuard) -> Result<VkContext, GpuError> {
         // SAFETY: this stage takes no handle from the caller; it loads the Vulkan loader
@@ -528,7 +528,7 @@ impl GpuFrameProcessor {
         }
     }
 
-    /// Stage 2: every shader module and compute pipeline.
+    /// Every shader module and compute pipeline.
     unsafe fn create_pipelines(
         device: ash::Device,
         g: &mut SetupGuard,
@@ -963,7 +963,7 @@ impl GpuFrameProcessor {
         }
     }
 
-    /// Stage 3: the descriptor pool, sized from the stage binding tables.
+    /// The descriptor pool, sized from the stage binding tables.
     unsafe fn create_descriptor_pool(
         device: ash::Device,
         g: &mut SetupGuard,
@@ -997,7 +997,7 @@ impl GpuFrameProcessor {
         }
     }
 
-    /// Stage 4: every host buffer, sized from `max_tiles`.
+    /// Every host buffer, sized from `max_tiles`.
     unsafe fn create_buffers(
         g: &mut SetupGuard,
         device: ash::Device,
@@ -1104,8 +1104,8 @@ impl GpuFrameProcessor {
             // 12 bytes (3 u32s: group_count_x/y/z). Written by shader, read as
             // INDIRECT_BUFFER. HOST_VISIBLE | HOST_COHERENT for simple initialization
             // (no staging buffer needed, and avoids DEVICE_LOCAL complication in Drop).
-            // HOST_VISIBLE chosen (deviation from spec D14: DEVICE_LOCAL) for simpler
-            // init — vkCmdDispatchIndirect reads correctly from HOST_VISIBLE memory.
+            // HOST_VISIBLE rather than DEVICE_LOCAL, for simpler init:
+            // vkCmdDispatchIndirect reads correctly from HOST_VISIBLE memory.
             // PCIe-bar read cost is acceptable for 12 B per frame.
             let palrle_indirect_args_size = 12_u64;
             let (palrle_indirect_args_buffer, palrle_indirect_args_memory, init_ptr) =
@@ -1131,8 +1131,8 @@ impl GpuFrameProcessor {
             // 12 bytes: (group_count_x, group_count_y, group_count_z).
             // Usage: STORAGE_BUFFER (written by cdf53_indirect_args shader) |
             //        INDIRECT_BUFFER (read by vkCmdDispatchIndirect for Stage 4c).
-            // HOST_VISIBLE (mirrors palrle_indirect_args deviation from spec D14:
-            // DEVICE_LOCAL) for simpler allocation — no staging buffer needed.
+            // HOST_VISIBLE (as for palrle_indirect_args) for simpler allocation:
+            // no staging buffer needed.
             let cdf53_dispatch_args_size = 12_u64;
             let (cdf53_dispatch_args_buffer, cdf53_dispatch_args_memory, cdf53_init_ptr) =
                 alloc_host_buffer_mapped::<u32>(
@@ -1152,8 +1152,8 @@ impl GpuFrameProcessor {
             // --- frame_palette_set buffer ---
             // FRAME_PALETTE_SET_BYTES (256 PaletteEntry slots × 80 bytes).
             // HOST_VISIBLE | HOST_COHERENT, STORAGE_BUFFER | TRANSFER_DST.
-            // TRANSFER_DST allows Task 12b to zero-fill between frames via
-            // cmd_fill_buffer so Stage 2b can safely check count == 0 per slot.
+            // TRANSFER_DST allows cmd_fill_buffer to zero-fill between frames, so
+            // Stage 2b can safely check count == 0 per slot.
             let (frame_palette_set_buffer, frame_palette_set_memory, frame_palette_set_ptr) =
                 alloc_host_readback_buffer_mapped::<FramePaletteEntryRaw>(
                     &device,
@@ -1216,7 +1216,7 @@ impl GpuFrameProcessor {
             // for symmetry with other Stage 2 buffers and to permit a future fallback
             // to vkCmdFillBuffer if the init dispatch is ever replaced.
             // 256 slots × 4 bytes = 1024 bytes. HOST_VISIBLE | HOST_COHERENT,
-            // persistently mapped for CPU readback (Task 12b+).
+            // persistently mapped for CPU readback.
             let (folded_into_buffer, folded_into_memory, folded_into_ptr) =
                 alloc_host_readback_buffer_mapped::<u32>(
                     &device,
@@ -1244,7 +1244,7 @@ impl GpuFrameProcessor {
             // --- Cdf53 coefficient buffer (Stage 4c) ---
             // max_tiles * 3 channels * 1024 i32 = max_tiles * 12 KiB.
             // Using i32 (4 bytes) storage for GPU shader compatibility — GLSL
-            // `int coefficients[]` writes full 32-bit words. Phase B reads and
+            // `int coefficients[]` writes full 32-bit words. The CPU readback reads and
             // casts to i16 via `v as i16` (truncates high 16 bits, which are
             // always sign-extension of a 16-bit wavelet coefficient).
             // Minimum size: 1 slot * 3 * 1024 * 4 = 12288 bytes.
@@ -1260,7 +1260,7 @@ impl GpuFrameProcessor {
             g.buffer(cdf53_coefficients_buffer, cdf53_coefficients_memory, true);
             let cdf53_coefficients_ptr = cdf53_coefficients_ptr_mut as *const i32;
 
-            // --- M3.3c escalation list buffer ---
+            // --- Idle-escalation list buffer ---
             // K = MAX_ESCALATION_PER_FRAME u32 values. HOST_VISIBLE | HOST_COHERENT.
             // CPU writes tile-idx candidates each frame before escalation dispatch.
             let cdf53_escalation_list_size = (MAX_ESCALATION_PER_FRAME as vk::DeviceSize) * 4;
@@ -1281,7 +1281,7 @@ impl GpuFrameProcessor {
                 true,
             );
 
-            // --- M3.3c escalation coefficients buffer ---
+            // --- Idle-escalation coefficients buffer ---
             // K * CDF53_TOTAL_COEFFS * size_of::<i32>() = 512 * 3072 * 4 = 6 MiB.
             // HOST_VISIBLE | HOST_COHERENT, persistently mapped for post-fence readback.
             // CPU reads escalation forward output after fence via *const i32 ptr.
