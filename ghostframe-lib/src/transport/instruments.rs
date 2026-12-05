@@ -2,7 +2,7 @@
 //! Transport instruments for the `cumulative emit` log line and the
 //! browserless harness. MEASUREMENT ONLY: nothing here is read by a
 //! scheduling, pacing, loss or congestion decision, and nothing changes a
-//! byte on the wire. These are the readings the D1 redesign is judged
+//! byte on the wire. These are the readings the redesign is judged
 //! against (offered load by class against quinn's departures, FIFO depth,
 //! enqueue-to-departure lag, which term bound the budget).
 //!
@@ -422,7 +422,7 @@ impl ProbeWindow {
     }
 }
 
-/// The model controller (D1 design A) as a scene sees it.
+/// The model controller as a scene sees it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ModelProbe {
     /// Sends after an idle of at most `t_hold`: held the estimate, restart gain.
@@ -711,7 +711,7 @@ pub struct InstrumentSummary {
     pub ledger_departures_stamped: u64,
     /// Transmissions the ledger's capacity cap evicted before they departed.
     pub ledger_evicted_before_departure: u64,
-    /// The loss path (D1 F4 part 2): verdicts by reason, the ones later
+    /// The loss path: verdicts by reason, the ones later
     /// contradicted, the packet threshold now, retransmissions asked for by
     /// verdicts and by probes, and why verdicts sent nothing.
     pub loss_by_packet_threshold: u64,
@@ -818,7 +818,7 @@ pub struct InstrumentSummary {
     pub probe_windows_closed: u64,
     /// The estimator wrapper's own counters.
     pub bwe: crate::transport::bwe::BweStats,
-    /// Per-transmission delivery-rate samples (PR-6b): the latest sample and
+    /// Per-transmission delivery-rate samples: the latest sample and
     /// the windowed maximum, for comparison with the estimate. Observability.
     pub delivery: crate::transport::delivery_sampler::DeliveryRateStats,
 }

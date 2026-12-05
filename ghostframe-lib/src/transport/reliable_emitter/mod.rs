@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reliable Tile Emitter — see docs/superpowers/specs/2026-06-17-reliable-tile-emitter-design.md
+//! Reliable Tile Emitter.
 
 pub(crate) mod cache;
 pub(crate) mod emission_queue;
@@ -23,7 +23,7 @@ pub use emitter::ReliableTileEmitter;
 pub(crate) use emitter::{RetxCause, RetxRequest};
 
 /// Logical identity of a tile-pass — the unit ACKed, NACKed, resent, and
-/// cancelled by bump_generation. Matches M3.3d's ACK key bit-for-bit.
+/// cancelled by bump_generation. Matches the datagram-level ACK key bit-for-bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EmitKey {
     pub frame_seq: u32,
@@ -76,12 +76,11 @@ impl From<EmitKey> for Content {
 }
 
 // ---- Knob constants (spec §9) ----
-// Historical sizing of the retransmit cache, kept only as the scale the cache
-// tests exercise. The cache no longer has a capacity: an LRU bound of 8 K
-// evicted ~16 K entries of a first-paint burst at 48 % wire loss and left
-// half of it with no retransmit coverage, it was raised to 32 K, and the LRU
-// was then deleted because it never evicted. A first-paint burst at 1080p is
-// ~2040 tiles x 14 cdf53 passes ~= 28 K tile-passes (~500 B each, ~16 MB).
+// Scale of the retransmit cache that the cache tests exercise. The cache must
+// not have an LRU bound: an 8 K one evicted ~16 K entries of a first-paint burst
+// at 48 % wire loss and left half of it with no retransmit coverage. A
+// first-paint burst at 1080p is ~2040 tiles x 14 cdf53 passes ~= 28 K
+// tile-passes (~500 B each, ~16 MB).
 #[cfg(test)]
 pub(crate) const CACHE_CAPACITY: usize = 32768;
 

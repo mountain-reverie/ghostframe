@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// Probe cluster a tile-pass was tagged for at emit time (BWE Stage 2.4).
+/// Probe cluster a tile-pass was tagged for at emit time.
 /// `None` for ordinary traffic, which is the overwhelming majority — only
 /// passes emitted while `IoBridge`'s `ActiveProbe` window is open carry
 /// `Some`. Mirrors `queued_at`: copied through unchanged once set, since
@@ -45,8 +45,8 @@ pub(crate) struct CacheEntry {
     /// When the underlying `TileWork` became available to the scheduler
     /// (`TileWork::queued_at`), copied through unchanged across
     /// retransmits (unlike `last_sent_at`) — it's the start point for
-    /// `queued_at -> ACK` latency (BWE Stage 2.1), which captures
-    /// scheduler queueing delay that `last_sent_at -> ACK` (Stage 2.0)
+    /// `queued_at -> ACK` latency, which captures
+    /// scheduler queueing delay that `last_sent_at -> ACK`
     /// cannot see.
     pub queued_at: Instant,
     pub first_sent_at: Instant,
@@ -95,7 +95,8 @@ pub(crate) struct RetransmitCache {
     /// is a handful of keys and removing one from it is a short scan.
     by_tile: HashMap<(u8, u8), SmallVec<[EmitKey; 4]>>,
     /// Running total behind `bytes_outstanding`, which is read on every ACK
-    /// datagram and used to sum the whole cache each time. Fragments are
+    /// datagram, so it is kept incrementally rather than summed over the whole cache.
+    /// Fragments are
     /// immutable once cached, so the total only moves on insert and removal.
     bytes: usize,
     #[cfg(test)]
@@ -256,12 +257,10 @@ impl RetransmitCache {
     /// Remove every entry first sent longer ago than `older_than`, returning
     /// their keys.
     ///
-    /// Not an attempt cap. An attempt cap was tried and removed in 0aa97de for
-    /// a good reason: under sustained backpressure it abandoned passes that
-    /// were still legitimately in flight. This is the aggregate bound that
-    /// commit was missing — its arithmetic ("a single stuck pass retries 12
-    /// times per minute") is right for one entry and wrong for thousands, and
-    /// nothing bounded the total.
+    /// Not an attempt cap: a per-pass cap abandons passes that are still legitimately
+    /// in flight under sustained backpressure. This bound is on the aggregate: a
+    /// single stuck pass retrying 12 times per minute is fine, thousands of them
+    /// are not, and nothing else bounded the total.
     ///
     /// An entry this old is not "in flight but slow". Its payload is a
     /// snapshot of the screen from `older_than` ago, so re-encoding the tile

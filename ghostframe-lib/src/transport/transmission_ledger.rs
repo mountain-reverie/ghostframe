@@ -171,8 +171,8 @@ const REO_CAP_DIVISOR: u32 = 2;
 const REO_PERSIST: u32 = 16;
 /// An episode only counts toward that reset when no verdict has been
 /// contradicted for this long: a path that reorders in bursts, with seconds
-/// of calm between them, must not lose its window (and pay to learn it again,
-/// on the legacy H.264 path a spurious loss IDR) after sixteen lossy frames.
+/// of calm between them, must not lose its window and pay to learn it again
+/// after sixteen lossy frames.
 const REO_QUIET_SPAN: Duration = Duration::from_secs(30);
 /// Resolved entries `scan_outstanding` steps over per call.
 pub(crate) const SCAN_DEAD_BUDGET: usize = 4_096;
@@ -214,7 +214,7 @@ struct Tombstone {
     largest_arrival_at_verdict: Option<Instant>,
     departed: Option<Instant>,
     /// The delivery-rate mark the record carried, so a late acknowledgement
-    /// is still a delivery sample (D1 PR-6b).
+    /// is still a delivery sample.
     rate: Option<RateMark>,
 }
 
@@ -305,7 +305,7 @@ pub struct LedgerStats {
 struct Record {
     /// When it left quinn's FIFO. `None` until then.
     departed: Option<Instant>,
-    /// The delivery-rate mark taken at departure (D1 PR-6b). Observability.
+    /// The delivery-rate mark taken at departure. Observability.
     rate: Option<RateMark>,
     tx: Transmission,
 }
@@ -353,7 +353,7 @@ pub struct TransmissionLedger {
     probe_windows: VecDeque<(Instant, Instant)>,
     /// The newest acknowledged departure: its index and when it left. Loss
     /// is only ever judged against this, never against the clock, so a queue
-    /// that delays everything in order cannot produce a verdict (F4).
+    /// that delays everything in order cannot produce a verdict.
     largest_acked: Option<u64>,
     /// When `largest_acked` left quinn's FIFO.
     largest_acked_at: Option<Instant>,
@@ -602,8 +602,8 @@ impl TransmissionLedger {
     /// [`Self::mark_departed`]: a transmission still queued in the emitter or
     /// in quinn's FIFO has not been sent, so it cannot have been lost.
     ///
-    /// `_at` (the enqueue time) is no longer stored: nothing read it. It stays
-    /// in the signature until the io_bridge callers can drop it.
+    /// `_at` (the enqueue time) is not stored: nothing reads it. It stays
+    /// in the signature until the io_bridge callers stop passing it.
     pub fn record(&mut self, wire_seq: u32, _at: Instant, tx: Transmission) {
         if self
             .newest_recorded

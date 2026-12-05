@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The probe timeout (PTO) interval of the reliable emitter: the RFC 9002
 //! section 6.2 value from the RTT estimator, doubled per backoff step and held
-//! to a ceiling. There is no per-pass timer wheel any more (D1 F4 part 2): one
+//! to a ceiling. There is no per-pass timer wheel: one
 //! connection-wide PTO is the tail probe, and losses are found by the
 //! transmission ledger's threshold detector.
 
@@ -32,7 +32,7 @@ pub(crate) const RTO_BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// acknowledged transmissions were measured), and it included the host's own
 /// queue. The constants it rested on (`ACK_DEADLINE_FLOOR`, `_COLD_START`,
 /// `_CEILING`) were fitted to a live session's 103 ms maximum; a measured
-/// estimator with a variance term needs no fitted floor. See D1 F4.
+/// estimator with a variance term needs no fitted floor.
 pub(crate) fn pto_for_attempt_with(
     cfg: &EmitterConfig,
     rtt: &RttEstimator,

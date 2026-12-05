@@ -3,11 +3,9 @@
 //!
 //! The wire message ([`InputMsg`], its sub-kinds, `decode`, `required_len`
 //! and `encode`) lives in `ghostframe_protocol::feedback_stream`, shared with
-//! the client (review 2026-11-25, WP-6). This module keeps what only a
+//! the client. This module keeps what only a
 //! server does with it: the [`InputInjector`] seam, the wheel clamp in
 //! [`apply_input`], and the held-key bookkeeping.
-//!
-//! See `docs/superpowers/specs/2026-06-13-input-forwarding-design.md`.
 
 pub(crate) use ghostframe_protocol::feedback_stream::InputMsg;
 

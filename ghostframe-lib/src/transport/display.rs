@@ -3,7 +3,7 @@
 //! negotiation on the reliable bidi feedback stream.
 //!
 //! The wire codecs live in `ghostframe_protocol::feedback_stream`, shared
-//! with the client (review 2026-11-25, WP-6); the module docs there explain
+//! with the client; the module docs there explain
 //! why `scale_milli` is authoritative and `mm_*` advisory. This module keeps
 //! the lib's paths and the server-side [`DisplayController`] trait.
 

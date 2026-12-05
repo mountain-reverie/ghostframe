@@ -22,8 +22,8 @@ pub(crate) use ghostframe_protocol::protocol;
 pub(crate) mod quic;
 #[cfg(test)]
 pub(crate) mod quic_pair;
-/// The tsnet byte pump now lives in its own crate so a client can use it
-/// without the server. Re-exported at the old path so in-crate callers and
+/// The tsnet byte pump lives in its own crate so a client can use it
+/// without the server. It is re-exported here so in-crate callers and
 /// the C API keep working.
 pub(crate) use ghostframe_tsnet as ghostbridge;
 pub(crate) mod admission;

@@ -51,7 +51,7 @@ pub struct ReliableTileEmitter {
     latest_tile_generation: HashMap<(u8, u8), u8>,
     /// RFC 9002 RTT estimator, fed by `IoBridge` with one departure-based
     /// sample per acknowledged `wire_seq`. [`pto_for_attempt_with`] derives every
-    /// retransmission deadline from it (D1 F4).
+    /// retransmission deadline from it.
     pub(crate) rtt: RttEstimator,
     /// When the newest acknowledgement of any tile transmission was received.
     /// The probe timeout runs from the later of the newest departure and this:
@@ -317,8 +317,8 @@ pub enum RetxCause {
 /// passes and at 50 % in 1 of 16, and the verdict-driven resends so far cost
 /// one round trip each; past that the path or the pass is not behaving, and a
 /// resend per round trip (each one another reported loss) is the storm the
-/// per-pass RTO backoff used to prevent. The probe's own backoff (doubling to 5
-/// s) takes over.
+/// cap exists to stop. Past it, only the probe resends, on its own backoff
+/// (doubling to 5 s).
 pub(crate) const LOSS_RETX_MAX_ATTEMPTS: u8 = 3;
 
 /// A pass a verdict declined to resend, waiting for its own deadline. Ordered
@@ -500,12 +500,12 @@ impl ReliableTileEmitter {
     /// `queued_at` is when the underlying `TileWork` became available to
     /// the scheduler (`TileWork::queued_at`), distinct from `now` (when
     /// it's actually being handed to the wire). Carried onto `CacheEntry`
-    /// so the ACK path can measure `queued_at -> ACK` (BWE Stage 2.1) in
-    /// addition to `last_sent_at -> ACK` (Stage 2.0) — the former captures
+    /// so the ACK path can measure `queued_at -> ACK` in
+    /// addition to `last_sent_at -> ACK` — the former captures
     /// scheduler queueing delay, which the latter cannot see.
     ///
     /// `probe` mirrors `queued_at`'s treatment: `Some` iff this pass is
-    /// being sent inside an active BWE Stage 2.4 probe window, and it is
+    /// being sent inside an active probe window, and it is
     /// carried onto `CacheEntry` unchanged so the ACK path can build the
     /// `PacedPacketInfo` goog_cc's probe estimator requires. `None` for
     /// the overwhelming majority of ordinary traffic.
@@ -976,10 +976,9 @@ impl ReliableTileEmitter {
     /// `tick`, bounded in bytes as well as in count. Returns the wire bytes
     /// queued for retransmission, so the caller can bill them.
     ///
-    /// Retransmission used to be bounded only by `max_retransmits` per call,
-    /// and this was called on every frame *and* on every event that freed
-    /// quinn's buffer (since removed) -- so the bound was per event, not per
-    /// unit of time, and said nothing about what the link could carry.
+    /// Retransmission is bounded in bytes per unit of time, not only by
+    /// `max_retransmits` per call. A per-call count is per event, not per unit of
+    /// time, and says nothing about what the link can carry.
     /// Measured on a 2040-tile screen behind 8 Mbit, in the nine seconds
     /// after a full-screen change: 29,889 retransmissions (14,081 RTO,
     /// 15,808 NACK), ~1.7 MB/s offered to a link moving 1 MB/s, while the
@@ -1164,9 +1163,8 @@ impl ReliableTileEmitter {
             //
             // Dropping only the cluster membership is deliberately narrower
             // than Karn's algorithm, which discards the whole timing sample
-            // from an ambiguous retransmission. That was tried and reverted
-            // (see the revert of 033b138): on a congested link it threw away
-            // 99% of samples and the delay-based estimator went blind. The
+            // from an ambiguous retransmission. Discarding it was rejected: on a congested
+            // link it threw away 99% of samples and the delay-based estimator went blind. The
             // delay gradient tolerates the ambiguity; the probe-rate
             // division does not, so only the latter opts out.
             entry.probe = None;
@@ -1283,11 +1281,11 @@ impl ReliableTileEmitter {
     /// - Otherwise queue the pass's datagram for `tick_budgeted` and bump
     ///   `nack_hit`.
     ///
-    /// Nothing is sent from here. This used to push the fragment straight
-    /// onto the emission queue, which made the client's request rate the
-    /// server's send rate: the tail sweep re-asks for every missing pass of
-    /// every stalled tile each 500 ms, and nothing between that and the wire
-    /// knew what the link could carry. See `tick_budgeted`.
+    /// Nothing is sent from here. The fragment is not pushed straight onto the
+    /// emission queue: the client's request rate would become the server's send
+    /// rate, since the tail sweep re-asks for every missing pass of every stalled
+    /// tile each 500 ms, and nothing between that and the wire knows what the link
+    /// can carry. See `tick_budgeted`.
     ///
     /// A loss verdict or probe request already waiting for this pass becomes
     /// stale when the NACK repair goes out (it is the pass's newest transmission
