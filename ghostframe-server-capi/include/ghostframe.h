@@ -116,12 +116,23 @@ typedef struct GfServerOptions {
 } GfServerOptions;
 
 /**
+ * A rectangle of a frame, in pixels from its top-left corner.
+ */
+typedef struct GfRect {
+  uint32_t x;
+  uint32_t y;
+  uint32_t width;
+  uint32_t height;
+} GfRect;
+
+/**
  * One frame for `gf_server_try_submit_frame`. The struct grows by appending
  * fields, with the rule of `GfServerOptions`: set `struct_size` to
  * `sizeof(GfFrame)` of the header the caller was built against; a newer
  * library accepts a smaller struct and reads only the fields it covers. A
  * `struct_size` below the first version's size (the end of `timestamp_us`)
- * is refused.
+ * is refused. Zero the whole struct before filling it: a zero in a field
+ * added later means what the library did before the field existed.
  */
 typedef struct GfFrame {
   /**
@@ -140,6 +151,25 @@ typedef struct GfFrame {
    */
   const uint8_t *pixels;
   uint32_t timestamp_us;
+  /**
+   * What changed since the last frame the library took (a call that
+   * returned `0`): `damage_count` rectangles, valid during the call. Every
+   * pixel that differs from that frame must lie in one of them; the
+   * library then skips the rest of the picture. Rectangles may overlap and
+   * reach outside the frame. After a call that returned `1`, the next
+   * frame's damage must include the dropped frame's.
+   *
+   * Null means the embedder does not know what changed, and the library
+   * compares the whole frame. Send that whenever in doubt.
+   *
+   * Read, with `damage_count`, only when `struct_size` covers both.
+   */
+  const struct GfRect *damage;
+  /**
+   * Rectangles at `damage`. `0` with a non-null `damage` says the pixels
+   * are those of the last frame taken.
+   */
+  uint32_t damage_count;
 } GfFrame;
 
 #ifdef __cplusplus
@@ -234,8 +264,9 @@ int32_t gf_server_submit_frame(GfServerHandle handle,
  *   showing an older frame until a later call returns `0`. Submit the
  *   *latest* pixels again then, not the dropped ones.
  * - `-1` -- error: a null argument, `frame->struct_size` below the first
- *   version's size, a bad geometry (as for `gf_server_submit_frame`), or the
- *   server has shut down.
+ *   version's size, a bad geometry (as for `gf_server_submit_frame`), a
+ *   `damage_count` above 65536 (with or without `damage`), or the server
+ *   has shut down.
  *
  * Quality refinement of a still picture advances with the frames submitted,
  * so an embedder whose screen goes still should keep submitting for a
@@ -247,7 +278,8 @@ int32_t gf_server_submit_frame(GfServerHandle handle,
  * (`gf_server_destroy`) until this call has returned. `frame` must be
  * aligned for `GfFrame` and point to memory readable for
  * `frame->struct_size` bytes, whose `pixels` is valid for `stride * height`
- * bytes; neither may be written by another thread during the call.
+ * bytes and whose `damage`, when not null, for `damage_count` rectangles;
+ * none of them may be written by another thread during the call.
  */
 int32_t gf_server_try_submit_frame(GfServerHandle handle, const struct GfFrame *frame);
 
