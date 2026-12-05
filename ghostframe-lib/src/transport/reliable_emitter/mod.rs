@@ -75,7 +75,7 @@ impl From<EmitKey> for Content {
     }
 }
 
-// ---- Knob constants (spec §9) ----
+// ---- Knob constants ----
 // Scale of the retransmit cache that the cache tests exercise. The cache must
 // not have an LRU bound: an 8 K one evicted ~16 K entries of a first-paint burst
 // at 48 % wire loss and left half of it with no retransmit coverage. A
