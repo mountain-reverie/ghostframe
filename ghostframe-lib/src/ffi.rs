@@ -599,14 +599,24 @@ struct ParsedFrame {
 /// # Safety
 /// `frame` must be non-null and readable for its own `struct_size` bytes.
 unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
-    let struct_size = std::ptr::addr_of!((*frame).struct_size).read();
+    // SAFETY: the caller guarantees `frame` is readable for `struct_size`
+    // bytes, and that field is the first of the struct.
+    let struct_size = unsafe { std::ptr::addr_of!((*frame).struct_size).read() };
     if usize::try_from(struct_size).map_or(true, |n| n < GF_FRAME_V1_SIZE) {
         return None;
     }
-    let width = std::ptr::addr_of!((*frame).width).read();
-    let height = std::ptr::addr_of!((*frame).height).read();
-    let stride = std::ptr::addr_of!((*frame).stride).read();
-    let pixels = std::ptr::addr_of!((*frame).pixels).read();
+    // SAFETY: `struct_size` covers the first version, which ends after
+    // `timestamp_us`: every field read here lies inside the bytes the caller
+    // guarantees readable. `addr_of!` forms no reference to the whole struct.
+    let (width, height, stride, pixels, timestamp_us) = unsafe {
+        (
+            std::ptr::addr_of!((*frame).width).read(),
+            std::ptr::addr_of!((*frame).height).read(),
+            std::ptr::addr_of!((*frame).stride).read(),
+            std::ptr::addr_of!((*frame).pixels).read(),
+            std::ptr::addr_of!((*frame).timestamp_us).read(),
+        )
+    };
     if pixels.is_null() {
         return None;
     }
@@ -615,7 +625,7 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
         height,
         stride,
         pixels,
-        timestamp_us: std::ptr::addr_of!((*frame).timestamp_us).read(),
+        timestamp_us,
         len: frame_byte_len(width, height, stride)?,
     })
 }
@@ -652,16 +662,24 @@ pub unsafe extern "C" fn gf_server_try_submit_frame(
         return -1;
     }
     // Before the slot, so a bad frame is -1 even when the queue is full.
-    let Some(f) = guarded(None, || parse_frame(frame)) else {
+    // SAFETY: `frame` is non-null and the caller guarantees it readable for
+    // its own `struct_size` bytes.
+    let Some(f) = guarded(None, || unsafe { parse_frame(frame) }) else {
         return -1;
     };
-    let ffi = &*handle;
+    // SAFETY: the caller guarantees `handle` came from `gf_server_new*` and
+    // has not been destroyed.
+    let ffi = unsafe { &*handle };
     guarded(-1, || {
         let queued = ffi.server.try_submit_frame(|| FrameSubmission {
             width: f.width,
             height: f.height,
             stride: f.stride,
-            pixels: std::slice::from_raw_parts(f.pixels, f.len).to_vec().into(),
+            // SAFETY: `f.len` is `stride * height`, the bytes the caller
+            // guarantees `pixels` valid for during this call.
+            pixels: unsafe { std::slice::from_raw_parts(f.pixels, f.len) }
+                .to_vec()
+                .into(),
             dmabuf_fd: None,
             timestamp_us: f.timestamp_us,
             content: crate::frame_damage::Content::Pixels,
@@ -958,6 +976,8 @@ mod tests {
             pixels: px.as_ptr(),
             timestamp_us: 0,
         };
+        // SAFETY: each call has a null argument and returns at the null check,
+        // before the dangling handle or the frame is read.
         unsafe {
             assert_eq!(gf_server_try_submit_frame(std::ptr::null_mut(), &frame), -1);
             assert_eq!(gf_server_try_submit_frame(bogus, std::ptr::null()), -1);
@@ -975,10 +995,19 @@ mod tests {
         }
     }
 
+    /// `parse_frame` of a whole `GfFrame`, whatever `struct_size` it claims
+    /// up to its own size.
+    fn parse(frame: &GfFrame) -> Option<ParsedFrame> {
+        assert!(frame.struct_size as usize <= size_of::<GfFrame>());
+        // SAFETY: a reference is readable for `size_of::<GfFrame>()` bytes,
+        // which the assert shows covers `struct_size`.
+        unsafe { parse_frame(frame) }
+    }
+
     #[test]
     fn parse_frame_accepts_the_first_version_size_and_larger() {
         let px = [0u8; 16];
-        let f = unsafe { parse_frame(&frame_of(&px, 2, 2, 8)) }.unwrap();
+        let f = parse(&frame_of(&px, 2, 2, 8)).unwrap();
         assert_eq!(
             (f.width, f.height, f.stride, f.len, f.timestamp_us),
             (2, 2, 8, 16, 9)
@@ -994,6 +1023,8 @@ mod tests {
             later_field: [0xAA; 64],
         };
         larger.v1.struct_size = size_of::<Larger>() as u32;
+        // SAFETY: `larger.v1` is the first field of a `repr(C)` struct of
+        // `struct_size` bytes, all of them initialised.
         assert!(unsafe { parse_frame(&larger.v1) }.is_some());
     }
 
@@ -1001,6 +1032,9 @@ mod tests {
     fn parse_frame_rejects_a_short_struct_without_reading_on() {
         let only_the_size: Box<u64> = Box::new(4);
         let p = Box::into_raw(only_the_size).cast::<GfFrame>();
+        // SAFETY: `p` is readable for the 8 bytes of the `u64`, more than the
+        // `struct_size` of 4 it holds, and `parse_frame` reads only that
+        // field before refusing; the box is then rebuilt from its own pointer.
         unsafe {
             assert!(parse_frame(p).is_none());
             drop(Box::from_raw(p.cast::<u64>()));
@@ -1008,7 +1042,7 @@ mod tests {
         let px = [0u8; 16];
         let mut f = frame_of(&px, 2, 2, 8);
         f.struct_size = (GF_FRAME_V1_SIZE - 1) as u32;
-        assert!(unsafe { parse_frame(&f) }.is_none());
+        assert!(parse(&f).is_none());
     }
 
     #[test]
@@ -1016,10 +1050,10 @@ mod tests {
         let px = [0u8; 16];
         let mut f = frame_of(&px, 2, 2, 8);
         f.pixels = std::ptr::null();
-        assert!(unsafe { parse_frame(&f) }.is_none());
-        assert!(unsafe { parse_frame(&frame_of(&px, 0, 2, 8)) }.is_none());
-        assert!(unsafe { parse_frame(&frame_of(&px, 2, 2, 7)) }.is_none());
-        assert!(unsafe { parse_frame(&frame_of(&px, MAX_FRAME_DIM + 1, 2, u32::MAX)) }.is_none());
+        assert!(parse(&f).is_none());
+        assert!(parse(&frame_of(&px, 0, 2, 8)).is_none());
+        assert!(parse(&frame_of(&px, 2, 2, 7)).is_none());
+        assert!(parse(&frame_of(&px, MAX_FRAME_DIM + 1, 2, u32::MAX)).is_none());
     }
 
     #[test]
