@@ -18,8 +18,7 @@
 
 use super::*;
 
-/// The unit-test knobs and logs that lived on `IoBridge` as `*_for_test` fields. Moved as they were
-/// (LD-1 P1d); the struct-level `#[cfg(test)]` replaces the per-field ones.
+/// The unit-test knobs and logs. The struct-level `#[cfg(test)]` gates all of them at once.
 #[cfg(test)]
 pub(crate) struct TestHooks {
     /// Unit tests only: every datagram handed to `send_counted`, in order,
@@ -62,8 +61,6 @@ pub(crate) struct TestHooks {
 /// [`LossHooks`]; the harness features add the rest. In a daemon build it has
 /// no fields at all: a zero-sized value whose few methods are the no-ops the
 /// event loop's two injection arms call.
-///
-/// Review 2026-11-25, LD-3b/3c.
 pub(crate) struct HarnessHooks {
     /// The knobs `test-loss-injection` enables.
     #[cfg(any(test, feature = "test-loss-injection"))]
@@ -135,7 +132,7 @@ pub(crate) struct LossHooks {
     /// Cfg-gated test hook: when `Some(value)`, `sample_all_path_stats`
     /// overrides `bytes_per_us` with this value instead of computing
     /// from quinn `cwnd / rtt`. Bypasses the slow QUIC bandwidth-discovery
-    /// path so e2e tests can drive the M3.6b headroom_guard override
+    /// path so e2e tests can drive the headroom guard's override
     /// deterministically.
     /// Sourced from `GHOSTFRAME_TEST_FORCE_BYTES_PER_US` env var
     /// (parsed as f32). Unset / 0 / unparseable ⇒ None (no override).
@@ -382,7 +379,7 @@ impl IoBridge {
         self.server.set_peer_gate(gate);
     }
 
-    /// WS-C2 MEASUREMENT ONLY: install a real GPU frame processor on a test
+    /// MEASUREMENT ONLY: install a real GPU frame processor on a test
     /// bridge so `process_frame` takes the production GPU path.
     #[cfg(any(test, feature = "browserless-harness"))]
     pub fn set_gpu_frame_processor_for_measurement(&mut self, p: GpuFrameProcessor) {

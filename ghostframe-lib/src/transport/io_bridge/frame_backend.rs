@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The seam between the transport event loop and the GPU and encoder work of a
-//! frame (WS-C2, PS-2).
+//! frame.
 //!
 //! A captured frame needs a GPU analysis (dirty tiles, per-tile colour data,
 //! NV12), then either a hardware H.264 encode or the lossless tile path (a
@@ -21,8 +21,8 @@
 //! The loop decides between H.264 and the tile path after step 1, from
 //! classifier state it owns, so the work cannot be one call.
 //!
-//! Today the loop calls both steps itself, back to back, which is exactly what
-//! it did before the seam existed. The point of the seam is that the backend
+//! Today the loop calls both steps itself, back to back. The point of the seam
+//! is that the backend
 //! owns its GPU processor and encoder and hands out only owned data, so it can
 //! later run on its own thread without the loop's state following it. The GPU
 //! outputs are lent by the processor (`GpuFrameProcessor::outputs`) and are
