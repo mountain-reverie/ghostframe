@@ -8,7 +8,7 @@
 // threads whose b_id slot is empty also early-out.
 //
 // PRECONDITION: frame_palette_set_buffer is zero-filled before Stage 2a runs
-// each frame (vkCmdFillBuffer in Task 12b). This is what makes `count == 0`
+// each frame (vkCmdFillBuffer). This is what makes `count == 0`
 // a reliable "this slot is unused" discriminator. Without the per-frame
 // zero-fill, stale `count > 0` from the previous frame's unclaimed slots
 // would cause subset checks against garbage palette bytes.

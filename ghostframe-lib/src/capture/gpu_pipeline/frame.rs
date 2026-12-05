@@ -47,9 +47,8 @@ fn buf_barrier(
 // subsequent frames.
 //
 // Each guard frees its resource on drop; for these per-frame transients the
-// success path also goes through drop (no ownership transfer), so the
-// previously-explicit cleanup at the end of the success path collapses to
-// "let the guard drop normally at end of scope".
+// success path also goes through drop (no ownership transfer), so there is no
+// explicit cleanup at the end of it: the guard drops normally at end of scope.
 
 struct ScopedDescriptorSets<'a> {
     device: &'a ash::Device,
@@ -413,7 +412,7 @@ impl GpuFrameProcessor {
 
             // Ensure the NV12 output buffer is allocated at the right size.
             self.ensure_nv12_buffer(width, height)?;
-            // This frame bypasses the upload image, which no longer mirrors the
+            // This frame bypasses the upload image, which does not mirror the
             // last frame the NV12 buffer and analysis describe.
             self.damage_baseline = false;
 
@@ -806,12 +805,11 @@ impl GpuFrameProcessor {
             // current frame's pixels (no dependency on prev_image). Without it,
             // every tile's `unique_colors` stays at UNIQUE_COLORS_UNKNOWN, which
             // keeps the classifier from seeing real colour counts for static content where the
-            // first frame is the only frame with dirty tiles. See
-            // docs/superpowers/specs/2026-05-15-m3.2c-verification-design.md.
+            // first frame is the only frame with dirty tiles.
             //
             // The downstream Stage 1.5/2a/2b/3 passes (palrle_compact /
             // palette_fold / palette_subset_fold / pal_rle_index) intentionally
-            // remain skipped on the first frame: they feed Phase B PalRle
+            // remain skipped on the first frame: they feed the PalRle
             // encoding, which is keyed by classifier output, not by historical
             // state — so tile_analysis populated is sufficient for the classifier
             // to pick Solid/PalRle. ---
@@ -854,8 +852,8 @@ impl GpuFrameProcessor {
             drop(analysis_ds_guard);
             guards.release_forward();
 
-            // 9. prev_image is persistent (own-allocated, always GENERAL). It now
-            // holds THIS frame's pixels for the tiles committed above and the old
+            // 9. prev_image is persistent (own-allocated, always GENERAL). It holds
+            // THIS frame's pixels for the tiles committed above and the old
             // reference for every other tile. The imported `current` is destroyed
             // by the caller (process_frame_inner).
             if let Some(prev_mut) = self.prev_image.as_mut() {
@@ -1185,9 +1183,9 @@ impl GpuFrameProcessor {
             // exactly the tiles whose SAD exceeded SAD_THRESHOLD (the tiles
             // reported dirty below). Tiles under the threshold keep their old
             // reference, so sub-threshold drift accumulates against it until it
-            // crosses; this differs from the previous-frame reference master used
-            // to copy whole every tick. See docs/specs/damage-driven-encoding-design.md
-            // section 3.2.
+            // crosses. Only committed tiles advance the reference, so the copy is
+            // proportional to them, not to the frame size. See
+            // docs/specs/damage-driven-encoding-design.md section 3.2.
 
             // 5. Barriers: every output buffer -> HOST_READ.
             self.record_host_readback_barriers(
@@ -3064,7 +3062,7 @@ impl GpuFrameProcessor {
     /// (snapshot copy, HOST_READ barrier, submit).
     ///
     /// Each descriptor-set guard is a local until the final struct is built,
-    /// so an early `?` unwinds them in reverse declaration order as before.
+    /// so an early `?` unwinds them in reverse declaration order.
     ///
     /// # Safety
     ///
@@ -3186,7 +3184,7 @@ impl GpuFrameProcessor {
             // Stage 1.5b: indirect-args writer.
             let palrle_indirect_args_ds_guard = self.run_palrle_indirect_args_stage(cmd)?;
 
-            // Barrier for future stages (Task 11+) to consume indirect args.
+            // Barrier for the later stages that consume the indirect args.
             let buf_barrier_args = buf_barrier(
                 self.palrle_indirect_args_buf.buffer,
                 vk::AccessFlags::SHADER_WRITE,
@@ -3282,7 +3280,7 @@ impl GpuFrameProcessor {
             );
             // Barrier: compact_list + compact_count → HOST_READ (CPU readback after
             // fence); the list also → SHADER_READ for Stage 4c.
-            // HOST_READ for Phase B, and SHADER_READ for Stage 4c, which reads
+            // HOST_READ for the CPU readback, and SHADER_READ for Stage 4c, which reads
             // the list (the dst stage mask below includes COMPUTE_SHADER).
             let buf_barrier_cdf53_list_host = buf_barrier(
                 self.cdf53_compact_list_buffer,
@@ -3352,7 +3350,7 @@ impl GpuFrameProcessor {
                 StageDispatch::Indirect(self.cdf53_dispatch_args.buffer),
             )?;
 
-            // Barrier → HOST_READ: Phase B reads the coefficient buffer after the fence.
+            // Barrier → HOST_READ: the CPU reads the coefficient buffer after the fence.
             let buf_barrier_forward_host = buf_barrier(
                 self.cdf53_coefficients_buffer,
                 vk::AccessFlags::SHADER_WRITE,
@@ -3382,7 +3380,7 @@ impl GpuFrameProcessor {
                     self.cdf53_escalation_coefficients_buffer,
                     StageDispatch::Direct(escalation_count, 1, 1),
                 )?;
-                // → HOST_READ so Phase B can read after the fence.
+                // → HOST_READ so the CPU can read after the fence.
                 let buf_barrier_esc_host = buf_barrier(
                     self.cdf53_escalation_coefficients_buffer,
                     vk::AccessFlags::SHADER_WRITE,

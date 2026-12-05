@@ -206,8 +206,8 @@ pub(crate) fn dmabuf_sync_read(fd: BorrowedFd<'_>, end: bool) -> bool {
 /// `(st_dev, st_ino)` is not a unique identity for them and a cached mapping
 /// could be served for the wrong buffer. Those are mapped per call.
 fn map_key_and_size(fd: RawFd, height: u32, stride: u32) -> io::Result<(MapKey, usize, bool)> {
-    // Widened on purpose: the old `(stride * height) as usize` multiplied in
-    // u32 and wrapped (release) / panicked (debug) above 4 GiB.
+    // The product is computed in u64: a u32 multiply would wrap (release) or
+    // panic (debug) above 4 GiB.
     let size = (stride as u64)
         .checked_mul(height as u64)
         .and_then(|n| usize::try_from(n).ok())

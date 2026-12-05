@@ -8,8 +8,8 @@
 //! [`GpuError::NoDevice`], an unchanged tick the processor cannot honour is
 //! [`GpuError::UnchangedRefused`], and neither needs a `downcast_ref`.
 //!
-//! The `Display` text of every variant is the text the old `Box<dyn Error>`
-//! carried, so journal lines and the e2e's asserted substrings are unchanged.
+//! The `Display` text of every variant is fixed, because journal lines and
+//! the e2e's asserted substrings match it.
 
 use ash::vk;
 
