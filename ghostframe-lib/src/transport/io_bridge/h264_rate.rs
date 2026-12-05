@@ -70,9 +70,9 @@ const SPIKE_HOLD_IN_PLACE: Duration = Duration::from_secs(2);
 /// reports distress (a loss-limited estimate or a queue standing on the path).
 /// A spike nobody uses decays on its own, faster than the hold ends; a fall
 /// the hold would ride out is what 2 s of hold costs: a stream 3x its path
-/// for as long (review 2, 2026-11-06: 42 KB over capacity in the 3 s after a
+/// for as long (a measured run, 2026-11-06: 42 KB over capacity in the 3 s after a
 /// drop at 7 s, 689 ms latency, 116 of 150 frames shown, against 0, about
-/// 270 ms and 142 for Phase A).
+/// 270 ms and 142 frames with the early release).
 const SPIKE_RELEASE_FRACTION: f64 = 0.85;
 /// A candidate is looked at no more often than this.
 const EVAL_MIN_INTERVAL: Duration = Duration::from_millis(250);

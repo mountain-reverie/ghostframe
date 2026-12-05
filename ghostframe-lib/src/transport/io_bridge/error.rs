@@ -6,8 +6,8 @@
 //! refused" is [`BridgeError::Ghostbridge`], a QUIC or TLS setup failure is
 //! [`BridgeError::Quic`]. Every variant is `Send + Sync`.
 //!
-//! The `Display` text of each variant is the text the boxed errors it replaced
-//! carried, so journal lines and the e2e's asserted substrings are unchanged.
+//! The `Display` text of each variant is a stable contract: journal lines and the
+//! e2e harness match on its substrings, so change it only together with them.
 
 use std::io;
 

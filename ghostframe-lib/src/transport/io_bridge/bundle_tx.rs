@@ -5,8 +5,7 @@
 //!
 //! How a record travels:
 //!
-//! 1. The emitter builds it (allocating its `wire_seq`, which is now a record
-//!    id) and reports `(wire_seq, content, emit_us)`. `record_emitted_transmissions`
+//! 1. The emitter builds it (allocating its `wire_seq`, a record id) and reports `(wire_seq, content, emit_us)`. `record_emitted_transmissions`
 //!    parks that in `emitted_meta` instead of the ledger, which is keyed by
 //!    bundle.
 //! 2. The drain admits it (`record_len + 2` against the bucket) and hands it to
@@ -27,7 +26,6 @@ use super::*;
 
 /// The send side of the rev 6 framing: the reliable emitter (tile and H.264 fragments both go
 /// through it), the packer, the bundles parked for quinn and their bookkeeping.
-/// Moved out of `IoBridge` as it was (LD-1 P1c); the logic over it stays in `bundle_tx.rs`.
 pub(super) struct Wire {
     /// Most recent result of `compute_max_datagram_size`, so the budget
     /// floor can be expressed in datagrams rather than in bytes.

@@ -2,7 +2,7 @@
 //! Counters and rate limiters for what clients send that the bridge refuses.
 
 /// Counters and rate limiters for what a client sends that the bridge refuses or
-/// cannot decode (LD-1 P1a).
+/// cannot decode.
 pub(super) struct InboundDiag {
     /// Client decode errors dropped because they named a tile the metrics grid
     /// does not have (lifetime count; rate-limited debug log). The pair is

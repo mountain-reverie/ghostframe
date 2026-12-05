@@ -53,7 +53,7 @@ pub(super) struct StatusStream {
 impl IoBridge {
     /// Dispatch what every session's WebTransport layer has queued from its
     /// client-opened bidi streams: repair-status bytes to that stream's
-    /// reader, everything else to the feedback parser as before.
+    /// reader, everything else to the feedback parser.
     ///
     /// Collects every session's feedback before dispatching any of it
     /// (`iter_mut` on `wt_sessions` cannot be held across `&mut self` calls).

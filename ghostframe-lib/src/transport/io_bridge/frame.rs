@@ -46,16 +46,16 @@ pub(super) struct FramePath {
     /// when the warn last fired.
     pub(super) last_refused_grid: Option<(u32, u32)>,
     pub(super) grid_refusal_warned_at: Option<std::time::Instant>,
-    /// M3.3c idle-escalation: flat tile indices from the most recent per-frame
-    /// sweep. Stashed here so Task 10's post-fence Phase B can read the list
+    /// Idle-escalation: flat tile indices from the most recent per-frame
+    /// sweep. Stashed here so the post-fence Phase B can read the list
     /// and update `already_escalated_this_gen` after the GPU work returns.
     pub(super) cdf53_escalation_candidates_this_frame: Vec<u32>,
-    /// Phase 1.5-B stranded-CDF53 recovery: flat tile indices of tiles in
+    /// Stranded-CDF53 recovery: flat tile indices of tiles in
     /// `CodecState::Cdf53` whose ACK bitmap (`Scheduler::cdf53_unacked_pass_mask`)
     /// shows passes still unacked AND the retransmit cache holds no
     /// entries for them (RTO has nothing to fire — cache must have been
-    /// drained by `cancel_for_tile` or `clear`, since with Phase 1.5-A v2
-    /// the client only ACKs successfully-prevalidated passes).
+    /// drained by `cancel_for_tile` or `clear`, since the client only ACKs
+    /// successfully-prevalidated passes).
     /// Detected per-frame just before `set_escalation_candidates`, fed
     /// into the same GPU coefficient pipeline, and dispatched by Phase B
     /// as the "stranded" branch (re-enqueue only the unacked passes at
@@ -91,7 +91,7 @@ pub(super) struct Mode {
     pub(super) frame_mode: crate::tile::FrameMode,
     /// Live signal vector pushed to `classifier.set_adaptation_context()`
     /// after every `dispatch_feedback_bytes` or `sample_quic_path_stats`.
-    /// M3.6a wires it; M3.6b's policy reads the non-bytes_per_us fields.
+    /// The classifier's policy reads the fields other than `bytes_per_us`.
     pub(super) adaptation_context: crate::tile::classifier::AdaptationContext,
     /// Last two windows' `suspension_detected` flag, OR'd into
     /// `adaptation_context.suspended` to debounce single-window flaps.
@@ -334,7 +334,7 @@ impl IoBridge {
     /// NOTE: `GHOSTFRAME_DUMP_FRAME` only fires on the CPU path. The DRM/DMA-BUF
     /// capture backend sets `frame.pixels = Vec::new()` and puts pixel data
     /// exclusively in the DMA-BUF fd, so there is nothing to dump here without a
-    /// DMA-BUF readback (out of scope for M3.2c). If you need a raw-BGRA dump on
+    /// DMA-BUF readback (not implemented). If you need a raw-BGRA dump on
     /// the GPU path, implement DMA-BUF readback in `process_frame_gpu` first.
     pub(super) fn process_frame(&mut self, frame: FrameSubmission) {
         // Route to the GPU classifier whenever a processor is available and
@@ -367,8 +367,7 @@ impl IoBridge {
         // frame that is only `begin_gpu_frame`: the GPU and encode work runs on
         // the frame worker), not protocol/deadline time. A virtual-clock timestamp would
         // not advance while the CPU is busy, so it would report ~0us under
-        // the paused-clock browserless harness just like the bug this
-        // replaces did.
+        // the paused-clock browserless harness.
         #[allow(
             clippy::disallowed_methods,
             reason = "this probe measures real CPU time spent inside process_frame(), which must keep advancing while the harness clock is paused"
@@ -445,10 +444,9 @@ impl IoBridge {
     }
 
     /// Takes the one-shot BGRA frame-dump path, leaving `None` behind so a
-    /// second call (and hence a second dump) never happens. Replaces the
-    /// former read-then-`std::env::remove_var("GHOSTFRAME_DUMP_FRAME")`
-    /// pattern, which used the process environment as mutable one-shot
-    /// state — exactly what `LibConfig` exists to remove.
+    /// second call (and hence a second dump) never happens. It does not read
+    /// and then remove an environment variable: that would use the process
+    /// environment as mutable one-shot state, which `LibConfig` exists to avoid.
     #[cfg_attr(
         not(any(test, feature = "browserless-harness")),
         allow(
@@ -475,7 +473,7 @@ impl IoBridge {
     fn process_frame_cpu_at(&mut self, frame: FrameSubmission, seq: u32, emit_dimensions: bool) {
         let grid = TileGrid::new(frame.width, frame.height);
 
-        // M3.5 bench telemetry — CPU path is always tile codec.
+        // Bench telemetry: the CPU path is always the tile codec.
         tracing::info!(
             target: "ghostframe::bench",
             frame_seq = seq,
@@ -492,8 +490,8 @@ impl IoBridge {
         // constructs FrameSubmission with `pixels = Vec::new()`, placing pixel
         // data exclusively in the DMA-BUF fd. Hoisting this block to
         // `process_frame()` would therefore write zero bytes on the GPU path.
-        // DMA-BUF readback support (to make this work on the GPU path) is
-        // deferred beyond M3.2c.
+        // DMA-BUF readback support, which would make this work on the GPU
+        // path, is not implemented.
         if let Some(path) = self.take_dump_frame_path() {
             let _ = std::fs::write(&path, &frame.pixels);
             tracing::info!(target: "ghostframe::diagnose", "dumped frame to {}", path);
@@ -600,7 +598,7 @@ impl IoBridge {
             None,
         );
 
-        // M3.5 bench telemetry: timestamp of the last datagram handed to QUIC.
+        // Bench telemetry: timestamp of the last datagram handed to QUIC.
         tracing::info!(
             target: "ghostframe::bench",
             frame_seq = seq,
@@ -682,11 +680,10 @@ impl IoBridge {
             }
         };
         *counter = counter.saturating_add(1);
-        // (Old generation Cdf53 in-flight coverage is now
-        // dropped via the `reliable_emitter.cancel_for_tile`
-        // call above; the fragment_coverage drop here
-        // became redundant when Task 25 paired emitter
-        // cancellation with every bump_generation site.)
+        // Old-generation Cdf53 in-flight coverage is dropped via the
+        // `reliable_emitter.cancel_for_tile` call above. The emitter
+        // cancellation pairs with every bump_generation site, so no
+        // fragment_coverage drop is needed here.
         let source_label = source.label();
         // Diagnostic: one line per pass actually sent (sparse
         // encoding skips empty bit-planes) for the e2e log scan.
@@ -722,7 +719,7 @@ impl IoBridge {
         );
     }
 
-    /// Phase 1.5-B stranded-tile re-enqueue: given the freshly re-encoded
+    /// Stranded-tile re-enqueue: given the freshly re-encoded
     /// sparse `passes` (and their `present_passes` bitmap) for one
     /// escalation slot already known to be Cdf53 (`codec_state`),
     /// re-enqueues ONLY the still-unacked passes at the existing
@@ -744,8 +741,7 @@ impl IoBridge {
     ///    unsent, not actually stranded. Re-enqueueing here would emit
     ///    the same pass twice on a path whose entire purpose is
     ///    recovering from scarcity, not multiplying unsent work.
-    ///    `refinement_queue_holds_tile` was written for exactly this
-    ///    check and, until now, was never called.
+    ///    `refinement_queue_holds_tile` is the check for exactly this case.
     pub(super) fn stranded_reenqueue(
         &mut self,
         tile_x: u8,
@@ -817,30 +813,28 @@ impl IoBridge {
         );
     }
 
-    /// Phase 1.5-B detection: Cdf53 tiles, idle past `IDLE_THRESHOLD`, that
+    /// Stranded-tile detection: Cdf53 tiles, idle past `IDLE_THRESHOLD`, that
     /// the client has not fully acknowledged and that nothing is still
     /// working on. Returns up to `limit` flat tile indices.
     ///
-    /// "Nothing is still working on" has two halves, and for a long time
-    /// only one was checked here:
+    /// "Nothing is still working on" has two halves, and both are checked here:
     ///
     ///  - the retransmit cache holds no entry for the tile, so no RTO or
     ///    NACK will resend anything; and
     ///  - the refinement queue holds none of its passes, so the scheduler
     ///    is not about to send anything either.
     ///
-    /// The second half lived only in `stranded_reenqueue`, i.e. *after* the
-    /// candidate had been handed to the GPU for a forward transform and its
-    /// coefficients re-encoded on the CPU. A tile whose passes are merely
+    /// The second half must be checked here, not in `stranded_reenqueue`: by
+    /// then the candidate has been handed to the GPU for a forward transform and
+    /// its coefficients re-encoded on the CPU. A tile whose passes are merely
     /// waiting their turn in the queue -- the normal state of every tile on
-    /// a link slower than the screen -- therefore cost a full re-encode per
+    /// a link slower than the screen -- would cost a full re-encode per
     /// frame to be told it was not stranded. Measured on a 2040-tile screen
-    /// refining over 8 Mbit: capture-to-dispatch went from 0.6 ms to 106 ms
-    /// the moment the tiles crossed the idle threshold, the frame rate fell
-    /// from 30 to 8, and since the scheduler is ticked per frame, delivery
-    /// fell with it.
+    /// refining over 8 Mbit, the tiles crossing the idle threshold took
+    /// capture-to-dispatch from 0.6 ms to 106 ms and the frame rate from 30 to 8,
+    /// and since the scheduler is ticked per frame, delivery fell with it.
     ///
-    /// Inlined in this file (not in escalation.rs) to avoid a tile/ ->
+    /// Inlined in this file (not in `tile/escalation.rs`) to avoid a tile/ ->
     /// transport/ layering dependency: the check needs the scheduler's
     /// per-(tile, gen) ACK bitmap and the reliable emitter's cache
     /// occupancy, both transport-layer state.
@@ -1241,7 +1235,7 @@ impl IoBridge {
         let (dirty_xy, _prev_mode, new_mode) =
             self.classify_dirty_tiles(&analysis, &meta, cols, rows, seq);
 
-        // ---- M3.3c: PixelPerfect transition sweep ----
+        // ---- PixelPerfect transition sweep ----
         // Runs every frame, unconditionally, before the dirty-tile early return.
         // This ensures that ACKs arriving during static phases (where dirty_xy is
         // empty and the function would otherwise return immediately) still drive
@@ -1564,11 +1558,11 @@ impl IoBridge {
         } else {
             Vec::new()
         };
-        // Phase 1.5-B: detect stranded CDF53 tiles whose retransmit
+        // Detect stranded CDF53 tiles whose retransmit
         // cache has drained but the client hasn't ACKed every pass.
         // These need re-emission at the EXISTING generation (no
         // bump). Dispatched by Phase B based on `codec_state ==
-        // Cdf53`. Inlined here (not in escalation.rs) to avoid a
+        // Cdf53`. Inlined here (not in `tile/escalation.rs`) to avoid a
         // tile/ → transport/ layering dependency: the eligibility
         // check needs the scheduler's per-(tile, gen) ACK bitmap
         // and the reliable_emitter's cache occupancy, both
@@ -1625,7 +1619,7 @@ impl IoBridge {
 
         // Populate GPU-derived metrics (unique_colors, edge_density) for the dirty
         // tiles from the tile_analysis buffer. The classifier rule for PalRLE
-        // (and Solid, post-M3.1) reads these.
+        // (and Solid) reads these.
         for (&(tx, ty), entry) in dirty_xy.iter().zip(analysis.dirty_analysis.iter()) {
             apply_gpu_metrics(&mut self.tile.metrics_tracker, tx, ty, entry.as_ref());
         }
@@ -1799,7 +1793,7 @@ impl IoBridge {
         // Update frame mode for next frame's hysteresis reference.
         self.mode.frame_mode = new_mode;
 
-        // M3.5 bench telemetry — emit after classifier picks the mode for this frame.
+        // Bench telemetry — emit after classifier picks the mode for this frame.
         // target: "ghostframe::bench" lets the bench filter independently of the
         // default ghostframe:: target.
         {
@@ -2049,7 +2043,7 @@ impl IoBridge {
         // allow goes now, the rest waits in the queue for a later pass.
         self.pump_admission();
 
-        // M3.5 bench telemetry: H264 frame completed — all fragments handed on.
+        // Bench telemetry: H264 frame completed — all fragments handed on.
         self.telemetry.bytes_emitted_h264 = self
             .telemetry
             .bytes_emitted_h264
@@ -2157,7 +2151,7 @@ impl IoBridge {
             );
         }
 
-        // ---- M3.3c + Phase 1.5-B: post-fence Phase B for escalation candidates ----
+        // ---- Post-fence Phase B for escalation candidates ----
         // The backend encoded the escalation slots' passes after the GPU
         // fence (the existing fence covers all compute work in this command
         // buffer, including the escalation forward dispatches). Here they are
@@ -2165,13 +2159,13 @@ impl IoBridge {
         //
         // Two flavors live in the same merged list (stranded first,
         // then H264):
-        //  - Stranded (Phase 1.5-B): tiles already in Cdf53 state
+        //  - Stranded: tiles already in Cdf53 state
         //    whose retransmit cache drained but the client never
         //    ACKed every pass. Re-emit ONLY the unacked passes at
         //    the EXISTING generation (no `cancel_for_tile`, no
         //    `bump_generation`) so the client's already-delivered
         //    passes don't get discarded by a fresh-gen reset.
-        //  - H264 (M3.3c): tiles in H264 state being promoted to
+        //  - H264: tiles in H264 state being promoted to
         //    Cdf53 for the first time on this generation.
         self.commit_cdf53_escalations(
             cols,
@@ -2183,13 +2177,10 @@ impl IoBridge {
         #[cfg(feature = "cdf53-diag")]
         if self.diagnostics.cdf53_dump_pending {
             // Queued passes *and* emitted-but-unacknowledged ones.
-            // This used to pass an empty slice for the second, which
-            // left the snapshot showing only what had not been sent
-            // yet -- a set that empties within a frame or two of
-            // being filled, whether or not a bump cancelled
-            // anything. `e2e_refinement_cancel` kept passing only
-            // because slow tile frames pushed the server into H.264,
-            // where this dump stops and its last line stays put.
+            // An empty slice for the second would show only what had
+            // not been sent yet -- a set that empties within a frame or
+            // two of being filled, whether or not a bump cancelled
+            // anything.
             let in_flight = self.tile.fragment_coverage.snapshot();
             let snap = self.tile.scheduler.pending_refinement_snapshot(&in_flight);
             tracing::info!(
@@ -2306,7 +2297,7 @@ impl IoBridge {
         );
         self.tile.palette_table.stats_frame = Default::default();
 
-        // M3.5 bench telemetry: timestamp of the last datagram handed to QUIC.
+        // Bench telemetry: timestamp of the last datagram handed to QUIC.
         tracing::info!(
             target: "ghostframe::bench",
             frame_seq = seq,
@@ -2333,7 +2324,7 @@ impl IoBridge {
         tile_y: u8,
         coeffs_i16: &[i16],
     ) {
-        // M3.3b diagnostic: when GHOSTFRAME_CDF53_DIFF_TILE=X,Y is
+        // Diagnostic: when GHOSTFRAME_CDF53_DIFF_TILE=X,Y is
         // set, log a one-shot side-by-side comparison of GPU vs
         // CPU `cdf53::forward(tile_bgra)` for that tile. Gated
         // behind the `cdf53-diag` cargo feature so production
@@ -2532,13 +2523,12 @@ impl IoBridge {
         //     0 in steady state, so any non-zero value is a regression.
         self.log_cumulative_emit(seq);
 
-        // ---- Phase 1 Task 9: periodic BWE snapshot log ----
+        // ---- Periodic BWE snapshot log ----
         // Fires at most once per ~1 s wall-clock. Outputs the
         // estimator's current bandwidth estimate alongside the
         // per-tier emit rates (derived from snapshot deltas of
-        // the cumulative byte counters added in Task 6). All
-        // values are observability — Phase 1 doesn't drive
-        // emission from any of this.
+        // the cumulative byte counters). All values are
+        // observability: nothing here drives emission.
         let now = now_std();
         let bwe_log_due = self
             .rate
@@ -2632,7 +2622,7 @@ impl IoBridge {
             DeliveryRateLine::new(seq, &ins).log();
             H264FeedbackLine::new(self, seq).log();
             FecInboundLine::new(self, seq, tp).log();
-            // FEC v2 rev 6 block send side (R6-d): closes by cause, repairs.
+            // FEC v2 block send side: closes by cause, repairs.
             if self.fec.fec_machinery() {
                 let bt = self.fec.block_tx;
                 let closed = bt.closed_kmax + bt.closed_time + bt.closed_empty + bt.closed_mtu;
@@ -2710,7 +2700,7 @@ impl IoBridge {
                 continue;
             };
             if pal_id_local == 0xFF {
-                // Stage 2a sentinel — frame-palette-set overflow.
+                // Sentinel: frame-palette-set overflow.
                 self.tile.metrics_tracker.get_mut(tx, ty).codec_state = CodecState::Skip;
                 self.tile.palette_table.stats_frame.fell_back_to_raw += 1;
                 continue;
