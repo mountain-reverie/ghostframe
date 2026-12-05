@@ -40,8 +40,8 @@ pub struct FrameSubmission {
     /// frame; `Tiles` narrows both to the tile rows it names (GPU path only).
     pub damage: FrameDamage,
     /// Monotonic-clock timestamp (CLOCK_MONOTONIC nanoseconds) at the
-    /// moment capture finished. Used by M3.5 Layer B bench to compute
-    /// capture→send server-side latency interval.
+    /// moment capture finished. Used by the codec bench to compute the
+    /// capture-to-send latency interval on the server.
     /// Capture sites that lack a precise read timestamp set this to 0;
     /// the bench filters records with capture_done_ns == 0.
     pub capture_done_ns: u64,

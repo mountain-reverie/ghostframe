@@ -3,9 +3,8 @@
 //! reference machinery, for driving the observed-mode `RefManager` without
 //! the library.
 //!
-//! It emits slice headers shaped like the real library's (see the B7 plan,
-//! findings 1.2/2-6 and the differential test against the library in
-//! `observed_diff_tests`): one slice per picture, every P a reference, the
+//! It emits slice headers shaped like the real library's (checked by the
+//! differential test against the library in `observed_diff_tests`): one slice per picture, every P a reference, the
 //! previous frame as `RefPicList0[0]` through an explicit `Sub(0)`, the first
 //! P after an IDR (or after an MMCO 6 mark) through `Long(idx)`; one long-term
 //! mark about every 31 frames, the first by MMCO 4 + 1 + 6 (the carrier itself

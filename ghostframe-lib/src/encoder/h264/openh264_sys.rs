@@ -227,8 +227,8 @@ pub(crate) struct SSourcePicture {
 }
 
 /// `SLayerBSInfo`, 2.6 layout. Every field before `r_psnr` sits at the same
-/// offset in the 2.4/2.5 layout, so reading them through this type at the old
-/// stride is sound.
+/// offset in the 2.4/2.5 layout, so reading them through this type at the
+/// 2.4/2.5 stride is sound.
 #[repr(C)]
 pub(crate) struct SLayerBSInfo {
     pub ui_temporal_id: u8,

@@ -4,8 +4,8 @@
 //! "First pass" is the critical tier: the only pass of a Solid or PalRle
 //! tile, passes `0..=CRITICAL_PASS_MAX` of a CDF 5/3 tile (the bytes the
 //! bridge counts as `bytes_emitted_critical`). The frame-mode classifier
-//! compares its rate to the bandwidth estimate (design
-//! `docs/superpowers/specs/2026-11-07-bandwidth-fit-mode-switch-design.md`).
+//! compares its rate to the bandwidth estimate (see the bandwidth rules in
+//! `docs/design/h264-transport.md`, section 1).
 
 use super::{CodecState, TileMetrics, UNIQUE_COLORS_UNKNOWN};
 use std::collections::VecDeque;
@@ -48,8 +48,8 @@ const TILE_DATAGRAM_HEADER: usize =
 /// Starting per-tile sizes (Solid, PalRle, Cdf53), wire bytes. Calibration
 /// replaces them. Measured in an e2e run on 2026-11-07: a CDF 5/3 tile's
 /// pass 0 payload averaged 26 B (all 14 passes about 570 B); 130 B leaves
-/// margin for natural images until calibration replaces it. The old 1300 B
-/// was the full-lossless upper bound and overstated first-pass demand 20-50x.
+/// margin for natural images until calibration replaces it. The full-lossless
+/// bound of 1300 B overstated first-pass demand 20-50x, so it is not used.
 pub(crate) const PRIOR_BYTES: [f64; 3] = [
     (TILE_DATAGRAM_HEADER + 4) as f64,
     (TILE_DATAGRAM_HEADER + 100) as f64,

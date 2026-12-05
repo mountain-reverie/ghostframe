@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! libavcodec's software H.264 decoder, for streams the PCM writer wrote.
 //!
-//! Two uses with different appetites. The T2 oracle wants the strictest
+//! Two uses with different appetites. The oracle tests want the strictest
 //! decoder there is (`err_recognition = explode`, any damage is an error). The
 //! browserless harness's client wants what a player does: carry on past
 //! errors, conceal, and show whatever comes out. Both feed one access unit at

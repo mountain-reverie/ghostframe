@@ -2,7 +2,7 @@
 //! Narrowing conversions that say what happens when the value does not fit.
 //!
 //! A bare `as` between integer widths truncates silently. In the tile path
-//! that is how column 256 became column 0 (review 2026-11-25, LD-5), so the
+//! that turns column 256 into column 0 without an error, so the
 //! modules that carry tile coordinates and wire counts warn on
 //! `clippy::cast_possible_truncation` and convert through these instead. Each
 //! one **saturates** at the target's maximum: an out-of-range value reads as

@@ -2,8 +2,8 @@
 //! Test-only: one lock for everything in this test binary that drives the GPU.
 //!
 //! The Vulkan capture tests (`GpuFrameProcessor`) and the VA-API encoder tests
-//! used to run in parallel threads on the one card; a VCE fault during such a
-//! run took the host down. Holding this lock around each processor call
+//! must not run in parallel threads on the one card, because a VCE fault during
+//! such a run takes the host down. Holding this lock around each processor call
 //! (`new`, `process_frame*`, drop) and for the whole body of an encoder test
 //! makes them mutually exclusive inside one binary. It is never held for a
 //! processor's lifetime: tests move processors between threads and tasks, and

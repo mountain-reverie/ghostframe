@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the browserless harness (`ghostframe-e2e`, under `browserless-harness`) reads and drives
 //! on the server side. Everything else in `ghostframe-lib` is `pub(crate)`; this module is the
-//! one place that lists what the harness may reach. Review 2026-11-25, LD-7.
+//! one place that lists what the harness may reach.
 
 pub use crate::capture::dmabuf::readback_dmabuf;
 pub use crate::capture::gpu_pipeline::{FrameAnalysis, FrameOutputs, GpuFrameProcessor};

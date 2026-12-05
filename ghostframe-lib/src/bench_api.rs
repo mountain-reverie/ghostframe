@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What `ghostframe-bench` reads from the server side, under the `bench-api` feature. The codec
 //! and protocol items are `ghostframe-protocol`'s, re-exported so the bench needs one dependency.
-//! Everything else in `ghostframe-lib` is `pub(crate)`. Review 2026-11-25, LD-7.
+//! Everything else in `ghostframe-lib` is `pub(crate)`.
 
 pub use crate::config::{DiagnosticsConfig, EmitterConfig};
 pub use crate::tile::DirtyTracker;
