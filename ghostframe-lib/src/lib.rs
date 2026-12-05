@@ -13,10 +13,6 @@
 //! genuinely required -- a foreign enum we do not control -- takes a local
 //! `#[allow]` with a reason, so every exception is a decision on the record.
 #![cfg_attr(not(test), warn(clippy::wildcard_enum_match_arm))]
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    reason = "SAFETY burn-down owned by UF; remove when UF-n lands"
-)]
 #![allow(unreachable_pub, reason = "pub(crate) pass owned by LD")]
 #![cfg_attr(
     test,
@@ -24,10 +20,6 @@
         clippy::disallowed_methods,
         reason = "tests build their own time bases with Instant::now(); ghostframe-lib/clippy.toml disallows it to keep bridge state on tokio's clock, and tests hold no bridge state of their own"
     )
-)]
-#![allow(
-    unsafe_op_in_unsafe_fn,
-    reason = "remaining hits: capture/gpu_pipeline/* (#369, LD-B) and capture/pipeline_builder.rs (LD-B), ffi.rs (the server C API, planned to move to its own crate); wrapping an unsafe fn body re-indents it"
 )]
 // `tracing::info!` expands its field list by recursion, one level per field. The
 // `cumulative emit` line has 119 fields and sat just under the default limit of

@@ -1060,6 +1060,10 @@ impl IoBridge {
         let raw_fd = udp.into_raw_fd();
 
         // Wrap the non-blocking ghostbridge fd as a tokio UnixStream.
+        // SAFETY: `raw_fd` comes from `UdpPacketConn::into_raw_fd`, which
+        // consumed the wrapper's own `UnixStream` without closing it: the fd is
+        // open, it is a socketpair end of exactly this type, and nothing else
+        // owns or closes it, so `std_stream` becomes its only owner.
         let std_stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(raw_fd) };
         std_stream.set_nonblocking(true)?;
         let stream = TokioUnixStream::from_std(std_stream)?;

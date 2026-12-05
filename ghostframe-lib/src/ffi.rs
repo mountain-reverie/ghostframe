@@ -81,15 +81,20 @@ pub unsafe extern "C" fn gf_server_new(
 ) -> GfServerHandle {
     // A panic must not unwind across `extern "C"` (abort on Rust >= 1.81).
     guarded(std::ptr::null_mut(), || {
-        start_server(
-            "gf_server_new",
-            hostname,
-            authkey,
-            state_dir,
-            control_url,
-            None,
-            None,
-        )
+        // SAFETY: `start_server` needs each string pointer null or a valid,
+        // NUL-terminated C string for the call. This function's caller
+        // promised all four are valid C strings.
+        unsafe {
+            start_server(
+                "gf_server_new",
+                hostname,
+                authkey,
+                state_dir,
+                control_url,
+                None,
+                None,
+            )
+        }
     })
 }
 
@@ -111,12 +116,21 @@ unsafe fn start_server(
     if hostname.is_null() || authkey.is_null() || state_dir.is_null() || control_url.is_null() {
         return std::ptr::null_mut();
     }
-    let config = embedder_config(
-        CStr::from_ptr(hostname).to_string_lossy().into_owned(),
-        CStr::from_ptr(authkey).to_string_lossy().into_owned(),
-        CStr::from_ptr(state_dir).to_string_lossy().into_owned(),
-        CStr::from_ptr(control_url).to_string_lossy().into_owned(),
-    );
+    // SAFETY: all four pointers were checked non-null above, and this
+    // function's caller promised each is a NUL-terminated C string that stays
+    // valid for the whole call (and, as "valid" means for a `CStr`, is not
+    // written by another thread meanwhile; the `# Safety` doc does not spell
+    // that out). Each string is copied into an owned `String`
+    // before this statement ends, so no reference to the caller's memory
+    // outlives it.
+    let config = unsafe {
+        embedder_config(
+            CStr::from_ptr(hostname).to_string_lossy().into_owned(),
+            CStr::from_ptr(authkey).to_string_lossy().into_owned(),
+            CStr::from_ptr(state_dir).to_string_lossy().into_owned(),
+            CStr::from_ptr(control_url).to_string_lossy().into_owned(),
+        )
+    };
 
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
@@ -260,6 +274,9 @@ struct CInputInjector {
 // `gf_server_destroy` returns. Function pointers are plain code addresses;
 // the library never dereferences `user_data` itself.
 unsafe impl Send for CInputInjector {}
+// SAFETY: as for `Send` above: the callbacks are the embedder's promise to be
+// callable concurrently from any library thread, and the struct has no
+// interior mutability of its own.
 unsafe impl Sync for CInputInjector {}
 
 impl CInputInjector {
@@ -278,24 +295,33 @@ impl CInputInjector {
 
 impl InputInjector for CInputInjector {
     fn pointer_move(&self, x: i16, y: i16) {
-        // SAFETY: see the `Send`/`Sync` contract above.
+        // SAFETY: see the `Send`/`Sync` contract above: `pointer_move` is a
+        // non-NULL callback the embedder supplied (`from_c` refuses NULL), and
+        // `user_data` stays usable until `gf_server_destroy` returns, which
+        // outlives every call the library makes.
         unsafe { (self.pointer_move)(self.user_data, x, y) }
     }
 
     fn pointer_button(&self, x: i16, y: i16, button: u8, down: bool) {
+        // SAFETY: see `pointer_move`.
         unsafe { (self.pointer_button)(self.user_data, x, y, button, down) }
     }
 
     fn wheel(&self, dx: i16, dy: i16) {
+        // SAFETY: see `pointer_move`.
         unsafe { (self.wheel)(self.user_data, dx, dy) }
     }
 
     fn key(&self, keysym: u32, down: bool) {
+        // SAFETY: see `pointer_move`.
         unsafe { (self.key)(self.user_data, keysym, down) }
     }
 
     fn release_held(&self) {
         if let Some(release_held) = self.release_held {
+            // SAFETY: see `pointer_move`; `release_held` is the one optional
+            // callback and is only called here when the embedder supplied it,
+            // before `gf_server_destroy` returns (`tear_down`).
             unsafe { release_held(self.user_data) }
         }
     }
@@ -308,8 +334,13 @@ struct CDisplayController {
     set_output: unsafe extern "C" fn(*mut c_void, u16, u16, u16) -> i32,
 }
 
-// SAFETY: as for `CInputInjector`.
+// SAFETY: as for `CInputInjector`: the embedder accepts the same contract by
+// passing the display callbacks, and `set_output` is a plain code address.
 unsafe impl Send for CDisplayController {}
+// SAFETY: as for `Send` above: `GfDisplayCallbacks` says the same threading
+// rules as `GfInputCallbacks` apply, so the embedder's callbacks may run
+// concurrently with each other, and the struct has no interior mutability of
+// its own.
 unsafe impl Sync for CDisplayController {}
 
 impl CDisplayController {
@@ -333,7 +364,11 @@ impl DisplayController for CDisplayController {
     }
 
     fn set_output(&self, width: u16, height: u16, scale_milli: u16) -> Result<(), DisplayError> {
-        // SAFETY: see the `Send`/`Sync` contract above.
+        // SAFETY: see the `Send`/`Sync` contract above: `set_output` is a
+        // non-NULL callback the embedder supplied (`from_c` refuses NULL), and
+        // `user_data` stays usable until `gf_server_destroy` returns, which
+        // outlives every call the library makes. The arguments are plain
+        // integers.
         match unsafe { (self.set_output)(self.user_data, width, height, scale_milli) } {
             0 => Ok(()),
             rc => Err(DisplayError(format!("embedder set_output returned {rc}"))),
@@ -360,26 +395,47 @@ struct ParsedOptions {
 /// `options` must be non-null and readable for its own `struct_size` bytes;
 /// the callback struct pointers it holds must be null or valid.
 unsafe fn parse_options(options: *const GfServerOptions) -> Option<ParsedOptions> {
-    let struct_size = std::ptr::addr_of!((*options).struct_size).read();
+    // SAFETY: the caller promised `options` is non-null and readable for
+    // `options->struct_size` bytes. Reading `struct_size` itself also assumes
+    // its own four bytes (the first field, at offset 0) are readable and that
+    // `options` is aligned as a `GfServerOptions` pointer; the `# Safety` doc
+    // spells out neither, and this relies on a C caller passing a real
+    // `GfServerOptions` of at least that field. `addr_of!` reads the field
+    // without forming a reference to the possibly shorter struct.
+    let struct_size = unsafe { std::ptr::addr_of!((*options).struct_size).read() };
     if usize::try_from(struct_size).map_or(true, |n| n < GF_SERVER_OPTIONS_V1_SIZE) {
         return None;
     }
-    let input = match std::ptr::addr_of!((*options).input).read().as_ref() {
+    // SAFETY: `struct_size` was just checked to cover the first version of the
+    // struct, up to and including `display`, so `input`, `display` and the
+    // four strings are all within the readable bytes. The caller promised the
+    // callback struct pointers are null or valid, so `as_ref` yields `None` or
+    // a reference to an initialised struct (alignment, and no writes by the
+    // caller meanwhile, follow from the C pointer type and from "copied during
+    // the call"; the doc does not spell them out). `from_c` copies it, so the
+    // reference does not outlive this statement.
+    let input = match unsafe { std::ptr::addr_of!((*options).input).read().as_ref() } {
         None => None,
         Some(c) => Some(Arc::new(CInputInjector::from_c(c)?) as Arc<dyn InputInjector>),
     };
-    let display = match std::ptr::addr_of!((*options).display).read().as_ref() {
+    // SAFETY: as for `input` above.
+    let display = match unsafe { std::ptr::addr_of!((*options).display).read().as_ref() } {
         None => None,
         Some(c) => Some(Arc::new(CDisplayController::from_c(c)?) as Arc<dyn DisplayController>),
     };
-    Some(ParsedOptions {
-        hostname: std::ptr::addr_of!((*options).hostname).read(),
-        authkey: std::ptr::addr_of!((*options).authkey).read(),
-        state_dir: std::ptr::addr_of!((*options).state_dir).read(),
-        control_url: std::ptr::addr_of!((*options).control_url).read(),
-        input,
-        display,
-    })
+    // SAFETY: the four string fields lie within the first-version bytes
+    // checked above, exactly as for `input`. Only the pointers are read here;
+    // the strings are not dereferenced.
+    unsafe {
+        Some(ParsedOptions {
+            hostname: std::ptr::addr_of!((*options).hostname).read(),
+            authkey: std::ptr::addr_of!((*options).authkey).read(),
+            state_dir: std::ptr::addr_of!((*options).state_dir).read(),
+            control_url: std::ptr::addr_of!((*options).control_url).read(),
+            input,
+            display,
+        })
+    }
 }
 
 /// Create and start a new GhostframeServer that hands the client's input and
@@ -419,18 +475,26 @@ pub unsafe extern "C" fn gf_server_new_with_options(
         return std::ptr::null_mut();
     }
     guarded(std::ptr::null_mut(), || {
-        let Some(parsed) = parse_options(options) else {
+        // SAFETY: `options` was checked non-null above, and the caller
+        // promised it is readable for `options->struct_size` bytes with valid
+        // callback struct pointers, which is `parse_options`'s requirement.
+        let Some(parsed) = (unsafe { parse_options(options) }) else {
             return std::ptr::null_mut();
         };
-        start_server(
-            "gf_server_new_with_options",
-            parsed.hostname,
-            parsed.authkey,
-            parsed.state_dir,
-            parsed.control_url,
-            parsed.input,
-            parsed.display,
-        )
+        // SAFETY: the string pointers are the ones the caller put in its
+        // options struct, which it promised are valid, NUL-terminated C
+        // strings; `start_server` also returns null for a null one.
+        unsafe {
+            start_server(
+                "gf_server_new_with_options",
+                parsed.hostname,
+                parsed.authkey,
+                parsed.state_dir,
+                parsed.control_url,
+                parsed.input,
+                parsed.display,
+            )
+        }
     })
 }
 
@@ -454,9 +518,19 @@ pub unsafe extern "C" fn gf_server_submit_frame(
     if handle.is_null() || pixels.is_null() {
         return -1;
     }
-    let ffi = &*handle;
+    // SAFETY: `handle` was checked non-null above, and the caller promised it
+    // is a valid pointer from `gf_server_new` or `gf_server_new_with_options`
+    // (the `# Safety` doc names only the first; both make the same
+    // `Box<FfiHandle>`). That has to hold until this call
+    // returns, so the caller must not pass it to `gf_server_destroy` meanwhile
+    // (the `# Safety` doc says only "valid" and does not spell this out). Only
+    // a shared reference is taken, and it does not outlive this call.
+    let ffi = unsafe { &*handle };
     guarded(-1, || {
-        let Some(pixel_data) = copy_frame(pixels, width, height, stride) else {
+        // SAFETY: `pixels` was checked non-null above, and the caller promised
+        // it is valid for `stride * height` bytes, which is the requirement
+        // `copy_frame` states. `copy_frame` validates the geometry itself.
+        let Some(pixel_data) = (unsafe { copy_frame(pixels, width, height, stride) }) else {
             return -1;
         };
 
@@ -656,7 +730,15 @@ fn frame_byte_len(width: u32, height: u32, stride: u32) -> Option<usize> {
 /// `pixels` must be valid for `stride * height` bytes.
 unsafe fn copy_frame(pixels: *const u8, width: u32, height: u32, stride: u32) -> Option<Vec<u8>> {
     let len = frame_byte_len(width, height, stride)?;
-    Some(std::slice::from_raw_parts(pixels, len).to_vec())
+    // SAFETY: `frame_byte_len` returned `len == stride * height`, non-zero
+    // because width, height and stride are all non-zero, and that is exactly
+    // the byte count the caller promised `pixels` is valid for reads of. A
+    // pointer valid for a non-zero read is non-null and lies within one
+    // allocation, which bounds `len` by `isize::MAX`. `u8` has alignment 1.
+    // The slice is copied out before returning, so it never outlives the
+    // caller's buffer; "valid" also means no other thread writes the buffer
+    // until this call returns (the `# Safety` doc does not spell that out).
+    Some(unsafe { std::slice::from_raw_parts(pixels, len) }.to_vec())
 }
 
 /// Number of WebTransport clients currently connected.
@@ -678,7 +760,14 @@ pub unsafe extern "C" fn gf_server_connected_session_count(handle: GfServerHandl
     if handle.is_null() {
         return 0;
     }
-    guarded(0, || (*handle).server.connected_session_count())
+    // SAFETY: `handle` was checked non-null above, and the caller promised it
+    // is a valid pointer from `gf_server_new` or `gf_server_new_with_options`
+    // (the `# Safety` doc names only the first; both make the same
+    // `Box<FfiHandle>`). That has to hold until this call
+    // returns, so the caller must not pass it to `gf_server_destroy` meanwhile
+    // (the `# Safety` doc says only "valid" and does not spell this out). The
+    // shared borrow ends with this call.
+    guarded(0, || unsafe { (*handle).server.connected_session_count() })
 }
 
 /// Block until at least one WebTransport client is connected.
@@ -707,7 +796,15 @@ pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeo
         return -1;
     }
     guarded(-1, || {
-        let ffi = &*handle;
+        // SAFETY: `handle` was checked non-null above, and the caller promised
+        // it is a valid pointer from `gf_server_new` or
+        // `gf_server_new_with_options` (the `# Safety` doc names only the
+        // first; both make the same `Box<FfiHandle>`). That has to hold until
+        // this call returns, which includes the whole `block_on` below, so the
+        // caller must not pass it to `gf_server_destroy` meanwhile (the
+        // `# Safety` doc says only "valid" and does not spell this out). Only a
+        // shared reference is taken, and it does not outlive this closure.
+        let ffi = unsafe { &*handle };
         let wait = ffi.server.wait_for_client();
 
         let connected = if timeout_ms == 0 {
@@ -747,7 +844,14 @@ pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeo
 pub unsafe extern "C" fn gf_server_destroy(handle: GfServerHandle) {
     if !handle.is_null() {
         guarded((), || {
-            let FfiHandle { server, _rt, input } = *Box::from_raw(handle);
+            // SAFETY: `handle` was checked non-null above, and the caller
+            // promised it is a valid pointer from `gf_server_new` or
+            // `gf_server_new_with_options`, which made it with `Box::into_raw`
+            // of a `Box<FfiHandle>`. The contract is that it is destroyed once
+            // and no other `gf_server_*` call on it is still running (the
+            // `# Safety` doc says only "valid" and does not spell this out), so
+            // this is its only owner and the allocation is freed once.
+            let FfiHandle { server, _rt, input } = *unsafe { Box::from_raw(handle) };
             tear_down(server, _rt, input);
         });
     }
@@ -808,6 +912,10 @@ mod tests {
     #[test]
     fn copy_frame_validates_before_reading() {
         let dangling = std::ptr::NonNull::<u8>::dangling().as_ptr();
+        // SAFETY: the two rejected calls fail geometry validation before
+        // `copy_frame` touches `pixels`, so the dangling pointer is never
+        // read. The accepted call passes `px.as_ptr()`: `px` holds 32 bytes,
+        // exactly `stride * height` (16 * 2), and outlives the call.
         unsafe {
             assert!(copy_frame(dangling, 65536, 65536, 65536).is_none());
             assert!(copy_frame(dangling, 4, 4, 15).is_none());
@@ -819,6 +927,10 @@ mod tests {
     #[test]
     fn submit_frame_rejects_null_handle_and_null_pixels() {
         let px = [0u8; 4];
+        // SAFETY: both calls return at the null checks, before either pointer
+        // is dereferenced: the first has a null handle, the second null
+        // pixels, so the bogus dangling handle is never read through. `px`
+        // is a live 4-byte array anyway.
         unsafe {
             assert_eq!(
                 gf_server_submit_frame(std::ptr::null_mut(), 1, 1, 4, px.as_ptr(), 0),
@@ -914,6 +1026,9 @@ mod tests {
     fn server_new_rejects_null_strings() {
         let s = c"x".as_ptr();
         let n = std::ptr::null();
+        // SAFETY: every call has a null among its arguments and returns at the
+        // null check before dereferencing any of them; the non-null ones point
+        // at a `'static` NUL-terminated C-string literal.
         unsafe {
             assert!(gf_server_new(n, s, s, s).is_null());
             assert!(gf_server_new(s, n, s, s).is_null());
@@ -933,6 +1048,8 @@ mod tests {
     #[test]
     fn connected_session_count_of_null_is_zero() {
         assert_eq!(
+            // SAFETY: a null handle is the documented "no handle" input, and
+            // the function returns at its null check without dereferencing it.
             unsafe { gf_server_connected_session_count(std::ptr::null_mut()) },
             0
         );
@@ -949,6 +1066,8 @@ mod tests {
     #[test]
     fn wait_for_client_rejects_null_without_blocking() {
         assert_eq!(
+            // SAFETY: a null handle is the documented "no handle" input, and
+            // the function returns at its null check without dereferencing it.
             unsafe { gf_server_wait_for_client(std::ptr::null_mut(), 0) },
             -1
         );
@@ -963,6 +1082,11 @@ mod tests {
 
     impl Recorded {
         fn push(user_data: *mut c_void, call: String) {
+            // SAFETY: `push` is private to these tests and called only from
+            // the `rec_*` callbacks, which every test registers with
+            // `user_data` set to a live `Recorded` that the test owns and keeps
+            // alive for all calls. Only a shared reference is taken, and every
+            // field is a `Mutex` or an atomic.
             let this = unsafe { &*(user_data as *const Recorded) };
             this.calls.lock().unwrap().push(call);
         }
@@ -989,7 +1113,9 @@ mod tests {
     }
     unsafe extern "C" fn rec_set_output(u: *mut c_void, w: u16, h: u16, s: u16) -> i32 {
         Recorded::push(u, format!("set_output {w} {h} {s}"));
-        let this = &*(u as *const Recorded);
+        // SAFETY: as in `Recorded::push`: `u` is the live `Recorded` the test
+        // registered as `user_data`, used through a shared reference.
+        let this = unsafe { &*(u as *const Recorded) };
         this.set_output_rc.load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -1112,8 +1238,12 @@ mod tests {
     fn options_of_the_first_version_size_are_accepted() {
         let rec = Recorded::default();
         let (input, display) = (input_callbacks(&rec), display_callbacks(&rec));
+        // SAFETY: the temporary is a whole `GfServerOptions` with
+        // `struct_size` set to the first-version size, and `input` and
+        // `display` point at the live locals above.
         let parsed = unsafe { parse_options(&options(&input, &display)) }.unwrap();
         assert!(parsed.input.is_some() && parsed.display.is_some());
+        // SAFETY: as above, with the two callback pointers null.
         let parsed = unsafe { parse_options(&options(std::ptr::null(), std::ptr::null())) };
         let parsed = parsed.unwrap();
         assert!(parsed.input.is_none() && parsed.display.is_none());
@@ -1133,6 +1263,10 @@ mod tests {
             later_field: [0xAA; 64],
         };
         larger.v1.struct_size = size_of::<Larger>() as u32;
+        // SAFETY: the pointer comes from `&larger.v1`, so it may read only the
+        // `size_of::<GfServerOptions>()` bytes of `v1`, not all `struct_size`
+        // bytes of `Larger`. That is enough because `parse_options` reads only
+        // first-version fields, which all lie in `v1`.
         let parsed = unsafe { parse_options(&larger.v1) }.unwrap();
         assert!(parsed.input.is_none());
     }
@@ -1143,14 +1277,22 @@ mod tests {
     fn options_smaller_than_the_first_version_are_rejected_without_reading_on() {
         let only_the_size: Box<u64> = Box::new(4);
         let p = Box::into_raw(only_the_size).cast::<GfServerOptions>();
+        // SAFETY: `p` is an allocation of 8 bytes, aligned for `u64`, so the
+        // four-byte `struct_size` at offset 0 is readable; `parse_options`
+        // returns on the too-small size without reading further. The
+        // `Box::from_raw` gives back the very pointer `Box::into_raw` made,
+        // with its original type `u64`, once.
         unsafe {
             assert!(parse_options(p).is_none());
             drop(Box::from_raw(p.cast::<u64>()));
         }
         let mut o = options(std::ptr::null(), std::ptr::null());
         o.struct_size = (GF_SERVER_OPTIONS_V1_SIZE - 1) as u32;
+        // SAFETY: `o` is a whole live `GfServerOptions`; the size check
+        // rejects it before any other field is read.
         assert!(unsafe { parse_options(&o) }.is_none());
         o.struct_size = 0;
+        // SAFETY: as above.
         assert!(unsafe { parse_options(&o) }.is_none());
     }
 
@@ -1203,6 +1345,12 @@ mod tests {
     #[test]
     fn server_new_with_options_rejects_bad_options() {
         let rec = Recorded::default();
+        // SAFETY: every `options` is null or a reference to a whole live
+        // `GfServerOptions` (so readable for its `struct_size`), whose callback
+        // pointers are null or point at the live locals. Each call is rejected
+        // by a check that runs before any string is read or any server is
+        // started (null options, a short `struct_size`, a callback struct
+        // `from_c` refuses, a null hostname).
         unsafe {
             assert!(gf_server_new_with_options(std::ptr::null()).is_null());
 
