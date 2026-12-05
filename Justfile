@@ -429,8 +429,8 @@ ci-local:
     @echo "=== release build (ci-release) ==="
     just ci-release
     @echo "=== cbindgen headers up-to-date ==="
-    cargo check -p ghostframe-lib
-    git diff --exit-code ghostframe-lib/include/ghostframe.h
+    cargo check -p ghostframe-server-capi
+    git diff --exit-code ghostframe-server-capi/include/ghostframe.h
     cargo check -p ghostframe-client-capi
     git diff --exit-code ghostframe-client-capi/include/ghostframe_client.h
     ci/check-c-header.sh

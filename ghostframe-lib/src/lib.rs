@@ -41,7 +41,6 @@ pub(crate) mod capture;
 pub mod config;
 pub(crate) mod encoder;
 pub(crate) mod feedback;
-pub mod ffi;
 pub(crate) mod frame_damage;
 pub(crate) mod frame_pool;
 #[cfg(test)]
@@ -60,7 +59,7 @@ pub use feedback::{FeedbackKind, FeedbackSink, FrameFeedback};
 pub use frame_damage::{Content, FrameDamage, TileBits};
 pub use frame_pool::{FrameBuf, FramePool, FrameStorage, PoolSlot};
 pub use ghostframe_protocol::tile::{MAX_SERVED_DIMENSION, TILE_SIZE};
-pub use server::{FrameSubmission, GhostframeServer, IoExit, ServerShutDown};
+pub use server::{FrameSubmission, GhostframeServer, IoExit, ServerShutDown, TrySubmitError};
 pub use transport::display::{DisplayController, DisplayError};
 pub use transport::ghostbridge::{
     GhostbridgeConfig, GhostbridgeError, GhostbridgeHandle, WebServerError,

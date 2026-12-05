@@ -1045,8 +1045,7 @@ fn diag_flag(_read: impl FnOnce() -> bool) -> bool {
 
 /// Whether this build of `ghostframe-lib` was compiled with its test knobs
 /// (`test-loss-injection`). Lets `ghostframe-server`, which has no features
-/// of its own, gate its dump env vars on the same switch. A function rather
-/// than a `pub const` so it stays out of the generated C header.
+/// of its own, gate its dump env vars on the same switch.
 pub fn test_knobs_compiled() -> bool {
     cfg!(feature = "test-loss-injection")
 }
