@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Quinn-proto QUIC endpoint wrapper.
 //!
-//! Task 4: constructs a `quinn_proto::Endpoint` configured for WebTransport
+//! Constructs a `quinn_proto::Endpoint` configured for WebTransport
 //! (HTTP/3 ALPN, datagrams enabled), generates a self-signed cert with
 //! `localhost` and `127.0.0.1` SANs, and exports the SHA-256 of the cert DER
-//! for browser cert-hash pinning.  Method bodies filled in Task 5.
+//! for browser cert-hash pinning.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -189,7 +189,7 @@ pub(crate) fn count_from_source(remotes: impl Iterator<Item = SocketAddr>, ip: I
 /// Bytes of un-ACKed datagrams quinn will hold before `send_datagram`
 /// returns `Blocked`.
 ///
-/// # Why not the 16 MB this used to be
+/// # Why not 16 MB
 ///
 /// A send buffer is a queue, and a queue on a slow link is latency. 16 MB
 /// drained at the ~1 MB/s a real session gets is up to **16 seconds** of
@@ -249,15 +249,13 @@ pub(crate) fn count_from_source(remotes: impl Iterator<Item = SocketAddr>, ip: I
 /// that path clamped first; until then the large buffer is the safer
 /// behaviour, and this stays a knob rather than a regression.
 ///
-/// # Since admission (D1 F1)
+/// # Admission
 ///
-/// The clamp and `RTO_RETRANSMITS_PER_TICK` above are gone. Every datagram,
-/// retransmissions included, is billed to one bucket and admitted
-/// only while quinn's queue holds less than about 10 ms of the sending rate
-/// (`transport::admission`), so the queue stays far below this size and the
-/// unclamped retransmit path this paragraph blamed no longer exists. The
-/// size is now only an overflow guard; shrinking it to a few MB is the next
-/// step (D1 Q3), and a `Blocked` is a bug signal.
+/// Every datagram, retransmissions included, is billed to one bucket and
+/// admitted only while quinn's queue holds less than about 10 ms of the sending
+/// rate (`transport::admission`). The queue therefore stays far below this size,
+/// which is only an overflow guard: a `Blocked` is a bug signal. Shrinking it to
+/// a few MB is an open follow-up.
 ///
 /// `GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES` overrides it, so the experiment
 /// above can be repeated without a rebuild.
@@ -591,7 +589,7 @@ impl QuicServer {
     }
 
     /// The `ServerConfig`: datagrams on, and the model controller's window
-    /// (D1 design A) when a model cell is given. `IoBridge` always gives one
+    /// when a model cell is given. `IoBridge` always gives one
     /// (`use_model_controller`) before the first connection; a bare
     /// `QuicServer` that is never handed one keeps quinn's own default.
     fn server_config(
@@ -623,8 +621,8 @@ impl QuicServer {
         server_config
     }
 
-    /// Make connections accepted from now on use the model controller (D1
-    /// design A) over `cell`. A connection already open keeps the controller
+    /// Make connections accepted from now on use the model controller
+    /// over `cell`. A connection already open keeps the controller
     /// it was built with, so call this before the first handshake.
     pub fn use_model_controller(
         &mut self,

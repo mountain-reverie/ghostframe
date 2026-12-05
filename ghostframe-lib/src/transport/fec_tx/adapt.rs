@@ -298,7 +298,7 @@ impl LossEstimator {
     }
 
     /// Fold one LOSS_REPORT in. A `congested` interval adds its datagrams to
-    /// `total` but its losses to nothing (plan decision 4).
+    /// `total` but its losses to nothing.
     #[cfg(test)]
     pub(crate) fn on_report(&mut self, r: &LossReport, congested: bool, now_us: u64) {
         self.on_report_excusing(r, congested, 0, u32::MAX, now_us);

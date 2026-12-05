@@ -295,7 +295,7 @@ impl WebTransportServer {
     /// NOT use this — `connected` should derive from the actual handshake
     /// state machine via `on_stream_readable` / `on_stream_opened`. This
     /// exists as a minimal seam to unit-test `IoBridge::maybe_fire_session_reset`
-    /// (closure of M3.2c A5/B6 carry-over). If `WebTransportServer`'s internal
+    /// If `WebTransportServer`'s internal
     /// state ever splits into multi-field "connected"-derivation, this setter
     /// must be updated to set whichever field(s) cause `is_connected()` to
     /// return `value`.
@@ -487,8 +487,8 @@ impl WebTransportServer {
         }
 
         if is_known_session {
-            // Data on the session bidi stream after CONNECT: ignore for now
-            // (Task 8 will use capsule framing here).
+            // Data on the session bidi stream after CONNECT: ignored, because capsule
+            // framing is not implemented.
             tracing::debug!(stream_id = ?sid, bytes = bytes.len(), "data on session stream (queued for Task 8)");
             return;
         }
@@ -644,7 +644,7 @@ impl WebTransportServer {
     /// the frame (the connection-wide flow-control window is shared with
     /// every other stream, so a backlog elsewhere can cause it). A partial
     /// frame would corrupt the stream, so the stream is reset instead and the
-    /// caller closes the connection as before.
+    /// caller closes the connection.
     pub fn close_session(&mut self, conn: &mut Connection, code: u32, reason: &str) -> bool {
         let Some(sid) = self.session_stream else {
             return false;
@@ -847,15 +847,11 @@ impl WebTransportServer {
         //
         // A client-initiated WT bidi stream opens with two VarInts: the
         // 0x41 WEBTRANSPORT_STREAM signal (2 bytes on the wire, `40 41`)
-        // and the session id. This used to be pushed to the feedback queue
-        // verbatim, so the parser read 0x40 as a message type, found it
-        // unknown, and logged
-        //   "unknown feedback-stream message type; dropping rest of buffer
-        //    msg_type=64"
-        // once per session. Harmless when the header lands in a read of its
-        // own -- the 3 bytes were the whole buffer, so "the rest" was
-        // nothing -- but a header coalesced with real feedback in one read
-        // would take that feedback down with it, silently.
+        // and the session id. The header is stripped here and must not reach the feedback queue:
+        // the parser would read 0x40 as a message type, find it unknown, and drop
+        // the rest of the buffer. Harmless when the header lands in a read of its own,
+        // but a header coalesced with real feedback in one read would take that
+        // feedback down with it, silently.
         if !self.wt_header_stripped.contains(&sid) {
             let Some(buf) = self.stream_bufs.get_mut(&sid) else {
                 self.pending_bidi_streams.retain(|&s| s != sid);

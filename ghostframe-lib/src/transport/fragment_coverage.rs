@@ -9,9 +9,6 @@
 //! `(frame_seq, frag_idx)` key when multiple single-fragment work items per
 //! frame all get frag_idx=0.
 //!
-//! See `docs/superpowers/specs/2026-06-01-m3.3d-datagram-level-ack-design.md`
-//! for the design rationale.
-//!
 //! ## Why this is not retired into the retransmit cache
 //!
 //! Tasks 25-27 moved the *retransmit* role (fragment bytes, RTO, NACK) to
@@ -22,9 +19,7 @@
 //! `scheduler.record_cdf53_ack`, `palette_table.delivered`, and the
 //! bundled-palette `in_flight_carrying` / `release` pair.
 //!
-//! An earlier version of this comment described a four-step retirement
-//! (widen `CacheEntry` with this metadata and consume it from
-//! `RetransmitCache::remove`). That plan is withdrawn. A coverage record is
+//! A coverage record is
 //! **not** a mirror of the cache entry: it outlives it in five cases.
 //!
 //! 1. Dirty-path supersession: `cancel_for_tile` drops the tile's cache
@@ -54,8 +49,6 @@
 //! Metadata stored on `CacheEntry` would vanish at all five points.
 //! `io_bridge/coverage_pin_tests.rs` pins cases 1-3, plus case 4 at the
 //! emitter level only; case 5 has no pin.
-//! Full description: reliable-tile-emitter design spec, §8.4
-//! (`docs/superpowers/specs/2026-06-17-reliable-tile-emitter-design.md`).
 
 use smallvec::SmallVec;
 
@@ -255,7 +248,7 @@ impl FragmentCoverageMap {
     /// discarded in lockstep. Otherwise those entries linger until LRU
     /// eviction and `pending_refinement_snapshot` reports them as
     /// in-flight Cdf53 work for a generation that no longer exists,
-    /// breaking the M3.3d refinement-cancel invariant.
+    /// breaking the refinement-cancel invariant.
     ///
     /// Non-Cdf53 coverage (Solid, PalRle) is left in place:
     /// the snapshot filters by `codec == Cdf53` so non-Cdf53 entries

@@ -10,10 +10,9 @@
 //! a delay gradient (CoDel drops the head of a standing queue, so the
 //! gradient is a 1-8 ms sawtooth) the detector never fires, and the estimate
 //! sits at that limit: measured on a 10 Mbit CoDel link, `1.26 x` the link,
-//! never converging. Before the departure tracker (D1 PR-3) the same scene
-//! read `0.94 x`, because send times were taken at enqueue and the probes
-//! looked saturated; that was an accident of dishonest stamps, not a property
-//! worth keeping.
+//! never converging. Send times must be taken at departure, not enqueue: taken
+//! at enqueue, the same scene reads `0.94 x`, only because the probes look
+//! saturated.
 //!
 //! # What
 //!

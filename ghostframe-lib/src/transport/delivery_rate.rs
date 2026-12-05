@@ -72,7 +72,7 @@
 //!   very short interval can therefore overstate the rate.
 //!
 //! The hooks are called from `delivery_sampler.rs`: `on_packet_sent` at a
-//! datagram's departure from quinn's FIFO (F2), `update_rate_sample` and
+//! datagram's departure from quinn's FIFO, `update_rate_sample` and
 //! `generate_rate_sample` from a `wire_seq` acknowledgement. Nothing here goes
 //! through quinn's `Controller` trait.
 

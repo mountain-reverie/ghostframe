@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! RFC 9002 §5 round-trip estimator and the §6.2 probe timeout (PTO) it
-//! feeds, for the server's tile transmissions (D1 F4, part 1).
+//! feeds, for the server's tile transmissions.
 //!
 //! # Samples
 //!
 //! One per acknowledged `wire_seq`: acknowledgement receipt minus the
 //! transmission's *departure* from quinn's FIFO (`TransmissionLedger`'s
-//! `depart_us`, F2). A `wire_seq` names exactly one transmission (PR #90), so
+//! `depart_us`). A `wire_seq` names exactly one transmission, so
 //! an acknowledgement is never ambiguous between an original and its
 //! retransmission and Karn's rule is not needed. Departure, not enqueue: the
 //! host's own FIFO is not part of the path.
