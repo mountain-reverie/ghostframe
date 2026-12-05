@@ -2505,7 +2505,7 @@ impl IoBridge {
     /// tile path (`emit_tile_codec_frame`) and the H.264 path
     /// (`send_h264_frame`), so the lines keep coming whatever the frame mode.
     /// A tick sends through exactly one of the two, so nothing is logged twice.
-    pub(super) fn log_periodic_transport(&mut self, seq: u32) {
+    fn log_periodic_transport(&mut self, seq: u32) {
         // ---- Cumulative emit + color-histogram diagnostics ----
         //
         // Throttled to once per `CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES`

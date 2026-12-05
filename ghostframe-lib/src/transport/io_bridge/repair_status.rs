@@ -163,12 +163,7 @@ impl IoBridge {
     /// Bytes from a repair-status stream (`sid`) of `from`. Only the live
     /// session's records are honoured. A parse error ends the stream: warned
     /// once, counted, and its later bytes are ignored.
-    pub(crate) fn dispatch_status_bytes(
-        &mut self,
-        from: ConnectionHandle,
-        sid: StreamId,
-        data: &[u8],
-    ) {
+    fn dispatch_status_bytes(&mut self, from: ConnectionHandle, sid: StreamId, data: &[u8]) {
         if !self.is_live(from) {
             self.sessions.non_live_feedback_drops =
                 self.sessions.non_live_feedback_drops.saturating_add(1);

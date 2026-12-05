@@ -68,7 +68,7 @@ impl IoBridge {
     }
 
     /// `model_before_admission` once there is work: the policy and its effect.
-    pub(super) fn model_restart_at(&mut self, now: std::time::Instant) {
+    fn model_restart_at(&mut self, now: std::time::Instant) {
         let snap = self.rate.bwe.snapshot();
         let m = &mut self.rate.model;
         let resume = m.restart.on_send(now);

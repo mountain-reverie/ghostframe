@@ -182,7 +182,7 @@ const RAISED_TRACKED: usize = 64;
 /// 400 ms and 800 ms cost the step-up population nothing (sus_use 51/58/55 and
 /// 52/58/55 of 96, against 52/58/55); 200 ms let go a spike's hold during
 /// ordinary bursts.
-pub(super) const SPIKE_QUEUE_PERSIST: Duration = Duration::from_millis(400);
+const SPIKE_QUEUE_PERSIST: Duration = Duration::from_millis(400);
 /// No raise for this long after a late acknowledgement (a spurious loss
 /// verdict): a path that reorders makes a burst look like loss. The memory is
 /// two checkpoints at least this far apart, so a late acknowledgement keeps
@@ -1194,13 +1194,13 @@ impl IoBridge {
     /// Copy the manager's counters to the harness's log (browserless scenes
     /// read them after the bridge task is aborted).
     #[cfg(feature = "browserless-harness")]
-    pub(super) fn publish_refs_counters(&self) {
+    fn publish_refs_counters(&self) {
         let r = self.h264_refs_report();
         self.h264.pcm_log.lock().expect("pcm log poisoned").refs = r;
     }
 
     #[cfg(not(feature = "browserless-harness"))]
-    pub(super) fn publish_refs_counters(&self) {}
+    fn publish_refs_counters(&self) {}
 }
 
 impl H264Tx {

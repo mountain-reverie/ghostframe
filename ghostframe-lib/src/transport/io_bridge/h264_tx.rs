@@ -31,7 +31,7 @@ use ghostframe_protocol::seq;
 /// Floor of the in-flight bound for `h264_stalled` (a): unresolved frames
 /// beyond `max(this, ceil(2 * srtt / frame interval) + 8)` mean the path has
 /// stopped carrying the stream.
-pub(super) const STALL_INFLIGHT_FLOOR: u32 = 32;
+const STALL_INFLIGHT_FLOOR: u32 = 32;
 /// `h264_stalled` (b): a frame was sent after the client last made progress
 /// (the decode clock: a frame newly decoded, an IDR fragment acknowledged, a P
 /// fragment acknowledged while the client is not refusing) and this long has
@@ -43,10 +43,10 @@ pub(super) const STALL_NO_PROGRESS: std::time::Duration = std::time::Duration::f
 /// The client asking again and again means the IDRs do not help. (A client
 /// that paces its requests just outside the server's own 2 s limit would
 /// never trip a "rate-limited" test.)
-pub(super) const STALL_RESET_COUNT: usize = 3;
-pub(super) const STALL_RESET_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+const STALL_RESET_COUNT: usize = 3;
+const STALL_RESET_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long the flag stays up once (c) trips.
-pub(super) const STALL_RESET_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+const STALL_RESET_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The in-flight bound of the stall flag (a), from the smoothed RTT.
 ///
@@ -54,7 +54,7 @@ pub(super) const STALL_RESET_HOLD: std::time::Duration = std::time::Duration::fr
 /// ([`SCHEDULER_TICK_INTERVAL_US`], 33.3 ms), not the capture rate actually in
 /// force: a 60 Hz stream has twice the frames in flight per RTT, which the
 /// floor of 32 and the `+ 8` absorb up to a ~400 ms round trip.
-pub(super) fn stall_inflight_bound(srtt_us: f32) -> u32 {
+fn stall_inflight_bound(srtt_us: f32) -> u32 {
     let frames_per_two_rtt = if srtt_us > 0.0 {
         (2.0 * f64::from(srtt_us) / SCHEDULER_TICK_INTERVAL_US).ceil() as u32
     } else {
@@ -677,7 +677,7 @@ impl IoBridge {
     /// [`Self::note_h264_verdict`] for a datagram that did (`in_burst`) or did
     /// not depart inside a probe burst (read from the ledger, by departure,
     /// not by when the verdict came).
-    pub(super) fn note_h264_verdict_in(
+    fn note_h264_verdict_in(
         &mut self,
         frame_seq: u32,
         frag_idx: u16,

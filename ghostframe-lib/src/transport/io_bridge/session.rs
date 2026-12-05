@@ -731,7 +731,7 @@ impl IoBridge {
             .retain(|(h, _), _| *h != handle);
         self.sessions.close_deadlines.remove(&handle);
         self.access.rechecker.forget(&handle);
-        self.stats.stats_sessions.remove(&handle);
+        self.stats.forget_session(handle);
         if self.sessions.last_hello_from == Some(handle) {
             self.sessions.last_hello_from = None;
         }

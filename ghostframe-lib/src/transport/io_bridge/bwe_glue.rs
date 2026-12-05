@@ -121,7 +121,7 @@ pub(super) struct PendingLoss {
 impl LossClass {
     /// Index into the per-class counters (`Ignored` never reaches them: the
     /// peek classes every datagram as queue, local or path).
-    pub(super) fn counter_index(self) -> usize {
+    fn counter_index(self) -> usize {
         match self {
             LossClass::Queue => 0,
             LossClass::Local => 1,
@@ -616,7 +616,7 @@ impl IoBridge {
     }
 
     /// The client counted a gap for this loss: it goes to goog_cc.
-    pub(super) fn confirm_loss(&mut self, l: PendingLoss) {
+    fn confirm_loss(&mut self, l: PendingLoss) {
         self.telemetry.instr.loss_class_confirmed[l.class.counter_index()] += 1;
         self.loss.pending_losses.push(l);
     }

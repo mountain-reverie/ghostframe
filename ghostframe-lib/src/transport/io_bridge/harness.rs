@@ -400,7 +400,7 @@ impl IoBridge {
     /// meanwhile. Stands in for the worker thread's GPU and encode time in
     /// browserless scenes, where CPU time is invisible to a paused clock.
     #[cfg(any(test, feature = "browserless-harness"))]
-    pub(super) fn hold_injected_frame(&mut self, inj: InjectedFrame, cost: std::time::Duration) {
+    fn hold_injected_frame(&mut self, inj: InjectedFrame, cost: std::time::Duration) {
         let started = now_std();
         self.hooks.held = Some(HeldFrame {
             started,

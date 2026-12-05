@@ -88,7 +88,7 @@ impl RepairJob {
 
 /// Buckets of the block-size histogram (measurement only): sizes 1 to 16
 /// one each, then 17-24, 25-32, 33-48, 49-64, 65-96, 97-128, 129-192, 193+.
-pub(crate) const K_BUCKETS: usize = 24;
+const K_BUCKETS: usize = 24;
 
 fn k_bucket(k: u8) -> usize {
     match k {

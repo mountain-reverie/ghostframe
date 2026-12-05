@@ -34,12 +34,12 @@ const _: () = assert!(RATE_SHARE < crate::transport::bwe::SATURATION);
 /// the total is `floor x (1 + rho)`, which can exceed `RATE_SHARE x estimate`
 /// by up to `RHO_MAX`. The floor is kept on purpose: a stream under it is not
 /// worth sending.
-pub(crate) const RHO_MAX: f64 = 0.5;
+const RHO_MAX: f64 = 0.5;
 
 /// The target never goes under this (D4) ...
 pub(crate) const RATE_FLOOR_BPS: u32 = 300_000;
 /// ... or over this.
-pub(crate) const RATE_CAP_BPS: u32 = 50_000_000;
+const RATE_CAP_BPS: u32 = 50_000_000;
 
 /// The rate the encoder first opens at, before any estimate has been seen.
 pub(crate) const RATE_INITIAL_BPS: u32 = 4_000_000;
@@ -61,7 +61,7 @@ const SPIKE_RATIO: f64 = 1.5;
 /// second and the stream sending at 0.8 x it): 1 s of hold used the headroom on
 /// 28/16/18 of 96 timelines, 2 s on 52/58/55. The hold can be let go early (see
 /// [`SPIKE_RELEASE_FRACTION`]).
-pub(crate) const SPIKE_HOLD_IN_PLACE: Duration = Duration::from_secs(2);
+const SPIKE_HOLD_IN_PLACE: Duration = Duration::from_secs(2);
 /// A held spike is let go early when the raw estimate falls below the
 /// smoothed one from before the spike (the path is worse than it was: nothing
 /// is left to hold on to) ...
@@ -88,10 +88,10 @@ const DROP_FRACTION: f64 = 0.30;
 /// In-place rate changes (acked-reference sessions) are at least this far
 /// apart: a change costs no IDR there, so only the encoder's settling time
 /// (3-4 frames, S2) limits them.
-pub(crate) const APPLY_MIN_INTERVAL: Duration = Duration::from_millis(250);
+const APPLY_MIN_INTERVAL: Duration = Duration::from_millis(250);
 /// A fall this far (fraction) under the running rate is applied at once: a cut
 /// stays prompt.
-pub(crate) const APPLY_MOVE_FRACTION: f64 = 0.10;
+const APPLY_MOVE_FRACTION: f64 = 0.10;
 /// A rise needs to be this far over the running rate. A re-send of the rate
 /// buffers on a P frame no longer bursts (the HRD restarts at 40 % fullness:
 /// T4 `h264_direct_resend_fullness_sweep`, 1.00 of the average, then a dip of
@@ -102,11 +102,11 @@ pub(crate) const APPLY_MOVE_FRACTION: f64 = 0.10;
 /// bytes the bandwidth estimate does not see. A rise that does not clear this
 /// is left until the candidate does. There is no periodic refresh: a rate
 /// inside the band is never re-sent to follow a drift.
-pub(crate) const APPLY_RISE_FRACTION: f64 = 0.15;
+const APPLY_RISE_FRACTION: f64 = 0.15;
 /// A cut is a fall of more than [`DROP_FRACTION`] from the highest rate
 /// applied within this long: a large fall may arrive as several smaller
 /// in-place steps.
-pub(crate) const CUT_LOOKBACK: Duration = Duration::from_secs(1);
+const CUT_LOOKBACK: Duration = Duration::from_secs(1);
 
 /// A padding template is a fragment at least this long (a short tail fragment
 /// would make a cluster of many tiny datagrams).
@@ -289,7 +289,7 @@ impl RatePolicy {
 
     /// An unscaled (total, repair included) rate as the media rate for the
     /// current overhead.
-    pub(crate) fn media_rate(&self, bps: u32) -> u32 {
+    fn media_rate(&self, bps: u32) -> u32 {
         self.scaled(bps, self.rho)
     }
 
@@ -841,7 +841,7 @@ impl IoBridge {
 
 impl H264Tx {
     /// Whether the rate was cut within [`PAD_QUIET_AFTER_CUT`].
-    pub(super) fn h264_cut_recent(&self, now: Instant) -> bool {
+    fn h264_cut_recent(&self, now: Instant) -> bool {
         self.last_cut_at
             .is_some_and(|t| now.saturating_duration_since(t) < PAD_QUIET_AFTER_CUT)
     }
