@@ -28,9 +28,9 @@ use ghostframe_e2e::harness::browserless::{
 use ghostframe_e2e::netsim::{
     Bottleneck, CapTimeline, DropPlan, FragSel, FrameDropRule, NetProfile,
 };
-use ghostframe_lib::encoder::h264_harness::PcmRateModel;
-use ghostframe_lib::transport::io_bridge::IdrCause;
-use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass;
+use ghostframe_lib::harness_api::IdrCause;
+use ghostframe_lib::harness_api::WireClass;
+use ghostframe_lib::harness_api::h264_harness::PcmRateModel;
 
 const CADENCE_US: u64 = DEFAULT_CADENCE_US;
 
@@ -319,7 +319,7 @@ impl StepMode {
 /// every rate here, and would show nothing.
 fn refs_cbr_load() -> H264Load {
     let mut l = ghostframe_e2e::harness::h264_scene::pcm_load(
-        ghostframe_lib::encoder::h264_harness::PcmMode::RefManager,
+        ghostframe_lib::harness_api::h264_harness::PcmMode::RefManager,
     );
     l.pcm_rate_policy = true;
     l.pcm_rate_model = Some(PcmRateModel::s2(40_000, 120_000, FPS));
@@ -1361,8 +1361,8 @@ async fn the_quiet_screen_estimate_is_not_locked_below_the_start_rate() {
 /// it held H.264 before the step, and how long after the step it let go.
 fn guard_release(st: &StepRun) -> (bool, Option<u64>) {
     use ghostframe_lib::config::ClassifierConfig;
-    use ghostframe_lib::tile::classifier::{AdaptationContext, Classifier};
-    use ghostframe_lib::tile::{CodecState, FrameMode};
+    use ghostframe_lib::harness_api::{AdaptationContext, Classifier};
+    use ghostframe_lib::harness_api::{CodecState, FrameMode};
     let mut c = Classifier::new(ClassifierConfig::default());
     let tentative = [CodecState::Solid];
     let mut mode = FrameMode::TileCodec;

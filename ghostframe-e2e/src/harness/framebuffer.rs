@@ -80,8 +80,8 @@ use ghostframe_client_core::cdf53_prevalidate::{PrevalidatedCdf53, prevalidate_c
 use ghostframe_client_core::cdf53_tile_state::Cdf53TileState;
 use ghostframe_client_core::pal_rle_decode::decode_pal_rle_tile;
 use ghostframe_client_core::palette_shadow::PaletteShadow;
-use ghostframe_lib::transport::protocol::Codec;
 use ghostframe_protocol::codec::solid::decode_solid;
+use ghostframe_protocol::protocol::Codec;
 
 /// Per-tile staleness bookkeeping (see module docs for the policy).
 #[derive(Debug, Clone, Copy)]

@@ -64,7 +64,7 @@ use crate::transport::protocol::Codec;
 /// One tile's payload in a work item. The server records this at emit time
 /// and consumes it on ACK arrival in `dispatch_ack_datagram`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FragmentCoverage {
+pub(crate) struct FragmentCoverage {
     pub tile_x: u8,
     pub tile_y: u8,
     pub generation: u8,
@@ -92,13 +92,13 @@ pub struct FragmentCoverage {
 /// Inline capacity for the coverage list per key.
 /// Sized for typical bundled-PalRle and single-pass-Cdf53 cases without
 /// heap allocation.
-pub const COVERAGE_INLINE_CAPACITY: usize = 8;
+pub(crate) const COVERAGE_INLINE_CAPACITY: usize = 8;
 
-pub type CoverageList = SmallVec<[FragmentCoverage; COVERAGE_INLINE_CAPACITY]>;
+pub(crate) type CoverageList = SmallVec<[FragmentCoverage; COVERAGE_INLINE_CAPACITY]>;
 
 /// Coverage map key: `(frame_seq, tile_x, tile_y, pass_idx)`.
 /// Unique per tile-pass emission within a frame.
-pub type CoverageKey = (u32, u8, u8, u8);
+pub(crate) type CoverageKey = (u32, u8, u8, u8);
 
 /// Coverage map capacity. Sized to hold all in-flight passes for a full
 /// 1920×1080 Cdf53 emission cycle with headroom: 2040 tiles × 14 passes ×
@@ -110,7 +110,7 @@ pub type CoverageKey = (u32, u8, u8, u8);
 ///
 /// TODO(m3.3e): make this a function of `(cols × rows × max_passes × rtt_frames)`
 /// instead of a fixed const; at 4K @ 60 fps the worst case grows ~8× further.
-pub const FRAGMENT_COVERAGE_CAPACITY: usize = 60_000;
+pub(crate) const FRAGMENT_COVERAGE_CAPACITY: usize = 60_000;
 
 /// One recorded emission, filed under its tile.
 struct Recorded {
@@ -134,7 +134,7 @@ struct Recorded {
 /// change cost tiles x map-size, quadratic in the screen and growing with
 /// every unacknowledged frame. A tile holds a handful of records (one per
 /// pass in flight), so finding one inside its tile is a short scan.
-pub struct FragmentCoverageMap {
+pub(crate) struct FragmentCoverageMap {
     capacity: usize,
     len: usize,
     next_stamp: u64,
@@ -149,7 +149,7 @@ pub struct FragmentCoverageMap {
 }
 
 impl FragmentCoverageMap {
-    pub fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         assert!(capacity > 0, "FragmentCoverageMap capacity must be > 0");
         Self {
             capacity,
@@ -164,7 +164,7 @@ impl FragmentCoverageMap {
 
     /// Record coverage for a newly-emitted tile-pass work item. If the map is
     /// at capacity, evict the oldest entry.
-    pub fn record(&mut self, key: CoverageKey, coverage: CoverageList) {
+    pub(crate) fn record(&mut self, key: CoverageKey, coverage: CoverageList) {
         let (frame_seq, tile_x, tile_y, pass_idx) = key;
         let records = self.tiles.entry((tile_x, tile_y)).or_default();
         #[cfg(test)]
@@ -240,7 +240,7 @@ impl FragmentCoverageMap {
 
     /// Remove and return the coverage for a key. Returns None if the entry
     /// was evicted by LRU pressure or already taken.
-    pub fn take(&mut self, key: CoverageKey) -> Option<CoverageList> {
+    pub(crate) fn take(&mut self, key: CoverageKey) -> Option<CoverageList> {
         let taken = self.remove_where(key, |_| true);
         if taken.is_some() {
             self.compact_order();
@@ -264,7 +264,7 @@ impl FragmentCoverageMap {
     /// `ack_miss` telemetry on motion-region Solid flips, etc.).
     ///
     /// Costs the tile's own records, not the map: see the type's doc.
-    pub fn drop_cdf53_for_tile(&mut self, tile_x: u8, tile_y: u8) {
+    pub(crate) fn drop_cdf53_for_tile(&mut self, tile_x: u8, tile_y: u8) {
         let Some(records) = self.tiles.get_mut(&(tile_x, tile_y)) else {
             return;
         };
@@ -288,7 +288,7 @@ impl FragmentCoverageMap {
     /// count and palette reference, so the acknowledgement of one of those
     /// emissions, which still arrives and still marks the palette delivered,
     /// must not give them back a second time.
-    pub fn unbundle_palrle_for_tile(&mut self, tile_x: u8, tile_y: u8) {
+    pub(crate) fn unbundle_palrle_for_tile(&mut self, tile_x: u8, tile_y: u8) {
         let Some(records) = self.tiles.get_mut(&(tile_x, tile_y)) else {
             return;
         };
@@ -303,20 +303,15 @@ impl FragmentCoverageMap {
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.len
-    }
-
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
     }
 
     /// Diagnostic snapshot of all live coverage entries. Used by
     /// `Scheduler::pending_refinement_snapshot` to merge with the
     /// refinement_queue view of in-flight work.
     #[cfg(feature = "cdf53-diag")]
-    pub fn snapshot(&self) -> Vec<FragmentCoverage> {
+    pub(crate) fn snapshot(&self) -> Vec<FragmentCoverage> {
         self.tiles
             .values()
             .flat_map(|records| records.iter())

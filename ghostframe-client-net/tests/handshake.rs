@@ -6,8 +6,8 @@ use common::{
     pump, shuttle,
 };
 use ghostframe_client_net::{CONNECT_TIMEOUT_US, ClientNet, ClientNetConfig, ClientNetEvent};
-use ghostframe_lib::transport::peer_auth::{PeerIdentity, PeerLookup, WhoIsError};
-use ghostframe_lib::transport::quic::QuicServer;
+use ghostframe_lib::QuicServer;
+use ghostframe_lib::{PeerIdentity, PeerLookup, WhoIsError};
 use std::net::{Ipv6Addr, SocketAddr};
 use std::time::Instant;
 

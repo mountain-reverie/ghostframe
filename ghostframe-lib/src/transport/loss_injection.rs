@@ -8,7 +8,7 @@
 /// A deterministic packet-drop predicate keyed on the datagram contents
 /// (typically the first byte) so e2e tests can drop only specific message
 /// types without disturbing the rest of the data path.
-pub type DropPredicate = fn(&[u8]) -> bool;
+pub(crate) type DropPredicate = fn(&[u8]) -> bool;
 
 /// Splitmix64-style PRNG. Tiny, deterministic, zero dependencies.
 #[derive(Debug, Clone)]

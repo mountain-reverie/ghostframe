@@ -466,7 +466,7 @@ async fn every_cdf53_pass_eventually_lands() {
 /// scene injects `busy_frames(8)` within ~128 ms and then runs on heartbeats,
 /// so there is no sustained delivery for the controller to measure: it
 /// consumes ~1800 samples in a burst and the estimate moves under 2% off its
-/// seed. Convergence is covered by `ghostframe-lib/tests/bwe_bench.rs`, which
+/// seed. Convergence is covered by `ghostframe-lib/src/transport/bwe/bench_tests.rs`, which
 /// drives continuous traffic and reaches 3.03 Mbit/s on a 3 Mbit/s link.
 ///
 /// What this test uniquely covers is the wiring and the clocks — neither of

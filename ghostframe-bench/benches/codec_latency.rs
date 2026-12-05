@@ -33,7 +33,7 @@ use fixtures::{ContentClass, Lz4Wrapper, TILE_BYTES};
     reason = "used only when the gpu-bench feature is on as well as m3"
 )]
 struct PalRleEncoder {
-    palette_table: ghostframe_lib::encoder::pal_rle::PaletteTable,
+    palette_table: ghostframe_lib::bench_api::pal_rle::PaletteTable,
 }
 
 #[cfg(feature = "m3")]
@@ -44,7 +44,7 @@ impl PalRleEncoder {
     )]
     fn new() -> Self {
         Self {
-            palette_table: ghostframe_lib::encoder::pal_rle::PaletteTable::new(),
+            palette_table: ghostframe_lib::bench_api::pal_rle::PaletteTable::new(),
         }
     }
 }
@@ -55,7 +55,7 @@ impl BenchEncoder for PalRleEncoder {
         "pal_rle"
     }
     fn encode(&mut self, tile_bgra: &[u8]) -> Vec<u8> {
-        use ghostframe_lib::encoder::pal_rle::{
+        use ghostframe_lib::bench_api::pal_rle::{
             MAX_PALETTE_COUNT, PaletteEntry, encode_pal_rle_payload,
         };
 
@@ -115,7 +115,7 @@ impl BenchEncoder for SolidEncoder {
         "solid"
     }
     fn encode(&mut self, tile_bgra: &[u8]) -> Vec<u8> {
-        use ghostframe_lib::encoder::solid::encode_solid;
+        use ghostframe_lib::bench_api::solid::encode_solid;
         // encode_solid returns [u8; 4] directly — the tile must be
         // uniformly-colored for the result to be semantically valid, but
         // the bench calls it on all content classes regardless (the
@@ -139,7 +139,7 @@ impl BenchEncoder for Cdf53Encoder {
         "cdf53"
     }
     fn encode(&mut self, tile_bgra: &[u8]) -> Vec<u8> {
-        use ghostframe_lib::encoder::cdf53;
+        use ghostframe_lib::bench_api::cdf53;
         let coeffs = cdf53::forward(tile_bgra);
         let passes: Vec<Vec<u8>> = cdf53::encode_passes(&coeffs);
         // Concatenate with a 2-byte LE length prefix per pass so the
@@ -174,7 +174,7 @@ impl BenchEncoder for Cdf53PerPassEncoder {
         "cdf53_per_pass"
     }
     fn encode(&mut self, tile_bgra: &[u8]) -> Vec<u8> {
-        use ghostframe_lib::encoder::cdf53;
+        use ghostframe_lib::bench_api::cdf53;
         let coeffs = cdf53::forward(tile_bgra);
         let all_passes: Vec<Vec<u8>> = cdf53::encode_passes(&coeffs);
         let kept = (self.passes_kept as usize).min(all_passes.len());
@@ -256,11 +256,11 @@ fn run_codecs(c: &mut Criterion) {
         // SSIM + bytes-to-lossless for Cdf53 (full encode, all 9 passes).
         for class in ContentClass::ALL {
             let tile = class.tile();
-            let coeffs = ghostframe_lib::encoder::cdf53::forward(&tile);
-            let passes = ghostframe_lib::encoder::cdf53::encode_passes(&coeffs);
+            let coeffs = ghostframe_lib::bench_api::cdf53::forward(&tile);
+            let passes = ghostframe_lib::bench_api::cdf53::encode_passes(&coeffs);
             let pass_refs: Vec<&[u8]> = passes.iter().map(|p| &p[..]).collect();
-            let recovered_coeffs = ghostframe_lib::encoder::cdf53::decode_passes(&pass_refs);
-            let recovered_bgr = ghostframe_lib::encoder::cdf53::inverse(&recovered_coeffs);
+            let recovered_coeffs = ghostframe_lib::bench_api::cdf53::decode_passes(&pass_refs);
+            let recovered_bgr = ghostframe_lib::bench_api::cdf53::inverse(&recovered_coeffs);
             // inverse() returns BGR (3 bytes/pixel); convert to BGRA for SSIM.
             let mut recovered_bgra = Vec::with_capacity(32 * 32 * 4);
             for chunk in recovered_bgr.chunks_exact(3) {
@@ -288,12 +288,12 @@ fn run_codecs(c: &mut Criterion) {
             // SSIM for Cdf53PerPass at this K value, per class.
             for class in ContentClass::ALL {
                 let tile = class.tile();
-                let coeffs = ghostframe_lib::encoder::cdf53::forward(&tile);
-                let all_passes = ghostframe_lib::encoder::cdf53::encode_passes(&coeffs);
+                let coeffs = ghostframe_lib::bench_api::cdf53::forward(&tile);
+                let all_passes = ghostframe_lib::bench_api::cdf53::encode_passes(&coeffs);
                 let kept = (k as usize).min(all_passes.len());
                 let kept_refs: Vec<&[u8]> = all_passes[..kept].iter().map(|p| &p[..]).collect();
-                let recovered_coeffs = ghostframe_lib::encoder::cdf53::decode_passes(&kept_refs);
-                let recovered_bgr = ghostframe_lib::encoder::cdf53::inverse(&recovered_coeffs);
+                let recovered_coeffs = ghostframe_lib::bench_api::cdf53::decode_passes(&kept_refs);
+                let recovered_bgr = ghostframe_lib::bench_api::cdf53::inverse(&recovered_coeffs);
                 // inverse() returns BGR (3 bytes/pixel); convert to BGRA for SSIM.
                 let mut recovered_bgra = Vec::with_capacity(32 * 32 * 4);
                 for chunk in recovered_bgr.chunks_exact(3) {

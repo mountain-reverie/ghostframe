@@ -222,6 +222,13 @@ pub struct EmitterStats {
     /// in flight (a NACK repair, say), or one was already waiting.
     /// Passes still cached (sent, not acknowledged, not cancelled) when the
     /// stats were last published. Only set by the publish; zero in `stats`.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub cache_entries: usize,
     pub verdict_content_gone: u64,
     /// H.264 fragments submitted (first transmissions).
@@ -502,6 +509,13 @@ impl ReliableTileEmitter {
     /// carried onto `CacheEntry` unchanged so the ACK path can build the
     /// `PacedPacketInfo` goog_cc's probe estimator requires. `None` for
     /// the overwhelming majority of ordinary traffic.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn submit_one(
         &mut self,
         key: EmitKey,
@@ -776,6 +790,13 @@ impl ReliableTileEmitter {
     /// A frame was found undecodable: forget the cached fragments of it and of
     /// every later frame (they chain from it), so the probe timer and the
     /// bytes-in-flight figure stop counting bytes nothing will deliver.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn drop_h264_from(&mut self, frame_seq: u32) {
         self.stats.h264_cache_dropped += self.h264.drop_from(frame_seq) as u64;
     }
@@ -815,6 +836,13 @@ impl ReliableTileEmitter {
         }
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn submit_batch(
         &mut self,
         items: Vec<(EmitKey, Bytes, Instant, Option<ProbeTag>)>,
@@ -935,6 +963,13 @@ impl ReliableTileEmitter {
     /// convert that into an orderly drip-feed: requests not served this call
     /// stay queued for the next, and the admission pass calls again after
     /// every drain, as quinn's FIFO empties.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn tick(&mut self, now: Instant, max_retransmits: usize) {
         self.tick_budgeted(now, max_retransmits, usize::MAX);
     }
@@ -964,6 +999,13 @@ impl ReliableTileEmitter {
     /// retransmission that crosses it is still sent and the loop stops
     /// before the next. A hard bound would strand a pass larger than the
     /// remaining budget behind it forever.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn tick_budgeted(
         &mut self,
         now: Instant,
@@ -1468,6 +1510,13 @@ impl ReliableTileEmitter {
     }
 
     /// Entries waiting on a deferred deadline, moot ones included.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn deferred_len(&self) -> usize {
         self.deferred.len()
     }
@@ -1589,6 +1638,13 @@ impl ReliableTileEmitter {
         }
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn drain<S: DatagramSender>(&mut self, sender: &mut S, now: Instant) {
         while let Some(emission) = self.next_emission() {
             let Emission::Source(bytes, _) = &emission;

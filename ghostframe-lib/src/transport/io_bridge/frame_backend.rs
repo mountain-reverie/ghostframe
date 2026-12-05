@@ -187,7 +187,7 @@ pub struct TileOut {
 
 /// An encoded H.264 frame.
 #[derive(Clone)]
-pub struct H264Out {
+pub(crate) struct H264Out {
     pub payload: Vec<u8>,
     pub is_keyframe: bool,
 }
@@ -480,7 +480,7 @@ type OpenedBackend = (Box<dyn H264Backend>, (u32, u32), H264BackendChoice);
 
 /// The production backend: a Vulkan `GpuFrameProcessor` and, lazily, the
 /// H.264 backend the ladder picked.
-pub struct GpuBackend {
+pub(crate) struct GpuBackend {
     processor: GpuFrameProcessor,
     /// The plan-executing backend, the frame size it was opened for and the
     /// choice that opened it (a demotion changes the choice, which reopens at
@@ -491,7 +491,7 @@ pub struct GpuBackend {
 }
 
 impl GpuBackend {
-    pub fn new(processor: GpuFrameProcessor) -> Self {
+    pub(crate) fn new(processor: GpuFrameProcessor) -> Self {
         Self {
             processor,
             direct: None,

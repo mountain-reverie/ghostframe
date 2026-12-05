@@ -14,6 +14,9 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 default = []
 # Enables benches that require real VA-API / Vulkan (skipped on CI without GPU).
 gpu-bench = []
+# The server-side items `ghostframe-bench` reads (`bench_api`). Off by default; `ghostframe-bench`
+# names it itself instead of leaning on feature unification with `ghostframe-e2e`.
+bench-api = []
 # Enables benches for codecs not yet implemented (BC1, PalRle, CDF53, Solid).
 # Currently a no-op; flip on as each codec lands in M3.
 m3 = []

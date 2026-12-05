@@ -61,7 +61,7 @@ impl WireClass {
 }
 
 #[derive(Debug, Clone)]
-pub enum Emission {
+pub(crate) enum Emission {
     /// A source datagram and the reason it is on the wire.
     Source(Bytes, WireClass),
 }
@@ -69,7 +69,7 @@ pub enum Emission {
 impl Emission {
     /// The `wire_seq` a source datagram carries (stamped at bytes 8..12 by the
     /// emitter), which names the transmission in the ledger.
-    pub fn wire_seq(&self) -> Option<u32> {
+    pub(crate) fn wire_seq(&self) -> Option<u32> {
         match self {
             Emission::Source(b, _) if b.len() >= 12 => {
                 let ws = u32::from_be_bytes([b[8], b[9], b[10], b[11]]);
@@ -81,14 +81,15 @@ impl Emission {
         }
     }
 
-    pub fn class(&self) -> WireClass {
+    #[cfg(test)]
+    pub(crate) fn class(&self) -> WireClass {
         match self {
             Emission::Source(_, c) => *c,
         }
     }
 }
 
-pub struct EmissionQueue {
+pub(crate) struct EmissionQueue {
     queue: VecDeque<Emission>,
     /// Bytes of the frame datagrams in `queue` (H.264 fragments and resends): the backlog the encoder's backpressure reads.
     frame_bytes: usize,
@@ -114,7 +115,7 @@ fn frame_len(e: &Emission) -> usize {
 }
 
 impl EmissionQueue {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             queue: VecDeque::new(),
             frame_bytes: 0,
@@ -127,7 +128,7 @@ impl EmissionQueue {
     /// refusal, which raised the question this measures: if the transport
     /// keeps refusing while the scheduler keeps submitting, does the backlog
     /// simply move from quinn's send buffer into this queue?
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.queue.len()
     }
 
@@ -142,19 +143,19 @@ impl EmissionQueue {
     ///
     /// Front, not back: the queue is in wire order, so this restores exactly
     /// the order that existed before the pop.
-    pub fn push_front(&mut self, emission: Emission) {
+    pub(crate) fn push_front(&mut self, emission: Emission) {
         self.frame_bytes += frame_len(&emission);
         self.queue.push_front(emission);
     }
 
-    pub fn push_source(&mut self, bytes: Bytes, class: WireClass) {
+    pub(crate) fn push_source(&mut self, bytes: Bytes, class: WireClass) {
         let e = Emission::Source(bytes, class);
         self.frame_bytes += frame_len(&e);
         self.queue.push_back(e);
     }
 
     /// Pop the next emission.
-    pub fn pop(&mut self) -> Option<Emission> {
+    pub(crate) fn pop(&mut self) -> Option<Emission> {
         let popped = self.queue.pop_front();
         if let Some(e) = &popped {
             self.frame_bytes -= frame_len(e);
@@ -162,19 +163,15 @@ impl EmissionQueue {
         popped
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.queue.is_empty()
-    }
-
     /// Bytes of H.264 frame datagrams waiting to be sent.
-    pub fn frame_bytes(&self) -> usize {
+    pub(crate) fn frame_bytes(&self) -> usize {
         self.frame_bytes
     }
 
     /// Remove every queued frame datagram whose frame `doomed` names.
     /// Returns how many were removed and the `wire_seq`s of those that carried
     /// one.
-    pub fn purge_frames(&mut self, doomed: impl Fn(u32) -> bool) -> (usize, Vec<u32>) {
+    pub(crate) fn purge_frames(&mut self, doomed: impl Fn(u32) -> bool) -> (usize, Vec<u32>) {
         let mut wire_seqs = Vec::new();
         let mut removed = 0usize;
         let mut freed = 0usize;

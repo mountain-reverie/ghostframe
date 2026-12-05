@@ -25,10 +25,8 @@
 use std::time::{Duration, Instant};
 
 use ghostframe_e2e::netsim::{NetProfile, NetSim, Verdict};
-use ghostframe_lib::transport::reliable_emitter::EmitKey;
-use ghostframe_lib::transport::transmission_ledger::{
-    ReoBranch, Resolution, Transmission, TransmissionLedger,
-};
+use ghostframe_lib::harness_api::EmitKey;
+use ghostframe_lib::harness_api::{ReoBranch, Resolution, Transmission, TransmissionLedger};
 
 const INTERVAL_US: u64 = 1_000;
 const N: u32 = 20_000;
@@ -163,11 +161,7 @@ fn replay_shaped(
     let tally = |out: &mut Replay,
                  declared: &mut std::collections::HashSet<u32>,
                  latency_sum: &mut u64,
-                 fired: Vec<(
-        u32,
-        Transmission,
-        ghostframe_lib::transport::transmission_ledger::LossReason,
-    )>,
+                 fired: Vec<(u32, Transmission, ghostframe_lib::harness_api::LossReason)>,
                  branches: Vec<(u32, ReoBranch)>,
                  at_us: u64| {
         for (lost_ws, _, _) in fired {

@@ -105,7 +105,7 @@ impl Default for AdaptationContext {
 /// placeholder, not a real persistent slot id. `IoBridge::phase_a_palette_allocation`
 /// overwrites the field with the real id (or downgrades to `Skip` on
 /// allocation failure). See design Section 6.
-pub fn classify_tile(metrics: &TileMetrics, prev: &CodecState) -> CodecState {
+pub(crate) fn classify_tile(metrics: &TileMetrics, prev: &CodecState) -> CodecState {
     // PixelPerfect early-out: the tile has been refined to lossless and is
     // still idle. Skip emission. If the tile becomes dirty, the rules below
     // override (PixelPerfect status was meaningful only while idle).
@@ -369,6 +369,13 @@ pub struct Classifier {
     /// monotonic time into µs for `decide_frame_mode_at`. Set in
     /// `Default` to `Instant::now()` at Classifier construction.
     /// Tests calling `decide_frame_mode_at` directly bypass this.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     epoch: std::time::Instant,
 }
 
@@ -448,6 +455,13 @@ impl Classifier {
 
     /// Snapshot of the most recent `AdaptationContext` pushed via
     /// `set_adaptation_context`.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn adaptation_context(&self) -> AdaptationContext {
         self.adaptation_context
     }
@@ -543,6 +557,13 @@ impl Classifier {
 
     /// Returns the last `FrameMode` for which a `mode.decision` event
     /// was emitted, or `None` if no decision has been made yet.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn last_emitted_mode(&self) -> Option<FrameMode> {
         self.last_emitted_mode
     }
@@ -844,6 +865,13 @@ impl Classifier {
     /// unit tests in this file and `classifier_decide_tests.rs`) — anything
     /// that needs to run under `tokio::time::pause()` must call
     /// `decide_frame_mode_at` directly with an explicit `now_us`.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn decide_frame_mode(
         &mut self,
         tentative_states: &[CodecState],

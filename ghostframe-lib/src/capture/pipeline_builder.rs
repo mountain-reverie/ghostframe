@@ -97,20 +97,20 @@ pub(super) fn fail_point(name: &'static str) -> Result<(), GpuError> {
 /// [`vk::ShaderStageFlags::COMPUTE`], which matches every binding in
 /// `gpu_pipeline.rs`.
 #[derive(Clone, Copy)]
-pub struct BindingSpec {
+pub(super) struct BindingSpec {
     pub binding: u32,
     pub descriptor_type: vk::DescriptorType,
 }
 
 impl BindingSpec {
-    pub const fn storage_image(binding: u32) -> Self {
+    pub(super) const fn storage_image(binding: u32) -> Self {
         Self {
             binding,
             descriptor_type: vk::DescriptorType::STORAGE_IMAGE,
         }
     }
 
-    pub const fn storage_buffer(binding: u32) -> Self {
+    pub(super) const fn storage_buffer(binding: u32) -> Self {
         Self {
             binding,
             descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
@@ -128,7 +128,7 @@ impl BindingSpec {
 ///
 /// Caller must ensure `device` is a valid `ash::Device` and `shader_module`
 /// is a valid compute shader module created against the same device.
-pub unsafe fn build_compute_pipeline(
+pub(super) unsafe fn build_compute_pipeline(
     device: &ash::Device,
     bindings: &[BindingSpec],
     push_constant_size: u32,
@@ -209,7 +209,7 @@ pub unsafe fn build_compute_pipeline(
 ///
 /// Caller must ensure `device` and `mem_props` were obtained from the same
 /// physical device, and that `size > 0`.
-pub unsafe fn alloc_host_buffer(
+pub(super) unsafe fn alloc_host_buffer(
     device: &ash::Device,
     mem_props: &vk::PhysicalDeviceMemoryProperties,
     size: vk::DeviceSize,
@@ -277,7 +277,7 @@ unsafe fn alloc_host_buffer_inner(
 /// backing the buffer and the buffer has at least `size_of::<T>()` bytes.
 /// The pointer alignment is whatever `vkMapMemory` provides (typically
 /// page-aligned).
-pub unsafe fn alloc_host_buffer_mapped<T>(
+pub(super) unsafe fn alloc_host_buffer_mapped<T>(
     device: &ash::Device,
     mem_props: &vk::PhysicalDeviceMemoryProperties,
     size: vk::DeviceSize,
@@ -306,7 +306,7 @@ pub unsafe fn alloc_host_buffer_mapped<T>(
 /// # Safety
 ///
 /// Same as [`alloc_host_buffer_mapped`].
-pub unsafe fn alloc_host_readback_buffer_mapped<T>(
+pub(super) unsafe fn alloc_host_readback_buffer_mapped<T>(
     device: &ash::Device,
     mem_props: &vk::PhysicalDeviceMemoryProperties,
     size: vk::DeviceSize,

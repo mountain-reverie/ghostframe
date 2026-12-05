@@ -71,12 +71,12 @@ use tokio::time::Instant as TokioInstant;
 use ghostframe_client_core::Event as CoreEvent;
 use ghostframe_client_core::H264Outcome;
 use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
-use ghostframe_lib::encoder::h264_harness::PcmMode;
-use ghostframe_lib::transport::ghostbridge::encode_frame;
-use ghostframe_lib::transport::io_bridge::{
+use ghostframe_lib::QuicServer;
+use ghostframe_lib::harness_api::encode_frame;
+use ghostframe_lib::harness_api::h264_harness::PcmMode;
+use ghostframe_lib::harness_api::{
     BridgeSnapshot, H264Report, InjectedFrame, InjectedH264, IoBridge, MemStream, mem_stream_pair,
 };
-use ghostframe_lib::transport::quic::QuicServer;
 
 use crate::harness::framebuffer::FrameBuffer;
 use crate::harness::scene_tiles::{TileSpec, encode_tile};
@@ -153,7 +153,7 @@ pub enum SceneLoad {
     /// A scripted H.264 stream: one frame per `cadence_us` for the scene's
     /// whole duration, through the bridge's real plan, commit and send path
     /// with an encoder run inline (see
-    /// [`ghostframe_lib::transport::io_bridge::InjectedH264`]). The client is a
+    /// [`ghostframe_lib::harness_api::InjectedH264`]). The client is a
     /// real `ClientNet` that advertises H.264 and acknowledges fragments; it
     /// reassembles and decodes the frames.
     H264(H264Load),
@@ -181,7 +181,7 @@ pub struct H264Load {
     /// See `InjectedH264::pcm_rate_policy`.
     pub pcm_rate_policy: bool,
     /// See `InjectedH264::pcm_rate_model`.
-    pub pcm_rate_model: Option<ghostframe_lib::encoder::h264_harness::PcmRateModel>,
+    pub pcm_rate_model: Option<ghostframe_lib::harness_api::h264_harness::PcmRateModel>,
     /// See `InjectedH264::no_probe_raise`.
     pub no_probe_raise: bool,
     /// See `InjectedH264::spike_tune`.
@@ -579,7 +579,7 @@ pub struct BrowserlessResult {
     /// Coarse latency histogram over the same population, bucket bounds
     /// (ms, exclusive upper bound) `[5, 10, 20, 50, 100, 200, 500]` plus an
     /// open-ended "500+" tail as the 8th bucket. See
-    /// `ghostframe_lib::transport::io_bridge::TierLatencyStats`.
+    /// `ghostframe_lib::harness_api::TierLatencyStats`.
     pub critical_latency_buckets: [u64; 8],
     /// Same as `critical_latency_count`, for refinement-tier (CDF53 passes
     /// 4-13) samples.
@@ -657,7 +657,7 @@ pub struct BrowserlessResult {
     /// The reliable emitter's full counters at the end of the scene, for the
     /// ones `BrowserlessResult` has no field of its own for (`pto_fires`,
     /// the `h264_*` resend counters).
-    pub emitter_stats: ghostframe_lib::transport::reliable_emitter::emitter::EmitterStats,
+    pub emitter_stats: ghostframe_lib::harness_api::EmitterStats,
     /// Of `retransmit_attempts_total`, those a NACK asked for.
     pub retransmit_by_nack: u64,
     /// RTO fires whose pass was then acknowledged by a transmission sent
@@ -682,7 +682,7 @@ pub struct BrowserlessResult {
     /// quinn path stats, send-queue depth and the client's feedback totals,
     /// from `BridgeSnapshot::transport`. `transport.samples
     /// == 0` means the probe never read a live connection.
-    pub transport: ghostframe_lib::transport::io_bridge::TransportProbe,
+    pub transport: ghostframe_lib::harness_api::TransportProbe,
     /// The client's own pre-FEC loss, loss-run histogram and recoveries.
     pub client_wire_loss: ghostframe_client_core::WireLossStats,
     /// The client's FEC block counters (`requests`, `late_rows`, declines by cause).
@@ -2440,9 +2440,7 @@ impl BridgeLink {
 
     /// Everything the bridge has written since the last call, parsed.
     /// Stepped mode only.
-    fn recv_all(
-        &mut self,
-    ) -> std::io::Result<Vec<ghostframe_lib::transport::ghostbridge::UdpPacket>> {
+    fn recv_all(&mut self) -> std::io::Result<Vec<ghostframe_lib::harness_api::UdpPacket>> {
         match &mut self.end {
             LinkEnd::Mem(m) => parse_frames(&m.take_all()),
             LinkEnd::Pump(_) => unreachable!("recv_all is stepped-mode only"),
@@ -2450,9 +2448,7 @@ impl BridgeLink {
     }
 
     /// The next packet the bridge task writes. Concurrent mode only.
-    async fn recv_one(
-        &mut self,
-    ) -> std::io::Result<ghostframe_lib::transport::ghostbridge::UdpPacket> {
+    async fn recv_one(&mut self) -> std::io::Result<ghostframe_lib::harness_api::UdpPacket> {
         match &mut self.end {
             LinkEnd::Pump(p) => p.recv().await,
             LinkEnd::Mem(_) => unreachable!("recv_one is concurrent-mode only"),
