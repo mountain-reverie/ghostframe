@@ -102,7 +102,7 @@ pub(crate) struct TestWire {
 }
 
 /// What offering one datagram to the live session came to.
-pub(super) enum Offer {
+enum Offer {
     /// No live session: the datagram counts as sent.
     NoSession,
     Taken {
@@ -118,7 +118,7 @@ pub(super) enum Offer {
 
 impl IoBridge {
     /// Offer `dg` (a sealed bundle) to the live session's quinn connection.
-    pub(super) fn offer_to_live(&mut self, dg: &[u8]) -> Offer {
+    fn offer_to_live(&mut self, dg: &[u8]) -> Offer {
         #[cfg(test)]
         if self.live_send_handle().is_none() {
             if let Some(w) = self.hooks.test.test_wire.as_mut() {
@@ -366,7 +366,7 @@ impl IoBridge {
     /// `handle`'s connection. Returns whether quinn took it. Only the test seam
     /// above uses it since the ping reply, its one production caller, went.
     #[cfg(test)]
-    pub(super) fn send_scratch_lone(&mut self, handle: ConnectionHandle, dg: &[u8]) -> bool {
+    fn send_scratch_lone(&mut self, handle: ConnectionHandle, dg: &[u8]) -> bool {
         let (Some(wt), Some(conn)) = (
             self.sessions.wt_sessions.get_mut(&handle),
             self.server.connections.get_mut(&handle),
@@ -390,7 +390,7 @@ impl IoBridge {
 
     /// Does the bundle carry a first send a block protects (or would, with
     /// blocks live)? A pad never does.
-    pub(super) fn is_source_bundle(b: &SealedBundle) -> bool {
+    fn is_source_bundle(b: &SealedBundle) -> bool {
         b.records.iter().any(|r| r.protect && !r.is_pad)
     }
 

@@ -98,25 +98,25 @@ pub(super) struct Telemetry {
 pub(super) struct StatsService {
     /// Stats subscriptions, by connection handle. Cleared per handle by
     /// `forget_session`; see `stats_service`.
-    pub(super) stats_sessions: HashMap<ConnectionHandle, StatsSession>,
+    stats_sessions: HashMap<ConnectionHandle, StatsSession>,
     /// What the stats service has done (cumulative).
-    pub(super) stats_counters: StatsCounters,
+    stats_counters: StatsCounters,
     /// The last schema id handed out. Process-wide and monotonic (skipping 0),
     /// so a schema from a new connection never repeats one the client saw.
-    pub(super) stats_schema_seq: u16,
+    stats_schema_seq: u16,
 }
 use crate::transport::stats_table::{self, StatsInputs};
 use crate::transport::webtransport::StatsWrite;
 use ghostframe_protocol::stats::StatsSample;
 
 /// The sampling period.
-pub(super) const STATS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+const STATS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// One session's subscription. Keyed by connection handle in
 /// `IoBridge::stats_sessions` and removed by `forget_session`: quinn reuses
 /// handles, so a leftover entry would alias the next connection.
 #[derive(Debug, Default)]
-pub(super) struct StatsSession {
+struct StatsSession {
     /// The client asked for stats and has not asked to stop.
     pub(super) subscribed: bool,
     /// A schema is owed: set by every `on`, cleared when one is written.
@@ -357,6 +357,20 @@ impl IoBridge {
     }
 }
 impl StatsService {
+    /// A service with no subscriptions, zeroed counters and no schema id handed out.
+    pub(super) fn new() -> Self {
+        Self {
+            stats_sessions: HashMap::new(),
+            stats_counters: StatsCounters::default(),
+            stats_schema_seq: 0,
+        }
+    }
+
+    /// Drop a closed connection's subscription.
+    pub(super) fn forget_session(&mut self, handle: ConnectionHandle) {
+        self.stats_sessions.remove(&handle);
+    }
+
     /// A `STATS_SUBSCRIBE` that did not decode: counted always, logged once
     /// per session. The message is fixed-length, so the caller still skips it.
     pub(super) fn note_malformed_stats_subscribe(&mut self, from: ConnectionHandle) {

@@ -374,7 +374,7 @@ impl IoBridge {
 
     /// `queued_at` and the probe tag of `content`, from whichever cache holds
     /// it: the tile cache, the H.264 probe cache or the pad ring.
-    pub(super) fn cached_queued_at_and_probe(
+    fn cached_queued_at_and_probe(
         &self,
         content: &Content,
     ) -> Option<(

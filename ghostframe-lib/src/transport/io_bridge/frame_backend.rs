@@ -371,7 +371,7 @@ fn open_openh264(
 /// the same way). Per process, like the machine it describes, whatever device
 /// a request names: a daemon has one config, and a restart picks up a new
 /// device.
-pub(crate) static DIRECT_PROBE_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static DIRECT_PROBE_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Open the backend a session runs on: libva-direct, then openh264 for
 /// `auto`; one of them alone when the operator chose it. `Err` means neither
@@ -387,7 +387,7 @@ pub(crate) static DIRECT_PROBE_FAILURE: std::sync::OnceLock<String> = std::sync:
 /// the stream asked for (a picture under 128x128, a rate-control mode the
 /// driver lacks for this configuration), so a later, larger stream can still
 /// open: it is not remembered, and neither is a fault at run time.
-pub(crate) fn open_backend(
+fn open_backend(
     choice: H264BackendChoice,
     cfg: &StreamConfig,
     direct: impl FnOnce(&StreamConfig) -> Result<Box<dyn H264Backend>, BackendError>,
@@ -440,13 +440,13 @@ pub(crate) fn open_backend(
 /// process) rather than about one stream's configuration (picture size, level,
 /// frame rate) or a transient driver failure, which a later, different stream
 /// may not share. Only `Unavailable` (no device, no library) is the machine.
-pub(crate) fn unavailable_scope(e: &BackendError) -> bool {
+fn unavailable_scope(e: &BackendError) -> bool {
     matches!(e, BackendError::Unavailable(_))
 }
 
 /// What a failed open becomes: "H.264 unavailable", with the scope
 /// [`unavailable_scope`] gives it.
-pub(crate) fn open_failure_reply(e: &BackendError) -> H264Reply {
+fn open_failure_reply(e: &BackendError) -> H264Reply {
     H264Reply::Unavailable {
         process_wide: unavailable_scope(e),
         why: e.to_string(),

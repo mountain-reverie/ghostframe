@@ -374,7 +374,7 @@ impl IoBridge {
     /// the ledger tracks; it ties the datagram's departure from quinn's FIFO
     /// to that transmission's departure index in the ledger and the probe
     /// timer's newest departure.
-    pub(super) fn send_counted(
+    fn send_counted(
         &mut self,
         dg: &[u8],
         class: WireClass,

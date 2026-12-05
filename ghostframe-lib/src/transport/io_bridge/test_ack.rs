@@ -35,7 +35,7 @@ pub(crate) fn attach_test_wire(b: &mut IoBridge) {
 
 /// The `bundle_seq` of the sent frame that carried the record `ws`. Seals the
 /// open bundle first, so a record just sent is found.
-pub(crate) fn bundle_of(b: &mut IoBridge, ws: u32) -> Option<u32> {
+fn bundle_of(b: &mut IoBridge, ws: u32) -> Option<u32> {
     b.flush_bundles();
     b.hooks
         .test

@@ -893,11 +893,7 @@ impl IoBridge {
                         &lib_config.diagnostics,
                     ),
             },
-            stats: StatsService {
-                stats_sessions: HashMap::new(),
-                stats_counters: stats_service::StatsCounters::default(),
-                stats_schema_seq: 0,
-            },
+            stats: StatsService::new(),
             frame_path: FramePath {
                 frame_seq: 0,
                 dirty_tracker: DirtyTracker::new(0, 0),
