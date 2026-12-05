@@ -1,0 +1,34 @@
+[package]
+name = "ghostframe-server-capi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "AGPL-3.0-or-later"
+
+# The C API of the server (`gf_server_*`), for an embedder such as a Wayland compositor. It was
+# `ghostframe-lib/src/ffi.rs` (review 2026-11-25, LD-7 and decision D2): ghostframe-lib is an rlib
+# now, and this crate owns the cdylib, the staticlib, the cbindgen config and the header gate.
+# Its only dependency on the server is the public API in ghostframe-lib's `lib.rs`.
+[lib]
+# The library's name is the one place the artifact is named (`libghostframe.so` / `.a`); the
+# header is `include/ghostframe.h` (build.rs) and its guard is in `cbindgen.toml`.
+name = "ghostframe"
+crate-type = ["cdylib", "staticlib", "rlib"]
+# `ghostframe-cli`'s binary is also called `ghostframe`, and `cargo doc` writes both to
+# `target/doc/ghostframe/` ("output filename collision", a future hard error). The header
+# carries this crate's documentation for C callers; rustdoc has nothing to add. Rename the
+# library, or the binary, and this line can go.
+doc = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ghostframe-lib = { path = "../ghostframe-lib" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[build-dependencies]
+cbindgen = { workspace = true }

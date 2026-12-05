@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! C FFI for ghostframe-lib.
+//! The C API of the server.
 //!
 //! The Rust `GhostframeServer` is heap-allocated inside an `FfiHandle` that
 //! also owns the tokio `Runtime`.  The runtime must outlive the server because
@@ -12,10 +12,10 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use crate::server::{FrameSubmission, GhostframeServer, TrySubmitError};
-use crate::transport::display::{DisplayController, DisplayError};
-use crate::transport::ghostbridge::GhostbridgeConfig;
-use crate::transport::input_inject::InputInjector;
+use ghostframe_lib::{
+    DisplayController, DisplayError, FrameSubmission, GhostbridgeConfig, GhostframeServer,
+    InputInjector, TrySubmitError,
+};
 
 /// Bundles a `GhostframeServer` with the tokio `Runtime` that owns its
 /// background tasks.  Drop order matters: the server (and its spawned
@@ -137,7 +137,7 @@ unsafe fn start_server(
         Err(_) => return std::ptr::null_mut(),
     };
 
-    let lib_config = match crate::config::LibConfig::from_env() {
+    let lib_config = match ghostframe_lib::config::LibConfig::from_env() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{caller} failed: {e}");
@@ -467,6 +467,8 @@ unsafe fn parse_options(options: *const GfServerOptions) -> Option<ParsedOptions
 /// # Safety
 /// `options` must point to memory readable for `options->struct_size` bytes,
 /// whose string and callback struct pointers are valid as described above.
+/// `options` and the callback structs it points to must be properly aligned
+/// and must not be written by another thread during the call.
 #[no_mangle]
 pub unsafe extern "C" fn gf_server_new_with_options(
     options: *const GfServerOptions,
@@ -504,8 +506,11 @@ pub unsafe extern "C" fn gf_server_new_with_options(
 /// `width * 4`, or spans 4 GiB or more).
 ///
 /// # Safety
-/// `handle` must be a valid pointer from `gf_server_new`.
-/// `pixels` must be valid for `stride * height` bytes.
+/// `handle` must be a valid pointer from `gf_server_new` or
+/// `gf_server_new_with_options`, and must not be destroyed
+/// (`gf_server_destroy`) until this call has returned.
+/// `pixels` must be valid for `stride * height` bytes, and must not be
+/// written by another thread during the call.
 #[no_mangle]
 pub unsafe extern "C" fn gf_server_submit_frame(
     handle: GfServerHandle,
@@ -541,8 +546,8 @@ pub unsafe extern "C" fn gf_server_submit_frame(
             pixels: pixel_data.into(),
             dmabuf_fd: None,
             timestamp_us,
-            content: crate::frame_damage::Content::Pixels,
-            damage: crate::frame_damage::FrameDamage::Unknown,
+            content: ghostframe_lib::Content::Pixels,
+            damage: ghostframe_lib::FrameDamage::Unknown,
             capture_done_ns: 0,
         };
 
@@ -650,9 +655,11 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
 ///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
-/// `gf_server_new_with_options`. `frame` must point to memory readable for
+/// `gf_server_new_with_options`, and must not be destroyed
+/// (`gf_server_destroy`) until this call has returned. `frame` must be
+/// aligned for `GfFrame` and point to memory readable for
 /// `frame->struct_size` bytes, whose `pixels` is valid for `stride * height`
-/// bytes.
+/// bytes; neither may be written by another thread during the call.
 #[no_mangle]
 pub unsafe extern "C" fn gf_server_try_submit_frame(
     handle: GfServerHandle,
@@ -682,8 +689,8 @@ pub unsafe extern "C" fn gf_server_try_submit_frame(
                 .into(),
             dmabuf_fd: None,
             timestamp_us: f.timestamp_us,
-            content: crate::frame_damage::Content::Pixels,
-            damage: crate::frame_damage::FrameDamage::Unknown,
+            content: ghostframe_lib::Content::Pixels,
+            damage: ghostframe_lib::FrameDamage::Unknown,
             capture_done_ns: 0,
         });
         match queued {
@@ -720,7 +727,7 @@ fn guarded<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
 /// Largest frame edge accepted over the C boundary. Downstream tiling sizes
 /// its state from `cols * rows` in u32, so unbounded dimensions from a caller
 /// would wrap or demand gigabytes before any pixel is read.
-const MAX_FRAME_DIM: u32 = crate::tile::MAX_SERVED_DIMENSION;
+const MAX_FRAME_DIM: u32 = ghostframe_lib::MAX_SERVED_DIMENSION;
 
 /// Validate a caller-supplied frame geometry and return the byte length of
 /// the pixel buffer (`stride * height`), or `None` if it is unusable.
@@ -772,7 +779,9 @@ unsafe fn copy_frame(pixels: *const u8, width: u32, height: u32, stride: u32) ->
 /// client connecting and the first frame being captured.
 ///
 /// # Safety
-/// `handle` must be a valid pointer from `gf_server_new`, or null.
+/// `handle` must be a valid pointer from `gf_server_new` or
+/// `gf_server_new_with_options`, or null, and must not be destroyed
+/// (`gf_server_destroy`) until this call has returned.
 #[no_mangle]
 pub unsafe extern "C" fn gf_server_connected_session_count(handle: GfServerHandle) -> usize {
     if handle.is_null() {
@@ -807,7 +816,9 @@ pub unsafe extern "C" fn gf_server_connected_session_count(handle: GfServerHandl
 /// lets the client this call is waiting for actually connect.
 ///
 /// # Safety
-/// `handle` must be a valid pointer from `gf_server_new`, or null.
+/// `handle` must be a valid pointer from `gf_server_new` or
+/// `gf_server_new_with_options`, or null, and must not be destroyed
+/// (`gf_server_destroy`) until this call has returned.
 #[no_mangle]
 pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeout_ms: u32) -> i32 {
     if handle.is_null() {
@@ -857,7 +868,8 @@ pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeo
 ///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
-/// `gf_server_new_with_options`, or null.
+/// `gf_server_new_with_options`, or null. No other call on `handle` may be in
+/// flight, and none may start, once this call begins: the handle is freed.
 #[no_mangle]
 pub unsafe extern "C" fn gf_server_destroy(handle: GfServerHandle) {
     if !handle.is_null() {

@@ -27,7 +27,7 @@ Runs on every pull request and every push to `master`. Nine parallel jobs:
 | `shaders` | `just check-shaders`: recompiles every shader and compares byte for byte with the checked-in `.spv` (12 files). The compilers are LunarG's Vulkan SDK 1.4.363.0 (glslang 16.6.0, glslc 2026.4), installed by `ci/install-shader-tools.sh` pinned by SHA-256 and cached. `ci/shaders.sh` holds the one invocation per file | `just check-shaders` (`--soft` skips on a machine without those compilers; `ci-local` does that) |
 | `build-release` | `just ci-release`: `cargo build --workspace --release --exclude ghostframe-e2e`, then the checks on the binary (`ci/check-release-binary.sh` and the software-Vulkan literal). Not the build to install from: that is `just build-release` (`-p ghostframe-server` only) | `just ci-release` |
 | `web-client` | `ci/build-web.sh`, then the wasm size gate (`ci/check-wasm-size.sh`) | `just build-web` |
-| `cbindgen-check` | `cargo check -p ghostframe-lib` + `git diff --exit-code ghostframe-lib/include/ghostframe.h`, the same for `ghostframe-client-capi`, and `ci/check-c-header.sh` | `cargo check -p ghostframe-lib && git status` |
+| `cbindgen-check` | `cargo check -p ghostframe-server-capi` + `git diff --exit-code ghostframe-server-capi/include/ghostframe.h`, the same for `ghostframe-client-capi`, and `ci/check-c-header.sh` | `cargo check -p ghostframe-server-capi && git status` |
 | `go-vet` | `go vet`, `go build` and `go test` in `ghostbridge/`, with and without `-tags noweb` | `cd ghostbridge && make sync-dist && go vet ./... && go build ./...` |
 
 All nine run on every PR; make `cargo-deny` a required check after a week green (EC-3). Its advisories step only warns on a PR by design (owner decision D3): the scheduled run below fails on them.
