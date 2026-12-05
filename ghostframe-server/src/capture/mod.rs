@@ -13,9 +13,9 @@ pub(crate) mod x11;
 
 use std::sync::Arc;
 
+use ghostframe_lib::DisplayController;
 use ghostframe_lib::FrameSubmission;
-use ghostframe_lib::transport::display::DisplayController;
-use ghostframe_lib::transport::input_inject::InputInjector;
+use ghostframe_lib::InputInjector;
 
 pub(crate) use tile_bitmap::TileBitmap;
 

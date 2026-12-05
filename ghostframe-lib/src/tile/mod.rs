@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
-pub use ghostframe_protocol::tile::{
+pub(crate) use ghostframe_protocol::tile::{
     BPP, MAX_GRID_TILES_PER_AXIS, MAX_SERVED_DIMENSION, TILE_BYTES, TILE_SIZE,
 };
 
@@ -12,7 +12,7 @@ pub(crate) const UNIQUE_COLORS_UNKNOWN: u16 = u16::MAX;
 /// Sentinel value for `TileMetrics::edge_density` indicating the GPU compute
 /// estimator has not run yet (M3.0 always uses this — backing lands in M3.3).
 /// Classifier rules consulting `edge_density` treat NaN as "unknown".
-pub const EDGE_DENSITY_UNKNOWN: f32 = f32::NAN;
+pub(crate) const EDGE_DENSITY_UNKNOWN: f32 = f32::NAN;
 
 /// Per-tile metrics consumed by the classifier. See
 /// `docs/specs/ghostframe-initial-spec.md` §4.2.
@@ -22,7 +22,7 @@ pub const EDGE_DENSITY_UNKNOWN: f32 = f32::NAN;
 /// Callers testing equality must check `edge_density` with `.is_nan()`
 /// separately when the sentinel may be in effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TileMetrics {
+pub(crate) struct TileMetrics {
     /// Exponential moving average of change frequency (Hz). Alpha = 0.1.
     /// Updated each frame: `freq = freq * 0.9 + (changed ? 60.0 : 0.0) * 0.1`.
     pub change_freq_hz: f32,
@@ -128,18 +128,18 @@ pub enum FrameMode {
     TileCodec,
 }
 
-pub mod metrics_tracker;
-pub use metrics_tracker::MetricsTracker;
+pub(crate) mod metrics_tracker;
+pub(crate) use metrics_tracker::MetricsTracker;
 
-pub mod classifier;
-pub mod first_pass;
-pub use classifier::Classifier;
+pub(crate) mod classifier;
+pub(crate) mod first_pass;
+pub(crate) use classifier::Classifier;
 
-pub mod escalation;
-pub use escalation::detect_escalation_candidates;
+pub(crate) mod escalation;
+pub(crate) use escalation::detect_escalation_candidates;
 
 #[derive(Debug, Clone)]
-pub struct TileGrid {
+pub(crate) struct TileGrid {
     pub width: u32,
     pub height: u32,
     pub cols: u32,
@@ -154,7 +154,7 @@ pub struct TileGrid {
 /// [`TileCoord::from_flat`] for an index that came from outside the grid
 /// (the GPU writes some of them). There is no unchecked narrowing to `u8`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TileCoord {
+pub(crate) struct TileCoord {
     pub x: u8,
     pub y: u8,
 }
@@ -162,7 +162,7 @@ pub struct TileCoord {
 impl TileCoord {
     /// `(x, y)` as a wire coordinate, or `None` when either does not fit
     /// below [`MAX_GRID_TILES_PER_AXIS`].
-    pub fn new(x: u32, y: u32) -> Option<Self> {
+    pub(crate) fn new(x: u32, y: u32) -> Option<Self> {
         if x >= MAX_GRID_TILES_PER_AXIS || y >= MAX_GRID_TILES_PER_AXIS {
             return None;
         }
@@ -174,7 +174,7 @@ impl TileCoord {
 
     /// The coordinate of row-major tile index `flat` in a grid `cols` wide,
     /// or `None` for a zero width or an index that lands off the wire's range.
-    pub fn from_flat(flat: u32, cols: u32) -> Option<Self> {
+    pub(crate) fn from_flat(flat: u32, cols: u32) -> Option<Self> {
         if cols == 0 {
             return None;
         }
@@ -182,7 +182,8 @@ impl TileCoord {
     }
 
     /// The same position as grid indices.
-    pub fn as_u32(self) -> (u32, u32) {
+    #[cfg(test)]
+    pub(crate) fn as_u32(self) -> (u32, u32) {
         (u32::from(self.x), u32::from(self.y))
     }
 }
@@ -193,7 +194,7 @@ impl TileCoord {
     "{width}x{height} needs more than 254 tiles on an axis (at most 8128 px); \
      the wire's tile coordinates are one byte"
 )]
-pub struct GridTooLarge {
+pub(crate) struct GridTooLarge {
     pub width: u32,
     pub height: u32,
 }
@@ -202,7 +203,7 @@ impl TileGrid {
     /// The grid of a `width` x `height` picture, or [`GridTooLarge`] when it
     /// has more than [`MAX_GRID_TILES_PER_AXIS`] tiles on an axis. An empty
     /// picture is a grid of no tiles.
-    pub fn try_new(width: u32, height: u32) -> Result<Self, GridTooLarge> {
+    pub(crate) fn try_new(width: u32, height: u32) -> Result<Self, GridTooLarge> {
         let cols = width.div_ceil(TILE_SIZE);
         let rows = height.div_ceil(TILE_SIZE);
         if cols > MAX_GRID_TILES_PER_AXIS || rows > MAX_GRID_TILES_PER_AXIS {
@@ -218,12 +219,13 @@ impl TileGrid {
 
     /// [`try_new`](Self::try_new) for a size a test knows is in range.
     #[cfg(test)]
-    pub fn new(width: u32, height: u32) -> Self {
+    pub(crate) fn new(width: u32, height: u32) -> Self {
         Self::try_new(width, height).expect("a test grid within the wire's limit")
     }
 
     /// The wire coordinate of row-major tile `idx`, or `None` past the grid.
-    pub fn coord(&self, idx: u32) -> Option<TileCoord> {
+    #[cfg(test)]
+    pub(crate) fn coord(&self, idx: u32) -> Option<TileCoord> {
         if idx >= self.tile_count() {
             return None;
         }
@@ -231,11 +233,13 @@ impl TileGrid {
     }
 
     /// Every tile's coordinate, row-major.
-    pub fn coords(&self) -> impl Iterator<Item = TileCoord> + '_ {
+    #[cfg(test)]
+    pub(crate) fn coords(&self) -> impl Iterator<Item = TileCoord> + '_ {
         (0..self.tile_count()).filter_map(|idx| self.coord(idx))
     }
 
-    pub fn tile_count(&self) -> u32 {
+    #[cfg(test)]
+    pub(crate) fn tile_count(&self) -> u32 {
         self.cols * self.rows
     }
 
@@ -243,7 +247,13 @@ impl TileGrid {
     ///
     /// `stride` is the number of bytes per row in the source buffer.
     /// Edge tiles are zero-padded to the full `TILE_BYTES` size.
-    pub fn extract_tile(&self, pixels: &[u8], stride: u32, tile_x: u32, tile_y: u32) -> Vec<u8> {
+    pub(crate) fn extract_tile(
+        &self,
+        pixels: &[u8],
+        stride: u32,
+        tile_x: u32,
+        tile_y: u32,
+    ) -> Vec<u8> {
         let mut out = vec![0u8; TILE_BYTES];
 
         let origin_x = tile_x * TILE_SIZE;
@@ -274,7 +284,13 @@ impl TileGrid {
     /// Equal to `encode_solid(&self.extract_tile(..))` by construction,
     /// including the zero pixel `extract_tile` yields when the source
     /// buffer is too short to hold the tile's first row.
-    pub fn first_pixel(&self, pixels: &[u8], stride: u32, tile_x: u32, tile_y: u32) -> [u8; 4] {
+    pub(crate) fn first_pixel(
+        &self,
+        pixels: &[u8],
+        stride: u32,
+        tile_x: u32,
+        tile_y: u32,
+    ) -> [u8; 4] {
         let origin_x = tile_x * TILE_SIZE;
         let origin_y = tile_y * TILE_SIZE;
         let copy_w = (self.width.saturating_sub(origin_x)).min(TILE_SIZE);
@@ -293,7 +309,14 @@ impl TileGrid {
     }
 
     /// Iterate all tile coordinates (col, row) in row-major order.
-    pub fn iter_coords(&self) -> impl Iterator<Item = (u32, u32)> {
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
+    pub(crate) fn iter_coords(&self) -> impl Iterator<Item = (u32, u32)> {
         let cols = self.cols;
         let rows = self.rows;
         (0..rows).flat_map(move |row| (0..cols).map(move |col| (col, row)))
@@ -311,7 +334,21 @@ impl TileGrid {
 /// avoiding one heap allocation per tile. On the first frame (when the
 /// buffer is empty) every tile is reported as dirty.
 pub struct DirtyTracker {
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     cols: u32,
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     rows: u32,
     prev_tiles: Vec<u8>,
     /// True once at least one committing update (`update` or `update_with_hints`)
@@ -330,6 +367,13 @@ impl DirtyTracker {
         }
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn resize(&mut self, cols: u32, rows: u32) {
         self.cols = cols;
         self.rows = rows;
@@ -347,10 +391,24 @@ impl DirtyTracker {
     /// Returns true if at least one committing update has been performed.
     /// False means prev_tiles holds all-zeros (QUIC slow-start baseline),
     /// not actual captured pixel data.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn has_been_committed(&self) -> bool {
         self.committed
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn update(
         &mut self,
         pixels: &[u8],
@@ -364,6 +422,13 @@ impl DirtyTracker {
     /// Like `update`, but don't store current tiles as prev — dirty tiles will
     /// remain dirty on the next call. Used during QUIC slow-start where
     /// datagrams may be silently dropped by congestion control.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn update_no_commit(
         &mut self,
         pixels: &[u8],
@@ -374,6 +439,13 @@ impl DirtyTracker {
         self.update_inner(pixels, stride, width, height, false)
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     fn update_inner(
         &mut self,
         pixels: &[u8],
@@ -415,6 +487,13 @@ impl DirtyTracker {
         dirty
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn update_with_hints(
         &mut self,
         pixels: &[u8],
@@ -426,6 +505,13 @@ impl DirtyTracker {
         self.update_with_hints_inner(pixels, stride, width, height, hints, true)
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     fn update_with_hints_inner(
         &mut self,
         pixels: &[u8],

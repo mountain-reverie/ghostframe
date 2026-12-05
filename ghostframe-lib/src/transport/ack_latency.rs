@@ -68,16 +68,14 @@ pub(crate) const MIN_SAMPLES: usize = 32;
 /// Number of most-recent samples retained. See the module doc for why 256.
 ///
 /// `pub(crate)`, not `pub`: this is an implementation detail of the ring
-/// buffer, not a tunable knob other code should reason about, and every
-/// `pub const` in this crate lands in the generated C header (see
-/// `AGENTS.md`).
+/// buffer, not a tunable knob other code should reason about.
 pub(crate) const WINDOW: usize = 256;
 
 /// Ring buffer of the most recent `WINDOW` ACK-latency samples
 /// (microseconds), with a percentile query. See the module doc for the
 /// design rationale.
 #[derive(Debug, Clone)]
-pub struct AckLatencyTracker {
+pub(crate) struct AckLatencyTracker {
     samples: [u64; WINDOW],
     /// Index the next `record` will write to.
     next: usize,
@@ -93,7 +91,7 @@ impl Default for AckLatencyTracker {
 }
 
 impl AckLatencyTracker {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             samples: [0; WINDOW],
             next: 0,
@@ -102,7 +100,7 @@ impl AckLatencyTracker {
     }
 
     /// Record one ACK-latency sample, in microseconds. O(1), no allocation.
-    pub fn record(&mut self, latency_us: u64) {
+    pub(crate) fn record(&mut self, latency_us: u64) {
         self.samples[self.next] = latency_us;
         self.next = (self.next + 1) % WINDOW;
         if self.len < WINDOW {
@@ -111,11 +109,13 @@ impl AckLatencyTracker {
     }
 
     /// Number of samples currently held (`<= WINDOW`).
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.len
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
         self.len == 0
     }
 
@@ -134,19 +134,19 @@ impl AckLatencyTracker {
     /// Sorts a stack-allocated copy of the window (fixed-size array, not a
     /// `Vec`) — see the module doc for why that's an acceptable query-time
     /// cost.
-    pub fn p95(&self) -> Option<Duration> {
+    pub(crate) fn p95(&self) -> Option<Duration> {
         self.percentile(95)
     }
 
     /// The `pct`th percentile (1..=100) of the window by the same
     /// nearest-rank rule as [`Self::p95`], and `None` under the same
     /// `MIN_SAMPLES` condition. For the `h264 stats` and `h264 refs` lines.
-    pub fn percentile(&self, pct: u64) -> Option<Duration> {
+    pub(crate) fn percentile(&self, pct: u64) -> Option<Duration> {
         self.percentiles([pct])[0]
     }
 
     /// Several percentiles from one sort of the window.
-    pub fn percentiles<const N: usize>(&self, pcts: [u64; N]) -> [Option<Duration>; N] {
+    pub(crate) fn percentiles<const N: usize>(&self, pcts: [u64; N]) -> [Option<Duration>; N] {
         if self.len < MIN_SAMPLES {
             return [None; N];
         }

@@ -22,9 +22,9 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ghostframe_lib::DisplayController;
 use ghostframe_lib::FrameSubmission;
-use ghostframe_lib::transport::display::DisplayController;
-use ghostframe_lib::transport::input_inject::InputInjector;
+use ghostframe_lib::InputInjector;
 
 use crate::capture::{Damage, TileBitmap};
 use crate::config::ServerConfig;

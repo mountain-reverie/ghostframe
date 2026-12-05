@@ -121,9 +121,11 @@ ENV RUST_MIN_STACK=16777216
 # Neither this step nor the final one mounts anything over /build/target, which
 # would shadow the layer's artifacts. The registry and git checkouts therefore
 # stay in the layer as well: cargo needs their sources to resolve the graph.
-# `cargo fetch` completes the registry for every platform: ghostframe-lib's
-# build.rs runs cbindgen, which runs `cargo metadata`, which downloads (and
-# extracts) all of it, windows-only crates included, in the final step.
+# `cargo fetch` completes the registry for every platform. (It was added because
+# ghostframe-lib's build.rs ran cbindgen, which runs `cargo metadata`, which downloads
+# and extracts all of it, windows-only crates included, in the final step; cbindgen
+# now runs in ghostframe-server-capi, which this image does not build, and the
+# fetch stays so that nothing in the final step has to.)
 COPY --from=planner /build/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json \
         -p ghostframe-server -p ghostframe-test-pattern \
@@ -148,6 +150,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY ghostframe-lib/Cargo.toml ghostframe-lib/Cargo.toml
 COPY ghostframe-server/Cargo.toml ghostframe-server/Cargo.toml
 COPY ghostframe-test-pattern/Cargo.toml ghostframe-test-pattern/Cargo.toml
+# The C API crate: a workspace member not built here (cargo needs its manifest and its source to
+# resolve the workspace).
+COPY ghostframe-server-capi/Cargo.toml ghostframe-server-capi/Cargo.toml
+COPY ghostframe-server-capi/src/ ghostframe-server-capi/src/
+COPY ghostframe-server-capi/build.rs ghostframe-server-capi/build.rs
+COPY ghostframe-server-capi/cbindgen.toml ghostframe-server-capi/cbindgen.toml
 # ghostframe-lib depends on ghostframe-protocol, so its full source is needed.
 COPY ghostframe-protocol/ ghostframe-protocol/
 # And on ghostframe-h264-syntax (the H.264 bit I/O and SPS/PPS parsers it shares

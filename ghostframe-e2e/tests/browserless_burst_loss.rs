@@ -208,7 +208,7 @@ fn report(name: &str, r: &BrowserlessResult) {
 /// The D1 instruments, one line per run (see `ghostframe_lib::transport::instruments`).
 fn report_instruments(name: &str, r: &BrowserlessResult) {
     let i = &r.transport.instr;
-    use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass as W;
+    use ghostframe_lib::harness_api::WireClass as W;
     println!(
         "D1INSTR {name}: window_ms={} fifo_samples={} fifo_max_B={} fifo_peak_at_enqueue_B={} \
          fifo_mean_B={} fifo_slope_last_quarter_Bps={} quinn_limited[turns={:.3} time={:.3}] \
@@ -360,7 +360,7 @@ fn assert_p3(n: &str, r: &BrowserlessResult, lossy: bool) {
 ///   after the first acknowledgements (`ect0_tx` is the handshake's few
 ///   packets); asserted only that both marked and unmarked transmits exist.
 fn assert_instruments(n: &str, r: &BrowserlessResult, lossy: bool) {
-    use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass as W;
+    use ghostframe_lib::harness_api::WireClass as W;
     let i = &r.transport.instr;
     // FIFO series.
     assert!(
@@ -728,12 +728,14 @@ async fn burst_loss_report_over_three_seeds() {
                 r.refinement_latency_count,
                 r.refinement_latency_mean_us,
                 r.refinement_latency_max_us,
-                r.transport.instr.offered.of(
-                    ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass::NackRepair
-                ),
-                r.transport.instr.offered.of(
-                    ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass::LossRetransmit
-                ),
+                r.transport
+                    .instr
+                    .offered
+                    .of(ghostframe_lib::harness_api::WireClass::NackRepair),
+                r.transport
+                    .instr
+                    .offered
+                    .of(ghostframe_lib::harness_api::WireClass::LossRetransmit),
                 r.loss_path_resends_original_first,
             );
             let (ready, distinct, refinements) = content_delivered(r);

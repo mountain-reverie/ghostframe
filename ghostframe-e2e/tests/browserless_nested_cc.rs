@@ -831,7 +831,7 @@ fn window_loss_pct(r: &BrowserlessResult, from_us: u64, to_us: u64) -> Option<f6
 struct GuardReset;
 impl Drop for GuardReset {
     fn drop(&mut self) {
-        ghostframe_lib::transport::bwe::set_inherent_loss_guard(false);
+        ghostframe_lib::harness_api::set_inherent_loss_guard(false);
     }
 }
 
@@ -887,7 +887,7 @@ async fn s4c_shallow_droptail_steady_congestion_loss_guard_off_vs_on() {
         cells.push((n.to_string(), q, HIGH * MBIT, None, HIGH as f64 * 1e6, 40));
     }
     for guard_on in [false, true] {
-        ghostframe_lib::transport::bwe::set_inherent_loss_guard(guard_on);
+        ghostframe_lib::harness_api::set_inherent_loss_guard(guard_on);
         let arm = if guard_on { "guard_on" } else { "guard_off" };
         for (cell, q, high, step_at, cap_bps, secs) in &cells {
             for (i, seed) in [0xCC04_0021u64, 0xCC04_0022, 0xCC04_0023]

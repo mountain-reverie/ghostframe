@@ -48,51 +48,58 @@ struct FrameEntries {
 
 /// Fragments of the frames not yet fully acknowledged.
 #[derive(Default)]
-pub struct H264Cache {
+pub(crate) struct H264Cache {
     frames: BTreeMap<u32, FrameEntries>,
     entries: usize,
     bytes: usize,
 }
 
 impl H264Cache {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Fragments held.
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries == 0
     }
 
     /// Frames with at least one fragment held.
-    pub fn frames(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn frames(&self) -> usize {
         self.frames.len()
     }
 
     /// Datagram bytes held: what is sent and not yet acknowledged.
-    pub fn bytes_outstanding(&self) -> usize {
+    pub(crate) fn bytes_outstanding(&self) -> usize {
         self.bytes
     }
 
-    pub fn get(&self, frame_seq: u32, frag_idx: u16) -> Option<&CacheEntry> {
+    pub(crate) fn get(&self, frame_seq: u32, frag_idx: u16) -> Option<&CacheEntry> {
         self.frames.get(&frame_seq)?.frags.get(&frag_idx)
     }
 
-    pub fn get_mut(&mut self, frame_seq: u32, frag_idx: u16) -> Option<&mut CacheEntry> {
+    pub(crate) fn get_mut(&mut self, frame_seq: u32, frag_idx: u16) -> Option<&mut CacheEntry> {
         self.frames.get_mut(&frame_seq)?.frags.get_mut(&frag_idx)
     }
 
     /// Whether the held fragment's frame is an IDR. `None` if the frame holds
     /// nothing.
-    pub fn is_idr(&self, frame_seq: u32) -> Option<bool> {
+    pub(crate) fn is_idr(&self, frame_seq: u32) -> Option<bool> {
         self.frames.get(&frame_seq).map(|f| f.is_idr)
     }
 
-    pub fn insert(&mut self, frame_seq: u32, frag_idx: u16, is_idr: bool, entry: CacheEntry) {
+    pub(crate) fn insert(
+        &mut self,
+        frame_seq: u32,
+        frag_idx: u16,
+        is_idr: bool,
+        entry: CacheEntry,
+    ) {
         let frame = self
             .frames
             .entry(frame_seq)
@@ -108,7 +115,7 @@ impl H264Cache {
     }
 
     /// Release a fragment: it was acknowledged. Returns the entry if it was held.
-    pub fn remove(&mut self, frame_seq: u32, frag_idx: u16) -> Option<CacheEntry> {
+    pub(crate) fn remove(&mut self, frame_seq: u32, frag_idx: u16) -> Option<CacheEntry> {
         let frame = self.frames.get_mut(&frame_seq)?;
         let entry = frame.frags.remove(&frag_idx)?;
         self.entries -= 1;
@@ -126,7 +133,7 @@ impl H264Cache {
     /// space wraps, so a frame just past the wrap sorts first in the map and
     /// is the newest. The map holds at most `H264_CACHE_FRAMES` frames
     /// (`trim_to`), so the scan is cheap.
-    pub fn drop_before(&mut self, frame_seq: u32) -> usize {
+    pub(crate) fn drop_before(&mut self, frame_seq: u32) -> usize {
         self.drop_where(|f| seq::is_newer(frame_seq, f))
     }
 
@@ -148,7 +155,7 @@ impl H264Cache {
     }
 
     /// Forget the one frame `frame_seq`. Returns the fragments dropped.
-    pub fn drop_frame(&mut self, frame_seq: u32) -> usize {
+    pub(crate) fn drop_frame(&mut self, frame_seq: u32) -> usize {
         let Some(f) = self.frames.remove(&frame_seq) else {
             return 0;
         };
@@ -165,12 +172,19 @@ impl H264Cache {
     /// will not be decoded, so nothing of them is worth probing. Returns the
     /// fragments dropped.
     /// Serial order, as for [`Self::drop_before`].
-    pub fn drop_from(&mut self, frame_seq: u32) -> usize {
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
+    pub(crate) fn drop_from(&mut self, frame_seq: u32) -> usize {
         self.drop_where(|f| !seq::is_newer(frame_seq, f))
     }
 
     /// Keep only the newest `max_frames` frames. Returns the fragments dropped.
-    pub fn trim_to(&mut self, max_frames: usize) -> usize {
+    pub(crate) fn trim_to(&mut self, max_frames: usize) -> usize {
         if self.frames.len() <= max_frames {
             return 0;
         }
@@ -197,7 +211,7 @@ impl H264Cache {
         self.drop_where(|f| seq::forward(newest, f) > cut_age)
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.frames.clear();
         self.entries = 0;
         self.bytes = 0;
@@ -210,14 +224,14 @@ impl H264Cache {
 /// again from them. An entry exists to carry the probe tag to the
 /// acknowledgement, and to count its bytes as in flight meanwhile.
 #[derive(Default)]
-pub struct PadRing {
+pub(crate) struct PadRing {
     entries: HashMap<u32, PadEntry>,
     order: std::collections::VecDeque<u32>,
     bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct PadEntry {
+pub(crate) struct PadEntry {
     pub probe: crate::transport::reliable_emitter::cache::ProbeTag,
     pub queued_at: std::time::Instant,
     pub len: usize,
@@ -230,24 +244,24 @@ pub(crate) const PAD_RING_CAP: usize = 512;
 pub(crate) const PAD_ENTRY_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl PadRing {
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// Datagram bytes of the padding in flight.
-    pub fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
 
-    pub fn get(&self, wire_seq: u32) -> Option<&PadEntry> {
+    pub(crate) fn get(&self, wire_seq: u32) -> Option<&PadEntry> {
         self.entries.get(&wire_seq)
     }
 
-    pub fn insert(&mut self, wire_seq: u32, entry: PadEntry) {
+    pub(crate) fn insert(&mut self, wire_seq: u32, entry: PadEntry) {
         while self.entries.len() >= PAD_RING_CAP {
             let Some(old) = self.order.pop_front() else {
                 break;
@@ -263,7 +277,7 @@ impl PadRing {
     }
 
     /// Release an entry: its datagram was acknowledged. Returns whether it was held.
-    pub fn remove(&mut self, wire_seq: u32) -> bool {
+    pub(crate) fn remove(&mut self, wire_seq: u32) -> bool {
         match self.entries.remove(&wire_seq) {
             Some(e) => {
                 self.bytes -= e.len;
@@ -274,7 +288,7 @@ impl PadRing {
     }
 
     /// Forget entries older than `PAD_ENTRY_TTL` at `now`. Returns how many.
-    pub fn expire(&mut self, now: std::time::Instant) -> usize {
+    pub(crate) fn expire(&mut self, now: std::time::Instant) -> usize {
         let mut n = 0;
         while let Some(&ws) = self.order.front() {
             match self.entries.get(&ws) {
@@ -292,7 +306,7 @@ impl PadRing {
         n
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
         self.bytes = 0;

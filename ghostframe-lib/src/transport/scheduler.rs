@@ -11,13 +11,13 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 #[path = "scheduler/slab.rs"]
-pub mod slab;
-pub use slab::{Handle, Slab};
+pub(crate) mod slab;
+pub(crate) use slab::{Handle, Slab};
 
 #[path = "scheduler/slots.rs"]
-pub mod slots;
+pub(crate) mod slots;
+pub(crate) use slots::SlotMap;
 use slots::PASS_SLOTS;
-pub use slots::{SlotMap, TileSlot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkState {
@@ -32,10 +32,45 @@ pub enum WorkState {
 /// palette-table state without retaining payload ownership.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedTileWork {
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub tile_x: u8,
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub tile_y: u8,
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub generation: u8,
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub pass: u8,
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub codec: Codec,
     /// For `Codec::PalRle`, the persistent palette id (payload byte \[1\]).
     /// For other codecs, `None`.
@@ -45,6 +80,13 @@ pub struct ResolvedTileWork {
     /// `PaletteTable::in_flight_carrying`, so only it may lower it.
     pub palette_bundled: bool,
     /// Whether the resolved work was an ACK (true) or a supersession (false).
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub via_ack: bool,
 }
 
@@ -54,6 +96,13 @@ pub struct TileWork {
     pub tile_y: u8,
     pub generation: u8, // 4 bits effective
     pub pass_idx: u8,   // 4 bits effective; 0 for single-pass codecs
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub total_passes: u8,
     pub codec: Codec,
     pub payload: Vec<u8>,
@@ -499,6 +548,13 @@ impl Scheduler {
     /// hands over a complete, in-order pass vector; this one is for routing
     /// pre-built `TileWork` (e.g. `InjectedFrame::work`) into the same queue
     /// without regrouping or renumbering it.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn enqueue_refinement_work_at(&mut self, mut work: TileWork, now: Instant) {
         debug_assert!((work.tile_x as u32) < self.cols, "tile_x out of bounds");
         debug_assert!((work.tile_y as u32) < self.rows, "tile_y out of bounds");
@@ -547,6 +603,13 @@ impl Scheduler {
     /// older version can drain *after* the newer one and be rendered last.
     /// `bump_generation` does this as part of the capture path; the injected
     /// path calls it directly, since it supplies its own generations.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn supersede_pending_for_tile(&mut self, tile_x: u8, tile_y: u8) {
         self.slots.clear_label(tile_x, tile_y);
         for p in 0..crate::narrow::u8_sat(PASS_SLOTS) {
@@ -563,6 +626,13 @@ impl Scheduler {
         }
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn bump_generation(&mut self, tile_x: u8, tile_y: u8) -> u8 {
         // Any queued work for this tile is now stale; mark Superseded so the
         // next tick drops it. Acked entries don't matter (already done).
@@ -722,6 +792,13 @@ impl Scheduler {
     /// candidate set in. Return shape is the bare `(tile_x, tile_y)` pair
     /// since callers re-derive `gen` / `present_passes` from the tile's
     /// metrics row.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn cdf53_unacked_tiles_for_gen(&self, candidates: &[((u8, u8), u8, u16)]) -> Vec<(u8, u8)> {
         candidates
             .iter()
@@ -759,7 +836,7 @@ impl Scheduler {
     /// Used by `e2e_refinement_cancel` to assert old-gen work is fully
     /// dropped after `bump_generation`.
     #[cfg(feature = "cdf53-diag")]
-    pub fn pending_refinement_snapshot(
+    pub(crate) fn pending_refinement_snapshot(
         &self,
         coverage_snapshot: &[crate::transport::fragment_coverage::FragmentCoverage],
     ) -> Vec<(u8, u8, u8, u8)> {
@@ -884,6 +961,13 @@ impl Scheduler {
     /// `drain_refinement_pass_major`) advance on tokio's clock rather than
     /// the wall clock. This is what makes retransmission observable under
     /// `tokio::time::pause()` in the browserless harness.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn tick_at(&mut self, budget_bytes: usize, now: Instant) -> Vec<TileWork> {
         self.tick_at_with(budget_bytes, now, &|_, _, _| false)
     }
@@ -1249,10 +1333,24 @@ impl Scheduler {
         &self.last_tick_retries
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn last_refinement_budget(&self) -> usize {
         self.last_refinement_budget
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn current_refinement_fraction(&self) -> f32 {
         self.refinement_bandwidth_fraction
     }
@@ -1272,6 +1370,13 @@ impl Scheduler {
 
     /// Same as `enqueue_refinement`, but takes the caller's `now` instead
     /// of reading `Instant::now()` internally.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn enqueue_refinement_at(
         &mut self,
         tile_x: u8,

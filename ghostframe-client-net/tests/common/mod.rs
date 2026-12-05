@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared test plumbing for `ghostframe-client-net`'s integration tests.
 //!
-//! Everything here drives a *real* `ghostframe_lib::transport::quic::QuicServer`
+//! Everything here drives a *real* `ghostframe_lib::QuicServer`
 //! (and, where needed, a real `WebTransportServer`) against `ClientNet`
 //! purely in-memory: `shuttle` copies bytes out of one side's outbound queue
 //! straight into the other's `handle_*` call, with no socket anywhere. This
@@ -12,12 +12,12 @@
 
 use bytes::BytesMut;
 use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
+use ghostframe_lib::QuicServer;
+use ghostframe_lib::WebTransportServer;
 use ghostframe_lib::config::AccessConfig;
-use ghostframe_lib::transport::peer_auth::{
+use ghostframe_lib::{
     AccessPolicy, DenialLog, PeerGate, PeerIdentity, PeerIdentitySource, PeerLookup,
 };
-use ghostframe_lib::transport::quic::QuicServer;
-use ghostframe_lib::transport::webtransport::WebTransportServer;
 use quinn_proto::{Event, StreamEvent};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;

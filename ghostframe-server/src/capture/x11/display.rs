@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `DisplayController` backed by X RandR.
 //!
-//! Implements `ghostframe_lib::transport::display::DisplayController`
+//! Implements `ghostframe_lib::DisplayController`
 //! (mirrors `input_inject::XTestInjector`, which implements `InputInjector`
 //! for the same reason: keep the protocol/`IoBridge` layer testable without
 //! a running display server). Everything X-specific -- RandR requests,
@@ -22,7 +22,7 @@ use x11rb::protocol::randr::{self, ConnectionExt as RandrExt};
 use x11rb::protocol::xproto::ConnectionExt as XProtoExt;
 use x11rb::rust_connection::RustConnection;
 
-use ghostframe_lib::transport::display::{DisplayController, DisplayError};
+use ghostframe_lib::{DisplayController, DisplayError};
 
 use super::cvt;
 
@@ -1125,7 +1125,7 @@ fn mm_for_scale(px: u16, scale_milli: u16) -> u32 {
 /// a mode the wire's one-byte tile coordinates cannot address is never offered
 /// to a client (`clamp_and_align_mode` applies the same limit again).
 fn clamp_ceiling(hardware: (u16, u16), raw: Option<&str>) -> (u16, u16) {
-    let grid = u16::try_from(ghostframe_lib::tile::MAX_SERVED_DIMENSION).unwrap_or(u16::MAX);
+    let grid = u16::try_from(ghostframe_lib::MAX_SERVED_DIMENSION).unwrap_or(u16::MAX);
     let hardware = (hardware.0.min(grid), hardware.1.min(grid));
     let Some(raw) = raw else {
         return hardware;

@@ -14,7 +14,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use ghostframe_lib::transport::input_inject::InputInjector;
+use ghostframe_lib::InputInjector;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// SIGTERM and SIGINT, caught. Installing is separate from waiting so that a

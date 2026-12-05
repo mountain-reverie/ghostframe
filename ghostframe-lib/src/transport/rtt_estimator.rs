@@ -56,7 +56,7 @@ const MAX_BACKOFF_EXP: u32 = 16;
 
 /// Smoothed round-trip time, its variance, the minimum, and the PTO backoff.
 #[derive(Debug, Clone)]
-pub struct RttEstimator {
+pub(crate) struct RttEstimator {
     min_rtt: Option<Duration>,
     srtt: Duration,
     rttvar: Duration,
@@ -80,7 +80,7 @@ impl Default for RttEstimator {
 }
 
 impl RttEstimator {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             min_rtt: None,
             srtt: INITIAL_RTT,
@@ -95,14 +95,14 @@ impl RttEstimator {
     }
 
     /// Whether any real sample has been taken.
-    pub fn has_sample(&self) -> bool {
+    pub(crate) fn has_sample(&self) -> bool {
         self.sampled
     }
 
     /// One RTT sample (RFC 9002 §5.3, with no acknowledgement-delay
     /// adjustment; see the module doc). Also an acknowledgement: it resets
     /// the PTO backoff.
-    pub fn on_sample(&mut self, rtt: Duration) {
+    pub(crate) fn on_sample(&mut self, rtt: Duration) {
         self.latest_rtt = rtt;
         self.samples += 1;
         self.min_rtt = Some(self.min_rtt.map_or(rtt, |m| m.min(rtt)));
@@ -123,14 +123,14 @@ impl RttEstimator {
 
     /// Any acknowledgement: the path is delivering, so the backoff ends
     /// (RFC 9002 §6.2.1).
-    pub fn on_ack(&mut self) {
+    pub(crate) fn on_ack(&mut self) {
         self.pto_count = 0;
         self.next_count_at = None;
     }
 
     /// A PTO expired at `now`. Counts once per interval, however many due
     /// keys the caller pops in the same tick.
-    pub fn on_pto_fire(&mut self, now: Instant) {
+    pub(crate) fn on_pto_fire(&mut self, now: Instant) {
         if self.next_count_at.is_some_and(|t| now < t) {
             return;
         }
@@ -138,32 +138,32 @@ impl RttEstimator {
         self.next_count_at = Some(now + self.pto_interval(0));
     }
 
-    pub fn srtt(&self) -> Duration {
+    pub(crate) fn srtt(&self) -> Duration {
         self.srtt
     }
-    pub fn max_ack_delay(&self) -> Duration {
+    pub(crate) fn max_ack_delay(&self) -> Duration {
         self.max_ack_delay
     }
-    pub fn rttvar(&self) -> Duration {
+    pub(crate) fn rttvar(&self) -> Duration {
         self.rttvar
     }
-    pub fn min_rtt(&self) -> Option<Duration> {
+    pub(crate) fn min_rtt(&self) -> Option<Duration> {
         self.min_rtt
     }
-    pub fn latest_rtt(&self) -> Duration {
+    pub(crate) fn latest_rtt(&self) -> Duration {
         self.latest_rtt
     }
-    pub fn samples(&self) -> u64 {
+    pub(crate) fn samples(&self) -> u64 {
         self.samples
     }
-    pub fn pto_count(&self) -> u32 {
+    pub(crate) fn pto_count(&self) -> u32 {
         self.pto_count
     }
 
     /// `srtt + max(4 x rttvar, 1 ms) + max_ack_delay`, doubled `backoff`
     /// times. The caller passes the larger of its own retry count and
     /// [`Self::pto_count`] and applies its ceiling.
-    pub fn pto_interval(&self, backoff: u32) -> Duration {
+    pub(crate) fn pto_interval(&self, backoff: u32) -> Duration {
         let base = self.srtt + (self.rttvar * 4).max(GRANULARITY) + self.max_ack_delay;
         base.checked_mul(1u32 << backoff.min(MAX_BACKOFF_EXP))
             .unwrap_or(Duration::MAX)

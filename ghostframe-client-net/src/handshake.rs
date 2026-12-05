@@ -2,7 +2,7 @@
 //! HTTP/3 SETTINGS + WebTransport CONNECT handshake, driven from the client
 //! side.
 //!
-//! Mirrors the client half of what `ghostframe_lib::transport::webtransport::
+//! Mirrors the client half of what `ghostframe_lib::
 //! WebTransportServer` does on the server side: open a uni control stream and
 //! write SETTINGS (`enable_webtransport`), open a bidi stream and write the
 //! CONNECT request, then read the response back off that same bidi stream.

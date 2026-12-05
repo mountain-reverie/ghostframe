@@ -450,6 +450,13 @@ impl TransmissionLedger {
     /// Keep `K_PKT` at its initial value whatever the spurious rate says. The
     /// mutation the adaptive-threshold gate is shown against.
     #[cfg(any(test, feature = "test-loss-injection"))]
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn freeze_k_pkt(&mut self) {
         self.freeze_k_pkt = true;
     }
@@ -457,16 +464,37 @@ impl TransmissionLedger {
     /// Keep the reordering window at zero. The mutation the reorder-window
     /// gates are shown against.
     #[cfg(any(test, feature = "test-loss-injection"))]
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn freeze_reo_wnd(&mut self) {
         self.freeze_reo_wnd = true;
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn reo_wnd(&self) -> Duration {
         self.reo_wnd
     }
 
     /// Which branch judged each packet verdict since the last call.
     #[cfg(any(test, feature = "test-loss-injection"))]
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn take_verdict_branches(&mut self) -> Vec<(u32, ReoBranch)> {
         std::mem::take(&mut self.verdict_branches)
     }
@@ -532,6 +560,13 @@ impl TransmissionLedger {
         &mut self.stats
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn k_pkt(&self) -> u64 {
         self.k_pkt
     }
@@ -544,6 +579,13 @@ impl TransmissionLedger {
         self.records.len()
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
@@ -634,6 +676,13 @@ impl TransmissionLedger {
     }
 
     /// Wire bytes that have departed and are still outstanding. O(1).
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn departed_bytes_in_flight(&self) -> u64 {
         self.departed_bytes
     }
@@ -677,6 +726,13 @@ impl TransmissionLedger {
     }
 
     /// Has `wire_seq` left quinn's FIFO? `None` if the ledger does not hold it.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn departed(&self, wire_seq: u32) -> Option<bool> {
         self.records.get(&wire_seq).map(|r| r.departed.is_some())
     }
@@ -713,6 +769,13 @@ impl TransmissionLedger {
     /// [`Self::forget_undeparted`], returning what the record said it carried,
     /// for a caller that has to tell the content's owner. `None` if the record
     /// is unknown or has departed.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn take_undeparted(&mut self, wire_seq: u32) -> Option<Transmission> {
         if self
             .records
@@ -742,6 +805,13 @@ impl TransmissionLedger {
     /// built for is gone: they are neither delivered nor lost, so no verdict
     /// is issued and no tombstone kept. Returns how many were forgotten.
     /// O(n); runs on a session change only.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn discard_undeparted(&mut self) -> usize {
         let before = self.records.len();
         self.records.retain(|_, r| r.departed.is_some());
@@ -754,6 +824,13 @@ impl TransmissionLedger {
     /// time rule judges such a datagram lost only after
     /// `BURST_REORDER_FACTOR` times the usual threshold. Scoped to the
     /// burst; a datagram outside it, tile or frame, is judged as ever.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn mark_probe_burst(&mut self, start: Instant, end: Instant) {
         self.mark_probe_window(start, end, end);
     }
@@ -836,6 +913,13 @@ impl TransmissionLedger {
     /// inside a marked probe burst, whatever it carried (read from its
     /// tombstone). [`Self::declared_lost_in_burst`] is the narrower question
     /// of the loss path's patience, which only H.264 material gets.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn lost_in_probe_burst(&self, wire_seq: u32) -> bool {
         self.tombstones
             .get(&wire_seq)
@@ -898,6 +982,13 @@ impl TransmissionLedger {
     /// acknowledgement arrives (see `IoBridge::retract_late_acked_losses`);
     /// this ledger only classifies the acknowledgement as `Resolution::Late`,
     /// which also lets the content be released.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn resolve(&mut self, wire_seq: u32) -> Option<Resolution> {
         self.resolve_at(wire_seq, None)
     }
@@ -1218,6 +1309,13 @@ impl TransmissionLedger {
     ///
     /// What the probe timeout retransmits. A bounded scan, so an unlucky run
     /// of resolved entries behind the tail cannot make one probe expensive.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn newest_outstanding(&mut self, n: usize, max_scan: usize) -> Vec<(u32, Transmission)> {
         self.scan_outstanding(&mut 0, n, max_scan)
     }
@@ -1278,6 +1376,13 @@ impl TransmissionLedger {
     /// When the newest outstanding transmission left quinn's FIFO, or `None`
     /// when nothing departed is outstanding. Drops resolved entries at the back
     /// to find out.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn latest_outstanding_departure(&mut self) -> Option<Instant> {
         while let Some(back) = self.departed_order.back().copied() {
             match self.records.get(&back) {

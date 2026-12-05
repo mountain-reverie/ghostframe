@@ -6,7 +6,7 @@
 //! `UnixStream` socketpair, without any netsim impairment logic involved.
 
 use ghostframe_e2e::netsim::pump::SocketPairPump;
-use ghostframe_lib::transport::ghostbridge::encode_frame;
+use ghostframe_lib::harness_api::encode_frame;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

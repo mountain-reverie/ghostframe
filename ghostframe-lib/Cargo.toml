@@ -7,13 +7,13 @@ repository.workspace = true
 publish.workspace = true
 license = "AGPL-3.0-or-later"
 
-[lib]
-crate-type = ["cdylib", "staticlib", "rlib"]
-
 [features]
 default = []
 # Enables benches that require real VA-API / Vulkan (skipped on CI without GPU).
 gpu-bench = []
+# The server-side items `ghostframe-bench` reads (`bench_api`). Off by default; `ghostframe-bench`
+# names it itself instead of leaning on feature unification with `ghostframe-e2e`.
+bench-api = []
 # Enables benches for codecs not yet implemented (BC1, PalRle, CDF53, Solid).
 # Currently a no-op; flip on as each codec lands in M3.
 m3 = []
@@ -91,9 +91,6 @@ ash = { workspace = true }
 # `ci/check-release-features.sh` fails if the daemon's dependency tree names it.
 ffmpeg-next = { workspace = true, optional = true }
 ffmpeg-sys-next = { workspace = true, optional = true }
-
-[build-dependencies]
-cbindgen = { workspace = true }
 
 [dev-dependencies]
 # ghostframe-lib's own tests (and `clippy --all-targets`) run with the harness

@@ -42,8 +42,7 @@ use super::refs::{FramePlan, ResidentRef};
 use super::syntax::StreamParams;
 use super::tracker::PicKind;
 
-/// Bytes of a decoded I420 frame of the PCM writer's pictures. A function, not
-/// a constant: a `pub const` of this crate lands in the generated C header.
+/// Bytes of a decoded I420 frame of the PCM writer's pictures.
 pub fn frame_bytes() -> usize {
     FRAME_BYTES
 }

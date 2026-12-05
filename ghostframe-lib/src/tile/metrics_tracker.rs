@@ -7,14 +7,14 @@
 
 use super::TileMetrics;
 
-pub struct MetricsTracker {
+pub(crate) struct MetricsTracker {
     cols: u32,
     rows: u32,
     metrics: Vec<TileMetrics>,
 }
 
 impl MetricsTracker {
-    pub fn new(cols: u32, rows: u32) -> Self {
+    pub(crate) fn new(cols: u32, rows: u32) -> Self {
         let count = (cols * rows) as usize;
         Self {
             cols,
@@ -23,14 +23,14 @@ impl MetricsTracker {
         }
     }
 
-    pub fn cols(&self) -> u32 {
+    pub(crate) fn cols(&self) -> u32 {
         self.cols
     }
-    pub fn rows(&self) -> u32 {
+    pub(crate) fn rows(&self) -> u32 {
         self.rows
     }
 
-    pub fn resize(&mut self, cols: u32, rows: u32) {
+    pub(crate) fn resize(&mut self, cols: u32, rows: u32) {
         self.cols = cols;
         self.rows = rows;
         self.metrics.clear();
@@ -38,17 +38,17 @@ impl MetricsTracker {
             .resize((cols * rows) as usize, TileMetrics::default());
     }
 
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         for m in &mut self.metrics {
             *m = TileMetrics::default();
         }
     }
 
-    pub fn metrics(&self) -> &[TileMetrics] {
+    pub(crate) fn metrics(&self) -> &[TileMetrics] {
         &self.metrics
     }
 
-    pub fn get(&self, tile_x: u32, tile_y: u32) -> &TileMetrics {
+    pub(crate) fn get(&self, tile_x: u32, tile_y: u32) -> &TileMetrics {
         &self.metrics[self.idx(tile_x, tile_y)]
     }
 
@@ -57,7 +57,7 @@ impl MetricsTracker {
     /// For coordinates that come from the wire, which are not grid
     /// coordinates until checked. [`get`](Self::get) takes server-generated
     /// ones and only debug-asserts them.
-    pub fn try_get(&self, tile_x: u32, tile_y: u32) -> Option<&TileMetrics> {
+    pub(crate) fn try_get(&self, tile_x: u32, tile_y: u32) -> Option<&TileMetrics> {
         if tile_x >= self.cols || tile_y >= self.rows {
             return None;
         }
@@ -65,7 +65,7 @@ impl MetricsTracker {
             .get(tile_y as usize * self.cols as usize + tile_x as usize)
     }
 
-    pub fn get_mut(&mut self, tile_x: u32, tile_y: u32) -> &mut TileMetrics {
+    pub(crate) fn get_mut(&mut self, tile_x: u32, tile_y: u32) -> &mut TileMetrics {
         let i = self.idx(tile_x, tile_y);
         &mut self.metrics[i]
     }
@@ -85,7 +85,7 @@ impl MetricsTracker {
     ///
     /// EMA: `freq = freq * 0.9 + (changed ? 60.0 : 0.0) * 0.1`.
     /// `idle_frames` reset to 0 for dirty tiles, otherwise incremented.
-    pub fn record_frame(&mut self, dirty: &[(u32, u32)]) {
+    pub(crate) fn record_frame(&mut self, dirty: &[(u32, u32)]) {
         let cols = self.cols;
         let mut is_dirty = vec![false; self.metrics.len()];
         for &(tx, ty) in dirty {

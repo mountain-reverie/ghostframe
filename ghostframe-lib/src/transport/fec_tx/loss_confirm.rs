@@ -77,7 +77,7 @@ const HELD_CAP: usize = 4_096;
 const BUDGET_CAP: usize = 64;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct LossConfirmStats {
+pub(crate) struct LossConfirmStats {
     /// Verdicts a report's gaps confirmed.
     pub confirmed: u64,
     /// Verdicts no report confirmed (expired or pushed out): phantoms.

@@ -39,7 +39,7 @@ use crate::transport::delivery_rate::{DeliveryRateEstimator, RateSamplePacketSta
 /// choice, not a controller parameter: long enough to span a few frame
 /// bursts of a frame-paced sender, short enough to follow a capacity step in
 /// a scene held for 20 s. BBR's own filter is ten round trips.
-pub const MAX_FILTER_WINDOW: Duration = Duration::from_secs(1);
+pub(crate) const MAX_FILTER_WINDOW: Duration = Duration::from_secs(1);
 
 /// What a transmission carries from its departure to its acknowledgement.
 /// Four fields of the draft (`delivered`, `delivered_time`,
@@ -57,7 +57,7 @@ pub struct RateMark {
 
 /// One rate sample, as [`DeliverySampler::end_ack`] returns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RateSample {
+pub(crate) struct RateSample {
     /// `rs.delivery_rate`, bytes per second.
     pub bytes_per_sec: u64,
     pub is_app_limited: bool,
@@ -130,7 +130,7 @@ impl WindowedMax {
     }
 }
 
-pub struct DeliverySampler {
+pub(crate) struct DeliverySampler {
     est: DeliveryRateEstimator,
     /// Acknowledged transmissions folded into the estimator since the last
     /// [`Self::end_ack`].
@@ -144,7 +144,7 @@ pub struct DeliverySampler {
 }
 
 impl DeliverySampler {
-    pub fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant) -> Self {
         Self {
             est: DeliveryRateEstimator::new(now),
             pending: Vec::new(),
@@ -158,14 +158,14 @@ impl DeliverySampler {
 
     /// Transmissions marked so far; lets a caller tell whether a batch of
     /// departures marked any.
-    pub fn marked(&self) -> u64 {
+    pub(crate) fn marked(&self) -> u64 {
         self.stats.marked
     }
 
     /// A transmission of `wire_bytes` left quinn's FIFO at `at` with
     /// `bytes_in_flight` already on the wire and unresolved. Returns the mark
     /// to keep on its ledger record.
-    pub fn on_departure(
+    pub(crate) fn on_departure(
         &mut self,
         at: Instant,
         wire_bytes: usize,
@@ -196,14 +196,14 @@ impl DeliverySampler {
     /// Admission held no work and quinn's FIFO was empty after the
     /// departures just stamped: everything sent so far is app-limited, until
     /// something sent after this is acknowledged.
-    pub fn note_no_backlog(&mut self) {
+    pub(crate) fn note_no_backlog(&mut self) {
         self.est.set_app_limited(true);
     }
 
     /// A live transmission was acknowledged at `acked_at`. `mark` is its
     /// ledger mark, `departed_at` its own departure stamp. Held until
     /// [`Self::end_ack`], which folds the batch in `pkt_num` order.
-    pub fn on_acked(
+    pub(crate) fn on_acked(
         &mut self,
         mark: &RateMark,
         departed_at: Instant,
@@ -233,7 +233,7 @@ impl DeliverySampler {
     /// an ACK batch listing an older `wire_seq` last would otherwise be
     /// sampled over the older packet's (longer or shorter) interval; the
     /// draft uses the newest.
-    pub fn end_ack(&mut self, now: Instant) -> Option<RateSample> {
+    pub(crate) fn end_ack(&mut self, now: Instant) -> Option<RateSample> {
         if self.pending.is_empty() {
             return None;
         }
@@ -281,7 +281,7 @@ impl DeliverySampler {
     }
 
     /// The readings, with the windowed maximum as of `now`.
-    pub fn stats(&self, now: Instant) -> DeliveryRateStats {
+    pub(crate) fn stats(&self, now: Instant) -> DeliveryRateStats {
         DeliveryRateStats {
             max_bps: self.max.get(now),
             max_unpaced_bps: self.max_unpaced.get(now),

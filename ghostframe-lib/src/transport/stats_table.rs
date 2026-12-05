@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The server's stats metric table and the numbers behind it.
 //!
-//! Internal on purpose: nothing here is `pub`, so none of it reaches the
-//! cbindgen header. It is the one list a later OpenTelemetry exporter will
-//! read, so the panel and the exporter cannot drift apart.
+//! Internal on purpose: nothing here is `pub`. It is the one list a later
+//! OpenTelemetry exporter will read, so the panel and the exporter cannot
+//! drift apart.
 //!
 //! A metric is a [`Stat`]. [`Stat::ALL`] is the order of a schema and of
 //! every sample against it; [`Stat::descriptor`] and [`StatsInputs::value`]

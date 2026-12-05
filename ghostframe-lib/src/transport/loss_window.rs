@@ -44,7 +44,7 @@ use std::collections::VecDeque;
 /// and a path slower than that would read a retraction as a final loss for the
 /// part of the window it misses. Making it a multiple of srtt is the follow-up
 /// if such a path appears.
-pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
+pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// How much send time one reading covers.
 const WINDOW_US: u64 = 1_000_000;
@@ -72,7 +72,7 @@ struct Bucket {
 }
 
 #[derive(Debug, Default)]
-pub struct LossWindow {
+pub(crate) struct LossWindow {
     /// Ascending by `index`.
     buckets: VecDeque<Bucket>,
     /// The newest stamp seen, unwrapped: the sender's stamps are `u32`
@@ -83,7 +83,7 @@ pub struct LossWindow {
 }
 
 impl LossWindow {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -105,7 +105,7 @@ impl LossWindow {
     /// reads the same rate; the loss injector consumes single records, each
     /// a transmission of its own, and counting those once against bundles
     /// that carry several would read their share several times too high.
-    pub fn record(&mut self, sent_us: u32, lost: bool, records: u32) {
+    pub(crate) fn record(&mut self, sent_us: u32, lost: bool, records: u32) {
         let records = records.max(1);
         let index = self.unwrap(sent_us) / BUCKET_US;
         // Verdicts arrive nearly in send order, so the bucket is at or near
@@ -138,7 +138,7 @@ impl LossWindow {
 
     /// Withdraw a loss verdict: the transmission sent at `sent_us` was
     /// acknowledged after all. Late, but delivered.
-    pub fn retract(&mut self, sent_us: u32, records: u32) {
+    pub(crate) fn retract(&mut self, sent_us: u32, records: u32) {
         let index = self.unwrap(sent_us) / BUCKET_US;
         if let Some(bucket) = self.buckets.iter_mut().rfind(|b| b.index == index) {
             let n = records.max(1).min(bucket.lost);
@@ -149,7 +149,7 @@ impl LossWindow {
 
     /// The loss rate at `now_us`, over transmissions sent at least
     /// [`SETTLE`] ago.
-    pub fn rate(&mut self, now_us: u32) -> f32 {
+    pub(crate) fn rate(&mut self, now_us: u32) -> f32 {
         let now = self.unwrap(now_us);
         // Sends at or after `settled` may still have their verdict changed.
         let settled = now.saturating_sub(SETTLE.as_micros() as u64) / BUCKET_US;
