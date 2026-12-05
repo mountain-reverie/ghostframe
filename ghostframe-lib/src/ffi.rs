@@ -6,13 +6,16 @@
 //! `GhostframeServer::new()` spawns a background task (the IoBridge event
 //! loop) that runs on that runtime.
 
-use std::ffi::CStr;
+use std::ffi::{c_void, CStr};
 use std::io::Write;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 
 use crate::server::{FrameSubmission, GhostframeServer};
+use crate::transport::display::{DisplayController, DisplayError};
 use crate::transport::ghostbridge::GhostbridgeConfig;
+use crate::transport::input_inject::InputInjector;
 
 /// Bundles a `GhostframeServer` with the tokio `Runtime` that owns its
 /// background tasks.  Drop order matters: the server (and its spawned
@@ -26,6 +29,9 @@ pub struct FfiHandle {
     /// Kept alive so the IoBridge task spawned inside `GhostframeServer::new`
     /// continues to run.  Dropped after `server`.
     _rt: tokio::runtime::Runtime,
+    /// The embedder's input callbacks, kept for the `release_held` call that
+    /// `gf_server_destroy` makes once the runtime is gone.
+    input: Option<Arc<dyn InputInjector>>,
 }
 
 /// Opaque pointer returned to C callers.
@@ -60,6 +66,10 @@ fn embedder_config(
 /// Sign-in URLs are redacted from the logs, so a node with neither could only
 /// wait for a sign-in nobody can see; it fails instead (null).
 ///
+/// The server has no input injector and no display controller: the client's
+/// input and display-mode requests are dropped. Use
+/// `gf_server_new_with_options` to receive them.
+///
 /// # Safety
 /// All string pointers must be valid, NUL-terminated C strings.
 #[no_mangle]
@@ -69,47 +79,358 @@ pub unsafe extern "C" fn gf_server_new(
     state_dir: *const c_char,
     control_url: *const c_char,
 ) -> GfServerHandle {
+    // A panic must not unwind across `extern "C"` (abort on Rust >= 1.81).
+    guarded(std::ptr::null_mut(), || {
+        start_server(
+            "gf_server_new",
+            hostname,
+            authkey,
+            state_dir,
+            control_url,
+            None,
+            None,
+        )
+    })
+}
+
+/// Build the runtime and the server, and box them into a handle. Null on a
+/// null string or on any failure; `caller` names the C entry point in the
+/// failure reports.
+///
+/// # Safety
+/// The string pointers must each be null or a valid, NUL-terminated C string.
+unsafe fn start_server(
+    caller: &str,
+    hostname: *const c_char,
+    authkey: *const c_char,
+    state_dir: *const c_char,
+    control_url: *const c_char,
+    input: Option<Arc<dyn InputInjector>>,
+    display: Option<Arc<dyn DisplayController>>,
+) -> GfServerHandle {
     if hostname.is_null() || authkey.is_null() || state_dir.is_null() || control_url.is_null() {
         return std::ptr::null_mut();
     }
-    // A panic must not unwind across `extern "C"` (abort on Rust >= 1.81).
-    guarded(std::ptr::null_mut(), || {
-        let config = embedder_config(
-            CStr::from_ptr(hostname).to_string_lossy().into_owned(),
-            CStr::from_ptr(authkey).to_string_lossy().into_owned(),
-            CStr::from_ptr(state_dir).to_string_lossy().into_owned(),
-            CStr::from_ptr(control_url).to_string_lossy().into_owned(),
-        );
+    let config = embedder_config(
+        CStr::from_ptr(hostname).to_string_lossy().into_owned(),
+        CStr::from_ptr(authkey).to_string_lossy().into_owned(),
+        CStr::from_ptr(state_dir).to_string_lossy().into_owned(),
+        CStr::from_ptr(control_url).to_string_lossy().into_owned(),
+    );
 
-        let rt = match tokio::runtime::Runtime::new() {
-            Ok(rt) => rt,
-            Err(_) => return std::ptr::null_mut(),
-        };
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(_) => return std::ptr::null_mut(),
+    };
 
-        let lib_config = match crate::config::LibConfig::from_env() {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("gf_server_new failed: {e}");
-                return std::ptr::null_mut();
-            }
-        };
-        // `capture_fps` stays 0: the embedder submits frames at a rate this
-        // call does not learn, so the H.264 encoder is opened for the server
-        // default of 30 fps (`TransportConfig::h264_fps`). An embedder that
-        // captures at another rate gets a rate off by the ratio.
-        match rt.block_on(GhostframeServer::new(
-            config, ":443", lib_config, None, None,
-        )) {
-            Ok(server) => Box::into_raw(Box::new(FfiHandle { server, _rt: rt })),
-            Err(e) => {
-                // The C contract is a null handle. The reason goes to the
-                // journal with its kind, and to stderr too: an embedder may
-                // have installed no tracing subscriber.
-                tracing::error!(error = %e, kind = e.kind_str(), "gf_server_new failed");
-                eprintln!("gf_server_new failed: {e}");
-                std::ptr::null_mut()
-            }
+    let lib_config = match crate::config::LibConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{caller} failed: {e}");
+            return std::ptr::null_mut();
         }
+    };
+    // `capture_fps` stays 0: the embedder submits frames at a rate this
+    // call does not learn, so the H.264 encoder is opened for the server
+    // default of 30 fps (`TransportConfig::h264_fps`). An embedder that
+    // captures at another rate gets a rate off by the ratio.
+    match rt.block_on(GhostframeServer::new(
+        config,
+        ":443",
+        lib_config,
+        input.clone(),
+        display,
+    )) {
+        Ok(server) => Box::into_raw(Box::new(FfiHandle {
+            server,
+            _rt: rt,
+            input,
+        })),
+        Err(e) => {
+            // The C contract is a null handle. The reason goes to the
+            // journal with its kind, and to stderr too: an embedder may
+            // have installed no tracing subscriber.
+            tracing::error!(error = %e, kind = e.kind_str(), "{caller} failed");
+            eprintln!("{caller} failed: {e}");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// The input events of the connected client, delivered to the embedder.
+/// Every function pointer is required except `release_held`.
+///
+/// Callbacks run on the library's own threads, never on the thread that
+/// called `gf_server_new_with_options`, and may run concurrently with each
+/// other and with the display callback: marshal to your own event loop.
+/// They must return promptly, must not call back into this library (in
+/// particular not `gf_server_destroy`), and must not unwind (no C++
+/// exception, no `longjmp`).
+#[repr(C)]
+pub struct GfInputCallbacks {
+    /// Passed back as the first argument of every callback. It must stay
+    /// valid until `gf_server_destroy` returns.
+    pub user_data: *mut c_void,
+    pub pointer_move: Option<unsafe extern "C" fn(user_data: *mut c_void, x: i16, y: i16)>,
+    pub pointer_button: Option<
+        unsafe extern "C" fn(user_data: *mut c_void, x: i16, y: i16, button: u8, down: bool),
+    >,
+    /// `dx` and `dy` are in notches, already clamped by the library.
+    pub wheel: Option<unsafe extern "C" fn(user_data: *mut c_void, dx: i16, dy: i16)>,
+    pub key: Option<unsafe extern "C" fn(user_data: *mut c_void, keysym: u32, down: bool)>,
+    /// Optional (may be NULL). Release every key and button the embedder
+    /// pressed on the client's behalf and has not released. Called once by
+    /// `gf_server_destroy`, after all other callbacks have stopped, on the
+    /// thread that called it: the one callback that runs on the caller's
+    /// thread.
+    pub release_held: Option<unsafe extern "C" fn(user_data: *mut c_void)>,
+}
+
+/// The display-mode requests of the connected client, delivered to the
+/// embedder. The same threading rules as `GfInputCallbacks` apply.
+#[repr(C)]
+pub struct GfDisplayCallbacks {
+    /// Passed back as the first argument of `set_output`. It must stay valid
+    /// until `gf_server_destroy` returns.
+    pub user_data: *mut c_void,
+    /// The largest output, in pixels. A request above it is clamped, never
+    /// rejected. Both must be non-zero.
+    pub ceiling_width: u16,
+    pub ceiling_height: u16,
+    /// Apply a resolution and a scale (1000 is 100 %) together. Returns 0 on
+    /// success, non-zero on failure. Requests are debounced, so a resize
+    /// drag arrives as a few calls, not one per pixel.
+    pub set_output: Option<
+        unsafe extern "C" fn(
+            user_data: *mut c_void,
+            width: u16,
+            height: u16,
+            scale_milli: u16,
+        ) -> i32,
+    >,
+}
+
+/// Everything `gf_server_new_with_options` takes.
+///
+/// The struct grows by appending fields. An embedder sets `struct_size` to
+/// `sizeof(GfServerOptions)` of the header it was built against, and a newer
+/// library accepts that older, smaller struct and reads only the fields
+/// `struct_size` covers. A `struct_size` below the first version's size (the
+/// end of `display`) is refused.
+#[repr(C)]
+pub struct GfServerOptions {
+    /// `sizeof(GfServerOptions)` of the caller's header.
+    pub struct_size: u32,
+    /// The four strings follow the rules of `gf_server_new`: non-null,
+    /// NUL-terminated.
+    pub hostname: *const c_char,
+    pub authkey: *const c_char,
+    pub state_dir: *const c_char,
+    pub control_url: *const c_char,
+    /// NULL: the client's input is dropped.
+    pub input: *const GfInputCallbacks,
+    /// NULL: the client's display-mode requests are dropped.
+    pub display: *const GfDisplayCallbacks,
+}
+
+/// The size of `GfServerOptions` in its first version: up to and including
+/// `display`. The smallest `struct_size` `gf_server_new_with_options`
+/// accepts. Keep it fixed when a field is appended, and read the later
+/// fields only when `struct_size` covers them.
+const GF_SERVER_OPTIONS_V1_SIZE: usize =
+    std::mem::offset_of!(GfServerOptions, display) + size_of::<*const GfDisplayCallbacks>();
+
+// Appending a field breaks this on purpose: change `==` to `<=` here, and
+// read the new field only when `struct_size` reaches past it.
+const _: () = assert!(GF_SERVER_OPTIONS_V1_SIZE == size_of::<GfServerOptions>());
+
+/// An `InputInjector` that calls the embedder's C callbacks.
+struct CInputInjector {
+    user_data: *mut c_void,
+    pointer_move: unsafe extern "C" fn(*mut c_void, i16, i16),
+    pointer_button: unsafe extern "C" fn(*mut c_void, i16, i16, u8, bool),
+    wheel: unsafe extern "C" fn(*mut c_void, i16, i16),
+    key: unsafe extern "C" fn(*mut c_void, u32, bool),
+    release_held: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+
+// SAFETY: the embedder accepts this contract by passing the callbacks: they
+// may be called from any of the library's threads, concurrently with each
+// other, and `user_data` must be usable from all of them until
+// `gf_server_destroy` returns. Function pointers are plain code addresses;
+// the library never dereferences `user_data` itself.
+unsafe impl Send for CInputInjector {}
+unsafe impl Sync for CInputInjector {}
+
+impl CInputInjector {
+    /// Copy the callbacks, or `None` when a required one is NULL.
+    fn from_c(c: &GfInputCallbacks) -> Option<Self> {
+        Some(Self {
+            user_data: c.user_data,
+            pointer_move: c.pointer_move?,
+            pointer_button: c.pointer_button?,
+            wheel: c.wheel?,
+            key: c.key?,
+            release_held: c.release_held,
+        })
+    }
+}
+
+impl InputInjector for CInputInjector {
+    fn pointer_move(&self, x: i16, y: i16) {
+        // SAFETY: see the `Send`/`Sync` contract above.
+        unsafe { (self.pointer_move)(self.user_data, x, y) }
+    }
+
+    fn pointer_button(&self, x: i16, y: i16, button: u8, down: bool) {
+        unsafe { (self.pointer_button)(self.user_data, x, y, button, down) }
+    }
+
+    fn wheel(&self, dx: i16, dy: i16) {
+        unsafe { (self.wheel)(self.user_data, dx, dy) }
+    }
+
+    fn key(&self, keysym: u32, down: bool) {
+        unsafe { (self.key)(self.user_data, keysym, down) }
+    }
+
+    fn release_held(&self) {
+        if let Some(release_held) = self.release_held {
+            unsafe { release_held(self.user_data) }
+        }
+    }
+}
+
+/// A `DisplayController` that calls the embedder's C callback.
+struct CDisplayController {
+    user_data: *mut c_void,
+    ceiling: (u16, u16),
+    set_output: unsafe extern "C" fn(*mut c_void, u16, u16, u16) -> i32,
+}
+
+// SAFETY: as for `CInputInjector`.
+unsafe impl Send for CDisplayController {}
+unsafe impl Sync for CDisplayController {}
+
+impl CDisplayController {
+    /// Copy the callbacks, or `None` when `set_output` is NULL or a ceiling
+    /// edge is zero (every request would clamp to nothing).
+    fn from_c(c: &GfDisplayCallbacks) -> Option<Self> {
+        if c.ceiling_width == 0 || c.ceiling_height == 0 {
+            return None;
+        }
+        Some(Self {
+            user_data: c.user_data,
+            ceiling: (c.ceiling_width, c.ceiling_height),
+            set_output: c.set_output?,
+        })
+    }
+}
+
+impl DisplayController for CDisplayController {
+    fn ceiling(&self) -> (u16, u16) {
+        self.ceiling
+    }
+
+    fn set_output(&self, width: u16, height: u16, scale_milli: u16) -> Result<(), DisplayError> {
+        // SAFETY: see the `Send`/`Sync` contract above.
+        match unsafe { (self.set_output)(self.user_data, width, height, scale_milli) } {
+            0 => Ok(()),
+            rc => Err(DisplayError(format!("embedder set_output returned {rc}"))),
+        }
+    }
+}
+
+/// What `gf_server_new_with_options` reads out of the caller's struct.
+struct ParsedOptions {
+    hostname: *const c_char,
+    authkey: *const c_char,
+    state_dir: *const c_char,
+    control_url: *const c_char,
+    input: Option<Arc<dyn InputInjector>>,
+    display: Option<Arc<dyn DisplayController>>,
+}
+
+/// Validate and copy the caller's options; `None` when they are unusable.
+/// Reads field by field through raw pointers: the caller's struct may be
+/// shorter than this library's `GfServerOptions` (an older header), so no
+/// reference to the whole struct may exist.
+///
+/// # Safety
+/// `options` must be non-null and readable for its own `struct_size` bytes;
+/// the callback struct pointers it holds must be null or valid.
+unsafe fn parse_options(options: *const GfServerOptions) -> Option<ParsedOptions> {
+    let struct_size = std::ptr::addr_of!((*options).struct_size).read();
+    if usize::try_from(struct_size).map_or(true, |n| n < GF_SERVER_OPTIONS_V1_SIZE) {
+        return None;
+    }
+    let input = match std::ptr::addr_of!((*options).input).read().as_ref() {
+        None => None,
+        Some(c) => Some(Arc::new(CInputInjector::from_c(c)?) as Arc<dyn InputInjector>),
+    };
+    let display = match std::ptr::addr_of!((*options).display).read().as_ref() {
+        None => None,
+        Some(c) => Some(Arc::new(CDisplayController::from_c(c)?) as Arc<dyn DisplayController>),
+    };
+    Some(ParsedOptions {
+        hostname: std::ptr::addr_of!((*options).hostname).read(),
+        authkey: std::ptr::addr_of!((*options).authkey).read(),
+        state_dir: std::ptr::addr_of!((*options).state_dir).read(),
+        control_url: std::ptr::addr_of!((*options).control_url).read(),
+        input,
+        display,
+    })
+}
+
+/// Create and start a new GhostframeServer that hands the client's input and
+/// display-mode requests to the embedder. Returns a handle on success, or
+/// null on failure. Everything `gf_server_new` says about the strings and the
+/// join applies.
+///
+/// `options->struct_size` must be the `sizeof(GfServerOptions)` of the header
+/// the caller was built against. A library with a larger struct than the
+/// caller's accepts it and reads only the fields that size covers, so an
+/// embedder built against an older header keeps working. It is refused (null)
+/// when below the size of the first version, that is when it does not cover
+/// `display`.
+///
+/// Fails (null) when `options` is null, `struct_size` is too small, a string
+/// is null, a required callback is NULL (`pointer_move`, `pointer_button`,
+/// `wheel` and `key` when `input` is given; `set_output` and non-zero
+/// ceilings when `display` is given), or the server cannot start.
+///
+/// The option structs are copied during the call; they need not outlive it.
+/// Each `user_data` must stay valid until `gf_server_destroy` returns.
+///
+/// The callbacks run on the library's own threads, never on the calling
+/// thread, possibly concurrently with each other. The one exception is
+/// `release_held`, run by `gf_server_destroy` on its caller's thread.
+/// After `gf_server_destroy` returns no callback is running and none will
+/// run.
+///
+/// # Safety
+/// `options` must point to memory readable for `options->struct_size` bytes,
+/// whose string and callback struct pointers are valid as described above.
+#[no_mangle]
+pub unsafe extern "C" fn gf_server_new_with_options(
+    options: *const GfServerOptions,
+) -> GfServerHandle {
+    if options.is_null() {
+        return std::ptr::null_mut();
+    }
+    guarded(std::ptr::null_mut(), || {
+        let Some(parsed) = parse_options(options) else {
+            return std::ptr::null_mut();
+        };
+        start_server(
+            "gf_server_new_with_options",
+            parsed.hostname,
+            parsed.authkey,
+            parsed.state_dir,
+            parsed.control_url,
+            parsed.input,
+            parsed.display,
+        )
     })
 }
 
@@ -293,12 +614,34 @@ pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeo
 
 /// Destroy a GhostframeServer and free its resources.
 ///
+/// Stops the server's threads and waits for any callback in flight to
+/// return, so after this returns no callback is running and none will run.
+/// Then calls the input `release_held` callback, if one was given, on the
+/// calling thread. Must not be called from a callback.
+///
 /// # Safety
-/// `handle` must be a valid pointer from `gf_server_new`, or null.
+/// `handle` must be a valid pointer from `gf_server_new` or
+/// `gf_server_new_with_options`, or null.
 #[no_mangle]
 pub unsafe extern "C" fn gf_server_destroy(handle: GfServerHandle) {
     if !handle.is_null() {
-        guarded((), || drop(Box::from_raw(handle)));
+        guarded((), || {
+            let FfiHandle { server, _rt, input } = *Box::from_raw(handle);
+            tear_down(server, _rt, input);
+        });
+    }
+}
+
+/// The server first, then the runtime: dropping the runtime cancels the
+/// event-loop task and joins every worker thread, a callback running on one
+/// included. Only then is it safe to ask the embedder to release what it
+/// holds: nothing can press another key behind that call. Generic so the
+/// order can be tested without a live server.
+fn tear_down<S, R>(server: S, runtime: R, input: Option<Arc<dyn InputInjector>>) {
+    drop(server);
+    drop(runtime);
+    if let Some(input) = input {
+        input.release_held();
     }
 }
 
@@ -412,5 +755,276 @@ mod tests {
             unsafe { gf_server_wait_for_client(std::ptr::null_mut(), 0) },
             -1
         );
+    }
+
+    /// What the C callbacks below recorded, in call order.
+    #[derive(Default)]
+    struct Recorded {
+        calls: std::sync::Mutex<Vec<String>>,
+        set_output_rc: std::sync::atomic::AtomicI32,
+    }
+
+    impl Recorded {
+        fn push(user_data: *mut c_void, call: String) {
+            let this = unsafe { &*(user_data as *const Recorded) };
+            this.calls.lock().unwrap().push(call);
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    unsafe extern "C" fn rec_pointer_move(u: *mut c_void, x: i16, y: i16) {
+        Recorded::push(u, format!("move {x} {y}"));
+    }
+    unsafe extern "C" fn rec_pointer_button(u: *mut c_void, x: i16, y: i16, b: u8, down: bool) {
+        Recorded::push(u, format!("button {x} {y} {b} {down}"));
+    }
+    unsafe extern "C" fn rec_wheel(u: *mut c_void, dx: i16, dy: i16) {
+        Recorded::push(u, format!("wheel {dx} {dy}"));
+    }
+    unsafe extern "C" fn rec_key(u: *mut c_void, keysym: u32, down: bool) {
+        Recorded::push(u, format!("key {keysym:#x} {down}"));
+    }
+    unsafe extern "C" fn rec_release_held(u: *mut c_void) {
+        Recorded::push(u, "release_held".into());
+    }
+    unsafe extern "C" fn rec_set_output(u: *mut c_void, w: u16, h: u16, s: u16) -> i32 {
+        Recorded::push(u, format!("set_output {w} {h} {s}"));
+        let this = &*(u as *const Recorded);
+        this.set_output_rc.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn input_callbacks(rec: &Recorded) -> GfInputCallbacks {
+        GfInputCallbacks {
+            user_data: rec as *const Recorded as *mut c_void,
+            pointer_move: Some(rec_pointer_move),
+            pointer_button: Some(rec_pointer_button),
+            wheel: Some(rec_wheel),
+            key: Some(rec_key),
+            release_held: Some(rec_release_held),
+        }
+    }
+
+    fn display_callbacks(rec: &Recorded) -> GfDisplayCallbacks {
+        GfDisplayCallbacks {
+            user_data: rec as *const Recorded as *mut c_void,
+            ceiling_width: 3840,
+            ceiling_height: 2160,
+            set_output: Some(rec_set_output),
+        }
+    }
+
+    #[test]
+    fn input_adapter_forwards_each_call_with_its_arguments() {
+        let rec = Recorded::default();
+        let injector = CInputInjector::from_c(&input_callbacks(&rec)).unwrap();
+        injector.pointer_move(-3, 7);
+        injector.pointer_button(10, 20, 3, true);
+        injector.wheel(-2, 5);
+        injector.key(0xff0d, false);
+        injector.release_held();
+        assert_eq!(
+            rec.calls(),
+            [
+                "move -3 7",
+                "button 10 20 3 true",
+                "wheel -2 5",
+                "key 0xff0d false",
+                "release_held",
+            ]
+        );
+    }
+
+    #[test]
+    fn input_adapter_without_release_held_ignores_it() {
+        let rec = Recorded::default();
+        let mut c = input_callbacks(&rec);
+        c.release_held = None;
+        CInputInjector::from_c(&c).unwrap().release_held();
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn input_adapter_needs_every_required_callback() {
+        let rec = Recorded::default();
+        let mut c = input_callbacks(&rec);
+        c.pointer_move = None;
+        assert!(CInputInjector::from_c(&c).is_none());
+        let mut c = input_callbacks(&rec);
+        c.pointer_button = None;
+        assert!(CInputInjector::from_c(&c).is_none());
+        let mut c = input_callbacks(&rec);
+        c.wheel = None;
+        assert!(CInputInjector::from_c(&c).is_none());
+        let mut c = input_callbacks(&rec);
+        c.key = None;
+        assert!(CInputInjector::from_c(&c).is_none());
+    }
+
+    #[test]
+    fn display_adapter_forwards_set_output_and_reports_the_ceiling() {
+        let rec = Recorded::default();
+        let ctl = CDisplayController::from_c(&display_callbacks(&rec)).unwrap();
+        assert_eq!(ctl.ceiling(), (3840, 2160));
+        assert_eq!(ctl.set_output(1280, 720, 1500), Ok(()));
+        assert_eq!(rec.calls(), ["set_output 1280 720 1500"]);
+    }
+
+    #[test]
+    fn display_adapter_maps_a_non_zero_return_to_an_error() {
+        let rec = Recorded::default();
+        rec.set_output_rc
+            .store(-4, std::sync::atomic::Ordering::SeqCst);
+        let ctl = CDisplayController::from_c(&display_callbacks(&rec)).unwrap();
+        assert!(ctl.set_output(1280, 720, 1000).is_err());
+    }
+
+    #[test]
+    fn display_adapter_rejects_a_null_set_output_and_a_zero_ceiling() {
+        let rec = Recorded::default();
+        let mut c = display_callbacks(&rec);
+        c.set_output = None;
+        assert!(CDisplayController::from_c(&c).is_none());
+        let mut c = display_callbacks(&rec);
+        c.ceiling_width = 0;
+        assert!(CDisplayController::from_c(&c).is_none());
+        let mut c = display_callbacks(&rec);
+        c.ceiling_height = 0;
+        assert!(CDisplayController::from_c(&c).is_none());
+    }
+
+    fn options(
+        input: *const GfInputCallbacks,
+        display: *const GfDisplayCallbacks,
+    ) -> GfServerOptions {
+        let s = c"x".as_ptr();
+        GfServerOptions {
+            struct_size: GF_SERVER_OPTIONS_V1_SIZE as u32,
+            hostname: s,
+            authkey: s,
+            state_dir: s,
+            control_url: s,
+            input,
+            display,
+        }
+    }
+
+    #[test]
+    fn options_of_the_first_version_size_are_accepted() {
+        let rec = Recorded::default();
+        let (input, display) = (input_callbacks(&rec), display_callbacks(&rec));
+        let parsed = unsafe { parse_options(&options(&input, &display)) }.unwrap();
+        assert!(parsed.input.is_some() && parsed.display.is_some());
+        let parsed = unsafe { parse_options(&options(std::ptr::null(), std::ptr::null())) };
+        let parsed = parsed.unwrap();
+        assert!(parsed.input.is_none() && parsed.display.is_none());
+    }
+
+    /// A newer caller's struct, with fields after `display` this library
+    /// does not know: accepted, and the extra bytes are never needed.
+    #[test]
+    fn options_larger_than_the_first_version_are_accepted() {
+        #[repr(C)]
+        struct Larger {
+            v1: GfServerOptions,
+            later_field: [u8; 64],
+        }
+        let mut larger = Larger {
+            v1: options(std::ptr::null(), std::ptr::null()),
+            later_field: [0xAA; 64],
+        };
+        larger.v1.struct_size = size_of::<Larger>() as u32;
+        let parsed = unsafe { parse_options(&larger.v1) }.unwrap();
+        assert!(parsed.input.is_none());
+    }
+
+    /// A caller built against a header too old to have `display`: only the
+    /// four bytes of `struct_size` exist, and nothing past them is read.
+    #[test]
+    fn options_smaller_than_the_first_version_are_rejected_without_reading_on() {
+        let only_the_size: Box<u64> = Box::new(4);
+        let p = Box::into_raw(only_the_size).cast::<GfServerOptions>();
+        unsafe {
+            assert!(parse_options(p).is_none());
+            drop(Box::from_raw(p.cast::<u64>()));
+        }
+        let mut o = options(std::ptr::null(), std::ptr::null());
+        o.struct_size = (GF_SERVER_OPTIONS_V1_SIZE - 1) as u32;
+        assert!(unsafe { parse_options(&o) }.is_none());
+        o.struct_size = 0;
+        assert!(unsafe { parse_options(&o) }.is_none());
+    }
+
+    /// Records the order of drops and `release_held` calls.
+    struct Step(&'static str, Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+    impl Drop for Step {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+
+    struct ReleasingInjector(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+    impl InputInjector for ReleasingInjector {
+        fn pointer_move(&self, _: i16, _: i16) {}
+        fn pointer_button(&self, _: i16, _: i16, _: u8, _: bool) {}
+        fn wheel(&self, _: i16, _: i16) {}
+        fn key(&self, _: u32, _: bool) {}
+        fn release_held(&self) {
+            self.0.lock().unwrap().push("release_held");
+        }
+    }
+
+    /// `release_held` runs once, after the runtime (so after every callback
+    /// thread) is gone, never before.
+    #[test]
+    fn tear_down_releases_once_after_the_runtime_is_dropped() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        tear_down(
+            Step("server", log.clone()),
+            Step("runtime", log.clone()),
+            Some(Arc::new(ReleasingInjector(log.clone()))),
+        );
+        assert_eq!(*log.lock().unwrap(), ["server", "runtime", "release_held"]);
+    }
+
+    #[test]
+    fn tear_down_without_input_callbacks_only_drops() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        tear_down(
+            Step("server", log.clone()),
+            Step("runtime", log.clone()),
+            None,
+        );
+        assert_eq!(*log.lock().unwrap(), ["server", "runtime"]);
+    }
+
+    /// Each of these returns before any runtime or tailnet is started.
+    #[test]
+    fn server_new_with_options_rejects_bad_options() {
+        let rec = Recorded::default();
+        unsafe {
+            assert!(gf_server_new_with_options(std::ptr::null()).is_null());
+
+            let mut o = options(std::ptr::null(), std::ptr::null());
+            o.struct_size = (GF_SERVER_OPTIONS_V1_SIZE - 1) as u32;
+            assert!(gf_server_new_with_options(&o).is_null());
+
+            let mut input = input_callbacks(&rec);
+            input.key = None;
+            assert!(gf_server_new_with_options(&options(&input, std::ptr::null())).is_null());
+
+            let mut display = display_callbacks(&rec);
+            display.set_output = None;
+            assert!(gf_server_new_with_options(&options(std::ptr::null(), &display)).is_null());
+
+            let mut o = options(std::ptr::null(), std::ptr::null());
+            o.hostname = std::ptr::null();
+            assert!(gf_server_new_with_options(&o).is_null());
+        }
+        assert!(rec.calls().is_empty());
     }
 }
