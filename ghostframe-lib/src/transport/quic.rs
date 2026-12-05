@@ -189,7 +189,7 @@ pub(crate) fn count_from_source(remotes: impl Iterator<Item = SocketAddr>, ip: I
 /// Bytes of un-ACKed datagrams quinn will hold before `send_datagram`
 /// returns `Blocked`.
 ///
-/// # Why not 16 MB
+/// # What 16 MB costs
 ///
 /// A send buffer is a queue, and a queue on a slow link is latency. 16 MB
 /// drained at the ~1 MB/s a real session gets is up to **16 seconds** of
