@@ -603,6 +603,33 @@ typedef struct GfServerOptions {
   const struct GfDisplayCallbacks *display;
 } GfServerOptions;
 
+/**
+ * One frame for `gf_server_try_submit_frame`. The struct grows by appending
+ * fields, with the rule of `GfServerOptions`: set `struct_size` to
+ * `sizeof(GfFrame)` of the header the caller was built against; a newer
+ * library accepts a smaller struct and reads only the fields it covers. A
+ * `struct_size` below the first version's size (the end of `timestamp_us`)
+ * is refused.
+ */
+typedef struct GfFrame {
+  /**
+   * `sizeof(GfFrame)` of the caller's header.
+   */
+  uint32_t struct_size;
+  uint32_t width;
+  uint32_t height;
+  /**
+   * Bytes per row, at least `width * 4`.
+   */
+  uint32_t stride;
+  /**
+   * BGRA pixels, valid for `stride * height` bytes during the call. The
+   * library copies them; they need not outlive it.
+   */
+  const uint8_t *pixels;
+  uint32_t timestamp_us;
+} GfFrame;
+
 
 
 /**
@@ -675,6 +702,33 @@ int32_t gf_server_submit_frame(GfServerHandle handle,
                                uint32_t stride,
                                const uint8_t *pixels,
                                uint32_t timestamp_us);
+
+/**
+ * Submit a frame without waiting. Never blocks, and may be called from any
+ * thread, concurrently with `gf_server_submit_frame`; frames from
+ * concurrent callers reach the encoder in the order they took a queue slot.
+ *
+ * Returns:
+ * - `0`  -- queued.
+ * - `1`  -- the queue is full: nothing was copied and the frame is dropped.
+ *   The library keeps nothing and retries nothing, so the client goes on
+ *   showing an older frame until a later call returns `0`. Submit the
+ *   *latest* pixels again then, not the dropped ones.
+ * - `-1` -- error: a null argument, `frame->struct_size` below the first
+ *   version's size, a bad geometry (as for `gf_server_submit_frame`), or the
+ *   server has shut down.
+ *
+ * Quality refinement of a still picture advances with the frames submitted,
+ * so an embedder whose screen goes still should keep submitting for a
+ * while after the last change.
+ *
+ * # Safety
+ * `handle` must be a valid pointer from `gf_server_new` or
+ * `gf_server_new_with_options`. `frame` must point to memory readable for
+ * `frame->struct_size` bytes, whose `pixels` is valid for `stride * height`
+ * bytes.
+ */
+int32_t gf_server_try_submit_frame(GfServerHandle handle, const struct GfFrame *frame);
 
 /**
  * Number of WebTransport clients currently connected.
