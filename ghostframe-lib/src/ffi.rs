@@ -12,7 +12,7 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use crate::server::{FrameSubmission, GhostframeServer};
+use crate::server::{FrameSubmission, GhostframeServer, TrySubmitError};
 use crate::transport::display::{DisplayController, DisplayError};
 use crate::transport::ghostbridge::GhostbridgeConfig;
 use crate::transport::input_inject::InputInjector;
@@ -481,6 +481,127 @@ pub unsafe extern "C" fn gf_server_submit_frame(
     })
 }
 
+/// One frame for `gf_server_try_submit_frame`. The struct grows by appending
+/// fields, with the rule of `GfServerOptions`: set `struct_size` to
+/// `sizeof(GfFrame)` of the header the caller was built against; a newer
+/// library accepts a smaller struct and reads only the fields it covers. A
+/// `struct_size` below the first version's size (the end of `timestamp_us`)
+/// is refused.
+#[repr(C)]
+pub struct GfFrame {
+    /// `sizeof(GfFrame)` of the caller's header.
+    pub struct_size: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Bytes per row, at least `width * 4`.
+    pub stride: u32,
+    /// BGRA pixels, valid for `stride * height` bytes during the call. The
+    /// library copies them; they need not outlive it.
+    pub pixels: *const u8,
+    pub timestamp_us: u32,
+}
+
+/// The size of `GfFrame` in its first version: up to and including
+/// `timestamp_us`, without the trailing padding. Keep it fixed when a field
+/// is appended, and read the later fields only when `struct_size` covers
+/// them.
+const GF_FRAME_V1_SIZE: usize = std::mem::offset_of!(GfFrame, timestamp_us) + size_of::<u32>();
+
+/// A `GfFrame` that passed validation, read out of the caller's struct.
+struct ParsedFrame {
+    width: u32,
+    height: u32,
+    stride: u32,
+    pixels: *const u8,
+    timestamp_us: u32,
+    /// `stride * height`, the bytes `pixels` must be readable for.
+    len: usize,
+}
+
+/// Validate the caller's frame; `None` when unusable. Reads field by field:
+/// the caller's struct may end before this library's `GfFrame` does, so no
+/// reference to the whole struct may exist. Does not read the pixels.
+///
+/// # Safety
+/// `frame` must be non-null and readable for its own `struct_size` bytes.
+unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
+    let struct_size = std::ptr::addr_of!((*frame).struct_size).read();
+    if usize::try_from(struct_size).map_or(true, |n| n < GF_FRAME_V1_SIZE) {
+        return None;
+    }
+    let width = std::ptr::addr_of!((*frame).width).read();
+    let height = std::ptr::addr_of!((*frame).height).read();
+    let stride = std::ptr::addr_of!((*frame).stride).read();
+    let pixels = std::ptr::addr_of!((*frame).pixels).read();
+    if pixels.is_null() {
+        return None;
+    }
+    Some(ParsedFrame {
+        width,
+        height,
+        stride,
+        pixels,
+        timestamp_us: std::ptr::addr_of!((*frame).timestamp_us).read(),
+        len: frame_byte_len(width, height, stride)?,
+    })
+}
+
+/// Submit a frame without waiting. Never blocks, and may be called from any
+/// thread, concurrently with `gf_server_submit_frame`; frames from
+/// concurrent callers reach the encoder in the order they took a queue slot.
+///
+/// Returns:
+/// - `0`  -- queued.
+/// - `1`  -- the queue is full: nothing was copied and the frame is dropped.
+///   The library keeps nothing and retries nothing, so the client goes on
+///   showing an older frame until a later call returns `0`. Submit the
+///   *latest* pixels again then, not the dropped ones.
+/// - `-1` -- error: a null argument, `frame->struct_size` below the first
+///   version's size, a bad geometry (as for `gf_server_submit_frame`), or the
+///   server has shut down.
+///
+/// Quality refinement of a still picture advances with the frames submitted,
+/// so an embedder whose screen goes still should keep submitting for a
+/// while after the last change.
+///
+/// # Safety
+/// `handle` must be a valid pointer from `gf_server_new` or
+/// `gf_server_new_with_options`. `frame` must point to memory readable for
+/// `frame->struct_size` bytes, whose `pixels` is valid for `stride * height`
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn gf_server_try_submit_frame(
+    handle: GfServerHandle,
+    frame: *const GfFrame,
+) -> i32 {
+    if handle.is_null() || frame.is_null() {
+        return -1;
+    }
+    // Before the slot, so a bad frame is -1 even when the queue is full.
+    let Some(f) = guarded(None, || parse_frame(frame)) else {
+        return -1;
+    };
+    let ffi = &*handle;
+    guarded(-1, || {
+        let queued = ffi.server.try_submit_frame(|| FrameSubmission {
+            width: f.width,
+            height: f.height,
+            stride: f.stride,
+            pixels: std::slice::from_raw_parts(f.pixels, f.len).to_vec().into(),
+            dmabuf_fd: None,
+            timestamp_us: f.timestamp_us,
+            content: crate::frame_damage::Content::Pixels,
+            damage: crate::frame_damage::FrameDamage::Unknown,
+            capture_done_ns: 0,
+        });
+        match queued {
+            Ok(()) => 0,
+            Err(TrySubmitError::Full) => 1,
+            Err(TrySubmitError::Closed) => -1,
+        }
+    })
+}
+
 /// Run an FFI body, returning `on_panic` if it unwinds. A panic crossing
 /// the C boundary aborts the whole process on Rust 1.81 and later.
 fn guarded<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
@@ -711,6 +832,82 @@ mod tests {
                 -1
             );
         }
+    }
+
+    #[test]
+    fn try_submit_frame_rejects_null_arguments_before_the_handle_is_used() {
+        let bogus = std::ptr::NonNull::<FfiHandle>::dangling().as_ptr();
+        let px = [0u8; 4];
+        let frame = GfFrame {
+            struct_size: GF_FRAME_V1_SIZE as u32,
+            width: 1,
+            height: 1,
+            stride: 4,
+            pixels: px.as_ptr(),
+            timestamp_us: 0,
+        };
+        unsafe {
+            assert_eq!(gf_server_try_submit_frame(std::ptr::null_mut(), &frame), -1);
+            assert_eq!(gf_server_try_submit_frame(bogus, std::ptr::null()), -1);
+        }
+    }
+
+    fn frame_of(px: &[u8; 16], width: u32, height: u32, stride: u32) -> GfFrame {
+        GfFrame {
+            struct_size: GF_FRAME_V1_SIZE as u32,
+            width,
+            height,
+            stride,
+            pixels: px.as_ptr(),
+            timestamp_us: 9,
+        }
+    }
+
+    #[test]
+    fn parse_frame_accepts_the_first_version_size_and_larger() {
+        let px = [0u8; 16];
+        let f = unsafe { parse_frame(&frame_of(&px, 2, 2, 8)) }.unwrap();
+        assert_eq!(
+            (f.width, f.height, f.stride, f.len, f.timestamp_us),
+            (2, 2, 8, 16, 9)
+        );
+
+        #[repr(C)]
+        struct Larger {
+            v1: GfFrame,
+            later_field: [u8; 64],
+        }
+        let mut larger = Larger {
+            v1: frame_of(&px, 2, 2, 8),
+            later_field: [0xAA; 64],
+        };
+        larger.v1.struct_size = size_of::<Larger>() as u32;
+        assert!(unsafe { parse_frame(&larger.v1) }.is_some());
+    }
+
+    #[test]
+    fn parse_frame_rejects_a_short_struct_without_reading_on() {
+        let only_the_size: Box<u64> = Box::new(4);
+        let p = Box::into_raw(only_the_size).cast::<GfFrame>();
+        unsafe {
+            assert!(parse_frame(p).is_none());
+            drop(Box::from_raw(p.cast::<u64>()));
+        }
+        let px = [0u8; 16];
+        let mut f = frame_of(&px, 2, 2, 8);
+        f.struct_size = (GF_FRAME_V1_SIZE - 1) as u32;
+        assert!(unsafe { parse_frame(&f) }.is_none());
+    }
+
+    #[test]
+    fn parse_frame_rejects_null_pixels_and_bad_geometry() {
+        let px = [0u8; 16];
+        let mut f = frame_of(&px, 2, 2, 8);
+        f.pixels = std::ptr::null();
+        assert!(unsafe { parse_frame(&f) }.is_none());
+        assert!(unsafe { parse_frame(&frame_of(&px, 0, 2, 8)) }.is_none());
+        assert!(unsafe { parse_frame(&frame_of(&px, 2, 2, 7)) }.is_none());
+        assert!(unsafe { parse_frame(&frame_of(&px, MAX_FRAME_DIM + 1, 2, u32::MAX)) }.is_none());
     }
 
     #[test]
