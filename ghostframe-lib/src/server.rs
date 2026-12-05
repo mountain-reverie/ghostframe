@@ -47,6 +47,30 @@ pub struct FrameSubmission {
     pub capture_done_ns: u64,
 }
 
+// ── TrySubmitError ───────────────────────────────────────────────────────────
+
+/// Why [`GhostframeServer::try_submit_frame`] queued nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrySubmitError {
+    /// Both queue slots are taken. The frame was not built and is dropped.
+    Full,
+    /// The server has shut down.
+    Closed,
+}
+
+/// Reserve a slot in `tx` first, and only then build the item: a full queue
+/// costs the caller nothing. Never waits.
+fn try_send_with<T>(tx: &mpsc::Sender<T>, make: impl FnOnce() -> T) -> Result<(), TrySubmitError> {
+    match tx.try_reserve() {
+        Ok(permit) => {
+            permit.send(make());
+            Ok(())
+        }
+        Err(mpsc::error::TrySendError::Full(())) => Err(TrySubmitError::Full),
+        Err(mpsc::error::TrySendError::Closed(())) => Err(TrySubmitError::Closed),
+    }
+}
+
 // ── ServerShutDown ───────────────────────────────────────────────────────────
 
 /// The `IoBridge` event loop has exited, so the connected-session count will
@@ -262,6 +286,22 @@ impl GhostframeServer {
         self.frame_tx.send(frame).await
     }
 
+    /// Submit a frame without waiting.
+    ///
+    /// `make_frame` runs only when a queue slot was reserved for it, so a
+    /// full queue costs no pixel copy. Returns [`TrySubmitError::Full`] when
+    /// both slots are taken (nothing is kept or retried), and
+    /// [`TrySubmitError::Closed`] after shutdown. Callable from any thread,
+    /// with no runtime. Frames queued by concurrent callers, this method
+    /// and [`submit_frame`](Self::submit_frame) alike, reach the encoder in
+    /// the order they took their slot.
+    pub fn try_submit_frame(
+        &self,
+        make_frame: impl FnOnce() -> FrameSubmission,
+    ) -> Result<(), TrySubmitError> {
+        try_send_with(&self.frame_tx, make_frame)
+    }
+
     /// The mailbox for the library's per-frame compare verdicts. Records
     /// nothing until [`FeedbackSink::enable`](crate::feedback::FeedbackSink::enable).
     pub fn feedback(&self) -> &Arc<crate::feedback::FeedbackSink> {
@@ -430,6 +470,45 @@ mod tests {
         };
         assert_eq!(sub.width, 1920);
         assert_eq!(sub.pixels.len(), 1920 * 1080 * 4);
+    }
+
+    // ── try_send_with: the non-blocking frame queue ──────────────────────
+
+    #[test]
+    fn try_send_with_queues_when_there_is_room() {
+        let (tx, mut rx) = mpsc::channel::<u32>(2);
+        assert_eq!(try_send_with(&tx, || 7), Ok(()));
+        assert_eq!(try_send_with(&tx, || 8), Ok(()));
+        assert_eq!(rx.try_recv(), Ok(7));
+        assert_eq!(rx.try_recv(), Ok(8));
+    }
+
+    /// A full queue must not build the frame: that is the full-frame copy
+    /// the compositor's thread would otherwise pay for nothing.
+    #[test]
+    fn try_send_with_on_a_full_queue_does_not_build_the_item() {
+        let (tx, _rx) = mpsc::channel::<u32>(1);
+        assert_eq!(try_send_with(&tx, || 1), Ok(()));
+        let mut built = false;
+        let r = try_send_with(&tx, || {
+            built = true;
+            2
+        });
+        assert_eq!(r, Err(TrySubmitError::Full));
+        assert!(!built);
+    }
+
+    #[test]
+    fn try_send_with_on_a_closed_queue_is_an_error_without_building() {
+        let (tx, rx) = mpsc::channel::<u32>(2);
+        drop(rx);
+        let mut built = false;
+        let r = try_send_with(&tx, || {
+            built = true;
+            1
+        });
+        assert_eq!(r, Err(TrySubmitError::Closed));
+        assert!(!built);
     }
 
     // ── wait_for_nonzero: the capture-loop idle gate ─────────────────────
