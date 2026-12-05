@@ -38,7 +38,7 @@ pub struct ProbeTag {
 }
 
 #[derive(Debug, Clone)]
-pub struct CacheEntry {
+pub(crate) struct CacheEntry {
     /// The pass's one datagram, as first emitted (stamps are rewritten on
     /// retransmit).
     pub datagram: Bytes,
@@ -67,7 +67,7 @@ pub struct CacheEntry {
     pub probe: Option<ProbeTag>,
 }
 
-pub struct RetransmitCache {
+pub(crate) struct RetransmitCache {
     entries: HashMap<EmitKey, CacheEntry>,
     /// `(tile_x, tile_y, pass_idx) -> most recently emitted EmitKey`.
     ///
@@ -104,7 +104,7 @@ pub struct RetransmitCache {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-pub struct CacheStats {
+pub(crate) struct CacheStats {
     /// Always 0: the cache never evicts by capacity (entries leave only on
     /// ACK, supersession, age retirement or `clear`). Kept because the
     /// per-frame diagnostics still print it, as the tripwire for a
@@ -119,7 +119,7 @@ impl Default for RetransmitCache {
 }
 
 impl RetransmitCache {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             entries: HashMap::new(),
             by_content: HashMap::new(),
@@ -131,7 +131,7 @@ impl RetransmitCache {
         }
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
@@ -142,7 +142,7 @@ impl RetransmitCache {
     /// cancelled/superseded). goog_cc's congestion-window pushback reads the
     /// equivalent number as `TransportPacketsFeedback::data_in_flight`, and
     /// fed zero it has nothing to push back against.
-    pub fn bytes_outstanding(&self) -> usize {
+    pub(crate) fn bytes_outstanding(&self) -> usize {
         self.bytes
     }
 
@@ -168,7 +168,8 @@ impl RetransmitCache {
         }
         Some(entry)
     }
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
@@ -180,7 +181,7 @@ impl RetransmitCache {
     /// in-flight unacked passes — typically a few thousand under normal
     /// conditions, up to ~50 K (~25 MB at 500 B per pass) during a
     /// 1920×1080 first-paint burst over a high-RTT link.
-    pub fn insert(&mut self, key: EmitKey, entry: CacheEntry) {
+    pub(crate) fn insert(&mut self, key: EmitKey, entry: CacheEntry) {
         self.by_content
             .insert((key.tile_x, key.tile_y, key.pass_idx), key);
         self.bytes += Self::entry_bytes(&entry);
@@ -200,7 +201,7 @@ impl RetransmitCache {
     ///
     /// Used only as a NACK fallback: see `by_content`'s doc comment for why a
     /// NACK's `frame_seq` cannot be trusted.
-    pub fn lookup_content(&self, tile_x: u8, tile_y: u8, pass_idx: u8) -> Option<EmitKey> {
+    pub(crate) fn lookup_content(&self, tile_x: u8, tile_y: u8, pass_idx: u8) -> Option<EmitKey> {
         self.by_content.get(&(tile_x, tile_y, pass_idx)).copied()
     }
 
@@ -219,21 +220,21 @@ impl RetransmitCache {
         }
     }
 
-    pub fn get(&self, key: &EmitKey) -> Option<&CacheEntry> {
+    pub(crate) fn get(&self, key: &EmitKey) -> Option<&CacheEntry> {
         self.entries.get(key)
     }
 
-    pub fn get_mut(&mut self, key: &EmitKey) -> Option<&mut CacheEntry> {
+    pub(crate) fn get_mut(&mut self, key: &EmitKey) -> Option<&mut CacheEntry> {
         self.entries.get_mut(key)
     }
 
-    pub fn remove(&mut self, key: &EmitKey) -> Option<CacheEntry> {
+    pub(crate) fn remove(&mut self, key: &EmitKey) -> Option<CacheEntry> {
         self.evict(key)
     }
 
     /// Drop every entry matching `(tile_x, tile_y)` across all frame_seq /
     /// pass_idx. Used by bump_generation supersession.
-    pub fn cancel_for_tile(&mut self, tile_x: u8, tile_y: u8) {
+    pub(crate) fn cancel_for_tile(&mut self, tile_x: u8, tile_y: u8) {
         let Some(keys) = self.by_tile.remove(&(tile_x, tile_y)) else {
             return;
         };
@@ -267,7 +268,7 @@ impl RetransmitCache {
     /// is strictly better than continuing to retransmit it: the caller pairs
     /// this with a forced re-dirty, and the fresh content supersedes it
     /// through the same path a normal screen change would take.
-    pub fn retire_older_than(&mut self, now: Instant, older_than: Duration) -> Vec<EmitKey> {
+    pub(crate) fn retire_older_than(&mut self, now: Instant, older_than: Duration) -> Vec<EmitKey> {
         let stale: Vec<EmitKey> = self
             .entries
             .iter()
@@ -280,7 +281,7 @@ impl RetransmitCache {
         stale
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.by_content.clear();
         self.by_tile.clear();
         self.bytes = 0;
@@ -290,7 +291,7 @@ impl RetransmitCache {
     /// Returns true iff at least one cache entry matches `(tile_x, tile_y)`
     /// across any frame_seq / pass_idx. Used by io_bridge's stuck-tile
     /// resweep to skip tiles the emitter is still actively retransmitting.
-    pub fn has_entries_for_tile(&self, tile_x: u8, tile_y: u8) -> bool {
+    pub(crate) fn has_entries_for_tile(&self, tile_x: u8, tile_y: u8) -> bool {
         self.by_tile.contains_key(&(tile_x, tile_y))
     }
 }

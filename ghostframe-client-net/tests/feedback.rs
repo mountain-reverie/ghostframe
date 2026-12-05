@@ -33,7 +33,7 @@ fn hello_reaches_the_server_on_the_feedback_stream() {
 fn input_sent_before_the_session_is_ready_does_not_precede_the_hello() {
     use common::{admitting_server, pinned_hash};
     use ghostframe_client_net::{ClientNet, ClientNetConfig};
-    use ghostframe_lib::transport::webtransport::WebTransportServer;
+    use ghostframe_lib::WebTransportServer;
     use std::net::{Ipv6Addr, SocketAddr};
     use std::time::Instant;
 
@@ -123,7 +123,7 @@ fn a_reset_request_reaches_the_server_on_the_feedback_stream() {
 fn an_h264_client_advertises_both_h264_hello_bits() {
     use common::{admitting_server, pinned_hash};
     use ghostframe_client_net::{ClientNet, ClientNetConfig};
-    use ghostframe_lib::transport::webtransport::WebTransportServer;
+    use ghostframe_lib::WebTransportServer;
     use std::net::{Ipv6Addr, SocketAddr};
     use std::time::Instant;
 
@@ -152,7 +152,7 @@ fn an_h264_client_advertises_both_h264_hello_bits() {
     assert_eq!(&got[..2], &[0x03, 0x07], "Hello caps, got {got:02x?}");
 }
 
-use ghostframe_lib::transport::webtransport::StatsWrite;
+use ghostframe_lib::StatsWrite;
 use ghostframe_protocol::stats::{
     MetricDescriptor, MetricGroup, MetricKind, MetricValue, SERVER_MSG_STATS_SAMPLE,
     ServerFrameReader, StatsSample, StatsSchema,
@@ -355,7 +355,7 @@ fn a_held_tail_is_flushed_without_another_frame() {
 fn recovered_status_reaches_the_server_on_a_second_tagged_stream() {
     use common::{admitting_server, pinned_hash};
     use ghostframe_client_net::{ClientNet, ClientNetConfig};
-    use ghostframe_lib::transport::webtransport::WebTransportServer;
+    use ghostframe_lib::WebTransportServer;
     use ghostframe_protocol::fec::codec::encode_repairs;
     use ghostframe_protocol::fec::frame::{RepairFrame, SourceFrame, push_record};
     use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG;

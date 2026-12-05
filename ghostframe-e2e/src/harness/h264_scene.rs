@@ -19,7 +19,7 @@
 
 use ghostframe_client_core::{Event as CoreEvent, H264Outcome as CoreOutcome};
 use ghostframe_client_net::ClientNetEvent;
-use ghostframe_lib::encoder::h264_harness::{
+use ghostframe_lib::harness_api::h264_harness::{
     Decoded, FeedError, PcmDecoder, PcmLogInner, PcmRefCounters, Picture, Strictness, frame_bytes,
     read_lossy,
 };
@@ -438,7 +438,7 @@ impl Pattern {
 /// A PCM scene's stream: 30 fps, 128x128 PCM pictures padded to the sizes a
 /// real stream would have (an IDR of ~40 kB is 35 datagrams, a P frame of
 /// ~3 kB is three).
-pub fn pcm_load(mode: ghostframe_lib::encoder::h264_harness::PcmMode) -> H264Load {
+pub fn pcm_load(mode: ghostframe_lib::harness_api::h264_harness::PcmMode) -> H264Load {
     H264Load {
         cadence_us: crate::harness::browserless::DEFAULT_CADENCE_US,
         idr_bytes: 40_000,

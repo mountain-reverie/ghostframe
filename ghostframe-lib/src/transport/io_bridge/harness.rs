@@ -164,7 +164,7 @@ pub(crate) struct LossHooks {
 
 /// Shared log of `(start, end)` tokio-clock instants; see `HarnessHooks::hold_log`.
 #[cfg(any(test, feature = "browserless-harness"))]
-pub type HoldLog = Arc<std::sync::Mutex<Vec<(std::time::Instant, std::time::Instant)>>>;
+pub(crate) type HoldLog = Arc<std::sync::Mutex<Vec<(std::time::Instant, std::time::Instant)>>>;
 
 /// One scene frame's worth of pre-encoded tile work, injected by the
 /// browserless harness in place of capture + classification.
@@ -588,6 +588,13 @@ impl IoBridge {
     /// Drop every acknowledgement datagram that arrives in `[from, until)`
     /// (see `ack_blackout`).
     #[cfg(any(test, feature = "test-loss-injection"))]
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn set_ack_blackout(&mut self, from: std::time::Instant, until: std::time::Instant) {
         self.hooks.loss.ack_blackout = Some((from, until));
     }
@@ -596,6 +603,13 @@ impl IoBridge {
     /// (seeded, deterministic): the loss of the feedback alone, with every
     /// frame datagram and transport ack intact.
     #[cfg(any(test, feature = "test-loss-injection"))]
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn set_frame_ack_loss(
         &mut self,
         p: f32,

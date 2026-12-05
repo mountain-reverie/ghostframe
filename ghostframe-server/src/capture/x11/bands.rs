@@ -8,7 +8,7 @@
 //! grab set is a tile bitmap; this module turns it into bands, or says that
 //! one full grab is the better request.
 
-use ghostframe_lib::tile::TILE_SIZE;
+use ghostframe_lib::TILE_SIZE;
 
 use crate::capture::TileBitmap;
 

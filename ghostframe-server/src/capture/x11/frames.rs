@@ -1102,7 +1102,7 @@ impl X11Frames {
 }
 
 /// Refuse a screen wider or taller than the wire's tile grid can address
-/// (`ghostframe_lib::tile::MAX_SERVED_DIMENSION`, 254 tiles of 32 px).
+/// (`ghostframe_lib::MAX_SERVED_DIMENSION`, 254 tiles of 32 px).
 ///
 /// Attach mode captures whatever size the operator's X screen has: four
 /// 2560-wide monitors are 10240 px, and every frame of that would be refused
@@ -1111,7 +1111,7 @@ impl X11Frames {
 /// be captured (`Unsupported`). Cropping to the first 8128 px is a product
 /// decision for the owner, not made here.
 fn check_screen_size(width: u16, height: u16) -> io::Result<()> {
-    let max = ghostframe_lib::tile::MAX_SERVED_DIMENSION;
+    let max = ghostframe_lib::MAX_SERVED_DIMENSION;
     if u32::from(width) > max || u32::from(height) > max {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,

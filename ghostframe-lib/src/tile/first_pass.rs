@@ -122,7 +122,7 @@ pub(crate) const DEMAND_WINDOW_US: u64 = 1_000_000;
 /// First-pass bytes of each frame over the last `DEMAND_WINDOW_US`.
 /// At most one entry per frame, so it stays small (about 60 at 60 fps).
 #[derive(Debug, Clone, Default)]
-pub struct DemandWindow {
+pub(crate) struct DemandWindow {
     frames: VecDeque<(u64, f64)>,
     sum: f64,
 }
@@ -130,7 +130,7 @@ pub struct DemandWindow {
 impl DemandWindow {
     /// Add a frame's bytes at `now_us`, drop frames a full window old, and
     /// return the demand in bit/s.
-    pub fn push(&mut self, now_us: u64, bytes: f64) -> u64 {
+    pub(crate) fn push(&mut self, now_us: u64, bytes: f64) -> u64 {
         self.frames.push_back((now_us, bytes));
         self.sum += bytes;
         while let Some(&(t, b)) = self.frames.front() {
@@ -146,7 +146,7 @@ impl DemandWindow {
         crate::narrow::f64_u64(self.sum.max(0.0) * 8.0 * 1e6 / DEMAND_WINDOW_US as f64)
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.frames.clear();
         self.sum = 0.0;
     }
@@ -155,7 +155,7 @@ impl DemandWindow {
 /// The state a tile would be repainted in, from its last colour count: the
 /// classifier's own colour rules (Rules 6-8 of `classify_tile`) without the
 /// motion and idle rules, since a repaint sends every tile once.
-pub fn repaint_state(metrics: &TileMetrics) -> CodecState {
+pub(crate) fn repaint_state(metrics: &TileMetrics) -> CodecState {
     let uc = metrics.unique_colors;
     if uc != UNIQUE_COLORS_UNKNOWN && uc <= 1 {
         CodecState::Solid

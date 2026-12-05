@@ -30,7 +30,7 @@ m3 = ["ghostframe-lib/m3"]
 workspace = true
 
 [dependencies]
-ghostframe-lib = { path = "../ghostframe-lib" }
+ghostframe-lib = { path = "../ghostframe-lib", features = ["bench-api"] }
 lz4_flex = "0.13"
 bytes = { workspace = true }
 

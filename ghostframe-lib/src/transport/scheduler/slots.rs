@@ -32,7 +32,7 @@ pub(crate) const PASS_SLOTS: usize = 14;
 const GENERATION_MASK: u8 = 0x0F;
 
 #[derive(Debug, Clone)]
-pub struct TileSlot {
+pub(crate) struct TileSlot {
     pub current_gen: u8,
     /// The frame identity every datagram of this generation is stamped with:
     /// that of the first one sent. `None` until then, and again after the
@@ -54,14 +54,14 @@ impl Default for TileSlot {
 }
 
 #[derive(Debug)]
-pub struct SlotMap {
+pub(crate) struct SlotMap {
     cols: u32,
     rows: u32,
     slots: Vec<TileSlot>,
 }
 
 impl SlotMap {
-    pub fn new(cols: u32, rows: u32) -> Self {
+    pub(crate) fn new(cols: u32, rows: u32) -> Self {
         Self {
             cols,
             rows,
@@ -69,13 +69,13 @@ impl SlotMap {
         }
     }
 
-    pub fn resize(&mut self, cols: u32, rows: u32) {
+    pub(crate) fn resize(&mut self, cols: u32, rows: u32) {
         self.cols = cols;
         self.rows = rows;
         self.slots = vec![TileSlot::default(); (cols as usize) * (rows as usize)];
     }
 
-    pub fn index(&self, tile_x: u8, tile_y: u8) -> Option<usize> {
+    pub(crate) fn index(&self, tile_x: u8, tile_y: u8) -> Option<usize> {
         if (tile_x as u32) >= self.cols || (tile_y as u32) >= self.rows {
             return None;
         }
@@ -91,13 +91,13 @@ impl SlotMap {
         self.slots.get_mut(i)
     }
 
-    pub fn generation(&self, tile_x: u8, tile_y: u8) -> u8 {
+    pub(crate) fn generation(&self, tile_x: u8, tile_y: u8) -> u8 {
         self.slot(tile_x, tile_y).map_or(0, |s| s.current_gen)
     }
 
     /// Advance the generation and clear all delivery state for the tile.
     /// Returns the new generation.
-    pub fn bump_generation(&mut self, tile_x: u8, tile_y: u8) -> u8 {
+    pub(crate) fn bump_generation(&mut self, tile_x: u8, tile_y: u8) -> u8 {
         match self.slot_mut(tile_x, tile_y) {
             Some(s) => {
                 s.current_gen = (s.current_gen.wrapping_add(1)) & GENERATION_MASK;
@@ -126,7 +126,7 @@ impl SlotMap {
     /// passes of one tile re-use a single `frame_seq`".
     ///
     /// Out of range: `seq` itself.
-    pub fn label_or_assign(&mut self, tile_x: u8, tile_y: u8, seq: u32) -> u32 {
+    pub(crate) fn label_or_assign(&mut self, tile_x: u8, tile_y: u8, seq: u32) -> u32 {
         match self.slot_mut(tile_x, tile_y) {
             Some(s) => *s.label.get_or_insert(seq),
             None => seq,
@@ -135,7 +135,14 @@ impl SlotMap {
 
     /// Forget the tile's label, so the next datagram sent for it takes a new
     /// one. For new content that does not advance the generation.
-    pub fn clear_label(&mut self, tile_x: u8, tile_y: u8) {
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
+    pub(crate) fn clear_label(&mut self, tile_x: u8, tile_y: u8) {
         if let Some(s) = self.slot_mut(tile_x, tile_y) {
             s.label = None;
         }
@@ -144,7 +151,7 @@ impl SlotMap {
     /// Record an acknowledgement. An ack naming a generation other than the
     /// tile's current one is silently ignored: it describes content that has
     /// already been superseded.
-    pub fn record_ack(&mut self, tile_x: u8, tile_y: u8, generation: u8, pass_idx: u8) {
+    pub(crate) fn record_ack(&mut self, tile_x: u8, tile_y: u8, generation: u8, pass_idx: u8) {
         debug_assert!(pass_idx < 16, "pass_idx {pass_idx} out of bitmap range");
         if let Some(s) = self.slot_mut(tile_x, tile_y) {
             if s.current_gen == generation {
@@ -153,25 +160,14 @@ impl SlotMap {
         }
     }
 
-    /// True if this acknowledgement is new (not already recorded). Callers
-    /// use it to avoid counting duplicates toward the delivery window.
-    pub fn is_new_ack(&self, tile_x: u8, tile_y: u8, generation: u8, pass_idx: u8) -> bool {
-        match self.slot(tile_x, tile_y) {
-            Some(s) if s.current_gen == generation => {
-                (s.acked_mask & (1u16 << (pass_idx & 0x0F))) == 0
-            }
-            _ => false,
-        }
-    }
-
-    pub fn acked_mask(&self, tile_x: u8, tile_y: u8, generation: u8) -> u16 {
+    pub(crate) fn acked_mask(&self, tile_x: u8, tile_y: u8, generation: u8) -> u16 {
         match self.slot(tile_x, tile_y) {
             Some(s) if s.current_gen == generation => s.acked_mask,
             _ => 0,
         }
     }
 
-    pub fn acked_count(&self, tile_x: u8, tile_y: u8, generation: u8) -> u8 {
+    pub(crate) fn acked_count(&self, tile_x: u8, tile_y: u8, generation: u8) -> u8 {
         u8::try_from(self.acked_mask(tile_x, tile_y, generation).count_ones()).unwrap_or(u8::MAX)
     }
 
@@ -179,15 +175,27 @@ impl SlotMap {
     /// pass *i* is expected — not a count. Sparse CDF53 encoding skips empty
     /// bit-planes, so the expected set is not necessarily a contiguous
     /// `0..N` prefix; a count could not express it.
-    pub fn fully_acked(&self, tile_x: u8, tile_y: u8, generation: u8, present_mask: u16) -> bool {
+    pub(crate) fn fully_acked(
+        &self,
+        tile_x: u8,
+        tile_y: u8,
+        generation: u8,
+        present_mask: u16,
+    ) -> bool {
         (self.acked_mask(tile_x, tile_y, generation) & present_mask) == present_mask
     }
 
-    pub fn unacked_mask(&self, tile_x: u8, tile_y: u8, generation: u8, present_mask: u16) -> u16 {
+    pub(crate) fn unacked_mask(
+        &self,
+        tile_x: u8,
+        tile_y: u8,
+        generation: u8,
+        present_mask: u16,
+    ) -> u16 {
         present_mask & !self.acked_mask(tile_x, tile_y, generation)
     }
 
-    pub fn handle(&self, tile_x: u8, tile_y: u8, pass_idx: u8) -> Option<Handle> {
+    pub(crate) fn handle(&self, tile_x: u8, tile_y: u8, pass_idx: u8) -> Option<Handle> {
         self.slot(tile_x, tile_y)?
             .passes
             .get(pass_idx as usize)
@@ -195,7 +203,7 @@ impl SlotMap {
             .flatten()
     }
 
-    pub fn set_handle(&mut self, tile_x: u8, tile_y: u8, pass_idx: u8, h: Option<Handle>) {
+    pub(crate) fn set_handle(&mut self, tile_x: u8, tile_y: u8, pass_idx: u8, h: Option<Handle>) {
         if let Some(s) = self.slot_mut(tile_x, tile_y) {
             if let Some(cell) = s.passes.get_mut(pass_idx as usize) {
                 *cell = h;
@@ -206,7 +214,7 @@ impl SlotMap {
     /// Drop all queued handles but keep generations and ACK state, matching
     /// `Scheduler::clear`'s documented contract: a late ACK on a stale
     /// (tile, gen) must remain a safe no-op.
-    pub fn clear_handles(&mut self) {
+    pub(crate) fn clear_handles(&mut self) {
         for s in self.slots.iter_mut() {
             s.passes = [None; PASS_SLOTS];
         }

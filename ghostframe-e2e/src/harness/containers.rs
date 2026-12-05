@@ -2,7 +2,7 @@
 use std::process::Stdio;
 
 use anyhow::{Context, Result, anyhow};
-use ghostframe_lib::transport::ghostbridge::{GhostbridgeConfig, GhostbridgeHandle, UdpPacketConn};
+use ghostframe_lib::harness_api::{GhostbridgeConfig, GhostbridgeHandle, UdpPacketConn};
 
 pub const NETWORK_NAME: &str = "ghostframe-e2e";
 

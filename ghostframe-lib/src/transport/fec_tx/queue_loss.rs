@@ -99,7 +99,7 @@ pub(crate) enum LossClass {
 
 /// Cumulative counters (the log line and the harness).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct QueueLossStats {
+pub(crate) struct QueueLossStats {
     /// Source-bundle verdicts classed as queue losses.
     pub queue_losses: u64,
     /// Source-bundle verdicts that were a local discard.

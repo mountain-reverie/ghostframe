@@ -93,6 +93,13 @@ pub enum IdrCause {
 
 impl IdrCause {
     pub(crate) const COUNT: usize = 8;
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub const ALL: [IdrCause; Self::COUNT] = [
         IdrCause::Session,
         IdrCause::ClientReset,
@@ -108,6 +115,13 @@ impl IdrCause {
         self as usize
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn name(self) -> &'static str {
         match self {
             IdrCause::Session => "session",
@@ -232,6 +246,13 @@ pub struct H264Stats {
 
 /// What the harness reads back after a scene: the counters plus two gauges.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(test, feature = "browserless-harness")),
+    allow(
+        dead_code,
+        reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+    )
+)]
 pub struct H264Report {
     pub stats: H264Stats,
     /// H.264 fragments outstanding in the ledger at the end (repair frames and

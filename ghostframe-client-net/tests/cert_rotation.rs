@@ -11,7 +11,7 @@ mod common;
 
 use common::pump;
 use ghostframe_client_net::{ClientNet, ClientNetConfig};
-use ghostframe_lib::transport::quic::{CertClock, QuicServer};
+use ghostframe_lib::{CertClock, QuicServer};
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};

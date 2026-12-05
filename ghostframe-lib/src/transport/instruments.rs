@@ -64,7 +64,7 @@ impl OfferedBytes {
 /// four sub-buckets per octave (a reading is within 25 % of the truth).
 /// Fixed size, O(1) record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LagHistogram {
+pub(crate) struct LagHistogram {
     buckets: [u64; Self::BUCKETS],
     count: u64,
     max_us: u64,
@@ -102,24 +102,24 @@ impl LagHistogram {
         (5 + sub) << (o - 2)
     }
 
-    pub fn record(&mut self, d: Duration) {
+    pub(crate) fn record(&mut self, d: Duration) {
         let us = d.as_micros().min(u64::MAX as u128) as u64;
         self.buckets[Self::index(us)] += 1;
         self.count += 1;
         self.max_us = self.max_us.max(us);
     }
 
-    pub fn count(&self) -> u64 {
+    pub(crate) fn count(&self) -> u64 {
         self.count
     }
 
-    pub fn max_us(&self) -> u64 {
+    pub(crate) fn max_us(&self) -> u64 {
         self.max_us
     }
 
     /// The `q`-quantile (0..=1) as the upper edge of the bucket holding it,
     /// capped at the exact maximum. Zero with no samples.
-    pub fn quantile_us(&self, q: f64) -> u64 {
+    pub(crate) fn quantile_us(&self, q: f64) -> u64 {
         if self.count == 0 {
             return 0;
         }
@@ -162,7 +162,7 @@ struct Slice {
 /// memory is constant however long the session runs, and a record is O(1)
 /// amortised.
 #[derive(Debug, Clone)]
-pub struct FifoSeries {
+pub(crate) struct FifoSeries {
     t0: Option<Instant>,
     last: Option<(Instant, u64)>,
     samples: u64,
@@ -192,7 +192,7 @@ impl Default for FifoSeries {
 }
 
 impl FifoSeries {
-    pub fn record(&mut self, now: Instant, depth: u64) {
+    pub(crate) fn record(&mut self, now: Instant, depth: u64) {
         let t0 = *self.t0.get_or_insert(now);
         if let Some((tp, dp)) = self.last {
             let dt = now.saturating_duration_since(tp).as_micros();
@@ -256,7 +256,7 @@ impl FifoSeries {
         self.slices = out;
     }
 
-    pub fn samples(&self) -> u64 {
+    pub(crate) fn samples(&self) -> u64 {
         self.samples
     }
 
@@ -264,30 +264,30 @@ impl FifoSeries {
     /// is cwnd-limited OR held back by quinn's own pacer: both leave datagrams
     /// queued (`connection/mod.rs:608` and `:617-625` both set
     /// `congestion_blocked`), and this cannot tell them apart.
-    pub fn nonempty(&self) -> u64 {
+    pub(crate) fn nonempty(&self) -> u64 {
         self.nonempty
     }
 
     /// Microseconds the FIFO stood non-empty (the time-weighted counterpart
     /// of [`Self::nonempty`], with the same reading-held-until-next rule as
     /// the mean).
-    pub fn nonempty_us(&self) -> u64 {
+    pub(crate) fn nonempty_us(&self) -> u64 {
         self.nonempty_us.min(u64::MAX as u128) as u64
     }
 
-    pub fn max(&self) -> u64 {
+    pub(crate) fn max(&self) -> u64 {
         self.max
     }
 
     /// Microseconds between the first and last reading.
-    pub fn window_us(&self) -> u64 {
+    pub(crate) fn window_us(&self) -> u64 {
         match (self.t0, self.last) {
             (Some(t0), Some((tl, _))) => tl.saturating_duration_since(t0).as_micros() as u64,
             _ => 0,
         }
     }
 
-    pub fn time_weighted_mean(&self) -> f64 {
+    pub(crate) fn time_weighted_mean(&self) -> f64 {
         let w = self.window_us();
         if w == 0 {
             return 0.0;
@@ -299,7 +299,7 @@ impl FifoSeries {
     /// observed time (to slice granularity: at least eight slices once the
     /// slice table has filled). Zero when fewer than two readings or no
     /// spread in time.
-    pub fn slope_last_quarter(&self) -> f64 {
+    pub(crate) fn slope_last_quarter(&self) -> f64 {
         let w = self.window_us();
         let from_us = w - w / 4;
         let (mut n, mut st, mut sd, mut std, mut stt) = (0.0, 0.0, 0.0, 0.0, 0.0);
@@ -336,13 +336,13 @@ const FLUSHED_CAP: usize = 32_768;
 /// `FLUSHED_CAP` only. Lets a late acknowledgement be classified as
 /// "arrived after the estimator was told" in O(1). Observability only.
 #[derive(Debug, Default)]
-pub struct FlushedLosses {
+pub(crate) struct FlushedLosses {
     set: std::collections::HashSet<u32>,
     order: VecDeque<u32>,
 }
 
 impl FlushedLosses {
-    pub fn insert(&mut self, wire_seq: u32) {
+    pub(crate) fn insert(&mut self, wire_seq: u32) {
         if self.set.insert(wire_seq) {
             self.order.push_back(wire_seq);
             while self.order.len() > FLUSHED_CAP {
@@ -354,18 +354,15 @@ impl FlushedLosses {
     }
 
     /// True (and forgets it) when `wire_seq` was reported as lost.
-    pub fn take(&mut self, wire_seq: u32) -> bool {
+    pub(crate) fn take(&mut self, wire_seq: u32) -> bool {
         // `order` keeps a stale entry; it is trimmed by the cap, and removing
         // an absent key from the set on trim is a no-op.
         self.set.remove(&wire_seq)
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.set.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.set.is_empty()
     }
 }
 
@@ -408,6 +405,13 @@ pub struct ProbeWindow {
 impl ProbeWindow {
     /// Bytes sent over bytes requested (`target x duration`). 1.0 is a full
     /// cluster.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn fill(&self) -> f64 {
         let want = self.target_bps as f64 / 8.0 * self.duration_us as f64 / 1e6;
         if want > 0.0 {
@@ -465,6 +469,13 @@ impl BudgetBinding {
     }
 
     /// Passes counted, by rate term.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn ticks(&self) -> u64 {
         self.pacer + self.floor + self.probe
     }
@@ -559,14 +570,6 @@ impl EcnObservation {
 // Snapshot
 // ---------------------------------------------------------------------------
 
-/// Why a repair row was sent: the block's own `r` at close, a client
-/// request, a probe timeout, the `T_lr` timer, or none of those.
-/// The name of cause `i` of `BlockRepairSplit::rows` (a function, not a
-/// constant: a `pub const` would land in the C header).
-pub fn row_cause_name(i: usize) -> &'static str {
-    ["initial", "request", "pto", "t_lr", "other"][i]
-}
-
 /// Where the repair bytes of a run went (measurement only). Rows
 /// and wire bytes are counted when a row is sent, by cause; the planned rows
 /// are split further into what a symbol of average length would cost, the
@@ -596,7 +599,8 @@ pub struct BlockRepairSplit {
     /// blocks, and the blocks by exact `k`.
     pub rows_rule: u64,
     pub k_hist: [u32; 256],
-    /// Rows and wire bytes sent, by cause (`row_cause_name`).
+    /// Rows and wire bytes sent, by cause: `initial`, `request`, `pto`, `t_lr`, `other`, in that
+    /// index order.
     pub rows: [u64; 5],
     pub bytes: [u64; 5],
     /// The initial rows' payload bytes (thousandths) at `sum(len) / k` per
@@ -821,6 +825,13 @@ pub struct InstrumentSummary {
 
 impl InstrumentSummary {
     /// A byte total as bytes per second over the observation window.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn per_second(&self, bytes: u64) -> f64 {
         if self.window_us == 0 {
             0.0
@@ -830,6 +841,13 @@ impl InstrumentSummary {
     }
 
     /// Fraction of turns that ended with queued datagrams (quinn-limited).
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn quinn_limited_turn_fraction(&self) -> f64 {
         if self.fifo_samples == 0 {
             0.0
@@ -839,6 +857,13 @@ impl InstrumentSummary {
     }
 
     /// Fraction of the window the FIFO stood non-empty.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn quinn_limited_time_fraction(&self) -> f64 {
         if self.window_us == 0 {
             0.0

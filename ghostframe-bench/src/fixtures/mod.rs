@@ -17,7 +17,7 @@ pub mod photo;
 pub mod solid;
 pub mod text;
 
-/// Edge length of a single tile, in pixels. Mirrors `ghostframe_lib::tile::TILE_SIZE`.
+/// Edge length of a single tile, in pixels. Mirrors `ghostframe_lib::bench_api::TILE_SIZE`.
 pub const TILE_SIZE: u32 = 32;
 
 /// Bytes per pixel — BGRA8.

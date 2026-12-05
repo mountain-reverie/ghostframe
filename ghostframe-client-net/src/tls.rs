@@ -40,7 +40,7 @@ pub const NOT_AFTER_SKEW: Duration = Duration::from_secs(5 * 60);
 /// The TLS provider for the native client: aws-lc-rs with the hybrid
 /// post-quantum group X25519MLKEM768 first, then the classical groups.
 ///
-/// Same list as `ghostframe_lib::transport::quic::pq_provider` (the client does
+/// Same list as `ghostframe_lib::pq_provider` (the client does
 /// not depend on the server crate). The client's order decides what is
 /// negotiated: rustls servers pick the first group in the *client's* list that
 /// they support, so this order, not the server's, is what makes the hybrid win.

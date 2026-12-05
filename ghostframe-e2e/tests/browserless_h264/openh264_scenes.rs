@@ -28,7 +28,9 @@
 use super::refs_scenes::{DropRun, RTT_US, SECS, SEEDS, VERDICT_US, run_on};
 use super::*;
 use ghostframe_e2e::harness::h264_scene::{FREEZE_GAP_FRAMES, H264Outcome, Pattern, pcm_load};
-use ghostframe_lib::encoder::h264_harness::{PcmMode, openh264_library, openh264_rate_refusals};
+use ghostframe_lib::harness_api::h264_harness::{
+    PcmMode, openh264_library, openh264_rate_refusals,
+};
 
 fn oh(scene_change_every: u32) -> H264Load {
     oh_canvas(scene_change_every, 0, 0)

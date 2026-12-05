@@ -18,10 +18,10 @@ use ghostframe_e2e::harness::h264_scene::{Pattern, pcm_load};
 use ghostframe_e2e::harness::load_profile::{Churn, LoadProfile, PRODUCTION_CADENCE_US};
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, DropPlan, NetProfile};
 use ghostframe_lib::config::FecBlockParams;
-use ghostframe_lib::encoder::h264_harness::{PcmMode, PcmRateModel};
-use ghostframe_lib::transport::drop_plan::{FragSel, FrameDropRule};
-use ghostframe_lib::transport::io_bridge::FecAdaptProbe;
-use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass;
+use ghostframe_lib::harness_api::FecAdaptProbe;
+use ghostframe_lib::harness_api::WireClass;
+use ghostframe_lib::harness_api::h264_harness::{PcmMode, PcmRateModel};
+use ghostframe_lib::harness_api::{FragSel, FrameDropRule};
 
 const SEEDS: [u64; 3] = [0xFB_0001, 0xFB_0002, 0xFB_0003];
 
@@ -740,7 +740,7 @@ struct SweepRun {
     tx_evicted: u64,
     tx_cached_peak: u64,
     /// Where the repair bytes went (TB0).
-    split: ghostframe_lib::transport::instruments::BlockRepairSplit,
+    split: ghostframe_lib::harness_api::BlockRepairSplit,
     /// Tile passes 0-3, emit to acknowledgement: count, mean (us) and the
     /// upper bound (ms) of the bucket holding the 95th percentile.
     crit_lat_n: u64,
@@ -783,7 +783,7 @@ impl SweepRun {
     fn rows_over_blocks(&self, rows: impl Fn(usize) -> usize) -> f64 {
         let (mut k_sum, mut r_sum) = (0.0, 0.0);
         for (i, n) in self.k_buckets.iter().enumerate() {
-            let (lo, hi) = ghostframe_lib::transport::io_bridge::block_k_bucket_range(i);
+            let (lo, hi) = ghostframe_lib::harness_api::block_k_bucket_range(i);
             let k = (lo + hi) / 2;
             k_sum += *n as f64 * k as f64;
             r_sum += *n as f64 * rows(k) as f64;
@@ -1120,7 +1120,7 @@ fn print_split(cell: Cell, arm: Arm, seed: u64, scale: f64, o: &SweepRun) {
             .enumerate()
             .filter(|(_, n)| **n > 0)
             .map(|(i, n)| {
-                let (lo, hi) = ghostframe_lib::transport::io_bridge::block_k_bucket_range(i);
+                let (lo, hi) = ghostframe_lib::harness_api::block_k_bucket_range(i);
                 if lo == hi {
                     format!("{lo}:{n}")
                 } else {
@@ -1441,7 +1441,7 @@ fn crit3(c: &CellRuns) -> Judged {
     let (enter, exit) = c.cell.loss.chain().expect("a lossy cell");
     let memo: std::collections::HashMap<usize, usize> = (0..24)
         .map(|i| {
-            let (lo, hi) = ghostframe_lib::transport::io_bridge::block_k_bucket_range(i);
+            let (lo, hi) = ghostframe_lib::harness_api::block_k_bucket_range(i);
             let k = (lo + hi) / 2;
             (k, dp_r(k, enter, exit).0)
         })

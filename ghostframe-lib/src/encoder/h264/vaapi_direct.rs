@@ -40,7 +40,7 @@ use super::va_sys::*;
 
 /// Default VA-API render device path, used when the stream's
 /// `StreamConfig::device` (from `GHOSTFRAME_VAAPI_DEVICE`) is not set.
-pub const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
+pub(crate) const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 
 /// The render node a stream opens: its configured device, else
 /// [`VAAPI_DEVICE`].

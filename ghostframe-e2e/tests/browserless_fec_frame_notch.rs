@@ -27,8 +27,8 @@ use ghostframe_e2e::harness::browserless::{
 };
 use ghostframe_e2e::harness::h264_scene::{Pattern, pcm_load};
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, DropPlan, NetProfile};
-use ghostframe_lib::encoder::h264_harness::{PcmMode, PcmRateModel};
-use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass;
+use ghostframe_lib::harness_api::WireClass;
+use ghostframe_lib::harness_api::h264_harness::{PcmMode, PcmRateModel};
 
 const SEEDS: [u64; 5] = [0xFB_0001, 0xFB_0002, 0xFB_0003, 0xFB_0004, 0xFB_0005];
 
