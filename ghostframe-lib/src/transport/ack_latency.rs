@@ -68,9 +68,7 @@ pub(crate) const MIN_SAMPLES: usize = 32;
 /// Number of most-recent samples retained. See the module doc for why 256.
 ///
 /// `pub(crate)`, not `pub`: this is an implementation detail of the ring
-/// buffer, not a tunable knob other code should reason about, and every
-/// `pub const` in this crate lands in the generated C header (see
-/// `AGENTS.md`).
+/// buffer, not a tunable knob other code should reason about.
 pub(crate) const WINDOW: usize = 256;
 
 /// Ring buffer of the most recent `WINDOW` ACK-latency samples

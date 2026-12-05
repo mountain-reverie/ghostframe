@@ -33,7 +33,7 @@ pub trait InputInjector: Send + Sync {
 /// Largest wheel magnitude, in notches, that one INPUT message may ask a
 /// backend for, per axis. A wire value is a client's claim: `i16::MIN` is
 /// 32768 clicks, and each click is a request pair on the operator's X server.
-/// `pub(crate)` on purpose: a `pub const` lands in the generated C header.
+/// `pub(crate)` on purpose: a wire-facing limit is not part of the public API.
 pub(crate) const MAX_WHEEL_NOTCHES_PER_EVENT: i16 = 16;
 
 /// Routes an `InputMsg` to the matching `InputInjector` trait method.

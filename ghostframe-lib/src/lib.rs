@@ -37,7 +37,7 @@
 )]
 #![allow(
     unsafe_op_in_unsafe_fn,
-    reason = "remaining hits: capture/gpu_pipeline/* (#369, LD-B) and capture/pipeline_builder.rs (LD-B), ffi.rs (the server C API, planned to move to its own crate); wrapping an unsafe fn body re-indents it"
+    reason = "remaining hits: capture/gpu_pipeline/* (#369, LD-B) and capture/pipeline_builder.rs (LD-B), ffi.rs (now in ghostframe-server-capi); wrapping an unsafe fn body re-indents it"
 )]
 // `tracing::info!` expands its field list by recursion, one level per field. The
 // `cumulative emit` line has 119 fields and sat just under the default limit of
@@ -49,7 +49,6 @@ pub(crate) mod capture;
 pub mod config;
 pub(crate) mod encoder;
 pub(crate) mod feedback;
-pub mod ffi;
 pub(crate) mod frame_damage;
 pub(crate) mod frame_pool;
 #[cfg(test)]

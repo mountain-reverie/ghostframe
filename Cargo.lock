@@ -2046,7 +2046,6 @@ dependencies = [
  "anyhow",
  "ash",
  "bytes",
- "cbindgen",
  "ffmpeg-next",
  "ffmpeg-sys-next",
  "futures",
@@ -2118,6 +2117,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "x11rb",
+]
+
+[[package]]
+name = "ghostframe-server-capi"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+ "ghostframe-lib",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

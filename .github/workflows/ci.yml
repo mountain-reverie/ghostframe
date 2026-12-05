@@ -91,11 +91,9 @@ jobs:
       # the exemption lives here, by name prefix, and not in the tests: a
       # developer with a GPU must always see them run. Same rule as
       # ci/skip-list.txt, which is the e2e-only counterpart.
-      # Note `--lib` never reaches ghostframe-lib/tests/gpu_pipeline.rs (an
-      # integration test holding only `dmabuf_real_*` tests): that file runs
-      # in no CI job at all and is local-only, because hosted runners have no
-      # GPU or udmabuf. Run it by hand with
-      # `cargo test -p ghostframe-lib --test gpu_pipeline` on a GPU host.
+      # The `dmabuf_real_*` tests are unit tests of ghostframe-lib
+      # (`capture::gpu_pipeline::dmabuf_pipeline_tests`), so `--lib` reaches
+      # them and this skip is what keeps them off the hosted runners.
       # `gpu_pipeline::fallback_tests` drive the CDF 5/3 fallback forward on a
       # real Vulkan device and fail rather than skip without one; exempted
       # here for the same reason as `dmabuf_real_*`; `gpu_backend_pre_encodes_*`
@@ -211,12 +209,12 @@ jobs:
         with:
           shared-key: ci-fast
       - name: regenerate header via build.rs
-        run: cargo check -p ghostframe-lib
+        run: cargo check -p ghostframe-server-capi
       - name: verify committed header is up to date
         run: |
-          if ! git diff --exit-code ghostframe-lib/include/ghostframe.h; then
-            echo "::error::ghostframe-lib/include/ghostframe.h is out of date."
-            echo "Run 'cargo check -p ghostframe-lib' locally and commit the regenerated header."
+          if ! git diff --exit-code ghostframe-server-capi/include/ghostframe.h; then
+            echo "::error::ghostframe-server-capi/include/ghostframe.h is out of date."
+            echo "Run 'cargo check -p ghostframe-server-capi' locally and commit the regenerated header."
             exit 1
           fi
 
