@@ -10,7 +10,7 @@
 //!   - sleep_until(next_timeout)           → handle_timeout               → drain
 //! drain:
 //!   - while let Some(t) = poll_transmit { write_all(encode_frame(t)) }
-//!   - poll_events → log (Task 6/8 add real handling)
+//!   - poll_events → log
 //! ```
 
 use std::future::{pending, Future};
@@ -382,7 +382,7 @@ const CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES: u32 = 60;
 const INBOUND_STREAK_LIMIT: u32 = 64;
 
 // ---------------------------------------------------------------------------
-// M3.5 bench telemetry: per-frame send-side stats
+// Bench telemetry: per-frame send-side stats
 // ---------------------------------------------------------------------------
 
 /// Per-codec send counters accumulated during a frame's tile dispatch.
@@ -474,7 +474,7 @@ pub struct IoBridge {
     stream: BridgeStream,
     server: QuicServer,
     /// The local address of the UDP listener; passed as `local_ip` to
-    /// quinn-proto.  M0: we only bind a single port so this is constant.
+    /// quinn-proto.  The bridge binds a single port, so this is constant.
     local_addr: SocketAddr,
     /// Counters and rate limiters for what clients send that the bridge refuses (`inbound_diag.rs`).
     inbound_diag: InboundDiag,
@@ -699,9 +699,9 @@ impl IoBridge {
     /// The one place every `IoBridge` field gets its initial value.
     ///
     /// Production (`new`) and the test/harness constructor
-    /// (`new_with_lib_config_for_test`) used to carry two complete copies of
-    /// this literal, which is how a field added to one could silently be
-    /// missing or different in the other. Exactly three values legitimately
+    /// (`new_with_lib_config_for_test`) build from one literal: two copies could
+    /// silently differ, a field added to one being missing or different in the
+    /// other. Exactly three values legitimately
     /// differ between them and they are passed in explicitly via
     /// [`BaseDiffs`]: the tsnet handle, the bound address, and the GPU frame
     /// processor. Everything else is identical by construction.
@@ -1320,8 +1320,7 @@ impl IoBridge {
                     }
                 },
                 Next::Msg(FeedbackMsg::DisplayInfo(msg)) => {
-                    // `mm_width`/`mm_height` are advisory-only (M4b design
-                    // §4.1, §7): logging them here is the ONLY thing
+                    // `mm_width`/`mm_height` are advisory-only: logging them here is the ONLY thing
                     // permitted to read them -- no decision below this
                     // line may branch on them. `scale_milli` is the
                     // authoritative DPI signal and is the only field
@@ -1342,7 +1341,7 @@ impl IoBridge {
                     // the debounce fires (`on_timeout`). `ceiling()` is a
                     // synchronous X round trip, and a resize drag sends a
                     // message per pixel row. A controller-less bridge (X
-                    // backend not wired in yet -- Task 4) has no ceiling
+                    // backend not wired in yet) has no ceiling
                     // to clamp against, so the request is dropped rather
                     // than guessed at.
                     if self.host.display_controller.is_some() {
@@ -1408,16 +1407,16 @@ impl IoBridge {
     /// deadline and any pending `DisplayMode` debounce.
     ///
     /// **The display half is load-bearing, not belt-and-braces.** The loop
-    /// used to wait on `server.next_timeout()` alone, which is `None` when
+    /// must not wait on `server.next_timeout()` alone: that is `None` when
     /// no connection has a deadline pending. On a static desktop that is the
     /// normal state: no damage means no captured frames, an idle client
     /// sends nothing, and the loop blocks. A `DisplayMode` stored just
     /// before that happens would sit with its 250 ms deadline unexamined for
     /// as long as the session stayed quiet.
     ///
-    /// The M4b end-to-end test caught exactly this: the server logged
-    /// "display mode requested; debounced", then went completely silent for
-    /// the remaining 10 s of the test while the resize never arrived. Every
+    /// The failure this guards against is the server logging
+    /// "display mode requested; debounced", then going completely silent for
+    /// the rest of a test while the resize never arrives. Every
     /// unit test passed throughout, because they call `on_timeout` directly
     /// and so never exercise the wakeup.
     fn next_wake_deadline(&mut self) -> Option<std::time::Instant> {
@@ -1467,7 +1466,7 @@ impl IoBridge {
     }
 
     /// React to a client-reported decode error. Most error codes are
-    /// log-only in M3.2b; code 3 (ERR_THIN_UNCACHED_PALETTE) triggers
+    /// log-only; code 3 (ERR_THIN_UNCACHED_PALETTE) triggers
     /// `force_rebundle` so the next emission for that palette includes
     /// the palette block again. Code 5 (ERR_INDEX_OOB) does the same and also
     /// re-encodes the tile at once ([`Self::reencode_tile_fresh`]): the
@@ -1780,7 +1779,7 @@ impl IoBridge {
                 // is biased, so whichever of the two is listed first wins
                 // whenever both are ready -- and a frame is *always* ready
                 // once processing one takes longer than the capture
-                // interval. Frames used to be listed first. Measured on a
+                // interval. Listing frames first starves the loop. Measured on a
                 // 1920x1080 screen re-encoding every tile each frame (550 ms
                 // of work against a 200 ms capture interval): over 18 s the
                 // loop took 34 frames and 8 inbound packets, the server read
@@ -1983,11 +1982,11 @@ impl IoBridge {
         // left idle until the next turn.
         self.refill_after_drain().await?;
 
-        // M3.6a: sample QUIC path stats once per tick so the classifier's
+        // Sample QUIC path stats once per tick so the classifier's
         // bandwidth estimate stays current. No-op when no connections.
         self.sample_all_path_stats();
 
-        // BWE Stage 2.4: open/close the probe cluster window. See
+        // Open/close the probe cluster window. See
         // `poll_probe_window`'s doc comment for why this runs
         // unconditionally rather than only alongside the BWE drain
         // below.
@@ -1997,7 +1996,7 @@ impl IoBridge {
         // microseconds between the reads. Harmless today; not a bug.
         self.poll_probe_window(now_std());
 
-        // M4b: fire the DisplayMode debounce timer, if one is pending.
+        // Fire the DisplayMode debounce timer, if one is pending.
         // Same epoch-relative clock the classifier's dwell timers use
         // (`self.epoch`; see `dispatch_feedback_bytes`'s DisplayMode
         // arm) -- not a second timing mechanism. Cheap no-op when
@@ -2005,9 +2004,8 @@ impl IoBridge {
         let display_now_us = now_std().duration_since(self.epoch).as_micros() as u64;
         self.host.on_timeout(display_now_us);
 
-        // Phase 1 Task 8: drain accumulated BWE samples (populated by
-        // the ACK-receive path in Task 5) into the estimator. Cheap
-        // on empty.
+        // Drain accumulated BWE samples (populated by the ACK-receive
+        // path) into the estimator. Cheap on empty.
         self.retract_late_acked_losses();
         self.expire_unconfirmed_losses();
         // Reported only alongside an acknowledgement: goog_cc unwraps the
@@ -2032,17 +2030,17 @@ impl IoBridge {
             use crate::transport::bwe::AckArrival;
             let mut records: Vec<AckArrival> =
                 Vec::with_capacity(self.rate.bwe_samples_buffer.len());
-            // BWE Stage 2.0: accumulate per-tier ACK round-trip latency
+            // Accumulate per-tier ACK round-trip latency
             // while draining, instead of discarding `tier` and
             // `received_at` in a bare `.map()`. Both `received_at` and
             // `server_emit_us` are on the *server's* monotonic clock
             // (`self.rate.bwe_epoch`), so this is an emit-to-ACK-receipt
             // round trip, not a one-way delay — deliberately: pacing
-            // (Stage 2) reduces queueing delay for critical passes, and
+            // reduces queueing delay for critical passes, and
             // this round trip is what surfaces that. Do NOT substitute
             // `client_arrival_ms_lo16` here — it's on the client's clock
             // with an unknown epoch, which is exactly what
-            // `implausible_rtt_samples` (Stage 1) exists to detect.
+            // `implausible_rtt_samples` exists to detect.
             for s in self.rate.bwe_samples_buffer.drain(..) {
                 let elapsed_since_epoch_us = s
                     .received_at
@@ -2053,9 +2051,9 @@ impl IoBridge {
                 // only its low 32 bits, which wrap every 2^32 us = 71.6
                 // minutes, while `elapsed_since_epoch_us` is measured from
                 // `bwe_epoch`. A daemon up 81 minutes once reported
-                // `critical_latency_mean_us=2448007853` here, back when this
-                // field was the wrapped u32; goog_cc's send times were
-                // corrupted the same way.
+                // The wrapped u32 would report a latency of billions of
+                // microseconds after the first wrap, and goog_cc's send times
+                // would be corrupted the same way.
                 //
                 // The two epochs differ by a few microseconds (`bwe_epoch`
                 // is taken first), so the difference is still taken in
@@ -2071,8 +2069,8 @@ impl IoBridge {
                         .refinement_latency_stats
                         .record(ack_latency_us),
                 }
-                // Observability only now: the rolling p95 no longer decides
-                // anything (D1 F4 part 1). Enqueue -> ACK includes the host's
+                // Observability only: the rolling p95 decides nothing.
+                // Enqueue -> ACK includes the host's
                 // own queue and censors exactly its slowest samples.
                 self.telemetry.ack_latency_tracker.record(ack_latency_us);
                 // The retransmission deadline's sample: ACK receipt minus the

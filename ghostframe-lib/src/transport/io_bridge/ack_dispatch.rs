@@ -29,7 +29,7 @@ const RECENT_BUNDLES: usize = 4096;
 
 /// The last [`RECENT_BUNDLES`] bundles that left the ledger (acknowledged,
 /// acknowledged late, or declared lost), `id -> records`, oldest evicted first.
-/// CONTENT_REJECTED looks here once the ledger no longer holds the bundle.
+/// CONTENT_REJECTED looks here once the ledger has dropped the bundle.
 #[derive(Debug, Default)]
 pub(super) struct RecentBundles {
     map: HashMap<u32, SmallVec<[(u32, Content); 4]>>,
@@ -132,31 +132,25 @@ impl IoBridge {
     fn apply_ack_entries(&mut self, entries: &[(u32, u16)]) {
         // Route every ACKed key into the reliable-tile emitter as
         // well — it owns the retransmit cache and needs to drop the
-        // matching CacheEntry so nothing sends the pass again. Runs alongside the scheduler/coverage path below,
-        // which is not legacy: the coverage record outlives the
-        // cache entry in several cases, and `apply_ack_coverage`
+        // matching CacheEntry so nothing sends the pass again. This runs
+        // alongside the scheduler/coverage path below: the coverage record
+        // outlives the cache entry in several cases, and `apply_ack_coverage`
         // reads it for exactly those late ACKs (see the
         // `fragment_coverage` module docs).
         //
-        // Phase 1 Task 5: we ALSO extract OWD samples here, before
-        // on_ack removes the cache entries. The cache lookup below
-        // recovers the server's emit time from `CacheEntry::last_sent_at`
-        // (monotonic µs since `self.rate.bwe_epoch`) and pairs it with the
-        // client's echoed arrival_time_ms_lo16 (u16 wall-clock-ms
-        // wrapped). Reading `last_sent_at` rather than the stamp
-        // baked into the cached datagram bytes matters on retransmit:
-        // `ReliableEmitter::tick` re-stamps the *copy* it re-sends but
-        // updates `last_sent_at` on the cache entry itself, so this is
-        // the only place that reflects the actual on-wire moment for a
-        // retransmitted pass. The BWE consumer uses relative deltas
-        // only, so clock skew is acceptable. Cache misses are silent
-        // (already ACKed by an overlapping batch, or retired).
+        // The OWD samples are extracted here, before on_ack removes the
+        // cache entries. The send time is the ledger's for the transmission
+        // each entry names (`Transmission::emit_us`), not the cache entry's:
+        // a retransmission moves the cache entry's `last_sent_at` to its own
+        // send, so only the ledger record names the transmission that was
+        // acknowledged. The BWE consumer uses relative deltas only, so clock
+        // skew is acceptable. Cache misses are silent (already ACKed by an
+        // overlapping batch, or retired).
         let now_for_samples = now_std();
-        // Entries name transmissions now, so the ledger supplies both
-        // halves: the content identity every delivery consumer below
-        // expects, and the exact send time of *that* transmission —
-        // no longer inferred from a cache entry that a retransmission
-        // may have re-stamped since.
+        // Entries name transmissions, so the ledger supplies both halves:
+        // the content identity every delivery consumer below expects, and
+        // the exact send time of *that* transmission, not inferred from a
+        // cache entry that a retransmission may have re-stamped since.
         let (ids, resolved) = self.resolve_ack_entries(entries, now_for_samples);
         // Both Live and Late resolutions release their content --
         // that release is the entire point of this phase, since
@@ -169,7 +163,7 @@ impl IoBridge {
             .collect();
         // Samples come from the ledger record, not the cache entry.
         // `Transmission::emit_us` is the stamp *this* datagram
-        // carried, so a retransmission no longer borrows the send time
+        // carried, so a retransmission does not borrow the send time
         // of whichever transmission the cache happened to hold last —
         // the ambiguity that made a Karn-style filter necessary.
         //
@@ -438,7 +432,7 @@ impl IoBridge {
                 // live acknowledgements made them.
                 continue;
             }
-            // BWE Stage 2.1: `queued_at -> ACK`, one sample per acknowledged
+            // `queued_at -> ACK`, one sample per acknowledged
             // record, not per transmission. A bundle carries several records
             // that were queued at different moments, and the statistic is
             // per-tile queueing delay: recording the first record alone
@@ -556,10 +550,9 @@ impl IoBridge {
                 // Mark the matching InFlight entry in
                 // `priority_queue`/`refinement_queue` as Acked so
                 // `drain_priority_queue` stops retrying it every
-                // 2×RTT. The M3.3d `Scheduler::on_ack` deletion
-                // (commit de37a83) dropped this transition; without
-                // it Solid/Raw/PalRle work stays InFlight
-                // forever and the entire grid re-emits every frame.
+                // 2×RTT. This transition is required: without it Solid/Raw/PalRle
+                // work stays InFlight forever and the entire grid re-emits every
+                // frame.
                 self.tile.scheduler.mark_acked(
                     entry.tile_x,
                     entry.tile_y,
@@ -584,10 +577,8 @@ impl IoBridge {
                         );
                     }
                     Codec::PalRle => {
-                        // Move the previously-on-ack PalRle palette
-                        // bookkeeping here. Mirrors what
-                        // Scheduler::on_ack used to do via the
-                        // ResolvedTileWork.palette_id channel.
+                        // PalRle palette bookkeeping, driven by the palette
+                        // id the entry carries.
                         if let Some(pid) = entry.palette_id {
                             let pid_usize = pid as usize;
                             // Delivery is about the palette, so it is

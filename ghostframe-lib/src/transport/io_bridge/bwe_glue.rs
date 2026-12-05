@@ -39,8 +39,7 @@
 use super::*;
 
 /// The loss path: the transmission ledger, the departure mirror, the loss confirmer and the
-/// verdicts parked until it rules. Moved out of `IoBridge` as it was (LD-1 P1c); the logic
-/// over it stays in `bwe_glue.rs`.
+/// verdicts parked until it rules.
 pub(super) struct LossPath {
     /// F2: when each datagram left quinn's FIFO for the wire (see
     /// `transport::departure`). Not an instrument: the ledger's loss clock
@@ -133,7 +132,7 @@ impl LossClass {
 /// Outstanding transmissions the ledger will hold. Sized by send rate x round
 /// trip rather than session length — roughly 2000 packets/s at 20 Mbps against
 /// a round trip measured in hundreds of milliseconds. The cap is a backstop
-/// against a peer that stops acknowledging (and, with no horizon any more, the
+/// against a peer that stops acknowledging (and, having no time horizon, the
 /// only thing that retires the records of a dead tail the probe cannot find
 /// content for), not the normal bound.
 pub(super) const TRANSMISSION_LEDGER_CAPACITY: usize = 16_384;
@@ -160,14 +159,13 @@ pub(super) fn pass_tier(pass_idx: u8) -> PassTier {
 
 /// Upper bound (ms, exclusive) of each of the first 7 `TierLatencyStats`
 /// buckets; the 8th bucket is the open-ended "500ms+" tail. Fixed rather
-/// than adaptive: this is a baseline-measurement tool (BWE Stage 2.0), not
-/// a tuned production percentile estimator, and tail latency is exactly
-/// what pacing (Stage 2) is meant to shrink — a mean alone can stay flat
-/// while p95 moves, or hide a regression.
+/// than adaptive: this is a measurement tool, not a tuned production
+/// percentile estimator, and tail latency is exactly what pacing is meant to
+/// shrink — a mean alone can stay flat while p95 moves, or hide a regression.
 const LATENCY_BUCKET_BOUNDS_MS: [u64; 7] = [5, 10, 20, 50, 100, 200, 500];
 
-/// Per-tier ACK round-trip latency accumulator (BWE Stage 2.0 baseline
-/// measurement). Populated at the `bwe_samples_buffer` drain site in
+/// Per-tier ACK round-trip latency accumulator. Populated at the
+/// `bwe_samples_buffer` drain site in
 /// `run()` from `received_at - server_emit_us` — both timestamps are on
 /// the server's own monotonic clock, so this is an emit-to-ACK-receipt
 /// round trip, not a one-way delay. See that call site's comment for why
@@ -214,7 +212,7 @@ impl TierLatencyStats {
 /// (~24K passes, ACK batches of ~64 entries → ~376 batches).
 pub(super) const BWE_SAMPLES_BUFFER_CAPACITY: usize = 4096;
 
-/// The probe cluster currently being filled (BWE Stage 2.4), if any. One at
+/// The probe cluster currently being filled, if any. One at
 /// a time: a new request replaces this rather than queueing, because two
 /// clusters' packets interleaving on the wire would corrupt both
 /// measurements, and `ProbeController` does not expect concurrent clusters
@@ -251,7 +249,7 @@ pub(super) struct ActiveProbe {
 /// deltas of it, so clock skew is fine.
 ///
 /// `tier` and `received_at` are consumed at the drain site (`run()`) to
-/// accumulate `TierLatencyStats` (BWE Stage 2.0).
+/// accumulate `TierLatencyStats`.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BweSample {
     /// The transmission's id (its ledger key, `wire_seq`): what goog_cc is
@@ -279,8 +277,8 @@ pub(super) struct BweSample {
     pub(super) client_arrival_ms_lo16: u16,
     /// Wire size of this datagram in bytes, summed over its fragments.
     pub(super) size_bytes: u32,
-    /// Probe cluster this pass was tagged with at emit time (BWE Stage
-    /// 2.4), read off `CacheEntry::probe` while the entry is still live —
+    /// Probe cluster this pass was tagged with at emit time, read off
+    /// `CacheEntry::probe` while the entry is still live —
     /// see the extraction site in `dispatch_ack_datagram`. Carried through
     /// unchanged to `AckArrival::probe` so `GoogCcDriver` can build the
     /// `PacedPacketInfo` goog_cc's probe estimator requires. `None` for
@@ -311,7 +309,7 @@ impl BweSample {
 const PROBE_BURST_DRAIN: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl IoBridge {
-    /// BWE Stage 2.4: open a new probe window if goog_cc requested one
+    /// Open a new probe window if goog_cc requested one
     /// since the last poll, then close the current window once its
     /// duration has elapsed. Called unconditionally from every `run()`
     /// iteration — not only when `bwe_samples_buffer` had something to
@@ -541,9 +539,9 @@ impl IoBridge {
     ///
     /// This is the complete loss signal: it does not care whether the content
     /// was superseded, which is precisely what NACK- and RTO-derived signals
-    /// could not see. It replaces the 3 x RTT horizon, which declared a loss
-    /// for anything the clock called overdue, whether the path was dropping or
-    /// only queueing.
+    /// could not see. It is not a time horizon: a 3 x RTT horizon would declare
+    /// a loss for anything the clock called overdue, whether the path was
+    /// dropping or only queueing.
     pub(super) fn expire_transmissions(&mut self, now: std::time::Instant) {
         let table = &self.fec.block_table;
         let out = crate::transport::loss_path::detect(
@@ -718,7 +716,7 @@ impl IoBridge {
     /// classifier. Pure function of the two inputs — exposed for unit tests
     /// so `sample_all_path_stats` can stay thin. `rtt <= 0` is a no-op.
     /// Seed the transmission ledger so a test can acknowledge content by
-    /// naming a transmission, the way the wire now does.
+    /// naming a transmission, the way the wire does.
     ///
     /// Production records these from `ReliableTileEmitter::take_transmissions`
     /// because `wire_seq` is allocated in there. A test that hand-builds an
@@ -742,7 +740,7 @@ impl IoBridge {
         );
     }
 
-    /// quinn's measured path RTT for the HELLO'd connection. Used to give the
+    /// quinn's measured path RTT for the HELLO'd connection. Gives the
     /// goog_cc estimator a plausibility reference.
     pub(super) fn live_path_rtt(&self) -> Option<std::time::Duration> {
         select_live_rtt(

@@ -10,7 +10,7 @@
 use super::*;
 
 /// What the bridge counts and measures: the transport probe, the instruments, the cumulative
-/// emission counters and the latency trackers. Moved out of `IoBridge` as it was (LD-1 P1d).
+/// emission counters and the latency trackers.
 pub(super) struct Telemetry {
     /// Transport measurements (see `transport_probe`). Measurement only.
     pub(super) transport_probe: TransportProbe,
@@ -27,7 +27,7 @@ pub(super) struct Telemetry {
     /// wire-side (emitted minus errs > client rx).
     pub(super) cumulative_datagrams_emitted: CumulativeEmitCounters,
     /// Last frame seq at which we logged the cumulative-emit counters.
-    /// Used to throttle the periodic `cumulative emit` log to once per
+    /// Throttles the periodic `cumulative emit` log to once per
     /// `CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES` frames (≈ 2 s at 30 fps).
     pub(super) last_cumulative_emit_log_frame: u32,
     /// Per-frame unique-color histogram accumulator, gated by
@@ -62,14 +62,13 @@ pub(super) struct Telemetry {
     /// Wire bytes of H.264 frames (fragments) sent since startup.
     /// Cumulative like the tile counters above, which are tile-only.
     pub(super) bytes_emitted_h264: u64,
-    /// Per-tier ACK round-trip latency stats (BWE Stage 2.0 baseline
-    /// measurement). See `TierLatencyStats`'s doc comment for the exact
+    /// Per-tier ACK round-trip latency stats. See `TierLatencyStats`'s doc comment for the exact
     /// latency expression and the drain site in `run()` for where it's
     /// computed.
     pub(super) critical_latency_stats: TierLatencyStats,
     /// Same as `critical_latency_stats`, for `PassTier::Refinement`.
     pub(super) refinement_latency_stats: TierLatencyStats,
-    /// `queued_at -> ACK` per-tier latency stats (BWE Stage 2.1). Same
+    /// `queued_at -> ACK` per-tier latency stats. Same
     /// accumulation site (`run()`'s `bwe_samples_buffer` drain) as
     /// `critical_latency_stats`, but measured from `BweSample::queued_at`
     /// (via `CacheEntry::queued_at`, ultimately `TileWork::queued_at`)
@@ -83,9 +82,9 @@ pub(super) struct Telemetry {
     /// Rolling enqueue -> ACK latency window. Statistics only: recorded once
     /// per sample at the same drain site as the `*_latency_stats` fields
     /// above (`ack_latency_us`, before it's routed to a per-tier bucket) and
-    /// logged as `rto_ack_latency_p95_us`. It used to set the retransmission
-    /// deadline (p95 x 2); that is now `reliable_emitter.rtt`'s probe
-    /// timeout, from departure-based samples. See `ack_latency::AckLatencyTracker`.
+    /// logged as `rto_ack_latency_p95_us`. It does not set the retransmission
+    /// deadline: that is `reliable_emitter.rtt`'s probe timeout, from
+    /// departure-based samples. See `ack_latency::AckLatencyTracker`.
     pub(super) ack_latency_tracker: crate::transport::ack_latency::AckLatencyTracker,
     /// Snapshot of (critical, refinement) byte counters at the previous
     /// periodic-log tick, used to derive per-window rates without
@@ -93,8 +92,7 @@ pub(super) struct Telemetry {
     pub(super) bytes_emitted_snapshot: (u64, u64, u64),
 }
 
-/// The statistics service: the sessions subscribed to the stats stream and its counters. Moved
-/// out of `IoBridge` as it was (LD-1 P1d); the logic over it stays in `stats_service.rs`.
+/// The statistics service: the sessions subscribed to the stats stream and its counters.
 pub(super) struct StatsService {
     /// Stats subscriptions, by connection handle. Cleared per handle by
     /// `forget_session`; see `stats_service`.

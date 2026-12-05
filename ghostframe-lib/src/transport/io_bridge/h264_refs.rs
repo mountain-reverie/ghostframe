@@ -30,7 +30,7 @@
 //!
 //! Not on these sessions: the periodic GOP IDR, the loss-triggered IDR, the
 //! IDR hold (the manager's own `Plan::Hold`), the rate-change reopen (the rate
-//! moves in place). There is no H.264 XOR parity any more. A client without 0x04
+//! moves in place). There is no H.264 XOR parity. A client without 0x04
 //! is served the tile codec; a worker whose backends all refuse answers
 //! `H264Reply::Unavailable` and the bridge latches H.264 off (`H264Availability`).
 
@@ -191,9 +191,9 @@ const RAISE_REORDER_MEMORY: Duration = Duration::from_secs(5);
 /// No raise for this long after a raised frame was named lost, or a probe pad
 /// (the same burst, without a picture to lose) was. A window's
 /// burst on a buffer shallower than the burst tail-drops the frames queued
-/// behind it (review 2: a median 6 raised frames lost per step-up run at a 60
-/// ms buffer, 12 at 30 ms, against none with the raise off); padding alone
-/// fills the windows meanwhile, as before the raise.
+/// behind it (a median 6 raised frames lost per step-up run at a 60 ms buffer,
+/// 12 at 30 ms, against none with the raise off); padding alone fills the
+/// windows meanwhile.
 pub(super) const RAISE_LOSS_PAUSE: Duration = Duration::from_secs(10);
 
 impl RefsState {
@@ -544,8 +544,7 @@ impl IoBridge {
         if frags == 0 {
             // `send_h264_frame` could not fragment it (counted there): the
             // encoder's chain has the frame and the client never will. The cap
-            // and raise notes above were made before the send, as they always
-            // were.
+            // and raise notes above are made before the send.
             self.h264_refs_unfragmentable(plan, &header, now);
             return false;
         }
@@ -803,8 +802,8 @@ impl IoBridge {
             return;
         };
         st.mgr.frame_dropped(plan, header, now);
-        // It was noted as raised before the send (that order is not to be
-        // moved: two browserless_fec_adapt scenes are knife-edge to it), but
+        // It is noted as raised before the send (that order must not change:
+        // two browserless_fec_adapt scenes are knife-edge to it), but
         // it will never be acknowledged or judged: forget it.
         st.raised.retain(|r| r.frame_seq != plan.frame_seq);
         self.publish_refs_counters();

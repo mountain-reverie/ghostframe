@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The thread that runs a [`FrameBackend`], so a frame's GPU fence wait, H.264
-//! encode and CDF 5/3 pass encoding no longer hold the transport event loop
-//! (WS-C2, PS-2).
+//! The thread that runs a [`FrameBackend`]. A frame's GPU fence wait, H.264
+//! encode and CDF 5/3 pass encoding run off the transport event loop.
 //!
 //! # Shape
 //!
@@ -41,7 +40,7 @@
 //!
 //! A panic in the worker is fatal. The thread ends, the result channel
 //! closes, and the loop's result arm returns an error from `IoBridge::run`,
-//! the same blast radius as a panic in the old synchronous `process_frame`.
+//! the same blast radius as a panic on the loop itself.
 //! There is no silent fallback to the CPU path: it would hide a broken
 //! backend behind degraded output.
 //!

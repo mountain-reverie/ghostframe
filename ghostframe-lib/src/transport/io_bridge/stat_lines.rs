@@ -13,12 +13,8 @@
 //! - `disp`: a `String` logged with `Display`, unquoted (what `format_args!`
 //!   produced).
 //!
-//! The expressions are the ones `log_cumulative_emit` used to write inline,
-//! with `self` spelled `this` and the locals it had passed in as arguments of
-//! `new`. They are evaluated when the line is built, not only when the event
-//! is enabled; none has a side effect.
-//!
-//! Review 2026-11-25, LD-6.
+//! The expressions name the bridge as `this`. They are evaluated when the line
+//! is built, not only when the event is enabled; none has a side effect.
 
 use super::block_tx::BlockTxStats;
 use super::h264_refs::RefsReport;
@@ -222,12 +218,12 @@ stat_line! {
         val ledger_capacity_evictions: u64 = this.loss.transmission_ledger.stats().capacity_evictions,
         val ledger_acked_after_declared_lost: u64 = this.loss.transmission_ledger.stats().acked_after_declared_lost,
         val ledger_tombstones: usize = this.loss.transmission_ledger.tombstone_len(),
-        // BWE Stage 2.0: per-tier ACK round-trip latency
+        // Per-tier ACK round-trip latency
         // (emit -> ACK receipt, server clock only — see
         // `TierLatencyStats`'s doc comment). Cumulative
         // since startup, same semantics as the byte
         // counters above. This is the baseline the pacer
-        // (Stage 2) is measured against: pass 0-3 latency
+        // is measured against: pass 0-3 latency
         // should drop without pass 4-13 throughput
         // regressing.
         val critical_latency_count: u64 = this.telemetry.critical_latency_stats.count,
@@ -236,10 +232,9 @@ stat_line! {
         // Bucket counts for `[0-5, 5-10, 10-20, 20-50,
         // 50-100, 100-200, 200-500, 500+]` ms (see
         // `LATENCY_BUCKET_BOUNDS_MS`), populated since
-        // startup but never logged until now -- a mean
-        // alone hid exactly the distribution shape (29 ms
-        // mean, 103 ms max) that made a fixed 40 ms RTO
-        // deadline fire constantly.
+        // startup and logged here: a mean alone hides the
+        // distribution shape, which is what a retransmission
+        // deadline depends on.
         dbg critical_latency_buckets: [u64; 8] = this.telemetry.critical_latency_stats.buckets,
         val refinement_latency_count: u64 = this.telemetry.refinement_latency_stats.count,
         val refinement_latency_mean_us: u64 = this.telemetry.refinement_latency_stats.mean_us(),
@@ -249,8 +244,8 @@ stat_line! {
         // estimator, `pto::pto_for_attempt`): smoothed RTT, its
         // variance and the minimum, all from departure-based
         // samples, and the first-attempt probe timeout they give.
-        // `rto_ack_latency_p95_us` is the old enqueue -> ACK p95,
-        // kept as a statistic; -1 means no measurement yet.
+        // `rto_ack_latency_p95_us` is the enqueue -> ACK p95, logged
+        // as a statistic only; -1 means no measurement yet.
         disp rtt_est: String = format!(
                     "n={} srtt_us={} rttvar_us={} min_us={}",
                     this.wire.reliable_emitter.rtt.samples(),
@@ -267,7 +262,7 @@ stat_line! {
                     .map(crate::narrow::us_i64)
                     .unwrap_or(-1),
         val pto_us: u64 = crate::narrow::us(this.wire.reliable_emitter.pto()),
-        // BWE Stage 2.1: same population, measured from
+        // Same population, measured from
         // `queued_at` (when the work became available to
         // the scheduler) instead of `last_sent_at`. This is
         // the interval scheduler prioritisation actually
@@ -430,7 +425,7 @@ stat_line! {
 stat_line! {
     /// The `fec v2 blocks` event: the send side's block closes by cause and repairs.
     ///
-    /// FEC v2 rev 6 block send side (R6-d): closes by cause, repairs.
+    /// FEC v2 block send side: closes by cause, repairs.
     FecBlocksLine, target: LOG_TARGET,
     "fec v2 blocks (closes by cause, repairs sent; cumulative)",
     new(this: &IoBridge, seq: u32, bt: BlockTxStats, closed: u64) {
@@ -642,7 +637,7 @@ stat_line! {
 stat_line! {
     /// The `loss path` event: threshold loss, probe timeout, spurious undo.
     ///
-    /// The loss path (D1 F4 part 2), a separate event at the same
+    /// The loss path, a separate event at the same
     /// cadence: the `cumulative emit` line above is at the tracing
     /// macro's recursion limit. These are what a native validation run
     /// reads from the journal: the packet threshold, how many verdicts

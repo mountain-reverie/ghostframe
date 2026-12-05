@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The server's block send side (R6-d D4b): feeds sealed sources and closed
+//! The server's block send side: feeds sealed sources and closed
 //! blocks into the [`BlockTable`], encodes repairs at close, and admits them
 //! through the same gate as any record.
 //!
@@ -11,8 +11,7 @@
 use super::*;
 
 /// FEC v2 on the send side: the mode in force, the block table, the adaptive controller, the
-/// repairs queued and the counters over them. Moved out of `IoBridge` as it was (LD-1 P1c);
-/// the logic over it stays in `block_tx.rs`.
+/// repairs queued and the counters over them.
 pub(super) struct FecTx {
     /// The FEC block mode, fixed for the process: always adaptive in the
     /// daemon; tests and the harness may set another.

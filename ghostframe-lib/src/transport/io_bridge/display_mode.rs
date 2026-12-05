@@ -24,8 +24,8 @@ pub(crate) struct HostIo {
     /// an injector are noted.
     pub(super) held_input: crate::transport::input_inject::HeldInput,
     /// Production handle for server-side display control (X RandR; see
-    /// `transport::display::DisplayController`). `None` until a later M4b
-    /// task wires `XrandrDisplay` in -- the `DISPLAY_MODE_MSG_TYPE` dispatch
+    /// `transport::display::DisplayController`). `None` until `XrandrDisplay`
+    /// is wired in -- the `DISPLAY_MODE_MSG_TYPE` dispatch
     /// arm silently drops requests when this is `None`, mirroring
     /// `input_injector`'s pattern.
     pub(crate) display_controller: Option<Arc<dyn crate::transport::display::DisplayController>>,
@@ -106,7 +106,7 @@ impl HostIo {
         let Some(pending) = self.pending_display_mode.as_ref() else {
             return;
         };
-        // Diagnostic for the open M4b defect: the e2e shows a pending mode
+        // Diagnostic for the open display-mode defect: the e2e shows a pending mode
         // stored and never applied, with no log from either arm below. This
         // line distinguishes "deadline never reached" from "loop never woke"
         // -- run the server with

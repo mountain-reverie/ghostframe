@@ -20,15 +20,14 @@ use super::*;
 
 /// Who is connected and the session lifecycle: the live session, its close deadlines,
 /// the start bucket, the capability and dimension state, the per-connection
-/// buffers. Moved out of `IoBridge` as it was (LD-1 P1a); the logic over it stays
-/// in this file.
+/// buffers.
 pub(super) struct Sessions {
     /// Per-connection WebTransport handshake state.
     pub(super) wt_sessions: HashMap<ConnectionHandle, WebTransportServer>,
     /// Which session most recently sent HELLO. `None` until the first one
     /// arrives. Note this does not make `client_caps` per-session — those
     /// remain last-writer-wins; this field only names that writer, which is
-    /// what a later M4a task needs to tell an incumbent from a newcomer.
+    /// which is what tells an incumbent from a newcomer.
     pub(super) last_hello_from: Option<ConnectionHandle>,
     /// Connections that must be closed at a deadline: either a fresh
     /// connection that has not sent HELLO yet ([`HELLO_DEADLINE`]), or an
@@ -49,7 +48,7 @@ pub(super) struct Sessions {
     pub(super) non_live_datagram_drops: u64,
     /// Tracks whether ANY client has previously been the live (HELLO'd)
     /// session on THIS `IoBridge` instance. Initial value `false`. Flips to
-    /// `true` permanently at the first HELLO takeover. Used to skip the reset body on the
+    /// `true` permanently at the first HELLO takeover. Consulted to skip the reset body on the
     /// FIRST connect (where dirty_tracker / classifier / scheduler /
     /// etc. are in their initial-startup state and the test suite
     /// implicitly depends on that state surviving session
@@ -85,12 +84,11 @@ pub(super) struct Sessions {
     pub(super) session_epoch: u64,
     /// Inbound datagrams whose `InboundKind` has no route on this path.
     ///
-    /// The routing match that feeds this used to end in `_ =>
-    /// dispatch_ack_datagram`, so every unrecognised, empty, or
-    /// wrong-direction datagram was handed to the ACK parser. Counting them
-    /// instead keeps the miscount visible: a non-zero value here means
-    /// something is arriving that nothing claims, which is worth knowing and
-    /// was previously indistinguishable from a malformed ACK.
+    /// The routing match does not fall through to `dispatch_ack_datagram`: an
+    /// unrecognised, empty, or wrong-direction datagram is counted here instead
+    /// of being handed to the ACK parser. A non-zero value means something is
+    /// arriving that nothing claims; the ACK parser would otherwise report it
+    /// as a malformed ACK.
     pub(super) unroutable_inbound_datagrams: u64,
     /// Last (width, height) the server emitted as a frame-dimensions datagram.
     /// `None` means we've never emitted dimensions (first frame upcoming).
@@ -375,7 +373,7 @@ impl IoBridge {
         // of an all-tiles raw burst (~8000 datagrams) that
         // QUIC slow-start would mostly drop. The classifier leaves H.264
         // once the estimate is known and the tile codec's first pass fits
-        // it (design 2026-11-07).
+        // it (the bandwidth rule in `tile/classifier.rs`).
         // A frame the worker is still on belongs to the session being reset.
         self.sessions.session_epoch += 1;
         self.frame_path.dirty_tracker.reset();
@@ -659,7 +657,7 @@ impl IoBridge {
         let was_live = self.sessions.last_hello_from == Some(handle);
         // Everything needed to reconstruct the gap later: how long this
         // session lasted, and how much undelivered state died with it.
-        // clear_cache() below used to discard all of it silently.
+        // clear_cache() below would otherwise discard all of it silently.
         let discarded = self.wire.reliable_emitter.pending_cache_entries();
         let discarded_bytes = self.wire.reliable_emitter.bytes_in_flight();
         let now = now_std();
@@ -747,12 +745,11 @@ impl IoBridge {
     /// A new QUIC connection has fully established — start its H3
     /// handshake.
     ///
-    /// No stale-session prune here. It used to drop every other session on
-    /// a new QUIC connection, which displaced an incumbent before it could
-    /// be told why -- and let a connection that never identified itself
-    /// kill a working session. Eviction is keyed on HELLO instead (see
-    /// `apply_hello`). The page-reload flood the prune was written for is
-    /// still covered: the reloaded client's HELLO arrives within a
+    /// No stale-session prune here. Dropping every other session on a new QUIC
+    /// connection would displace an incumbent before it could be told why, and
+    /// let a connection that never identified itself kill a working session.
+    /// Eviction is keyed on HELLO instead (see `apply_hello`). The page-reload
+    /// flood is still covered: the reloaded client's HELLO arrives within a
     /// round-trip of `Connected` and evicts the stale session then -- see
     /// `reconnect_ends_with_one_session_and_a_cleared_emitter_cache`, which
     /// asserts exactly that. Only a connection that never identifies itself
@@ -934,8 +931,7 @@ impl IoBridge {
         );
         self.sessions.session_started_at = None;
         self.sessions.last_disconnect_at = Some(now);
-        // Moved here from the old connect-time prune: the displaced
-        // session's pending entries are un-ACKable, and left in place they
+        // The displaced session's pending entries are un-ACKable, and left in place they
         // flood the link until RTO. `clear_cache()` is server-global, not
         // scoped to `handle` -- clearing it here is correct only because
         // of the one-client-at-a-time invariant this method enforces; a

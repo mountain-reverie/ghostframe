@@ -18,7 +18,6 @@
 use super::*;
 
 /// The tile codec path: the work scheduler, the per-tile metrics, the palette table and fragment coverage.
-/// Moved out of `IoBridge` as it was (LD-1 P1b); the logic over it stays in `emit.rs`.
 pub(super) struct TileTx {
     /// Per-tile metrics fed to the classifier each frame.
     pub(super) metrics_tracker: crate::tile::MetricsTracker,
@@ -26,8 +25,8 @@ pub(super) struct TileTx {
     pub(super) scheduler: crate::transport::scheduler::Scheduler,
     /// Ticks since startup, for `STUCK_SWEEP_EVERY_TICKS`.
     pub(super) stuck_sweep_counter: u32,
-    /// Persistent palette table for PalRLE codec emission. M3.2a single-client
-    /// invariant — flat server-wide state.
+    /// Persistent palette table for PalRLE codec emission. Flat server-wide
+    /// state, which is sound because a session has a single client.
     pub(super) palette_table: crate::encoder::pal_rle::PaletteTable,
     /// Per-tile-pass coverage map: (frame_seq, tile_x, tile_y, pass_idx) ->
     /// tile metadata for a work item. Populated at emit time; consumed by
@@ -38,7 +37,7 @@ pub(super) struct TileTx {
     pub(super) fragment_coverage: crate::transport::fragment_coverage::FragmentCoverageMap,
     /// Frame identity from the most recent `drain_scheduler_into_quinn`
     /// call, from any caller. Never cleared once set — it exists purely
-    /// so BWE Stage 2.4b's probe-window-open drain
+    /// so the probe-window-open drain
     /// (see `open_probe_window_for_burst`) has a valid `seq` /
     /// `timestamp_us` / `max_frag` to tag its datagrams with. `None` until
     /// the bridge's first drain; a probe window that opens before then
@@ -658,9 +657,9 @@ impl IoBridge {
 
             // Drop retransmit/cache state in the reliable emitter in lock-step
             // with scheduler supersession. Paired with every bump_generation*
-            // call (replaces the Task 20 set_cancel_callback machinery, which
-            // captured a raw pointer to self.wire.reliable_emitter that dangled when
-            // the bridge was moved out of `new`).
+            // call. It is done here, through `self`, rather than by a cancel
+            // callback: a callback holding a raw pointer to
+            // `self.wire.reliable_emitter` would dangle once the bridge moves.
             let Some(crate::tile::TileCoord { x: wx, y: wy }) =
                 crate::tile::TileCoord::new(tile_x, tile_y)
             else {
@@ -940,8 +939,7 @@ impl IoBridge {
         // (see the `fragment_coverage` module docs).
         let n = datagrams.len();
         // Declared outside the `if n > 0` block so that it can be returned
-        // to the caller, which hands it to the per-tier byte counters
-        // (Phase 1 Task 6).
+        // to the caller, which hands it to the per-tier byte counters.
         let mut tile_wire_bytes_total: u32 = 0;
         if n > 0 {
             let palette_id = if work.codec == Codec::PalRle {
@@ -1032,7 +1030,7 @@ impl IoBridge {
                     .cumulative_datagrams_emitted
                     .cdf53
                     .saturating_add(n_dg);
-                // Per-tier byte attribution (Phase 1 Task 6). Uses the
+                // Per-tier byte attribution. Uses the
                 // real total wire bytes summed from each datagram fragment
                 // (headers included), passed in as `tile_wire_bytes_total`.
                 // Counts every successful emit including retransmits so the
@@ -1077,8 +1075,8 @@ impl IoBridge {
         retry_flags: &mut Vec<bool>,
     ) {
         for dg in datagrams {
-            // BWE Stage 2.4: tag this datagram for the active probe
-            // window, if any -- mirrors `queued_at`'s treatment in `drain_scheduler_into_quinn`:
+            // Tag this datagram for the active probe window, if any --
+            // mirrors `queued_at`'s treatment in `drain_scheduler_into_quinn`:
             // the tag travels with the pass from here through
             // `CacheEntry` to the ACK path. `bytes_sent_before` is the
             // cluster's running total *before* this datagram (goog_cc's

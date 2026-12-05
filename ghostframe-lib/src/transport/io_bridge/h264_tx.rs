@@ -990,17 +990,13 @@ impl IoBridge {
         self.h264.pcm_log.clone()
     }
 
-    /// A scripted H.264 frame: production's plan and commit (`h264_refs`)
-    /// around a PCM encoder or the real openh264 library run inline, in place
-    /// of the encode worker. The stepped harness cannot run a worker thread;
-    /// everything else, the manager, the wire header, the send path, the
-    /// ledger feedback and the client's own 0x0A and 0x09, is production's.
     #[cfg(feature = "browserless-harness")]
     /// A scripted H.264 frame of an acked-reference session: production's
-    /// plan and commit (`h264_refs`) around a PCM encoder run inline, in place
-    /// of the encode worker. The stepped harness cannot run a worker thread;
-    /// everything else, the manager, the wire header, the send path, the
-    /// ledger feedback and the client's own 0x0A and 0x09, is production's.
+    /// plan and commit (`h264_refs`) around a PCM encoder or the real openh264
+    /// library run inline, in place of the encode worker. The stepped harness
+    /// cannot run a worker thread; everything else, the manager, the wire
+    /// header, the send path, the ledger feedback and the client's own 0x0A
+    /// and 0x09, is production's.
     fn apply_injected_pcm_refs(
         &mut self,
         seq: u32,

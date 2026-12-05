@@ -29,8 +29,7 @@
 use super::*;
 
 /// The rate side: the bandwidth estimator and its samples, the probes, the admission bucket and
-/// the model controller glue. Moved out of `IoBridge` as it was (LD-1 P1d); the logic over it
-/// stays in `pacing.rs`, `bwe_glue.rs` and `model_glue.rs`.
+/// the model controller glue.
 pub(super) struct RateCtl {
     /// Reference instant for `BweSample::server_emit_us`. Arbitrary but
     /// stable for the session — the estimator uses deltas only.
@@ -61,32 +60,29 @@ pub(super) struct RateCtl {
     /// departures for the sampler (pacer-limited samples are not the path).
     pub(super) last_admission_term: BudgetTerm,
     /// Rolling buffer of one-way-delay samples derived from ACK
-    /// envelopes (Phase 1 Task 5). Drained periodically into the Bwe
-    /// estimator (Task 8) and into per-tier `TierLatencyStats` (BWE Stage
-    /// 2.0). Bounded by `BWE_SAMPLES_BUFFER_CAPACITY`; under high ACK
+    /// envelopes. Drained periodically into the Bwe estimator and into
+    /// per-tier `TierLatencyStats`. Bounded by `BWE_SAMPLES_BUFFER_CAPACITY`; under high ACK
     /// load excess samples are dropped (the consumer doesn't need
     /// every single sample for a useful estimate).
     pub(super) bwe_samples_buffer: Vec<BweSample>,
     /// `bwe` samples seen when the current session was reset; `estimate_known`
     /// needs one more.
     pub(super) bwe_samples_at_session_reset: u64,
-    /// Bandwidth-estimator wrapper. Phase 1: runs in PASSIVE mode — we
-    /// feed it ACK arrivals and read its estimate for the periodic log,
-    /// but the estimate doesn't drive emission yet. Phase 2 will plug
-    /// `bwe.snapshot().bitrate_bps` into the pacer.
+    /// Bandwidth-estimator wrapper, fed the ACK samples. Its estimate sets
+    /// the admission rate (`admission_rate`).
     pub(super) bwe: crate::transport::bwe::BweWrapper,
-    /// The probe cluster window currently open (BWE Stage 2.4), if any. See
+    /// The probe cluster window currently open, if any. See
     /// `ActiveProbe`'s doc comment and `poll_probe_window`.
     pub(super) active_probe: Option<ActiveProbe>,
     /// Cumulative count of probe windows that closed having met both
-    /// `min_probes` and `min_bytes` (BWE Stage 2.4). Paired with
+    /// `min_probes` and `min_bytes`. Paired with
     /// `probes_abandoned` — exactly one of the two increments per closed
     /// window, in `poll_probe_window`'s `close_probe_window`.
     pub(super) probes_completed: u64,
     /// Cumulative count of probe windows that closed *without* meeting
-    /// both thresholds. Per the design's "No padding" section, this is the
-    /// **expected** outcome on an idle link — the server never generates
-    /// filler to complete a probe, so an under-filled window is discarded
+    /// both thresholds. This is the **expected** outcome on an idle link: on
+    /// the tile path the server never generates filler to complete a probe
+    /// (the H.264 path pads, see `h264_rate.rs`), so an under-filled window is discarded
     /// by goog_cc's own estimator (`probe_bitrate_estimator.rs:137`) and
     /// silently means nothing without this counter. A non-zero rate here
     /// alongside genuine encoder/scheduler backlog (not just idle gaps)
@@ -103,12 +99,10 @@ use crate::transport::instruments::BudgetTerm;
 // ---------------------------------------------------------------------------
 // The admission rate
 // ---------------------------------------------------------------------------
-// The rate was a budget per scheduler tick, spent once per call, with a
-// fixed 33 ms slice whatever the call interval, a multiplier that backed off
-// when quinn refused a datagram (it never does: the send buffer is 16 MiB),
-// and a give-back that billed retransmission at half price. It is now a
-// rate: bytes per second, refilled by elapsed time into one bucket that every
-// byte class is billed against. The numbers it is built from are unchanged.
+// The rate is bytes per second, refilled by elapsed time into one bucket that
+// every byte class is billed against. Not a per-tick budget: a fixed slice per
+// call would ignore the call interval, and a multiplier that backed off on a
+// refused datagram would never trigger (quinn's send buffer is 16 MiB).
 
 /// The tick the rate is expressed over. The scheduler's own cadence is a 30 fps
 /// capture; the rate is `per-tick bytes / tick`.

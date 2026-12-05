@@ -9,9 +9,8 @@
 //! `borrow()` while the scene runs (the estimate, the transport probe) or after
 //! `abort()`: a `watch` receiver keeps the last value when the sender is dropped.
 //!
-//! This replaces eight `Arc<Mutex<..>>` cells, each with its own getter, that
-//! the harness had to clone one by one before the move (review 2026-11-25,
-//! LD-3a).
+//! One struct on one channel, instead of a separate `Arc<Mutex<..>>` cell with
+//! its own getter for each value.
 //!
 //! The snapshot is published on **every** turn, not only when the bandwidth
 //! estimator had a sample to drain: the harness reads it after `abort()` at a
