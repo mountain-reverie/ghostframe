@@ -2,8 +2,8 @@
 //! `--x11-sink --scroll-text`: a text document scrolling vertically at a
 //! fixed rate, then held still.
 //!
-//! This is the stimulus for the text-under-motion bench scene (scroll
-//! detection design note, "Bench scene"; protocol comparative review 4.4 and
+//! This is the stimulus for the text-under-motion bench scene (`docs/specs/scroll-detection-design-note.md`,
+//! "Bench scene"; protocol comparative review 4.4 and
 //! 5.4). The document is *procedural*: pixel row `r` of the document is a pure
 //! function of `r`, so the frame at scroll offset `o` is
 //! [`render_scroll_frame`]`(w, h, o)`, and the harness renders exactly the

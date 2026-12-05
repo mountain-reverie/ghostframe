@@ -7,8 +7,7 @@
 //! ## Why the Wayland probe reads the scale and the X11 probe derives it
 //!
 //! Scale is authoritative; millimetres are advisory (see
-//! `ghostframe_client_core::ClientDisplay`'s doc and the M4b design doc
-//! §4.1/§7): a future headless-Wayland backend can set a head's scale but
+//! `ghostframe_client_core::ClientDisplay`'s doc): a future headless-Wayland backend can set a head's scale but
 //! not its physical size -- `wlr-output-management`'s `physical_size`
 //! "cannot be changed by clients". `wl_output.scale` already gives the
 //! scale directly, so `probe_wayland` uses it verbatim. X11's RandR has

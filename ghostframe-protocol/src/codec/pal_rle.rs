@@ -3,8 +3,7 @@
 //!
 //! Server-side state: `PaletteTable` carries persistent 256-slot lifecycle
 //! (ref counts, `delivered` BitSet, `in_flight_carrying` counters) under
-//! the M3.2a single-client invariant. See
-//! `docs/superpowers/specs/2026-05-13-palrle-codec-design.md`.
+//! the M3.2a single-client invariant.
 
 use std::collections::VecDeque;
 
@@ -72,7 +71,7 @@ impl Default for PaletteIdBitSet {
 }
 
 /// Persistent 256-slot palette table. Single-client invariant — owned
-/// directly by `IoBridge`, no per-session wrapping (see design D3).
+/// directly by `IoBridge`, no per-session wrapping.
 pub struct PaletteTable {
     pub entries: [Option<PaletteEntry>; PALETTE_TABLE_SLOTS],
     pub slot_state: [SlotState; PALETTE_TABLE_SLOTS],
@@ -139,7 +138,7 @@ impl PaletteTable {
 
     /// A slot's bytes can be safely overwritten when no in-flight tile
     /// could observe a mismatch between the bytes the server sent and the
-    /// bytes currently in the slot. Two sufficient conditions, per design D4:
+    /// bytes currently in the slot. Two sufficient conditions:
     /// - `delivered[id] == true` (client has rendered using these bytes)
     /// - `in_flight_carrying[id] == 0` AND `delivered[id] == false`
     ///   (bytes never reached the wire)
@@ -207,7 +206,7 @@ impl PaletteTable {
             .copied()
     }
 
-    /// Per-design D3 single-client invariant: on new connection accept,
+    /// Single-client invariant: on new connection accept,
     /// reset all per-slot tracking but preserve slot bytes (warm cache).
     /// Next session may hit `find_matching` on persistent text colors and
     /// avoid re-bundling identical palettes from scratch.
@@ -241,7 +240,7 @@ impl PaletteTable {
         self.delivered.remove(palette_id);
     }
 
-    /// Per-design Section 2 — the 4-way allocation ladder.
+    /// The 4-way allocation ladder.
     /// Returns the slot id on success; `None` if every slot is `Held`
     /// or `FreeButCached` with no overwrite-eligible candidate.
     pub fn acquire_or_allocate(&mut self, palette: &PaletteEntry) -> Option<u8> {
@@ -470,7 +469,7 @@ pub fn decode_pal_rle(
             });
         }
         let mut color = palette.colors[idx as usize];
-        // Per design Section 7: force alpha=255 when source is 0 (BGRX quirk).
+        // Force alpha=255 when source is 0 (BGRX quirk).
         if color[3] == 0 {
             color[3] = 255;
         }

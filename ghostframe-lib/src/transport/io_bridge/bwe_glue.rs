@@ -470,8 +470,7 @@ impl IoBridge {
                 bytes_sent = probe.bytes_sent,
                 min_bytes = probe.min_bytes,
                 "bwe: probe cluster window abandoned — under-filled (no \
-                 padding is sent; an idle link legitimately under-fills, \
-                 see BWE Stage 2.4 design's \"No padding\" section)"
+                 padding is sent; an idle link legitimately under-fills)"
             );
         }
     }

@@ -116,7 +116,7 @@ async fn a_lossy_link_still_establishes_and_records_drops() {
     );
 }
 
-/// The plan's acceptance test: a single Solid tile, injected once the
+/// The acceptance test: a single Solid tile, injected once the
 /// session is ready, arrives at the client and decodes to the right BGRA
 /// -> RGBA swizzle.
 #[tokio::test(start_paused = true)]
@@ -808,9 +808,7 @@ async fn retransmits_fire_under_loss_but_not_on_a_perfect_link() {
 /// BWE Stage 2.0 baseline measurement: per-tier (`Critical` = CDF53 passes
 /// 0-3, `Refinement` = passes 4-13) ACK round-trip latency, recorded in
 /// `docs/specs/bwe-tier-latency-baseline.md`. This is the pre-pacer number
-/// Stage 2's pacer restructure has to beat — see that doc and
-/// `docs/superpowers/specs/2026-09-10-bwe-pacing-design.md`'s "Baseline
-/// first" section.
+/// Stage 2's pacer restructure has to beat — see that doc.
 ///
 /// Reuses the exact scene shape from
 /// `retransmits_fire_under_loss_but_not_on_a_perfect_link` (`busy_frames(2)`,
@@ -928,7 +926,7 @@ async fn bwe_tier_latency_baseline() {
                     / r.queued_refinement_latency_mean_us as f64
             );
         }
-        // Sanity check (see BWE Stage 2.1 task brief): `queued_at -> ACK`
+        // Sanity check: `queued_at -> ACK`
         // starts at or before `last_sent_at -> ACK` for the same
         // population, so its mean/max can never be smaller. A violation
         // here means the plumbing is wrong, not that the network did
@@ -1098,8 +1096,8 @@ async fn probe_windows_are_opened_on_a_busy_link() {
 /// `probes_abandoned` moving while `probes_completed` stays at zero. Without
 /// this, `probe_windows_are_opened_on_a_busy_link`'s assertion could be
 /// satisfied by a bridge that (incorrectly) always completes every probe
-/// window regardless of demand, e.g. by padding — which the design
-/// explicitly forbids (see `docs/specs/bwe-probe-emission-timing.md`'s "No
+/// window regardless of demand, e.g. by padding — which the server
+/// never does (see `docs/specs/bwe-probe-emission-timing.md`'s "No
 /// padding" section).
 ///
 /// Uses a 2x2 grid rather than `bwe_tier_latency_baseline`'s 4x4 one,

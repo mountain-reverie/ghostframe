@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What a producer knows about the pixels that changed since its previous
-//! submission (damage-driven encoding, design note section 3.2).
+//! submission (damage-driven encoding, design note
+//! section 3.2).
 //!
 //! The library compares pixels, and that comparison stays the authority over
 //! what reaches the encoder. Damage only narrows which rows are *uploaded and
@@ -102,7 +103,7 @@ pub enum Content {
     /// No new pixels: `pixels` is empty. The screen is what the previous
     /// submission left in the library's upload image, and the tick is only
     /// the clock the refinement, PixelPerfect and escalation state machine
-    /// runs on (design note section 3.3). The producer sends it only when it
+    /// runs on (damage design note section 3.3). The producer sends it only when it
     /// knows nothing changed; a library that cannot honour it (no consistent
     /// upload image of that size) drops the tick.
     Unchanged,

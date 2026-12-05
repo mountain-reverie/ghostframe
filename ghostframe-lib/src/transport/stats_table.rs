@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(distinct.len(), n);
         assert_eq!(
             n, 11,
-            "the v1 table; update the spec table when this changes"
+            "the v1 table; update docs/specs/stats-panel-design.md when this changes"
         );
     }
 

@@ -34,7 +34,7 @@ impl Decoder {
     }
 
     /// Feed one access unit; the picture must come back from this very call
-    /// with the same pts (design 3.5: zero output delay).
+    /// with the same pts (zero output delay).
     fn feed(&mut self, au: &[u8], pts: i64) -> Result<Vec<u8>, String> {
         let d = self.0.feed(au, pts).map_err(|e| e.to_string())?;
         if d.damaged {

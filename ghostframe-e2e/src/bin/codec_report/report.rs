@@ -233,7 +233,7 @@ pub(crate) fn write(
     writeln!(f)?;
     writeln!(
         f,
-        "_TODO(M3.5b) — narrative + proposed L1/L2/L3 values per spec §M3.5b Step 2._"
+        "_TODO(M3.5b) — narrative + proposed L1/L2/L3 values (M3.5b step 2)._"
     )?;
     writeln!(f)?;
 

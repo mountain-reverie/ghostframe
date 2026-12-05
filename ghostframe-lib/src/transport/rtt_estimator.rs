@@ -27,8 +27,8 @@
 //! it is computed from RFC 9002 §6.2.2's `kInitialRtt` (333 ms: `srtt = 333`,
 //! `rttvar = 166.5`, PTO about 1 s).
 //!
-//! Deliberately **not** seeded from quinn's handshake RTT, which the design
-//! suggested. Quinn measures the transport round trip (a few ms on a LAN);
+//! Deliberately **not** seeded from quinn's handshake RTT, which would be the
+//! obvious seed. Quinn measures the transport round trip (a few ms on a LAN);
 //! the timer waits for an *application* acknowledgement, which comes after the
 //! client's 5 ms flush and its event loop (a live session measured an ACK p95
 //! of 38.6 ms on a path with a QUIC RTT of a few ms). A seed that small gives a

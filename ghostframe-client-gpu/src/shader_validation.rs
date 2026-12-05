@@ -138,7 +138,7 @@ mod tests {
     /// rather than "one shader is too wide".
     ///
     /// Raising this re-breaks the GLES client. If you need to, raise the
-    /// hardware floor in the design doc first and say which GPU you dropped.
+    /// hardware floor first and say which GPU you dropped.
     const MAX_WORKGROUP_INVOCATIONS: u32 = 128;
 
     /// No compute entry point under `shaders/client/` asks for more

@@ -221,7 +221,7 @@ impl Renderer {
     /// advertised the capability never opens a decoder it will not use.
     ///
     /// A pre-built *hardware frames pool*, sized ahead of the stream's
-    /// resolution, was tried and measured here too (design doc §10.7/§10.8)
+    /// resolution, was tried and measured here too
     /// -- it bought nothing: the ~30 ms cold-decode cost lives in
     /// `vaCreateConfig`/`vaCreateContext` (`ff_vaapi_decode_init`), which
     /// runs unconditionally at first decode regardless of whether
@@ -849,9 +849,8 @@ impl Renderer {
             self.h264_broken = false;
         }
 
-        // Timed at `debug` level so M3's decode-cost measurement (design doc
-        // §10) can isolate this span from everything else `decode_h264`
-        // does. Two unconditional `Instant::now()` calls (~40ns/frame,
+        // Timed at `debug` level so the decode-cost measurement can
+        // isolate this span from everything else `decode_h264` does. Two unconditional `Instant::now()` calls (~40ns/frame,
         // matching `ring.rs`'s `publish` timing precedent exactly) bracket
         // it; only the `tracing::debug!` line below is level-gated, off by
         // default, on with `RUST_LOG=ghostframe_client_gpu::renderer=debug`.

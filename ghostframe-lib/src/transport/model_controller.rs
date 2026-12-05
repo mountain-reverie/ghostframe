@@ -46,7 +46,7 @@ const MIN_WINDOW_MTUS: u64 = 4;
 /// The window before the connection has a round-trip sample, in datagrams.
 /// quinn's own default is 12 (14 720 bytes); the hybrid post-quantum handshake
 /// flight is several datagrams, and a smaller window would cost it round trips.
-/// The design sizes this from the start rate and the handshake round trip, but
+/// Sizing it from the start rate and the handshake round trip would be better, but
 /// `Controller::initial_window` is asked before there is one.
 const INITIAL_WINDOW_MTUS: u64 = 10;
 
@@ -367,7 +367,7 @@ impl BaseRise {
     }
 }
 
-/// The idle-restart policy of design section 6.6, as a pure state machine.
+/// The idle-restart policy, as a pure state machine.
 /// `IoBridge` feeds it the instant of every send and every estimator
 /// feedback and applies what it says.
 #[derive(Debug, Clone)]

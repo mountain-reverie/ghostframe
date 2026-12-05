@@ -59,7 +59,8 @@
 //! discard.
 //!
 //! What licenses skipping them here is the same measurement the modifier
-//! decision below leans on: spec §7.2 read the dmabuf back with a plain CPU
+//! decision below leans on: the dmabuf-linearity oracle in `ghostframe-client-h264`
+//! (`src/oracle_tests.rs`) read the dmabuf back with a plain CPU
 //! `mmap` -- no Vulkan queue-family transition anywhere in that path -- and
 //! found it byte-for-byte identical to `av_hwframe_transfer_data`'s output,
 //! at both 640x480 and 1920x1080, on this RADV/amdgpu driver. `tests/gpu_import.rs`'s
@@ -159,9 +160,9 @@ impl Drop for ImportOwner {
 /// An earlier revision of this type destroyed both `VkImage`s and freed
 /// their memory synchronously in its own `Drop`, with no fence and no wait
 /// -- sound only if the caller held it until GPU work referencing its
-/// textures had been submitted *and* waited on, a contract the plan's own
-/// Task 9 reference snippet violated (it dropped the import right after
-/// `draw`, which only submits). That would have been a use-after-destroy in
+/// textures had been submitted *and* waited on, a contract that is easy
+/// to break (a caller can drop the import right after `draw`, which only
+/// submits). That would have been a use-after-destroy in
 /// release, on a machine with no validation layers to surface it as
 /// anything other than an intermittent GPU hang. This design closes that
 /// class of bug structurally rather than documenting around it --
@@ -234,9 +235,9 @@ pub fn import_nv12(ctx: &WgpuContext, planes: &DmabufPlanes) -> Result<ImportedN
     //
     // INVALID: the producer declined to say. On AMD pre-GFX9 that is the ONLY
     // value the driver can report -- modifiers begin at GFX9, so radeonsi has
-    // no vocabulary for "linear" either (spec §7.1). Refusing on INVALID would
+    // no vocabulary for "linear" either. Refusing on INVALID would
     // make this whole function dead code on exactly the hardware it was
-    // written for. Spec §7.2 measured those surfaces byte-for-byte against
+    // written for. The linearity oracle in `ghostframe-client-h264` measured those surfaces byte-for-byte against
     // `av_hwframe_transfer_data` at 640x480 and 1920x1080 and found them
     // linear, so we proceed -- and the `check_pitch` below is what keeps that
     // from being an assumption: it compares the pitch the driver actually

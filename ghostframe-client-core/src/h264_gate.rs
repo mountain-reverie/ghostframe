@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The H.264 reference gate (design 7.1) and the frame-ack window (6.2).
+//! The H.264 reference gate and the frame-ack window
+//! (`docs/design/h264-transport.md`, section 7).
 //!
 //! Pure: no clock of its own (every call that needs time takes `now_us`), no
 //! I/O. `ClientCore` runs every completed access unit through
@@ -25,19 +26,19 @@
 //! encoder's DPB). Checking it against the client's own slot contents turns a
 //! server belief error into a refusal instead of silent drift.
 //!
-//! # Legacy streams
+//! # Streams from a server that does not plan references
 //!
-//! A server that does not plan references (the removed Phase A policy) sets no flag on a P frame
+//! Such a server sets no flag on a P frame
 //! and names the previous H.264 frame it sent in `ref_frame_seq`. That is a
-//! short-term target on the newest reference, so the same rule gives today's
-//! behaviour: a P whose reference never arrived is held back, and so is every
+//! short-term target on the newest reference, so the same rule gives the plain
+//! chain behaviour: a P whose reference never arrived is held back, and so is every
 //! frame chained from it, until an IDR; the server is asked for that IDR
 //! (`GateReset`, paced). A P frame with `REF_FRAME_NONE` names nothing and is
 //! fed unless the gate is already waiting for an IDR.
 //!
 //! The one place the two stream kinds differ is *when* a refusal turns into a
-//! `GateReset`. A legacy server can only recover with an IDR, so the request
-//! goes out at once. A server that has shown acked-reference features
+//! `GateReset`. A server that does not plan references can only recover with an IDR, so the
+//! request goes out at once. A server that has shown acked-reference features
 //! (non-ref, mark or long-term-target flags) repairs from an anchor on the
 //! refused bit in the frame ack, so the gate only asks for an IDR when it has
 //! been refusing, with nothing fed, for [`ACKED_REF_STUCK_US`].
@@ -380,7 +381,7 @@ impl H264Gate {
     }
 }
 
-/// The cumulative frame-ack window (design 6.2): the outcome of the 64 newest
+/// The cumulative frame-ack window: the outcome of the 64 newest
 /// handled frames, and when the next ack may go out.
 #[derive(Debug, Default)]
 pub struct FrameAckWindow {

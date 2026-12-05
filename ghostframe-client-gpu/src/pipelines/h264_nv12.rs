@@ -22,10 +22,10 @@ impl H264Nv12Pipeline {
 
     /// Build against an arbitrary colour-target format.
     ///
-    /// Parameterised rather than hardcoding `Rgba8Unorm` so Task 8's Tier A
+    /// Parameterised rather than hardcoding `Rgba8Unorm` so the Tier A
     /// oracle can construct a second instance of this same pipeline against
     /// `Rgba32Float` -- the format that receives the fragment shader's
-    /// `vec4<f32>` output with no fp16 packing (design doc §9.1), which is
+    /// `vec4<f32>` output with no fp16 packing, which is
     /// what makes a bit-exact arithmetic comparison possible in the first
     /// place. Production always calls [`Self::new`].
     ///

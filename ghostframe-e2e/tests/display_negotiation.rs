@@ -225,7 +225,7 @@ async fn client_requests_a_mode_and_the_server_actually_applies_it() {
     let _ = client.disconnect();
 }
 
-/// Settles an open question recorded in the M4b design doc (§2.1): is the
+/// Settles an open question from the display-negotiation work: is the
 /// Xorg `Virtual` line (or, here, the largest listed `Modes` entry, since
 /// `tests/containers/test-server/xorg-vkms.conf` sets no explicit `Virtual`
 /// and Xorg falls back to that) a hard framebuffer ceiling, or merely the
@@ -241,11 +241,11 @@ async fn client_requests_a_mode_and_the_server_actually_applies_it() {
 /// asserts the resize actually lands at that size.
 ///
 /// If this test **passes**: `Virtual`/`Modes` is not a ceiling, and the
-/// packaging conservatism the design doc flagged (bumping `Virtual` up
-/// front) is prudence rather than necessity.
+/// packaging conservatism of bumping `Virtual` up
+/// front is prudence rather than necessity.
 ///
-/// If this test **fails**: the startup size IS a ceiling, the design doc's
-/// original premise was right, and raising the container's configured
+/// If this test **fails**: the startup size IS a ceiling, the original
+/// premise was right, and raising the container's configured
 /// startup size is required, not optional. Either way, do not weaken this
 /// assertion to make it pass -- the failure itself is the finding.
 #[tokio::test(flavor = "multi_thread")]

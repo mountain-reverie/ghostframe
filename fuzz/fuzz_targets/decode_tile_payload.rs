@@ -124,7 +124,7 @@ fn differential(cached_count: u8, payload: &[u8]) {
                 let idx = if px & 1 == 0 { byte & 0x0F } else { byte >> 4 };
                 // A bundled palette carries whatever alpha byte the payload
                 // has; the protocol decoder maps alpha 0 to opaque (the BGRX
-                // quirk, design section 7) and keeps any other value.
+                // quirk) and keeps any other value.
                 let c = colours[idx as usize];
                 let alpha = if c[3] == 0 { 0xFF } else { c[3] };
                 assert_eq!(&d.pixels[px * 4..px * 4 + 4], &[c[0], c[1], c[2], alpha]);

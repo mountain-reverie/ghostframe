@@ -760,7 +760,7 @@ async fn run(
     let origin = window.location().origin().map_err(|e| js_message(&e))?;
     log.line(&format!("Connecting to {origin}..."));
 
-    // WebGPU init: fatal if unavailable (design D2).
+    // WebGPU init: fatal if unavailable.
     let renderer = match WebRenderer::create_inner(canvas.clone(), flags.cdf53).await {
         Ok(r) => r,
         Err(e) if e.starts_with("WEBGPU_UNAVAILABLE") => {

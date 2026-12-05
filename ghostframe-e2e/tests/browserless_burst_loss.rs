@@ -925,7 +925,7 @@ fn assert_fifo_bounded(n: &str, r: &BrowserlessResult) {
         "{n}: a datagram was accepted at or above D_target"
     );
     // The bound is only as strong as `D_target` is small. 10 ms of the rate
-    // is 125 kB at 100 Mbit/s (design F1), and this scene's link is a
+    // is 125 kB at 100 Mbit/s, and this scene's link is a
     // fraction of that: a `D_target` above it would mean the gate's own
     // arithmetic, which the bound above is stated in, had stopped bounding.
     assert!(
@@ -1045,7 +1045,7 @@ async fn p2b_quinn_is_never_left_idle_while_admission_holds_work() {
 /// Why i.i.d., why this counter, why pooled. `loss_path_resends_spurious` takes a spurious
 /// verdict back when the retransmission is acknowledged too, which it nearly
 /// always is (every duplicate is acknowledged), so it read 0 on every base run
-/// and could not tell a bad timer from a good one; the design's 0.68 to 0.75
+/// and could not tell a bad timer from a good one; the earlier 0.68 to 0.75
 /// was the retransmit loop of #225. `loss_path_resends_original_first` is final. The scene is
 /// stepped, so each seed's value is exact, but it is chaotic: between PR-4
 /// revisions one seed moved from 0.001 to 0.114 while the other four stayed
@@ -1346,7 +1346,7 @@ fn repair_bill(r: &BrowserlessResult) -> RepairBill {
 ///
 /// Re-measured baselines on the sweep scene family (15 runs per row, sweep
 /// `burst_loss_report_over_three_seeds`): the PR-3 base 0.86, PR-4 1.03 (RTO
-/// and NACK both repair the same loss). The design's 2.7 to 26 was the #225
+/// and NACK both repair the same loss). The earlier 2.7 to 26 was the #225
 /// loop and the unbounded FIFO.
 ///
 /// The client's own gap NACKs repair what they can see, so with the detector

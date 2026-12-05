@@ -864,7 +864,7 @@ mod tests {
     }
 
     /// The owner's "renew the decoder with the right size, gracefully"
-    /// requirement (design doc §10.7/§11), at the decoder level: a single
+    /// requirement, at the decoder level: a single
     /// `H264Decoder`, never told any max size ahead of time, must keep
     /// decoding correctly across a resolution change mid-session. This is
     /// ffmpeg's own default behaviour -- `get_format` runs again on the new

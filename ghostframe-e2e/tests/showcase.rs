@@ -251,13 +251,12 @@ async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
     let _ = client.disconnect();
 }
 
-/// M2 Task 11: measure `ExportRing::publish`'s frame pacing, feeding the
-/// design doc's §5 "measure first" decision.
+/// Measure `ExportRing::publish`'s frame pacing (measure first, then decide
+/// whether it needs work).
 ///
 /// # Why an `#[ignore]`d test, not a `--log-frame-pacing` CLI flag
 ///
-/// This machine has no display server (`loginctl` reports `Type=tty`, see
-/// the design doc §4), so a flag on `ghostframe connect` would need a real
+/// This machine has no display server (`loginctl` reports `Type=tty`), so a flag on `ghostframe connect` would need a real
 /// compositor to produce a number here regardless -- the only place that
 /// already drives a real Wayland present is this crate's `showcase.rs`
 /// rig, under headless Weston. A test that runs long enough to gather a

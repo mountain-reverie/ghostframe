@@ -35,11 +35,6 @@ shader requires. Tests that depend on H.264 (`e2e_h264_*`,
 HELLO bit is plumbed (separate work), the server will stop selecting H.264
 for Firefox clients and these tests can grow Firefox siblings.
 
-### Spec + plan
-
-- Design: `docs/superpowers/specs/2026-06-12-firefox-e2e-design.md`
-- Plan: `docs/superpowers/plans/2026-06-12-firefox-e2e.md`
-
 ## Loss injection
 
 Two independent mechanisms, at different layers. Use the right one for the

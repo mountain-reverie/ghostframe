@@ -748,8 +748,7 @@ impl ExportRing {
     /// that is lost is [`GpuError::DeviceLost`] (see [`WgpuContext::poll`]),
     /// not a panic.
     fn wait_for_gpu(&self, ctx: &WgpuContext) -> Result<(), GpuError> {
-        // Timed at `debug` level so M2's pacing measurement (design doc §5)
-        // can isolate this stall from everything else `publish` does,
+        // Timed at `debug` level so the pacing measurement can isolate this stall from everything else `publish` does,
         // without adding an unconditional cost to the hot path -- off by
         // default, on with `RUST_LOG=ghostframe_client_gpu::ring=debug`.
         #[allow(

@@ -448,7 +448,7 @@ fn a_cloned_texture_outlives_the_import_and_stays_usable() {
     // `VkImage`s and freed their memory synchronously, regardless of what
     // else still referenced them. A caller that cloned a texture (or built
     // a view/bind group from one) and then dropped the import -- exactly
-    // what the plan's own Task 9 reference snippet did, dropping the
+    // what an easy first draft does, dropping the
     // import right after `draw`, which only submits and never waits --
     // would have a live `wgpu::Texture` pointing at an already-destroyed
     // `VkImage`. That is a use-after-free with no validation layers on

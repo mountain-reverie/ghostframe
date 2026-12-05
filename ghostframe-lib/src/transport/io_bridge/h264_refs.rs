@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Acked-reference H.264 on the event loop (Phase B of the H.264 rework, design
-//! sections 3 to 5).
+//! Acked-reference H.264 on the event loop (Phase B of the H.264 rework,
+//! `docs/design/h264-transport.md` section 10).
 //!
 //! A session whose client sends the v2 feedback (HELLO 0x04) and whose
 //! backend executes plans (libva-direct, or the harness's PCM backend) recovers
@@ -1011,7 +1011,7 @@ impl IoBridge {
         self.publish_refs_counters();
     }
 
-    /// The tile codec handed the screen back to H.264 (design 5.6): the first
+    /// The tile codec handed the screen back to H.264: the first
     /// frame is a recovery P from the newest confirmed anchor, or an IDR when
     /// there is none.
     pub(super) fn h264_refs_reentry(&mut self, now: Instant) {

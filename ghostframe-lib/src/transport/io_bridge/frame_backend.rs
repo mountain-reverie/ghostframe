@@ -192,8 +192,8 @@ pub(crate) struct H264Out {
     pub is_keyframe: bool,
 }
 
-/// A frame planned by the `RefManager` for a backend that executes plans
-/// (design 4.1). Opaque outside the crate.
+/// A frame planned by the `RefManager` for a backend that executes plans.
+/// Opaque outside the crate.
 pub struct H264Request {
     pub(crate) plan: FramePlan,
     /// The encoder-side DPB before this frame: the backend lists all of it.

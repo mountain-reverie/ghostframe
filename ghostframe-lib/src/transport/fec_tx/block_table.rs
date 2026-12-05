@@ -239,7 +239,7 @@ pub(crate) struct ClosedBlock {
     pub t_adv: u8,
 }
 
-/// Counters; the names are the plan's.
+/// Counters.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct BlockStats {
     pub block_evicted: u64,

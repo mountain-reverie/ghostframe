@@ -5,8 +5,7 @@
 //! decoder there is (`err_recognition = explode`, any damage is an error). The
 //! browserless harness's client wants what a player does: carry on past
 //! errors, conceal, and show whatever comes out. Both feed one access unit at
-//! a time and expect the picture back from the same call (zero output delay,
-//! design 3.5).
+//! a time and expect the picture back from the same call (zero output delay).
 
 extern crate ffmpeg_next as ffmpeg;
 

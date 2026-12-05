@@ -8,7 +8,6 @@
 //   key-down        [0x05][0x04][keysym:u32]                      6 bytes
 //   key-up          [0x05][0x05][keysym:u32]                      6 bytes
 //
-// Spec: docs/superpowers/specs/2026-06-13-input-forwarding-design.md
 // Ported from ghostframe-web-client/src/input/encode.ts and keymap.ts
 
 /// Input event message type. Wire layouts are documented at the top of

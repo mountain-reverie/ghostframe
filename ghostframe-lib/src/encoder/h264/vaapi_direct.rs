@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The libva-direct backend (design 4.2): raw libva, executing a
+//! The libva-direct backend: raw libva, executing a
 //! [`FramePlan`] exactly.
 //!
 //! One slice per picture, High profile with CABAC, VBR (or CQP), packed SPS,

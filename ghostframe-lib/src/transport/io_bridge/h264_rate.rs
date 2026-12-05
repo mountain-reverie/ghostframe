@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! H.264 rate control (design section 4.3): a rate target that follows the
+//! H.264 rate control: a rate target that follows the
 //! bandwidth estimate, applied in place with each plan (no reopen, no IDR).
 //!
 //! * The **target** is `clamp(share x estimate, floor, cap)` where the estimate
@@ -537,7 +537,7 @@ impl IoBridge {
         self.wire.reliable_emitter.pads.clear();
     }
 
-    /// Whether padding may be queued now (design: bounded, never in the way).
+    /// Whether padding may be queued now (bounded, never in the way).
     /// Not while the H.264 queue holds anything but the frame just queued
     /// (`own_bytes`), and not within [`PAD_QUIET_AFTER_CUT`] of a rate cut: the
     /// path is shrinking, probing it is the wrong moment, and it is also when
@@ -649,8 +649,8 @@ impl IoBridge {
     /// normal one. Each is checked for every raised plan, not only when a
     /// window opens. Always on for an acked-reference stream (see
     /// [`Self::h264_raise_enabled`]); there is no "padding judged first" wait,
-    /// which cost more headroom found than the losses it spared (design note,
-    /// section 10). The estimate ceiling is held off for any window the raise
+    /// which cost more headroom found than the losses it spared
+    /// (`docs/design/h264-transport.md` section 10). The estimate ceiling is held off for any window the raise
     /// uses.
     pub(super) fn h264_probe_raise(&mut self, now: Instant, base_bps: u32) -> Option<(u32, i32)> {
         if !self.h264.h264_raise_enabled() || !self.h264_refs_live() {
@@ -701,7 +701,7 @@ impl IoBridge {
     }
 
     /// Fill a probe window for a frame that was just sent, without forcing
-    /// an IDR (design 4.3). `own_bytes` is the wire size of that frame.
+    /// an IDR. `own_bytes` is the wire size of that frame.
     ///
     /// A window is claimed by a burst. If an IDR is due within the window it
     /// is the burst and nothing is done here. Otherwise a window is opened now
@@ -875,7 +875,7 @@ mod tests {
     #[test]
     fn the_share_is_under_the_bwe_ceilings_saturation() {
         // Also a compile-time assertion; this names it in the test report and
-        // pins the value the design chose.
+        // pins the value chosen.
         const { assert!(RATE_SHARE < crate::transport::bwe::SATURATION) };
         assert_eq!(RATE_SHARE, 0.8);
     }

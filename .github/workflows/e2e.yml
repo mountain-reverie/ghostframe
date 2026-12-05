@@ -146,7 +146,7 @@ jobs:
       # The frame notch (R6-e2 S3): one 150 Mbit/s cell and the one-block
       # equivalence run here; the grid is behind GHOSTFRAME_FEC_SWEEP=full.
       - run: cargo test -p ghostframe-e2e --test browserless_fec_frame_notch -- --test-threads=1
-      # H.264 in the transport (design PR A3): ledger accounting, lost-IDR
+      # H.264 in the transport: ledger accounting, lost-IDR
       # repair, acknowledgement stalls, frame skip. A scripted encoder over the
       # real bridge and client; named here because nothing else lists it.
       - run: cargo test -p ghostframe-e2e --test browserless_h264 -- --test-threads=1
@@ -185,7 +185,7 @@ jobs:
       # application-limited sender's own rate. The full startup map is the
       # target's #[ignore]d test, run by hand at PR-0, PR-7 and PR-10.
       - run: cargo test -p ghostframe-e2e --test browserless_bwe_rate_source -- --test-threads=1
-      # D1 PR-8 gates (design A, the model controller): probe clusters fill,
+      # D1 PR-8 gates (the model controller): probe clusters fill,
       # the settled estimate and the queue the window allows, a feedback
       # blackout, and a capacity drop during an idle. The model controller is
       # the only controller; there is no Cubic arm any more.

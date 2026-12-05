@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Property-based invariants for `TileGrid`, `DirtyTracker`, and the per-tile classifier.
 //!
-//! These encode rules from §4.1 / §4.2 of the spec so that the M3 classifier
+//! These encode the classifier's rules so that the M3 classifier
 //! work — which builds on top of these primitives — has a regression net.
 
 use proptest::prelude::*;
@@ -439,12 +439,12 @@ proptest! {
     // C3 (Solid: `unique_colors == 1 ⇒ Solid`) is covered by `c7_rule_7_color_threshold`
     // above under the rule-table conditions (low freq, low magnitude, idle_frames=0).
     // An unconditional form would conflict with C1 (idle ⇒ Skip) and the high-freq
-    // routing rules. M3.1 design addendum (D1) keeps the classifier sentinel-gated;
+    // routing rules. The classifier stays sentinel-gated;
     // C3's intent is satisfied by C7 plus the new `c3_solid_dispatch_through_encoder`
     // below, which verifies the encoder is wired end-to-end.
     //
     // C6 (H264 → idle traverses lossy intermediate before refinement) — deferred
-    //   to M3.3; tracked in the design doc M3.3 testing section.
+    //   to M3.3; tracked with the M3.3 testing work.
 
     /// C3 — when classifier picks Solid for a uniform tile, the encode/decode
     /// roundtrip exactly preserves the BGRA color. This binds the classifier

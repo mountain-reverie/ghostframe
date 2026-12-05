@@ -457,7 +457,7 @@ mod differential {
 
     /// The pixel `decode_pal_rle` writes for a palette entry's raw bytes: the
     /// entry itself, except that alpha 0 (a BGRX capture's unused byte) becomes
-    /// 255 (design section 7). The oracle must apply the same rule, or every
+    /// 255. The oracle must apply the same rule, or every
     /// accepted payload that uses an alpha-0 entry reads as a mismatch.
     fn expected_pixel(mut raw: [u8; 4]) -> [u8; 4] {
         if raw[3] == 0 {

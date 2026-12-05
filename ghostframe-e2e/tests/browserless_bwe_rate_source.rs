@@ -404,14 +404,14 @@ const MIN_TIME_BETWEEN_ALR_PROBES_US: u64 = 5 * S;
 /// stale estimate, one to follow the chain up, and a second for the ack
 /// round trips and the estimator's own settling.
 const T_UP_US: u64 = 2 * MIN_TIME_BETWEEN_ALR_PROBES_US + S;
-/// `T_react_cold` of the design's section 6.6 for a step of `k = R / C`:
+/// `T_react_cold` of the model controller for a step of `k = R / C`:
 /// `105 ms x k + 35 ms`, the delay detector's blind period after a reset
 /// (21 packet groups acknowledged at the bottleneck's drain rate).
 fn t_react_cold_us(k: f64) -> u64 {
     ((105_000.0 * k) + 35_000.0) as u64
 }
 
-/// Gate (design P6b): after each step up the estimate reaches 0.8 x the new
+/// Gate (P6b): after each step up the estimate reaches 0.8 x the new
 /// capacity within `T_up`; after a step down it is within 1.2 x the new
 /// capacity by `T_react_cold + 1 s` and stays below 1.5 x thereafter.
 #[tokio::test(start_paused = true)]
@@ -522,10 +522,10 @@ async fn p6b_the_estimate_follows_capacity_steps_each_held_20s() {
 }
 
 // ---------------------------------------------------------------------------
-// P6d: app-limited, then a burst (design P7c style)
+// P6d: app-limited, then a burst (P7c style)
 // ---------------------------------------------------------------------------
 
-/// A link of 10 Mbit and 20 ms round trip, as design scene P7c. 10 s of
+/// A link of 10 Mbit and 20 ms round trip, as scene P7c. 10 s of
 /// cursor-sized updates (about a tenth of the link), then a change of the
 /// whole region at 1.3 x the link for 15 s. Returns the time from the burst to
 /// the estimate reaching 0.8 x the link.
@@ -586,7 +586,7 @@ async fn app_limited_then_burst(name: &str, loss: f64) -> Option<u64> {
     reach
 }
 
-/// Gate (the app-limited guard, design scene P7c without its loss): the
+/// Gate (the app-limited guard, scene P7c without its loss): the
 /// estimate reaches 0.8 x the link within `T_up` of the burst. An estimate
 /// bounded by what an idle sender acknowledged would sit near a tenth of the
 /// link and have to climb from there.
@@ -603,7 +603,7 @@ async fn p6d_an_app_limited_sender_is_not_clamped_to_its_own_rate() {
     );
 }
 
-/// The same with design P7c's 1 % iid loss. Reported, not gated here: the
+/// The same with P7c's 1 % iid loss. Reported, not gated here: the
 /// loss-based estimator holds probes off in its loss-limited states, a
 /// matter for the controller that replaces this one (PR-7 gates P7c).
 #[tokio::test(start_paused = true)]
@@ -749,7 +749,7 @@ async fn run_map(cells: &[Cell]) {
     );
 }
 
-/// The CI subset of the startup map (the design's Q10: the full map runs at
+/// The CI subset of the startup map (the full map runs at
 /// PR-0, PR-7 and PR-10, a smoke set elsewhere): the two corners that
 /// stress the race hardest and a middle cell, both key exchanges. A cell is
 /// one full-screen first paint over the bottleneck.
@@ -769,7 +769,7 @@ async fn p6a_startup_ladder_is_never_capped_smoke() {
 }
 
 /// The full map: rates 2/5/10/20 Mbit x round trips 10/40/100 ms x both key
-/// exchanges. Run by hand for PR-0, PR-7 and PR-10 (design Q10).
+/// exchanges. Run by hand for PR-0, PR-7 and PR-10.
 #[tokio::test(start_paused = true)]
 #[ignore = "full startup map, ~24 cells; run on demand"]
 async fn p6a_startup_ladder_is_never_capped_full_map() {

@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 /// Most frames the cache holds. Bounds the memory of a stalled
 /// acknowledgement path (frames keep being produced while nothing is
 /// acknowledged) and so how far back the probe's "content is current" reaches.
-/// The H.264 in-flight bound of the design (`max(32, 2 srtt / frame + 8)`)
+/// The H.264 in-flight bound (`max(32, 2 srtt / frame + 8)`)
 /// is larger on a long path; the backpressure term stops frames long before
 /// this matters on a healthy one.
 pub(crate) const H264_CACHE_FRAMES: usize = 64;

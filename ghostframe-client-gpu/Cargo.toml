@@ -88,10 +88,10 @@ naga = { workspace = true }
 # packer (src/nv12_oracle_tests.rs) against a standard round-to-nearest-even
 # f16 implementation in a property test. Test-only: the oracle's actual
 # quantiser is not this crate's `half::f16::from_f32`, which rounds the wrong
-# way for design doc §9.1's compressed-export model.
+# way for the compressed-export model (a round-toward-zero fp16 pack).
 half = "2"
 
-# `nv12_reference` (src/nv12_reference.rs) is the CPU oracle Task 8's shader
+# `nv12_reference` (src/nv12_reference.rs) is the CPU oracle the shader
 # test asserts against; it has no reason to exist in a release build. Off by
 # default, mirroring `ghostframe-client-h264`'s `test-support` (see that
 # crate's Cargo.toml, and 21a0221, which fixed the same defect for that
@@ -112,7 +112,7 @@ test-support = []
 # `VkImage` through `ash`; GLES creates an `EGLImage` and calls
 # `eglExportDMABUFImageMESA` through `khronos-egl`. A build carrying both
 # would link both sets of bindings and carry two unsafe surfaces, in a library
-# other projects link. See the GLES/V4L2 design doc, §4.6.
+# other projects link.
 #
 # Revisit only for a single distro package covering both GPUs, which nobody
 # has asked for.

@@ -86,7 +86,7 @@ impl Default for AdaptationContext {
 }
 
 /// Pure classifier: maps current per-tile metrics + previous codec state to a
-/// next codec state. Rules from source spec §4.2 evaluated in order.
+/// next codec state. Rules are evaluated in order.
 ///
 /// Sentinel handling: `unique_colors == UNIQUE_COLORS_UNKNOWN` causes rules
 /// 3, 5, 6, and 7 (the colour-count consumers) to skip. `edge_density` is not
@@ -104,7 +104,7 @@ impl Default for AdaptationContext {
 /// `CodecState::PalRle { palette_id: 0 }`, the `0` is a feasibility
 /// placeholder, not a real persistent slot id. `IoBridge::phase_a_palette_allocation`
 /// overwrites the field with the real id (or downgrades to `Skip` on
-/// allocation failure). See design Section 6.
+/// allocation failure).
 pub(crate) fn classify_tile(metrics: &TileMetrics, prev: &CodecState) -> CodecState {
     // PixelPerfect early-out: the tile has been refined to lossless and is
     // still idle. Skip emission. If the tile becomes dirty, the rules below

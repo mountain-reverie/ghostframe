@@ -50,7 +50,7 @@ const STALL_RESET_HOLD: std::time::Duration = std::time::Duration::from_millis(5
 
 /// The in-flight bound of the stall flag (a), from the smoothed RTT.
 ///
-/// Assumes the design's frame interval of a 30 Hz stream
+/// Assumes the frame interval of a 30 Hz stream
 /// ([`SCHEDULER_TICK_INTERVAL_US`], 33.3 ms), not the capture rate actually in
 /// force: a 60 Hz stream has twice the frames in flight per RTT, which the
 /// floor of 32 and the `+ 8` absorb up to a ~400 ms round trip.
@@ -484,7 +484,7 @@ pub(super) struct H264Tx {
     /// Harness: the openh264 source of a `PcmMode::OpenH264` scene.
     #[cfg(feature = "browserless-harness")]
     pub(super) oh_source: Option<crate::encoder::h264::harness::Openh264Source>,
-    /// The log the scene reads (design T3).
+    /// The log the T3 scenes read (`docs/design/h264-transport.md` section 10).
     #[cfg(feature = "browserless-harness")]
     pub(super) pcm_log: crate::encoder::h264_harness::PcmLog,
     /// Well-formed H.264 frame acks (datagram 0x0A) received. Counted and

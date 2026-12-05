@@ -4,8 +4,7 @@
 //! Ports the datagram receive loop (`main.ts` ~1280-1421),
 //! `handleSourceTileDatagram` (~1099-1276) and `finishAssembly` (~464-751)
 //! from `ghostframe-web-client/src/main.ts`. The order of operations here
-//! matches that reference exactly; see `.superpowers/sdd/task-11-report.md`
-//! for the line-by-line mapping table.
+//! matches that reference exactly.
 //!
 //! Safety: nothing in this path may panic on malformed or hostile input.
 //! All header decodes are fallible and short-circuit; all indexing goes

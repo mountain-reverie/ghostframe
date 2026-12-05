@@ -260,7 +260,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Sink text-grid mode: paint `font.rs` glyphs pixel-exactly. The X11
     // core-font `--text-grid` yields > 16 unique colours per tile, so PalRle
     // never wins classification on it.
-    // See docs/superpowers/specs/2026-05-15-m3.2c-verification-design.md.
     if args.x11_sink && args.text_grid {
         return ghostframe_test_pattern::text_grid_sink::run();
     }

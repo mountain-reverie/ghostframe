@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! D1 PR-8 (`transport/model-controller`, design A): the scene gates.
+//! D1 PR-8 (`transport/model-controller`): the scene gates.
 //!
 //! Each scene runs the model controller (the only controller) and prints its
 //! numbers as `P8 <scene> <name> <value>` before it asserts. `GF_P8_SEED` is
@@ -40,7 +40,7 @@ const MBIT: u64 = 125_000;
 const OVERDRIVE: f64 = 1.3;
 /// quinn's `max_ack_delay` as this server counts it (`rtt_estimator::MAX_ACK_DELAY`).
 const MAX_ACK_DELAY_US: u64 = 5_000;
-/// The host FIFO's allowance in the design's queue bounds (`T_q`, 10 ms).
+/// The host FIFO's allowance in the queue bounds (`T_q`, 10 ms).
 const T_Q_US: u64 = 10_000;
 /// One wire datagram, the window's floor unit.
 const MTU: u64 = 1_200;
@@ -356,11 +356,11 @@ async fn run_cell(c: &Cell) -> (usize, usize, f64) {
     (fills.len(), r.probes_completed as usize, worst)
 }
 
-/// Gate (design P8a): every probe cluster with backlog puts at least 0.9 of
+/// Gate (P8a): every probe cluster with backlog puts at least 0.9 of
 /// its target on the way. The premise is that the map had backlogged clusters
 /// at all (a map of starved windows would pass vacuously).
 ///
-/// The design adds "and `probes_completed > 0` in every cell". That count is
+/// The gate could also require `probes_completed > 0` in every cell. That count is
 /// reported (`probes_completed`) and not gated: the glue counts a window as
 /// completed only at 100.0 % of `target x duration` in tagged bytes, so a
 /// window that sent 98.8 % (less than one datagram short) is "abandoned", and
@@ -454,7 +454,7 @@ fn queue_bound_us(gain: f64, r_max_ratio: f64, prop_us: u64) -> u64 {
     (((gain * r_max_ratio - 1.0).max(0.0)) * rtt_eff as f64) as u64 + T_Q_US
 }
 
-/// Gate (design P8b): over the settled half the mean estimate is in
+/// Gate (P8b): over the settled half the mean estimate is in
 /// `[0.6, 1.2]` of the link **in the units it counts** (link rate times the
 /// payload fraction the run measured, as p6c and nested_cc do), on every one
 /// of five seeds; and over that settled half the bottleneck queue never
@@ -511,7 +511,7 @@ async fn p8b_droptail_c10_settles_in_band_with_a_queue_the_window_bounds() {
         ratios.push(ratio);
         peaks.push(peak(&queue_wait_us(&r, prop_us, from, to)));
     }
-    // The design's bound, at the design's gain: a run with another gain (the
+    // The bound, at the default gain: a run with another gain (the
     // mutation) is held to it.
     let bound = queue_bound_us(ModelSettings::default().gain, 1.2, 10_000);
     p8(
@@ -559,12 +559,12 @@ fn offered_bytes(r: &BrowserlessResult, from_us: u64, to_us: u64) -> u64 {
         .sum()
 }
 
-/// Gate (design P8c): with every client-to-server packet dropped for 2 s,
+/// Gate (P8c): with every client-to-server packet dropped for 2 s,
 ///
 /// * the server puts at most one window on the link: bytes offered after the
 ///   in-flight acknowledgements have landed (100 ms in) are at most
 ///   `W(R_max) + 16 datagrams` (PTO probes are exempt from the window; there
-///   are about six PTOs in 2 s, two datagrams each). The design states this as
+///   are about six PTOs in 2 s, two datagrams each). The ideal statement is
 ///   "quinn bytes-in-flight stay at most `W` (structural)"; quinn does not
 ///   export its in-flight count, and a counter kept from the controller's own
 ///   callbacks drifts upward under loss, so the property is read off the
@@ -579,7 +579,7 @@ fn offered_bytes(r: &BrowserlessResult, from_us: u64, to_us: u64) -> u64 {
 /// `persistent_congestion_events=0`, `offered_in_blackout_B=11146` for 6 s):
 /// only the acknowledgements are lost, the data arrives, and the first
 /// acknowledgement afterwards covers it all, so quinn declares no loss. The
-/// design's "backstop for lost feedback" therefore never fires on lost
+/// controller's "backstop for lost feedback" therefore never fires on lost
 /// feedback alone; the window is what bounds the flow, and the collapse is
 /// covered by the controller's unit test.
 ///
@@ -1094,7 +1094,7 @@ async fn p8d_run(
     }
 }
 
-/// Gate (design P8d, the structural half): zero spurious retransmissions
+/// Gate (P8d, the structural half): zero spurious retransmissions
 /// after the resume, and the premise that the session resumed and queued.
 #[tokio::test(start_paused = true)]
 async fn p8d_a_capacity_drop_during_an_idle_costs_no_spurious_resend() {
@@ -1109,18 +1109,18 @@ async fn p8d_a_capacity_drop_during_an_idle_costs_no_spurious_resend() {
     }
 }
 
-/// Queue half of design P8d, REPORTED, NOT GATED: the owner accepts some tail
+/// Queue half of P8d, REPORTED, NOT GATED: the owner accepts some tail
 /// latency for better latency and throughput the rest of the time. The cold
 /// restart's first round trip puts tens of kB on a 2 Mbit/s link before any
 /// feedback can cut it (queue ~215 ms against the 113 ms bound derived from
 /// the window). The bound is printed as `queue_bound_ms` and
-/// the peak as `queue_peak_after_resume_ms`. Design P8d: zero spurious retransmissions after the resume
+/// the peak as `queue_peak_after_resume_ms`. P8d: zero spurious retransmissions after the resume
 /// (structural: timers start at departure and a PTO resets on every ack), and
 /// the peak queue stays at or under the bound for the restart actually taken:
 /// the cold restart resumes at `max(start, restart_fraction x held)` and the
 /// window gain is `restart_gain` until the first feedback and `G` after it, so
 /// the bound is `(G x k' - 1) x RTT_eff + T_q` with `k'` the resumed rate over
-/// the new link (design section 6.6 gives the `G = 1` figure, which holds only
+/// the new link (the `G = 1` figure holds only
 /// for that first round trip). Mutation: hold the rate through the idle
 /// (`T_hold` of an hour) with `G = 2`: 665 ms of queue against the bound.
 #[tokio::test(start_paused = true)]

@@ -35,7 +35,7 @@ impl std::error::Error for DisplayError {}
 /// **Nothing above this trait may mention X, RandR, or millimetres.** A
 /// future headless-Wayland backend implements the same two methods with
 /// `set_custom_mode` and `set_scale`; that port should need no change above
-/// this line. See the M4b design doc §5 and §7.
+/// this line.
 pub trait DisplayController: Send + Sync {
     /// The framebuffer ceiling. Requests above it are clamped, never rejected.
     fn ceiling(&self) -> (u16, u16);

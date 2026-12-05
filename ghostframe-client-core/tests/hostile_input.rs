@@ -498,7 +498,7 @@ fn a_pal_rle_index_past_the_palette_count_is_reported_and_not_delivered() {
 
 #[test]
 fn a_rejected_bundled_pal_rle_tile_leaves_its_palette_unpopulated() {
-    // The design point: a rejected bundled payload's upsert is not applied, so
+    // The point: a rejected bundled payload's upsert is not applied, so
     // a later thin tile against that palette is ThinUncachedPalette (the case
     // the server recovers from by re-bundling), not decoded against colours
     // the server never successfully delivered.

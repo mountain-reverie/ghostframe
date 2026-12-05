@@ -32,8 +32,8 @@ const fn fourcc_code(a: u8, b: u8, c: u8, d: u8) -> u32 {
 pub const DRM_FORMAT_NV12: u32 = fourcc_code(b'N', b'V', b'1', b'2');
 
 /// `DRM_FORMAT_R8`: one 8-bit sample per pixel. The luma layer's format in
-/// the two-layer export shape. Verified against the Task 1 spike's
-/// recorded `layer[0] format=0x20203852` (spec Sec 7.1).
+/// the two-layer export shape. Verified against a recorded
+/// `layer[0] format=0x20203852` from a real export.
 pub const DRM_FORMAT_R8: u32 = fourcc_code(b'R', b'8', b' ', b' ');
 
 /// `DRM_FORMAT_GR88`: two interleaved 8-bit samples per pixel (U then V).
@@ -76,10 +76,10 @@ pub struct DmabufPlanes {
     /// `ghostframe-client-gpu/src/import.rs`), but a driver that defers the
     /// close makes the same double-close silent rather than fatal. So handing
     /// this fd over directly double-closes it against the `AVFrame`'s own
-    /// unref, on every driver, whether or not it aborts. The design imports the same dmabuf
+    /// unref, on every driver, whether or not it aborts. The importer imports the same dmabuf
     /// twice (luma and chroma planes), which would be two closes of one fd.
-    /// The future importer (Task 6's `import.rs`) must `dup()` this fd for
-    /// exactly this reason.
+    /// The importer (`ghostframe-client-gpu`'s `import.rs`) must `dup()` this
+    /// fd for exactly this reason.
     pub fd: i32,
     pub modifier: u64,
     /// Total size of the dmabuf object, straight from
@@ -130,7 +130,7 @@ impl DmabufPlanes {
     /// than used to index or bound a loop, so a garbage
     /// `nb_layers`/`nb_planes` (negative, or larger than the fixed `[_; 4]`
     /// arrays hold) reports a `Descriptor` error instead of indexing out of
-    /// bounds -- this runs per frame, on Task 9's render thread, where a
+    /// bounds -- this runs per frame, on the render thread, where a
     /// panic takes the session down over a decode the driver merely
     /// described oddly.
     pub fn from_descriptor(
@@ -243,7 +243,7 @@ fn plane_desc(p: &ffi::AVDRMPlaneDescriptor) -> Result<PlaneDesc, H264Error> {
     }
     // `offset`/`pitch` are `isize` in the ffmpeg binding; a negative value
     // cast straight to `u64` would wrap into an enormous positive one and
-    // sail into Task 6's `vkBindImageMemory` as a huge, wrong offset.
+    // sail into `vkBindImageMemory` as a huge, wrong offset.
     let offset = u64::try_from(p.offset)
         .map_err(|_| H264Error::Descriptor(format!("plane offset {} is negative", p.offset)))?;
     let pitch = u64::try_from(p.pitch)
@@ -701,7 +701,7 @@ mod tests {
     /// straight off it. A count larger than the array, or negative (which
     /// wraps to a huge `usize` on the `as` cast), must report a
     /// `Descriptor` error instead of taking the process down -- this runs
-    /// per frame, on Task 9's render thread.
+    /// per frame, on the render thread.
     /// Asserting the message, not just the `Descriptor` variant, matters
     /// here specifically: every rejection path in this file returns the
     /// same variant, so a bare `matches!` would still pass if this

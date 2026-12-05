@@ -48,7 +48,7 @@ pub(crate) struct HostIo {
 ///
 /// **A guess, not a measurement.** Roughly the pause a person makes on
 /// releasing a window edge, and far longer than the 2.6-4.9 ms a resolution
-/// change costs (M3 spec §10.7), so being wrong means latency on the last
+/// change costs, so being wrong means latency on the last
 /// resize rather than thrash. If it proves wrong, measure a real resize
 /// drag rather than guessing again.
 pub(super) const DISPLAY_MODE_DEBOUNCE_US: u64 = 250_000;

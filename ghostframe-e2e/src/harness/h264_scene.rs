@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Helpers for the H.264 browserless scenes (design T3): the client side that
+//! Helpers for the H.264 browserless scenes (T3, `docs/design/h264-transport.md`
+//! section 10): the client side that
 //! decodes what the real `ClientCore` hands out, the analysis that compares
 //! it with what the encoder meant, loss patterns and a capacity step.
 //!
@@ -457,7 +458,7 @@ pub fn pcm_load(mode: ghostframe_lib::harness_api::h264_harness::PcmMode) -> H26
 
 impl H264Outcome {
     /// The longest a stretch without a correct picture may last when the
-    /// stream recovers from its anchor (design T3 scene 1): each recovery
+    /// stream recovers from its anchor (T3 scene 1): each recovery
     /// attempt costs three round trips and the loss path's verdict latency,
     /// and an attempt can itself be lost, once per frame of the longest run
     /// of lost frames; plus the allowance `FREEZE_GAP_FRAMES` already grants.

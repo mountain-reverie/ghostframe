@@ -3,8 +3,7 @@
 //!
 //! Owns the tsnet transport, a net, a decode and a render thread, and exposes
 //! an idiomatic Rust [`Client`] API that `ghostframe-client-capi` wraps in
-//! a C ABI. See `docs/superpowers/specs/2026-09-22-native-client-design.md`
-//! for the full design.
+//! a C ABI.
 //!
 //! - [`bootstrap`]: fetches and pins the server's WebTransport cert hash
 //!   over `/config.json`.
@@ -83,8 +82,7 @@ pub enum ClientError {
     Cdf53Coverage(String),
 }
 
-/// Configuration for a [`Client`]. Mirrors `gf_client_config` in the C API
-/// design (`docs/superpowers/specs/2026-09-22-native-client-design.md`, ยง4).
+/// Configuration for a [`Client`]. Mirrors `gf_client_config` in the C API.
 pub struct Config {
     /// This client's own tsnet node name.
     pub hostname: String,

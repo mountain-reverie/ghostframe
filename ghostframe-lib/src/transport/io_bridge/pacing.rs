@@ -288,7 +288,7 @@ impl IoBridge {
     }
 
     /// The rate admission runs at, bytes per second, and which input set it
-    /// (D1 design A, the model controller):
+    /// (D1, the model controller):
     ///
     /// ```text
     /// R = max( probe_target / f, E / f, one datagram per tick )

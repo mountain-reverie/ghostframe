@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The H.264 encoder backend trait (design 4.1).
+//! The H.264 encoder backend trait.
 //!
 //! A backend turns one NV12 picture and one [`FramePlan`] into one access
 //! unit. A backend that executes the plan (libva-direct) does what it says:
@@ -56,7 +56,7 @@ pub(crate) enum RcMode {
     Cqp { qp: u8 },
 }
 
-/// A P frame may be this many average frames big (design 4.3).
+/// A P frame may be this many average frames big.
 pub(crate) const FRAME_CAP_FRAMES: u32 = 3;
 /// The P-frame VBV holds at least this long at the rate.
 pub(crate) const VBV_SECS: f64 = 0.1;
@@ -176,7 +176,7 @@ pub(crate) struct AuMeta {
     /// parsed with our parameters (the legacy backend).
     pub header: Option<SliceHeader>,
     /// The picture the backend passed as `RefPicList0[0]`, by `frame_seq`:
-    /// the backend's own DPB truth (design 3.3).
+    /// the backend's own DPB truth.
     pub ref_seq: Option<u32>,
     /// The stream parameters the backend's SPS/PPS carry, on an IDR access
     /// unit of a backend whose stream is its own (openh264). The reference

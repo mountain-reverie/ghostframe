@@ -4,7 +4,7 @@
 //! Exists so the shader can be checked against something, and so the
 //! constants live in one Rust place that a test compares against the WGSL.
 //! Both invert `ghostframe-lib/src/capture/shaders/bgra_to_nv12.comp`, which
-//! is **full-range BT.601** -- see the design doc §5. Not BT.709. Not
+//! is **full-range BT.601**. Not BT.709. Not
 //! limited range. Counting the forward shader itself, the same six
 //! coefficients and the `0.502` chroma centre appear in three places, not
 //! two: this file, the WGSL, and the `.comp` shader they both invert. All
@@ -16,10 +16,10 @@
 //! - [`nv12_pixel_to_rgb_f32`] is pure colour-matrix arithmetic on three
 //!   already-selected samples, stopped right where the fragment shader
 //!   itself stops: `clamp(r/g/b, 0.0, 1.0)`, before any write to a colour
-//!   target. This is what Tier A of Task 8's oracle (design doc §9.2)
+//!   target. This is what Tier A of the shader oracle
 //!   compares against a real `Rgba32Float` render target, bit-exactly --
 //!   that target receives the fragment's `vec4<f32>` untouched (no fp16
-//!   packing, spec §9.1), so this function's output IS the fragment shader's
+//!   packing), so this function's output IS the fragment shader's
 //!   output, not a model of one.
 //! - [`nv12_pixel_to_rgba`] carries that through the fixed-function unorm8
 //!   **write** ([`to_u8`]), modelling a conformant `Rgba8Unorm` target. Task
@@ -42,7 +42,7 @@
 //! (1.0 / 255.0)`): the two round differently for 126 of the 256 possible
 //! byte values, which would make this reference disagree with a correct
 //! shader wholesale rather than by the handful of FMA-reachable samples
-//! recorded in spec §9.1.
+//! the oracle's Tier A reports.
 
 /// Chroma is centred on 128/255, matching the forward shader's `+ 0.502`.
 pub const CHROMA_CENTRE: f32 = 0.502;
@@ -72,13 +72,13 @@ pub const B_COEFF: [f32; 3] = [1.0, 1.772160, 0.000990];
 /// Convert one already-selected NV12 sample triple to the fragment shader's
 /// own pre-quantisation output: `[r, g, b]`, each already clamped to `[0,
 /// 1]` exactly as `fs_main`'s `clamp(r/g/b, 0.0, 1.0)` does, and in the same
-/// arithmetic order (no FMA contraction -- see the module doc and design
-/// doc §9.1, which measured 0 bit differences between this style of plain
-/// Rust f32 arithmetic and the GPU's `v_mad_f32`).
+/// arithmetic order (no FMA contraction -- see the module doc; 0 bit
+/// differences were measured between this style of plain Rust f32
+/// arithmetic and the GPU's `v_mad_f32`).
 ///
-/// This is the function Task 8's Tier A oracle asserts bit-exact equality
+/// This is the function the Tier A oracle asserts bit-exact equality
 /// against on a real `Rgba32Float` render target: that format receives the
-/// fragment shader's `vec4<f32>` with no packing at all (design doc §9.1),
+/// fragment shader's `vec4<f32>` with no packing at all,
 /// so there is no quantisation step between this function and what the GPU
 /// writes -- unlike [`nv12_pixel_to_rgba`] below, which goes one step
 /// further into a *specific* target format's write.

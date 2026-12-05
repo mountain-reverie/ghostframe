@@ -43,7 +43,7 @@ pub fn default_device() -> String {
 /// is a black window rather than a degraded one.
 ///
 /// Deliberately does NOT test whether the decoded surface can be imported
-/// into Vulkan -- that is a separate question (see the design doc §7), and
+/// into Vulkan -- that is a separate question (a Vulkan import has its own failure modes), and
 /// conflating them would make an import bug look like missing hardware.
 pub fn h264_decode_available() -> bool {
     // ffmpeg logs libva failures straight to stderr at its default level. On a

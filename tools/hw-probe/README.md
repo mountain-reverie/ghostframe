@@ -1,9 +1,9 @@
 # Hardware probes
 
-Four small programs that answer the questions
-[the GLES + V4L2 design doc](../../docs/superpowers/specs/2026-09-25-native-client-gles-v4l2-design.md)
-is built on. They exist so that document's "Measured baseline" table can be
-re-derived on a new machine instead of trusted.
+Four small programs that answer the questions the native client's GLES + V4L2
+port is built on (what the GPU imports, what the stateless decoder accepts).
+They exist so those measurements can be re-derived on a new machine instead of
+trusted.
 
 They are diagnostics, not part of the build. Nothing in the workspace links
 them and CI does not run them — a runner has neither a Mali GPU nor a stateless
@@ -61,7 +61,7 @@ yields a dmabuf at 640x480 and silently falls back to a per-frame CPU copy at
 measuring the easy case.
 
 **`dmabuf_probe.py`** — checks whether GStreamer's stateless decoder yields
-dmabufs. Worth keeping even though the design rejects GStreamer: it is the
+dmabufs. Worth keeping even though GStreamer is not the primary decoder: it is the
 proof that the hardware path works at all, independent of any Rust, and
 GStreamer remains the documented fallback. Note it reports `dmabuf=True` while
 the caps say plain `video/x-raw` — GStreamer 1.22 has no `memory:DMABuf`

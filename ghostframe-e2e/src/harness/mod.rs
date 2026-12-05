@@ -4,9 +4,6 @@
 //!
 //! Sub-modules group helpers by concern; everything is re-exported
 //! from `ghostframe_e2e::harness` for convenience.
-//!
-//! See `docs/superpowers/specs/2026-06-01-m3.5-bench-publication-design.md`
-//! for the API contract.
 
 pub mod browser;
 pub mod browserless;
@@ -32,7 +29,7 @@ pub mod transport;
 pub mod weston;
 
 // Flat re-exports so callers can `use ghostframe_e2e::harness::*;` and
-// get the legacy `tests/e2e/helpers.rs` flat API.
+// get the flat helper API the e2e tests use.
 pub use browser::{
     BrowserSession, ChromiumSession, FirefoxLaunch, FirefoxSession, KeyEventKind, PointerEventKind,
     run_input_dispatch_smoke,

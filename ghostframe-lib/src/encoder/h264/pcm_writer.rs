@@ -57,7 +57,7 @@ fn nal(ref_idc: u8, kind: u8, rbsp: Vec<u8>) -> Vec<u8> {
 
 /// SPS and PPS, Annex B. Main profile, POC type 0, `gaps_in_frame_num` as the
 /// params say, and a VUI saying nothing is reordered, so a decoder outputs
-/// each picture as it is fed (design 3.1).
+/// each picture as it is fed.
 pub(crate) fn parameter_sets(p: &StreamParams) -> Vec<u8> {
     let mut w = BitWriter::default();
     w.put_bits(77, 8);

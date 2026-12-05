@@ -11,7 +11,7 @@
 //! matters here: the SAD reference (`prev`) and the upload image (`upload`)
 //! are separate, the compare is thresholded so they can differ, an unchanged
 //! tick never sees pixels, and the escalation forward reads `upload`, never
-//! `prev` (design 3.3, H2).
+//! `prev`.
 
 use super::*;
 use crate::capture::gpu_pipeline::TileAnalysis;

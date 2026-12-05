@@ -52,7 +52,7 @@ async fn a_session_stamp_is_on_the_bridge_clock_and_uptime_follows_virtual_time(
     );
 }
 
-/// The spec's test: a session lasts 10 s of virtual time, and the
+/// A session lasts 10 s of virtual time, and the
 /// `connection lost` line says so. A wall clock reads ~0 here.
 #[tokio::test(start_paused = true)]
 async fn connection_lost_reports_session_secs_in_virtual_time() {
