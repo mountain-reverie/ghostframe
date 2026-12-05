@@ -513,6 +513,96 @@ typedef struct FfiHandle FfiHandle;
  */
 typedef struct FfiHandle *GfServerHandle;
 
+/**
+ * The input events of the connected client, delivered to the embedder.
+ * Every function pointer is required except `release_held`.
+ *
+ * Callbacks run on the library's own threads, never on the thread that
+ * called `gf_server_new_with_options`, and may run concurrently with each
+ * other and with the display callback: marshal to your own event loop.
+ * They must return promptly, must not call back into this library (in
+ * particular not `gf_server_destroy`), and must not unwind (no C++
+ * exception, no `longjmp`).
+ */
+typedef struct GfInputCallbacks {
+  /**
+   * Passed back as the first argument of every callback. It must stay
+   * valid until `gf_server_destroy` returns.
+   */
+  void *user_data;
+  void (*pointer_move)(void *user_data, int16_t x, int16_t y);
+  void (*pointer_button)(void *user_data, int16_t x, int16_t y, uint8_t button, bool down);
+  /**
+   * `dx` and `dy` are in notches, already clamped by the library.
+   */
+  void (*wheel)(void *user_data, int16_t dx, int16_t dy);
+  void (*key)(void *user_data, uint32_t keysym, bool down);
+  /**
+   * Optional (may be NULL). Release every key and button the embedder
+   * pressed on the client's behalf and has not released. Called once by
+   * `gf_server_destroy`, after all other callbacks have stopped, on the
+   * thread that called it: the one callback that runs on the caller's
+   * thread.
+   */
+  void (*release_held)(void *user_data);
+} GfInputCallbacks;
+
+/**
+ * The display-mode requests of the connected client, delivered to the
+ * embedder. The same threading rules as `GfInputCallbacks` apply.
+ */
+typedef struct GfDisplayCallbacks {
+  /**
+   * Passed back as the first argument of `set_output`. It must stay valid
+   * until `gf_server_destroy` returns.
+   */
+  void *user_data;
+  /**
+   * The largest output, in pixels. A request above it is clamped, never
+   * rejected. Both must be non-zero.
+   */
+  uint16_t ceiling_width;
+  uint16_t ceiling_height;
+  /**
+   * Apply a resolution and a scale (1000 is 100 %) together. Returns 0 on
+   * success, non-zero on failure. Requests are debounced, so a resize
+   * drag arrives as a few calls, not one per pixel.
+   */
+  int32_t (*set_output)(void *user_data, uint16_t width, uint16_t height, uint16_t scale_milli);
+} GfDisplayCallbacks;
+
+/**
+ * Everything `gf_server_new_with_options` takes.
+ *
+ * The struct grows by appending fields. An embedder sets `struct_size` to
+ * `sizeof(GfServerOptions)` of the header it was built against, and a newer
+ * library accepts that older, smaller struct and reads only the fields
+ * `struct_size` covers. A `struct_size` below the first version's size (the
+ * end of `display`) is refused.
+ */
+typedef struct GfServerOptions {
+  /**
+   * `sizeof(GfServerOptions)` of the caller's header.
+   */
+  uint32_t struct_size;
+  /**
+   * The four strings follow the rules of `gf_server_new`: non-null,
+   * NUL-terminated.
+   */
+  const char *hostname;
+  const char *authkey;
+  const char *state_dir;
+  const char *control_url;
+  /**
+   * NULL: the client's input is dropped.
+   */
+  const struct GfInputCallbacks *input;
+  /**
+   * NULL: the client's display-mode requests are dropped.
+   */
+  const struct GfDisplayCallbacks *display;
+} GfServerOptions;
+
 
 
 /**
@@ -524,6 +614,10 @@ typedef struct FfiHandle *GfServerHandle;
  * Sign-in URLs are redacted from the logs, so a node with neither could only
  * wait for a sign-in nobody can see; it fails instead (null).
  *
+ * The server has no input injector and no display controller: the client's
+ * input and display-mode requests are dropped. Use
+ * `gf_server_new_with_options` to receive them.
+ *
  * # Safety
  * All string pointers must be valid, NUL-terminated C strings.
  */
@@ -531,6 +625,39 @@ GfServerHandle gf_server_new(const char *hostname,
                              const char *authkey,
                              const char *state_dir,
                              const char *control_url);
+
+/**
+ * Create and start a new GhostframeServer that hands the client's input and
+ * display-mode requests to the embedder. Returns a handle on success, or
+ * null on failure. Everything `gf_server_new` says about the strings and the
+ * join applies.
+ *
+ * `options->struct_size` must be the `sizeof(GfServerOptions)` of the header
+ * the caller was built against. A library with a larger struct than the
+ * caller's accepts it and reads only the fields that size covers, so an
+ * embedder built against an older header keeps working. It is refused (null)
+ * when below the size of the first version, that is when it does not cover
+ * `display`.
+ *
+ * Fails (null) when `options` is null, `struct_size` is too small, a string
+ * is null, a required callback is NULL (`pointer_move`, `pointer_button`,
+ * `wheel` and `key` when `input` is given; `set_output` and non-zero
+ * ceilings when `display` is given), or the server cannot start.
+ *
+ * The option structs are copied during the call; they need not outlive it.
+ * Each `user_data` must stay valid until `gf_server_destroy` returns.
+ *
+ * The callbacks run on the library's own threads, never on the calling
+ * thread, possibly concurrently with each other. The one exception is
+ * `release_held`, run by `gf_server_destroy` on its caller's thread.
+ * After `gf_server_destroy` returns no callback is running and none will
+ * run.
+ *
+ * # Safety
+ * `options` must point to memory readable for `options->struct_size` bytes,
+ * whose string and callback struct pointers are valid as described above.
+ */
+GfServerHandle gf_server_new_with_options(const struct GfServerOptions *options);
 
 /**
  * Submit a frame for tiling and transmission.
@@ -594,7 +721,13 @@ int32_t gf_server_wait_for_client(GfServerHandle handle, uint32_t timeout_ms);
 /**
  * Destroy a GhostframeServer and free its resources.
  *
+ * Stops the server's threads and waits for any callback in flight to
+ * return, so after this returns no callback is running and none will run.
+ * Then calls the input `release_held` callback, if one was given, on the
+ * calling thread. Must not be called from a callback.
+ *
  * # Safety
- * `handle` must be a valid pointer from `gf_server_new`, or null.
+ * `handle` must be a valid pointer from `gf_server_new` or
+ * `gf_server_new_with_options`, or null.
  */
 void gf_server_destroy(GfServerHandle handle);
