@@ -70,6 +70,24 @@ pub enum Command {
         /// the session rather than however long the tailnet took to come up.
         #[arg(long, value_name = "SECONDS")]
         duration: Option<u64>,
+
+        /// Replay timed input and display-mode events from this file.
+        ///
+        /// Needs `--headless`. One event per line, `#` starts a comment:
+        ///
+        ///   <ms> mode <width> <height>
+        ///   <ms> move <x> <y>
+        ///   <ms> button <x> <y> <button> down|up
+        ///   <ms> wheel <dx> <dy>
+        ///   <ms> key <keysym> down|up      (keysym decimal or 0x hex)
+        ///
+        /// `<ms>` counts from the first frame's arrival, not from the
+        /// connection: a server has nothing to act on before it has sent a
+        /// frame. Times never go back. The whole file is checked before
+        /// connecting. With `--duration`, events still due when it ends are
+        /// not sent.
+        #[arg(long, value_name = "PATH", requires = "headless", verbatim_doc_comment)]
+        input_script: Option<std::path::PathBuf>,
     },
 }
 

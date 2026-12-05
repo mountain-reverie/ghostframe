@@ -10,6 +10,7 @@ use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
 use crate::chord::{Chord, ChordAction};
 use crate::cli::parse_prefix;
 use crate::geometry::{Placement, map_pointer};
+use crate::input_script::ScriptEvent;
 use crate::window::{self, Backend, WindowEvent};
 
 /// Errors surfaced by the CLI's subcommands.
@@ -495,6 +496,9 @@ pub struct ConnectOptions {
     pub dump_dir: Option<PathBuf>,
     /// Stop this long after the session is established.
     pub duration: Option<Duration>,
+    /// Timed input to replay; headless only. See `Command::Connect`'s
+    /// `--input-script`.
+    pub input_script: Option<PathBuf>,
 }
 
 /// `base` with the dump settings of `--dump-dir` laid over it: every frame, not
@@ -567,6 +571,10 @@ pub fn connect(
     // happens to be logged in.
     let prefix = parse_prefix(&chord_prefix).map_err(CommandError::Message)?;
     let mut chord = Chord::new(prefix);
+    let script = match opts.input_script.as_deref() {
+        Some(path) => read_input_script(path)?,
+        None => Vec::new(),
+    };
 
     let dir = state_dir()?;
     if !dir.join("tailscaled.state").exists() {
@@ -651,7 +659,7 @@ pub fn connect(
             &mut |_| {},
             &mut should_quit,
         ),
-        None => run_headless_loop(&mut client, &mut should_quit),
+        None => run_headless_loop(&mut client, &script, &mut should_quit),
     };
 
     // Always tear the session down, even if the loop errored -- best-effort,
@@ -687,6 +695,40 @@ fn install_quit_signals() {
     }
 }
 
+/// Read and validate an `--input-script` file, before anything connects.
+fn read_input_script(path: &std::path::Path) -> Result<Vec<(Duration, ScriptEvent)>, CommandError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| CommandError::Message(format!("{}: {e}", path.display())))?;
+    crate::input_script::parse(&text)
+        .map_err(|e| CommandError::Message(format!("{}: {e}", path.display())))
+}
+
+/// Send one scripted event. Input goes through `log_input_forwarded`, so key
+/// values are logged at debug and pointer motion at trace, as for a window.
+fn play_script_event(client: &Client, event: ScriptEvent) {
+    let input = match event {
+        ScriptEvent::Mode { width, height } => {
+            tracing::debug!(width, height, "script: display mode requested");
+            client.request_display_mode(width, height);
+            return;
+        }
+        ScriptEvent::Move { x, y } => InputToSend::PointerMotion { x, y },
+        ScriptEvent::Button { x, y, button, down } => {
+            InputToSend::PointerButton { x, y, button, down }
+        }
+        ScriptEvent::Wheel { dx, dy } => InputToSend::Wheel { dx, dy },
+        ScriptEvent::Key { keysym, down } => InputToSend::Key { keysym, down },
+    };
+    match log_input_forwarded(input) {
+        InputToSend::Key { keysym, down } => client.push_key(keysym, down),
+        InputToSend::PointerMotion { x, y } => client.push_pointer_motion(x, y),
+        InputToSend::PointerButton { x, y, button, down } => {
+            client.push_pointer_button(x, y, button, down)
+        }
+        InputToSend::Wheel { dx, dy } => client.push_wheel(dx, dy),
+    }
+}
+
 /// How long one `poll(2)` call waits for either fd before looping again.
 /// Long enough to avoid spinning, short enough that the loop still notices
 /// a `Ctrl-C`-adjacent shutdown promptly.
@@ -705,17 +747,46 @@ const POLL_TIMEOUT_MS: i32 = 100;
 /// Frames are acquired and released immediately. Nothing is reading them, so
 /// there is no idle-notify equivalent to wait for, and holding them would stall
 /// the export ring after three frames.
+///
+/// `script` is replayed with its times counted from the first frame (a
+/// server has nothing to act on before it); the poll timeout is cut short so
+/// an event fires on time when no frame arrives.
 fn run_headless_loop(
     client: &mut Client,
+    script: &[(Duration, ScriptEvent)],
     should_quit: &mut dyn FnMut() -> bool,
 ) -> Result<(), CommandError> {
     let client_fd = client.event_fd();
     let mut frames: u64 = 0;
+    let mut script_start: Option<Instant> = None;
+    let mut next_event = 0;
 
     loop {
         if should_quit() {
+            let unsent = script.len() - next_event;
+            if unsent > 0 {
+                tracing::info!(unsent, "headless run ended before the input script did");
+            }
             tracing::info!(frames, "headless run finished");
             return Ok(());
+        }
+
+        let mut poll_timeout_ms = POLL_TIMEOUT_MS;
+        if let Some(start) = script_start {
+            let now = Instant::now();
+            while let Some((at, event)) = script.get(next_event)
+                && start + *at <= now
+            {
+                play_script_event(client, *event);
+                next_event += 1;
+            }
+            if let Some((at, _)) = script.get(next_event) {
+                // Rounded up: waking a hair early would find nothing due and
+                // spin on a zero timeout.
+                let wait = (start + *at).saturating_duration_since(now);
+                let wait_ms = i32::try_from(wait.as_millis() + 1).unwrap_or(i32::MAX);
+                poll_timeout_ms = poll_timeout_ms.min(wait_ms);
+            }
         }
 
         let mut fds = [libc::pollfd {
@@ -725,7 +796,7 @@ fn run_headless_loop(
         }];
         // SAFETY: `fds` points to one valid, initialised `pollfd` for the
         // duration of the call; `poll` only writes its `revents`.
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 1, POLL_TIMEOUT_MS) };
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 1, poll_timeout_ms) };
         if rc < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() == std::io::ErrorKind::Interrupted {
@@ -737,6 +808,7 @@ fn run_headless_loop(
         while let Some(ev) = client.next_event() {
             match ev {
                 ClientEvent::FrameReady { .. } => {
+                    script_start.get_or_insert_with(Instant::now);
                     if let Some(frame) = client.acquire_frame() {
                         client.release_frame(frame.frame_id);
                         frames += 1;
