@@ -388,7 +388,6 @@ ci-unit skip="":
     # the borrow-checker compile-fail checks of the gpu_pipeline views.
     cargo test -p ghostframe-lib --doc capture::
     xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace --bins
-    cargo test -p ghostframe-lib --test bwe_bench
     cargo test -p ghostframe-server --test commands
 
 # CI's `build-release` job: the whole workspace in release mode, without the e2e

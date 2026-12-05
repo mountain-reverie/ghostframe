@@ -179,7 +179,7 @@ async fn under_framing_a_solid_tile_whose_only_datagram_is_dropped_is_still_repa
 #[tokio::test(start_paused = true)]
 async fn a_churning_scene_with_blocks_on_sends_and_bills_repairs() {
     use ghostframe_lib::config::FecBlockParams;
-    use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass;
+    use ghostframe_lib::harness_api::WireClass;
     let scene = BrowserlessScene {
         seed: 0xB0_B057,
         tick_budget_floor_bytes: None,

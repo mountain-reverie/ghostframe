@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use ghostframe_e2e::harness as helpers;
 use ghostframe_e2e::harness::BrowserSession as _;
-use ghostframe_lib::transport::protocol::Codec;
+use ghostframe_protocol::protocol::Codec;
 
 use std::time::Duration;
 
@@ -5316,11 +5316,11 @@ fn e2e_cdf53_real_capture_roundtrip_exact() {
                 }
             }
             // Forward → encode → decode → inverse round-trip.
-            let coeffs = ghostframe_lib::encoder::cdf53::forward(&tile_bgra);
-            let passes = ghostframe_lib::encoder::cdf53::encode_passes(&coeffs);
+            let coeffs = ghostframe_protocol::codec::cdf53::forward(&tile_bgra);
+            let passes = ghostframe_protocol::codec::cdf53::encode_passes(&coeffs);
             let pass_refs: Vec<&[u8]> = passes.iter().map(|p| p.as_slice()).collect();
-            let decoded = ghostframe_lib::encoder::cdf53::decode_passes(&pass_refs);
-            let recovered_bgr = ghostframe_lib::encoder::cdf53::inverse(&decoded);
+            let decoded = ghostframe_protocol::codec::cdf53::decode_passes(&pass_refs);
+            let recovered_bgr = ghostframe_protocol::codec::cdf53::inverse(&decoded);
             // Compare recovered BGR to source BGR (the forward strips
             // alpha; the inverse never produces alpha).
             let mut tile_diffs = 0;

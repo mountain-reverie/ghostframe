@@ -2,13 +2,13 @@
 //! Declarative tile-spec encoders for netsim scene construction.
 //!
 //! Turns a small, hand-authored `TileSpec` into the exact `TileWork` items
-//! the scheduler consumes (`ghostframe_lib::transport::scheduler::TileWork`),
+//! the scheduler consumes (`ghostframe_lib::harness_api::TileWork`),
 //! so later netsim harness tasks can build test scenes without hand-crafting
 //! wire payloads.
 
-use ghostframe_lib::transport::io_bridge::now_std;
-use ghostframe_lib::transport::protocol::Codec;
-use ghostframe_lib::transport::scheduler::{TileWork, WorkState};
+use ghostframe_lib::harness_api::now_std;
+use ghostframe_lib::harness_api::{TileWork, WorkState};
+use ghostframe_protocol::protocol::Codec;
 
 use ghostframe_protocol::codec::cdf53;
 use ghostframe_protocol::codec::pal_rle::{

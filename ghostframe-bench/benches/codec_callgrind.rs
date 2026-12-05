@@ -16,7 +16,7 @@
 
 use gungraun::{library_benchmark, library_benchmark_group, main};
 
-use ghostframe_lib::transport::protocol::{
+use ghostframe_lib::bench_api::protocol::{
     Codec, DATAGRAM_HEADER_SIZE, DatagramHeader, FRAME_HEADER_SIZE, FrameHeader, MAX_TILE_PAYLOAD,
     TILE_HEADER_SIZE, TileFragmentInputs, TileHeader, fragment_frame, fragment_tile,
     max_fragment_payload,

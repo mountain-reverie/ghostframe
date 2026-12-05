@@ -31,7 +31,7 @@ use ghostframe_e2e::harness::load_profile::{
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
 use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, NetProfile};
 use ghostframe_lib::config::ModelSettings;
-use ghostframe_lib::transport::model_controller::{RTT_WINDOW, model_window};
+use ghostframe_lib::harness_api::{RTT_WINDOW, model_window};
 use std::time::Duration;
 
 const S: u64 = 1_000_000;

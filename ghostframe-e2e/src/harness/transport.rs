@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::Router;
-use ghostframe_lib::framing::{encode_frame, parse_frame_rest};
+use ghostframe_lib::harness_api::{encode_frame, parse_frame_rest};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, UdpSocket, UnixStream as TokioUnixStream};

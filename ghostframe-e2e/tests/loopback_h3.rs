@@ -26,8 +26,8 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as TlsError, SignatureScheme};
 use web_transport_proto::{ConnectRequest, Settings};
 
-use ghostframe_lib::transport::origin::OriginPolicy;
-use ghostframe_lib::transport::webtransport::WebTransportServer;
+use ghostframe_lib::WebTransportServer;
+use ghostframe_lib::harness_api::OriginPolicy;
 
 // ---------------------------------------------------------------------------
 // Test-only: TLS verifier that accepts any self-signed cert

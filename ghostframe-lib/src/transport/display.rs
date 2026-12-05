@@ -7,10 +7,8 @@
 //! why `scale_milli` is authoritative and `mm_*` advisory. This module keeps
 //! the lib's paths and the server-side [`DisplayController`] trait.
 
-pub use ghostframe_protocol::feedback_stream::{
-    DisplayInfoMsg, DisplayModeMsg, DISPLAY_INFO_MSG_TYPE, DISPLAY_INFO_SIZE,
-    DISPLAY_MODE_MSG_TYPE, DISPLAY_MODE_SIZE,
-};
+#[cfg(test)]
+pub(crate) use ghostframe_protocol::feedback_stream::{DisplayInfoMsg, DisplayModeMsg};
 
 /// Error from a `DisplayController::set_output` call. The X backend can fail
 /// for several reasons (RandR mode add/set failure, output not found); a

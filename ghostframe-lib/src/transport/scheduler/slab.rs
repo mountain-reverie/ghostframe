@@ -9,7 +9,7 @@
 
 /// A stable reference to a slab entry. Copy, 8 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Handle {
+pub(crate) struct Handle {
     pub index: u32,
     pub version: u32,
 }
@@ -23,7 +23,7 @@ struct Entry<T> {
 }
 
 #[derive(Debug)]
-pub struct Slab<T> {
+pub(crate) struct Slab<T> {
     entries: Vec<Entry<T>>,
     free: Vec<u32>,
     live: usize,
@@ -36,7 +36,7 @@ impl<T> Default for Slab<T> {
 }
 
 impl<T> Slab<T> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             entries: Vec::new(),
             free: Vec::new(),
@@ -44,7 +44,7 @@ impl<T> Slab<T> {
         }
     }
 
-    pub fn insert(&mut self, value: T) -> Handle {
+    pub(crate) fn insert(&mut self, value: T) -> Handle {
         self.live += 1;
         if let Some(index) = self.free.pop() {
             let e = &mut self.entries[index as usize];
@@ -68,11 +68,11 @@ impl<T> Slab<T> {
         (e.version == h.version).then_some(e)
     }
 
-    pub fn get(&self, h: Handle) -> Option<&T> {
+    pub(crate) fn get(&self, h: Handle) -> Option<&T> {
         self.entry(h)?.value.as_ref()
     }
 
-    pub fn get_mut(&mut self, h: Handle) -> Option<&mut T> {
+    pub(crate) fn get_mut(&mut self, h: Handle) -> Option<&mut T> {
         let e = self.entries.get_mut(h.index as usize)?;
         if e.version != h.version {
             return None;
@@ -80,7 +80,7 @@ impl<T> Slab<T> {
         e.value.as_mut()
     }
 
-    pub fn remove(&mut self, h: Handle) -> Option<T> {
+    pub(crate) fn remove(&mut self, h: Handle) -> Option<T> {
         let e = self.entries.get_mut(h.index as usize)?;
         if e.version != h.version {
             return None;
@@ -92,15 +92,12 @@ impl<T> Slab<T> {
         Some(value)
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.live
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.live == 0
-    }
-
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         for (i, e) in self.entries.iter_mut().enumerate() {
             if e.value.take().is_some() {
                 e.version = e.version.wrapping_add(1);

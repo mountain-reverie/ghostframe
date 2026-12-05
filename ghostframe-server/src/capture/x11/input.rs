@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! X11 input injection via XTest extension.
 //!
-//! Implements `ghostframe_lib::transport::input_inject::InputInjector`
+//! Implements `ghostframe_lib::InputInjector`
 //! against the local X server (DISPLAY=:1 by default).
 //!
 //! **The injector is a handle to a worker thread.** The trait methods are
@@ -31,7 +31,7 @@ use x11rb::protocol::xproto::ConnectionExt as XProtoExt;
 use x11rb::protocol::xtest::ConnectionExt as XTestExt;
 use x11rb::rust_connection::RustConnection;
 
-use ghostframe_lib::transport::input_inject::InputInjector;
+use ghostframe_lib::InputInjector;
 
 /// Commands the trait methods queue for the worker.
 #[derive(Debug)]

@@ -6,14 +6,7 @@ pub(crate) mod h264;
 #[cfg(feature = "browserless-harness")]
 pub use h264::harness as h264_harness;
 
-pub use ghostframe_protocol::codec::cdf53;
-pub use ghostframe_protocol::codec::pal_rle;
-pub use ghostframe_protocol::codec::solid;
-
-use crate::transport::protocol::Codec;
-
-/// Result of encoding a single tile.
-pub struct EncodedTile {
-    pub codec: Codec,
-    pub payload: Vec<u8>,
-}
+pub(crate) use ghostframe_protocol::codec::cdf53;
+pub(crate) use ghostframe_protocol::codec::pal_rle;
+#[cfg(test)]
+pub(crate) use ghostframe_protocol::codec::solid;

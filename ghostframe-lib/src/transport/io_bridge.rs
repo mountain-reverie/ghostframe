@@ -98,7 +98,7 @@ mod bwe_glue;
 #[cfg(test)]
 use bwe_glue::select_live_rtt;
 use bwe_glue::LossPath;
-pub use bwe_glue::TierLatencyStats;
+pub(crate) use bwe_glue::TierLatencyStats;
 use bwe_glue::{
     pass_tier, ActiveProbe, BweSample, PassTier, BWE_SAMPLES_BUFFER_CAPACITY, MAX_PENDING_LOSSES,
     TRANSMISSION_LEDGER_CAPACITY,
@@ -120,25 +120,32 @@ use emit::TileTx;
 mod h264_rate;
 #[path = "io_bridge/h264_refs.rs"]
 mod h264_refs;
-pub use h264_refs::RefsReport;
+pub(crate) use h264_refs::RefsReport;
 #[path = "io_bridge/h264_tx.rs"]
 mod h264_tx;
 #[path = "io_bridge/repair_status.rs"]
 mod repair_status;
+#[cfg(any(test, feature = "browserless-harness"))]
+pub use h264_tx::H264Report;
 use h264_tx::H264Tx;
-pub use h264_tx::{H264Report, H264Stats, IdrCause};
+pub use h264_tx::IdrCause;
 
 #[path = "io_bridge/frame_backend.rs"]
 mod frame_backend;
+#[cfg(any(test, feature = "browserless-harness"))]
+pub(crate) use frame_backend::H264Request;
+#[cfg(any(test, feature = "browserless-harness"))]
+pub use frame_backend::TileRequest;
 pub use frame_backend::{
-    AnalyseError, Analysed, Cdf53Encoded, Cdf53Tile, Control, EscalationSlot, FrameBackend,
-    GpuBackend, GpuDiag, H264Out, H264Reply, H264Request, OwnedPalRle, PixelSource, TileOut,
-    TileRequest, TileTimings,
+    AnalyseError, Analysed, Cdf53Encoded, Control, FrameBackend, OwnedPalRle, PixelSource, TileOut,
+    TileTimings,
 };
+pub(crate) use frame_backend::{Cdf53Tile, EscalationSlot, GpuBackend, H264Out, H264Reply};
 
 #[path = "io_bridge/frame_worker.rs"]
 mod frame_worker;
 mod transport_probe;
+#[cfg(any(test, feature = "browserless-harness"))]
 pub use block_tx::block_k_bucket_range;
 use frame_worker::{FinishAction, FramePipeline, FromWorker, ToWorker};
 pub use transport_probe::{FecAdaptProbe, TransportProbe};
@@ -159,7 +166,7 @@ mod harness;
 #[path = "io_bridge/stat_lines.rs"]
 mod stat_lines;
 #[cfg(any(test, feature = "browserless-harness"))]
-pub use harness::{HoldLog, InjectedFrame, InjectedH264};
+pub use harness::{InjectedFrame, InjectedH264};
 use stat_lines::{
     BumpCountsLine, ColorHistogramLine, CumulativeEmitLine, DeliveryRateLine, FecAdaptLine,
     FecBlocksLine, FecInboundLine, H264FeedbackLine, H264RefsLine, H264StatsLine, LossPathLine,
@@ -307,19 +314,8 @@ impl tokio::io::AsyncWrite for BridgeStream {
 /// instant. Compute durations with `now_std().duration_since(earlier)`
 /// instead, where `earlier` also came from `now_std()`.
 ///
-/// `pub` under `cfg(test)` / `browserless-harness` (mirroring
-/// `new_with_stream_for_test`) so the harness in `ghostframe-e2e` can stamp
-/// its own timestamps on tokio's clock; `pub(crate)` otherwise, since
-/// production code only ever needs this from within the crate.
-#[cfg(any(test, feature = "browserless-harness"))]
-pub fn now_std() -> std::time::Instant {
-    now_std_impl()
-}
-
-/// See the `pub` variant's doc comment above (the two are cfg-gated
-/// alternatives of the same function, not a public/private pair with
-/// different behavior).
-#[cfg(not(any(test, feature = "browserless-harness")))]
+/// `pub(crate)`: the harness in `ghostframe-e2e` reaches it through
+/// `harness_api::now_std`, which stamps its own timestamps on tokio's clock.
 pub(crate) fn now_std() -> std::time::Instant {
     now_std_impl()
 }

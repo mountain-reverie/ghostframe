@@ -28,6 +28,13 @@ pub enum SendOutcome {
     Rejected,
 }
 
+#[cfg_attr(
+    not(any(test, feature = "bench-api")),
+    allow(
+        dead_code,
+        reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+    )
+)]
 pub trait DatagramSender {
     /// Hand one datagram to the transport.
     ///
@@ -38,11 +45,11 @@ pub trait DatagramSender {
 }
 
 #[cfg(test)]
-pub mod testing {
+pub(crate) mod testing {
     use super::*;
 
     #[derive(Default)]
-    pub struct CollectSender {
+    pub(crate) struct CollectSender {
         pub sent: Vec<Vec<u8>>,
     }
     impl DatagramSender for CollectSender {
@@ -54,14 +61,14 @@ pub mod testing {
 
     /// Accepts `accept_first` datagrams and rejects everything after, so a
     /// test can exercise the re-queue path without a real full send buffer.
-    pub struct RejectAfterSender {
+    pub(crate) struct RejectAfterSender {
         pub sent: Vec<Vec<u8>>,
         pub rejected: usize,
         pub accept_first: usize,
     }
 
     impl RejectAfterSender {
-        pub fn new(accept_first: usize) -> Self {
+        pub(crate) fn new(accept_first: usize) -> Self {
             Self {
                 sent: Vec::new(),
                 rejected: 0,

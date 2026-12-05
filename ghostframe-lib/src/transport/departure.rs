@@ -119,7 +119,7 @@ struct Entry {
 /// A mirror of quinn's datagram FIFO that stamps each datagram when it
 /// leaves it.
 #[derive(Debug, Default)]
-pub struct DepartureTracker {
+pub(crate) struct DepartureTracker {
     q: VecDeque<Entry>,
     /// Enqueue-to-departure lag of everything stamped.
     pub lag: LagHistogram,
@@ -143,22 +143,18 @@ pub struct DepartureTracker {
 }
 
 impl DepartureTracker {
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.q.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.q.is_empty()
     }
 
     /// Datagrams stamped so far.
-    pub fn stamped_total(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn stamped_total(&self) -> u64 {
         self.stamped_total
-    }
-
-    /// The byte count that had departed at the last [`Self::on_poll`].
-    pub fn cum_departed(&self) -> u64 {
-        self.cum_departed
     }
 
     /// A datagram was accepted by quinn; `cum_enqueued` is the session's
@@ -170,7 +166,7 @@ impl DepartureTracker {
     /// does not model); leaving it unstamped would exempt it from the loss
     /// clock forever.
     #[must_use]
-    pub fn on_enqueue(
+    pub(crate) fn on_enqueue(
         &mut self,
         wire_seq: Option<u32>,
         cum_enqueued: u64,
@@ -207,7 +203,7 @@ impl DepartureTracker {
     /// mirror knows how many datagrams that is. Right while the mirror is
     /// current, which is at every point of a turn but between `poll_transmit`
     /// and [`Self::on_poll`].
-    pub fn queued_payload(&self, fifo_bytes: u64) -> u64 {
+    pub(crate) fn queued_payload(&self, fifo_bytes: u64) -> u64 {
         fifo_bytes.saturating_sub(self.q.len() as u64 * FIFO_DATAGRAM_OVERHEAD as u64)
     }
 
@@ -219,7 +215,7 @@ impl DepartureTracker {
     ///
     /// Returns `cum_departed`, the payload bytes that have left:
     /// `cum_enqueued - discarded - (fifo_bytes - queued * overhead)`.
-    pub fn on_poll(
+    pub(crate) fn on_poll(
         &mut self,
         cum_enqueued: u64,
         fifo_bytes: u64,
@@ -258,7 +254,11 @@ impl DepartureTracker {
     /// Call it before anything else is enqueued or polled after the
     /// discard, so every entry still here was queued when it happened. An
     /// entry of unknown length (the first of a session) is kept.
-    pub fn discard_oversized(&mut self, max_payload: usize, mut f: impl FnMut(Option<u32>)) -> u64 {
+    pub(crate) fn discard_oversized(
+        &mut self,
+        max_payload: usize,
+        mut f: impl FnMut(Option<u32>),
+    ) -> u64 {
         let mut removed = 0u64;
         let mut shift = 0u64;
         let mut shift_mem = 0u64;
@@ -283,7 +283,8 @@ impl DepartureTracker {
     /// the caller can release what hangs off them. They did not necessarily
     /// leave, but nothing will ever stamp them, and a transmission that is
     /// never stamped is never subject to the loss clock.
-    pub fn drain_pending(&mut self, mut f: impl FnMut(Option<u32>)) {
+    #[cfg(test)]
+    pub(crate) fn drain_pending(&mut self, mut f: impl FnMut(Option<u32>)) {
         for e in self.q.drain(..) {
             f(e.wire_seq);
         }

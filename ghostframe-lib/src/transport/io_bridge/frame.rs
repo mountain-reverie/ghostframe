@@ -449,6 +449,13 @@ impl IoBridge {
     /// former read-then-`std::env::remove_var("GHOSTFRAME_DUMP_FRAME")`
     /// pattern, which used the process environment as mutable one-shot
     /// state — exactly what `LibConfig` exists to remove.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn take_dump_frame_path(&mut self) -> Option<String> {
         self.diagnostics.dump_frame_path.take()
     }

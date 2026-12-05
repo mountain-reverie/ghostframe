@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Reliable Tile Emitter — see docs/superpowers/specs/2026-06-17-reliable-tile-emitter-design.md
 
-pub mod cache;
-pub mod emission_queue;
-pub mod emitter;
-pub mod h264;
-pub mod pto;
-pub mod traits;
-pub mod wire_seq;
+pub(crate) mod cache;
+pub(crate) mod emission_queue;
+pub(crate) mod emitter;
+pub(crate) mod h264;
+pub(crate) mod pto;
+pub(crate) mod traits;
+pub(crate) mod wire_seq;
 
 #[cfg(test)]
 mod config_tests;
@@ -19,7 +19,8 @@ mod sim;
 #[cfg(test)]
 mod proptest_invariants;
 
-pub use emitter::{ReliableTileEmitter, RetxCause, RetxRequest};
+pub use emitter::ReliableTileEmitter;
+pub(crate) use emitter::{RetxCause, RetxRequest};
 
 /// Logical identity of a tile-pass — the unit ACKed, NACKed, resent, and
 /// cancelled by bump_generation. Matches M3.3d's ACK key bit-for-bit.
@@ -81,7 +82,8 @@ impl From<EmitKey> for Content {
 // half of it with no retransmit coverage, it was raised to 32 K, and the LRU
 // was then deleted because it never evicted. A first-paint burst at 1080p is
 // ~2040 tiles x 14 cdf53 passes ~= 28 K tile-passes (~500 B each, ~16 MB).
-pub const CACHE_CAPACITY: usize = 32768;
+#[cfg(test)]
+pub(crate) const CACHE_CAPACITY: usize = 32768;
 
 #[cfg(test)]
 mod tests {

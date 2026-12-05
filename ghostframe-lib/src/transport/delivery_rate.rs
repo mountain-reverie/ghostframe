@@ -94,7 +94,7 @@ pub struct RateSamplePacketState {
 
 /// A transmission, as far as the estimator is concerned.
 #[derive(Debug, Clone, Copy)]
-pub struct SentPacket {
+pub(crate) struct SentPacket {
     pub pkt_num: u64,
     pub time_sent: Instant,
     pub time_acked: Option<Instant>,
@@ -141,7 +141,7 @@ struct RateSample {
 ///
 /// <https://datatracker.ietf.org/doc/html/draft-cheng-iccrg-delivery-rate-estimation-02#section-3.1.1>.
 #[derive(Debug)]
-pub struct DeliveryRateEstimator {
+pub(crate) struct DeliveryRateEstimator {
     /// C.delivered: The total amount of data (measured in octets or in packets) delivered
     /// so far over the lifetime of the transport connection. This does not include pure ACK packets.
     delivered: u64,
@@ -172,7 +172,7 @@ pub struct DeliveryRateEstimator {
 impl DeliveryRateEstimator {
     /// Upon each packet transmission.
     /// See <https://datatracker.ietf.org/doc/html/draft-cheng-iccrg-delivery-rate-estimation-02#section-3.2>.
-    pub fn on_packet_sent(
+    pub(crate) fn on_packet_sent(
         &mut self,
         packet: &mut SentPacket,
         bytes_in_flight: u64,
@@ -196,7 +196,7 @@ impl DeliveryRateEstimator {
 
     /// Update rate sampler (rs) when a packet is SACKed or ACKed.
     /// See <https://datatracker.ietf.org/doc/html/draft-cheng-iccrg-delivery-rate-estimation-02#section-3.3>.
-    pub fn update_rate_sample(&mut self, packet: &mut SentPacket) {
+    pub(crate) fn update_rate_sample(&mut self, packet: &mut SentPacket) {
         if packet.rate_sample_state.delivered_time.is_none() || packet.time_acked.is_none() {
             // Packet already SACKed or packet not acked
             return;
@@ -250,7 +250,7 @@ impl DeliveryRateEstimator {
 
     /// Upon receiving ACK, fill in delivery rate sample rs.
     /// See <https://datatracker.ietf.org/doc/html/draft-cheng-iccrg-delivery-rate-estimation-02#section-3.3>.
-    pub fn generate_rate_sample(&mut self) {
+    pub(crate) fn generate_rate_sample(&mut self) {
         // For each newly SACKed or ACKed packet P,
         //     `UpdateRateSample(P, rs)`
         // It's done before generate_rate_sample is called.
@@ -284,7 +284,7 @@ impl DeliveryRateEstimator {
     }
 
     /// Set app limited status and record the latest packet num as end of app limited mode.
-    pub fn set_app_limited(&mut self, is_app_limited: bool) {
+    pub(crate) fn set_app_limited(&mut self, is_app_limited: bool) {
         self.last_app_limited_pkt_num = if is_app_limited {
             self.last_sent_pkt_num.max(1)
         } else {
@@ -294,32 +294,34 @@ impl DeliveryRateEstimator {
 
     /// Check if application limited.
     /// See <https://datatracker.ietf.org/doc/html/draft-cheng-iccrg-delivery-rate-estimation-02#section-3.4>.
-    pub fn is_app_limited(&self) -> bool {
+    pub(crate) fn is_app_limited(&self) -> bool {
         self.last_app_limited_pkt_num != 0
     }
 
     /// C.delivered.
-    pub fn delivered(&self) -> u64 {
+    pub(crate) fn delivered(&self) -> u64 {
         self.delivered
     }
 
     /// rs.delivered.
-    pub fn sample_delivered(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn sample_delivered(&self) -> u64 {
         self.rate_sample.delivered
     }
 
     /// rs.prior_delivered.
-    pub fn sample_prior_delivered(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn sample_prior_delivered(&self) -> u64 {
         self.rate_sample.prior_delivered
     }
 
     /// Delivery rate.
-    pub fn delivery_rate(&self) -> u64 {
+    pub(crate) fn delivery_rate(&self) -> u64 {
         self.rate_sample.delivery_rate
     }
 
     /// Get rate sample rtt.
-    pub fn sample_rtt(&self) -> Duration {
+    pub(crate) fn sample_rtt(&self) -> Duration {
         self.rate_sample.rtt
     }
 
@@ -328,12 +330,12 @@ impl DeliveryRateEstimator {
     /// `update_rate_sample`: zero then means the call produced no new rate (a
     /// zero interval returns early and `delivery_rate()` keeps its previous
     /// value). Before any update it is stale and means nothing.
-    pub fn sample_interval(&self) -> Duration {
+    pub(crate) fn sample_interval(&self) -> Duration {
         self.rate_sample.interval
     }
 
     /// Check whether the current rate sample is application limited.
-    pub fn is_sample_app_limited(&self) -> bool {
+    pub(crate) fn is_sample_app_limited(&self) -> bool {
         self.rate_sample.is_app_limited
     }
 }
@@ -341,7 +343,7 @@ impl DeliveryRateEstimator {
 impl DeliveryRateEstimator {
     /// A fresh estimator. `now` seeds the two clocks, which the first
     /// departure with nothing in flight overwrites anyway.
-    pub fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant) -> Self {
         Self {
             delivered: 0,
             delivered_time: now,

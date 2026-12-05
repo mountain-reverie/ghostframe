@@ -4,15 +4,15 @@
 use crate::transport::protocol::NO_ACK;
 
 #[derive(Debug, Default, Clone, Copy)]
-pub struct WireSeqAllocator {
+pub(crate) struct WireSeqAllocator {
     next: u32,
 }
 
 impl WireSeqAllocator {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { next: 0 }
     }
-    pub fn peek(&self) -> u32 {
+    pub(crate) fn peek(&self) -> u32 {
         if self.next == NO_ACK {
             0
         } else {
@@ -21,7 +21,7 @@ impl WireSeqAllocator {
     }
     /// The next wire_seq. Never `NO_ACK` (0xFFFF_FFFF): that value on the
     /// wire means "not tracked", so a tracked transmission must not use it.
-    pub fn allocate(&mut self) -> u32 {
+    pub(crate) fn allocate(&mut self) -> u32 {
         if self.next == NO_ACK {
             self.next = 0;
         }

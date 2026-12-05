@@ -369,7 +369,7 @@ pub trait PeerIdentitySource: Send + Sync + 'static {
 }
 
 /// Production identity source: tsnet's WhoIs.
-pub struct TsnetWhoIs(pub crate::transport::ghostbridge::WhoIsClient);
+pub(crate) struct TsnetWhoIs(pub crate::transport::ghostbridge::WhoIsClient);
 
 impl PeerIdentitySource for TsnetWhoIs {
     fn lookup(&self, ip: IpAddr) -> PeerLookup {
@@ -381,7 +381,14 @@ impl PeerIdentitySource for TsnetWhoIs {
 /// tailnet. Every IP not in the table is [`WhoIsError::NotFound`] unless a
 /// fallback identity is set.
 #[derive(Debug, Default, Clone)]
-pub struct StaticIdentities {
+#[cfg_attr(
+    not(any(test, feature = "browserless-harness")),
+    allow(
+        dead_code,
+        reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+    )
+)]
+pub(crate) struct StaticIdentities {
     pub by_ip: HashMap<IpAddr, PeerLookup>,
     pub fallback: Option<PeerIdentity>,
 }
@@ -401,7 +408,7 @@ impl PeerIdentitySource for StaticIdentities {
 
 /// Decisions remembered per peer IP.
 #[derive(Debug, Default)]
-pub struct DecisionCache {
+pub(crate) struct DecisionCache {
     /// The decision, the lookup it came from (so a cached refusal can still
     /// be logged with the peer's login), and its expiry.
     entries: HashMap<IpAddr, (Decision, Option<PeerLookup>, Instant)>,
@@ -410,7 +417,11 @@ pub struct DecisionCache {
 impl DecisionCache {
     /// The cached decision for `ip`, and the lookup behind it, if it has
     /// not expired at `now`.
-    pub fn get(&mut self, ip: IpAddr, now: Instant) -> Option<(&Decision, Option<&PeerLookup>)> {
+    pub(crate) fn get(
+        &mut self,
+        ip: IpAddr,
+        now: Instant,
+    ) -> Option<(&Decision, Option<&PeerLookup>)> {
         if self.entries.get(&ip).is_some_and(|(_, _, exp)| now >= *exp) {
             self.entries.remove(&ip);
         }
@@ -420,7 +431,7 @@ impl DecisionCache {
     /// Remember `decision` for its TTL. Uncacheable decisions are dropped,
     /// and replace nothing. So is any decision once the cache is full of
     /// live entries: not caching is always safe, it only costs a lookup.
-    pub fn insert(
+    pub(crate) fn insert(
         &mut self,
         ip: IpAddr,
         decision: Decision,
@@ -441,15 +452,16 @@ impl DecisionCache {
 
     /// Forget what is remembered for `ip`, so the next decision looks the
     /// peer up again.
-    pub fn invalidate(&mut self, ip: IpAddr) {
+    pub(crate) fn invalidate(&mut self, ip: IpAddr) {
         self.entries.remove(&ip);
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 }
@@ -515,13 +527,13 @@ struct RecheckEntry {
 /// a second consecutive failure closes the session (fail closed), and any
 /// answer in between resets the count.
 #[derive(Debug)]
-pub struct SessionRechecker<K> {
+pub(crate) struct SessionRechecker<K> {
     interval: Duration,
     entries: HashMap<K, RecheckEntry>,
 }
 
 impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
-    pub fn new(interval: Duration) -> Self {
+    pub(crate) fn new(interval: Duration) -> Self {
         Self {
             interval,
             entries: HashMap::new(),
@@ -530,7 +542,7 @@ impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
 
     /// Make the tracked set equal `live`: new sessions get their first
     /// re-check one interval from `now`, sessions no longer live are dropped.
-    pub fn sync(&mut self, live: impl IntoIterator<Item = (K, IpAddr)>, now: Instant) {
+    pub(crate) fn sync(&mut self, live: impl IntoIterator<Item = (K, IpAddr)>, now: Instant) {
         let live: HashMap<K, IpAddr> = live.into_iter().collect();
         self.entries.retain(|k, _| live.contains_key(k));
         for (k, ip) in live {
@@ -540,7 +552,7 @@ impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
 
     /// Start tracking one session, its first re-check one interval from
     /// `now`. A key already tracked for the same address keeps its schedule.
-    pub fn track(&mut self, k: K, ip: IpAddr, now: Instant) {
+    pub(crate) fn track(&mut self, k: K, ip: IpAddr, now: Instant) {
         // A key whose address changed is a different session that reused
         // the key (quinn recycles connection handles): start it afresh.
         if self.entries.get(&k).is_some_and(|e| e.ip != ip) {
@@ -553,25 +565,27 @@ impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
         });
     }
 
-    pub fn forget(&mut self, k: &K) {
+    pub(crate) fn forget(&mut self, k: &K) {
         self.entries.remove(k);
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// The earliest moment anything is due, for the event loop's wakeup.
-    pub fn next_due(&self) -> Option<Instant> {
+    pub(crate) fn next_due(&self) -> Option<Instant> {
         self.entries.values().map(|e| e.next_at).min()
     }
 
     /// Re-check every session that is due. Returns the sessions to close.
-    pub fn run_due(&mut self, gate: &mut PeerGate, now: Instant) -> Vec<K> {
+    pub(crate) fn run_due(&mut self, gate: &mut PeerGate, now: Instant) -> Vec<K> {
         let due: Vec<K> = self
             .entries
             .iter()
@@ -601,7 +615,7 @@ impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
 
     /// A background lookup for `ip` finished with `decision`. Applies to
     /// every tracked session at that address. Returns the sessions to close.
-    pub fn apply(&mut self, ip: IpAddr, decision: &Decision, now: Instant) -> Vec<K> {
+    pub(crate) fn apply(&mut self, ip: IpAddr, decision: &Decision, now: Instant) -> Vec<K> {
         let outcome = Recheck::from_decision(decision);
         let keys: Vec<K> = self
             .entries
@@ -890,7 +904,7 @@ impl PeerGate {
 
 /// The web server's per-request check: same rule, same denial log, no
 /// cache (Go does a fresh WhoIs per request).
-pub fn authorize_web(
+pub(crate) fn authorize_web(
     policy: &AccessPolicy,
     denials: &DenialLog,
     now: Instant,

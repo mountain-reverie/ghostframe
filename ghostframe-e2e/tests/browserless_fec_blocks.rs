@@ -16,8 +16,8 @@ use ghostframe_e2e::harness::h264_scene::{H264Outcome, Pattern, pcm_load};
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
 use ghostframe_e2e::netsim::{DropPlan, NetProfile};
 use ghostframe_lib::config::FecBlockParams;
-use ghostframe_lib::encoder::h264_harness::PcmMode;
-use ghostframe_lib::transport::reliable_emitter::emission_queue::WireClass;
+use ghostframe_lib::harness_api::WireClass;
+use ghostframe_lib::harness_api::h264_harness::PcmMode;
 
 const SEEDS: [u64; 3] = [0xFB_0001, 0xFB_0002, 0xFB_0003];
 const EXTRA_SEEDS: [u64; 5] = [0xFB_0004, 0xFB_0005, 0xFB_0006, 0xFB_0007, 0xFB_0008];

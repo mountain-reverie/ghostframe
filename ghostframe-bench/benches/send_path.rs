@@ -26,10 +26,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
-use ghostframe_lib::transport::protocol::{Codec, TileFragmentInputs, fragment_tile};
-use ghostframe_lib::transport::reliable_emitter::traits::{DatagramSender, SendOutcome};
-use ghostframe_lib::transport::reliable_emitter::{EmitKey, ReliableTileEmitter};
-use ghostframe_lib::transport::scheduler::{Scheduler, TileWork, WorkState};
+use ghostframe_lib::bench_api::protocol::{Codec, TileFragmentInputs, fragment_tile};
+use ghostframe_lib::bench_api::{DatagramSender, SendOutcome};
+use ghostframe_lib::bench_api::{EmitKey, ReliableTileEmitter};
+use ghostframe_lib::bench_api::{Scheduler, TileWork, WorkState};
 
 struct Counting;
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
@@ -118,8 +118,8 @@ fn one_frame(cols: u32, rows: u32, payload_len: usize) -> Stage {
     }
     let mut emitter = ReliableTileEmitter::with_config(
         now,
-        ghostframe_lib::config::EmitterConfig::default(),
-        &ghostframe_lib::config::DiagnosticsConfig::default(),
+        ghostframe_lib::bench_api::EmitterConfig::default(),
+        &ghostframe_lib::bench_api::DiagnosticsConfig::default(),
     );
     let mut sender = WtLikeSender {
         sent: Vec::with_capacity(cols as usize * rows as usize * 2),

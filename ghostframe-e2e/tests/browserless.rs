@@ -3,8 +3,8 @@
 //! no containers, no GPU. See
 //! docs/superpowers/specs/2026-09-07-headless-client-netsim-design.md
 
-use ghostframe_lib::transport::io_bridge::IoBridge;
-use ghostframe_lib::transport::quic::QuicServer;
+use ghostframe_lib::QuicServer;
+use ghostframe_lib::harness_api::IoBridge;
 use tokio::net::UnixStream;
 
 #[tokio::test]
@@ -38,7 +38,7 @@ mod recheck_wiring {
     use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
     use ghostframe_e2e::netsim::SocketPairPump;
     use ghostframe_lib::config::{AccessConfig, LibConfig};
-    use ghostframe_lib::transport::peer_auth::{
+    use ghostframe_lib::{
         AccessPolicy, DenialLog, PeerGate, PeerIdentity, PeerIdentitySource, PeerLookup,
     };
     use std::net::SocketAddr;

@@ -13,9 +13,7 @@
 //! `ghostframe_lib::transport::ghostbridge` rather than reimplementing the
 //! framing — those are `pub` specifically so this harness can share them.
 
-use ghostframe_lib::transport::ghostbridge::{
-    MAX_FRAME_LEN, UdpPacket, encode_frame, parse_frame_rest,
-};
+use ghostframe_lib::harness_api::{MAX_FRAME_LEN, UdpPacket, encode_frame, parse_frame_rest};
 use std::io;
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

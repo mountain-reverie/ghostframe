@@ -8,7 +8,7 @@
 
 use ghostframe_e2e::harness::framebuffer::FrameBuffer;
 use ghostframe_e2e::harness::scene_tiles::{TileSpec, encode_tile};
-use ghostframe_lib::transport::protocol::Codec;
+use ghostframe_protocol::protocol::Codec;
 
 /// Build a 32x32 BGRA tile filled with 4 distinct colors in 16x16 quadrants,
 /// suitable for `TileSpec::PalRle` (well under the 16-color limit).

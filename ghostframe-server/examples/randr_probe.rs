@@ -27,7 +27,7 @@ mod randr_events;
 
 use std::time::Duration;
 
-use ghostframe_lib::transport::display::DisplayController;
+use ghostframe_lib::DisplayController;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::ConnectionExt as _;

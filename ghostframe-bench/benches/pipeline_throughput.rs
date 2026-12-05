@@ -8,10 +8,10 @@
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
 
-use ghostframe_lib::tile::{BPP, DirtyTracker, TILE_SIZE};
-use ghostframe_lib::transport::protocol::{
+use ghostframe_lib::bench_api::protocol::{
     Codec, TileFragmentInputs, fragment_frame, fragment_tile, max_fragment_payload,
 };
+use ghostframe_lib::bench_api::{BPP, DirtyTracker, TILE_SIZE};
 
 const FRAME_SIZES: &[(u32, u32)] = &[
     (640, 480),   // small

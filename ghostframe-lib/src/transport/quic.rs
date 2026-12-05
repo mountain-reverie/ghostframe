@@ -49,7 +49,7 @@ pub struct CertInfo {
 ///
 /// `ghostframe-client-net` carries an identical copy (this crate is not a
 /// dependency of the client); both have a test pinning the order.
-pub fn pq_provider() -> rustls::crypto::CryptoProvider {
+pub(crate) fn pq_provider() -> rustls::crypto::CryptoProvider {
     use rustls::crypto::aws_lc_rs::{self, kx_group};
     let mut provider = aws_lc_rs::default_provider();
     provider.kx_groups = vec![

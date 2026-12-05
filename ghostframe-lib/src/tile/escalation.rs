@@ -21,7 +21,7 @@ pub(crate) const IDLE_THRESHOLD: u32 = 30;
 
 /// Returns up to `k_max` tile indices (`y * cols + x`) eligible for
 /// idle-escalation, in row-major order. See module docs for eligibility.
-pub fn detect_escalation_candidates(metrics: &MetricsTracker, k_max: usize) -> Vec<u32> {
+pub(crate) fn detect_escalation_candidates(metrics: &MetricsTracker, k_max: usize) -> Vec<u32> {
     let mut out = Vec::new();
     for (idx, m) in metrics.metrics().iter().enumerate() {
         if out.len() >= k_max {
