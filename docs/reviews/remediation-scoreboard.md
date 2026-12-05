@@ -318,7 +318,7 @@ plan, section 3.
 | LD-7 | Med | D | `ld/pub-surface`, `ld/c-api` (D2 decided: move C API to `ghostframe-server-capi`) | LD 26 `ld/pub-surface` pr #460; LD 27 waits for UF 8d (#457) |
 | LD-8 | Low/Med | B | `ld/config-threading` | pr #366; VAAPI device threaded: pr #409 |
 | LD-9 | Low | D | `ld/bridge-clock` | pr #430 |
-| LD-10 | Low | D | `ld/comments-*` | capture/ comment sweep (LD 28) pr #471; the other three sweeps open |
+| LD-10 | Low | D | `ld/comments-*` | capture/ (LD 28) pr #471; encoder/, tile/, crate root (LD 31) pr #472; transport and io_bridge sweeps open |
 | LD-11 | Med | C | `ld/h264-syntax-crate` (D1 approved) | pr #370 |
 | NC-1 | High | B | `fix/native-thread-supervision` | pr #353 |
 | NC-2 | High | A/B | `fix/native-texture-limits`, `fix/native-gpu-errors` | in-review: steps 1-2 (texture limit, `FrameTooLarge`) pr #342; steps 4-8 pr #357 (step 3 deferred); lost-device polls and dispatch caps pr #386 |
