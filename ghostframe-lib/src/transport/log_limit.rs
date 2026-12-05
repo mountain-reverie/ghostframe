@@ -5,8 +5,8 @@
 //! client is then about one warn in 64 on a stock deploy (`ghostframe=info`),
 //! while a harness at debug still sees every one.
 //!
-//! Review 2026-11-25, AV-7 (the first half is `IoBridge::warn_due`'s callers;
-//! this module is the part the WebTransport handler shares).
+//! The callers in `IoBridge::warn_due` are the other half; this module is the
+//! part the WebTransport handler shares.
 
 use std::time::{Duration, Instant};
 

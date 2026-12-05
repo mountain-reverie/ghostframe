@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! quinn's congestion controller under D1 design A: a window derived from the
+//! quinn's congestion controller: a window derived from the
 //! bandwidth estimate, not a controller of its own.
 //!
 //! goog_cc owns the send rate. The admission bucket paces to it

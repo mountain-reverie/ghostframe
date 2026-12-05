@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The growth gate (D1): while the sender is not saturated, the published
+//! The growth gate: while the sender is not saturated, the published
 //! estimate rises freely up to what was proved in the last 10 s; above that
 //! it is rate-limited to `UNPROBED_GROWTH_PER_S` (3 % a second) unless a probe
 //! result lets it through. What a probe cluster measured (our own meter,

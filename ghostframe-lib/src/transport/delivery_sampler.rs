@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Per-transmission delivery-rate samples (D1 PR-6b): the glue between
+//! Per-transmission delivery-rate samples: the glue between
 //! ghostframe's departures and acknowledgements and the ported TQUIC
 //! estimator in [`crate::transport::delivery_rate`].
 //!
@@ -8,13 +8,13 @@
 //! `delivered_time`, `first_sent_time` and `is_app_limited` (the
 //! [`RateMark`], kept on its ledger record), and each acknowledged
 //! `wire_seq` turns that mark and its own send time into a rate. The send
-//! time is the transmission's own departure stamp (F2), not that of the most
+//! time is the transmission's own departure stamp, not that of the most
 //! recent send: that is the difference from quinn's BBR sampler, whose
 //! sample reads about half the delivery rate under ack-every-2.
 //!
 //! Hooks, and what they replace in TQUIC:
 //!
-//! - packet sent: [`DeliverySampler::on_departure`], called when F2 stamps a
+//! - packet sent: [`DeliverySampler::on_departure`], called when the tracker stamps a
 //!   datagram as having left quinn's FIFO. `bytes_in_flight` is what the ledger
 //!   holds as departed and unresolved.
 //! - packet acked: [`DeliverySampler::on_acked`] for each live `wire_seq` of an
@@ -23,10 +23,10 @@
 //!   sample". A late acknowledgement of a transmission already declared lost
 //!   is not sampled.
 //! - app-limited: [`DeliverySampler::note_no_backlog`], called when a
-//!   departure left F1 admission with no work held back and quinn's FIFO
+//!   departure left admission with no work held back and quinn's FIFO
 //!   empty. The draft's "no more data to send, not network-limited" test.
 //!
-//! This is observability only in PR-6b: nothing here is read by a sending,
+//! This is observability only: nothing here is read by a sending,
 //! pacing, loss or congestion decision. O(1) per departure and per
 //! acknowledgement (the windowed maximum is a monotonic deque).
 

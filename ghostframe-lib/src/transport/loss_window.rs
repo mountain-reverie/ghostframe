@@ -2,13 +2,12 @@
 //! The loss rate the classifier's `loss_override` acts on, measured by the
 //! sender.
 //!
-//! It used to come from the client's `ReceiverFeedback`, whose
-//! lost-datagram count covered fragments missing from a tile the client saw
-//! *part* of. A tile that fits in one datagram has no part to see: when it
-//! is lost the client never learns it existed. Measured: 15% injected loss
-//! on a screen of single-datagram tiles reported `lost = 0`, and the
-//! override it was meant to trip never fired once. That field is gone from
-//! the wire.
+//! It does not come from the client's `ReceiverFeedback`: that lost-datagram
+//! count covers fragments missing from a tile the client saw *part* of. A tile
+//! that fits in one datagram has no part to see: when it is lost the client
+//! never learns it existed. (Measured: at 15% injected loss, a screen of
+//! single-datagram tiles reported `lost = 0` and the override never fired.)
+//! The wire carries no such count.
 //!
 //! The transmission ledger already knows the fate of every datagram the
 //! emitter sent, one verdict each -- acknowledged, or declared lost by the
@@ -25,7 +24,7 @@
 //! The detector wants its answer early and can absorb a wrong one: a browser
 //! that is busy for 150 ms acknowledges four whole frames late, and each of
 //! them is "lost" for a moment first (a packet verdict three departures after
-//! it). Measured on a loss-free link under the old horizon: 5248 of 29184
+//! it). Measured on a loss-free link with a horizon shorter than [`SETTLE`]: 5248 of 29184
 //! transmissions expired that way, in two episodes, reading as 83% and 12%
 //! loss. `loss_override` bypasses hysteresis, so it must not act on a verdict
 //! that is about to be withdrawn. Hence [`SETTLE`], and `retract` for the
@@ -39,8 +38,8 @@ use std::collections::VecDeque;
 /// a later datagram, plus a few departures), and a prompt contradiction follows
 /// within another round trip. So the window
 /// must cover about two round trips: 600 ms covers paths up to roughly 250 ms,
-/// beyond the tailnet paths measured (20-150 ms). It was the old horizon's
-/// ceiling; it is kept because nothing measured argues for a different value,
+/// beyond the tailnet paths measured (20-150 ms). Nothing measured argues for a
+/// different value,
 /// and a path slower than that would read a retraction as a final loss for the
 /// part of the window it misses. Making it a multiple of srtt is the follow-up
 /// if such a path appears.

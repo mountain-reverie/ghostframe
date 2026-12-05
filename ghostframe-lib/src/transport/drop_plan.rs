@@ -9,9 +9,8 @@
 //!
 //! ## Why this lives here, not at the QUIC layer
 //!
-//! An earlier version of this plan was consulted inside the browserless
-//! harness's `rule()`, which operates on raw UDP payloads — i.e. QUIC
-//! packets. That is the wrong layer: application tile datagrams travel
+//! Not in the browserless harness's `rule()`, which operates on raw UDP
+//! payloads, i.e. QUIC packets. That is the wrong layer: application tile datagrams travel
 //! *inside* QUIC DATAGRAM frames, encrypted, so `is_tile_datagram` and the
 //! tile-coordinate offsets below are meaningless once QUIC has touched the
 //! bytes. Measured on a scene that genuinely delivers a tile

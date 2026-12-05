@@ -6,7 +6,7 @@
 //! envelope are sufficient. A constant clock offset between the two cancels in
 //! GoogCC's `recv_delta - send_delta`.
 //!
-//! # D1: the growth gate
+//! # The growth gate
 //!
 //! While the sender is not saturated (`ceiling.rs`: it spent under
 //! `SATURATION` of its grant), the **published** estimate is rate-limited to
@@ -20,14 +20,14 @@
 //! in the feedback that carries the result. goog_cc's own upward
 //! drift between probes is therefore published only as fast as that.
 //!
-//! History of the rule, measured: probe-only (the first D1) removed the
-//! overshoot (1.27 x to 1.01 x the link) but made recovery after a cut
-//! probe-only and regressed p8e, the refs scenes and the step-up (median
-//! 1.1 s to 2.3 s); free recovery up to a proved rate (D1') fixed those but the
-//! step-up median went to 5.7 s and the refs twin found the headroom in 5 of 24
-//! runs (13 needed): a hard hold above the proved rate also stops the ordinary
-//! seeds' own 2 %/s drift, which is how they find part of their headroom. The
-//! limit lets that through and stops the 8 %/s of the overshoot seeds.
+//! Why the rule is this one, measured: probe-only recovery removes the
+//! overshoot (1.27 x to 1.01 x the link) but makes recovery after a cut regress
+//! p8e, the refs scenes and the step-up (median 1.1 s to 2.3 s). Free recovery
+//! up to a proved rate fixes those, but takes the step-up median to 5.7 s, and
+//! the refs twin finds the headroom in 5 of 24 runs (13 needed): a hard hold
+//! above the proved rate also stops the ordinary seeds' own 2 %/s drift, which
+//! is how they find part of their headroom. The limit lets that through and
+//! stops the 8 %/s of the overshoot seeds.
 //! What is published is what
 //! `snapshot` returns: admission, the H.264 rate target, the classifier, the
 //! base-rise check and the spike hold all read it. goog_cc's raw target is
@@ -100,8 +100,8 @@ use std::time::{Duration, Instant};
 /// climb after the link rises: in `openh264_scene_6b` the coded rate reached
 /// only about 1.45 x its level 10 s after a 0.8 -> 3 Mbit/s rise, against 2 x
 /// with a 1 s window (700 ms passes too, 400-500 ms fails a seed). Accepted
-/// for PR #319 (owner, 2026-11-16); the scene's rise was moved from 5 s to
-/// 4 s to give the climb time. Revisit: a window between 300 and 700 ms that
+/// by the owner on 2026-11-16; the scene's rise is at 4 s to give the
+/// climb time. Revisit: a window between 300 and 700 ms that
 /// still passes p8e, or one that scales with the stream's packet rate.
 fn acked_rate_window() -> RobustThroughputEstimatorSettings {
     RobustThroughputEstimatorSettings {
@@ -258,7 +258,7 @@ pub(crate) struct GoogCcDriver {
     base: Instant,
     /// goog_cc's raw target rate. What is published is `gate.published`.
     estimate_bps: u64,
-    /// The growth gate (D1) and what it last published.
+    /// The growth gate and what it last published.
     gate: GrowthGate,
     /// Our own reading of each probe cluster's delivered rate, proved to the
     /// gate whatever goog_cc published.
@@ -275,20 +275,20 @@ pub(crate) struct GoogCcDriver {
     /// Bits-per-second derived from the controller's most recent
     /// `NetworkControlUpdate::pacer_config` (`PacerConfig::data_rate()`).
     /// `None` until the controller has produced at least one pacer config —
-    /// see `absorb`. This is Stage 2.2's pacing rate: BWE Stage 2's pacer
+    /// see `absorb`. This is the pacing rate: the pacer
     /// consumes this directly rather than deriving a rate from
     /// `target_rate` (see `absorb`'s doc comment on that field).
     pacer_rate_bps: Option<u64>,
-    /// Requested, not-yet-consumed probe clusters (BWE Stage 2.4), converted
+    /// Requested, not-yet-consumed probe clusters, converted
     /// out of goog_cc's units by `to_probe_request` and surfaced one at a
     /// time by `take_probe_request`.
     ///
-    /// This used to hold only the most recent config, on the reasoning that a
-    /// config never surfaced is indistinguishable from one never requested.
+    /// It holds every request, not only the most recent config: a config never
+    /// surfaced is indistinguishable from one never requested.
     /// That is true of any single config and false of the set: goog_cc's
     /// exponential probing asks for a *ladder*, and the first request of a
-    /// session was measured here as a pair at 6 Mbps and 12 Mbps. Keeping the
-    /// last discarded the lower rung — the one more likely to be answerable
+    /// session was measured here as a pair at 6 Mbps and 12 Mbps. Keeping only the
+    /// last would discard the lower rung — the one more likely to be answerable
     /// on a slow link. Bounded by `MAX_PENDING_PROBE_REQUESTS`.
     pending_probe_requests: std::collections::VecDeque<super::ProbeRequest>,
     stats: crate::transport::bwe::BweStats,
@@ -446,7 +446,7 @@ impl GoogCcDriver {
                 feedback_only: true,
             },
         );
-        // BWE Stage 2.4: `ProbeController` starts in `State::Init` and can
+        // `ProbeController` starts in `State::Init` and can
         // only ever leave it — for exponential (or any later) probing — if
         // `network_available` has been set `true` via `on_network_availability`
         // first (`probe_controller.rs`'s `set_bitrates`/`on_network_availability`
@@ -454,9 +454,7 @@ impl GoogCcDriver {
         // no separate "network up/down" signal, and a live `IoBridge` session
         // implies an available network for as long as it exists. Without this
         // call `ProbeController` is stuck in `Init` forever and
-        // `probe_cluster_configs` is permanently empty — discovered while
-        // writing Task 4's bench, which could not otherwise drive a real
-        // probe request out of the controller at all. `start_bitrate` is
+        // `probe_cluster_configs` is permanently empty. `start_bitrate` is
         // still zero at this point (only set later via `set_bitrates`, which
         // `on_process_interval` triggers from `initial_config` on the first
         // `update()` call), so this call itself never yields a probe cluster
@@ -544,8 +542,8 @@ impl GoogCcDriver {
         // to 10 times too little, and the sender, paced to that and spending
         // all of it, was then its own evidence: each window read what the
         // last had allowed. `standing_queue` is true for up to ten seconds
-        // after the base round trip rose and under WiFi jitter: there this is
-        // the old behaviour, and the fix gives those paths nothing.
+        // after the base round trip rose and under WiFi jitter: there the stall check is skipped
+        // and the reading stands.
         let held = reading.is_some_and(|r| {
             r.ceiling_bps.is_some() && !standing_queue && self.ack_gap_is_stall(now_us, srtt_us)
         });
@@ -701,7 +699,7 @@ impl GoogCcDriver {
     }
 
     /// Resume the estimate from `bps`: the idle-restart policy's cold start
-    /// (D1 section 6.6). The same API the ceiling follower uses; the held
+    /// The same API the ceiling follower uses; the held
     /// estimate is stale, and the evidence the ceiling needs to lift it again
     /// is what the restarted flow produces.
     pub(crate) fn restart_from(&mut self, now: Instant, bps: u64) {
@@ -726,7 +724,7 @@ impl GoogCcDriver {
         self.reseed(now, now_us, bps as f64);
     }
 
-    /// Run the growth gate (D1) on goog_cc's current target. `count` is true
+    /// Run the growth gate on goog_cc's current target. `count` is true
     /// for the step made on a feedback, the only one that is counted and the
     /// only one that earns unprobed growth credit.
     ///
@@ -857,7 +855,7 @@ impl GoogCcDriver {
                 sequence_number: self.seq.advance(r.wire_seq),
                 send_time: Timestamp::from_millis(send_ms),
                 size: DataSize::from_bytes(r.size_bytes as i64),
-                // BWE Stage 2.4: tag this `SentPacket` as a probe packet
+                // Tag this `SentPacket` as a probe packet
                 // iff the pass it came from was tagged at emit time. See
                 // `pacing_info_for`'s doc comment for why an untagged pass
                 // must produce `PacedPacketInfo::default()`
@@ -970,10 +968,10 @@ impl GoogCcDriver {
             self.min_rtt
                 .expire_before(now_us.saturating_sub(MIN_RTT_SPAN_US));
         }
-        // Did the last lift survive one feedback? With goog_cc as pinned
-        // before its fork reseeded the loss-based estimator (v2) on a
-        // constraints call, about 80 % did not: v2 capped the target back to
-        // its old value at the next feedback. Counted, not acted on.
+        // Did the last lift survive one feedback? With the pinned goog_cc, about 80 %
+        // of lifts did not: after a constraints call the loss-based estimator (v2)
+        // caps the target back to its old value at the next feedback. Counted, not
+        // acted on.
         if let Some(lifted) = self.pending_lift_bps.take() {
             self.stats.ceiling_lifts_checked += 1;
             if (self.estimate_bps as f64) < LIFT_SURVIVAL * lifted as f64 {
@@ -1033,7 +1031,7 @@ impl GoogCcDriver {
             // `target_rate` is the controller's actual bandwidth estimate —
             // the delay-based/loss-based AIMD result — and is kept for
             // observability (`BweSnapshot::bitrate_bps`, the periodic log)
-            // even though Stage 2.2's pacer consumes `pacer_rate_bps`
+            // even though the pacer consumes `pacer_rate_bps`
             // instead.
             let bps = t.target_rate.bps();
             if bps > 0 {
@@ -1043,7 +1041,7 @@ impl GoogCcDriver {
         if let Some(pc) = upd.pacer_config {
             // `pad_window` ("send at least this much, as padding, to hold a
             // floor rate") is deliberately unused. This project does not
-            // send padding — see the Stage 2 design doc's 2.4 section,
+            // send padding — the rule is
             // "prefer draining queued work faster over sending padding":
             // our queues normally hold real refinement work that is wanted
             // anyway, so there's no case where we'd pad instead of just
@@ -1067,14 +1065,11 @@ impl GoogCcDriver {
                 }
             }
         }
-        // BWE Stage 2.4: `ProbeController` may ask for a burst above the
+        // `ProbeController` may ask for a burst above the
         // current estimate to discover headroom after a capacity increase.
-        // Store the *most recent* config -- `IoBridge` keeps one active
-        // probe window at a time (overlapping clusters would interleave
-        // their packets and corrupt both measurements), so an
-        // as-yet-unsurfaced earlier config in this same batch is
-        // indistinguishable to any caller from "never requested" and can
-        // simply be overwritten.
+        // `IoBridge` keeps one active probe window at a time (overlapping
+        // clusters would interleave their packets and corrupt both
+        // measurements), so requests wait in a queue.
         for cfg in &upd.probe_cluster_configs {
             // Every requested cluster is queued, not just the last. goog_cc's
             // exponential probing asks for a *ladder* -- the first request of
@@ -1137,8 +1132,8 @@ impl GoogCcDriver {
             // (microseconds -> seconds) = bytes. goog_cc exposes no direct
             // helper for this -- `PacedPacketInfo::new` takes `min_bytes`
             // as a plain `i64` -- so this derivation is ours; pinned by a
-            // bench assertion against a known config (BWE Stage 2.4
-            // Task 4). Both factors are well under 2^32 (rate clamped to
+            // bench assertion against a known config.
+            // Both factors are well under 2^32 (rate clamped to
             // `MAX_BPS` = 2e8, duration realistically under a few seconds)
             // so the product fits comfortably in i64 with no overflow risk.
             min_bytes: (target_rate_bps * duration_us) / 8_000_000,
@@ -1159,7 +1154,7 @@ impl GoogCcDriver {
 }
 
 /// Build the `PacedPacketInfo` a `SentPacket` should carry for this
-/// `AckArrival`'s probe tag (BWE Stage 2.4). A free function (not a method)
+/// `AckArrival`'s probe tag. A free function (not a method)
 /// so the mapping is directly unit-testable without going through the
 /// whole driver/controller plumbing -- see the tests below for exactly
 /// what this is checked against.
@@ -1637,7 +1632,7 @@ mod tests {
             d.estimate_bps,
             ACKED_BPS
         );
-        // What is published is the growth gate's (D1) to say: with no probe,
+        // What is published is the growth gate's to say: with no probe,
         // at most 3 % a second from the start over the 12 s driven (and
         // under goog_cc's own target, which is the point of the limit).
         // (4.1: until the first ceiling reading exists the gate is off.)
@@ -1860,7 +1855,7 @@ mod tests {
         assert_eq!(snap.samples_seen, 1);
     }
 
-    /// D1: an unsaturated sender's published estimate grows no faster than
+    /// An unsaturated sender's published estimate grows no faster than
     /// 3 % a second (compounded) above the last proved value, however fast
     /// goog_cc's own target drifts up.
     ///

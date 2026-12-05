@@ -14,8 +14,6 @@
 //! Constructing a standalone GCC estimator without an `Rtc` session is not
 //! possible with str0m's public API. The standalone `goog_cc` crate backs
 //! this wrapper instead — see `googcc::GoogCcDriver`.
-//!
-//! See `docs/superpowers/specs/2026-06-27-protocol-redesign-design.md`.
 
 use std::time::{Duration, Instant};
 
@@ -57,10 +55,9 @@ pub(crate) struct AckArrival {
     /// per packet on IPv6), so the estimate runs a few percent low on
     /// full-size datagrams — no correction factor is applied here.
     pub size_bytes: u32,
-    /// Probe cluster this pass was tagged with at emit time (BWE Stage
-    /// 2.4), carried through unchanged from `CacheEntry::probe` via
-    /// `BweSample::probe`. `None` for ordinary traffic. `GoogCcDriver`
-    /// converts this into the `SentPacket.pacing_info` goog_cc's
+    /// Probe cluster this pass was tagged with at emit time, carried through
+    /// unchanged from `CacheEntry::probe` via `BweSample::probe`. `None` for ordinary
+    /// traffic. `GoogCcDriver` converts this into the `SentPacket.pacing_info` goog_cc's
     /// `ProbeBitrateEstimator` requires — see `googcc::pacing_info_for`.
     pub probe: Option<crate::transport::reliable_emitter::cache::ProbeTag>,
 }
@@ -85,7 +82,7 @@ pub struct BweSnapshot {
         )
     )]
     pub implausible_rtt_samples: u64,
-    /// BWE Stage 2.2's pacing rate, bits per second — derived from the
+    /// The pacing rate, bits per second — derived from the
     /// controller's most recent `NetworkControlUpdate::pacer_config`
     /// (`PacerConfig::data_rate()`). `None` until the controller has
     /// processed at least one feedback batch. Informational: admission
@@ -190,7 +187,7 @@ pub struct BweStats {
     pub ceiling_acked_bps: u64,
     /// The last ceiling applied (zero if none was), bits per second.
     pub ceiling_bps: u64,
-    /// Feedbacks at which the growth gate (D1) published less than goog_cc's
+    /// Feedbacks at which the growth gate published less than goog_cc's
     /// raw target, because the sender was not saturated and no probe had
     /// been acknowledged. Zero in a run that should have been gated proves
     /// the gate never engaged.
@@ -209,7 +206,7 @@ pub struct BweStats {
     pub growth_probe_proved_max_bps: u64,
 }
 
-/// A probe goog_cc has asked for (BWE Stage 2.4), surfaced from
+/// A probe goog_cc has asked for, surfaced from
 /// `NetworkControlUpdate::probe_cluster_configs`. Rates and durations are
 /// converted out of goog_cc's units at this boundary so nothing downstream
 /// of `BweWrapper` needs the crate's types — see this module's doc comment
@@ -229,7 +226,7 @@ pub(crate) struct ProbeRequest {
     /// `target_rate x duration`, converted from bits to bytes. goog_cc
     /// offers no helper for this derivation — `PacedPacketInfo::new` just
     /// takes it as a plain `i64` argument — so it is derived here and
-    /// pinned by a bench assertion (BWE Stage 2.4 Task 4) against a known
+    /// pinned by a bench assertion against a known
     /// config.
     pub min_bytes: i64,
 }
@@ -339,8 +336,8 @@ impl BweWrapper {
         self.driver.note_admission(now, granted_bytes, spent_bytes);
     }
 
-    /// Return and clear the most recently requested probe cluster, if any
-    /// (BWE Stage 2.4). Consumes it: a config is surfaced exactly once
+    /// Return and clear the most recently requested probe cluster, if any.
+    /// Consumes it: a config is surfaced exactly once
     /// rather than re-triggering on every subsequent poll that happens to
     /// see it still stored. Only one request is ever held — a later config
     /// (from the same or a subsequent `update()`) replaces whatever was

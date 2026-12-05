@@ -4,12 +4,12 @@
 //!
 //! # Why
 //!
-//! Nothing used to read how much was already waiting in quinn's datagram
-//! queue. The scheduler's budget was a rate per call, retransmission had a
-//! half-billed allowance of its own, and the queue was
-//! 16 MiB deep, so any excess integrated: under 2 % random loss the (then Cubic)
-//! window shrank, the scheduler kept enqueuing, and the FIFO stood at 2-5 MB
-//! with a median enqueue-to-departure lag over a second. The sender's own
+//! Nothing reads how much is already waiting in quinn's datagram queue. The
+//! scheduler's budget is a rate per call, retransmission has a half-billed
+//! allowance of its own, and the queue is 16 MiB deep, so any excess
+//! integrates: under 2 % random loss the congestion window shrinks, the
+//! scheduler keeps enqueuing, and the FIFO stands at 2-5 MB with a median
+//! enqueue-to-departure lag over a second. The sender's own
 //! queue is the one queue it can bound, and it is the only place a stale tile
 //! can still be superseded, so the work that cannot be admitted stays in the
 //! scheduler instead of in quinn.
@@ -36,7 +36,7 @@
 use std::time::{Duration, Instant};
 
 /// Standing queue the sender is willing to make at the host, as time at the
-/// sending rate. Under one 30 fps frame (Q2, owner).
+/// sending rate. Under one 30 fps frame.
 pub(crate) const QUEUE_TARGET: Duration = Duration::from_millis(10);
 
 /// The most `QUEUE_TARGET` may ever be: `D_target` never exceeds this much of

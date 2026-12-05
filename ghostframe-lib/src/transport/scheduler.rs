@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Round-robin tile-work scheduler with batched-ACK driven retry.
 //!
-//! Per M3.1 umbrella, this is the single point of dispatch for every tile-codec
-//! emission. M3.1 ships single-pass codecs only; the `pass_idx`/`total_passes`
-//! fields are reserved for M3.3 progressive refinement.
+//! This is the single point of dispatch for every tile-codec
+//! emission, single-pass and progressive: the `pass_idx`/`total_passes`
+//! fields address a pass within a progressive-refinement sequence.
 #![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
 use crate::transport::protocol::Codec;
@@ -140,7 +140,9 @@ impl TileWork {
 /// the `enqueue_refinement*` push until the drain removes it, and in that span
 /// its state is `Pending` or `Superseded` (the drain pops a handle at the
 /// moment it makes it `InFlight`, so `mark_acked` never sees one). Both states
-/// counted by the old recomputation, so it is exactly "entries in the queue" for tiles inside the grid. A tile outside the grid (only a caller error: a test bridge whose scheduler was never sized) is not counted, where the old recomputation counted it.
+/// counted, so it is exactly "entries in the queue" for tiles inside the grid.
+/// A tile outside the grid (only a caller error: a test bridge whose scheduler
+/// was never sized) is not counted.
 /// Every push goes through `push`, every removal through `pop`, and
 /// `resize`/`clear` through `reset`.
 #[derive(Default)]
@@ -216,7 +218,7 @@ pub struct Scheduler {
     /// `supersede_pending_for_tile`) resolve directly instead of scanning.
     work: Slab<TileWork>,
     /// FIFO of pending/in-flight priority tile work (single-pass codec emissions).
-    /// Renamed from `queue` in M3.3a to distinguish from `refinement_order`.
+    /// Kept apart from `refinement_order`.
     priority_order: VecDeque<Handle>,
     /// Refinement order bucketed by `pass_idx`, so pass-major drain
     /// (`drain_refinement_pass_major`) is a walk over buckets rather than a
@@ -284,7 +286,7 @@ pub struct Scheduler {
     /// index exists so this stays flat as the queue grows — `mark_acked`
     /// is a single slot-index lookup, so this increments at most once per
     /// call, and a value that grows with queue depth is a regression back
-    /// to the old O(n) scan.
+    /// to an O(n) scan.
     #[cfg(test)]
     pub(crate) mark_acked_comparisons: std::cell::Cell<u64>,
     /// Work items examined by `bump_generation_collecting`; same contract
@@ -354,7 +356,7 @@ impl Scheduler {
         self.refinement_fresh = [FreshRun::default(); PASS_SLOTS];
         self.refinement_deficit.reset(self.cols, self.rows);
         // Only queued handles are dropped; generations and ACK state are
-        // kept for the same reason they always were — a late ACK on a
+        // kept: a late ACK on a
         // stale (tile, gen) is a safe no-op, and the mask is harmless
         // until the next bump_generation for that tile clears it.
         self.slots.clear_handles();
@@ -363,20 +365,20 @@ impl Scheduler {
     /// Set how long an un-acknowledged priority item waits before it is
     /// sent again.
     ///
-    /// This used to be `set_rtt`, with the gate fixed at `2 x RTT`. The
+    /// The gate is not `2 x RTT`. The
     /// transport's round trip is the wrong clock: an acknowledgement is an
     /// application datagram the client batches for 5 ms and sends when its
     /// event loop gets to it, and on a low-latency path that dwarfs the RTT.
-    /// Measured on an e2e session: QUIC RTT of a few milliseconds, ACK
+    /// Measured on an e2e session with a 2 x RTT gate: QUIC RTT of a few milliseconds, ACK
     /// latency p95 of 38.6 ms -- longer than the 33 ms frame tick. So the
-    /// gate had always expired by the next tick and every un-acknowledged
+    /// gate expired by the next tick and every un-acknowledged
     /// tile was sent again on every frame: `drained_count=1128` on each of
     /// the first 60+ ticks, 62,556 Solid datagrams in two seconds for a
     /// screen with 1,128 Solid tiles. The browser, receiving 30,000
     /// datagrams a second, took up to 10.8 s to get an acknowledgement out,
     /// which kept the gate expiring.
     ///
-    /// The caller now passes the reliable emitter's own first-attempt
+    /// The caller passes the reliable emitter's own first-attempt
     /// deadline, the probe timeout of its RTT estimator
     /// (`pto::pto_for_attempt`). That estimator's samples are application
     /// acknowledgements, so they include the client's batching delay and event
@@ -430,7 +432,7 @@ impl Scheduler {
 
     /// Count of unique (tile_x, tile_y) coordinates with outstanding
     /// refinement work -- tiles that have an entry in `refinement_order`.
-    /// Logged per frame (the classifier no longer reads it). O(1): kept
+    /// Logged per frame; nothing in the classifier reads it. O(1): kept
     /// incrementally (see `RefinementDeficit`); this runs once per frame.
     pub fn refinement_deficit_tiles(&self) -> u32 {
         self.refinement_deficit.tiles
@@ -659,8 +661,7 @@ impl Scheduler {
     /// Also increments `delivery_window_acked` so the
     /// `maybe_adjust_refinement_fraction` heuristic continues to see
     /// successful Cdf53 delivery and can grow the refinement bandwidth
-    /// fraction. This replaces the increment that used to live inside
-    /// `on_ack` before its M3.3d deletion.
+    /// fraction.
     pub fn record_cdf53_ack(&mut self, tile_x: u8, tile_y: u8, generation: u8, pass_idx: u8) {
         // CDF53_PASS_COUNT is 14; any pass_idx ≥ 16 is corruption (wire
         // bit-flip in the ACK envelope, or an upstream encoder bug). Fail
@@ -679,16 +680,15 @@ impl Scheduler {
         // fraction halves more aggressively than intended.
         // Duplicates cannot reach here -- `TransmissionLedger::resolve`
         // removes the record, so a repeated `wire_seq` resolves to nothing
-        // and never becomes an ack. The old per-generation `was_set` dedup
-        // was belt-and-braces, not load-bearing.
+        // and never becomes an ack.
         self.delivery_window_acked = self.delivery_window_acked.saturating_add(1);
         // Content completeness is generation-scoped: only the live
         // generation's mask means anything to the readers (tile_fully_acked,
         // cdf53_unacked_pass_mask, cdf53_unacked_tiles_for_gen), which are
         // all queried with `generation_for`'s current value. An ack naming a
-        // superseded generation is silently ignored here — no reader would
-        // ever have found it under the old HashMap either, since every
-        // reader only ever looked up the tile's live generation.
+        // superseded generation is silently ignored here — no reader looks up
+        // a superseded generation: every reader only looks up the tile's live
+        // generation.
         self.slots.record_ack(tile_x, tile_y, generation, pass_idx);
     }
 
@@ -696,9 +696,8 @@ impl Scheduler {
     /// next `drain_priority_queue` retain drops it. Must be called from
     /// `IoBridge::dispatch_ack_datagram` for every coverage entry — without
     /// this, `drain_priority_queue` keeps re-emitting InFlight items every
-    /// 2×RTT forever (the M3.3d `on_ack` deletion in commit de37a83 dropped
-    /// this transition for non-Cdf53 codecs, where the `record_cdf53_ack`
-    /// replacement only covers the PixelPerfect counter).
+    /// 2×RTT forever. This transition is needed for every codec:
+    /// `record_cdf53_ack` covers only the PixelPerfect counter.
     ///
     /// Stale-generation, stale-pass, or already-resolved (Acked/Superseded)
     /// entries are skipped silently — late ACKs after `bump_generation` or
@@ -768,8 +767,8 @@ impl Scheduler {
     /// Bitmap of UNACKED passes for `(tile, gen)`. Bit i set means pass
     /// `i` is present but has not been acked. Returns `present_passes` when
     /// no ack entry exists (every present pass is unacked); returns 0 when
-    /// every present pass has been acked. Used by `IoBridge`'s Phase 1.5-B
-    /// stranded-tile escalation to re-enqueue only the missing passes
+    /// every present pass has been acked. Used by `IoBridge`'s stranded-tile
+    /// escalation to re-enqueue only the missing passes
     /// at the existing generation (no `bump_generation`, preserving
     /// the client's already-delivered passes for this tile).
     ///
@@ -931,18 +930,18 @@ impl Scheduler {
         (self.slots.bump_generation(tile_x, tile_y), resolved)
     }
 
-    /// Drain the queues per the M3.3a scheduling rule:
+    /// Drain the queues:
     ///
     /// - Drop `Superseded` and `Acked` entries (terminal states) from both queues.
     /// - Partition `budget_bytes` between priority and refinement work using
     ///   `refinement_bandwidth_fraction`. Empty-queue repurposing: if one queue
     ///   is empty the other receives the full budget.
-    /// - Priority queue is drained with soft-cap semantics (same as M3.1): the
+    /// - Priority queue is drained with soft-cap semantics: the
     ///   item that crosses the budget is still returned; the loop stops before
     ///   the next eligible item.
     /// - Refinement queue is drained in pass-major order under a hard budget cap.
     ///
-    /// Pass `usize::MAX` to disable budgeting (M3.1 call sites do this).
+    /// Pass `usize::MAX` to disable budgeting.
     ///
     /// Thin wrapper over `tick_at` using the wall clock; see that method
     /// for the harness-facing variant that takes an explicit `now`.
@@ -989,7 +988,7 @@ impl Scheduler {
     /// and each scheduler resend left the previous cache entry behind to
     /// keep retransmitting on its own until it was acknowledged separately.
     ///
-    /// The retry here survives as the fallback it was always described as:
+    /// The retry here is a fallback:
     /// it fires only for a pass nobody else is holding. That happens when
     /// the cache has lost the entry without the scheduler hearing of an
     /// acknowledgement -- a cache wipe on `ConnectionLost`, a stuck entry
@@ -1409,7 +1408,7 @@ impl Scheduler {
         }
     }
 
-    /// Phase 1.5-B stranded-recovery enqueue: take a subset of CDF53 passes
+    /// Stranded-recovery enqueue: take a subset of CDF53 passes
     /// (specified by `pass_mask`, bit `i` set ⇒ payload `i` of the subset)
     /// and enqueue each at its true absolute pass index. `payloads` must
     /// contain exactly `pass_mask.count_ones()` entries, in ascending
