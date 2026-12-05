@@ -4,7 +4,7 @@
 //!
 //! One slice per picture, High profile with CABAC, VBR (or CQP), packed SPS,
 //! PPS and slice headers written by [`super::syntax`] and [`super::param_sets`].
-//! The call sequence mirrors the S2 spike (`enc2.c`), which is bit-exact
+//! The call sequence mirrors the spike's writer (`enc2.c`), which is bit-exact
 //! against libavcodec on this driver (Mesa radeonsi VCE):
 //!
 //! * `ReferenceFrames[]` lists every resident reference on every frame; an
@@ -13,7 +13,7 @@
 //!   the matching explicit RPLM (VCE predicts from the list, a decoder
 //!   follows the header).
 //! * A rate change is a new rate-control buffer and HRD buffer on a P frame
-//!   (rate only; frame-size caps and VBV changes are B6's).
+//!   (rate only; a change of the frame-size cap or the VBV goes out with `rate_buffers`, which sends the group together).
 //! * `vaGetImage` on a recon surface does not return the recon, so nothing
 //!   here reads it back; the oracle is a decode.
 
@@ -93,13 +93,13 @@ struct Session {
     /// Move a re-sent rate by 16 bps when it equals the last one (the cap
     /// latch). Always on; a test turns it off to show what it is for.
     nudge: bool,
-    /// T4 only: which of the rate buffers a re-send carries.
+    /// Test only: which of the rate buffers a re-send carries.
     #[cfg(test)]
     resend_variant: ResendVariant,
     failed: bool,
 }
 
-/// T4's experiment on what a re-send of the rate buffers must carry (B6): the
+/// The measurement of what a re-send of the rate buffers must carry: the
 /// IDR always sends all of them, the variant applies to the P frames.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -151,7 +151,7 @@ const IDR_HRD_FULLNESS_PCT: u32 = 75;
 /// 2026-11-05; frame 1 / 2 / 3 after the re-send as a multiple of the average
 /// frame, pure re-send and +-10 % steps alike): 30 %: 0.71 / 0.41 / 0.81; 40 %:
 /// 1.00 / 0.56 / 0.87; 50 %: 1.32 / 0.69 / 0.88; 60 %: 1.40 / 0.92 / 0.97; 75 %
-/// (the old value): 1.40 / 1.08. No HRD or RC only: 1.49 on frame 1. 40 % takes
+/// (the 75 % run): 1.40 / 1.08. No HRD or RC only: 1.49 on frame 1. 40 % takes
 /// the burst peak away for a short dip of about 19 % of the bytes over 3 frames.
 const P_RESEND_HRD_FULLNESS_PCT: u32 = 40;
 
@@ -162,7 +162,7 @@ const P_RESEND_HRD_FULLNESS_PCT: u32 = 40;
 ///   after one re-sends the P values.
 /// - Mesa re-issues the VCE rate command only when the rate changes, so a
 ///   changed cap or VBV latches only if `bits_per_second` differs from the
-///   last send (S2). When it would be equal it is moved by 16 bps.
+///   last send. When it would be equal it is moved by 16 bps.
 /// - A P-frame re-send starts the HRD at [`P_RESEND_HRD_FULLNESS_PCT`], an IDR
 ///   at [`IDR_HRD_FULLNESS_PCT`].
 fn rate_commands(
@@ -680,7 +680,7 @@ impl Session {
     }
 
     /// The rate-control group: rate, HRD and the frame-size cap, always
-    /// together (S2). Nothing goes out unless the target changed, the frame is
+    /// together. Nothing goes out unless the target changed, the frame is
     /// an IDR, or the last send carried IDR values.
     fn rate_buffers(&mut self, ids: &mut Vec<VABufferID>, idr: bool) -> Result<(), BackendError> {
         let dirty = std::mem::take(&mut self.rate_dirty);

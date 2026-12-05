@@ -26,12 +26,11 @@ use crate::tile::FrameMode;
 /// compiled-in value: every field is an override of a constant that stays the
 /// default, and an unset or out-of-range variable changes nothing.
 ///
-/// These used to compile only under `test-loss-injection` and carried
-/// `GHOSTFRAME_TEST_*` names. They are real operator knobs (a bench-tuned
-/// constant is wrong on other hardware), so they are now parsed in every
-/// build under unprefixed names. The old `GHOSTFRAME_TEST_*` names are still
-/// accepted as aliases, because the e2e and bench crates set them; the new
-/// name wins when both are present.
+/// These are parsed in every build, under unprefixed names, and have no
+/// feature gate: they are operator knobs (a bench-tuned constant is wrong on
+/// other hardware). The `GHOSTFRAME_TEST_*` names are still accepted as
+/// aliases, because the e2e and bench crates set them; the new name wins when
+/// both are present.
 ///
 /// Every field is **wired**: `Classifier::new` consumes them.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -240,7 +239,7 @@ pub struct TransportConfig {
     pub model: ModelSettings,
     /// Which H.264 encoder backends may open, from `GHOSTFRAME_H264_BACKEND`
     /// (`auto` | `vaapi` | `openh264`). `auto` is the default; any other value
-    /// (the removed `ffmpeg` and `legacy` included) warns and means `auto`.
+    /// (`ffmpeg` and `legacy` among them) warns and means `auto`.
     pub h264_backend: H264BackendChoice,
     /// The openh264 library to load, from `GHOSTFRAME_H264_OPENH264_LIB`: an
     /// absolute path. `None` (the default) tries the system sonames. openh264
@@ -341,9 +340,8 @@ const _: () = assert!(
     FecBlockParams::T_MS_MAX as u128 + crate::transport::admission::QUEUE_TARGET.as_millis() <= 66
 );
 
-/// `GHOSTFRAME_FEC_BLOCKS` was the switch between FEC off, fixed and adaptive.
-/// Adaptive is now the only mode; a value still set is ignored, with one
-/// warning per process.
+/// `GHOSTFRAME_FEC_BLOCKS` selects nothing: adaptive is the only FEC mode.
+/// A value still set is ignored, with one warning per process.
 fn warn_fec_blocks_removed(get: &impl Fn(&str) -> Option<String>) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     if get("GHOSTFRAME_FEC_BLOCKS").is_some() {
@@ -497,7 +495,7 @@ impl TransportConfig {
     /// The `#[cfg(any(test, feature = "test-loss-injection"))]` sits on the
     /// individual field initialisers below rather than on the function: the
     /// two `LossInjector` fields (whose type only exists under the feature)
-    /// and the others that were gated at their old `io_bridge` sites, mirroring
+    /// and the others that are gated at their read sites in `io_bridge`, mirroring
     /// the shape of `IoBridge`'s own struct literal.
     // Every read of `get` below is behind the test-loss-injection cfg, so a
     // build without it (the client crates) leaves the parameter unused.
@@ -510,8 +508,8 @@ impl TransportConfig {
     )]
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         warn_fec_blocks_removed(&get);
-        // `GHOSTFRAME_CC` used to pick Cubic over the model controller. The
-        // choice is gone; say so once rather than silently ignore it.
+        // `GHOSTFRAME_CC` is ignored: the model controller is the only one, so
+        // setting it warns once rather than being dropped silently.
         if get("GHOSTFRAME_CC").is_some() {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
@@ -683,7 +681,7 @@ pub struct DiagnosticsConfig {
     /// Consumed once via `IoBridge::take_dump_frame_path`, which `Option::take`s
     /// it — this replaces the former read-then-`remove_var` one-shot pattern.
     pub dump_frame_path: Option<String>,
-    /// Tile coordinates for the M3.3b GPU-vs-CPU CDF53 diff diagnostic, from
+    /// Tile coordinates for the GPU-vs-CPU CDF53 diff diagnostic, from
     /// `GHOSTFRAME_CDF53_DIFF_TILE="x,y"`. Only consumed under the
     /// `cdf53-diag` feature.
     pub cdf53_diff_tile: Option<(u32, u32)>,
@@ -717,12 +715,10 @@ pub struct DiagnosticsConfig {
 impl DiagnosticsConfig {
     /// Parse from an arbitrary lookup. Unlike `ClassifierConfig` /
     /// `TransportConfig`, this is **not** gated behind `cfg(any(test,
-    /// feature = "test-loss-injection"))`: the three `io_bridge.rs` helpers
-    /// this replaces (`diagnose_tiles_from_env`, `diagnose_gpu_pipeline_from_env`,
-    /// `diagnose_color_histogram_from_env`) were themselves compiled and read
-    /// unconditionally in every build, because these are live production
-    /// diagnostics toggles (an operator can flip them on a running
-    /// deployment), not test-only knobs. Gating this function the same way
+    /// feature = "test-loss-injection"))`: the diagnostics it reads are compiled and read
+    /// unconditionally in every build (`diagnose_tiles`, `diagnose_gpu_pipeline`,
+    /// `diagnose_color_histogram`), because they are live production toggles
+    /// (an operator can flip them on a running deployment), not test-only knobs. Gating this function the same way
     /// as the other two configs would silently stop honouring these
     /// variables in production — so it doesn't.
     ///

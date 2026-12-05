@@ -18,7 +18,7 @@
 /// Stream parameters the header syntax depends on (SPS and PPS fields).
 ///
 /// There is deliberately no `Default`: the app's packed headers and the
-/// stream Mesa emits differ (the emitted PPS has no deblocking control, S2 g),
+/// stream Mesa emits differ (the emitted PPS has no deblocking control),
 /// so the writer and the AU parser are built from different values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StreamParams {
@@ -47,7 +47,7 @@ pub(crate) struct StreamParams {
 }
 
 impl StreamParams {
-    /// What the app's packed headers assume: High profile with CABAC (S2 f),
+    /// What the app's packed headers assume: High profile with CABAC,
     /// the app PPS carries deblocking control.
     pub(crate) fn writer() -> Self {
         Self {
@@ -200,8 +200,8 @@ impl SliceHeader {
 
 // The bit reader and writer, `ParseError` and the NAL framing helpers are the
 // shared `ghostframe-h264-syntax` crate's (MIT OR Apache-2.0: the client links
-// it too; relicensed from this file with the owner's approval, campaign
-// 2026-11-25 decision D1).
+// it too; relicensed from this file with the owner's approval on
+// 2026-11-25).
 #[cfg(any(test, feature = "browserless-harness"))]
 pub(crate) use ghostframe_h264_syntax::escape_rbsp;
 pub(crate) use ghostframe_h264_syntax::{

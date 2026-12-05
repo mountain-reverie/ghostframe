@@ -2,7 +2,7 @@
 //! Tile encoding: converts raw BGRA tile data into compressed payloads.
 
 pub(crate) mod h264;
-// The PCM-patch source of the browserless harness (design T3).
+// The PCM-patch source of the browserless harness.
 #[cfg(feature = "browserless-harness")]
 pub use h264::harness as h264_harness;
 

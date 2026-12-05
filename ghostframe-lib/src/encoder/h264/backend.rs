@@ -42,7 +42,7 @@ pub(crate) enum BackendError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RcMode {
     /// Rate-capped VBR: `bit_rate == max rate`. The only rate mode the
-    /// stream model uses (CBR stuffs a static screen, S2 a).
+    /// stream model uses (CBR stuffs a static screen).
     Vbr,
     /// Constant QP. For tests and for drivers without VBR; only the tests
     /// build one today.
@@ -62,7 +62,7 @@ pub(crate) const FRAME_CAP_FRAMES: u32 = 3;
 pub(crate) const VBV_SECS: f64 = 0.1;
 /// An IDR may take this long at the rate...
 pub(crate) const IDR_BUDGET_SECS: f64 = 0.25;
-/// ...but never less than this many bytes (unverified on the VCE, T4).
+/// ...but never less than this many bytes (not measured on the VCE).
 pub(crate) const IDR_BUDGET_FLOOR_BYTES: u32 = 32 * 1024;
 
 /// What the stream is held to: the rate, a soft per-frame size cap and the
@@ -70,7 +70,7 @@ pub(crate) const IDR_BUDGET_FLOOR_BYTES: u32 = 32 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RateTarget {
     pub bps: u32,
-    /// Cap on a P frame, bytes; 0 sends none. Soft on the VCE (S2).
+    /// Cap on a P frame, bytes; 0 sends none. Soft on the VCE.
     pub max_frame_bytes: u32,
     /// Cap on an IDR, bytes; 0 sends none.
     pub idr_max_bytes: u32,
@@ -173,7 +173,7 @@ pub(crate) struct AuMeta {
     pub idr: bool,
     /// The first slice header parsed from the stream the driver wrote, for
     /// `RefManager::frame_sent`. `None` for a backend whose stream cannot be
-    /// parsed with our parameters (the legacy backend).
+    /// parsed with our parameters for a backend whose stream does not match them.
     pub header: Option<SliceHeader>,
     /// The picture the backend passed as `RefPicList0[0]`, by `frame_seq`:
     /// the backend's own DPB truth.

@@ -32,9 +32,9 @@
     )
 )]
 // `tracing::info!` expands its field list by recursion, one level per field. The
-// `cumulative emit` line has 119 fields and sat just under the default limit of
-// 128; it is now written by `stat_line!` (io_bridge/stat_lines.rs), whose own
-// expansion is one more level.
+// `cumulative emit` line has 119 fields, just under the default limit of 128.
+// It is written by `stat_line!` (io_bridge/stat_lines.rs), whose own expansion
+// is one more level.
 #![recursion_limit = "256"]
 
 pub(crate) mod capture;

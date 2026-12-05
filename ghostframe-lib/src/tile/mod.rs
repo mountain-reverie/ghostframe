@@ -5,12 +5,12 @@ pub(crate) use ghostframe_protocol::tile::{
 };
 
 /// Sentinel value for `TileMetrics::unique_colors` indicating the GPU compute
-/// estimator has not run yet (M3.0 always uses this — backing lands in M3.3).
+/// estimator has not run yet (the CPU path always uses this).
 /// Classifier rules consulting `unique_colors` treat the sentinel as "unknown".
 pub(crate) const UNIQUE_COLORS_UNKNOWN: u16 = u16::MAX;
 
 /// Sentinel value for `TileMetrics::edge_density` indicating the GPU compute
-/// estimator has not run yet (M3.0 always uses this — backing lands in M3.3).
+/// estimator has not run yet (the CPU path always uses this).
 /// Classifier rules consulting `edge_density` treat NaN as "unknown".
 pub(crate) const EDGE_DENSITY_UNKNOWN: f32 = f32::NAN;
 
@@ -29,19 +29,17 @@ pub(crate) struct TileMetrics {
 
     /// SAD of the most recent change normalized to [0.0, 1.0] per pixel.
     /// 0.0 means identical, 1.0 means every pixel maximally different.
-    /// In M3.0 this field is always 0.0 — `MetricsTracker::record_frame` only
-    /// updates `change_freq_hz` and `idle_frames` from the dirty bitmap.
-    /// Populated in M3.1+ from GPU SAD output.
+    /// This field stays 0.0 unless GPU SAD output fills it: `MetricsTracker::record_frame`
+    /// updates only `change_freq_hz` and `idle_frames` from the dirty bitmap.
     pub change_magnitude: f32,
 
     /// Approximate distinct color count from a hash-based GPU estimator.
     /// On the CPU path stays at `UNIQUE_COLORS_UNKNOWN`; populated on the GPU
-    /// path by `tile_analysis.comp` (pre-M3.2 phase onwards).
+    /// path by `tile_analysis.comp`.
     pub unique_colors: u16,
 
     /// Fraction of pixels with high gradient. On the CPU path stays at
-    /// `EDGE_DENSITY_UNKNOWN`; populated on the GPU path by `tile_analysis.comp`
-    /// (pre-M3.2 phase onwards).
+    /// `EDGE_DENSITY_UNKNOWN`; populated on the GPU path by `tile_analysis.comp`.
     pub edge_density: f32,
 
     /// Consecutive frames this tile has been clean (not in the dirty set).
@@ -77,7 +75,7 @@ impl Default for TileMetrics {
 }
 
 /// Per-tile codec assignment chosen by the classifier. Variant set is fixed
-/// by the source spec. In M3.0 the classifier may return any of these values,
+/// by the source spec. The classifier may return any of these values,
 /// and the emission layer sends each as its codec: Solid, PalRle or CDF 5/3.
 /// A state with no tile encoder of its own (Skip, H264, PixelPerfect on a
 /// dirty tile) goes out as CDF 5/3.
@@ -328,7 +326,7 @@ impl TileGrid {
 /// `prev_tiles` is a per-tile last-committed reference: a tile is rewritten
 /// only when it is reported dirty (and not in a no-commit update), the same
 /// policy the GPU path implements in `tile_sad`. (The CPU compare is exact
-/// equality with no SAD threshold, so it is not the same rule as the GPU path: any change commits the tile, and sub-threshold drift never arises. A PR 6 oracle comparing the two must not expect identical dirty sets for small changes.)
+/// equality with no SAD threshold, so it is not the same rule as the GPU path: any change commits the tile, and sub-threshold drift never arises. A test comparing the two must not expect identical dirty sets for small changes.)
 ///
 /// Uses a single flat `Vec<u8>` buffer to store all previous tile data,
 /// avoiding one heap allocation per tile. On the first frame (when the

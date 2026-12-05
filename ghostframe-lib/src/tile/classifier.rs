@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Per-tile classifier and bandwidth-fit frame-mode decision.
 //!
-//! See `docs/superpowers/specs/2026-04-28-m3-codec-suite-design.md` Phase M3.0
-//! and `docs/specs/ghostframe-initial-spec.md` §4.2 / §4.3.
+//! See `docs/specs/ghostframe-initial-spec.md` §4.2 / §4.3 for the rules, and
+//! `docs/design/h264-transport.md` §6 for the stall and headroom guard.
 
 use super::first_pass::{DemandWindow, FirstPassKind, FirstPassModel};
 use super::{CodecState, FrameMode, TileMetrics};
@@ -20,8 +20,8 @@ use super::{CodecState, FrameMode, TileMetrics};
 #[derive(Debug, Clone, Copy)]
 pub struct AdaptationContext {
     /// Smoothed throughput estimate, bytes per µs. Sourced from
-    /// `min(cwnd/rtt, recent_emit_bytes/window)`. The classifier no longer
-    /// reads it (the bandwidth rule uses `bwe_estimate_bps`); it is the
+    /// `min(cwnd/rtt, recent_emit_bytes/window)`. The classifier does not
+    /// read it (the bandwidth rule uses `bwe_estimate_bps`); it is the
     /// bridge's probe-inclusive model rate, kept for the bridge's own tests
     /// and logs.
     pub bytes_per_us: f32,
@@ -90,8 +90,8 @@ impl Default for AdaptationContext {
 ///
 /// Sentinel handling: `unique_colors == UNIQUE_COLORS_UNKNOWN` causes rules
 /// 3, 5, 6, and 7 (the colour-count consumers) to skip. `edge_density` is not
-/// read by any M3.0 rule — its NaN sentinel exists for forward compatibility
-/// with M3.3 rules.
+/// read by any rule; its NaN sentinel is kept for forward compatibility
+/// with rules that read it.
 ///
 /// Hysteresis: when previous state is `H264`, the medium-frequency band
 /// (5-15 Hz) holds the tile in `H264 { frames_in_h264: n+1 }` rather than
@@ -108,7 +108,7 @@ impl Default for AdaptationContext {
 pub(crate) fn classify_tile(metrics: &TileMetrics, prev: &CodecState) -> CodecState {
     // PixelPerfect early-out: the tile has been refined to lossless and is
     // still idle. Skip emission. If the tile becomes dirty, the rules below
-    // override (PixelPerfect status was meaningful only while idle).
+    // override (PixelPerfect means only that the tile is idle).
     if matches!(prev, CodecState::PixelPerfect) && metrics.idle_frames > 0 {
         return CodecState::Skip;
     }
@@ -196,7 +196,7 @@ pub(crate) fn classify_tile(metrics: &TileMetrics, prev: &CodecState) -> CodecSt
         return CodecState::PalRle { palette_id: 0 };
     }
 
-    // Rule 8: fallback ⇒ Cdf53 (lossy → refinement). M3.0 emission is Raw.
+    // Rule 8: fallback ⇒ Cdf53 (lossy → refinement).
     CodecState::Cdf53 {
         passes_sent: 0,
         present_passes: 0x3FFF,
@@ -249,8 +249,8 @@ pub(crate) const HEADROOM_IDLE_RELEASE_US: u64 = 2_000_000;
 /// Smoothed loss-rate threshold above which the classifier hard-overrides
 /// to H264, when the override is enabled (`GHOSTFRAME_LOSS_OVERRIDE`). It is
 /// off by default: with every H.264 fragment a ledger transmission and one
-/// lost fragment killing a frame, "H264 rides through loss better" no longer
-/// holds, and the threshold has not been re-measured.
+/// lost fragment killing a frame, the claim that H264 rides through loss better
+/// does not hold, and the threshold has not been re-measured.
 pub(crate) const LOSS_OVERRIDE_THRESHOLD: f32 = 0.10;
 
 /// The headroom guard's own state. Kept apart from [`ClassifierHysteresis`]
@@ -303,7 +303,7 @@ struct ClassifierHysteresis {
     exit_streak: u32,
 }
 
-/// Tunable decision parameters; defaults reflect the design doc M3.0 values.
+/// Tunable decision parameters; the defaults are the compiled-in values.
 #[derive(Debug, Clone)]
 pub struct Classifier {
     /// Wall-clock µs the enter condition must hold before transitioning
@@ -342,19 +342,19 @@ pub struct Classifier {
     /// `ENTER_SHARE` / `EXIT_SHARE`, or their `ClassifierConfig` overrides.
     enter_share: f64,
     exit_share: f64,
-    /// M3.7a env-var override: when `Some`, `decide_inner` uses this
+    /// Override of the loss threshold: when `Some`, `decide_inner` uses this
     /// instead of `LOSS_OVERRIDE_THRESHOLD`. Populated from
     /// `ClassifierConfig` in `Classifier::new`.
     loss_override_threshold_override: Option<f32>,
     /// `GHOSTFRAME_LOSS_OVERRIDE`: whether `loss_override` is evaluated at all.
     loss_override_enabled: bool,
-    /// M3.7b env-var override for the headroom guard's enter threshold. Populated
+    /// Override for the headroom guard's enter threshold. Populated
     /// from `ClassifierConfig` in `Classifier::new`.
     headroom_min_bpus_override: Option<f32>,
     /// Mode pin (`GHOSTFRAME_FORCE_FRAME_MODE`): when `Some`, `decide_inner` returns this mode every
     /// frame, bypassing all hysteresis, hard overrides, and cost paths.
     /// Lets tests isolate end-to-end behaviour of a specific codec path
-    /// (e.g. H.264 colorspace) without depending on the M3.6 mode-switch
+    /// (e.g. H.264 colorspace) without depending on the mode-switch
     /// policy firing on its own. Populated from
     /// `ClassifierConfig` in `Classifier::new` —
     /// accepts `"h264"` or `"tile"`. `None` unless configured.
@@ -382,8 +382,7 @@ pub struct Classifier {
 /// Production-inert defaults, with **no** environment read: equivalent to
 /// `Classifier::new(ClassifierConfig::default())`.
 ///
-/// The env-reading version of this impl was the last ambient-configuration
-/// path in the library — every override now arrives explicitly through
+/// This impl reads no ambient configuration: overrides arrive explicitly through
 /// `ClassifierConfig`, sourced from `LibConfig::from_env()` at the executable
 /// boundary. Kept because tests use `Classifier { ..Default::default() }`
 /// struct-update syntax.
@@ -396,7 +395,7 @@ impl Default for Classifier {
 impl Classifier {
     /// Build a classifier from an explicit configuration. Overrides come
     /// from `config` rather than from process-global environment reads, so
-    /// callers (including tests) no longer need an environment lock
+    /// callers (including tests) need no environment lock
     /// to avoid racing other threads' `std::env::set_var` calls.
     #[allow(
         clippy::disallowed_methods,
@@ -706,9 +705,9 @@ impl Classifier {
         // Hard overrides: bypass hysteresis entirely. This is the user-
         // visible "the link can't support tile-codec emission" signal —
         // dwell would just delay an inevitable degradation. Same applies
-        // to loss-override and suspension-override added in Task 9. We
+        // to the loss and suspension overrides. We
         // accept the resulting mode-switch count uptick as the cost of
-        // fast recovery; M3.6c's Table 9 verifies it's not pathological.
+        // fast recovery.
         let ctx = self.adaptation_context;
 
         // Client-capability override (HELLO bit 1, `supports_h264`).
@@ -781,7 +780,7 @@ impl Classifier {
             return (FrameMode::H264, "suspension");
         }
 
-        // Bandwidth path (design 2026-11-07): H.264 only when the tile codec's
+        // Bandwidth path (see docs/design/h264-transport.md, section 1): H.264 only when the tile codec's
         // first pass does not fit the estimate.
         if !ctx.estimate_known || ctx.bwe_estimate_bps == 0 {
             self.state = ClassifierHysteresis::default();

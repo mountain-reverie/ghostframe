@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A tiny software H.264 writer for the T2 oracle and the browserless harness: real, decodable CAVLC
+//! A tiny software H.264 writer for the oracle tests and the browserless harness: real, decodable CAVLC
 //! streams with no encoder and no GPU.
 //!
 //! Every picture is a 8x8 grid of macroblocks. An IDR is all I_PCM. A P

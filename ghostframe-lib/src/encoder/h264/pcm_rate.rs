@@ -5,75 +5,74 @@
 //! Without a model a scene fixes its frame sizes, so the rate a backend is
 //! told changes nothing and a stream under a rate policy proves nothing about
 //! rate control. The model is deliberately a *measured* one: every behaviour
-//! below is one S2 saw on the real VCE (`spike/h264-ltr/S2-RESULTS.md`, Polaris10,
-//! Mesa 26.2.4), and where S2 did not measure something the model says so
-//! instead of inventing it. A model of `min(demand, cap)` alone would just
+//! below was measured on the real VCE (Polaris10, Mesa 26.2.4), and where the
+//! measurements do not cover something the model says so instead of inventing it. A model of `min(demand, cap)` alone would just
 //! encode the hypothesis the policy is built on.
 //!
-//! | # | Behaviour | S2 source |
+//! | # | Behaviour | Evidence |
 //! |---|-----------|-----------|
-//! | 1 | VBR: a frame is no bigger than the content demands. Nothing is stuffed (CBR stuffs a static screen, VBR does not). | (a) "CBR stuffs every frame": 25.0 KB per P against 11.9 KB for VBR on frozen content |
-//! | 2 | The VBV is a token bucket: capacity `vbv_bits / 8`, refilled by `bps / 8 / fps` a frame, 75 % full at the start. A small VBV cuts the first IDR. | (a) "VBV is settable": HRD 1.2 Mbit, initial fullness 75 % takes the first IDR from 166-198 KB to 103 KB |
-//! | 3 | An IDR is sent with the raised VBV (`max(vbv, idr_max_bytes * 8)`) and its HRD re-send carries the initial fullness, so the bucket holds at least 75 % of the raised capacity at an IDR. The P frame after it falls back to the P capacity. | the backend's choice (`rate_commands`); S2 only measured the fullness at open |
-//! | 3b | A raised IDR does not fill its ceiling: VBR codes the content, and the content at QP is smaller than the budget. A raised IDR is `idr_fill` (0.6) of what the budget and bucket allow. PROVISIONAL: one scene, one rate (3 Mbit/s: 55.9 and 56.7 KB against a 93.75 KB budget, 0.60x; 26.2 and 26.4 KB with no raise, so the raise helps 2.1x; at 12 Mbit/s 140.9-141.4 KB against 99.4-103.4 KB, 1.4x and 0.38 of the budget: the fraction falls with the rate, the content limits it). The model's own unraised IDR (the 0.1 s VBV cut, 37.5 KB there) is not that small, so the model gives 1.5x, not 2.1x, for the raise. | T4 `h264_direct_the_idr_cap_and_vbv_are_honoured` on the RX 480 (2026-11-05); S2 (a) for the unraised cut |
-//! | 4 | `max_frame_bytes` is a ceiling, not a request: a frame is `min(demand, cap)` and never padded up to it. | (b) raising the cap 100 -> 200 KB gave a *smaller* first P (59.6 -> 49.0 KB) |
-//! | 5 | The cap is soft. A P frame may exceed it by `cap_overshoot` (1.0: hard; S2 saw 1.08 when the cap is reachable, 1.69 and 2.88 when it is not). An IDR exceeds it by up to 13 %. The excess is debt on the bucket, repaid by the frames after it. | (b) "P within ~8 %... overshoot of 1.7-2.9x when it is not achievable"; IDR -6 %..+13 % |
-//! | 6 | A re-send of the rate buffers on a P frame, a rate step or not (the backend starts the HRD at 40 % fullness on it, `P_RESEND_HRD_FULLNESS_PCT`), gives frames of `RESEND_PROFILE` times the average over the next three: 1.00, 0.56, 0.87 (a short dip of about 19 % of the bytes over three frames, no burst). The profile is the same for a pure re-send and for +-10 % steps, and for a rise or a fall, so it does not depend on the step. PROVISIONAL, from T4 `h264_direct_resend_fullness_sweep` on the RX 480 (2026-11-05; settled mean about 1.0 at every fullness): 30 %: 0.71 / 0.41 / 0.81; 40 %: 1.00 (0.99-1.00) / 0.56 / 0.87; 50 %: 1.32 / 0.69 / 0.88; 60 %: 1.40 / 0.92 / 0.97; 75 % (the earlier backend): 1.40 / ~1.08. The burst calibration of the earlier backend (a first frame `step_excess_up` 0.8 / `step_excess_down` 0.7 / `resend_excess` 0.4 over the average, settled on the second frame; T4 `small_rate_steps_first_frame_ratio`: rise 1.76-1.90x, fall 1.56-1.82x, pure re-send 1.40x) stays as [`PcmRateModel::with_burst_resend`], to characterise a backend that re-sends at 75 %. S2 (a) had 1.7-1.8x settling in 3-4 frames at a 100 ms HRD, which `with_s2_transient` still gives. `step_scaling` is the exponent of `(|new - old| / max / 0.75).min(1)` on the burst's excess: 0, flat, is what the data say; 1 is the earlier linear assumption (`with_linear_step_scaling`). | T4 on the RX 480; S2 (a) for the pessimistic reading |
-//! | 7 | A re-send of the rate buffers may reset the VCE's buffer level (`resend_resets_level`). S2 did not measure this (it re-sent rarely). Off by default; T4 `h264_direct_a_noisy_rate_sequence_at_4hz_tracks_without_a_burst` measured no burst from re-sends beyond the first-frame transient (worst 1 s window 1.11x the rates told, worst P 0.67x its cap), so it stays off. | not measured: the open question of review item 13 |
-//! | 8 | A probe window's rise (the rate goes up by more than 30 % of the new rate) gives frames of `RAISE_PROFILE` times the average at the window's rate: 1.00, 0.36, 0.83 (a mean yield of 0.73 of the bytes asked for; min 0.63, max 0.79 over the runs). Frame 2 is the small one (0.30-0.42). `raise_yield` scales it: 0.86 is the VCE's minimum, the pessimistic gate. | T4 `h264_direct_probe_raise_lever_b_at_40pct`, RX 480, 2026-11-06 |
-//! | 9 | The fall that ends a window (the first rate change after a raise, downwards) gives frames of `POST_RAISE_PROFILE`: 0.5, 0.5, then the settled rate. The restore is not free: two frames at half the rate's average. | the same T4 |
+//! | 1 | VBR: a frame is no bigger than the content demands. Nothing is stuffed (CBR stuffs a static screen, VBR does not). | "CBR stuffs every frame": 25.0 KB per P against 11.9 KB for VBR on frozen content |
+//! | 2 | The VBV is a token bucket: capacity `vbv_bits / 8`, refilled by `bps / 8 / fps` a frame, 75 % full at the start. A small VBV cuts the first IDR. | "VBV is settable": HRD 1.2 Mbit, initial fullness 75 % takes the first IDR from 166-198 KB to 103 KB |
+//! | 3 | An IDR is sent with the raised VBV (`max(vbv, idr_max_bytes * 8)`) and its HRD re-send carries the initial fullness, so the bucket holds at least 75 % of the raised capacity at an IDR. The P frame after it falls back to the P capacity. | the backend's choice (`rate_commands`); only the fullness at open was measured |
+//! | 3b | A raised IDR does not fill its ceiling: VBR codes the content, and the content at QP is smaller than the budget. A raised IDR is `idr_fill` (0.6) of what the budget and bucket allow. PROVISIONAL: one scene, one rate (3 Mbit/s: 55.9 and 56.7 KB against a 93.75 KB budget, 0.60x; 26.2 and 26.4 KB with no raise, so the raise helps 2.1x; at 12 Mbit/s 140.9-141.4 KB against 99.4-103.4 KB, 1.4x and 0.38 of the budget: the fraction falls with the rate, the content limits it). The model's own unraised IDR (the 0.1 s VBV cut, 37.5 KB there) is not that small, so the model gives 1.5x, not 2.1x, for the raise. | test `h264_direct_the_idr_cap_and_vbv_are_honoured` on the RX 480 (2026-11-05); the first measurement, for the unraised cut |
+//! | 4 | `max_frame_bytes` is a ceiling, not a request: a frame is `min(demand, cap)` and never padded up to it. | raising the cap 100 -> 200 KB gave a *smaller* first P (59.6 -> 49.0 KB) |
+//! | 5 | The cap is soft. A P frame may exceed it by `cap_overshoot` (1.0: hard; the VCE saw 1.08 when the cap is reachable, 1.69 and 2.88 when it is not). An IDR exceeds it by up to 13 %. The excess is debt on the bucket, repaid by the frames after it. | "P within ~8 %... overshoot of 1.7-2.9x when it is not achievable"; IDR -6 %..+13 % |
+//! | 6 | A re-send of the rate buffers on a P frame, a rate step or not (the backend starts the HRD at 40 % fullness on it, `P_RESEND_HRD_FULLNESS_PCT`), gives frames of `RESEND_PROFILE` times the average over the next three: 1.00, 0.56, 0.87 (a short dip of about 19 % of the bytes over three frames, no burst). The profile is the same for a pure re-send and for +-10 % steps, and for a rise or a fall, so it does not depend on the step. PROVISIONAL, from test `h264_direct_resend_fullness_sweep` on the RX 480 (2026-11-05; settled mean about 1.0 at every fullness): 30 %: 0.71 / 0.41 / 0.81; 40 %: 1.00 (0.99-1.00) / 0.56 / 0.87; 50 %: 1.32 / 0.69 / 0.88; 60 %: 1.40 / 0.92 / 0.97; 75 %: 1.40 / ~1.08. The burst calibration of a 75 % backend (a first frame `step_excess_up` 0.8 / `step_excess_down` 0.7 / `resend_excess` 0.4 over the average, settled on the second frame; test `small_rate_steps_first_frame_ratio`: rise 1.76-1.90x, fall 1.56-1.82x, pure re-send 1.40x) stays as [`PcmRateModel::with_burst_resend`], to characterise a backend that re-sends at 75 %. The first measurement had 1.7-1.8x settling in 3-4 frames at a 100 ms HRD, which `with_s2_transient` still gives. `step_scaling` is the exponent of `(|new - old| / max / 0.75).min(1)` on the burst's excess: 0, flat, is what the data say; 1 is the earlier linear assumption (`with_linear_step_scaling`). | measured on the RX 480; the first measurement, for the pessimistic reading |
+//! | 7 | A re-send of the rate buffers may reset the VCE's buffer level (`resend_resets_level`). Not measured (the scene re-sent rarely). Off by default; test `h264_direct_a_noisy_rate_sequence_at_4hz_tracks_without_a_burst` measured no burst from re-sends beyond the first-frame transient (worst 1 s window 1.11x the rates told, worst P 0.67x its cap), so it stays off. | not measured: the open question |
+//! | 8 | A probe window's rise (the rate goes up by more than 30 % of the new rate) gives frames of `RAISE_PROFILE` times the average at the window's rate: 1.00, 0.36, 0.83 (a mean yield of 0.73 of the bytes asked for; min 0.63, max 0.79 over the runs). Frame 2 is the small one (0.30-0.42). `raise_yield` scales it: 0.86 is the VCE's minimum, the pessimistic gate. | test `h264_direct_probe_raise_lever_b_at_40pct`, RX 480, 2026-11-06 |
+//! | 9 | The fall that ends a window (the first rate change after a raise, downwards) gives frames of `POST_RAISE_PROFILE`: 0.5, 0.5, then the settled rate. The restore is not free: two frames at half the rate's average. | the same test |
 //!
 //! `idr_fill` (3b) underestimates an IDR whose content is the limit: the VCE
 //! gave up to 1.15 x its budget there, where the model gives 0.6 of it.
 //!
-//! Not modelled, because S2 only observed it on content the model has no
-//! picture of: the first P after an IDR being "always big" (b), the QP-51
-//! content floor (a), the cap latching only when the RC command is re-issued
-//! (the nudge: `rate_commands` and T4 own that, the model sees the target as
-//! the backend resolved it), and the 8 P frames of a rolling intra refresh (h).
+//! Not modelled, because it was only observed on content the model has no
+//! picture of: the first P after an IDR being "always big", the QP-51
+//! content floor, the cap latching only when the RC command is re-issued
+//! (the nudge: `rate_commands` and the harness tests own that, the model sees the target as
+//! the backend resolved it), and the 8 P frames of a rolling intra refresh.
 
 use super::backend::RateTarget;
 
-/// The HRD's initial fullness, a fraction of the buffer (S2 a, the value the
+/// The HRD's initial fullness, a fraction of the buffer (the value the
 /// backend sends).
 const INITIAL_FULLNESS: f64 = 0.75;
-/// The relative step `|new - old| / max(new, old)` of S2's x4 and x0.25, the
+/// The relative step `|new - old| / max(new, old)` of the x4 and x0.25 steps, the
 /// size at which the step's excess is taken as measured.
 const STEP_MEASURED: f64 = 0.75;
 /// The excess of the first frame after a rise over the new average frame
-/// (T4 `small_rate_steps`: 1.76-1.90x, all sizes). Provisional.
+/// (test `small_rate_steps`: 1.76-1.90x, all sizes). Provisional.
 const STEP_EXCESS_UP: f64 = 0.8;
 /// The same for a fall (1.56-1.82x). Provisional.
 const STEP_EXCESS_DOWN: f64 = 0.7;
 /// The excess of a re-send at the same rate (1.40x over 8). Provisional.
 const RESEND_EXCESS: f64 = 0.4;
 /// The frames after a P re-send of the rate buffers, as multiples of the
-/// average frame, under the backend's 40 % HRD fullness (T4
+/// average frame, under the backend's 40 % HRD fullness (test
 /// `h264_direct_resend_fullness_sweep`, 2026-11-05: 1.00 / 0.56 / 0.87, the
 /// same for a pure re-send and for +-10 % steps). Provisional.
 const RESEND_PROFILE: [f64; 3] = [1.0, 0.56, 0.87];
 /// The frames of a probe window's rate (a rise of more than
 /// [`RAISE_STEP_MIN`]) as multiples of the average frame at the new rate: 1.00,
 /// then 0.36 (0.30-0.42 on the VCE) and 0.83 (0.6-1.0), a mean of 0.73 (min
-/// 0.63, max 0.79) against a 33.3 kB window-rate frame. T4
+/// 0.63, max 0.79) against a 33.3 kB window-rate frame. test
 /// `h264_direct_probe_raise_lever_b_at_40pct` on the RX 480, 2026-11-06. The
 /// 40 % re-send's own profile (above) is 0.81 and has a frame 2 of 0.56; the
 /// window's rise is a bigger step and the second frame is smaller.
 const RAISE_PROFILE: [f64; 3] = [1.0, 0.36, 0.83];
 /// The frames after the window, when the rate goes back down: a dip of about
-/// 0.5 x the average for two frames (T4 lever B), then the settled rate.
+/// 0.5 x the average for two frames (lever B of the probe-raise test), then the settled rate.
 const POST_RAISE_PROFILE: [f64; 3] = [0.5, 0.5, 1.0];
-/// The frames over which the excess decays to nothing (T4: frame 2 on is back
+/// The frames over which the excess decays to nothing (measured: frame 2 on is back
 /// at 0.9-1.05x). Provisional.
 const STEP_SETTLE_FRAMES: u32 = 1;
-/// S2's reading, used by [`PcmRateModel::with_s2_transient`]: 0.8 both ways,
+/// The first measurement's reading, used by [`PcmRateModel::with_s2_transient`]: 0.8 both ways,
 /// settling over four frames.
 const S2_STEP_EXCESS: f64 = 0.8;
 const S2_SETTLE_FRAMES: u32 = 4;
 /// A raised IDR is this fraction of what its budget and bucket allow (see
 /// behaviour 3b). Provisional.
 const IDR_FILL: f64 = 0.6;
-/// An IDR may exceed its cap by this much (S2 b: +13 % at a 25 KB cap).
+/// An IDR may exceed its cap by this much (measured: +13 % at a 25 KB cap).
 const IDR_CAP_OVERSHOOT: f64 = 1.13;
 
 /// What the content costs and how the encoder limits it. See the module docs
@@ -85,7 +84,7 @@ pub struct PcmRateModel {
     pub demand_idr_bytes: usize,
     /// The scene's frame rate (the bucket refills once per frame).
     pub fps: u32,
-    /// `false`: the bps-only baseline of the first B6 commit, a VBR bucket of
+    /// `false`: the bps-only baseline, a VBR bucket of
     /// `bps / 10` and nothing else (no cap, no VBV from the target, no IDR
     /// budget, no step transient). `true`: the whole [`RateTarget`].
     pub honour_target: bool,
@@ -115,10 +114,10 @@ pub struct PcmRateModel {
     /// step of more than [`RAISE_STEP_MIN`] of the new rate, which is what a
     /// probe window's rate is) follow [`RAISE_PROFILE`] (1.00 / 0.36 / 0.83, a
     /// mean yield of 0.73 of the window's bytes) times this. 1.0: as measured
-    /// on the VCE (T4 `h264_direct_probe_raise_lever_b_at_40pct`: mean 0.73,
+    /// on the VCE (test `h264_direct_probe_raise_lever_b_at_40pct`: mean 0.73,
     /// min 0.63, max 0.79). 0.86 gives the VCE's minimum (0.63), the
-    /// pessimistic gate; 0.7 is more pessimistic still. The 75 %-fullness
-    /// spike of the earlier backend gave 51.0 / 28.9 / 29.9 kB for a 33.3 kB
+    /// pessimistic gate; 0.7 is more pessimistic still. A 75 %-fullness backend's
+    /// spike gave 51.0 / 28.9 / 29.9 kB for a 33.3 kB
     /// window-rate frame, 1.10 of the 100 kB asked for.
     pub raise_yield: f64,
 }
@@ -164,7 +163,7 @@ impl PcmRateModel {
         }
     }
 
-    /// S2's transient for every step, even a 10 % one: 1.8x on the first
+    /// The first measurement's transient for every step, even a 10 % one: 1.8x on the first
     /// frame, settling in four (the pessimistic reading, before the VCE was
     /// measured on the rate path).
     pub fn with_s2_transient(self) -> Self {
@@ -179,7 +178,7 @@ impl PcmRateModel {
         }
     }
 
-    /// The burst calibration of the earlier backend, which re-sent the HRD at
+    /// The burst calibration of a 75 % backend, which re-sent the HRD at
     /// 75 % fullness: the first frame after a re-send is 1.8x (a rise), 1.7x
     /// (a fall) or 1.4x (the same rate) the average, settled on the second.
     pub fn with_burst_resend(self) -> Self {
@@ -189,8 +188,8 @@ impl PcmRateModel {
         }
     }
 
-    /// The excess scales linearly with the size of the step (the earlier
-    /// assumption), up to the size measured.
+    /// The excess scales linearly with the size of the step, up to the size
+    /// measured. The measurements support flat scaling; this is the alternative.
     pub fn with_linear_step_scaling(self) -> Self {
         Self {
             step_scaling: 1.0,

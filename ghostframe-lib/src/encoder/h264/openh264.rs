@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The openh264 backend (design 4.1, B7): Cisco's software encoder behind
+//! The openh264 backend (`docs/design/h264-transport.md`, section 10): Cisco's software encoder behind
 //! [`H264Backend`], loaded at run time.
 //!
 //! openh264 runs its own reference structure (an LTR cycle it marks and
@@ -44,11 +44,11 @@ const LOG_TARGET: &str = "ghostframe::h264";
 
 /// Smallest picture openh264 encodes (64x64 produces nothing).
 pub(crate) const MIN_DIM: u32 = 64;
-/// D-B7-9: the largest picture openh264 is offered (single thread: 8 ms a P
+/// The largest picture openh264 is offered (single thread: 8 ms a P
 /// frame at 1080p, 22-25 ms at 4K) and the highest frame rate submitted.
 pub(crate) const MAX_PIXELS: u64 = 1920 * 1080;
 pub(crate) const MAX_FPS: u32 = 30;
-/// LTR marking period, frames. Retuned in B8.
+/// LTR marking period, frames.
 const LTR_MARK_PERIOD: u32 = 30;
 /// A rate change smaller than this fraction of the rate in force is not
 /// passed on (each `SetOption` restarts the library's rate control).

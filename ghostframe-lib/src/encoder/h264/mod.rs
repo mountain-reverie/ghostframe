@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Acked-reference H.264 stream model (design: Phase B).
+//! Acked-reference H.264 stream model (`docs/design/h264-transport.md`, section 10).
 //!
 //! Pure code only: no encoder, no I/O. `syntax` writes and parses slice
 //! headers and models what a decoder really references; `tracker` is the
 //! per-frame state ring; `refs` is the `RefManager` that decides each frame's
 //! plan. `pcm_writer` and `pcm_decoder` write real streams from those plans
 //! and decode them with libavcodec; `pcm_oracle_tests` (test builds only) is
-//! design T2, and `harness` (the `browserless-harness` feature) runs them
-//! behind the transport for the browserless scenes (design T3).
+//! the oracle, and `harness` (the `browserless-harness` feature) runs them
+//! behind the transport for the browserless scenes.
 
 pub(crate) mod backend;
 #[cfg(feature = "browserless-harness")]

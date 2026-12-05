@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Pure escalation-candidate detector for M3.3c idle-tile refinement.
+//! Pure escalation-candidate detector for idle-tile refinement.
 //!
 //! Identifies tiles that should escalate to CDF 5/3 refinement: tile is
 //! idle (idle_frames > 30), currently displayed via a full-frame H264
@@ -7,11 +7,9 @@
 //! up to `k_max` tile-idx values in row-major order. No I/O, no GPU —
 //! unit-testable in isolation.
 //!
-//! **Source-codec set:** `{H264}` only. Earlier prunes:
-//! - M3.5b: removed `PalRle` and `Solid` (lossless within feasibility).
-//! - BC1 removal: removed `Bc1` (variant deleted; Rule 3/5 fallback
-//!   now produces `Cdf53` directly, which is in refinement and so
-//!   already excluded).
+//! **Source-codec set:** `{H264}` only. `PalRle` and `Solid` are lossless
+//! within feasibility, so they never need refinement; `Cdf53` is already in
+//! refinement and so is excluded too.
 
 use crate::tile::{CodecState, MetricsTracker, TileMetrics};
 
@@ -41,10 +39,9 @@ fn is_eligible(m: &TileMetrics) -> bool {
     if m.already_escalated_this_gen {
         return false;
     }
-    // Post-BC1-removal: only full-frame H264 snapshots leave a lossy
+    // Only full-frame H264 snapshots leave a lossy
     // canvas that needs idle-escalation to Cdf53 refinement. PalRle and
-    // Solid are lossless within feasibility (pruned in M3.5b); Bc1
-    // is gone.
+    // Solid are lossless within feasibility, so they never escalate.
     matches!(m.codec_state, CodecState::H264 { .. })
 }
 
