@@ -12,6 +12,7 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
+use crate::frame_damage::{Content, FrameDamage, TileBits};
 use crate::server::{FrameSubmission, GhostframeServer, TrySubmitError};
 use crate::transport::display::{DisplayController, DisplayError};
 use crate::transport::ghostbridge::GhostbridgeConfig;
@@ -541,8 +542,8 @@ pub unsafe extern "C" fn gf_server_submit_frame(
             pixels: pixel_data.into(),
             dmabuf_fd: None,
             timestamp_us,
-            content: crate::frame_damage::Content::Pixels,
-            damage: crate::frame_damage::FrameDamage::Unknown,
+            content: Content::Pixels,
+            damage: FrameDamage::Unknown,
             capture_done_ns: 0,
         };
 
@@ -555,12 +556,23 @@ pub unsafe extern "C" fn gf_server_submit_frame(
     })
 }
 
+/// A rectangle of a frame, in pixels from its top-left corner.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GfRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// One frame for `gf_server_try_submit_frame`. The struct grows by appending
 /// fields, with the rule of `GfServerOptions`: set `struct_size` to
 /// `sizeof(GfFrame)` of the header the caller was built against; a newer
 /// library accepts a smaller struct and reads only the fields it covers. A
 /// `struct_size` below the first version's size (the end of `timestamp_us`)
-/// is refused.
+/// is refused. Zero the whole struct before filling it: a zero in a field
+/// added later means what the library did before the field existed.
 #[repr(C)]
 pub struct GfFrame {
     /// `sizeof(GfFrame)` of the caller's header.
@@ -573,6 +585,21 @@ pub struct GfFrame {
     /// library copies them; they need not outlive it.
     pub pixels: *const u8,
     pub timestamp_us: u32,
+    /// What changed since the last frame the library took (a call that
+    /// returned `0`): `damage_count` rectangles, valid during the call. Every
+    /// pixel that differs from that frame must lie in one of them; the
+    /// library then skips the rest of the picture. Rectangles may overlap and
+    /// reach outside the frame. After a call that returned `1`, the next
+    /// frame's damage must include the dropped frame's.
+    ///
+    /// Null means the embedder does not know what changed, and the library
+    /// compares the whole frame. Send that whenever in doubt.
+    ///
+    /// Read, with `damage_count`, only when `struct_size` covers both.
+    pub damage: *const GfRect,
+    /// Rectangles at `damage`. `0` with a non-null `damage` says the pixels
+    /// are those of the last frame taken.
+    pub damage_count: u32,
 }
 
 /// The size of `GfFrame` in its first version: up to and including
@@ -580,6 +607,21 @@ pub struct GfFrame {
 /// is appended, and read the later fields only when `struct_size` covers
 /// them.
 const GF_FRAME_V1_SIZE: usize = std::mem::offset_of!(GfFrame, timestamp_us) + size_of::<u32>();
+
+/// The size of `GfFrame` once it carries `damage` and `damage_count`. A
+/// first-version caller passes `sizeof` of its header, trailing padding
+/// included, which ends where `damage` starts: neither field is read below
+/// this size.
+const GF_FRAME_V2_SIZE: usize = std::mem::offset_of!(GfFrame, damage_count) + size_of::<u32>();
+
+const _: () = assert!(
+    GF_FRAME_V1_SIZE.next_multiple_of(align_of::<GfFrame>())
+        <= std::mem::offset_of!(GfFrame, damage)
+);
+
+/// More rectangles than any embedder has reason to send; a larger count is
+/// taken for a corrupt struct.
+const MAX_DAMAGE_RECTS: u32 = 1 << 16;
 
 /// A `GfFrame` that passed validation, read out of the caller's struct.
 struct ParsedFrame {
@@ -590,6 +632,8 @@ struct ParsedFrame {
     timestamp_us: u32,
     /// `stride * height`, the bytes `pixels` must be readable for.
     len: usize,
+    /// The rectangles of a non-null `damage`, and how many.
+    damage: Option<(*const GfRect, usize)>,
 }
 
 /// Validate the caller's frame; `None` when unusable. Reads field by field:
@@ -620,6 +664,23 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
     if pixels.is_null() {
         return None;
     }
+    let (damage, damage_count) =
+        if usize::try_from(struct_size).is_ok_and(|n| n >= GF_FRAME_V2_SIZE) {
+            // SAFETY: `struct_size` covers the second version, which ends after
+            // `damage_count`, so both fields lie inside the bytes the caller
+            // guarantees readable.
+            unsafe {
+                (
+                    std::ptr::addr_of!((*frame).damage).read(),
+                    std::ptr::addr_of!((*frame).damage_count).read(),
+                )
+            }
+        } else {
+            (std::ptr::null(), 0)
+        };
+    if damage_count > MAX_DAMAGE_RECTS {
+        return None;
+    }
     Some(ParsedFrame {
         width,
         height,
@@ -627,7 +688,50 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
         pixels,
         timestamp_us,
         len: frame_byte_len(width, height, stride)?,
+        damage: (!damage.is_null()).then_some((damage, damage_count as usize)),
     })
+}
+
+/// The submission a validated frame describes, copying its pixels and
+/// turning its rectangles into tiles.
+///
+/// # Safety
+/// `f.pixels` must be valid for `f.len` bytes, and the rectangles of
+/// `f.damage` for their count.
+unsafe fn submission_of(f: &ParsedFrame) -> FrameSubmission {
+    let damage = f.damage.map_or(FrameDamage::Unknown, |(rects, count)| {
+        let mut hint = TileBits::new(f.width, f.height);
+        // A zero count never forms the slice: `rects` may then be any
+        // non-null pointer.
+        let rects = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: the caller guarantees `rects` valid for `count`
+            // rectangles.
+            unsafe { std::slice::from_raw_parts(rects, count) }
+        };
+        for r in rects {
+            hint.set_rect(r.x, r.y, r.width, r.height);
+        }
+        FrameDamage::Tiles {
+            hint,
+            verify: TileBits::new(f.width, f.height),
+        }
+    });
+    FrameSubmission {
+        width: f.width,
+        height: f.height,
+        stride: f.stride,
+        // SAFETY: the caller guarantees `pixels` valid for `len` bytes.
+        pixels: unsafe { std::slice::from_raw_parts(f.pixels, f.len) }
+            .to_vec()
+            .into(),
+        dmabuf_fd: None,
+        timestamp_us: f.timestamp_us,
+        content: Content::Pixels,
+        damage,
+        capture_done_ns: 0,
+    }
 }
 
 /// Submit a frame without waiting. Never blocks, and may be called from any
@@ -641,8 +745,9 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
 ///   showing an older frame until a later call returns `0`. Submit the
 ///   *latest* pixels again then, not the dropped ones.
 /// - `-1` -- error: a null argument, `frame->struct_size` below the first
-///   version's size, a bad geometry (as for `gf_server_submit_frame`), or the
-///   server has shut down.
+///   version's size, a bad geometry (as for `gf_server_submit_frame`), a
+///   `damage_count` above 65536 (with or without `damage`), or the server
+///   has shut down.
 ///
 /// Quality refinement of a still picture advances with the frames submitted,
 /// so an embedder whose screen goes still should keep submitting for a
@@ -652,7 +757,7 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
 /// `handle` must be a valid pointer from `gf_server_new` or
 /// `gf_server_new_with_options`. `frame` must point to memory readable for
 /// `frame->struct_size` bytes, whose `pixels` is valid for `stride * height`
-/// bytes.
+/// bytes and whose `damage`, when not null, for `damage_count` rectangles.
 #[no_mangle]
 pub unsafe extern "C" fn gf_server_try_submit_frame(
     handle: GfServerHandle,
@@ -671,21 +776,10 @@ pub unsafe extern "C" fn gf_server_try_submit_frame(
     // has not been destroyed.
     let ffi = unsafe { &*handle };
     guarded(-1, || {
-        let queued = ffi.server.try_submit_frame(|| FrameSubmission {
-            width: f.width,
-            height: f.height,
-            stride: f.stride,
-            // SAFETY: `f.len` is `stride * height`, the bytes the caller
-            // guarantees `pixels` valid for during this call.
-            pixels: unsafe { std::slice::from_raw_parts(f.pixels, f.len) }
-                .to_vec()
-                .into(),
-            dmabuf_fd: None,
-            timestamp_us: f.timestamp_us,
-            content: crate::frame_damage::Content::Pixels,
-            damage: crate::frame_damage::FrameDamage::Unknown,
-            capture_done_ns: 0,
-        });
+        // SAFETY: `f` came from `parse_frame`, whose pointers the caller
+        // guarantees valid during this call: `pixels` for `stride * height`
+        // bytes and `damage` for `damage_count` rectangles.
+        let queued = ffi.server.try_submit_frame(|| unsafe { submission_of(&f) });
         match queued {
             Ok(()) => 0,
             Err(TrySubmitError::Full) => 1,
@@ -975,6 +1069,8 @@ mod tests {
             stride: 4,
             pixels: px.as_ptr(),
             timestamp_us: 0,
+            damage: std::ptr::null(),
+            damage_count: 0,
         };
         // SAFETY: each call has a null argument and returns at the null check,
         // before the dangling handle or the frame is read.
@@ -992,7 +1088,112 @@ mod tests {
             stride,
             pixels: px.as_ptr(),
             timestamp_us: 9,
+            damage: std::ptr::null(),
+            damage_count: 0,
         }
+    }
+
+    /// `frame_of`, sized as a caller built against the second version.
+    fn frame_v2_of(px: &[u8; 16], width: u32, height: u32, stride: u32) -> GfFrame {
+        GfFrame {
+            struct_size: size_of::<GfFrame>() as u32,
+            ..frame_of(px, width, height, stride)
+        }
+    }
+
+    /// The submission `gf_server_try_submit_frame` would queue for `frame`.
+    fn submission(frame: &GfFrame) -> Option<FrameSubmission> {
+        let f = parse(frame)?;
+        // SAFETY: the tests build `frame` over arrays that outlive it:
+        // `pixels` over `stride * height` bytes, `damage` over
+        // `damage_count` rectangles.
+        Some(unsafe { submission_of(&f) })
+    }
+
+    fn hinted_tiles(damage: &FrameDamage, tiles: usize) -> Option<Vec<usize>> {
+        match damage {
+            FrameDamage::Unknown => None,
+            FrameDamage::Tiles { hint, verify } => {
+                assert!((0..tiles).all(|i| !verify.get(i)));
+                Some((0..tiles).filter(|&i| hint.get(i)).collect())
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_without_damage_is_compared_whole() {
+        let px = [7u8; 16];
+        for f in [frame_of(&px, 2, 2, 8), frame_v2_of(&px, 2, 2, 8)] {
+            let s = submission(&f).unwrap();
+            assert_eq!(s.content, Content::Pixels);
+            assert_eq!(s.damage, FrameDamage::Unknown);
+            assert_eq!(&s.pixels[..], &px[..]);
+        }
+    }
+
+    /// The first version ends in padding its callers never wrote: what sits
+    /// there, and beyond the struct they passed, must not be read as the
+    /// later fields.
+    #[test]
+    fn a_first_version_frame_ignores_the_later_fields() {
+        let px = [7u8; 16];
+        let mut f = frame_of(&px, 2, 2, 8);
+        f.struct_size = GF_FRAME_V1_SIZE.next_multiple_of(align_of::<GfFrame>()) as u32;
+        f.damage = std::ptr::NonNull::dangling().as_ptr();
+        f.damage_count = u32::MAX;
+        assert_eq!(submission(&f).unwrap().damage, FrameDamage::Unknown);
+    }
+
+    #[test]
+    fn damage_rectangles_become_the_tiles_they_touch() {
+        // 3 x 2 tiles; only the grid matters here, so the 16 bytes of pixels
+        // stand for a frame the parser is not asked to accept.
+        let rects = [
+            GfRect {
+                x: 40,
+                y: 10,
+                width: 4,
+                height: 4,
+            },
+            GfRect {
+                x: 90,
+                y: 60,
+                width: 500,
+                height: 500,
+            },
+        ];
+        let f = ParsedFrame {
+            width: 96,
+            height: 64,
+            stride: 96 * 4,
+            pixels: std::ptr::NonNull::dangling().as_ptr(),
+            timestamp_us: 0,
+            len: 0,
+            damage: Some((rects.as_ptr(), rects.len())),
+        };
+        // SAFETY: `len` is zero, for which a dangling non-null pointer is a
+        // valid slice, and `rects` holds the two rectangles the count names.
+        let s = unsafe { submission_of(&f) };
+        assert_eq!(hinted_tiles(&s.damage, 6), Some(vec![1, 5]));
+    }
+
+    #[test]
+    fn no_rectangle_with_a_damage_pointer_is_no_damage() {
+        let px = [7u8; 16];
+        let mut f = frame_v2_of(&px, 2, 2, 8);
+        f.damage = std::ptr::NonNull::dangling().as_ptr();
+        let s = submission(&f).unwrap();
+        assert_eq!(s.content, Content::Pixels);
+        assert_eq!(hinted_tiles(&s.damage, 1), Some(vec![]));
+    }
+
+    #[test]
+    fn parse_frame_rejects_an_absurd_rectangle_count() {
+        let px = [7u8; 16];
+        let mut f = frame_v2_of(&px, 2, 2, 8);
+        f.damage = std::ptr::NonNull::dangling().as_ptr();
+        f.damage_count = MAX_DAMAGE_RECTS + 1;
+        assert!(parse(&f).is_none());
     }
 
     /// `parse_frame` of a whole `GfFrame`, whatever `struct_size` it claims
@@ -1012,6 +1213,7 @@ mod tests {
             (f.width, f.height, f.stride, f.len, f.timestamp_us),
             (2, 2, 8, 16, 9)
         );
+        assert!(f.damage.is_none());
 
         #[repr(C)]
         struct Larger {

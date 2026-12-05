@@ -48,6 +48,21 @@ impl TileBits {
         }
     }
 
+    /// Add every tile the pixel rectangle `x, y, width, height` touches. The
+    /// part outside the grid is ignored, and so is an empty rectangle.
+    pub fn set_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let last_col = (x.saturating_add(width - 1) / TILE_SIZE).min(self.cols.saturating_sub(1));
+        let last_row = (y.saturating_add(height - 1) / TILE_SIZE).min(self.rows.saturating_sub(1));
+        for row in y / TILE_SIZE..=last_row {
+            for col in x / TILE_SIZE..=last_col {
+                self.set((row * self.cols + col) as usize);
+            }
+        }
+    }
+
     /// Whether flat tile `index` is in the set.
     pub fn get(&self, index: usize) -> bool {
         self.words
@@ -65,7 +80,7 @@ impl TileBits {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum FrameDamage {
     /// No knowledge: upload and compare the whole frame. Always safe, and
-    /// the only value the C ABI and every non-X11 producer sends.
+    /// what a producer that does not track damage sends.
     #[default]
     Unknown,
     /// The pixels outside the tile rows of `hint | verify` are unchanged since
@@ -183,6 +198,40 @@ mod tests {
         // hint rows 0 and 1; verify rows 6 and 7.
         assert_eq!(d.upload_runs(96, 256), Some(vec![(0, 2), (6, 2)]));
         assert_eq!(tiles(96, 256, &[], &[]).upload_runs(96, 256), Some(vec![]));
+    }
+
+    #[test]
+    fn set_rect_marks_the_tiles_a_pixel_rectangle_touches() {
+        // 3 columns x 2 rows (96 x 64 px).
+        let marked = |x, y, w, h| {
+            let mut b = TileBits::new(96, 64);
+            b.set_rect(x, y, w, h);
+            (0..6).filter(|&i| b.get(i)).collect::<Vec<_>>()
+        };
+        assert_eq!(marked(0, 0, 1, 1), [0]);
+        assert_eq!(marked(31, 31, 1, 1), [0]);
+        assert_eq!(marked(31, 31, 2, 2), [0, 1, 3, 4]);
+        assert_eq!(marked(32, 0, 32, 32), [1], "an exact tile is one tile");
+        assert_eq!(marked(0, 0, 96, 64), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(marked(70, 40, 0, 5), [] as [usize; 0], "empty");
+        assert_eq!(marked(70, 40, 5, 0), [] as [usize; 0], "empty");
+    }
+
+    #[test]
+    fn set_rect_ignores_what_lies_outside_the_grid() {
+        let marked = |x, y, w, h| {
+            let mut b = TileBits::new(96, 64);
+            b.set_rect(x, y, w, h);
+            (0..6).filter(|&i| b.get(i)).collect::<Vec<_>>()
+        };
+        assert_eq!(marked(80, 50, 500, 500), [5], "clipped to the last tile");
+        assert_eq!(marked(96, 0, 10, 10), [] as [usize; 0], "right of the grid");
+        assert_eq!(marked(0, 64, 10, 10), [] as [usize; 0], "below the grid");
+        assert_eq!(
+            marked(u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+            [] as [usize; 0]
+        );
+        assert_eq!(marked(0, 0, u32::MAX, u32::MAX), [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
