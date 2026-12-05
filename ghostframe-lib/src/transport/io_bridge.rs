@@ -1112,7 +1112,7 @@ impl IoBridge {
 
     /// Create a new `IoBridge` wired to an inbound frame channel.
     ///
-    /// Equivalent to [`new`] but attaches `frame_rx` so that captured frames
+    /// Equivalent to [`Self::new`] but attaches `frame_rx` so that captured frames
     /// are fragmented and sent as WebTransport datagrams to all connected peers.
     pub async fn new_with_frames(
         ghostbridge_config: &GhostbridgeConfig,
@@ -1696,7 +1696,7 @@ impl IoBridge {
 
     /// Run the event loop until the ghostbridge fd is closed (EOF).
     ///
-    /// Nothing but [`turn`](Self::turn) in a loop: production and the
+    /// Nothing but `turn` in a loop: production and the
     /// browserless harness, which calls `turn` itself once per step of
     /// virtual time, run the same body.
     pub async fn run(&mut self) -> Result<(), BridgeError> {
