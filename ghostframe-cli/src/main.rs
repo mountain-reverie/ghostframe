@@ -45,6 +45,7 @@ fn run() -> Result<(), CommandError> {
             headless,
             dump_dir,
             duration,
+            input_script,
         } => commands::connect(
             host,
             port,
@@ -53,6 +54,7 @@ fn run() -> Result<(), CommandError> {
                 headless,
                 dump_dir,
                 duration: duration.map(std::time::Duration::from_secs),
+                input_script,
             },
         ),
     }

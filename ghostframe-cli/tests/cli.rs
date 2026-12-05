@@ -115,6 +115,38 @@ fn connect_requires_a_host() {
     assert!(Cli::try_parse_from(["ghostframe", "connect"]).is_err());
 }
 
+#[test]
+fn input_script_needs_headless() {
+    let c = Cli::parse_from([
+        "ghostframe",
+        "connect",
+        "host",
+        "--headless",
+        "--input-script",
+        "/tmp/script",
+    ]);
+    match c.cmd {
+        Command::Connect { input_script, .. } => {
+            assert_eq!(
+                input_script.as_deref(),
+                Some(std::path::Path::new("/tmp/script"))
+            );
+        }
+        _ => panic!("wrong subcommand"),
+    }
+    // A script with a window open has no defined meaning: refuse it.
+    assert!(
+        Cli::try_parse_from([
+            "ghostframe",
+            "connect",
+            "host",
+            "--input-script",
+            "/tmp/script"
+        ])
+        .is_err()
+    );
+}
+
 /// `login --authkey-stdin` turns echo off for the prompt. A Ctrl-C used to kill
 /// the process before the terminal was restored, leaving the user's shell
 /// typing blind. Runs the real binary on a pseudo-terminal, interrupts it at
