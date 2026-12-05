@@ -22,7 +22,7 @@ Runs on every pull request and every push to `master`. Nine parallel jobs:
 |---|---|---|
 | `fmt` | `cargo fmt --all -- --check` | `just fmt-check` |
 | `cargo-deny` | `cargo deny check bans sources` (blocking), then `check advisories` (warns only on a PR: `continue-on-error`). Policy in `deny.toml`; licences stay `ci/check-licenses.py`'s | `just deny` (network) or `just deny-offline` |
-| `clippy` | `just ci-clippy`: `cargo clippy --workspace --all-targets -- -D warnings`; `ghostframe-render` for wasm32 (`check-render-wasm`); `ghostframe-lib` with `cdf53-diag`; the GLES and GStreamer backends (`check-gles`, `check-gstreamer`); the check scripts (`ci/check-env-reads.sh`, `check-test-features.sh`, `check-local-paths.sh`, `check-licenses.py`, `check-release-features.sh`) | `just ci-clippy` |
+| `clippy` | `just ci-clippy`: `cargo clippy --workspace --all-targets -- -D warnings`; the rustdoc gate (`doc-check`); `ghostframe-render` for wasm32 (`check-render-wasm`); `ghostframe-lib` with `cdf53-diag`; the GLES and GStreamer backends (`check-gles`, `check-gstreamer`); the check scripts (`ci/check-env-reads.sh`, `check-test-features.sh`, `check-local-paths.sh`, `check-licenses.py`, `check-release-features.sh`) | `just ci-clippy` |
 | `unit` | `just ci-unit "<skip list>"`: `cargo test --workspace --lib` minus the GPU-only tests; the `capture::` doctests (`cargo test -p ghostframe-lib --doc capture::`); `cargo test --workspace --bins` under `xvfb-run`; `cargo test -p ghostframe-lib --test bwe_bench`; `cargo test -p ghostframe-server --test commands` | `just ci-unit` (no skip list, so the GPU tests run) |
 | `shaders` | `just check-shaders`: recompiles every shader and compares byte for byte with the checked-in `.spv` (12 files). The compilers are LunarG's Vulkan SDK 1.4.363.0 (glslang 16.6.0, glslc 2026.4), installed by `ci/install-shader-tools.sh` pinned by SHA-256 and cached. `ci/shaders.sh` holds the one invocation per file | `just check-shaders` (`--soft` skips on a machine without those compilers; `ci-local` does that) |
 | `build-release` | `just ci-release`: `cargo build --workspace --release --exclude ghostframe-e2e`, then the checks on the binary (`ci/check-release-binary.sh` and the software-Vulkan literal). Not the build to install from: that is `just build-release` (`-p ghostframe-server` only) | `just ci-release` |
@@ -34,10 +34,11 @@ All nine run on every PR; make `cargo-deny` a required check after a week green 
 
 To run the whole fast tier locally in one shot: `just ci-local`.
 
-There is no rustdoc gate yet. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace
---no-deps --exclude ghostframe-e2e` fails with 69 broken or private intra-doc
-links in 11 crates (measured 2026-12-01; review 2026-11-25, EC-8 step 5). It
-goes into `ci-clippy` once that is zero.
+The rustdoc gate is `just doc-check` (`RUSTDOCFLAGS="-D warnings" cargo doc --workspace
+--no-deps --exclude ghostframe-e2e --keep-going`), the second step of `ci-clippy`
+and so of the `clippy` job and `ci-local`; `ci-client` runs `doc-check-client`
+over the client crates. A broken or private intra-doc link, or a bare URL, fails
+it. It does not pass `--document-private-items`: that would be noisy.
 
 The `unit` job passes `--skip` for the lib tests that need a real GPU or VA-API
 device (`dmabuf_real_`, `gpu_pipeline::*`, `h264_direct_`, ...). They fail rather

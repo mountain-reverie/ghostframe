@@ -176,6 +176,8 @@ ci-client: build-client
     git diff --exit-code ghostframe-client-capi/include/ghostframe_client.h
     @echo "=== the C header compiles (C99, C++11, -fshort-enums) and its layout holds ==="
     ci/check-c-header.sh
+    @echo "=== rustdoc: no broken or private intra-doc links (client crates) ==="
+    just doc-check-client
     @echo "=== GLES backend still compiles ==="
     just check-gles
     @echo "=== GStreamer decode backend still compiles ==="
@@ -332,14 +334,24 @@ deny-offline:
 # own check scripts. Needs the web client built (`just build-web`): the daemon
 # embeds ghostframe-web-client/dist/.
 #
-# There is no `cargo doc` step yet (EC-8 step 5): `RUSTDOCFLAGS="-D warnings"
-# cargo doc --workspace --no-deps --exclude ghostframe-e2e` reports 69 broken or
-# private intra-doc links in 11 crates, in files other work holds. Add it here
-# when that is down to zero.
+# The rustdoc gate (EC-8 step 5): a broken or private intra-doc link, a bare URL
+# or any other rustdoc warning fails. Rustdoc lints act only under `cargo doc`, so
+# clippy never sees them. ghostframe-e2e is left out (a test crate, and building it
+# would unify the harness features into the lib); `--keep-going` lists every error
+# rather than the first crate's. Run it after a visibility change: making an item
+# private turns every doc link to it into an error here.
+doc-check:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --exclude ghostframe-e2e --keep-going
 
-# CI's `clippy` job: lints, the GLES and GStreamer checks, the check scripts.
+# The rustdoc gate for the native client crates alone (no server, no web bundle).
+doc-check-client:
+    RUSTDOCFLAGS="-D warnings" cargo doc {{client-build-crates}} --no-deps --keep-going
+
+# CI's `clippy` job: lints, the rustdoc gate, the GLES and GStreamer checks, the
+# check scripts.
 ci-clippy:
     cargo clippy --workspace --all-targets -- -D warnings
+    just doc-check
     just check-render-wasm
     cargo clippy -p ghostframe-lib --all-targets --features cdf53-diag -- -D warnings
     # The lib the daemon links (no features) and the one the e2e image links (loss

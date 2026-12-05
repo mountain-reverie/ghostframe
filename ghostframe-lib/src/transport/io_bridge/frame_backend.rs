@@ -230,7 +230,7 @@ pub enum H264Reply {
     /// backend tried is absent: no device, no library; or a backend gave up)
     /// or only about this picture size (a backend refused the configuration or
     /// failed at open: `Incapable`, `Driver`), in which case a later,
-    /// different size may still open (see [`unavailable_scope`]).
+    /// different size may still open (see `unavailable_scope`).
     Unavailable { process_wide: bool, why: String },
     /// Nothing was encoded: the frame's GPU outputs were gone.
     Nothing,
