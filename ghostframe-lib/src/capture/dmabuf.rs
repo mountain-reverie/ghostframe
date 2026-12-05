@@ -103,7 +103,8 @@ fn lock_state() -> MutexGuard<'static, State> {
 /// the tile codec, so an idle process does not keep a frame's worth of GPU
 /// memory pinned and ~2 frames of host memory allocated. The next row-mode
 /// readback is a full copy.
-pub fn release_cached_mapping() {
+#[cfg(test)]
+pub(crate) fn release_cached_mapping() {
     let mut st = lock_state();
     st.map = None;
     st.pool.clear();
@@ -148,7 +149,8 @@ impl Drop for ReadbackFrame {
 /// Declare that the caller dropped (did not read back) a frame, or otherwise
 /// lost continuity with the producer. The next [`readback_dmabuf_rows`] call
 /// does a full copy.
-pub fn invalidate() {
+#[cfg(test)]
+pub(crate) fn invalidate() {
     let mut st = lock_state();
     st.seq = st.seq.wrapping_add(1);
 }
@@ -387,7 +389,7 @@ fn readback_impl(
 /// so a safe caller cannot hand in an fd it does not hold open.
 ///
 /// ```compile_fail,E0308
-/// let _ = ghostframe_lib::capture::dmabuf::readback_dmabuf(3, 1, 1, 4);
+/// let _ = ghostframe_lib::harness_api::readback_dmabuf(3, 1, 1, 4);
 /// ```
 ///
 /// The same call with a descriptor the process really holds compiles (it
@@ -395,7 +397,7 @@ fn readback_impl(
 ///
 /// ```no_run
 /// use std::os::fd::AsFd;
-/// let _ = ghostframe_lib::capture::dmabuf::readback_dmabuf(std::io::stdin().as_fd(), 1, 1, 4);
+/// let _ = ghostframe_lib::harness_api::readback_dmabuf(std::io::stdin().as_fd(), 1, 1, 4);
 /// ```
 pub fn readback_dmabuf(
     fd: BorrowedFd<'_>,
@@ -428,7 +430,8 @@ pub fn readback_dmabuf(
 /// rows in the buffer. Call [`invalidate`] whenever a frame was dropped.
 /// Failed readbacks and key changes invalidate automatically; rows the caller
 /// did not list are NOT refreshed, even if they changed.
-pub fn readback_dmabuf_rows(
+#[cfg(test)]
+pub(crate) fn readback_dmabuf_rows(
     fd: BorrowedFd<'_>,
     _width: u32,
     height: u32,

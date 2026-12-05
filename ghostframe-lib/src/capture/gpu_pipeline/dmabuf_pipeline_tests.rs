@@ -2,19 +2,16 @@
 //! Headless GPU integration test: DMA-BUF → SAD dirty detection + NV12 conversion → fragment.
 //!
 //! Exercises the GPU pipeline without Docker, X11, or a browser.
-//! Uses real dma-bufs (udmabuf, see `support/dmabuf_fixture.rs`). A plain
+//! Uses real dma-bufs (udmabuf, see `dmabuf_fixture.rs`). A plain
 //! memfd is not a dma-buf, so these tests FAIL, never skip, when the GPU or
 //! the dma-buf cannot be set up. CI
 //! excludes the `dmabuf_real_*` tests by name (no GPU/udmabuf there).
 //!
-//! Run: cargo test --test gpu_pipeline
+//! Run: cargo test -p ghostframe-lib --lib dmabuf_real_
 
-#[path = "support/dmabuf_fixture.rs"]
-mod dmabuf_fixture;
-
-use dmabuf_fixture::{udmabuf_frame, udmabuf_solid, TestDmabuf};
-use ghostframe_lib::capture::gpu_pipeline::{GpuFrameProcessor, IngestTier};
-use ghostframe_lib::transport::protocol::{decode_frame_datagram, fragment_frame};
+use super::dmabuf_fixture::{udmabuf_frame, udmabuf_solid, TestDmabuf};
+use super::{GpuFrameProcessor, IngestTier};
+use crate::transport::protocol::{decode_frame_datagram, fragment_frame};
 
 const NEEDS_GPU: &str =
     "GpuFrameProcessor::new failed: this test needs a Vulkan GPU and must not skip";

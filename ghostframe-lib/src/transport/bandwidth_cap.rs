@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 #[derive(Debug)]
-pub struct BandwidthCap {
+pub(crate) struct BandwidthCap {
     bytes_per_sec: u64,
     tokens_bytes: f64,
     last_refill: Instant,
@@ -16,7 +16,7 @@ pub struct BandwidthCap {
 
 impl BandwidthCap {
     /// A full bucket as of `now`, the caller's clock (the bridge's `now_std()`).
-    pub fn new(bytes_per_sec: u64, now: Instant) -> Self {
+    pub(crate) fn new(bytes_per_sec: u64, now: Instant) -> Self {
         Self {
             bytes_per_sec,
             tokens_bytes: bytes_per_sec as f64,
@@ -28,7 +28,7 @@ impl BandwidthCap {
     /// Refills tokens at `bytes_per_sec` * the time from the last call to
     /// `now`, which is the caller's clock: under a paused tokio clock a wall
     /// clock here would refill at the wrong rate.
-    pub fn try_consume(&mut self, bytes: usize, now: Instant) -> bool {
+    pub(crate) fn try_consume(&mut self, bytes: usize, now: Instant) -> bool {
         let elapsed_s = now
             .saturating_duration_since(self.last_refill)
             .as_secs_f64();

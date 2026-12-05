@@ -313,7 +313,7 @@ fn noise_base(seq: u32, c: usize, scene_change_every: u32, churn_every: u32) -> 
 /// cell's border is noise that changes with a scene change and, when
 /// `churn_every` is not 0, steadily (see [`noise_base`]); neither changes what
 /// a cell reads as.
-pub fn canvas_nv12(seq: u32, scene_change_every: u32, churn_every: u32, out: &mut Vec<u8>) {
+pub(crate) fn canvas_nv12(seq: u32, scene_change_every: u32, churn_every: u32, out: &mut Vec<u8>) {
     assert!(
         seq < LOSSY_SEQ_SPAN,
         "a lossy scene is shorter than {LOSSY_SEQ_SPAN} frames"

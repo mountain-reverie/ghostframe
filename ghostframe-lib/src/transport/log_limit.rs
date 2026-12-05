@@ -38,11 +38,11 @@ pub(crate) fn warn_due(total: u64, warned_at: &mut Option<Instant>) -> bool {
 /// holds clones of one set, so a client that reconnects at wire speed is
 /// limited like one that does not.
 #[derive(Debug, Default, Clone)]
-pub struct WarnLimiter(std::sync::Arc<std::sync::Mutex<(u64, Option<Instant>)>>);
+pub(crate) struct WarnLimiter(std::sync::Arc<std::sync::Mutex<(u64, Option<Instant>)>>);
 
 impl WarnLimiter {
     /// Count one occurrence: its running total and whether to warn about it.
-    pub fn hit(&self) -> (u64, bool) {
+    pub(crate) fn hit(&self) -> (u64, bool) {
         let mut g = self.0.lock().unwrap_or_else(|p| p.into_inner());
         g.0 = g.0.saturating_add(1);
         let total = g.0;

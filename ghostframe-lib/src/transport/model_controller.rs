@@ -170,12 +170,12 @@ fn gain_to_milli(gain: f64) -> u32 {
 
 /// Builds a [`ModelController`] per connection, all on one [`ModelCell`].
 #[derive(Debug, Clone)]
-pub struct ModelControllerFactory {
+pub(crate) struct ModelControllerFactory {
     cell: Arc<ModelCell>,
 }
 
 impl ModelControllerFactory {
-    pub fn new(cell: Arc<ModelCell>) -> Self {
+    pub(crate) fn new(cell: Arc<ModelCell>) -> Self {
         Self { cell }
     }
 }
@@ -194,7 +194,7 @@ impl ControllerFactory for ModelControllerFactory {
 }
 
 #[derive(Clone)]
-pub struct ModelController {
+pub(crate) struct ModelController {
     cell: Arc<ModelCell>,
     mtu: u64,
     /// quinn's minimum round trip, once it has a sample.

@@ -24,6 +24,8 @@ pub(crate) use ceiling::SATURATION;
 mod googcc;
 #[cfg(feature = "browserless-harness")]
 pub use googcc::set_inherent_loss_guard;
+#[cfg(test)]
+mod bench_tests;
 mod growth_gate;
 mod probe_meter;
 #[cfg(test)]
@@ -36,7 +38,7 @@ mod timeline;
 /// Tier-tagged ACK arrival record fed into the estimator. Built from the
 /// `BweSample`s the io_bridge accumulates at ACK-receive time.
 #[derive(Debug, Clone, Copy)]
-pub struct AckArrival {
+pub(crate) struct AckArrival {
     /// The acknowledged transmission's id (`wire_seq`, a `u32` that wraps by
     /// design). Becomes goog_cc's packet sequence number, unwrapped; see
     /// `GoogCcDriver::update`.
@@ -75,6 +77,13 @@ pub struct BweSnapshot {
     /// / `observe_derived_rtt`). Non-zero means the emit and arrival
     /// timestamps being differenced likely do not share an epoch — a real
     /// bug, not a slow link. Zero whenever no path RTT has been supplied yet.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub implausible_rtt_samples: u64,
     /// BWE Stage 2.2's pacing rate, bits per second — derived from the
     /// controller's most recent `NetworkControlUpdate::pacer_config`
@@ -206,7 +215,7 @@ pub struct BweStats {
 /// of `BweWrapper` needs the crate's types — see this module's doc comment
 /// on why `goog_cc` types don't leak past here.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ProbeRequest {
+pub(crate) struct ProbeRequest {
     /// goog_cc's `ProbeClusterConfig::id`. Threaded through unchanged so
     /// the eventual `PacedPacketInfo::probe_cluster_id` matches what
     /// goog_cc itself assigned the cluster.
@@ -232,14 +241,14 @@ pub struct ProbeRequest {
 /// congestion controller. Kept as a thin seam so the two `io_bridge`
 /// call sites (`AckArrival` in, `BweSnapshot` out) never need to change
 /// regardless of what backs the estimate.
-pub struct BweWrapper {
+pub(crate) struct BweWrapper {
     driver: googcc::GoogCcDriver,
 }
 
 impl BweWrapper {
     /// Initial bitrate seed. Sized for a typical broadband first-paint
     /// burst (2 Mbps); the estimator will adapt within a few hundred ms.
-    pub const INITIAL_BPS: u64 = 2_000_000;
+    pub(crate) const INITIAL_BPS: u64 = 2_000_000;
 
     /// `now` seeds the controller's clock base. Callers should pass the
     /// same clock source they'll later pass to `update` (`now_std()` in
@@ -251,19 +260,19 @@ impl BweWrapper {
     /// time rather than under-reporting it), but there's no reason to
     /// leave a real wall-clock read inside the one estimator this
     /// paused-clock harness exists to unblock.
-    pub fn new(initial_bps: u64, now: Instant) -> Self {
+    pub(crate) fn new(initial_bps: u64, now: Instant) -> Self {
         Self {
             driver: googcc::GoogCcDriver::new(initial_bps, now),
         }
     }
 
     /// Continue the estimate from `bps` after the base round trip rose.
-    pub fn restore_from(&mut self, now: Instant, bps: u64) {
+    pub(crate) fn restore_from(&mut self, now: Instant, bps: u64) {
         self.driver.restore_from(now, bps);
     }
 
     /// Continue the estimate from `bps` (an idle restart's cold start).
-    pub fn restart_from(&mut self, now: Instant, bps: u64) {
+    pub(crate) fn restart_from(&mut self, now: Instant, bps: u64) {
         self.driver.restart_from(now, bps);
     }
 
@@ -277,7 +286,7 @@ impl BweWrapper {
     /// `(wire_seq, send_us, wire_bytes)`. They are the only loss
     /// signal the estimator receives; without them goog_cc's loss-based half
     /// never engages.
-    pub fn update(
+    pub(crate) fn update(
         &mut self,
         records: &[AckArrival],
         losses: &[(u32, u64, usize)],
@@ -290,7 +299,7 @@ impl BweWrapper {
 
     /// Keep the estimate ceiling off for `hold` from `now` (a probe burst's
     /// spend outruns its acknowledgements). See `GoogCcDriver::hold_ceiling`.
-    pub fn hold_ceiling(&mut self, now: Instant, hold: Duration) {
+    pub(crate) fn hold_ceiling(&mut self, now: Instant, hold: Duration) {
         self.driver.hold_ceiling(now, hold);
     }
 
@@ -302,31 +311,31 @@ impl BweWrapper {
 
     /// Whether quinn's round trip is well above its least over the last ten
     /// seconds: a queue stands on the path.
-    pub fn standing_queue(&self) -> bool {
+    pub(crate) fn standing_queue(&self) -> bool {
         self.driver.standing_queue()
     }
 
     /// Return the current observability snapshot without advancing the estimator.
-    pub fn snapshot(&self) -> BweSnapshot {
+    pub(crate) fn snapshot(&self) -> BweSnapshot {
         self.driver.snapshot()
     }
 
     /// Record quinn's measured path RTT as an independent plausibility bound
     /// on the estimator's derived RTT. See `GoogCcDriver::note_path_rtt`.
-    pub fn note_path_rtt(&mut self, rtt: Duration) {
+    pub(crate) fn note_path_rtt(&mut self, rtt: Duration) {
         self.driver.note_path_rtt(rtt);
     }
 
     /// Wire bytes of the transmissions recorded so far (cumulative): what
     /// goog_cc is told of what was sent, to set against the tokens spent.
-    pub fn note_offered(&mut self, now: Instant, cumulative_bytes: f64) {
+    pub(crate) fn note_offered(&mut self, now: Instant, cumulative_bytes: f64) {
         self.driver.note_offered(now, cumulative_bytes);
     }
 
     /// The admission bucket's cumulative grant and spend, read at the end of
     /// an admission pass. The estimate ceiling uses them to tell a sender that
     /// was rate-limited from one with nothing to send.
-    pub fn note_admission(&mut self, now: Instant, granted_bytes: f64, spent_bytes: f64) {
+    pub(crate) fn note_admission(&mut self, now: Instant, granted_bytes: f64, spent_bytes: f64) {
         self.driver.note_admission(now, granted_bytes, spent_bytes);
     }
 
@@ -337,7 +346,7 @@ impl BweWrapper {
     /// (from the same or a subsequent `update()`) replaces whatever was
     /// pending, since `IoBridge` runs at most one active probe window at a
     /// time.
-    pub fn take_probe_request(&mut self) -> Option<ProbeRequest> {
+    pub(crate) fn take_probe_request(&mut self) -> Option<ProbeRequest> {
         self.driver.take_probe_request()
     }
 }

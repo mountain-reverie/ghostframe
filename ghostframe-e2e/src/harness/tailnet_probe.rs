@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
-use ghostframe_lib::transport::ghostbridge::{MAX_FRAME_LEN, encode_frame, parse_frame_rest};
+use ghostframe_lib::harness_api::{MAX_FRAME_LEN, encode_frame, parse_frame_rest};
 
 use crate::harness::containers::TestNode;
 

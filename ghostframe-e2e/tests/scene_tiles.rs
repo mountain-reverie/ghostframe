@@ -2,7 +2,7 @@
 //! Tests for the scene_tiles harness module: TileSpec -> TileWork encoders.
 
 use ghostframe_e2e::harness::scene_tiles::{TileSpec, encode_tile};
-use ghostframe_lib::transport::protocol::Codec;
+use ghostframe_protocol::protocol::Codec;
 
 fn solid_bgra(b: u8, g: u8, r: u8) -> Vec<u8> {
     let mut px = Vec::with_capacity(32 * 32 * 4);
@@ -243,7 +243,7 @@ fn pal_rle_panics_over_the_palette_limit() {
 /// follows it, `Instant::now()` does not.
 #[tokio::test(start_paused = true)]
 async fn queued_at_is_stamped_from_the_virtual_clock() {
-    use ghostframe_lib::transport::io_bridge::now_std;
+    use ghostframe_lib::harness_api::now_std;
     use std::time::Duration;
 
     tokio::time::advance(Duration::from_secs(3600)).await;

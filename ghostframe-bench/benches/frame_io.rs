@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
-use ghostframe_lib::transport::ghostbridge::{
+use ghostframe_lib::bench_api::{
     encode_frame, encode_frame_append, encode_frame_into, parse_frame_rest,
 };
 

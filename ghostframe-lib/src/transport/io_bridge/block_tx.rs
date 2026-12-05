@@ -105,6 +105,13 @@ fn k_bucket(k: u8) -> usize {
 }
 
 /// The sizes `[lo, hi]` of bucket `i` of `InstrumentSummary::block_k_buckets`.
+#[cfg_attr(
+    not(any(test, feature = "browserless-harness")),
+    allow(
+        dead_code,
+        reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+    )
+)]
 pub fn block_k_bucket_range(i: usize) -> (usize, usize) {
     const EDGES: [(usize, usize); 8] = [
         (17, 24),

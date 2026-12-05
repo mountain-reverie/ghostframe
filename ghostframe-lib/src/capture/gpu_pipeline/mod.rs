@@ -21,7 +21,7 @@
 use crate::frame_damage::FrameDamage;
 use ash::vk;
 
-pub use error::GpuError;
+pub(crate) use error::GpuError;
 
 // ---------------------------------------------------------------------------
 // Pipeline-wide constants
@@ -122,7 +122,7 @@ pub struct FramePaletteEntryRaw {
 /// an analysis can only come from a processor.
 ///
 /// ```compile_fail,E0451
-/// use ghostframe_lib::capture::gpu_pipeline::FrameAnalysis;
+/// use ghostframe_lib::harness_api::FrameAnalysis;
 /// let _ = FrameAnalysis {
 ///     dirty_tiles: Vec::new(),
 ///     nv12_width: 0,
@@ -141,7 +141,7 @@ pub struct FramePaletteEntryRaw {
 /// failure above is the private `token` and nothing else.
 ///
 /// ```no_run
-/// use ghostframe_lib::capture::gpu_pipeline::FrameAnalysis;
+/// use ghostframe_lib::harness_api::FrameAnalysis;
 /// fn f(a: &FrameAnalysis) -> usize {
 ///     (a.nv12_width + a.nv12_height + a.nv12_y_stride + a.nv12_uv_stride + a.nv12_uv_offset
 ///         + a.tile_analysis_len + a.palrle_compact_count + a.frame_palette_set_count) as usize
@@ -280,7 +280,7 @@ pub(crate) struct OutputBacking<'p> {
 /// not compile.
 ///
 /// ```compile_fail,E0502
-/// use ghostframe_lib::capture::gpu_pipeline::GpuFrameProcessor;
+/// use ghostframe_lib::harness_api::GpuFrameProcessor;
 /// fn f(p: &mut GpuFrameProcessor, px: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
 ///     let a = p.process_frame_from_pixels(px, 32, 32, 128)?;
 ///     let o = p.outputs(&a)?;
@@ -295,7 +295,7 @@ pub(crate) struct OutputBacking<'p> {
 /// nothing else:
 ///
 /// ```no_run
-/// use ghostframe_lib::capture::gpu_pipeline::GpuFrameProcessor;
+/// use ghostframe_lib::harness_api::GpuFrameProcessor;
 /// fn f(p: &mut GpuFrameProcessor, px: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
 ///     let a = p.process_frame_from_pixels(px, 32, 32, 128)?;
 ///     let o = p.outputs(&a)?;
@@ -425,6 +425,13 @@ impl<'p> FrameOutputs<'p> {
     /// Returns an empty slice (rather than panicking) if `c` is at or past
     /// the compact count. Callers should iterate `0..palrle_compact_count`
     /// to get meaningful data.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn index_buffer_slice_for(&self, c: usize) -> &'p [u8] {
         let stride = PER_TILE_INDEX_BYTES as usize;
         c.checked_mul(stride)
@@ -1027,6 +1034,13 @@ impl GpuFrameProcessor {
     ///
     /// `stride` is the source row stride in bytes (must be >= width*4).
     /// `pixels.len()` must be at least `stride * height`.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn process_frame_from_pixels(
         &mut self,
         pixels: &[u8],
@@ -1096,6 +1110,13 @@ impl GpuFrameProcessor {
     ///
     /// The `fd` is borrowed for the call (dup'ed for the GPU import, read
     /// directly on the CPU-mmap tier).
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn diff(
         &mut self,
         fd: std::os::fd::BorrowedFd<'_>,
@@ -1108,6 +1129,13 @@ impl GpuFrameProcessor {
     }
 
     /// Which ingest path the most recent `process_frame` took.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn last_ingest_tier(&self) -> Option<IngestTier> {
         self.last_ingest
     }
@@ -1324,12 +1352,13 @@ mod frame;
 mod setup;
 
 #[cfg(test)]
-#[path = "../../../tests/support/dmabuf_fixture.rs"]
 pub(crate) mod dmabuf_fixture;
 
 #[cfg(test)]
 mod ingest_tests;
 
+#[cfg(test)]
+mod dmabuf_pipeline_tests;
 #[cfg(test)]
 mod tests;
 

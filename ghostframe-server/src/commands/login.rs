@@ -13,9 +13,7 @@
 use std::io::Write;
 
 use ghostframe_lib::GhostbridgeConfig;
-use ghostframe_lib::transport::ghostbridge::{
-    GhostbridgeError, GhostbridgeHandle, LOGIN_URL_MACHINE_AUTH_RC,
-};
+use ghostframe_lib::{GhostbridgeError, GhostbridgeHandle, LOGIN_URL_MACHINE_AUTH_RC};
 
 use crate::commands::install::{InstallPaths, RealSystemctl, Systemctl, UNIT_NAME};
 use crate::config::ServerConfig;

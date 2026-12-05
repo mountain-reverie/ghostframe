@@ -5,7 +5,7 @@
 //! rectangle costs O(tiles it covers) with no hashing or allocation, and the
 //! whole set is `ceil(tiles / 64)` words however many rectangles fed it.
 
-use ghostframe_lib::tile::TILE_SIZE;
+use ghostframe_lib::TILE_SIZE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TileBitmap {

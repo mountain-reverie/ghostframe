@@ -24,11 +24,11 @@ use std::time::{Duration, Instant};
 use ghostframe_client_net::{ClientNet, ClientNetConfig, ClientNetEvent};
 use ghostframe_e2e::netsim::SocketPairPump;
 use ghostframe_lib::FrameSubmission;
-use ghostframe_lib::transport::io_bridge::{
+use ghostframe_lib::QuicServer;
+use ghostframe_lib::harness_api::{
     AnalyseError, Analysed, Cdf53Encoded, Control, FrameBackend, IoBridge, OwnedPalRle,
     PixelSource, TileOut, TileRequest, TileTimings,
 };
-use ghostframe_lib::transport::quic::QuicServer;
 
 const BUSY: Duration = Duration::from_millis(250);
 
@@ -85,7 +85,7 @@ impl FrameBackend for SleepyBackend {
         Ok(vec![
             0;
             tiles.len()
-                * ghostframe_lib::encoder::cdf53::CDF53_TOTAL_COEFFS
+                * ghostframe_protocol::codec::cdf53::CDF53_TOTAL_COEFFS
         ])
     }
 }

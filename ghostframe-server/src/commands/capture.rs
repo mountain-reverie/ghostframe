@@ -563,7 +563,7 @@ fn needs_login(e: &ghostframe_lib::BridgeError) -> bool {
         ghostframe_lib::BridgeError::Ghostbridge(ghostframe_lib::GhostbridgeError::Ffi(
             "gbridge_up",
             rc
-        )) if *rc == ghostframe_lib::transport::ghostbridge::UP_NEEDS_LOGIN_RC
+        )) if *rc == ghostframe_lib::UP_NEEDS_LOGIN_RC
     )
 }
 
@@ -595,7 +595,7 @@ impl CaptureFailures {
 fn dump_frame_as_png(
     dump_dir: &std::path::Path,
     count: u64,
-    frame: &ghostframe_lib::server::FrameSubmission,
+    frame: &ghostframe_lib::FrameSubmission,
 ) {
     let path = dump_dir.join(format!("frame_{count:05}.png"));
     let w = frame.width;

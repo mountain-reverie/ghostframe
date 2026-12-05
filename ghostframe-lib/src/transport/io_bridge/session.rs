@@ -469,6 +469,13 @@ impl IoBridge {
 
     /// Return the capabilities most recently advertised by the client via HELLO.
     /// Returns `ClientCapabilities::default()` until the first HELLO is received.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn current_client_caps(&self) -> crate::transport::client_caps::ClientCapabilities {
         self.sessions.client_caps
     }

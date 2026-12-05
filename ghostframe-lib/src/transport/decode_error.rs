@@ -6,6 +6,4 @@
 //! `ghostframe_protocol::feedback_stream`, shared with the client (review
 //! 2026-11-25, WP-6). This module keeps the lib's paths.
 
-pub use ghostframe_protocol::feedback_stream::{
-    DecodeErrorCode, DecodeErrorMsg, DECODE_ERROR_MSG_TYPE, DECODE_ERROR_SIZE,
-};
+pub(crate) use ghostframe_protocol::feedback_stream::{DecodeErrorCode, DecodeErrorMsg};

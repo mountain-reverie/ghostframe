@@ -13,7 +13,7 @@ use std::time::Duration;
 /// `RTO_BACKOFF_MAX` indefinitely. Picked so a single un-delivered tile-pass
 /// under sustained loss still gets 12 probes per minute — fast enough that
 /// recovery is perceptible to the user, slow enough to not flood the link.
-pub const RTO_BACKOFF_MAX: Duration = Duration::from_secs(5);
+pub(crate) const RTO_BACKOFF_MAX: Duration = Duration::from_secs(5);
 
 /// The probe timeout of RFC 9002 §6.2 from `rtt`, doubled `attempts` times and
 /// held to `EmitterConfig::rto_backoff_max`.
@@ -33,7 +33,11 @@ pub const RTO_BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// queue. The constants it rested on (`ACK_DEADLINE_FLOOR`, `_COLD_START`,
 /// `_CEILING`) were fitted to a live session's 103 ms maximum; a measured
 /// estimator with a variance term needs no fitted floor. See D1 F4.
-pub fn pto_for_attempt_with(cfg: &EmitterConfig, rtt: &RttEstimator, attempts: u8) -> Duration {
+pub(crate) fn pto_for_attempt_with(
+    cfg: &EmitterConfig,
+    rtt: &RttEstimator,
+    attempts: u8,
+) -> Duration {
     rtt.pto_interval((attempts as u32).min(8))
         .min(cfg.rto_backoff_max)
 }

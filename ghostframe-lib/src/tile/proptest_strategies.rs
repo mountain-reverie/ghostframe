@@ -14,11 +14,11 @@ use super::{CodecState, TileMetrics, BPP, EDGE_DENSITY_UNKNOWN, TILE_SIZE, UNIQU
 /// Maximum frame dimension generated. 256 = up to 8x8 tiles, plenty to
 /// exercise edge tiles, multiple rows, and damage-hint subsets while keeping
 /// each case small.
-pub const MAX_DIM: u32 = 256;
+pub(super) const MAX_DIM: u32 = 256;
 
 /// A generated BGRA frame.
 #[derive(Debug, Clone)]
-pub struct Frame {
+pub(super) struct Frame {
     pub pixels: Vec<u8>,
     pub stride: u32,
     pub width: u32,
@@ -28,18 +28,18 @@ pub struct Frame {
 impl Frame {
     /// Number of bytes the buffer must hold for `(stride, height)`.
     #[allow(dead_code, reason = "a shared strategy; each test module uses some")]
-    pub fn buf_len(&self) -> usize {
+    pub(super) fn buf_len(&self) -> usize {
         (self.stride * self.height) as usize
     }
 }
 
 /// Generate a dimension in `[1, MAX_DIM]`.
-pub fn dim() -> impl Strategy<Value = u32> {
+pub(super) fn dim() -> impl Strategy<Value = u32> {
     1u32..=MAX_DIM
 }
 
 /// Generate a frame with stride exactly `width * BPP` (no padding).
-pub fn frame_packed() -> impl Strategy<Value = Frame> {
+pub(super) fn frame_packed() -> impl Strategy<Value = Frame> {
     (dim(), dim()).prop_flat_map(|(width, height)| {
         let stride = width * BPP;
         let len = (stride * height) as usize;
@@ -54,7 +54,7 @@ pub fn frame_packed() -> impl Strategy<Value = Frame> {
 
 /// Generate a frame with arbitrary stride padding in `[1, 16]` pixels per row.
 #[allow(dead_code, reason = "a shared strategy; each test module uses some")]
-pub fn frame_padded() -> impl Strategy<Value = Frame> {
+pub(super) fn frame_padded() -> impl Strategy<Value = Frame> {
     (dim(), dim(), 1u32..=16).prop_flat_map(|(width, height, pad_px)| {
         let stride = (width + pad_px) * BPP;
         let len = (stride * height) as usize;
@@ -71,7 +71,7 @@ pub fn frame_padded() -> impl Strategy<Value = Frame> {
 /// pairs bounded to the grid implied by `(width, height)`. All returned pairs
 /// are unique — no duplicate coordinates.
 #[allow(dead_code, reason = "a shared strategy; each test module uses some")]
-pub fn damage_hints(width: u32, height: u32) -> impl Strategy<Value = Vec<(u32, u32)>> {
+pub(super) fn damage_hints(width: u32, height: u32) -> impl Strategy<Value = Vec<(u32, u32)>> {
     let cols = width.div_ceil(TILE_SIZE);
     let rows = height.div_ceil(TILE_SIZE);
     let total = (cols * rows) as usize;
@@ -83,7 +83,7 @@ pub fn damage_hints(width: u32, height: u32) -> impl Strategy<Value = Vec<(u32, 
 }
 
 /// A `CodecState` strategy. PalRle and Cdf53 carry randomized inner fields.
-pub fn codec_state() -> impl Strategy<Value = CodecState> {
+pub(super) fn codec_state() -> impl Strategy<Value = CodecState> {
     prop_oneof![
         Just(CodecState::Skip),
         any::<u32>().prop_map(|f| CodecState::H264 { frames_in_h264: f }),
@@ -105,7 +105,7 @@ pub fn codec_state() -> impl Strategy<Value = CodecState> {
 
 /// A `TileMetrics` strategy with sentinel `unique_colors` and `edge_density`
 /// (matching M3.0 reality where GPU-derived fields aren't populated yet).
-pub fn tile_metrics() -> impl Strategy<Value = TileMetrics> {
+pub(super) fn tile_metrics() -> impl Strategy<Value = TileMetrics> {
     (
         0.0f32..=120.0, // change_freq_hz
         0.0f32..=1.0,   // change_magnitude
@@ -125,7 +125,7 @@ pub fn tile_metrics() -> impl Strategy<Value = TileMetrics> {
 
 /// A `TileMetrics` strategy with a known `unique_colors` value (no sentinel).
 /// Used by rule-table invariants that depend on the colour-count axis.
-pub fn tile_metrics_with_colors() -> impl Strategy<Value = TileMetrics> {
+pub(super) fn tile_metrics_with_colors() -> impl Strategy<Value = TileMetrics> {
     (
         0.0f32..=120.0,
         0.0f32..=1.0,

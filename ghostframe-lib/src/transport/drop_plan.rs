@@ -66,10 +66,31 @@ pub struct DropRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FragSel {
     /// Every source fragment of the frame.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     All,
     /// Fragment `n`.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     Index(u16),
     /// The frame's last source fragment.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     Last,
 }
 
@@ -112,6 +133,13 @@ impl DropPlan {
     /// fire. Both matter more than usual here: this type exists to make a
     /// test's premise real, and a rule that quietly does nothing turns that
     /// test into one that passes without testing anything.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn new(rules: Vec<DropRule>) -> Self {
         for (i, rule) in rules.iter().enumerate() {
             debug_assert!(
@@ -144,6 +172,13 @@ impl DropPlan {
     /// Add rules for H.264 frame fragments. A rule naming no occurrences would
     /// match everything and drop nothing, which would make the scene it was
     /// written for pass vacuously.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn with_frame_rules(mut self, rules: Vec<FrameDropRule>) -> Self {
         for r in &rules {
             debug_assert!(
@@ -162,6 +197,13 @@ impl DropPlan {
     /// Datagrams actually dropped by each frame rule, parallel to the rules
     /// given to [`Self::with_frame_rules`]. Assert a rule's entry is non-zero
     /// before asserting its effect, as for [`Self::drops`].
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn frame_drops(&self) -> &[u32] {
         &self.frame_dropped
     }
@@ -207,6 +249,13 @@ impl DropPlan {
     /// assert the matching entry is non-zero. A rule naming a tile the scene
     /// never sends is silent, and without this the assertion would pass
     /// whether or not anything was ever dropped.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness", feature = "bench-api")),
+        allow(
+            dead_code,
+            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
+        )
+    )]
     pub fn drops(&self) -> &[u32] {
         &self.dropped
     }
