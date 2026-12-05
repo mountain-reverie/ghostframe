@@ -268,9 +268,9 @@ int32_t gf_server_submit_frame(GfServerHandle handle,
  *   `damage_count` above 65536 (with or without `damage`), or the server
  *   has shut down.
  *
- * Quality refinement of a still picture advances with the frames submitted,
- * so an embedder whose screen goes still should keep submitting for a
- * while after the last change.
+ * Quality refinement of a still picture advances with the submissions, so
+ * an embedder whose screen goes still keeps ticking with
+ * `gf_server_try_submit_unchanged`.
  *
  * # Safety
  * `handle` must be a valid pointer from `gf_server_new` or
@@ -282,6 +282,41 @@ int32_t gf_server_submit_frame(GfServerHandle handle,
  * none of them may be written by another thread during the call.
  */
 int32_t gf_server_try_submit_frame(GfServerHandle handle, const struct GfFrame *frame);
+
+/**
+ * Tell the library that the screen is still what the last frame it took
+ * showed (the last `gf_server_try_submit_frame` that returned `0`), of
+ * `width` x `height` pixels. Never blocks; callable from any thread.
+ *
+ * The library sharpens a picture that stopped changing a little more with
+ * every submission, so an embedder that renders nothing while its screen is
+ * still calls this instead, at about its frame rate, for as long as a client
+ * is connected. It costs no pixel copy.
+ *
+ * Returns:
+ * - `0`  -- queued.
+ * - `1`  -- the queue is full: the tick is dropped, and the next one says
+ *   the same.
+ * - `2`  -- the library holds no screen to apply a tick to: before the
+ *   first frame, while a client that just connected is still being sent
+ *   whole pictures, after a frame the library dropped. Nothing was queued.
+ *   Submit the current pixels (either submit function) and tick again once
+ *   they are queued. This repeats for a few tens of frames after a client
+ *   connects, and a tick can be answered `2` once more after the pixels
+ *   went in. It also repeats for as long as the library drops every frame
+ *   (a GPU that fails, say): an embedder that renders only to answer a
+ *   `2` should give up after some tens in a row.
+ * - `-1` -- error: a null handle, a size the library does not serve, or the
+ *   server has shut down.
+ *
+ * # Safety
+ * `handle` must be a valid pointer from `gf_server_new` or
+ * `gf_server_new_with_options`.
+ */
+int32_t gf_server_try_submit_unchanged(GfServerHandle handle,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       uint32_t timestamp_us);
 
 /**
  * Number of WebTransport clients currently connected.
