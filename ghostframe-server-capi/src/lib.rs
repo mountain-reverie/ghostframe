@@ -10,11 +10,12 @@ use std::ffi::{c_void, CStr};
 use std::io::Write;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use ghostframe_lib::{
-    Content, DisplayController, DisplayError, FrameDamage, FrameSubmission, GhostbridgeConfig,
-    GhostframeServer, InputInjector, TileBits, TrySubmitError,
+    Content, DisplayController, DisplayError, FeedbackKind, FeedbackSink, FrameDamage,
+    FrameSubmission, GhostbridgeConfig, GhostframeServer, InputInjector, TileBits, TrySubmitError,
 };
 
 /// Bundles a `GhostframeServer` with the tokio `Runtime` that owns its
@@ -32,6 +33,49 @@ pub struct FfiHandle {
     /// The embedder's input callbacks, kept for the `release_held` call that
     /// `gf_server_destroy` makes once the runtime is gone.
     input: Option<Arc<dyn InputInjector>>,
+    /// Whether an unchanged tick is of use; see `PixelsWanted`.
+    pixels_wanted: PixelsWanted,
+}
+
+/// Whether the library needs pixels before it can use an unchanged tick.
+///
+/// It can only when it holds the screen the tick refers to: not before the
+/// first frame, not while a new client's first frames repaint everything,
+/// not after a frame it dropped. It says so with a
+/// [`FeedbackKind::Dropped`] verdict, which is read here on each submission.
+/// The verdict of a frame arrives after the call that queued it, so one for
+/// an older frame can ask for pixels once more than needed; that costs a
+/// frame, never a wrong picture.
+struct PixelsWanted(AtomicBool);
+
+impl PixelsWanted {
+    /// Nothing was submitted yet: the library holds no screen.
+    fn new() -> Self {
+        Self(AtomicBool::new(true))
+    }
+
+    /// Read the verdicts since the last submission. `true` when the next
+    /// submission has to be pixels.
+    fn before_tick(&self, verdicts: &FeedbackSink) -> bool {
+        let mut seen = Vec::new();
+        verdicts.drain_into(&mut seen);
+        self.after(&seen)
+    }
+
+    /// `before_tick` for verdicts already taken from the library.
+    fn after(&self, seen: &[ghostframe_lib::FrameFeedback]) -> bool {
+        if seen.iter().any(|v| v.kind == FeedbackKind::Dropped) {
+            self.0.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A pixels frame was queued: the verdicts before it are about frames
+    /// it replaces.
+    fn pixels_queued(&self, verdicts: &FeedbackSink) {
+        verdicts.drain_into(&mut Vec::new());
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// Opaque pointer returned to C callers.
@@ -155,11 +199,15 @@ unsafe fn start_server(
         input.clone(),
         display,
     )) {
-        Ok(server) => Box::into_raw(Box::new(FfiHandle {
-            server,
-            _rt: rt,
-            input,
-        })),
+        Ok(server) => {
+            server.feedback().enable();
+            Box::into_raw(Box::new(FfiHandle {
+                server,
+                _rt: rt,
+                input,
+                pixels_wanted: PixelsWanted::new(),
+            }))
+        }
         Err(e) => {
             // The C contract is a null handle. The reason goes to the
             // journal with its kind, and to stderr too: an embedder may
@@ -553,6 +601,7 @@ pub unsafe extern "C" fn gf_server_submit_frame(
 
         // Use the stored runtime to drive the async send.
         if ffi._rt.block_on(ffi.server.submit_frame(frame)).is_ok() {
+            ffi.pixels_wanted.pixels_queued(ffi.server.feedback());
             0
         } else {
             -1
@@ -753,9 +802,9 @@ unsafe fn submission_of(f: &ParsedFrame) -> FrameSubmission {
 ///   `damage_count` above 65536 (with or without `damage`), or the server
 ///   has shut down.
 ///
-/// Quality refinement of a still picture advances with the frames submitted,
-/// so an embedder whose screen goes still should keep submitting for a
-/// while after the last change.
+/// Quality refinement of a still picture advances with the submissions, so
+/// an embedder whose screen goes still keeps ticking with
+/// `gf_server_try_submit_unchanged`.
 ///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
@@ -787,6 +836,85 @@ pub unsafe extern "C" fn gf_server_try_submit_frame(
         // guarantees valid during this call: `pixels` for `stride * height`
         // bytes and `damage` for `damage_count` rectangles.
         let queued = ffi.server.try_submit_frame(|| unsafe { submission_of(&f) });
+        match queued {
+            Ok(()) => {
+                ffi.pixels_wanted.pixels_queued(ffi.server.feedback());
+                0
+            }
+            Err(TrySubmitError::Full) => 1,
+            Err(TrySubmitError::Closed) => -1,
+        }
+    })
+}
+
+/// The tick of a screen that did not change.
+fn unchanged_tick(width: u32, height: u32, timestamp_us: u32) -> FrameSubmission {
+    FrameSubmission {
+        width,
+        height,
+        stride: width * 4,
+        pixels: Vec::new().into(),
+        dmabuf_fd: None,
+        timestamp_us,
+        content: Content::Unchanged,
+        damage: FrameDamage::Unknown,
+        capture_done_ns: 0,
+    }
+}
+
+/// Tell the library that the screen is still what the last frame it took
+/// showed (the last `gf_server_try_submit_frame` that returned `0`), of
+/// `width` x `height` pixels. Never blocks; callable from any thread.
+///
+/// The library sharpens a picture that stopped changing a little more with
+/// every submission, so an embedder that renders nothing while its screen is
+/// still calls this instead, at about its frame rate, for as long as a client
+/// is connected. It costs no pixel copy.
+///
+/// Returns:
+/// - `0`  -- queued.
+/// - `1`  -- the queue is full: the tick is dropped, and the next one says
+///   the same.
+/// - `2`  -- the library holds no screen to apply a tick to: before the
+///   first frame, while a client that just connected is still being sent
+///   whole pictures, after a frame the library dropped. Nothing was queued.
+///   Submit the current pixels (either submit function) and tick again once
+///   they are queued. This repeats for a few tens of frames after a client
+///   connects, and a tick can be answered `2` once more after the pixels
+///   went in. It also repeats for as long as the library drops every frame
+///   (a GPU that fails, say): an embedder that renders only to answer a
+///   `2` should give up after some tens in a row.
+/// - `-1` -- error: a null handle, a size the library does not serve, or the
+///   server has shut down.
+///
+/// # Safety
+/// `handle` must be a valid pointer from `gf_server_new` or
+/// `gf_server_new_with_options`.
+#[no_mangle]
+pub unsafe extern "C" fn gf_server_try_submit_unchanged(
+    handle: GfServerHandle,
+    width: u32,
+    height: u32,
+    timestamp_us: u32,
+) -> i32 {
+    if handle.is_null()
+        || width == 0
+        || height == 0
+        || width > MAX_FRAME_DIM
+        || height > MAX_FRAME_DIM
+    {
+        return -1;
+    }
+    // SAFETY: the caller guarantees `handle` came from `gf_server_new*` and
+    // has not been destroyed.
+    let ffi = unsafe { &*handle };
+    guarded(-1, || {
+        if ffi.pixels_wanted.before_tick(ffi.server.feedback()) {
+            return 2;
+        }
+        let queued = ffi
+            .server
+            .try_submit_frame(|| unchanged_tick(width, height, timestamp_us));
         match queued {
             Ok(()) => 0,
             Err(TrySubmitError::Full) => 1,
@@ -975,7 +1103,9 @@ pub unsafe extern "C" fn gf_server_destroy(handle: GfServerHandle) {
             // and no other `gf_server_*` call on it is still running (the
             // `# Safety` doc says only "valid" and does not spell this out), so
             // this is its only owner and the allocation is freed once.
-            let FfiHandle { server, _rt, input } = *unsafe { Box::from_raw(handle) };
+            let FfiHandle {
+                server, _rt, input, ..
+            } = *unsafe { Box::from_raw(handle) };
             tear_down(server, _rt, input);
         });
     }
@@ -1102,6 +1232,84 @@ mod tests {
             timestamp_us: 9,
             damage: std::ptr::null(),
             damage_count: 0,
+        }
+    }
+
+    fn verdicts(kinds: &[FeedbackKind]) -> Vec<ghostframe_lib::FrameFeedback> {
+        kinds
+            .iter()
+            .map(|kind| ghostframe_lib::FrameFeedback {
+                timestamp_us: 0,
+                width: 64,
+                height: 64,
+                kind: kind.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tick_wants_pixels_until_a_frame_was_queued() {
+        let wanted = PixelsWanted::new();
+        let quiet = FeedbackSink::new();
+        assert!(wanted.before_tick(&quiet), "nothing submitted yet");
+        wanted.pixels_queued(&quiet);
+        assert!(!wanted.before_tick(&quiet));
+        assert!(!wanted.before_tick(&quiet), "and stays usable");
+    }
+
+    #[test]
+    fn a_dropped_verdict_asks_for_pixels_until_they_are_queued() {
+        let wanted = PixelsWanted::new();
+        let quiet = FeedbackSink::new();
+        wanted.pixels_queued(&quiet);
+        let compared = verdicts(&[FeedbackKind::Saturated, FeedbackKind::Dirty(vec![1])]);
+        assert!(!wanted.after(&compared), "a compared frame is a screen");
+
+        let dropped = verdicts(&[FeedbackKind::Dirty(vec![1]), FeedbackKind::Dropped]);
+        assert!(wanted.after(&dropped));
+        assert!(wanted.before_tick(&quiet), "until pixels are queued");
+        wanted.pixels_queued(&quiet);
+        assert!(!wanted.before_tick(&quiet));
+    }
+
+    /// A verdict read after the pixels frame was queued is about it, not
+    /// about a frame it replaced.
+    #[test]
+    fn a_verdict_after_queued_pixels_asks_again() {
+        let wanted = PixelsWanted::new();
+        wanted.pixels_queued(&FeedbackSink::new());
+        assert!(wanted.after(&verdicts(&[FeedbackKind::Dropped])));
+    }
+
+    #[test]
+    fn an_unchanged_tick_carries_no_pixels() {
+        let tick = unchanged_tick(640, 480, 7);
+        assert_eq!((tick.width, tick.height, tick.timestamp_us), (640, 480, 7));
+        assert_eq!(tick.content, Content::Unchanged);
+        assert!(tick.pixels.is_empty());
+        assert_eq!(tick.damage, FrameDamage::Unknown);
+    }
+
+    #[test]
+    fn try_submit_unchanged_rejects_bad_arguments_before_the_handle_is_used() {
+        let bogus = std::ptr::NonNull::<FfiHandle>::dangling().as_ptr();
+        // SAFETY: each call fails its argument check and returns before the
+        // dangling handle is read.
+        unsafe {
+            assert_eq!(
+                gf_server_try_submit_unchanged(std::ptr::null_mut(), 1, 1, 0),
+                -1
+            );
+            assert_eq!(gf_server_try_submit_unchanged(bogus, 0, 1, 0), -1);
+            assert_eq!(gf_server_try_submit_unchanged(bogus, 1, 0, 0), -1);
+            assert_eq!(
+                gf_server_try_submit_unchanged(bogus, MAX_FRAME_DIM + 1, 1, 0),
+                -1
+            );
+            assert_eq!(
+                gf_server_try_submit_unchanged(bogus, 1, MAX_FRAME_DIM + 1, 0),
+                -1
+            );
         }
     }
 
