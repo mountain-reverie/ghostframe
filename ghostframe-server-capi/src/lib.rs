@@ -13,11 +13,12 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering};
+use std::sync::{Arc, RwLock};
 
 use tracing::field::{Field, Visit};
-use tracing::{Event, Level, Subscriber};
+use tracing::subscriber::Interest;
+use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::Registry;
@@ -963,16 +964,21 @@ fn log_level_number(level: &Level) -> u32 {
     }
 }
 
-/// The filter that passes the records up to the `max_level` of
-/// `gf_log_set_callback`, `None` when that is not in `1..=5`.
-fn log_level_filter(max_level: u32) -> Option<LevelFilter> {
+/// Whether `max_level` is one of the `gf_log_set_callback` levels, `1..=5`.
+fn is_log_level(max_level: u32) -> bool {
+    (1..=5).contains(&max_level)
+}
+
+/// The filter that passes the records up to `max_level`: `0` (no callback)
+/// passes none.
+fn log_level_filter(max_level: u32) -> LevelFilter {
     match max_level {
-        1 => Some(LevelFilter::ERROR),
-        2 => Some(LevelFilter::WARN),
-        3 => Some(LevelFilter::INFO),
-        4 => Some(LevelFilter::DEBUG),
-        5 => Some(LevelFilter::TRACE),
-        _ => None,
+        1 => LevelFilter::ERROR,
+        2 => LevelFilter::WARN,
+        3 => LevelFilter::INFO,
+        4 => LevelFilter::DEBUG,
+        5 => LevelFilter::TRACE,
+        _ => LevelFilter::OFF,
     }
 }
 
@@ -1041,25 +1047,129 @@ impl Visit for LogLineVisitor {
 
 thread_local! {
     /// Set while this thread is inside the embedder's log callback, so that
-    /// a record logged from within it is dropped instead of recursing.
+    /// a record logged from within it is dropped instead of recursing, and
+    /// so that the functions that wait for callbacks refuse to run there.
     static IN_LOG_CALLBACK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The `tracing` layer behind `gf_log_set_callback`.
-struct LogCallbackLayer {
+/// What `gf_log_set_callback` was given.
+struct LogDestination {
     callback: LogCallbackFn,
     user_data: *mut c_void,
 }
 
 // SAFETY: `user_data` is only ever passed back to `callback`, never
 // dereferenced here. `gf_log_set_callback` makes the embedder responsible for
-// its being usable from any thread, concurrently, for the life of the process.
-unsafe impl Send for LogCallbackLayer {}
-// SAFETY: as for `Send`: the layer has no interior state of its own.
-unsafe impl Sync for LogCallbackLayer {}
+// its being usable from any thread, concurrently, until `gf_log_clear_callback`
+// returns.
+unsafe impl Send for LogDestination {}
+// SAFETY: as for `Send`: the destination has no interior state of its own.
+unsafe impl Sync for LogDestination {}
+
+/// Where the `tracing` layer sends records, and the level it lets through.
+///
+/// Delivering holds `destination` for reading around the callback, so records
+/// on several threads run it concurrently, and removing it takes the write
+/// lock, which waits for the callbacks in flight. The level is stored as `0`
+/// before the write lock is asked for, so new records fail `enabled` and never
+/// reach the lock: a clear waits only for the records already past it, and a
+/// busy logger cannot starve it (`std`'s lock does not promise to prefer
+/// writers). A thread already inside the callback never takes the lock again
+/// (`IN_LOG_CALLBACK` is checked before `read()`), so a reader cannot deadlock
+/// against the writer.
+///
+/// No tracing event may be emitted while the write lock is held: delivering
+/// it would wait for that lock.
+struct LogSlot {
+    destination: RwLock<Option<LogDestination>>,
+    /// The `max_level` of the installed destination, `0` while there is none:
+    /// the layer's `enabled` reads it, so nothing is formatted then.
+    max_level: AtomicU32,
+}
+
+impl LogSlot {
+    const fn new() -> Self {
+        Self {
+            destination: RwLock::new(None),
+            max_level: AtomicU32::new(0),
+        }
+    }
+
+    /// Change the level and have `tracing` recompute the callsite interest
+    /// and its global maximum level, which our `max_level_hint` feeds. Called
+    /// with the write lock held, so that two rebuilds cannot finish out of
+    /// order. The rebuild only calls the layer's `register_callsite` and
+    /// `max_level_hint`, which take no lock of ours.
+    fn set_level(&self, max_level: u32) {
+        self.max_level.store(max_level, AtomicOrdering::Release);
+        tracing::callsite::rebuild_interest_cache();
+    }
+
+    /// Install `destination` unless one is there. `subscribe` makes sure the
+    /// subscriber that reads this slot is in place; it runs under the write
+    /// lock, only when the slot is free, and when it returns `false` nothing
+    /// is installed. Returns whether it installed.
+    fn install(
+        &self,
+        destination: LogDestination,
+        max_level: u32,
+        subscribe: impl FnOnce() -> bool,
+    ) -> bool {
+        if log_callback_running_here() {
+            return false;
+        }
+        let mut installed = self
+            .destination
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if installed.is_some() || !subscribe() {
+            return false;
+        }
+        *installed = Some(destination);
+        self.set_level(max_level);
+        true
+    }
+
+    /// Remove the destination and wait for the callbacks running on other
+    /// threads. `0` when it is gone (also when there was none), `-1` when
+    /// called from inside the callback, which cannot wait for itself.
+    fn clear(&self) -> i32 {
+        if log_callback_running_here() {
+            return -1;
+        }
+        // New records are refused before the lock, so that they do not queue
+        // behind it while it waits.
+        self.max_level.store(0, AtomicOrdering::Release);
+        let mut installed = self
+            .destination
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A set that won the lock in between stored its level.
+        *installed = None;
+        self.set_level(0);
+        0
+    }
+}
+
+/// Whether the calling thread is inside the embedder's log callback.
+fn log_callback_running_here() -> bool {
+    IN_LOG_CALLBACK.try_with(Cell::get).unwrap_or(false)
+}
+
+/// The slot behind the process-global subscriber.
+static GLOBAL_LOG_SLOT: LogSlot = LogSlot::new();
+
+/// Whether the global subscriber of this library's `tracing` is ours. It can
+/// be set once per process, so it stays after `gf_log_clear_callback`.
+static GLOBAL_LOG_SUBSCRIBER: AtomicBool = AtomicBool::new(false);
+
+/// The `tracing` layer behind `gf_log_set_callback`.
+struct LogCallbackLayer {
+    slot: &'static LogSlot,
+}
 
 impl LogCallbackLayer {
-    fn deliver(&self, event: &Event<'_>) {
+    fn deliver(&self, destination: &LogDestination, event: &Event<'_>) {
         let mut visitor = LogLineVisitor::default();
         event.record(&mut visitor);
         let line = visitor.into_line();
@@ -1067,11 +1177,13 @@ impl LogCallbackLayer {
         let target = log_c_string(metadata.target());
         let message = log_c_string(&line);
         // SAFETY: `callback` and `user_data` are what the embedder gave
-        // `gf_log_set_callback`, which requires them valid for the life of
-        // the process; both strings are NUL-terminated and outlive the call.
+        // `gf_log_set_callback`, which requires them valid until
+        // `gf_log_clear_callback` returns, and that waits for this call (the
+        // caller holds the slot's read lock); both strings are NUL-terminated
+        // and outlive the call.
         unsafe {
-            (self.callback)(
-                self.user_data,
+            (destination.callback)(
+                destination.user_data,
                 log_level_number(metadata.level()),
                 target.as_ptr(),
                 message.as_ptr(),
@@ -1081,26 +1193,61 @@ impl LogCallbackLayer {
 }
 
 impl<S: Subscriber> Layer<S> for LogCallbackLayer {
+    // The level changes at run time, so the callsites must not cache it:
+    // `enabled` is asked for each record.
+    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
+        Interest::sometimes()
+    }
+
+    fn enabled(&self, metadata: &Metadata<'_>, _ctx: Context<'_, S>) -> bool {
+        metadata.is_event()
+            && log_level_number(metadata.level())
+                <= self.slot.max_level.load(AtomicOrdering::Acquire)
+    }
+
+    // Lets `tracing` skip the records above the level before they reach
+    // `enabled`; recomputed by `LogSlot::set_level`.
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(log_level_filter(
+            self.slot.max_level.load(AtomicOrdering::Acquire),
+        ))
+    }
+
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        // Before the lock: a record logged from inside the callback must not
+        // wait for a writer that waits for this very callback.
         let Ok(false) = IN_LOG_CALLBACK.try_with(|inside| inside.replace(true)) else {
             return;
         };
-        guarded((), || self.deliver(event));
+        {
+            let installed = self
+                .slot
+                .destination
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(destination) = installed.as_ref() {
+                guarded((), || self.deliver(destination, event));
+            }
+        }
         let _ = IN_LOG_CALLBACK.try_with(|inside| inside.set(false));
     }
 }
 
-/// The subscriber `gf_log_set_callback` installs: records above `max_level`
-/// are rejected before any formatting, and at the callsite for good.
-fn log_callback_subscriber(
-    callback: LogCallbackFn,
-    user_data: *mut c_void,
-    max_level: LevelFilter,
-) -> impl Subscriber + Send + Sync {
-    Registry::default().with(max_level).with(LogCallbackLayer {
-        callback,
-        user_data,
-    })
+/// The subscriber that sends the records of `slot` to its destination.
+fn log_callback_subscriber(slot: &'static LogSlot) -> impl Subscriber + Send + Sync {
+    Registry::default().with(LogCallbackLayer { slot })
+}
+
+/// Makes the global subscriber ours, once. `false` when another subscriber
+/// of this library's `tracing` already is the global default.
+fn ensure_global_log_subscriber() -> bool {
+    if GLOBAL_LOG_SUBSCRIBER.load(AtomicOrdering::Acquire) {
+        return true;
+    }
+    let set =
+        tracing::subscriber::set_global_default(log_callback_subscriber(&GLOBAL_LOG_SLOT)).is_ok();
+    GLOBAL_LOG_SUBSCRIBER.store(set, AtomicOrdering::Release);
+    set
 }
 
 /// Route the library's log records (the `tracing` events of this library and
@@ -1109,12 +1256,12 @@ fn log_callback_subscriber(
 /// Without it the library's logs go nowhere: it installs no subscriber of
 /// its own.
 ///
-/// Call it once, before `gf_server_new` or `gf_server_new_with_options`, so
-/// that nothing from the start of a server is lost; it needs no server and
-/// can be called when the process starts. `max_level` is the most verbose
-/// level wanted: `1` error, `2` warn, `3` info, `4` debug, `5` trace. Records
-/// above it cost next to nothing (they are not even formatted), so the
-/// library's per-frame lines are free at `3` or below.
+/// Call it before `gf_server_new` or `gf_server_new_with_options`, so that
+/// nothing from the start of a server is lost; it needs no server and can be
+/// called when the process starts. `max_level` is the most verbose level
+/// wanted: `1` error, `2` warn, `3` info, `4` debug, `5` trace. Records above
+/// it cost next to nothing (they are not even formatted), so the library's
+/// per-frame lines are free at `3` or below.
 ///
 /// The callback receives `user_data`, the record's level (`1` to `5`, as for
 /// `max_level`), its target (the Rust module path it comes from) and its
@@ -1127,41 +1274,78 @@ fn log_callback_subscriber(
 /// The callback is called on whichever thread logs, including the library's
 /// own runtime threads, and possibly on several at once: it must be thread
 /// safe and return promptly. It must not call back into this library, and
-/// must not unwind (no C++ exception, no `longjmp`). The library can log
-/// while it holds its own locks, so the callback must not block on, or wait
-/// for, a thread that may be calling into this library: queue the record and
-/// return. A record logged by the library from inside the callback itself is
-/// dropped.
+/// must not unwind (no C++ exception, no `longjmp`). The one exception to
+/// "not call back into this library": `gf_log_set_callback` and
+/// `gf_log_clear_callback` may be called from the callback, and return `-1`
+/// there. The library can log while it holds its own locks, so the callback
+/// must not wait for any thread that may log through the library (its own
+/// threads included): queue the record and return. Because
+/// `gf_log_clear_callback` waits for running callbacks, and while it waits
+/// it can hold back other logging threads, the callback may take a lock only
+/// if no thread holds that lock while calling into this library, and
+/// `gf_log_clear_callback` must not be called by a thread holding a lock the
+/// callback may take. A record logged by the library from inside the
+/// callback itself is dropped.
 ///
 /// Only `tracing` events are forwarded: records that dependencies emit
 /// through the `log` crate are not.
 ///
-/// There is no way to remove the callback: `user_data` must stay valid, and
-/// `callback` callable, until the process exits.
+/// One callback is installed at a time. `user_data` must stay valid, and
+/// `callback` callable, until `gf_log_clear_callback` has returned `0`; an
+/// embedder that can be unloaded (a plugin) must call it before it goes.
+/// Calling it before or after `gf_server_destroy` is safe; after keeps the
+/// records of the shutdown.
+/// After that, this function can be called again, with a different callback,
+/// `user_data` and `max_level`, which applies from that call on.
 ///
 /// Returns:
 /// - `0`  -- installed.
-/// - `-1` -- error: a null `callback`, a `max_level` outside `1..=5`, or
-///   this library's subscriber is already installed by an earlier call.
-///   Nothing was changed. The library links its own copy of `tracing`, so a
-///   subscriber of the host process is a separate one and does not make this
-///   fail; and each ghostframe library loaded in a process needs its own call.
+/// - `-1` -- error: a null `callback`, a `max_level` outside `1..=5`, a
+///   callback already installed (clear it first), a call from inside the
+///   callback, or another `tracing` subscriber is already the global default
+///   of this library's copy of `tracing`. Nothing was changed. The library
+///   links its own copy of `tracing`, so a subscriber of the host process is a
+///   separate one and does not make this fail; and each ghostframe library
+///   loaded in a process needs its own call.
 #[no_mangle]
 pub extern "C" fn gf_log_set_callback(
     callback: GfLogCallback,
     user_data: *mut c_void,
     max_level: u32,
 ) -> i32 {
-    let (Some(callback), Some(max_level)) = (callback, log_level_filter(max_level)) else {
+    let (Some(callback), true) = (callback, is_log_level(max_level)) else {
         return -1;
     };
     guarded(-1, || {
-        let subscriber = log_callback_subscriber(callback, user_data, max_level);
-        match tracing::subscriber::set_global_default(subscriber) {
-            Ok(()) => 0,
-            Err(_) => -1,
+        let destination = LogDestination {
+            callback,
+            user_data,
+        };
+        if GLOBAL_LOG_SLOT.install(destination, max_level, ensure_global_log_subscriber) {
+            0
+        } else {
+            -1
         }
     })
+}
+
+/// Remove the callback of `gf_log_set_callback`, and wait for the calls of it
+/// that are running on other threads. When this returns `0` the callback is
+/// not running on any thread and is never called again, until a new one is
+/// set: the embedder may free `user_data` and unload the code of the callback.
+///
+/// Because it waits, the callback must not be blocked on a thread that calls
+/// this function, and the caller must hold no lock the callback may take (see
+/// `gf_log_set_callback`). Records logged meanwhile on other threads may wait
+/// for it too, or are dropped.
+///
+/// Returns:
+/// - `0`  -- no callback is installed any more; also when there was none.
+/// - `-1` -- called from inside the callback, which cannot wait for itself.
+///   Nothing was changed.
+#[no_mangle]
+pub extern "C" fn gf_log_clear_callback() -> i32 {
+    guarded(-1, || GLOBAL_LOG_SLOT.clear())
 }
 
 /// Run an FFI body, returning `on_panic` if it unwinds. A panic crossing
@@ -2098,14 +2282,35 @@ mod tests {
         ));
     }
 
+    /// A slot, and where its test callback appends, that live for the rest of
+    /// the process.
+    fn leaked_slot_and_sink() -> (&'static LogSlot, &'static LogSink) {
+        (
+            Box::leak(Box::new(LogSlot::new())),
+            Box::leak(Box::default()),
+        )
+    }
+
+    fn collecting(sink: &'static LogSink) -> LogDestination {
+        LogDestination {
+            callback: collect_log,
+            user_data: std::ptr::from_ref(sink).cast_mut().cast::<c_void>(),
+        }
+    }
+
     /// Run `emit` under a subscriber local to this thread (so it cannot meet
-    /// the process-global one of `gf_log_set_callback_delivers_and_installs_once`)
-    /// and return what the callback received.
-    fn logged_by(max_level: LevelFilter, emit: impl FnOnce()) -> Vec<LoggedRecord> {
-        let sink: &'static LogSink = Box::leak(Box::default());
-        let user_data = std::ptr::from_ref(sink).cast_mut().cast::<c_void>();
-        let subscriber = log_callback_subscriber(collect_log, user_data, max_level);
-        tracing::subscriber::with_default(subscriber, emit);
+    /// the process-global one of the `log_callback` integration test) that
+    /// reads `slot`.
+    fn emit_under(slot: &'static LogSlot, emit: impl FnOnce()) {
+        tracing::subscriber::with_default(log_callback_subscriber(slot), emit);
+    }
+
+    /// Run `emit` with a collecting destination at `max_level` and return what
+    /// the callback received.
+    fn logged_by(max_level: u32, emit: impl FnOnce()) -> Vec<LoggedRecord> {
+        let (slot, sink) = leaked_slot_and_sink();
+        assert!(slot.install(collecting(sink), max_level, || true));
+        emit_under(slot, emit);
         std::mem::take(&mut *sink.lock().unwrap())
     }
 
@@ -2120,11 +2325,13 @@ mod tests {
         ];
         for (level, number, filter) in levels {
             assert_eq!(log_level_number(&level), number);
-            assert_eq!(log_level_filter(number), Some(filter));
+            assert!(is_log_level(number));
+            assert_eq!(log_level_filter(number), filter);
         }
-        assert_eq!(log_level_filter(0), None);
-        assert_eq!(log_level_filter(6), None);
-        assert_eq!(log_level_filter(u32::MAX), None);
+        assert_eq!(log_level_filter(0), LevelFilter::OFF);
+        assert!(!is_log_level(0));
+        assert!(!is_log_level(6));
+        assert!(!is_log_level(u32::MAX));
     }
 
     #[test]
@@ -2139,7 +2346,7 @@ mod tests {
 
     #[test]
     fn log_line_is_the_message_then_its_fields() {
-        let records = logged_by(LevelFilter::TRACE, || {
+        let records = logged_by(5, || {
             tracing::info!(target: "gf_test", frames = 3, kind = "flip", "classifier flipped");
             tracing::warn!(target: "gf_test", "bare");
             tracing::info!(target: "gf_test", "nul \0 inside");
@@ -2187,7 +2394,7 @@ mod tests {
 
     #[test]
     fn log_line_prints_an_error_with_its_sources() {
-        let records = logged_by(LevelFilter::TRACE, || {
+        let records = logged_by(5, || {
             let e = Outer(Inner);
             tracing::warn!(target: "gf_test", err = &e as &(dyn std::error::Error + 'static), "refused");
         });
@@ -2196,7 +2403,7 @@ mod tests {
 
     #[test]
     fn log_callback_drops_records_above_max_level() {
-        let records = logged_by(LevelFilter::INFO, || {
+        let records = logged_by(3, || {
             tracing::error!(target: "gf_test", "e");
             tracing::info!(target: "gf_test", "i");
             tracing::debug!(target: "gf_test", "d");
@@ -2204,6 +2411,61 @@ mod tests {
         });
         let levels: Vec<u32> = records.iter().map(|r| r.0).collect();
         assert_eq!(levels, [1, 3]);
+    }
+
+    #[test]
+    fn log_slot_installs_one_destination_until_cleared() {
+        let (slot, sink) = leaked_slot_and_sink();
+        let other_sink: &'static LogSink = Box::leak(Box::default());
+        assert_eq!(slot.clear(), 0, "clearing an empty slot succeeds");
+        assert!(slot.install(collecting(sink), 3, || true));
+        assert!(
+            !slot.install(collecting(other_sink), 5, || true),
+            "no silent replacement"
+        );
+
+        emit_under(slot, || {
+            tracing::info!(target: "gf_test", "first");
+            tracing::debug!(target: "gf_test", "above the level");
+        });
+        assert_eq!(slot.clear(), 0);
+        assert_eq!(slot.clear(), 0, "clearing twice succeeds");
+        emit_under(
+            slot,
+            || tracing::error!(target: "gf_test", "after the clear"),
+        );
+
+        assert!(slot.install(collecting(other_sink), 5, || true));
+        emit_under(slot, || {
+            tracing::debug!(target: "gf_test", "second");
+        });
+
+        let first = std::mem::take(&mut *sink.lock().unwrap());
+        let second = std::mem::take(&mut *other_sink.lock().unwrap());
+        assert_eq!(first, [(3, "gf_test".to_owned(), "first".to_owned())]);
+        assert_eq!(second, [(4, "gf_test".to_owned(), "second".to_owned())]);
+    }
+
+    #[test]
+    fn log_slot_installs_nothing_when_the_subscriber_cannot_be_set() {
+        let (slot, sink) = leaked_slot_and_sink();
+        assert!(!slot.install(collecting(sink), 3, || false));
+        assert!(slot.destination.read().unwrap().is_none());
+        assert_eq!(slot.max_level.load(AtomicOrdering::Acquire), 0);
+    }
+
+    #[test]
+    fn log_slot_refuses_to_wait_for_the_callback_it_runs_in() {
+        let (slot, sink) = leaked_slot_and_sink();
+        assert!(slot.install(collecting(sink), 3, || true));
+        IN_LOG_CALLBACK.with(|inside| inside.set(true));
+        let cleared = slot.clear();
+        let reinstalled = slot.install(collecting(sink), 3, || true);
+        IN_LOG_CALLBACK.with(|inside| inside.set(false));
+        assert_eq!(cleared, -1);
+        assert!(!reinstalled);
+        assert!(slot.destination.read().unwrap().is_some());
+        assert_eq!(slot.max_level.load(AtomicOrdering::Acquire), 3);
     }
 
     #[test]
