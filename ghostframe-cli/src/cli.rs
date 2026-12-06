@@ -73,19 +73,37 @@ pub enum Command {
 
         /// Replay timed input and display-mode events from this file.
         ///
-        /// Needs `--headless`. One event per line, `#` starts a comment:
+        /// Needs `--headless`. One line per step, `#` starts a comment:
         ///
         ///   MS mode WIDTH HEIGHT
         ///   MS move X Y
         ///   MS button X Y BUTTON down|up
         ///   MS wheel DX DY
         ///   MS key KEYSYM down|up      (KEYSYM decimal or 0x hex)
+        ///   wait-frame TIMEOUT_MS
+        ///   wait-still QUIET_MS TIMEOUT_MS
+        ///   quit
         ///
         /// `MS`, in milliseconds, counts from the first frame's arrival, not from the
         /// connection: a server has nothing to act on before it has sent a
-        /// frame. Times never go back. The whole file is checked before
-        /// connecting. With `--duration`, events still due when it ends are
-        /// not sent.
+        /// frame. Times never go back between two waits. The whole file is
+        /// checked before connecting. With `--duration`, events still due
+        /// when it ends are not sent.
+        ///
+        /// `wait-frame`, `wait-still` and `quit` carry no time and run right
+        /// after the line before them. `wait-frame` continues when a frame
+        /// arrives after it began; that frame need not be an answer to the
+        /// event just sent. `wait-still` continues once no frame has arrived
+        /// for QUIET_MS (0 < QUIET_MS <= TIMEOUT_MS), counted from the later
+        /// of its start and the last frame since. A wait not satisfied within
+        /// its timeout fails the run. After a wait, `MS` counts from the
+        /// moment it completed and may start again from 0. To act and look at
+        /// the settled result: wait-still, the events, wait-frame, wait-still.
+        ///
+        /// `quit` ends the session cleanly and must be the last line. A
+        /// script that has one must reach it: the run fails if `--duration`,
+        /// a signal or the session dropping ends it earlier. Put a wait
+        /// before `quit`, or the last input may not reach the server.
         #[arg(long, value_name = "PATH", requires = "headless", verbatim_doc_comment)]
         input_script: Option<std::path::PathBuf>,
     },

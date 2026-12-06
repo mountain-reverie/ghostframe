@@ -10,7 +10,7 @@ use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
 use crate::chord::{Chord, ChordAction};
 use crate::cli::parse_prefix;
 use crate::geometry::{Placement, map_pointer};
-use crate::input_script::ScriptEvent;
+use crate::input_script::{Action, ScriptEvent, ScriptPlayer, Step};
 use crate::window::{self, Backend, WindowEvent};
 
 /// Errors surfaced by the CLI's subcommands.
@@ -659,7 +659,7 @@ pub fn connect(
             &mut |_| {},
             &mut should_quit,
         ),
-        None => run_headless_loop(&mut client, &script, &mut should_quit),
+        None => run_headless_loop(&mut client, script, &mut should_quit),
     };
 
     // Always tear the session down, even if the loop errored -- best-effort,
@@ -696,7 +696,7 @@ fn install_quit_signals() {
 }
 
 /// Read and validate an `--input-script` file, before anything connects.
-fn read_input_script(path: &std::path::Path) -> Result<Vec<(Duration, ScriptEvent)>, CommandError> {
+fn read_input_script(path: &std::path::Path) -> Result<Vec<Step>, CommandError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| CommandError::Message(format!("{}: {e}", path.display())))?;
     crate::input_script::parse(&text)
@@ -748,45 +748,50 @@ const POLL_TIMEOUT_MS: i32 = 100;
 /// there is no idle-notify equivalent to wait for, and holding them would stall
 /// the export ring after three frames.
 ///
-/// `script` is replayed with its times counted from the first frame (a
-/// server has nothing to act on before it); the poll timeout is cut short so
-/// an event fires on time when no frame arrives.
+/// `script` is replayed by a `ScriptPlayer`: event times count from the first
+/// frame, waits follow what the server sends, and the poll timeout is cut
+/// short so an event or a wait deadline is handled on time when no frame
+/// arrives. A `quit` line ends the run; a failed wait is an error, and so is
+/// the run ending any other way before a script's `quit`.
 fn run_headless_loop(
     client: &mut Client,
-    script: &[(Duration, ScriptEvent)],
+    script: Vec<Step>,
     should_quit: &mut dyn FnMut() -> bool,
 ) -> Result<(), CommandError> {
     let client_fd = client.event_fd();
     let mut frames: u64 = 0;
-    let mut script_start: Option<Instant> = None;
-    let mut next_event = 0;
+    let mut player = ScriptPlayer::new(script);
 
     loop {
         if should_quit() {
-            let unsent = script.len() - next_event;
+            let unsent = player.remaining();
             if unsent > 0 {
                 tracing::info!(unsent, "headless run ended before the input script did");
             }
             tracing::info!(frames, "headless run finished");
-            return Ok(());
+            return reached_quit(&player);
         }
 
+        let now = Instant::now();
+        let actions = player
+            .advance(now)
+            .map_err(|e| CommandError::Message(e.to_string()))?;
+        for action in actions {
+            match action {
+                Action::Play(event) => play_script_event(client, event),
+                Action::Quit => {
+                    tracing::info!(frames, "headless run finished: input script quit");
+                    return Ok(());
+                }
+            }
+        }
         let mut poll_timeout_ms = POLL_TIMEOUT_MS;
-        if let Some(start) = script_start {
-            let now = Instant::now();
-            while let Some((at, event)) = script.get(next_event)
-                && start + *at <= now
-            {
-                play_script_event(client, *event);
-                next_event += 1;
-            }
-            if let Some((at, _)) = script.get(next_event) {
-                // Rounded up: waking a hair early would find nothing due and
-                // spin on a zero timeout.
-                let wait = (start + *at).saturating_duration_since(now);
-                let wait_ms = i32::try_from(wait.as_millis() + 1).unwrap_or(i32::MAX);
-                poll_timeout_ms = poll_timeout_ms.min(wait_ms);
-            }
+        if let Some(deadline) = player.next_deadline() {
+            // Rounded up: waking a hair early would find nothing due and
+            // spin on a zero timeout.
+            let wait = deadline.saturating_duration_since(now);
+            let wait_ms = i32::try_from(wait.as_millis() + 1).unwrap_or(i32::MAX);
+            poll_timeout_ms = poll_timeout_ms.min(wait_ms);
         }
 
         let mut fds = [libc::pollfd {
@@ -808,7 +813,7 @@ fn run_headless_loop(
         while let Some(ev) = client.next_event() {
             match ev {
                 ClientEvent::FrameReady { .. } => {
-                    script_start.get_or_insert_with(Instant::now);
+                    player.on_frame(Instant::now());
                     if let Some(frame) = client.acquire_frame() {
                         client.release_frame(frame.frame_id);
                         frames += 1;
@@ -816,7 +821,7 @@ fn run_headless_loop(
                 }
                 ClientEvent::Disconnected { reason, expected } => {
                     tracing::info!(frames, %reason, expected, "headless run disconnected");
-                    return Ok(());
+                    return reached_quit(&player);
                 }
                 ClientEvent::Error { message } => {
                     return Err(CommandError::Message(message));
@@ -824,6 +829,17 @@ fn run_headless_loop(
                 _ => {}
             }
         }
+    }
+}
+
+/// How a headless run that ended without the script's say ends: an error if
+/// the script has a `quit` it did not reach.
+fn reached_quit(player: &ScriptPlayer) -> Result<(), CommandError> {
+    match player.stopped_before_quit() {
+        Some(line) => Err(CommandError::Message(format!(
+            "input script line {line}: the run ended before the script's `quit`"
+        ))),
+        None => Ok(()),
     }
 }
 
