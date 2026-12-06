@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! M3.7b headroom sweep: re-runs 4 HEADROOM_MIN_BPUS threshold values
+//! Headroom sweep: re-runs 4 HEADROOM_MIN_BPUS threshold values
 //! across 3 shaping points (1/2/5 Mbps) — the bandwidth range where
 //! the threshold matters. At 10+ Mbps the override never fires; below
 //! 1 Mbps the link is unusable for either codec.
 //!
-//! Default scene matches the M3.7a loss_axis conventions:
+//! Default scene matches the loss_axis conventions:
 //! `--mode-switch-cycle 12` (proven content that produces PixelPerfect
-//! reliably; see M3.7a final bench results).
+//! reliably; see the loss-axis bench results).
 
 pub(crate) struct HeadroomPoint {
     pub label: &'static str,

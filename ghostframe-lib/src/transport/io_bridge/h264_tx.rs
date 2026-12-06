@@ -223,7 +223,7 @@ pub struct H264Stats {
     pub idr_cap_bytes: u32,
     /// Acked-reference frames bigger than 1.15 x the cap they were coded
     /// under, and the biggest frame over its cap, in percent (100: at the
-    /// cap). The cap is soft on the VCE (S2): observed, never gated.
+    /// cap). The cap is soft on the VCE: observed, never gated.
     pub frames_over_cap: u64,
     pub max_cap_ratio_pct: u32,
     /// Probe clusters the application started itself (see `h264_rate`).
@@ -432,7 +432,7 @@ pub(super) struct H264Tx {
     pub(super) app_probe: h264_rate::AppProbe,
     /// When the encoder's rate was last cut by a reopen (padding keeps quiet).
     pub(super) last_cut_at: Option<std::time::Instant>,
-    /// Acked-reference recovery (Phase B, `h264_refs`): the live session's
+    /// Acked-reference recovery (encode step, `h264_refs`): the live session's
     /// manager and the loop's counters.
     /// Which backends the planned path may open, and the openh264 library
     /// to load (`GHOSTFRAME_H264_BACKEND`, `GHOSTFRAME_H264_OPENH264_LIB`).
@@ -484,7 +484,7 @@ pub(super) struct H264Tx {
     /// Harness: the openh264 source of a `PcmMode::OpenH264` scene.
     #[cfg(feature = "browserless-harness")]
     pub(super) oh_source: Option<crate::encoder::h264::harness::Openh264Source>,
-    /// The log the T3 scenes read (`docs/design/h264-transport.md` section 10).
+    /// The log the scenes read (`docs/design/h264-transport.md` section 10).
     #[cfg(feature = "browserless-harness")]
     pub(super) pcm_log: crate::encoder::h264_harness::PcmLog,
     /// Well-formed H.264 frame acks (datagram 0x0A) received. Counted and
@@ -1791,7 +1791,7 @@ mod tests {
             .is_none());
     }
 
-    // ---- h264_stalled (A5) ----
+    // ---- h264_stalled ----
 
     /// Fully acknowledge frame `seq` through the real acknowledgement path.
     fn complete(b: &mut IoBridge, seq: u32) {

@@ -6,7 +6,7 @@
 //! self-test's pixel check.) Skips on a device that never takes the kernel,
 //! which includes the RX 480 this was written on.
 //! In a binary of its own because the fault switch is process-wide. Needs a real
-//! GPU, so not named in any CI workflow. Review 2026-11-25, NC-7.
+//! GPU, so not named in any CI workflow.
 
 use ghostframe_client_gpu::framebuffer::inject::FAIL_FILL;
 use ghostframe_client_gpu::ring::ExportRing;

@@ -50,7 +50,7 @@
 //! seconds -- and every probe died inside it. At seed 0x22 of
 //! `p5_seed_0x22_converges_once_the_churn_stops` that left 31 passes owed 15 s
 //! after the churn stopped (no tile missing); it was a harness artifact, not
-//! a product bug (PR #237). A real burst is an interval of time.
+//! a product bug. A real burst is an interval of time.
 //!
 //! [`GilbertElliott::from_rate_and_burst_us`] therefore builds a chain that
 //! steps once per [`BURST_QUANTUM_US`] of virtual time, whatever was sent:

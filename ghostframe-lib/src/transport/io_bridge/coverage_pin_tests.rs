@@ -107,7 +107,7 @@ fn emit_cdf53(b: &mut IoBridge, seq: u32, payload_len: usize) -> (u8, Vec<(u32, 
 }
 
 /// Emit one PalRle tile. `bundled` is payload byte 0 bit 0, `PID` byte 1.
-/// Seeds the palette bookkeeping the way Phase A and the bundled encode path
+/// Seeds the palette bookkeeping the way palette allocation and the bundled encode path
 /// leave it for the emissions it stands for: one outstanding bundled
 /// emission elsewhere (`other_bundled`) plus this one if it is bundled.
 fn emit_palrle(

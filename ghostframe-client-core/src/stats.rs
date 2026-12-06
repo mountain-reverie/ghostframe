@@ -183,7 +183,7 @@ fn parse_version(s: &str) -> Option<(&str, &str)> {
 }
 
 /// Whether two version strings (`0.1.0 (aab2fa2d)`, `0.1.0 (aab2fa2d, dirty)`)
-/// describe the same build, by the rule PR 1 fixed: the crate version and the
+/// describe the same build, by the rule that was fixed: the crate version and the
 /// commit are compared, `dirty` never matters (the two sides compute it at
 /// different build-script runs, so it can legitimately differ on current
 /// code), and anything that cannot be judged (no server version yet, an

@@ -119,7 +119,7 @@ pub struct TransportProbe {
     pub report_queue_reads: u64,
     /// The adaptive FEC controller (default, all zero, when not adaptive).
     pub adapt: FecAdaptProbe,
-    /// The D1 instruments (see [`crate::transport::instruments`]). Filled when
+    /// The transport instruments (see [`crate::transport::instruments`]). Filled when
     /// the probe is published to the harness; zero in the live copy.
     pub instr: InstrumentSummary,
 }
@@ -483,7 +483,7 @@ impl IoBridge {
         // App-limited, in the delivery-rate draft's sense: these departures
         // left nothing behind in admission and nothing queued in quinn, so
         // the sender, not the path, ran out of work. `queued` is the FIFO
-        // after the batch; admission's own backlog is the F1 signal.
+        // after the batch; admission's own backlog is the admission signal.
         if self.loss.delivery_sampler.marked() != marked_before
             && queued == 0
             && !self.admission_backlog(now)

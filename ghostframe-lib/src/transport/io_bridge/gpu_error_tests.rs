@@ -3,7 +3,6 @@
 //! boxed error. An unchanged tick the GPU processor refuses is the producer's
 //! claim, not a GPU fault; every other error is a failed stage.
 //!
-//! Review 2026-11-25, LD-2a.
 
 use super::frame_backend::AnalyseError;
 use crate::capture::gpu_pipeline::GpuError;

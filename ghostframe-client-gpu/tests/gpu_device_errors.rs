@@ -7,7 +7,7 @@
 //! `a_lost_device_ends_the_render_thread_with_a_gpu_failure`.
 //!
 //! Needs a real GPU, so not named in any CI workflow (same rule as the other
-//! `gpu_*.rs` files). Review 2026-11-25, NC-2 steps 4-6 and the NC-C extras.
+//! `gpu_*.rs` files).
 
 use ghostframe_client_gpu::framebuffer::Framebuffer;
 use ghostframe_client_gpu::ring::{CopyPath, ExportRing};

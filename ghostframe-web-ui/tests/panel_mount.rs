@@ -196,8 +196,8 @@ async fn a_panel_that_starts_open_subscribes_at_once_and_shows_server_rows() {
         "a sparkline is drawn"
     );
 
-    // The raw-state hooks PR 3's e2e reads. They are asserted here, in the PR
-    // that ships them: PR 3 adds only the hooks this PR lacks.
+    // The raw-state hooks the e2e reads. They are asserted here, in the change
+    // that ships them.
     assert!(
         query(&container, "[data-testid=\"stats-tab\"]").is_some(),
         "the tab carries its e2e hook"

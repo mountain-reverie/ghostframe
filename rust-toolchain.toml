@@ -5,11 +5,10 @@
 # -> 1.98.1 and the new `clippy::chunks_exact_to_as_chunks` lint errored on ~45
 # pre-existing `chunks_exact(N)` call sites across the workspace.
 #
-# 1.96.1 is the last version the workspace was verified green on (PR #29,
-# 2026-07-03). The workflows install exactly what this file names, through the
+# 1.96.1 is the last version the workspace was verified green on (2026-07-03). The workflows install exactly what this file names, through the
 # `_setup-rust` composite action (`.github/workflows/_setup-rust`), so it pins CI,
 # the test-server container, and local builds alike. The fuzz and Miri jobs in
-# nightly.yml are the only nightly use (decision D4) and name theirs with `+toolchain`.
+# nightly.yml are the only nightly use and name theirs with `+toolchain`.
 #
 # Bumping is a deliberate PR: raise the channel, run
 # `cargo clippy --workspace --all-targets -- -D warnings`, fix what the new

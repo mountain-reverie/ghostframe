@@ -665,7 +665,7 @@ impl IoBridge {
                 )
             })
             .collect();
-        // P5c: split the misses by whether the pass is still waiting in the
+        // Split the misses by whether the pass is still waiting in the
         // scheduler (not yet sent: the client asked early) or is simply not
         // owed any more (acknowledged, superseded, retired).
         for k in &entries {

@@ -117,7 +117,7 @@ struct Args {
     /// unique colors so the classifier picks the high-color path
     /// (Raw fallback, or Cdf53 when GHOSTFRAME_ENABLE_CDF53 is set).
     /// Combine with `--x11-sink` to paint pixel-exactly into root.
-    /// Drives the M3.3a e2e tests.
+    /// Drives the Cdf53 e2e tests.
     #[arg(long)]
     gradient: bool,
 
@@ -129,14 +129,14 @@ struct Args {
     lossless_golden: bool,
 
     /// Fill the full screen by repeating a 32×32 fixture tile for one of the
-    /// six M3.5 Layer B content classes: solid, flat_ui, text, gradient,
+    /// six Layer B content classes: solid, flat_ui, text, gradient,
     /// photo, motion. Requires `--x11-sink`.
     ///
     /// Example: `--x11-sink --tile-pattern flat_ui`
     #[arg(long, value_name = "CLASS")]
     tile_pattern: Option<String>,
 
-    /// M3.7a: shift the rendered tile_pattern by 1 px every N ms to
+    /// Shift the rendered tile_pattern by 1 px every N ms to
     /// generate dirty events for the classifier under pure-scene
     /// content. Requires --x11-sink and --tile-pattern.
     #[arg(long)]
@@ -203,7 +203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Sink palrle-exact mode: paint four 32×32 PalRle test tiles
     // with known 2-color patterns. Drives `e2e_palrle_exact_pixels`
-    // (M3.2c B1 follow-up).
+    // (follow-up).
     if args.x11_sink && args.palrle_exact {
         return ghostframe_test_pattern::palrle_exact::run();
     }
@@ -211,12 +211,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Sink solid-per-tile mode: paint fixed corner tiles + a small
     // central motion region so the classifier sees `unique_colors == 1`
     // per corner and picks `CodecState::Solid`. Drives
-    // `e2e_solid_per_tile_pixels` (M3.2c W3/B3).
+    // `e2e_solid_per_tile_pixels`.
     if args.x11_sink && args.solid_per_tile {
         return ghostframe_test_pattern::solid_per_tile::run();
     }
 
-    // Sink gradient mode: full-screen high-color gradient for M3.3a
+    // Sink gradient mode: full-screen high-color gradient for
     // Cdf53 e2e tests. Sink only.
     if args.x11_sink && args.gradient {
         return ghostframe_test_pattern::gradient::run();
@@ -230,9 +230,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Sink tile-pattern mode: full-screen ContentClass fixture tile
-    // repeated to cover the screen. Drives M3.5 Layer B pure-scene benches.
+    // repeated to cover the screen. Drives the Layer B pure-scene benches.
     // With --subtle-drift <ms>, shifts the bitmap 1 px/X per tick to generate
-    // dirty events for the classifier (M3.7a bench).
+    // dirty events for the classifier (loss-axis bench).
     if args.x11_sink
         && let Some(ref class_name) = args.tile_pattern
     {

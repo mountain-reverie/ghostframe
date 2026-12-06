@@ -215,8 +215,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // 2-color flip at 33ms cadence (≈30Hz). Both colours form stable
             // 1-color palettes; the same two palette slots get re-used every
             // cycle, so palette_table.delivered stays set for both across the
-            // e2e test's page-reload. Required by e2e_decode_error_thin_uncached
-            // (A5/B6).
+            // e2e test's page-reload. Required by e2e_decode_error_thin_uncached.
             const FLIP_RED: u32 = 0x00FF_0000;
             const FLIP_BLUE: u32 = 0x0000_00FF;
             #[allow(

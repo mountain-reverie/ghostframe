@@ -764,7 +764,7 @@ impl ExportedImage {
         // `ExportedImage::map_read`'s `mmap()` then fails with EPERM (not a
         // more diagnostic errno), which is how this was found: exported
         // pixels could never be read back for verification at all. Export
-        // sizes here are small (test/M1 framebuffers), so the 256 MiB
+        // sizes here are small (test framebuffers), so the 256 MiB
         // visible aperture is not a binding constraint; the fallback below
         // still degrades to CPU-invisible memory if a device has no visible
         // heap; `map_read` is documented test/diagnostic-only, so that

@@ -3,7 +3,7 @@
 //! worker opens its encoder from: no process-global in between, so two bridges
 //! in one process can name different devices.
 //!
-//! Review 2026-11-25, LD-8 (the `GHOSTFRAME_VAAPI_DEVICE` remainder).
+//! (the `GHOSTFRAME_VAAPI_DEVICE` remainder).
 
 use super::*;
 use crate::config::{LibConfig, TransportConfig};

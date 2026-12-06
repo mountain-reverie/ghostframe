@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! M3.6c bandwidth-axis bench: re-runs each scene at 4 bandwidth caps
+//! Bandwidth-axis bench: re-runs each scene at 4 bandwidth caps
 //! by setting `GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP` and
 //! `GHOSTFRAME_INBOUND_LOSS_PROBABILITY` before each scene and clearing
 //! them after. Realistic operating points spanning the override
-//! thresholds so the M3.6b headroom_guard + loss_override paths
+//! thresholds so the headroom_guard + loss_override paths
 //! actually fire under bench traffic.
 
 pub(crate) struct BandwidthPoint {

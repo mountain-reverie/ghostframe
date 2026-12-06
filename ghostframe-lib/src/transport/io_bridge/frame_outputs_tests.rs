@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `GpuBackend::finish_tile` reads the escalation coefficients through the
-//! processor's `FrameOutputs` view (UF-4): a slot the GPU did not dispatch
+//! processor's `FrameOutputs` view: a slot the GPU did not dispatch
 //! this frame is never read, because its buffer still holds the previous
 //! frame's coefficients.
 //!

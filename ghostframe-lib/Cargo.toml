@@ -15,7 +15,7 @@ gpu-bench = []
 # names it itself instead of leaning on feature unification with `ghostframe-e2e`.
 bench-api = []
 # Enables benches for codecs not yet implemented (BC1, PalRle, CDF53, Solid).
-# Currently a no-op; flip on as each codec lands in M3.
+# Currently a no-op; flip on as each codec lands.
 m3 = []
 # Exposes the deterministic loss-injection module outside of cfg(test).
 # Used by E2E integration tests that live in a separate crate.
@@ -97,7 +97,7 @@ ffmpeg-sys-next = { workspace = true, optional = true }
 # features on, as they always have: the unit tests need them (`BridgeStream`,
 # the loss-injection hooks, tokio's test-util). They used to arrive by accident,
 # through the dev-dependency on ghostframe-test-pattern -> ghostframe-bench ->
-# ghostframe-e2e, which EC-1 removed. A dev-dependency's features apply only to
+# ghostframe-e2e, which was removed. A dev-dependency's features apply only to
 # test/example/bench units, never to a plain `cargo build` of the daemon
 # (ci/check-release-features.sh resolves normal and build edges only).
 ghostframe-lib = { path = ".", features = ["test-loss-injection", "browserless-harness"] }

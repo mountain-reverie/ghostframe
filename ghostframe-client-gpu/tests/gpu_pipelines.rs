@@ -340,7 +340,6 @@ fn palrle_take_errors_after_device_loss_is_an_error_not_a_panic() {
 // own): an 8192x8192 repaint is 65536 tiles. The pipelines split such a batch
 // into chunks with buffers of their own. The tests force a small chunk, so a
 // 16-tile batch takes four, and compare with the same batch in one dispatch.
-// Review 2026-11-25, NC-C follow-up.
 
 /// 4x4 tiles, tile `i` painted with a colour of its own.
 fn tile_colour(i: usize) -> [u8; 4] {

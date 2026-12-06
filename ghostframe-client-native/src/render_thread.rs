@@ -6,7 +6,7 @@
 //! with no exportable semaphore, where it calls
 //! `device.poll(PollType::wait_indefinitely())` -- a real GPU stall, not a fast path. If that lived
 //! on the same thread that owns `ClientNet`, a stall there would delay
-//! ACK/NACK batching and timer-driven feedback, and much of the M3
+//! ACK/NACK batching and timer-driven feedback, and much of the
 //! transport stack is timing-sensitive. Splitting the threads means a GPU
 //! hiccup only ever delays a frame, never the transport's own clock.
 //!
@@ -1515,7 +1515,7 @@ mod tests {
         assert!(Instant::now().saturating_duration_since(t0) < Duration::from_secs(5));
     }
 
-    // ---- GPU failure handling (review 2026-11-25, NC-2 steps 6-7) ----------
+    // ---- GPU failure handling ----------
 
     #[test]
     fn only_a_lost_device_stops_the_render_thread() {

@@ -105,7 +105,7 @@ pub fn cleanup_stale_xvfb_sockets() {
 }
 
 /// What the server's own stats lines say about the H.264 acked-reference
-/// path (Phase B): see `docs/design/h264-transport.md` section 10.
+/// path: see `docs/design/h264-transport.md` section 10.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AckedRefEvidence {
     /// The last `h264 refs` line, verbatim.

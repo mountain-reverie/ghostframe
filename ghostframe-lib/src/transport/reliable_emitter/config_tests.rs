@@ -2,7 +2,6 @@
 //! The emitter's knobs come from the config it is built with, not from the
 //! process environment: two emitters in one process can differ.
 //!
-//! Review 2026-11-25, LD-8.
 
 use super::pto::pto_for_attempt_with;
 use super::{EmitKey, ReliableTileEmitter, RetxCause, RetxRequest};

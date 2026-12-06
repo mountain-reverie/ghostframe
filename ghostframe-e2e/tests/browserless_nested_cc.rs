@@ -169,7 +169,7 @@ fn assert_premises(r: &BrowserlessResult, scene: &str, min_points: usize) {
         r.bytes_delivered_s2c > 0,
         "{scene}: no server->client bytes; the session did not carry load"
     );
-    // The delivery-rate sampler (D1 PR-6b) was fed, and its series is as long
+    // The delivery-rate sampler was fed, and its series is as long
     // as the estimate's: a sampler that never fired reads as zero everywhere.
     let d = &r.transport.instr.delivery;
     assert!(
@@ -185,7 +185,7 @@ fn assert_premises(r: &BrowserlessResult, scene: &str, min_points: usize) {
 
 /// The delivery-rate sampler against the link and against goog_cc, over
 /// `[from_us, to_us)`: the median of its windowed maximum, as a fraction of
-/// `cap_bps` and of the median estimate. Report only (D1 PR-6b feeds PR-7).
+/// `cap_bps` and of the median estimate. Report only.
 fn report_delivery(
     scene: &str,
     label: &str,
@@ -242,9 +242,9 @@ fn report_delivery(
     }
 }
 
-/// The D1 transport instruments for this scene, one METRIC line each: the
+/// The transport instruments for this scene, one METRIC line each: the
 /// FIFO, the departure lag, and the ledger's verdicts against the real drops.
-/// `expired_before_departure` is reported here only; the P3 gate is
+/// `expired_before_departure` is reported here only; the ledger gate is
 /// `assert_p3` in `browserless_burst_loss` (this scene's FIFO never holds
 /// enough for the counter to be able to move).
 fn report_d1(scene: &str, r: &BrowserlessResult) {
@@ -403,7 +403,7 @@ fn report_context(scene: &str, r: &BrowserlessResult, cap_bps: f64, from_us: u64
     );
 }
 
-/// S1: cold start against a fixed-capacity bottleneck.
+/// Cold start against a fixed-capacity bottleneck.
 async fn slow_start(name: &str, cap_mbit: u64, q: Queue, seed: u64) {
     let cap_bps = (cap_mbit * 1_000_000) as f64;
     let secs = 20;
@@ -478,7 +478,7 @@ async fn s1_slow_start_c10_codel() {
     slow_start("s1_c10_codel", 10, Queue::CoDel, 0xCC01_1010).await;
 }
 
-/// S2: load, an idle gap, load again. `gap` of `None` is the control.
+/// Load, an idle gap, load again. `gap` of `None` is the control.
 async fn idle_scene(name: &str, gap: Option<(u64, u64)>, seed: u64) {
     const C_MBIT: u64 = 10;
     let cap_bps = (C_MBIT * 1_000_000) as f64;
@@ -551,7 +551,7 @@ async fn s2_slow_start_after_idle_c10() {
     idle_scene("s2_idle8s_c10", Some((14 * S, 22 * S)), 0xCC02_0001).await;
 }
 
-/// Control for S2: identical scene without the gap. Proves the dip /
+/// Control for the gap scene: identical scene without the gap. Proves the dip /
 /// recovery metrics move with the gap rather than being scene noise.
 #[tokio::test(start_paused = true)]
 async fn s2_control_no_idle_c10() {
@@ -564,7 +564,7 @@ async fn s2_control_no_idle_c10() {
 // The s2 scenes' gap is NOT wire-idle, so read their metrics as retransmit
 // drain, not as slow-start-after-idle.
 
-/// S3: sustained heavy load across a capacity step up and back down.
+/// Sustained heavy load across a capacity step up and back down.
 #[tokio::test(start_paused = true)]
 async fn s3_probe_under_load_capacity_steps() {
     const LOW: u64 = 5;
@@ -709,7 +709,7 @@ fn shallow_report(name: &str, r: &BrowserlessResult, cap_bps: f64, step_us: u64,
     metric(name, "retransmit_attempts", r.retransmit_attempts_total);
 }
 
-/// S4a: a 25 ms tail-drop buffer and a capacity step from 15 down to 5 Mbit/s
+/// A 25 ms tail-drop buffer and a capacity step from 15 down to 5 Mbit/s
 /// held for 20 s, offered load above the high rate throughout. Three seeds.
 /// Gates, on every seed: the estimate does not collapse (at least a quarter of
 /// the low cap); the drop rate over the run stays under 8 % and the settled
@@ -763,7 +763,7 @@ async fn s4_shallow_droptail_capacity_step_15_to_5() {
     }
 }
 
-/// S4b: the steady overload case: a constant 8 Mbit/s behind the same 25 ms
+/// The steady overload case: a constant 8 Mbit/s behind the same 25 ms
 /// buffer, 1.3 x offered, 30 s. Three seeds. Report-only apart from the
 /// no-collapse floor: it does not discriminate (a loss-blind master passes any
 /// bound this branch does), so no tighter gate is placed on it.
@@ -835,7 +835,7 @@ impl Drop for GuardReset {
     }
 }
 
-/// S4c: steady congestion loss of 2 to 5 % on a shallow tail-drop buffer,
+/// Steady congestion loss of 2 to 5 % on a shallow tail-drop buffer,
 /// with goog_cc's inherent-loss guard off (production) against on. Report
 /// only; asserts premises (the estimator ran, the link dropped) and nothing
 /// about the numbers.

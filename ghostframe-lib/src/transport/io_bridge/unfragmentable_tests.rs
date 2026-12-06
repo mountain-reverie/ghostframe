@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! An encoded H.264 frame that needs more fragments than the protocol allows
 //! (`fragment_frame_ref` refuses it): it is counted, nothing is sent or
-//! recorded, and the reference manager hears of it (review 2026-11-25, WP-7).
+//! recorded, and the reference manager hears of it.
 
 use super::*;
 use ghostframe_protocol::protocol::MAX_FRAME_FRAGMENTS;

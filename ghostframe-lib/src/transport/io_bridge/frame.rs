@@ -47,7 +47,7 @@ pub(super) struct FramePath {
     pub(super) last_refused_grid: Option<(u32, u32)>,
     pub(super) grid_refusal_warned_at: Option<std::time::Instant>,
     /// Idle-escalation: flat tile indices from the most recent per-frame
-    /// sweep. Stashed here so the post-fence Phase B can read the list
+    /// sweep. Stashed here so the post-fence encode step can read the list
     /// and update `already_escalated_this_gen` after the GPU work returns.
     pub(super) cdf53_escalation_candidates_this_frame: Vec<u32>,
     /// Stranded-CDF53 recovery: flat tile indices of tiles in
@@ -57,7 +57,7 @@ pub(super) struct FramePath {
     /// drained by `cancel_for_tile` or `clear`, since the client only ACKs
     /// successfully-prevalidated passes).
     /// Detected per-frame just before `set_escalation_candidates`, fed
-    /// into the same GPU coefficient pipeline, and dispatched by Phase B
+    /// into the same GPU coefficient pipeline, and dispatched by encode step
     /// as the "stranded" branch (re-enqueue only the unacked passes at
     /// the EXISTING generation — no `bump_generation`, no
     /// `cancel_for_tile`).
@@ -106,7 +106,7 @@ pub(super) struct Mode {
 /// re-measured.
 pub(super) const H264_FRAGMENT_RESERVE: usize = 3;
 
-/// Which Phase B path started a Cdf53 generation; selects the bump
+/// Which encode step path started a Cdf53 generation; selects the bump
 /// counter and the `source` field of the `cdf53.emit` log line.
 #[derive(Clone, Copy)]
 pub(super) enum Cdf53Source {
@@ -315,11 +315,11 @@ pub(super) struct TileResults {
     pub(super) frame_palette_set_count: u32,
 }
 
-/// Per-tile staging produced by Phase A, consumed by Phase B.
+/// Per-tile staging produced by palette allocation, consumed by encode step.
 #[derive(Debug, Clone)]
 pub(crate) struct PalRleTileWorkPrep {
     pub tile_xy: (u32, u32),
-    /// Owned copy of 512 B index slice. Owned (not borrowed) so Phase B's
+    /// Owned copy of 512 B index slice. Owned (not borrowed) so encode step's
     /// rayon parallel iter is `Send`.
     pub indices: [u8; 512],
     pub palette: crate::encoder::pal_rle::PaletteEntry,
@@ -1241,9 +1241,9 @@ impl IoBridge {
         // empty and the function would otherwise return immediately) still drive
         // the Cdf53 → PixelPerfect transition.
         //
-        // Phase B (enqueue_refinement) runs when the tile results are committed
+        // encode step (enqueue_refinement) runs when the tile results are committed
         // (`on_tile_done`), so on dirty frames the sweep runs before new Cdf53
-        // work is enqueued. This is correct: after Phase B bumps the generation
+        // work is enqueued. This is correct: after encode step bumps the generation
         // and clears the ACK counter, the new generation needs subsequent
         // frames' ACKs to accumulate before tile_fully_acked returns true.
         self.pixelperfect_sweep(cols, rows, seq);
@@ -1541,7 +1541,7 @@ impl IoBridge {
         // Gate on self.frame_mode (the PREVIOUS frame's mode). Skipping
         // escalation while the previous frame was H264 avoids ~5 ms of
         // wasted GPU forward + 6 MB of HOST_COHERENT writes per frame:
-        // the post-fence Phase B that consumes the coefficients lives
+        // the post-fence encode step that consumes the coefficients lives
         // inside the FrameMode::TileCodec arm below, so under H264 the
         // forward dispatch's output is silently dropped.
         //
@@ -1561,7 +1561,7 @@ impl IoBridge {
         // Detect stranded CDF53 tiles whose retransmit
         // cache has drained but the client hasn't ACKed every pass.
         // These need re-emission at the EXISTING generation (no
-        // bump). Dispatched by Phase B based on `codec_state ==
+        // bump). Dispatched by encode step based on `codec_state ==
         // Cdf53`. Inlined here (not in `tile/escalation.rs`) to avoid a
         // tile/ → transport/ layering dependency: the eligibility
         // check needs the scheduler's per-(tile, gen) ACK bitmap
@@ -2098,7 +2098,7 @@ impl IoBridge {
             return;
         };
 
-        // Phase A — serial palette-table allocation per dirty PalRle-feasible tile.
+        // Serial palette-table allocation per dirty PalRle-feasible tile.
         let cols = grid.cols;
         let preps = self.phase_a_palette_allocation(
             cols,
@@ -2110,7 +2110,7 @@ impl IoBridge {
         );
         let phase_a_us = lap.lap();
 
-        // Phase B — rayon parallel encode.
+        // encode step — rayon parallel encode.
         let caps = self.sessions.client_caps;
         #[cfg(any(test, feature = "test-loss-injection"))]
         let inject = self.hooks.loss.oob_inject_at;
@@ -2133,7 +2133,7 @@ impl IoBridge {
             self.hooks.loss.oob_inject_at = None;
         }
 
-        // Phase B — Cdf53 bit-plane passes for high-color tiles, enqueued into
+        // encode step — Cdf53 bit-plane passes for high-color tiles, enqueued into
         // the scheduler's refinement queue. The passes were encoded by the
         // frame backend from the GPU's compact list; this commits them.
         for tile in cdf53_dirty {
@@ -2151,7 +2151,7 @@ impl IoBridge {
             );
         }
 
-        // ---- Post-fence Phase B for escalation candidates ----
+        // ---- Post-fence encode step for escalation candidates ----
         // The backend encoded the escalation slots' passes after the GPU
         // fence (the existing fence covers all compute work in this command
         // buffer, including the escalation forward dispatches). Here they are
@@ -2429,7 +2429,7 @@ impl IoBridge {
         }
     }
 
-    /// The post-fence Phase B of `emit_tile_codec_frame`: enqueue the escalation
+    /// The post-fence encode step of `emit_tile_codec_frame`: enqueue the escalation
     /// candidates' passes (stranded re-emissions first, then H.264 promotions).
     fn commit_cdf53_escalations(
         &mut self,
@@ -2582,7 +2582,7 @@ impl IoBridge {
                 loss_state = ?bwe_snap.stats.loss_state,
                 lifts_blocked_loss = bwe_snap.stats.ceiling_lifts_blocked_loss,
                 lifts_undone = bwe_snap.stats.ceiling_lifts_undone,
-                // The growth gate (D1): feedbacks where the published estimate
+                // The growth gate: feedbacks where the published estimate
                 // was held under goog_cc's target, and the largest target / published seen (%).
                 growth_held = bwe_snap.stats.growth_held_feedbacks,
                 growth_free = bwe_snap.stats.growth_free_recoveries,
@@ -2637,7 +2637,7 @@ impl IoBridge {
                 let refs = self.h264_refs_report();
                 H264StatsLine::new(self, seq, h, em, &refs).log();
             }
-            // Acked-reference recovery (Phase B): what the manager planned and
+            // Acked-reference recovery (encode step): what the manager planned and
             // learned, and what the first frame back from the tile codec cost.
             if self.h264.refs.is_some() || self.h264.refs_counters.plans > 0 {
                 let r = self.h264_refs_report();
@@ -2657,9 +2657,9 @@ impl IoBridge {
         }
     }
 
-    /// Phase A: serially walk the GPU's compact list, map each tile's
+    /// palette allocation: serially walk the GPU's compact list, map each tile's
     /// frame-local palette id to a persistent slot via PaletteTable, and
-    /// produce per-tile work preps for Phase B.
+    /// produce per-tile work preps for encode step.
     pub(crate) fn phase_a_palette_allocation(
         &mut self,
         cols: u32,
@@ -2763,8 +2763,8 @@ impl IoBridge {
         preps
     }
 
-    /// Phase B: rayon-parallel per-tile encode of PalRle payloads.
-    /// Returns a HashMap keyed by (tile_x, tile_y) for Phase C lookup.
+    /// encode step: rayon-parallel per-tile encode of PalRle payloads.
+    /// Returns a HashMap keyed by (tile_x, tile_y) for send step lookup.
     ///
     /// Equivalent to `phase_b_encode_payloads_with_caps` with a default
     /// (no-capabilities) client.
@@ -2781,7 +2781,7 @@ impl IoBridge {
         )
     }
 
-    /// Phase B with explicit client capabilities. When
+    /// encode step with explicit client capabilities. When
     /// `caps.indices_raw_enabled == true`, thin payloads are emitted as
     /// `indices_raw` (flags bit 1) instead of nibble-RLE. Bundled payloads
     /// always use the bundled format regardless of caps.

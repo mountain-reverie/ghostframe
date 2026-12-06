@@ -77,7 +77,7 @@ pub struct ModeDecisionRecord {
     pub to_mode: String,
 }
 
-/// M3.7a counters parsed from `target: "ghostframe::bench"` log lines.
+/// Counters parsed from `target: "ghostframe::bench"` log lines.
 /// PixelPerfect transitions and decode errors are sampled from the
 /// server's existing log emissions — no new instrumentation required.
 #[derive(Clone, Debug, Default)]
@@ -201,7 +201,7 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
 
     let e2e_cert = crate::harness::e2e_certs::generate(&["localhost", "127.0.0.1"])?;
 
-    // M3.6c: forward bench-set env vars into the container so
+    // Forward bench-set env vars into the container so
     // GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP + GHOSTFRAME_INBOUND_LOSS_*
     // actually reach ghostframe-server. Without this, the env vars stay on
     // the bench process and the container sees defaults.
@@ -238,31 +238,28 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
     // `ghostframe-e2e/src/bin/codec_report/main.rs`. Adding a new env
     // var to a sweep dispatch without adding it here causes the sweep
     // to silently run with production defaults (no error). This is the
-    // exact bug that caused the M3.7a v4 "near-identical mode_switch
-    // counts" regression — bench was sweeping values but the
-    // overrides never reached the container.
+    // overrides never reaching the container made every swept value behave
+    // identically ("near-identical mode_switch counts").
     for var in [
         "GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP",
         "GHOSTFRAME_INBOUND_LOSS_PROBABILITY",
         "GHOSTFRAME_INBOUND_LOSS_SEED",
         "GHOSTFRAME_INBOUND_LOSS_PREDICATE",
-        // M3.7a: classifier env-var overrides — bench sweep modes set
-        // these per swept value; without forwarding they'd silently
-        // never reach ghostframe-server and every swept value would behave
-        // identically (the bug that produced near-identical mode_switch
-        // counts across loss_axis runs in v4).
+        // Classifier env-var overrides — bench sweep modes set these per
+        // swept value; without forwarding they'd silently never reach
+        // ghostframe-server and every swept value would behave identically.
         "GHOSTFRAME_TEST_LOSS_OVERRIDE_THRESHOLD",
         // The override is off unless this is set (loss-axis sweeps need it).
         "GHOSTFRAME_LOSS_OVERRIDE",
         "GHOSTFRAME_TEST_HEADROOM_MIN_BPUS",
         "GHOSTFRAME_TEST_FORCE_BYTES_PER_US",
-        // M3.6/M3.7: required for any CDF53 refinement work to fire at
+        // Required for any CDF53 refinement work to fire at
         // all. e2e_progressive_refinement sets this explicitly; bench
         // sweeps that target refinement (PixelPerfect outcome metric)
         // need it forwarded so the codec is actually enabled in the
         // container's ghostframe-server.
         "GHOSTFRAME_ENABLE_CDF53",
-        // M3.7b: tc qdisc shaping vars consumed by the entrypoint.
+        // tc qdisc shaping vars consumed by the entrypoint.
         "SHAPE_BANDWIDTH_KBPS",
         "SHAPE_DELAY_MS",
         "SHAPE_LOSS_PCT",

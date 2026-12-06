@@ -286,7 +286,7 @@ fn dmabuf_real_tile_analysis_populated_on_subsequent_frame() {
     let mut processor = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
 
     // First frame: opaque red. tile_analysis runs even without a prev_image
-    // (M3.2c), so it is already populated on the first frame.
+    // so it is already populated on the first frame.
     let d1 = create_solid_dmabuf(width, height, /*B=*/ 0, /*G=*/ 0, /*R=*/ 255);
     let first = processor
         .process_frame(d1.fd(), width, height, stride)

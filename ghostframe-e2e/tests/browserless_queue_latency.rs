@@ -383,7 +383,7 @@ use ghostframe_e2e::netsim::{DropPlan, DropRule};
 async fn retransmission_alone_separates_queued_from_sent() {
     let mut scene = burst_scene(8, 8, 25);
     // A link with a round trip. On the zero-delay link this scene used, a
-    // loss was repaired (since D1 PR-5) in the same virtual instant: the
+    // loss was repaired in the same virtual instant: the
     // acknowledgements of the datagrams sent after the lost one arrive the
     // moment they are sent, three of them declare it lost, and its
     // retransmission is acknowledged in the same instant, so `queued_at` and
@@ -437,7 +437,7 @@ async fn retransmission_alone_separates_queued_from_sent() {
 
     // Measured on the REFINEMENT tier, 565 samples. It used to be the critical
     // tier (ratio ~6.9, then >2.0 asserted): the dropped tile's critical pass
-    // is one sample of 64, and since D1 PR-5 a lost pass is found by the
+    // is one sample of 64, and a lost pass is found by the
     // acknowledgements of the datagrams sent after it and that sample is the
     // one a spurious verdict leaves out (a late acknowledgement is not a
     // latency sample), so the critical tier no longer carries the

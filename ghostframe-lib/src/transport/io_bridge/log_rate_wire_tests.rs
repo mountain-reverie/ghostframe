@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The warns a live client can still trigger at wire speed after AV-7's first
+//! The warns a live client can still trigger at wire speed after the first
 //! four (`log_rate_tests`): an ACK v4 datagram that does not decode, and a
 //! reset request saying the client has no H.264 decoder. Each warns on the
 //! first occurrence and every 64th and logs the same line at debug otherwise.
 //!
-//! Review 2026-11-25, AV-7 (the remainder, wave C launch 2).
+//! (the remainder).
 
 use super::*;
 use crate::tracing_test_support::{captured, Line};

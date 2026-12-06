@@ -128,7 +128,7 @@ mod recheck_wiring {
                     }
                 });
 
-                // Phase 1: connect and HELLO, the client driving normally.
+                // Connect and HELLO, the client driving normally.
                 // The identity source says "owner", so the lookup admits it.
                 let mut ready = false;
                 let deadline = Instant::now() + Duration::from_millis(900);

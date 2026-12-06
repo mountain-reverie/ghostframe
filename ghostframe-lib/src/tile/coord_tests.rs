@@ -2,7 +2,7 @@
 //! `TileGrid::try_new` and `TileCoord`: the wire's one-byte tile coordinates
 //! cannot alias, because no grid larger than the wire can hold is ever built.
 //!
-//! Review 2026-11-25, LD-5 (owner decision D11: cap the grid at 254 tiles).
+//! The grid is capped at 254 tiles.
 
 use super::*;
 

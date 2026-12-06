@@ -187,7 +187,7 @@ pub(crate) enum Plan {
     Frame(FramePlan),
     /// Nothing to send yet: the epoch's IDR is still being delivered (no P
     /// frame until every IDR fragment is transport-acked). The
-    /// caller skips the frame, as the Phase A hold does. Call again at the
+    /// caller skips the frame, as the hold does. Call again at the
     /// next frame; the manager re-sends the IDR itself if delivery stalls.
     Hold,
 }

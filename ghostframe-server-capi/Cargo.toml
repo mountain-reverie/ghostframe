@@ -7,9 +7,8 @@ repository.workspace = true
 publish.workspace = true
 license = "AGPL-3.0-or-later"
 
-# The C API of the server (`gf_server_*`), for an embedder such as a Wayland compositor. It was
-# `ghostframe-lib/src/ffi.rs` (review 2026-11-25, LD-7 and decision D2): ghostframe-lib is an rlib
-# now, and this crate owns the cdylib, the staticlib, the cbindgen config and the header gate.
+# The C API of the server (`gf_server_*`), for an embedder such as a Wayland compositor.
+# ghostframe-lib is an rlib, and this crate owns the cdylib, the staticlib, the cbindgen config and the header gate.
 # Its only dependency on the server is the public API in ghostframe-lib's `lib.rs`.
 [lib]
 # The library's name is the one place the artifact is named (`libghostframe.so` / `.a`); the

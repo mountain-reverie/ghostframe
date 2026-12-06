@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! M3.5 Layer A side-channel JSON writer.
+//! Layer A side-channel JSON writer.
 //!
 //! Criterion's macros measure latency only. We also need per-(codec,
 //! class, lz4_on_off) compressed-byte size, SSIM-vs-original quality,
@@ -7,7 +7,7 @@
 //! outside the criterion timing loop and written to
 //! `target/criterion/m3-codec-side-channel.json` after all benches run.
 //!
-//! The M3.5 codec_report binary ingests this file via the
+//! The codec_report binary ingests this file via the
 //! `--reuse-criterion-json` CLI flag.
 
 #![allow(

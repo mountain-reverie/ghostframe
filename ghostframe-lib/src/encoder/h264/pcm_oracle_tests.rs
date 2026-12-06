@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! T2: the `RefManager`'s plans, written as real H.264 streams and decoded by
+//! The `RefManager`'s plans, written as real H.264 streams and decoded by
 //! libavcodec.
 //!
-//! The T1 simulation (`refs_tests`) runs server, network and client gate with
+//! The simulation (`refs_tests`) runs server, network and client gate with
 //! the header writer in the path and a [`DecoderModel`] standing in for the
 //! decoder. Here the model is replaced by the real thing: every frame the
 //! client gate admitted is written with the PCM-patch writer and fed to
@@ -527,7 +527,7 @@ fn control_a_wrong_frame_num_is_detected() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// Over the T1 fate space (loss, reordering, late acks, spurious verdicts,
+    /// Over the fate space (loss, reordering, late acks, spurious verdicts,
     /// a lost IDR): every frame the client gate admitted decodes in libavcodec
     /// to the analytic picture of the reference its plan named.
     #[test]

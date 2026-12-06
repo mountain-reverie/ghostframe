@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! M1 acceptance: the native client against a live ghostframe server.
+//! The native client against a live ghostframe server.
 //!
 //! Joins the tailnet as its own node, connects over tsnet, decodes on the
 //! GPU, and asserts exact pixels in the exported dmabuf. There is no
@@ -216,7 +216,7 @@ async fn native_client_renders_the_test_pattern_into_an_exported_dmabuf() {
 /// scale matters: the same shape at VKMS's default 1024x768 (768 tiles)
 /// converges cleanly, which is why every earlier e2e scene missed it.
 ///
-/// # Deviation from the M1 test-pattern convention: `--gradient`, not `--solid-red`
+/// # Deviation from the test-pattern convention: `--gradient`, not `--solid-red`
 ///
 /// `e2e_saturated_link_starves_tiles_into_giving_up` (`e2e.rs`) reproduces
 /// this with `--tile-pattern photo --subtle-drift 250`, i.e. *moving*

@@ -2,7 +2,7 @@
 //! Port of `ghostframe-web-client/src/prevalidate_cdf53.ts`.
 //!
 //! Parses one CDF53 pass payload into 3 × 128-byte bit-planes (B, G, R
-//! order) ready for GPU upload. Payload layout (M3.3a wire format):
+//! order) ready for GPU upload. Payload layout (wire format):
 //!   `[u16 BE len_B][rle_B][u16 BE len_G][rle_G][u16 BE len_R][rle_R]`
 //!
 //! Pass 0's payload additionally carries a 2-byte big-endian

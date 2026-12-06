@@ -9,7 +9,7 @@
 //! These tests run the real bridge against a real quinn client over
 //! `quic_pair`, and read what the client sees on the CONNECT stream.
 //!
-//! Review 2026-12 (lane D4, item 3): Chromium rejects `closed` on a bare close.
+//! Chromium rejects `closed` on a bare close.
 
 use super::session::{
     close_reason, CloseDeadline, CLOSE_CAPSULE_GRACE, CLOSE_CODE_ACCESS_REVOKED, HELLO_DEADLINE,

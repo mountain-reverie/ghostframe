@@ -222,7 +222,7 @@ async fn the_empty_scene_s2c_bytes_are_stable_across_many_runs() {
 }
 
 // ---------------------------------------------------------------------------
-// Whole-scene reproducibility (D1 PR-H)
+// Whole-scene reproducibility
 // ---------------------------------------------------------------------------
 
 use std::hash::{Hash, Hasher};
@@ -308,7 +308,7 @@ fn full_digest(r: &BrowserlessResult) -> Vec<(&'static str, u64)> {
             r.transport.max_queue_bytes as u64,
         ),
         ("transport_samples", r.transport.samples),
-        // The D1 instruments are measurements of a reproducible scene, so
+        // The transport instruments are measurements of a reproducible scene, so
         // they must reproduce too; a reading that varies run to run would
         // not be a baseline.
         ("instr_offered_total", r.transport.instr.offered.total()),
@@ -452,7 +452,7 @@ fn check_premises(a: &BrowserlessResult) {
     );
 }
 
-/// The PR-H gate. Two runs of one busy, lossy scene from one seed, in one
+/// The reproducibility gate. Two runs of one busy, lossy scene from one seed, in one
 /// process, must agree on every counter -- byte totals and the estimate trace
 /// included. Before the bridge was single-stepped the same pair diverged by
 /// about 16% in delivered bytes.

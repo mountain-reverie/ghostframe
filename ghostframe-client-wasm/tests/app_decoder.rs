@@ -80,7 +80,7 @@ async fn the_real_decoder_decodes_the_probe_clip() {
         .await
         .map_err(|e| ghostframe_client_wasm::web::raw::js_message(&e));
     if let Err(e) = answered {
-        // Say whether this browser decodes the clip's profile at all (gate G2).
+        // Say whether this browser decodes the clip's profile at all.
         let probe = Function::new_no_args(
             "return VideoDecoder.isConfigSupported({ codec: 'avc1.64000a', codedWidth: 64, codedHeight: 64 })\
                .then(r => JSON.stringify({ supported: r.supported }), e => 'isConfigSupported threw: ' + e);",

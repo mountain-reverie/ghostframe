@@ -63,8 +63,7 @@ publish = false
 # `#![allow(lint, reason = "...")]`, never a manifest edit. Every rustc and
 # clippy `warn` fails CI (`cargo clippy ... -D warnings`). Clippy lints reach
 # only clippy runs; rustdoc lints only `cargo doc`, which no job runs yet
-# (EC-8), so the rustdoc entry is advisory until one does. See
-# docs/reviews/2026-11-25-remediation/EC.md, EC-4.
+# so the rustdoc entry is advisory until one does.
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }   # a group; the lints below override it
 unsafe_op_in_unsafe_fn = "deny"                         # a warning by default only in edition 2024
@@ -105,7 +104,7 @@ quinn-proto = { version = "=0.11.19", default-features = false }
 # rustls 0.23.46 — the lowest release with the RUSTSEC fixes (2026-0285, -0346, -0348, -0349); providers are always passed explicitly via
 # `builder_with_provider`, never `install_default`.
 #
-# Pinned `=` (owner decision D8): the ML-KEM hybrid group name
+# Pinned `=`: the ML-KEM hybrid group name
 # (X25519MLKEM768) and its provider wiring are version-sensitive, so a rustls
 # bump is a deliberate PR that re-runs the handshake tests, not a lockfile
 # refresh.

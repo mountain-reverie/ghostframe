@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `codec_report` — M3.5 Layer B bench binary. Drives the
+//! `codec_report` — Layer B bench binary. Drives the
 //! ghostframe-e2e harness against the configured scenes and emits
 //! a markdown report.
 
@@ -49,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
     let mut state = aggregate::ReportState::new(&args);
     if args.headroom_sweep {
         use ghostframe_e2e::harness::{FrameMode, SceneSpec};
-        // CDF53 + CAPTURE_FPS needed for PixelPerfect signal (see M3.7a note).
+        // CDF53 + CAPTURE_FPS needed for PixelPerfect signal.
         // SAFETY: codec_report is the only thing running in its process, and it sets the scene's variables on its own task, between
         // the awaited scenes, before the next scene is brought up: no scene is running and the only in-process reader of
         // these variables (`scene.rs`, which forwards them into the containers) runs on this same task. The Go tsnet

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! T4: the libva-direct backend against the real driver, decode-based.
+//! The libva-direct backend against the real driver, decode-based.
 //!
 //! Local only. CI has no encoder and skips these by name prefix
 //! (`h264_direct_`, see `.github/workflows/ci.yml`); a developer with a GPU
@@ -13,7 +13,7 @@
 //! Each scenario drives a real `RefManager` with simulated acknowledgements
 //! and losses, encodes every plan with [`VaapiDirect`], and then decodes the
 //! output with libavcodec (the encoder's own reconstruction cannot be read
-//! back, S2). The oracle, as in S2:
+//! back). The oracle, as in the first measurement:
 //!
 //! 1. the full stream decodes with `err_recognition=explode`, one picture per
 //!    access unit, in the same call (zero output delay);
@@ -758,8 +758,8 @@ fn h264_direct_cqp_honours_its_qp() {
 }
 
 /// A reference left out of the resident set is released by the backend; a
-/// later plan that names it is an error, not a silent wrong reference (S2:
-/// the driver evicts an unlisted reference and fails with
+/// later use of it is an error, not a silent wrong reference: the
+/// driver evicts an unlisted reference and fails with
 /// INVALID_PARAMETER).
 #[test]
 fn h264_direct_an_omitted_reference_is_an_error() {
@@ -833,9 +833,9 @@ fn h264_direct_probe_result_is_cached() {
 
 // ------------------------------------------------------------ rate control
 //
-// B6: the rate path against the real VCE. Local only, serial on
-// the GPU lock like every T4 test. The content is `source` at 720p, full
-// motion: about 1.7 Mbit/s is its QP 51 floor (S2), so every rate here is
+// The rate path against the real VCE. Local only, serial on
+// the GPU lock like the other tests here. The content is `source` at 720p, full
+// motion: about 1.7 Mbit/s is its QP 51 floor, so every rate here is
 // above that. Each test states its premises (the rate buffers really went
 // out, the AUs decoded) before the effect, and the ones that measure print
 // what they measured: a number the model in `pcm_rate.rs` is built from.
@@ -951,7 +951,7 @@ fn run_rates_with(
 }
 
 /// The IDR is held to its ceiling and the VBV it is sent under, and the raise
-/// is real. `MaxFrameSize` is a ceiling, not a target (S2 b), and VBR does not
+/// is real. `MaxFrameSize` is a ceiling, not a target, and VBR does not
 /// fill it: the IDR is limited by the content at its QP. Measured at 3 Mbit/s
 /// on the RX 480 (2026-11-05): a budget of 93750 B gave IDRs of 55.9 and
 /// 56.7 KB (0.60x), against 26.2 and 26.4 KB with no raise. So the asserts are
@@ -1024,7 +1024,7 @@ fn h264_direct_the_idr_cap_and_vbv_are_honoured() {
     }
 }
 
-/// The rate follows `set_rate` mid-stream with no IDR (S2 a: x0.25 and x4):
+/// The rate follows `set_rate` mid-stream with no IDR (x0.25 and x4):
 /// each settled segment averages the rate it was told, and the new rate is
 /// there within four frames. The first frames after each change are printed.
 #[test]
@@ -1079,7 +1079,7 @@ fn h264_direct_the_rate_tracks_set_rate_mid_stream_without_an_idr() {
 /// level, every step would start with a burst of up to three quarters of the
 /// VBV; the stream must track with none: any one second at most 1.35 x what
 /// the rates told allow, no P frame over twice its cap, and the first frame
-/// after a change inside S2's step transient. The per-step ratios are printed:
+/// after a change inside the step transient. The per-step ratios are printed:
 /// they answer the question the PCM model's `resend_resets_level` leaves open.
 #[test]
 fn h264_direct_a_noisy_rate_sequence_at_4hz_tracks_without_a_burst() {
@@ -1142,7 +1142,7 @@ fn h264_direct_a_noisy_rate_sequence_at_4hz_tracks_without_a_burst() {
 }
 
 /// A cap-only change latches because the re-sent rate buffers carry a
-/// bits_per_second 16 bps away from the last (S2 b), and does not without
+/// bits_per_second 16 bps away from the last, and does not without
 /// the nudge. At 6 Mbit/s the cap falls from three average frames to 60 % of
 /// one at frame 30; the mean P afterwards must fall with the nudge and stay
 /// with it off.
@@ -1193,8 +1193,8 @@ fn h264_direct_the_16_bps_nudge_latches_a_cap_only_change() {
     );
 }
 
-/// Probe-raise spike (B6-5's gate, a measurement). Can the VCE be made to
-/// code a probe-sized P frame (S2: MaxFrameSize is a ceiling, a x4 rate step
+/// Probe-raise spike (a measurement). Can the VCE be made to
+/// code a probe-sized P frame (MaxFrameSize is a ceiling, a x4 rate step
 /// gave 1.8x on the first frame and settled in 3-4)? At 2.5 Mbit/s, content
 /// above the floor, three tries at frame 40, each printed per frame as bytes
 /// and as a multiple of the average frame:
@@ -1280,7 +1280,7 @@ fn h264_direct_probe_raise_spike_prints_p_frame_sizes() {
 ///
 /// Run: `GF_ALLOW_VAAPI=1 cargo test -p ghostframe-lib --lib
 /// h264_direct_probe_raise_lever_b_at_40pct -- --test-threads=1 --nocapture`
-/// on the GPU lock like the other T4 tests.
+/// on the GPU lock like the other tests here.
 #[test]
 fn h264_direct_probe_raise_lever_b_at_40pct() {
     let _gpu = crate::gpu_test_lock::lock();
@@ -1346,7 +1346,7 @@ fn h264_direct_probe_raise_lever_b_at_40pct() {
 }
 
 /// How the first frame after a rate step depends on the size of the step, and
-/// whether a re-send alone does it (B6's open question: it decides whether the
+/// whether a re-send alone does it (the open question: it decides whether the
 /// in-place rate policy can move the rate in small steps). At 720p, 30 fps,
 /// around 6 Mbit/s: steps of +-5, 10, 20 and 30 % (the relative change of the
 /// rate), four of each, each held 15 frames and then undone (a return step is
@@ -1364,7 +1364,7 @@ fn h264_direct_probe_raise_lever_b_at_40pct() {
 ///
 /// Run: `GF_ALLOW_VAAPI=1 cargo test -p ghostframe-lib --lib
 /// h264_direct_small_rate_steps_first_frame_ratio -- --test-threads=1
-/// --nocapture`, on the GPU lock like the other T4 tests.
+/// --nocapture`, on the GPU lock like the other tests here.
 #[test]
 fn h264_direct_small_rate_steps_first_frame_ratio() {
     let _gpu = crate::gpu_test_lock::lock();
@@ -1468,7 +1468,7 @@ fn h264_direct_small_rate_steps_first_frame_ratio() {
     );
 }
 
-/// What a re-send of the rate buffers must carry (B6). T4 measured that every
+/// What a re-send of the rate buffers must carry. Measurements showed that every
 /// re-send, a rate step of any size or the same rate with the 16 bps nudge, costs
 /// a first frame of 1.4-1.9x the average. The hypothesis: the burst comes from
 /// the HRD re-send resetting the VCE's buffer level to its initial fullness
@@ -1488,7 +1488,7 @@ fn h264_direct_small_rate_steps_first_frame_ratio() {
 ///
 /// Run: `GF_ALLOW_VAAPI=1 cargo test -p ghostframe-lib --lib
 /// h264_direct_resend_variants_first_frame -- --test-threads=1 --nocapture`
-/// on the GPU lock like the other T4 tests.
+/// on the GPU lock like the other tests here.
 #[test]
 fn h264_direct_resend_variants_first_frame() {
     use super::vaapi_direct::ResendVariant as V;
@@ -1566,7 +1566,7 @@ fn h264_direct_resend_variants_first_frame() {
     }
 }
 
-/// B6: which initial HRD fullness makes a re-send of RC+HRD+Max neutral. Every
+/// Which initial HRD fullness makes a re-send of RC+HRD+Max neutral. Every
 /// fullness is re-sent as a pure re-send (same rate) and as +-10 % steps, about
 /// eight of each at 720p, 30 fps around 6 Mbit/s. Prints frames 1, 2 and 3
 /// after the re-send as multiples of the average frame (n, mean, min, max) and
@@ -1574,7 +1574,7 @@ fn h264_direct_resend_variants_first_frame() {
 ///
 /// Run: `GF_ALLOW_VAAPI=1 cargo test -p ghostframe-lib --lib
 /// h264_direct_resend_fullness_sweep -- --test-threads=1 --nocapture` on the
-/// GPU lock like the other T4 tests.
+/// GPU lock like the other tests here.
 #[test]
 fn h264_direct_resend_fullness_sweep() {
     use super::vaapi_direct::ResendVariant as V;

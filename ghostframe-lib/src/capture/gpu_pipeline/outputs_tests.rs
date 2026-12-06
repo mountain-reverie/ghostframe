@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The view over a frame's GPU outputs (UF-1, UF-4): which analyses a
+//! The view over a frame's GPU outputs: which analyses a
 //! processor still honours, and how far the escalation coefficients reach.
 //!
 //! The first two tests need no GPU. The `dmabuf_real_` ones create a processor

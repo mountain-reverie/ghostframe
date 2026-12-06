@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Baseline harness for damage-driven encoding (PR 0): a deterministic scene
+//! Baseline harness for damage-driven encoding: a deterministic scene
 //! driver over a private Xvfb, and the per-tick cost report it produces.
 //!
 //! Each tick paints the scene through a second X connection, waits for the
@@ -34,7 +34,7 @@ pub(crate) enum Mode {
     On,
     /// `on` with the sweep switched off: the damage-proportional part alone.
     OnNoSweep,
-    /// `on` with content-free ticks sent as `Unchanged` (PR 7): no grab at
+    /// `on` with content-free ticks sent as `Unchanged`: no grab at
     /// all unless damage, the cursor or a sweep slice is due.
     OnUnchanged,
 }
@@ -275,7 +275,7 @@ impl RunReport {
     /// Reject a run whose measurement cannot be real. Wall time, CPU time,
     /// bytes (the cursor image) and allocations (cursor reply, damage path)
     /// must be non-zero; a counter stuck at zero reads as success otherwise.
-    /// Since PR 2 the grab is not copied by this process, so no tick may
+    /// The grab is not copied by this process, so no tick may
     /// carry a full-root copy: that would mean the `to_vec` is back.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.ticks.is_empty() {
@@ -621,7 +621,7 @@ mod tests {
         }
     }
 
-    /// Gate (PR 5): in `on` mode, idle and typing grab exactly the band area
+    /// Gate: in `on` mode, idle and typing grab exactly the band area
     /// their plan names, every tick (not on average), and most ticks far less
     /// than the root.
     #[test]
@@ -648,7 +648,7 @@ mod tests {
         }
     }
 
-    /// Gate (PR 5): the rows typing grabs do not depend on the resolution
+    /// Gate: the rows typing grabs do not depend on the resolution
     /// (the damage-proportional part; the sweep slice is a fraction of the
     /// rows and is measured separately).
     #[test]
@@ -691,7 +691,7 @@ mod tests {
         assert!(e.contains("the counter and the grab disagree"), "{e}");
     }
 
-    /// Prints the band-grab table (PR 5). Slow; run it under the bench lock.
+    /// Prints the band-grab table. Slow; run it under the bench lock.
     #[test]
     #[ignore = "measurement, prints a table; run by hand"]
     fn band_table() {
@@ -736,9 +736,9 @@ mod tests {
         }
     }
 
-    /// Prints the content-free tick table (PR 7): the per-tick cost of an
+    /// Prints the content-free tick table: the per-tick cost of an
     /// idle and a typing screen with `Unchanged` ticks against the band grab
-    /// of PR 5 and the whole-root grab. Run it under the bench lock.
+    /// of the band grab and the whole-root grab. Run it under the bench lock.
     #[test]
     #[ignore = "measurement, prints a table; run by hand"]
     fn unchanged_table() {

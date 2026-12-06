@@ -1711,7 +1711,7 @@ mod tests {
 
     #[test]
     fn mark_acked_stops_retry_for_non_cdf53_tile() {
-        // Regression for the M3.3d on_ack deletion: without a queue-state
+        // Regression for the on_ack deletion: without a queue-state
         // flip on ACK, Solid/PalRle items in priority_queue stay
         // InFlight and retry every 2×RTT forever.
         let mut s = Scheduler::new(4, 4);
@@ -2251,7 +2251,7 @@ mod tests {
         let mut s = Scheduler::new(4, 4);
 
         // Bump once so generations[(0,0)] = 1 (matching what io_bridge's
-        // Phase B does before enqueue_refinement). Then enqueue gen=1.
+        // encode step does before enqueue_refinement). Then enqueue gen=1.
         let gen1 = s.bump_generation(0, 0);
         assert_eq!(gen1, 1);
         let passes: Vec<Vec<u8>> = (0..14).map(|i| vec![i as u8]).collect();

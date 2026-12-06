@@ -101,7 +101,7 @@ fn estimate_survives_a_timestamp_wrap() {
     );
 }
 
-// ── BWE Stage 2.4: probe clusters — the gate ────────────────────────────────
+// ── Probe clusters — the gate ────────────────────────────────
 //
 // Three different claims: (1) the config was read, (2)
 // packets were tagged, (3) the estimator accepted the cluster. The tests above

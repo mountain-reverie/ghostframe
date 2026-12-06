@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The M0 ping/pong datagram is gone (review 2026-11-25, WP-7, decision D5):
+//! The ping/pong datagram is gone:
 //! `PING_PAYLOAD`, `PONG_PAYLOAD` and the reply no longer exist, which the
 //! build proves. What this pins is the behaviour that remains: a `ping`
 //! datagram that reaches dispatch is not a protocol datagram, is counted as

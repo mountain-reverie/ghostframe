@@ -92,7 +92,7 @@ void main() {
     }
     barrier();
 
-    // ---- Phase 1: unique-color hash set. ----
+    // ---- Unique-color hash set. ----
     if (in_bounds) {
         vec4 p = imageLoad(current_frame, ivec2(px, py));
         uint value = pack_bgra(p);
@@ -120,7 +120,7 @@ void main() {
     }
     barrier();
 
-    // ---- Phase 1 writeback: thread 0 scans slots into shared_sort_buf. ----
+    // ---- Writeback: thread 0 scans slots into shared_sort_buf. ----
     if (local_idx == 0u) {
         uint tile_idx = tile_y * cols + tile_x;
         uint final_count = min(count, 17u);
@@ -173,7 +173,7 @@ void main() {
         tiles[tile_idx].colors[local_idx] = (local_idx < final_count) ? v : 0u;
     }
 
-    // ---- Phase 2: Sobel-style edge density on summed RGB. ----
+    // ---- Sobel-style edge density on summed RGB. ----
     int s_left = 0, s_right = 0, s_up = 0, s_down = 0;
     if (in_bounds) {
         int xm = clamp(px - 1, 0, int(frame_width)  - 1);

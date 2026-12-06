@@ -17,8 +17,7 @@
 //! It also holds the client's PalRle prevalidation to the server's parity
 //! decoder (`decode_pal_rle`) on flags 0 and 1: the same payloads are
 //! accepted and rejected, the same picture comes out, and each rejection
-//! carries the code that matches the protocol error (review 2026-11-25, WP-2
-//! and WP-5).
+//! carries the code that matches the protocol error.
 
 use ghostframe_client_core::cdf53_prevalidate::{
     decode_cdf53_wire, prevalidate_cdf53, validate_cdf53,

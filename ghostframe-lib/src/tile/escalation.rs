@@ -98,7 +98,7 @@ mod tests {
         assert!(detect_escalation_candidates(&t, 100).is_empty());
     }
 
-    /// L1 prune (M3.5b): PalRle and Solid are lossless within their
+    /// L1 prune: PalRle and Solid are lossless within their
     /// feasibility predicates and therefore must NOT escalate.
     #[test]
     fn lossless_sources_not_eligible() {
@@ -143,7 +143,7 @@ mod tests {
 
     /// Post-BC1-removal source-codec set: H264 only. Cdf53 is excluded
     /// because it's already in refinement; PalRle and Solid are already
-    /// lossless within feasibility (pruned in M3.5b).
+    /// lossless within feasibility (pruned).
     #[test]
     fn only_h264_is_eligible() {
         let mut t = make_tracker(2, 2);

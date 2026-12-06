@@ -88,7 +88,7 @@ fn readback_report() {
                     acc += entry.count as u64;
                 }
                 t_pal.push(t0.elapsed().as_secs_f64() * 1e3);
-                // cdf53: per-tile 3072 i32 -> i16, as the production Phase B does
+                // cdf53: per-tile 3072 i32 -> i16, as the production encode step does
                 let t0 = Instant::now();
                 ncdf = out.cdf53_compact_list().len().min(tiles);
                 let mut keep = 0usize;

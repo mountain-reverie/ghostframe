@@ -179,7 +179,7 @@ async fn e2e_quic_ping_pong_over_tailscale() -> Result<()> {
             .await;
         if let Ok(v) = result {
             let status: String = v.into_value().unwrap_or_default();
-            // M1 web client no longer sends ping/pong; it receives tile
+            // The web client no longer sends ping/pong; it receives tile
             // datagrams.  Check for "Connected" or "Receiving frames"
             // which both prove the WebTransport session is live.
             if status.contains("Connected") || status.contains("Receiving frames") {
@@ -383,7 +383,7 @@ async fn setup_e2e_firefox_inner(
     Ok(E2eFirefoxSetup { server, browser })
 }
 
-/// M1: Verify that captured pixels appear correctly in the browser.
+/// Verify that captured pixels appear correctly in the browser.
 ///
 /// The server captures the whole X11 root window (MIT-SHM `ShmGetImage`,
 /// `GetImage` when MIT-SHM is unavailable) from the container's Xorg.
@@ -548,12 +548,12 @@ async fn e2e_raw_frame_round_trip() -> Result<()> {
     Ok(())
 }
 
-/// W2 — Verify __readPixel returns correct RGBA at sampled (x, y) by
+/// Verify __readPixel returns correct RGBA at sampled (x, y) by
 /// dispatching a debug compute pipeline that writes a known gradient
 /// (r=x&255, g=y&255, b=0, a=255) to the framebuffer texture, then
 /// asserting the readback matches at 16 sample points.  Blocks every
-/// other M3.2c pixel-accuracy assertion: if __readPixel lies, the
-/// rest of the milestone silently lies too.
+/// other pixel-accuracy assertion: if __readPixel lies, the
+/// rest of the suite silently lies too.
 #[tokio::test]
 async fn e2e_readpixel_correctness() -> Result<()> {
     let setup = setup_e2e_webgpu("--solid-red").await?;
@@ -690,13 +690,13 @@ async fn e2e_solid_color_body<B: helpers::BrowserSession>(browser: &mut B) -> Re
     Ok(())
 }
 
-/// M2: Solid red renders correctly through H.264 pipeline (color fidelity).
+/// Solid red renders correctly through H.264 pipeline (color fidelity).
 ///
-/// M3.1: This test also exercises the new Scheduler-routed tile-codec
+/// This test also exercises the Scheduler-routed tile-codec
 /// emission path — every dirty tile flows through
 /// `Scheduler::enqueue → tick → fragment_tile`.
 ///
-/// Pre-M3.2: GPU `tile_analysis.comp` now populates real `unique_colors`
+/// GPU `tile_analysis.comp` populates real `unique_colors`
 /// from live content on the GPU path, so the classifier's Solid rule
 /// (`unique_colors == 1`) fires end-to-end without `force_codec_state_for_test`.
 /// The CPU path has no classifier and sends every tile as CDF 5/3 (no GPU
@@ -715,7 +715,7 @@ async fn e2e_solid_color_firefox() -> Result<()> {
     setup.browser.close().await
 }
 
-/// W4 (M3.2c) — Verify the H.264 render pipeline produces output
+/// Verify the H.264 render pipeline produces output
 /// structurally similar to a checked-in golden reference via SSIM.
 ///
 /// The golden is captured once via `GHOSTFRAME_BLESS_GOLDENS=1` and then
@@ -729,7 +729,7 @@ async fn e2e_solid_color_firefox() -> Result<()> {
 /// `GHOSTFRAME_TEST_FORCE_FRAME_MODE=h264`) and checks the rendered
 /// pixels are RED. Isolates the H.264 full-frame end-to-end path
 /// (BGRA → libx264 → wire → WebCodecs → fragment shader) from the
-/// M3.6 dynamic mode-switch policy — bypasses cost, hysteresis, and
+/// The dynamic mode-switch policy — bypasses cost, hysteresis, and
 /// all hard overrides, so this test only fails if the H.264 colorspace
 /// pipeline itself is broken.
 ///
@@ -951,10 +951,10 @@ async fn e2e_solid_color_5pct_loss() -> Result<()> {
 /// Drop 5% of bundled PalRle datagrams and verify the text-grid still
 /// renders correctly via 2×RTT retransmissions. Generic over any
 /// `BrowserSession` impl so the same logic runs in both browser paths.
-// M3.2c: Xorg-on-VKMS + modesetting-FB capture sends text content as
+// Xorg-on-VKMS + modesetting-FB capture sends text content as
 // CDF 5/3; the classifier never sees PalRle-feasible unique_colors. Defective
 // from inception (gpu=false original setup) and not fixed by the gpu=true
-// migration. Re-enable once M3.2c repairs the test-pattern capture path.
+// migration. Re-enable once the test-pattern capture path is repaired.
 async fn e2e_palrle_5pct_loss_body<B: helpers::BrowserSession>(browser: &mut B) -> Result<()> {
     use ghostframe_test_pattern::text_grid::SAMPLES;
 
@@ -1035,7 +1035,7 @@ async fn e2e_palrle_5pct_loss_firefox() -> Result<()> {
     setup.browser.close().await
 }
 
-/// W3/B3 — Verify the Solid WGSL render pipeline produces correct
+/// Verify the Solid WGSL render pipeline produces correct
 /// per-tile colors through the real WebTransport → WebGPU pipeline.
 /// Uses the `solid_per_tile` test-pattern's four uniform-color corner
 /// tiles (RED/GREEN/BLUE/YELLOW) so the classifier picks `Codec::Solid`
@@ -1110,7 +1110,7 @@ async fn e2e_solid_per_tile_pixels() -> Result<()> {
     Ok(())
 }
 
-/// W3/B1 — Exact-pixel verification of the PalRLE compute shader.
+/// Exact-pixel verification of the PalRLE compute shader.
 ///
 /// Drives `--palrle-exact --x11-sink`'s four 32×32 PalRle tiles
 /// (checkerboard / horizontal stripes / vertical stripes / 2×2 blocks,
@@ -1120,7 +1120,6 @@ async fn e2e_solid_per_tile_pixels() -> Result<()> {
 /// tests (e2e_palrle_5pct_loss, e2e_text_clarity, e2e_palrle_oob_index)
 /// don't surface under text-luminance or codec-classification checks.
 ///
-/// Closes M3.2c B1 follow-up.
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_palrle_exact_pixels() -> Result<()> {
     use ghostframe_test_pattern::palrle_exact::samples;
@@ -1164,7 +1163,7 @@ async fn e2e_palrle_exact_pixels() -> Result<()> {
     Ok(())
 }
 
-/// W3/B7 — Verify an out-of-range palette index reaches the server via
+/// Verify an out-of-range palette index reaches the server via
 /// the FEEDBACK stream as DECODE_ERROR code 5 (ERR_INDEX_OOB).
 ///
 /// The server-side test hook GHOSTFRAME_INJECT_OOB_PALRLE replaces the
@@ -1269,7 +1268,7 @@ async fn e2e_palrle_session_reset_body<B: helpers::BrowserSession>(
 ) -> Result<()> {
     use ghostframe_test_pattern::text_grid::SAMPLES;
 
-    // Phase 1: let the initial connection settle and render text.
+    // Let the initial connection settle and render text.
     tokio::time::sleep(Duration::from_secs(4)).await;
 
     // Capture a baseline luminance reading.
@@ -1298,7 +1297,7 @@ async fn e2e_palrle_session_reset_body<B: helpers::BrowserSession>(
         "baseline text not legible — pre-reset assertion failed"
     );
 
-    // Phase 2: force a reconnect by navigating to the same URL.
+    // Force a reconnect by navigating to the same URL.
     // The server's on_session_reset will clear delivered/ref_count/in_flight
     // but preserve slot bytes (warm cache). Subsequent emissions will
     // re-bundle palettes (delivered=false) until ACKed.
@@ -1307,7 +1306,7 @@ async fn e2e_palrle_session_reset_body<B: helpers::BrowserSession>(
     // Allow the new session to settle + re-render.
     tokio::time::sleep(Duration::from_secs(4)).await;
 
-    // Phase 3: assert post-reset legibility.
+    // Assert post-reset legibility.
     let post: serde_json::Value = browser.evaluate(probe_js.as_str()).await?;
     let post_ink_lum = luminance(&post["ink"]);
     let post_bg_lum = luminance(&post["bg"]);
@@ -1374,7 +1373,7 @@ async fn e2e_palrle_session_reset_firefox() -> Result<()> {
     setup.browser.close().await
 }
 
-/// M2: Static content produces stable canvas (skip codec / no-change detection).
+/// Static content produces stable canvas (skip codec / no-change detection).
 #[tokio::test]
 async fn e2e_tile_skip() -> Result<()> {
     let setup = setup_e2e_webgpu("--solid-red").await?;
@@ -1408,7 +1407,7 @@ async fn e2e_tile_skip() -> Result<()> {
     Ok(())
 }
 
-/// M2: Motion region produces different frames via H.264 decoding.
+/// Motion region produces different frames via H.264 decoding.
 #[tokio::test]
 async fn e2e_h264_motion() -> Result<()> {
     let setup = setup_e2e_webgpu("--solid-red --spinner").await?;
@@ -1440,7 +1439,7 @@ async fn e2e_h264_motion() -> Result<()> {
     Ok(())
 }
 
-/// M2: Spinner stops → tiles transition to skip (no more changes).
+/// Spinner stops → tiles transition to skip (no more changes).
 /// Tests that the STATIC region (outside the spinner) stays stable over time,
 /// proving skip detection works for unchanged tiles.
 #[tokio::test]
@@ -1476,29 +1475,29 @@ async fn e2e_codec_transition() -> Result<()> {
     Ok(())
 }
 
-/// M2: Verify edge tiles (non-32-aligned resolution) render correctly.
+/// Verify edge tiles (non-32-aligned resolution) render correctly.
 ///
 /// Uses 700x500 resolution (22 full cols + 1 partial col of 28px wide,
 /// 15 full rows + 1 partial row of 20px tall). These partial tiles must
 /// be encoded, transported, and decoded without corruption.
-// M3.2c: center pixel reads r=0 under WebGPU + Xvfb + odd-resolution VKMS
+// Center pixel reads r=0 under WebGPU + Xvfb + odd-resolution VKMS
 // capture. Likely the GPU pipeline or framebuffer-size logic mishandles
 // non-tile-aligned resolutions; separate investigation needed.
-// W5 closure (2026-05-18): partial edge tiles at non-tile-aligned
+// Partial edge tiles at non-tile-aligned
 // resolutions (e.g. 700×500 here, col 21 = pixels 672..699, row 15 =
 // pixels 480..499) now render correctly. Root cause was WebGPU
 // `writeTexture(origin.x=672, extent.width=32)` against a 700-wide
 // framebuffer tripping the "origin+size > texture.size" validation
 // and silently dropping the entire tile. Fix in commit `e78f081`
-// clips `writeRawTile`'s extent to fb bounds. The Phase-1 diagnostic
-// trail is kept in-tree for future debugging.
+// clips `writeRawTile`'s extent to fb bounds. The diagnostic dump is
+// kept in-tree for future debugging.
 //
 // Shared body for `e2e_edge_tiles_chromium` and `e2e_edge_tiles_firefox`.
 async fn e2e_edge_tiles_body<B: helpers::BrowserSession>(browser: &mut B) -> Result<()> {
     // Wait for frames
     tokio::time::sleep(Duration::from_secs(6)).await;
 
-    // W5 diagnostic: dump a matrix of sample points so a failure tells us
+    // Diagnostic: dump a matrix of sample points so a failure tells us
     // WHICH region is broken (all-empty vs edge-only vs corner-only).
     let diag_js = r#"
         (async () => {
@@ -1624,7 +1623,7 @@ async fn e2e_edge_tiles_firefox() -> Result<()> {
     setup.browser.close().await
 }
 
-/// M2: Verify multiple tiles across the grid render correctly.
+/// Verify multiple tiles across the grid render correctly.
 ///
 /// Samples pixels at multiple tile-center positions across the 640x480
 /// frame to ensure the full grid (20x15 = 300 tiles) is being served.
@@ -2107,7 +2106,7 @@ async fn e2e_production_scale_with_loss_converges() -> Result<()> {
         }
     };
 
-    // Phase 1: wait for the pre-burst screen to converge.
+    // Wait for the pre-burst screen to converge.
     let mut pre_burst = serde_json::Value::Null;
     let mut converged_before = false;
     for _ in 0..1_600 {
@@ -2139,7 +2138,7 @@ async fn e2e_production_scale_with_loss_converges() -> Result<()> {
          burst-then-quiet case. pre-burst: {pre_burst}"
     );
 
-    // Phase 2: wait for the burst itself, rather than sleeping a guessed
+    // Wait for the burst itself, rather than sleeping a guessed
     // interval. The pattern prints a marker when it fires.
     //
     // The emission baseline is counted, never located by the marker's
@@ -2166,7 +2165,7 @@ async fn e2e_production_scale_with_loss_converges() -> Result<()> {
     );
     eprintln!("burst fired; waiting for the screen to settle again");
 
-    // Phase 3: poll for re-convergence rather than sleeping a fixed interval.
+    // Poll for re-convergence rather than sleeping a fixed interval.
     // A 20 s sleep reported tiles still owed passes with sweep_attempts=1 --
     // i.e. the client was actively refining and simply had not finished, which
     // is a different thing from being stranded. Stop as soon as either
@@ -2532,10 +2531,10 @@ async fn e2e_production_shaped_session_strands_no_tiles() -> Result<()> {
     Ok(())
 }
 
-/// Pre-M3: validate text legibility via per-pixel contrast at known glyph
-/// positions. Post-M3 (CDF 5/3 refinement) this test should be tightened
-/// to assert SSIM > 0.99 against a reference PNG; see TODO below.
-// M3.2c: text-grid via Xorg-on-VKMS yields all-Raw tiles, no PalRle
+/// Validate text legibility via per-pixel contrast at known glyph
+/// positions. This test should be tightened to assert SSIM > 0.99 against a
+/// reference PNG; see TODO below.
+// Text-grid via Xorg-on-VKMS yields all-Raw tiles, no PalRle
 // emission; ink pixels read 0. Same root cause as e2e_palrle_5pct_loss.
 #[tokio::test]
 async fn e2e_text_clarity() -> Result<()> {
@@ -2620,7 +2619,7 @@ async fn e2e_text_clarity() -> Result<()> {
         codec_list
     );
 
-    // TODO(M3): replace the contrast check with SSIM > 0.99 against
+    // TODO: replace the contrast check with SSIM > 0.99 against
     //           tests/fixtures/text_grid_reference.png once CDF 5/3
     //           refinement is wired and lossless reconstruction works.
 
@@ -3021,14 +3020,14 @@ async fn assert_region_rendered(
 
 /// Validates the pipeline survives a mid-stream resolution change.
 ///
-/// Pre-M3 there is no client→server `DisplayLayout` protocol — the test
-/// triggers the change via xrandr inside the server container. Post-M4,
-/// a sibling test `e2e_resolution_change_via_protocol` will exercise the
-/// real protocol path.
+/// There is no client→server `DisplayLayout` protocol yet — the test
+/// triggers the change via xrandr inside the server container. A sibling
+/// test `e2e_resolution_change_via_protocol` will exercise the real protocol
+/// path.
 #[tokio::test]
 #[ignore = "blocked on resize support: encoder lazy-init stalls QUIC at 1024x768; web client canvas only grows; a resolution change through the protocol is the follow-up."]
 async fn e2e_resolution_change() -> Result<()> {
-    // Phase A: 1024×768 — server starts in this mode (first entry in
+    // 1024×768 — server starts in this mode (first entry in
     // xorg-multi.conf's Modes list).
     let setup =
         setup_e2e_webgpu_with_env("--solid-red", &[("XORG_CONF", "/etc/X11/xorg-multi.conf")])
@@ -3090,7 +3089,7 @@ async fn e2e_resolution_change() -> Result<()> {
     // The test-pattern process forks/daemonises; if status != 0 the binary failed.
     assert_eq!(status, 0, "re-paint after resolution change failed");
 
-    // ── Phase B: assert the client picks up the new dimensions. ─────────────
+    // ── Assert the client picks up the new dimensions. ─────────────
 
     // Allow time for: encoder reset, keyframe, several frames, canvas resize.
     tokio::time::sleep(Duration::from_secs(8)).await;
@@ -3130,10 +3129,9 @@ async fn e2e_resolution_change() -> Result<()> {
     Ok(())
 }
 
-/// Mixed-content rendering test. Pre-M3 (single codec) the assertion is
-/// per-region rendering correctness. Post-M3 the same REGIONS table will
-/// drive codec-selection assertions via a future stats channel — see
-/// `Region::expected_codec`.
+/// Mixed-content rendering test. The assertion is per-region rendering
+/// correctness. The REGIONS table is meant to drive codec-selection
+/// assertions via a future stats channel — see `Region::expected_codec`.
 #[tokio::test]
 async fn e2e_multi_pattern() -> Result<()> {
     use ghostframe_test_pattern::mixed::{SETTLE, region};
@@ -3154,10 +3152,9 @@ async fn e2e_multi_pattern() -> Result<()> {
     .await?;
     assert_region_rendered(setup.page(), region("spinner"), RegionCheck::Changing).await?;
 
-    // TODO(M3): once the classifier ships, also assert that each region's
-    //           tiles are encoded with `region.expected_codec`. Will require
-    //           a per-tile codec stats channel from server → test (not
-    //           shipped pre-M3).
+    // TODO: also assert that each region's tiles are encoded with
+    //           `region.expected_codec`. Requires a per-tile codec stats
+    //           channel from server → test.
 
     Ok(())
 }
@@ -3200,7 +3197,7 @@ async fn e2e_mode_switch_chromium() -> Result<()> {
         !logs.contains("TooLarge"),
         "the server built a datagram too large to send"
     );
-    // The web client sends HELLO 0x04 (B5a): its H.264 stretches ran the
+    // The web client sends HELLO 0x04: its H.264 stretches ran the
     // acked-reference path, on libva-direct where the probe passed, else on
     // openh264 (GitHub CI has no VA-API). Locally
     // GHOSTFRAME_E2E_REQUIRE_VAAPI=1 accepts nothing but libva-direct.
@@ -3297,7 +3294,7 @@ fn mode_decisions(logs: &str) -> Vec<ModeDecision> {
         .collect()
 }
 
-/// M3.6b: Sample `__ghostframeStats` for `duration` and return
+/// Sample `__ghostframeStats` for `duration` and return
 /// (final_tile_total, final_frame_total). Used by the override-trigger
 /// e2e tests to confirm the classifier landed in the expected mode.
 async fn sample_mode_dominance(
@@ -3319,7 +3316,7 @@ async fn sample_mode_dominance(
     Ok(last)
 }
 
-/// M3.6b: With GHOSTFRAME_TEST_FORCE_BYTES_PER_US=0.1 (the classifier sees a
+/// With GHOSTFRAME_TEST_FORCE_BYTES_PER_US=0.1 (the classifier sees a
 /// bandwidth estimate of 0.1 B/us = 800 kbit/s, below the 2 Mbit/s enter
 /// threshold), the classifier's headroom_guard override must force H264 mode
 /// -- once the estimate has stayed that low for the 500 ms hold -- even for
@@ -3424,7 +3421,7 @@ async fn e2e_headroom_guard_forces_h264() -> Result<()> {
     Ok(())
 }
 
-/// M3.6b: With GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY=0.15 (well above
+/// With GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY=0.15 (well above
 /// the LOSS_OVERRIDE_THRESHOLD=0.10) and the override enabled
 /// (`GHOSTFRAME_LOSS_OVERRIDE=1`; it is off by default since the H.264
 /// rework), the classifier's loss_override must force H264 mode. Exercises the full pipeline:
@@ -3538,7 +3535,7 @@ async fn e2e_ack_loss() -> Result<()> {
     Ok(())
 }
 
-/// M3.2b/B2: HELLO + caps + wire-level indices_raw emission.
+/// HELLO + caps + wire-level indices_raw emission.
 ///
 /// Three assertions land in one test:
 ///   1. The client sends HELLO immediately after `transport.ready` — verified
@@ -3550,9 +3547,8 @@ async fn e2e_ack_loss() -> Result<()> {
 ///      bit 1 set (indices_raw, 0x02) — verified by reading back
 ///      `window.__ghostframeRecordedFlags` from the client.
 ///
-/// Closes the M3.2c B2 deferral (originally blocked on a PalRle-emitting
-/// test pattern + the latent on_session_reset / LRU bugs, all fixed by
-/// 2026-05-18). Uses `--solid-per-tile --x11-sink`: motion region's
+/// Covers a PalRle-emitting test pattern and the on_session_reset / LRU
+/// paths. Uses `--solid-per-tile --x11-sink`: motion region's
 /// 2-color flip emits bundled palette in the first frame for each color,
 /// the client ACKs, server marks delivered=true, and subsequent dirty
 /// frames for the same palette emit thin+indices_raw (flags=0x02).
@@ -3604,7 +3600,7 @@ async fn e2e_indices_raw_handshake() -> Result<()> {
         "expected 'indices_raw=true' in server logs (caps payload); got:\n{logs}"
     );
 
-    // Assertion 3 (B2): at least one PalRle wire payload had the
+    // Assertion 3: at least one PalRle wire payload had the
     // indices_raw flag (bit 1) set.
     let flags: Vec<u8> = setup
         .page()
@@ -3631,7 +3627,7 @@ async fn e2e_indices_raw_handshake() -> Result<()> {
     Ok(())
 }
 
-/// W3 / A5 / B6 — Verify the ERR_THIN_UNCACHED_PALETTE round-trip:
+/// Verify the ERR_THIN_UNCACHED_PALETTE round-trip:
 /// the server emits thin against a palette the client doesn't have
 /// (after the shadow is cleared by a page reload), the client reports
 /// DECODE_ERROR code 3, and the server logs + calls `force_rebundle`.
@@ -3659,17 +3655,17 @@ async fn e2e_decode_error_thin_uncached() -> Result<()> {
     // is ever delivered. Not CAPTURE_FPS=2 either: a session reset
     // puts the server in H.264 until the estimate is known and the first pass
     // has fitted for 1 s and 30 frames (15 s at 2 fps, 1 s at 30), and thin PalRle can only be
-    // emitted after that handoff. Phase 3 below waits 6 s. The test does
+    // emitted after that handoff. The third phase below waits 6 s. The test does
     // only ~10 evaluate() calls, so 30 fps does not saturate CDP here.
     let setup = setup_e2e_webgpu_gpu_with_env(
         "--palrle-exact --x11-sink",
         &[("GHOSTFRAME_SKIP_PALETTE_SESSION_RESET", "1")],
     )
     .await?;
-    // Phase 1: let session 1 deliver and ACK both 2-color-flip palettes.
+    // Step 1: let session 1 deliver and ACK both 2-color-flip palettes.
     tokio::time::sleep(Duration::from_secs(5)).await;
 
-    // Phase 2: trigger a session reconnect. Browser drops the
+    // Step 2: trigger a session reconnect. Browser drops the
     // WebTransport session; renderer.onSessionReset clears the client
     // palette shadow + zeroes the GPU atlas. Server's new-session
     // handler runs maybe_fire_session_reset → has_seen_prior_session is
@@ -3696,7 +3692,7 @@ async fn e2e_decode_error_thin_uncached() -> Result<()> {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    // Phase 3: post-reload, server emits thin → client errors against
+    // Post-reload, server emits thin → client errors against
     // empty shadow → DECODE_ERROR → server logs + force_rebundle. 6s
     // covers handle_decode_error round-trip from the second HELLO.
     tokio::time::sleep(Duration::from_secs(6)).await;
@@ -3734,7 +3730,7 @@ async fn e2e_decode_error_thin_uncached() -> Result<()> {
     Ok(())
 }
 
-/// M3.2b: verifies the SwiftShader/CPU WebGPU adapter path actually works.
+/// Verifies the SwiftShader/CPU WebGPU adapter path actually works.
 ///
 /// On Xvfb (the test harness), Mesa Vulkan can't initialise (no DRI3), so
 /// Chromium's `--enable-unsafe-webgpu` falls back to a software adapter.
@@ -3775,9 +3771,9 @@ async fn e2e_webgpu_fallback_swiftshader() -> Result<()> {
     Ok(())
 }
 
-/// M3.3a: high-color content (`--gradient` test pattern) — server emits
+/// High-color content (`--gradient` test pattern) — server emits
 /// `Codec::Cdf53 (5)` on the wire (CDF53 is now baseline-mandatory).
-/// Client side: M3.3a client cannot yet decode Cdf53; datagrams arrive and
+/// Client side: the client cannot yet decode Cdf53; datagrams arrive and
 /// are dropped silently but recorded in `__ghostframeRecordedCodecs`.
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_cdf53_gradient_emission() -> Result<()> {
@@ -3946,7 +3942,7 @@ async fn e2e_polled_globals_are_live() -> Result<()> {
     }
 }
 
-/// M3.3a: `--mixed` content drives the classifier through multiple codecs.
+/// `--mixed` content drives the classifier through multiple codecs.
 /// Verify codec mixing with Cdf53 in the set.
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_cdf53_mixed_codecs() -> Result<()> {
@@ -3980,7 +3976,7 @@ async fn e2e_cdf53_mixed_codecs() -> Result<()> {
 /// Shared body for `e2e_cdf53_lossless_buildup_chromium` and
 /// `e2e_cdf53_lossless_buildup_firefox`.
 ///
-/// M3.3b anchor: with the env flag on and the client now decoding Cdf53,
+/// With the env flag on and the client decoding Cdf53,
 /// a `--gradient` pattern reaches lossless reconstruction after the full
 /// 14-pass build-up. We sample 16 pixels from the gradient region and
 /// assert the framebuffer matches the gradient formula within ±1 LSB.
@@ -4038,7 +4034,7 @@ async fn e2e_cdf53_lossless_buildup_body<B: helpers::BrowserSession>(
         "Cdf53 lossless mismatches: {mismatches:#?}"
     );
 
-    // M3.3d acceptance: gradient stays Cdf53 the whole 15s run with no
+    // Gradient stays Cdf53 the whole 15s run with no
     // motion phase to wipe the ACK counter, so EVERY tile in the gradient
     // pattern should reach PixelPerfect.
     let logs = helpers::read_server_logs_stripped("ghostframe-server");
@@ -4171,7 +4167,7 @@ async fn e2e_cdf53_lossless_under_congestion_firefox() -> Result<()> {
     setup.browser.close().await
 }
 
-/// M3.3b diagnostic: drive a 5 s gradient stream with
+/// Diagnostic: drive a 5 s gradient stream with
 /// `GHOSTFRAME_CDF53_DIFF_TILE=18,5` set on the server so io_bridge.rs's
 /// one-shot diagnostic emits side-by-side GPU vs CPU
 /// `cdf53::forward(tile_bgra)` coefficients for tile (18,5).
@@ -4219,7 +4215,6 @@ async fn e2e_cdf53_server_gpu_vs_cpu_diff() -> Result<()> {
     Ok(())
 }
 
-/// M3.3 acceptance gate:
 /// SSIM on an idle region monotonically increases over time and converges to
 /// ≥0.999. Uses the three-stripe mode_switch static half (Solid + PalRle +
 /// Cdf53) and the post-mode-flip refinement window in cycle 1.
@@ -4228,7 +4223,7 @@ async fn e2e_cdf53_server_gpu_vs_cpu_diff() -> Result<()> {
 /// - `CAPTURE_FPS=30` so the exit's 30 frames map to ~1 s wallclock (the
 ///   exit also needs 1 s). Without this override the entrypoint defaults to
 ///   2 fps (= 15 s exit sustain), so the classifier never leaves `FrameMode::H264` during the
-///   static half — the Cdf53 Phase B + escalation + PixelPerfect sweep all
+///   static half — the Cdf53 refinement + escalation + PixelPerfect sweep all
 ///   live inside the `FrameMode::TileCodec` arm and would never run, making
 ///   the SSIM convergence claim measure H.264 steady-state rather than CDF
 ///   5/3 refinement (test would pass tautologically).
@@ -4389,7 +4384,7 @@ async fn e2e_progressive_refinement_firefox() -> Result<()> {
     setup.browser.close().await
 }
 
-/// M3.3 acceptance gate: a tile content change during refinement (via the
+/// A tile content change during refinement (via the
 /// static→motion transition) cancels remaining passes for the old generation.
 ///
 /// Setup:
@@ -4573,11 +4568,11 @@ fn parse_pending_snapshot_line(line: &str) -> Vec<(u8, u8, u8, u8)> {
     out
 }
 
-/// M3.3d telemetry regression: with per-tile-pass ACKs, a Solid-only test
+/// Telemetry regression: with per-tile-pass ACKs, a Solid-only test
 /// pattern (which never produces Cdf53 entries) should:
 ///   - Still send ACK batches (the wire confirms datagram delivery)
 ///   - NOT log any cdf53.pixelperfect lines (no Cdf53 traffic at all)
-///   - NOT log any "ack_miss" lines (the wasted-ACK pattern from M3.3c is gone)
+///   - NOT log any "ack_miss" lines (no wasted-ACK pattern)
 ///
 /// Catches future regressions where the ACK pipeline accidentally
 /// re-introduces per-tile semantics for non-Cdf53 codecs.
@@ -4620,7 +4615,7 @@ async fn e2e_ack_telemetry_no_waste() -> Result<()> {
     // produce duplicate client-side ACKs whose lookup against
     // fragment_coverage misses (the original ACK already removed the
     // entry).  This is intentional redundancy for ACK-batch loss
-    // recovery, not a wasted-ACK regression in the M3.3c sense.
+    // recovery, not a wasted-ACK regression.
     //
     // Bound ack_miss generously — the original concern was a runaway
     // pattern where every emission produced a miss (an order of
@@ -5042,8 +5037,8 @@ async fn e2e_stats_panel_subscribe_samples_unsubscribe() -> Result<()> {
 /// the frame (>16 unique colors per tile → classifier picks Cdf53). Also
 /// catches PalRle (middle third) and Solid (left third) first-paint loss.
 /// Under wire loss (real or LRU-evicted-before-retry), the affected
-/// pixels diverge from the expected colour. With M3.3d datagram-level
-/// ACK + the M3.5 ReliableTileEmitter feature/branch, every lost
+/// pixels diverge from the expected colour. With datagram-level
+/// ACK + the ReliableTileEmitter feature/branch, every lost
 /// tile-pass should be retried until acknowledged.
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_lossless_golden_png() -> Result<()> {

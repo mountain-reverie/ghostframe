@@ -26,7 +26,7 @@ jobs:
       # covers it, and does not build dev-dependencies.
       #
       # Why the wasm build names ghostframe-client-net although no wasm crate
-      # depends on it: the owner decided (D9, 2026-11-30) to keep it building
+      # depends on it: the owner decided to keep it building
       # for wasm32, as a deliberate option for a client that speaks WebTransport
       # from Rust. Its wasm `cfg` branches (clock.rs, tls.rs) compile
       # only on this line, so removing the line would let them rot

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Server-side block state machine (rev 6 step R6-d, task D3).
+//! Server-side block state machine.
 //!
 //! Pure and sans-IO: no sockets, no `IoBridge`, time is an argument. The bridge
 //! feeds it what happened (a block closed, an ACK, RECOVERED, DECLINED, a
@@ -19,7 +19,7 @@
 //! Every source ends in exactly one [`Outcome`] (acked, recovered, handed off
 //! to ARQ, lost to the manager); outcomes are terminal.
 //!
-//! Interface notes for D2/D4b: this module defines its own minimal input type
+//! Interface notes: this module defines its own minimal input type
 //! ([`ClosedBlock`]); it uses no packer types. Source records are
 //! `(wire_seq, Content)` pairs.
 

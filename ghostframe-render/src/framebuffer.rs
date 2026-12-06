@@ -48,7 +48,7 @@ pub struct Framebuffer {
     /// it holds is no longer the framebuffer's -- whether `resize` replaced
     /// it or the pipeline is now being driven by another `Framebuffer`.
     epoch: u64,
-    /// Public rather than an accessor: the M1 plan's own test asserts
+    /// Public rather than an accessor: the crate's own test asserts
     /// `fb.width`/`fb.height` directly after a resize.
     pub width: u32,
     pub height: u32,

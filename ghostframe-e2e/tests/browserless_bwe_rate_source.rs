@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! D1 PR-6 (`transport/bwe-rate-source`): the gates for where the estimate
+//! `transport/bwe-rate-source`: the gates for where the estimate
 //! comes from and what bounds it.
 //!
 //! Four scenes, each a deterministic function of its seed (the harness is
 //! stepped; `browserless_determinism` pins that), so a gate here is a bound
 //! on a trajectory, not a flake budget.
 //!
-//! * **P6a, startup map.** The first probe ladder goog_cc asks for must not
+//! * **Startup map.** The first probe ladder goog_cc asks for must not
 //!   be capped by a cwnd reading taken before anything was sent, whichever
 //!   key exchange the handshake used. "Capped" means the first cluster's
 //!   target is below `3 x` the start rate. Reported per cell: the ladder, the
 //!   time for the estimate to reach 80 % of the link rate, and where it
 //!   settles. The glue half of the gate is the lib test
 //!   `the_first_probe_ladder_is_never_capped_whatever_the_handshake_cost`.
-//! * **P6b, capacity steps.** 5 -> 15 -> 5 Mbit, each level held 20 s.
-//! * **P6c, CoDel.** nested_cc's `s1_c10_codel`, over five seeds.
-//! * **P6d, app-limited.** 10 s at about a tenth of the link, then a burst.
+//! * **Capacity steps.** 5 -> 15 -> 5 Mbit, each level held 20 s.
+//! * **CoDel.** nested_cc's `s1_c10_codel`, over five seeds.
+//! * **App-limited.** 10 s at about a tenth of the link, then a burst.
 //!   The estimate must find the link within `T_up` of the burst, and must not
 //!   have fallen while the sender had nothing to send: a ceiling taken from
 //!   what an idle sender acknowledged would pin it at that tenth.
@@ -304,7 +304,7 @@ fn premises(r: &BrowserlessResult, scene: &str, min_points: usize) {
 }
 
 // ---------------------------------------------------------------------------
-// P6c: CoDel, five seeds
+// CoDel, five seeds
 // ---------------------------------------------------------------------------
 
 /// nested_cc's `s1_slow_start_c10_codel` seed.
@@ -329,7 +329,7 @@ const P6C_SEEDS: [u64; 5] = [0, 1, 2, 3, 4];
 /// acknowledged transmission, no framing), so it is compared with the link's
 /// wire rate times the payload fraction the run measured
 /// (`payload_fraction_ppm`, the same field `browserless_nested_cc` uses). The
-/// 1.15 ceiling leaves the PR-3 overshoot (1.47 in these units) far outside.
+/// 1.15 ceiling leaves the earlier overshoot (1.47 in these units) far outside.
 #[tokio::test(start_paused = true)]
 async fn p6c_codel_c10_holds_near_the_link_rate_without_collapsing_on_five_seeds() {
     const CAP_MBIT: u64 = 10;
@@ -395,7 +395,7 @@ async fn p6c_codel_c10_holds_near_the_link_rate_without_collapsing_on_five_seeds
 }
 
 // ---------------------------------------------------------------------------
-// P6b: capacity steps, each held 20 s
+// Capacity steps, each held 20 s
 // ---------------------------------------------------------------------------
 
 /// `MIN_TIME_BETWEEN_ALR_PROBES` in goog_cc's `probe_controller.rs:215`.
@@ -411,7 +411,7 @@ fn t_react_cold_us(k: f64) -> u64 {
     ((105_000.0 * k) + 35_000.0) as u64
 }
 
-/// Gate (P6b): after each step up the estimate reaches 0.8 x the new
+/// Gate: after each step up the estimate reaches 0.8 x the new
 /// capacity within `T_up`; after a step down it is within 1.2 x the new
 /// capacity by `T_react_cold + 1 s` and stays below 1.5 x thereafter.
 #[tokio::test(start_paused = true)]
@@ -522,10 +522,10 @@ async fn p6b_the_estimate_follows_capacity_steps_each_held_20s() {
 }
 
 // ---------------------------------------------------------------------------
-// P6d: app-limited, then a burst (P7c style)
+// App-limited, then a burst
 // ---------------------------------------------------------------------------
 
-/// A link of 10 Mbit and 20 ms round trip, as scene P7c. 10 s of
+/// A link of 10 Mbit and 20 ms round trip, as the loss-then-burst scene. 10 s of
 /// cursor-sized updates (about a tenth of the link), then a change of the
 /// whole region at 1.3 x the link for 15 s. Returns the time from the burst to
 /// the estimate reaching 0.8 x the link.
@@ -586,7 +586,7 @@ async fn app_limited_then_burst(name: &str, loss: f64) -> Option<u64> {
     reach
 }
 
-/// Gate (the app-limited guard, scene P7c without its loss): the
+/// Gate (the app-limited guard, the loss-then-burst scene without its loss): the
 /// estimate reaches 0.8 x the link within `T_up` of the burst. An estimate
 /// bounded by what an idle sender acknowledged would sit near a tenth of the
 /// link and have to climb from there.
@@ -603,9 +603,9 @@ async fn p6d_an_app_limited_sender_is_not_clamped_to_its_own_rate() {
     );
 }
 
-/// The same with P7c's 1 % iid loss. Reported, not gated here: the
+/// The same with 1 % iid loss. Reported, not gated here: the
 /// loss-based estimator holds probes off in its loss-limited states, a
-/// matter for the controller that replaces this one (PR-7 gates P7c).
+/// matter for the controller that replaces this one.
 #[tokio::test(start_paused = true)]
 async fn p6d_with_one_percent_loss_is_reported() {
     let reach = app_limited_then_burst("p6d_loss1", 0.01).await;
@@ -617,7 +617,7 @@ async fn p6d_with_one_percent_loss_is_reported() {
 }
 
 // ---------------------------------------------------------------------------
-// P6a: startup map
+// Startup map
 // ---------------------------------------------------------------------------
 
 /// One cell of the startup map: a full-screen first paint (60x34 tiles of
@@ -749,8 +749,7 @@ async fn run_map(cells: &[Cell]) {
     );
 }
 
-/// The CI subset of the startup map (the full map runs at
-/// PR-0, PR-7 and PR-10, a smoke set elsewhere): the two corners that
+/// The CI subset of the startup map (the full map is run by hand): the two corners that
 /// stress the race hardest and a middle cell, both key exchanges. A cell is
 /// one full-screen first paint over the bottleneck.
 #[tokio::test(start_paused = true)]
@@ -769,7 +768,7 @@ async fn p6a_startup_ladder_is_never_capped_smoke() {
 }
 
 /// The full map: rates 2/5/10/20 Mbit x round trips 10/40/100 ms x both key
-/// exchanges. Run by hand for PR-0, PR-7 and PR-10.
+/// exchanges. Run by hand.
 #[tokio::test(start_paused = true)]
 #[ignore = "full startup map, ~24 cells; run on demand"]
 async fn p6a_startup_ladder_is_never_capped_full_map() {
@@ -789,7 +788,7 @@ async fn p6a_startup_ladder_is_never_capped_full_map() {
 }
 
 // ---------------------------------------------------------------------------
-// PR-6b: the per-transmission delivery-rate sampler
+// The per-transmission delivery-rate sampler
 // ---------------------------------------------------------------------------
 
 /// A 10 Mbit link, drop-tail, with `offered_mbit` of load for `secs`.
@@ -832,7 +831,7 @@ fn report_delivery(scene: &str, r: &BrowserlessResult) {
 /// A sender that wants a tenth of the link never holds work back and never
 /// leaves quinn a queue, so what it sends is app-limited: the departures are
 /// marked, and the samples they produce say so. Premises are counts that are
-/// non-zero only if the wiring (F1 backlog and FIFO signals) was reached.
+/// non-zero only if the wiring was reached.
 #[tokio::test(start_paused = true)]
 async fn d6b_a_sender_with_little_to_send_is_marked_app_limited() {
     let r = delivery_scene(0xD6B0_0001, 1.0, 8).await;
@@ -857,7 +856,7 @@ async fn d6b_a_sender_with_little_to_send_is_marked_app_limited() {
 
 /// An overdriven sender has backlog throughout, so most of what it sends is
 /// not app-limited, and the sampler reads a rate: nonzero, and of the link's
-/// order (the exact figure is reported, not gated; it is PR-7's input).
+/// order (the exact figure is reported, not gated; it is the model controller's input).
 #[tokio::test(start_paused = true)]
 async fn d6b_a_saturated_sender_is_not_marked_app_limited() {
     let r = delivery_scene(0xD6B0_0002, OVERDRIVE * 10.0, 12).await;

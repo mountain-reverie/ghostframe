@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `--mixed` pattern: four content classes painted on disjoint regions of
 //! the root window. The same `REGIONS` table is consumed by the renderer
-//! and by the e2e test — single source of truth for geometry and the M3
+//! and by the e2e test — single source of truth for geometry and the
 //! codec each region targets.
 
 use std::time::Duration;
@@ -19,9 +19,9 @@ pub struct Region {
     pub y: u32,
     pub w: u32,
     pub h: u32,
-    /// Codec the M3 classifier is expected to pick for this region.
-    /// Pre-M3 the e2e test only logs this; post-M3 it is asserted against
-    /// per-tile codec stats from a future instrumentation channel.
+    /// Codec the classifier is expected to pick for this region.
+    /// Not asserted by the e2e test yet: that needs per-tile codec stats
+    /// from a future instrumentation channel.
     pub expected_codec: &'static str,
 }
 

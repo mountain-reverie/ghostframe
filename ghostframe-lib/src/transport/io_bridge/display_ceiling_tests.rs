@@ -4,7 +4,7 @@
 //! once per DisplayMode message: a resize drag sends dozens a second, and
 //! each used to block the event loop on that round trip.
 //!
-//! Review 2026-11-25, AV-3 (the DisplayMode half).
+//! (the DisplayMode half).
 
 use super::*;
 use crate::transport::display::{DisplayController, DisplayError, DisplayModeMsg};

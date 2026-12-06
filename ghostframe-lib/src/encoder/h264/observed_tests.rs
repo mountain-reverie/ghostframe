@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! T1 for the `RefManager` in observed mode: a closed loop of manager,
+//! Closed-loop test for the `RefManager` in observed mode: a closed loop of manager,
 //! [`Openh264Sim`] (the backend), network and client.
 //!
 //! The client is the real [`H264Gate`] (the one `ClientCore` runs; flags and
@@ -280,7 +280,7 @@ fn check_event(r: &Run, fed_marks: &mut HashSet<(u32, u32)>, fb: &BackendFeedbac
             frame_num,
         } => {
             assert_eq!(idr_pic_id, idr_pic, "feedback names the IDR period");
-            // P3: confirmation needs the carrier: some logged mark with this
+            // Confirmation needs the carrier: some logged mark with this
             // marked picture whose carrier the client decoded.
             let ok = r.log.iter().rev().any(|l| {
                 l.sim.mark != MarkShape::None
@@ -305,7 +305,7 @@ fn check_event(r: &Run, fed_marks: &mut HashSet<(u32, u32)>, fb: &BackendFeedbac
             current_frame_num: cur,
             ..
         } => {
-            // P2: only a fed-back mark (or the IDR) is named, by its CARRIER.
+            // Only a fed-back mark (or the IDR) is named, by its CARRIER.
             let named_a_fed_carrier = lc == 0
                 || r.log.iter().rev().any(|l| {
                     l.sim.mark != MarkShape::None

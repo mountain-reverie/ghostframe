@@ -4,7 +4,6 @@
 //! receiver would route a frame record with it set to the tile path), and
 //! every ordering the bridge makes of frame numbers survives the wrap.
 //!
-//! Review 2026-11-25, WP-1.
 
 use super::h264_tx::H264Tx;
 use super::*;

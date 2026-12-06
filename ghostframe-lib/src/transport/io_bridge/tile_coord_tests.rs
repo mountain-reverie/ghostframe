@@ -5,7 +5,7 @@
 //! where it enters (`process_frame`) and where a client asks for one
 //! (`clamp_and_align_mode`).
 //!
-//! Review 2026-11-25, LD-5; owner decision D11 (cap the grid, no wire change).
+//! The grid is capped at 254 tiles, with no wire change.
 
 use super::display_mode::clamp_and_align_mode;
 use super::*;

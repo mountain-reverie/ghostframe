@@ -14,7 +14,7 @@
 //! - **Stage A** (`cdf53_planes.wgsl`) fills the store: [`Cdf53Grid::push_plane`]
 //!   queues a plane the host already decoded, and the stage is a word-for-word
 //!   copy. (An earlier revision also decoded RLE streams on the GPU, one
-//!   invocation per channel stream, for a "Phase 2" in which events carry the
+//!   invocation per channel stream, for a second stage in which events carry the
 //!   raw wire payload; nothing sends that yet, so the code was removed rather
 //!   than compiled at start-up for nothing; that shader was never committed.)
 //! - **Stage B** (`cdf53_reconstruct.wgsl`), one workgroup per listed tile,

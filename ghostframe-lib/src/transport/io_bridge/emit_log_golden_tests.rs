@@ -10,7 +10,7 @@
 //! regenerates it on purpose:
 //! `cargo test -p ghostframe-lib --lib -- --ignored regenerate_the_cumulative_emit_golden`.
 //!
-//! Review 2026-11-25, LD-6 (characterization test, before the split).
+//! (characterization test, before the split).
 
 use super::*;
 use tokio::net::UnixStream;

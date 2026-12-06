@@ -195,7 +195,7 @@ mod tests {
             .join(" ")
     }
 
-    // Captured from the S2 spike's writer (`enc2.c`: High, CABAC, transform
+    // Captured from a spike writer (`enc2.c`: High, CABAC, transform
     // 8x8 off, VUI, 30 fps, QP 26), which Mesa accepted and which decoded.
     #[test]
     fn matches_the_spike_writer() {

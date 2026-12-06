@@ -5,8 +5,7 @@
 # the root file must also be in each per-crate file, or the crate silently
 # loses a guard the root states (a future root entry would do exactly that).
 #
-# ghostframe-lib/clippy.toml adds `std::time::Instant::now` (review
-# 2026-11-25, LD-9); it must keep the root's `Instant::elapsed`.
+# ghostframe-lib/clippy.toml adds `std::time::Instant::now`; it must keep the root's `Instant::elapsed`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

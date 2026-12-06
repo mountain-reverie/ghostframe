@@ -547,11 +547,11 @@ struct BumpCountAccumulator {
     /// (priority-queue path, Solid/PalRle/Raw — Cdf53 tiles are skipped
     /// before reaching this site).
     priority_path: u32,
-    /// `bump_generation` in dirty-cdf53 Phase B
+    /// `bump_generation` in dirty-cdf53 encode step
     /// (`process_frame_gpu` line 2630). One per cdf53-classified dirty
     /// tile per frame.
     cdf53_dirty_path: u32,
-    /// `bump_generation` in escalation Phase B
+    /// `bump_generation` in escalation encode step
     /// (`process_frame_gpu` line 2711). One per
     /// idle-escalation-promoted tile per frame.
     cdf53_escalation_path: u32,
@@ -716,7 +716,7 @@ impl IoBridge {
         Self::base_with(stream, server, lib_config, diffs, model, bwe)
     }
 
-    /// The model controller (D1): quinn's window becomes `W(R_w)`,
+    /// The model controller: quinn's window becomes `W(R_w)`,
     /// the estimator is fed no capacity hint, and
     /// admission paces to `R`. Installs the controller on `server`, which must
     /// not have a connection yet: a connection keeps the controller it was
@@ -2193,7 +2193,7 @@ impl IoBridge {
         .await;
         // The datagrams quinn wrote into packets above left its FIFO at `now`,
         // the instant given to `poll_transmit`. This stamps the ledger and starts
-        // the retransmission timers (F2/F3).
+        // the retransmission timers.
         self.poll_departures(now);
         written
     }

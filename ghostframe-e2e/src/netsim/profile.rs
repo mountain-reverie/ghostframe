@@ -120,7 +120,7 @@ impl Bottleneck {
     }
 
     /// Consumer WiFi: a moderate buffer, no AQM. Queuing delay is real and
-    /// visible but bounded; L2 retries add jitter this does not model.
+    /// visible but bounded; retries add jitter this does not model.
     pub fn wifi() -> Self {
         Self {
             depth_ms: 200,

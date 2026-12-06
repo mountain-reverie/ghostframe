@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! B7-2: the openh264 backend against the real library.
+//! The openh264 backend against the real library.
 //!
 //! Every test here needs libopenh264 (2.4.x to 2.7.x) and fails
 //! without it, with an install hint: a skipped test is not a passing one.

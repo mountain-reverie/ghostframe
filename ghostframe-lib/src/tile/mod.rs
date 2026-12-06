@@ -88,16 +88,16 @@ pub enum CodecState {
     /// PalRLE-classified tile.
     ///
     /// `palette_id` semantics depend on lifecycle position:
-    /// - **Pre-Phase-A** (immediately after `classify_tile`): `palette_id == 0`
+    /// - **Before palette allocation** (immediately after `classify_tile`): `palette_id == 0`
     ///   is a *feasibility placeholder* meaning "this tile is PalRLE-feasible,
     ///   no persistent slot allocated yet".
-    /// - **Post-Phase-A** (overwritten by `IoBridge::phase_a_palette_allocation`):
-    ///   `palette_id` is the real persistent slot id 0..=255, used by Phase B
-    ///   to encode the wire payload and by the client to look up the palette.
+    /// - **After palette allocation** (overwritten by `IoBridge::phase_a_palette_allocation`):
+    ///   `palette_id` is the real persistent slot id 0..=255, used by the encode
+    ///   step to encode the wire payload and by the client to look up the palette.
     ///
-    /// The boundary is clear in code: Phase A is the only thing that
-    /// overwrites this field. Other code paths that read `CodecState::PalRle`
-    /// outside the Phase-A boundary should treat `palette_id` as the real id.
+    /// Palette allocation is the only thing that overwrites this field. Other
+    /// code paths that read `CodecState::PalRle` before that point should treat
+    /// `palette_id` as a placeholder, and after it as the real id.
     PalRle {
         palette_id: u8,
     },
@@ -111,7 +111,7 @@ pub enum CodecState {
         /// Set from `encode_passes_sparse`'s return value at the point of
         /// actual encoding; classification sites that haven't encoded yet
         /// use the full `0x3FFF` (all 14 passes) as a placeholder that gets
-        /// overwritten once Phase B runs.
+        /// overwritten once encode step runs.
         present_passes: u16,
     },
     PixelPerfect,

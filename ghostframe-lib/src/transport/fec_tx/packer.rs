@@ -539,7 +539,7 @@ mod tests {
         }
     }
 
-    // ---- block mode (R6-d D2) ----
+    // ---- block mode ----
 
     use crate::transport::reliable_emitter::EmitKey;
     use ghostframe_protocol::fec::codec::{encode_repairs, recover};

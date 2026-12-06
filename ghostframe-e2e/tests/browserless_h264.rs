@@ -175,7 +175,7 @@ fn bottleneck_net(
     }
 }
 
-/// Scene P-B: a capacity step 2 -> 6 Mbit/s with the stream in
+/// Capacity step scene: a capacity step 2 -> 6 Mbit/s with the stream in
 /// H.264 mode. The step is at `STEP_AT_US`; the scene runs long enough after
 /// it to observe the whole `T_UP` bound.
 ///
@@ -203,7 +203,7 @@ const CHATTER: [Option<Duration>; 3] = [None, Some(Duration::ZERO), Some(CHATTER
 const CHATTER_LATE: Duration = Duration::from_millis(8);
 /// The estimator's start rate, `BweWrapper::INITIAL_BPS`.
 const BWE_START_BPS: u64 = 2_000_000;
-/// `2 x MIN_TIME_BETWEEN_ALR_PROBES + 1 s`, the D1 P6b bound.
+/// `2 x MIN_TIME_BETWEEN_ALR_PROBES + 1 s`, the bound.
 const T_UP_US: u64 = 11_000_000;
 /// The seeds the P-B gates run: the first six of the 24 timelines
 /// 0x6701..=0x6718 that `p_b_seed_population` measures (the harness is
@@ -215,12 +215,12 @@ const P_B_SEEDS: [u64; 6] = [0x6701, 0x6702, 0x6703, 0x6704, 0x6705, 0x6706];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepMode {
     /// An acked-reference session (`refs_cbr_load`), rate moved in place, the
-    /// PCM encoder modelling the whole `RateTarget` (S2's VCE).
+    /// PCM encoder modelling the whole `RateTarget`.
     Refs,
-    /// The first B6 baseline: the bps-only rate model (a VBR bucket of
+    /// The first baseline: the bps-only rate model (a VBR bucket of
     /// `bps / 10`), the in-place policy.
     RefsBpsOnly,
-    /// `Refs` with S2's 1.8x first frame, settling in four, given to every
+    /// `Refs` with the 1.8x first frame, settling in four, given to every
     /// rate step, however small (the pessimistic reading of the model).
     RefsFullTransient,
     /// `Refs` with the first-frame excess scaled linearly with the size of the
@@ -429,14 +429,14 @@ fn step_outcome(s: &StepRun) -> (Option<u64>, f64) {
     (reached, min_after as f64 / s.pre_min as f64)
 }
 
-/// P-B: after a capacity step 2 -> 6 Mbit/s, a CBR stream in H.264
+/// After a capacity step 2 -> 6 Mbit/s, a CBR stream in H.264
 /// mode finds the headroom. The estimate reaches `0.8 x 6` Mbit/s within
 /// `T_UP = 11 s` of the step and never falls under `0.8 x` its pre-step value
 /// meanwhile (the CBR loop is a feedback loop: a rate cut the estimator reads
 /// as a smaller path would ratchet down).
 ///
 /// What finds the headroom, and what each piece is for (each was removed in
-/// turn; the A4 report lists what then happened):
+/// turn; the report lists what then happened):
 ///  * the application probes (`h264_start_app_probe`): a stream held at
 ///    `0.8 x` its estimate is not application-limited by goog_cc's ALR
 ///    detector, so goog_cc never asks for a periodic probe. The bridge starts a
@@ -785,7 +785,7 @@ async fn step_summary_deep(
 ///    least `0.8 x` that rate (the stream *uses* what the estimate says, so a
 ///    spike nobody sent into is not a step-up). The stream is the access units
 ///    plus the FEC repair that rides with them: the encoder is told
-///    `0.8 x est / (1 + rho)` once repair is live (E6), so media alone can
+///    `0.8 x est / (1 + rho)` once repair is live, so media alone can
 ///    never reach the line at `rho` near 0.4 (E10: 2 % loss, `rho` 0.35 to
 ///    0.42, media 2.4 to 2.8 Mbit/s against a 3.84 Mbit/s line while the
 ///    estimate sat at 5 Mbit/s). The access-unit log carries no repair, so the
@@ -1031,22 +1031,22 @@ async fn quiet_screen(seed: u64, chatter: Option<Duration>, delay_us: u64) -> (u
 /// | mode | reached | guard | step-up |
 /// | scripted CBR | 94/95/95 | 92/96/89 | 2100/7100, 2400/5600, 4200/7000 |
 /// | refs, bps-only model, in place | 86/95/93 | 96/96/96 | 1900/12500, 2000/7600, 2000/7200 |
-/// | refs, bps-only model, Phase A | 89/91/86 | 96/96/96 | 1900/7300, 2000/7700, 5300/10500 |
-/// | refs, S2-calibrated full model (superseded), in place | 84/87/86 | 96/96/96 | 2000/11700, 2200/9700, 2300/10800 |
-/// | refs, S2-calibrated full model (superseded), Phase A | 91/95/90 | 96/96/96 | 6300/9100, 2200/6700, 2200/7600 |
-/// | refs, S2-calibrated, every step 1.8x (`refs-full-transient`) | 96/95/96 | 96/96/96 | 2000/5200, 2400/6300, 2300/6000 |
+/// | refs, bps-only model, earlier policy | 89/91/86 | 96/96/96 | 1900/7300, 2000/7700, 5300/10500 |
+/// | refs, calibrated full model (superseded), in place | 84/87/86 | 96/96/96 | 2000/11700, 2200/9700, 2300/10800 |
+/// | refs, calibrated full model (superseded), earlier policy | 91/95/90 | 96/96/96 | 6300/9100, 2200/6700, 2200/7600 |
+/// | refs, calibrated, every step 1.8x (`refs-full-transient`) | 96/95/96 | 96/96/96 | 2000/5200, 2400/6300, 2300/6000 |
 /// | refs, first VCE calibration (1.47x, two frames), in place | 90/90/92 | 96/96/96 | 5500/7900, 2200/10500, 5900/8400 |
-/// | refs, first VCE calibration, Phase A | 95/93/90 | 96/96/96 | 3900/6600, 5200/7400, 5700/8000 |
-/// | refs, re-send-burst model (B6), in place, 15 % rise band, no refresh | 90/90/92 | 96/96/96 | 1900/9200, 2100/8100, 2000/7800 |
-/// | refs, re-send-burst model (B6), Phase A | 96/94/93 | 96/96/96 | 4200/6500, 2200/7100, 4000/7100 |
-/// | refs, 40 %-fullness re-send model (T4 sweep), in place, 10 % rise band | 87/87/77 | 96/96/96 | 1900/10300, 2000/10600, 2100/12900 |
+/// | refs, first VCE calibration, earlier policy | 95/93/90 | 96/96/96 | 3900/6600, 5200/7400, 5700/8000 |
+/// | refs, re-send-burst model, in place, 15 % rise band, no refresh | 90/90/92 | 96/96/96 | 1900/9200, 2100/8100, 2000/7800 |
+/// | refs, re-send-burst model, earlier policy | 96/94/93 | 96/96/96 | 4200/6500, 2200/7100, 4000/7100 |
+/// | refs, 40 %-fullness re-send model, in place, 10 % rise band | 87/87/77 | 96/96/96 | 1900/10300, 2000/10600, 2100/12900 |
 /// | refs, 40 %-fullness re-send model, in place, 15 % rise band (shipped) | 88/89/85 | 96/96/96 | 1900/10600, 1900/8600, 1900/12500 |
-/// | refs, 40 %-fullness re-send model, Phase A | 90/86/86 | 96/96/96 | 5500/7300, 5900/11800, 5700/10900 |
+/// | refs, 40 %-fullness re-send model, earlier policy | 90/86/86 | 96/96/96 | 5500/7300, 5900/11800, 5700/10900 |
 /// | refs, 1 s spike hold, probe raise on | 79/80/80 | 96/96/96 | 1200/12600, 1300/12400, 1300/12300 |
 /// | refs, 2 s spike hold, raise off | 94/96/90 | 96/96/96 | 1900/6600, 1900/6000, 1900/7300 |
 /// | refs, 2 s spike hold, raise on (shipped) | 96/95/95 | 96/96/96 | 1200/5500, 1300/5400, 1300/5700 |
 /// | refs, 2 s spike hold, raise on, model yield 0.7 | 94/93/92 | 96/96/96 | 4600/6100, 4500/6600, 5500/6700 |
-/// | refs, Phase A policy, raise off (the pre-B6 policy) | 90/86/86 | 96/96/96 | 5500/7300, 5900/11800, 5700/10900 |
+/// | refs, earlier policy, raise off (the policy before the rate model) | 90/86/86 | 96/96/96 | 5500/7300, 5900/11800, 5700/10900 |
 ///
 /// Every row above counts the *first estimate sample* over the line, which a
 /// probe's transient spike gives; review 2 (2026-11-06) replaced it with the
@@ -1061,18 +1061,18 @@ async fn quiet_screen(seed: u64, chatter: Option<Duration>, delay_us: u64) -> (u
 /// | refs, 2 s hold never released (`refs-hold-fixed`) | 90/66/52, 95/67/58, 91/64/56 | 4700/17000, 4700/20400, 4800/14000 |
 /// | refs, 1 s hold, raise off (before the raise was shipped) | 92/67/28, 84/52/16, 81/52/18 | 11100/17300, 11300/17900, 8300/22300 |
 /// | refs, 1 s hold, raise on (`refs-hold-1s`, the should_panic gate) | 66/23/13, 45/11/3, 67/27/21 | 14400/21400, 14900/21700, 12600/16000 |
-/// | refs, Phase A policy (`refs-phase-a`) | 90/74/60, 81/61/48, 85/55/43 | 10400/20500, 10600/17300, 10800/18100 |
+/// | refs, earlier policy (`refs-phase-a`) | 90/74/60, 81/61/48, 85/55/43 | 10400/20500, 10600/17300, 10800/18100 |
 /// | refs, raise on with the "padding judged" guard (removed) | 95/74/55, 92/63/28, 93/64/44 | 5300/16900, 6600/20000, 6000/11800 |
 /// | refs before review 2 (stale spike, 2 s hold, raise on) | 96/78/69, 95/71/65, 95/72/62 | 4400/8300, 4400/10900, 4400/11300 |
 ///
 /// The gate's model is the 40 %-fullness re-send (`pcm_rate.rs`, provisional,
-/// from T4 `h264_direct_resend_fullness_sweep` on the VCE): a P re-send of the
+/// from `h264_direct_resend_fullness_sweep` on the VCE): a P re-send of the
 /// rate buffers gives frames of 1.00, 0.56 and 0.87 times the average, the
 /// same for a rise, a fall and a pure re-send, and a raised IDR reaches 0.6 of
 /// its ceiling. The burst model it replaces (1.8x / 1.7x / 1.4x on the first
 /// frame, the backend re-sending the HRD at 75 %) is `GF_POP_MODE=refs-burst`.
 /// Mean bytes over the bytes the rates told allow: 0.993 in place (burst
-/// model: 1.019), 0.996 Phase A (1.013). `refs-linear-step` is the optimistic reading of the step-size dependence.
+/// model: 1.019), 0.996 earlier policy (1.013). `refs-linear-step` is the optimistic reading of the step-size dependence.
 ///
 /// With the 2 s spike hold of the in-place policy and the probe raise (the
 /// shipped rows) the twin reaches the headroom (first sample) on 96/96/95 of 96
@@ -1083,7 +1083,7 @@ async fn quiet_screen(seed: u64, chatter: Option<Duration>, delay_us: u64) -> (u
 ///
 /// No collapse in any. The twin never misses the guard (the 89/96 of the
 /// scripted-CBR gate is its 8 ms row only). The full model is the gate's;
-/// its in-place policy now reaches the headroom as often as Phase A's (88/89/85
+/// its in-place policy now reaches the headroom as often as the earlier policy's (88/89/85
 /// against 90/86/86) and in a median 1.9 s against 5.5-5.9 s; the tail (p90
 /// 8.6-12.5 s against 7.3-11.8 s) is no better. Premise: probes were
 /// padded, the policy moved the rate up in place and the model held frames to
@@ -1095,7 +1095,7 @@ async fn p_b_population_refs_twin_never_collapses_and_finds_the_headroom() {
 
 /// The twin with a pessimistic raise: the model gives a raise 0.86 of the bytes
 /// the VCE's profile does (`PcmRateModel::raise_yield`), the VCE's minimum
-/// (mean yield 0.63, T4 lever B). Same bound as the
+/// (mean yield 0.63). Same bound as the
 /// raise at the measured yield: the stream does not collapse and does not lose
 /// the headroom for a backend that yields less.
 #[tokio::test(start_paused = true)]
@@ -1267,7 +1267,7 @@ async fn population_gate(mode: StepMode, allowed_misses: Option<[(usize, usize);
         // at +13.5 s against 13 s, on the 8 ms row). Measured at N=96 on that
         // row: 89/96 released on the fix, 89/96 before the rebase, 85/96 on
         // master without the fix (with 2 collapses). Follow-up: the slow,
-        // erratic H.264 step-up ramp (B6 rate control). The collapse and
+        // erratic H.264 step-up ramp (rate control). The collapse and
         // reached-headroom criteria stay strict.
         match allowed_misses {
             None => assert!(
@@ -1468,7 +1468,7 @@ async fn raise_totals(mode: StepMode, seeds: u64) -> RaiseTotals {
     t
 }
 
-/// Scene 9, probe step-up 2 -> 6 Mbit/s (T3): the probe raise carries
+/// Scene 9, probe step-up 2 -> 6 Mbit/s: the probe raise carries
 /// part of each probe window, so padding fills less of it.
 ///
 /// A property gate over 12 timelines of the P-B capacity step (`refs_cbr_load`):

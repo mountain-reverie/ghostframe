@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! M2 acceptance: the showcase window against a live server, under Weston.
+//! The showcase window against a live server, under Weston.
 //!
-//! This is the first runtime proof of the M2 window code. Everything before
+//! This is the first runtime proof of the window code. Everything before
 //! it was verified by compilation and unit tests only, because the dev
 //! machine has no display server.
 //!
@@ -115,7 +115,7 @@ async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
 
     // Point backend selection at Weston's WAYLAND socket, not its XWayland
     // DISPLAY -- the browser tests use the XWayland side, this one wants
-    // the native Wayland backend the M2 window code actually added.
+    // the native Wayland backend the window code actually added.
     // `DISPLAY` is explicitly unset so `window::select_backend` picks
     // Wayland deterministically rather than by the accident of whatever
     // was in this process's environment already (see its doc: WAYLAND_DISPLAY

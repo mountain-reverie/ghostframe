@@ -531,7 +531,7 @@ async fn bwe_estimator_is_fed_and_epoch_consistent() {
 /// an acknowledgement is back long before any timer could fire. The bug this
 /// guards lives entirely in the gap between that and a real path.
 ///
-/// (Since D1 F4 the deadline is an RFC 9002 probe timeout from the
+/// (The deadline is an RFC 9002 probe timeout from the
 /// departure-based RTT estimator, `pto::pto_for_attempt`; the p95 x 2 formula
 /// and its 150 ms floor described below are gone. The history stays because
 /// the failure modes it lists are still the ones to rule out.)
@@ -684,12 +684,12 @@ async fn a_lossless_link_with_a_real_rtt_does_not_retransmit() {
     );
 }
 
-/// BWE Stage 2 prereq: proves the server's `ReliableTileEmitter` retransmit
+/// Prerequisite: proves the server's `ReliableTileEmitter` retransmit
 /// path (`EmitterStats::retransmit_attempts_total`) is actually reachable
 /// from a browserless scene at all. A prior investigation found 238 BWE
 /// samples across every scene in this file with `attempts_total` stuck at
 /// zero — FEC (K=10 XOR groups, one parity) was absorbing every loss before
-/// a NACK, or an RTO, was ever needed. BWE Stage 2 adds two retransmit
+/// a NACK, or an RTO, was ever needed. The bandwidth scenes add two retransmit
 /// priority queues on top of this path, so it needs at least one scene
 /// that genuinely drives it before it can build on it.
 ///
@@ -805,7 +805,7 @@ async fn retransmits_fire_under_loss_but_not_on_a_perfect_link() {
     );
 }
 
-/// BWE Stage 2.0 baseline measurement: per-tier (`Critical` = CDF53 passes
+/// Baseline measurement: per-tier (`Critical` = CDF53 passes
 /// 0-3, `Refinement` = passes 4-13) ACK round-trip latency, recorded in
 /// `docs/specs/bwe-tier-latency-baseline.md`. This is the pre-pacer number
 /// Stage 2's pacer restructure has to beat — see that doc.
@@ -897,7 +897,7 @@ async fn bwe_tier_latency_baseline() {
             r.refinement_latency_max_us,
             r.refinement_latency_buckets,
         );
-        // BWE Stage 2.1: the same run's `queued_at -> ACK` pair, and the
+        // The same run's `queued_at -> ACK` pair, and the
         // within-run critical/refinement ratio for each metric — see
         // `docs/specs/bwe-tier-latency-baseline.md` for why the ratio,
         // not the absolute mean, is the number that matters here.
@@ -977,7 +977,7 @@ async fn bwe_tier_latency_baseline() {
 }
 
 /// Same shape as `busy_frames`, but over a caller-chosen grid instead of a
-/// fixed 4x4 — BWE Stage 2.4b's positive probe-fill scene needs enough
+/// fixed 4x4 — the positive probe-fill scene needs enough
 /// simultaneous CDF53 demand that goog_cc's first exponential probe window
 /// (which opens within the first couple of injected frames — see
 /// `docs/specs/bwe-probe-emission-timing.md`) lands while the scheduler
@@ -1001,7 +1001,7 @@ fn busy_frames_grid(n: usize, cols: u8, rows: u8) -> Vec<FrameScript> {
         .collect()
 }
 
-/// BWE Stage 2.4b acceptance: on a busy enough link, probe clusters must
+/// Probe-fill acceptance: on a busy enough link, probe clusters must
 /// actually complete — not just open and get abandoned. This is the
 /// positive half of the fix's acceptance bar in
 /// `docs/specs/bwe-probe-emission-timing.md`.
@@ -1035,7 +1035,7 @@ fn busy_frames_grid(n: usize, cols: u8, rows: u8) -> Vec<FrameScript> {
 ///
 /// What this test asserts is narrower and still worth asserting: a real
 /// session driven end-to-end *can* complete a probe cluster at all, which was
-/// false before Stage 2.4. Attribution of the fix lives in the two unit tests
+/// false before the probe fix. Attribution of the fix lives in the two unit tests
 /// named above; they call the method directly and fail if it stops working.
 #[tokio::test(start_paused = true)]
 async fn probe_windows_are_opened_on_a_busy_link() {
@@ -1080,7 +1080,7 @@ async fn probe_windows_are_opened_on_a_busy_link() {
     // can assert is narrower and still worth guarding: the probe controller
     // is alive and opening windows at all. Zero windows would mean probing
     // stopped being driven — the state this system was actually in before
-    // Stage 2.4, when `on_network_availability` was never called.
+    // before the probe fix, when `on_network_availability` was never called.
     assert!(
         probes_completed_total + probes_abandoned_total > 0,
         "a busy 8x8 CDF53 link must at least open probe windows across 10 \
@@ -1091,7 +1091,7 @@ async fn probe_windows_are_opened_on_a_busy_link() {
     );
 }
 
-/// BWE Stage 2.4b's negative control: a scene with genuinely insufficient
+/// Probe-fill negative control: a scene with genuinely insufficient
 /// demand must still show the probe window opening and being abandoned —
 /// `probes_abandoned` moving while `probes_completed` stays at zero. Without
 /// this, `probe_windows_are_opened_on_a_busy_link`'s assertion could be
@@ -1787,7 +1787,7 @@ async fn a_slow_lossy_handshake_is_not_closed_as_never_hello() {
         .expect("a legitimate client on a 10% loss link must get a session");
 }
 
-/// D1 PR-1 (F5): once a scripted scene's frames run out, the heartbeats that
+/// Once a scripted scene's frames run out, the heartbeats that
 /// keep the admission pass running tick at the scene's `cadence_us`, not at a
 /// harness constant. A cadence that is neither the old 100 ms heartbeat nor
 /// the default 33 ms makes the two distinguishable.

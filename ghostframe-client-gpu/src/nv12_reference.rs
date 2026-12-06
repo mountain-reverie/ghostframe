@@ -246,7 +246,7 @@ mod tests {
         assert!(rgba[2] < 5, "blue channel should be ~0, got {rgba:?}");
     }
 
-    /// The exact worked case from the double-rounding review (C1(A)): an
+    /// The exact worked case from the double-rounding analysis: an
     /// `f32`-only `v * 255.0 + 0.5` computes 130 for the G channel here;
     /// the true rounding of the exact product is 129. Pins the regression
     /// directly rather than only through the full-cube sweep, which is not

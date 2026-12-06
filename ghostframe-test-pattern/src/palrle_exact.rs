@@ -2,8 +2,7 @@
 //! `--palrle-exact --x11-sink` mode.
 //!
 //! Paint-once scene with four 32×32 PalRle test tiles, each with a
-//! distinct 2-color pattern. Drives `e2e_palrle_exact_pixels` (M3.2c
-//! B1 follow-up). The four tiles are at tile coords (5,5), (10,5),
+//! distinct 2-color pattern. Drives `e2e_palrle_exact_pixels`. The four tiles are at tile coords (5,5), (10,5),
 //! (5,10), (10,10) — well-separated so dirty detection treats each
 //! independently. Background is dark grey (BG_PIXEL = 0x141414).
 //!

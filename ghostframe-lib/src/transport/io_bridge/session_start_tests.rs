@@ -5,7 +5,6 @@
 //! anyone and used to force a full reset each time. A token bucket over
 //! session starts bounds it.
 //!
-//! Review 2026-11-25, AV-8.
 
 use super::session::{StartBucket, SESSION_START_BURST, SESSION_START_REFILL};
 use super::*;

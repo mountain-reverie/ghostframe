@@ -515,8 +515,7 @@ pub struct AdmissionCounters {
     /// Datagrams sent without the gate (H.264 frames, control datagrams)
     /// that quinn accepted while its FIFO already held `D_target` or more:
     /// the depth the gate cannot hold because something bypassed it. Nonzero
-    /// is expected while video plays; the bound P2a states is for the gated
-    /// classes.
+    /// is expected while video plays; the bound the gated scene states is for the gated classes.
     pub ungated_at_depth: u64,
     /// Short bundles (`len + 64 < max_dg`) quinn accepted while its FIFO was
     /// non-empty and the previous accepted bundle was short too: the pairs
@@ -608,7 +607,7 @@ pub struct BlockRepairSplit {
     pub initial_ideal_milli: u64,
     pub initial_pad_milli: u64,
     pub initial_header_bytes: u64,
-    /// Blocks the cap on `r` by symbol bytes bound (TB1).
+    /// Blocks the cap on `r` by symbol bytes bound.
     pub adapt_cap_bytes: u64,
 }
 
@@ -760,7 +759,7 @@ pub struct InstrumentSummary {
     /// range): what the rule's overhead is measured against.
     pub block_k_buckets: [u32; 24],
     pub block_repairs_sent: u64,
-    /// Where the repair bytes went (TB0).
+    /// Where the repair bytes went.
     pub block_split: BlockRepairSplit,
     pub fec_recovered_rx: u64,
     pub fec_declined_rx: u64,

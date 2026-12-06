@@ -95,7 +95,7 @@ pub(crate) fn write(
 
     // ---- Section 4: Per-codec micro-bench latency (µs) ----
     // Latency lives in criterion's HTML report (not the side-channel JSON);
-    // M3.5b stitches it in. M3.5a stub: TODO cells.
+    // The criterion numbers are stitched in here. Stub: TODO cells.
     writeln!(f, "## 4. Per-codec micro-bench latency (µs)")?;
     writeln!(f)?;
     writeln!(f, "| Codec | LZ4 | {} |", classes.join(" | "))?;
@@ -108,7 +108,7 @@ pub(crate) fn write(
         for lz4 in &[false, true] {
             write!(f, "| `{}` | {} ", codec, if *lz4 { "yes" } else { "no" })?;
             for _class in &classes {
-                // Cells filled by M3.5b from criterion's estimates.json files.
+                // Cells filled from criterion's estimates.json files.
                 write!(f, "| TODO(M3.5b) ")?;
             }
             writeln!(f, "|")?;
@@ -237,7 +237,7 @@ pub(crate) fn write(
     )?;
     writeln!(f)?;
 
-    // ---- Section 9: M3.6 Dynamic Policy — mode dwell × bw × scene ----
+    // ---- Section 9: dynamic policy — mode dwell × bw × scene ----
     writeln!(f, "## 9. Mode dwell × bandwidth × scene (M3.6)")?;
     writeln!(f)?;
     // Bandwidth-matrix runs label scenes "<bw>/<scene>". Other sweep modes
@@ -378,7 +378,7 @@ pub(crate) fn write(
     }
     writeln!(f)?;
 
-    // ---- Section 12: M3.7a Loss axis ----
+    // ---- Section 12: loss axis ----
     {
         let mut rows: Vec<(&String, &SceneSummary)> = state
             .scenes
@@ -436,7 +436,7 @@ pub(crate) fn write(
         }
     }
 
-    // ---- Section 13: M3.7b Shaping matrix (realistic-cwnd mode dwell) ----
+    // ---- Section 13: shaping matrix (realistic-cwnd mode dwell) ----
     {
         let mut rows: Vec<(&String, &SceneSummary)> = state
             .scenes
@@ -481,7 +481,7 @@ pub(crate) fn write(
         }
     }
 
-    // ---- Section 14: M3.7b Headroom sweep (HEADROOM_MIN_BYTES_PER_US) ----
+    // ---- Section 14: headroom sweep (HEADROOM_MIN_BYTES_PER_US) ----
     {
         let mut rows: Vec<(&String, &SceneSummary)> = state
             .scenes

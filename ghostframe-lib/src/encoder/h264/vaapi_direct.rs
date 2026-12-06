@@ -1248,7 +1248,7 @@ impl VaapiDirect {
             })
     }
 
-    /// Turn the 16 bps nudge off (T4's control: a cap-only change then does
+    /// Turn the 16 bps nudge off (the control: a cap-only change then does
     /// not latch).
     pub(crate) fn set_resend_variant_for_test(&mut self, v: ResendVariant) {
         if let Some(s) = self.session.as_mut() {
