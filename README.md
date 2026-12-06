@@ -112,8 +112,7 @@ just build-release
 `~/.config/autostart/ghostframe-server.desktop` (some desktops, Enlightenment
 among them, never activate `graphical-session.target`), and enables the unit.
 From then on the server starts with your graphical session. It starts the
-service itself when the node has already joined a tailnet (including a
-registration left by the old `ghostframe-xdaemon`, which it adopts); otherwise
+service itself when the node has already joined a tailnet; otherwise
 it tells you to run `login`, which enables and starts the service once the
 join succeeds (after releasing the state lock; if that fails it warns, still
 exits 0 and prints the `systemctl --user` commands to run by hand). With no
@@ -123,13 +122,7 @@ lock, so stop it (`systemctl --user stop ghostframe-server`) before a repeat
 
 `install` must be run from your desktop session: it refuses root, needs the
 user systemd manager to be reachable, and needs `HOME` to match your passwd
-home. It also replaces the old `packaging/install.sh` install (attach or
-headless): it stops and removes those user units, and lists any root-owned
-leftovers with the command to remove them; it never touches `/etc`. When run
-from inside the old headless session, stopping that session would kill it, so
-it re-runs itself as the transient unit `ghostframe-install`; follow it with
-`journalctl --user -u ghostframe-install -f`. `login` and `capture` refuse to
-run while the old `ghostframe-xdaemon` unit is installed or running.
+home. It never touches `/etc`.
 
 Joined means the file `.joined` exists in the state directory, written by
 `login` or by a `capture` that joined with `TS_AUTHKEY`. The service never
@@ -156,7 +149,6 @@ capturing as the machine's recovery view, and a mode it cannot show removes
 that view exactly when it is needed. Change it with
 `ghostframe-server install --force --max-resolution 2560x1440`, or
 `--max-resolution none`. The value is `GHOSTFRAME_MAX_RESOLUTION` in the unit.
-(The old `GHOSTFRAME_ATTACH_MAX_RESOLUTION` is no longer read.)
 
 ### Mode changes and Enlightenment
 

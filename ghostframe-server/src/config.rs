@@ -28,8 +28,7 @@
 //! | `GHOSTFRAME_RANDR_SETTLE_MS` | least wait after a mode change before checking the desktop kept it | 5000 (`0` turns the read-back off) |
 //! | `GHOSTFRAME_DAMAGE_REPORT` | XDamage report level: `raw` selects `RawRectangles`, anything else `NonEmpty` + `FetchRegion` | `nonempty` |
 //! | `GHOSTFRAME_DAMAGE_MODE` | damage-driven encoding: `off`, `shadow` (hints and sweeps are computed and judged against the library's full compare, the whole screen is still grabbed), `on` (band grab: only the damaged rows are copied, the library compares only the damaged rows, and a tick with no damage is content-free) | `on` |
-//! | `GHOSTFRAME_INSTALL_DETACHED` | `1`: `install` is the re-exec'd copy running as a transient unit; never re-exec again | unset |
-//! | `XDG_RUNTIME_DIR` | whether a user systemd manager can be asked about the old xdaemon (`login`, `capture`), and whether `login` enables and starts the installed unit | unset |
+//! | `XDG_RUNTIME_DIR` | whether a user systemd manager can be asked (`login` enables and starts the installed unit through it) | unset |
 //! | `GHOSTFRAME_MAX_RESOLUTION` | `WxH` resolution ceiling, or `none` | none (the unit `install` writes sets `1920x1080`) |
 
 pub(crate) const DEFAULT_CAPTURE_FPS: u64 = 30;
@@ -120,7 +119,6 @@ pub(crate) struct ServerConfig {
     /// Explicit `TS_STATE_DIR`, if set and non-empty. Use [`Self::state_dir`].
     ts_state_dir: Option<String>,
     xdg_state_home: Option<String>,
-    install_detached: bool,
     xdg_runtime_dir: Option<String>,
     home: Option<String>,
     pub ts_authkey: Option<String>,
@@ -188,11 +186,6 @@ impl ServerConfig {
         }
     }
 
-    /// Whether this is the re-exec'd copy of `install` (see `GHOSTFRAME_INSTALL_DETACHED`).
-    pub(crate) fn install_detached(&self) -> bool {
-        self.install_detached
-    }
-
     /// Whether a user systemd manager is plausibly reachable (`XDG_RUNTIME_DIR` set).
     pub(crate) fn user_manager_possible(&self) -> bool {
         self.xdg_runtime_dir.is_some()
@@ -236,7 +229,6 @@ impl ServerConfig {
                 .unwrap_or_else(|| default_hostname(system_hostname)),
             ts_state_dir: nonempty("TS_STATE_DIR"),
             xdg_state_home: nonempty("XDG_STATE_HOME"),
-            install_detached: get("GHOSTFRAME_INSTALL_DETACHED").as_deref() == Some("1"),
             xdg_runtime_dir: nonempty("XDG_RUNTIME_DIR"),
             home: nonempty("HOME"),
             ts_authkey: get("TS_AUTHKEY"),
@@ -391,16 +383,12 @@ mod tests {
     }
 
     #[test]
-    fn max_resolution_is_read_from_its_new_name_only() {
+    fn max_resolution_is_read_from_its_variable() {
         assert_eq!(
             cfg(&[("GHOSTFRAME_MAX_RESOLUTION", "2560x1440")])
                 .max_resolution
                 .as_deref(),
             Some("2560x1440")
-        );
-        assert_eq!(
-            cfg(&[("GHOSTFRAME_ATTACH_MAX_RESOLUTION", "2560x1440")]).max_resolution,
-            None
         );
         // An empty value means unset, like the neighbouring keys.
         assert_eq!(

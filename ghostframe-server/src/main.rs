@@ -46,21 +46,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         std::process::exit(1);
     }
 
-    // The old xdaemon shares the tailnet state and takes no lock on it.
-    if matches!(
-        cli.command,
-        Command::Capture { .. } | Command::Login { .. } | Command::Logout { .. }
-    ) && let Err(e) = refuse_if_legacy_xdaemon_installed(&cfg)
-    {
-        eprintln!("error: {e}");
-        // 2: the unit does not restart-loop on it.
-        std::process::exit(if matches!(cli.command, Command::Capture { .. }) {
-            2
-        } else {
-            1
-        });
-    }
-
     let result = match cli.command {
         Command::Capture { x11_wait_ms } => {
             return commands::capture::run(cfg, commands::capture::x11_wait(x11_wait_ms))
@@ -107,54 +92,11 @@ fn install(
     max_resolution: Option<cli::MaxResolution>,
     display: Option<&str>,
 ) -> Result<(), String> {
-    util::ignore_sighup();
     let (home, pw) = checked_home(cfg)?;
     let paths = commands::install::InstallPaths::new(&home);
     commands::install::refuse_root(util::euid(), "install")?;
     let exe = std::env::current_exe().map_err(|e| format!("locating this binary: {e}"))?;
     let username = pw.map(|p| p.name).ok_or("this uid has no passwd entry")?;
-    // Inside the old headless session, stopping it would kill this process:
-    // continue as a transient unit outside its cgroup, running the installed
-    // copy (copied first, so the unit does not depend on this path).
-    let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let detaching =
-        !cfg.install_detached() && commands::install::in_legacy_headless_cgroup(&cgroup);
-    if detaching {
-        commands::install::copy_binary(&exe, &paths.bin, force)?;
-    }
-    // The detached copy's output goes to a journal nobody is watching: decide
-    // the cap and the display here (the transient unit's environment is the
-    // manager's, and this shell is the old headless session, whose DISPLAY is
-    // about to be removed with it), print them where the terminal is (once
-    // the hand-off has succeeded), and pass them on explicitly so the copy
-    // writes what was printed.
-    let (args, cap_line) = if detaching {
-        let (args, line) = commands::install::detach_install_args(
-            force,
-            max_resolution,
-            display,
-            &paths.unit_dir.join(commands::install::UNIT_NAME),
-        );
-        (args, Some(line))
-    } else {
-        (
-            commands::install::install_args(force, max_resolution, display),
-            None,
-        )
-    };
-    if commands::install::maybe_detach(
-        &mut commands::install::RealSystemctl,
-        &cgroup,
-        cfg.install_detached(),
-        &paths.bin,
-        &args,
-        &mut std::io::stdout(),
-    )? {
-        if let Some(line) = cap_line {
-            println!("{line}");
-        }
-        return Ok(());
-    }
     let state_dir = cfg.unit_state_dir(&home)?;
     if let Some(ts) = cfg.ts_state_dir()
         && std::path::Path::new(ts) != state_dir
@@ -240,19 +182,6 @@ fn warn_if_login_state_dir_differs(cfg: &config::ServerConfig) -> bool {
         return true;
     }
     false
-}
-
-/// `login`, `logout` and `capture` refuse while the old xdaemon is installed or active.
-fn refuse_if_legacy_xdaemon_installed(cfg: &config::ServerConfig) -> Result<(), String> {
-    let home = cfg.home().map(std::path::Path::new);
-    commands::install::refuse_if_legacy_xdaemon(home, || {
-        // Only ask when a user manager is plausibly there (XDG_RUNTIME_DIR).
-        cfg.user_manager_possible()
-            && commands::install::Systemctl::is_active(
-                &mut commands::install::RealSystemctl,
-                "ghostframe-xdaemon.service",
-            )
-    })
 }
 
 #[cfg(test)]

@@ -577,12 +577,6 @@ mod tests {
             }
             Ok(String::new())
         }
-        fn is_active(&mut self, _: &str) -> bool {
-            false
-        }
-        fn systemd_run(&mut self, _: &[String]) -> Result<(), String> {
-            Err("not expected".into())
-        }
     }
 
     /// A joined login with `HOME` (and optionally a user manager) in a

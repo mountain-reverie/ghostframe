@@ -3,9 +3,7 @@
 //!
 //! Everything written lives under the user's home: the binary in
 //! `~/.local/bin`, the unit in `~/.config/systemd/user`, the autostart entry
-//! in `~/.config/autostart`. `install` also migrates away from the old
-//! `packaging/install.sh` layout, removing only files whose names it knows,
-//! and reports root-owned leftovers in `/etc` without touching them.
+//! in `~/.config/autostart`.
 //!
 //! Nothing here reads the environment or derives a path on its own: every
 //! location comes in through [`InstallPaths`] and [`InstallContext`], and
@@ -26,38 +24,6 @@ pub(crate) const AUTOSTART_NAME: &str = "ghostframe-server.desktop";
 
 const UNIT_TEMPLATE: &str = include_str!("../../templates/ghostframe-server.service.in");
 const AUTOSTART_TEMPLATE: &str = include_str!("../../templates/ghostframe-server.desktop");
-
-/// User units the old installer wrote, by exact name. `ghostframe-xorg*.service`
-/// is matched by [`is_legacy_unit`] as well.
-/// The old installer's daemon unit.
-const LEGACY_XDAEMON_UNIT: &str = "ghostframe-xdaemon.service";
-const LEGACY_UNITS: &[&str] = &[
-    LEGACY_XDAEMON_UNIT,
-    "ghostframe.target",
-    "ghostframe-wm.service",
-    "ghostframe-xorg.service",
-];
-/// Drop-in directories of earlier pre-release units (the 2026-10-29 stopgap
-/// lives in one).
-const LEGACY_DROPIN_DIRS: &[&str] = &["ghostframe-xdaemon.service.d"];
-/// The old attach-mode autostart entry.
-/// The one file the 2026-10-29 stopgap put in the drop-in directory.
-const STOPGAP_DROPIN: &str = "50-force-root-get-image.conf";
-const LEGACY_AUTOSTART: &str = "ghostframe-attach.desktop";
-
-/// Root-owned files the old installer wrote and nothing needs any more.
-/// Listed with the command to remove them; never touched.
-const ROOT_LEFTOVERS: &[&str] = &[
-    "etc/systemd/system/getty@tty1.service.d/99-ghostframe-autologin.conf",
-    "etc/X11/ghostframe-headless.conf",
-    // Written by the old packaging/install.sh.
-    "usr/local/bin/ghostframe-xdaemon",
-];
-
-fn is_legacy_unit(name: &str) -> bool {
-    LEGACY_UNITS.contains(&name)
-        || (name.starts_with("ghostframe-xorg") && name.ends_with(".service"))
-}
 
 /// Where `install` writes, derived from the home directory alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,8 +54,7 @@ pub(crate) struct InstallContext<'a> {
     /// The directory holding `etc/`: `/` in production.
     pub sysroot: &'a Path,
     /// The tsnet state directory, if one can be derived. Seeded means
-    /// `.joined` exists there; a registered `tailscaled.state` without the
-    /// marker (the old xdaemon's) is adopted once the old unit is stopped.
+    /// `.joined` exists there.
     pub state_dir: Option<&'a Path>,
     /// The user's login name, for the autologin check.
     pub username: &'a str,
@@ -102,8 +67,7 @@ pub(crate) struct InstallContext<'a> {
     pub shell_display: Option<&'a str>,
 }
 
-/// `systemctl --user` (and `systemd-run`), behind a trait so tests can
-/// record the calls.
+/// `systemctl --user`, behind a trait so tests can record the calls.
 pub(crate) trait Systemctl {
     /// Run `systemctl --user <args>` and return its stdout; `Err` carries the
     /// reason.
@@ -112,17 +76,6 @@ pub(crate) trait Systemctl {
     fn user(&mut self, args: &[&str]) -> Result<(), String> {
         self.user_output(args).map(|_| ())
     }
-    /// Whether the unit is active right now (false when unknown).
-    fn is_active(&mut self, unit: &str) -> bool;
-    /// Run `systemd-run <args>`.
-    fn systemd_run(&mut self, args: &[String]) -> Result<(), String>;
-}
-
-/// Whether a failed `systemctl --user <args>` that exited with `code` counts
-/// as success: `stop` of a unit the manager has not loaded exits 5 ("Unit …
-/// not loaded"), and there is nothing to stop. Nothing else is forgiven.
-pub(crate) fn stop_ok(args: &[&str], code: Option<i32>) -> bool {
-    args.first() == Some(&"stop") && code == Some(5)
 }
 
 /// The real `systemctl`. `LC_ALL=C` keeps its messages stable.
@@ -136,7 +89,7 @@ impl Systemctl for RealSystemctl {
             .args(args)
             .output()
             .map_err(|e| format!("cannot run systemctl: {e}"))?;
-        if out.status.success() || stop_ok(args, out.status.code()) {
+        if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
             Err(format!(
@@ -146,124 +99,6 @@ impl Systemctl for RealSystemctl {
             ))
         }
     }
-
-    fn is_active(&mut self, unit: &str) -> bool {
-        std::process::Command::new("systemctl")
-            .env("LC_ALL", "C")
-            .args(["--user", "is-active", "--quiet", unit])
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-
-    fn systemd_run(&mut self, args: &[String]) -> Result<(), String> {
-        let out = std::process::Command::new("systemd-run")
-            .env("LC_ALL", "C")
-            .args(args)
-            .output()
-            .map_err(|e| format!("cannot run systemd-run: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "systemd-run failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
-        }
-    }
-}
-
-/// True if a `/proc/self/cgroup` listing puts this process under the old
-/// headless session's `ghostframe-wm.service` or `ghostframe-xorg*.service`:
-/// stopping those kills it. Lines are `hierarchy:controllers:path` (cgroup v2
-/// has one `0::path` line; v1 or hybrid has several, one of them
-/// `name=systemd`).
-pub(crate) fn in_legacy_headless_cgroup(cgroup: &str) -> bool {
-    cgroup.lines().any(|line| {
-        let mut parts = line.splitn(3, ':');
-        let path = parts.nth(2).unwrap_or("");
-        path.split('/').any(is_headless_session_unit)
-    })
-}
-
-fn is_headless_session_unit(component: &str) -> bool {
-    component == "ghostframe-wm.service"
-        || (component.starts_with("ghostframe-xorg") && component.ends_with(".service"))
-}
-
-/// The `install` arguments to repeat in the transient unit.
-/// The flag is repeated only when it was given: the re-exec'd copy then
-/// resolves an absent one against the installed unit itself.
-pub(crate) fn install_args(
-    force: bool,
-    max: Option<MaxResolution>,
-    display: Option<&str>,
-) -> Vec<String> {
-    let mut a = vec!["install".to_string()];
-    if force {
-        a.push("--force".into());
-    }
-    if let Some(max) = max {
-        a.push("--max-resolution".into());
-        a.push(match max {
-            MaxResolution::Limit(w, h) => format!("{w}x{h}"),
-            MaxResolution::Unlimited => "none".into(),
-        });
-    }
-    if let Some(display) = display {
-        a.push("--display".into());
-        a.push(display.into());
-    }
-    a
-}
-
-/// If this process runs inside the old headless session, re-run `install` as
-/// the transient user unit `ghostframe-install` (outside that cgroup, so
-/// stopping the session cannot kill it) and return `true`; the caller then
-/// exits. `exe` is the installed copy (`~/.local/bin/ghostframe-server`), so
-/// the unit does not depend on a path that may vanish. `detached` is true in
-/// the re-exec'd copy, which never re-execs again.
-pub(crate) fn maybe_detach(
-    sys: &mut dyn Systemctl,
-    cgroup: &str,
-    detached: bool,
-    exe: &Path,
-    install_args: &[String],
-    out: &mut dyn Write,
-) -> Result<bool, String> {
-    if detached || !in_legacy_headless_cgroup(cgroup) {
-        return Ok(false);
-    }
-    let mut args: Vec<String> = [
-        "--user",
-        "--collect",
-        "--unit=ghostframe-install",
-        "--setenv=GHOSTFRAME_INSTALL_DETACHED=1",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    args.push(exe.display().to_string());
-    args.extend(install_args.iter().cloned());
-    sys.systemd_run(&args).map_err(|e| {
-        if e.contains("already exists") {
-            format!(
-                "{e}\n  an install is already running: journalctl --user -u ghostframe-install -f"
-            )
-        } else {
-            format!(
-                "{e}\n  no unit was written and nothing was stopped (the binary itself may \
-                 have been copied); re-run `ghostframe-server install`"
-            )
-        }
-    })?;
-    let _ = writeln!(
-        out,
-        "the old headless session will end; install continues as ghostframe-install.service \
-         - follow it with `journalctl --user -u ghostframe-install -f` (e.g. over ssh), or \
-         reconnect once ghostframe-server is up.\n  Exit status 0 here means the install was \
-         handed off, not that it has finished."
-    );
-    Ok(true)
 }
 
 /// `TS_STATE_DIR` from the value of `systemctl --user show -p Environment
@@ -294,35 +129,6 @@ pub(crate) fn ts_state_dir_from_environment(env_line: &str) -> Option<PathBuf> {
         .rev()
         .find_map(|w| w.strip_prefix("TS_STATE_DIR="))?;
     Path::new(v).is_absolute().then(|| PathBuf::from(v))
-}
-
-/// Refuse `login`, `logout` and `capture` while the old installer's xdaemon is still
-/// installed or running: it shares the tailnet state directory and takes no
-/// lock on it. `active` is asked only when the file check passes.
-pub(crate) fn refuse_if_legacy_xdaemon(
-    home: Option<&Path>,
-    active: impl FnOnce() -> bool,
-) -> Result<(), String> {
-    if let Some(h) = home
-        && InstallPaths::new(h)
-            .unit_dir
-            .join(LEGACY_XDAEMON_UNIT)
-            .symlink_metadata()
-            .is_ok()
-    {
-        return Err(
-            "the old ghostframe-xdaemon is installed or running; run `ghostframe-server \
-                 install` first"
-                .into(),
-        );
-    }
-    if active() {
-        return Err(format!(
-            "the old ghostframe-xdaemon is installed or running; run `systemctl --user stop \
-             {LEGACY_XDAEMON_UNIT}`, then `ghostframe-server install`"
-        ));
-    }
-    Ok(())
 }
 
 /// A local X display, `:N` or `:N.S` with decimal numbers (at most five
@@ -533,34 +339,6 @@ pub(crate) fn max_resolution_line(max: &ResolvedMax) -> String {
     )
 }
 
-/// The arguments for the detached re-exec, with the cap and the display
-/// resolved here, in the terminal's process, against the unit that is
-/// installed now: the detached copy then writes exactly the value this
-/// returns the line for.
-///
-/// The shell's own `DISPLAY` is deliberately not an input. This runs only
-/// inside the old headless session, whose X server (`:1`) the migration is
-/// about to stop and delete; recording it would point the new unit at a
-/// display that is gone. The display comes from `--display`, else the
-/// installed unit, else `:0` with the warning.
-pub(crate) fn detach_install_args(
-    force: bool,
-    requested: Option<MaxResolution>,
-    requested_display: Option<&str>,
-    unit: &Path,
-) -> (Vec<String>, String) {
-    let resolved = resolve_max_resolution(requested, unit);
-    let display = resolve_display(requested_display, None, unit);
-    (
-        install_args(force, Some(resolved.max), Some(&display.display)),
-        format!(
-            "{}\n{}",
-            max_resolution_line(&resolved),
-            display_line(&display)
-        ),
-    )
-}
-
 /// What `install` writes as the resolution cap, and why, for the line it
 /// prints.
 #[derive(Debug, PartialEq, Eq)]
@@ -641,13 +419,6 @@ pub(crate) fn render_autostart() -> &'static str {
     AUTOSTART_TEMPLATE
 }
 
-/// A `systemctl` failure right after the files were written, before the old
-/// units were touched: only a re-run is safe (`enable --now` would start the
-/// new service next to a running old one).
-fn retry_hint(e: String) -> String {
-    format!("{e}\n  re-running `ghostframe-server install` is safe and finishes the job")
-}
-
 /// A `systemctl` failure after the files are written: install is idempotent,
 /// so say how to finish.
 fn finish_hint(e: String) -> String {
@@ -686,7 +457,7 @@ pub(crate) fn validated_home(
     Ok(PathBuf::from(pw))
 }
 
-/// `install`, its detach step, `uninstall`, `login` and `logout` refuse root
+/// `install`, `uninstall`, `login` and `logout` refuse root
 /// first: each acts on one user's files or tailnet state. `capture` does not
 /// (the e2e container runs it as root).
 pub(crate) fn refuse_root(euid: u32, command: &str) -> Result<(), String> {
@@ -703,18 +474,8 @@ pub(crate) fn refuse_root(euid: u32, command: &str) -> Result<(), String> {
 ///
 /// 1. Refuse root; require a reachable user manager (`show-environment`).
 ///    Nothing has been touched yet, so a failure here is free.
-/// 2. Warn if a headless `ghostframe-xorg` session is active: stopping it
-///    ends the session this may be running in (SIGHUP is ignored by the
-///    caller, so install still finishes).
-/// 3. Everything that does not depend on the old units being stopped:
-///    binary, unit, autostart, `daemon-reload`, `enable`.
-/// 4. Stop every earlier pre-release unit by name, file or no file. A failure
-///    is fatal, and nothing below has happened: those files are intact, so a
-///    re-run retries the stop.
-/// 5. Only now delete those files and `daemon-reload` again.
-/// 6. Only now, with the old xdaemon confirmed stopped, read its state and
-///    adopt a registration that predates the marker.
-/// 7. Last: start the new service, if the node has joined.
+/// 2. Binary, unit, autostart, `daemon-reload`, `enable`.
+/// 3. Last: start the new service, if the node has joined.
 pub(crate) fn install(
     ctx: &InstallContext<'_>,
     force: bool,
@@ -739,20 +500,6 @@ pub(crate) fn install(
     }
 
     // 2.
-    let stop_names = legacy_stop_names(ctx.paths)?;
-    for n in stop_names
-        .iter()
-        .filter(|n| n.starts_with("ghostframe-xorg"))
-    {
-        if sys.is_active(n) {
-            w(
-                out,
-                format!("warning: {n} is active; stopping it ends that graphical session"),
-            );
-        }
-    }
-
-    // 3.
     match copy_binary(ctx.current_exe, &ctx.paths.bin, force)? {
         CopyOutcome::AlreadyRunningFromTarget => w(
             out,
@@ -793,8 +540,8 @@ pub(crate) fn install(
             ctx.paths.autostart_dir.join(AUTOSTART_NAME).display()
         ),
     );
-    sys.user(&["daemon-reload"]).map_err(retry_hint)?;
-    sys.user(&["enable", UNIT_NAME]).map_err(retry_hint)?;
+    sys.user(&["daemon-reload"]).map_err(finish_hint)?;
+    sys.user(&["enable", UNIT_NAME]).map_err(finish_hint)?;
 
     // The state directory is the one the *unit* uses, as the user manager
     // expanded it, not whatever this shell derives.
@@ -810,52 +557,9 @@ pub(crate) fn install(
             ctx.state_dir.map(Path::to_path_buf)
         }
     };
-    let state_dir = unit_state.as_deref();
+    let seeded = unit_state.as_deref().is_some_and(state::state_dir_seeded);
 
-    // 4.
-    for name in &stop_names {
-        sys.user(&["stop", name]).map_err(|e| {
-            format!(
-                "{e}\n  the old unit may still be running, so nothing of it was removed and \
-                 the tailnet state was not touched; fix that and re-run `ghostframe-server install`"
-            )
-        })?;
-    }
-
-    // 5.
-    for removed in remove_legacy(ctx.paths, out)? {
-        w(out, format!("migrate: removed {}", removed.display()));
-    }
-    for leftover in root_leftovers(ctx.sysroot) {
-        w(
-            out,
-            format!(
-                "leftover from the old root install: {leftover}\n  remove it with: sudo rm {leftover}"
-            ),
-        );
-    }
-    sys.user(&["daemon-reload"]).map_err(finish_hint)?;
-
-    // 6. The old xdaemon registered the node without writing the marker.
-    let mut seeded = state_dir.is_some_and(state::state_dir_seeded);
-    if let Some(dir) = state_dir
-        && !seeded
-        && state::state_is_registered(dir)
-    {
-        state::mark_joined(dir).map_err(|e| {
-            format!(
-                "recording the tailnet registration in {}: {e}",
-                dir.display()
-            )
-        })?;
-        seeded = true;
-        w(
-            out,
-            "state: adopted the existing tailnet registration".into(),
-        );
-    }
-
-    // 7.
+    // 3.
     if seeded {
         sys.user(&["restart", UNIT_NAME]).map_err(finish_hint)?;
         w(out, format!("service: enabled and (re)started {UNIT_NAME}"));
@@ -864,9 +568,7 @@ pub(crate) fn install(
             out,
             format!(
                 "service: enabled {UNIT_NAME}, not started: this node has not joined a tailnet.\n  \
-                 run `ghostframe-server login` (it starts the service).\n  \
-                 Do not run `login` while the old ghostframe-xdaemon is still up: both would use \
-                 one tailnet state directory."
+                 run `ghostframe-server login` (it starts the service)."
             ),
         );
     }
@@ -909,7 +611,7 @@ pub(crate) fn uninstall(
         paths.autostart_dir.join(AUTOSTART_NAME),
         paths.bin.clone(),
     ] {
-        if remove_if_present(&path, false)? {
+        if remove_if_present(&path)? {
             let _ = writeln!(out, "removed {}", path.display());
         }
     }
@@ -1019,126 +721,22 @@ fn write_file(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 /// Remove a file or symlink if it exists; never follows a symlink. A
-/// directory is refused unless `allow_dir` (only the listed drop-in
-/// directories). Returns whether anything was there.
-fn remove_if_present(path: &Path, allow_dir: bool) -> Result<bool, String> {
+/// directory is refused. Returns whether anything was there.
+fn remove_if_present(path: &Path) -> Result<bool, String> {
     let md = match std::fs::symlink_metadata(path) {
         Ok(md) => md,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(format!("stat {}: {e}", path.display())),
     };
-    let res = if md.is_dir() {
-        if !allow_dir {
-            return Err(format!(
-                "{} is a directory, not a file or symlink; refusing to remove it, \
-                 move it away and re-run",
-                path.display()
-            ));
-        }
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
-    };
-    res.map_err(|e| format!("removing {}: {e}", path.display()))?;
+    if md.is_dir() {
+        return Err(format!(
+            "{} is a directory, not a file or symlink; refusing to remove it, \
+             move it away and re-run",
+            path.display()
+        ));
+    }
+    std::fs::remove_file(path).map_err(|e| format!("removing {}: {e}", path.display()))?;
     Ok(true)
-}
-
-/// Every earlier pre-release unit to stop, by name: the fixed names whether or not their
-/// file exists (a loaded unit can outlive its file), plus any
-/// `ghostframe-xorg*.service` file present.
-fn legacy_stop_names(paths: &InstallPaths) -> Result<Vec<String>, String> {
-    let mut names: Vec<String> = LEGACY_UNITS.iter().map(|s| s.to_string()).collect();
-    match std::fs::read_dir(&paths.unit_dir) {
-        Ok(rd) => {
-            let mut extra: Vec<String> = rd
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| is_legacy_unit(n) && !LEGACY_UNITS.contains(&n.as_str()))
-                .collect();
-            extra.sort();
-            names.extend(extra);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("reading {}: {e}", paths.unit_dir.display())),
-    }
-    Ok(names)
-}
-
-/// Delete the old installer's unit files, drop-ins, the `*.wants/` links
-/// `enable` made for them, and the old autostart entry. Only names in the
-/// earlier-unit lists are touched; the units are already stopped.
-fn remove_legacy(paths: &InstallPaths, out: &mut dyn Write) -> Result<Vec<PathBuf>, String> {
-    let mut removed = Vec::new();
-    let entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(&paths.unit_dir) {
-        Ok(rd) => rd.filter_map(Result::ok).collect(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(format!("reading {}: {e}", paths.unit_dir.display())),
-    };
-    for entry in &entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_legacy_unit(&name) {
-            if remove_if_present(&entry.path(), false)? {
-                removed.push(entry.path());
-            }
-        } else if LEGACY_DROPIN_DIRS.contains(&name.as_str()) {
-            let mut foreign = false;
-            let mut files: Vec<String> = std::fs::read_dir(entry.path())
-                .map(|rd| {
-                    rd.filter_map(Result::ok)
-                        .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            files.sort();
-            for f in &files {
-                let _ = writeln!(out, "migrate: removing drop-in {name}/{f}");
-                foreign |= f != STOPGAP_DROPIN;
-            }
-            if remove_if_present(&entry.path(), true)? {
-                removed.push(entry.path());
-            }
-            if foreign {
-                let _ = writeln!(
-                    out,
-                    "  {name}/ held a file other than {STOPGAP_DROPIN}: if it carried settings \
-                     you want, recreate them with `systemctl --user edit ghostframe-server` \
-                     (GHOSTFRAME_ATTACH_MAX_RESOLUTION is now GHOSTFRAME_MAX_RESOLUTION)"
-                );
-            }
-        } else if name.ends_with(".wants") && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            for link in std::fs::read_dir(entry.path())
-                .map_err(|e| format!("reading {}: {e}", entry.path().display()))?
-                .filter_map(Result::ok)
-            {
-                let link_name = link.file_name().to_string_lossy().into_owned();
-                if is_legacy_unit(&link_name) && remove_if_present(&link.path(), false)? {
-                    removed.push(link.path());
-                }
-            }
-            // `enable` of an earlier pre-release unit created this directory (e.g.
-            // `ghostframe.target.wants`): remove it only if now empty.
-            if name.strip_suffix(".wants").is_some_and(is_legacy_unit)
-                && std::fs::remove_dir(entry.path()).is_ok()
-            {
-                removed.push(entry.path());
-            }
-        }
-    }
-    let autostart = paths.autostart_dir.join(LEGACY_AUTOSTART);
-    if remove_if_present(&autostart, false)? {
-        removed.push(autostart);
-    }
-    removed.sort();
-    Ok(removed)
-}
-
-/// The root-owned leftovers present under `sysroot`, as absolute paths.
-fn root_leftovers(sysroot: &Path) -> Vec<String> {
-    ROOT_LEFTOVERS
-        .iter()
-        .filter(|rel| sysroot.join(rel).exists())
-        .map(|rel| format!("/{rel}"))
-        .collect()
 }
 
 /// The user LightDM logs in automatically, if any: the last uncommented
@@ -1199,22 +797,12 @@ mod tests {
         calls: Vec<String>,
         /// Calls (joined args) that fail.
         fail_on: Vec<String>,
-        /// Units reported active.
-        active: Vec<String>,
-        /// When this call is made, write a registered `tailscaled.state`
-        /// into the directory: the old xdaemon registering "while it runs",
-        /// visible only if the state is read after the stop.
-        write_state_on: Option<(String, PathBuf)>,
         /// Answer to `show -p Environment`.
         env_line: Option<String>,
         /// Answer to `show-environment`.
         manager_env: Option<String>,
         /// `enable` must find this unit file already written.
         unit_path: Option<PathBuf>,
-        /// `systemd-run` argument lists.
-        runs: Vec<Vec<String>>,
-        /// `systemd-run` fails with this.
-        run_err: Option<String>,
     }
 
     impl Systemctl for Recorder {
@@ -1225,11 +813,6 @@ mod tests {
                 && let Some(u) = &self.unit_path
             {
                 assert!(u.exists(), "enable before the unit file was written");
-            }
-            if let Some((on, dir)) = &self.write_state_on
-                && *on == call
-            {
-                write_state(dir, true);
             }
             if self.fail_on.contains(&call) {
                 return Err(format!("systemctl --user {call} failed: injected"));
@@ -1242,23 +825,11 @@ mod tests {
             }
             Ok(String::new())
         }
-
-        fn systemd_run(&mut self, args: &[String]) -> Result<(), String> {
-            self.runs.push(args.to_vec());
-            match &self.run_err {
-                Some(e) => Err(e.clone()),
-                None => Ok(()),
-            }
-        }
-
-        fn is_active(&mut self, unit: &str) -> bool {
-            self.active.iter().any(|u| u == unit)
-        }
     }
 
     /// A sandbox: `root/home` is HOME, `root/sysroot` holds `etc/`, and a
-    /// canary that carries an earlier pre-release unit's *name* sits outside both. Every
-    /// test ends by checking the canary survived.
+    /// canary file sits outside both. Every test ends by checking the canary
+    /// survived.
     struct Sandbox {
         root: tempfile::TempDir,
         paths: InstallPaths,
@@ -1273,7 +844,7 @@ mod tests {
             let exe = root.path().join("build/ghostframe-server");
             std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
             std::fs::write(&exe, b"binary v2").unwrap();
-            let canary = root.path().join("canary/ghostframe-xdaemon.service");
+            let canary = root.path().join("canary/must-survive.service");
             std::fs::create_dir_all(canary.parent().unwrap()).unwrap();
             std::fs::write(&canary, b"must survive").unwrap();
             let state = root.path().join("home/.local/state/ghostframe");
@@ -1337,7 +908,7 @@ mod tests {
 
     impl Drop for Sandbox {
         fn drop(&mut self) {
-            let canary = self.root.path().join("canary/ghostframe-xdaemon.service");
+            let canary = self.root.path().join("canary/must-survive.service");
             if !std::thread::panicking() {
                 assert_eq!(std::fs::read(&canary).unwrap(), b"must survive");
             }
@@ -1389,12 +960,7 @@ mod tests {
                 "show-environment",
                 "daemon-reload",
                 "enable ghostframe-server.service",
-                "show -p Environment --value ghostframe-server.service",
-                "stop ghostframe-xdaemon.service",
-                "stop ghostframe.target",
-                "stop ghostframe-wm.service",
-                "stop ghostframe-xorg.service",
-                "daemon-reload"
+                "show -p Environment --value ghostframe-server.service"
             ]
         );
         assert!(out.contains("run `ghostframe-server login`"), "{out}");
@@ -1412,11 +978,6 @@ mod tests {
                 "daemon-reload",
                 "enable ghostframe-server.service",
                 "show -p Environment --value ghostframe-server.service",
-                "stop ghostframe-xdaemon.service",
-                "stop ghostframe.target",
-                "stop ghostframe-wm.service",
-                "stop ghostframe-xorg.service",
-                "daemon-reload",
                 "restart ghostframe-server.service"
             ]
         );
@@ -1470,82 +1031,6 @@ mod tests {
     }
 
     #[test]
-    fn migration_removes_exactly_the_legacy_names() {
-        let sb = Sandbox::new();
-        let units = &sb.paths.unit_dir;
-        let legacy = [
-            units.join("ghostframe-xdaemon.service"),
-            units.join("ghostframe-xdaemon.service.d/force-root.conf"),
-            units.join("ghostframe.target"),
-            units.join("ghostframe-wm.service"),
-            units.join("ghostframe-xorg.service"),
-            units.join("ghostframe-xorg-vt7.service"),
-            units.join("default.target.wants/ghostframe.target"),
-            units.join("graphical-session.target.wants/ghostframe-xdaemon.service"),
-            sb.paths.autostart_dir.join("ghostframe-attach.desktop"),
-        ];
-        let decoys = [
-            units.join("ghostframe-xdaemon.service.bak"),
-            units.join("ghostframe-xorg.timer"),
-            units.join("my-ghostframe.target"),
-            units.join("default.target.wants/pipewire.service"),
-            units.join("other.service"),
-            sb.paths
-                .autostart_dir
-                .join("ghostframe-attach.desktop.orig"),
-        ];
-        for p in legacy.iter().chain(&decoys) {
-            sb.touch(p);
-        }
-        let (r, sys, _) = sb.run_install(false, false);
-        r.unwrap();
-        for p in &legacy {
-            assert!(!p.exists(), "{} survived", p.display());
-        }
-        assert!(!units.join("ghostframe-xdaemon.service.d").exists());
-        for p in &decoys {
-            assert!(p.exists(), "{} was removed", p.display());
-        }
-        for unit in [
-            "ghostframe-xdaemon.service",
-            "ghostframe.target",
-            "ghostframe-wm.service",
-            "ghostframe-xorg.service",
-        ] {
-            assert!(
-                sys.calls.contains(&format!("stop {unit}")),
-                "{unit} not stopped: {:?}",
-                sys.calls
-            );
-        }
-    }
-
-    #[test]
-    fn root_leftovers_are_listed_and_left_alone() {
-        let sb = Sandbox::new();
-        let conf = sb.sysroot().join("etc/X11/ghostframe-headless.conf");
-        sb.touch(&conf);
-        let (r, _, out) = sb.run_install(false, false);
-        r.unwrap();
-        assert!(
-            out.contains("sudo rm /etc/X11/ghostframe-headless.conf"),
-            "{out}"
-        );
-        assert!(!out.contains("getty@tty1"), "{out}");
-        assert!(conf.exists());
-        // The old packaging/install.sh's copy of the daemon.
-        let bin = sb.sysroot().join("usr/local/bin/ghostframe-xdaemon");
-        sb.touch(&bin);
-        let (r, _, out) = sb.run_install(false, false);
-        r.unwrap();
-        assert!(
-            out.contains("sudo rm /usr/local/bin/ghostframe-xdaemon"),
-            "{out}"
-        );
-        assert!(bin.exists());
-    }
-
-    #[test]
     fn lightdm_autologin_is_detected_with_lightdm_conf_read_last() {
         let sb = Sandbox::new();
         let etc = sb.sysroot().join("etc/lightdm");
@@ -1582,128 +1067,6 @@ mod tests {
         let (_, _, out) = sb.run_install(false, false);
         assert!(out.contains("LightDM logs alice in at boot"), "{out}");
         assert!(!out.contains("sudo tee"), "{out}");
-    }
-
-    /// A `tailscaled.state` of the real schema (see
-    /// `state::state_is_registered`), with made-up values and no keys.
-    fn write_state(dir: &Path, registered: bool) {
-        use base64::Engine;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let (node, login) = if registered {
-            ("nSYNTHETIC1", "synthetic@example.invalid")
-        } else {
-            ("", "")
-        };
-        let prefs = serde_json::json!({
-            "Config": {"NodeID": node, "UserProfile": {"LoginName": login}},
-            "LoggedOut": false
-        });
-        let map = serde_json::json!({
-            "_current-profile": b64.encode("profile-synthetic"),
-            "profile-synthetic": b64.encode(prefs.to_string()),
-        });
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("tailscaled.state"), map.to_string()).unwrap();
-    }
-
-    /// The pre-release layout the owner's machine has: the old unit, the stopgap
-    /// drop-in, the headless units, the old autostart entry, a registered
-    /// state with no marker.
-    fn legacy_layout(sb: &Sandbox) -> Vec<PathBuf> {
-        let units = &sb.paths.unit_dir;
-        let legacy = vec![
-            units.join("ghostframe-xdaemon.service"),
-            units.join("ghostframe-xdaemon.service.d/50-force-root-get-image.conf"),
-            units.join("ghostframe.target"),
-            units.join("ghostframe-wm.service"),
-            units.join("graphical-session.target.wants/ghostframe-xdaemon.service"),
-            sb.paths.autostart_dir.join("ghostframe-attach.desktop"),
-        ];
-        for p in &legacy {
-            sb.touch(p);
-        }
-        legacy
-    }
-
-    #[test]
-    fn a_legacy_home_ends_up_migrated_adopted_and_started_in_order() {
-        let sb = Sandbox::new();
-        let legacy = legacy_layout(&sb);
-        // The registration appears only when the old xdaemon is stopped, so
-        // adopting before that stop finds nothing and the marker stays out.
-        let rec = Recorder {
-            write_state_on: Some(("stop ghostframe-xdaemon.service".into(), sb.state.clone())),
-            ..Recorder::default()
-        };
-        assert!(!state::state_dir_seeded(&sb.state));
-
-        let (r, sys, out) = sb.run_install_with(false, false, rec);
-        r.unwrap();
-
-        for p in &legacy {
-            assert!(!p.exists(), "{} survived", p.display());
-        }
-        assert!(
-            !sb.paths
-                .unit_dir
-                .join("ghostframe-xdaemon.service.d")
-                .exists()
-        );
-        assert!(sb.paths.unit_dir.join(UNIT_NAME).exists());
-        assert!(sb.paths.autostart_dir.join(AUTOSTART_NAME).exists());
-        assert!(state::state_dir_seeded(&sb.state), "marker not adopted");
-        assert!(
-            out.contains("adopted the existing tailnet registration"),
-            "{out}"
-        );
-        // Everything independent of the stop first, then the stops, the
-        // deletes' reload, and the start last.
-        assert_eq!(
-            sys.calls[..4],
-            [
-                "show-environment",
-                "daemon-reload",
-                "enable ghostframe-server.service",
-                "show -p Environment --value ghostframe-server.service"
-            ]
-        );
-        let n = sys.calls.len();
-        assert!(
-            sys.calls[4..n - 2]
-                .iter()
-                .all(|c| c.starts_with("stop ghostframe"))
-        );
-        assert!(
-            sys.calls
-                .contains(&"stop ghostframe-xdaemon.service".to_string())
-        );
-        assert_eq!(
-            sys.calls[n - 2..],
-            ["daemon-reload", "restart ghostframe-server.service"]
-        );
-    }
-
-    #[test]
-    fn an_unregistered_state_is_not_adopted_and_the_service_is_not_started() {
-        let sb = Sandbox::new();
-        legacy_layout(&sb);
-        write_state(&sb.state, false);
-        let (r, sys, out) = sb.run_install(false, false);
-        r.unwrap();
-        assert!(!state::state_dir_seeded(&sb.state));
-        assert!(!out.contains("adopted"), "{out}");
-        assert!(out.contains("run `ghostframe-server login`"), "{out}");
-        assert!(
-            out.contains("while the old ghostframe-xdaemon is still up"),
-            "{out}"
-        );
-        assert!(!sys.calls.iter().any(|c| c.starts_with("restart")));
-        // And with no state at all.
-        std::fs::remove_dir_all(&sb.state).unwrap();
-        let (r, sys, _) = sb.run_install(false, false);
-        r.unwrap();
-        assert!(!sys.calls.iter().any(|c| c.starts_with("restart")));
-        assert!(!sb.state.join(state::JOINED_FILE).exists());
     }
 
     #[test]
@@ -2003,7 +1366,6 @@ mod tests {
     #[test]
     fn no_user_manager_fails_before_anything_is_touched() {
         let sb = Sandbox::new();
-        let legacy = legacy_layout(&sb);
         let rec = Recorder {
             fail_on: vec!["show-environment".into()],
             ..Recorder::default()
@@ -2013,54 +1375,6 @@ mod tests {
         assert!(e.contains("from your desktop session"), "{e}");
         assert_eq!(sys.calls, ["show-environment"]);
         assert!(!sb.paths.bin.exists() && !sb.paths.unit_dir.join(UNIT_NAME).exists());
-        for p in &legacy {
-            assert!(p.exists());
-        }
-    }
-
-    #[test]
-    fn a_failed_stop_is_fatal_before_any_delete_or_adopt_and_a_rerun_retries() {
-        let sb = Sandbox::new();
-        let legacy = legacy_layout(&sb);
-        write_state(&sb.state, true);
-        let rec = Recorder {
-            fail_on: vec!["stop ghostframe-xdaemon.service".into()],
-            ..Recorder::default()
-        };
-        let (r, sys, _) = sb.run_install_with(false, false, rec);
-        let e = r.unwrap_err();
-        assert!(e.contains("re-run"), "{e}");
-        for p in &legacy {
-            assert!(
-                p.exists(),
-                "{} deleted despite the failed stop",
-                p.display()
-            );
-        }
-        assert!(
-            !state::state_dir_seeded(&sb.state),
-            "adopted despite failed stop"
-        );
-        assert!(!sys.calls.iter().any(|c| c.starts_with("restart")));
-        // The files are still there, so the re-run stops again and finishes.
-        let (r, sys, _) = sb.run_install(false, false);
-        r.unwrap();
-        assert!(
-            sys.calls
-                .contains(&"stop ghostframe-xdaemon.service".to_string())
-        );
-        assert!(state::state_dir_seeded(&sb.state));
-    }
-
-    #[test]
-    fn units_are_stopped_by_name_even_when_their_files_are_gone() {
-        let sb = Sandbox::new();
-        let (r, sys, _) = sb.run_install(false, false);
-        r.unwrap();
-        assert!(
-            sys.calls
-                .contains(&"stop ghostframe-xdaemon.service".to_string())
-        );
     }
 
     #[test]
@@ -2073,21 +1387,6 @@ mod tests {
         let e = sb.run_install_with(true, false, rec).0.unwrap_err();
         assert!(e.contains("re-running"), "{e}");
         assert!(e.contains("systemctl --user daemon-reload && systemctl --user enable --now ghostframe-server.service"), "{e}");
-    }
-
-    #[test]
-    fn an_active_headless_session_is_warned_about() {
-        let sb = Sandbox::new();
-        sb.touch(&sb.paths.unit_dir.join("ghostframe-xorg.service"));
-        let rec = Recorder {
-            active: vec!["ghostframe-xorg.service".into()],
-            ..Recorder::default()
-        };
-        let (r, _, out) = sb.run_install_with(false, false, rec);
-        r.unwrap();
-        assert!(out.contains("ends that graphical session"), "{out}");
-        let (_, _, out) = sb.run_install(false, false);
-        assert!(!out.contains("ends that graphical session"), "{out}");
     }
 
     #[test]
@@ -2114,46 +1413,13 @@ mod tests {
     }
 
     #[test]
-    fn dropin_files_are_listed_and_foreign_ones_get_a_hint() {
+    fn uninstall_refuses_a_directory_where_the_unit_file_should_be() {
         let sb = Sandbox::new();
-        let d = sb.paths.unit_dir.join("ghostframe-xdaemon.service.d");
-        sb.touch(&d.join("50-force-root-get-image.conf"));
-        let (_, _, out) = sb.run_install(false, false);
-        assert!(
-            out.contains(
-                "removing drop-in ghostframe-xdaemon.service.d/50-force-root-get-image.conf"
-            ),
-            "{out}"
-        );
-        assert!(!out.contains("systemctl --user edit"), "{out}");
-        sb.touch(&d.join("local.conf"));
-        let (_, _, out) = sb.run_install(false, false);
-        assert!(
-            out.contains("systemctl --user edit ghostframe-server"),
-            "{out}"
-        );
-        assert!(out.contains("GHOSTFRAME_ATTACH_MAX_RESOLUTION"), "{out}");
-    }
-
-    #[test]
-    fn a_directory_named_like_a_legacy_unit_is_refused_not_deleted() {
-        let sb = Sandbox::new();
-        let dir = sb.paths.unit_dir.join("ghostframe-wm.service");
+        let dir = sb.paths.unit_dir.join(UNIT_NAME);
         sb.touch(&dir.join("precious"));
-        let e = sb.run_install(false, false).0.unwrap_err();
+        let e = uninstall(&sb.paths, &mut Recorder::default(), &mut Vec::new()).unwrap_err();
         assert!(e.contains("refusing to remove"), "{e}");
         assert!(dir.join("precious").exists());
-    }
-
-    #[test]
-    fn a_symlinked_wants_dir_is_not_followed() {
-        let sb = Sandbox::new();
-        let outside = sb.root.path().join("outside.wants");
-        sb.touch(&outside.join("ghostframe-xdaemon.service"));
-        std::fs::create_dir_all(&sb.paths.unit_dir).unwrap();
-        std::os::unix::fs::symlink(&outside, sb.paths.unit_dir.join("evil.wants")).unwrap();
-        sb.run_install(false, false).0.unwrap();
-        assert!(outside.join("ghostframe-xdaemon.service").exists());
     }
 
     #[test]
@@ -2181,137 +1447,6 @@ mod tests {
         assert!(e.contains("not your passwd home /srv/alice"), "{e}");
         assert!(validated_home(None, Some("/srv/alice")).is_err());
         assert!(validated_home(Some("/srv/alice"), None).is_err());
-    }
-
-    #[test]
-    fn the_cgroup_parse_finds_the_headless_session_in_v2_and_v1() {
-        let v2 =
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ghostframe-wm.service\n";
-        assert!(in_legacy_headless_cgroup(v2));
-        let xorg = "0::/user.slice/user@1000.service/ghostframe-xorg-vt7.service\n";
-        assert!(in_legacy_headless_cgroup(xorg));
-        let hybrid = "12:cpu:/user.slice\n1:name=systemd:/user.slice/user@1000.service/ghostframe-wm.service\n0::/user.slice\n";
-        assert!(in_legacy_headless_cgroup(hybrid));
-        // Not the headless session: a desktop terminal, ssh, the new service,
-        // and look-alike names.
-        for no in [
-            "0::/user.slice/user-1000.slice/session-3.scope\n",
-            "0::/user.slice/user@1000.service/app.slice/ghostframe-server.service\n",
-            "0::/user.slice/user@1000.service/ghostframe-install.service\n",
-            "0::/user.slice/my-ghostframe-wm.service\n",
-            "0::/user.slice/ghostframe-xorg.timer\n",
-            "",
-        ] {
-            assert!(!in_legacy_headless_cgroup(no), "{no:?}");
-        }
-    }
-
-    #[test]
-    fn inside_the_headless_session_install_reexecs_as_a_transient_unit_once() {
-        let cg = "0::/user.slice/user@1000.service/ghostframe-wm.service\n";
-        let exe = Path::new("/proc/self/exe");
-        let args = install_args(true, Some(MaxResolution::Limit(1920, 1080)), None);
-        let mut sys = Recorder::default();
-        let mut out = Vec::new();
-        let done = maybe_detach(&mut sys, cg, false, exe, &args, &mut out).unwrap();
-        assert!(done);
-        assert_eq!(sys.runs.len(), 1);
-        let run = &sys.runs[0];
-        assert_eq!(
-            run[..3],
-            ["--user", "--collect", "--unit=ghostframe-install"]
-        );
-        assert!(run.contains(&"--setenv=GHOSTFRAME_INSTALL_DETACHED=1".to_string()));
-        assert!(!run.iter().any(|a| a.contains("XDG_STATE_HOME")));
-        assert_eq!(
-            run[run.len() - 5..],
-            [
-                "/proc/self/exe",
-                "install",
-                "--force",
-                "--max-resolution",
-                "1920x1080"
-            ]
-        );
-        let out = String::from_utf8(out).unwrap();
-        assert!(
-            out.contains("journalctl --user -u ghostframe-install -f"),
-            "{out}"
-        );
-        // The re-exec'd copy, and a session that is not the headless one, run in place.
-        let mut sys = Recorder::default();
-        assert!(!maybe_detach(&mut sys, cg, true, exe, &args, &mut Vec::new()).unwrap());
-        assert!(
-            !maybe_detach(
-                &mut sys,
-                "0::/user.slice/session-1.scope\n",
-                false,
-                exe,
-                &args,
-                &mut Vec::new()
-            )
-            .unwrap()
-        );
-        assert!(sys.runs.is_empty());
-        assert_eq!(
-            install_args(false, Some(MaxResolution::Unlimited), None),
-            ["install", "--max-resolution", "none"]
-        );
-        // Absent stays absent, so the re-exec'd copy resolves it itself.
-        assert_eq!(install_args(true, None, None), ["install", "--force"]);
-        assert!(
-            out.contains("handed off, not that it has finished"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn install_args_round_trip_through_the_clap_parser() {
-        use clap::Parser;
-        for force in [false, true] {
-            for max in [
-                None,
-                Some(MaxResolution::Unlimited),
-                Some(MaxResolution::Limit(1920, 1080)),
-                Some(MaxResolution::Limit(3840, 2160)),
-            ] {
-                for display in [None, Some(":0"), Some(":12.1")] {
-                    let argv = std::iter::once("ghostframe-server".to_string())
-                        .chain(install_args(force, max, display));
-                    let cli = crate::cli::Cli::try_parse_from(argv).unwrap();
-                    assert_eq!(
-                        cli.command,
-                        crate::cli::Command::Install {
-                            force,
-                            max_resolution: max,
-                            display: display.map(String::from)
-                        }
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_failing_systemd_run_says_nothing_was_changed_or_that_one_is_running() {
-        let cg = "0::/user.slice/ghostframe-wm.service\n";
-        let run = |err: &str| {
-            let mut sys = Recorder {
-                run_err: Some(err.into()),
-                ..Recorder::default()
-            };
-            maybe_detach(&mut sys, cg, false, Path::new("/x"), &[], &mut Vec::new()).unwrap_err()
-        };
-        let e = run("systemd-run failed: Failed to connect to bus");
-        assert!(
-            e.contains("no unit was written and nothing was stopped"),
-            "{e}"
-        );
-        let e = run("systemd-run failed: Unit ghostframe-install.service already exists.");
-        assert!(
-            e.contains("an install is already running: journalctl --user -u ghostframe-install -f"),
-            "{e}"
-        );
     }
 
     #[test]
@@ -2401,76 +1536,6 @@ mod tests {
     }
 
     #[test]
-    fn the_detached_copy_is_told_the_cap_the_terminal_printed() {
-        let sb = Sandbox::new();
-        let unit = sb.paths.unit_dir.join(UNIT_NAME);
-        sb.touch(&unit);
-        std::fs::write(&unit, render_unit(MaxResolution::Limit(2560, 1440), ":0")).unwrap();
-        let (args, line) = detach_install_args(true, None, None, &unit);
-        assert_eq!(
-            args,
-            [
-                "install",
-                "--force",
-                "--max-resolution",
-                "2560x1440",
-                "--display",
-                ":0"
-            ]
-        );
-        assert!(line.contains("max resolution: 2560x1440 (kept"), "{line}");
-        assert!(
-            line.contains("display: :0 (kept from the installed"),
-            "{line}"
-        );
-        // An explicit flag wins; `none` is passed on as such.
-        let (args, line) = detach_install_args(false, Some(MaxResolution::Unlimited), None, &unit);
-        assert_eq!(
-            args,
-            ["install", "--max-resolution", "none", "--display", ":0"]
-        );
-        assert!(
-            line.contains("max resolution: none (from --max-resolution)"),
-            "{line}"
-        );
-        // First install: the default, explicitly.
-        let (args, _) = detach_install_args(false, None, None, &sb.paths.unit_dir.join("absent"));
-        assert_eq!(
-            args,
-            [
-                "install",
-                "--max-resolution",
-                "1920x1080",
-                "--display",
-                ":0"
-            ]
-        );
-    }
-
-    #[test]
-    fn detached_install_passes_the_display_explicitly() {
-        // The transient unit's environment is the manager's, not this shell's:
-        // whatever the terminal resolved must travel as an argument.
-        let sb = Sandbox::new();
-        let unit = sb.paths.unit_dir.join(UNIT_NAME);
-        let absent = sb.paths.unit_dir.join("absent");
-        // The flag, as given.
-        let (args, line) = detach_install_args(false, None, Some(":2"), &absent);
-        assert_eq!(args[args.len() - 2..], ["--display", ":2"], "{args:?}");
-        assert!(line.contains("from --display"), "{line}");
-        // Else what is installed.
-        sb.touch(&unit);
-        std::fs::write(&unit, render_unit(MaxResolution::Unlimited, ":3")).unwrap();
-        let (args, line) = detach_install_args(false, None, None, &unit);
-        assert_eq!(args[args.len() - 2..], ["--display", ":3"], "{args:?}");
-        assert!(line.contains("kept from the installed"), "{line}");
-        // Nothing to go on: `:0`, passed on explicitly and warned about.
-        let (args, line) = detach_install_args(false, None, None, &absent);
-        assert_eq!(args[args.len() - 2..], ["--display", ":0"], "{args:?}");
-        assert!(line.contains("warning:"), "{line}");
-    }
-
-    #[test]
     fn root_is_refused_before_anything() {
         assert!(
             refuse_root(0, "install")
@@ -2486,14 +1551,6 @@ mod tests {
             );
         }
         assert!(refuse_root(1000, "login").is_ok());
-    }
-
-    #[test]
-    fn only_exit_5_of_stop_is_forgiven() {
-        assert!(stop_ok(&["stop", "x.service"], Some(5)));
-        assert!(!stop_ok(&["stop", "x.service"], Some(1)));
-        assert!(!stop_ok(&["stop", "x.service"], None));
-        assert!(!stop_ok(&["enable", "x.service"], Some(5)));
     }
 
     #[test]
@@ -2515,18 +1572,18 @@ mod tests {
     }
 
     #[test]
-    fn adoption_uses_the_state_dir_the_manager_reports() {
+    fn the_restart_follows_the_state_dir_the_manager_reports() {
         let sb = Sandbox::new();
         let other = sb.root.path().join("elsewhere/ghostframe");
+        // Joined in the directory the unit uses, not in the one this shell derives.
+        sb.touch(&other.join(state::JOINED_FILE));
         let rec = Recorder {
             env_line: Some(format!("DISPLAY=:0 TS_STATE_DIR={}", other.display())),
-            write_state_on: Some(("stop ghostframe-xdaemon.service".into(), other.clone())),
             ..Recorder::default()
         };
+        assert!(!state::state_dir_seeded(&sb.state));
         let (r, sys, out) = sb.run_install_with(false, false, rec);
         r.unwrap();
-        assert!(state::state_dir_seeded(&other), "{out}");
-        assert!(!state::state_dir_seeded(&sb.state));
         assert!(
             sys.calls
                 .contains(&"restart ghostframe-server.service".to_string())
@@ -2561,53 +1618,5 @@ mod tests {
         // Trailing slash, unresolvable paths compared literally.
         assert!(validated_home(Some("/srv/alice/"), Some("/srv/alice")).is_ok());
         assert!(validated_home(Some("/srv/alice"), Some("/srv/alice/")).is_ok());
-    }
-
-    #[test]
-    fn the_empty_target_wants_dir_goes_but_a_foreign_one_stays() {
-        let sb = Sandbox::new();
-        let units = &sb.paths.unit_dir;
-        sb.touch(&units.join("ghostframe.target.wants/ghostframe-xdaemon.service"));
-        sb.touch(&units.join("ghostframe-wm.service.wants/mine.service"));
-        sb.run_install(false, false).0.unwrap();
-        assert!(!units.join("ghostframe.target.wants").exists());
-        assert!(
-            units
-                .join("ghostframe-wm.service.wants/mine.service")
-                .exists()
-        );
-    }
-
-    #[test]
-    fn a_failure_before_the_old_units_are_stopped_says_to_rerun_not_enable_now() {
-        let sb = Sandbox::new();
-        let rec = Recorder {
-            fail_on: vec!["enable ghostframe-server.service".into()],
-            ..Recorder::default()
-        };
-        let e = sb.run_install_with(false, false, rec).0.unwrap_err();
-        assert!(
-            e.contains("re-running `ghostframe-server install` is safe"),
-            "{e}"
-        );
-        assert!(!e.contains("enable --now"), "{e}");
-    }
-
-    #[test]
-    fn login_and_capture_refuse_while_the_old_xdaemon_is_around() {
-        let sb = Sandbox::new();
-        let home = sb.root.path().join("home");
-        assert!(refuse_if_legacy_xdaemon(Some(&home), || false).is_ok());
-        assert!(refuse_if_legacy_xdaemon(None, || false).is_ok());
-        let e = refuse_if_legacy_xdaemon(Some(&home), || true).unwrap_err();
-        assert!(e.contains("installed or running"), "{e}");
-        assert!(
-            e.contains("systemctl --user stop ghostframe-xdaemon.service"),
-            "{e}"
-        );
-        sb.touch(&sb.paths.unit_dir.join("ghostframe-xdaemon.service"));
-        let e =
-            refuse_if_legacy_xdaemon(Some(&home), || panic!("file check comes first")).unwrap_err();
-        assert!(e.contains("run `ghostframe-server install` first"), "{e}");
     }
 }
