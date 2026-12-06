@@ -37,8 +37,9 @@ pub(super) struct ModelGlue {
     pub(super) base_rise: BaseRise,
     /// The path's validated capacity, which the mode classifier reads.
     pub(super) capacity: CapacityTracker,
-    /// The estimate at the previous `capacity.on_estimate`, to see a fall.
-    pub(super) prev_estimate_bps: Option<u64>,
+    /// `growth_held_feedbacks` at the previous `capacity.on_estimate`: a rise
+    /// means the growth gate bound on that feedback.
+    pub(super) prev_growth_held: u64,
     /// Persistent congestion was reported since the last `on_estimate`.
     pub(super) congestion_pending: bool,
 }
@@ -52,9 +53,23 @@ impl ModelGlue {
             forfeited: 0.0,
             base_rise: BaseRise::default(),
             capacity: CapacityTracker::default(),
-            prev_estimate_bps: None,
+            prev_growth_held: 0,
             congestion_pending: false,
         }
+    }
+}
+
+impl ModelGlue {
+    /// One estimate for the capacity tracker. A fall is path evidence unless
+    /// the growth gate bound on this feedback: goog_cc lowers its own target
+    /// only on delay overuse, loss or a saturated ceiling reseed, all about
+    /// the path, so the gate is the one app-side source of a published fall.
+    /// A pending persistent-congestion event counts too. The tracker itself
+    /// ignores `congested` unless the estimate fell since its previous one.
+    pub(super) fn note_capacity(&mut self, estimate_bps: u64, gate_bound: bool) {
+        let congested = !gate_bound || self.congestion_pending;
+        self.congestion_pending = false;
+        self.capacity.on_estimate(estimate_bps, congested);
     }
 }
 
@@ -108,7 +123,6 @@ impl IoBridge {
                 // The restart re-seeds the tracker's own prev: a fall is
                 // measured from the restarted value.
                 self.rate.model.capacity.on_cold_restart(cold_bps);
-                self.rate.model.prev_estimate_bps = Some(cold_bps);
             }
         } else {
             self.telemetry.instr.model_restarts_hold += 1;
@@ -176,15 +190,11 @@ impl RateCtl {
     pub(super) fn model_after_feedback(&mut self) {
         let snap = self.bwe.snapshot();
         let stale = !self.model_window_limit_is_load();
-        let congested_now = snap.stats.loss_state.is_limited() || self.bwe.standing_queue();
+        let held = snap.stats.growth_held_feedbacks;
         let m = &mut self.model;
-        let fell = m
-            .prev_estimate_bps
-            .is_some_and(|prev| snap.bitrate_bps < prev);
-        let congested = (fell && congested_now) || m.congestion_pending;
-        m.congestion_pending = false;
-        m.capacity.on_estimate(snap.bitrate_bps, congested);
-        m.prev_estimate_bps = Some(snap.bitrate_bps);
+        let gate_bound = held > m.prev_growth_held;
+        m.prev_growth_held = held;
+        m.note_capacity(snap.bitrate_bps, gate_bound);
         m.restart.on_feedback();
         if let Some((base, _)) = m.cell.rtts() {
             let now = now_std();
@@ -423,9 +433,9 @@ mod tests {
     }
 
     /// A cold idle restart resumes the estimate low; the classifier keeps the
-    /// capacity the path showed before it. Mutation: drop `on_estimate` from
-    /// `model_after_feedback` and capacity reads the estimate (or the start
-    /// rate) and the first assertion fails.
+    /// capacity the path showed before it. Mutation: drop `on_cold_restart`
+    /// and the `restart_span` assertion fails; drop `on_estimate` from
+    /// `model_after_feedback` and the capacity assertion fails.
     #[tokio::test(start_paused = true)]
     async fn a_cold_restart_keeps_the_classifier_capacity() {
         let mut bridge = model_bridge().await;
@@ -445,6 +455,74 @@ mod tests {
         assert!(ctx.bwe_estimate_bps < 4_000_000, "{}", ctx.bwe_estimate_bps);
         assert!(ctx.capacity_bps >= 8_000_000, "{}", ctx.capacity_bps);
         assert!(ctx.restart_span);
+    }
+
+    /// Put the estimate at `bps` and report it as a feedback would.
+    fn set_estimate(bridge: &mut IoBridge, at: std::time::Instant, bps: u64) {
+        bridge.rate.bwe.restart_from(at, bps);
+        bridge.rate.model_after_feedback();
+    }
+
+    /// A bridge whose capacity is 8 Mbit/s, outside a restart span.
+    async fn bridge_at_8m() -> (IoBridge, std::time::Instant) {
+        let mut bridge = model_bridge().await;
+        let t0 = now_std();
+        feed(&mut bridge, t0 + Duration::from_millis(20));
+        set_estimate(&mut bridge, t0 + Duration::from_millis(30), 8_000_000);
+        assert_eq!(bridge.rate.model.capacity.capacity_bps(), Some(8_000_000));
+        (bridge, t0)
+    }
+
+    /// A fall the gate did not cause is path evidence: capacity follows it.
+    /// Mutation: `congested = false` in `note_capacity` and this fails.
+    #[tokio::test(start_paused = true)]
+    async fn an_ungated_fall_lowers_capacity_to_the_estimate() {
+        let (mut bridge, t0) = bridge_at_8m().await;
+        set_estimate(&mut bridge, t0 + Duration::from_millis(40), 4_000_000);
+        let est = bridge.rate.bwe.snapshot().bitrate_bps;
+        assert!(est < 8_000_000, "premise: the estimate fell ({est})");
+        assert_eq!(bridge.rate.model.capacity.capacity_bps(), Some(est));
+    }
+
+    /// A fall on a feedback where the growth gate bound is the app's own:
+    /// capacity stays. Mutation: ignore `gate_bound` and this fails.
+    #[tokio::test(start_paused = true)]
+    async fn a_gated_fall_leaves_capacity() {
+        let (mut bridge, _) = bridge_at_8m().await;
+        bridge.rate.model.note_capacity(4_000_000, true);
+        assert_eq!(bridge.rate.model.capacity.capacity_bps(), Some(8_000_000));
+    }
+
+    /// A persistent-congestion event, reported by the controller, makes the
+    /// next feedback's fall count even where the gate bound. Mutation: drop
+    /// `congestion_pending = true` and this fails.
+    #[tokio::test(start_paused = true)]
+    async fn persistent_congestion_lowers_capacity_on_the_next_feedback() {
+        let (mut bridge, _) = bridge_at_8m().await;
+        // A gated fall alone leaves capacity (checked above); with an event
+        // pending it lowers it.
+        bridge.rate.model.congestion_pending = false;
+        let cell = bridge.model_cell_handle();
+        cell.test_bump_persistent_congestion();
+        bridge.rate.model_note_persistent_congestion();
+        assert!(bridge.rate.model.congestion_pending);
+        bridge.rate.model.note_capacity(4_000_000, true);
+        assert_eq!(bridge.rate.model.capacity.capacity_bps(), Some(4_000_000));
+        assert!(!bridge.rate.model.congestion_pending, "consumed");
+    }
+
+    /// Inside a cold restart's span a congested fall lowers capacity by the
+    /// ratio of the fall, not to the estimate.
+    #[tokio::test(start_paused = true)]
+    async fn a_congested_fall_in_a_restart_span_lowers_capacity_by_the_ratio() {
+        let (mut bridge, t0) = bridge_at_8m().await;
+        bridge.model_restart_at(t0 + Duration::from_millis(40));
+        bridge.model_restart_at(t0 + Duration::from_millis(4_200));
+        assert!(bridge.rate.model.capacity.in_restart_span(), "premise");
+        let restart = bridge.rate.bwe.snapshot().bitrate_bps;
+        // Half of the restarted estimate: capacity 8M x 1/2 = 4M.
+        bridge.rate.model.note_capacity(restart / 2, false);
+        assert_eq!(bridge.rate.model.capacity.capacity_bps(), Some(4_000_000));
     }
 
     /// With no feedback yet, capacity is the estimate and the classifier holds
