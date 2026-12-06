@@ -424,7 +424,8 @@ pub(crate) fn render_autostart() -> &'static str {
 fn finish_hint(e: String) -> String {
     format!(
         "{e}\n  re-running `ghostframe-server install` is safe; to finish by hand: \
-         `systemctl --user daemon-reload && systemctl --user enable --now ghostframe-server.service`"
+         `systemctl --user daemon-reload && systemctl --user enable ghostframe-server.service`, \
+         then, once the node has joined, `systemctl --user restart ghostframe-server.service`"
     )
 }
 
@@ -1386,7 +1387,16 @@ mod tests {
         };
         let e = sb.run_install_with(true, false, rec).0.unwrap_err();
         assert!(e.contains("re-running"), "{e}");
-        assert!(e.contains("systemctl --user daemon-reload && systemctl --user enable --now ghostframe-server.service"), "{e}");
+        assert!(e.contains("systemctl --user daemon-reload && systemctl --user enable ghostframe-server.service"), "{e}");
+        // Starting the unit by hand on a node that has not joined runs `capture`, which exits 2
+        // and is not restarted; the hint only says to start it once the node has joined.
+        assert!(!e.contains("enable --now"), "{e}");
+        assert!(
+            e.contains(
+                "once the node has joined, `systemctl --user restart ghostframe-server.service`"
+            ),
+            "{e}"
+        );
     }
 
     #[test]
