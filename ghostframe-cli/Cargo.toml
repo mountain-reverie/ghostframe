@@ -14,6 +14,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "ghostframe"
 path = "src/main.rs"
+# `ghostframe-server-capi`'s library is also called `ghostframe`, and `cargo doc` would write
+# both to `target/doc/ghostframe/` ("output filename collision", a future hard error). The
+# binary is a thin `main` over `ghostframe_cli`, which is documented; the library's docs are
+# the C API's, which the rustdoc gate must cover.
+doc = false
 
 [lints]
 workspace = true
