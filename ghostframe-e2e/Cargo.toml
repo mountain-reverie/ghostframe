@@ -40,6 +40,9 @@ ghostframe-client-core = { path = "../ghostframe-client-core" }
 # Used directly by src/harness/browserless.rs to drive a real ClientNet
 # session over the socketpair pump.
 ghostframe-client-net = { path = "../ghostframe-client-net" }
+# `signals::ensure_onstack`, for the handlers this process registers next to
+# the Go runtime (src/harness/signals.rs).
+ghostframe-tsnet = { path = "../ghostframe-tsnet" }
 # Used directly by src/harness/browserless.rs to decode the server's
 # cert hash for ClientNetConfig::server_cert_sha256.
 hex = { workspace = true }
@@ -69,8 +72,9 @@ time = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # `fs` is on top of the workspace tokio feature set (codec_report, per the
-# EC-1 plan).
-tokio = { workspace = true, features = ["fs"] }
+# EC-1 plan). `signal`: the harness registers tokio's SIGCHLD handler itself,
+# so it can move it to the alternate signal stack (`harness::signals`).
+tokio = { workspace = true, features = ["fs", "signal"] }
 bytes = { workspace = true }
 libc = { workspace = true }
 # codec_report (the codec bench report driver): CLI and timestamps.

@@ -87,6 +87,9 @@ pub struct TestNode {
 
 impl TestNode {
     pub async fn join(authkey: String, control_url: String) -> Result<Self> {
+        // Before the first goroutine of the node runs: a SIGCHLD handled on a
+        // goroutine stack corrupts the stack below it.
+        crate::harness::signals::sigchld_on_alternate_stack()?;
         let handle = GhostbridgeHandle::connect(&GhostbridgeConfig {
             hostname: "e2e-test-client".into(),
             authkey,

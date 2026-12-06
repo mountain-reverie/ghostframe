@@ -6,7 +6,10 @@ Between 2026-12-01 and 2026-12-04 it aborted four times with
 `invalid pointer found on stack`, always during a garbage-collection stack
 scan or a stack copy, always when a tsnet node was shutting down, and always
 with the **outermost frames of a 4 KiB goroutine stack** overwritten with zeros
-or small values. Nobody has caught the writer. The job now keeps the evidence.
+or small values. The first core (2026-12-06, below) caught the writer: a
+SIGCHLD handled by tokio's handler, registered without `SA_ONSTACK`, on a
+goroutine stack. The job still keeps the evidence, in case that was not the
+only one.
 
 ## What the job does
 
@@ -90,3 +93,52 @@ the Go version; gdb is the safer first tool here.)
 If you have a core and need more, keep the artifact (download it before 7 days)
 and rerun the job on a branch with `GODEBUG=gcshrinkstackoff=1` and then
 `asyncpreemptoff=1`: a crash that stops under one of them names the mechanism.
+
+## The first core: run 47608283053 (2026-12-06)
+
+`fatal error: G waiting list is corrupted` in goroutine 4376 (a wireguard-go
+routine parked in `chanrecv`, stack `[0x1fa3c1253000, 0x1fa3c1254000)`), while
+`e2e_tile_skip` tore down and its tsnet node closed. What the core shows:
+
+- The top 0x520 bytes of that stack, from `0x1fa3c1253ae0` up to `hi`, hold a
+  kernel signal frame and a Rust handler's frames, not Go frames. `FPXS` is at
+  `0x1fa3c1253f10`, so the xsave area starts at `0x1fa3c1253d40` (`fcw`
+  0x037f); the `rt_sigframe` below it has `pretcode` at `0x1fa3c1253b78`
+  (libc's `__restore_rt`), and the `siginfo` at `0x1fa3c1253cb0` says
+  **SIGCHLD** (17), `CLD_KILLED`, status 9: a child of the test killed by
+  SIGKILL. Below the frame are return addresses into
+  `signal_hook_registry::handler`, its `register` closure and
+  `<UnixStream as Write>::write`, and pointers to
+  `tokio::signal::registry::globals::GLOBALS`.
+- The saved `uc_stack` is a 32 KiB stack (`0x1fa3c14f8000`): the thread had
+  Go's signal stack and the kernel did not use it, so the handler had no
+  `SA_ONSTACK`.
+- The saved registers: `rip` in `tailscale.com/net/portmapper.(*Client).getUPnPPortMapping`
+  (portmapper.go:74), `r14` (Go's `g`) goroutine 4582, `rsp` `0x1fa3c12548c8`.
+  The signal landed on goroutine 4582's 4 KiB stack `[0x1fa3c1254000,
+  0x1fa3c1255000)`, 0x8c8 bytes above its `lo`; the frame and the handler
+  went 0xd50 bytes and more below `rsp`, through that `lo`, into the top of
+  goroutine 4376's stack just below. 4582 had finished (`_Gdead`) by the crash.
+- 4376's `chanrecv` frame was overwritten while it was parked: the traceback
+  prints its `c` as `0x7f10e8013570`, a C heap pointer the handler left. When
+  the closing device woke it, the `sudog` local in that frame no longer matched
+  `gp.waiting` (`0x1fa3c12456c0`, a valid heap pointer): the throw.
+
+Who registered it: tokio 1.54 reaps children with a pidfd, but registers
+SIGCHLD (through `signal-hook-registry`, `SA_RESTART` only) the first time a
+`tokio::process::Child` is dropped before it was reaped (`process/unix/orphan.rs`).
+Chromium killed on drop at teardown is one. So the handler appears mid-run, and
+SIGCHLDs arrive exactly when a test tears down, which is also when the tsnet
+node shuts down: the "always at node shutdown" of the four earlier crashes. The
+bisect harness looped node lifecycles with no child processes, so nothing sent
+it a SIGCHLD, which would explain why it never reproduced. The fix is `ghostframe_e2e::harness::signals`: `TestNode::join`
+registers tokio's SIGCHLD handler first and adds `SA_ONSTACK`; tokio never
+registers it again. It is the only handler in the e2e binary from
+`signal-hook-registry`, and its only user is tokio.
+
+Not proven: that the four earlier crashes were this same writer. They match it
+(the outermost frames of a 4 KiB stack, a node shutting down) but their cores
+were not kept.
+
+Reading Go structures from a frame-less address works in gdb with
+`set language c` and the quoted type name: `p/x (('runtime.g' *)0x1fa3c139da40)->stack`.
