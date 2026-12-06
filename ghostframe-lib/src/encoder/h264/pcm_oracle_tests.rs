@@ -163,14 +163,13 @@ fn check_inner<'a>(
         // libavcodec conceals a `frame_num` gap by copying the previous
         // picture into the "non-existing" frame, so a header that names one
         // can decode to the right pixels by luck. The model does not forgive it.
-        if let Some(t) = plan.ref_frame_seq() {
-            if !eff.references(t) {
+        if let Some(t) = plan.ref_frame_seq()
+            && !eff.references(t) {
                 return Err(format!(
                     "frame {seq}: the header reads {:?}, plan named {t}",
                     eff.reference
                 ));
             }
-        }
 
         rep.checked += 1;
         if plan.kind == PicKind::Idr {

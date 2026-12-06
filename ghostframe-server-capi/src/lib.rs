@@ -130,7 +130,7 @@ fn embedder_config(
 ///
 /// # Safety
 /// All string pointers must be valid, NUL-terminated C strings.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_new(
     hostname: *const c_char,
     authkey: *const c_char,
@@ -531,7 +531,7 @@ unsafe fn parse_options(options: *const GfServerOptions) -> Option<ParsedOptions
 /// whose string and callback struct pointers are valid as described above.
 /// `options` and the callback structs it points to must be properly aligned
 /// and must not be written by another thread during the call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_new_with_options(
     options: *const GfServerOptions,
 ) -> GfServerHandle {
@@ -573,7 +573,7 @@ pub unsafe extern "C" fn gf_server_new_with_options(
 /// (`gf_server_destroy`) until this call has returned.
 /// `pixels` must be valid for `stride * height` bytes, and must not be
 /// written by another thread during the call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_submit_frame(
     handle: GfServerHandle,
     width: u32,
@@ -828,7 +828,7 @@ unsafe fn submission_of(f: &ParsedFrame) -> FrameSubmission {
 /// `frame->struct_size` bytes, whose `pixels` is valid for `stride * height`
 /// bytes and whose `damage`, when not null, for `damage_count` rectangles;
 /// none of them may be written by another thread during the call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_try_submit_frame(
     handle: GfServerHandle,
     frame: *const GfFrame,
@@ -904,7 +904,7 @@ fn unchanged_tick(width: u32, height: u32, timestamp_us: u32) -> FrameSubmission
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
 /// `gf_server_new_with_options`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_try_submit_unchanged(
     handle: GfServerHandle,
     width: u32,
@@ -1311,7 +1311,7 @@ fn ensure_global_log_subscriber() -> bool {
 ///   links its own copy of `tracing`, so a subscriber of the host process is a
 ///   separate one and does not make this fail; and each ghostframe library
 ///   loaded in a process needs its own call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn gf_log_set_callback(
     callback: GfLogCallback,
     user_data: *mut c_void,
@@ -1347,7 +1347,7 @@ pub extern "C" fn gf_log_set_callback(
 /// - `0`  -- no callback is installed any more; also when there was none.
 /// - `-1` -- called from inside the callback, which cannot wait for itself.
 ///   Nothing was changed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn gf_log_clear_callback() -> i32 {
     guarded(-1, || GLOBAL_LOG_SLOT.clear())
 }
@@ -1433,7 +1433,7 @@ unsafe fn copy_frame(pixels: *const u8, width: u32, height: u32, stride: u32) ->
 /// `handle` must be a valid pointer from `gf_server_new` or
 /// `gf_server_new_with_options`, or null, and must not be destroyed
 /// (`gf_server_destroy`) until this call has returned.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_connected_session_count(handle: GfServerHandle) -> usize {
     if handle.is_null() {
         return 0;
@@ -1470,7 +1470,7 @@ pub unsafe extern "C" fn gf_server_connected_session_count(handle: GfServerHandl
 /// `handle` must be a valid pointer from `gf_server_new` or
 /// `gf_server_new_with_options`, or null, and must not be destroyed
 /// (`gf_server_destroy`) until this call has returned.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeout_ms: u32) -> i32 {
     if handle.is_null() {
         return -1;
@@ -1521,7 +1521,7 @@ pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeo
 /// `handle` must be a valid pointer from `gf_server_new` or
 /// `gf_server_new_with_options`, or null. No other call on `handle` may be in
 /// flight, and none may start, once this call begins: the handle is freed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_destroy(handle: GfServerHandle) {
     if !handle.is_null() {
         guarded((), || {

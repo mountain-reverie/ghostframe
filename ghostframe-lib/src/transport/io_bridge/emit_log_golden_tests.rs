@@ -70,7 +70,7 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     let mut n: u64 = 1000;
     let mut set_values: Vec<u64> = Vec::new();
     macro_rules! set {
-        ($($place:expr),+ $(,)?) => {$(
+        ($($place:expr_2021),+ $(,)?) => {$(
             n += 1;
             set_values.push(n);
             $place = n as _;

@@ -5705,8 +5705,8 @@ async fn ack_batch_received_is_a_trace_event() {
             .with_writer(sink.clone())
             .finish();
         tracing::subscriber::with_default(sub, || bridge.dispatch_ack_v4_datagram(&wire));
-        let out = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-        out
+        
+        String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
     };
     let at_debug = captured(tracing::Level::DEBUG, &mut bridge);
     assert!(!at_debug.contains("ack_batch_received"), "got: {at_debug}");

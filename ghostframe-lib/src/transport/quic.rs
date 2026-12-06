@@ -970,8 +970,8 @@ impl QuicServer {
     pub fn poll_events(&mut self) -> Option<(ConnectionHandle, Event)> {
         let handles: Vec<ConnectionHandle> = self.connections.keys().copied().collect();
         for handle in handles {
-            if let Some(conn) = self.connections.get_mut(&handle) {
-                if let Some(event) = conn.poll() {
+            if let Some(conn) = self.connections.get_mut(&handle)
+                && let Some(event) = conn.poll() {
                     tracing::trace!(?handle, ?event, "poll_events: event found");
                     let lost = matches!(event, Event::ConnectionLost { .. });
                     if lost {
@@ -979,7 +979,6 @@ impl QuicServer {
                     }
                     return Some((handle, event));
                 }
-            }
         }
         None
     }
@@ -1027,11 +1026,10 @@ impl QuicServer {
                 .get_mut(&handle)
                 .and_then(|conn| conn.poll_endpoint_events())
             {
-                if let Some(conn_event) = self.endpoint.handle_event(handle, ep_event) {
-                    if let Some(conn) = self.connections.get_mut(&handle) {
+                if let Some(conn_event) = self.endpoint.handle_event(handle, ep_event)
+                    && let Some(conn) = self.connections.get_mut(&handle) {
                         conn.handle_event(conn_event);
                     }
-                }
             }
         }
     }

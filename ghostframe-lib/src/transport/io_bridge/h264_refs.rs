@@ -430,12 +430,11 @@ impl IoBridge {
         // while a probe window is open is coded at the window's rate instead.
         let mut rate = RateTarget::steady(bps, fps);
         let mut raised = None;
-        if rate_policy && !is_idr {
-            if let Some((raised_bps, window)) = self.h264_probe_raise(now, bps) {
+        if rate_policy && !is_idr
+            && let Some((raised_bps, window)) = self.h264_probe_raise(now, bps) {
                 rate = RateTarget::steady(raised_bps, fps);
                 raised = Some((plan.frame_seq, window));
             }
-        }
         if rate_policy {
             self.h264.note_rate_send(now, rate);
         }
@@ -747,8 +746,8 @@ impl IoBridge {
 
     /// A per-size "unavailable" ends when the picture size changes.
     pub(super) fn h264_availability_for(&mut self, dims: (u32, u32)) {
-        if let H264Availability::Config { dims: was } = self.h264.availability {
-            if was != dims {
+        if let H264Availability::Config { dims: was } = self.h264.availability
+            && was != dims {
                 tracing::info!(
                     target: "ghostframe::h264",
                     width = dims.0,
@@ -758,7 +757,6 @@ impl IoBridge {
                 self.h264.availability = H264Availability::Available;
                 self.set_h264_encoder_unavailable(false);
             }
-        }
     }
 
     /// An access unit the backend made could not be sent. The encoder's chain
@@ -864,11 +862,10 @@ impl IoBridge {
         // A refusal counts against the client only when it is newer than the
         // newest decode: old refusals reported late, or in the same cumulative
         // ack as a newer decode, say nothing about it being served now.
-        if let Some(seq) = newest_new_refused {
-            if self.h264.newest_decoded.is_none_or(|d| seq_lt(d, seq)) {
+        if let Some(seq) = newest_new_refused
+            && self.h264.newest_decoded.is_none_or(|d| seq_lt(d, seq)) {
                 self.h264.refused_since_decode = true;
             }
-        }
         self.publish_refs_counters();
     }
 
@@ -889,12 +886,11 @@ impl IoBridge {
         };
         st.mgr.frame_suspect(frame_seq);
         self.h264.refs_counters.verdicts += 1;
-        if let Some(f) = self.h264.tracker.get_mut(frame_seq) {
-            if !f.suspect {
+        if let Some(f) = self.h264.tracker.get_mut(frame_seq)
+            && !f.suspect {
                 f.suspect = true;
                 self.h264.stats.frames_suspect += 1;
             }
-        }
         self.record_emitted_transmissions(now);
         let before = self.wire.reliable_emitter.stats.h264_queue_purged;
         let wire_seqs = self
@@ -927,12 +923,11 @@ impl IoBridge {
         if was_idr {
             self.h264.refs_counters.mtu_retired_idr += 1;
         }
-        if let Some(f) = self.h264.tracker.get_mut(frame_seq) {
-            if !f.suspect {
+        if let Some(f) = self.h264.tracker.get_mut(frame_seq)
+            && !f.suspect {
                 f.suspect = true;
                 self.h264.stats.frames_suspect += 1;
             }
-        }
         self.record_emitted_transmissions(now);
         let before = self.wire.reliable_emitter.stats.h264_queue_purged;
         let wire_seqs = self
@@ -971,12 +966,11 @@ impl IoBridge {
                 // The tracker's suspect flag and the counters are the
                 // verdict path's; the manager has already been told.
                 self.h264.refs_counters.verdicts += 1;
-                if let Some(f) = self.h264.tracker.get_mut(frame_seq) {
-                    if !f.suspect {
+                if let Some(f) = self.h264.tracker.get_mut(frame_seq)
+                    && !f.suspect {
                         f.suspect = true;
                         self.h264.stats.frames_suspect += 1;
                     }
-                }
                 self.record_emitted_transmissions(now);
                 let wire_seqs = self
                     .wire

@@ -652,13 +652,11 @@ impl IoBridge {
             self.h264.last_ack_progress = Some(now);
             // Keep a small P-frame fragment's bytes for probe padding before
             // the acknowledgement releases it.
-            if self.wire.reliable_emitter.h264.is_idr(frame_seq) == Some(false) {
-                if let Some(e) = self.wire.reliable_emitter.h264.get(frame_seq, frag_idx) {
-                    if e.datagram.len() >= h264_rate::PAD_MIN_TEMPLATE_BYTES {
+            if self.wire.reliable_emitter.h264.is_idr(frame_seq) == Some(false)
+                && let Some(e) = self.wire.reliable_emitter.h264.get(frame_seq, frag_idx)
+                    && e.datagram.len() >= h264_rate::PAD_MIN_TEMPLATE_BYTES {
                         self.h264.pad_template = Some(e.datagram.clone());
                     }
-                }
-            }
             self.wire.reliable_emitter.on_h264_ack(frame_seq, frag_idx);
             // An IDR draining on a slow link is progress.
             // A P frame's fragment acknowledged is progress too, until the client
@@ -821,12 +819,11 @@ impl IoBridge {
         let stalled = over_bound || no_progress || reset_storm;
 
         let was = self.h264.stalled;
-        if was {
-            if let Some(t) = self.h264.stall_eval_at {
+        if was
+            && let Some(t) = self.h264.stall_eval_at {
                 self.h264.stats.h264_stalled_ms +=
                     now.saturating_duration_since(t).as_millis() as u64;
             }
-        }
         if stalled && !was {
             let st = &mut self.h264.stats;
             if over_bound {
@@ -891,11 +888,10 @@ impl IoBridge {
         self.supersede_h264_before(frame_seq, now);
         // An IDR that was still being delivered is gone with the purge: the
         // manager sends it again at the return, not after its timeout.
-        if self.h264_refs_live() {
-            if let Some(st) = self.h264.refs.as_mut() {
+        if self.h264_refs_live()
+            && let Some(st) = self.h264.refs.as_mut() {
                 st.mgr.idr_abandoned();
             }
-        }
         // Only frames sent after this count for the stall flag (and see
         // `ignore_before`): the last ones were purged or will never be
         // answered, and nothing is sent while the tile codec has the screen.

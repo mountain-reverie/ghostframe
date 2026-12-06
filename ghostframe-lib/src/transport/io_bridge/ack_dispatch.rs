@@ -72,11 +72,10 @@ impl IoBridge {
     /// swallowed (or empty).
     fn ack_datagram_filtered(&mut self, data: &[u8]) -> bool {
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(inj) = self.hooks.loss.inbound_loss.as_mut() {
-            if inj.should_drop(data) {
+        if let Some(inj) = self.hooks.loss.inbound_loss.as_mut()
+            && inj.should_drop(data) {
                 return true;
             }
-        }
         if data.is_empty() {
             return true;
         }
@@ -565,7 +564,7 @@ impl IoBridge {
                             target: "ghostframe::cdf53",
                             tile_x = entry.tile_x,
                             tile_y = entry.tile_y,
-                            gen = entry.generation,
+                            r#gen = entry.generation,
                             pass_idx = entry.pass_idx,
                             "ack_cdf53_pass"
                         );
@@ -640,11 +639,10 @@ impl IoBridge {
     /// (forward-compatible, mirrors `dispatch_ack_datagram`).
     pub(crate) fn dispatch_tile_nack_datagram(&mut self, data: &[u8]) {
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(inj) = self.hooks.loss.inbound_loss.as_mut() {
-            if inj.should_drop(data) {
+        if let Some(inj) = self.hooks.loss.inbound_loss.as_mut()
+            && inj.should_drop(data) {
                 return;
             }
-        }
         #[cfg(any(test, feature = "test-loss-injection"))]
         if self.hooks.loss.ignore_tile_nacks {
             return;

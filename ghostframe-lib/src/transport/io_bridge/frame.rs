@@ -668,7 +668,7 @@ impl IoBridge {
         // Collect what the bump supersedes so a PalRle emission still in
         // flight gives back its palette reference and carry count: with no
         // ACK coming they would otherwise stay held until session reset.
-        let (gen, superseded) = self
+        let (r#gen, superseded) = self
             .tile
             .scheduler
             .bump_generation_collecting(tile_x, tile_y);
@@ -701,7 +701,7 @@ impl IoBridge {
                 target: "ghostframe::cdf53",
                 tile_x = tile_x,
                 tile_y = tile_y,
-                gen = gen,
+                r#gen = r#gen,
                 pass_idx = *pass_idx,
                 payload_size = payload.len(),
                 source = source_label,
@@ -712,7 +712,7 @@ impl IoBridge {
         self.tile.scheduler.enqueue_refinement_subset_at(
             tile_x,
             tile_y,
-            gen,
+            r#gen,
             present_passes,
             payloads,
             now_std(),
@@ -753,11 +753,11 @@ impl IoBridge {
         if !matches!(codec_state, crate::tile::CodecState::Cdf53 { .. }) {
             return; // Should not happen — detection enforced.
         }
-        let gen = self.tile.scheduler.generation_for(tile_x, tile_y);
+        let r#gen = self.tile.scheduler.generation_for(tile_x, tile_y);
         let unacked =
             self.tile
                 .scheduler
-                .cdf53_unacked_pass_mask(tile_x, tile_y, gen, present_passes);
+                .cdf53_unacked_pass_mask(tile_x, tile_y, r#gen, present_passes);
         if unacked == 0 {
             return; // Race: client ACKed everything between detect and dispatch.
         }
@@ -792,7 +792,7 @@ impl IoBridge {
                 target: "ghostframe::cdf53",
                 tile_x = tile_x,
                 tile_y = tile_y,
-                gen = gen,
+                r#gen = r#gen,
                 pass_idx = *pass_idx,
                 unacked_mask = unacked,
                 payload_size = payload.len(),
@@ -806,7 +806,7 @@ impl IoBridge {
         self.tile.scheduler.enqueue_refinement_subset_at(
             tile_x,
             tile_y,
-            gen,
+            r#gen,
             subset_mask,
             payloads,
             now_std(),
@@ -890,11 +890,11 @@ impl IoBridge {
             {
                 continue;
             }
-            let gen = self.tile.scheduler.generation_for(tile_x, tile_y);
+            let r#gen = self.tile.scheduler.generation_for(tile_x, tile_y);
             let unacked =
                 self.tile
                     .scheduler
-                    .cdf53_unacked_pass_mask(tile_x, tile_y, gen, present_passes);
+                    .cdf53_unacked_pass_mask(tile_x, tile_y, r#gen, present_passes);
             if unacked == 0 {
                 continue;
             }
@@ -1843,18 +1843,18 @@ impl IoBridge {
                     | crate::tile::CodecState::Skip => continue,
                 }
             };
-            let gen = self.tile.scheduler.generation_for(tile_x, tile_y);
+            let r#gen = self.tile.scheduler.generation_for(tile_x, tile_y);
             let acked = self
                 .tile
                 .scheduler
-                .cdf53_passes_acked_count(tile_x, tile_y, gen);
+                .cdf53_passes_acked_count(tile_x, tile_y, r#gen);
             sweep_acked_total = sweep_acked_total.saturating_add(acked as u32);
             sweep_present_total = sweep_present_total.saturating_add(present_passes.count_ones());
             sweep_tile_count = sweep_tile_count.saturating_add(1);
             if self
                 .tile
                 .scheduler
-                .tile_fully_acked(tile_x, tile_y, gen, present_passes)
+                .tile_fully_acked(tile_x, tile_y, r#gen, present_passes)
             {
                 self.tile
                     .metrics_tracker
@@ -1867,7 +1867,7 @@ impl IoBridge {
                     target: "ghostframe::bench",
                     tile_x = tile_x,
                     tile_y = tile_y,
-                    gen = gen,
+                    r#gen = r#gen,
                     "cdf53.pixelperfect"
                 );
             }
@@ -2822,8 +2822,8 @@ impl IoBridge {
                         p.bundled,
                     )
                 };
-                if let Some(inject) = inject_at {
-                    if p.tile_xy == inject {
+                if let Some(inject) = inject_at
+                    && p.tile_xy == inject {
                         // Hand-built bundled payload: flags=0x01 (bundled),
                         // palette_id=0, count=1, one BGRA red entry, then 64
                         // RLE bytes of 0x2F (index=2, run_len=16) covering
@@ -2843,7 +2843,6 @@ impl IoBridge {
                             "test-hook: injected OOB PalRle payload"
                         );
                     }
-                }
                 (p.tile_xy, payload)
             })
             .collect()

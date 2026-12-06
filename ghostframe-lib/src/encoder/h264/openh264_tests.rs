@@ -501,15 +501,14 @@ fn openh264_mark_failed_feedback_makes_the_library_mark_again() {
         rig.confirm_delay = None;
         let mut failed_at = None;
         for i in 0..110 {
-            if send_failed && failed_at.is_none() {
-                if let Some(m) = rig.marks.first().copied().filter(|m| i >= m.idx + 3) {
+            if send_failed && failed_at.is_none()
+                && let Some(m) = rig.marks.first().copied().filter(|m| i >= m.idx + 3) {
                     rig.be.feedback(BackendFeedback::LtrMarkFailed {
                         idr_pic_id: m.idr_pic_id,
                         frame_num: m.marked_fn,
                     });
                     failed_at = Some(i);
                 }
-            }
             rig.step(&scene_nv12(i, 128, 128, Scene::Calm), false);
         }
         rig
@@ -1146,8 +1145,8 @@ fn drive(e: &mut dyn Engine) -> (Vec<Shape>, Vec<SliceHeader>, Premise) {
         due = later;
         let mut confirmed_now = false;
         for (_, fb) in now {
-            if let BackendFeedback::LtrMarked { frame_num, .. } = fb {
-                if let Some(m) = headers
+            if let BackendFeedback::LtrMarked { frame_num, .. } = fb
+                && let Some(m) = headers
                     .iter()
                     .rev()
                     .find(|h| {
@@ -1161,7 +1160,6 @@ fn drive(e: &mut dyn Engine) -> (Vec<Shape>, Vec<SliceHeader>, Premise) {
                     fed.push((m, frame_num));
                     confirmed_now = true;
                 }
-            }
             e.feedback(fb);
         }
         // A loss found in the very batch that confirms a mark: the library

@@ -242,21 +242,19 @@ impl Openh264Sim {
                 idr_pic_id,
                 frame_num,
             } if idr_pic_id == self.idr_pic_id => {
-                if let Some(k) = self.unresolved {
-                    if self.lt[k].is_some_and(|l| l.marked_fn == frame_num) {
+                if let Some(k) = self.unresolved
+                    && self.lt[k].is_some_and(|l| l.marked_fn == frame_num) {
                         self.latched = Some((k, true));
                     }
-                }
             }
             BackendFeedback::LtrMarkFailed {
                 idr_pic_id,
                 frame_num,
             } if idr_pic_id == self.idr_pic_id => {
-                if let Some(k) = self.unresolved {
-                    if self.lt[k].is_some_and(|l| l.marked_fn == frame_num) {
+                if let Some(k) = self.unresolved
+                    && self.lt[k].is_some_and(|l| l.marked_fn == frame_num) {
                         self.latched = Some((k, false));
                     }
-                }
             }
             BackendFeedback::LtrRecover {
                 idr_pic_id,

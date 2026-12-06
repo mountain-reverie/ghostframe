@@ -330,11 +330,10 @@ impl std::fmt::Debug for FrameBuf {
 
 impl Drop for FrameBuf {
     fn drop(&mut self) {
-        if let Repr::Pooled { storage, pool, .. } = &mut self.repr {
-            if let Some(s) = storage.take() {
+        if let Repr::Pooled { storage, pool, .. } = &mut self.repr
+            && let Some(s) = storage.take() {
                 pool.give_back(s);
             }
-        }
     }
 }
 

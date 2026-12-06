@@ -276,13 +276,12 @@ impl IoBridge {
         };
         a.tick(now_us, closes);
         let mut want = a.live_params(rate, max_dg, fps, now_us);
-        if let (Some(w), Some(cur)) = (want, live) {
-            if w.t_ms.abs_diff(cur.t_ms) <= 1
+        if let (Some(w), Some(cur)) = (want, live)
+            && w.t_ms.abs_diff(cur.t_ms) <= 1
                 && u16::from(w.k_max.abs_diff(cur.k_max)) * 8 <= u16::from(cur.k_max)
             {
                 want = live;
             }
-        }
         self.apply_fec_live(want);
         let live = self.fec.fec_live;
         if let Some(a) = self.fec.fec_adapt.as_mut() {
@@ -583,8 +582,8 @@ impl IoBridge {
             if !self.drive_pending_bundles() {
                 return pacing::Stop::Rejected;
             }
-            if let Some(gate) = self.rate.gate {
-                if let Some(depth) = self.live_fifo_depth() {
+            if let Some(gate) = self.rate.gate
+                && let Some(depth) = self.live_fifo_depth() {
                     let depth = depth + self.unsent_bundle_bytes();
                     match admit_one(
                         &mut self.rate.admission,
@@ -598,7 +597,6 @@ impl IoBridge {
                         Admit::Tokens => return pacing::Stop::Tokens,
                     }
                 }
-            }
             let job = self.fec.pending_repairs.pop_front().expect("front exists");
             // Allocated here, when it is certain to be sealed and offered.
             let bundle_seq = self.wire.packer.alloc_seq();

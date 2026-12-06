@@ -364,11 +364,10 @@ impl Sim {
             if sc.strip_rplm {
                 header.rplm.clear();
             }
-            if sc.strip_mmco1 {
-                if let Some(ops) = &mut header.mmco {
+            if sc.strip_mmco1
+                && let Some(ops) = &mut header.mmco {
                     ops.retain(|o| !matches!(o, Mmco::ForgetShort(_)));
                 }
-            }
             let nal = slice_nal(&p, &header);
             let (parsed, _) = parse_slice_header(&p, &nal).expect("writer output parses");
             assert_eq!(parsed, header, "writer/parser round trip");
@@ -389,11 +388,10 @@ impl Sim {
                     plan.kind == PicKind::Recovery,
                     "recovery frames have nal_ref_idc 0"
                 );
-                if let (Some(k), Some(a)) = (plan.mark, self.mgr.anchor()) {
-                    if plan.kind != PicKind::Idr {
+                if let (Some(k), Some(a)) = (plan.mark, self.mgr.anchor())
+                    && plan.kind != PicKind::Idr {
                         assert_ne!(k, a.slot, "marking into the confirmed anchor's slot");
                     }
-                }
             }
 
             let epoch_before = self.mgr.epoch();

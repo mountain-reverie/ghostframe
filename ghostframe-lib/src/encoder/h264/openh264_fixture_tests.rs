@@ -282,11 +282,10 @@ fn ancestry() -> Ancestry {
         }
         deps.push(d);
         for i in 0..4 {
-            if let Some(RefPic::Real(p)) = m.long_term(i) {
-                if before[i as usize] != Some(RefPic::Real(p)) {
+            if let Some(RefPic::Real(p)) = m.long_term(i)
+                && before[i as usize] != Some(RefPic::Real(p)) {
                     marked_by.insert(p as usize, f);
                 }
-            }
         }
     }
     Ancestry {

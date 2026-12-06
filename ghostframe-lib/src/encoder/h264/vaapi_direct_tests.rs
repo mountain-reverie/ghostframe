@@ -300,11 +300,10 @@ fn run(sc: &Scenario) -> Option<Run> {
                 Ack::Suspect => mgr.frame_suspect(seq),
             }
         }
-        if let Some((at, bps)) = sc.rate_change {
-            if at == n {
+        if let Some((at, bps)) = sc.rate_change
+            && at == n {
                 backend.set_rate(RateTarget::steady(bps, 30));
             }
-        }
         mgr.tick(now, sc.srtt);
         let Plan::Frame(plan) = mgr.plan_next(n, now) else {
             panic!("{}: unexpected hold at frame {n}", sc.name);

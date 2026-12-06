@@ -1048,7 +1048,7 @@ mod tests {
     /// one over the real environment. Tests use this instead of mutating
     /// process env, so they need no shared-environment-lock guard and cannot
     /// race other tests' `std::env::set_var` calls.
-    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
         let pairs: Vec<(String, String)> = pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1403,17 +1403,25 @@ mod tests {
     #[test]
     fn from_env_reads_the_real_environment() {
         let _env = lock_env();
-        std::env::set_var("GHOSTFRAME_TEST_FORCE_FRAME_MODE", "h264");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::set_var("GHOSTFRAME_TEST_FORCE_FRAME_MODE", "h264") };
         assert_eq!(
             ClassifierConfig::from_env().force_frame_mode,
             Some(FrameMode::H264)
         );
-        std::env::remove_var("GHOSTFRAME_TEST_FORCE_FRAME_MODE");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::remove_var("GHOSTFRAME_TEST_FORCE_FRAME_MODE") };
 
         assert!(!ClassifierConfig::from_env().loss_override_enabled);
-        std::env::set_var("GHOSTFRAME_LOSS_OVERRIDE", "1");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::set_var("GHOSTFRAME_LOSS_OVERRIDE", "1") };
         assert!(ClassifierConfig::from_env().loss_override_enabled);
-        std::env::remove_var("GHOSTFRAME_LOSS_OVERRIDE");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::remove_var("GHOSTFRAME_LOSS_OVERRIDE") };
     }
 
     // -----------------------------------------------------------------
@@ -1684,12 +1692,16 @@ mod tests {
     #[test]
     fn transport_config_from_env_reads_the_real_environment() {
         let _env = lock_env();
-        std::env::set_var("GHOSTFRAME_TEST_FORCE_BYTES_PER_US", "7.5");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::set_var("GHOSTFRAME_TEST_FORCE_BYTES_PER_US", "7.5") };
         assert_eq!(
             TransportConfig::from_env().test_force_bytes_per_us,
             Some(7.5)
         );
-        std::env::remove_var("GHOSTFRAME_TEST_FORCE_BYTES_PER_US");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::remove_var("GHOSTFRAME_TEST_FORCE_BYTES_PER_US") };
     }
 
     // -----------------------------------------------------------------
@@ -1729,9 +1741,13 @@ mod tests {
     #[test]
     fn diagnostics_config_from_env_reads_the_real_environment() {
         let _env = lock_env();
-        std::env::set_var("GHOSTFRAME_DIAGNOSE_TILES", "1");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::set_var("GHOSTFRAME_DIAGNOSE_TILES", "1") };
         assert!(DiagnosticsConfig::from_env().diagnose_tiles);
-        std::env::remove_var("GHOSTFRAME_DIAGNOSE_TILES");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::remove_var("GHOSTFRAME_DIAGNOSE_TILES") };
     }
 
     /// `dump_frame_path` parses unconditionally (no `cdf53-diag` gate) —
@@ -1792,16 +1808,22 @@ mod tests {
     #[test]
     fn datagram_send_buffer_defaults_to_16_mib() {
         let _g = lock_env();
-        std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES") };
         assert_eq!(datagram_send_buffer_bytes(), 16 * 1024 * 1024);
     }
 
     #[test]
     fn datagram_send_buffer_env_override_is_honoured() {
         let _g = lock_env();
-        std::env::set_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES", "1048576");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::set_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES", "1048576") };
         assert_eq!(datagram_send_buffer_bytes(), 1024 * 1024);
-        std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES") };
     }
 
     #[test]
@@ -1810,13 +1832,17 @@ mod tests {
         // like total packet loss rather than a bad config value.
         let _g = lock_env();
         for bad in ["0", "-1", "lots", ""] {
-            std::env::set_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES", bad);
+            // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+            unsafe { std::env::set_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES", bad) };
             assert_eq!(
                 datagram_send_buffer_bytes(),
                 16 * 1024 * 1024,
                 "{bad:?} should fall back to the default"
             );
         }
-        std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES");
+        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
+        // test thread reads or writes the environment meanwhile.
+        unsafe { std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES") };
     }
 }

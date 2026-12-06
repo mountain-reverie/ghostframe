@@ -53,7 +53,7 @@ impl WarnLimiter {
 /// Log at warn when `limiter` says so and at debug otherwise, with the same
 /// fields and message and a `total` field first.
 macro_rules! warn_limited {
-    ($limiter:expr, target: $target:expr, $($arg:tt)+) => {{
+    ($limiter:expr_2021, target: $target:expr_2021, $($arg:tt)+) => {{
         let (total, due) = $limiter.hit();
         if due {
             tracing::warn!(target: $target, total, $($arg)+);
@@ -61,7 +61,7 @@ macro_rules! warn_limited {
             tracing::debug!(target: $target, total, $($arg)+);
         }
     }};
-    ($limiter:expr, $($arg:tt)+) => {{
+    ($limiter:expr_2021, $($arg:tt)+) => {{
         let (total, due) = $limiter.hit();
         if due {
             tracing::warn!(total, $($arg)+);
@@ -74,7 +74,7 @@ pub(crate) use warn_limited;
 
 /// As [`warn_limited!`] for a line that is info when due and debug otherwise.
 macro_rules! info_limited {
-    ($limiter:expr, $($arg:tt)+) => {{
+    ($limiter:expr_2021, $($arg:tt)+) => {{
         let (total, due) = $limiter.hit();
         if due {
             tracing::info!(total, $($arg)+);

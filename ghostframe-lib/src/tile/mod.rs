@@ -314,7 +314,7 @@ impl TileGrid {
             reason = "reached only by the unit tests, `harness_api` and `bench_api`"
         )
     )]
-    pub(crate) fn iter_coords(&self) -> impl Iterator<Item = (u32, u32)> {
+    pub(crate) fn iter_coords(&self) -> impl Iterator<Item = (u32, u32)> + use<> {
         let cols = self.cols;
         let rows = self.rows;
         (0..rows).flat_map(move |row| (0..cols).map(move |col| (col, row)))
