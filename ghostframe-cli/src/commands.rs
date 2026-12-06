@@ -867,7 +867,7 @@ fn log_input_forwarded(input: InputToSend) -> InputToSend {
 
 /// Drive the render/event loop until the user quits, the window is closed,
 /// `should_quit` says to stop, or the connection drops. See the
-/// module-level pseudocode in the M2 plan for the shape this mirrors.
+/// module-level pseudocode for the shape this mirrors.
 ///
 /// `pub`, and parameterised by `on_frame_presented`/`should_quit`, so a test
 /// can drive it directly against an already-connected `Client` and an

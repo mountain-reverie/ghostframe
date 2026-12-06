@@ -1002,7 +1002,7 @@ mod tests {
         assert_eq!(ids, vec![65_500, 65_535, 5]);
     }
 
-    // ---- advertised timing (S1) ----
+    // ---- advertised timing ----
 
     /// Sets the advertised span code in an encoded SOURCE (byte 0 bits 4-2), by hand.
     fn adv(mut dg: Vec<u8>, code: u8) -> Vec<u8> {

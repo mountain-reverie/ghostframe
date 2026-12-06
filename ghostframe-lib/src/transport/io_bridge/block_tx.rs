@@ -3,10 +3,10 @@
 //! blocks into the [`BlockTable`], encodes repairs at close, and admits them
 //! through the same gate as any record.
 //!
-//! The receive side (D5) feeds the same table: arrivals, RECOVERED, DECLINED,
+//! The receive side feeds the same table: arrivals, RECOVERED, DECLINED,
 //! REPAIR_REQUEST and the deadline release all end in
 //! [`IoBridge::execute_block_actions`]. A lost source still also retransmits
-//! through the loss path, which is redundant and correct until D6.
+//! through the loss path, which is redundant and correct.
 
 use super::*;
 
@@ -170,7 +170,7 @@ pub(super) struct BlockTxStats {
     pub(super) pto_repair_rows: u64,
     /// TILE_NACKs honoured for a pass whose protected source is in flight.
     pub(super) nack_on_protected: u64,
-    /// Where the repair bytes went (TB0).
+    /// Where the repair bytes went.
     pub(super) split: crate::transport::instruments::BlockRepairSplit,
     /// The cause the rows `execute_block_actions` queues now are sent for.
     pub(super) cause: RowCause,

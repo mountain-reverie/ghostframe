@@ -2,7 +2,6 @@
 //! The bridge hands its `LibConfig` to the emitter it builds: a non-default
 //! value reaches the component, with no process-global in between.
 //!
-//! Review 2026-11-25, LD-8.
 
 use super::*;
 use crate::config::{DiagnosticsConfig, EmitterConfig, LibConfig, TransportConfig};

@@ -8,7 +8,7 @@
 //! Called on the connect path, before HELLO is built, because the capability
 //! byte is sent once at session start and never revised. A `false` here is
 //! not an error: the server then sends tile codecs, which is what every
-//! session did before M3.
+//! session did before the H.264 path existed.
 
 use crate::H264Error;
 use ffmpeg_sys_next as ffi;

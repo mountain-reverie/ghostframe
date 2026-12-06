@@ -252,7 +252,7 @@ fn wire_flags_preserves_bits_the_client_does_not_interpret() {
     );
 }
 
-// ── WP-2: every expanded index must name a colour the palette holds ──────────
+// ── Every expanded index must name a colour the palette holds ──────────
 
 /// `n` RLE bytes of run 16 (`(idx << 4) | 0x0F`), i.e. `16 * n` pixels of `idx`.
 fn runs_of(idx: u8, n: usize) -> Vec<u8> {
@@ -687,7 +687,7 @@ mod differential {
         assert_eq!(MAX_PALETTE_COUNT, 16);
     }
 
-    /// Regression for the `random_payloads_agree` flake (PR #406's CI): a
+    /// Regression for the `random_payloads_agree` flake: a
     /// palette entry with alpha 0 reads back from `decode_pal_rle` as alpha 255,
     /// and the oracle compared it with the entry's raw bytes. The proptest hit
     /// it whenever a random body happened to decode (about 0.5% of cases, so

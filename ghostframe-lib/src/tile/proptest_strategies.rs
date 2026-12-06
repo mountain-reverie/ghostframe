@@ -104,7 +104,7 @@ pub(super) fn codec_state() -> impl Strategy<Value = CodecState> {
 }
 
 /// A `TileMetrics` strategy with sentinel `unique_colors` and `edge_density`
-/// (matching M3.0 reality where GPU-derived fields aren't populated yet).
+/// (matching the state where GPU-derived fields aren't populated yet).
 pub(super) fn tile_metrics() -> impl Strategy<Value = TileMetrics> {
     (
         0.0f32..=120.0, // change_freq_hz

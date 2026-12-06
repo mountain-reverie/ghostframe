@@ -246,7 +246,7 @@ pub struct LedgerStats {
     /// `departed_order`, whose entries all carry a stamp), so this guards the
     /// walk order, NOT the departure tracker: that rests on the real-quinn
     /// proptest in `departure.rs`. It reads positive under the mutation "walk
-    /// in recording order" (see the burst-loss P3 gate).
+    /// in recording order" (see the burst-loss ledger gate).
     pub expired_before_departure: u64,
     /// Departures stamped on a record (one per transmission, at most).
     pub departures_stamped: u64,
@@ -1818,7 +1818,7 @@ mod tests {
         assert_eq!(l.next_loss_time(MS), None);
     }
 
-    /// F4's structural claim: acknowledgements that arrive in departure order
+    /// The structural claim: acknowledgements that arrive in departure order
     /// produce no verdict, at any queue depth and any pace. (The clock is not
     /// an input at all.)
     #[test]

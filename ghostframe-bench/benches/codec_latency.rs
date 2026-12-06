@@ -25,7 +25,7 @@ use std::hint::black_box;
 #[cfg(all(feature = "gpu-bench", feature = "m3"))]
 use fixtures::{ContentClass, Lz4Wrapper, TILE_BYTES};
 
-// ── M3 placeholders ─────────────────────────────────────────────────────────
+// ── Placeholders ─────────────────────────────────────────────────────────
 
 #[cfg(feature = "m3")]
 #[allow(
@@ -72,7 +72,7 @@ impl BenchEncoder for PalRleEncoder {
             }
         }
         // Canonical-sort by BGRA-as-u32 ascending (matches the GPU sort
-        // in tile_analysis.comp Stage 1 extension).
+        // in tile_analysis.comp).
         seen.sort_by_key(|c| u32::from_le_bytes(*c));
 
         let mut palette = PaletteEntry::default();

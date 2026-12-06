@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! FEC v2 rev 6, R6-e E4: the span ladder and `r_for(k)`.
+//! FEC v2 rev 6: the span ladder and `r_for(k)`.
 //!
 //! Pure and sans-IO. The tail is an exact dynamic program over the block's
 //! positions (i.i.d. or two-state Gilbert-Elliott, loss 1 in the bad state,
@@ -47,7 +47,7 @@ const FRAME_RHO: f64 = 0.2;
 /// Below this burst estimate the loss is modelled as i.i.d.
 const IID_BURST: f64 = 1.05;
 /// Block duration cap of the ladder. Lower than the knob's `T_MS_MAX` (50) on
-/// purpose: E1 found T = 20 loses nothing measurable against 25-33 ms and cuts
+/// purpose: measurement found T = 20 loses nothing measurable against 25-33 ms and cuts
 /// tile recovery p95, so the wider advertised range serves the frame notch,
 /// not a retune of the narrow and wide notches.
 const T_MAX_MS: u32 = 20;
@@ -363,7 +363,7 @@ pub(crate) struct Ladder {
     notch: Notch,
     last_change_us: Option<u64>,
     /// `Frame` may be entered. Off is a test switch (the control arm of the
-    /// frame-notch scenes): the ladder is then the two-notch ladder of E4.
+    /// frame-notch scenes): the ladder is then the two-notch ladder.
     frame: bool,
     /// Notch changes, and entries into `Frame`, cumulative.
     notch_changes: u64,

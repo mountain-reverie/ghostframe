@@ -15,7 +15,7 @@
 //! confirmed *correction* only if the next tick's damage does not name it
 //! either. A draw that lands between the damage subtract and the grab is in
 //! this tick's pixels but reported next tick, so the next tick's damage clears
-//! it (B4). A correction demotes trust globally for `distrust_ticks`.
+//! it. A correction demotes trust globally for `distrust_ticks`.
 //!
 //! The net is pure state driven by the capture loop and by tests; it does no
 //! I/O and owns no clock. Everything is counted in ticks.
@@ -620,7 +620,7 @@ mod tests {
     }
 
     /// Steady typing: each keystroke's pixels land in the frame one tick
-    /// before X reports them (a draw between subtract and grab, B4), at a
+    /// before X reports them (a draw between subtract and grab), at a
     /// tile that moves along a line. With the sweep on this yields suspects
     /// (the measurement fires) and zero corrections.
     fn typing(lag: usize, cfg: NetConfig) -> Counters {

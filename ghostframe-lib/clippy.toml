@@ -4,7 +4,7 @@
 # workspace root's, so this file repeats every root entry. The two files must
 # stay in sync: ci/check-clippy-confs.sh fails when a root entry is missing here.
 #
-# Review 2026-11-25, LD-9: bridge state is on tokio's clock (`now_std()`), so
+# Bridge state is on tokio's clock (`now_std()`), so
 # it follows `tokio::time::pause()` in the browserless scenes and is identical
 # in production. A real-clock `Instant::now()` in a bridge struct is a bug of
 # the kind the root entry for `elapsed` already guards against.

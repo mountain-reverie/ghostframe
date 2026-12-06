@@ -593,7 +593,7 @@ mod tests {
 
     /// Behaviour 6: a P re-send of the rate buffers, a fall, a small step or the same
     /// rate with only the cap moved, gives frames of 1.00, 0.56 and 0.87 times
-    /// the average and is settled on the fourth (T4
+    /// the average and is settled on the fourth
     /// `h264_direct_resend_fullness_sweep`, HRD at 40 %).
     #[test]
     fn a_resend_gives_the_measured_profile_and_settles_in_three() {
@@ -677,7 +677,7 @@ mod tests {
         assert!((first(&m) - 1.8).abs() < 0.03, "{}", first(&m));
         let lin = first(&m.with_linear_step_scaling());
         assert!((lin - 1.0).abs() < 0.12, "{lin}");
-        // S2's reading settles in four frames.
+        // The reading settles in four frames.
         let mut st = RateState::default();
         p_frames(&mut st, &m.with_s2_transient(), &low, 60);
         let (slow, _) = p_frames(&mut st, &m.with_s2_transient(), &high, 6);
@@ -712,7 +712,7 @@ mod tests {
         assert!(filled as f64 > 0.7 * budget && filled > idr, "{filled}");
         assert!(idr > rate.max_frame_bytes as usize, "the raise is real");
         assert_ne!(o.limit, Limit::Demand, "premise: the budget decided");
-        // Without the budget the IDR is cut by the 0.1 s VBV (S2 a).
+        // Without the budget the IDR is cut by the 0.1 s VBV.
         let mut plain = rate;
         plain.idr_max_bytes = 0;
         let mut st = RateState::default();
@@ -814,7 +814,7 @@ mod tests {
         }
     }
 
-    /// Behaviour 8: the frames of a probe window's rise follow the T4 profile
+    /// The frames of a probe window's rise follow the measured profile
     /// (1.00 / 0.36 / 0.83, a mean of 0.73), and the fall that ends it dips to
     /// half for two frames, then is back at the rate's average.
     #[test]

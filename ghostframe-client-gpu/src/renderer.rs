@@ -781,7 +781,7 @@ impl Renderer {
             // one-time session-startup cost (`av_hwdevice_ctx_create`, open
             // `/dev/dri/renderD128`, `vaInitialize`, dlopen the VA driver --
             // see `h264_unavailable`'s doc), paid once per session, not
-            // once per frame. M3 §10's first review round found it excluded
+            // once per frame. An early review round found it excluded
             // entirely, which understated the real first-frame stall by
             // roughly half.
             #[allow(
@@ -1209,7 +1209,7 @@ impl Renderer {
         // the draw below -- see this function's doc for exactly what that
         // does and does not guarantee.
         //
-        // Timed at `debug` for the same M3 §10 measurement as
+        // Timed at `debug` for the same measurement as
         // `decode_h264`'s `decode_us` above, and load-bearing to that
         // measurement's honesty: this call, not `decoder.decode()`, is
         // where `vaSyncSurface` actually waits for the hardware to finish

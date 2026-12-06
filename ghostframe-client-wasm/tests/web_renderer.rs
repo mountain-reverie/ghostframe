@@ -659,7 +659,7 @@ async fn the_debug_handles_expose_the_framebuffer_texture_the_e2e_reads() {
     // `newestTileSeq` is an `Option`: absent until a tile has been noted.
     r.apply(solid(7, 1, 1, RED)).unwrap();
     let state = r.debug_state().unwrap();
-    // The old renderer's keys, and PR 1's `DebugState` spliced in (camelCase).
+    // The old renderer's keys, and the `DebugState` spliced in (camelCase).
     for key in [
         "submitCount",
         "fbWidth",

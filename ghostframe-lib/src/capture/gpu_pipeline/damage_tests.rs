@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Damage-driven encoding, library side (PR 6): a frame told which tile rows
+//! Damage-driven encoding, library side: a frame told which tile rows
 //! changed uploads and compares only those rows, and must leave exactly what a
 //! full compare would have left.
 //!
@@ -676,7 +676,7 @@ fn oracle_holds_across_a_baseline_invalidation() {
     }
 }
 
-// -- Content::Unchanged (PR 7) ------------------------------------------------
+// -- Content::Unchanged ------------------------------------------------
 
 /// The escalation forward's coefficients for `n` candidates, read back.
 fn escalation_coeffs(gpu: &GpuFrameProcessor, n: usize) -> Vec<i32> {
@@ -851,7 +851,7 @@ fn an_unchanged_tick_in_the_reset_cushion_is_refused_and_keeps_the_baseline() {
     assert_eq!(gpu.probe.uploaded_rows, 0, "damage was still trusted");
 }
 
-/// Per-tick library cost of an idle screen (PR 7): the whole frame, a
+/// Per-tick library cost of an idle screen: the whole frame, a
 /// `Tiles` frame naming nothing (upload and compare skipped, pixels still
 /// handed over) and an `Unchanged` tick (no pixels at all).
 /// `gf-gpu-run cargo test -p ghostframe-lib --lib unchanged_report -- --ignored --nocapture`

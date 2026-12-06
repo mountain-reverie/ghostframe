@@ -206,7 +206,7 @@ pub(crate) struct X11Frames {
     /// The last MIT-SHM allocation failed locally and has not succeeded since;
     /// set so that a persistent failure warns once, not on every retry.
     shm_alloc_failing: bool,
-    /// Copies and allocations since the last `take_stats` (PR 0 counters).
+    /// Copies and allocations since the last `take_stats`.
     stats: crate::capture::tick_stats::TickStats,
     /// What the next `capture` may take from the damage (`on` mode); `None`
     /// means a full grab.
@@ -1761,7 +1761,7 @@ mod live_tests {
         conn.get_input_focus().unwrap().reply().unwrap();
     }
 
-    /// The point of PR 2, as a property: once the slots are warm a tick
+    /// The point of the slot reuse, as a property: once the slots are warm a tick
     /// allocates nothing for the grab and copies only the cursor image, a
     /// tiny fraction of the root. Non-zero is proved by the warm-up ticks,
     /// which must count the segment allocations, and by the GetImage path,

@@ -6,8 +6,8 @@ FROM ubuntu:24.04 AS base
 # a BUILD dependency only: the browserless harness links ffmpeg as its
 # independent decoder oracle. Neither binary built here reaches the harness
 # any more (ghostframe-test-pattern's path to ghostframe-e2e through
-# ghostframe-bench is gone), so these packages may become unnecessary: see
-# docs/reviews/2026-11-25-remediation/EC.md, EC-1 step 8. The daemon has no ffmpeg dependency
+# ghostframe-bench is gone), so these packages may become unnecessary.
+# The daemon has no ffmpeg dependency
 # (ci/check-release-features.sh), and neither binary needs libav* or x264 at
 # run time: the runtime stage below carries none of them.
 # libva2 and libva-drm2 are listed in the runtime stage on their own:
@@ -196,8 +196,7 @@ COPY ghostframe-web-ui/src/ ghostframe-web-ui/src/
 # Workspace members not built here but required for cargo to resolve the
 # workspace manifest.
 COPY ghostframe-e2e/Cargo.toml ghostframe-e2e/Cargo.toml
-# Copy the full src/ tree, not just lib.rs: since the M3.5a refactor the
-# library declares `pub mod harness;` which expects harness/ on disk.
+# Copy the full src/ tree, not just lib.rs: the library declares `pub mod harness;` which expects harness/ on disk.
 COPY ghostframe-e2e/src/ ghostframe-e2e/src/
 COPY ghostframe-bench/Cargo.toml ghostframe-bench/Cargo.toml
 # Copy the full src/ tree, not just lib.rs: since the d404626 refactor the

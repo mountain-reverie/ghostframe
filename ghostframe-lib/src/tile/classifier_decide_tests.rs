@@ -384,7 +384,7 @@ fn env_var_override_headroom_min_bpus() {
 /// `GHOSTFRAME_TEST_FORCE_FRAME_MODE=h264` pins the classifier to H264
 /// regardless of cost or hysteresis. Used by e2e tests that need to
 /// isolate the H.264 full-frame path end-to-end without depending on the
-/// M3.6 dynamic mode-switch policy firing on its own.
+/// The dynamic mode-switch policy firing on its own.
 #[test]
 fn env_var_force_frame_mode_h264_pins_classifier() {
     use crate::config::ClassifierConfig;
@@ -520,7 +520,7 @@ fn classifier_takes_its_overrides_from_config_not_env() {
     assert_eq!(mode, FrameMode::H264, "config override must pin the mode");
 }
 
-/// Regression test for commit `7e3e041` (M3.6b hysteresis-micros refactor) +
+/// Regression test for commit `7e3e041` (hysteresis-micros refactor) +
 /// fix `da2729b` (hybrid). When wall-clock elapsed past `enter_sustain_micros`
 /// in a SINGLE call (e.g. docker scheduling preemption pause), the hybrid
 /// guard requires the streak counter to ALSO reach `enter_sustain_frames_min`
@@ -679,7 +679,7 @@ fn h264_unsupported_forces_tile_codec_when_previously_in_h264() {
     assert_eq!(mode, FrameMode::TileCodec);
 }
 
-// ---- A5: h264_stalled, the headroom guard's hysteresis, loss_override off ----
+// ---- h264_stalled, the headroom guard's hysteresis, loss_override off ----
 
 mod a5_guard {
     use super::*;

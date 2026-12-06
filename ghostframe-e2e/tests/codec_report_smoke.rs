@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Smoke test for the M3.5 codec_report binary.
+//! Smoke test for the codec_report binary.
 //!
 //! Runs the binary with --scenes solid --scene-duration 1s and asserts
 //! the output file exists, parses as a markdown document, and contains

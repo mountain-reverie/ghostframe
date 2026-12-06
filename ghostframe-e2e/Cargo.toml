@@ -18,7 +18,7 @@ path = "src/lib.rs"
 # The codec bench report driver. It lives here, not in ghostframe-bench, because
 # it needs this crate's harness and a normal dependency on it would unify the
 # harness's test-loss-injection / browserless-harness features into every build
-# that selects ghostframe-bench or ghostframe-test-pattern (EC-1).
+# that selects ghostframe-bench or ghostframe-test-pattern.
 [[bin]]
 name = "codec_report"
 path = "src/bin/codec_report/main.rs"
@@ -71,9 +71,9 @@ which = "8"
 time = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-# `fs` is on top of the workspace tokio feature set (codec_report, per the
-# EC-1 plan). `signal`: the harness registers tokio's SIGCHLD handler itself,
-# so it can move it to the alternate signal stack (`harness::signals`).
+# `fs` is on top of the workspace tokio feature set (codec_report).
+# `signal`: the harness registers tokio's SIGCHLD handler itself, so it can
+# move it to the alternate signal stack (`harness::signals`).
 tokio = { workspace = true, features = ["fs", "signal"] }
 bytes = { workspace = true }
 libc = { workspace = true }
@@ -93,14 +93,13 @@ ghostframe-test-pattern = { path = "../ghostframe-test-pattern" }
 quinn-proto = { workspace = true }
 url = "2"
 web-transport-proto = { workspace = true }
-# Only used by tests/native_client.rs and tests/h264.rs (the M1 and M3
-# acceptance tests). Deliberately a DEV-dependency: making it a normal one
+# Only used by tests/native_client.rs and tests/h264.rs. Deliberately a DEV-dependency: making it a normal one
 # pulls ghostframe-client-gpu into the normal dependency graph, and the e2e
 # test-server container image then compiles it during
 # `cargo build -p ghostframe-server -p ghostframe-test-pattern` -- where
 # `shaders/` is not copied, so every `include_str!` fails and the image
-# build dies. That is how CI broke on PR #96.
+# build dies.
 ghostframe-client-native = { path = "../ghostframe-client-native" }
-# Only used by tests/showcase.rs (M2 acceptance test): drives the CLI's
+# Only used by tests/showcase.rs: drives the CLI's
 # window loop and chord directly, against a Weston-headless compositor.
 ghostframe-cli = { path = "../ghostframe-cli" }

@@ -67,8 +67,8 @@ pub(super) struct Wire {
     /// `send_to_all_sessions`. Cancellation on bump_generation is wired
     /// by direct paired `cancel_for_tile` calls at every
     /// `scheduler.bump_generation*` site (see
-    /// `dispatch_dirty_tiles_via_scheduler`, dirty-cdf53 Phase B, and
-    /// escalation Phase B). `fragment_coverage` is not retired into it:
+    /// `dispatch_dirty_tiles_via_scheduler`, dirty-cdf53 encode step, and
+    /// escalation encode step). `fragment_coverage` is not retired into it:
     /// the emitter owns retransmission, coverage owns the ACK metadata,
     /// and coverage outlives the cache entry (see that module's doc).
     pub(super) reliable_emitter: crate::transport::reliable_emitter::ReliableTileEmitter,

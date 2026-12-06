@@ -5,7 +5,6 @@
 //! on its loss, and on a takeover (where `last_hello_from` has already moved
 //! to the newcomer by the time the incumbent is evicted).
 //!
-//! Review 2026-11-25, AV-4.
 
 use super::*;
 use crate::transport::client_caps::{ClientCapabilities, HelloMsg};

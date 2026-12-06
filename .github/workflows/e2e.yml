@@ -143,7 +143,7 @@ jobs:
       - run: cargo test -p ghostframe-e2e --test browserless_fec_blocks -- --test-threads=1
       - run: cargo test -p ghostframe-e2e --test browserless_fec_adapt -- --test-threads=1
       - run: cargo test -p ghostframe-e2e --test browserless_fec_rate -- --test-threads=1
-      # The frame notch (R6-e2 S3): one 150 Mbit/s cell and the one-block
+      # The frame notch: one 150 Mbit/s cell and the one-block
       # equivalence run here; the grid is behind GHOSTFRAME_FEC_SWEEP=full.
       - run: cargo test -p ghostframe-e2e --test browserless_fec_frame_notch -- --test-threads=1
       # H.264 in the transport: ledger accounting, lost-IDR
@@ -151,7 +151,7 @@ jobs:
       # real bridge and client; named here because nothing else lists it.
       - run: cargo test -p ghostframe-e2e --test browserless_h264 -- --test-threads=1
       - run: cargo test -p ghostframe-e2e --test c2_frame_off_loop -- --test-threads=1
-      # Stats panel PR 1: the server half of the stats stream, end to end with
+      # Stats panel: the server half of the stats stream, end to end with
       # no UI (subscribe, schema, 1 Hz samples with live RTT and estimate,
       # unsubscribe, repeated subscribe).
       - run: cargo test -p ghostframe-e2e --test browserless_stats -- --test-threads=1
@@ -179,13 +179,13 @@ jobs:
       - run: cargo test -p ghostframe-e2e --test browserless_nested_cc -- --test-threads=1
         continue-on-error: true
       - run: cargo test -p ghostframe-e2e --test browserless_burst_loss -- --test-threads=1
-      # D1 PR-6 gates: the first probe ladder is never capped (both key
+      # Rate-source gates: the first probe ladder is never capped (both key
       # exchanges), the estimate follows 20 s capacity steps, settles at the
       # link on a CoDel path over five seeds, and is not clamped to an
       # application-limited sender's own rate. The full startup map is the
-      # target's #[ignore]d test, run by hand at PR-0, PR-7 and PR-10.
+      # target's #[ignore]d test, run by hand.
       - run: cargo test -p ghostframe-e2e --test browserless_bwe_rate_source -- --test-threads=1
-      # D1 PR-8 gates (the model controller): probe clusters fill,
+      # Model-controller gates: probe clusters fill,
       # the settled estimate and the queue the window allows, a feedback
       # blackout, and a capacity drop during an idle. The model controller is
       # the only controller; there is no Cubic arm any more.
@@ -404,9 +404,8 @@ jobs:
 
       # This job only ever invokes `--test e2e`, below. `ghostframe-e2e`
       # also has four other integration-test *binaries* --
-      # `tests/native_client.rs` (M1 acceptance), `tests/showcase.rs` (M2
-      # acceptance), `tests/h264.rs` (M3 acceptance), and `tests/eviction.rs`
-      # (M4a acceptance) -- and none of them is named here, or anywhere else
+      # `tests/native_client.rs`, `tests/showcase.rs`, `tests/h264.rs` and
+      # `tests/eviction.rs` -- and none of them is named here, or anywhere else
       # in this file. That is deliberate, not an oversight: each needs a
       # real GPU with VA-API and (for native_client.rs, h264.rs, and
       # eviction.rs) the host's VKMS setup, none of which this runner has.

@@ -4,7 +4,7 @@
 //! bench counts `client decode error` lines, so that one keeps its message
 //! on every occurrence: only the level changes.
 //!
-//! Review 2026-11-25, AV-7 (the Rust half; R8's bench contract).
+//! (the Rust half).
 
 use super::*;
 use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
@@ -78,7 +78,7 @@ fn bridge() -> (IoBridge, UnixStream) {
 
 fn decode_error(i: u16) -> DecodeErrorMsg {
     // The metrics grid is empty in a fresh bridge, so every one of these is
-    // out of the grid and returns early: cheap, and independent of AV-1's
+    // out of the grid and returns early: cheap, and independent of the decode-error path's
     // palette state.
     DecodeErrorMsg {
         codec: 2,

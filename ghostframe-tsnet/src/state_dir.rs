@@ -3,7 +3,7 @@
 //! (`tailscaled.state`), and the lock that keeps two tsnet instances off it.
 //!
 //! Moved here from `ghostframe-server` (relicensed from AGPL-3.0-or-later to
-//! MIT OR Apache-2.0 by the owner, decision D1 of the 2026-11-25 review) so the
+//! MIT OR Apache-2.0 by the owner) so the
 //! native client's CLI can use the same checks: a permissive crate may not
 //! depend on the server. The server re-imports them from here.
 

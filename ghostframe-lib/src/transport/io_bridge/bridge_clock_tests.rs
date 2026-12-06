@@ -5,7 +5,6 @@
 //! scenes and are identical in production. A wall-clock stamp read ~0 under a
 //! paused clock (and, mixed with a virtual one, could compare nonsense).
 //!
-//! Review 2026-11-25, LD-9.
 
 use super::*;
 use crate::transport::client_caps::{ClientCapabilities, HelloMsg};

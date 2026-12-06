@@ -155,12 +155,10 @@ impl ResetRequest {
 // DECODE_ERROR 0x04
 // ---------------------------------------------------------------------------
 //
-// These layouts used to live in `ghostframe-lib` (server) and, as hand-built
-// byte arrays, in `ghostframe-client-core`. They moved here so the two sides
-// share one encoder and one decoder, and so the server's inbound parsers can
-// be fuzzed without linking the AGPL lib (review 2026-11-25, WP-6). The code
-// moved from AGPL files into this MIT OR Apache-2.0 crate with the owner's
-// approval (decision D1).
+// The layouts are shared by the server and the clients: one encoder and one
+// decoder, so the server's inbound parsers can be fuzzed without linking the
+// AGPL lib. The code comes from AGPL files and is relicensed into this
+// MIT OR Apache-2.0 crate with the owner's approval.
 
 /// Why a client could not decode a tile. The wire carries it as a `u8`.
 ///
@@ -895,7 +893,7 @@ mod tests {
         assert_ne!(STATS_SUBSCRIBE_MSG_TYPE, 0x0A);
     }
 
-    // --- WP-6: the moved codecs ------------------------------------------
+    // --- The moved codecs ------------------------------------------
 
     /// Exhaustive on purpose: adding a `DecodeErrorCode` variant fails to
     /// compile here until `ALL` (and so the tests below) know about it.

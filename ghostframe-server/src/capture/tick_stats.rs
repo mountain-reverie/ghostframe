@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Per-tick cost counters for the capture path (damage-driven encoding PR 0).
+//! Per-tick cost counters for the capture path.
 //!
 //! These are plain integers bumped at the explicit copy and allocation sites
 //! of one tick, then read and reset by the capture loop. They are not a global
 //! allocator hook: they count the sites the damage-driven plan removes (the
-//! full-root copy, gone on the SHM path since PR 2; the cursor image; the
+//! full-root copy, gone on the SHM path; the cursor image; the
 //! damage tile set and list), so a later PR that drops one of them shows up
 //! as a drop in the counter.
 
@@ -14,13 +14,13 @@ pub(crate) struct TickStats {
     /// Bytes memcpy'd or read into freshly allocated buffers by the capture
     /// path: the cursor image, and the whole root on the `GetImage` fallback
     /// (the reply buffer). The MIT-SHM grab writes into a pooled slot and
-    /// copies nothing here (before PR 2 it was a `to_vec` of the segment).
+    /// copies nothing here (an earlier version copied it with a `to_vec` of the segment).
     pub bytes_copied: u64,
     /// Heap allocations at the counted sites.
     pub allocs: u32,
     /// Bytes the X server wrote into the frame this tick: the whole root for
     /// a full grab, the sum of the row bands for a band grab (damage-driven
-    /// encoding PR 5). Written by the X server, not copied by this process,
+    /// Written by the X server, not copied by this process,
     /// so it is not part of `bytes_copied`.
     pub bytes_grabbed: u64,
     /// Grab requests sent this tick (one per band, one for a full grab); all

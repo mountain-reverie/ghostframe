@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Acked-reference H.264 on the event loop (Phase B of the H.264 rework,
+//! Acked-reference H.264 on the event loop (encode step of the H.264 rework,
 //! `docs/design/h264-transport.md` section 10).
 //!
 //! A session whose client sends the v2 feedback (HELLO 0x04) and whose
@@ -133,7 +133,7 @@ pub(super) struct RefsCounters {
 }
 
 /// The loop-side state of one live session's acked references.
-/// A frame is over its cap past this many percent of it (S2: a P frame goes
+/// A frame is over its cap past this many percent of it (a P frame goes
 /// 8 % over a reachable cap).
 const OVER_CAP_PCT: u32 = 115;
 
@@ -269,7 +269,7 @@ pub struct RefsReport {
     pub rate_applies_down: u64,
     /// Rate-buffer re-sends (the policy's and the probe raise's, entering and
     /// leaving a window), in total and in the last 10 s. Each costs the
-    /// encoder a dip over its next frames (T4: 1.00 / 0.56 / 0.87 of the
+    /// encoder a dip over its next frames (1.00 / 0.56 / 0.87 of the
     /// average after a re-send at 40 % fullness; a window's end dips to about
     /// 0.5 for two frames): divide the window by 10 for the per-second rate.
     pub rate_sends: u64,

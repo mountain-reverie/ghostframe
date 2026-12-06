@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! T3 scenes on the real acked-reference policy (`docs/design/h264-transport.md` section 10, B5b).
+//! Scenes on the real acked-reference policy (`docs/design/h264-transport.md` section 10).
 //!
 //! The stream is planned by production's `RefManager` path: the manager, the
 //! wire header the manager planned, the send path, the ledger feedback and the
@@ -1206,7 +1206,7 @@ impl DropRun {
 /// frames for the queue, and the rate model held frames to the rate.
 ///
 /// Mutations: no rate policy (`pcm_rate_policy` off) fails the premise and the
-/// skip bound; Phase A's 2 s lock (`pcm_phase_a_rate`) and a soft cap at 1.7
+/// skip bound; the earlier policy's 2 s lock (`pcm_phase_a_rate`) and a soft cap at 1.7
 /// (`with_cap_overshoot`) do not fail these windows, which do not reach the
 /// cap or the lock (the lock is caught by `in_place_a_drop_shortly_after_a_rise_is_not_locked_out`
 /// in the policy's tests).
@@ -1295,7 +1295,7 @@ async fn refs_scene_6_a_capacity_drop_is_followed_by_the_encoder() {
 /// spike's rate for the rest of the hold. On the real stack (review 2,
 /// 2026-11-06): 42 KB over the link in the 3 s after the drop, a latency near
 /// 700 ms and 116 of the 150 frames of the 5 s shown, against nothing over,
-/// about 270 ms and 142 for Phase A (scene 6 A and B do not see it: A drops
+/// about 270 ms and 142 for the earlier policy (scene 6 A and B do not see it: A drops
 /// from a settled 6 Mbit/s and B falls 1.5 s after its rise). The twin's spike lands at 7.4 s on every
 /// seed (the first estimate over 3 Mbit/s after the rise), so the drop is
 /// placed 600 ms after it, found by a first run without a drop.

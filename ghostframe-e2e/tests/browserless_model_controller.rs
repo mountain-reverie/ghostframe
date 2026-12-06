@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! D1 PR-8 (`transport/model-controller`): the scene gates.
+//! `transport/model-controller`: the scene gates.
 //!
 //! Each scene runs the model controller (the only controller) and prints its
 //! numbers as `P8 <scene> <name> <value>` before it asserts. `GF_P8_SEED` is
 //! XORed into every seed for sweeps.
 //!
-//! * **P8a, probes.** On the startup map, every probe cluster that had backlog
+//! * **Probes.** On the startup map, every probe cluster that had backlog
 //!   put at least 0.9 of its target on the way, and a probe completed in every
 //!   cell.
-//! * **P8b, drop-tail 10 Mbit, 200 ms buffer.** The settled estimate sits in
+//! * **Drop-tail 10 Mbit, 200 ms buffer.** The settled estimate sits in
 //!   the AIMD band, and the bottleneck queue never exceeds what the window
 //!   allows.
-//! * **P8c, feedback blackout.** Two seconds of no client-to-server packets.
+//! * **Feedback blackout.** Two seconds of no client-to-server packets.
 //!   Bytes in flight stay inside the window, the queue stays bounded, and the
 //!   session finds the link again within `T_up`.
-//! * **P8d, capacity drop during an idle.** 20 -> 2 Mbit/s inside an 8 s idle.
+//! * **Capacity drop during an idle.** 20 -> 2 Mbit/s inside an 8 s idle.
 //!   No spurious retransmission, and the queue the restart builds is bounded.
 //!
 //! Run: `cargo test -p ghostframe-e2e --test browserless_model_controller -- --nocapture
@@ -44,7 +44,7 @@ const MAX_ACK_DELAY_US: u64 = 5_000;
 const T_Q_US: u64 = 10_000;
 /// One wire datagram, the window's floor unit.
 const MTU: u64 = 1_200;
-/// `T_up` of P6b: two `MIN_TIME_BETWEEN_ALR_PROBES` and a second.
+/// `T_up` of the capacity-steps scene: two `MIN_TIME_BETWEEN_ALR_PROBES` and a second.
 const T_UP_US: u64 = 11 * S;
 
 fn seed_xor() -> u64 {
@@ -248,7 +248,7 @@ fn premises(r: &BrowserlessResult, scene: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// P8a: probes
+// Probes
 // ---------------------------------------------------------------------------
 
 struct Cell {
@@ -356,7 +356,7 @@ async fn run_cell(c: &Cell) -> (usize, usize, f64) {
     (fills.len(), r.probes_completed as usize, worst)
 }
 
-/// Gate (P8a): every probe cluster with backlog puts at least 0.9 of
+/// Gate: every probe cluster with backlog puts at least 0.9 of
 /// its target on the way. The premise is that the map had backlogged clusters
 /// at all (a map of starved windows would pass vacuously).
 ///
@@ -410,7 +410,7 @@ async fn p8a_every_probe_cluster_with_backlog_fills_on_the_startup_map() {
 }
 
 // ---------------------------------------------------------------------------
-// P8b: drop-tail 10 Mbit, 200 ms buffer
+// Drop-tail 10 Mbit, 200 ms buffer
 // ---------------------------------------------------------------------------
 
 const P8B_SEEDS: [u64; 5] = [0, 1, 2, 3, 4];
@@ -454,7 +454,7 @@ fn queue_bound_us(gain: f64, r_max_ratio: f64, prop_us: u64) -> u64 {
     (((gain * r_max_ratio - 1.0).max(0.0)) * rtt_eff as f64) as u64 + T_Q_US
 }
 
-/// Gate (P8b): over the settled half the mean estimate is in
+/// Gate: over the settled half the mean estimate is in
 /// `[0.6, 1.2]` of the link **in the units it counts** (link rate times the
 /// payload fraction the run measured, as p6c and nested_cc do), on every one
 /// of five seeds; and over that settled half the bottleneck queue never
@@ -541,7 +541,7 @@ async fn p8b_droptail_c10_settles_in_band_with_a_queue_the_window_bounds() {
 }
 
 // ---------------------------------------------------------------------------
-// P8c: feedback blackout
+// Feedback blackout
 // ---------------------------------------------------------------------------
 
 /// Bytes the server offered to the link in `[from_us, to_us)`.
@@ -559,7 +559,7 @@ fn offered_bytes(r: &BrowserlessResult, from_us: u64, to_us: u64) -> u64 {
         .sum()
 }
 
-/// Gate (P8c): with every client-to-server packet dropped for 2 s,
+/// Gate: with every client-to-server packet dropped for 2 s,
 ///
 /// * the server puts at most one window on the link: bytes offered after the
 ///   in-flight acknowledgements have landed (100 ms in) are at most
@@ -708,7 +708,7 @@ async fn p8c_a_feedback_blackout_leaves_the_window_binding_and_the_session_recov
 }
 
 // ---------------------------------------------------------------------------
-// P8e: the round trip rises at constant capacity
+// The round trip rises at constant capacity
 // ---------------------------------------------------------------------------
 
 /// Gate: a 10 Mbit link whose one-way delay steps 5 -> 75 ms at 10 s (a
@@ -873,15 +873,15 @@ async fn p8e_run(seed: u64) -> (f64, u64) {
 }
 
 // ---------------------------------------------------------------------------
-// P7c rows (report only): loss, then a burst
+// Loss-then-burst rows (report only)
 // ---------------------------------------------------------------------------
 
-/// P7c, loss then burst: 10 Mbit, 20 ms round trip, 1 % iid loss. 10 s
+/// Loss then burst: 10 Mbit, 20 ms round trip, 1 % iid loss. 10 s
 /// application-limited at a tenth of the link, then a full-screen change
 /// offering 1.3 x the link for 5 s. Reports the time until the estimate
 /// reaches 0.8 x the link, the burst's queue peak and the bytes offered.
-/// `warm_secs` of saturating load come first when non-zero. Not gated: PR-7
-/// compares the arms on these rows.
+/// `warm_secs` of saturating load come first when non-zero. Not gated: the
+/// arms are compared on these rows.
 async fn p7c_run(name: &str, warm_secs: u64) {
     const CAP_MBIT: u64 = 10;
     const PROP_US: u64 = 10_000;
@@ -954,10 +954,10 @@ async fn p7c_warm_loss_then_burst() {
 }
 
 // ---------------------------------------------------------------------------
-// P8d: capacity drop during an idle
+// Capacity drop during an idle
 // ---------------------------------------------------------------------------
 
-/// What one P8d run measured.
+/// What one idle-drop run measured.
 struct P8d {
     spurious: u64,
     queue_peak_us: u64,
@@ -1094,7 +1094,7 @@ async fn p8d_run(
     }
 }
 
-/// Gate (P8d, the structural half): zero spurious retransmissions
+/// Gate: zero spurious retransmissions
 /// after the resume, and the premise that the session resumed and queued.
 #[tokio::test(start_paused = true)]
 async fn p8d_a_capacity_drop_during_an_idle_costs_no_spurious_resend() {
@@ -1109,12 +1109,12 @@ async fn p8d_a_capacity_drop_during_an_idle_costs_no_spurious_resend() {
     }
 }
 
-/// Queue half of P8d, REPORTED, NOT GATED: the owner accepts some tail
+/// Queue half of the idle-drop scene, REPORTED, NOT GATED: the owner accepts some tail
 /// latency for better latency and throughput the rest of the time. The cold
 /// restart's first round trip puts tens of kB on a 2 Mbit/s link before any
 /// feedback can cut it (queue ~215 ms against the 113 ms bound derived from
 /// the window). The bound is printed as `queue_bound_ms` and
-/// the peak as `queue_peak_after_resume_ms`. P8d: zero spurious retransmissions after the resume
+/// the peak as `queue_peak_after_resume_ms`. Zero spurious retransmissions after the resume
 /// (structural: timers start at departure and a PTO resets on every ack), and
 /// the peak queue stays at or under the bound for the restart actually taken:
 /// the cold restart resumes at `max(start, restart_fraction x held)` and the

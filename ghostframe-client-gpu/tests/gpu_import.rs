@@ -412,7 +412,7 @@ fn a_misaligned_chroma_offset_is_rejected() {
     // `build_test_dmabuf` rounds the chroma offset up to the driver's
     // required alignment and sizes `planes.size` tightly (offset +
     // required size, exactly) -- so *increasing* the offset by any amount
-    // would also trip `check_plane_fits` (I3's extent guard), not
+    // would also trip `check_plane_fits`, not
     // specifically this one. Subtracting 1 keeps `offset + required_size`
     // comfortably inside `planes.size` while still breaking alignment
     // (verified on this hardware: chroma's alignment is 256, so 16383 is
@@ -443,7 +443,7 @@ fn a_misaligned_chroma_offset_is_rejected() {
 
 #[test]
 fn a_cloned_texture_outlives_the_import_and_stays_usable() {
-    // The regression test C3's fix exists for: under the earlier
+    // The regression test this fix exists for: under the earlier
     // per-struct `Drop` design, `ImportedNv12::drop` destroyed both
     // `VkImage`s and freed their memory synchronously, regardless of what
     // else still referenced them. A caller that cloned a texture (or built

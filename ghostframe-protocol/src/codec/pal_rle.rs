@@ -3,7 +3,7 @@
 //!
 //! Server-side state: `PaletteTable` carries persistent 256-slot lifecycle
 //! (ref counts, `delivered` BitSet, `in_flight_carrying` counters) under
-//! the M3.2a single-client invariant.
+//! the single-client invariant.
 
 use std::collections::VecDeque;
 
@@ -380,7 +380,7 @@ pub fn palette_fingerprint_bgra(bgra: &[u8]) -> u32 {
     acc
 }
 
-/// Build the M3.2b `indices_raw` PalRLE wire payload: flags (bit 1) +
+/// Build the `indices_raw` PalRLE wire payload: flags (bit 1) +
 /// palette_id + raw 512-byte 4-bit-packed indices (no RLE expansion).
 ///
 /// This is the "thin equivalent" of the bundled/thin paths but skips the

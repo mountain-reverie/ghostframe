@@ -193,7 +193,7 @@ async fn test_bridge_with_sessions(handles: &[ConnectionHandle]) -> IoBridge {
 
 /// Test-only helper: an `IoBridge` with exactly one attached (disconnected)
 /// WebTransport session, and the handle it was attached under.
-/// Convenience wrapper around `test_bridge_with_sessions` for the M4b
+/// Convenience wrapper around `test_bridge_with_sessions` for the
 /// display-negotiation tests, which only ever need one handle to
 /// dispatch feedback bytes against.
 async fn test_bridge_with_one_session() -> (IoBridge, ConnectionHandle) {
@@ -1285,7 +1285,7 @@ async fn a_tile_falling_back_from_queued_palrle_releases_its_palette() {
         },
         now_std(),
     );
-    // Phase A downgraded the tile (table full): no PalRle state, no payload.
+    // palette allocation downgraded the tile (table full): no PalRle state, no payload.
     bridge.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::Skip;
     fallback_dispatch(&mut bridge, &[(0, 0)]);
     assert_eq!(bridge.tile.palette_table.in_flight_carrying[9], 0);
@@ -2018,7 +2018,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
 
 /// dispatch_dirty_tiles_via_scheduler enqueues the right work in the
 /// right codec/state for the CPU policy, even without a connected
-/// session. This is the "Gap 3" fix from the final M3.1 review.
+/// session.
 #[tokio::test]
 async fn dispatch_via_scheduler_cpu_policy_enqueues_cdf53_tiles() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
@@ -2361,7 +2361,7 @@ async fn ack_for_a_thin_palrle_tile_leaves_the_carry_count_alone() {
 }
 
 /// Verify that `IoBridge` constructors initialize `palette_table` to an
-/// all-empty state. M3.2a: palette state is per-server, so a fresh bridge
+/// all-empty state. Palette state is per-server, so a fresh bridge
 /// must start with no allocated slots.
 #[tokio::test]
 async fn io_bridge_constructs_with_empty_palette_table() {
@@ -2909,7 +2909,7 @@ async fn escalation_sweep_returns_expected_candidates() {
     use crate::tile::{CodecState, MetricsTracker};
 
     // Build a 4×4 tracker and make tiles (0,0), (1,0), (2,0) eligible:
-    // idle_frames > 30, lossy codec (H264 post-M3.5b L1 prune; Solid
+    // idle_frames > 30, lossy codec (H264 after the L1 prune; Solid
     // is no longer eligible because it's lossless within its predicate),
     // not already escalated.
     let mut tracker = MetricsTracker::new(4, 4);
@@ -3190,7 +3190,7 @@ async fn sample_quic_path_stats_updates_bytes_per_us_and_rtt() {
 }
 
 /// The first probe ladder is never capped by a reading taken before any
-/// feedback (gate P6a, the glue half).
+/// feedback.
 ///
 /// Before anything is measured quinn's window over its 333 ms initial RTT
 /// reads 288 kbit/s; nothing derived from it may reach the estimator, or the
@@ -4038,7 +4038,7 @@ async fn an_admission_pass_drains_stranded_injected_work() {
 }
 
 /// Regression test for the dead stranded-tile guard: `IoBridge`'s
-/// Phase 1.5-B stranded escalation calls `enqueue_refinement_subset_at`
+/// The stranded escalation path calls `enqueue_refinement_subset_at`
 /// at the EXISTING generation (deliberately, so the client's
 /// already-delivered passes survive). Because there is no
 /// `bump_generation`, nothing supersedes work already sitting in the
@@ -4049,7 +4049,7 @@ async fn an_admission_pass_drains_stranded_injected_work() {
 ///
 /// This drives the real, unmodified `IoBridge::stranded_reenqueue`
 /// (the extracted body of the stranded branch inside
-/// `process_frame_gpu`'s post-fence Phase B loop) directly, seeding
+/// `process_frame_gpu`'s post-fence encode step loop) directly, seeding
 /// the scheduler's refinement queue the same way a prior frame's
 /// dispatch would have: one `Pending` `TileWork` entry per Cdf53
 /// pass, never drained. No ACKs are recorded, so
@@ -5714,7 +5714,7 @@ async fn ack_batch_received_is_a_trace_event() {
     assert!(at_trace.contains("ack_batch_received"), "got: {at_trace}");
 }
 
-// ---- GPU-failure fallback (T1, T2), PalRle count clamp (T3), escalation flag (T11) ----
+// ---- GPU-failure fallback, PalRle count clamp, escalation flag ----
 
 /// The server needs a GPU: with no usable Vulkan compute device, startup must
 /// fail with an error that says so and carries the cause. There is no software
@@ -5751,7 +5751,7 @@ fn a_repeating_gpu_failure_logs_once_per_doubling() {
     assert_eq!(logged, vec![1, 2, 4, 8, 16, 32]);
 }
 
-/// T3. A PalRle compact count the GPU wrote past the grid must not size the
+/// A PalRle compact count the GPU wrote past the grid must not size the
 /// index-buffer slice. `u32::MAX * 512` overflows `u32` (a panic here, a wrapped
 /// short slice in a release build) and, widened, would read far past the buffer.
 /// The backing is larger than the grid, so only the count's clamp (not running
@@ -5776,7 +5776,7 @@ fn an_out_of_range_palrle_count_is_clamped_before_it_sizes_the_index_slice() {
         512,
         "the view reaches eight"
     );
-    // The slice Phase A is handed is the grid's worth, not what the GPU claimed.
+    // The slice palette allocation is handed is the grid's worth, not what the GPU claimed.
     assert_eq!(out.palrle_index(tiles).len(), tiles * 512);
 }
 
@@ -5817,7 +5817,7 @@ async fn escalation_commit_marks_the_generation_used_and_a_dirty_commit_clears_i
     );
 }
 
-// ---- T4: a late ACK must retract the loss it contradicts ----
+// ---- A late ACK must retract the loss it contradicts ----
 
 fn ledger_tx(
     emit_us: u64,
@@ -6305,7 +6305,7 @@ async fn a_forgotten_session_does_not_leak_its_mirror_into_a_reused_handle() {
     );
 }
 
-// ---- T5: the sample's send time must survive the 32-bit emit clock wrapping ----
+// ---- The sample's send time must survive the 32-bit emit clock wrapping ----
 
 /// The datagram header carries the emit stamp as a `u32` of microseconds, which
 /// wraps at 2^32 us = 71.6 min. `BweSample::server_emit_us` is documented as
@@ -7066,7 +7066,7 @@ async fn ungated_accepts_at_or_above_the_depth_target_are_counted() {
     assert_eq!(bridge.telemetry.instr.admission.soft_charged_bytes, 2_004);
 }
 
-// ---- F3: the loss clock and the estimator's send times start at departure ----
+// ---- The loss clock and the estimator's send times start at departure ----
 
 /// A transmission that has been built and recorded but has not left quinn's
 /// FIFO is in no departure order, however old it is; once it leaves, a verdict
@@ -7163,7 +7163,7 @@ async fn an_acknowledged_transmission_reaches_the_estimator_at_its_departure_tim
     );
 }
 
-// ---- D1 PR-6b: the delivery-rate sampler is fed by departures and ACKs ----
+// ---- The delivery-rate sampler is fed by departures and ACKs ----
 
 /// Four transmissions depart, the newest is acknowledged and the three behind
 /// it are declared lost; four more depart and three are acknowledged as one
@@ -7343,8 +7343,8 @@ async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
 /// Forgetting the live session discards the transmissions that were queued
 /// for it and never left: they are neither lost nor delivered, so the
 /// estimator hears nothing, and nothing is left on the books to alias the
-/// next connection that reuses the handle. Ones that did leave go too (since
-/// PR-5): outstanding, they would be declared lost into the next connection's
+/// next connection that reuses the handle. Ones that did leave go too:
+/// outstanding, they would be declared lost into the next connection's
 /// estimator, and its adapted threshold would carry over.
 #[tokio::test]
 async fn forgetting_a_session_clears_the_ledger() {
@@ -7411,7 +7411,7 @@ async fn a_new_session_does_not_inherit_the_old_sessions_verdicts() {
     assert_eq!(bridge.telemetry.instr.losses_declared, 0);
 }
 
-// ---- F4 part 2: a verdict contradicted by a late acknowledgement is undone ----
+// ---- A verdict contradicted by a late acknowledgement is undone ----
 
 /// Eifel response: the acknowledgement of a transmission already declared lost
 /// retracts the loss from the loss window and from the pending list and ends
@@ -7991,7 +7991,7 @@ fn log_has(log: &Arc<std::sync::Mutex<Vec<String>>>, prefix: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Acked-reference H.264 (Phase B, `h264_refs`): the arm plans, the worker
+// Acked-reference H.264 (encode step, `h264_refs`): the arm plans, the worker
 // executes, the loop commits; feedback goes to the manager.
 // ---------------------------------------------------------------------------
 
@@ -8404,7 +8404,7 @@ async fn a_client_without_the_v2_feedback_is_not_served_h264() {
 }
 
 // ---------------------------------------------------------------------------
-// T4 for the encode worker: the production path with the real libva-direct
+// The encode worker: the production path with the real libva-direct
 // backend. Local only (CI skips `h264_direct_` by name); run through the GPU
 // wrapper, one at a time:
 //   GF_ALLOW_VAAPI=1 flock -o <bench lock> <gf-gpu-run> \
@@ -9479,7 +9479,7 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
         .contains(&Control::InvalidateBaseline(1)));
 }
 
-/// The frame's budget travels in the request (B6-4): the planner makes the
+/// The frame's budget travels in the request: the planner makes the
 /// rate target the worker applies, an IDR is held to its own cap (a quarter
 /// second of the rate), a P frame to the P cap, and a frame over 1.15 x its cap
 /// is counted, never refused.
@@ -9532,7 +9532,7 @@ async fn a_planned_frame_carries_its_budget_and_the_commit_counts_frames_over_it
     assert_eq!(bridge.h264.stats.max_cap_ratio_pct, 150);
 }
 
-// ---- the probe raise (B6-5) -------------------------------------------------
+// ---- the probe raise -------------------------------------------------
 
 /// A bridge with an acknowledged IDR (frame 0), a rate in force, and a quiet
 /// goog_cc (its start-up ladder is not under test): the next plan is a P frame.
@@ -9886,7 +9886,7 @@ async fn an_idr_that_claims_a_probe_window_holds_the_ceiling() {
 }
 
 // ---------------------------------------------------------------------------
-// Observed mode through the bridge (B7-3): a backend with its own reference
+// Observed mode through the bridge: a backend with its own reference
 // structure behind the worker seam, the `Openh264Sim`.
 // ---------------------------------------------------------------------------
 

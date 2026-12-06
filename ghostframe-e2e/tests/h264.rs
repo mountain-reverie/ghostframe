@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! M3 acceptance: H.264 frames from a live server, decoded on the GPU.
+//! H.264 frames from a live server, decoded on the GPU.
 //!
 //! Requires Docker, a GPU, VA-API, and the host VKMS setup (the server's
 //! full-frame H.264 encoder is fed by the GPU capture pipeline, so the CPU
 //! capture path `native_client.rs` uses produces no H.264 at all). This is
 //! the same `gpu: true` + `--x11-sink` shape `e2e_mode_switch_chromium`
-//! uses, not the M1 test's shape. Deliberately NOT named in any CI workflow
+//! uses, not the native_client test's shape. Deliberately NOT named in any CI workflow
 //! -- see `.github/workflows/e2e.yml` for why `native_client.rs` and
 //! `showcase.rs` are unlisted; the same reasoning applies here.
 //!

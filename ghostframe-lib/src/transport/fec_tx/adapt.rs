@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! FEC v2 rev 6, R6-e E3: the loss estimator and the clean-link floor.
+//! FEC v2 rev 6: the loss estimator and the clean-link floor.
 //!
 //! Pure and sans-IO: time and samples are arguments, nothing here reads a
 //! clock or touches the bridge. Every call is O(1).
@@ -491,7 +491,7 @@ const RHO_WARMUP_US: u64 = 2_000_000;
 const RHO_SAMPLE_US: u64 = 250_000;
 
 /// The planned repair overhead `rho`: an EWMA of repair wire bytes over source
-/// wire bytes, read by the H.264 rate target (plan E6, decision 7). 0 while
+/// wire bytes, read by the H.264 rate target. 0 while
 /// blocks are not live and in the first [`RHO_WARMUP_US`] after they are.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Rho {
@@ -534,7 +534,7 @@ impl Rho {
     }
 }
 
-/// The adaptive controller the bridge holds (plan E5): the estimator, the
+/// The adaptive controller the bridge holds: the estimator, the
 /// span ladder, the `r` sizer and the declined-share trim, behind four calls.
 /// Sans-IO; every call is O(1) amortised.
 #[derive(Debug)]
@@ -592,8 +592,7 @@ impl FecAdapt {
     /// coincides with the delay signal adds nothing, since the standing queue
     /// already gates it. Nor `is_limited()`: goog_cc is loss-limited under
     /// plain random loss too. On a policed link goog_cc's loss-based estimator
-    /// lowers the rate and the encoder target pays for the repair overhead
-    /// (E6), so engaging FEC there is acceptable.
+    /// lowers the rate and the encoder target pays for the repair overhead, so engaging FEC there is acceptable.
     #[cfg(test)]
     pub(crate) fn on_report(&mut self, r: &LossReport, standing_queue: bool, now_us: u64) {
         self.est.on_report(r, standing_queue, now_us);

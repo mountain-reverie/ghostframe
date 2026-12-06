@@ -68,7 +68,7 @@ pub(crate) struct Timing {
 /// `u64` subtraction (`tmp1`), which panics in debug builds and produces
 /// garbage output in release builds. No real display uses a 2174 Hz
 /// refresh rate or a zero-line/zero-Hz mode, and the call site (a later
-/// M4b task) is expected to floor/ceiling client-supplied width, height and
+/// is expected to floor/ceiling client-supplied width, height and
 /// refresh before this ever runs — so this is documented rather than
 /// guarded. Revisit if this function stops being fed only pre-validated
 /// input.

@@ -35,7 +35,7 @@ pub enum Cdf53Mode {
     /// The CPU decoder, without trying the grid (native: `GHOSTFRAME_CDF53_DECODE=cpu`). The
     /// e2e run that proves the fallback path on the web. (A mode that ran the self-test and
     /// then pretended it failed would need a way to disable an enabled grid, which
-    /// `TileRenderer` does not have; the real failure branch is covered by PR 1's
+    /// `TileRenderer` does not have; the real failure branch is covered by the
     /// `the_self_test_keeps_a_grid_that_draws_nothing_off`.)
     Cpu,
 }

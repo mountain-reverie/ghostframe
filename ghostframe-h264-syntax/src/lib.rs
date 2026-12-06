@@ -16,7 +16,7 @@
 //!
 //! Licence: MIT OR Apache-2.0, because the client links it. The code moved
 //! here from the server's `syntax.rs` was AGPL-3.0-or-later and is relicensed
-//! with the owner's approval (campaign 2026-11-25, decision D1).
+//! with the owner's approval.
 
 mod bits;
 mod nal;

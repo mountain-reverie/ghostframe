@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Wire format for M1 tile datagrams.
+//! Wire format for tile datagrams.
 //!
 //! Each QUIC datagram carries one fragment of one tile:
 //! ```text
@@ -1757,7 +1757,7 @@ mod tests {
         );
     }
 
-    // ── Checked fragment counts (WP-7, 7b) ───────────────────────────────────
+    // ── Checked fragment counts ───────────────────────────────────
 
     fn frame_info() -> FrameRefInfo {
         FrameRefInfo::predicted(REF_FRAME_NONE)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Adaptive FEC (rev 6, R6-e): the controller's gate, end to end. Quinn's
+//! Adaptive FEC (rev 6): the controller's gate, end to end. Quinn's
 //! `congestion_events` is loss under Cubic, so the gate reads the delay
 //! signal (a standing queue) only: random loss engages and a clean link
 //! stays off. (The gate itself, a standing queue skipping an interval, is a
@@ -171,7 +171,7 @@ async fn premise_loss_reports_arrive_and_count_loss() {
     }
 }
 
-// ---- the scenes of E7 ------------------------------------------------------
+// ---- the scenes of the adaptive controller ------------------------------------------------------
 
 /// About 10 Mbit/s, fixed: enough datagrams per second that the estimator's
 /// counts are in the window's range (see the finding on scene 3).
@@ -688,7 +688,7 @@ struct SweepRun {
     declined_late: u64,
     handed_off: u64,
     timed_out: u64,
-    /// Hand-offs to ARQ plus declines (the E10 unit).
+    /// Hand-offs to ARQ plus declines.
     handoffs_declined: u64,
     retx: u64,
     changes: u64,
@@ -739,7 +739,7 @@ struct SweepRun {
     req_rows: u64,
     tx_evicted: u64,
     tx_cached_peak: u64,
-    /// Where the repair bytes went (TB0).
+    /// Where the repair bytes went.
     split: ghostframe_lib::harness_api::BlockRepairSplit,
     /// Tile passes 0-3, emit to acknowledgement: count, mean (us) and the
     /// upper bound (ms) of the bucket holding the 95th percentile.
@@ -1629,7 +1629,7 @@ fn crit6(c: &CellRuns) -> Judged {
 
 /// The tile padding gate (6b): the repair wire bytes at most this many times
 /// the planned rows' bytes at the average symbol (their ideal payload plus
-/// headers; TB0 measures both).
+/// headers; the repair-byte accounting measures both).
 const PADDING_BUDGET: f64 = 1.15;
 
 /// The criterion number of the padding gate. It is not in `GATED`: a failure
@@ -1932,7 +1932,7 @@ async fn control_law_sweep() {
     assert!(failed.is_empty(), "criteria failed: {failed:?}");
 }
 
-// ---- criterion (8): requested rows arrive in time (S1b) --------------------
+// ---- criterion (8): requested rows arrive in time --------------------
 
 /// The acceptance cell: 10 Mbit/s, 2 % in bursts of 3, the adaptive arm, at a
 /// given round trip. `sweep_scene` fixes 50 ms; the one-way delay is replaced.
@@ -1994,7 +1994,7 @@ async fn rtt_run(load: Load, rtt_ms: u64, seed: u64, arm: Arm) -> SweepRun {
 /// `late_rows * 10 <= requests`, the three seeds pooled per cell: a run asks
 /// for 5 to 16 rows, so one late row is 6 to 20 % of it. A 5 % bound was
 /// revised to 10 % from the measured spread (2 of 32 at tile RTT 20 and 40,
-/// otherwise 0 of 20 to 40; the control, the pre-S1 constant window, reads
+/// otherwise 0 of 20 to 40; the control, the constant window before the fix, reads
 /// 60 % or more). At 200 ms the longer windows must not cost blocks: no
 /// open-block or held-bytes eviction on the client, no cap eviction on the
 /// server. H.264 at 100 and 200 ms is also the trim scene: declines with no
@@ -2060,7 +2060,7 @@ async fn requested_rows_arrive_inside_the_window_at_every_round_trip() {
     );
 }
 
-// ---- TB0: where the repair bytes go ----------------------------------------
+// ---- Where the repair bytes go ----------------------------------------
 
 /// Seeds of the breakdown scenes: `GHOSTFRAME_TB_SEEDS=<1..=5>`, 2 by default.
 fn tb_seeds() -> usize {
@@ -2094,7 +2094,7 @@ fn assert_split_accounts(o: &SweepRun, ctx: &str) {
     assert!(sp.blocks > 0 && sp.sum_k_eff <= sp.sum_k, "{ctx}");
 }
 
-/// TB0: on the tile cell and its controls, the repair wire bytes by cause
+/// On the tile cell and its controls, the repair wire bytes by cause
 /// (planned, request, probe timeout, `T_lr`), the padding to the longest
 /// symbol, the headers and the trim; and `k` against `k_eff`. Measurement:
 /// the assertions are that the parts add up and that each cause exists where
@@ -2249,7 +2249,7 @@ fn criterion_5_needs_every_run_engaged() {
 #[test]
 fn criterion_5_bounds_the_share_by_the_controls_own() {
     // A gated share equal to a high control share passes: any constant bound
-    // below it (E11's was zero) would fail a stream that is its own queue.
+    // below it would fail a stream that is its own queue.
     let j = crit5(&crit5_cell(Load::H264, 0.30, 0.30));
     assert_eq!(j.verdict, Some(true), "{}", j.detail);
     // Above the control by more than the spread (0.01 here) it fails.

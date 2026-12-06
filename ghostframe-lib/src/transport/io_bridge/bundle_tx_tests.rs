@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The packer at `send_counted` (R6-c task C5).
+//! The packer at `send_counted`.
 //!
 //! A unit bridge has no quinn connection, so the sends go to
 //! `IoBridge::test_wire`, which accepts or refuses whole frames; everything
@@ -834,7 +834,7 @@ const GOLDEN_FRAMES: usize = 12;
 const GOLDEN_DIGEST: u64 = 0x7ca8_58bd_97c7_010f;
 
 /// FNV-1a over every sent frame, length-prefixed. The digest was recorded at
-/// the R6-c tip, when a PLAIN frame began with kind byte 0x03; rev 7 writes
+/// the earlier tip, when a PLAIN frame began with kind byte 0x03; rev 7 writes
 /// 0xc0, which is folded back to 0x03 so the digest still proves that nothing
 /// but that byte changed. Bytes 12..16 of a record
 /// are the datagram header's wall-clock `timestamp_us`; they are zeroed so the
@@ -881,8 +881,8 @@ async fn a_new_bridge_defaults_to_the_adaptive_controller() {
     assert!(b.fec.fec_machinery() && b.fec.fec_adapt.is_some() && b.fec.fec_live.is_none());
 }
 
-/// FEC-off byte identity (R6-d D2 step 0). The scene is scripted and the
-/// digest was recorded at the R6-c tip (d494b094), before any block code
+/// FEC-off byte identity. The scene is scripted and the
+/// digest was recorded before any block code
 /// existed. With FEC off every later step must reproduce it exactly.
 #[tokio::test]
 async fn fec_off_sent_frames_match_the_r6c_golden() {

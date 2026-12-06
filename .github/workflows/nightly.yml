@@ -11,7 +11,7 @@ permissions:
 
 env:
   # The first nightly toolchain in the repo, confined to the fuzz and Miri jobs
-  # below (decision D4). rust-toolchain.toml pins stable for everything else,
+  # below . rust-toolchain.toml pins stable for everything else,
   # and an explicit `+toolchain` overrides it. Keep in step with `fuzz-nightly`
   # in the Justfile.
   FUZZ_NIGHTLY: nightly-2026-06-08
@@ -79,7 +79,7 @@ jobs:
           if-no-files-found: ignore
 
   # A new advisory against an unchanged lockfile must surface without waiting
-  # for a pull request (D3: advisories only warn on PRs, so this is where they
+  # for a pull request (advisories only warn on PRs, so this is where they
   # fail). deny.toml has the policy.
   deny-advisories:
     name: deny-advisories
@@ -120,7 +120,7 @@ jobs:
               --body "$body"
           fi
 
-  # Fuzzing (review 2026-11-25, WP-5): every target of fuzz/ for five minutes,
+  # Fuzzing: every target of fuzz/ for five minutes,
   # from the encoder-built seeds plus the corpus the previous night grew. A
   # crash fails the job and uploads the input.
   fuzz:

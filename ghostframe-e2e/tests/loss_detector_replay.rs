@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! P5b: a recorded `NetSim::decide` trace replayed into the loss detector.
+//! A recorded `NetSim::decide` trace replayed into the loss detector.
 //!
 //! No sockets, no harness, no clock: the datagrams of a fixed-seed netsim run
 //! (delivery times from `NetSim::decide`, reordering included) are turned into

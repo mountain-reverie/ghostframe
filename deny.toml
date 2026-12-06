@@ -4,7 +4,7 @@
 # SPDX headers), which cargo-deny cannot express. CI runs
 # `cargo deny check advisories bans sources` and never `licenses`.
 #
-# Policy (owner decision D3): bans and sources are blocking everywhere.
+# Policy: bans and sources are blocking everywhere.
 # Advisories warn on pull requests (a new advisory against an unchanged lock is
 # not the PR's fault) and fail the scheduled run (.github/workflows/nightly.yml).
 [graph]
@@ -43,7 +43,7 @@ deny = [
     { crate = "openssl-sys", reason = "rustls/aws-lc-rs only; no OpenSSL link" },
     { crate = "openssl", reason = "rustls/aws-lc-rs only" },
 ]
-# The daemon-has-no-ring rule lives in ci/check-release-features.sh (EC-2):
+# The daemon-has-no-ring rule lives in ci/check-release-features.sh:
 # cargo-deny bans are graph-wide and e2e/wasm legitimately use ring.
 
 [sources]

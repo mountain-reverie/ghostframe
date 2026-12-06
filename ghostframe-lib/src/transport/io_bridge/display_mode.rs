@@ -20,7 +20,7 @@ pub(crate) struct HostIo {
     /// is `None`.
     pub(crate) input_injector: Option<Arc<dyn crate::transport::input_inject::InputInjector>>,
     /// What the live session holds down, so the session's end can release it
-    /// (AV-4; see `session.rs`, `release_held_input`). Only events applied to
+    /// (see `session.rs`, `release_held_input`). Only events applied to
     /// an injector are noted.
     pub(super) held_input: crate::transport::input_inject::HeldInput,
     /// Production handle for server-side display control (X RandR; see

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Property-based invariants for `TileGrid`, `DirtyTracker`, and the per-tile classifier.
 //!
-//! These encode the classifier's rules so that the M3 classifier
-//! work — which builds on top of these primitives — has a regression net.
+//! These encode the classifier's rules so that the classifier and its
+//! primitives have a regression net.
 
 use proptest::prelude::*;
 
@@ -293,21 +293,17 @@ proptest! {
     }
 }
 
-// ── M3 classifier invariants ────────────────────────────────────────────────
-//
-// C1, C2, C4, C5 land in M3.0 alongside the classifier. C3 (Solid) defers to
-// M3.1 (which ships the Solid encoder). C6 (H.264 → idle traverses lossy
-// intermediate before refinement) defers to M3.3 (which ships refinement).
+// ── Classifier invariants ───────────────────────────────────────────────────
 
 proptest! {
-    /// C1 — idle_frames > 0 ⇒ CodecState::Skip
+    /// idle_frames > 0 ⇒ CodecState::Skip
     #[test]
     fn c1_idle_implies_skip(mut m in tile_metrics(), prev in codec_state()) {
         m.idle_frames = 1; // force idle — overrides whatever strategy generated
         prop_assert_eq!(classify_tile(&m, &prev), CodecState::Skip);
     }
 
-    /// C2 — low frequency AND low magnitude with sentinel unique_colors
+    /// Low frequency AND low magnitude with sentinel unique_colors
     /// must not pick H264 (regardless of prior state).
     /// Note: with sentinel colours, the §4.2 path goes through the fallback
     /// (Cdf53) — never H264 — for low-freq tiles. Hysteresis on H264 only
@@ -335,7 +331,7 @@ proptest! {
             next, freq, mag);
     }
 
-    /// C2b — same invariant as C2 but with concrete unique_colors values, so
+    /// Same invariant as the sentinel form, but with concrete unique_colors values, so
     /// rules 6/7 (Solid / PalRle) participate alongside the Cdf53 fallback.
     #[test]
     fn c2_low_freq_low_magnitude_never_h264_concrete_colors(
@@ -359,7 +355,7 @@ proptest! {
             next, freq, mag, uc);
     }
 
-    /// C4 — codec selection is a pure function of (TileMetrics, prev) — same
+    /// Codec selection is a pure function of (TileMetrics, prev) — same
     /// inputs always yield the same output.
     #[test]
     fn c4_classify_is_pure(m in tile_metrics(), prev in codec_state()) {
@@ -368,7 +364,7 @@ proptest! {
         prop_assert_eq!(a, b);
     }
 
-    /// C5 — high-frequency low-magnitude (cursor blink) never enters H.264.
+    /// High-frequency low-magnitude (cursor blink) never enters H.264.
     /// Rule 3 routes these to PalRle or Cdf53 unconditionally.
     /// Varies freq across `(15.0, 120.0]` and mag across `[0.0, 0.3]` so the
     /// entire low-magnitude sub-band of Rule 3 is swept.
@@ -393,7 +389,7 @@ proptest! {
             next, freq, mag);
     }
 
-    /// C5b — same invariant as C5 but with concrete unique_colors so the
+    /// Same invariant as the cursor-blink form, but with concrete unique_colors so the
     /// PalRle branch of Rule 3 participates alongside the Cdf53 fallback.
     #[test]
     fn c5_cursor_blink_pattern_never_h264_concrete_colors(
@@ -417,7 +413,7 @@ proptest! {
             next, freq, mag, uc);
     }
 
-    /// C7 — Rule 6/7/8 colour-threshold table: at low freq + low magnitude,
+    /// Rule 6/7/8 colour-threshold table: at low freq + low magnitude,
     /// `unique_colors == 1` ⇒ Solid, `2..=16` ⇒ PalRle, `> 16` ⇒ Cdf53 fallback.
     /// Uses `tile_metrics_with_colors` to vary the non-sentinel colour-count axis.
     #[test]
@@ -436,19 +432,18 @@ proptest! {
         }
     }
 
-    // C3 (Solid: `unique_colors == 1 ⇒ Solid`) is covered by `c7_rule_7_color_threshold`
+    // Solid (`unique_colors == 1 ⇒ Solid`) is covered by `c7_rule_7_color_threshold`
     // above under the rule-table conditions (low freq, low magnitude, idle_frames=0).
-    // An unconditional form would conflict with C1 (idle ⇒ Skip) and the high-freq
+    // An unconditional form would conflict with the idle rule (idle ⇒ Skip) and the high-freq
     // routing rules. The classifier stays sentinel-gated;
-    // C3's intent is satisfied by C7 plus the new `c3_solid_dispatch_through_encoder`
+    // The intent is satisfied by the rule-7 test plus `c3_solid_dispatch_through_encoder`
     // below, which verifies the encoder is wired end-to-end.
     //
-    // C6 (H264 → idle traverses lossy intermediate before refinement) — deferred
-    //   to M3.3; tracked with the M3.3 testing work.
+    // Not yet covered: H264 → idle traverses lossy intermediate before refinement.
 
-    /// C3 — when classifier picks Solid for a uniform tile, the encode/decode
+    /// When classifier picks Solid for a uniform tile, the encode/decode
     /// roundtrip exactly preserves the BGRA color. This binds the classifier
-    /// decision to the encoder behavior, closing the loop deferred from M3.0.
+    /// decision to the encoder behavior.
     #[test]
     fn c3_solid_dispatch_through_encoder(
         b in 0u8..=255,
@@ -462,7 +457,7 @@ proptest! {
         for px in tile.chunks_exact_mut(4) {
             px.copy_from_slice(&[b, g, r, a]);
         }
-        // Classifier setup mirroring C7's low-freq, low-mag, non-idle, uniform-color path.
+        // Classifier setup mirroring the rule-7 test's low-freq, low-mag, non-idle, uniform-color path.
         let m = TileMetrics {
             change_freq_hz: 2.0,
             change_magnitude: 0.05,

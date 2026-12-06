@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The feedback-stream codecs live in `ghostframe-protocol` since review
-//! 2026-11-25 WP-6. These tests pin what `IoBridge` does with them: the
+//! These tests pin what `IoBridge` does with them: the
 //! bytes a client's encoder writes reach the right handler, and the
 //! `error_code` byte is read through the shared `DecodeErrorCode` mapping, not
 //! a copy of its numbers.

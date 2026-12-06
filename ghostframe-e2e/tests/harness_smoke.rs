@@ -3,7 +3,7 @@
 //!
 //! Locks the public API shape and verifies a short solid-tile scene
 //! produces non-empty server_telemetry and proc_samples. Does NOT
-//! verify the produced numbers (that's the M3.5b bench's job) —
+//! verify the produced numbers (that's the codec_report bench's job) —
 //! only proves the pipeline runs end-to-end.
 
 use ghostframe_e2e::harness::{FrameMode, SceneSpec, run_scene};

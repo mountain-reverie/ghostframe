@@ -6,7 +6,6 @@
 //! `max_texture_dimension_2d` is 2048. Any remote picture wider or taller than
 //! that (2560x1440, 4K) then failed texture validation, and wgpu's default
 //! uncaptured-error handler turned that into a panic on the render thread.
-//! Review 2026-11-25, NC-2.
 
 use ghostframe_client_core::Event;
 use ghostframe_client_gpu::renderer::Renderer;

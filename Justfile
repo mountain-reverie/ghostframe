@@ -334,7 +334,7 @@ deny-offline:
 # own check scripts. Needs the web client built (`just build-web`): the daemon
 # embeds ghostframe-web-client/dist/.
 #
-# The rustdoc gate (EC-8 step 5): a broken or private intra-doc link, a bare URL
+# The rustdoc gate: a broken or private intra-doc link, a bare URL
 # or any other rustdoc warning fails. Rustdoc lints act only under `cargo doc`, so
 # clippy never sees them. ghostframe-e2e is left out (a test crate, and building it
 # would unify the harness features into the lib); `--keep-going` lists every error

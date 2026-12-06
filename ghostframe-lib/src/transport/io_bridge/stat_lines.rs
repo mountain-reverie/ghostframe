@@ -287,7 +287,7 @@ stat_line! {
         // unconfirmed, withdrawn by a late ack, and gaps no verdict took.
         val loss_confirm_held: usize = this.loss.loss_confirm.held_len(),
         dbg loss_confirm: crate::transport::fec_tx::loss_confirm::LossConfirmStats = this.loss.loss_confirm.stats(),
-        // D1 instruments (measurement only; see `transport::instruments`).
+        // Transport instruments (measurement only; see `transport::instruments`).
         // The offered-load, FIFO, departure-lag and quinn byte fields
         // cover the LIVE SESSION only (reset when another connection
         // becomes live); the budget, ECN and ledger fields run for the
@@ -573,7 +573,7 @@ stat_line! {
 stat_line! {
     /// The `h264 refs` event (target `ghostframe::h264`): the acked-reference manager.
     ///
-    /// Acked-reference recovery (Phase B): what the manager planned and
+    /// Acked-reference recovery (encode step): what the manager planned and
     /// learned, and what the first frame back from the tile codec cost.
     H264RefsLine, target: "ghostframe::h264",
     "h264 refs (acked-reference recovery; cumulative)",

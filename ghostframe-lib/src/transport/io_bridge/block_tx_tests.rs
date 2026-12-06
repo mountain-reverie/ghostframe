@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The block send side with fixed parameters live (R6-d task D4b). Same rig as
+//! The block send side with fixed parameters live. Same rig as
 //! `bundle_tx_tests`: a unit bridge with a test wire, production code above it.
 
 use super::*;
@@ -375,7 +375,7 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
     );
 }
 
-// ---- D5: the receive side ------------------------------------------------
+// ---- The receive side ------------------------------------------------
 
 use ghostframe_protocol::fec::feedback::{BundleAck, BundleAckBatch, RepairAsk, RepairRequest};
 use ghostframe_protocol::fec::repair_status::{DeclineReason, StatusRecord};
@@ -767,7 +767,7 @@ async fn an_mtu_close_with_no_repairs_hands_off_at_once() {
     assert_eq!(b.fec.block_table.open_blocks(), 0);
 }
 
-// ---- D6: protected retransmit rules --------------------------------------
+// ---- Protected retransmit rules --------------------------------------
 
 /// Tiles at column `x`, so a second batch never supersedes the first.
 fn submit_tiles_at(b: &mut IoBridge, x: u8, n: u32) {
@@ -1014,7 +1014,7 @@ async fn the_pto_skips_a_deferred_block_and_counts_its_rows_against_the_cap() {
     assert_eq!(b.hooks.test.sent_frames_for_test.len(), before);
 }
 
-// ---- E2: machinery versus live parameters ----------------------------------
+// ---- Machinery versus live parameters ----------------------------------
 
 use crate::config::FecMode;
 
@@ -1210,7 +1210,7 @@ async fn fixed_mode_is_machinery_and_live_at_once() {
     assert!(b.fec.fec_live.is_some());
 }
 
-// ---- E5: the adaptive controller wired into the bridge ----
+// ---- The adaptive controller wired into the bridge ----
 
 fn send_report(b: &mut IoBridge, received: u16, lost: u16, hist: [u16; 8]) {
     use ghostframe_protocol::fec::feedback::LossReport;
@@ -1461,7 +1461,7 @@ async fn every_repair_carries_a_hint_no_lower_than_the_round_trip_and_zero_befor
     assert_ne!(top, 0);
 }
 
-// ---- where the repair bytes go (R6-e2 TB0) ---------------------------------
+// ---- where the repair bytes go ---------------------------------
 
 fn closed_of(
     lens: &[usize],

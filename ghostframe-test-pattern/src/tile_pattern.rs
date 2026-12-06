@@ -3,7 +3,7 @@
 //!
 //! Fills the full scanout framebuffer with a 32×32 `ContentClass` fixture tile
 //! tiled to cover the entire screen. Each `ContentClass` variant maps to one of
-//! the M3.5 Layer B "pure scenes" (solid, flat_ui, text, gradient, photo,
+//! the Layer B "pure scenes" (solid, flat_ui, text, gradient, photo,
 //! motion).
 //!
 //! Used by the Layer B `codec_report` binary to drive deterministic, class-pure

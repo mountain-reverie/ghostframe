@@ -7,7 +7,7 @@
 //! arithmetic bit-exactly against a real GPU target; re-deriving that here
 //! from a lossy H.264 clip would only add tolerance, not coverage.
 //!
-//! Also hosts the M3 §10 manual measurement harnesses
+//! Also hosts the manual measurement harnesses
 //! (`decode_and_publish_timing_at_1920x1080_{unpaced,paced_60hz}`) -- not
 //! correctness tests, but they reuse [`assert_looks_like_gradient`] so a run
 //! that measured nothing (every `decode()` silently erroring, say) still
@@ -405,7 +405,7 @@ fn field_u64(line: &str, key: &str) -> Option<u64> {
     rest[..end].parse().ok()
 }
 
-/// Every M3 §10 timing this file's two `#[ignore]`d re-entry/resolution
+/// Every timing this file's two `#[ignore]`d re-entry/resolution
 /// harnesses need, pulled out of `renderer.rs`'s existing `tracing::debug!`
 /// lines rather than a second measurement mechanism -- see
 /// [`capture_renderer_logs`] and this module's doc comment.
@@ -627,7 +627,7 @@ fn drive_clip(renderer: &mut Renderer, ctx: &WgpuContext, clip: &[Vec<u8>], star
     seq
 }
 
-/// M3 §10 follow-up (A): does the server's `FrameMode::H264` <->
+/// Follow-up (A): does the server's `FrameMode::H264` <->
 /// `FrameMode::TileCodec` <-> `FrameMode::H264` classifier flapping repay
 /// the ~43.5ms session-start cost on every re-entry?
 ///
@@ -781,7 +781,7 @@ fn h264_mode_reentry_timing() {
     );
 }
 
-/// M3 §10 follow-up (B): a resolution change forces a new SPS, which is the
+/// Follow-up (B): a resolution change forces a new SPS, which is the
 /// case most likely to actually pay the ~30.75ms cold-pool-init cost mid-
 /// session -- unlike plain mode re-entry (harness A above), a new SPS can
 /// force ffmpeg to reallocate the hardware frames context, and nothing in
@@ -1006,7 +1006,7 @@ fn report_eager_open_scenario(label: &str, s: &EagerOpenScenario) {
     );
 }
 
-/// M3 native-client perf task acceptance, half A: `open_h264_eagerly=true`.
+/// Native-client perf acceptance, half A: `open_h264_eagerly=true`.
 /// The combined lazy-open hitch
 /// (`H264Decoder::new()` + first `decode()`) was measured at ~43.4ms; the claim under
 /// test is that eager open leaves only the first `decode()` cost on the
@@ -1043,7 +1043,7 @@ fn h264_decoder_open_eager_first_frame_cost() {
     );
 }
 
-/// M3 native-client perf task acceptance, half B: `open_h264_eagerly=false`
+/// Native-client perf acceptance, half B: `open_h264_eagerly=false`
 /// (today's default). Companion to
 /// `h264_decoder_open_eager_first_frame_cost` above -- see that test's doc
 /// for why this is a separate process, not a second scenario in the same

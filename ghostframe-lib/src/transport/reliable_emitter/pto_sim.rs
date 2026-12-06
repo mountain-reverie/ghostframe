@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A scripted bottleneck against the whole loss path (D1 F4 part 2): the
+//! A scripted bottleneck against the whole loss path: the
 //! emitter, the transmission ledger and `loss_path`, the code production runs.
 //!
 //! The path is a FIFO server that delivers in order, with an optional capacity
@@ -279,7 +279,7 @@ pub(super) fn run_script(sc: Script) -> Run {
 mod tests {
     use super::*;
 
-    /// F4's structural claim, now both halves: a bottleneck that queues
+    /// The structural claim, now both halves: a bottleneck that queues
     /// without loss or reordering, up to a second of delay, however fast the
     /// queue grows (0.2 to 3 seconds of delay per second), produces no
     /// verdict and no probe fire. Acknowledgements keep arriving in departure
@@ -367,7 +367,7 @@ mod tests {
         );
     }
 
-    /// PR-9 depends on this: a lost final pass with nothing after it has no
+    /// The model controller depends on this: a lost final pass with nothing after it has no
     /// later acknowledgement to be judged against, so only the probe timeout
     /// can repair it. It does, within a few PTOs, and so does a final pass of
     /// several lost datagrams (the probe sends the newest two, the

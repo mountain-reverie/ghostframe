@@ -1766,7 +1766,7 @@ mod tests {
         );
     }
 
-    // ── BWE Stage 2.4: probe tagging reaches PacedPacketInfo ──────────────
+    // ── Probe tagging reaches PacedPacketInfo ──────────────
     //
     // These are the direct-evidence tests: a change that compiles but
     // leaves every packet at `NOT_APROBE` would otherwise be invisible,

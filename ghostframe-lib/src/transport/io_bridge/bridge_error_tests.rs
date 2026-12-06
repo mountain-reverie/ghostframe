@@ -3,7 +3,6 @@
 //! caller matches a variant instead of reading text or calling `downcast_ref`,
 //! and the text of each variant is the text of the boxed error it replaced.
 //!
-//! Review 2026-11-25, LD-2c.
 
 use super::*;
 use crate::transport::ghostbridge::{GhostbridgeError, WebServerError, WhoIsError};

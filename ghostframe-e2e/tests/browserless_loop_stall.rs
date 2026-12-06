@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! WS-C2 harness baseline: can a browserless scene SEE a frame that holds the
+//! Harness baseline: can a browserless scene SEE a frame that holds the
 //! server's event loop?
 //!
 //! A real frame's cost is CPU time inside `IoBridge::process_frame`, which a

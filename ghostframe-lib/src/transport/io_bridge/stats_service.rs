@@ -14,7 +14,7 @@ use super::*;
 pub(super) struct Telemetry {
     /// Transport measurements (see `transport_probe`). Measurement only.
     pub(super) transport_probe: TransportProbe,
-    /// D1 instruments (offered bytes by class, FIFO series,
+    /// Transport instruments (offered bytes by class, FIFO series,
     /// budget-binding counts, ECN). Measurement only, never read by a decision.
     pub(super) instr: transport_probe::Instruments,
     /// Lifetime counters of datagrams handed to `send_datagram` per codec.
@@ -47,8 +47,8 @@ pub(super) struct Telemetry {
     /// Counters are total (across all tiles), separated by emission path
     /// so we can correlate with the scheduler-emission-policy site
     /// (`dispatch_dirty_tiles_via_scheduler` line 1007: priority-queue
-    /// path, non-cdf53 codecs only; Phase B dirty-cdf53 line 2630;
-    /// Phase B escalation line 2711).
+    /// path, non-cdf53 codecs only; encode step dirty-cdf53 line 2630;
+    /// encode step escalation line 2711).
     pub(super) bump_count_accumulator: BumpCountAccumulator,
     /// Cumulative bytes of CDF53 critical-tier (passes 0-3) datagrams
     /// emitted since startup. Counts every successful emit including

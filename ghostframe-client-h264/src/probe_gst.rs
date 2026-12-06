@@ -8,7 +8,7 @@
 //! Called on the connect path, before HELLO is built, because the capability
 //! byte is sent once at session start and never revised. A `false` here is not
 //! an error: the server then sends tile codecs, which is what every session did
-//! before M3 -- and on this hardware that is also the common path, since most
+//! before the H.264 path existed. On this hardware that is also the common path, since most
 //! desktop content is not video. It must stay clean and quiet.
 //!
 //! ## Why this runs a real decode

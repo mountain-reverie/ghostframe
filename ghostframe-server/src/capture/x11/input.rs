@@ -15,7 +15,6 @@
 //! reply), issues each request without checking its cookie, flushes once per
 //! batch, and reads the errors and `MappingNotify` events back afterwards.
 //!
-//! Review 2026-11-25 AV-3, AV-6, AV-7.
 
 use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;
@@ -133,7 +132,7 @@ struct Counters {
     /// pointer moves may occupy (`MOVE_QUEUE_LIMIT`).
     queued: AtomicUsize,
     /// Keys and buttons the worker released on its way out because they were
-    /// still held (the AV-4 shutdown release).
+    /// still held (the shutdown release).
     released_at_exit: AtomicU64,
     /// Key-ups skipped because this worker had not pressed that key.
     skipped_unheld_ups: AtomicU64,
@@ -1033,7 +1032,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // AV-3: the trait calls never wait on the X server.
+    // The trait calls never wait on the X server.
     // ------------------------------------------------------------------
 
     /// The discriminating properties: with the X server stopped, a flood of
@@ -1115,7 +1114,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // AV-4 follow-ups: a release the queue had no room for is retried, and
+    // A release the queue had no room for is retried, and
     // `release_held` releases everything for a daemon that is stopping.
     // ------------------------------------------------------------------
 
@@ -1453,7 +1452,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // AV-6: the keymap follows MappingNotify and is fetched once per epoch.
+    // The keymap follows MappingNotify and is fetched once per epoch.
     // ------------------------------------------------------------------
 
     /// Two keycodes with no keysym in the live map, and a keysym nothing

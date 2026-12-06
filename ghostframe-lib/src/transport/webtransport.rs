@@ -816,7 +816,7 @@ impl WebTransportServer {
             Err(web_transport_proto::SettingsError::UnexpectedStreamType(_)) => {
                 // Chrome opens QPACK encoder (0x02) and decoder (0x03) streams
                 // alongside the HTTP/3 control stream (0x00). We don't need
-                // their contents for M0; silently drop the buffer so we stop
+                // their contents; silently drop the buffer so we stop
                 // trying to decode them as SETTINGS.
                 tracing::trace!(stream_id = ?sid, "dropping non-control uni stream");
                 self.stream_bufs.remove(&sid);

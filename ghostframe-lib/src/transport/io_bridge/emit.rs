@@ -12,7 +12,6 @@
 //!
 //! (`apply_injected_frame`, the browserless harness' stand-in for capture,
 //! lives in `harness.rs`.)
-//!
 #![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
 use super::*;
@@ -289,7 +288,7 @@ impl IoBridge {
 
     /// Give back what superseded PalRle work was holding on its palette.
     ///
-    /// Every superseded item gives back the palette reference Phase A took.
+    /// Every superseded item gives back the palette reference palette allocation took.
     /// Only a *bundled* one raised `in_flight_carrying`, so only it lowers it.
     /// The emissions in flight are still acknowledged later, and that
     /// acknowledgement would give the same count and reference back again, so
@@ -310,7 +309,7 @@ impl IoBridge {
                 let cnt = self.tile.palette_table.in_flight_carrying[pid_usize];
                 self.tile.palette_table.in_flight_carrying[pid_usize] = cnt.saturating_sub(1);
             }
-            // Release the acquire from Phase A. Supersession means the tile
+            // Release the acquire from palette allocation. Supersession means the tile
             // work is dropped without ever being ACKed.
             if self.tile.palette_table.ref_count[pid_usize] > 0 {
                 self.tile.palette_table.release(pid);
@@ -639,18 +638,18 @@ impl IoBridge {
                 continue;
             }
             // For GpuClassifierDriven, check whether this tile is handled by
-            // Path B (Cdf53 refinement queue, enqueued above by Phase B) BEFORE
+            // Path B (Cdf53 refinement queue, enqueued above by encode step) BEFORE
             // calling bump_generation_collecting. bump_generation supersedes all
             // queued work for the tile — so calling it on a Cdf53 tile would
-            // invalidate the refinement passes Phase B just enqueued.
+            // invalidate the refinement passes encode step just enqueued.
             if matches!(policy, SchedulerEmissionPolicy::GpuClassifierDriven) {
                 use crate::tile::CodecState;
                 let codec_state = self.tile.metrics_tracker.get(tile_x, tile_y).codec_state;
                 if matches!(codec_state, CodecState::Cdf53 { .. }) {
-                    // Cdf53 state → Phase B handles emission via
-                    // the refinement queue (generation already bumped by Phase B).
-                    // Skip entirely: do NOT bump generation (would supersede Phase
-                    // B's enqueued passes), do NOT enqueue to priority_queue.
+                    // Cdf53 state → encode step handles emission via
+                    // the refinement queue (generation already bumped by encode step).
+                    // Skip entirely: do NOT bump generation (would supersede the passes
+                    // the encode step enqueued), do NOT enqueue to priority_queue.
                     continue;
                 }
             }

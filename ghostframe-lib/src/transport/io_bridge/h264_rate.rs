@@ -19,7 +19,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-/// Share of the estimate the stream may spend (design decision D4). It must
+/// Share of the estimate the stream may spend. It must
 /// stay under the BWE ceiling's `SATURATION`: a sender that spends at least
 /// that share of its grant is judged saturated and the ceiling engages, which
 /// would shrink the estimate it is following.
@@ -36,7 +36,7 @@ const _: () = assert!(RATE_SHARE < crate::transport::bwe::SATURATION);
 /// worth sending.
 const RHO_MAX: f64 = 0.5;
 
-/// The target never goes under this (D4) ...
+/// The target never goes under this ...
 pub(crate) const RATE_FLOOR_BPS: u32 = 300_000;
 /// ... or over this.
 const RATE_CAP_BPS: u32 = 50_000_000;
@@ -87,14 +87,14 @@ const MOVE_FRACTION: f64 = 0.10;
 const DROP_FRACTION: f64 = 0.30;
 /// In-place rate changes (acked-reference sessions) are at least this far
 /// apart: a change costs no IDR there, so only the encoder's settling time
-/// (3-4 frames, S2) limits them.
+/// (3-4 frames) limits them.
 const APPLY_MIN_INTERVAL: Duration = Duration::from_millis(250);
 /// A fall this far (fraction) under the running rate is applied at once: a cut
 /// stays prompt.
 const APPLY_MOVE_FRACTION: f64 = 0.10;
 /// A rise needs to be this far over the running rate. A re-send of the rate
 /// buffers on a P frame no longer bursts (the HRD restarts at 40 % fullness:
-/// T4 `h264_direct_resend_fullness_sweep`, 1.00 of the average, then a dip of
+/// `h264_direct_resend_fullness_sweep`, 1.00 of the average, then a dip of
 /// 0.56 and 0.87), so the band could be the fall's 0.10, and was tried: on the
 /// 96-seed population (`GF_POP_MODE=refs`, 2026-11-06) 0.10 reached 0.8 x 6
 /// Mbit/s on 87/87/77 of 96 (as sent / at once / 8 ms) and 0.15 on 88/89/85,
@@ -200,7 +200,7 @@ pub(super) const PAD_CEILING_HOLD: Duration = Duration::from_millis(1000);
 /// What the frames of a raised probe window still to come are expected to
 /// carry, as a fraction of an average frame at the window's rate, when padding
 /// is sized. The VCE's profile for a window's rise is 1.00 / 0.36 / 0.83 of
-/// the average (T4); the later frames are counted at about the middle, so a
+/// the average; the later frames are counted at about the middle, so a
 /// shortfall is made good by padding rather than left to the frames.
 const RAISE_EXPECTED_YIELD: f64 = 0.5;
 /// At most this many frames are coded at one window's rate.
@@ -638,7 +638,7 @@ impl IoBridge {
     /// open gets the window's rate: up to three frames of a 100 ms window at
     /// 30 fps, 2.1 on average (at most two of a 65 ms first probe). Once the window is over, the next plan is at the
     /// normal rate again, a re-send of the rate buffers that costs a dip of
-    /// about 0.5 of the average for two frames (T4). What the
+    /// about 0.5 of the average for two frames. What the
     /// frames do not carry is topped up with padding on the window's last frame
     /// (see [`Self::h264_probe_pad`]).
     ///
@@ -1316,7 +1316,7 @@ mod tests {
             .iter()
             .find(|(t, a)| *t >= 3_500 && a.bps < rise_bps * 9 / 10)
             .expect("the fall applies");
-        // Well inside the 2 s lock Phase A had after a rise.
+        // Well inside the 2 s lock the earlier policy had after a rise.
         assert!(
             fall.0 - rise.0 < 2_000,
             "rise at {} ms, fall at {} ms",
@@ -1383,7 +1383,7 @@ mod tests {
         assert!(run(10 * MBIT, 11_200_000).is_empty());
     }
 
-    // ---- the repair overhead (plan E6) ----
+    // ---- The repair overhead ----
 
     /// A policy settled on `est` with a held spike in force, then `rho` set.
     fn steady(t0: Instant, est: u64) -> RatePolicy {
@@ -1590,7 +1590,7 @@ mod tests {
     #[test]
     fn in_place_an_expired_spike_is_not_rearmed_by_a_later_one() {
         let t0 = Instant::now();
-        // A hold that is never let go early (Phase A's, and the harness's
+        // A hold that is never let go early (the earlier policy's, and the harness's
         // mutation): a released spike is gone before it could be re-armed.
         let mut p = RatePolicy::default();
         p.tune_spike_for_harness(None, false);

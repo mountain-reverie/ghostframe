@@ -23,7 +23,7 @@ default = []
 # resolve.
 gpu-bench = ["ghostframe-lib/gpu-bench"]
 # Forwarded from ghostframe-lib: codecs not yet implemented. No-op for now;
-# flip on as each codec lands in M3.
+# flip on as each codec lands.
 m3 = ["ghostframe-lib/m3"]
 
 [lints]

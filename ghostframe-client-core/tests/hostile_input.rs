@@ -63,7 +63,7 @@ fn stats(core: &ClientCore) -> AssemblyStats {
 }
 
 // ---------------------------------------------------------------------------
-// P0-3: frag_total
+// frag_total
 // ---------------------------------------------------------------------------
 
 /// A single Solid tile datagram that is complete on arrival.
@@ -304,7 +304,7 @@ fn h264_access_unit_exactly_at_the_cap_is_delivered() {
 }
 
 // ---------------------------------------------------------------------------
-// P0-4: FrameDimensions
+// FrameDimensions
 // ---------------------------------------------------------------------------
 
 fn dims_events(core: &mut ClientCore, w: u32, h: u32) -> Vec<(u32, u32)> {
@@ -392,7 +392,7 @@ fn before_any_dimensions_tiles_are_not_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// WP-2: a PalRle index past the palette's count is a decode error
+// A PalRle index past the palette's count is a decode error
 // ---------------------------------------------------------------------------
 
 /// A one-datagram PalRle tile pass at `(x, y)`.

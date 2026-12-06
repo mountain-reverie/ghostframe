@@ -21,7 +21,7 @@ else
     export CAPTURE_FPS=${CAPTURE_FPS:-2}
 fi
 
-# M3.7b: apply tc qdisc shaping if SHAPE_* env vars set.
+# Apply tc qdisc shaping if SHAPE_* env vars set.
 # netem provides delay + loss; tbf provides bandwidth rate-limit.
 # Failures log warnings and continue without shaping (better than
 # crashing the bench; downstream detects via the resulting data shape).

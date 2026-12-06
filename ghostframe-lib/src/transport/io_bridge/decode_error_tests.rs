@@ -3,7 +3,6 @@
 //! input, not a grid coordinate: it must never index the metrics grid unless
 //! the grid has that tile, and never act on a tile the client did not name.
 //!
-//! Review 2026-11-25, AV-1.
 
 use super::*;
 use crate::tile::CodecState;

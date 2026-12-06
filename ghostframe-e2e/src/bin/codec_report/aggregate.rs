@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Per-scene aggregation for the M3.5 codec_report.
+//! Per-scene aggregation for the codec_report.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +34,7 @@ pub(crate) struct SceneSummary {
     )]
     pub codec_wire_bytes: BTreeMap<String, u64>,
 
-    // M3.6c additions
+    // Bandwidth-axis additions
     /// Total wall-clock µs spent in "h264" mode (sum across frames).
     pub h264_dwell_us: u64,
     /// Total wall-clock µs spent in "tile" mode.
@@ -46,10 +46,10 @@ pub(crate) struct SceneSummary {
     /// "headroom_guard", "loss_override", "suspension", "hysteresis_clamp".
     pub mode_decision_counts: BTreeMap<String, u32>,
 
-    // M3.7a additions
+    // Loss-axis additions
     pub pixelperfect_count: u32,
     pub decode_error_count: u32,
-    /// When this scene was part of a M3.7 sweep, the label of the swept
+    /// When this scene was part of a sweep, the label of the swept
     /// value (e.g. "loss_5pct"). None for non-sweep runs.
     pub sweep_axis_label: Option<String>,
 }
@@ -116,7 +116,7 @@ impl ReportState {
             *codec_bytes.entry("h264".into()).or_default() += bytes * hist.h264 as u64 / tile_total;
         }
 
-        // M3.6c: mode-dwell timeline.
+        // Mode-dwell timeline.
         // The server_telemetry list is ordered by frame_seq; consecutive
         // entries' capture_done_ns gaps are the dwell intervals.
         let mut h264_dwell_us: u64 = 0;
@@ -141,7 +141,7 @@ impl ReportState {
             prev_mode = Some(st.mode.as_str());
         }
 
-        // M3.6c: mode.decision events per reason.
+        // `mode.decision` events per reason.
         let mut mode_decision_counts: BTreeMap<String, u32> = BTreeMap::new();
         for d in &r.mode_decisions {
             *mode_decision_counts.entry(d.reason.clone()).or_default() += 1;

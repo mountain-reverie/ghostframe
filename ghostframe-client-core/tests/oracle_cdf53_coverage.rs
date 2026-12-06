@@ -716,7 +716,7 @@ fn the_same_number_with_a_newer_label_starts_a_new_generation() {
     assert_eq!((out.entry.frame_seq, out.entry.pass_mask), (200, 1));
 }
 
-// ---- gap evidence (D1 PR-9) ----
+// ---- gap evidence ----
 
 fn evidence_entry(highest: Option<u8>) -> CoverageEntry {
     CoverageEntry {

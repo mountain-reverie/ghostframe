@@ -40,7 +40,7 @@ use ghostframe_e2e::harness::scene_tiles::TileSpec;
 use ghostframe_e2e::netsim::{DropPlan, DropRule, GilbertElliott, NetProfile};
 
 /// The same with the FEC control arm. A scene that measures the loss path's own
-/// RTO fires (P4) needs losses nothing else repairs: with the adaptive FEC
+/// RTO fires needs losses nothing else repairs: with the adaptive FEC
 /// the daemon runs, repair rebuilds most of them first (31 fires on seed
 /// 0xb0b057, under the scene's premise of 50), so it runs with FEC off.
 async fn run_browserless_fec_off(
@@ -205,7 +205,7 @@ fn report(name: &str, r: &BrowserlessResult) {
     );
 }
 
-/// The D1 instruments, one line per run (see `ghostframe_lib::transport::instruments`).
+/// The transport instruments, one line per run (see `ghostframe_lib::transport::instruments`).
 fn report_instruments(name: &str, r: &BrowserlessResult) {
     let i = &r.transport.instr;
     use ghostframe_lib::harness_api::WireClass as W;
@@ -306,7 +306,7 @@ fn report_instruments(name: &str, r: &BrowserlessResult) {
     );
 }
 
-/// P3 gate: the ledger never declares a transmission lost while it is still
+/// The ledger never declares a transmission lost while it is still
 /// queued (loss is judged on departure index and departure time).
 ///
 /// What the counter guards: `expired_before_departure` is read from the
@@ -341,7 +341,7 @@ fn assert_p3(n: &str, r: &BrowserlessResult, lossy: bool) {
     );
 }
 
-/// Premise for the D1 instruments: a counter that never moves is a dead probe,
+/// Premise for the transport instruments: a counter that never moves is a dead probe,
 /// and reads exactly like a healthy link. Everything asserted here is exact or
 /// structural, not a threshold: the scene is stepped and reproducible.
 ///
@@ -857,10 +857,10 @@ async fn a_send_buffer_smaller_than_the_unbounded_queue_is_never_asked_to_block(
 }
 
 // ---------------------------------------------------------------------------
-// F1 gates (D1 PR-2): admission bounds quinn's FIFO and never leaves it idle.
+// Admission gates: admission bounds quinn's FIFO and never leaves it idle.
 // ---------------------------------------------------------------------------
 
-/// The figures the F1 gates are compared across branches on.
+/// The figures the admission gates are compared across branches on.
 fn report_p2(name: &str, r: &BrowserlessResult) {
     let i = &r.transport.instr;
     println!(
@@ -952,7 +952,7 @@ fn assert_fifo_bounded(n: &str, r: &BrowserlessResult) {
     );
 }
 
-/// P2a: 1 % loss, i.i.d. and Gilbert-Elliott (mean burst 8), three seeds each.
+/// 1 % loss, i.i.d. and Gilbert-Elliott (mean burst 8), three seeds each.
 /// Before admission the same scenes stood the FIFO at 2.2-4.7 MB.
 #[tokio::test(start_paused = true)]
 async fn p2a_the_fifo_never_exceeds_its_gate_under_one_percent_loss() {
@@ -979,7 +979,7 @@ async fn p2a_the_fifo_never_exceeds_its_gate_under_one_percent_loss() {
     }
 }
 
-/// P2b: quinn is never left idle while admission holds work and the tokens to
+/// Quinn is never left idle while admission holds work and the tokens to
 /// send it.
 ///
 /// A saturating load over a link slower than the offered rate, so the
@@ -1033,10 +1033,10 @@ async fn p2b_quinn_is_never_left_idle_while_admission_holds_work() {
 }
 
 // ---------------------------------------------------------------------------
-// F4 gate (D1 PR-4): the retransmission timer is a measured probe timeout.
+// Probe-timeout gate: the retransmission timer is a measured probe timeout.
 // ---------------------------------------------------------------------------
 
-/// P4: under 2 % i.i.d. loss the share of loss-path resends (`loss_path_resends`: loss
+/// Under 2 % i.i.d. loss the share of loss-path resends (`loss_path_resends`: loss
 /// verdicts and probes) that were for data that had in fact arrived
 /// (`loss_path_resends_original_first`: the pass was first acknowledged through its original,
 /// the Eifel test), pooled over five seeds, is at most 10 %; and a clean link
@@ -1044,10 +1044,10 @@ async fn p2b_quinn_is_never_left_idle_while_admission_holds_work() {
 ///
 /// Why i.i.d., why this counter, why pooled. `loss_path_resends_spurious` takes a spurious
 /// verdict back when the retransmission is acknowledged too, which it nearly
-/// always is (every duplicate is acknowledged), so it read 0 on every base run
-/// and could not tell a bad timer from a good one; the earlier 0.68 to 0.75
-/// was the retransmit loop of #225. `loss_path_resends_original_first` is final. The scene is
-/// stepped, so each seed's value is exact, but it is chaotic: between PR-4
+/// always is (every duplicate is acknowledged), so it read 0 on every run
+/// and could not tell a bad timer from a good one. `loss_path_resends_original_first`
+/// is the counter that is gated. The scene is
+/// stepped, so each seed's value is exact, but it is chaotic: across timer
 /// revisions one seed moved from 0.001 to 0.114 while the other four stayed
 /// under 0.05. A per-seed bound would gate on that one draw; the pooled share
 /// (total originals-first over total resends) does not. Per-seed values are
@@ -1055,18 +1055,18 @@ async fn p2b_quinn_is_never_left_idle_while_admission_holds_work() {
 ///
 /// | build | share per seed (sorted) | pooled |
 /// |---|---|---|
-/// | PR-3 base (p95 x 2, 150 ms floor) | 0.020 0.062 0.095 0.121 0.132 | 0.083 |
-/// | PR-4 (per-key PTO with the ACK hold-back) | 0.004 0.008 0.026 0.043 0.114 | 0.040 |
-/// | PR-5 (threshold loss and probe), first revision | | 0.0225 |
-/// | PR-5 after the FEC fix (this) | 0.006 0.008 0.009 0.012 0.015 | 0.0099 |
-/// | PR-4's mutation: p95 x 2 armed at enqueue, 16 MiB buffer, `T_q` 500 ms | 0.667 0.878 0.887 0.905 0.935 | 0.89 |
+/// | p95 x 2, 150 ms floor | 0.020 0.062 0.095 0.121 0.132 | 0.083 |
+/// | per-key PTO with the ACK hold-back | 0.004 0.008 0.026 0.043 0.114 | 0.040 |
+/// | threshold loss and probe, first revision | | 0.0225 |
+/// | after the FEC fix (this) | 0.006 0.008 0.009 0.012 0.015 | 0.0099 |
+/// | mutation of the per-key PTO: p95 x 2 armed at enqueue, 16 MiB buffer, `T_q` 500 ms | 0.667 0.878 0.887 0.905 0.935 | 0.89 |
 ///
 /// The bound sits 10x above this build and 9x below that mutation, which has
 /// no equivalent in this code (there is no per-key timer to arm at enqueue); the
-/// P5 gates carry the discriminating power now. It does not separate this build
-/// from the PR-3 base (0.083 is already under it): the 0.083 to 0.0099 drop is
+/// The gates carry the discriminating power now. It does not separate this build
+/// from the p95 x 2 base (0.083 is already under it): the 0.083 to 0.0099 drop is
 /// reported, not gated. Burst loss (Gilbert-Elliott) is reported by the sweep but
-/// not gated: its shares are 0 to 0.77 per seed under the PR-4 mutation.
+/// not gated: its shares are 0 to 0.77 per seed under that mutation.
 ///
 /// Premises, asserted: each run resends at least 50 times (a share of nothing is
 /// not a share), the session carried load, the netsim dropped something.
@@ -1134,9 +1134,8 @@ async fn p4_spurious_share_of_loss_path_resends_under_iid_loss() {
 /// the s2c datagrams. Premises: datagrams were dropped and something repaired
 /// them, by a NACK (`nack_hit > 0`) or by the server's probe timeout
 /// (`loss_path_resends_useful > 0`), or the zero below is the zero of a scene that needed no
-/// repair. Which of the two repairs a given seed is not fixed: since the RTT
-/// based probe timeout (D1 PR-4) seed 0xB0B058 is repaired by the timeout
-/// alone, `nack_hit` 0. Outcome: no tile is owed a pass and none has given up.
+/// repair. Which of the two repairs a given seed is not fixed: the RTT-based
+/// probe timeout seed 0xB0B058 is repaired by the timeout alone, `nack_hit` 0. Outcome: no tile is owed a pass and none has given up.
 ///
 /// What this does and does not prove. Measured with the sweep disabled
 /// outright, this scene converges identically, so the sweep is not what
@@ -1269,7 +1268,7 @@ async fn a_lost_final_pass_is_repaired_by_the_loss_path_since_the_sweep_has_no_e
 }
 
 // ---------------------------------------------------------------------------
-// F4 part 2 gates (D1 PR-5): threshold loss drives repair, the probe is the tail.
+// Threshold-loss gates: threshold loss drives repair, the probe is the tail.
 // ---------------------------------------------------------------------------
 
 /// One full-grid CDF 5/3 frame, then silence: everything the server owes is in
@@ -1329,7 +1328,7 @@ fn repair_bill(r: &BrowserlessResult) -> RepairBill {
     }
 }
 
-/// P5a: a lossy screen is repaired, once. Over five seeds of 5 % i.i.d. loss
+/// A lossy screen is repaired, once. Over five seeds of 5 % i.i.d. loss
 /// and of 5 % Gilbert-Elliott loss (mean burst 8), each on one full-grid CDF
 /// 5/3 frame followed by silence:
 ///
@@ -1344,10 +1343,9 @@ fn repair_bill(r: &BrowserlessResult) -> RepairBill {
 ///   (records in lost bundles, net of verdicts a late acknowledgement
 ///   contradicted: see `repair_bill`) is at most `RATIO_BOUND` (measured 1.014 pooled, 1.067 worst run, 1.007 pooled with client NACKs dropped; superseded records come out of the owed count and the scenes assert no tombstone was evicted).
 ///
-/// Re-measured baselines on the sweep scene family (15 runs per row, sweep
-/// `burst_loss_report_over_three_seeds`): the PR-3 base 0.86, PR-4 1.03 (RTO
-/// and NACK both repair the same loss). The earlier 2.7 to 26 was the #225
-/// loop and the unbounded FIFO.
+/// Baselines on the sweep scene family (15 runs per row, sweep
+/// `burst_loss_report_over_three_seeds`): the p95 x 2 base 0.86, per-key PTO 1.03 (RTO
+/// and NACK both repair the same loss).
 ///
 /// The client's own gap NACKs repair what they can see, so with the detector
 /// off the ratio and the latency barely move (0.968, same latencies); the
@@ -1356,7 +1354,7 @@ fn repair_bill(r: &BrowserlessResult) -> RepairBill {
 /// by themselves.
 const RATIO_BOUND: f64 = 1.2;
 
-/// Totals of a P5a pass: missing records, retransmissions, and the causes
+/// Totals of a lossy-screen pass: missing records, retransmissions, and the causes
 /// that name them.
 struct P5aTotals {
     lost: u64,
@@ -1371,7 +1369,7 @@ struct P5aTotals {
 /// detector, the probe and the client's NACKs); without it the production
 /// adaptive FEC runs, engages on this 5 % loss, and hands the sources of
 /// blocks it did not recover to ARQ (`RetxCause::Handoff`), a fourth cause
-/// of retransmission (`f370a491` pinned the same arm for the P4 scenes).
+/// of retransmission (`f370a491` pinned the same arm for the probe-timeout scenes).
 async fn p5a(ignore_client_nacks: bool, fec_off: bool) -> P5aTotals {
     const P5_RATE: f64 = 0.05;
     let ge = GilbertElliott::from_rate_and_burst(P5_RATE, BURST, 1.0).expect("feasible");
@@ -1487,7 +1485,7 @@ async fn p5a_a_lost_datagram_is_repaired_about_once_and_nothing_is_stranded() {
     );
 }
 
-/// P5a with every client NACK dropped at the server: the detector and the
+/// A lossy screen with every client NACK dropped at the server: the detector and the
 /// probe by themselves. Nothing may be stranded and the ratio holds; the repair
 /// is the detector's (>= 90 %), the rest the probe's. With the detector off
 /// only the probe is left and the cache does not drain in the scene's 10 s (the
@@ -1517,7 +1515,7 @@ async fn p5a_alone_the_detector_and_the_probe_repair_everything_without_the_clie
     );
 }
 
-/// P5a with the production adaptive FEC (the two tests above pin it off: their
+/// A lossy screen with the production adaptive FEC (the two tests above pin it off: their
 /// premise is the ARQ repair). FEC engages on this loss and repairs most of it
 /// before ARQ is asked; the sources of a block it did not recover are handed to
 /// ARQ (`RetxCause::Handoff`). Measured over the 24 runs (12 seeds, quinn-proto
@@ -1809,7 +1807,7 @@ async fn p5_wake_the_time_rule_fires_on_time_when_nothing_else_wakes_the_loop() 
     }
 }
 
-/// Seed 0x22 under PR-9's suspicion (a missing wake term strands tiles): the
+/// Seed 0x22 (a missing wake term would strand tiles): the
 /// churning screen of `scene()` for 5 s, then silence, over 2 % burst loss and
 /// 2 % / 5 % i.i.d. loss, 20 s in all, on five seeds. Everything the server
 /// owes is in the first 5 s. At the end, under every loss model: every pass has

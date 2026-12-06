@@ -194,7 +194,7 @@ pub struct InjectedFrame {
 /// writer, or the real openh264 library), and the commit and send path
 /// (`send_h264_frame`: fragments, ledger, admission, probe cache) are
 /// production's. The client reassembles and decodes what it is given, and the
-/// result carries the truth log (the T3 scenes,
+/// result carries the truth log (the scenes,
 /// `docs/design/h264-transport.md` section 10).
 #[cfg(any(test, feature = "browserless-harness"))]
 #[derive(Debug, Clone, Copy)]
@@ -313,7 +313,7 @@ impl IoBridge {
         )
     }
 
-    /// Rebuild the model controller (D1) with these settings. Call
+    /// Rebuild the model controller with these settings. Call
     /// before the first connection; harness only, because production reads
     /// them through `LibConfig`.
     #[cfg(any(test, feature = "browserless-harness"))]

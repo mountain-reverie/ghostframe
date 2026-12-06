@@ -174,7 +174,7 @@ pub struct H264Load {
     /// when the sender goes quiet, so a scene about the probe needs this.
     pub quiet: Option<(usize, usize)>,
     /// Where the frames come from: PCM-patch streams planned by the
-    /// `RefManager`, or the real openh264 library (the T3 scenes, `docs/design/h264-transport.md`
+    /// `RefManager`, or the real openh264 library (the H.264 scenes, `docs/design/h264-transport.md`
     /// section 10). The client
     /// decodes what it is given and the result carries the truth log and the
     /// client's records ([`BrowserlessResult::h264_pcm`]).
@@ -304,7 +304,7 @@ pub struct RunOptions {
     pub classical_kx: bool,
     /// Drop every acknowledgement datagram (0x06) the server receives in this
     /// window, `(from, until)` as offsets from the scene's start: the
-    /// acknowledgement stall of T3 scene 8. Nothing else on the
+    /// acknowledgement stall of the scene 8 run. Nothing else on the
     /// client-to-server path is touched (frame acks, feedback, QUIC itself).
     pub ack_blackout: Option<(Duration, Duration)>,
     /// Drop frame acks (0x0A) with this probability between the two offsets:
@@ -316,7 +316,7 @@ pub struct RunOptions {
     /// the timing on the client-to-server path (and, under jitter, the netsim's
     /// draws), not what the client says: for scenes that must not depend on
     /// either. A perturbation, not a model of the standalone frame acks of
-    /// the B5a client, which carry acknowledgements of their own. The bridge has no injector in the harness and drops the
+    /// the client, which carries acknowledgements of their own. The bridge has no injector in the harness and drops the
     /// message. `Some(ZERO)` sends it at once.
     pub ack_chatter: Option<Duration>,
     /// Run a stats subscriber (see `stats_tap`): when it subscribes and
@@ -390,7 +390,7 @@ pub const PERFECT_DECODER_LATENCY_US: u64 = 8_000;
 /// ghostbridge/WireGuard userspace hop, and it drains a big backlog
 /// instantly. In production the idle service delay is microseconds, so the
 /// bias is small, but it hides CPU-bound behaviour unless `frame_cost` is set.
-/// Re-baseline thresholds on Stepped (D1 PR-0).
+/// Re-baseline thresholds on Stepped.
 ///
 /// Use `Stepped` for everything that asserts on what the server decides, and
 /// `Concurrent` only for a test whose subject is the loop's own concurrency.
@@ -518,7 +518,7 @@ pub struct BrowserlessResult {
     /// records the series the final value is drawn from.
     pub bwe_estimate_samples: Vec<(u64, u64)>,
     /// `(virtual_us, bits_per_second)`: the server's per-transmission
-    /// delivery-rate sampler (D1 PR-6b), windowed maximum, read at the same
+    /// delivery-rate sampler, windowed maximum, read at the same
     /// instants as `bwe_estimate_samples`. Observability: compare it with the
     /// estimate and with the link, never feed it back. The latest sample and
     /// the sample counts are in `transport.instr.delivery`.
@@ -566,7 +566,7 @@ pub struct BrowserlessResult {
     /// `critical_latency_buckets`. Read from
     /// `BridgeSnapshot::latency` after the bridge task is
     /// aborted — same snapshot/read-after-abort pattern as
-    /// `bwe_estimate_bps` (BWE Stage 2.0 baseline measurement). Zero here
+    /// `bwe_estimate_bps` (baseline measurement). Zero here
     /// means passes 0-3 were never ACKed in this scene — a pacer built on
     /// top of this baseline would have nothing to optimise for.
     pub critical_latency_count: u64,
@@ -592,8 +592,8 @@ pub struct BrowserlessResult {
     /// Same as `critical_latency_buckets`, for the refinement tier.
     pub refinement_latency_buckets: [u64; 8],
     /// Same population as `critical_latency_count`, but measured
-    /// `queued_at -> ACK` instead of `last_sent_at -> ACK` (BWE Stage
-    /// 2.1) — `queued_at` is when the underlying `TileWork` became
+    /// `queued_at -> ACK` instead of `last_sent_at -> ACK` —
+    /// `queued_at` is when the underlying `TileWork` became
     /// available to the scheduler, so this additionally captures
     /// scheduler queueing delay that `critical_latency_count`'s interval
     /// cannot see (it starts only when a pass last left the wire). Read
@@ -619,7 +619,7 @@ pub struct BrowserlessResult {
     pub queued_refinement_latency_max_us: u64,
     /// Same as `queued_critical_latency_buckets`, for the refinement tier.
     pub queued_refinement_latency_buckets: [u64; 8],
-    /// Cumulative count of probe windows (BWE Stage 2.4) that closed having
+    /// Cumulative count of probe windows that closed having
     /// met both `min_probes` and `min_bytes`, read from
     /// `BridgeSnapshot::probes` after the bridge task is
     /// aborted — same snapshot/read-after-abort pattern as

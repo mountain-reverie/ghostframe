@@ -1083,7 +1083,7 @@ mod tests {
         }
     }
 
-    /// AV-2 / D6: the unit never gives up while the session exists, and backs
+    /// The unit never gives up while the session exists, and backs
     /// off instead. A rate-limited unit ends in `failed`, which locks a
     /// remote operator out.
     #[test]

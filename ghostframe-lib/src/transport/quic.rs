@@ -140,11 +140,11 @@ const INCOMING_BUFFER_PER_CONNECTION: u64 = 64 * 1024;
 const INCOMING_BUFFER_TOTAL: u64 = 1024 * 1024;
 
 /// Connections the table holds before new Initials are refused outright.
-/// One client is live at a time (M4a); the slack covers a reconnect that
+/// One client is live at a time; the slack covers a reconnect that
 /// overlaps its predecessor's drain, and an operator probing.
 pub(crate) const MAX_CONNECTIONS: usize = 16;
 /// Live connections one source IP may hold. One client is live at a time
-/// (M4a); the slack covers a reconnect overlapping its predecessor's drain
+/// the slack covers a reconnect overlapping its predecessor's drain
 /// and a second tab. Without it one peer fills the whole table
 /// ([`MAX_CONNECTIONS`]) and locks every other peer out. The count is derived
 /// from the connection table, so a connection that closes (or is reaped)

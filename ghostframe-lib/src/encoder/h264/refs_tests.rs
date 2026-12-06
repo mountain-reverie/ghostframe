@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! T1 for the `RefManager`: a closed-loop simulation of server, network and
+//! Closed-loop test for the `RefManager`: a closed-loop simulation of server, network and
 //! client, with the real slice-header writer and parser in the path.
 //!
 //! The client is the reference gate in front of a [`DecoderModel`]. The gate
@@ -1001,11 +1001,11 @@ fn late_decoded_bit_for_an_overwritten_candidate_is_ignored() {
         h.m.frame_decoded(p.frame_seq);
     };
     assert_eq!(c1.mark, Some(1));
-    // C1 is never acknowledged. Its deadline passes and it becomes suspect.
+    // The first is never acknowledged. Its deadline passes and it becomes suspect.
     step += 30;
     h.m.tick(h.at(step), STEP * 4);
     assert_eq!(h.m.frame_state(c1.frame_seq), Some(FrameState::Suspect));
-    // C2 is marked into the same slot and also lost.
+    // The second is marked into the same slot and also lost.
     // A mark that must drop a short-term picture rides a healthy frame, so
     // the re-root that leaves recovery is decoded first.
     let c2 = loop {
@@ -1022,7 +1022,7 @@ fn late_decoded_bit_for_an_overwritten_candidate_is_ignored() {
         Some(1),
         "same slot: the confirmed anchor sits in 0"
     );
-    // Leaving recovery superseded C1 (dead) or the occupant rule ignores its
+    // Leaving recovery superseded the first (dead) or the occupant rule ignores its
     // bit: either way a late decoded bit must not move the anchor.
     h.m.frame_decoded(c1.frame_seq);
     assert_eq!(

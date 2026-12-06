@@ -302,7 +302,7 @@ fn dmabuf_real_process_frame_tile_analysis_checkerboard() {
         })
     };
 
-    // First frame: tile_analysis runs (M3.2c). Seed prev_image and
+    // First frame: tile_analysis runs. Seed prev_image and
     // verify first-frame slice is populated.
     let d1 = make();
     let first = processor
@@ -394,7 +394,7 @@ fn dmabuf_real_process_frame_tile_analysis_overflow_at_17_colors() {
         udmabuf_from_tight(&frame, width, height, stride, 0)
     };
 
-    // First frame: tile_analysis runs (M3.2c). Seed prev_image and
+    // First frame: tile_analysis runs. Seed prev_image and
     // confirm slice is populated.
     let d1 = make();
     let first = processor
@@ -460,7 +460,7 @@ fn dmabuf_real_process_frame_tile_analysis_frame_edge_denominator() {
         })
     };
 
-    // First frame: tile_analysis runs (M3.2c). Seed prev_image and
+    // First frame: tile_analysis runs. Seed prev_image and
     // confirm slice is populated.
     let d1 = make();
     let first = processor
@@ -511,7 +511,7 @@ fn dmabuf_real_process_frame_tile_analysis_xor_mask_handles_zero_bgra() {
 
     let mut processor = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
 
-    // First frame: tile_analysis runs (M3.2c). Seed prev_image and
+    // First frame: tile_analysis runs. Seed prev_image and
     // confirm slice is populated.
     let d1 = udmabuf_solid(width, height, pixel);
     let first = processor
@@ -588,7 +588,7 @@ fn dmabuf_real_process_frame_tile_analysis_multi_tile_independence() {
         })
     };
 
-    // First frame: tile_analysis runs (M3.2c). Seed prev_image and
+    // First frame: tile_analysis runs. Seed prev_image and
     // confirm slice is populated.
     let d1 = make();
     let first = processor
@@ -671,7 +671,7 @@ fn dmabuf_real_tile_analysis_colors_are_canonical_sorted() {
         })
     };
 
-    // First frame: tile_analysis runs (M3.2c). Seed frame is zeroed,
+    // First frame: tile_analysis runs. Seed frame is zeroed,
     // but the slice must still be populated.
     let d1 = make(false);
     let first = processor
@@ -1340,7 +1340,7 @@ fn dmabuf_real_cdf53_forward_gpu_matches_cpu_reference() {
     );
 
     // Read GPU coefficients for compact slot 0.
-    // The coefficient buffer stores i32 per coefficient; Phase B casts to i16.
+    // The coefficient buffer stores i32 per coefficient; the encode step casts to i16.
     // SAFETY: `cdf53_coefficients_ptr` is the persistent mapping of the coefficient buffer, which
     // holds at least `CDF53_TOTAL_COEFFS` `i32`s for compact slot 0; the frame has returned, so the
     // GPU is idle, and `processor` outlives the read.
@@ -2394,7 +2394,7 @@ fn persistent_cmd_and_fence_survive_abnormal_frame_ends() {
 }
 
 // ---------------------------------------------------------------------------
-// G1: odd-width NV12 (GPU tests carry the dmabuf_real_ prefix: CI skips that prefix, it has no GPU)
+// Odd-width NV12 (GPU tests carry the dmabuf_real_ prefix: CI skips that prefix, it has no GPU)
 // ---------------------------------------------------------------------------
 
 /// Convert `w x h` position-dependent pixels (`w` may be odd) and return the
@@ -2485,7 +2485,7 @@ fn dmabuf_real_odd_width_nv12_matches_the_even_width_conversion_of_the_same_pixe
 }
 
 // ---------------------------------------------------------------------------
-// G2: from-pixels with a padded stride
+// From-pixels with a padded stride
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -2595,7 +2595,7 @@ fn sad_buffer_can_be_the_destination_of_cmd_fill_buffer() {
 }
 
 // ---------------------------------------------------------------------------
-// G5: error paths release what they created
+// Error paths release what they created
 // ---------------------------------------------------------------------------
 
 mod error_path_cleanup {
@@ -2799,7 +2799,7 @@ mod error_path_cleanup {
 }
 
 // ---------------------------------------------------------------------------
-// G6: GPU-written counts are clamped
+// GPU-written counts are clamped
 // ---------------------------------------------------------------------------
 
 /// Backing the way the processor allocates it for a 4-tile frame, plus spare

@@ -41,7 +41,7 @@ use super::*;
 /// The loss path: the transmission ledger, the departure mirror, the loss confirmer and the
 /// verdicts parked until it rules.
 pub(super) struct LossPath {
-    /// F2: when each datagram left quinn's FIFO for the wire (see
+    /// When each datagram left quinn's FIFO for the wire (see
     /// `transport::departure`). Not an instrument: the ledger's loss clock
     /// and the emitter's retransmission timer start from what it stamps.
     pub(super) departures: crate::transport::departure::DepartureTracker,
@@ -71,7 +71,7 @@ pub(super) struct LossPath {
     /// that one is content-scoped and emptied by supersession, which is what
     /// hid most losses from the estimator.
     pub(super) transmission_ledger: crate::transport::transmission_ledger::TransmissionLedger,
-    /// Per-transmission delivery-rate samples (D1 PR-6b). Observability only:
+    /// Per-transmission delivery-rate samples. Observability only:
     /// nothing reads it to decide anything.
     pub(super) delivery_sampler: crate::transport::delivery_sampler::DeliverySampler,
     /// The ledger's verdicts as a rate: `adaptation_context.loss_rate`.
@@ -266,7 +266,7 @@ pub(super) struct BweSample {
     /// When this transmission left quinn's FIFO for the wire, on the same
     /// clock as `server_emit_us` (the datagram's header carries the earlier
     /// moment it was built). This is the send time the estimator is given
-    /// (F3): the delay signal measures the path, not the host's queue. The
+    /// The delay signal measures the path, not the host's queue. The
     /// latency statistics above stay on `server_emit_us` on purpose, so they
     /// keep reporting what the user waited for. `server_emit_us` itself when
     /// the transmission was never stamped (a test, or an acknowledgement that

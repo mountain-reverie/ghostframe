@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! T3 scenes with the real openh264 library as the encoder (`docs/design/h264-transport.md` section 10, B7-4).
+//! Scenes with the real openh264 library as the encoder (`docs/design/h264-transport.md` section 10).
 //!
 //! The same client, links and seeds as `refs_scenes`, but the access units are
 //! made by libopenh264 itself, in observed mode: the library keeps its own

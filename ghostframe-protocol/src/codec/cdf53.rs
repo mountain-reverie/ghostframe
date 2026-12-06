@@ -3,9 +3,9 @@
 //!
 //! This is the algorithmic source of truth for the codec:
 //!   - Unit-tests verify forward+inverse roundtrip (lossless).
-//!   - M3.3a's Vulkan compute Stage 4 shaders verify GPU=CPU equivalence
+//!   - The Vulkan compute Stage 4 shaders verify GPU=CPU equivalence
 //!     against this reference.
-//!   - M3.3b's WGSL inverse compute shader is ported from this reference
+//!   - The WGSL inverse compute shader is ported from this reference
 //!     (NOT compiled to WASM — WebGPU compute is the deployed path).
 
 #![allow(
@@ -1031,7 +1031,7 @@ mod tests_passes {
     /// Monotonicity guarantee: as more passes are decoded, the sum of
     /// absolute per-coefficient errors must be non-increasing. Without
     /// midpoint reconstruction this fails (K=6 was *worse* than K=5 for
-    /// photo content in the M3.5b bench — see the pre-fix Section 6 of
+    /// photo content in the bench — see Section 6 of
     /// docs/specs/m3-codec-bench-results.md). 200 deterministic seeds.
     #[test]
     #[cfg_attr(
