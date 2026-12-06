@@ -26,14 +26,10 @@ pub(crate) const JOINED_FILE: &str = ".joined";
 /// start an interactive tsnet that logs a claimable sign-in URL to the journal.
 /// (tailscale.com v1.104.1, ipn/store/stores.go NewFileStore.)
 ///
-/// Three ways to ask the same question, from cheapest:
+/// Two ways to ask the same question, from cheapest:
 /// - this: the marker, written by `login`/`capture` after a successful join;
 /// - [`never_joined`]: no marker and the state holds nothing but the machine
-///   key, so there is certainly nothing to deregister (used by `logout`);
-/// - [`state_is_registered`]: reads the profile prefs offline
-///   (`Config.NodeID`, `UserProfile.LoginName`, both empty until control has
-///   answered; ipn/ipnlocal/profiles.go `SetPrefs`), to adopt state that
-///   predates the marker.
+///   key, so there is certainly nothing to deregister (used by `logout`).
 pub(crate) fn state_dir_seeded(state_dir: &Path) -> bool {
     state_dir.join(JOINED_FILE).exists()
 }
@@ -49,44 +45,6 @@ pub(crate) fn mark_joined(state_dir: &Path) -> std::io::Result<()> {
         .open(state_dir.join(JOINED_FILE))?;
     f.sync_all()?;
     File::open(state_dir)?.sync_all()
-}
-
-/// Offline check (no tsnet) that `tailscaled.state` holds a node that
-/// completed authorisation, for adopting state written before the marker
-/// existed. All of these must hold, else false (fail closed):
-/// - the file is a JSON map of base64 values;
-/// - `_current-profile` decodes to a `profile-...` key present in the map;
-/// - that profile decodes to prefs JSON with a non-empty `Config.NodeID` and
-///   `Config.UserProfile.LoginName` (both empty until control answers; see
-///   `SetPrefs`) and `LoggedOut` not true.
-///
-/// Field names: tailscale.com v1.104.1 ipn/prefs.go (`Persist` is serialised
-/// as `Config`, `LoggedOut`), types/persist/persist.go (`NodeID`,
-/// `UserProfile`), tailcfg.UserProfile (`LoginName`), ipn/store.go
-/// (`_current-profile`, whose value is the state key itself).
-pub(crate) fn state_is_registered(state_dir: &Path) -> bool {
-    use base64::Engine;
-    fn inner(state_dir: &Path) -> Option<bool> {
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let bytes = std::fs::read(state_dir.join("tailscaled.state")).ok()?;
-        let map: std::collections::HashMap<String, String> = serde_json::from_slice(&bytes).ok()?;
-        let get = |k: &str| -> Option<Vec<u8>> { b64.decode(map.get(k)?).ok() };
-        let cur = String::from_utf8(get("_current-profile")?).ok()?;
-        if !cur.starts_with("profile-") {
-            return None;
-        }
-        let prefs: serde_json::Value = serde_json::from_slice(&get(&cur)?).ok()?;
-        let nonempty = |v: Option<&serde_json::Value>| {
-            v.and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty())
-        };
-        let cfg = prefs.get("Config")?;
-        Some(
-            nonempty(cfg.get("NodeID"))
-                && nonempty(cfg.get("UserProfile").and_then(|u| u.get("LoginName")))
-                && prefs.get("LoggedOut").and_then(|v| v.as_bool()) != Some(true),
-        )
-    }
-    inner(state_dir).unwrap_or(false)
 }
 
 /// True when the state is certainly from a node that never registered: no
@@ -345,101 +303,6 @@ mod tests {
         assert!(msg.contains("service is running; stop it first"), "{msg}");
         assert!(msg.contains("lock: /state/.lock"), "{msg}");
         assert!(msg.contains("`fuser /state/.lock`"), "{msg}");
-    }
-
-    /// A synthetic state file to the real schema (see `state_is_registered`).
-    fn write_state(dir: &Path, node_id: &str, login: &str, logged_out: bool, cur: Option<&str>) {
-        write_state_at(dir, node_id, login, logged_out, cur, "profile-ab12");
-    }
-
-    fn write_state_at(
-        dir: &Path,
-        node_id: &str,
-        login: &str,
-        logged_out: bool,
-        cur: Option<&str>,
-        stored_under: &str,
-    ) {
-        use base64::Engine;
-        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
-        let prefs = serde_json::json!({
-            "ControlURL": "https://controlplane.tailscale.com",
-            "LoggedOut": logged_out,
-            "Config": {
-                "PrivateNodeKey": "privkey:00",
-                "NodeID": node_id,
-                "UserProfile": {"ID": 1, "LoginName": login, "DisplayName": "x"},
-            },
-        });
-        let mut m = serde_json::Map::new();
-        m.insert("_machinekey".into(), b64(b"mk").into());
-        m.insert(
-            stored_under.into(),
-            b64(prefs.to_string().as_bytes()).into(),
-        );
-        if let Some(c) = cur {
-            m.insert("_current-profile".into(), b64(c.as_bytes()).into());
-        }
-        std::fs::write(
-            dir.join("tailscaled.state"),
-            serde_json::Value::Object(m).to_string(),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn a_registered_node_is_recognised_offline() {
-        let d = tempfile::tempdir().unwrap();
-        write_state(
-            d.path(),
-            "n123CNTRL",
-            "a@example.com",
-            false,
-            Some("profile-ab12"),
-        );
-        assert!(state_is_registered(d.path()));
-    }
-
-    #[test]
-    fn anything_short_of_a_completed_registration_is_not_registered() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path();
-        let state = p.join("tailscaled.state");
-        assert!(!state_is_registered(p), "no file");
-        std::fs::write(&state, b"{}").unwrap();
-        assert!(!state_is_registered(p), "{{}}");
-        std::fs::write(&state, br#"{"_machinekey":"bWs="}"#).unwrap();
-        assert!(!state_is_registered(p), "machine key only");
-        write_state(p, "", "a@example.com", false, Some("profile-ab12"));
-        assert!(!state_is_registered(p), "empty NodeID");
-        write_state(p, "n1", "", false, Some("profile-ab12"));
-        assert!(!state_is_registered(p), "empty LoginName");
-        write_state(p, "n1", "a@example.com", true, Some("profile-ab12"));
-        assert!(!state_is_registered(p), "LoggedOut");
-        write_state(p, "n1", "a@example.com", false, None);
-        assert!(!state_is_registered(p), "no _current-profile");
-        write_state(p, "n1", "a@example.com", false, Some("profile-zzzz"));
-        assert!(!state_is_registered(p), "dangling _current-profile");
-        write_state_at(
-            p,
-            "n1",
-            "a@example.com",
-            false,
-            Some("other-ab12"),
-            "other-ab12",
-        );
-        assert!(
-            !state_is_registered(p),
-            "valid prefs under a key that is not profile-..."
-        );
-        std::fs::write(&state, b"\xff garbage").unwrap();
-        assert!(!state_is_registered(p), "garbage");
-        std::fs::write(
-            &state,
-            br#"{"_current-profile":"!!!","profile-ab12":"!!!"}"#,
-        )
-        .unwrap();
-        assert!(!state_is_registered(p), "bad base64");
     }
 
     #[test]
