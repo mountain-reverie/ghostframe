@@ -178,8 +178,9 @@ the screen with the tile codec before entering, false for the stretch that
 starts every session (`session.rs` puts a new session in H.264 before any tile
 is sent). On the H264 -> TileCodec handoff:
 
-- **The stretch began without a tile picture** (session start): repaint as
-  today, marked (3.2), whatever was decoded. *(Builder-check call: the
+- **The stretch began without a tile picture** (session start): repaint;
+  marked (3.2) if an H.264 picture was decoded, unmarked otherwise (the
+  screen is blank, so holding tiles would only delay the first picture). *(Builder-check call: the
   client's screen is blank or the IDR there; skipping the repaint would leave
   a still screen never sent, since the slow-start cushion can run out while
   the session is still in H.264.)*
@@ -243,7 +244,8 @@ GPU grid's undecoded forwarding), a **repaint hold**:
 - H.264 shown, then exit: each tile goes from the H.264 picture straight to
   exact, tile by tile as each completes; never through a coarse prefix.
 - Session start (starts in H.264 with its IDR): the first exit is always a
-  marked repaint, so the start is clean too.
+  repaint, marked when the IDR was decoded, so the start is clean too; with
+  nothing decoded it is progressive over a blank screen, as today.
 
 ### 4. Observability
 
