@@ -329,7 +329,7 @@ fn resolution_and_idr_causes_ask_for_nothing() {
 // --- streams from a server that does not plan references ------------------------------------------------
 
 #[test]
-fn a_legacy_stream_is_fed_in_order_and_a_missing_reference_asks_for_an_idr_at_once() {
+fn an_unmarked_stream_is_fed_in_order_and_a_missing_reference_asks_for_an_idr_at_once() {
     let mut g = H264Gate::new();
     assert!(fed(g.on_frame(&idr(1), 0)));
     assert!(fed(g.on_frame(&st(2, 1), 1)));
@@ -353,7 +353,7 @@ fn a_legacy_stream_is_fed_in_order_and_a_missing_reference_asks_for_an_idr_at_on
 }
 
 #[test]
-fn a_legacy_p_frame_naming_no_reference_is_fed_until_the_gate_waits_for_an_idr() {
+fn a_p_frame_naming_no_reference_is_fed_until_the_gate_waits_for_an_idr() {
     let mut g = H264Gate::new();
     assert!(fed(g.on_frame(&st(1, REF_FRAME_NONE), 0)));
     assert!(fed(g.on_frame(&st(2, REF_FRAME_NONE), 0)));

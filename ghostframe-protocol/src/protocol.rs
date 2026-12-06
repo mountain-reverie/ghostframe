@@ -1124,8 +1124,8 @@ mod tests {
     }
 
     #[test]
-    fn tile_header_legacy_generation_zero_decodes_as_pass_zero() {
-        // Existing M2 wire format with generation=0 must decode as gen=0, pass=0.
+    fn tile_header_generation_zero_decodes_as_pass_zero() {
+        // A header byte of 0x00 for generation and pass decodes as gen=0, pass=0.
         let buf = vec![3, 4, 0, 0x00, 0, 0, 0, 0];
         let decoded = TileHeader::decode(&buf).unwrap();
         assert_eq!(decoded.generation, 0);
