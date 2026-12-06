@@ -17,6 +17,7 @@ fn known(estimate_bps: u64) -> AdaptationContext {
     AdaptationContext {
         supports_h264: true,
         bwe_estimate_bps: estimate_bps,
+        capacity_bps: estimate_bps,
         estimate_known: true,
         ..Default::default()
     }
@@ -153,6 +154,7 @@ fn headroom_guard_forces_h264_below_threshold() {
     let ctx = AdaptationContext {
         supports_h264: true,
         bwe_estimate_bps: 1_000_000,
+        capacity_bps: 1_000_000,
         smoothed_rtt_us: 50_000.0,
         loss_rate: 0.0,
         suspended: false,
@@ -364,6 +366,7 @@ fn env_var_override_headroom_min_bpus() {
     let ctx = AdaptationContext {
         supports_h264: true,
         bwe_estimate_bps: 800_000,
+        capacity_bps: 800_000,
         smoothed_rtt_us: 50_000.0,
         loss_rate: 0.0,
         suspended: false,
@@ -610,6 +613,7 @@ fn h264_unsupported_forces_tile_codec_even_with_low_headroom() {
     let ctx = AdaptationContext {
         supports_h264: false,
         bwe_estimate_bps: 500_000, // well below the guard's threshold
+        capacity_bps: 500_000,
         smoothed_rtt_us: 50_000.0,
         loss_rate: 0.0,
         suspended: false,
@@ -703,6 +707,7 @@ mod a5_guard {
             bytes_per_us: 100.0,
             smoothed_rtt_us: 20_000.0,
             bwe_estimate_bps: 100_000_000,
+            capacity_bps: 100_000_000,
             estimate_known: true,
             ..Default::default()
         }
@@ -758,6 +763,7 @@ mod a5_guard {
         c.set_adaptation_context(AdaptationContext {
             bytes_per_us: 0.20,
             bwe_estimate_bps: 4_000_000,
+            capacity_bps: 4_000_000,
             ..ctx()
         });
         let (mode, reason) = run(&mut c, 0, 3_000_000, &[], FrameMode::H264);
@@ -773,6 +779,7 @@ mod a5_guard {
         c.set_adaptation_context(AdaptationContext {
             bytes_per_us: 100.0,
             bwe_estimate_bps: ENTER_BPS - 1,
+            capacity_bps: ENTER_BPS - 1,
             ..ctx()
         });
         let (mode, reason) = run(&mut c, 0, 1_000_000, &[], FrameMode::TileCodec);
@@ -784,6 +791,7 @@ mod a5_guard {
         let mut c = Classifier::new(ClassifierConfig::default());
         let low = AdaptationContext {
             bwe_estimate_bps: ENTER_BPS - 1,
+            capacity_bps: ENTER_BPS - 1,
             ..ctx()
         };
         c.set_adaptation_context(low);
@@ -799,6 +807,7 @@ mod a5_guard {
         let mut c = Classifier::new(ClassifierConfig::default());
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: ENTER_BPS,
+            capacity_bps: ENTER_BPS,
             ..ctx()
         });
         run(&mut c, 0, 5_000_000, &[], FrameMode::TileCodec);
@@ -821,6 +830,7 @@ mod a5_guard {
             };
             c.set_adaptation_context(AdaptationContext {
                 bwe_estimate_bps: bps,
+                capacity_bps: bps,
                 ..ctx()
             });
             prev = step(&mut c, i * FRAME_US, &BUSY, prev).0;
@@ -830,6 +840,7 @@ mod a5_guard {
         // Engage, then wobble around the exit threshold.
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 1_000_000,
+            capacity_bps: 1_000_000,
             ..ctx()
         });
         let t0 = 300 * FRAME_US;
@@ -844,6 +855,7 @@ mod a5_guard {
             };
             c.set_adaptation_context(AdaptationContext {
                 bwe_estimate_bps: bps,
+                capacity_bps: bps,
                 ..ctx()
             });
             step(&mut c, t1 + i * FRAME_US, &BUSY, FrameMode::H264);
@@ -859,6 +871,7 @@ mod a5_guard {
         let mut c = Classifier::new(ClassifierConfig::default());
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 1_000_000,
+            capacity_bps: 1_000_000,
             ..ctx()
         });
         step(&mut c, 0, &BUSY, FrameMode::TileCodec);
@@ -869,12 +882,14 @@ mod a5_guard {
         let mut c = Classifier::new(ClassifierConfig::default());
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 1_000_000,
+            capacity_bps: 1_000_000,
             ..ctx()
         });
         run(&mut c, 0, 1_000_000, &BUSY, FrameMode::TileCodec);
         assert!(c.guard.headroom_active);
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 5_000_000,
+            capacity_bps: 5_000_000,
             ..ctx()
         });
         step(&mut c, 2_000_000, &BUSY, FrameMode::H264);
@@ -887,6 +902,7 @@ mod a5_guard {
         let mut c = Classifier::new(ClassifierConfig::default());
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 1_000_000,
+            capacity_bps: 1_000_000,
             ..ctx()
         });
         run(&mut c, 0, 1_000_000, &BUSY, FrameMode::TileCodec);
@@ -895,6 +911,7 @@ mod a5_guard {
         // Between the thresholds nothing changes, however long.
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 2_500_000,
+            capacity_bps: 2_500_000,
             ..ctx()
         });
         run(&mut c, 1_100_000, 6_000_000, &BUSY, FrameMode::H264);
@@ -903,6 +920,7 @@ mod a5_guard {
         // Exactly at the exit threshold is not "above" it.
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: EXIT_BPS,
+            capacity_bps: EXIT_BPS,
             ..ctx()
         });
         run(&mut c, 6_100_000, 9_000_000, &BUSY, FrameMode::H264);
@@ -911,6 +929,7 @@ mod a5_guard {
         // Above it: held through the hold, released at it.
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: EXIT_BPS + 1,
+            capacity_bps: EXIT_BPS + 1,
             ..ctx()
         });
         let t = 9_100_000;
@@ -931,12 +950,14 @@ mod a5_guard {
 
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 1_000_000,
+            capacity_bps: 1_000_000,
             ..ctx()
         });
         run(&mut c, 5_100_000, 6_100_000, &[], FrameMode::TileCodec);
         assert!(c.guard.headroom_active);
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 0,
+            capacity_bps: 0,
             estimate_known: false,
             ..ctx()
         });
@@ -952,6 +973,7 @@ mod a5_guard {
         let h = heavy_motion();
         let low = AdaptationContext {
             bwe_estimate_bps: 500_000,
+            capacity_bps: 500_000,
             ..ctx()
         };
         // Premise: without the latch this context reaches H.264.
@@ -1018,6 +1040,7 @@ mod a5_guard {
         let h = heavy_motion();
         let low = AdaptationContext {
             bwe_estimate_bps: 500_000,
+            capacity_bps: 500_000,
             ..ctx()
         };
         c.set_adaptation_context(low);
@@ -1110,6 +1133,7 @@ mod a5_guard {
         });
         let all = AdaptationContext {
             bwe_estimate_bps: 100_000,
+            capacity_bps: 100_000,
             loss_rate: 0.9,
             suspended: true,
             ..ctx()
@@ -1168,6 +1192,7 @@ mod a5_guard {
         c.set_adaptation_context(AdaptationContext {
             h264_stalled: true,
             bwe_estimate_bps: 100_000,
+            capacity_bps: 100_000,
             ..ctx()
         });
         step(&mut c, 0, &[], FrameMode::H264);
@@ -1187,6 +1212,7 @@ mod a5_guard {
         let mut c = Classifier::new(ClassifierConfig::default());
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 1_000_000,
+            capacity_bps: 1_000_000,
             ..ctx()
         });
         run(&mut c, 0, 1_000_000, &BUSY, FrameMode::TileCodec);
@@ -1194,6 +1220,7 @@ mod a5_guard {
         // 2.5 Mbit/s: above enter, inside the dead band (no hysteresis exit).
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 2_500_000,
+            capacity_bps: 2_500_000,
             ..ctx()
         });
         let t = 1_100_000;
@@ -1206,6 +1233,7 @@ mod a5_guard {
         let mut c = Classifier::new(ClassifierConfig::default());
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 1_000_000,
+            capacity_bps: 1_000_000,
             ..ctx()
         });
         run(&mut c, 0, 1_000_000, &BUSY, FrameMode::TileCodec);
@@ -1215,6 +1243,7 @@ mod a5_guard {
         step(&mut c, 9_050_000, &BUSY, FrameMode::H264);
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 2_500_000,
+            capacity_bps: 2_500_000,
             ..ctx()
         });
         let t = 9_100_000;
@@ -1234,6 +1263,7 @@ mod a5_guard {
         let mut c = Classifier::new(ClassifierConfig::default());
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 1_000_000,
+            capacity_bps: 1_000_000,
             ..ctx()
         });
         run(&mut c, 0, 1_000_000, &BUSY, FrameMode::TileCodec);
@@ -1241,6 +1271,7 @@ mod a5_guard {
         // The stall, with the estimate already recovering ...
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 6_000_000,
+            capacity_bps: 6_000_000,
             h264_stalled: true,
             ..ctx()
         });
@@ -1248,6 +1279,7 @@ mod a5_guard {
         step(&mut c, t, &BUSY, FrameMode::H264);
         c.set_adaptation_context(AdaptationContext {
             bwe_estimate_bps: 6_000_000,
+            capacity_bps: 6_000_000,
             ..ctx()
         });
         // ... held for the exit hold (1 s) inside the 2 s holdoff.
@@ -1278,6 +1310,7 @@ mod a5_guard {
             let mut c = Classifier::new(ClassifierConfig::default());
             c.set_adaptation_context(AdaptationContext {
                 bwe_estimate_bps: 500_000,
+                capacity_bps: 500_000,
                 ..ctx()
             });
             run(&mut c, 0, 1_000_000, &BUSY, FrameMode::TileCodec);
@@ -1286,6 +1319,7 @@ mod a5_guard {
         }
         let low = AdaptationContext {
             bwe_estimate_bps: 500_000,
+            capacity_bps: 500_000,
             ..ctx()
         };
         // Stall at `t` out of H264, measure the holdoff, re-enter, run H264
@@ -1349,6 +1383,7 @@ mod a5_guard {
     fn a_path_that_always_stalls_flips_a_bounded_number_of_times_a_minute() {
         let low = AdaptationContext {
             bwe_estimate_bps: 500_000,
+            capacity_bps: 500_000,
             ..ctx()
         };
         let mut c = Classifier::new(ClassifierConfig::default());
@@ -1397,6 +1432,7 @@ mod bandwidth_fit {
         AdaptationContext {
             supports_h264: true,
             bwe_estimate_bps: estimate_bps,
+            capacity_bps: estimate_bps,
             estimate_known: true,
             smoothed_rtt_us: 1_000.0,
             ..Default::default()
@@ -1740,4 +1776,63 @@ fn the_reason_of_the_last_mode_decision_is_kept_for_readers() {
         "the reason `decide_inner` returned is stored"
     );
     assert!(!reason.is_empty());
+}
+
+/// Frames of `states` at 60 fps for `span_us`, with the estimate and the
+/// capacity as given; returns the mode after the last frame and every reason.
+fn drive_with_capacity(
+    estimate_bps: u64,
+    capacity_bps: u64,
+    states: &[CodecState],
+    span_us: u64,
+) -> (FrameMode, Vec<&'static str>) {
+    let mut c = Classifier::new(ClassifierConfig::default());
+    c.set_adaptation_context(AdaptationContext {
+        capacity_bps,
+        ..known(estimate_bps)
+    });
+    let mut mode = FrameMode::TileCodec;
+    let mut reasons = Vec::new();
+    let mut t = 0u64;
+    while t <= span_us {
+        let (m, r) = c.decide_inner(t, states, mode);
+        mode = m;
+        reasons.push(r);
+        t += 16_667;
+    }
+    (mode, reasons)
+}
+
+/// An idle restart quartered the estimate, capacity is intact: the same
+/// sustained demand (68 tiles a frame at 60 fps, about 5 Mbit/s: over
+/// 0.7 x 3 Mbit/s, under 0.7 x 12 Mbit/s) enters H.264 against a 3 Mbit/s
+/// capacity and stays on tiles against a 12 Mbit/s one. Mutation: read `bwe_estimate_bps` in `decide_core` and the
+/// first assertion fails.
+#[test]
+fn a_quartered_estimate_with_capacity_intact_does_not_enter() {
+    let states = cdf53_states(68);
+    let (mode, reasons) = drive_with_capacity(3_000_000, 12_000_000, &states, 2_000_000);
+    assert_eq!(mode, FrameMode::TileCodec, "{reasons:?}");
+    assert!(!reasons.contains(&"bandwidth_short"), "{reasons:?}");
+}
+
+#[test]
+fn the_same_demand_enters_when_capacity_is_low() {
+    let states = cdf53_states(68);
+    let (mode, reasons) = drive_with_capacity(3_000_000, 3_000_000, &states, 2_000_000);
+    assert_eq!(mode, FrameMode::H264, "{reasons:?}");
+    assert!(reasons.contains(&"bandwidth_short"), "{reasons:?}");
+}
+
+/// The guard engages below 2 Mbit/s held for 500 ms; it reads capacity, so a
+/// 1.5 Mbit/s estimate over 8 Mbit/s of capacity never engages it, and the
+/// same estimate with 1.5 Mbit/s of capacity does.
+#[test]
+fn the_headroom_guard_reads_capacity() {
+    let busy = [CodecState::Solid];
+    let (_, reasons) = drive_with_capacity(1_500_000, 8_000_000, &busy, 1_000_000);
+    assert!(!reasons.contains(&"headroom_guard"), "{reasons:?}");
+    let (mode, reasons) = drive_with_capacity(1_500_000, 1_500_000, &busy, 1_000_000);
+    assert_eq!(mode, FrameMode::H264, "{reasons:?}");
+    assert!(reasons.contains(&"headroom_guard"), "{reasons:?}");
 }

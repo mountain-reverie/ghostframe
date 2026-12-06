@@ -765,6 +765,13 @@ impl IoBridge {
         // probe-inclusive model rate.
         let snap = self.rate.bwe.snapshot();
         let bwe_estimate_bps = snap.bitrate_bps;
+        // Capacity is the estimate until the first feedback has been seen.
+        let capacity_bps = self
+            .rate
+            .model
+            .capacity
+            .capacity_bps()
+            .unwrap_or(bwe_estimate_bps);
         // The estimate counts as measured once it has left its initial value
         // and a feedback sample has arrived since the session reset.
         #[cfg_attr(
@@ -775,16 +782,20 @@ impl IoBridge {
             && snap.samples_seen > self.rate.bwe_samples_at_session_reset;
         // The test override replaces the *classifier's* view of the headroom.
         #[cfg(any(test, feature = "test-loss-injection"))]
-        let (bytes_per_us, bwe_estimate_bps) = match self.hooks.loss.test_force_bytes_per_us {
-            Some(forced) => {
-                // A pinned rate stands for a measured one.
-                estimate_known = true;
-                (forced, (f64::from(forced) * 8e6) as u64)
-            }
-            None => (bytes_per_us, bwe_estimate_bps),
-        };
+        let (bytes_per_us, bwe_estimate_bps, capacity_bps) =
+            match self.hooks.loss.test_force_bytes_per_us {
+                Some(forced) => {
+                    // A pinned rate stands for a measured one.
+                    estimate_known = true;
+                    let forced_bps = (f64::from(forced) * 8e6) as u64;
+                    (forced, forced_bps, forced_bps)
+                }
+                None => (bytes_per_us, bwe_estimate_bps, capacity_bps),
+            };
         self.mode.adaptation_context.bytes_per_us = bytes_per_us;
         self.mode.adaptation_context.bwe_estimate_bps = bwe_estimate_bps;
+        self.mode.adaptation_context.capacity_bps = capacity_bps;
+        self.mode.adaptation_context.restart_span = self.rate.model.capacity.in_restart_span();
         self.mode.adaptation_context.estimate_known = estimate_known;
         self.mode.adaptation_context.smoothed_rtt_us = smoothed_rtt_us;
         self.mode.adaptation_context.last_update_seq =

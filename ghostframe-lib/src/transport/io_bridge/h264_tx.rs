@@ -2009,6 +2009,7 @@ mod tests {
         // 500 ms hold): evaluated every 100 ms, the session stays in tile
         // until 2 s after the stall, and only then comes back.
         b.mode.adaptation_context.bwe_estimate_bps = 100_000;
+        b.mode.adaptation_context.capacity_bps = 100_000;
         b.mode
             .classifier
             .set_adaptation_context(b.mode.adaptation_context);

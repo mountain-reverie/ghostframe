@@ -452,7 +452,6 @@ impl RestartPolicy {
 /// capacity to the estimate. Inside one (a cold idle restart is open), a
 /// congested fall lowers capacity by the ratio of the fall, not to the
 /// estimate, so the restart's own low start cannot drag it down.
-#[allow(dead_code, reason = "used from Task 2 (model_glue)")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CapacityTracker {
     capacity: Option<u64>,
@@ -462,7 +461,6 @@ pub(crate) struct CapacityTracker {
     span: bool,
 }
 
-#[allow(dead_code, reason = "used from Task 2 (model_glue)")]
 impl CapacityTracker {
     /// One estimator update after feedback.
     pub(crate) fn on_estimate(&mut self, estimate_bps: u64, congested: bool) {

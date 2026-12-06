@@ -954,6 +954,7 @@ fn classifier_reset_clears_streaks() {
     c.set_adaptation_context(crate::tile::classifier::AdaptationContext {
         supports_h264: true,
         bwe_estimate_bps: 3_000_000,
+        capacity_bps: 3_000_000,
         estimate_known: true,
         ..Default::default()
     });
@@ -3554,6 +3555,7 @@ async fn frame_mode_exit_dwell_tracks_virtual_time_via_bridge_epoch() {
     let known = crate::tile::classifier::AdaptationContext {
         supports_h264: true,
         bwe_estimate_bps: 100_000_000,
+        capacity_bps: 100_000_000,
         estimate_known: true,
         ..Default::default()
     };

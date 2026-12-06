@@ -388,6 +388,9 @@ impl IoBridge {
         }
         self.rate.bwe_samples_at_session_reset = self.rate.bwe.snapshot().samples_seen;
         self.mode.adaptation_context.estimate_known = false;
+        self.rate.model.capacity.reset();
+        self.rate.model.prev_estimate_bps = None;
+        self.rate.model.congestion_pending = false;
         self.tile.scheduler.clear();
         #[cfg(any(test, feature = "test-loss-injection"))]
         let preserve_delivered = self.hooks.loss.skip_palette_session_reset;
