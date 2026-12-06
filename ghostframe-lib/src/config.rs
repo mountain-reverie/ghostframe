@@ -125,27 +125,6 @@ impl ClassifierConfig {
             });
             (None, None)
         };
-        const REMOVED: [&str; 8] = [
-            "GHOSTFRAME_COST_SOLID_US",
-            "GHOSTFRAME_COST_PALRLE_US",
-            "GHOSTFRAME_COST_CDF53_US",
-            "GHOSTFRAME_COST_H264_FRAME_US",
-            "GHOSTFRAME_COST_H264_FRAME_BYTES",
-            "GHOSTFRAME_COST_BYTES_PER_US",
-            "GHOSTFRAME_REFINEMENT_BIAS_US",
-            "GHOSTFRAME_TEST_REFINEMENT_BIAS_US",
-        ];
-        if let Some(name) = REMOVED.iter().find(|n| get(n).is_some()) {
-            static WARNED_REMOVED: std::sync::Once = std::sync::Once::new();
-            WARNED_REMOVED.call_once(|| {
-                tracing::warn!(
-                    target: "ghostframe::config",
-                    "{name} was removed and is ignored: the frame mode follows \
-                     the bandwidth estimate (GHOSTFRAME_MODE_ENTER_SHARE / \
-                     GHOSTFRAME_MODE_EXIT_SHARE)"
-                );
-            });
-        }
         Self {
             enter_share,
             exit_share,
@@ -340,20 +319,6 @@ const _: () = assert!(
     FecBlockParams::T_MS_MAX as u128 + crate::transport::admission::QUEUE_TARGET.as_millis() <= 66
 );
 
-/// `GHOSTFRAME_FEC_BLOCKS` selects nothing: adaptive is the only FEC mode.
-/// A value still set is ignored, with one warning per process.
-fn warn_fec_blocks_removed(get: &impl Fn(&str) -> Option<String>) {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    if get("GHOSTFRAME_FEC_BLOCKS").is_some() {
-        ONCE.call_once(|| {
-            tracing::warn!(
-                target: "ghostframe::config",
-                "GHOSTFRAME_FEC_BLOCKS was removed and is ignored: FEC v2 adaptive is always on"
-            );
-        });
-    }
-}
-
 /// Which H.264 encoder backends the daemon may open
 /// (`GHOSTFRAME_H264_BACKEND`). Choosing one that excludes openh264 is the
 /// off switch Cisco's patent-grant conditions ask for.
@@ -507,18 +472,6 @@ impl TransportConfig {
         )
     )]
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
-        warn_fec_blocks_removed(&get);
-        // `GHOSTFRAME_CC` is ignored: the model controller is the only one, so
-        // setting it warns once rather than being dropped silently.
-        if get("GHOSTFRAME_CC").is_some() {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    target: "ghostframe::config",
-                    "GHOSTFRAME_CC was removed and is ignored: the model controller is always used"
-                );
-            });
-        }
         Self {
             #[cfg(any(test, feature = "test-loss-injection"))]
             outbound_loss: loss_injector_from_lookup("OUTBOUND", &get),
@@ -1275,16 +1228,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_removed_cost_variables_are_ignored() {
-        // They parse to nothing; the warning is logged once per process.
-        let c = ClassifierConfig::from_lookup(lookup(&[
-            ("GHOSTFRAME_COST_CDF53_US", "10"),
-            ("GHOSTFRAME_REFINEMENT_BIAS_US", "5"),
-        ]));
-        assert_eq!(c, ClassifierConfig::default());
-    }
-
     /// The probes and `NO_RTO` are fields of `DiagnosticsConfig`, and the
     /// backoff ceiling of `TransportConfig`, parsed from the lookup like the
     /// rest: no process-global cache behind them.
@@ -1548,13 +1491,6 @@ mod tests {
             !TransportConfig::from_lookup(lookup(&[])).skip_palette_session_reset,
             "unset must yield false"
         );
-    }
-
-    #[test]
-    fn a_set_ghostframe_cc_is_ignored() {
-        let with = TransportConfig::from_lookup(lookup(&[("GHOSTFRAME_CC", "cubic")]));
-        let without = TransportConfig::from_lookup(lookup(&[]));
-        assert_eq!(with.model, without.model);
     }
 
     #[test]

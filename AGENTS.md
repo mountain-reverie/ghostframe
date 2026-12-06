@@ -431,9 +431,8 @@ Every field and the variable are explained in
 is on the separate `h264 client feedback` line, target
 `ghostframe_lib::transport::io_bridge`, not on `h264 stats`.
 
-FEC v2 adaptive is always on; there is no switch (`GHOSTFRAME_FEC_BLOCKS` was
-removed: a value still set logs one warning and is ignored; see "Reading FEC
-v2" below). The server groups bundles into blocks
+FEC v2 adaptive is always on; there is no switch (see "Reading FEC v2" below).
+The server groups bundles into blocks
 that close at `k_max` symbols, at `t_ms`, on Empty or on an MTU shrink, and
 sends REPAIR frames at close. The `fec v2 blocks` line (cumulative, same
 cadence) carries `blocks_closed_kmax` / `_time` / `_empty` / `_mtu`,
@@ -561,12 +560,10 @@ unprotected PLAIN one, and loss is then recovered by retransmission only.
 ### Reading FEC v2 (Reed-Solomon blocks)
 
 **No switch.** The adaptive controller is the only mode (`FecMode::Adaptive`,
-`ghostframe-lib/src/config.rs`). `GHOSTFRAME_FEC_BLOCKS` was removed; if it is
-still set the daemon logs one warning on target `ghostframe::config` and ignores
-it. The off and fixed `k_max,t_ms,r` modes exist only for tests and the
-browserless harness (`RunOptions::fec_off` is the control arm,
-`RunOptions::fec_blocks` the fixed one) and are compiled out of the daemon. The
-controller starts with no repair live (every bundle PLAIN) until loss is shown.
+`ghostframe-lib/src/config.rs`). The off and fixed `k_max,t_ms,r` modes exist
+only for tests and the browserless harness (`RunOptions::fec_off` is the control
+arm, `RunOptions::fec_blocks` the fixed one) and are compiled out of the daemon.
+The controller starts with no repair live (every bundle PLAIN) until loss is shown.
 
 **Log lines**, all at the `cumulative emit` cadence, cumulative. `fec v2
 inbound`: `repair_requests_rx`, `declined_rx`, `recovered_rx`,
