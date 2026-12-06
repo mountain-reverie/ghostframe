@@ -602,7 +602,7 @@ have none):
 
 | Variable | Effect | Default |
 |---|---|---|
-| `GHOSTFRAME_H264_BACKEND` | encoder: `auto` (libva-direct, then openh264, then H.264 unavailable), `vaapi` (libva-direct only), `openh264` (openh264 only). An unrecognised value (the removed `ffmpeg` and `legacy` included) warns and means `auto`. Anything that excludes openh264 never loads the library | `auto` |
+| `GHOSTFRAME_H264_BACKEND` | encoder: `auto` (libva-direct, then openh264, then H.264 unavailable), `vaapi` (libva-direct only), `openh264` (openh264 only). Any other value warns and means `auto`. Anything that excludes openh264 never loads the library | `auto` |
 | `GHOSTFRAME_H264_OPENH264_LIB` | absolute path of the libopenh264 to load (a relative one warns and is ignored). Optional: unset, the loader's cache is searched (section 10, "OpenH264 and observed mode") | unset |
 | `CAPTURE_FPS` | encoder frame rate | 30 |
 | `GHOSTFRAME_LOSS_OVERRIDE` | enable `loss_override` (`1`, `true`, `yes`, `on`) | off |
