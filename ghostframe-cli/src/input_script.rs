@@ -11,15 +11,17 @@
 //! <ms> key <keysym> down|up        # keysym decimal or 0x hex
 //! wait-frame <timeout_ms>
 //! wait-still <quiet_ms> <timeout_ms>
+//! snapshot <path>
 //! quit
 //! ```
 //!
 //! `#` starts a comment; blank lines are ignored. Lines run in order. Event
 //! times count from the first frame, and never go back between two waits.
 //!
-//! `wait-frame`, `wait-still` and `quit` lines carry no time and run right
-//! after the line before them: a wait that follows an event begins when that
-//! event is sent. A wait or `quit` before any event begins at the first frame.
+//! `wait-frame`, `wait-still`, `snapshot` and `quit` lines carry no time and
+//! run right after the line before them: a wait that follows an event begins
+//! when that event is sent. A wait, `snapshot` or `quit` before any event
+//! begins at the first frame.
 //!
 //! `wait-frame` continues when the client publishes a frame after the wait
 //! began. That frame need not be an answer to the event just sent: it can be
@@ -37,6 +39,18 @@
 //! When a wait completes, the event clock restarts there: later event times
 //! count from that moment and may start again from 0.
 //!
+//! `snapshot <path>` writes the picture the client holds at that point, the
+//! most recently published frame, to `<path>` as a binary PPM (P6, 8-bit RGB) of
+//! the exported buffer, what a window would show. `<path>` is one word
+//! without whitespace or `#`, relative to the current directory. It does not
+//! wait for anything and does not restart the event clock: take it after a
+//! `wait-still`, when the picture held is the settled one. The file is
+//! written under a temporary name and renamed, so it is complete when the
+//! line is done; a snapshot that cannot be taken fails the run. A script with
+//! a `snapshot` makes the client allocate its export buffers in CPU-mappable
+//! memory (`Config::debug_map_frames`), which production leaves off: it is
+//! for tests.
+//!
 //! `quit` ends the session cleanly and must be the last line. A script that
 //! has one must reach it: the run fails if it ends earlier, whatever ended
 //! it. Input sent right before `quit` may not reach the server; put a wait
@@ -45,6 +59,7 @@
 //! [`parse`] turns the text into [`Step`]s; [`ScriptPlayer`] sequences them
 //! against frame arrivals and a clock it is given, so it needs no session.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// One scripted event. The argument types are those of the client's
@@ -76,13 +91,13 @@ pub enum ScriptEvent {
 }
 
 /// One script line, with its 1-based source line for error messages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub line: usize,
     pub kind: StepKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepKind {
     /// Play `event` at `at` on the event clock (see the module docs).
     Event {
@@ -95,6 +110,10 @@ pub enum StepKind {
     WaitStill {
         quiet: Duration,
         timeout: Duration,
+    },
+    /// Write the latest frame to `path`.
+    Snapshot {
+        path: PathBuf,
     },
     Quit,
 }
@@ -151,6 +170,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, ScriptError> {
                 previous = Some(at);
             }
             StepKind::Quit => quit_line = Some(line),
+            StepKind::Snapshot { .. } => {}
             StepKind::WaitFrame { .. } | StepKind::WaitStill { .. } => previous = None,
         }
         steps.push(Step { line, kind });
@@ -161,7 +181,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, ScriptError> {
 fn parse_line(content: &str) -> Result<StepKind, String> {
     let mut words = content.split_whitespace();
     let first = words.next().ok_or("empty line")?;
-    if matches!(first, "wait-frame" | "wait-still" | "quit") {
+    if matches!(first, "wait-frame" | "wait-still" | "snapshot" | "quit") {
         let args: Vec<&str> = words.collect();
         return parse_untimed(first, &args);
     }
@@ -238,6 +258,12 @@ fn parse_untimed(verb: &str, args: &[&str]) -> Result<StepKind, String> {
             }
             Ok(StepKind::WaitStill { quiet, timeout })
         }
+        "snapshot" => {
+            want_values(verb, args.len(), 1)?;
+            Ok(StepKind::Snapshot {
+                path: PathBuf::from(args[0]),
+            })
+        }
         _ => {
             want_values(verb, args.len(), 0)?;
             Ok(StepKind::Quit)
@@ -278,10 +304,23 @@ fn down_or_up(word: &str) -> Result<bool, String> {
     }
 }
 
+/// Whether a script has a `snapshot` line, and so needs CPU-mappable frames.
+pub fn has_snapshot(steps: &[Step]) -> bool {
+    steps
+        .iter()
+        .any(|step| matches!(step.kind, StepKind::Snapshot { .. }))
+}
+
 /// What the player asks its driver to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Play(ScriptEvent),
+    /// Write the latest frame to `path`; `line` is the script line, for the
+    /// error if that fails.
+    Snapshot {
+        line: usize,
+        path: PathBuf,
+    },
     /// End the session cleanly.
     Quit,
 }
@@ -392,7 +431,7 @@ impl ScriptPlayer {
         let Some(mut clock) = self.clock else {
             return Ok(());
         };
-        while let Some(&step) = self.steps.get(self.next) {
+        while let Some(step) = self.steps.get(self.next).cloned() {
             let begin = clock.position;
             let finished_at = match step.kind {
                 StepKind::Event { at, event } => {
@@ -404,6 +443,14 @@ impl ScriptPlayer {
                     // Not `due`: a wait that follows must not count a frame
                     // that arrived before the event was sent.
                     clock.position = now;
+                    self.next += 1;
+                    continue;
+                }
+                StepKind::Snapshot { path } => {
+                    actions.push(Action::Snapshot {
+                        line: step.line,
+                        path,
+                    });
                     self.next += 1;
                     continue;
                 }
@@ -472,7 +519,7 @@ impl ScriptPlayer {
         let begin = clock.position;
         Some(match self.steps.get(self.next)?.kind {
             StepKind::Event { at, .. } => clock.origin + at,
-            StepKind::Quit => begin,
+            StepKind::Snapshot { .. } | StepKind::Quit => begin,
             StepKind::WaitFrame { timeout } => begin + timeout,
             StepKind::WaitStill { quiet, timeout } => {
                 let quiet_from = self.last_frame.unwrap_or(begin);
@@ -645,7 +692,7 @@ mod tests {
     #[test]
     fn wait_lines_and_quit_parse() {
         let steps = parse("wait-frame 5000\nwait-still 1500 20000\nquit # done\n").unwrap();
-        let kinds: Vec<StepKind> = steps.iter().map(|step| step.kind).collect();
+        let kinds: Vec<StepKind> = steps.into_iter().map(|step| step.kind).collect();
         assert_eq!(
             kinds,
             [
@@ -657,6 +704,51 @@ mod tests {
                 StepKind::Quit,
             ]
         );
+    }
+
+    #[test]
+    fn snapshot_parses_with_its_path_and_line() {
+        let steps =
+            parse("# c\nsnapshot out/before.ppm # now\n0 move 1 1\nsnapshot b.ppm\n").unwrap();
+        assert_eq!(
+            steps[0],
+            Step {
+                line: 2,
+                kind: StepKind::Snapshot {
+                    path: PathBuf::from("out/before.ppm")
+                }
+            }
+        );
+        assert_eq!(steps[2].line, 4);
+        assert!(has_snapshot(&steps));
+        assert!(!has_snapshot(&parse("0 move 1 1\nquit\n").unwrap()));
+    }
+
+    #[test]
+    fn snapshot_argument_errors() {
+        let e = err("0 move 1 1\nsnapshot");
+        assert_eq!(e.line, 2);
+        assert!(e.message.contains("needs 1"), "{e}");
+        assert!(err("snapshot a b").message.contains("takes 1"));
+        assert!(err("snapshot # only a comment").message.contains("needs 1"));
+        assert!(
+            err("0 snapshot a.ppm")
+                .message
+                .contains("unknown event `snapshot`")
+        );
+    }
+
+    #[test]
+    fn snapshot_does_not_restart_the_time_check() {
+        assert!(parse("100 move 0 0\nsnapshot a.ppm\n100 move 1 1\n").is_ok());
+        let e = err("100 move 0 0\nsnapshot a.ppm\n50 move 1 1\n");
+        assert_eq!(e.line, 3);
+    }
+
+    #[test]
+    fn nothing_may_follow_quit_not_even_a_snapshot() {
+        assert_eq!(err("quit\nsnapshot a.ppm").line, 2);
+        assert!(parse("snapshot a.ppm\nquit\n").is_ok());
     }
 
     #[test]
@@ -896,6 +988,86 @@ mod tests {
         assert_eq!(p.advance(t0 + ms(10)).unwrap(), [mv(1), Action::Quit]);
         assert_eq!(p.remaining(), 0);
         assert_eq!(p.next_deadline(), None);
+    }
+
+    fn shot(line: usize, path: &str) -> Action {
+        Action::Snapshot {
+            line,
+            path: PathBuf::from(path),
+        }
+    }
+
+    #[test]
+    fn snapshot_comes_out_in_order_between_events_and_waits() {
+        let t0 = Instant::now();
+        let mut p = player(
+            "10 move 1 0\nsnapshot a.ppm\n20 move 2 0\nwait-frame 100\nsnapshot b.ppm\nquit\n",
+        );
+        p.on_frame(t0);
+        assert_eq!(p.advance(t0).unwrap(), []);
+        assert_eq!(
+            p.advance(t0 + ms(20)).unwrap(),
+            [mv(1), shot(2, "a.ppm"), mv(2)]
+        );
+        p.on_frame(t0 + ms(50));
+        // The wait completing and the snapshot behind it come out together.
+        assert_eq!(
+            p.advance(t0 + ms(50)).unwrap(),
+            [shot(5, "b.ppm"), Action::Quit]
+        );
+    }
+
+    #[test]
+    fn snapshot_waits_for_the_first_frame_and_for_nothing_else() {
+        let t0 = Instant::now();
+        let mut p = player("snapshot a.ppm\nquit\n");
+        assert_eq!(p.advance(t0).unwrap(), []);
+        assert_eq!(p.next_deadline(), None);
+        p.on_frame(t0 + ms(7));
+        assert_eq!(
+            p.advance(t0 + ms(7)).unwrap(),
+            [shot(1, "a.ppm"), Action::Quit]
+        );
+    }
+
+    #[test]
+    fn snapshot_does_not_restart_the_event_clock_or_move_a_wait() {
+        let t0 = Instant::now();
+        let mut p =
+            player("wait-frame 100\n30 move 1 0\nsnapshot a.ppm\n60 move 2 0\nwait-frame 100\n");
+        p.on_frame(t0);
+        p.advance(t0).unwrap();
+        p.on_frame(t0 + ms(10));
+        // The wait ended at 10, so the first event is due at 40.
+        assert_eq!(p.advance(t0 + ms(10)).unwrap(), []);
+        assert_eq!(p.next_deadline(), Some(t0 + ms(40)));
+        assert_eq!(p.advance(t0 + ms(40)).unwrap(), [mv(1), shot(3, "a.ppm")]);
+        // Still counting from 10: the next event is due at 70, not at 100.
+        assert_eq!(p.next_deadline(), Some(t0 + ms(70)));
+        assert_eq!(p.advance(t0 + ms(70)).unwrap(), [mv(2)]);
+        // The wait began when that event was sent.
+        assert_eq!(p.next_deadline(), Some(t0 + ms(170)));
+    }
+
+    #[test]
+    fn snapshot_never_blocks_quit() {
+        let t0 = Instant::now();
+        let mut p = player("snapshot a.ppm\nsnapshot b.ppm\nquit\n");
+        p.on_frame(t0);
+        assert_eq!(
+            p.advance(t0).unwrap(),
+            [shot(1, "a.ppm"), shot(2, "b.ppm"), Action::Quit]
+        );
+        assert_eq!(p.stopped_before_quit(), None);
+    }
+
+    #[test]
+    fn a_script_with_a_snapshot_still_reports_where_it_stopped() {
+        let t0 = Instant::now();
+        let mut p = player("snapshot a.ppm\nwait-frame 100\nquit\n");
+        p.on_frame(t0);
+        p.advance(t0).unwrap();
+        assert_eq!(p.stopped_before_quit(), Some(2));
     }
 
     #[test]

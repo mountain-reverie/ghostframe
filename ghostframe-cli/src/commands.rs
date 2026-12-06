@@ -4,13 +4,15 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ghostframe_client_native::{Client, ClientEvent, Config, DumpConfig, GpuOptions};
+use ghostframe_client_native::{
+    Client, ClientEvent, Config, DumpConfig, GpuOptions, PublishedFrame,
+};
 use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
 
 use crate::chord::{Chord, ChordAction};
 use crate::cli::parse_prefix;
 use crate::geometry::{Placement, map_pointer};
-use crate::input_script::{Action, ScriptEvent, ScriptPlayer, Step};
+use crate::input_script::{Action, ScriptEvent, ScriptPlayer, Step, has_snapshot};
 use crate::window::{self, Backend, WindowEvent};
 
 /// Errors surfaced by the CLI's subcommands.
@@ -530,6 +532,10 @@ pub struct ConnectInputs {
     pub preferred_modifiers: Vec<u64>,
     pub display: Option<ghostframe_client_native::ClientDisplay>,
     pub gpu: GpuOptions,
+    /// Allocate export buffers in CPU-mappable memory so a frame can be read
+    /// back (`Config::debug_map_frames`). Only an input script's `snapshot`
+    /// needs it; production leaves it off.
+    pub map_frames: bool,
 }
 
 /// The client's configuration: the node name and control server `login`
@@ -544,7 +550,7 @@ pub fn connect_config(dir: PathBuf, settings: LoginSettings, inputs: ConnectInpu
         indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers: inputs.preferred_modifiers,
-        debug_map_frames: false,
+        debug_map_frames: inputs.map_frames,
         display: inputs.display,
         // `None` is tsnet's to resolve (`TS_CONTROL_URL`, else the public
         // control plane); what `login` saved (`--login-server`, else
@@ -631,6 +637,7 @@ pub fn connect(
             preferred_modifiers,
             display,
             gpu,
+            map_frames: has_snapshot(&script),
         },
     )?;
 
@@ -746,7 +753,10 @@ const POLL_TIMEOUT_MS: i32 = 100;
 ///
 /// Frames are acquired and released immediately. Nothing is reading them, so
 /// there is no idle-notify equivalent to wait for, and holding them would stall
-/// the export ring after three frames.
+/// the export ring after three frames. The exception is a script with a
+/// `snapshot`: it holds the latest frame, as a window does, releasing the
+/// previous one when a newer one arrives and the held one when the run ends,
+/// however it ends.
 ///
 /// `script` is replayed by a `ScriptPlayer`: event times count from the first
 /// frame, waits follow what the server sends, and the poll timeout is cut
@@ -758,9 +768,27 @@ fn run_headless_loop(
     script: Vec<Step>,
     should_quit: &mut dyn FnMut() -> bool,
 ) -> Result<(), CommandError> {
+    let keep_latest = has_snapshot(&script);
+    let player = ScriptPlayer::new(script);
+    let mut held: Option<PublishedFrame> = None;
+    let result = headless_session(client, player, keep_latest, &mut held, should_quit);
+    if let Some(frame) = held {
+        client.release_frame(frame.frame_id);
+    }
+    result
+}
+
+/// The body of [`run_headless_loop`]. With `keep_latest`, `held` is the most
+/// recently acquired frame whenever this returns, for the caller to release.
+fn headless_session(
+    client: &Client,
+    mut player: ScriptPlayer,
+    keep_latest: bool,
+    held: &mut Option<PublishedFrame>,
+    should_quit: &mut dyn FnMut() -> bool,
+) -> Result<(), CommandError> {
     let client_fd = client.event_fd();
     let mut frames: u64 = 0;
-    let mut player = ScriptPlayer::new(script);
 
     loop {
         if should_quit() {
@@ -779,6 +807,40 @@ fn run_headless_loop(
         for action in actions {
             match action {
                 Action::Play(event) => play_script_event(client, event),
+                Action::Snapshot { line, path } => {
+                    let message = |reason: String| {
+                        CommandError::Message(format!(
+                            "input script line {line}: snapshot {}: {reason}",
+                            path.display()
+                        ))
+                    };
+                    let frame = held
+                        .as_ref()
+                        .ok_or_else(|| message("no frame to take".to_string()))?;
+                    let shot = client
+                        .debug_map_frame(frame)
+                        .map_err(|e| message(e.to_string()))?;
+                    // The frame is mapped by its buffer's slot in the export
+                    // ring, and a resolution change puts new buffers in the
+                    // slots: this would be another picture.
+                    if (shot.width, shot.height) != (frame.width, frame.height) {
+                        return Err(message(format!(
+                            "the {}x{} frame held is from before a resolution change to {}x{}; \
+                             wait for a frame first",
+                            frame.width, frame.height, shot.width, shot.height
+                        )));
+                    }
+                    let ppm = encode_ppm(
+                        &shot.bytes,
+                        shot.stride,
+                        shot.offset,
+                        shot.width,
+                        shot.height,
+                    )
+                    .map_err(message)?;
+                    write_file_atomically(&path, &ppm).map_err(|e| message(e.to_string()))?;
+                    tracing::info!(path = %path.display(), "script: snapshot written");
+                }
                 Action::Quit => {
                     tracing::info!(frames, "headless run finished: input script quit");
                     return Ok(());
@@ -815,11 +877,17 @@ fn run_headless_loop(
                 ClientEvent::FrameReady { .. } => {
                     // A frame withdrawn before it could be acquired (the
                     // render thread does that on every `FrameDimensions`) is
-                    // not one the script can wait on.
+                    // not one the script can wait on or take a snapshot of.
                     if let Some(frame) = client.acquire_frame() {
                         player.on_frame(Instant::now());
-                        client.release_frame(frame.frame_id);
                         frames += 1;
+                        if keep_latest {
+                            if let Some(older) = held.replace(frame) {
+                                client.release_frame(older.frame_id);
+                            }
+                        } else {
+                            client.release_frame(frame.frame_id);
+                        }
                     }
                 }
                 ClientEvent::Disconnected { reason, expected } => {
@@ -833,6 +901,68 @@ fn run_headless_loop(
             }
         }
     }
+}
+
+/// A binary PPM (P6) of an exported frame. The export is
+/// `DRM_FORMAT_ARGB8888`, B G R A in memory, so each pixel's first three
+/// bytes are written reversed.
+///
+/// Row `y` starts at `offset + y * stride` in `bytes`, as `debug_map_frame`
+/// returns them. Fails, instead of reading out of range, when the geometry does
+/// not fit `bytes`.
+fn encode_ppm(
+    bytes: &[u8],
+    stride: u64,
+    offset: u64,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
+    let row_len = u64::from(width) * 4;
+    if stride < row_len {
+        return Err(format!(
+            "stride {stride} is shorter than a {width}-pixel row"
+        ));
+    }
+    let needed = match u64::from(height).checked_sub(1) {
+        None => 0,
+        Some(rows) => rows
+            .checked_mul(stride)
+            .and_then(|rows| rows.checked_add(offset)?.checked_add(row_len))
+            .ok_or("the frame geometry overflows")?,
+    };
+    if needed > bytes.len() as u64 {
+        return Err(format!(
+            "{needed} bytes needed for {width}x{height} at stride {stride} and offset {offset}, \
+             the buffer has {}",
+            bytes.len()
+        ));
+    }
+    let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+    ppm.reserve(width as usize * height as usize * 3);
+    for y in 0..u64::from(height) {
+        let start = (offset + y * stride) as usize;
+        for px in bytes[start..start + row_len as usize].chunks_exact(4) {
+            ppm.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+    }
+    Ok(ppm)
+}
+
+/// Write `contents` to `path` so that a reader sees either no file or the whole
+/// one: to a temporary name in the same directory, then renamed over `path`.
+fn write_file_atomically(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("not a file name"))?
+        .to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = path.with_file_name(name);
+    let result =
+        std::fs::write(&temporary, contents).and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// How a headless run that ended without the script's say ends: an error if
@@ -1116,8 +1246,8 @@ pub fn run_window_loop(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectInputs, GpuOptions, LoginSettings, connect_config, gpu_options, h264_allowed,
-        open_state_dir, state_dir_from,
+        ConnectInputs, GpuOptions, LoginSettings, connect_config, encode_ppm, gpu_options,
+        h264_allowed, open_state_dir, state_dir_from, write_file_atomically,
     };
     use std::path::{Path, PathBuf};
 
@@ -1214,7 +1344,61 @@ mod tests {
             preferred_modifiers: vec![0],
             display: None,
             gpu: GpuOptions::default(),
+            map_frames: false,
         }
+    }
+
+    #[test]
+    fn only_a_snapshot_script_asks_for_mappable_frames() {
+        let off = connect_config(PathBuf::from("/s"), LoginSettings::default(), inputs());
+        assert!(!off.debug_map_frames);
+        let on = connect_config(
+            PathBuf::from("/s"),
+            LoginSettings::default(),
+            ConnectInputs {
+                map_frames: true,
+                ..inputs()
+            },
+        );
+        assert!(on.debug_map_frames);
+        assert_eq!(on.n_export_buffers, off.n_export_buffers);
+    }
+
+    #[test]
+    fn ppm_turns_bgra_into_rgb_and_skips_padding() {
+        // Offset 2, stride 12 for 2-pixel rows (4 bytes of padding), 2 rows.
+        let mut bytes = vec![0xEE; 2];
+        bytes.extend([1, 2, 3, 0xAA, 4, 5, 6, 0xAA, 0xEE, 0xEE, 0xEE, 0xEE]);
+        bytes.extend([7, 8, 9, 0xAA, 10, 11, 12, 0xAA]);
+        let ppm = encode_ppm(&bytes, 12, 2, 2, 2).unwrap();
+        let mut want = b"P6\n2 2\n255\n".to_vec();
+        want.extend([3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10]);
+        assert_eq!(ppm, want);
+    }
+
+    #[test]
+    fn ppm_rejects_a_buffer_too_short_or_a_stride_too_small() {
+        let bytes = vec![0u8; 2 + 12 + 8];
+        assert!(encode_ppm(&bytes, 12, 2, 2, 2).is_ok());
+        assert!(encode_ppm(&bytes[..bytes.len() - 1], 12, 2, 2, 2).is_err());
+        assert!(encode_ppm(&bytes, 12, 3, 2, 2).is_err());
+        assert!(encode_ppm(&bytes, 7, 0, 2, 2).is_err());
+        assert!(encode_ppm(&[], u64::MAX, u64::MAX, 1, u32::MAX).is_err());
+        assert_eq!(encode_ppm(&[], 0, 0, 0, 0).unwrap(), b"P6\n0 0\n255\n");
+    }
+
+    #[test]
+    fn a_snapshot_file_appears_whole_and_leaves_nothing_behind() {
+        let dir = scratch("snapshot-file");
+        let path = dir.join("shot.ppm");
+        write_file_atomically(&path, b"first").unwrap();
+        write_file_atomically(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(names.len(), 1);
+        let missing = dir.join("no-such-dir").join("shot.ppm");
+        assert!(write_file_atomically(&missing, b"x").is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
