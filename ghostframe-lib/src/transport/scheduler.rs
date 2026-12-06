@@ -842,13 +842,13 @@ impl Scheduler {
         let mut counts: HashMap<(u8, u8, u8), u8> = HashMap::new();
         // Source 1: Pending/InFlight entries still in the refinement order.
         for h in self.refinement_order.iter().flatten() {
-            if let Some(w) = self.work.get(*h) {
-                if matches!(w.state, WorkState::Pending | WorkState::InFlight) {
-                    let c = counts
-                        .entry((w.tile_x, w.tile_y, w.generation))
-                        .or_insert(0);
-                    *c = c.saturating_add(1);
-                }
+            if let Some(w) = self.work.get(*h)
+                && matches!(w.state, WorkState::Pending | WorkState::InFlight)
+            {
+                let c = counts
+                    .entry((w.tile_x, w.tile_y, w.generation))
+                    .or_insert(0);
+                *c = c.saturating_add(1);
             }
         }
         // Source 2: outstanding Cdf53 coverage entries (emitted-but-not-ACKed
