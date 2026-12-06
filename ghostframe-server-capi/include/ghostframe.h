@@ -340,12 +340,12 @@ int32_t gf_server_try_submit_unchanged(GfServerHandle handle,
  * Without it the library's logs go nowhere: it installs no subscriber of
  * its own.
  *
- * Call it once, before `gf_server_new` or `gf_server_new_with_options`, so
- * that nothing from the start of a server is lost; it needs no server and
- * can be called when the process starts. `max_level` is the most verbose
- * level wanted: `1` error, `2` warn, `3` info, `4` debug, `5` trace. Records
- * above it cost next to nothing (they are not even formatted), so the
- * library's per-frame lines are free at `3` or below.
+ * Call it before `gf_server_new` or `gf_server_new_with_options`, so that
+ * nothing from the start of a server is lost; it needs no server and can be
+ * called when the process starts. `max_level` is the most verbose level
+ * wanted: `1` error, `2` warn, `3` info, `4` debug, `5` trace. Records above
+ * it cost next to nothing (they are not even formatted), so the library's
+ * per-frame lines are free at `3` or below.
  *
  * The callback receives `user_data`, the record's level (`1` to `5`, as for
  * `max_level`), its target (the Rust module path it comes from) and its
@@ -358,27 +358,59 @@ int32_t gf_server_try_submit_unchanged(GfServerHandle handle,
  * The callback is called on whichever thread logs, including the library's
  * own runtime threads, and possibly on several at once: it must be thread
  * safe and return promptly. It must not call back into this library, and
- * must not unwind (no C++ exception, no `longjmp`). The library can log
- * while it holds its own locks, so the callback must not block on, or wait
- * for, a thread that may be calling into this library: queue the record and
- * return. A record logged by the library from inside the callback itself is
- * dropped.
+ * must not unwind (no C++ exception, no `longjmp`). The one exception to
+ * "not call back into this library": `gf_log_set_callback` and
+ * `gf_log_clear_callback` may be called from the callback, and return `-1`
+ * there. The library can log while it holds its own locks, so the callback
+ * must not wait for any thread that may log through the library (its own
+ * threads included): queue the record and return. Because
+ * `gf_log_clear_callback` waits for running callbacks, and while it waits
+ * it can hold back other logging threads, the callback may take a lock only
+ * if no thread holds that lock while calling into this library, and
+ * `gf_log_clear_callback` must not be called by a thread holding a lock the
+ * callback may take. A record logged by the library from inside the
+ * callback itself is dropped.
  *
  * Only `tracing` events are forwarded: records that dependencies emit
  * through the `log` crate are not.
  *
- * There is no way to remove the callback: `user_data` must stay valid, and
- * `callback` callable, until the process exits.
+ * One callback is installed at a time. `user_data` must stay valid, and
+ * `callback` callable, until `gf_log_clear_callback` has returned `0`; an
+ * embedder that can be unloaded (a plugin) must call it before it goes.
+ * Calling it before or after `gf_server_destroy` is safe; after keeps the
+ * records of the shutdown.
+ * After that, this function can be called again, with a different callback,
+ * `user_data` and `max_level`, which applies from that call on.
  *
  * Returns:
  * - `0`  -- installed.
- * - `-1` -- error: a null `callback`, a `max_level` outside `1..=5`, or
- *   this library's subscriber is already installed by an earlier call.
- *   Nothing was changed. The library links its own copy of `tracing`, so a
- *   subscriber of the host process is a separate one and does not make this
- *   fail; and each ghostframe library loaded in a process needs its own call.
+ * - `-1` -- error: a null `callback`, a `max_level` outside `1..=5`, a
+ *   callback already installed (clear it first), a call from inside the
+ *   callback, or another `tracing` subscriber is already the global default
+ *   of this library's copy of `tracing`. Nothing was changed. The library
+ *   links its own copy of `tracing`, so a subscriber of the host process is a
+ *   separate one and does not make this fail; and each ghostframe library
+ *   loaded in a process needs its own call.
  */
 int32_t gf_log_set_callback(GfLogCallback callback, void *user_data, uint32_t max_level);
+
+/**
+ * Remove the callback of `gf_log_set_callback`, and wait for the calls of it
+ * that are running on other threads. When this returns `0` the callback is
+ * not running on any thread and is never called again, until a new one is
+ * set: the embedder may free `user_data` and unload the code of the callback.
+ *
+ * Because it waits, the callback must not be blocked on a thread that calls
+ * this function, and the caller must hold no lock the callback may take (see
+ * `gf_log_set_callback`). Records logged meanwhile on other threads may wait
+ * for it too, or are dropped.
+ *
+ * Returns:
+ * - `0`  -- no callback is installed any more; also when there was none.
+ * - `-1` -- called from inside the callback, which cannot wait for itself.
+ *   Nothing was changed.
+ */
+int32_t gf_log_clear_callback(void);
 
 /**
  * Number of WebTransport clients currently connected.
