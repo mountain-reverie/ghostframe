@@ -361,6 +361,76 @@ impl Drop for GhostbridgeHandle {
     }
 }
 
+/// The slice of [`GhostbridgeHandle`] that joining and leaving a tailnet
+/// use, so the sequences built on it can be tested against a fake.
+pub trait Tailnet {
+    fn up(&self) -> Result<(), GhostbridgeError>;
+    fn login_url(&self) -> Result<Option<String>, GhostbridgeError>;
+    fn logout(&self) -> Result<(), GhostbridgeError>;
+}
+
+impl Tailnet for GhostbridgeHandle {
+    fn up(&self) -> Result<(), GhostbridgeError> {
+        GhostbridgeHandle::up(self)
+    }
+    fn login_url(&self) -> Result<Option<String>, GhostbridgeError> {
+        GhostbridgeHandle::login_url(self)
+    }
+    fn logout(&self) -> Result<(), GhostbridgeError> {
+        GhostbridgeHandle::logout(self)
+    }
+}
+
+/// `gbridge_login_url`: no sign-in URL and no Running node within 60 s.
+/// ghostbridge/main.go `gbridgeLoginStatusTimeout`.
+pub const LOGIN_URL_TIMEOUT_RC: c_int = -6;
+
+/// How [`enroll`] got the node joined.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Enrolled {
+    /// The auth key authorised it.
+    AuthKey,
+    /// A person signed in at the URL handed to `on_url`.
+    SignedIn,
+    /// The node was already authorised: no URL was needed. Caveat: a node
+    /// resumed from a cached netmap can report Running before control
+    /// re-validated its key, so this is "authorised as far as we can tell
+    /// offline".
+    AlreadyAuthorised,
+}
+
+#[derive(Debug)]
+pub enum EnrollError<E> {
+    Tailnet(GhostbridgeError),
+    /// `on_url` failed; `up` was not called.
+    Url(E),
+}
+
+/// Join the tailnet on a handle made with `non_interactive: false`, and
+/// return once the node is authorised.
+///
+/// With an auth key (`has_authkey`) it only calls `up`. Without, it asks for
+/// the sign-in URL and, when there is one, calls `on_url` exactly once and
+/// then waits in `up` for the person. `up` blocks, possibly for minutes.
+pub fn enroll<T: Tailnet, E>(
+    bridge: &T,
+    has_authkey: bool,
+    on_url: impl FnOnce(&str) -> Result<(), E>,
+) -> Result<Enrolled, EnrollError<E>> {
+    if has_authkey {
+        bridge.up().map_err(EnrollError::Tailnet)?;
+        return Ok(Enrolled::AuthKey);
+    }
+    match bridge.login_url().map_err(EnrollError::Tailnet)? {
+        Some(url) => {
+            on_url(&url).map_err(EnrollError::Url)?;
+            bridge.up().map_err(EnrollError::Tailnet)?;
+            Ok(Enrolled::SignedIn)
+        }
+        None => Ok(Enrolled::AlreadyAuthorised),
+    }
+}
+
 /// Upper bound on a frame's declared `total_len`, enforced before allocating
 /// the remainder buffer.
 ///

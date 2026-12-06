@@ -62,8 +62,9 @@ pub use ghostframe_protocol::tile::{MAX_SERVED_DIMENSION, TILE_SIZE};
 pub use server::{FrameSubmission, GhostframeServer, IoExit, ServerShutDown, TrySubmitError};
 pub use transport::display::{DisplayController, DisplayError};
 pub use transport::ghostbridge::{
-    GhostbridgeConfig, GhostbridgeError, GhostbridgeHandle, WebServerError,
-    LOGIN_URL_MACHINE_AUTH_RC, UP_NEEDS_LOGIN_RC,
+    enroll, state_dir, EnrollError, Enrolled, GhostbridgeConfig, GhostbridgeError,
+    GhostbridgeHandle, Tailnet, WebServerError, LOGIN_URL_MACHINE_AUTH_RC, LOGIN_URL_TIMEOUT_RC,
+    UP_NEEDS_LOGIN_RC,
 };
 pub use transport::input_inject::InputInjector;
 pub use transport::io_bridge::BridgeError;

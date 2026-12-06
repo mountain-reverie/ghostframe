@@ -13,33 +13,14 @@
 use std::io::Write;
 
 use ghostframe_lib::GhostbridgeConfig;
-use ghostframe_lib::{GhostbridgeError, GhostbridgeHandle, LOGIN_URL_MACHINE_AUTH_RC};
+use ghostframe_lib::{
+    EnrollError, Enrolled, GhostbridgeError, GhostbridgeHandle, LOGIN_URL_MACHINE_AUTH_RC,
+    LOGIN_URL_TIMEOUT_RC, Tailnet, enroll,
+};
 
 use crate::commands::install::{InstallPaths, RealSystemctl, Systemctl, UNIT_NAME};
 use crate::config::ServerConfig;
 use crate::state::{self, RemoveError, StateLock};
-
-/// The slice of `GhostbridgeHandle` these commands use.
-pub(crate) trait Tailnet {
-    fn up(&self) -> Result<(), GhostbridgeError>;
-    fn login_url(&self) -> Result<Option<String>, GhostbridgeError>;
-    fn logout(&self) -> Result<(), GhostbridgeError>;
-}
-
-impl Tailnet for GhostbridgeHandle {
-    fn up(&self) -> Result<(), GhostbridgeError> {
-        GhostbridgeHandle::up(self)
-    }
-    fn login_url(&self) -> Result<Option<String>, GhostbridgeError> {
-        GhostbridgeHandle::login_url(self)
-    }
-    fn logout(&self) -> Result<(), GhostbridgeError> {
-        GhostbridgeHandle::logout(self)
-    }
-}
-
-/// `gbridge_login_url` gives up after 60 s without a URL or a Running node.
-const LOGIN_URL_TIMEOUT_RC: i32 = -6;
 
 fn tailnet_err(e: GhostbridgeError) -> String {
     match e {
@@ -254,37 +235,28 @@ fn join<T: Tailnet>(
     let bridge = connect(&config).map_err(tailnet_err)?;
     let w = |e: std::io::Error| format!("writing output: {e}");
 
-    if !config.authkey.is_empty() {
-        // Non-interactive: the auth key authorises the node; Up returns once
-        // it is Running.
-        bridge.up().map_err(tailnet_err)?;
-        state::mark_joined(&dir).map_err(|e| format!("recording the join: {e}"))?;
-        writeln!(out, "logged in as {}", config.hostname).map_err(w)?;
-    } else {
-        // `login_url` returns once control publishes a URL, or `None` once
-        // the node is Running (already authorised).
-        match bridge.login_url().map_err(tailnet_err)? {
-            Some(url) => {
-                writeln!(
-                    out,
-                    "To authorise this node, open:\n\n    {url}\n\n\
-                     If your tailnet requires device approval, approve it in the admin console.\n\
-                     Waiting for authorisation..."
-                )
-                .map_err(w)?;
-                bridge.up().map_err(tailnet_err)?;
-                state::mark_joined(&dir).map_err(|e| format!("recording the join: {e}"))?;
-                writeln!(out, "authorised as {}", config.hostname).map_err(w)?;
-            }
-            // None = Running with an empty AuthURL. Caveat: a node resumed from a
-            // cached netmap can report Running before control re-validated its
-            // key, so this is "authorised as far as we can tell offline".
-            None => {
-                state::mark_joined(&dir).map_err(|e| format!("recording the join: {e}"))?;
-                writeln!(out, "already authorised as {}", config.hostname).map_err(w)?;
-            }
-        }
-    }
+    // With an auth key, `up` returns once the node is Running. Without one,
+    // `login_url` returns once control publishes a URL, or `None` once the
+    // node is Running (already authorised).
+    let enrolled = enroll(&bridge, !config.authkey.is_empty(), |url| {
+        writeln!(
+            out,
+            "To authorise this node, open:\n\n    {url}\n\n\
+             If your tailnet requires device approval, approve it in the admin console.\n\
+             Waiting for authorisation..."
+        )
+    })
+    .map_err(|e| match e {
+        EnrollError::Tailnet(e) => tailnet_err(e),
+        EnrollError::Url(e) => w(e),
+    })?;
+    state::mark_joined(&dir).map_err(|e| format!("recording the join: {e}"))?;
+    let verdict = match enrolled {
+        Enrolled::AuthKey => "logged in as",
+        Enrolled::SignedIn => "authorised as",
+        Enrolled::AlreadyAuthorised => "already authorised as",
+    };
+    writeln!(out, "{verdict} {}", config.hostname).map_err(w)?;
 
     // The service reads the same two settings from its environment, not from
     // anything `login` stores. Say so when they differ, or the next start
