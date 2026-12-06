@@ -1405,24 +1405,28 @@ mod tests {
     #[test]
     fn from_env_reads_the_real_environment() {
         let _env = lock_env();
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::set_var("GHOSTFRAME_TEST_FORCE_FRAME_MODE", "h264") };
         assert_eq!(
             ClassifierConfig::from_env().force_frame_mode,
             Some(FrameMode::H264)
         );
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::remove_var("GHOSTFRAME_TEST_FORCE_FRAME_MODE") };
 
         assert!(!ClassifierConfig::from_env().loss_override_enabled);
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::set_var("GHOSTFRAME_LOSS_OVERRIDE", "1") };
         assert!(ClassifierConfig::from_env().loss_override_enabled);
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::remove_var("GHOSTFRAME_LOSS_OVERRIDE") };
     }
 
@@ -1696,15 +1700,17 @@ mod tests {
     #[test]
     fn transport_config_from_env_reads_the_real_environment() {
         let _env = lock_env();
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::set_var("GHOSTFRAME_TEST_FORCE_BYTES_PER_US", "7.5") };
         assert_eq!(
             TransportConfig::from_env().test_force_bytes_per_us,
             Some(7.5)
         );
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::remove_var("GHOSTFRAME_TEST_FORCE_BYTES_PER_US") };
     }
 
@@ -1745,12 +1751,14 @@ mod tests {
     #[test]
     fn diagnostics_config_from_env_reads_the_real_environment() {
         let _env = lock_env();
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::set_var("GHOSTFRAME_DIAGNOSE_TILES", "1") };
         assert!(DiagnosticsConfig::from_env().diagnose_tiles);
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::remove_var("GHOSTFRAME_DIAGNOSE_TILES") };
     }
 
@@ -1812,8 +1820,9 @@ mod tests {
     #[test]
     fn datagram_send_buffer_defaults_to_16_mib() {
         let _g = lock_env();
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES") };
         assert_eq!(datagram_send_buffer_bytes(), 16 * 1024 * 1024);
     }
@@ -1821,12 +1830,14 @@ mod tests {
     #[test]
     fn datagram_send_buffer_env_override_is_honoured() {
         let _g = lock_env();
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::set_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES", "1048576") };
         assert_eq!(datagram_send_buffer_bytes(), 1024 * 1024);
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES") };
     }
 
@@ -1836,8 +1847,9 @@ mod tests {
         // like total packet loss rather than a bad config value.
         let _g = lock_env();
         for bad in ["0", "-1", "lots", ""] {
-            // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-            // test thread reads or writes the environment meanwhile.
+            // SAFETY: `lock_env` serialises the config tests that set the environment.
+            // It does not cover other test threads, which may read it (a C `getenv`
+            // racing this write is the residual risk, as it was before edition 2024).
             unsafe { std::env::set_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES", bad) };
             assert_eq!(
                 datagram_send_buffer_bytes(),
@@ -1845,8 +1857,9 @@ mod tests {
                 "{bad:?} should fall back to the default"
             );
         }
-        // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+        // SAFETY: `lock_env` serialises the config tests that set the environment.
+        // It does not cover other test threads, which may read it (a C `getenv`
+        // racing this write is the residual risk, as it was before edition 2024).
         unsafe { std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES") };
     }
 }
