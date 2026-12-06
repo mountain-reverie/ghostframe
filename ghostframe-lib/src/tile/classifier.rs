@@ -48,6 +48,15 @@ pub struct AdaptationContext {
     /// probe-inclusive and not a token rate: it is what the headroom guard
     /// reads, so a probe window opening cannot hide a starved link.
     pub bwe_estimate_bps: u64,
+    /// The path's validated capacity, bits per second (`CapacityTracker`):
+    /// the highest estimate shown, lowered only by congestion evidence. An
+    /// idle restart resumes the estimate low and leaves this alone. The
+    /// bandwidth rule, the repaint-drain gate and the headroom guard read it,
+    /// not `bwe_estimate_bps`. Equals the estimate before any feedback.
+    pub capacity_bps: u64,
+    /// A cold idle restart is open and no estimate has yet reached capacity
+    /// (logged on `mode.decision`).
+    pub restart_span: bool,
     /// The bridge has seen feedback about this session's path: the estimate
     /// is off goog_cc's initial value and moved by at least one sample since
     /// the session reset. Until then the bandwidth rule holds the mode
@@ -78,6 +87,8 @@ impl Default for AdaptationContext {
             last_update_seq: 0,
             supports_h264: true,
             bwe_estimate_bps: 0,
+            capacity_bps: 0,
+            restart_span: false,
             estimate_known: false,
             h264_stalled: false,
             h264_encoder_unavailable: false,
@@ -540,6 +551,8 @@ impl Classifier {
                 suspended = ctx.suspended,
                 h264_stalled = ctx.h264_stalled,
                 bwe_estimate_bps = ctx.bwe_estimate_bps,
+                capacity_bps = ctx.capacity_bps,
+                restart_span = ctx.restart_span,
                 first_pass_demand_bps = self.last_demand_bps,
                 estimate_known = ctx.estimate_known,
                 fp_solid_bytes = crate::narrow::f64_u32(self.first_pass.tile_bytes_of(FirstPassKind::Solid).round()),
@@ -736,7 +749,7 @@ impl Classifier {
             .guard
             .idle_since_us
             .map_or(0, |t| now_us.saturating_sub(t));
-        let guard_engaged = self.headroom_guard_engaged(now_us, ctx.bwe_estimate_bps, idle_us);
+        let guard_engaged = self.headroom_guard_engaged(now_us, ctx.capacity_bps, idle_us);
 
         if ctx.h264_stalled {
             // A stall that ends a stretch of H.264 doubles the holdoff
@@ -786,7 +799,7 @@ impl Classifier {
             self.state = ClassifierHysteresis::default();
             return (prev_mode, "estimate_unknown");
         }
-        let estimate = ctx.bwe_estimate_bps as f64;
+        let estimate = ctx.capacity_bps as f64;
         let demand = self.last_demand_bps as f64;
         let enter_now = demand > self.enter_share * estimate;
         let exit_now =
@@ -843,7 +856,7 @@ impl Classifier {
 
     /// How long repainting the screen's first pass takes at the estimate, µs.
     fn repaint_drain_us(&self) -> u64 {
-        let est = self.adaptation_context.bwe_estimate_bps;
+        let est = self.adaptation_context.capacity_bps;
         if est == 0 {
             return u64::MAX;
         }

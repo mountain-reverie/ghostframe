@@ -20,7 +20,9 @@
 
 use super::*;
 use crate::transport::instruments::ModelProbe;
-use crate::transport::model_controller::{BaseRise, ModelCell, RestartPolicy, Resume};
+use crate::transport::model_controller::{
+    BaseRise, CapacityTracker, ModelCell, RestartPolicy, Resume,
+};
 
 /// The model controller's state.
 pub(super) struct ModelGlue {
@@ -33,6 +35,12 @@ pub(super) struct ModelGlue {
     /// whether the sender used its grant (see `model_note_gated_pass`).
     pub(super) forfeited: f64,
     pub(super) base_rise: BaseRise,
+    /// The path's validated capacity, which the mode classifier reads.
+    pub(super) capacity: CapacityTracker,
+    /// The estimate at the previous `capacity.on_estimate`, to see a fall.
+    pub(super) prev_estimate_bps: Option<u64>,
+    /// Persistent congestion was reported since the last `on_estimate`.
+    pub(super) congestion_pending: bool,
 }
 
 impl ModelGlue {
@@ -43,6 +51,9 @@ impl ModelGlue {
             persistent_seen: 0,
             forfeited: 0.0,
             base_rise: BaseRise::default(),
+            capacity: CapacityTracker::default(),
+            prev_estimate_bps: None,
+            congestion_pending: false,
         }
     }
 }
@@ -94,6 +105,10 @@ impl IoBridge {
             // A held rate under the cold one is not raised.
             if cold_bps < held_bps {
                 self.rate.bwe.restart_from(now, cold_bps);
+                // The restart re-seeds the tracker's own prev: a fall is
+                // measured from the restarted value.
+                self.rate.model.capacity.on_cold_restart(cold_bps);
+                self.rate.model.prev_estimate_bps = Some(cold_bps);
             }
         } else {
             self.telemetry.instr.model_restarts_hold += 1;
@@ -161,7 +176,15 @@ impl RateCtl {
     pub(super) fn model_after_feedback(&mut self) {
         let snap = self.bwe.snapshot();
         let stale = !self.model_window_limit_is_load();
+        let congested_now = snap.stats.loss_state.is_limited() || self.bwe.standing_queue();
         let m = &mut self.model;
+        let fell = m
+            .prev_estimate_bps
+            .is_some_and(|prev| snap.bitrate_bps < prev);
+        let congested = (fell && congested_now) || m.congestion_pending;
+        m.congestion_pending = false;
+        m.capacity.on_estimate(snap.bitrate_bps, congested);
+        m.prev_estimate_bps = Some(snap.bitrate_bps);
         m.restart.on_feedback();
         if let Some((base, _)) = m.cell.rtts() {
             let now = now_std();
@@ -234,6 +257,7 @@ impl RateCtl {
                 "model: persistent congestion, window collapsed to 4 datagrams until feedback"
             );
             m.persistent_seen = n;
+            m.congestion_pending = true;
         }
     }
 }
@@ -396,6 +420,43 @@ mod tests {
             "cold restart resumed at {resumed} from {held}"
         );
         assert_eq!(cell.gain(), 1.0);
+    }
+
+    /// A cold idle restart resumes the estimate low; the classifier keeps the
+    /// capacity the path showed before it. Mutation: drop `on_estimate` from
+    /// `model_after_feedback` and capacity reads the estimate (or the start
+    /// rate) and the first assertion fails.
+    #[tokio::test(start_paused = true)]
+    async fn a_cold_restart_keeps_the_classifier_capacity() {
+        let mut bridge = model_bridge().await;
+        let t0 = now_std();
+        feed(&mut bridge, t0 + Duration::from_millis(20));
+        bridge
+            .rate
+            .bwe
+            .restart_from(t0 + Duration::from_millis(30), 8_000_000);
+        bridge.rate.model_after_feedback();
+        bridge.model_restart_at(t0 + Duration::from_millis(40));
+        // A 3 s idle, then work: a cold restart.
+        bridge.model_restart_at(t0 + Duration::from_millis(4_200));
+        assert_eq!(bridge.model_probe().restarts_cold, 1, "premise: cold");
+        bridge.apply_path_stats_snapshot(20_000.0);
+        let ctx = bridge.mode.adaptation_context;
+        assert!(ctx.bwe_estimate_bps < 4_000_000, "{}", ctx.bwe_estimate_bps);
+        assert!(ctx.capacity_bps >= 8_000_000, "{}", ctx.capacity_bps);
+        assert!(ctx.restart_span);
+    }
+
+    /// With no feedback yet, capacity is the estimate and the classifier holds
+    /// the mode on `estimate_unknown`.
+    #[tokio::test(start_paused = true)]
+    async fn no_feedback_yet_publishes_the_estimate_as_capacity() {
+        let mut bridge = model_bridge().await;
+        bridge.apply_path_stats_snapshot(20_000.0);
+        let ctx = bridge.mode.adaptation_context;
+        assert_eq!(ctx.capacity_bps, ctx.bwe_estimate_bps);
+        assert!(!ctx.estimate_known);
+        assert!(!ctx.restart_span);
     }
 
     /// Before the estimator has heard any feedback there is no validated rate
