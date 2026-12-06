@@ -47,6 +47,11 @@ pub struct ClassifierConfig {
     /// Overrides `EXIT_SHARE`. `GHOSTFRAME_MODE_EXIT_SHARE`, `(0.0, 1.0]`,
     /// and below the enter share (see `from_lookup`).
     pub exit_share: Option<f32>,
+    /// Overrides `MOTION_GAP_US`, in milliseconds: how long after the last
+    /// frame with first-pass bytes the screen still counts as live motion for
+    /// entering H.264. `GHOSTFRAME_MODE_MOTION_GAP_MS`, `0..=1000`; out of
+    /// range or unparsable is ignored with one warning.
+    pub motion_gap_ms: Option<u32>,
     /// Overrides the headroom guard's enter threshold (the exit threshold
     /// keeps its 3:2 ratio to it), in bytes per microsecond of bandwidth
     /// estimate (`0.25` = 2 Mbit/s). Fed by
@@ -102,6 +107,21 @@ fn share(raw: Option<String>) -> Option<f32> {
         .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
 }
 
+fn motion_gap_ms(raw: Option<String>) -> Option<u32> {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let raw = raw?;
+    let parsed = raw.trim().parse::<u32>().ok().filter(|v| *v <= 1000);
+    if parsed.is_none() {
+        WARNED.call_once(|| {
+            tracing::warn!(
+                target: "ghostframe::config",
+                "GHOSTFRAME_MODE_MOTION_GAP_MS={raw:?} is not an integer in 0..=1000; ignoring it"
+            );
+        });
+    }
+    parsed
+}
+
 impl ClassifierConfig {
     /// Parse from an arbitrary lookup. `from_env` is this with a real
     /// environment lookup; tests use a map so they never touch process-global
@@ -128,6 +148,7 @@ impl ClassifierConfig {
         Self {
             enter_share,
             exit_share,
+            motion_gap_ms: motion_gap_ms(get("GHOSTFRAME_MODE_MOTION_GAP_MS")),
             loss_override_threshold: get_first(
                 &get,
                 &[
@@ -1203,6 +1224,24 @@ mod tests {
             ("GHOSTFRAME_HEADROOM_MIN_BPUS", "2"),
         ]));
         assert_eq!(c.headroom_min_bpus, Some(2.0));
+    }
+
+    #[test]
+    fn motion_gap_ms_parses_and_rejects_out_of_range() {
+        let get = |v: &str| {
+            ClassifierConfig::from_lookup(lookup(&[("GHOSTFRAME_MODE_MOTION_GAP_MS", v)]))
+                .motion_gap_ms
+        };
+        assert_eq!(get("200"), Some(200));
+        assert_eq!(get("0"), Some(0));
+        assert_eq!(get("1000"), Some(1000));
+        for bad in ["1001", "5000", "-1", "x", ""] {
+            assert_eq!(get(bad), None, "{bad}");
+        }
+        assert_eq!(
+            ClassifierConfig::from_lookup(lookup(&[])).motion_gap_ms,
+            None
+        );
     }
 
     #[test]
