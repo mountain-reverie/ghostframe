@@ -15,6 +15,23 @@ use std::path::{Path, PathBuf};
 /// The lock file's name inside the state directory.
 pub const LOCK_FILE: &str = ".lock";
 
+/// Written once a join has completed. Its absence means "never joined" to
+/// `ghostframe-server`, which refuses to start an interactive tsnet.
+pub const JOINED_FILE: &str = ".joined";
+
+/// Record that a join completed. Durable before it returns: the marker is
+/// what keeps `ghostframe-server capture` from starting an interactive tsnet.
+pub fn mark_joined(state_dir: &Path) -> std::io::Result<()> {
+    let f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(state_dir.join(JOINED_FILE))?;
+    f.sync_all()?;
+    File::open(state_dir)?.sync_all()
+}
+
 /// Create (mode 0700) or validate the tsnet state directory, which holds the
 /// node's private keys. Fails closed: an existing directory that is not a
 /// directory, is owned by another user, or is accessible to group or others

@@ -6,16 +6,13 @@
 //! `<state_dir>/.lock` for as long as they use the directory. Nothing else
 //! stopped a `login` from running against the state the service was using.
 
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 /// The lock file's name inside the state directory.
 pub(crate) use ghostframe_tsnet::state_dir::LOCK_FILE;
 
-/// Written once a join has completed (`login` after `up()` returned, or
-/// `capture` after an auth-key join). Its absence means "never joined".
-pub(crate) const JOINED_FILE: &str = ".joined";
+pub(crate) use ghostframe_tsnet::state_dir::JOINED_FILE;
 
 /// True once this directory's node has been registered (once: key expiry or
 /// removal in the admin console later does not clear it; `capture` fails
@@ -34,18 +31,7 @@ pub(crate) fn state_dir_seeded(state_dir: &Path) -> bool {
     state_dir.join(JOINED_FILE).exists()
 }
 
-/// Record that a join completed. Durable before it returns: the marker is
-/// what keeps `capture` from starting an interactive tsnet.
-pub(crate) fn mark_joined(state_dir: &Path) -> std::io::Result<()> {
-    let f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(state_dir.join(JOINED_FILE))?;
-    f.sync_all()?;
-    File::open(state_dir)?.sync_all()
-}
+pub(crate) use ghostframe_tsnet::state_dir::mark_joined;
 
 /// True when the state is certainly from a node that never registered: no
 /// marker, and `tailscaled.state` holds nothing beyond the machine key (or is

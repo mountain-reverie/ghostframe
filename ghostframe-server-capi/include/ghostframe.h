@@ -11,6 +11,58 @@
 #include <stdlib.h>
 
 /**
+ * `gf_login` result: the node is joined (signed in, or it already was) and
+ * the state directory is ready for `gf_server_new*`.
+ */
+#define GF_LOGIN_OK 0
+
+/**
+ * `gf_login` result: `options` is null, `struct_size` is too small, a string
+ * is not UTF-8, `hostname` or `state_dir` is null or empty, or `on_url` is
+ * NULL while `authkey` is empty. Nothing was touched.
+ */
+#define GF_LOGIN_INVALID_ARGUMENT (0 - 1)
+
+/**
+ * `gf_login` result: another process holds the state directory, such as
+ * `ghostframe-server` running on it, or another `gf_login`. Retry once it is
+ * gone. A server started with `gf_server_new*` does not take this lock today
+ * (see `gf_login`).
+ */
+#define GF_LOGIN_STATE_IN_USE (0 - 2)
+
+/**
+ * `gf_login` result: the control server gave no sign-in URL within its
+ * timeout (about 60 s). Check the network and `control_url`; `on_url` was
+ * not called.
+ */
+#define GF_LOGIN_NO_SIGN_IN_URL (0 - 3)
+
+/**
+ * `gf_login` result: this node signed in during an earlier call (one that
+ * was killed after the sign-in, say) and is still waiting for an
+ * administrator to approve the device. Approve it in the admin console, then
+ * call `gf_login` again. A first sign-in never returns this: the call waits
+ * for the approval instead.
+ */
+#define GF_LOGIN_NEEDS_DEVICE_APPROVAL (0 - 4)
+
+/**
+ * `gf_login` result: the state directory cannot be used: it cannot be
+ * created or locked, is not a directory, is not owned by the caller, or is
+ * accessible to group or others. A directory made by `gf_login` is private.
+ */
+#define GF_LOGIN_STATE_DIR_UNUSABLE (0 - 5)
+
+/**
+ * `gf_login` result: any other failure. The likeliest causes are an
+ * invalid, expired or already used auth key, and a failed write of the
+ * `.joined` marker (the node is joined; calling again repairs it). The
+ * details went to the log callback or to stderr.
+ */
+#define GF_LOGIN_FAILED (0 - 6)
+
+/**
  * Bundles a `GhostframeServer` with the tokio `Runtime` that owns its
  * background tasks.  Drop order matters: the server (and its spawned
  * IoBridge task) must be dropped *before* the runtime shuts down.
@@ -186,6 +238,57 @@ typedef void (*GfLogCallback)(void *user_data,
                               uint32_t level,
                               const char *target,
                               const char *message);
+
+/**
+ * Receives the sign-in URL. `url` is a NUL-terminated string valid only
+ * during the call.
+ */
+typedef void (*GfLoginUrlCallback)(void *user_data, const char *url);
+
+/**
+ * Everything `gf_login` takes.
+ *
+ * The struct grows by appending fields, as `GfServerOptions` does: set
+ * `struct_size` to `sizeof(GfLoginOptions)` of the header you were built
+ * against. A `struct_size` below the first version's size (the end of
+ * `user_data`) is refused.
+ */
+typedef struct GfLoginOptions {
+  /**
+   * `sizeof(GfLoginOptions)` of the caller's header.
+   */
+  uint32_t struct_size;
+  /**
+   * The node name; UTF-8, non-null and non-empty. Use the one
+   * `gf_server_new*` will get.
+   */
+  const char *hostname;
+  /**
+   * A Tailscale auth key, or NULL or empty to sign in interactively.
+   */
+  const char *authkey;
+  /**
+   * The state directory; UTF-8, non-null and non-empty. Created, with its
+   * missing parents, with mode 0700 when missing. Use the one
+   * `gf_server_new*` will get.
+   */
+  const char *state_dir;
+  /**
+   * The control server's URL (UTF-8), or NULL or empty for the default
+   * one, which is also what the `TS_CONTROL_URL` environment decides.
+   * `gf_server_new*` must get the same value, an empty one included, in
+   * the same environment.
+   */
+  const char *control_url;
+  /**
+   * Required when `authkey` is empty.
+   */
+  GfLoginUrlCallback on_url;
+  /**
+   * Passed back as the first argument of `on_url`.
+   */
+  void *user_data;
+} GfLoginOptions;
 
 #ifdef __cplusplus
 extern "C" {
@@ -472,6 +575,62 @@ int32_t gf_server_wait_for_client(GfServerHandle handle, uint32_t timeout_ms);
  * flight, and none may start, once this call begins: the handle is freed.
  */
 void gf_server_destroy(GfServerHandle handle);
+
+/**
+ * Sign this node in to the tailnet, so that `gf_server_new*` can start from
+ * `state_dir` without an auth key. Returns `GF_LOGIN_OK` (0) once the node is
+ * joined, including when it already was, or a negative `GF_LOGIN_*` code.
+ * The details of a failure go to the log callback (`gf_log_set_callback`)
+ * and, when none is installed, to stderr; the tailnet library's own
+ * diagnostics, which hold the reason a join failed, go to stderr. Neither the
+ * sign-in URL nor the auth key is ever logged.
+ *
+ * It creates `state_dir`, with its missing parents, with mode 0700 if
+ * missing, takes the state lock for the whole call, and writes the `.joined`
+ * marker that `ghostframe-server` needs, so one directory serves both.
+ * `hostname`, `state_dir` and `control_url` must be UTF-8.
+ *
+ * With a non-empty `authkey` the key authorises the node. Without, the
+ * control server is asked for a sign-in URL. When there is one, `on_url` is
+ * called exactly once with it, on the calling thread and before `gf_login`
+ * returns, and the call then waits until a person has signed in at it. When
+ * there is none the node is already authorised and `on_url` is not called.
+ * The URL is valid only during the callback: show it, do not keep the
+ * pointer. The callback must return promptly (the wait comes after it), must
+ * not call back into this library, and must not unwind.
+ *
+ * This call BLOCKS, for minutes when a person has to sign in, and the wait
+ * includes an administrator's device approval, which has no time limit. Do
+ * not call it on a thread that must stay responsive.
+ *
+ * Use it from a separate setup process, one call at a time. It cannot be
+ * cancelled: killing the process is the supported way, and is safe. The
+ * kernel releases the lock, the state file is written atomically, and the
+ * `.joined` marker is not written, so a later `gf_server_new*` fails until
+ * `gf_login` has run again. Calling it in a process that runs, or will run,
+ * a `gf_server_new*` server is unsupported: a second tsnet node in one
+ * process does not get a working datapath, and the node settings are
+ * process-wide.
+ *
+ * Pass the same `hostname`, `state_dir` and `control_url` to
+ * `gf_server_new*` afterwards, an empty `control_url` included (the same
+ * `TS_CONTROL_URL` environment then applies to both). The state lock is
+ * shared with `ghostframe-server`, so while one runs on `state_dir` the
+ * other fails with `GF_LOGIN_STATE_IN_USE`. `gf_server_new*` does not take
+ * that lock today.
+ *
+ * `options->struct_size` must be the `sizeof(GfLoginOptions)` of the header
+ * the caller was built against, as for `gf_server_new_with_options`. The
+ * struct and its strings are copied during the call.
+ *
+ * # Safety
+ * `options` must be null or point to memory readable for
+ * `options->struct_size` bytes, properly aligned and not written by another
+ * thread during the call, whose string pointers are null or valid,
+ * NUL-terminated C strings. `on_url`, when set, must be safe to call with
+ * `user_data` and a C string.
+ */
+int32_t gf_login(const struct GfLoginOptions *options);
 
 #ifdef __cplusplus
 }  // extern "C"
