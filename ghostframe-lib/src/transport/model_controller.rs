@@ -108,6 +108,12 @@ impl ModelCell {
         })
     }
 
+    /// Count one persistent-congestion event, as the controller does.
+    #[cfg(test)]
+    pub(crate) fn test_bump_persistent_congestion(&self) {
+        self.persistent.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Write `R_w` and `G`. `fresh_feedback` is true when the estimator has
     /// just heard feedback (a persistent-congestion collapse ends there).
     pub fn publish(&self, rate_bytes_per_s: u64, gain: f64, probe_rate: u64, fresh_feedback: bool) {
