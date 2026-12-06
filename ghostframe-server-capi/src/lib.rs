@@ -6,12 +6,21 @@
 //! `GhostframeServer::new()` spawns a background task (the IoBridge event
 //! loop) that runs on that runtime.
 
-use std::ffi::{c_void, CStr};
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::ffi::{c_void, CStr, CString};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+use tracing_subscriber::Registry;
 
 use ghostframe_lib::{
     Content, DisplayController, DisplayError, FeedbackKind, FeedbackSink, FrameDamage,
@@ -923,6 +932,238 @@ pub unsafe extern "C" fn gf_server_try_submit_unchanged(
     })
 }
 
+/// The function an embedder gives `gf_log_set_callback` to receive the
+/// library's log records, or null (which that function refuses). See it for
+/// the contract.
+///
+/// `level` is `1` error, `2` warn, `3` info, `4` debug, `5` trace. `target`
+/// is the Rust module path the record came from, `message` the record's text
+/// followed by its fields as ` key=value`; both are NUL-terminated UTF-8,
+/// valid only during the call.
+pub type GfLogCallback = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        level: u32,
+        target: *const c_char,
+        message: *const c_char,
+    ),
+>;
+
+/// A non-null `GfLogCallback`.
+type LogCallbackFn = unsafe extern "C" fn(*mut c_void, u32, *const c_char, *const c_char);
+
+/// The `level` argument of a `GfLogCallback` for a `tracing` level.
+fn log_level_number(level: &Level) -> u32 {
+    match *level {
+        Level::ERROR => 1,
+        Level::WARN => 2,
+        Level::INFO => 3,
+        Level::DEBUG => 4,
+        Level::TRACE => 5,
+    }
+}
+
+/// The filter that passes the records up to the `max_level` of
+/// `gf_log_set_callback`, `None` when that is not in `1..=5`.
+fn log_level_filter(max_level: u32) -> Option<LevelFilter> {
+    match max_level {
+        1 => Some(LevelFilter::ERROR),
+        2 => Some(LevelFilter::WARN),
+        3 => Some(LevelFilter::INFO),
+        4 => Some(LevelFilter::DEBUG),
+        5 => Some(LevelFilter::TRACE),
+        _ => None,
+    }
+}
+
+/// `text` as a C string. An interior NUL would end the string early, so each
+/// one becomes U+FFFD.
+fn log_c_string(text: &str) -> CString {
+    let cleaned = if text.contains('\0') {
+        Cow::Owned(text.replace('\0', "\u{FFFD}"))
+    } else {
+        Cow::Borrowed(text)
+    };
+    CString::new(cleaned.as_bytes()).unwrap_or_default()
+}
+
+/// Collects an event's message and fields in a form similar to the `fmt`
+/// layer's: the message, then ` key=value` for each other field. Values go
+/// through `Debug` (so a string value is quoted) except the message itself,
+/// which is printed as is, and an error, which is printed with its chain of
+/// sources.
+#[derive(Default)]
+struct LogLineVisitor {
+    message: String,
+    fields: String,
+}
+
+impl LogLineVisitor {
+    /// The message followed by the fields; the fields alone, without their
+    /// leading space, for an event that has no message.
+    fn into_line(self) -> String {
+        if self.message.is_empty() {
+            return self.fields.trim_start().to_owned();
+        }
+        let mut line = self.message;
+        line.push_str(&self.fields);
+        line
+    }
+}
+
+impl Visit for LogLineVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        // Writing to a String cannot fail.
+        if field.name() == "message" {
+            let _ = write!(self.message, "{value:?}");
+        } else {
+            let _ = write!(self.fields, " {}={value:?}", field.name());
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.message.push_str(value);
+        } else {
+            let _ = write!(self.fields, " {}={value:?}", field.name());
+        }
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        let _ = write!(self.fields, " {}={value}", field.name());
+        let mut source = value.source();
+        while let Some(cause) = source {
+            let _ = write!(self.fields, ": {cause}");
+            source = cause.source();
+        }
+    }
+}
+
+thread_local! {
+    /// Set while this thread is inside the embedder's log callback, so that
+    /// a record logged from within it is dropped instead of recursing.
+    static IN_LOG_CALLBACK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The `tracing` layer behind `gf_log_set_callback`.
+struct LogCallbackLayer {
+    callback: LogCallbackFn,
+    user_data: *mut c_void,
+}
+
+// SAFETY: `user_data` is only ever passed back to `callback`, never
+// dereferenced here. `gf_log_set_callback` makes the embedder responsible for
+// its being usable from any thread, concurrently, for the life of the process.
+unsafe impl Send for LogCallbackLayer {}
+// SAFETY: as for `Send`: the layer has no interior state of its own.
+unsafe impl Sync for LogCallbackLayer {}
+
+impl LogCallbackLayer {
+    fn deliver(&self, event: &Event<'_>) {
+        let mut visitor = LogLineVisitor::default();
+        event.record(&mut visitor);
+        let line = visitor.into_line();
+        let metadata = event.metadata();
+        let target = log_c_string(metadata.target());
+        let message = log_c_string(&line);
+        // SAFETY: `callback` and `user_data` are what the embedder gave
+        // `gf_log_set_callback`, which requires them valid for the life of
+        // the process; both strings are NUL-terminated and outlive the call.
+        unsafe {
+            (self.callback)(
+                self.user_data,
+                log_level_number(metadata.level()),
+                target.as_ptr(),
+                message.as_ptr(),
+            );
+        }
+    }
+}
+
+impl<S: Subscriber> Layer<S> for LogCallbackLayer {
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        let Ok(false) = IN_LOG_CALLBACK.try_with(|inside| inside.replace(true)) else {
+            return;
+        };
+        guarded((), || self.deliver(event));
+        let _ = IN_LOG_CALLBACK.try_with(|inside| inside.set(false));
+    }
+}
+
+/// The subscriber `gf_log_set_callback` installs: records above `max_level`
+/// are rejected before any formatting, and at the callsite for good.
+fn log_callback_subscriber(
+    callback: LogCallbackFn,
+    user_data: *mut c_void,
+    max_level: LevelFilter,
+) -> impl Subscriber + Send + Sync {
+    Registry::default().with(max_level).with(LogCallbackLayer {
+        callback,
+        user_data,
+    })
+}
+
+/// Route the library's log records (the `tracing` events of this library and
+/// of its dependencies) to `callback`, so that an embedder sees what the
+/// library says, for instance why a frame was refused, in its own log.
+/// Without it the library's logs go nowhere: it installs no subscriber of
+/// its own.
+///
+/// Call it once, before `gf_server_new` or `gf_server_new_with_options`, so
+/// that nothing from the start of a server is lost; it needs no server and
+/// can be called when the process starts. `max_level` is the most verbose
+/// level wanted: `1` error, `2` warn, `3` info, `4` debug, `5` trace. Records
+/// above it cost next to nothing (they are not even formatted), so the
+/// library's per-frame lines are free at `3` or below.
+///
+/// The callback receives `user_data`, the record's level (`1` to `5`, as for
+/// `max_level`), its target (the Rust module path it comes from) and its
+/// message: the text, then each field as ` key=value`, in a form similar to
+/// the Rust `fmt` logger's (a string field is quoted, an error is followed by
+/// its chain of sources). Both strings are UTF-8 and NUL-terminated and valid
+/// only during the call: copy what you keep. A NUL inside a message or
+/// target is replaced by U+FFFD, so the string is never cut short.
+///
+/// The callback is called on whichever thread logs, including the library's
+/// own runtime threads, and possibly on several at once: it must be thread
+/// safe and return promptly. It must not call back into this library, and
+/// must not unwind (no C++ exception, no `longjmp`). The library can log
+/// while it holds its own locks, so the callback must not block on, or wait
+/// for, a thread that may be calling into this library: queue the record and
+/// return. A record logged by the library from inside the callback itself is
+/// dropped.
+///
+/// Only `tracing` events are forwarded: records that dependencies emit
+/// through the `log` crate are not.
+///
+/// There is no way to remove the callback: `user_data` must stay valid, and
+/// `callback` callable, until the process exits.
+///
+/// Returns:
+/// - `0`  -- installed.
+/// - `-1` -- error: a null `callback`, a `max_level` outside `1..=5`, or
+///   this library's subscriber is already installed by an earlier call.
+///   Nothing was changed. The library links its own copy of `tracing`, so a
+///   subscriber of the host process is a separate one and does not make this
+///   fail; and each ghostframe library loaded in a process needs its own call.
+#[no_mangle]
+pub extern "C" fn gf_log_set_callback(
+    callback: GfLogCallback,
+    user_data: *mut c_void,
+    max_level: u32,
+) -> i32 {
+    let (Some(callback), Some(max_level)) = (callback, log_level_filter(max_level)) else {
+        return -1;
+    };
+    guarded(-1, || {
+        let subscriber = log_callback_subscriber(callback, user_data, max_level);
+        match tracing::subscriber::set_global_default(subscriber) {
+            Ok(()) => 0,
+            Err(_) => -1,
+        }
+    })
+}
+
 /// Run an FFI body, returning `on_panic` if it unwinds. A panic crossing
 /// the C boundary aborts the whole process on Rust 1.81 and later.
 fn guarded<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
@@ -1827,5 +2068,149 @@ mod tests {
             assert!(gf_server_new_with_options(&o).is_null());
         }
         assert!(rec.calls().is_empty());
+    }
+
+    /// What a test callback received: level, target, message.
+    type LoggedRecord = (u32, String, String);
+
+    /// `user_data` of the test callbacks: where they append.
+    type LogSink = std::sync::Mutex<Vec<LoggedRecord>>;
+
+    unsafe extern "C" fn collect_log(
+        user_data: *mut c_void,
+        level: u32,
+        target: *const c_char,
+        message: *const c_char,
+    ) {
+        // SAFETY: every test passes a `&'static LogSink` as `user_data`, and
+        // the layer passes NUL-terminated strings valid during the call.
+        let (sink, target, message) = unsafe {
+            (
+                &*user_data.cast::<LogSink>(),
+                CStr::from_ptr(target),
+                CStr::from_ptr(message),
+            )
+        };
+        sink.lock().unwrap_or_else(|e| e.into_inner()).push((
+            level,
+            target.to_str().unwrap().to_owned(),
+            message.to_str().unwrap().to_owned(),
+        ));
+    }
+
+    /// Run `emit` under a subscriber local to this thread (so it cannot meet
+    /// the process-global one of `gf_log_set_callback_delivers_and_installs_once`)
+    /// and return what the callback received.
+    fn logged_by(max_level: LevelFilter, emit: impl FnOnce()) -> Vec<LoggedRecord> {
+        let sink: &'static LogSink = Box::leak(Box::default());
+        let user_data = std::ptr::from_ref(sink).cast_mut().cast::<c_void>();
+        let subscriber = log_callback_subscriber(collect_log, user_data, max_level);
+        tracing::subscriber::with_default(subscriber, emit);
+        std::mem::take(&mut *sink.lock().unwrap())
+    }
+
+    #[test]
+    fn log_levels_map_both_ways() {
+        let levels = [
+            (Level::ERROR, 1, LevelFilter::ERROR),
+            (Level::WARN, 2, LevelFilter::WARN),
+            (Level::INFO, 3, LevelFilter::INFO),
+            (Level::DEBUG, 4, LevelFilter::DEBUG),
+            (Level::TRACE, 5, LevelFilter::TRACE),
+        ];
+        for (level, number, filter) in levels {
+            assert_eq!(log_level_number(&level), number);
+            assert_eq!(log_level_filter(number), Some(filter));
+        }
+        assert_eq!(log_level_filter(0), None);
+        assert_eq!(log_level_filter(6), None);
+        assert_eq!(log_level_filter(u32::MAX), None);
+    }
+
+    #[test]
+    fn log_c_string_replaces_interior_nul() {
+        assert_eq!(log_c_string("plain").to_str().unwrap(), "plain");
+        assert_eq!(
+            log_c_string("a\0b\0").to_str().unwrap(),
+            "a\u{FFFD}b\u{FFFD}"
+        );
+        assert_eq!(log_c_string("").to_bytes(), b"");
+    }
+
+    #[test]
+    fn log_line_is_the_message_then_its_fields() {
+        let records = logged_by(LevelFilter::TRACE, || {
+            tracing::info!(target: "gf_test", frames = 3, kind = "flip", "classifier flipped");
+            tracing::warn!(target: "gf_test", "bare");
+            tracing::info!(target: "gf_test", "nul \0 inside");
+            tracing::info!(target: "gf_test", port = 443);
+            tracing::info!(target: "gf_test", message = "as str", extra = "q");
+        });
+        let expected = [
+            (3, "gf_test", "classifier flipped frames=3 kind=\"flip\""),
+            (2, "gf_test", "bare"),
+            (3, "gf_test", "nul \u{FFFD} inside"),
+            (3, "gf_test", "port=443"),
+            (3, "gf_test", "as str extra=\"q\""),
+        ];
+        let got: Vec<_> = records
+            .iter()
+            .map(|(l, t, m)| (*l, t.as_str(), m.as_str()))
+            .collect();
+        assert_eq!(got, expected);
+    }
+
+    #[derive(Debug)]
+    struct Outer(Inner);
+    #[derive(Debug)]
+    struct Inner;
+
+    impl std::fmt::Display for Outer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("outer failed")
+        }
+    }
+
+    impl std::fmt::Display for Inner {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("inner cause")
+        }
+    }
+
+    impl std::error::Error for Inner {}
+
+    impl std::error::Error for Outer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn log_line_prints_an_error_with_its_sources() {
+        let records = logged_by(LevelFilter::TRACE, || {
+            let e = Outer(Inner);
+            tracing::warn!(target: "gf_test", err = &e as &(dyn std::error::Error + 'static), "refused");
+        });
+        assert_eq!(records[0].2, "refused err=outer failed: inner cause");
+    }
+
+    #[test]
+    fn log_callback_drops_records_above_max_level() {
+        let records = logged_by(LevelFilter::INFO, || {
+            tracing::error!(target: "gf_test", "e");
+            tracing::info!(target: "gf_test", "i");
+            tracing::debug!(target: "gf_test", "d");
+            tracing::trace!(target: "gf_test", "t");
+        });
+        let levels: Vec<u32> = records.iter().map(|r| r.0).collect();
+        assert_eq!(levels, [1, 3]);
+    }
+
+    #[test]
+    fn gf_log_set_callback_rejects_bad_arguments() {
+        let user_data = std::ptr::null_mut();
+        assert_eq!(gf_log_set_callback(None, user_data, 3), -1);
+        assert_eq!(gf_log_set_callback(Some(collect_log), user_data, 0), -1);
+        assert_eq!(gf_log_set_callback(Some(collect_log), user_data, 6), -1);
     }
 }
