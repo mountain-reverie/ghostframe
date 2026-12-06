@@ -205,8 +205,8 @@ impl SliceHeader {
 #[cfg(any(test, feature = "browserless-harness"))]
 pub(crate) use ghostframe_h264_syntax::escape_rbsp;
 pub(crate) use ghostframe_h264_syntax::{
-    split_annexb, unescape_nal, BitReader, BitWriter, ParseError, NAL_IDR, NAL_PPS, NAL_SLICE,
-    NAL_SPS,
+    BitReader, BitWriter, NAL_IDR, NAL_PPS, NAL_SLICE, NAL_SPS, ParseError, split_annexb,
+    unescape_nal,
 };
 
 // ------------------------------------------------------------------ writer
@@ -422,7 +422,7 @@ pub(crate) fn parse_slice_header(
                     _ => {
                         return Err(ParseError::Unsupported(
                             "memory_management_control_operation",
-                        ))
+                        ));
                     }
                 };
                 ops.push(op);
@@ -840,11 +840,7 @@ impl DecoderModel {
                 frame_num_offset += i64::from(max_fn);
             }
             let temp = 2 * (frame_num_offset + i64::from(h.frame_num));
-            if h.nal_ref_idc == 0 {
-                temp - 1
-            } else {
-                temp
-            }
+            if h.nal_ref_idc == 0 { temp - 1 } else { temp }
         } else {
             msb + lsb
         };
@@ -1593,7 +1589,7 @@ mod tests {
     #[test]
     fn mmco_variants_move_pictures() {
         let mut m = after_idr_and_ps(3); // LT0, ST 1,2,3
-                                         // Promote tag 2 (frame_num 2) to LT 1, forget tag 1.
+        // Promote tag 2 (frame_num 2) to LT 1, forget tag 1.
         let mut h = p_ref(4, 8);
         h.mmco = Some(vec![
             Mmco::MaxLong(2),

@@ -4,10 +4,10 @@
 //! installs a subscriber and no scoped dispatcher hides what the global path
 //! does. Its steps share the global, so they run in a fixed order.
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 type Records = Mutex<Vec<(u32, String, String)>>;
 

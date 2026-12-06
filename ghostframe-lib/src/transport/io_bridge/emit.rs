@@ -59,7 +59,7 @@ impl IoBridge {
     /// gate, nothing is held back: a bridge driven directly sends as it
     /// always did.
     pub(super) fn drain_reliable_emitter(&mut self, now: std::time::Instant) -> pacing::Stop {
-        use crate::transport::admission::{admit_one, Admit, AdmitClass};
+        use crate::transport::admission::{Admit, AdmitClass, admit_one};
         use crate::transport::reliable_emitter::emission_queue::Emission;
         // The largest datagram quinn takes now. It is not the size the
         // queued datagrams were built for: it can fall after they were (see
@@ -88,47 +88,48 @@ impl IoBridge {
             }
             let mut charged = 0usize;
             if let Some(gate) = self.rate.gate
-                && let Some(depth) = self.live_fifo_depth() {
-                    let depth = depth + self.unsent_bundle_bytes();
-                    // A record costs its length prefix here; the frame header
-                    // and the QUIC framing are charged once per bundle
-                    // (`note_bundle_enqueued`).
-                    let wire = bytes.len() + ghostframe_protocol::fec::frame::FEC_RECORD_LEN_PREFIX;
-                    let admit_class = match class {
-                        WireClass::NackRepair => AdmitClass::NackRepair,
-                        WireClass::LossRetransmit => AdmitClass::Retransmit,
-                        WireClass::Refinement => AdmitClass::Refinement,
-                        // First sends and the scheduler's own retry are the
-                        // scheduler's critical tier as far as the bucket is
-                        // concerned, and so are the H.264 fragments; control
-                        // datagrams never come through the emitter.
-                        WireClass::Critical
-                        | WireClass::SchedulerRetry
-                        | WireClass::H264
-                        | WireClass::Repair
-                        | WireClass::Control => AdmitClass::Critical,
-                    };
-                    match admit_one(
-                        &mut self.rate.admission,
-                        admit_class,
-                        wire,
-                        depth,
-                        gate.d_target,
-                    ) {
-                        Admit::Go => {
-                            charged = wire;
-                            self.telemetry.instr.admission.charged_bytes += wire as u64;
-                        }
-                        Admit::Depth => {
-                            self.wire.reliable_emitter.hold_emission(emission);
-                            return pacing::Stop::Depth;
-                        }
-                        Admit::Tokens => {
-                            self.wire.reliable_emitter.hold_emission(emission);
-                            return pacing::Stop::Tokens;
-                        }
+                && let Some(depth) = self.live_fifo_depth()
+            {
+                let depth = depth + self.unsent_bundle_bytes();
+                // A record costs its length prefix here; the frame header
+                // and the QUIC framing are charged once per bundle
+                // (`note_bundle_enqueued`).
+                let wire = bytes.len() + ghostframe_protocol::fec::frame::FEC_RECORD_LEN_PREFIX;
+                let admit_class = match class {
+                    WireClass::NackRepair => AdmitClass::NackRepair,
+                    WireClass::LossRetransmit => AdmitClass::Retransmit,
+                    WireClass::Refinement => AdmitClass::Refinement,
+                    // First sends and the scheduler's own retry are the
+                    // scheduler's critical tier as far as the bucket is
+                    // concerned, and so are the H.264 fragments; control
+                    // datagrams never come through the emitter.
+                    WireClass::Critical
+                    | WireClass::SchedulerRetry
+                    | WireClass::H264
+                    | WireClass::Repair
+                    | WireClass::Control => AdmitClass::Critical,
+                };
+                match admit_one(
+                    &mut self.rate.admission,
+                    admit_class,
+                    wire,
+                    depth,
+                    gate.d_target,
+                ) {
+                    Admit::Go => {
+                        charged = wire;
+                        self.telemetry.instr.admission.charged_bytes += wire as u64;
+                    }
+                    Admit::Depth => {
+                        self.wire.reliable_emitter.hold_emission(emission);
+                        return pacing::Stop::Depth;
+                    }
+                    Admit::Tokens => {
+                        self.wire.reliable_emitter.hold_emission(emission);
+                        return pacing::Stop::Tokens;
                     }
                 }
+            }
             let outcome = self.send_counted(&bytes, class, emission.wire_seq());
             if matches!(
                 outcome,
@@ -266,7 +267,7 @@ impl IoBridge {
         bytes: &[u8],
         class: WireClass,
     ) -> Option<crate::transport::reliable_emitter::Content> {
-        use crate::transport::protocol::{FrameHeader, FRAME_FLAG_PAD, FRAME_HEADER_SIZE};
+        use crate::transport::protocol::{FRAME_FLAG_PAD, FRAME_HEADER_SIZE, FrameHeader};
         use crate::transport::reliable_emitter::Content;
         // A tile datagram sets the top bit of its first byte.
         if bytes.len() < FRAME_HEADER_SIZE
@@ -384,22 +385,23 @@ impl IoBridge {
         // record, before packing.
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some(inj) = self.hooks.loss.outbound_loss.as_mut()
-            && inj.should_drop(dg) {
-                self.consumed_before_wire(wire_seq, dg.len());
-                return crate::transport::reliable_emitter::traits::SendOutcome::Sent;
-                // injected loss: consumed, see above
-            }
+            && inj.should_drop(dg)
+        {
+            self.consumed_before_wire(wire_seq, dg.len());
+            return crate::transport::reliable_emitter::traits::SendOutcome::Sent;
+            // injected loss: consumed, see above
+        }
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some(plan) = self.hooks.loss.drop_plan.as_ref()
             && plan
                 .lock()
                 .expect("drop_plan mutex poisoned")
                 .should_drop(dg)
-            {
-                self.consumed_before_wire(wire_seq, dg.len());
-                return crate::transport::reliable_emitter::traits::SendOutcome::Sent;
-                // injected drop: consumed, see above
-            }
+        {
+            self.consumed_before_wire(wire_seq, dg.len());
+            return crate::transport::reliable_emitter::traits::SendOutcome::Sent;
+            // injected drop: consumed, see above
+        }
         self.send_counted_framed(dg, class, wire_seq)
     }
 

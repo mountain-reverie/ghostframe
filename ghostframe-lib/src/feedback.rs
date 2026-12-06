@@ -15,8 +15,8 @@
 //! [`FeedbackSink::enable`], so a session that does not use it pays nothing.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::tile::TILE_SIZE;
 

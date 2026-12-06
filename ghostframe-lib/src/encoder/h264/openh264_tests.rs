@@ -18,12 +18,12 @@ use super::backend::{
     BackendError, BackendFeedback, EncodedAu, H264Backend, Nv12View, RateTarget, StreamConfig,
 };
 use super::observed_tests::{
-    assert_idr_accounting, assert_marks_resume, assert_recovered, cobatched, count_events,
-    has_cobatch, run_with, LoopEngine, Script,
+    LoopEngine, Script, assert_idr_accounting, assert_marks_resume, assert_recovered, cobatched,
+    count_events, has_cobatch, run_with,
 };
-use super::openh264::{nv12_to_i420, OpenH264Backend};
-use super::openh264_sim::{sim_params, MarkShape, Openh264Sim, SimFrame, SimPolicy};
-use super::openh264_sys::{Lib, LOW_COMPLEXITY, MEDIUM_COMPLEXITY};
+use super::openh264::{OpenH264Backend, nv12_to_i420};
+use super::openh264_sim::{MarkShape, Openh264Sim, SimFrame, SimPolicy, sim_params};
+use super::openh264_sys::{LOW_COMPLEXITY, Lib, MEDIUM_COMPLEXITY};
 use super::pcm_decoder::{PcmDecoder, Strictness};
 use super::refs::{FramePlan, IdrCause, Intent};
 use super::syntax::{Mmco, Rplm, SliceHeader, StreamParams};
@@ -501,14 +501,16 @@ fn openh264_mark_failed_feedback_makes_the_library_mark_again() {
         rig.confirm_delay = None;
         let mut failed_at = None;
         for i in 0..110 {
-            if send_failed && failed_at.is_none()
-                && let Some(m) = rig.marks.first().copied().filter(|m| i >= m.idx + 3) {
-                    rig.be.feedback(BackendFeedback::LtrMarkFailed {
-                        idr_pic_id: m.idr_pic_id,
-                        frame_num: m.marked_fn,
-                    });
-                    failed_at = Some(i);
-                }
+            if send_failed
+                && failed_at.is_none()
+                && let Some(m) = rig.marks.first().copied().filter(|m| i >= m.idx + 3)
+            {
+                rig.be.feedback(BackendFeedback::LtrMarkFailed {
+                    idr_pic_id: m.idr_pic_id,
+                    frame_num: m.marked_fn,
+                });
+                failed_at = Some(i);
+            }
             rig.step(&scene_nv12(i, 128, 128, Scene::Calm), false);
         }
         rig
@@ -1156,10 +1158,10 @@ fn drive(e: &mut dyn Engine) -> (Vec<Shape>, Vec<SliceHeader>, Premise) {
                                 && (h.frame_num + 0x7fff) & 0x7fff == frame_num)
                     })
                     .map(|h| h.frame_num)
-                {
-                    fed.push((m, frame_num));
-                    confirmed_now = true;
-                }
+            {
+                fed.push((m, frame_num));
+                confirmed_now = true;
+            }
             e.feedback(fb);
         }
         // A loss found in the very batch that confirms a mark: the library

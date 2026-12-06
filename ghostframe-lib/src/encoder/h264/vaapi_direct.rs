@@ -30,10 +30,10 @@ use super::backend::{
     AuMeta, BackendError, BackendFeedback, EncodedAu, H264Backend, Nv12View, RateTarget, RcMode,
     StreamConfig,
 };
-use super::param_sets::{write_pps, write_sps, SeqConfig};
+use super::param_sets::{SeqConfig, write_pps, write_sps};
 use super::refs::{FramePlan, Plan, RefConfig, RefManager, RefTarget, ResidentRef};
 use super::syntax::{
-    parse_access_unit, write_slice_header, Mmco, StreamParams, NAL_IDR, NAL_SLICE,
+    Mmco, NAL_IDR, NAL_SLICE, StreamParams, parse_access_unit, write_slice_header,
 };
 use super::tracker::PicKind;
 use super::va_sys::*;

@@ -19,13 +19,13 @@
 use std::time::{Duration, Instant};
 
 use ghostframe_protocol::protocol::{
-    FrameRefInfo, FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
-    FRAME_FLAG_TARGET_IS_LT, REF_FRAME_NONE,
+    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
+    FRAME_FLAG_TARGET_IS_LT, FrameRefInfo, REF_FRAME_NONE,
 };
 
 use super::backend::BackendFeedback;
 use super::syntax::{DecoderModel, Effective, Mmco, RefPic, Rplm, SliceHeader, StreamParams};
-use super::tracker::{seq_lt, FragAck, FrameRec, FrameState, FrameTable, PicKind};
+use super::tracker::{FragAck, FrameRec, FrameState, FrameTable, PicKind, seq_lt};
 
 pub(crate) const LT_SLOTS: usize = 2;
 
@@ -534,9 +534,10 @@ impl RefManager {
         for k in 0..LT_SLOTS {
             let s = &self.slots[k];
             if let (true, Some(seq)) = (s.confirmed, s.occupant)
-                && best.is_none_or(|b| seq_lt(b.seq, seq)) {
-                    best = Some(Anchor { slot: k as u8, seq });
-                }
+                && best.is_none_or(|b| seq_lt(b.seq, seq))
+            {
+                best = Some(Anchor { slot: k as u8, seq });
+            }
         }
         best
     }
@@ -1143,23 +1144,24 @@ impl RefManager {
         // gap-fill over, evicting it, or ahead of the client's newest
         // reference, which the gate refuses.
         if let Chain::Recovering { reroots, .. } = &self.chain
-            && let Some(&last) = reroots.last() {
-                // Observed: the re-root need not stay resident (the library
-                // keeps one short-term picture), only be decoded.
-                if self.table.state(last) == Some(FrameState::Decoded)
-                    && (self.cfg.observed || self.resident(last))
-                {
-                    // Observed: the backend's chain runs on from its newest
-                    // frame, which `prev` already is.
-                    if !self.cfg.observed {
-                        self.prev = Some(last);
-                    }
-                    self.chain = Chain::Healthy;
-                    self.stats.recovered += 1;
-                    self.end_recovery_episode(now);
-                    self.stats.frames_dead += u64::from(self.table.supersede_suspects(last));
+            && let Some(&last) = reroots.last()
+        {
+            // Observed: the re-root need not stay resident (the library
+            // keeps one short-term picture), only be decoded.
+            if self.table.state(last) == Some(FrameState::Decoded)
+                && (self.cfg.observed || self.resident(last))
+            {
+                // Observed: the backend's chain runs on from its newest
+                // frame, which `prev` already is.
+                if !self.cfg.observed {
+                    self.prev = Some(last);
                 }
+                self.chain = Chain::Healthy;
+                self.stats.recovered += 1;
+                self.end_recovery_episode(now);
+                self.stats.frames_dead += u64::from(self.table.supersede_suspects(last));
             }
+        }
         if matches!(self.chain, Chain::Healthy) && !self.prev_usable() {
             match self.anchor() {
                 Some(root) => {
@@ -1761,9 +1763,10 @@ impl RefManager {
         match &au.mmco {
             None => {
                 if dpb.len() >= max_refs
-                    && let Some(i) = dpb.oldest_st(cur, max_fn) {
-                        dpb.st.remove(i);
-                    }
+                    && let Some(i) = dpb.oldest_st(cur, max_fn)
+                {
+                    dpb.st.remove(i);
+                }
             }
             Some(ops) => {
                 for op in ops {

@@ -325,14 +325,18 @@ fn oob_bridge() -> (IoBridge, UnixStream) {
 /// that never had anything to recover.
 fn assert_oob_premises(bridge: &IoBridge) {
     assert!(bridge.tile.palette_table.delivered.contains(PALETTE));
-    assert!(bridge
-        .wire
-        .reliable_emitter
-        .has_cache_entries_for_tile(1, 2));
-    assert!(bridge
-        .wire
-        .reliable_emitter
-        .has_cache_entries_for_tile(3, 3));
+    assert!(
+        bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(1, 2)
+    );
+    assert!(
+        bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(3, 3)
+    );
     assert_eq!(bridge.mode.classifier.repaint_grace_until_us(), None);
     assert!(bridge.frame_path.pending_controls.is_empty());
 }
@@ -390,10 +394,12 @@ async fn thin_uncached_still_only_rebundles() {
     bridge.handle_decode_error(thin_uncached(1, 2));
 
     assert!(!bridge.tile.palette_table.delivered.contains(PALETTE));
-    assert!(bridge
-        .wire
-        .reliable_emitter
-        .has_cache_entries_for_tile(1, 2));
+    assert!(
+        bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(1, 2)
+    );
     assert!(bridge.frame_path.pending_controls.is_empty());
     assert_eq!(bridge.mode.classifier.repaint_grace_until_us(), None);
 }
@@ -411,14 +417,18 @@ async fn an_out_of_grid_index_oob_acts_on_nothing() {
 
     assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 4);
     assert!(bridge.tile.palette_table.delivered.contains(PALETTE));
-    assert!(bridge
-        .wire
-        .reliable_emitter
-        .has_cache_entries_for_tile(1, 2));
-    assert!(bridge
-        .wire
-        .reliable_emitter
-        .has_cache_entries_for_tile(3, 3));
+    assert!(
+        bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(1, 2)
+    );
+    assert!(
+        bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(3, 3)
+    );
     assert!(bridge.frame_path.pending_controls.is_empty());
     assert_eq!(bridge.mode.classifier.repaint_grace_until_us(), None);
 }

@@ -36,11 +36,11 @@ pub(super) struct FecTx {
     pub(super) offered_wire_bytes: f64,
 }
 use crate::transport::fec_tx::block_table::{
-    Action, AlarmKind, BlockId, ClosedBlock as TableBlock, Rtt, FEC_TX_MAX_BLOCKS,
+    Action, AlarmKind, BlockId, ClosedBlock as TableBlock, FEC_TX_MAX_BLOCKS, Rtt,
 };
 use crate::transport::fec_tx::packer::{BundleKind, SealedBundle};
 use crate::transport::reliable_emitter::{RetxCause, RetxRequest};
-use ghostframe_protocol::fec::frame::{RepairFrame, FEC_REPAIR_HEADER_LEN};
+use ghostframe_protocol::fec::frame::{FEC_REPAIR_HEADER_LEN, RepairFrame};
 
 /// Why the packer closed a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,10 +278,10 @@ impl IoBridge {
         let mut want = a.live_params(rate, max_dg, fps, now_us);
         if let (Some(w), Some(cur)) = (want, live)
             && w.t_ms.abs_diff(cur.t_ms) <= 1
-                && u16::from(w.k_max.abs_diff(cur.k_max)) * 8 <= u16::from(cur.k_max)
-            {
-                want = live;
-            }
+            && u16::from(w.k_max.abs_diff(cur.k_max)) * 8 <= u16::from(cur.k_max)
+        {
+            want = live;
+        }
         self.apply_fec_live(want);
         let live = self.fec.fec_live;
         if let Some(a) = self.fec.fec_adapt.as_mut() {
@@ -563,7 +563,7 @@ impl IoBridge {
     /// each into `pending_bundles` behind everything already there. Returns
     /// why it stopped: `Depth` or `Tokens` leave the job queued.
     pub(super) fn service_pending_repairs(&mut self) -> pacing::Stop {
-        use crate::transport::admission::{admit_one, Admit, AdmitClass};
+        use crate::transport::admission::{Admit, AdmitClass, admit_one};
         while let Some(len) = self.fec.pending_repairs.front().map(RepairJob::len) {
             let max_dg = match self.live_max_dg() {
                 Some(m) if self.framed_sink_present() => m,
@@ -583,20 +583,21 @@ impl IoBridge {
                 return pacing::Stop::Rejected;
             }
             if let Some(gate) = self.rate.gate
-                && let Some(depth) = self.live_fifo_depth() {
-                    let depth = depth + self.unsent_bundle_bytes();
-                    match admit_one(
-                        &mut self.rate.admission,
-                        AdmitClass::Critical,
-                        len,
-                        depth,
-                        gate.d_target,
-                    ) {
-                        Admit::Go => self.telemetry.instr.admission.charged_bytes += len as u64,
-                        Admit::Depth => return pacing::Stop::Depth,
-                        Admit::Tokens => return pacing::Stop::Tokens,
-                    }
+                && let Some(depth) = self.live_fifo_depth()
+            {
+                let depth = depth + self.unsent_bundle_bytes();
+                match admit_one(
+                    &mut self.rate.admission,
+                    AdmitClass::Critical,
+                    len,
+                    depth,
+                    gate.d_target,
+                ) {
+                    Admit::Go => self.telemetry.instr.admission.charged_bytes += len as u64,
+                    Admit::Depth => return pacing::Stop::Depth,
+                    Admit::Tokens => return pacing::Stop::Tokens,
                 }
+            }
             let job = self.fec.pending_repairs.pop_front().expect("front exists");
             // Allocated here, when it is certain to be sealed and offered.
             let bundle_seq = self.wire.packer.alloc_seq();

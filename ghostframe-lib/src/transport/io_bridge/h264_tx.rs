@@ -654,9 +654,10 @@ impl IoBridge {
             // the acknowledgement releases it.
             if self.wire.reliable_emitter.h264.is_idr(frame_seq) == Some(false)
                 && let Some(e) = self.wire.reliable_emitter.h264.get(frame_seq, frag_idx)
-                    && e.datagram.len() >= h264_rate::PAD_MIN_TEMPLATE_BYTES {
-                        self.h264.pad_template = Some(e.datagram.clone());
-                    }
+                && e.datagram.len() >= h264_rate::PAD_MIN_TEMPLATE_BYTES
+            {
+                self.h264.pad_template = Some(e.datagram.clone());
+            }
             self.wire.reliable_emitter.on_h264_ack(frame_seq, frag_idx);
             // An IDR draining on a slow link is progress.
             // A P frame's fragment acknowledged is progress too, until the client
@@ -819,11 +820,9 @@ impl IoBridge {
         let stalled = over_bound || no_progress || reset_storm;
 
         let was = self.h264.stalled;
-        if was
-            && let Some(t) = self.h264.stall_eval_at {
-                self.h264.stats.h264_stalled_ms +=
-                    now.saturating_duration_since(t).as_millis() as u64;
-            }
+        if was && let Some(t) = self.h264.stall_eval_at {
+            self.h264.stats.h264_stalled_ms += now.saturating_duration_since(t).as_millis() as u64;
+        }
         if stalled && !was {
             let st = &mut self.h264.stats;
             if over_bound {
@@ -889,9 +888,10 @@ impl IoBridge {
         // An IDR that was still being delivered is gone with the purge: the
         // manager sends it again at the return, not after its timeout.
         if self.h264_refs_live()
-            && let Some(st) = self.h264.refs.as_mut() {
-                st.mgr.idr_abandoned();
-            }
+            && let Some(st) = self.h264.refs.as_mut()
+        {
+            st.mgr.idr_abandoned();
+        }
         // Only frames sent after this count for the stall flag (and see
         // `ignore_before`): the last ones were purged or will never be
         // answered, and nothing is sent while the tile codec has the screen.
@@ -1449,12 +1449,13 @@ mod tests {
         }
         assert_eq!(b.wire.reliable_emitter.h264.frames(), H264_CACHE_FRAMES);
         assert!(b.wire.reliable_emitter.h264.get(1, 0).is_none());
-        assert!(b
-            .wire
-            .reliable_emitter
-            .h264
-            .get(H264_CACHE_FRAMES as u32 + 40, 0)
-            .is_some());
+        assert!(
+            b.wire
+                .reliable_emitter
+                .h264
+                .get(H264_CACHE_FRAMES as u32 + 40, 0)
+                .is_some()
+        );
         assert!(b.wire.reliable_emitter.stats.h264_cache_dropped > 0);
     }
 
@@ -1536,7 +1537,7 @@ mod tests {
         let framing = b.live_framing_len();
         assert!(framing >= 1);
 
-        use ghostframe_protocol::fec::frame::{FEC_RECORDS_HEADROOM, FEC_RECORD_LEN_PREFIX};
+        use ghostframe_protocol::fec::frame::{FEC_RECORD_LEN_PREFIX, FEC_RECORDS_HEADROOM};
         let raw = biggest + framing + FEC_RECORDS_HEADROOM + FEC_RECORD_LEN_PREFIX;
         // Exactly fits: nothing is retired.
         b.hooks.test.forced_raw_datagram_size_for_test = Some(raw);
@@ -1715,11 +1716,12 @@ mod tests {
         let ws: Vec<u32> = sent.iter().map(|x| x.0).collect();
         ack(&mut b, &ws);
         assert_eq!(b.rate.bwe_samples_buffer.len(), sent.len());
-        assert!(b
-            .rate
-            .bwe_samples_buffer
-            .iter()
-            .all(|s| s.tier == PassTier::Critical && s.size_bytes > 0));
+        assert!(
+            b.rate
+                .bwe_samples_buffer
+                .iter()
+                .all(|s| s.tier == PassTier::Critical && s.size_bytes > 0)
+        );
         assert!(
             b.wire.reliable_emitter.h264.is_empty(),
             "and the entries are released"
@@ -1748,27 +1750,29 @@ mod tests {
         send(&mut b, 1, true);
         let after_idr = b.rate.active_probe.as_ref().unwrap().packets_sent;
         assert!(after_idr > 0, "premise: the IDR's fragments were tagged");
-        assert!(b
-            .wire
-            .reliable_emitter
-            .h264
-            .get(1, 0)
-            .unwrap()
-            .probe
-            .is_some());
+        assert!(
+            b.wire
+                .reliable_emitter
+                .h264
+                .get(1, 0)
+                .unwrap()
+                .probe
+                .is_some()
+        );
         send(&mut b, 2, false);
         assert!(
             b.rate.active_probe.as_ref().unwrap().packets_sent > after_idr,
             "a P frame inside the window is part of its burst"
         );
-        assert!(b
-            .wire
-            .reliable_emitter
-            .h264
-            .get(2, 0)
-            .unwrap()
-            .probe
-            .is_some());
+        assert!(
+            b.wire
+                .reliable_emitter
+                .h264
+                .get(2, 0)
+                .unwrap()
+                .probe
+                .is_some()
+        );
         tokio::time::advance(Duration::from_secs(11)).await;
         let before = b.rate.active_probe.as_ref().unwrap().packets_sent;
         send(&mut b, 3, false);
@@ -1777,14 +1781,15 @@ mod tests {
             before,
             "after the window's end nothing is tagged"
         );
-        assert!(b
-            .wire
-            .reliable_emitter
-            .h264
-            .get(3, 0)
-            .unwrap()
-            .probe
-            .is_none());
+        assert!(
+            b.wire
+                .reliable_emitter
+                .h264
+                .get(3, 0)
+                .unwrap()
+                .probe
+                .is_none()
+        );
     }
 
     // ---- h264_stalled ----

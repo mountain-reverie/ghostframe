@@ -170,8 +170,8 @@ fn refs(b: &IoBridge) -> u32 {
 /// size is not split: it is not sent at all (frame dispatch refuses such a path
 /// first; this is the backstop), and one that fits goes out as exactly one.
 #[tokio::test(start_paused = true)]
-async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_fits_is_one_datagram(
-) {
+async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_fits_is_one_datagram()
+ {
     let mut b = bridge();
     let r#gen = b.tile.scheduler.bump_generation(TX, TY);
     b.tile.scheduler.enqueue_refinement_subset_at(
@@ -213,7 +213,10 @@ async fn a_repeated_cdf53_ack_credits_the_pass_once() {
     let before = b.tile.scheduler.delivery_window_acked_for_test();
     ack(&mut b, &[ws]);
     ack(&mut b, &[ws]);
-    assert_eq!(b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, r#gen), 1);
+    assert_eq!(
+        b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, r#gen),
+        1
+    );
     assert_eq!(
         b.tile.scheduler.delivery_window_acked_for_test(),
         before + 1
@@ -585,7 +588,10 @@ async fn a_retired_cdf53_ack_still_credits_the_pass() {
 
     ack(&mut b, &[sent[0].0]);
 
-    assert_eq!(b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, r#gen), 1);
+    assert_eq!(
+        b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, r#gen),
+        1
+    );
     assert_eq!(
         b.tile.scheduler.delivery_window_acked_for_test(),
         before + 1

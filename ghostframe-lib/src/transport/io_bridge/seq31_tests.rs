@@ -132,11 +132,11 @@ async fn leaving_h264_mode_keeps_the_serially_newest_abandon_point() {
 
 /// The server's probe cache and emission queue order frames serially too.
 mod cache {
+    use crate::transport::reliable_emitter::ReliableTileEmitter;
     use crate::transport::reliable_emitter::cache::CacheEntry;
     use crate::transport::reliable_emitter::h264::{H264Cache, H264Submit};
-    use crate::transport::reliable_emitter::ReliableTileEmitter;
     use bytes::Bytes;
-    use ghostframe_protocol::protocol::{fragment_frame, FRAME_HEADER_SIZE};
+    use ghostframe_protocol::protocol::{FRAME_HEADER_SIZE, fragment_frame};
     use std::time::Instant;
 
     /// `0x7FFF_FFFE, 0x7FFF_FFFF, 0, 1`: two frames either side of the wrap.

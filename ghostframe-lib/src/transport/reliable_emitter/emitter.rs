@@ -6,7 +6,7 @@ use crate::config::{DiagnosticsConfig, EmitterConfig};
 use crate::transport::reliable_emitter::cache::{CacheEntry, ProbeTag, RetransmitCache};
 use crate::transport::reliable_emitter::emission_queue::{Emission, EmissionQueue, WireClass};
 use crate::transport::reliable_emitter::h264::{
-    H264Cache, H264Submit, PadEntry, PadRing, H264_CACHE_FRAMES,
+    H264_CACHE_FRAMES, H264Cache, H264Submit, PadEntry, PadRing,
 };
 use crate::transport::reliable_emitter::pto::pto_for_attempt_with;
 use crate::transport::reliable_emitter::traits::{DatagramSender, SendOutcome};
@@ -564,9 +564,9 @@ impl ReliableTileEmitter {
                 .latest_tile_generation
                 .insert((key.tile_x, key.tile_y), g)
                 .is_some_and(|prev| prev != g)
-            {
-                self.stats.generation_replacements += 1;
-            }
+        {
+            self.stats.generation_replacements += 1;
+        }
         // One allocation from here on: the cache and the
         // emission queue share it by reference count.
         let bytes: Bytes = bytes.freeze();
@@ -1142,8 +1142,10 @@ impl ReliableTileEmitter {
                     cause,
                     probe_codec,
                     key.pass_idx,
-                    now.saturating_duration_since(entry.first_sent_at).as_micros(),
-                    now.saturating_duration_since(entry.last_sent_at).as_micros(),
+                    now.saturating_duration_since(entry.first_sent_at)
+                        .as_micros(),
+                    now.saturating_duration_since(entry.last_sent_at)
+                        .as_micros(),
                     entry.attempts,
                 );
             }
@@ -1217,9 +1219,9 @@ impl ReliableTileEmitter {
                     .latest_tile_generation
                     .get(&(key.tile_x, key.tile_y))
                     .is_some_and(|&latest| latest != g)
-                {
-                    self.stats.loss_path_resends_superseded += 1;
-                }
+            {
+                self.stats.loss_path_resends_superseded += 1;
+            }
             let bytes = Bytes::from(bytes);
             entry.latest_ws = ws;
             self.transmissions.push(EmittedDatagram {
@@ -2671,9 +2673,10 @@ mod tests {
             None,
             t0,
         );
-        assert!(e
-            .retire_stuck(t0 + Duration::from_secs(30), Duration::from_secs(30))
-            .is_empty());
+        assert!(
+            e.retire_stuck(t0 + Duration::from_secs(30), Duration::from_secs(30))
+                .is_empty()
+        );
         assert_eq!(e.pending_cache_entries(), 1);
         assert_eq!(
             e.retire_stuck(
@@ -2731,9 +2734,10 @@ mod tests {
                 t0,
             );
         }
-        assert!(e
-            .retire_stuck(t0 + Duration::from_secs(5), Duration::from_secs(30))
-            .is_empty());
+        assert!(
+            e.retire_stuck(t0 + Duration::from_secs(5), Duration::from_secs(30))
+                .is_empty()
+        );
         assert_eq!(e.pending_cache_entries(), 100);
         assert_eq!(e.stats.stuck_entries_retired, 0);
     }

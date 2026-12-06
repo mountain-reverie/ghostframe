@@ -73,11 +73,11 @@ pub(super) struct Wire {
     /// and coverage outlives the cache entry (see that module's doc).
     pub(super) reliable_emitter: crate::transport::reliable_emitter::ReliableTileEmitter,
 }
-use crate::transport::departure::{fifo_bytes, FIFO_DATAGRAM_OVERHEAD};
+use crate::transport::departure::{FIFO_DATAGRAM_OVERHEAD, fifo_bytes};
 use crate::transport::fec_tx::packer::{BundleKind, Packer, RecordMeta, SealedBundle};
+use crate::transport::reliable_emitter::Content;
 use crate::transport::reliable_emitter::emitter::EmittedDatagram;
 use crate::transport::reliable_emitter::traits::SendOutcome;
-use crate::transport::reliable_emitter::Content;
 use crate::transport::transmission_ledger::Transmission;
 use ghostframe_protocol::fec::frame::FEC_RECORD_LEN_PREFIX;
 use smallvec::SmallVec;
@@ -119,23 +119,24 @@ impl IoBridge {
     fn offer_to_live(&mut self, dg: &[u8]) -> Offer {
         #[cfg(test)]
         if self.live_send_handle().is_none()
-            && let Some(w) = self.hooks.test.test_wire.as_mut() {
-                if w.too_large {
-                    return Offer::Refused(quinn_proto::SendDatagramError::TooLarge);
-                }
-                if w.blocked {
-                    return Offer::Refused(quinn_proto::SendDatagramError::Blocked(
-                        bytes::Bytes::new(),
-                    ));
-                }
-                w.cum += dg.len() as u64 + 1;
-                return Offer::Taken {
-                    handle: self.sessions.last_hello_from.unwrap_or(ConnectionHandle(0)),
-                    cum: w.cum,
-                    framing: 1,
-                    queued: 0,
-                };
+            && let Some(w) = self.hooks.test.test_wire.as_mut()
+        {
+            if w.too_large {
+                return Offer::Refused(quinn_proto::SendDatagramError::TooLarge);
             }
+            if w.blocked {
+                return Offer::Refused(
+                    quinn_proto::SendDatagramError::Blocked(bytes::Bytes::new()),
+                );
+            }
+            w.cum += dg.len() as u64 + 1;
+            return Offer::Taken {
+                handle: self.sessions.last_hello_from.unwrap_or(ConnectionHandle(0)),
+                cum: w.cum,
+                framing: 1,
+                queued: 0,
+            };
+        }
         let send_capacity = self.server.datagram_send_buffer();
         let Some(handle) = self.live_send_handle() else {
             return Offer::NoSession;
@@ -467,12 +468,13 @@ impl IoBridge {
         self.hooks.test.sent_frames_for_test.push(b.bytes.clone());
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some(cap) = self.hooks.loss.outbound_bandwidth_cap.as_mut()
-            && !cap.try_consume(b.bytes.len(), now_std()) {
-                // Consumed, and departed as far as the transport is
-                // concerned: later acknowledgements will find the loss.
-                self.stamp_departure(b.bundle_seq, now_std());
-                return true;
-            }
+            && !cap.try_consume(b.bytes.len(), now_std())
+        {
+            // Consumed, and departed as far as the transport is
+            // concerned: later acknowledgements will find the loss.
+            self.stamp_departure(b.bundle_seq, now_std());
+            return true;
+        }
         match self.offer_to_live(&b.bytes) {
             Offer::NoSession => {
                 self.loss

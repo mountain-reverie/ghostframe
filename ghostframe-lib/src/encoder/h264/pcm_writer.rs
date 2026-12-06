@@ -14,7 +14,7 @@
 
 use super::syntax::BitWriter;
 use super::syntax::{
-    escape_rbsp, write_slice_header, SliceHeader, SliceType, StreamParams, NAL_IDR, NAL_SLICE,
+    NAL_IDR, NAL_SLICE, SliceHeader, SliceType, StreamParams, escape_rbsp, write_slice_header,
 };
 
 pub(crate) const MB_COLS: usize = 8;
@@ -482,13 +482,7 @@ mod tests {
         let clean = i420_of(&nv12);
         let at = (9 / MB_COLS * 16 + 4) * WIDTH + 9 % MB_COLS * 16 + 4;
         let was = u32::from(clean[at + WIDTH + 1]);
-        let toward_middle = |d: u32| -> u32 {
-            if was == LIGHT {
-                LIGHT - d
-            } else {
-                DARK + d
-            }
-        };
+        let toward_middle = |d: u32| -> u32 { if was == LIGHT { LIGHT - d } else { DARK + d } };
         for (d, ambiguous, right) in [
             (14, 0, true),
             (64, 0, true),

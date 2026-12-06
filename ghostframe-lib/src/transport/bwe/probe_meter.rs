@@ -278,7 +278,7 @@ mod tests {
         let mut m = ProbeMeter::default();
         feed(&mut m, tag(1, 10, 10_000), 10, 1250, 1_000, 1_000, 0); // 10 M
         feed(&mut m, tag(2, 10, 10_000), 10, 1250, 1_000, 2_000, 100_000); // 4.75 M
-                                                                           // The last cluster read in the feedback, not the highest.
+        // The last cluster read in the feedback, not the highest.
         assert_eq!(m.finish_feedback(), Some(4_750_000));
     }
 

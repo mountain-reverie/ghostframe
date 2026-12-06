@@ -24,14 +24,14 @@
 //! `quarter_id = session_stream_id / 4`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::{Bytes, BytesMut};
 use quinn_proto::{Connection, Dir, SendDatagramError, StreamId};
 use web_transport_proto::{ConnectRequest, ConnectResponse, Settings, VarInt};
 
-use crate::transport::log_limit::{info_limited, warn_limited, WarnLimiter};
+use crate::transport::log_limit::{WarnLimiter, info_limited, warn_limited};
 use crate::transport::origin::OriginPolicy;
 use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG;
 
@@ -1878,7 +1878,7 @@ mod tests {
 
     #[test]
     fn a_refused_origin_stays_403_whatever_the_epoch() {
-        use web_transport_proto::http::{header::ORIGIN, HeaderValue};
+        use web_transport_proto::http::{HeaderValue, header::ORIGIN};
         let url = format!(
             "https://box.example/?{}",
             ghostframe_protocol::epoch_query()

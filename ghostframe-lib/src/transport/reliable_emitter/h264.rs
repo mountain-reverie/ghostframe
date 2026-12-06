@@ -402,7 +402,7 @@ mod tests {
 #[cfg(test)]
 mod emitter_tests {
     use super::*;
-    use crate::transport::protocol::{fragment_frame, FRAME_HEADER_SIZE, NO_ACK};
+    use crate::transport::protocol::{FRAME_HEADER_SIZE, NO_ACK, fragment_frame};
     use crate::transport::reliable_emitter::emission_queue::{Emission, WireClass};
     use crate::transport::reliable_emitter::{
         Content, ReliableTileEmitter, RetxCause, RetxRequest,

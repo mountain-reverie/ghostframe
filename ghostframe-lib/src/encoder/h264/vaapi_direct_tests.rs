@@ -301,9 +301,10 @@ fn run(sc: &Scenario) -> Option<Run> {
             }
         }
         if let Some((at, bps)) = sc.rate_change
-            && at == n {
-                backend.set_rate(RateTarget::steady(bps, 30));
-            }
+            && at == n
+        {
+            backend.set_rate(RateTarget::steady(bps, 30));
+        }
         mgr.tick(now, sc.srtt);
         let Plan::Frame(plan) = mgr.plan_next(n, now) else {
             panic!("{}: unexpected hold at frame {n}", sc.name);
@@ -1322,9 +1323,16 @@ fn h264_direct_probe_raise_lever_b_at_40pct() {
         ratios.push(ratio);
         eprintln!(
             "probe_raise_40 #{k}: window {} B ({:.2}x avg each) = {sum} B = {ratio:.2} of the {WINDOW_BYTES:.0} B asked; after {} B; stream avg before {before:.0} B",
-            win.iter().map(|b| b.to_string()).collect::<Vec<_>>().join("/"),
+            win.iter()
+                .map(|b| b.to_string())
+                .collect::<Vec<_>>()
+                .join("/"),
             mean(win) / avg_w,
-            after.iter().map(|b| b.to_string()).collect::<Vec<_>>().join("/"),
+            after
+                .iter()
+                .map(|b| b.to_string())
+                .collect::<Vec<_>>()
+                .join("/"),
         );
     }
     let mean_ratio = ratios.iter().sum::<f64>() / ratios.len() as f64;

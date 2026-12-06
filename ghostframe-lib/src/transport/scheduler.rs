@@ -16,8 +16,8 @@ pub(crate) use slab::{Handle, Slab};
 
 #[path = "scheduler/slots.rs"]
 pub(crate) mod slots;
-pub(crate) use slots::SlotMap;
 use slots::PASS_SLOTS;
+pub(crate) use slots::SlotMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkState {
@@ -446,9 +446,10 @@ impl Scheduler {
         let mut seen: std::collections::HashSet<(u8, u8)> = std::collections::HashSet::new();
         for h in self.refinement_order.iter().flatten() {
             if let Some(w) = self.work.get(*h)
-                && w.state != WorkState::Acked {
-                    seen.insert((w.tile_x, w.tile_y));
-                }
+                && w.state != WorkState::Acked
+            {
+                seen.insert((w.tile_x, w.tile_y));
+            }
         }
         seen.len() as u32
     }
@@ -526,12 +527,13 @@ impl Scheduler {
             return;
         };
         if let Some(w) = self.work.get_mut(h)
-            && matches!(w.state, WorkState::Pending | WorkState::InFlight) {
-                if w.state == WorkState::Pending {
-                    self.pending_items -= 1;
-                }
-                w.state = WorkState::Superseded;
+            && matches!(w.state, WorkState::Pending | WorkState::InFlight)
+        {
+            if w.state == WorkState::Pending {
+                self.pending_items -= 1;
             }
+            w.state = WorkState::Superseded;
+        }
     }
 
     /// Push an already-formed `TileWork` straight into `refinement_queue`,
@@ -615,12 +617,13 @@ impl Scheduler {
         for p in 0..crate::narrow::u8_sat(PASS_SLOTS) {
             if let Some(h) = self.slots.handle(tile_x, tile_y, p)
                 && let Some(w) = self.work.get_mut(h)
-                    && matches!(w.state, WorkState::Pending | WorkState::InFlight) {
-                        if w.state == WorkState::Pending {
-                            self.pending_items -= 1;
-                        }
-                        w.state = WorkState::Superseded;
-                    }
+                && matches!(w.state, WorkState::Pending | WorkState::InFlight)
+            {
+                if w.state == WorkState::Pending {
+                    self.pending_items -= 1;
+                }
+                w.state = WorkState::Superseded;
+            }
         }
     }
 
@@ -1430,7 +1433,14 @@ impl Scheduler {
         pass_mask: u16,
         payloads: Vec<Vec<u8>>,
     ) {
-        self.enqueue_refinement_subset_at(tile_x, tile_y, r#gen, pass_mask, payloads, Instant::now());
+        self.enqueue_refinement_subset_at(
+            tile_x,
+            tile_y,
+            r#gen,
+            pass_mask,
+            payloads,
+            Instant::now(),
+        );
     }
 
     /// Same as `enqueue_refinement_subset`, but takes the caller's `now`
@@ -1524,12 +1534,16 @@ mod tests {
         s.bump_generation(1, 2);
         // (1,2) work superseded; (3,0) work untouched.
         let states = s.queue_states_for_test();
-        assert!(states
-            .iter()
-            .any(|(x, y, st)| *x == 1 && *y == 2 && *st == WorkState::Superseded));
-        assert!(states
-            .iter()
-            .any(|(x, y, st)| *x == 3 && *y == 0 && *st == WorkState::Pending));
+        assert!(
+            states
+                .iter()
+                .any(|(x, y, st)| *x == 1 && *y == 2 && *st == WorkState::Superseded)
+        );
+        assert!(
+            states
+                .iter()
+                .any(|(x, y, st)| *x == 3 && *y == 0 && *st == WorkState::Pending)
+        );
     }
 
     #[test]
@@ -1539,9 +1553,11 @@ mod tests {
         // The queued work is at gen=3; bumping any gen on that tile invalidates it.
         s.bump_generation(1, 2);
         let states = s.queue_states_for_test();
-        assert!(states
-            .iter()
-            .any(|(x, y, st)| *x == 1 && *y == 2 && *st == WorkState::Superseded));
+        assert!(
+            states
+                .iter()
+                .any(|(x, y, st)| *x == 1 && *y == 2 && *st == WorkState::Superseded)
+        );
     }
 
     #[test]
@@ -2497,11 +2513,11 @@ mod tests {
     fn record_cdf53_ack_is_idempotent_per_pass_idx() {
         let mut s = Scheduler::new(4, 4);
         s.bump_generation(2, 3); // make gen 1 the live generation
-                                 // ACK pass 3 of (2,3, gen=1) eleven times — should not satisfy
-                                 // tile_fully_acked(.., max_passes=14). Pre-fix this would have
-                                 // counted 11 and remained under threshold, but a 4×PASS dupe
-                                 // (4*4=16) would falsely pass; with the bitmap, no number of
-                                 // dupes of a single pass_idx can fool it.
+        // ACK pass 3 of (2,3, gen=1) eleven times — should not satisfy
+        // tile_fully_acked(.., max_passes=14). Pre-fix this would have
+        // counted 11 and remained under threshold, but a 4×PASS dupe
+        // (4*4=16) would falsely pass; with the bitmap, no number of
+        // dupes of a single pass_idx can fool it.
         for _ in 0..11 {
             s.record_cdf53_ack(2, 3, 1, 3);
         }

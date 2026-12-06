@@ -10,7 +10,7 @@ use super::*;
 use crate::transport::reliable_emitter::cache::ProbeTag;
 use crate::transport::reliable_emitter::{Content, EmitKey};
 use ghostframe_protocol::fec::feedback::{BundleAck, BundleAckBatch};
-use ghostframe_protocol::fec::frame::{parse, records, Frame};
+use ghostframe_protocol::fec::frame::{Frame, parse, records};
 use tokio::net::UnixStream;
 
 const H: ConnectionHandle = ConnectionHandle(3);
@@ -744,13 +744,14 @@ async fn a_repair_bundle_is_one_recordless_transmission_billed_as_repair() {
         1,
         "one ledger transmission"
     );
-    assert!(b
-        .loss
-        .transmission_ledger
-        .peek(seq)
-        .unwrap()
-        .records
-        .is_empty());
+    assert!(
+        b.loss
+            .transmission_ledger
+            .peek(seq)
+            .unwrap()
+            .records
+            .is_empty()
+    );
     assert_eq!(
         b.unsent_bundle_bytes(),
         len + b.live_framing_len(),

@@ -803,7 +803,7 @@ impl AccessConfig {
                         variable: "GHOSTFRAME_ACCESS_RECHECK_SECS",
                         value: raw,
                         expected: "whole seconds from 1 to 86400",
-                    })
+                    });
                 }
             }
         }
@@ -1062,10 +1062,12 @@ mod tests {
 
     #[test]
     fn web_origins_split_and_trim() {
-        assert!(AccessConfig::from_lookup(lookup(&[]))
-            .unwrap()
-            .web_origins
-            .is_empty());
+        assert!(
+            AccessConfig::from_lookup(lookup(&[]))
+                .unwrap()
+                .web_origins
+                .is_empty()
+        );
         let c = AccessConfig::from_lookup(lookup(&[(
             "GHOSTFRAME_WEB_ORIGINS",
             " https://a.example , ,https://127.0.0.1:* ",
@@ -1470,9 +1472,11 @@ mod tests {
 
     #[test]
     fn transport_config_loss_injector_none_when_unset() {
-        assert!(TransportConfig::from_lookup(lookup(&[]))
-            .inbound_loss
-            .is_none());
+        assert!(
+            TransportConfig::from_lookup(lookup(&[]))
+                .inbound_loss
+                .is_none()
+        );
     }
 
     #[test]
@@ -1833,7 +1837,7 @@ mod tests {
         let _g = lock_env();
         for bad in ["0", "-1", "lots", ""] {
             // SAFETY: the test holds the shared env lock (`lock_env`), so no other
-        // test thread reads or writes the environment meanwhile.
+            // test thread reads or writes the environment meanwhile.
             unsafe { std::env::set_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES", bad) };
             assert_eq!(
                 datagram_send_buffer_bytes(),

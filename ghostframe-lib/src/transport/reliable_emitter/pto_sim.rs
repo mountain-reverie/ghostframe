@@ -7,8 +7,8 @@
 //! sender sees what the real one sees: a departure for each datagram, and
 //! acknowledgements that feed the ledger, the cache and the RTT estimator.
 
-use super::emitter::ReliableTileEmitter;
 use super::EmitKey;
+use super::emitter::ReliableTileEmitter;
 use crate::transport::loss_path;
 use crate::transport::transmission_ledger::{Resolution, Transmission, TransmissionLedger};
 use bytes::Bytes;

@@ -198,7 +198,7 @@ impl AccessPolicy {
             Ok(peer) => peer,
             Err(WhoIsError::NotFound) => return Decision::Deny(DenyReason::UnknownPeer),
             Err(WhoIsError::Failed(e)) => {
-                return Decision::Deny(DenyReason::LookupFailed(e.clone()))
+                return Decision::Deny(DenyReason::LookupFailed(e.clone()));
             }
         };
         if peer.is_tagged() {
@@ -990,9 +990,10 @@ mod tests {
     fn owner_is_matched_by_user_id_not_login_name() {
         let p = owned_policy(&[], &[]);
         assert!(!p.decide(&Ok(user(7, "owner@example.com"))).is_allowed());
-        assert!(p
-            .decide(&Ok(user(OWNER_ID, "renamed@example.com")))
-            .is_allowed());
+        assert!(
+            p.decide(&Ok(user(OWNER_ID, "renamed@example.com")))
+                .is_allowed()
+        );
     }
 
     #[test]
@@ -1002,9 +1003,10 @@ mod tests {
             p.decide(&Ok(user(8, "guest@example.com"))),
             Decision::Allow(AllowReason::ListedUser)
         );
-        assert!(p
-            .decide(&Ok(user(OWNER_ID, "owner@example.com")))
-            .is_allowed());
+        assert!(
+            p.decide(&Ok(user(OWNER_ID, "owner@example.com")))
+                .is_allowed()
+        );
         assert!(!p.decide(&Ok(user(9, "other@example.com"))).is_allowed());
     }
 
@@ -1102,12 +1104,14 @@ mod tests {
         let mut c = DecisionCache::default();
         c.insert(ip, Decision::Allow(AllowReason::Owner), None, t0);
         c.insert(ip2, Decision::Deny(DenyReason::UserNotAllowed), None, t0);
-        assert!(c
-            .get(ip, t0 + ALLOW_TTL - Duration::from_millis(1))
-            .is_some());
-        assert!(c
-            .get(ip2, t0 + DENY_TTL - Duration::from_millis(1))
-            .is_some());
+        assert!(
+            c.get(ip, t0 + ALLOW_TTL - Duration::from_millis(1))
+                .is_some()
+        );
+        assert!(
+            c.get(ip2, t0 + DENY_TTL - Duration::from_millis(1))
+                .is_some()
+        );
         assert!(c.get(ip2, t0 + DENY_TTL).is_none());
         assert!(c.get(ip, t0 + ALLOW_TTL).is_none());
         assert!(c.is_empty(), "expired entries are removed on lookup");
@@ -1462,9 +1466,10 @@ mod tests {
         assert_eq!(r.next_due(), Some(t0 + IV));
 
         // Not due yet: nothing asked, nothing closed.
-        assert!(r
-            .run_due(&mut gate, t0 + IV - Duration::from_secs(1))
-            .is_empty());
+        assert!(
+            r.run_due(&mut gate, t0 + IV - Duration::from_secs(1))
+                .is_empty()
+        );
         // Due, and still allowed.
         assert!(r.run_due(&mut gate, t0 + IV).is_empty());
         assert_eq!(r.len(), 1);
@@ -1480,9 +1485,10 @@ mod tests {
             "the admission is still cached"
         );
         src.set(stranger());
-        assert!(r
-            .run_due(&mut gate, next - Duration::from_secs(1))
-            .is_empty());
+        assert!(
+            r.run_due(&mut gate, next - Duration::from_secs(1))
+                .is_empty()
+        );
         assert_eq!(r.run_due(&mut gate, next), vec![1]);
         assert!(r.is_empty(), "a closed session is no longer tracked");
     }
@@ -1558,9 +1564,10 @@ mod tests {
         assert_eq!(gate.take_requests(), vec![peer_ip()]);
         assert!(gate.is_pending(peer_ip()));
         // Not asked again while the answer is outstanding.
-        assert!(r
-            .run_due(&mut gate, t0 + IV + Duration::from_secs(1))
-            .is_empty());
+        assert!(
+            r.run_due(&mut gate, t0 + IV + Duration::from_secs(1))
+                .is_empty()
+        );
         assert!(gate.take_requests().is_empty());
 
         // The answer: still allowed.

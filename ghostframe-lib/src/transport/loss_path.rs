@@ -303,8 +303,8 @@ mod tests {
 #[cfg(test)]
 mod deferred_tests {
     use super::*;
-    use crate::transport::reliable_emitter::emitter::LOSS_RETX_MAX_ATTEMPTS;
     use crate::transport::reliable_emitter::EmitKey;
+    use crate::transport::reliable_emitter::emitter::LOSS_RETX_MAX_ATTEMPTS;
     use crate::transport::transmission_ledger::Transmission;
     use bytes::Bytes;
 
@@ -516,8 +516,8 @@ mod deferred_tests {
 mod h264_tests {
     use super::*;
     use crate::transport::protocol::fragment_frame;
-    use crate::transport::reliable_emitter::h264::H264Submit;
     use crate::transport::reliable_emitter::Content;
+    use crate::transport::reliable_emitter::h264::H264Submit;
     use crate::transport::transmission_ledger::Transmission;
     use bytes::Bytes;
 

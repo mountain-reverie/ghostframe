@@ -849,68 +849,68 @@ impl IoBridge {
             self.flush_bundles();
         }
         if let Some(conn) = self.server.connections.get_mut(&handle)
-            && let Some(wt) = self.sessions.wt_sessions.get_mut(&handle) {
-                for _ in 0..EVICTION_REPEATS {
-                    let Some(max_dg) = conn
-                        .datagrams()
-                        .max_size()
-                        .map(|raw| raw.saturating_sub(wt.datagram_framing_len()))
-                        .filter(|&m| m > 0)
-                    else {
-                        break;
-                    };
-                    let now_us = self.wire.reliable_emitter.emit_us64(now_std());
-                    let mut scratch;
-                    let packer = if framed_live {
-                        &mut self.wire.packer
-                    } else {
-                        scratch = crate::transport::fec_tx::packer::Packer::new();
-                        &mut scratch
-                    };
-                    let bundles = packer.lone(&datagram, max_dg, now_us);
-                    let Some(b) = bundles.into_iter().next_back() else {
-                        break;
-                    };
-                    let frame = b.bytes;
-                    // Deliberately discarded: `Disabled` means the session
-                    // is already gone (the outcome we are driving towards)
-                    // and `Blocked` means quinn's send buffer is full,
-                    // which retrying in this loop cannot drain. Count what
-                    // left so the log says whether the client could have
-                    // learned the reason -- eviction fires exactly when a
-                    // session is loaded, so a full send buffer here is the
-                    // likely state, not the exotic one (see the
-                    // `datagram_send_errs` field note: these failures are
-                    // overwhelmingly `Blocked`).
-                    if wt.send_datagram(conn, &frame).is_ok() {
-                        notices_sent += 1;
-                        // Not put in the departure tracker, though it is in
-                        // quinn's FIFO: this session is forgotten just below,
-                        // which discards the tracker with it, and the byte
-                        // arithmetic reads the session's own counter, which
-                        // counts it.
-                        // Only the live session's sends are billed: the
-                        // notice usually goes to a session that is no longer it.
-                        if self.sessions.last_hello_from == Some(handle) {
-                            let framing = wt.datagram_framing_len();
-                            self.telemetry.instr.offered.bill(
-                                WireClass::Control,
-                                frame.len(),
-                                framing,
-                            );
-                            // Billed to the bucket after the fact, like every
-                            // datagram that does not wait in a queue.
-                            self.rate.admission.charge(frame.len() + framing);
-                            self.telemetry.instr.admission.soft_charged_bytes +=
-                                (frame.len() + framing) as u64;
-                        }
+            && let Some(wt) = self.sessions.wt_sessions.get_mut(&handle)
+        {
+            for _ in 0..EVICTION_REPEATS {
+                let Some(max_dg) = conn
+                    .datagrams()
+                    .max_size()
+                    .map(|raw| raw.saturating_sub(wt.datagram_framing_len()))
+                    .filter(|&m| m > 0)
+                else {
+                    break;
+                };
+                let now_us = self.wire.reliable_emitter.emit_us64(now_std());
+                let mut scratch;
+                let packer = if framed_live {
+                    &mut self.wire.packer
+                } else {
+                    scratch = crate::transport::fec_tx::packer::Packer::new();
+                    &mut scratch
+                };
+                let bundles = packer.lone(&datagram, max_dg, now_us);
+                let Some(b) = bundles.into_iter().next_back() else {
+                    break;
+                };
+                let frame = b.bytes;
+                // Deliberately discarded: `Disabled` means the session
+                // is already gone (the outcome we are driving towards)
+                // and `Blocked` means quinn's send buffer is full,
+                // which retrying in this loop cannot drain. Count what
+                // left so the log says whether the client could have
+                // learned the reason -- eviction fires exactly when a
+                // session is loaded, so a full send buffer here is the
+                // likely state, not the exotic one (see the
+                // `datagram_send_errs` field note: these failures are
+                // overwhelmingly `Blocked`).
+                if wt.send_datagram(conn, &frame).is_ok() {
+                    notices_sent += 1;
+                    // Not put in the departure tracker, though it is in
+                    // quinn's FIFO: this session is forgotten just below,
+                    // which discards the tracker with it, and the byte
+                    // arithmetic reads the session's own counter, which
+                    // counts it.
+                    // Only the live session's sends are billed: the
+                    // notice usually goes to a session that is no longer it.
+                    if self.sessions.last_hello_from == Some(handle) {
+                        let framing = wt.datagram_framing_len();
+                        self.telemetry
+                            .instr
+                            .offered
+                            .bill(WireClass::Control, frame.len(), framing);
+                        // Billed to the bucket after the fact, like every
+                        // datagram that does not wait in a queue.
+                        self.rate.admission.charge(frame.len() + framing);
+                        self.telemetry.instr.admission.soft_charged_bytes +=
+                            (frame.len() + framing) as u64;
                     }
                 }
-                // After the notices, on the same session: a browser's `closed`
-                // resolves with the eviction code. The 1 s `EVICT_CLOSE_GRACE`
-                // below lets it leave before the QUIC close.
-                wt.close_session(conn, CLOSE_CODE_EVICTED, close_reason(CLOSE_CODE_EVICTED));
             }
+            // After the notices, on the same session: a browser's `closed`
+            // resolves with the eviction code. The 1 s `EVICT_CLOSE_GRACE`
+            // below lets it leave before the QUIC close.
+            wt.close_session(conn, CLOSE_CODE_EVICTED, close_reason(CLOSE_CODE_EVICTED));
+        }
         // Same shape as the `connection lost` line, because an eviction is the
         // other way a session ends and a reader should not have to know which
         // happened to find the same facts. session_secs/discarded_* are read

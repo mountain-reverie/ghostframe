@@ -174,7 +174,7 @@ mod tests {
     fn record_frame_ignores_out_of_range_dirty_coords() {
         let mut t = MetricsTracker::new(2, 2);
         t.record_frame(&[(99, 99)]); // out of range
-                                     // No panic, all tiles treated as clean.
+        // No panic, all tiles treated as clean.
         for m in t.metrics() {
             assert_eq!(m.idle_frames, 1);
         }

@@ -13,7 +13,7 @@ use ash::vk;
 use std::io;
 
 use super::super::pipeline_builder::{
-    alloc_host_readback_buffer_mapped, fail_point, find_memory_type, note_released, Defer,
+    Defer, alloc_host_readback_buffer_mapped, fail_point, find_memory_type, note_released,
 };
 use super::*;
 use crate::frame_damage::RowRun;
@@ -208,9 +208,9 @@ impl GpuFrameProcessor {
             // buffer on the last row).
             let uv_stride = width.next_multiple_of(2);
             let uv_offset = y_stride * height; // UV follows immediately after Y
-                                               // The shader writes whole u32 words (atomicAnd/Or on `data[addr / 4]`),
-                                               // so the buffer must be a whole number of words or the last 1-3 UV
-                                               // bytes fall in a word past the descriptor range.
+            // The shader writes whole u32 words (atomicAnd/Or on `data[addr / 4]`),
+            // so the buffer must be a whole number of words or the last 1-3 UV
+            // bytes fall in a word past the descriptor range.
             let total = ((uv_offset + uv_stride * height.div_ceil(2)) as vk::DeviceSize)
                 .next_multiple_of(4);
 
@@ -661,9 +661,9 @@ impl GpuFrameProcessor {
                 || height != self.last_height
             {
                 return Err(GpuError::UnchangedRefused(format!(
-                "unchanged tick for {width}x{height} but the upload image is not a consistent {}x{} screen",
-                self.last_width, self.last_height
-            )));
+                    "unchanged tick for {width}x{height} but the upload image is not a consistent {}x{} screen",
+                    self.last_width, self.last_height
+                )));
             }
             if self.prev_image.is_none() {
                 // The upload image is still the screen: keep trusting it.

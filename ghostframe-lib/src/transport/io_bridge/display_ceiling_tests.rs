@@ -8,8 +8,8 @@
 
 use super::*;
 use crate::transport::display::{DisplayController, DisplayError, DisplayModeMsg};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::UnixStream;
 
 /// A controller that counts `ceiling()` calls and records `set_output`.

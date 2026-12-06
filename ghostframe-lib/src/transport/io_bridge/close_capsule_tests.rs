@@ -12,7 +12,7 @@
 //! Chromium rejects `closed` on a bare close.
 
 use super::session::{
-    close_reason, CloseDeadline, CLOSE_CAPSULE_GRACE, CLOSE_CODE_ACCESS_REVOKED, HELLO_DEADLINE,
+    CLOSE_CAPSULE_GRACE, CLOSE_CODE_ACCESS_REVOKED, CloseDeadline, HELLO_DEADLINE, close_reason,
 };
 use super::session::{
     CLOSE_CODE_EVICTED, CLOSE_CODE_SESSION_START_RATE_LIMITED, CLOSE_CODE_TAKEOVER_RATE_LIMITED,

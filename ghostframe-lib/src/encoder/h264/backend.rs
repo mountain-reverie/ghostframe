@@ -290,11 +290,13 @@ mod tests {
         assert!(v.is_complete());
         assert_eq!(v.y_row(47).len(), 64);
         assert_eq!(v.uv_row(23).len(), 64);
-        assert!(!Nv12View {
-            data: &data[..data.len() - 1],
-            ..v
-        }
-        .is_complete());
+        assert!(
+            !Nv12View {
+                data: &data[..data.len() - 1],
+                ..v
+            }
+            .is_complete()
+        );
         // The UV plane may not overlap the Y plane.
         assert!(!Nv12View { uv_offset: 64, ..v }.is_complete());
     }

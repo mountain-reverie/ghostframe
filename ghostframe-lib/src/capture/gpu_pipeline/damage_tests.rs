@@ -519,10 +519,10 @@ fn damage_is_ignored_until_a_whole_frame_has_been_processed() {
     // only; the callee is `unsafe` for its Vulkan calls and its other inputs are plain integers and
     // a pixel slice it validates against the stride before copying. The slice is one byte short, so
     // `check_pixels` refuses it before anything is recorded.
-    assert!(unsafe {
+    let rejected = unsafe {
         gpu.process_frame_inner_from_pixels_damaged(short, w, h, w * 4, &FrameDamage::Unknown)
-    }
-    .is_err());
+    };
+    assert!(rejected.is_err());
     let mut f5 = f4.clone();
     change_tile(&mut f5, w, h, 9, Change::Big, &mut r);
     let got = step(&mut gpu, &f5, w, h, &tiles_damage(w, h, &[9], &[]));

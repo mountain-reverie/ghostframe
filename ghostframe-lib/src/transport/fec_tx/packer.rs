@@ -5,16 +5,16 @@
 //! a closed block is handed over through `take_closed`.
 
 use ghostframe_protocol::fec::frame::{
-    push_record, PlainFrame, SourceFrame, FEC_PLAIN_HEADER_LEN, FEC_RECORDS_HEADROOM,
-    FEC_RECORD_LEN_PREFIX, FEC_REPAIR_HEADER_LEN, FEC_SOURCE_HEADER_LEN,
+    FEC_PLAIN_HEADER_LEN, FEC_RECORD_LEN_PREFIX, FEC_RECORDS_HEADROOM, FEC_REPAIR_HEADER_LEN,
+    FEC_SOURCE_HEADER_LEN, PlainFrame, SourceFrame, push_record,
 };
 use smallvec::SmallVec;
 
 use super::blocks::{BlockBuilder, BlockSpan, ClosedBlock, SourceKind};
 use crate::config::FecBlockParams;
 use crate::transport::protocol::NO_ACK;
-use crate::transport::reliable_emitter::emission_queue::WireClass;
 use crate::transport::reliable_emitter::Content;
+use crate::transport::reliable_emitter::emission_queue::WireClass;
 
 /// What a bundle is on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,7 +339,7 @@ impl Packer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ghostframe_protocol::fec::frame::{parse, records, Frame};
+    use ghostframe_protocol::fec::frame::{Frame, parse, records};
     use proptest::prelude::*;
 
     fn meta(ws: u32, emit_us: u64, is_pad: bool) -> RecordMeta {
@@ -543,7 +543,7 @@ mod tests {
 
     use crate::transport::reliable_emitter::EmitKey;
     use ghostframe_protocol::fec::codec::{encode_repairs, recover};
-    use ghostframe_protocol::fec::frame::{source_from_symbol, FEC_REPAIR_HEADER_LEN};
+    use ghostframe_protocol::fec::frame::{FEC_REPAIR_HEADER_LEN, source_from_symbol};
 
     fn params(k_max: u8, t_ms: u8, r: u8) -> Option<FecBlockParams> {
         Some(FecBlockParams { k_max, t_ms, r })

@@ -73,9 +73,10 @@ impl IoBridge {
     fn ack_datagram_filtered(&mut self, data: &[u8]) -> bool {
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some(inj) = self.hooks.loss.inbound_loss.as_mut()
-            && inj.should_drop(data) {
-                return true;
-            }
+            && inj.should_drop(data)
+        {
+            return true;
+        }
         if data.is_empty() {
             return true;
         }
@@ -640,9 +641,10 @@ impl IoBridge {
     pub(crate) fn dispatch_tile_nack_datagram(&mut self, data: &[u8]) {
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some(inj) = self.hooks.loss.inbound_loss.as_mut()
-            && inj.should_drop(data) {
-                return;
-            }
+            && inj.should_drop(data)
+        {
+            return;
+        }
         #[cfg(any(test, feature = "test-loss-injection"))]
         if self.hooks.loss.ignore_tile_nacks {
             return;
