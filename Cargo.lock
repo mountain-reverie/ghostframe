@@ -2008,6 +2008,7 @@ dependencies = [
  "ghostframe-lib",
  "ghostframe-protocol",
  "ghostframe-test-pattern",
+ "ghostframe-tsnet",
  "hex",
  "image",
  "image-compare",

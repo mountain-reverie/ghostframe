@@ -23,6 +23,7 @@ pub mod process_env;
 pub mod scene;
 pub mod scene_tiles;
 pub mod scroll_scene;
+pub mod signals;
 pub mod stats_tap;
 pub mod tailnet_probe;
 pub mod transport;
