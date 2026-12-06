@@ -8,7 +8,7 @@
 //! payloads* (each with the `[u16 BE len][rle]` × 3-channel framing) and
 //! internally RLE-decodes them before delegating to
 //! `codec::cdf53::decode_planes` for the sign/magnitude accumulation.
-//! `PrevalidatedCdf53` (Task 8), however, already stores *decoded* 384-byte
+//! `PrevalidatedCdf53`, however, already stores *decoded* 384-byte
 //! bit-planes (RLE already stripped, split into 3×128-byte B/G/R planes), so
 //! this module calls `decode_planes` directly with those buffers rather than
 //! re-RLE-encoding them just to satisfy `decode_passes`'s signature.

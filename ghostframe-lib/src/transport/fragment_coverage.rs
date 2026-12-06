@@ -11,7 +11,7 @@
 //!
 //! ## Why this is not retired into the retransmit cache
 //!
-//! Tasks 25-27 moved the *retransmit* role (fragment bytes, RTO, NACK) to
+//! The retransmit role (fragment bytes, RTO, NACK) moved to
 //! `ReliableTileEmitter::RetransmitCache`. This module keeps the
 //! per-emission **ACK metadata**: `(codec, generation, pass_idx,
 //! palette_id, palette_bundled)`. `apply_ack_coverage` (`ack_dispatch.rs`)

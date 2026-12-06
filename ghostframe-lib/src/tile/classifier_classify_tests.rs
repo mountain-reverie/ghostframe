@@ -150,7 +150,7 @@ fn freq_at_5_lands_in_rule_4_range() {
 
 #[test]
 fn first_h264_entry_starts_counter_at_one() {
-    // Load-bearing for Task 5's sustain logic: the counter starts at 1, not 0.
+    // Load-bearing for the sustain logic: the counter starts at 1, not 0.
     let m = metrics(60.0, 0.5, 0, super::super::UNIQUE_COLORS_UNKNOWN);
     assert_eq!(
         classify_tile(&m, &CodecState::Skip),

@@ -38,7 +38,7 @@ pub const DRM_FORMAT_R8: u32 = fourcc_code(b'R', b'8', b' ', b' ');
 
 /// `DRM_FORMAT_GR88`: two interleaved 8-bit samples per pixel (U then V).
 /// The chroma layer's format in the two-layer export shape. Verified
-/// against the Task 1 spike's recorded `layer[1] format=0x38385247`.
+/// against the recorded `layer[1] format=0x38385247`.
 pub const DRM_FORMAT_GR88: u32 = fourcc_code(b'G', b'R', b'8', b'8');
 
 /// One plane's position inside the dmabuf.
@@ -642,7 +642,7 @@ mod tests {
     /// `DRM_FORMAT_R16` layer, one `DRM_FORMAT_GR1616` layer, one plane
     /// each -- has exactly the same layer/plane counts as the two-layer
     /// NV12 export and would parse cleanly if only shape were checked.
-    /// Task 6 would then build `R8Unorm`/`Rg8Unorm` textures over 16-bit
+    /// A renderer would then build `R8Unorm`/`Rg8Unorm` textures over 16-bit
     /// data and render garbage that looks like a decode bug. Rejecting by
     /// fourcc is what catches it here instead.
     ///

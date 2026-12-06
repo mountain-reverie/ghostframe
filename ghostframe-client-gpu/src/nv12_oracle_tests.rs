@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Oracle 2 (Task 8): the shipped `h264_nv12_blit.wgsl` against the CPU
+//! Oracle 2: the shipped `h264_nv12_blit.wgsl` against the CPU
 //! reference in `nv12_reference.rs`, in the two exact tiers this GPU's measured
 //! behaviour needs -- not a single-tier "assert equal" oracle.
 //!

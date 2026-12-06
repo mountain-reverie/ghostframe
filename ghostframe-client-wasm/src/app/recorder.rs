@@ -160,7 +160,7 @@ impl Recorder {
                     self.first_recv_order.retain(|s| *s != seq);
                 }
             }
-            // The stats line handles it (Task 4).
+            // The stats line handles it.
             HookCall::AfterPaint { .. } => {}
             HookCall::Swallowed { site, message } => self.health.record(&site, &message),
             HookCall::RendererError { tick, message } => {

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Task 15a/15b: the browserless netsim scene runner.
+//! The browserless netsim scene runner.
 //!
-//! Task 15a proved a real `IoBridge` and a real `ClientNet` can establish a
+//! A real `IoBridge` and a real `ClientNet` can establish a
 //! WebTransport session across a Unix socketpair, routed through the
-//! netsim, under tokio's virtual clock (tests 1-3 below). Task 15b adds
-//! tile injection and framebuffer assembly (tests 4-5): frames declared on
+//! netsim, under tokio's virtual clock (tests 1-3 below). Tile injection and
+//! framebuffer assembly (tests 4-5): frames declared on
 //! `BrowserlessScene::frames` are encoded and sent to a real `IoBridge`,
 //! decoded by a real `ClientNet`, and the resulting `Event::TileReady`
 //! pixels land in `BrowserlessResult.framebuffer`.
@@ -163,7 +163,7 @@ async fn a_single_solid_tile_arrives_on_a_perfect_link() {
 /// single payloads, so a stale generation cannot change their pixels.
 /// Generation only becomes observable with a multi-pass codec, where
 /// `Cdf53TileState` must discard the previous generation's accumulated
-/// planes instead of blending them — a Cdf53 multi-frame scene (task 16) is
+/// planes instead of blending them — a Cdf53 multi-frame scene is
 /// what will pin that down.
 #[tokio::test(start_paused = true)]
 async fn a_second_frame_overwrites_the_first_frames_tile() {
@@ -212,7 +212,7 @@ async fn a_second_frame_overwrites_the_first_frames_tile() {
     assert_eq!(result.stale_generation_tiles, 0);
 }
 
-/// Task 16, scene 1: a single Cdf53 tile under 10% loss must still converge
+/// Scene 1: a single Cdf53 tile under 10% loss must still converge
 /// to a byte-exact lossless reconstruction, given enough virtual time for
 /// retransmission of every one of the 14 progressive passes.
 ///
@@ -258,7 +258,7 @@ async fn cdf53_converges_to_lossless_under_10pct_loss() {
     );
 }
 
-/// Task 16, scene 2: a tile rewritten with a different colour on every one
+/// Scene 2: a tile rewritten with a different colour on every one
 /// of 20 frames, under 5% loss and 30ms of reorder, must end up rendering
 /// only the *last* frame's colour — never an earlier, superseded
 /// generation.
@@ -322,7 +322,7 @@ async fn superseded_generations_never_render() {
     );
 }
 
-/// Task 16, scene 3: goodput under a bandwidth step-down must both pass
+/// Scene 3: goodput under a bandwidth step-down must both pass
 /// traffic and shed some, proving the token-bucket cap
 /// (`NetSim::decide`'s bandwidth-cap step, applied last, after every rng
 /// draw) is genuinely in the datagram path rather than a no-op.
@@ -405,7 +405,7 @@ async fn a_tighter_cap_sheds_more_traffic() {
     let _ = slow_delivered;
 }
 
-/// Task 16, scene 4: under sustained 5% loss and a tight 400kB/s cap, every
+/// Scene 4: under sustained 5% loss and a tight 400kB/s cap, every
 /// one of a 4x4 grid's 16 Cdf53 tiles must eventually converge to a
 /// byte-exact lossless reconstruction — no tile's retransmissions may be
 /// starved out by another tile's traffic indefinitely.
@@ -841,7 +841,7 @@ async fn bwe_tier_latency_baseline() {
     const TARGET_SUCCESSFUL_RUNS: u64 = 10;
     const MAX_ATTEMPTS: u64 = 30;
     let mut successes = 0u64;
-    // BWE Stage 2.4 Task 5: cumulative probe-window outcomes across every
+    // Cumulative probe-window outcomes across every
     // successful run in this invocation. Reported alongside the latency
     // numbers rather than in a separate test, since it's a "does probing
     // engage on this scene at all" question about the very same runs the

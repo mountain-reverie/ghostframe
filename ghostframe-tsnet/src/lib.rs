@@ -18,7 +18,7 @@
 //!
 //! The returned fd is in `O_NONBLOCK` mode; production callers consume it via
 //! [`UdpPacketConn::into_raw_fd`] and wrap it in `tokio::net::UnixStream` in
-//! the I/O bridge (Task 5). The helpers [`parse_frame_rest`] and
+//! the I/O bridge. The helpers [`parse_frame_rest`] and
 //! [`encode_frame`] are shared between the sync and async paths so there's
 //! exactly one implementation of the wire format.
 

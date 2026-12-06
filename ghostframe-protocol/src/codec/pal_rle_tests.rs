@@ -34,7 +34,7 @@ fn empty_table_has_no_matches() {
 fn acquire_promotes_free_but_cached_to_held() {
     let mut t = PaletteTable::new();
     let p = make_palette(&[[10, 20, 30, 255], [40, 50, 60, 255]]);
-    // Manually inject for this test — full allocate ladder comes in Task 4.
+    // Manually inject for this test, bypassing the allocate ladder.
     t.entries[7] = Some(p);
     t.slot_state[7] = SlotState::FreeButCached;
     t.acquire(7);

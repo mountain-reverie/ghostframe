@@ -71,7 +71,7 @@ pub mod import;
 // independently on the GLES/V4L2 port, so "can this build display H.264" is a
 // question with two answers to combine.
 pub use import::NV12_IMPORT_IMPLEMENTED;
-// The CPU reference is consumed only by Task 8's oracle test (a separate
+// The CPU reference is consumed only by the NV12 oracle test (a separate
 // crate unit under `tests/`, so `#[cfg(test)]` alone would not reach it --
 // hence the `test-support` feature) and has no reason to exist in a release
 // build otherwise. Same precedent as `ghostframe-client-h264`'s own
@@ -81,7 +81,7 @@ pub use import::NV12_IMPORT_IMPLEMENTED;
 // release build of every crate that forgets `default-features = false`.
 #[cfg(any(test, feature = "test-support"))]
 pub mod nv12_reference;
-// Task 8's NV12 shader oracle. Lives here, not `tests/*.rs`, for the same
+// The NV12 shader oracle. Lives here, not `tests/*.rs`, for the same
 // reason `ghostframe-client-h264`'s `oracle_tests.rs` does: it needs
 // `nv12_reference`, which only a `#[cfg(test)]` build of this crate's own
 // unit tests can see without a feature flag or a self-referencing

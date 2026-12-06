@@ -187,7 +187,7 @@ pub struct WgpuContext {
     pub explicit_modifiers: bool,
     /// Lazily-built caches for `import.rs`, which calls
     /// [`WgpuContext::ext_memory_fd`] and [`WgpuContext::memory_properties`]
-    /// once per decoded frame (Task 9 imports a fresh dmabuf every frame).
+    /// once per decoded frame (the import path imports a fresh dmabuf every frame).
     /// Both underlying calls are call-invariant for this device's lifetime
     /// but not free: `ash::khr::external_memory_fd::Device::new` walks
     /// `vkGetDeviceProcAddr` to build its whole function table, and

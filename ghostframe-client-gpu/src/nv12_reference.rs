@@ -22,15 +22,15 @@
 //!   packing), so this function's output IS the fragment shader's
 //!   output, not a model of one.
 //! - [`nv12_pixel_to_rgba`] carries that through the fixed-function unorm8
-//!   **write** ([`to_u8`]), modelling a conformant `Rgba8Unorm` target. Task
-//!   8's Tier B does NOT compare against this directly -- on this GPU an
+//!   **write** ([`to_u8`]), modelling a conformant `Rgba8Unorm` target. The
+//!   Tier B oracle does NOT compare against this directly -- on this GPU an
 //!   `Rgba8Unorm` target is written through a compressed fp16 export that
 //!   this function does not model (see the oracle's own `f16_rtz`
 //!   quantiser, deliberately kept out of this file).
 //! - [`nv12_plane_pixel_to_rgba`] models the actual NV12 planes -- luma and
 //!   chroma byte buffers with their own strides -- and performs the
 //!   nearest-neighbour chroma selection itself before calling
-//!   [`nv12_pixel_to_rgba`]. This is the one Task 8's oracle should compare
+//!   [`nv12_pixel_to_rgba`]. This is the one the oracle should compare
 //!   against the shader, because the shader's `p / 2` chroma indexing is
 //!   exactly as likely a source of a real bug as the matrix is, and a
 //!   reference that never exercises indexing would "agree" with a wrong

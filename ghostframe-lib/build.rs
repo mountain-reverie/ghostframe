@@ -85,8 +85,7 @@ fn emit_build_version(manifest_dir: &str) {
     // crate's). A source edit in
     // another crate does not rerun this script: the flag can lag there until
     // the next commit, index or ghostframe-lib edit. That is accepted, and is
-    // why the client compares crate version and commit only (see the Task 8
-    // preamble); widening this list to every embedded crate would recompile
+    // why the client compares crate version and commit only; widening this list to every embedded crate would recompile
     // ghostframe-lib on every client edit.
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");

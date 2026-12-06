@@ -28,9 +28,9 @@ ghostframe-client-core = { path = "../ghostframe-client-core" }
 ghostframe-render = { path = "../ghostframe-render" }
 # `DmabufPlanes`/`PlaneDesc` are the boundary type (see `src/import.rs`);
 # `src/renderer.rs` also drives `H264Decoder`/`HwFrame` directly for the
-# H.264 decode/blit path (Task 9). Both routes pull in ffmpeg transitively
+# H.264 decode/blit path. Both routes pull in ffmpeg transitively
 # through this dependency -- there is no ffmpeg-free build of this crate any
-# more, and there was not one even before Task 9: `ghostframe-client-h264`'s
+# more, and there never was one: `ghostframe-client-h264`'s
 # `decoder.rs` is unconditional, not behind `test-support`. What
 # `test-support` (see `[dev-dependencies]` below) actually keeps out of the
 # default feature set is the ADDITIONAL encode-side surface -- `testclip`'s
@@ -55,10 +55,10 @@ pollster = { workspace = true }
 [dev-dependencies]
 # `test-support` enables `gradient_clip` and `vainfo_reports_h264_vld`,
 # needed by `tests/gpu_h264_render.rs`. Still feature-gated and off by
-# default in `[dependencies]` above -- but see that entry's comment: since
-# Task 9, what stays out of a release build is the encode-side test helpers,
-# not ffmpeg linkage itself. Those stopped being the same question once
-# `renderer.rs` started calling `H264Decoder` unconditionally.
+# default in `[dependencies]` above -- but see that entry's comment: what stays
+# out of a release build is the encode-side test helpers, not ffmpeg linkage
+# itself. Those stopped being the same question once `renderer.rs` started
+# calling `H264Decoder` unconditionally.
 # `default-features = false` here as well as in `[dependencies]`, and that is
 # load-bearing: cargo unions a crate's normal and dev dependency features, so a
 # dev-dependency that leaves defaults on re-enables `vaapi` and collides with the
@@ -77,8 +77,8 @@ ghostframe-render = { path = "../ghostframe-render", features = ["test-support"]
 # (`blit_h264_frame`'s `tracing::info!`) actually ran -- with no subscriber
 # installed those events go nowhere, not even under `--nocapture`.
 tracing-subscriber = { workspace = true }
-# Parses/validates `shaders/client/*.wgsl` directly (src/shader_validation.rs,
-# Task 8 review item (a)) -- no GPU needed, so this runs under CI's `cargo
+# Parses/validates `shaders/client/*.wgsl` directly (src/shader_validation.rs)
+# -- no GPU needed, so this runs under CI's `cargo
 # test --workspace --lib`. Pinned to the exact version `wgpu` itself resolves
 # (`cargo tree -p ghostframe-client-gpu -i naga`), so this test parses with
 # the same frontend `create_shader_module` will use, not a drifted one. The

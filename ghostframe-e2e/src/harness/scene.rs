@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Scene orchestration: spin up ghostframe-server + Chromium for one scene, sample
 //! telemetry, return aggregated records.
-//!
-//! Implementation completed in Task 17 of the M3.5a plan.
 
 use std::sync::Arc;
 use std::time::Duration;

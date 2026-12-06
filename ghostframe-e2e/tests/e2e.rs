@@ -899,7 +899,7 @@ async fn e2e_h264_ssim_golden() -> Result<()> {
     helpers::assert_ssim_against_golden(&captured, golden_path, 0.85)
 }
 
-/// M3.1 Task 19: Server retransmission survives 5% outbound datagram loss.
+/// Server retransmission survives 5% outbound datagram loss.
 ///
 /// Sets `GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY=0.05` and predicate `tile`,
 /// so 5% of tile datagrams (those with TILE_DATAGRAM_FLAG set) are dropped
@@ -3492,7 +3492,7 @@ async fn e2e_loss_override_forces_h264() -> Result<()> {
     Ok(())
 }
 
-/// M3.1 Task 19: Server survives sustained 100% ACK drop without retry storm.
+/// Server survives sustained 100% ACK drop without retry storm.
 ///
 /// `GHOSTFRAME_INBOUND_LOSS_PROBABILITY=1.0` + predicate `ack` drops every
 /// inbound ACK v4 (0x08) datagram at the server boundary.
