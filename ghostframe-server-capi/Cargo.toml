@@ -24,6 +24,7 @@ workspace = true
 ghostframe-lib = { path = "../ghostframe-lib" }
 tokio = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [build-dependencies]
 cbindgen = { workspace = true }

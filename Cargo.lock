@@ -2127,6 +2127,7 @@ dependencies = [
  "ghostframe-lib",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

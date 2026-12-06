@@ -172,6 +172,21 @@ typedef struct GfFrame {
   uint32_t damage_count;
 } GfFrame;
 
+/**
+ * The function an embedder gives `gf_log_set_callback` to receive the
+ * library's log records, or null (which that function refuses). See it for
+ * the contract.
+ *
+ * `level` is `1` error, `2` warn, `3` info, `4` debug, `5` trace. `target`
+ * is the Rust module path the record came from, `message` the record's text
+ * followed by its fields as ` key=value`; both are NUL-terminated UTF-8,
+ * valid only during the call.
+ */
+typedef void (*GfLogCallback)(void *user_data,
+                              uint32_t level,
+                              const char *target,
+                              const char *message);
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -317,6 +332,53 @@ int32_t gf_server_try_submit_unchanged(GfServerHandle handle,
                                        uint32_t width,
                                        uint32_t height,
                                        uint32_t timestamp_us);
+
+/**
+ * Route the library's log records (the `tracing` events of this library and
+ * of its dependencies) to `callback`, so that an embedder sees what the
+ * library says, for instance why a frame was refused, in its own log.
+ * Without it the library's logs go nowhere: it installs no subscriber of
+ * its own.
+ *
+ * Call it once, before `gf_server_new` or `gf_server_new_with_options`, so
+ * that nothing from the start of a server is lost; it needs no server and
+ * can be called when the process starts. `max_level` is the most verbose
+ * level wanted: `1` error, `2` warn, `3` info, `4` debug, `5` trace. Records
+ * above it cost next to nothing (they are not even formatted), so the
+ * library's per-frame lines are free at `3` or below.
+ *
+ * The callback receives `user_data`, the record's level (`1` to `5`, as for
+ * `max_level`), its target (the Rust module path it comes from) and its
+ * message: the text, then each field as ` key=value`, in a form similar to
+ * the Rust `fmt` logger's (a string field is quoted, an error is followed by
+ * its chain of sources). Both strings are UTF-8 and NUL-terminated and valid
+ * only during the call: copy what you keep. A NUL inside a message or
+ * target is replaced by U+FFFD, so the string is never cut short.
+ *
+ * The callback is called on whichever thread logs, including the library's
+ * own runtime threads, and possibly on several at once: it must be thread
+ * safe and return promptly. It must not call back into this library, and
+ * must not unwind (no C++ exception, no `longjmp`). The library can log
+ * while it holds its own locks, so the callback must not block on, or wait
+ * for, a thread that may be calling into this library: queue the record and
+ * return. A record logged by the library from inside the callback itself is
+ * dropped.
+ *
+ * Only `tracing` events are forwarded: records that dependencies emit
+ * through the `log` crate are not.
+ *
+ * There is no way to remove the callback: `user_data` must stay valid, and
+ * `callback` callable, until the process exits.
+ *
+ * Returns:
+ * - `0`  -- installed.
+ * - `-1` -- error: a null `callback`, a `max_level` outside `1..=5`, or
+ *   this library's subscriber is already installed by an earlier call.
+ *   Nothing was changed. The library links its own copy of `tracing`, so a
+ *   subscriber of the host process is a separate one and does not make this
+ *   fail; and each ghostframe library loaded in a process needs its own call.
+ */
+int32_t gf_log_set_callback(GfLogCallback callback, void *user_data, uint32_t max_level);
 
 /**
  * Number of WebTransport clients currently connected.
