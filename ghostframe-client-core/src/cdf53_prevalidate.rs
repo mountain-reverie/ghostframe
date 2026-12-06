@@ -199,7 +199,10 @@ mod tests {
     }
 
     /// The implementation these functions replaced, verbatim, as the oracle.
-    fn legacy(payload: &[u8], pass_idx: u8) -> Result<(Vec<u8>, Option<u16>), DecodeErrorCode> {
+    fn reference_decode(
+        payload: &[u8],
+        pass_idx: u8,
+    ) -> Result<(Vec<u8>, Option<u16>), DecodeErrorCode> {
         use ghostframe_protocol::codec::cdf53::rle_decode;
         if pass_idx >= 14 {
             return Err(DecodeErrorCode::Cdf53BadPass);
@@ -240,7 +243,7 @@ mod tests {
     /// All three entry points against the oracle: same verdict, same error,
     /// same planes, and the wire route reproduces the planes.
     fn check_all(payload: &[u8], pass_idx: u8) {
-        let want = legacy(payload, pass_idx);
+        let want = reference_decode(payload, pass_idx);
         let pre = prevalidate_cdf53(payload, 5, pass_idx);
         let val = validate_cdf53(payload, pass_idx);
         match &want {

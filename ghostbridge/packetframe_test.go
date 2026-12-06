@@ -12,10 +12,10 @@ import (
 	"time"
 )
 
-// legacyFrame is the frame the bridge used to build for a datagram: the
+// referenceFrame is the frame for a datagram built the plain way: the
 // source's string form split back into host and port. The reusing framer must
 // produce exactly these bytes, since the Rust side parses them.
-func legacyFrame(t *testing.T, payload []byte, src net.Addr) []byte {
+func referenceFrame(t *testing.T, payload []byte, src net.Addr) []byte {
 	t.Helper()
 	host, port, err := net.SplitHostPort(src.String())
 	if err != nil {
@@ -41,7 +41,7 @@ func udp(s string) *net.UDPAddr {
 	return a
 }
 
-func TestOutFramerMatchesTheLegacyFrameForEveryAddressShape(t *testing.T) {
+func TestOutFramerMatchesTheReferenceFrameForEveryAddressShape(t *testing.T) {
 	srcs := []net.Addr{
 		udp("100.90.101.40:443"),
 		udp("[fd7a:115c:a1e0::1]:443"),
@@ -61,7 +61,7 @@ func TestOutFramerMatchesTheLegacyFrameForEveryAddressShape(t *testing.T) {
 		if !ok {
 			t.Fatalf("%v: dropped", src)
 		}
-		if want := legacyFrame(t, payload, src); !bytes.Equal(got, want) {
+		if want := referenceFrame(t, payload, src); !bytes.Equal(got, want) {
 			t.Fatalf("%v:\n got %x\nwant %x", src, got, want)
 		}
 	}
@@ -83,7 +83,7 @@ func TestOutFramerGrowsForAnAddressLongerThanTheSlack(t *testing.T) {
 	payload := bytes.Repeat([]byte{9}, maxDatagram)
 	n := copy(f.payloadBuf(), payload)
 	got, ok := f.frame(n, src)
-	if !ok || !bytes.Equal(got, legacyFrame(t, payload, src)) {
+	if !ok || !bytes.Equal(got, referenceFrame(t, payload, src)) {
 		t.Fatal("a maximum datagram with a long zone was not framed intact")
 	}
 }
@@ -91,7 +91,7 @@ func TestOutFramerGrowsForAnAddressLongerThanTheSlack(t *testing.T) {
 func TestInFramerResolvesOnlyWhenTheDestinationChanges(t *testing.T) {
 	var in inFramer
 	body := func(payload []byte, dst string) ([]byte, uint32) {
-		frame := legacyFrame(t, payload, udp(dst))
+		frame := referenceFrame(t, payload, udp(dst))
 		b := in.bodyBuf(binary.BigEndian.Uint32(frame[0:4]))
 		copy(b, frame[8:])
 		return b, uint32(len(payload))
@@ -123,7 +123,7 @@ func TestFramersDoNotAllocatePerPacket(t *testing.T) {
 		t.Errorf("outFramer.frame: %v allocations per packet, want 0", a)
 	}
 	var in inFramer
-	frame := legacyFrame(t, make([]byte, 1200), src)
+	frame := referenceFrame(t, make([]byte, 1200), src)
 	total := binary.BigEndian.Uint32(frame[0:4])
 	if a := testing.AllocsPerRun(1000, func() {
 		b := in.bodyBuf(total)
@@ -171,7 +171,7 @@ func TestPacketBridgeRelaysBothWaysOverASocketpair(t *testing.T) {
 	// tsnet -> rust: two datagrams, the second shorter so a stale tail shows.
 	for _, p := range []string{"a longer first datagram", "short"} {
 		conn.reads <- []byte(p)
-		want := legacyFrame(t, []byte(p), conn.src)
+		want := referenceFrame(t, []byte(p), conn.src)
 		got := make([]byte, len(want))
 		if _, err := readFull(cFd, got); err != nil {
 			t.Fatal(err)
@@ -183,8 +183,8 @@ func TestPacketBridgeRelaysBothWaysOverASocketpair(t *testing.T) {
 
 	// rust -> tsnet: two packets to two destinations, back to back.
 	var frames []byte
-	frames = append(frames, legacyFrame(t, []byte("to v4"), udp("100.64.0.3:1"))...)
-	frames = append(frames, legacyFrame(t, []byte("to v6"), udp("[fd7a::3]:2"))...)
+	frames = append(frames, referenceFrame(t, []byte("to v4"), udp("100.64.0.3:1"))...)
+	frames = append(frames, referenceFrame(t, []byte("to v6"), udp("[fd7a::3]:2"))...)
 	if _, err := writeAll(cFd, frames); err != nil {
 		t.Fatal(err)
 	}

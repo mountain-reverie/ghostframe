@@ -582,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_body_without_the_list_pins_one_hash() {
+    fn body_with_only_certhash_pins_one_hash() {
         let hs = parse_cert_hashes(&format!(r#"{{"certHash":"{HASH}"}}"#)).expect("parse");
         assert_eq!(hs.len(), 1);
     }
