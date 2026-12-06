@@ -813,8 +813,11 @@ fn run_headless_loop(
         while let Some(ev) = client.next_event() {
             match ev {
                 ClientEvent::FrameReady { .. } => {
-                    player.on_frame(Instant::now());
+                    // A frame withdrawn before it could be acquired (the
+                    // render thread does that on every `FrameDimensions`) is
+                    // not one the script can wait on.
                     if let Some(frame) = client.acquire_frame() {
+                        player.on_frame(Instant::now());
                         client.release_frame(frame.frame_id);
                         frames += 1;
                     }
