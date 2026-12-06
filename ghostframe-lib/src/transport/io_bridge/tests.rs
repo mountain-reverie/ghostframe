@@ -3350,8 +3350,8 @@ async fn dispatch_feedback_bytes_sizes_every_input_kind_and_clears_on_unknown() 
     // must discard the buffer (so the garbage tail is not replayed) without
     // injecting, and the next well-formed message must still go through.
     use crate::transport::input_inject::{InputInjector, InputMsg};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
     struct Counting {
@@ -5705,7 +5705,7 @@ async fn ack_batch_received_is_a_trace_event() {
             .with_writer(sink.clone())
             .finish();
         tracing::subscriber::with_default(sub, || bridge.dispatch_ack_v4_datagram(&wire));
-        
+
         String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
     };
     let at_debug = captured(tracing::Level::DEBUG, &mut bridge);
@@ -5785,7 +5785,7 @@ fn an_out_of_range_palrle_count_is_clamped_before_it_sizes_the_index_slice() {
 /// generation (eligible again); an escalation commit uses it up.
 #[tokio::test]
 async fn escalation_commit_marks_the_generation_used_and_a_dirty_commit_clears_it() {
-    use crate::tile::{detect_escalation_candidates, CodecState};
+    use crate::tile::{CodecState, detect_escalation_candidates};
     use crate::transport::io_bridge::frame::Cdf53Source;
 
     let mut bridge = make_bridge_for_test().await;
@@ -6494,26 +6494,36 @@ async fn allocate_palettes_skips_compact_list_entries_it_cannot_resolve() {
         bridge.allocate_palettes(2, &[4, u32::MAX], &[0, 0], &folded, &palette_set, &indices);
     assert!(preps.is_empty(), "off-grid tiles produce no work");
     // Zero columns.
-    assert!(bridge
-        .allocate_palettes(0, &[0], &[0], &folded, &palette_set, &indices)
-        .is_empty());
+    assert!(
+        bridge
+            .allocate_palettes(0, &[0], &[0], &folded, &palette_set, &indices)
+            .is_empty()
+    );
     // In-grid tile 0 but a side buffer is empty: folded, palette set, indices.
-    assert!(bridge
-        .allocate_palettes(2, &[0], &[0], &[], &palette_set, &indices)
-        .is_empty());
-    assert!(bridge
-        .allocate_palettes(2, &[0], &[0], &folded, &[], &indices)
-        .is_empty());
-    assert!(bridge
-        .allocate_palettes(2, &[0], &[0], &folded, &palette_set, &[])
-        .is_empty());
+    assert!(
+        bridge
+            .allocate_palettes(2, &[0], &[0], &[], &palette_set, &indices)
+            .is_empty()
+    );
+    assert!(
+        bridge
+            .allocate_palettes(2, &[0], &[0], &folded, &[], &indices)
+            .is_empty()
+    );
+    assert!(
+        bridge
+            .allocate_palettes(2, &[0], &[0], &folded, &palette_set, &[])
+            .is_empty()
+    );
     // Nothing was acquired by any of the skipped entries.
-    assert!(bridge
-        .tile
-        .palette_table
-        .in_flight_carrying
-        .iter()
-        .all(|&c| c == 0));
+    assert!(
+        bridge
+            .tile
+            .palette_table
+            .in_flight_carrying
+            .iter()
+            .all(|&c| c == 0)
+    );
     assert!(bridge.tile.palette_table.ref_count.iter().all(|&c| c == 0));
     // A palette-id slice shorter than the list: the second entry is skipped, the first still works.
     let preps = bridge.allocate_palettes(2, &[0, 1], &ids, &folded, &palette_set, &indices);
@@ -6857,11 +6867,12 @@ async fn a_fallback_tile_the_worker_did_not_encode_still_asks_for_it() {
             .forward_requests(),
         1
     );
-    assert!(log
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|l| l == "forward_cdf53_tiles 1"));
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|l| l == "forward_cdf53_tiles 1")
+    );
 }
 
 /// The real backend's fallback pre-encode is the CPU transform of the same
@@ -7931,7 +7942,7 @@ async fn a_reset_request_from_a_session_that_never_said_hello_does_nothing() {
 
 #[tokio::test]
 async fn frame_acks_are_counted_and_ignored() {
-    use crate::transport::protocol::{FrameAck, FRAME_ACK_SIZE};
+    use crate::transport::protocol::{FRAME_ACK_SIZE, FrameAck};
     let mut bridge = make_bridge_for_test().await;
     make_live(&mut bridge, ConnectionHandle(0));
 
@@ -8962,9 +8973,11 @@ async fn an_idr_abandoned_with_the_tile_codec_is_sent_again_at_the_return() {
     let mut bridge = acked_refs_bridge();
     plan_commit(&mut bridge, 0).expect("the IDR");
     // Not acknowledged: a plan now would be held.
-    assert!(bridge
-        .h264_refs_plan(1, (64, 64), now_std(), false)
-        .is_none());
+    assert!(
+        bridge
+            .h264_refs_plan(1, (64, 64), now_std(), false)
+            .is_none()
+    );
     bridge.abandon_h264_inflight(1, now_std());
     bridge.h264_refs_reentry(now_std());
     let req = bridge
@@ -9341,9 +9354,11 @@ async fn refs_session_oversize_idr_fragment_abandons_the_idr_and_sends_it_again(
         "premise"
     );
     // Premise: while the IDR is in flight the manager holds.
-    assert!(bridge
-        .h264_refs_plan(1, (64, 64), now_std(), false)
-        .is_none());
+    assert!(
+        bridge
+            .h264_refs_plan(1, (64, 64), now_std(), false)
+            .is_none()
+    );
 
     let timeout = bridge.h264.refs.as_ref().unwrap().mgr.idr_timeout();
     refs_oversize_drain(&mut bridge);
@@ -9440,10 +9455,12 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
     bridge.tile.fragment_coverage.record((5, 3, 4, 0), cov);
     bridge.frame_path.pending_controls.clear();
     // Premises: the pass is stored, covered, and a drain would offer it.
-    assert!(bridge
-        .wire
-        .reliable_emitter
-        .has_cache_entries_for_tile(3, 4));
+    assert!(
+        bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(3, 4)
+    );
     assert_eq!(bridge.tile.fragment_coverage.len(), 1);
     assert!(bridge.frame_path.frame_pipeline.is_some());
     let offered = bridge.hooks.test.sent_log_for_test.len();
@@ -9460,16 +9477,20 @@ async fn a_tile_pass_that_outgrew_the_connection_is_retired() {
     assert_eq!(bridge.h264.stats.oversize_tile, 1);
     assert_eq!(bridge.h264.stats.oversize_untracked, 0);
     assert_eq!(bridge.h264.stats.tx_forgotten, 0, "not an H.264 fragment");
-    assert!(!bridge
-        .wire
-        .reliable_emitter
-        .has_cache_entries_for_tile(3, 4));
+    assert!(
+        !bridge
+            .wire
+            .reliable_emitter
+            .has_cache_entries_for_tile(3, 4)
+    );
     assert_eq!(bridge.tile.fragment_coverage.len(), 0, "coverage dropped");
     assert!(bridge.loss.transmission_ledger.is_empty(), "forgotten");
-    assert!(bridge
-        .frame_path
-        .pending_controls
-        .contains(&Control::InvalidateBaseline(1)));
+    assert!(
+        bridge
+            .frame_path
+            .pending_controls
+            .contains(&Control::InvalidateBaseline(1))
+    );
 }
 
 /// The frame's budget travels in the request: the planner makes the

@@ -1408,9 +1408,10 @@ mod tests {
     ) -> BlockTable {
         for i in 0..u32::from(k) {
             let ws = 1000 + i;
-            assert!(t
-                .on_source_sealed(id, i as u8, src(id, 100, i), vec![(ws, mk(i))])
-                .is_empty());
+            assert!(
+                t.on_source_sealed(id, i as u8, src(id, 100, i), vec![(ws, mk(i))])
+                    .is_empty()
+            );
         }
         let acts = t.on_closed(
             ClosedBlock {
@@ -1847,8 +1848,8 @@ mod tests {
         let a = t.on_source_sealed(BLK, 1, 101, vec![(2, tile(1))]);
         assert_eq!(handoffs(&a), 1);
         assert_eq!(t.on_verdict(101), VerdictAction::Skip);
-        assert!(t
-            .on_closed(
+        assert!(
+            t.on_closed(
                 ClosedBlock {
                     block_id: BLK,
                     k: 2,
@@ -1861,7 +1862,8 @@ mod tests {
                 },
                 t0
             )
-            .is_empty());
+            .is_empty()
+        );
     }
 
     fn repair_rows(a: &[Action]) -> usize {

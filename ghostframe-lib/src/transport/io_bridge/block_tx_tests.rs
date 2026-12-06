@@ -4,10 +4,10 @@
 
 use super::*;
 use crate::config::FecBlockParams;
-use crate::transport::reliable_emitter::cache::ProbeTag;
 use crate::transport::reliable_emitter::EmitKey;
+use crate::transport::reliable_emitter::cache::ProbeTag;
 use ghostframe_client_core::fec_rx::BlockStore;
-use ghostframe_protocol::fec::frame::{parse, Frame};
+use ghostframe_protocol::fec::frame::{Frame, parse};
 use tokio::net::UnixStream;
 
 const H: ConnectionHandle = ConnectionHandle(3);
@@ -1051,9 +1051,11 @@ async fn setting_live_none_while_a_block_is_open_still_sends_that_blocks_repairs
     submit_tiles(&mut b, 3, None);
     b.drain_reliable_emitter(now_std());
     b.flush_bundles();
-    assert!(kinds(&b.hooks.test.sent_frames_for_test[n..])
-        .iter()
-        .all(|x| *x == "P"));
+    assert!(
+        kinds(&b.hooks.test.sent_frames_for_test[n..])
+            .iter()
+            .all(|x| *x == "P")
+    );
 }
 
 #[tokio::test]
@@ -1330,8 +1332,8 @@ async fn adapt_tick_releases_on_a_quiet_link_after_the_dwell() {
 }
 
 #[tokio::test]
-async fn five_percent_loss_engages_even_with_congestion_events_rising_and_a_standing_queue_gates_it(
-) {
+async fn five_percent_loss_engages_even_with_congestion_events_rising_and_a_standing_queue_gates_it()
+ {
     // A rise of quinn's congestion events alone is not congestion.
     let mut a = adaptive_bridge();
     for _ in 0..4 {
@@ -1480,7 +1482,7 @@ fn closed_of(
 
 #[test]
 fn k_eff_is_k_for_equal_symbols_and_below_it_for_mixed_ones() {
-    use crate::transport::fec_tx::blocks::SourceKind::{Tile, H264};
+    use crate::transport::fec_tx::blocks::SourceKind::{H264, Tile};
     let mut sp = crate::transport::instruments::BlockRepairSplit::default();
     sp.note_block(&closed_of(&[500; 8], &[H264; 8]), 2, 0, 2);
     assert_eq!((sp.sum_k, sp.sum_k_eff, sp.blocks_mixed), (8, 8, 0));

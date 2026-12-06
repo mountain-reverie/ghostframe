@@ -6,7 +6,7 @@
 use super::*;
 use crate::config::FecBlockParams;
 use crate::transport::reliable_emitter::Content;
-use ghostframe_protocol::fec::frame::{parse, records, Frame};
+use ghostframe_protocol::fec::frame::{Frame, parse, records};
 use ghostframe_protocol::fec::repair_status::{DeclineReason, StatusRecord};
 use std::time::Duration;
 use tokio::net::UnixStream;

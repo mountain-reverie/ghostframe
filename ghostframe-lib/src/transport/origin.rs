@@ -153,9 +153,10 @@ impl OriginPolicy {
         let mut allowed = Vec::new();
         let host = node_fqdn.trim_end_matches('.');
         if !host.is_empty()
-            && let Some(a) = parse_allowed(&format!("https://{host}")) {
-                allowed.push(a);
-            }
+            && let Some(a) = parse_allowed(&format!("https://{host}"))
+        {
+            allowed.push(a);
+        }
         let mut rejected = Vec::new();
         for e in extra {
             match parse_allowed(e) {

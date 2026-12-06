@@ -8,11 +8,11 @@ use proptest::prelude::*;
 
 use super::classifier::classify_tile;
 use super::proptest_strategies::{
-    codec_state, dim, frame_packed, tile_metrics, tile_metrics_with_colors, MAX_DIM,
+    MAX_DIM, codec_state, dim, frame_packed, tile_metrics, tile_metrics_with_colors,
 };
 use super::{
-    CodecState, DirtyTracker, TileGrid, TileMetrics, BPP, EDGE_DENSITY_UNKNOWN, TILE_BYTES,
-    TILE_SIZE, UNIQUE_COLORS_UNKNOWN,
+    BPP, CodecState, DirtyTracker, EDGE_DENSITY_UNKNOWN, TILE_BYTES, TILE_SIZE, TileGrid,
+    TileMetrics, UNIQUE_COLORS_UNKNOWN,
 };
 
 // ── TileGrid ────────────────────────────────────────────────────────────────

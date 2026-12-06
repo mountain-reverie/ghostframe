@@ -9,7 +9,7 @@
 //! tests. Bit-field unions are plain `u32`s with the bit positions named
 //! below, also checked against the compiler.
 
-use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::sync::OnceLock;
 
 pub(crate) type VADisplay = *mut c_void;

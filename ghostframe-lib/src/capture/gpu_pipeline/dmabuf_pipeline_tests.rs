@@ -9,7 +9,7 @@
 //!
 //! Run: cargo test -p ghostframe-lib --lib dmabuf_real_
 
-use super::dmabuf_fixture::{udmabuf_frame, udmabuf_solid, TestDmabuf};
+use super::dmabuf_fixture::{TestDmabuf, udmabuf_frame, udmabuf_solid};
 use super::{GpuFrameProcessor, IngestTier};
 use crate::transport::protocol::{decode_frame_datagram, fragment_frame};
 

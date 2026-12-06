@@ -319,10 +319,11 @@ impl RatePolicy {
         let mut e = self.ewma_bps.unwrap_or(0.0);
         let mut spiked = false;
         if let Some(s) = self.spike.filter(|s| now < s.until)
-            && s.value > e {
-                e = s.value;
-                spiked = true;
-            }
+            && s.value > e
+        {
+            e = s.value;
+            spiked = true;
+        }
         let t = (RATE_SHARE * e).clamp(f64::from(RATE_FLOOR_BPS), f64::from(RATE_CAP_BPS));
         (t as u32, spiked)
     }
@@ -342,10 +343,11 @@ impl RatePolicy {
             (Some(e), Some(t)) => {
                 let dt = now.saturating_duration_since(t).as_secs_f64();
                 if let (Some(s), Some(distress)) = (self.spike.filter(|s| now < s.until), distress)
-                    && (est < s.pre_ewma || (distress && est < SPIKE_RELEASE_FRACTION * s.value)) {
-                        self.spike = None;
-                        self.spike_releases += 1;
-                    }
+                    && (est < s.pre_ewma || (distress && est < SPIKE_RELEASE_FRACTION * s.value))
+                {
+                    self.spike = None;
+                    self.spike_releases += 1;
+                }
                 if est > e * SPIKE_RATIO {
                     let until = now + spike_hold;
                     // An expired spike is gone: only a live one is carried
@@ -1273,11 +1275,7 @@ mod tests {
         let t0 = Instant::now();
         let mut p = RatePolicy::default();
         let steps = drive(&mut p, t0, 0, 5_000, |t| {
-            if t < 3_000 {
-                2 * MBIT
-            } else {
-                7_500_000
-            }
+            if t < 3_000 { 2 * MBIT } else { 7_500_000 }
         });
         assert_eq!(steps[0].1.bps, 1_600_000);
         assert!(steps[0].1.initial);
@@ -1683,11 +1681,7 @@ mod tests {
         // The estimate decays from the spike to 10 Mbit/s (0.67 x the spike,
         // still over the 5 Mbit/s before it).
         let decay = |t: u64| {
-            if t >= 3_600 {
-                10 * MBIT
-            } else {
-                spike_est(t)
-            }
+            if t >= 3_600 { 10 * MBIT } else { spike_est(t) }
         };
         let down_when = |distress: bool| {
             let mut p = RatePolicy::default();

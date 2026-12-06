@@ -204,8 +204,8 @@ async fn mixed_tiles_route_independently() {
 /// the routing above covers that case regardless.
 #[test]
 fn the_classifier_never_outputs_pixel_perfect() {
-    use crate::tile::classifier::classify_tile;
     use crate::tile::TileMetrics;
+    use crate::tile::classifier::classify_tile;
     use proptest::prelude::*;
     let prevs = [
         CodecState::Skip,

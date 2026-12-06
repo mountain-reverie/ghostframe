@@ -13,7 +13,7 @@
 //!   - poll_events → log
 //! ```
 
-use std::future::{pending, Future};
+use std::future::{Future, pending};
 use std::io;
 use std::net::SocketAddr;
 use std::os::unix::io::FromRawFd;
@@ -26,7 +26,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream as TokioUnixStream;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
-use tokio::time::{sleep_until, Instant as TokioInstant};
+use tokio::time::{Instant as TokioInstant, sleep_until};
 
 use rayon::prelude::*;
 use smallvec::smallvec;
@@ -35,20 +35,20 @@ use crate::capture::gpu_pipeline::{GpuError, GpuFrameProcessor};
 use crate::server::FrameSubmission;
 use crate::tile::{DirtyTracker, TileGrid};
 use crate::transport::ghostbridge::{
-    encode_frame, encode_frame_append, parse_frame_rest, GhostbridgeConfig, GhostbridgeHandle,
-    MAX_FRAME_LEN,
+    GhostbridgeConfig, GhostbridgeHandle, MAX_FRAME_LEN, encode_frame, encode_frame_append,
+    parse_frame_rest,
 };
 use crate::transport::peer_auth::{
     AccessPolicy, DenialLog, PeerGate, PeerLookup, SessionRechecker, TsnetWhoIs, WhoIsError,
 };
 use crate::transport::protocol::{
+    Codec, FrameRefInfo, MAX_TILE_PAYLOAD, TILE_DATAGRAM_FLAG, TileFragmentInputs,
     encode_tile_datagram, fragment_frame_ref, max_fragment_payload, max_frame_fragment_payload,
-    Codec, FrameRefInfo, TileFragmentInputs, MAX_TILE_PAYLOAD, TILE_DATAGRAM_FLAG,
 };
 use crate::transport::quic::QuicServer;
 use crate::transport::reliable_emitter::emission_queue::WireClass;
 use crate::transport::webtransport::WebTransportServer;
-use ghostframe_protocol::eviction::{build_eviction_datagram, EvictionReason};
+use ghostframe_protocol::eviction::{EvictionReason, build_eviction_datagram};
 use std::sync::Arc;
 
 /// Tracing target the moved-out code keeps logging under: the child modules
@@ -61,7 +61,7 @@ pub use error::BridgeError;
 
 #[path = "io_bridge/display_mode.rs"]
 mod display_mode;
-use display_mode::{HostIo, PendingDisplayMode, DISPLAY_MODE_DEBOUNCE_US};
+use display_mode::{DISPLAY_MODE_DEBOUNCE_US, HostIo, PendingDisplayMode};
 #[cfg(test)]
 use display_mode::{MIN_MODE_HEIGHT, MIN_MODE_WIDTH};
 
@@ -70,7 +70,7 @@ mod inbound_diag;
 use inbound_diag::InboundDiag;
 #[path = "io_bridge/session.rs"]
 mod session;
-use session::{Access, Sessions, DEFAULT_SCALE_MILLI};
+use session::{Access, DEFAULT_SCALE_MILLI, Sessions};
 #[cfg(test)]
 use session::{
     CLOSE_CODE_EVICTED, CLOSE_CODE_NO_HELLO, CLOSE_CODE_SESSION_START_RATE_LIMITED,
@@ -95,13 +95,13 @@ pub(crate) mod test_ack;
 
 #[path = "io_bridge/bwe_glue.rs"]
 mod bwe_glue;
-#[cfg(test)]
-use bwe_glue::select_live_rtt;
 use bwe_glue::LossPath;
 pub(crate) use bwe_glue::TierLatencyStats;
+#[cfg(test)]
+use bwe_glue::select_live_rtt;
 use bwe_glue::{
-    pass_tier, ActiveProbe, BweSample, PassTier, BWE_SAMPLES_BUFFER_CAPACITY, MAX_PENDING_LOSSES,
-    TRANSMISSION_LEDGER_CAPACITY,
+    ActiveProbe, BWE_SAMPLES_BUFFER_CAPACITY, BweSample, MAX_PENDING_LOSSES, PassTier,
+    TRANSMISSION_LEDGER_CAPACITY, pass_tier,
 };
 
 #[path = "io_bridge/model_glue.rs"]
@@ -154,12 +154,12 @@ pub use transport_probe::{FecAdaptProbe, TransportProbe};
 mod frame;
 #[cfg(test)]
 use frame::InFlight;
+use frame::{FramePath, Mode};
 #[cfg(test)]
 use frame::{
-    apply_gpu_metrics, clamp_gpu_tile_count, monotonic_now_ns, populate_gpu_metrics,
-    PalRleTileWorkPrep,
+    PalRleTileWorkPrep, apply_gpu_metrics, clamp_gpu_tile_count, monotonic_now_ns,
+    populate_gpu_metrics,
 };
-use frame::{FramePath, Mode};
 
 #[path = "io_bridge/harness.rs"]
 mod harness;
@@ -182,7 +182,7 @@ pub use snapshot::BridgeSnapshot;
 #[path = "io_bridge/mem_stream.rs"]
 mod mem_stream;
 #[cfg(any(test, feature = "browserless-harness"))]
-pub use mem_stream::{mem_stream_pair, MemStream};
+pub use mem_stream::{MemStream, mem_stream_pair};
 
 /// What the bridge reads packets from and writes them to.
 ///
@@ -1238,7 +1238,7 @@ impl IoBridge {
     pub(crate) fn dispatch_feedback_bytes(&mut self, from: ConnectionHandle, data: &[u8]) {
         use crate::transport::client_caps::HELLO_MSG_TYPE;
         use crate::transport::input_inject::apply_input;
-        use ghostframe_protocol::feedback_stream::{FeedbackMsg, Garbage, Next, FEEDBACK_TAIL_MAX};
+        use ghostframe_protocol::feedback_stream::{FEEDBACK_TAIL_MAX, FeedbackMsg, Garbage, Next};
 
         // Append the new chunk to the sender's reader. QUIC stream reads can
         // split a single browser-side write across multiple deliveries
@@ -2241,11 +2241,12 @@ impl IoBridge {
                     // wt+conn borrows here forbid.
                     let mut to_dispatch: Vec<Vec<u8>> = Vec::new();
                     if let Some(wt) = self.sessions.wt_sessions.get_mut(&handle)
-                        && let Some(conn) = self.server.connections.get_mut(&handle) {
-                            while let Some(payload) = wt.recv_datagram(conn) {
-                                to_dispatch.push(payload);
-                            }
+                        && let Some(conn) = self.server.connections.get_mut(&handle)
+                    {
+                        while let Some(payload) = wt.recv_datagram(conn) {
+                            to_dispatch.push(payload);
                         }
+                    }
                     for dg in to_dispatch {
                         self.dispatch_inbound_datagram(handle, &dg);
                     }
@@ -2263,22 +2264,21 @@ impl IoBridge {
                     // pinning), and ALPN confirms h3 negotiation.
                     if let Some(conn) = self.server.connections.get(&handle)
                         && let Some(hd) = conn.crypto_session().handshake_data()
-                            && let Ok(hd) =
-                                hd.downcast::<quinn_proto::crypto::rustls::HandshakeData>()
-                            {
-                                let sni = hd.server_name.as_deref().unwrap_or("(none)");
-                                let alpn = hd
-                                    .protocol
-                                    .as_deref()
-                                    .map(|p| String::from_utf8_lossy(p).into_owned())
-                                    .unwrap_or_else(|| "(none)".into());
-                                tracing::info!(
-                                    ?handle,
-                                    sni,
-                                    alpn,
-                                    "TLS handshake data: client SNI and ALPN"
-                                );
-                            }
+                        && let Ok(hd) = hd.downcast::<quinn_proto::crypto::rustls::HandshakeData>()
+                    {
+                        let sni = hd.server_name.as_deref().unwrap_or("(none)");
+                        let alpn = hd
+                            .protocol
+                            .as_deref()
+                            .map(|p| String::from_utf8_lossy(p).into_owned())
+                            .unwrap_or_else(|| "(none)".into());
+                        tracing::info!(
+                            ?handle,
+                            sni,
+                            alpn,
+                            "TLS handshake data: client SNI and ALPN"
+                        );
+                    }
                 }
 
                 // `Event::DatagramsUnblocked` is deliberately not handled. It

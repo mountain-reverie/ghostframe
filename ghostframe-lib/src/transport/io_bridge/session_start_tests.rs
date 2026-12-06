@@ -6,7 +6,7 @@
 //! session starts bounds it.
 //!
 
-use super::session::{StartBucket, SESSION_START_BURST, SESSION_START_REFILL};
+use super::session::{SESSION_START_BURST, SESSION_START_REFILL, StartBucket};
 use super::*;
 use crate::transport::client_caps::{ClientCapabilities, HelloMsg};
 use std::time::{Duration, Instant};

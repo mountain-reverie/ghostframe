@@ -92,7 +92,7 @@ pub(super) struct RateCtl {
     /// the first log fires.
     pub(super) bwe_log_last_at: Option<std::time::Instant>,
 }
-use crate::transport::admission::{depth_target, pull_in_priority, AdmitClass};
+use crate::transport::admission::{AdmitClass, depth_target, pull_in_priority};
 use crate::transport::departure::fifo_bytes;
 use crate::transport::instruments::BudgetTerm;
 
@@ -478,9 +478,10 @@ impl IoBridge {
         // was smaller than the probe, and a short fill says nothing about the
         // rate.
         if stop == Stop::Empty
-            && let Some(p) = self.rate.active_probe.as_mut() {
-                p.starved |= p.bytes_sent < p.min_bytes;
-            }
+            && let Some(p) = self.rate.active_probe.as_mut()
+        {
+            p.starved |= p.bytes_sent < p.min_bytes;
+        }
         // The ceiling's queue test reads quinn's round trip: refreshed here,
         // before the forfeit decision below and not only when feedback drains,
         // or it is stale for a whole gap.

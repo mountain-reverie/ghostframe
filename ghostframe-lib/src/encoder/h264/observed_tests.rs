@@ -15,12 +15,12 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use ghostframe_client_core::{H264Gate, Verdict};
-use ghostframe_protocol::protocol::{FrameHeader, FRAME_FLAG_IDR, NO_ACK, REF_FRAME_NONE};
+use ghostframe_protocol::protocol::{FRAME_FLAG_IDR, FrameHeader, NO_ACK, REF_FRAME_NONE};
 use proptest::prelude::*;
 
 use super::backend::BackendFeedback;
 use super::openh264_sim::{
-    fn_before, MarkShape, Openh264Sim, SimFrame, SimPolicy, SimStats, MARK_PERIOD,
+    MARK_PERIOD, MarkShape, Openh264Sim, SimFrame, SimPolicy, SimStats, fn_before,
 };
 use super::refs::*;
 use super::syntax::{DecoderModel, StreamParams};
@@ -601,11 +601,12 @@ fn an_idr_nobody_asked_for_is_a_new_epoch_counted_once_and_held_until_acked() {
     assert_eq!(idr.plan.idr_cause, Some(IdrCause::BackendFallback));
     assert!(idr.plan.wire_info(None).flags & FRAME_FLAG_IDR != 0);
     // The stream goes on from it: everything after is fed.
-    assert!(r
-        .log
-        .iter()
-        .filter(|l| l.step > 100)
-        .all(|l| l.fed == Some(true) || l.step > 190));
+    assert!(
+        r.log
+            .iter()
+            .filter(|l| l.step > 100)
+            .all(|l| l.fed == Some(true) || l.step > 190)
+    );
     assert_idr_accounting(&r);
 }
 

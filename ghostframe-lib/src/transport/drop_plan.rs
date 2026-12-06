@@ -34,7 +34,7 @@
 //! `pub` specifically so nothing consulting them can drift from what
 //! actually goes on the wire.
 
-use crate::transport::protocol::{is_tile_datagram, DATAGRAM_HEADER_SIZE, FRAME_HEADER_SIZE};
+use crate::transport::protocol::{DATAGRAM_HEADER_SIZE, FRAME_HEADER_SIZE, is_tile_datagram};
 
 /// Tile coordinates are the first two bytes of `TileHeader`, which follows
 /// the fixed-size `DatagramHeader`.

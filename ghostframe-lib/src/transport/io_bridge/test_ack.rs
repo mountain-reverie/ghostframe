@@ -7,9 +7,9 @@
 //! [`AckBatch::encode`] writes the batch as ACK v4 (0x08), the only ACK the
 //! server decodes.
 
-use super::{now_std, ConnectionHandle, IoBridge};
+use super::{ConnectionHandle, IoBridge, now_std};
 use ghostframe_protocol::fec::feedback::{BundleAck, BundleAckBatch};
-use ghostframe_protocol::fec::frame::{parse, records, Frame};
+use ghostframe_protocol::fec::frame::{Frame, parse, records};
 
 /// The connection `attach_test_wire` makes live.
 pub(crate) const LIVE: ConnectionHandle = ConnectionHandle(3);

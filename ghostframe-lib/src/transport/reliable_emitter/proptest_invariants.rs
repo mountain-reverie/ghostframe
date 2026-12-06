@@ -1,9 +1,9 @@
 #![cfg(test)]
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use super::EmitKey;
 use super::cache::{CacheEntry, RetransmitCache};
 use super::wire_seq::WireSeqAllocator;
-use super::EmitKey;
 use bytes::Bytes;
 use proptest::prelude::*;
 use std::time::Instant;

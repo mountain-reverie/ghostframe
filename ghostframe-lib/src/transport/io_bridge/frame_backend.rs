@@ -1125,9 +1125,11 @@ mod backend_choice_tests {
             ["direct", "openh264", "openh264", "openh264"],
             "the probe ran once; openh264 served every IDR"
         );
-        assert!(probe
-            .get()
-            .is_some_and(|w| w.contains("direct is not here")));
+        assert!(
+            probe
+                .get()
+                .is_some_and(|w| w.contains("direct is not here"))
+        );
         // `vaapi` alone also reads the cache.
         let calls2 = RefCell::new(Vec::new());
         let r = open_backend(

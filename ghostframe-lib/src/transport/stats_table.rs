@@ -273,8 +273,8 @@ mod tests {
     }
 
     use ghostframe_protocol::stats::{
-        MetricGroup, MetricKind, MetricValue, StatsSchema, SERVER_FRAME_MAX_LEN,
-        SERVER_MSG_STATS_SCHEMA,
+        MetricGroup, MetricKind, MetricValue, SERVER_FRAME_MAX_LEN, SERVER_MSG_STATS_SCHEMA,
+        StatsSchema,
     };
 
     #[test]

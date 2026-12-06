@@ -19,9 +19,9 @@ use std::collections::BTreeMap;
 use proptest::prelude::*;
 
 use super::pcm_decoder::{PcmDecoder, Strictness};
-use super::pcm_writer::{access_unit, parameter_sets, pcm_params, Picture, HEIGHT, WIDTH};
+use super::pcm_writer::{HEIGHT, Picture, WIDTH, access_unit, parameter_sets, pcm_params};
 use super::refs::RefTarget;
-use super::refs_tests::{arb_script, run_sim, script_from, Fate, Logged, Script, Sim, STEP};
+use super::refs_tests::{Fate, Logged, STEP, Script, Sim, arb_script, run_sim, script_from};
 use super::syntax::{DecoderModel, GapMode, Mmco, RefPic, Rplm, SliceHeader};
 use super::tracker::PicKind;
 
@@ -164,12 +164,13 @@ fn check_inner<'a>(
         // picture into the "non-existing" frame, so a header that names one
         // can decode to the right pixels by luck. The model does not forgive it.
         if let Some(t) = plan.ref_frame_seq()
-            && !eff.references(t) {
-                return Err(format!(
-                    "frame {seq}: the header reads {:?}, plan named {t}",
-                    eff.reference
-                ));
-            }
+            && !eff.references(t)
+        {
+            return Err(format!(
+                "frame {seq}: the header reads {:?}, plan named {t}",
+                eff.reference
+            ));
+        }
 
         rep.checked += 1;
         if plan.kind == PicKind::Idr {
@@ -318,10 +319,11 @@ fn a_gap_followed_by_the_frame_num_wrap_is_bridged() {
     let sim = lossy(300, |step, _| (30..60).contains(&step));
     let r = ok(&sim.log);
     assert!(r.gaps >= 1 && r.max_gap >= 2 && r.wrap_gaps == 0, "{r:?}");
-    assert!(sim
-        .log
-        .iter()
-        .any(|l| l.step > 100 && l.plan.frame_num < 20));
+    assert!(
+        sim.log
+            .iter()
+            .any(|l| l.step > 100 && l.plan.frame_num < 20)
+    );
 }
 
 #[test]

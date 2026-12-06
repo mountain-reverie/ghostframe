@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 
 use super::pcm_decoder::{PcmDecoder, Strictness};
 use super::syntax::{
-    parse_pps, parse_slice_header, parse_sps, split_annexb, BitWriter, DecoderModel, Mmco, RefPic,
-    SliceHeader, StreamParams, NAL_IDR, NAL_PPS, NAL_SLICE, NAL_SPS,
+    BitWriter, DecoderModel, Mmco, NAL_IDR, NAL_PPS, NAL_SLICE, NAL_SPS, RefPic, SliceHeader,
+    StreamParams, parse_pps, parse_slice_header, parse_sps, split_annexb,
 };
 
 const STREAM: &[u8] = include_bytes!("testdata/openh264_2_6_camera_ltr_128x128.h264");
@@ -156,10 +156,11 @@ fn every_slice_header_parses_and_the_marks_are_there() {
         "openh264 writes an explicit list modification on every P"
     );
     // Frame numbers count 0.. without a gap.
-    assert!(hs
-        .iter()
-        .enumerate()
-        .all(|(i, h)| h.frame_num as usize == i));
+    assert!(
+        hs.iter()
+            .enumerate()
+            .all(|(i, h)| h.frame_num as usize == i)
+    );
 }
 
 /// POC type 2: output order is decode order, `2 * FrameNumOffset+frame_num`,
@@ -283,9 +284,10 @@ fn ancestry() -> Ancestry {
         deps.push(d);
         for i in 0..4 {
             if let Some(RefPic::Real(p)) = m.long_term(i)
-                && before[i as usize] != Some(RefPic::Real(p)) {
-                    marked_by.insert(p as usize, f);
-                }
+                && before[i as usize] != Some(RefPic::Real(p))
+            {
+                marked_by.insert(p as usize, f);
+            }
         }
     }
     Ancestry {

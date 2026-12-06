@@ -6,5 +6,5 @@
 //! client). This module keeps the lib's paths.
 
 pub(crate) use ghostframe_protocol::feedback_stream::{
-    ClientCapabilities, HelloMsg, HELLO_MSG_TYPE,
+    ClientCapabilities, HELLO_MSG_TYPE, HelloMsg,
 };

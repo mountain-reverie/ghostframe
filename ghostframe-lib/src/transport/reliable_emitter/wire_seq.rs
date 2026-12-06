@@ -13,11 +13,7 @@ impl WireSeqAllocator {
         Self { next: 0 }
     }
     pub(crate) fn peek(&self) -> u32 {
-        if self.next == NO_ACK {
-            0
-        } else {
-            self.next
-        }
+        if self.next == NO_ACK { 0 } else { self.next }
     }
     /// The next wire_seq. Never `NO_ACK` (0xFFFF_FFFF): that value on the
     /// wire means "not tracked", so a tracked transmission must not use it.

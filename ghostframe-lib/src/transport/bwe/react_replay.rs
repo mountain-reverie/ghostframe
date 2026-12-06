@@ -14,8 +14,8 @@
 //! trendline's constants; this test is what settles them, and in particular
 //! whether the detector still sees a queue the window has flattened.
 
-use super::googcc::GoogCcDriver;
 use super::AckArrival;
+use super::googcc::GoogCcDriver;
 use crate::transport::model_controller::model_window;
 use crate::transport::rtt_estimator::MAX_ACK_DELAY;
 use std::collections::VecDeque;

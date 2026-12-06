@@ -52,8 +52,8 @@
 //! for that signal for at most [`SHUTDOWN_JOIN`], then gives up and leaves the
 //! thread, so a hung fence cannot hang process exit.
 
-use std::sync::mpsc as std_mpsc;
 use std::sync::Mutex;
+use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;

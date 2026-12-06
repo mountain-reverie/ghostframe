@@ -1625,7 +1625,7 @@ impl IoBridge {
         }
 
         // Classify each dirty tile. An empty dirty set adds no demand.
-        use crate::tile::{classifier::classify_tile, FrameMode};
+        use crate::tile::{FrameMode, classifier::classify_tile};
         let tentative: Vec<crate::tile::CodecState> = dirty_xy
             .iter()
             .map(|&(tx, ty)| {
@@ -1780,8 +1780,8 @@ impl IoBridge {
                     "H264→TileCodec handoff: invalidate_baseline(1) — lossless repaint"
                 );
             } // No frame worker (the CPU path): the baseline is untouched, but
-              // the first tile frames after H.264 still re-send what changed
-              // while it ran; mark them as a repaint all the same.
+            // the first tile frames after H.264 still re-send what changed
+            // while it ran; mark them as a repaint all the same.
             if prev_mode == FrameMode::H264
                 && new_mode == FrameMode::TileCodec
                 && self.frame_path.frame_pipeline.is_none()
@@ -2823,26 +2823,27 @@ impl IoBridge {
                     )
                 };
                 if let Some(inject) = inject_at
-                    && p.tile_xy == inject {
-                        // Hand-built bundled payload: flags=0x01 (bundled),
-                        // palette_id=0, count=1, one BGRA red entry, then 64
-                        // RLE bytes of 0x2F (index=2, run_len=16) covering
-                        // all 1024 tile pixels. The run lengths are right
-                        // (prevalidation insists on exactly 1024 pixels) but
-                        // the index is not: client prevalidation rejects
-                        // color_idx=2 >= count=1 and reports error_code=5
-                        // without dispatching to the GPU.
-                        let mut p_inj = Vec::with_capacity(7 + 64);
-                        p_inj.extend_from_slice(&[0x01u8, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xFF]);
-                        p_inj.extend(std::iter::repeat_n(0x2Fu8, 64));
-                        payload = p_inj;
-                        tracing::info!(
-                            target: "palrle.wire",
-                            tile_x = p.tile_xy.0,
-                            tile_y = p.tile_xy.1,
-                            "test-hook: injected OOB PalRle payload"
-                        );
-                    }
+                    && p.tile_xy == inject
+                {
+                    // Hand-built bundled payload: flags=0x01 (bundled),
+                    // palette_id=0, count=1, one BGRA red entry, then 64
+                    // RLE bytes of 0x2F (index=2, run_len=16) covering
+                    // all 1024 tile pixels. The run lengths are right
+                    // (prevalidation insists on exactly 1024 pixels) but
+                    // the index is not: client prevalidation rejects
+                    // color_idx=2 >= count=1 and reports error_code=5
+                    // without dispatching to the GPU.
+                    let mut p_inj = Vec::with_capacity(7 + 64);
+                    p_inj.extend_from_slice(&[0x01u8, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xFF]);
+                    p_inj.extend(std::iter::repeat_n(0x2Fu8, 64));
+                    payload = p_inj;
+                    tracing::info!(
+                        target: "palrle.wire",
+                        tile_x = p.tile_xy.0,
+                        tile_y = p.tile_xy.1,
+                        "test-hook: injected OOB PalRle payload"
+                    );
+                }
                 (p.tile_xy, payload)
             })
             .collect()

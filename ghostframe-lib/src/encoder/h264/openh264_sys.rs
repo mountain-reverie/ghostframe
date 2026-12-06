@@ -25,7 +25,7 @@
 //! new one only after diffing its headers. The vtable is append-only across
 //! versions.
 
-use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -581,11 +581,7 @@ impl Encoder {
         let mut p: SEncParamExt = unsafe { std::mem::zeroed() };
         // SAFETY: `p` is at least as large as the library's struct.
         let rc = unsafe { (self.vt().get_default_params)(self.raw, &mut p) };
-        if rc == 0 {
-            Ok(p)
-        } else {
-            Err(rc)
-        }
+        if rc == 0 { Ok(p) } else { Err(rc) }
     }
 
     pub(crate) fn initialize_ext(&mut self, p: &SEncParamExt) -> c_int {

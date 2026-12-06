@@ -971,14 +971,15 @@ impl QuicServer {
         let handles: Vec<ConnectionHandle> = self.connections.keys().copied().collect();
         for handle in handles {
             if let Some(conn) = self.connections.get_mut(&handle)
-                && let Some(event) = conn.poll() {
-                    tracing::trace!(?handle, ?event, "poll_events: event found");
-                    let lost = matches!(event, Event::ConnectionLost { .. });
-                    if lost {
-                        self.remove_connection(handle);
-                    }
-                    return Some((handle, event));
+                && let Some(event) = conn.poll()
+            {
+                tracing::trace!(?handle, ?event, "poll_events: event found");
+                let lost = matches!(event, Event::ConnectionLost { .. });
+                if lost {
+                    self.remove_connection(handle);
                 }
+                return Some((handle, event));
+            }
         }
         None
     }
@@ -1027,9 +1028,10 @@ impl QuicServer {
                 .and_then(|conn| conn.poll_endpoint_events())
             {
                 if let Some(conn_event) = self.endpoint.handle_event(handle, ep_event)
-                    && let Some(conn) = self.connections.get_mut(&handle) {
-                        conn.handle_event(conn_event);
-                    }
+                    && let Some(conn) = self.connections.get_mut(&handle)
+                {
+                    conn.handle_event(conn_event);
+                }
             }
         }
     }
@@ -1280,10 +1282,11 @@ mod tests {
     fn provider_prefers_the_hybrid_post_quantum_group() {
         let p = pq_provider();
         assert_eq!(p.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
-        assert!(p
-            .kx_groups
-            .iter()
-            .any(|g| g.name() == rustls::NamedGroup::X25519));
+        assert!(
+            p.kx_groups
+                .iter()
+                .any(|g| g.name() == rustls::NamedGroup::X25519)
+        );
     }
 
     #[test]

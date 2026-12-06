@@ -32,11 +32,11 @@
 
 use crate::config::ModelSettings;
 use crate::transport::rtt_estimator::MAX_ACK_DELAY;
-use quinn_proto::congestion::{Controller, ControllerFactory};
 use quinn_proto::RttEstimator;
+use quinn_proto::congestion::{Controller, ControllerFactory};
 use std::any::Any;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Datagrams the window never falls below: enough for a handshake flight and

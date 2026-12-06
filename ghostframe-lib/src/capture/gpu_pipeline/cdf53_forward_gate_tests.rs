@@ -56,11 +56,7 @@ fn pattern(kind: u32, seed: u64) -> Vec<u8> {
                 5 => {
                     // A lone impulse in one corner per seed: both mirror ends.
                     let (cx, cy) = [(0, 0), (31, 0), (0, 31), (31, 31)][(seed % 4) as usize];
-                    if x == cx && y == cy {
-                        255
-                    } else {
-                        0
-                    }
+                    if x == cx && y == cy { 255 } else { 0 }
                 }
                 6 => rnd() as u8,
                 _ => ((x * 8 + y * 3 + c * 40 + seed as usize * 17) % 256) as u8,

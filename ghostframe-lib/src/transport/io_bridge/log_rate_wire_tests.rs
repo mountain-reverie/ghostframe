@@ -7,7 +7,7 @@
 //! (the remainder).
 
 use super::*;
-use crate::tracing_test_support::{captured, Line};
+use crate::tracing_test_support::{Line, captured};
 use ghostframe_protocol::feedback_stream::{ResetReason, ResetRequest};
 use tokio::net::UnixStream;
 

@@ -72,7 +72,7 @@ fn exits_h264_after_sustain_frames_when_demand_drops() {
     let mut c = Classifier::new(ClassifierConfig::default());
     c.set_adaptation_context(known(100_000_000));
     let cheap = solid_states(2); // demand trivial, under 0.4 x the estimate
-                                 // exit_sustain_micros = 1_000_000 µs; at 60 fps that is 60 frames.
+    // exit_sustain_micros = 1_000_000 µs; at 60 fps that is 60 frames.
     let sw = switch_frame(c.exit_sustain_micros, 16_667);
     for frame in 0..sw {
         assert_eq!(
@@ -508,8 +508,8 @@ fn env_var_force_tilecodec_true_also_pins() {
 fn classifier_takes_its_overrides_from_config_not_env() {
     // No env mutation, and therefore no lock: the whole point of the refactor.
     use crate::config::ClassifierConfig;
-    use crate::tile::classifier::Classifier;
     use crate::tile::FrameMode;
+    use crate::tile::classifier::Classifier;
 
     let cfg = ClassifierConfig {
         force_frame_mode: Some(FrameMode::H264),

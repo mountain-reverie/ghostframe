@@ -11,8 +11,8 @@ use ash::vk;
 use std::ffi::CStr;
 
 use super::super::pipeline_builder::{
-    self, alloc_host_buffer, alloc_host_buffer_mapped, alloc_host_readback_buffer_mapped,
-    BindingSpec,
+    self, BindingSpec, alloc_host_buffer, alloc_host_buffer_mapped,
+    alloc_host_readback_buffer_mapped,
 };
 use super::*;
 

@@ -9,7 +9,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::subsequence;
 
-use super::{CodecState, TileMetrics, BPP, EDGE_DENSITY_UNKNOWN, TILE_SIZE, UNIQUE_COLORS_UNKNOWN};
+use super::{BPP, CodecState, EDGE_DENSITY_UNKNOWN, TILE_SIZE, TileMetrics, UNIQUE_COLORS_UNKNOWN};
 
 /// Maximum frame dimension generated. 256 = up to 8x8 tiles, plenty to
 /// exercise edge tiles, multiple rows, and damage-hint subsets while keeping

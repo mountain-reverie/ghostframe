@@ -13,7 +13,7 @@ use ghostframe_protocol::fec::feedback::{
     BundleAck, BundleAckBatch, LossReport, RepairAsk, RepairRequest,
 };
 use ghostframe_protocol::fec::repair_status::{
-    DeclineReason, StatusRecord, FEC_REPAIR_STATUS_STREAM_TAG,
+    DeclineReason, FEC_REPAIR_STATUS_STREAM_TAG, StatusRecord,
 };
 use quinn_proto::{Dir, Side, StreamId};
 use tokio::net::UnixStream;
@@ -452,8 +452,8 @@ fn feed(b: &mut IoBridge, sid: StreamId, bytes: &[u8]) {
 }
 
 #[tokio::test]
-async fn a_status_stream_split_across_reads_is_parsed_and_a_feedback_stream_next_to_it_is_unaffected(
-) {
+async fn a_status_stream_split_across_reads_is_parsed_and_a_feedback_stream_next_to_it_is_unaffected()
+ {
     let mut b = bridge();
     let ws = seed(&mut b, 2);
     let status = StreamId::new(Side::Client, Dir::Bi, 1);

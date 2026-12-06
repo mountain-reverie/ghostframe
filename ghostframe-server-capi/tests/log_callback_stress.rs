@@ -6,8 +6,8 @@
 //! iterations, not by time.
 
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const CYCLES: usize = 300;
 const LOGGERS: usize = 4;

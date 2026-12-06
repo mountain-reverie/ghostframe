@@ -154,9 +154,10 @@ impl SlotMap {
     pub(crate) fn record_ack(&mut self, tile_x: u8, tile_y: u8, generation: u8, pass_idx: u8) {
         debug_assert!(pass_idx < 16, "pass_idx {pass_idx} out of bitmap range");
         if let Some(s) = self.slot_mut(tile_x, tile_y)
-            && s.current_gen == generation {
-                s.acked_mask |= 1u16 << (pass_idx & 0x0F);
-            }
+            && s.current_gen == generation
+        {
+            s.acked_mask |= 1u16 << (pass_idx & 0x0F);
+        }
     }
 
     pub(crate) fn acked_mask(&self, tile_x: u8, tile_y: u8, generation: u8) -> u16 {
@@ -204,9 +205,10 @@ impl SlotMap {
 
     pub(crate) fn set_handle(&mut self, tile_x: u8, tile_y: u8, pass_idx: u8, h: Option<Handle>) {
         if let Some(s) = self.slot_mut(tile_x, tile_y)
-            && let Some(cell) = s.passes.get_mut(pass_idx as usize) {
-                *cell = h;
-            }
+            && let Some(cell) = s.passes.get_mut(pass_idx as usize)
+        {
+            *cell = h;
+        }
     }
 
     /// Drop all queued handles but keep generations and ACK state, matching

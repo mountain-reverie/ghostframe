@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 pub use super::pcm_decoder::{Decoded, FeedError, PcmDecoder, Strictness};
 pub use super::pcm_rate::{PcmModelStats, PcmRateModel};
 pub use super::pcm_writer::{
-    canvas_cell, canvas_picture, marker_cell, read_lossy, LossyRead, Picture,
+    LossyRead, Picture, canvas_cell, canvas_picture, marker_cell, read_lossy,
 };
 
 use super::backend::{
@@ -37,7 +37,7 @@ use super::backend::{
     StreamConfig,
 };
 use super::pcm_rate::RateState;
-use super::pcm_writer::{access_unit, canvas_nv12, parameter_sets, pcm_params, FRAME_BYTES};
+use super::pcm_writer::{FRAME_BYTES, access_unit, canvas_nv12, parameter_sets, pcm_params};
 use super::refs::{FramePlan, ResidentRef};
 use super::syntax::StreamParams;
 use super::tracker::PicKind;

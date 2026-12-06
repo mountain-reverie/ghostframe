@@ -42,7 +42,7 @@
 use ghostframe_protocol::fec::feedback::LossReport;
 
 use super::adapt_size::{
-    r_cap, widest_block_sources, DeclinedTrim, Ladder, Notch, RSizer, SourceRate,
+    DeclinedTrim, Ladder, Notch, RSizer, SourceRate, r_cap, widest_block_sources,
 };
 use super::block_table::CloseReason;
 use crate::config::FecBlockParams;

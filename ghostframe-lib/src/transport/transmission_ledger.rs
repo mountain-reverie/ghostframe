@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use smallvec::{smallvec, SmallVec};
+use smallvec::{SmallVec, smallvec};
 
 use crate::transport::admission::QUEUE_BOUND;
 use crate::transport::delivery_sampler::RateMark;
@@ -854,11 +854,12 @@ impl TransmissionLedger {
             }
         }
         if let Some(last) = self.probe_bursts.back_mut()
-            && start <= last.1 {
-                last.0 = last.0.min(start);
-                last.1 = last.1.max(end);
-                return;
-            }
+            && start <= last.1
+        {
+            last.0 = last.0.min(start);
+            last.1 = last.1.max(end);
+            return;
+        }
         if self.probe_bursts.len() >= MAX_PROBE_BURSTS {
             self.probe_bursts.pop_front();
         }
@@ -1276,9 +1277,10 @@ impl TransmissionLedger {
                     // Held back by the window but past the count: the stream
                     // of later departures going quiet ends the wait.
                     if idx + self.k_pkt <= largest_idx
-                        && let (false, Some(a)) = (reo.is_zero(), self.largest_acked_arrival) {
-                            due = due.min(a + reo);
-                        }
+                        && let (false, Some(a)) = (reo.is_zero(), self.largest_acked_arrival)
+                    {
+                        due = due.min(a + reo);
+                    }
                     best = Some(best.map_or(due, |b| b.min(due)));
                     // An ordinary record ends the walk; a patient one is
                     // stepped over, as `detect_losses_at` does.
@@ -1574,7 +1576,7 @@ mod tests {
         let t0 = Instant::now();
         let mut l = TransmissionLedger::new(64);
         send(&mut l, 1, t0); // real, will be reordered behind the pad
-                             // The pad departs after it.
+        // The pad departs after it.
         let mut pad = tx(2);
         pad.records = smallvec![(2, Content::Pad(2))];
         l.record(2, t0, pad);
@@ -2658,9 +2660,10 @@ mod tests {
         send(&mut l, 21, at + 10 * MS);
         l.resolve_at(21, Some((at + 11 * MS, 5 * MS)));
         assert_eq!(l.next_loss_time(thr), Some(at + thr + thr / 2));
-        assert!(l
-            .detect_losses_at(at + 9 * MS - Duration::from_micros(1), thr)
-            .is_empty());
+        assert!(
+            l.detect_losses_at(at + 9 * MS - Duration::from_micros(1), thr)
+                .is_empty()
+        );
         let lost = l.detect_losses_at(at + 9 * MS, thr);
         assert_eq!(lost_ws(&lost), vec![20]);
         assert_eq!(

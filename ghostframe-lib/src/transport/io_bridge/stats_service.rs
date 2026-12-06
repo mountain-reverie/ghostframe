@@ -454,11 +454,12 @@ mod tests {
         b.dispatch_feedback_bytes(h, &[0x0B, 1]);
         assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
         b.dispatch_feedback_bytes(h, &[0x0B, 0]);
-        assert!(b
-            .stats
-            .stats_sessions
-            .get(&h)
-            .is_some_and(|s| !s.subscribed));
+        assert!(
+            b.stats
+                .stats_sessions
+                .get(&h)
+                .is_some_and(|s| !s.subscribed)
+        );
     }
 
     #[tokio::test]
@@ -521,8 +522,8 @@ mod tests {
     }
 
     use ghostframe_protocol::stats::{
-        MetricValue, ServerFrameReader, StatsSample, StatsSchema, SERVER_MSG_STATS_SAMPLE,
-        SERVER_MSG_STATS_SCHEMA,
+        MetricValue, SERVER_MSG_STATS_SAMPLE, SERVER_MSG_STATS_SCHEMA, ServerFrameReader,
+        StatsSample, StatsSchema,
     };
 
     /// Everything captured since the last call, decoded as `(type, payload)`.
@@ -901,11 +902,12 @@ mod tests {
 
         // The panel switches off: nothing is due, no frame will be written.
         b.dispatch_feedback_bytes(h, &[0x0B, 0]);
-        assert!(b
-            .stats
-            .stats_sessions
-            .get(&h)
-            .is_some_and(|s| !s.subscribed));
+        assert!(
+            b.stats
+                .stats_sessions
+                .get(&h)
+                .is_some_and(|s| !s.subscribed)
+        );
 
         // Only the loop turn's `service_stats` runs while the client drains.
         let mut reader = ServerFrameReader::default();

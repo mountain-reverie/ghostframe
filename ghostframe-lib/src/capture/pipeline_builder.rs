@@ -344,9 +344,10 @@ pub(super) fn choose_host_memory_type(
             mem_props,
             type_filter,
             base | vk::MemoryPropertyFlags::HOST_CACHED,
-        ) {
-            return Some(t);
-        }
+        )
+    {
+        return Some(t);
+    }
     find_memory_type(mem_props, type_filter, base)
 }
 

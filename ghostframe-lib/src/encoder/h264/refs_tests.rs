@@ -15,7 +15,7 @@ use proptest::prelude::*;
 
 use super::refs::*;
 use super::syntax::*;
-use super::tracker::{seq_lt, FrameState, PicKind};
+use super::tracker::{FrameState, PicKind, seq_lt};
 
 pub(super) const STEP: Duration = Duration::from_millis(10);
 
@@ -238,7 +238,15 @@ impl Sim {
                         .iter()
                         .rev()
                         .take(14)
-                        .map(|l| (l.plan.frame_seq, l.plan.kind, l.plan.mark, l.plan.frame_num, l.lost, l.fed, self.mgr.frame_state(l.plan.frame_seq)))
+                        .map(|l| (
+                            l.plan.frame_seq,
+                            l.plan.kind,
+                            l.plan.mark,
+                            l.plan.frame_num,
+                            l.lost,
+                            l.fed,
+                            self.mgr.frame_state(l.plan.frame_seq)
+                        ))
                         .collect::<Vec<_>>(),
                     self.mgr.debug_slots()
                 );
@@ -365,9 +373,10 @@ impl Sim {
                 header.rplm.clear();
             }
             if sc.strip_mmco1
-                && let Some(ops) = &mut header.mmco {
-                    ops.retain(|o| !matches!(o, Mmco::ForgetShort(_)));
-                }
+                && let Some(ops) = &mut header.mmco
+            {
+                ops.retain(|o| !matches!(o, Mmco::ForgetShort(_)));
+            }
             let nal = slice_nal(&p, &header);
             let (parsed, _) = parse_slice_header(&p, &nal).expect("writer output parses");
             assert_eq!(parsed, header, "writer/parser round trip");
@@ -389,9 +398,10 @@ impl Sim {
                     "recovery frames have nal_ref_idc 0"
                 );
                 if let (Some(k), Some(a)) = (plan.mark, self.mgr.anchor())
-                    && plan.kind != PicKind::Idr {
-                        assert_ne!(k, a.slot, "marking into the confirmed anchor's slot");
-                    }
+                    && plan.kind != PicKind::Idr
+                {
+                    assert_ne!(k, a.slot, "marking into the confirmed anchor's slot");
+                }
             }
 
             let epoch_before = self.mgr.epoch();
@@ -535,11 +545,12 @@ fn healthy_stream_alternates_the_two_slots_and_never_needs_recovery() {
     assert_eq!(st.idr_session, 1);
     assert_eq!(st.recoveries, 0);
     assert!(sim.log.iter().all(|l| l.plan.kind != PicKind::Recovery));
-    assert!(sim
-        .log
-        .iter()
-        .skip(1)
-        .all(|l| l.fed == Some(true) || l.step >= 398));
+    assert!(
+        sim.log
+            .iter()
+            .skip(1)
+            .all(|l| l.fed == Some(true) || l.step >= 398)
+    );
     let marks: Vec<u8> = sim
         .log
         .iter()
@@ -733,13 +744,17 @@ fn loss_recovers_from_the_anchor_then_rejoins_the_healthy_chain() {
         panic!("re-root must name a long-term anchor");
     };
     // The anchor was decoded by the client before the loss.
-    assert!(sim.log[..lost_at]
-        .iter()
-        .any(|l| l.plan.frame_seq == seq && l.fed == Some(true)));
+    assert!(
+        sim.log[..lost_at]
+            .iter()
+            .any(|l| l.plan.frame_seq == seq && l.fed == Some(true))
+    );
     assert_eq!(first_reroot.fed, Some(true), "the client holds the anchor");
-    assert!(after
-        .iter()
-        .all(|l| l.plan.kind != PicKind::Recovery || l.plan.nal_ref_idc == 0));
+    assert!(
+        after
+            .iter()
+            .all(|l| l.plan.kind != PicKind::Recovery || l.plan.nal_ref_idc == 0)
+    );
     assert!(sim.mgr.is_healthy());
     let tail: Vec<&Logged> = sim
         .log
@@ -812,10 +827,12 @@ fn a_slow_reroot_ack_does_not_trigger_a_second_reroot_or_a_stale_chain() {
         .iter()
         .position(|l| l.plan.kind == PicKind::Reroot)
         .unwrap();
-    assert!(sim.log[exit + 1..]
-        .iter()
-        .filter(|l| l.plan.kind == PicKind::Healthy)
-        .all(|l| l.fed == Some(true) || l.step >= 158));
+    assert!(
+        sim.log[exit + 1..]
+            .iter()
+            .filter(|l| l.plan.kind == PicKind::Healthy)
+            .all(|l| l.fed == Some(true) || l.step >= 158)
+    );
 }
 
 #[test]
@@ -927,11 +944,12 @@ fn an_unacknowledged_idr_is_probed_and_confirmed_by_the_probe_being_decoded() {
         "the IDR became the anchor"
     );
     assert!(sim.mgr.is_healthy());
-    assert!(sim
-        .log
-        .iter()
-        .filter(|l| l.step >= 120 && l.step < 147)
-        .all(|l| l.plan.kind == PicKind::Healthy && l.fed == Some(true)));
+    assert!(
+        sim.log
+            .iter()
+            .filter(|l| l.step >= 120 && l.step < 147)
+            .all(|l| l.plan.kind == PicKind::Healthy && l.fed == Some(true))
+    );
 }
 
 #[test]
@@ -950,16 +968,18 @@ fn a_lost_idr_is_sent_again_with_its_original_cause() {
         .filter(|l| l.plan.kind == PicKind::Idr)
         .collect();
     assert_eq!(idrs.len(), 2);
-    assert!(idrs
-        .iter()
-        .all(|l| l.plan.idr_cause == Some(IdrCause::SessionStart)));
+    assert!(
+        idrs.iter()
+            .all(|l| l.plan.idr_cause == Some(IdrCause::SessionStart))
+    );
     assert!(idrs[0].lost && idrs[1].fed == Some(true));
     assert!(sim.mgr.is_healthy());
-    assert!(sim
-        .log
-        .iter()
-        .filter(|l| l.step >= 230 && l.step < 257)
-        .all(|l| l.fed == Some(true)));
+    assert!(
+        sim.log
+            .iter()
+            .filter(|l| l.step >= 230 && l.step < 257)
+            .all(|l| l.fed == Some(true))
+    );
 }
 
 #[test]
@@ -1219,9 +1239,10 @@ fn a_stale_epoch_plan_is_ignored() {
     let t0 = Instant::now();
     let idr = m.plan_next(1, t0).frame();
     m.resolution_change();
-    assert!(m
-        .frame_sent(&idr, &idr.slice_header(&params()), 1, t0)
-        .is_none());
+    assert!(
+        m.frame_sent(&idr, &idr.slice_header(&params()), 1, t0)
+            .is_none()
+    );
     assert_eq!(
         m.pending_idr(),
         Some(IdrCause::ResolutionChange),
@@ -1271,11 +1292,11 @@ fn a_mismatched_or_dropped_frame_never_becomes_prev() {
     assert_ne!(next.ref_frame_seq(), Some(dropped.frame_seq));
     assert_ne!(next.ref_frame_seq(), Some(ok.frame_seq));
     // ... and the encoder-side DPB still lists everything it holds.
-    assert!(h
-        .m
-        .resident_refs()
-        .iter()
-        .any(|r| r.seq == dropped.frame_seq));
+    assert!(
+        h.m.resident_refs()
+            .iter()
+            .any(|r| r.seq == dropped.frame_seq)
+    );
     assert_eq!(next.frame_num, (dropped.frame_num + 1) % 128);
 }
 
@@ -1286,11 +1307,12 @@ fn frame_num_wraps_at_128_across_tile_gaps_in_frame_seq() {
     let sim = run_sim(sc);
     let fns: Vec<u32> = sim.log.iter().map(|l| l.plan.frame_num).collect();
     assert!(fns.contains(&127) && fns.windows(2).any(|w| w == [127, 0]));
-    assert!(sim
-        .log
-        .iter()
-        .skip(1)
-        .all(|l| l.fed == Some(true) || l.step >= 298));
+    assert!(
+        sim.log
+            .iter()
+            .skip(1)
+            .all(|l| l.fed == Some(true) || l.step >= 298)
+    );
 }
 
 #[test]
@@ -1301,11 +1323,12 @@ fn client_gaps_do_not_break_effective_references() {
     });
     let sim = run_sim(sc);
     assert!(sim.mgr.stats().recoveries >= 1);
-    assert!(sim
-        .log
-        .iter()
-        .filter(|l| l.plan.kind == PicKind::Reroot && !l.lost)
-        .all(|l| l.fed == Some(true)));
+    assert!(
+        sim.log
+            .iter()
+            .filter(|l| l.plan.kind == PicKind::Reroot && !l.lost)
+            .all(|l| l.fed == Some(true))
+    );
 }
 
 #[test]
@@ -1362,21 +1385,23 @@ fn cumulative_acks_with_reordering_and_a_moving_srtt_still_converge() {
     let sim = run_sim(sc);
     assert!(sim.mgr.stats().recoveries > 0);
     assert!(sim.mgr.is_healthy());
-    assert!(sim
-        .log
-        .iter()
-        .filter(|l| (270..295).contains(&l.step))
-        .all(|l| l.plan.kind == PicKind::Healthy && l.fed == Some(true)));
+    assert!(
+        sim.log
+            .iter()
+            .filter(|l| (270..295).contains(&l.step))
+            .all(|l| l.plan.kind == PicKind::Healthy && l.fed == Some(true))
+    );
 }
 
 #[test]
 fn poc_stays_monotonic_across_the_16_bit_lsb_wrap() {
     let sim = run_sim(Script::lossless(33_000));
     assert!(sim.log.last().unwrap().plan.poc > 65_536);
-    assert!(sim
-        .log
-        .windows(2)
-        .all(|w| w[1].effective.poc == w[0].effective.poc + 2));
+    assert!(
+        sim.log
+            .windows(2)
+            .all(|w| w[1].effective.poc == w[0].effective.poc + 2)
+    );
 }
 
 // ----------------------------------------------------------------- proptests
@@ -1558,11 +1583,12 @@ fn a_slow_idr_is_not_given_up_on_while_it_is_being_delivered() {
         first_p.step
     );
     assert!(sim.mgr.is_healthy());
-    assert!(sim
-        .log
-        .iter()
-        .filter(|l| l.step >= 100 && l.step < 397)
-        .all(|l| l.fed == Some(true)));
+    assert!(
+        sim.log
+            .iter()
+            .filter(|l| l.step >= 100 && l.step < 397)
+            .all(|l| l.fed == Some(true))
+    );
 }
 
 #[test]
