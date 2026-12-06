@@ -82,6 +82,7 @@ pub enum Command {
         ///   MS key KEYSYM down|up      (KEYSYM decimal or 0x hex)
         ///   wait-frame TIMEOUT_MS
         ///   wait-still QUIET_MS TIMEOUT_MS
+        ///   snapshot PATH
         ///   quit
         ///
         /// `MS`, in milliseconds, counts from the first frame's arrival, not from the
@@ -90,7 +91,7 @@ pub enum Command {
         /// checked before connecting. With `--duration`, events still due
         /// when it ends are not sent.
         ///
-        /// `wait-frame`, `wait-still` and `quit` carry no time and run right
+        /// `wait-frame`, `wait-still`, `snapshot` and `quit` carry no time and run right
         /// after the line before them. `wait-frame` continues when a frame
         /// arrives after it began; that frame need not be an answer to the
         /// event just sent. `wait-still` continues once no frame has arrived
@@ -99,6 +100,15 @@ pub enum Command {
         /// its timeout fails the run. After a wait, `MS` counts from the
         /// moment it completed and may start again from 0. To act and look at
         /// the settled result: wait-still, the events, wait-frame, wait-still.
+        ///
+        /// `snapshot PATH` writes the latest frame to PATH as a binary PPM (what
+        /// the client exported, in RGB). PATH is one word, without
+        /// whitespace or `#`, relative to the current directory. Take it after a
+        /// wait-still, when the picture has settled. The file is
+        /// complete when the line is done; a snapshot that cannot be taken
+        /// fails the run. A script with a `snapshot` allocates the export
+        /// buffers in CPU-mappable memory, which production does not (see
+        /// `Config::debug_map_frames`): use it for tests.
         ///
         /// `quit` ends the session cleanly and must be the last line. A
         /// script that has one must reach it: the run fails if `--duration`,
