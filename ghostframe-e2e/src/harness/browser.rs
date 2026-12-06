@@ -277,7 +277,7 @@ impl ChromiumSession {
 
     /// Escape hatch used by the transitional `E2eSetup` shim while older
     /// tests still poke `setup.page().evaluate(...)` directly. Removed once
-    /// every test is converted to the trait (Task 9 onward).
+    /// every test is converted to the trait.
     pub fn page(&self) -> Option<&chromiumoxide::Page> {
         self.page.as_ref()
     }
@@ -390,7 +390,7 @@ user_pref("marionette.port", 0);
     ///
     /// Hard-fails if `certutil` isn't on PATH — silently skipped tests are
     /// the failure mode this whole iteration cycle just experienced.
-    /// Empty `cert_pem` is treated as a no-op (smoke-test path, Task 8).
+    /// Empty `cert_pem` is treated as a no-op (smoke-test path).
     pub(crate) fn install_cert(profile_dir: &std::path::Path, cert_pem: &str) -> Result<()> {
         if cert_pem.is_empty() {
             return Ok(());

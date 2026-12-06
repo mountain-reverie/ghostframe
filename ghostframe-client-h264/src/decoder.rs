@@ -730,7 +730,7 @@ mod tests {
         let _ = dec.decode(&[0x00, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff]);
     }
 
-    /// `finish()` is terminal; `reset()` is the way back. Task 9 depends on
+    /// `finish()` is terminal; `reset()` is the way back. The H.264 render path depends on
     /// this for stream discontinuity (loss, resolution change, session
     /// reset), so it needs to actually work, not just compile.
     #[test]

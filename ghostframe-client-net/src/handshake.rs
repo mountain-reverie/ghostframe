@@ -113,7 +113,7 @@ enum State {
 /// `WebTransportServer`'s shape.
 pub(crate) struct WebTransportHandshake {
     /// Stream id of the bidi stream carrying the CONNECT request/response.
-    /// `None` until `start` has run. Task 8 reads this back out (via
+    /// `None` until `start` has run. It is read back out (via
     /// `ClientNet`) to compute the datagram quarter-id prefix.
     session_stream: Option<StreamId>,
     /// Bytes received so far on `session_stream`, accumulated across

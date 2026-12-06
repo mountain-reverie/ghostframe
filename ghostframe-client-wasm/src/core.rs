@@ -76,7 +76,7 @@ pub fn feed_datagrams(
     events
 }
 
-/// `cdf53Coverage`'s body, shared with the debug hooks (Task 7).
+/// `cdf53Coverage`'s body, shared with the debug hooks.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn cdf53_coverage_js(
     core: &ClientCore,
@@ -85,7 +85,7 @@ pub(crate) fn cdf53_coverage_js(
     to_js(&crate::boundary::WasmCdf53Coverage::from(&s))
 }
 
-/// `cdf53IncompleteTiles`'s body, shared with the debug hooks (Task 7).
+/// `cdf53IncompleteTiles`'s body, shared with the debug hooks.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn cdf53_incomplete_js(
     core: &ClientCore,

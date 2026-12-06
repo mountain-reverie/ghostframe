@@ -18,7 +18,7 @@
 //! The directory is walked recursively, not the files named, so a new
 //! shader is covered automatically -- including one added in a
 //! subdirectory later, not just a new file directly under `shaders/client/`
-//! -- which is the point of Task 7's review comment this closes.
+//! -- which is the point of walking the tree.
 //!
 //! Validated against `naga::valid::Capabilities::default() |
 //! Capabilities::TEXTURE_EXTERNAL`, not `::all()`: 10 of these 11 shaders

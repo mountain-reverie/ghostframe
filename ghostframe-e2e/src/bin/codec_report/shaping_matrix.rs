@@ -5,7 +5,7 @@
 //! at the WebTransport send layer above QUIC), these points use SHAPE_*
 //! env vars that drive kernel-level netem + tbf, so QUIC's cwnd reacts
 //! realistically. The harness forwards SHAPE_* to the container; the
-//! container entrypoint (M3.7b Task 10) applies the qdisc on eth0.
+//! container entrypoint applies the qdisc on eth0.
 
 pub(crate) struct ShapingPoint {
     pub label: &'static str,

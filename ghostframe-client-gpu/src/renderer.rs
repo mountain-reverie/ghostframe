@@ -46,8 +46,8 @@ fn h264_picture_seq(frame: &ghostframe_client_h264::decoder::HwFrame) -> Option<
 /// Tracked (not just logged once ever) so a mid-session transition --
 /// e.g. a resolution change that makes the decoder reallocate its pool
 /// with a different pitch -- is still visible instead of the log
-/// permanently claiming whichever path frame 0 happened to take. Task 12
-/// reads that log line as ground truth for which path a run took.
+/// permanently claiming whichever path frame 0 happened to take. Its log
+/// line is the ground truth for which path a run took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum H264ImportPath {
     ZeroCopy,

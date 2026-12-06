@@ -32,7 +32,7 @@ fn wgpu_device_can_export_memory_as_a_file_descriptor() {
 
     // Explicit-modifier support is optional and merely recorded. This
     // assertion documents the machine the suite ran on rather than
-    // demanding a capability; Task 3 takes the LINEAR path when false.
+    // demanding a capability; the export path takes the LINEAR path when false.
     eprintln!(
         "explicit DRM format modifiers: {} (adapter: {})",
         ctx.explicit_modifiers,
@@ -62,7 +62,7 @@ fn wgpu_device_can_export_memory_as_a_file_descriptor() {
 #[cfg(feature = "vulkan")]
 #[test]
 fn raw_vulkan_device_is_reachable_for_the_export_path() {
-    // Task 3 needs the raw VkDevice to allocate exportable images, because
+    // The export path needs the raw VkDevice to allocate exportable images, because
     // wgpu-hal 30 offers dmabuf IMPORT but no export. Prove the escape
     // hatch is reachable before building on it.
     let ctx = WgpuContext::new().expect("wgpu context");

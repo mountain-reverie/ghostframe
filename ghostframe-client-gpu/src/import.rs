@@ -424,7 +424,7 @@ fn import_inner(
     // re-imported over and over across frames. A cache keyed on buffer
     // identity (`fstat`'s `st_ino`, NOT the fd number, which gets recycled)
     // could turn that into one import per pool entry instead of one per
-    // frame. Left undone: Task 12 measures whether the per-frame cost
+    // frame. Left undone: whether the per-frame cost
     // actually matters before this complexity is worth taking on.
 
     // Duplicate: vkImportMemoryFdKHR takes ownership of the fd it is given,

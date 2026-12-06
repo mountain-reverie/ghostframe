@@ -3,7 +3,7 @@
 //!
 //! `FrameBuffer` accepts decoded tile payloads by codec and keeps the
 //! resulting 4096-byte RGBA buffer per tile coordinate, so a scene runner
-//! (`BrowserlessResult`, Task 15) can assert on the pixels it ends up with
+//! (`BrowserlessResult`) can assert on the pixels it ends up with
 //! without a real browser or WebGPU pipeline.
 //!
 //! Decode, generation-reset and swizzle logic for PalRle and Cdf53 already
@@ -13,7 +13,7 @@
 //! RGBA expansion, since `ghostframe_protocol::codec::solid::decode_solid`
 //! only extracts the 4 raw bytes and leaves tiling to the caller.
 //!
-//! ## Two ingest paths, for two different sources (task 15b)
+//! ## Two ingest paths, for two different sources
 //!
 //! `FrameBuffer` has two ways to receive a tile, and they are NOT
 //! duplicates of each other — a future reader must not try to "unify"

@@ -143,7 +143,7 @@ impl BenchEncoder for Cdf53Encoder {
         let coeffs = cdf53::forward(tile_bgra);
         let passes: Vec<Vec<u8>> = cdf53::encode_passes(&coeffs);
         // Concatenate with a 2-byte LE length prefix per pass so the
-        // round-trip proptest in Task 15 can split them back.
+        // round-trip proptest can split them back.
         let mut out: Vec<u8> = Vec::with_capacity(passes.iter().map(|p| 2 + p.len()).sum());
         for p in &passes {
             assert!(
@@ -195,7 +195,7 @@ impl BenchEncoder for Cdf53PerPassEncoder {
 // latency distribution is a mixed I-frame + P-frame average, not the
 // per-frame-type latency of either. For relative codec comparison this
 // is fine; for absolute single-frame numbers, see the codec_callgrind
-// bench (Task 6) or future per-frame-type harnesses.
+// bench or future per-frame-type harnesses.
 
 #[cfg(all(feature = "gpu-bench", feature = "m3"))]
 fn bench_codec(c: &mut Criterion, encoder: &mut dyn BenchEncoder) {

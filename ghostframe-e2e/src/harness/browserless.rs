@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Task 15a/15b: browserless netsim scene runner.
+//! Browserless netsim scene runner.
 //!
 //! Wires together a real `IoBridge` and a real `ghostframe_client_net::ClientNet`
 //! across an in-memory pipe, with every datagram routed
@@ -1428,7 +1428,7 @@ async fn run_inner(
 /// `Event::TileReady` into `framebuffer`.
 ///
 /// A scene with no frames returns the instant `SessionReady` is observed,
-/// exactly as task 15a's handshake-only behavior did. A scene with frames
+/// exactly as the handshake-only behavior did. A scene with frames
 /// keeps running the same event loop — sending injected frames on schedule
 /// and draining inbound datagrams/events — until `scene.duration` elapses,
 /// since that is the scene's only declared time budget and there is no
@@ -1878,7 +1878,7 @@ async fn drive_session(
             session_ready = true;
             session_ready_at_us = now_us(base);
             if frames.is_empty() {
-                // Nothing to inject: preserve task 15a's exact behavior of
+                // Nothing to inject: preserve the exact behavior of
                 // returning the instant the session is ready.
                 break;
             }

@@ -936,12 +936,12 @@ async fn process_frame_no_panic_on_empty_pixels_no_dmabuf_no_session() {
     assert!(bridge.frame_path.frame_seq > 0, "frame_seq must advance");
 }
 
-// Note: Task 11 CPU-path scheduler integration is not unit-testable without
+// Note: CPU-path scheduler integration is not unit-testable without
 // a connected WebTransport session (the no-sessions early-return is
 // intentional — it prevents the dirty tracker from absorbing frame state
 // before any client can see it). Integration coverage lives in:
 //   - transport::scheduler::tests::* — scheduler behavior in isolation.
-//   - tests/e2e.rs::e2e_solid_color (Task 15) — full pipeline with client.
+//   - tests/e2e.rs::e2e_solid_color — full pipeline with client.
 
 /// `Classifier::reset` must zero hysteresis streaks: a partial enter streak
 /// from a prior session must not let the new session's first busy frame
@@ -2901,7 +2901,7 @@ async fn decode_error_other_codes_no_op_on_palette_table() {
 ///
 /// This mirrors exactly the sweep that `process_frame_gpu` will run on every
 /// frame. The GPU dispatch path itself requires a Vulkan device and is
-/// validated end-to-end by Task 13's e2e_progressive_refinement test.
+/// validated end-to-end by the e2e_progressive_refinement test.
 #[tokio::test]
 async fn escalation_sweep_returns_expected_candidates() {
     use crate::capture::gpu_pipeline::MAX_ESCALATION_PER_FRAME;
@@ -3907,7 +3907,7 @@ async fn a_flood_of_inbound_still_lets_a_frame_through() {
 /// `crate::tile::TILE_SIZE`. It does not drive `apply_injected_frame`
 /// itself: that call site sits behind `compute_max_datagram_size()`,
 /// which requires a live, post-handshake `quinn_proto::Connection` —
-/// Task 15's browserless-harness responsibility.
+/// the browserless harness's responsibility.
 /// `last_emitted_dimensions` is the only place this is observable without
 /// one.
 #[tokio::test(start_paused = true)]
@@ -4269,12 +4269,12 @@ async fn a_tile_still_in_the_refinement_queue_is_not_a_stranded_candidate() {
     );
 }
 
-/// Task 3: the tile-injection channel must enqueue injected work into
+/// The tile-injection channel must enqueue injected work into
 /// the scheduler and attempt a drain. With no connected WebTransport
 /// session, `compute_max_datagram_size()` returns `None`, so the drain
 /// is skipped and the work stays queued — this test pins the enqueue +
 /// graceful no-session path. End-to-end emission over a real connection
-/// is asserted by the harness in Task 15.
+/// is asserted by the browserless harness.
 #[tokio::test(start_paused = true)]
 async fn injected_work_is_enqueued_and_drain_is_attempted() {
     use crate::transport::protocol::Codec;
@@ -4613,7 +4613,7 @@ async fn drain_injection_for_test_returns_enqueued_not_submitted_count() {
 }
 
 // -----------------------------------------------------------------
-// M4b Task 3: DisplayController dispatch + server-side debounce.
+// DisplayController dispatch + server-side debounce.
 // -----------------------------------------------------------------
 
 /// Mock `DisplayController` recording every `set_output` call as

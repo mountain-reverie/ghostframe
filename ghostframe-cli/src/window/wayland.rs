@@ -291,7 +291,7 @@ impl WaylandBackend {
         // Best-effort: ask for the compositor's preferred dmabuf
         // format/modifier tranches so a caller can read them back via
         // `dmabuf_feedback()` and feed them into `Config::preferred_modifiers`
-        // (M2 Task 9). A compositor stuck on protocol version 3 simply
+        // A compositor stuck on protocol version 3 simply
         // never calls back here; `dmabuf_feedback()` then stays `None`,
         // which the caller falls back on `dmabuf_modifiers()` for.
         if let Ok(feedback) = state.dmabuf_state.get_default_feedback(&qh) {
@@ -330,7 +330,7 @@ impl Backend for WaylandBackend {
     /// Overrides the trait's empty default with the actual list from
     /// [`WaylandBackend::dmabuf_modifiers`] -- the v3 pre-feedback
     /// modifiers, already fetched by the roundtrip in `open`. `connect`
-    /// (M2 Task 9) reads this before constructing the `Client`, so a v4+
+    /// reads this before constructing the `Client`, so a v4+
     /// compositor's async feedback tranches (`dmabuf_feedback`) are
     /// deliberately not awaited here.
     fn preferred_dmabuf_modifiers(&self) -> Vec<u64> {
@@ -564,7 +564,7 @@ impl KeyboardHandler for AppData {
     ) {
         // Keys already held when focus arrives are not synthesised as
         // key-down events here; reconciling that against the chord state
-        // machine is Task 9's remit, not this backend's.
+        // machine is outside this backend's scope.
     }
 
     fn leave(

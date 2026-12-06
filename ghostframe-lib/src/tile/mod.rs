@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(m.idle_frames, 0);
         assert_eq!(m.change_freq_hz, 0.0);
         // Pin the NaN reflexivity trap: defaults compare unequal because of the
-        // edge_density sentinel. Task 6 callers must avoid raw assert_eq! when
+        // edge_density sentinel. Callers must avoid raw assert_eq! when
         // the sentinel may be in effect.
         assert_ne!(TileMetrics::default(), TileMetrics::default());
     }

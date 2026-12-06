@@ -204,7 +204,7 @@ async fn native_client_renders_the_test_pattern_into_an_exported_dmabuf() {
     client.disconnect().expect("disconnect");
 }
 
-/// Task 20: the native client at production scale (1920x1080 = 2040 tiles)
+/// The native client at production scale (1920x1080 = 2040 tiles)
 /// on a shaped, lossy link -- the scenario the whole native client was
 /// commissioned for.
 ///

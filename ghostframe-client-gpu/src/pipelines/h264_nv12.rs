@@ -84,7 +84,7 @@ impl H264Nv12Pipeline {
     /// robustness rules).
     ///
     /// `chroma` is assumed TIGHTLY packed -- `chroma_width() * 2` bytes per
-    /// row, no padding -- which is what `download_nv12` (Task 9's CPU
+    /// row, no padding -- which is what `download_nv12` (the CPU
     /// fallback source) actually produces. There is no stride parameter
     /// here for that reason: a caller with a padded source (e.g. a dmabuf's
     /// own pitch) needs a different entry point, not this one.
@@ -213,7 +213,7 @@ impl H264Nv12Pipeline {
     /// Draw the whole frame into an arbitrary colour target.
     ///
     /// `draw` (the production path) is a thin wrapper around this for
-    /// `fb.texture()`. Task 8's Tier A oracle calls this directly against a
+    /// `fb.texture()`. The Tier A oracle calls this directly against a
     /// raw `Rgba32Float` texture that has no `Framebuffer` wrapper -- see
     /// [`Self::with_format`].
     ///

@@ -851,7 +851,7 @@ mod tests {
 
     #[test]
     fn unknown_eviction_reason_still_names_the_byte() {
-        // Task 2's `EvictionReason::Unknown` carries the raw byte so an
+        // `EvictionReason::Unknown` carries the raw byte so an
         // operator debugging a version skew gets the number, not just
         // "unknown" -- confirm that byte actually reaches the embedder's
         // disconnect reason string.
