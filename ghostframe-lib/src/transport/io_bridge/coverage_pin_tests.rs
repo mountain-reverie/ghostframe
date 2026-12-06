@@ -94,16 +94,16 @@ fn ack(b: &mut IoBridge, wire_seqs: &[u32]) {
 /// Emit one Cdf53 pass for the tile at the tile's next generation. Returns
 /// that generation and the pass's transmissions.
 fn emit_cdf53(b: &mut IoBridge, seq: u32, payload_len: usize) -> (u8, Vec<(u32, EmitKey)>) {
-    let gen = b.tile.scheduler.bump_generation(TX, TY);
+    let r#gen = b.tile.scheduler.bump_generation(TX, TY);
     b.tile.scheduler.enqueue_refinement_subset_at(
         TX,
         TY,
-        gen,
+        r#gen,
         0b1,
         vec![vec![0xCD; payload_len]],
         now_std(),
     );
-    (gen, drain(b, seq, 1200))
+    (r#gen, drain(b, seq, 1200))
 }
 
 /// Emit one PalRle tile. `bundled` is payload byte 0 bit 0, `PID` byte 1.
@@ -121,11 +121,11 @@ fn emit_palrle(
     b.tile.palette_table.ref_count[PID as usize] = (other_bundled + 1) as _;
     b.tile.palette_table.in_flight_carrying[PID as usize] = carrying as _;
     b.tile.palette_table.slot_state[PID as usize] = crate::encoder::pal_rle::SlotState::Held;
-    let gen = b.tile.scheduler.generation_for(TX, TY);
+    let r#gen = b.tile.scheduler.generation_for(TX, TY);
     b.tile.scheduler.enqueue_at(
         work(
             Codec::PalRle,
-            gen,
+            r#gen,
             0,
             vec![u8::from(bundled), PID, 1, 2, 3, 4],
         ),
@@ -173,11 +173,11 @@ fn refs(b: &IoBridge) -> u32 {
 async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_fits_is_one_datagram(
 ) {
     let mut b = bridge();
-    let gen = b.tile.scheduler.bump_generation(TX, TY);
+    let r#gen = b.tile.scheduler.bump_generation(TX, TY);
     b.tile.scheduler.enqueue_refinement_subset_at(
         TX,
         TY,
-        gen,
+        r#gen,
         0b1,
         vec![vec![0xCD; 200]],
         now_std(),
@@ -188,11 +188,11 @@ async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_f
     );
     assert!(!b.wire.reliable_emitter.has_cache_entries_for_tile(TX, TY));
 
-    let gen = b.tile.scheduler.bump_generation(TX, TY);
+    let r#gen = b.tile.scheduler.bump_generation(TX, TY);
     b.tile.scheduler.enqueue_refinement_subset_at(
         TX,
         TY,
-        gen,
+        r#gen,
         0b1,
         vec![vec![0xCD; 200]],
         now_std(),
@@ -208,12 +208,12 @@ async fn a_tile_payload_larger_than_the_datagram_room_is_not_sent_and_one_that_f
 #[tokio::test(start_paused = true)]
 async fn a_repeated_cdf53_ack_credits_the_pass_once() {
     let mut b = bridge();
-    let (gen, sent) = emit_cdf53(&mut b, 10, 200);
+    let (r#gen, sent) = emit_cdf53(&mut b, 10, 200);
     let ws = sent[0].0;
     let before = b.tile.scheduler.delivery_window_acked_for_test();
     ack(&mut b, &[ws]);
     ack(&mut b, &[ws]);
-    assert_eq!(b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, gen), 1);
+    assert_eq!(b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, r#gen), 1);
     assert_eq!(
         b.tile.scheduler.delivery_window_acked_for_test(),
         before + 1
@@ -225,10 +225,10 @@ async fn a_repeated_cdf53_ack_credits_the_pass_once() {
 #[tokio::test(start_paused = true)]
 async fn acking_a_solid_tile_marks_its_scheduler_work_acked() {
     let mut b = bridge();
-    let gen = b.tile.scheduler.generation_for(TX, TY);
+    let r#gen = b.tile.scheduler.generation_for(TX, TY);
     b.tile
         .scheduler
-        .enqueue_at(work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]), now_std());
+        .enqueue_at(work(Codec::Solid, r#gen, 0, vec![1, 2, 3, 255]), now_std());
     let sent = drain(&mut b, 10, 1200);
     assert_eq!(sent.len(), 1);
     let state = |b: &IoBridge| {
@@ -367,7 +367,7 @@ async fn a_retired_bundled_palrle_ack_still_releases_its_carry() {
 #[tokio::test(start_paused = true)]
 async fn a_late_cdf53_ack_after_a_cdf53_commit_still_credits_the_window() {
     let mut b = bridge();
-    let (gen, sent) = emit_cdf53(&mut b, 10, 200);
+    let (r#gen, sent) = emit_cdf53(&mut b, 10, 200);
     let before = b.tile.scheduler.delivery_window_acked_for_test();
 
     b.enqueue_cdf53_generation(
@@ -379,7 +379,7 @@ async fn a_late_cdf53_ack_after_a_cdf53_commit_still_credits_the_window() {
     );
     assert_ne!(
         b.tile.scheduler.generation_for(TX, TY),
-        gen,
+        r#gen,
         "precondition: the generation moved"
     );
     assert!(
@@ -394,7 +394,7 @@ async fn a_late_cdf53_ack_after_a_cdf53_commit_still_credits_the_window() {
         before + 1
     );
     assert_eq!(
-        b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, gen),
+        b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, r#gen),
         0,
         "the old generation's completeness mask is not the live one's"
     );
@@ -547,10 +547,10 @@ async fn a_session_reset_forgets_an_unacked_thin_emission_without_a_double_relea
 #[tokio::test(start_paused = true)]
 async fn a_retired_solid_ack_still_marks_its_scheduler_work_acked() {
     let mut b = bridge();
-    let gen = b.tile.scheduler.generation_for(TX, TY);
+    let r#gen = b.tile.scheduler.generation_for(TX, TY);
     b.tile
         .scheduler
-        .enqueue_at(work(Codec::Solid, gen, 0, vec![1, 2, 3, 255]), now_std());
+        .enqueue_at(work(Codec::Solid, r#gen, 0, vec![1, 2, 3, 255]), now_std());
     let sent = drain(&mut b, 10, 1200);
     let retired = b.wire.reliable_emitter.retire_stuck(
         now_std() + std::time::Duration::from_secs(600),
@@ -575,7 +575,7 @@ async fn a_retired_solid_ack_still_marks_its_scheduler_work_acked() {
 #[tokio::test(start_paused = true)]
 async fn a_retired_cdf53_ack_still_credits_the_pass() {
     let mut b = bridge();
-    let (gen, sent) = emit_cdf53(&mut b, 10, 200);
+    let (r#gen, sent) = emit_cdf53(&mut b, 10, 200);
     let before = b.tile.scheduler.delivery_window_acked_for_test();
     let retired = b.wire.reliable_emitter.retire_stuck(
         now_std() + std::time::Duration::from_secs(600),
@@ -585,7 +585,7 @@ async fn a_retired_cdf53_ack_still_credits_the_pass() {
 
     ack(&mut b, &[sent[0].0]);
 
-    assert_eq!(b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, gen), 1);
+    assert_eq!(b.tile.scheduler.cdf53_passes_acked_for_test(TX, TY, r#gen), 1);
     assert_eq!(
         b.tile.scheduler.delivery_window_acked_for_test(),
         before + 1

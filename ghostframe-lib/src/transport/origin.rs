@@ -152,11 +152,10 @@ impl OriginPolicy {
     pub fn new(node_fqdn: &str, extra: &[String]) -> (Self, Vec<String>) {
         let mut allowed = Vec::new();
         let host = node_fqdn.trim_end_matches('.');
-        if !host.is_empty() {
-            if let Some(a) = parse_allowed(&format!("https://{host}")) {
+        if !host.is_empty()
+            && let Some(a) = parse_allowed(&format!("https://{host}")) {
                 allowed.push(a);
             }
-        }
         let mut rejected = Vec::new();
         for e in extra {
             match parse_allowed(e) {

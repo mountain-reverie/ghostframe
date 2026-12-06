@@ -848,8 +848,8 @@ impl IoBridge {
         if framed_live {
             self.flush_bundles();
         }
-        if let Some(conn) = self.server.connections.get_mut(&handle) {
-            if let Some(wt) = self.sessions.wt_sessions.get_mut(&handle) {
+        if let Some(conn) = self.server.connections.get_mut(&handle)
+            && let Some(wt) = self.sessions.wt_sessions.get_mut(&handle) {
                 for _ in 0..EVICTION_REPEATS {
                     let Some(max_dg) = conn
                         .datagrams()
@@ -911,7 +911,6 @@ impl IoBridge {
                 // below lets it leave before the QUIC close.
                 wt.close_session(conn, CLOSE_CODE_EVICTED, close_reason(CLOSE_CODE_EVICTED));
             }
-        }
         // Same shape as the `connection lost` line, because an eviction is the
         // other way a session ends and a reader should not have to know which
         // happened to find the same facts. session_secs/discarded_* are read

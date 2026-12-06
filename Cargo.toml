@@ -48,7 +48,7 @@ default-members = [
 ]
 
 [workspace.package]
-edition = "2021"
+edition = "2024"
 # Equals rust-toolchain.toml's channel (minor); bump the two together.
 rust-version = "1.96"
 repository = "https://github.com/mountain-reverie/ghostframe"

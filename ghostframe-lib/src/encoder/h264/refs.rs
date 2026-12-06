@@ -533,11 +533,10 @@ impl RefManager {
         let mut best: Option<Anchor> = None;
         for k in 0..LT_SLOTS {
             let s = &self.slots[k];
-            if let (true, Some(seq)) = (s.confirmed, s.occupant) {
-                if best.is_none_or(|b| seq_lt(b.seq, seq)) {
+            if let (true, Some(seq)) = (s.confirmed, s.occupant)
+                && best.is_none_or(|b| seq_lt(b.seq, seq)) {
                     best = Some(Anchor { slot: k as u8, seq });
                 }
-            }
         }
         best
     }
@@ -1143,8 +1142,8 @@ impl RefManager {
         // lost) would put `prev` behind frames the client may have to
         // gap-fill over, evicting it, or ahead of the client's newest
         // reference, which the gate refuses.
-        if let Chain::Recovering { reroots, .. } = &self.chain {
-            if let Some(&last) = reroots.last() {
+        if let Chain::Recovering { reroots, .. } = &self.chain
+            && let Some(&last) = reroots.last() {
                 // Observed: the re-root need not stay resident (the library
                 // keeps one short-term picture), only be decoded.
                 if self.table.state(last) == Some(FrameState::Decoded)
@@ -1161,7 +1160,6 @@ impl RefManager {
                     self.stats.frames_dead += u64::from(self.table.supersede_suspects(last));
                 }
             }
-        }
         if matches!(self.chain, Chain::Healthy) && !self.prev_usable() {
             match self.anchor() {
                 Some(root) => {
@@ -1762,11 +1760,10 @@ impl RefManager {
         let mut mark = None;
         match &au.mmco {
             None => {
-                if dpb.len() >= max_refs {
-                    if let Some(i) = dpb.oldest_st(cur, max_fn) {
+                if dpb.len() >= max_refs
+                    && let Some(i) = dpb.oldest_st(cur, max_fn) {
                         dpb.st.remove(i);
                     }
-                }
             }
             Some(ops) => {
                 for op in ops {

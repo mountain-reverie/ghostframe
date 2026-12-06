@@ -26,13 +26,13 @@ use crate::transport::reliable_emitter::emitter::EmitterStats;
 
 /// How a field is handed to `tracing`.
 macro_rules! stat_value {
-    (val, $e:expr) => {
+    (val, $e:expr_2021) => {
         $e
     };
-    (dbg, $e:expr) => {
+    (dbg, $e:expr_2021) => {
         tracing::field::debug(&$e)
     };
-    (disp, $e:expr) => {
+    (disp, $e:expr_2021) => {
         tracing::field::display(&$e)
     };
 }
@@ -40,10 +40,10 @@ macro_rules! stat_value {
 macro_rules! stat_line {
     (
         $(#[$meta:meta])*
-        $name:ident, target: $target:expr,
+        $name:ident, target: $target:expr_2021,
         $msg:literal,
         new($($arg:ident : $argty:ty),* $(,)?) {
-            $( $mode:ident $f:ident : $t:ty = $e:expr ),* $(,)?
+            $( $mode:ident $f:ident : $t:ty = $e:expr_2021 ),* $(,)?
         }
     ) => {
         $(#[$meta])*
@@ -72,14 +72,14 @@ macro_rules! stat_line {
     // the name it is logged under, between the fields before and after it.
     (
         $(#[$meta:meta])*
-        $name:ident, target: $target:expr,
+        $name:ident, target: $target:expr_2021,
         $msg:literal,
         new($($arg:ident : $argty:ty),* $(,)?) {
-            $( $mode:ident $f:ident : $t:ty = $e:expr ),* $(,)?
+            $( $mode:ident $f:ident : $t:ty = $e:expr_2021 ),* $(,)?
         } repeat $logname:literal {
-            $rmode:ident $rf:ident : $rt:ty = $re:expr $(,)?
+            $rmode:ident $rf:ident : $rt:ty = $re:expr_2021 $(,)?
         } {
-            $( $mode2:ident $f2:ident : $t2:ty = $e2:expr ),* $(,)?
+            $( $mode2:ident $f2:ident : $t2:ty = $e2:expr_2021 ),* $(,)?
         }
     ) => {
         $(#[$meta])*

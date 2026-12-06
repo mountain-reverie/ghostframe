@@ -87,8 +87,8 @@ impl IoBridge {
                 continue;
             }
             let mut charged = 0usize;
-            if let Some(gate) = self.rate.gate {
-                if let Some(depth) = self.live_fifo_depth() {
+            if let Some(gate) = self.rate.gate
+                && let Some(depth) = self.live_fifo_depth() {
                     let depth = depth + self.unsent_bundle_bytes();
                     // A record costs its length prefix here; the frame header
                     // and the QUIC framing are charged once per bundle
@@ -129,7 +129,6 @@ impl IoBridge {
                         }
                     }
                 }
-            }
             let outcome = self.send_counted(&bytes, class, emission.wire_seq());
             if matches!(
                 outcome,
@@ -384,16 +383,15 @@ impl IoBridge {
         // (`bundle_tx`); the two hooks below model content loss and stay per
         // record, before packing.
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(inj) = self.hooks.loss.outbound_loss.as_mut() {
-            if inj.should_drop(dg) {
+        if let Some(inj) = self.hooks.loss.outbound_loss.as_mut()
+            && inj.should_drop(dg) {
                 self.consumed_before_wire(wire_seq, dg.len());
                 return crate::transport::reliable_emitter::traits::SendOutcome::Sent;
                 // injected loss: consumed, see above
             }
-        }
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(plan) = self.hooks.loss.drop_plan.as_ref() {
-            if plan
+        if let Some(plan) = self.hooks.loss.drop_plan.as_ref()
+            && plan
                 .lock()
                 .expect("drop_plan mutex poisoned")
                 .should_drop(dg)
@@ -402,7 +400,6 @@ impl IoBridge {
                 return crate::transport::reliable_emitter::traits::SendOutcome::Sent;
                 // injected drop: consumed, see above
             }
-        }
         self.send_counted_framed(dg, class, wire_seq)
     }
 
@@ -669,7 +666,7 @@ impl IoBridge {
                 continue;
             };
             self.cancel_in_flight_for_tile(wx, wy);
-            let (gen, superseded) = self.tile.scheduler.bump_generation_collecting(wx, wy);
+            let (r#gen, superseded) = self.tile.scheduler.bump_generation_collecting(wx, wy);
             self.telemetry.bump_count_accumulator.priority_path = self
                 .telemetry
                 .bump_count_accumulator
@@ -727,7 +724,7 @@ impl IoBridge {
                 TileWork {
                     tile_x: wx,
                     tile_y: wy,
-                    generation: gen,
+                    generation: r#gen,
                     pass_idx: 0,
                     total_passes: 1,
                     codec,

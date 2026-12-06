@@ -324,7 +324,7 @@ impl GhostframeServer {
 /// node, so the wiring is testable.
 fn spawn_supervised_io<F>(fut: F) -> (tokio::task::JoinHandle<()>, watch::Receiver<Option<IoExit>>)
 where
-    F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    F: Future<Output = Result<(), String>> + Send + 'static,
 {
     let task = tokio::spawn(fut);
     let (tx, rx) = watch::channel(None);

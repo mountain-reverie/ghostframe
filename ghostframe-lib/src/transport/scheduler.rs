@@ -445,11 +445,10 @@ impl Scheduler {
     pub(crate) fn refinement_deficit_tiles_recomputed(&self) -> u32 {
         let mut seen: std::collections::HashSet<(u8, u8)> = std::collections::HashSet::new();
         for h in self.refinement_order.iter().flatten() {
-            if let Some(w) = self.work.get(*h) {
-                if w.state != WorkState::Acked {
+            if let Some(w) = self.work.get(*h)
+                && w.state != WorkState::Acked {
                     seen.insert((w.tile_x, w.tile_y));
                 }
-            }
         }
         seen.len() as u32
     }
@@ -526,14 +525,13 @@ impl Scheduler {
         let Some(h) = self.slots.handle(tile_x, tile_y, pass_idx) else {
             return;
         };
-        if let Some(w) = self.work.get_mut(h) {
-            if matches!(w.state, WorkState::Pending | WorkState::InFlight) {
+        if let Some(w) = self.work.get_mut(h)
+            && matches!(w.state, WorkState::Pending | WorkState::InFlight) {
                 if w.state == WorkState::Pending {
                     self.pending_items -= 1;
                 }
                 w.state = WorkState::Superseded;
             }
-        }
     }
 
     /// Push an already-formed `TileWork` straight into `refinement_queue`,
@@ -615,16 +613,14 @@ impl Scheduler {
     pub fn supersede_pending_for_tile(&mut self, tile_x: u8, tile_y: u8) {
         self.slots.clear_label(tile_x, tile_y);
         for p in 0..crate::narrow::u8_sat(PASS_SLOTS) {
-            if let Some(h) = self.slots.handle(tile_x, tile_y, p) {
-                if let Some(w) = self.work.get_mut(h) {
-                    if matches!(w.state, WorkState::Pending | WorkState::InFlight) {
+            if let Some(h) = self.slots.handle(tile_x, tile_y, p)
+                && let Some(w) = self.work.get_mut(h)
+                    && matches!(w.state, WorkState::Pending | WorkState::InFlight) {
                         if w.state == WorkState::Pending {
                             self.pending_items -= 1;
                         }
                         w.state = WorkState::Superseded;
                     }
-                }
-            }
         }
     }
 
@@ -801,8 +797,8 @@ impl Scheduler {
     pub fn cdf53_unacked_tiles_for_gen(&self, candidates: &[((u8, u8), u8, u16)]) -> Vec<(u8, u8)> {
         candidates
             .iter()
-            .filter_map(|&((tx, ty), gen, present_passes)| {
-                (!self.slots.fully_acked(tx, ty, gen, present_passes)).then_some((tx, ty))
+            .filter_map(|&((tx, ty), r#gen, present_passes)| {
+                (!self.slots.fully_acked(tx, ty, r#gen, present_passes)).then_some((tx, ty))
             })
             .collect()
     }
@@ -1363,8 +1359,8 @@ impl Scheduler {
     /// out of the browserless harness. Under `tokio::time::pause()` a wall
     /// clock does not advance, which would silently freeze the retry gate.
     #[cfg(test)]
-    pub fn enqueue_refinement(&mut self, tile_x: u8, tile_y: u8, gen: u8, passes: Vec<Vec<u8>>) {
-        self.enqueue_refinement_at(tile_x, tile_y, gen, passes, Instant::now());
+    pub fn enqueue_refinement(&mut self, tile_x: u8, tile_y: u8, r#gen: u8, passes: Vec<Vec<u8>>) {
+        self.enqueue_refinement_at(tile_x, tile_y, r#gen, passes, Instant::now());
     }
 
     /// Same as `enqueue_refinement`, but takes the caller's `now` instead
@@ -1380,7 +1376,7 @@ impl Scheduler {
         &mut self,
         tile_x: u8,
         tile_y: u8,
-        gen: u8,
+        r#gen: u8,
         passes: Vec<Vec<u8>>,
         now: Instant,
     ) {
@@ -1391,7 +1387,7 @@ impl Scheduler {
             let w = TileWork {
                 tile_x,
                 tile_y,
-                generation: gen,
+                generation: r#gen,
                 pass_idx,
                 total_passes: total,
                 codec: Codec::Cdf53,
@@ -1430,11 +1426,11 @@ impl Scheduler {
         &mut self,
         tile_x: u8,
         tile_y: u8,
-        gen: u8,
+        r#gen: u8,
         pass_mask: u16,
         payloads: Vec<Vec<u8>>,
     ) {
-        self.enqueue_refinement_subset_at(tile_x, tile_y, gen, pass_mask, payloads, Instant::now());
+        self.enqueue_refinement_subset_at(tile_x, tile_y, r#gen, pass_mask, payloads, Instant::now());
     }
 
     /// Same as `enqueue_refinement_subset`, but takes the caller's `now`
@@ -1447,7 +1443,7 @@ impl Scheduler {
         &mut self,
         tile_x: u8,
         tile_y: u8,
-        gen: u8,
+        r#gen: u8,
         pass_mask: u16,
         payloads: Vec<Vec<u8>>,
         now: Instant,
@@ -1467,7 +1463,7 @@ impl Scheduler {
             let w = TileWork {
                 tile_x,
                 tile_y,
-                generation: gen,
+                generation: r#gen,
                 pass_idx,
                 total_passes: crate::narrow::u8_sat(crate::encoder::cdf53::CDF53_PASS_COUNT),
                 codec: Codec::Cdf53,
@@ -2307,8 +2303,8 @@ mod tests {
         // refinement restarts after every frame-content change).
         for round in 0..11u8 {
             for i in 0..5u8 {
-                let gen = sch.bump_generation(i, 0);
-                sch.enqueue_refinement(i, 0, gen, vec![vec![round, i]; 14]);
+                let r#gen = sch.bump_generation(i, 0);
+                sch.enqueue_refinement(i, 0, r#gen, vec![vec![round, i]; 14]);
             }
             let emitted = sch.tick(100_000);
             for w in &emitted {
@@ -2361,7 +2357,7 @@ mod tests {
         BumpCollecting { x: u8, y: u8 },
         Supersede { x: u8, y: u8 },
         Tick { budget: u16 },
-        MarkAcked { x: u8, y: u8, gen: u8, pass: u8 },
+        MarkAcked { x: u8, y: u8, r#gen: u8, pass: u8 },
         Clear,
         Resize { cols: u8, rows: u8 },
     }
@@ -2377,7 +2373,7 @@ mod tests {
             2 => (any::<u8>(), any::<u8>()).prop_map(|(x, y)| DeficitOp::BumpCollecting { x, y }),
             2 => (any::<u8>(), any::<u8>()).prop_map(|(x, y)| DeficitOp::Supersede { x, y }),
             4 => any::<u16>().prop_map(|budget| DeficitOp::Tick { budget }),
-            3 => (any::<u8>(), any::<u8>(), 0u8..16, 0u8..14).prop_map(|(x, y, gen, pass)| DeficitOp::MarkAcked { x, y, gen, pass }),
+            3 => (any::<u8>(), any::<u8>(), 0u8..16, 0u8..14).prop_map(|(x, y, r#gen, pass)| DeficitOp::MarkAcked { x, y, r#gen, pass }),
             1 => Just(DeficitOp::Clear),
             1 => (1u8..6, 1u8..6).prop_map(|(cols, rows)| DeficitOp::Resize { cols, rows }),
         ]
@@ -2416,7 +2412,7 @@ mod tests {
                     DeficitOp::BumpCollecting { x, y } => { let _ = s.bump_generation_collecting(x % cols, y % rows); }
                     DeficitOp::Supersede { x, y } => s.supersede_pending_for_tile(x % cols, y % rows),
                     DeficitOp::Tick { budget } => { let _ = s.tick_at(budget as usize, now); }
-                    DeficitOp::MarkAcked { x, y, gen, pass } => s.mark_acked(x % cols, y % rows, gen, pass),
+                    DeficitOp::MarkAcked { x, y, r#gen, pass } => s.mark_acked(x % cols, y % rows, r#gen, pass),
                     DeficitOp::Clear => s.clear(),
                     DeficitOp::Resize { cols, rows } => s.resize(cols as u32, rows as u32),
                 }
@@ -2580,20 +2576,20 @@ mod tests {
 
     /// Enqueue pass 0 of every tile of a `cols x rows` screen at `gen`, in
     /// row-major order: what a full-screen change hands the scheduler.
-    fn enqueue_whole_screen(s: &mut Scheduler, cols: u8, rows: u8, gen: u8) {
+    fn enqueue_whole_screen(s: &mut Scheduler, cols: u8, rows: u8, r#gen: u8) {
         for y in 0..rows {
             for x in 0..cols {
-                s.enqueue_refinement(x, y, gen, vec![vec![0u8; 100]]);
+                s.enqueue_refinement(x, y, r#gen, vec![vec![0u8; 100]]);
             }
         }
     }
 
     /// The same screen walked column by column, as the browserless harness
     /// does: the rotation must not depend on the walk being row-major.
-    fn enqueue_whole_screen_by_column(s: &mut Scheduler, cols: u8, rows: u8, gen: u8) {
+    fn enqueue_whole_screen_by_column(s: &mut Scheduler, cols: u8, rows: u8, r#gen: u8) {
         for x in 0..cols {
             for y in 0..rows {
-                s.enqueue_refinement(x, y, gen, vec![vec![0u8; 100]]);
+                s.enqueue_refinement(x, y, r#gen, vec![vec![0u8; 100]]);
             }
         }
     }
@@ -2655,9 +2651,9 @@ mod tests {
     #[test]
     fn rotation_leaves_older_pending_work_ahead_of_the_refilled_run() {
         let mut s = Scheduler::new(8, 8);
-        let row = |s: &mut Scheduler, y: u8, gen: u8| {
+        let row = |s: &mut Scheduler, y: u8, r#gen: u8| {
             for x in 0..8u8 {
-                s.enqueue_refinement(x, y, gen, vec![vec![0u8; 100]]);
+                s.enqueue_refinement(x, y, r#gen, vec![vec![0u8; 100]]);
             }
         };
         row(&mut s, 0, 0);

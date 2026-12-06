@@ -853,13 +853,12 @@ impl TransmissionLedger {
                 self.probe_windows.push_back((start, left_by));
             }
         }
-        if let Some(last) = self.probe_bursts.back_mut() {
-            if start <= last.1 {
+        if let Some(last) = self.probe_bursts.back_mut()
+            && start <= last.1 {
                 last.0 = last.0.min(start);
                 last.1 = last.1.max(end);
                 return;
             }
-        }
         if self.probe_bursts.len() >= MAX_PROBE_BURSTS {
             self.probe_bursts.pop_front();
         }
@@ -1276,11 +1275,10 @@ impl TransmissionLedger {
                     let mut due = at + threshold + reo;
                     // Held back by the window but past the count: the stream
                     // of later departures going quiet ends the wait.
-                    if idx + self.k_pkt <= largest_idx {
-                        if let (false, Some(a)) = (reo.is_zero(), self.largest_acked_arrival) {
+                    if idx + self.k_pkt <= largest_idx
+                        && let (false, Some(a)) = (reo.is_zero(), self.largest_acked_arrival) {
                             due = due.min(a + reo);
                         }
-                    }
                     best = Some(best.map_or(due, |b| b.min(due)));
                     // An ordinary record ends the walk; a patient one is
                     // stepped over, as `detect_losses_at` does.

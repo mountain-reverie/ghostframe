@@ -318,12 +318,11 @@ impl RatePolicy {
     fn target_spiked(&self, now: Instant) -> (u32, bool) {
         let mut e = self.ewma_bps.unwrap_or(0.0);
         let mut spiked = false;
-        if let Some(s) = self.spike.filter(|s| now < s.until) {
-            if s.value > e {
+        if let Some(s) = self.spike.filter(|s| now < s.until)
+            && s.value > e {
                 e = s.value;
                 spiked = true;
             }
-        }
         let t = (RATE_SHARE * e).clamp(f64::from(RATE_FLOOR_BPS), f64::from(RATE_CAP_BPS));
         (t as u32, spiked)
     }
@@ -343,12 +342,10 @@ impl RatePolicy {
             (Some(e), Some(t)) => {
                 let dt = now.saturating_duration_since(t).as_secs_f64();
                 if let (Some(s), Some(distress)) = (self.spike.filter(|s| now < s.until), distress)
-                {
-                    if est < s.pre_ewma || (distress && est < SPIKE_RELEASE_FRACTION * s.value) {
+                    && (est < s.pre_ewma || (distress && est < SPIKE_RELEASE_FRACTION * s.value)) {
                         self.spike = None;
                         self.spike_releases += 1;
                     }
-                }
                 if est > e * SPIKE_RATIO {
                     let until = now + spike_hold;
                     // An expired spike is gone: only a live one is carried

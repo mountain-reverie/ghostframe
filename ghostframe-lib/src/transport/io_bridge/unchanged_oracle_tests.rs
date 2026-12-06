@@ -440,10 +440,10 @@ async fn run(damage_mode: bool) -> Run {
             else {
                 continue;
             };
-            let gen = bridge.tile.scheduler.generation_for(x, y);
+            let r#gen = bridge.tile.scheduler.generation_for(x, y);
             for p in (0..16u8).filter(|p| present_passes & (1 << p) != 0) {
                 if (tick as usize * 5 + i as usize * 3 + usize::from(p) * 2).is_multiple_of(11) {
-                    bridge.tile.scheduler.record_cdf53_ack(x, y, gen, p);
+                    bridge.tile.scheduler.record_cdf53_ack(x, y, r#gen, p);
                 }
             }
         }

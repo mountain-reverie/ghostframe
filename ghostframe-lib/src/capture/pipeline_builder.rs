@@ -339,15 +339,14 @@ pub(super) fn choose_host_memory_type(
     prefer_cached: bool,
 ) -> Option<u32> {
     let base = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-    if prefer_cached {
-        if let Some(t) = find_memory_type(
+    if prefer_cached
+        && let Some(t) = find_memory_type(
             mem_props,
             type_filter,
             base | vk::MemoryPropertyFlags::HOST_CACHED,
         ) {
             return Some(t);
         }
-    }
     find_memory_type(mem_props, type_filter, base)
 }
 

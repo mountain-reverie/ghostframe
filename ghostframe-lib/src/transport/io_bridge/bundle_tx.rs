@@ -118,8 +118,8 @@ impl IoBridge {
     /// Offer `dg` (a sealed bundle) to the live session's quinn connection.
     fn offer_to_live(&mut self, dg: &[u8]) -> Offer {
         #[cfg(test)]
-        if self.live_send_handle().is_none() {
-            if let Some(w) = self.hooks.test.test_wire.as_mut() {
+        if self.live_send_handle().is_none()
+            && let Some(w) = self.hooks.test.test_wire.as_mut() {
                 if w.too_large {
                     return Offer::Refused(quinn_proto::SendDatagramError::TooLarge);
                 }
@@ -136,7 +136,6 @@ impl IoBridge {
                     queued: 0,
                 };
             }
-        }
         let send_capacity = self.server.datagram_send_buffer();
         let Some(handle) = self.live_send_handle() else {
             return Offer::NoSession;
@@ -467,14 +466,13 @@ impl IoBridge {
         #[cfg(test)]
         self.hooks.test.sent_frames_for_test.push(b.bytes.clone());
         #[cfg(any(test, feature = "test-loss-injection"))]
-        if let Some(cap) = self.hooks.loss.outbound_bandwidth_cap.as_mut() {
-            if !cap.try_consume(b.bytes.len(), now_std()) {
+        if let Some(cap) = self.hooks.loss.outbound_bandwidth_cap.as_mut()
+            && !cap.try_consume(b.bytes.len(), now_std()) {
                 // Consumed, and departed as far as the transport is
                 // concerned: later acknowledgements will find the loss.
                 self.stamp_departure(b.bundle_seq, now_std());
                 return true;
             }
-        }
         match self.offer_to_live(&b.bytes) {
             Offer::NoSession => {
                 self.loss

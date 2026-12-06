@@ -559,15 +559,14 @@ impl ReliableTileEmitter {
             stamped_emit_us = emit_us;
             bytes[12..16].copy_from_slice(&(emit_us as u32).to_be_bytes());
         }
-        if let Some(g) = tile_datagram_generation(&bytes) {
-            if self
+        if let Some(g) = tile_datagram_generation(&bytes)
+            && self
                 .latest_tile_generation
                 .insert((key.tile_x, key.tile_y), g)
                 .is_some_and(|prev| prev != g)
             {
                 self.stats.generation_replacements += 1;
             }
-        }
         // One allocation from here on: the cache and the
         // emission queue share it by reference count.
         let bytes: Bytes = bytes.freeze();
@@ -1213,15 +1212,14 @@ impl ReliableTileEmitter {
                 stamped = emit_us_now;
                 bytes[12..16].copy_from_slice(&(stamped as u32).to_be_bytes());
             }
-            if let Some(g) = tile_datagram_generation(&bytes) {
-                if self
+            if let Some(g) = tile_datagram_generation(&bytes)
+                && self
                     .latest_tile_generation
                     .get(&(key.tile_x, key.tile_y))
                     .is_some_and(|&latest| latest != g)
                 {
                     self.stats.loss_path_resends_superseded += 1;
                 }
-            }
             let bytes = Bytes::from(bytes);
             entry.latest_ws = ws;
             self.transmissions.push(EmittedDatagram {

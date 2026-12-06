@@ -2240,13 +2240,12 @@ impl IoBridge {
                     // dispatch_inbound_datagram takes `&mut self`, which the
                     // wt+conn borrows here forbid.
                     let mut to_dispatch: Vec<Vec<u8>> = Vec::new();
-                    if let Some(wt) = self.sessions.wt_sessions.get_mut(&handle) {
-                        if let Some(conn) = self.server.connections.get_mut(&handle) {
+                    if let Some(wt) = self.sessions.wt_sessions.get_mut(&handle)
+                        && let Some(conn) = self.server.connections.get_mut(&handle) {
                             while let Some(payload) = wt.recv_datagram(conn) {
                                 to_dispatch.push(payload);
                             }
                         }
-                    }
                     for dg in to_dispatch {
                         self.dispatch_inbound_datagram(handle, &dg);
                     }
@@ -2262,9 +2261,9 @@ impl IoBridge {
                     // SNI tells us what hostname the browser thinks it's talking
                     // to (must match a cert SAN, even with serverCertificateHashes
                     // pinning), and ALPN confirms h3 negotiation.
-                    if let Some(conn) = self.server.connections.get(&handle) {
-                        if let Some(hd) = conn.crypto_session().handshake_data() {
-                            if let Ok(hd) =
+                    if let Some(conn) = self.server.connections.get(&handle)
+                        && let Some(hd) = conn.crypto_session().handshake_data()
+                            && let Ok(hd) =
                                 hd.downcast::<quinn_proto::crypto::rustls::HandshakeData>()
                             {
                                 let sni = hd.server_name.as_deref().unwrap_or("(none)");
@@ -2280,8 +2279,6 @@ impl IoBridge {
                                     "TLS handshake data: client SNI and ALPN"
                                 );
                             }
-                        }
-                    }
                 }
 
                 // `Event::DatagramsUnblocked` is deliberately not handled. It
