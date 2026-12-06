@@ -28,7 +28,7 @@ fn codec_report_smoke() {
 
     let text = std::fs::read_to_string(&out).expect("output file exists");
     assert!(
-        text.contains("# M3 Codec Bench Results"),
+        text.contains("# Codec Bench Results"),
         "preamble header missing"
     );
     assert!(

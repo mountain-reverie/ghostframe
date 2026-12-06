@@ -7,8 +7,8 @@
 //!   (test-only `process_frame_cpu`) and the GPU path (`process_frame_gpu`, kept whole);
 //! - the stranded-tile re-enqueue helpers (`stranded_reenqueue`,
 //!   `detect_stranded_cdf53_tiles`);
-//! - the PalRle phases (`phase_a_palette_allocation`, `phase_b_encode_payloads`,
-//!   `phase_b_encode_payloads_with_caps`) and `PalRleTileWorkPrep`;
+//! - the PalRle phases (`allocate_palettes`, `encode_palrle_payloads`,
+//!   `encode_palrle_payloads_with_caps`) and `PalRleTileWorkPrep`;
 //! - the one-shot frame-dump path (`take_dump_frame_path`), the GPU metric
 //!   write-back (`populate_gpu_metrics`), the compact-list count clamp
 //!   (`clamp_gpu_tile_count`) and the `frame.last_send` clock
@@ -2100,7 +2100,7 @@ impl IoBridge {
 
         // Serial palette-table allocation per dirty PalRle-feasible tile.
         let cols = grid.cols;
-        let preps = self.phase_a_palette_allocation(
+        let preps = self.allocate_palettes(
             cols,
             &palrle.compact_list,
             &palrle.palette_ids,
@@ -2108,7 +2108,7 @@ impl IoBridge {
             &palrle.palette_set,
             &palrle.index,
         );
-        let phase_a_us = lap.lap();
+        let palette_alloc_us = lap.lap();
 
         // encode step — rayon parallel encode.
         let caps = self.sessions.client_caps;
@@ -2124,9 +2124,8 @@ impl IoBridge {
         let inject_will_fire = inject
             .map(|xy| preps.iter().any(|p| p.tile_xy == xy))
             .unwrap_or(false);
-        let mut palrle_payloads =
-            IoBridge::phase_b_encode_payloads_with_caps(&preps, &caps, inject);
-        let palrle_phase_b_us = lap.lap();
+        let mut palrle_payloads = IoBridge::encode_palrle_payloads_with_caps(&preps, &caps, inject);
+        let palrle_encode_us = lap.lap();
         let (coef_read_ns, coef_encode_ns) = (timings.coef_read_ns, timings.coef_encode_ns);
         #[cfg(any(test, feature = "test-loss-injection"))]
         if inject_will_fire {
@@ -2249,7 +2248,7 @@ impl IoBridge {
         let rto_us = lap.lap();
         tracing::trace!(
             target: "ghostframe::io_bridge::diag",
-            seq, phase_a_us, palrle_phase_b_us, cdf53_total_us,
+            seq, palette_alloc_us, palrle_encode_us, cdf53_total_us,
             coef_read_us = coef_read_ns / 1000, coef_encode_us = coef_encode_ns / 1000,
             sched_dispatch_us, rto_us,
             "[BRIDGE] frame.tile_stages"
@@ -2660,7 +2659,7 @@ impl IoBridge {
     /// palette allocation: serially walk the GPU's compact list, map each tile's
     /// frame-local palette id to a persistent slot via PaletteTable, and
     /// produce per-tile work preps for encode step.
-    pub(crate) fn phase_a_palette_allocation(
+    pub(crate) fn allocate_palettes(
         &mut self,
         cols: u32,
         compact_list: &[u32],
@@ -2766,15 +2765,15 @@ impl IoBridge {
     /// encode step: rayon-parallel per-tile encode of PalRle payloads.
     /// Returns a HashMap keyed by (tile_x, tile_y) for send step lookup.
     ///
-    /// Equivalent to `phase_b_encode_payloads_with_caps` with a default
+    /// Equivalent to `encode_palrle_payloads_with_caps` with a default
     /// (no-capabilities) client.
     // A thin wrapper for the tests that exercise the no-caps path; production
-    // calls `phase_b_encode_payloads_with_caps` directly.
+    // calls `encode_palrle_payloads_with_caps` directly.
     #[cfg(test)]
-    pub(crate) fn phase_b_encode_payloads(
+    pub(crate) fn encode_palrle_payloads(
         preps: &[PalRleTileWorkPrep],
     ) -> HashMap<(u32, u32), Vec<u8>> {
-        Self::phase_b_encode_payloads_with_caps(
+        Self::encode_palrle_payloads_with_caps(
             preps,
             &crate::transport::client_caps::ClientCapabilities::default(),
             None,
@@ -2794,7 +2793,7 @@ impl IoBridge {
     /// `error_code = 5 (ERR_INDEX_OOB)`; the GPU shader's own check for the
     /// same condition is behind it and never sees this payload. The wire
     /// format is documented in `ghostframe-protocol`'s `codec/pal_rle.rs`.
-    pub(crate) fn phase_b_encode_payloads_with_caps(
+    pub(crate) fn encode_palrle_payloads_with_caps(
         preps: &[PalRleTileWorkPrep],
         caps: &crate::transport::client_caps::ClientCapabilities,
         inject_at: Option<(u32, u32)>,

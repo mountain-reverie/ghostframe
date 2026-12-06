@@ -458,7 +458,7 @@ pub(crate) async fn run(
                 tracing::info!("first frame submitted");
             } else if frame_count.is_multiple_of(30) {
                 // Bumped from 300 → 30 so e2e runs (~10-20s wall) see at
-                // least one milestone.  Stays infrequent enough not to
+                // least one line.  Stays infrequent enough not to
                 // dominate prod logs.
                 tracing::info!(frames = frame_count, "capture running");
             }

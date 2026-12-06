@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Split `GpuFrameProcessor::new_inner` into staged builders: a pure move.
 
-Review 2026-11-25, LD-6 (PR "ld/gpu-setup-split"). `new_inner` in
+`new_inner` in
 `ghostframe-lib/src/capture/gpu_pipeline/setup.rs` was one 886-line `unsafe fn`
 that created the Vulkan context, every shader module and compute pipeline, the
 descriptor pool and every host buffer in a straight line. This script moves
@@ -27,16 +27,16 @@ What changes is glue and order, and nothing else:
     by `new_inner`: both are plain function tables with no `Drop`), so a moved
     block's `&device` still reads as `&Device` and needs no edit;
   * every `?` still returns early without releasing what was made before it.
-    The leak is fixed by the next PR ("ld/gpu-setup-guard"), not by this one.
+    The leak is fixed separately, not by this move.
 
 Usage (from the repository root):
 
-    tools/refactor/ld-gpu-setup-split.py            # rewrite setup.rs in place
-    tools/refactor/ld-gpu-setup-split.py --check    # only prove a split file
+    tools/refactor/gpu-setup-split.py            # rewrite setup.rs in place
+    tools/refactor/gpu-setup-split.py --check    # only prove a split file
                                                     # holds the original blocks
 
 It is idempotent in the sense that matters on a rebase: run it on the new base's
-`setup.rs` (it refuses a file that is already split) and the result is the PR's
+`setup.rs` (it refuses a file that is already split) and the result is the
 change, whatever else moved in the meantime. `--verify-against <file>` checks
 that every block of the unsplit `<file>` appears, unchanged and exactly once,
 in the split `setup.rs`.

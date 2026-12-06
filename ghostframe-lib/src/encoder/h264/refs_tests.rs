@@ -379,15 +379,19 @@ impl Sim {
                     last_ref_fn = Some(0);
                 } else {
                     let expect = (last_ref_fn.expect("IDR first") + 1) % p.max_frame_num();
-                    assert_eq!(plan.frame_num, expect, "P5: frame_num of {:?}", plan.kind);
+                    assert_eq!(plan.frame_num, expect, "frame_num of {:?}", plan.kind);
                     if plan.nal_ref_idc != 0 {
                         last_ref_fn = Some(plan.frame_num);
                     }
                 }
-                assert_eq!(plan.nal_ref_idc == 0, plan.kind == PicKind::Recovery, "P5");
+                assert_eq!(
+                    plan.nal_ref_idc == 0,
+                    plan.kind == PicKind::Recovery,
+                    "recovery frames have nal_ref_idc 0"
+                );
                 if let (Some(k), Some(a)) = (plan.mark, self.mgr.anchor()) {
                     if plan.kind != PicKind::Idr {
-                        assert_ne!(k, a.slot, "P2: marking into the confirmed anchor's slot");
+                        assert_ne!(k, a.slot, "marking into the confirmed anchor's slot");
                     }
                 }
             }

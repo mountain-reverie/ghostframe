@@ -158,7 +158,7 @@ async fn h264_frames_from_the_server_render_into_the_dmabuf() {
     // decode on this machine.
     assert!(
         client.supports_h264(),
-        "this machine must have VA-API H.264 decode to run the M3 acceptance test"
+        "this machine must have VA-API H.264 decode to run this test"
     );
 
     // Share the harness's tsnet node: a second tsnet.Server in one process

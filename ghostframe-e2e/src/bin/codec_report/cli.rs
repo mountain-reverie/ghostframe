@@ -9,7 +9,7 @@ use clap::Parser;
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "codec_report",
-    about = "M3.5 Layer B bench: run scenes, emit markdown report."
+    about = "Layer B bench: run scenes, emit markdown report."
 )]
 pub(crate) struct Cli {
     /// Output markdown path. Default writes to the spec location.

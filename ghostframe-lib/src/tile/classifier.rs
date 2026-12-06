@@ -102,7 +102,7 @@ impl Default for AdaptationContext {
 ///
 /// **Palette-id placeholder convention.** When this function returns
 /// `CodecState::PalRle { palette_id: 0 }`, the `0` is a feasibility
-/// placeholder, not a real persistent slot id. `IoBridge::phase_a_palette_allocation`
+/// placeholder, not a real persistent slot id. `IoBridge::allocate_palettes`
 /// overwrites the field with the real id (or downgrades to `Skip` on
 /// allocation failure).
 pub(crate) fn classify_tile(metrics: &TileMetrics, prev: &CodecState) -> CodecState {

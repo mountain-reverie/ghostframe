@@ -323,16 +323,16 @@ fn assert_p3(n: &str, r: &BrowserlessResult, lossy: bool) {
     let i = &r.transport.instr;
     assert!(
         i.fifo_depth_max > 0 && i.quinn_limited_turns > 0,
-        "{n}: P3 premise: the FIFO was never non-empty"
+        "{n}: premise: the FIFO was never non-empty"
     );
     assert!(
         i.ledger_departures_stamped > 0,
-        "{n}: P3 premise: no departure reached the ledger"
+        "{n}: premise: no departure reached the ledger"
     );
     if lossy {
         assert!(
             i.ledger_losses_declared > 0,
-            "{n}: P3 premise: no verdict was issued, so the zero proves nothing"
+            "{n}: premise: no verdict was issued, so the zero proves nothing"
         );
     }
     assert_eq!(
@@ -864,7 +864,7 @@ async fn a_send_buffer_smaller_than_the_unbounded_queue_is_never_asked_to_block(
 fn report_p2(name: &str, r: &BrowserlessResult) {
     let i = &r.transport.instr;
     println!(
-        "P2 {name}: s2c_bytes={} s2c_dg={} total_bytes={} dropped={} fifo_max={} \
+        "traffic {name}: s2c_bytes={} s2c_dg={} total_bytes={} dropped={} fifo_max={} \
          fifo_peak_at_enqueue={} lag_p50_us={} lag_p95_us={} loss_path_resends={} loss_path_resends_spurious={} \
          loss_path_resends_useful={} quinn_cwnd={}",
         r.bytes_delivered_s2c,
@@ -1014,7 +1014,7 @@ async fn p2b_quinn_is_never_left_idle_while_admission_holds_work() {
         report_p2(name, &r);
         let a = &r.transport.instr.admission;
         println!(
-            "P2B {name}: s2c_bytes={} backlog_turns={} starved_turns={} pumps={}",
+            "traffic-backlog {name}: s2c_bytes={} backlog_turns={} starved_turns={} pumps={}",
             r.bytes_delivered_s2c, a.backlog_turns, a.starved_turns, a.pumps
         );
         assert_eq!(
@@ -1089,7 +1089,7 @@ async fn p4_spurious_share_of_loss_path_resends_under_iid_loss() {
         );
         let share = lossy.loss_path_resends_original_first as f64 / lossy.loss_path_resends as f64;
         println!(
-            "P4 {n}: loss_path_resends={} loss_path_resends_original_first={} (loss_path_resends_spurious={} loss_path_resends_useful={}) share={share:.4}",
+            "retx-share {n}: loss_path_resends={} loss_path_resends_original_first={} (loss_path_resends_spurious={} loss_path_resends_useful={}) share={share:.4}",
             lossy.loss_path_resends,
             lossy.loss_path_resends_original_first,
             lossy.loss_path_resends_spurious,
@@ -1099,7 +1099,7 @@ async fn p4_spurious_share_of_loss_path_resends_under_iid_loss() {
         original_first += lossy.loss_path_resends_original_first;
     }
     let pooled = original_first as f64 / fired as f64;
-    println!("P4 pooled share over 5 seeds: {pooled:.4} ({original_first} of {fired})");
+    println!("retx-share pooled share over 5 seeds: {pooled:.4} ({original_first} of {fired})");
     assert!(
         pooled <= 0.10,
         "{original_first} of {fired} RTO fires were for data that arrived"
@@ -1371,8 +1371,8 @@ struct P5aTotals {
 /// blocks it did not recover to ARQ (`RetxCause::Handoff`), a fourth cause
 /// of retransmission (`f370a491` pinned the same arm for the probe-timeout scenes).
 async fn p5a(ignore_client_nacks: bool, fec_off: bool) -> P5aTotals {
-    const P5_RATE: f64 = 0.05;
-    let ge = GilbertElliott::from_rate_and_burst(P5_RATE, BURST, 1.0).expect("feasible");
+    const LOSS_RATE: f64 = 0.05;
+    let ge = GilbertElliott::from_rate_and_burst(LOSS_RATE, BURST, 1.0).expect("feasible");
     let mut t = P5aTotals {
         lost: 0,
         retx: 0,
@@ -1384,7 +1384,7 @@ async fn p5a(ignore_client_nacks: bool, fec_off: bool) -> P5aTotals {
     for i in 0..12u64 {
         let seed = 0xB0_B057 ^ (i * 0x100);
         for (model, links) in [
-            ("iid5%", s2c_only(|p| p.loss = P5_RATE)),
+            ("iid5%", s2c_only(|p| p.loss = LOSS_RATE)),
             ("burst5%", s2c_only(|p| ge.apply_to(p))),
         ] {
             let r = run_browserless_with_options(
@@ -1401,7 +1401,7 @@ async fn p5a(ignore_client_nacks: bool, fec_off: bool) -> P5aTotals {
             let n = format!("{model}@{seed:#x}");
             assert_established(&n, &r);
             let b = repair_bill(&r);
-            realised(&n, P5_RATE, &r);
+            realised(&n, LOSS_RATE, &r);
             // Premise: every wrong verdict was seen to be wrong. A tombstone
             // evicted before its late acknowledgement leaves a spurious
             // verdict uncounted and inflates the bill.
@@ -1410,7 +1410,7 @@ async fn p5a(ignore_client_nacks: bool, fec_off: bool) -> P5aTotals {
                 "{n}: premise: tombstones were evicted"
             );
             println!(
-                "P5A{}{} {n}: lost_records={} retransmits={} (loss={} probe={} nack={} handoff={}) ratio={:.3} \
+                "retx-ratio{}{} {n}: lost_records={} retransmits={} (loss={} probe={} nack={} handoff={}) ratio={:.3} \
                  cache_left={} tiles={} stale={} verdicts={} spurious={} k_pkt={} pto_fires={} \
                  critical_lat_mean_us={} max_us={} queued_crit_mean_us={}",
                 if ignore_client_nacks { "_ALONE" } else { "" },
@@ -1471,7 +1471,7 @@ async fn p5a_a_lost_datagram_is_repaired_about_once_and_nothing_is_stranded() {
         ..
     } = p5a(false, true).await;
     let ratio = retx as f64 / lost as f64;
-    println!("P5A pooled: retransmits={retx} lost_records={lost} ratio={ratio:.3}");
+    println!("retx-ratio pooled: retransmits={retx} lost_records={lost} ratio={ratio:.3}");
     assert!(lost >= 500, "premise: only {lost} missing records");
     // Who repaired it. Measured with the detector on: 1302 of 1445
     // retransmissions (90 %) are the detector's; off, 0.
@@ -1501,7 +1501,7 @@ async fn p5a_alone_the_detector_and_the_probe_repair_everything_without_the_clie
     } = p5a(true, true).await;
     let ratio = retx as f64 / lost as f64;
     println!(
-        "P5A_ALONE pooled: retransmits={retx} lost_records={lost} ratio={ratio:.3} detector={loss_repairs}"
+        "retx-ratio_ALONE pooled: retransmits={retx} lost_records={lost} ratio={ratio:.3} detector={loss_repairs}"
     );
     assert_eq!(by_nack, 0, "premise: the client's NACKs were dropped");
     assert!(lost >= 500, "premise: only {lost} missing records");
@@ -1536,7 +1536,7 @@ async fn p5a_with_fec_every_retransmission_has_a_cause_and_nothing_is_stranded()
     let t = p5a(false, false).await;
     let ratio = t.retx as f64 / t.lost as f64;
     println!(
-        "P5A_FEC pooled: retransmits={} lost_records={} ratio={ratio:.3} loss={} probe={} nack={} handoff={}",
+        "retx-ratio_FEC pooled: retransmits={} lost_records={} ratio={ratio:.3} loss={} probe={} nack={} handoff={}",
         t.retx, t.lost, t.loss, t.probe, t.nack, t.handoff
     );
     assert!(t.lost >= 500, "premise: only {} missing records", t.lost);
@@ -1604,7 +1604,7 @@ async fn p5_a_lost_only_datagram_on_a_static_screen_is_repaired_by_the_probe_on_
         .expect("scene ran");
     let i = &r.transport.instr;
     println!(
-        "P5TAIL drops_fired={:?} pto_fires={} probe_retx={} loss_retx={} nack_retx={} cache_left={}          tile_present={} queued_critical_lat_us={}",
+        "retx-tail drops_fired={:?} pto_fires={} probe_retx={} loss_retx={} nack_retx={} cache_left={}          tile_present={} queued_critical_lat_us={}",
         r.drops_fired,
         i.pto_fires,
         i.pto_probe_retransmits,
@@ -1680,7 +1680,7 @@ async fn p5_wake_the_probe_fires_on_time_when_nothing_else_wakes_the_loop() {
         .await
         .expect("scene ran");
     println!(
-        "P5WAKE drops_fired={:?} pto_fires={} probe_retx={} queued_critical_lat_us={} tile_present={}",
+        "retx-wake drops_fired={:?} pto_fires={} probe_retx={} queued_critical_lat_us={} tile_present={}",
         r.drops_fired,
         r.transport.instr.pto_fires,
         r.transport.instr.pto_probe_retransmits,
@@ -1753,7 +1753,7 @@ async fn p5_wake_the_time_rule_fires_on_time_when_nothing_else_wakes_the_loop() 
             .expect("scene ran");
         let i = &r.transport.instr;
         println!(
-            "P5TIMERULE seed={seed:#x} drops_fired={:?} probe_retx={} losses_declared={} \
+            "retx-timerule seed={seed:#x} drops_fired={:?} probe_retx={} losses_declared={} \
              loss_path_resends={} by_nack={} time_rule={} packet_rule={} lat_max_us={} lat_mean_us={} lat_count={}",
             r.drops_fired,
             i.pto_probe_retransmits,
@@ -1850,7 +1850,7 @@ async fn p5_seed_0x22_converges_once_the_churn_stops() {
                 .await
                 .expect("scene ran");
             println!(
-                "P5SEED22 seed={seed:#x} {model}: dropped={} retx={} cache_left={} tiles={} nack_hit={} pto_fires={}",
+                "retx-seed22 seed={seed:#x} {model}: dropped={} retx={} cache_left={} tiles={} nack_hit={} pto_fires={}",
                 r.s2c_datagrams_dropped,
                 r.retransmit_attempts_total,
                 r.emitter_cache_entries,
@@ -1898,10 +1898,10 @@ async fn p5_seed_0x22_converges_once_the_churn_stops() {
 #[tokio::test(start_paused = true)]
 async fn p5_a_burst_longer_than_the_pto_is_recovered_from() {
     const PROBE_REPAIRED_RUNS_MIN: usize = 2;
-    const P5A_SEEDS: u64 = 12;
+    const RATIO_SEEDS: u64 = 12;
     let ge = GilbertElliott::from_rate_and_burst_us(0.30, 1_500_000.0, 1.0).expect("feasible");
     let mut probe_repaired_runs = 0usize;
-    for seed in (0..P5A_SEEDS).map(|i| 0xB0_B057 ^ (i * 0x100)) {
+    for seed in (0..RATIO_SEEDS).map(|i| 0xB0_B057 ^ (i * 0x100)) {
         let mut sc = scene(seed, 30);
         let profile = LoadProfile {
             cadence_us: PRODUCTION_CADENCE_US,
@@ -1913,7 +1913,7 @@ async fn p5_a_burst_longer_than_the_pto_is_recovered_from() {
             .await
             .expect("scene ran");
         println!(
-            "P5LONGBURST seed={seed:#x}: offered={} dropped={} retx={} cache_left={} tiles={} pto_fires={} probe_retx={}",
+            "retx-longburst seed={seed:#x}: offered={} dropped={} retx={} cache_left={} tiles={} pto_fires={} probe_retx={}",
             r.s2c_datagrams_offered,
             r.s2c_datagrams_dropped,
             r.retransmit_attempts_total,
@@ -1943,7 +1943,7 @@ async fn p5_a_burst_longer_than_the_pto_is_recovered_from() {
     }
     assert!(
         probe_repaired_runs >= PROBE_REPAIRED_RUNS_MIN,
-        "the probe repaired something in only {probe_repaired_runs} of {P5A_SEEDS} runs"
+        "the probe repaired something in only {probe_repaired_runs} of {RATIO_SEEDS} runs"
     );
 }
 

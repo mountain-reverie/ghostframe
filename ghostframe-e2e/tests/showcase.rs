@@ -29,7 +29,7 @@
 //!     the CLI's own event loop. This is what this test does.
 //!
 //! (b) was chosen. It reuses the one pattern already proven to converge a
-//! peer datapath, and it still exercises exactly the code this milestone
+//! peer datapath, and it still exercises exactly the code this work
 //! added -- the window backends and the render/event loop -- which is the
 //! runtime proof that matters here. The cost is that it does not exercise
 //! `ghostframe-cli`'s own argument parsing or its `login`-state check in
@@ -315,7 +315,7 @@ async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
 /// ```
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "long-running (~45s of steady frames + container/Weston setup); \
-            run manually to feed the M2 §5 fence-export decision, see doc comment"]
+            run manually to feed the fence-export decision, see doc comment"]
 async fn measure_publish_frame_pacing() {
     let _env_owner = ENV_OWNER.lock().await;
     // How long to hold the loop open collecting frames, once frames start
@@ -564,7 +564,7 @@ async fn measure_publish_frame_pacing() {
         (in_order[..split].to_vec(), in_order[split..].to_vec())
     };
 
-    eprintln!("=== M2 §5 frame-pacing measurement ===");
+    eprintln!("=== frame-pacing measurement ===");
     eprintln!("frames presented:      {frame_count}");
     eprintln!(
         "wall duration:         {:.2} s",

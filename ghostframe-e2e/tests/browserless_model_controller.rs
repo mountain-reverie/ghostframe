@@ -2,7 +2,7 @@
 //! `transport/model-controller`: the scene gates.
 //!
 //! Each scene runs the model controller (the only controller) and prints its
-//! numbers as `P8 <scene> <name> <value>` before it asserts. `GF_P8_SEED` is
+//! numbers as `model-controller <scene> <name> <value>` before it asserts. `GF_P8_SEED` is
 //! XORed into every seed for sweeps.
 //!
 //! * **Probes.** On the startup map, every probe cluster that had backlog
@@ -55,7 +55,7 @@ fn seed_xor() -> u64 {
 }
 
 fn p8(scene: &str, name: &str, val: impl std::fmt::Display) {
-    println!("P8 {scene} {name} {val}");
+    println!("model-controller {scene} {name} {val}");
 }
 
 fn opt<T: std::fmt::Display>(v: Option<T>) -> String {

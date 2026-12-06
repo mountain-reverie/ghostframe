@@ -91,7 +91,7 @@ pub enum CodecState {
     /// - **Before palette allocation** (immediately after `classify_tile`): `palette_id == 0`
     ///   is a *feasibility placeholder* meaning "this tile is PalRLE-feasible,
     ///   no persistent slot allocated yet".
-    /// - **After palette allocation** (overwritten by `IoBridge::phase_a_palette_allocation`):
+    /// - **After palette allocation** (overwritten by `IoBridge::allocate_palettes`):
     ///   `palette_id` is the real persistent slot id 0..=255, used by the encode
     ///   step to encode the wire payload and by the client to look up the palette.
     ///

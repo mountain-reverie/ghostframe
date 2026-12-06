@@ -55,7 +55,7 @@
 //! crate's own `Cargo.toml`), or (b) a self-referencing dev-dependency,
 //! which compiles this crate twice and makes `crate::GpuError` and
 //! `ghostframe_client_gpu::GpuError` distinct types (rejected earlier in
-//! this same milestone). Neither is acceptable, so -- exactly like
+//! this same work). Neither is acceptable, so -- exactly like
 //! `ghostframe-client-h264`'s own `oracle_tests.rs`, which hit the identical
 //! problem with its `testclip`/`test-support` -- this is a `#[cfg(test)]`
 //! module in `src/`, which sees `nv12_reference` with no feature and no

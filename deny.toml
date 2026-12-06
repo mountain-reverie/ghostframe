@@ -35,9 +35,9 @@ ignore = [
 ]
 
 [bans]
-multiple-versions = "warn"      # EC-10 drives these down; never "deny" (e2e churn)
+multiple-versions = "warn"      # never "deny" (e2e churn)
 wildcards = "deny"
-allow-wildcard-paths = true     # path deps of publish = false crates (EC-7)
+allow-wildcard-paths = true     # path deps of publish = false crates
 highlight = "all"
 deny = [
     { crate = "openssl-sys", reason = "rustls/aws-lc-rs only; no OpenSSL link" },

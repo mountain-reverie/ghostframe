@@ -9,7 +9,7 @@
 //! `ClientEvent::Resized` event the client already receives from the
 //! existing frame-dimensions message.
 //!
-//! # This is the only end-to-end coverage of the whole milestone
+//! # This is the only end-to-end coverage of display negotiation
 //!
 //! Everything upstream of this test is unit-tested in isolation:
 //! `DisplayInfo`/`DisplayMode` wire encode/decode
@@ -18,9 +18,9 @@
 //! io_bridge.rs`), and `XrandrDisplay::set_output`'s RandR sequencing
 //! (`ghostframe-server/src/capture/x11/display.rs`). None of those tests drive a real
 //! Xorg server, so none of them can tell us whether the RandR calls this
-//! milestone assembled actually change what a client sees. This test is
+//! feature assembled actually change what a client sees. This test is
 //! the one place that finds out. If it goes red, that is a finding about
-//! the milestone, not a test to be adjusted until it's green.
+//! display negotiation, not a test to be adjusted until it's green.
 //!
 //! Requires Docker AND a GPU (the host's VKMS setup). Deliberately NOT
 //! named in any CI workflow -- see the exemption comment in
