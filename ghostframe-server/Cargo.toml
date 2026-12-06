@@ -13,7 +13,6 @@ workspace = true
 [dependencies]
 anyhow = "1"
 clap = { workspace = true }
-base64 = "0.22"
 serde_json = "1"
 ghostframe-lib = { path = "../ghostframe-lib" }
 # `state_dir` (ensure_private_dir, StateLock): permissive code the CLI shares. The

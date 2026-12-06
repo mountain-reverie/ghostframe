@@ -239,7 +239,7 @@ pub struct TransportConfig {
     pub model: ModelSettings,
     /// Which H.264 encoder backends may open, from `GHOSTFRAME_H264_BACKEND`
     /// (`auto` | `vaapi` | `openh264`). `auto` is the default; any other value
-    /// (`ffmpeg` and `legacy` among them) warns and means `auto`.
+    /// warns and means `auto`.
     pub h264_backend: H264BackendChoice,
     /// The openh264 library to load, from `GHOSTFRAME_H264_OPENH264_LIB`: an
     /// absolute path. `None` (the default) tries the system sonames. openh264
@@ -1606,9 +1606,7 @@ mod tests {
         assert_eq!(choice("auto"), H264BackendChoice::Auto);
         assert_eq!(choice("vaapi"), H264BackendChoice::Vaapi);
         assert_eq!(choice("openh264"), H264BackendChoice::Openh264);
-        // The removed values are unknown ones now: a warning and `auto`.
-        assert_eq!(choice("ffmpeg"), H264BackendChoice::Auto);
-        assert_eq!(choice("legacy"), H264BackendChoice::Auto);
+        // Any other value is ignored with a warning: `auto`.
         assert_eq!(choice("nonsense"), H264BackendChoice::Auto, "ignored");
         let lib = |v: &str| cfg(&[("GHOSTFRAME_H264_OPENH264_LIB", v)]).openh264_lib;
         assert_eq!(cfg(&[]).openh264_lib, None);

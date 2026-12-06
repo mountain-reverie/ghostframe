@@ -398,8 +398,8 @@ worth a look. openh264 has no per-frame size cap: a scene change shows as
 `frames_over_cap` and `max_cap_ratio_pct` on `h264 stats`, absorbed by the
 pacer.
 
-`GHOSTFRAME_H264_BACKEND` is `auto|vaapi|openh264` (the removed `ffmpeg` and
-`legacy`, like a misspelt value, warn and mean `auto`): `auto` tries libva-direct,
+`GHOSTFRAME_H264_BACKEND` is `auto|vaapi|openh264` (any other value warns and
+means `auto`): `auto` tries libva-direct,
 then openh264, then H.264 is unavailable (above); `vaapi` and `openh264`
 try only that one; anything but `auto`/`openh264` never loads libopenh264, which
 is the "user can turn it off" condition of Cisco's licence. The library is

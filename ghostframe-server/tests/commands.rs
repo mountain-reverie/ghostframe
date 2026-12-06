@@ -214,39 +214,6 @@ fn install_refuses_a_display_that_is_not_local_before_touching_anything() {
 }
 
 #[test]
-fn login_logout_and_capture_refuse_while_the_old_xdaemon_unit_exists() {
-    // A temporary HOME holding the old unit file; the file check needs no
-    // systemctl (XDG_RUNTIME_DIR is unset, so none is asked).
-    let home = tempfile::tempdir().unwrap();
-    let unit = home
-        .path()
-        .join(".config/systemd/user/ghostframe-xdaemon.service");
-    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
-    std::fs::write(&unit, b"[Service]\n").unwrap();
-    let state = private_dir();
-    for cmd in ["login", "logout", "capture"] {
-        let out = run(
-            &[cmd],
-            &[("HOME", home.path()), ("TS_STATE_DIR", state.path())],
-        );
-        let want = if cmd == "capture" { 2 } else { 1 };
-        assert_eq!(out.status.code(), Some(want), "{cmd}: {}", stderr(&out));
-        assert!(
-            stderr(&out).contains("run `ghostframe-server install` first"),
-            "{cmd}: {}",
-            stderr(&out)
-        );
-    }
-    // Without the unit file the same command gets past the guard.
-    std::fs::remove_file(&unit).unwrap();
-    let out = run(
-        &["capture"],
-        &[("HOME", home.path()), ("TS_STATE_DIR", state.path())],
-    );
-    assert!(!stderr(&out).contains("install` first"), "{}", stderr(&out));
-}
-
-#[test]
 fn login_warns_when_the_shell_would_write_a_state_dir_the_service_does_not_read() {
     // A held lock stops login right after the warning, before any network.
     let home = tempfile::tempdir().unwrap();

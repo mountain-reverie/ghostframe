@@ -54,15 +54,6 @@ pub(crate) fn current_passwd() -> Option<Passwd> {
     }
 }
 
-/// Ignore SIGHUP for the rest of the process: `install` may stop the very
-/// session it was started from.
-pub(crate) fn ignore_sighup() {
-    // SAFETY: installing SIG_IGN for a standard signal has no preconditions.
-    unsafe {
-        libc::signal(libc::SIGHUP, libc::SIG_IGN);
-    }
-}
-
 /// The effective uid.
 pub(crate) fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.

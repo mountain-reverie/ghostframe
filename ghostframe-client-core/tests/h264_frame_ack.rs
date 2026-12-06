@@ -151,7 +151,7 @@ fn a_client_that_did_not_say_it_sends_acks_sends_none() {
 }
 
 #[test]
-fn a_decoder_with_one_frame_of_output_delay_keeps_the_legacy_stream_flowing() {
+fn a_decoder_with_one_frame_of_output_delay_keeps_a_plain_p_chain_flowing() {
     // Every result is NotOutput (the call returned the previous frame's
     // picture). The decoder still holds every frame, so nothing is evicted:
     // each P names the frame before it and is fed.
