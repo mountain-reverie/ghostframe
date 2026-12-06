@@ -832,7 +832,7 @@ impl IoBridge {
     /// running a real `quinn_proto` handshake, so the send is always
     /// skipped and `EVICTION_REPEATS` could be set to 0 without a single
     /// test failing. Driving it honestly needs a real `Connection`, which
-    /// is what the milestone's end-to-end test (last task) exercises; that
+    /// is what the end-to-end connection test exercises; that
     /// is the coverage for this half of the method, not anything here.
     pub(super) fn evict_session(&mut self, handle: ConnectionHandle, reason: EvictionReason) {
         // A guess, not a measurement -- see this method's doc comment.

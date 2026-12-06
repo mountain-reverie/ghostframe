@@ -3343,7 +3343,7 @@ async fn e2e_headroom_guard_forces_h264() -> Result<()> {
     let (tile_total, frame_total) =
         sample_mode_dominance(setup.page(), Duration::from_secs(5)).await?;
 
-    eprintln!("M3.6b headroom: tile={tile_total} frame={frame_total}");
+    eprintln!("headroom: tile={tile_total} frame={frame_total}");
 
     // The server's own evidence, polled for rather than slept on: the
     // `RefManager` planned frames (`h264 refs` `plans`) and the client
@@ -3365,7 +3365,7 @@ async fn e2e_headroom_guard_forces_h264() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     };
-    eprintln!("M3.6b headroom server evidence: plans={plans} tx_acked_live={acked}");
+    eprintln!("headroom server evidence: plans={plans} tx_acked_live={acked}");
 
     let decisions = mode_decisions(&logs);
     eprintln!("mode decisions: {decisions:?}");
@@ -3461,7 +3461,7 @@ async fn e2e_loss_override_forces_h264() -> Result<()> {
     let (tile_total, frame_total) =
         sample_mode_dominance(setup.page(), Duration::from_secs(5)).await?;
 
-    eprintln!("M3.6b loss: tile={tile_total} frame={frame_total}");
+    eprintln!("loss: tile={tile_total} frame={frame_total}");
 
     let decisions = mode_decisions(&helpers::read_server_logs_stripped("ghostframe-server"));
     eprintln!("mode decisions: {decisions:?}");
@@ -4354,7 +4354,7 @@ async fn e2e_progressive_refinement_body<B: helpers::BrowserSession>(
     eprintln!("PixelPerfect transitions observed: {pp_count}");
     assert!(
         pp_count > 0,
-        "no cdf53.pixelperfect log lines observed — the M3.3d ACK pipeline \
+        "no cdf53.pixelperfect log lines observed — the datagram ACK pipeline \
          is not driving tile_fully_acked to true. Check ACK datagram \
          delivery, fragment_coverage population, and dispatch_ack_datagram \
          routing."
@@ -4626,7 +4626,7 @@ async fn e2e_ack_telemetry_no_waste() -> Result<()> {
     assert!(
         ack_miss <= runaway_threshold,
         "ack_miss={ack_miss} exceeds the runaway threshold \
-         ({runaway_threshold} = ack_batches × 100); the M3.3c \
+         ({runaway_threshold} = ack_batches × 100); the progressive-refinement \
          wasted-ACK pattern may have regressed"
     );
 

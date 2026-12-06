@@ -20,7 +20,7 @@
 //!   have fallen while the sender had nothing to send: a ceiling taken from
 //!   what an idle sender acknowledged would pin it at that tenth.
 //!
-//! Every scene prints its numbers as `P6 <scene> <name> <value>` before it
+//! Every scene prints its numbers as `rate-source <scene> <name> <value>` before it
 //! asserts, so a failing run on an unfixed tree still reports the baseline.
 //!
 //! Run: `cargo test -p ghostframe-e2e --test browserless_bwe_rate_source -- --nocapture
@@ -140,7 +140,7 @@ async fn run_heavy(
 }
 
 fn p6(scene: &str, name: &str, val: impl std::fmt::Display) {
-    println!("P6 {scene} {name} {val}");
+    println!("rate-source {scene} {name} {val}");
 }
 
 fn opt<T: std::fmt::Display>(v: Option<T>) -> String {

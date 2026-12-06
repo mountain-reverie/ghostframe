@@ -274,13 +274,13 @@ impl Renderer {
         let (h264_decoder, h264_unavailable) = if open_h264_eagerly {
             #[allow(
                 clippy::disallowed_methods,
-                reason = "measuring a real hardware VA-API device-open stall for M3 §10's decode-thread decision, not a virtual-clock path"
+                reason = "measuring a real hardware VA-API device-open stall to inform the decode-thread decision, not a virtual-clock path"
             )]
             let start = std::time::Instant::now();
             let opened = ghostframe_client_h264::decoder::H264Decoder::new();
             #[allow(
                 clippy::disallowed_methods,
-                reason = "measuring a real hardware VA-API device-open stall for M3 §10's decode-thread decision, not a virtual-clock path"
+                reason = "measuring a real hardware VA-API device-open stall to inform the decode-thread decision, not a virtual-clock path"
             )]
             let new_us = start.elapsed().as_micros() as u64;
             tracing::debug!(new_us, "Renderer::new: H264Decoder::new stall");
@@ -786,13 +786,13 @@ impl Renderer {
             // roughly half.
             #[allow(
                 clippy::disallowed_methods,
-                reason = "measuring a real hardware VA-API device-open stall for M3 §10's decode-thread decision, not a virtual-clock path"
+                reason = "measuring a real hardware VA-API device-open stall to inform the decode-thread decision, not a virtual-clock path"
             )]
             let new_start = std::time::Instant::now();
             let opened = ghostframe_client_h264::decoder::H264Decoder::new();
             #[allow(
                 clippy::disallowed_methods,
-                reason = "measuring a real hardware VA-API device-open stall for M3 §10's decode-thread decision, not a virtual-clock path"
+                reason = "measuring a real hardware VA-API device-open stall to inform the decode-thread decision, not a virtual-clock path"
             )]
             let new_us = new_start.elapsed().as_micros() as u64;
             tracing::debug!(new_us, "decode_h264: H264Decoder::new stall");
@@ -866,7 +866,7 @@ impl Renderer {
         // synchronous, not the hardware decode itself.
         #[allow(
             clippy::disallowed_methods,
-            reason = "measuring a real hardware H.264 decode stall for M3 §10's decode-thread decision, not a virtual-clock path"
+            reason = "measuring a real hardware H.264 decode stall to inform the decode-thread decision, not a virtual-clock path"
         )]
         let decode_start = std::time::Instant::now();
         let frames = match decoder.decode_pts(au, i64::from(frame_seq)) {
@@ -911,7 +911,7 @@ impl Renderer {
         }
         #[allow(
             clippy::disallowed_methods,
-            reason = "measuring a real hardware H.264 decode stall for M3 §10's decode-thread decision, not a virtual-clock path"
+            reason = "measuring a real hardware H.264 decode stall to inform the decode-thread decision, not a virtual-clock path"
         )]
         let decode_us = decode_start.elapsed().as_micros() as u64;
         tracing::debug!(
@@ -1220,13 +1220,13 @@ impl Renderer {
         // missing.
         #[allow(
             clippy::disallowed_methods,
-            reason = "measuring a real hardware vaSyncSurface wait for M3 §10's decode-thread decision, not a virtual-clock path"
+            reason = "measuring a real hardware vaSyncSurface wait to inform the decode-thread decision, not a virtual-clock path"
         )]
         let map_start = std::time::Instant::now();
         let mapped = frame.map_dmabuf();
         #[allow(
             clippy::disallowed_methods,
-            reason = "measuring a real hardware vaSyncSurface wait for M3 §10's decode-thread decision, not a virtual-clock path"
+            reason = "measuring a real hardware vaSyncSurface wait to inform the decode-thread decision, not a virtual-clock path"
         )]
         let map_us = map_start.elapsed().as_micros() as u64;
         tracing::debug!(frame_seq, map_us, "blit_h264_frame: map_dmabuf stall");

@@ -489,7 +489,7 @@ impl WebTransportServer {
         if is_known_session {
             // Data on the session bidi stream after CONNECT: ignored, because capsule
             // framing is not implemented.
-            tracing::debug!(stream_id = ?sid, bytes = bytes.len(), "data on session stream (queued for Task 8)");
+            tracing::debug!(stream_id = ?sid, bytes = bytes.len(), "data on session stream");
             return;
         }
 

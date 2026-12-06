@@ -501,7 +501,7 @@ async fn a_second_hello_evicts_the_incumbent() {
     );
 }
 
-/// THE test of this milestone: establishing a second QUIC connection
+/// The key test of session isolation: establishing a second QUIC connection
 /// must not disturb an existing, HELLO-identified session. A port
 /// scan, an abandoned handshake, or a client that dies mid-negotiation
 /// must not kill a working session -- and the old connect-time prune
@@ -2396,7 +2396,7 @@ async fn io_bridge_constructs_with_empty_palette_table() {
 }
 
 #[tokio::test]
-async fn phase_a_allocates_and_marks_bundled_for_first_emission() {
+async fn allocate_palettes_allocates_and_marks_bundled_for_first_emission() {
     use crate::tile::CodecState;
 
     let (our_end, _peer) = UnixStream::pair().expect("UnixStream::pair failed");
@@ -2424,7 +2424,7 @@ async fn phase_a_allocates_and_marks_bundled_for_first_emission() {
     frame_palette_set[0].colors[0] = 10 | (20 << 8) | (30 << 16) | (255 << 24);
     let index_buffer = vec![0u8; 512];
 
-    let preps = bridge.phase_a_palette_allocation(
+    let preps = bridge.allocate_palettes(
         cols,
         &compact_list,
         &per_tile_id,
@@ -2444,7 +2444,7 @@ async fn phase_a_allocates_and_marks_bundled_for_first_emission() {
 }
 
 #[tokio::test]
-async fn phase_a_marks_thin_when_delivered_already_set() {
+async fn allocate_palettes_marks_thin_when_delivered_already_set() {
     use crate::encoder::pal_rle::PaletteEntry;
     use crate::tile::CodecState;
 
@@ -2479,7 +2479,7 @@ async fn phase_a_marks_thin_when_delivered_already_set() {
     frame_palette_set[0].colors[0] = 10 | (20 << 8) | (30 << 16) | (255 << 24);
     let index_buffer = vec![0u8; 512];
 
-    let preps = bridge.phase_a_palette_allocation(
+    let preps = bridge.allocate_palettes(
         cols,
         &compact_list,
         &per_tile_id,
@@ -2495,7 +2495,7 @@ async fn phase_a_marks_thin_when_delivered_already_set() {
 }
 
 #[tokio::test]
-async fn phase_a_falls_back_to_raw_on_sentinel() {
+async fn allocate_palettes_falls_back_to_raw_on_sentinel() {
     use crate::tile::CodecState;
 
     let (our_end, _peer) = UnixStream::pair().expect("UnixStream::pair failed");
@@ -2511,7 +2511,7 @@ async fn phase_a_falls_back_to_raw_on_sentinel() {
     let frame_palette_set = vec![];
     let index_buffer = vec![];
 
-    let preps = bridge.phase_a_palette_allocation(
+    let preps = bridge.allocate_palettes(
         cols,
         &compact_list,
         &per_tile_id,
@@ -2529,7 +2529,7 @@ async fn phase_a_falls_back_to_raw_on_sentinel() {
 }
 
 #[test]
-fn phase_b_encodes_each_prep_in_parallel() {
+fn encode_palrle_encodes_each_prep_in_parallel() {
     use crate::encoder::pal_rle::PaletteEntry;
 
     let mut palette = PaletteEntry::default();
@@ -2551,7 +2551,7 @@ fn phase_b_encodes_each_prep_in_parallel() {
             bundled: false,
         },
     ];
-    let encoded = IoBridge::phase_b_encode_payloads(&preps);
+    let encoded = IoBridge::encode_palrle_payloads(&preps);
     assert_eq!(encoded.len(), 2);
     let p00 = &encoded[&(0u32, 0u32)];
     let p10 = &encoded[&(1u32, 0u32)];
@@ -2661,7 +2661,7 @@ async fn ack_for_palrle_tile_releases_ref_count() {
 
     assert_eq!(
         bridge.tile.palette_table.ref_count[5], 0,
-        "ACK must release the Phase A acquire"
+        "ACK must release the palette allocation acquire"
     );
     assert_eq!(
         bridge.tile.palette_table.slot_state[5],
@@ -2685,7 +2685,7 @@ async fn ack_for_palrle_tile_releases_ref_count() {
 // patch around by keeping tests here artificially.
 
 #[test]
-fn phase_b_emits_indices_raw_when_caps_enabled_and_thin() {
+fn encode_palrle_emits_indices_raw_when_caps_enabled_and_thin() {
     use crate::encoder::pal_rle::PaletteEntry;
     let prep = PalRleTileWorkPrep {
         tile_xy: (0, 0),
@@ -2702,7 +2702,7 @@ fn phase_b_emits_indices_raw_when_caps_enabled_and_thin() {
         supports_h264: false,
         h264_acked_ref: false,
     };
-    let map = IoBridge::phase_b_encode_payloads_with_caps(&[prep], &caps, None);
+    let map = IoBridge::encode_palrle_payloads_with_caps(&[prep], &caps, None);
     let payload = &map[&(0, 0)];
     assert_eq!(payload[0], 0x02, "indices_raw flag (bit 1)");
     assert_eq!(payload[1], 9, "palette_id");
@@ -2710,7 +2710,7 @@ fn phase_b_emits_indices_raw_when_caps_enabled_and_thin() {
 }
 
 #[test]
-fn phase_b_emits_thin_rle_when_caps_disabled() {
+fn encode_palrle_emits_thin_rle_when_caps_disabled() {
     use crate::encoder::pal_rle::PaletteEntry;
     let prep = PalRleTileWorkPrep {
         tile_xy: (5, 7),
@@ -2727,7 +2727,7 @@ fn phase_b_emits_thin_rle_when_caps_disabled() {
         supports_h264: false,
         h264_acked_ref: false,
     };
-    let map = IoBridge::phase_b_encode_payloads_with_caps(&[prep], &caps, None);
+    let map = IoBridge::encode_palrle_payloads_with_caps(&[prep], &caps, None);
     let payload = &map[&(5, 7)];
     assert_eq!(payload[0], 0x00, "thin flag (bit 0 clear, bit 1 clear)");
     assert_eq!(payload[1], 3, "palette_id");
@@ -2738,7 +2738,7 @@ fn phase_b_emits_thin_rle_when_caps_disabled() {
 }
 
 #[test]
-fn phase_b_emits_bundled_when_bundled_regardless_of_caps() {
+fn encode_palrle_emits_bundled_when_bundled_regardless_of_caps() {
     use crate::encoder::pal_rle::PaletteEntry;
     let prep = PalRleTileWorkPrep {
         tile_xy: (1, 1),
@@ -2755,7 +2755,7 @@ fn phase_b_emits_bundled_when_bundled_regardless_of_caps() {
         supports_h264: false,
         h264_acked_ref: false,
     };
-    let map = IoBridge::phase_b_encode_payloads_with_caps(&[prep], &caps, None);
+    let map = IoBridge::encode_palrle_payloads_with_caps(&[prep], &caps, None);
     let payload = &map[&(1, 1)];
     assert_eq!(payload[0], 0x01, "bundled flag (bit 0 set)");
     // indices_raw promotion only applies to thin path; bundled passes through unchanged.
@@ -4678,7 +4678,7 @@ fn debounce_elapsed_us() -> u64 {
 
 #[tokio::test]
 async fn a_pending_display_mode_arms_the_event_loop_wakeup() {
-    // The whole milestone was inert without this. `sleep_fut` used to
+    // Display negotiation was inert without this. `sleep_fut` used to
     // wait on `server.next_timeout()` alone, which is `None` on an idle
     // session -- so on a static desktop (no damage, no frames, silent
     // client) the loop blocked and the 250 ms debounce was never
@@ -6466,7 +6466,7 @@ async fn pre_wrap_sample_send_time_equals_the_emitted_stamp() {
 /// side buffers used to panic on indexing. All of them must just skip the tile
 /// and leave the palette table untouched.
 #[tokio::test]
-async fn phase_a_skips_compact_list_entries_it_cannot_resolve() {
+async fn allocate_palettes_skips_compact_list_entries_it_cannot_resolve() {
     use crate::tile::CodecState;
     let mut bridge = make_bridge_for_test().await;
     bridge.tile.metrics_tracker.resize(2, 2);
@@ -6490,28 +6490,22 @@ async fn phase_a_skips_compact_list_entries_it_cannot_resolve() {
     let indices = vec![0u8; 512];
 
     // Off the grid.
-    let preps = bridge.phase_a_palette_allocation(
-        2,
-        &[4, u32::MAX],
-        &[0, 0],
-        &folded,
-        &palette_set,
-        &indices,
-    );
+    let preps =
+        bridge.allocate_palettes(2, &[4, u32::MAX], &[0, 0], &folded, &palette_set, &indices);
     assert!(preps.is_empty(), "off-grid tiles produce no work");
     // Zero columns.
     assert!(bridge
-        .phase_a_palette_allocation(0, &[0], &[0], &folded, &palette_set, &indices)
+        .allocate_palettes(0, &[0], &[0], &folded, &palette_set, &indices)
         .is_empty());
     // In-grid tile 0 but a side buffer is empty: folded, palette set, indices.
     assert!(bridge
-        .phase_a_palette_allocation(2, &[0], &[0], &[], &palette_set, &indices)
+        .allocate_palettes(2, &[0], &[0], &[], &palette_set, &indices)
         .is_empty());
     assert!(bridge
-        .phase_a_palette_allocation(2, &[0], &[0], &folded, &[], &indices)
+        .allocate_palettes(2, &[0], &[0], &folded, &[], &indices)
         .is_empty());
     assert!(bridge
-        .phase_a_palette_allocation(2, &[0], &[0], &folded, &palette_set, &[])
+        .allocate_palettes(2, &[0], &[0], &folded, &palette_set, &[])
         .is_empty());
     // Nothing was acquired by any of the skipped entries.
     assert!(bridge
@@ -6522,8 +6516,7 @@ async fn phase_a_skips_compact_list_entries_it_cannot_resolve() {
         .all(|&c| c == 0));
     assert!(bridge.tile.palette_table.ref_count.iter().all(|&c| c == 0));
     // A palette-id slice shorter than the list: the second entry is skipped, the first still works.
-    let preps =
-        bridge.phase_a_palette_allocation(2, &[0, 1], &ids, &folded, &palette_set, &indices);
+    let preps = bridge.allocate_palettes(2, &[0, 1], &ids, &folded, &palette_set, &indices);
     assert_eq!(preps.len(), 1);
 }
 

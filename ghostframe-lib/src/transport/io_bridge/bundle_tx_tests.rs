@@ -864,7 +864,7 @@ fn frames_digest(frames: &[Vec<u8>]) -> (usize, u64) {
             }
         }
         if f[0] == 0xc0 {
-            f[0] = 0x03; // rev 7 PLAIN kind byte -> its R6-c value
+            f[0] = 0x03; // rev 7 PLAIN kind byte -> its value
         }
         eat(&(f.len() as u32).to_be_bytes());
         eat(&f);

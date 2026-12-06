@@ -1639,7 +1639,7 @@ mod tests {
         let bound = 4_100_000.0 * (0.03f64 * 12.0).exp();
         assert!(
             (snap.bitrate_bps as f64) <= bound && snap.bitrate_bps < d.estimate_bps,
-            "D1: rate-limited, got {} (bound {bound:.0}, raw {})",
+            "growth gate: rate-limited, got {} (bound {bound:.0}, raw {})",
             snap.bitrate_bps,
             d.estimate_bps
         );

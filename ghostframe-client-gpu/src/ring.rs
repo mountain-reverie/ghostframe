@@ -753,13 +753,13 @@ impl ExportRing {
         // default, on with `RUST_LOG=ghostframe_client_gpu::ring=debug`.
         #[allow(
             clippy::disallowed_methods,
-            reason = "measuring a real GPU stall for M2 §5's pacing decision, not a virtual-clock path"
+            reason = "measuring a real GPU stall to inform the pacing decision, not a virtual-clock path"
         )]
         let poll_start = std::time::Instant::now();
         ctx.poll(wgpu::PollType::wait_indefinitely())?;
         #[allow(
             clippy::disallowed_methods,
-            reason = "measuring a real GPU stall for M2 §5's pacing decision, not a virtual-clock path"
+            reason = "measuring a real GPU stall to inform the pacing decision, not a virtual-clock path"
         )]
         let poll_us = poll_start.elapsed().as_micros() as u64;
         tracing::debug!(poll_us, "publish: device.poll stall");

@@ -13,7 +13,7 @@ async fn the_browser_hands_wgpu_an_adapter_and_a_device() {
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions::default())
         .await
-        .expect("no WebGPU adapter: see Task 1 of the PR 2 plan for the flag ladder");
+        .expect("no WebGPU adapter: the browser must be started with WebGPU enabled");
     let info = adapter.get_info();
     web_sys::console::log_1(&format!("adapter: {} ({:?})", info.name, info.backend).into());
     let (device, queue) = adapter

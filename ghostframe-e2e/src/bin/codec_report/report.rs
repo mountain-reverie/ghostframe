@@ -30,7 +30,7 @@ pub(crate) fn write(
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .unwrap_or_default();
-    writeln!(f, "# M3 Codec Bench Results")?;
+    writeln!(f, "# Codec Bench Results")?;
     writeln!(f)?;
     writeln!(f, "**Date:** {}", chrono::Utc::now().format("%Y-%m-%d"))?;
     writeln!(f, "**Git rev:** `{}`", git_rev.trim())?;
@@ -43,7 +43,7 @@ pub(crate) fn write(
     )?;
     writeln!(
         f,
-        "**Constants version:** TODO(M3.5b) — set to `pre-M3.5b` or `post-M3.5b` per Step 5 of the M3.5b plan."
+        "**Constants version:** TODO — set to `pre-tuning` or `post-tuning`."
     )?;
     writeln!(f)?;
 
@@ -109,7 +109,7 @@ pub(crate) fn write(
             write!(f, "| `{}` | {} ", codec, if *lz4 { "yes" } else { "no" })?;
             for _class in &classes {
                 // Cells filled from criterion's estimates.json files.
-                write!(f, "| TODO(M3.5b) ")?;
+                write!(f, "| TODO ")?;
             }
             writeln!(f, "|")?;
         }
@@ -156,7 +156,7 @@ pub(crate) fn write(
                 });
                 match v {
                     Some(n) => write!(f, "| {} ", n)?,
-                    None => write!(f, "| TODO(M3.5b) ")?,
+                    None => write!(f, "| TODO ")?,
                 }
             }
             writeln!(f, "|")?;
@@ -165,7 +165,7 @@ pub(crate) fn write(
     writeln!(f)?;
     writeln!(
         f,
-        "**LZ4 break-even verdict per cell:** TODO(M3.5b) — annotate \"wins / loses / tie (within 5 %)\" by comparing the no-lz4 vs lz4 row per (codec, class)."
+        "**LZ4 break-even verdict per cell:** TODO — annotate \"wins / loses / tie (within 5 %)\" by comparing the no-lz4 vs lz4 row per (codec, class)."
     )?;
     writeln!(f)?;
 
@@ -197,7 +197,7 @@ pub(crate) fn write(
             });
             match v {
                 Some(s) => write!(f, "| {:.4} ", s)?,
-                None => write!(f, "| TODO(M3.5b) ")?,
+                None => write!(f, "| TODO ")?,
             }
         }
         let btl = criterion.and_then(|c| {
@@ -214,7 +214,7 @@ pub(crate) fn write(
         });
         match btl {
             Some(n) => writeln!(f, "| {} |", n)?,
-            None => writeln!(f, "| TODO(M3.5b) |")?,
+            None => writeln!(f, "| TODO |")?,
         }
     }
     writeln!(f)?;
@@ -224,21 +224,18 @@ pub(crate) fn write(
     writeln!(f)?;
     writeln!(
         f,
-        "_BC1 was dropped after M3.5b's gap analysis showed CDF53 dominating across all measured cells. See `docs/specs/m3-codec-bench-results.md` §7 for the historical analysis; this section is retained only so report numbering stays stable._"
+        "_BC1 was dropped after a gap analysis showed CDF53 dominating across all measured cells. See `docs/specs/m3-codec-bench-results.md` §7 for the historical analysis; this section is retained only so report numbering stays stable._"
     )?;
     writeln!(f)?;
 
     // ---- Section 8: Lossless-strategy recommendation ----
     writeln!(f, "## 8. Lossless-strategy recommendation")?;
     writeln!(f)?;
-    writeln!(
-        f,
-        "_TODO(M3.5b) — narrative + proposed L1/L2/L3 values (M3.5b step 2)._"
-    )?;
+    writeln!(f, "_TODO — narrative + proposed L1/L2/L3 values._")?;
     writeln!(f)?;
 
     // ---- Section 9: dynamic policy — mode dwell × bw × scene ----
-    writeln!(f, "## 9. Mode dwell × bandwidth × scene (M3.6)")?;
+    writeln!(f, "## 9. Mode dwell × bandwidth × scene")?;
     writeln!(f)?;
     // Bandwidth-matrix runs label scenes "<bw>/<scene>". Other sweep modes
     // (shaping_matrix, headroom_sweep) also use '/' in scene names, so we
@@ -315,7 +312,7 @@ pub(crate) fn write(
     writeln!(f)?;
 
     // ---- Section 10: Override-trigger frequency × bw ----
-    writeln!(f, "## 10. Override-trigger frequency (M3.6)")?;
+    writeln!(f, "## 10. Override-trigger frequency")?;
     writeln!(f)?;
     if !has_matrix {
         // Single-run: sum across scenes; one row.
@@ -393,7 +390,7 @@ pub(crate) fn write(
         rows.sort_by_key(|(name, _)| name.as_str());
 
         if !rows.is_empty() {
-            writeln!(f, "## 12. Loss axis (LOSS_OVERRIDE_THRESHOLD) — M3.7a")?;
+            writeln!(f, "## 12. Loss axis (LOSS_OVERRIDE_THRESHOLD)")?;
             writeln!(f)?;
             writeln!(
                 f,
@@ -451,10 +448,7 @@ pub(crate) fn write(
         rows.sort_by_key(|(a, _)| *a);
 
         if !rows.is_empty() {
-            writeln!(
-                f,
-                "## 13. Shaping matrix — realistic-cwnd mode dwell (M3.7b)"
-            )?;
+            writeln!(f, "## 13. Shaping matrix — realistic-cwnd mode dwell")?;
             writeln!(f)?;
             writeln!(
                 f,
@@ -475,7 +469,7 @@ pub(crate) fn write(
             writeln!(f)?;
             writeln!(
                 f,
-                "_Replaces M3.6c Table 9 for realistic-cwnd analyses. tc-shaped via netem+tbf inside the container._"
+                "_Replaces Table 9 for realistic-cwnd analyses. tc-shaped via netem+tbf inside the container._"
             )?;
             writeln!(f)?;
         }
@@ -496,10 +490,7 @@ pub(crate) fn write(
         rows.sort_by_key(|(a, _)| *a);
 
         if !rows.is_empty() {
-            writeln!(
-                f,
-                "## 14. Headroom sweep (HEADROOM_MIN_BYTES_PER_US) — M3.7b"
-            )?;
+            writeln!(f, "## 14. Headroom sweep (HEADROOM_MIN_BYTES_PER_US)")?;
             writeln!(f)?;
             writeln!(
                 f,

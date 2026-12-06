@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Split the two monster functions of `gpu_pipeline/frame.rs`: a pure move.
 
-Review 2026-11-25, LD-6 (PR "ld/gpu-frame-split"). This moves the blocks of
+This moves the blocks of
 
   * `record_shared_stages` (412 lines) into five methods, one per stage group:
         record_compact_scan     Stage 1.5a/b   palrle_compact, indirect args
@@ -15,7 +15,7 @@ Review 2026-11-25, LD-6 (PR "ld/gpu-frame-split"). This moves the blocks of
         record_frame            "subsequent frames" up to `end_command_buffer`
         read_back_dirty_tiles   step 7, the SAD read-back and its diagnostic
 
-(LD.md calls the last three `prepare_frame_resources` / `record_frame` /
+(The last three could also be named `prepare_frame_resources` / `record_frame` /
 `read_back_analysis`; the submit is one line and stays in the caller, and the
 descriptor-set bookkeeping is already part of the recorded block.)
 
@@ -29,8 +29,8 @@ creation order and the caller destructures it in creation order, as
 
 Usage (repository root):
 
-    tools/refactor/ld-gpu-frame-split.py                 # rewrite frame.rs
-    tools/refactor/ld-gpu-frame-split.py --verify-against <unsplit frame.rs>
+    tools/refactor/gpu-frame-split.py                 # rewrite frame.rs
+    tools/refactor/gpu-frame-split.py --verify-against <unsplit frame.rs>
 
 `--verify-against` compares the unsplit file with the split `frame.rs` ignoring
 whitespace and trailing commas (what rustfmt changes), and checks that every
