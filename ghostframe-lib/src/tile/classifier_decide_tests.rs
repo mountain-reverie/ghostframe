@@ -1921,3 +1921,110 @@ fn the_fade_enters_when_the_motion_gap_rule_is_off() {
     assert_eq!(mode, FrameMode::H264, "{reasons:?}");
     assert!(reasons.contains(&"bandwidth_short"), "{reasons:?}");
 }
+
+/// What the #478 timeline's calls produced: every mode and reason with its
+/// time, and the first time the classifier was in H.264.
+struct Timeline {
+    reasons: Vec<(u64, &'static str)>,
+    first_h264_us: Option<u64>,
+    fade_end_us: u64,
+}
+
+/// Replay the issue's timeline the way the bridge calls the classifier: one
+/// call per captured frame. 4 s of 30 Hz still ticks at 8.2 Mbit/s; at the
+/// fade the estimate is quartered to 2.05 Mbit/s with `restart_span` set for
+/// 1 s (`capacity_during` is what the capacity reads then); a 35-frame 60 fps
+/// fade of 53 tiles a frame (the demand window peaks at about 2.3 Mbit/s);
+/// then 1.5 s of 30 Hz still ticks. After the 1 s the estimate is back at 8.2.
+fn replay_issue_478(c: &mut Classifier, capacity_during: u64) -> Timeline {
+    let ctx = |estimate: u64, capacity: u64, restart_span: bool| AdaptationContext {
+        capacity_bps: capacity,
+        restart_span,
+        ..known(estimate)
+    };
+    let mut mode = FrameMode::TileCodec;
+    let mut tl = Timeline {
+        reasons: Vec::new(),
+        first_h264_us: None,
+        fade_end_us: 0,
+    };
+    let mut call = |c: &mut Classifier, t: u64, states: &[CodecState]| {
+        let (m, r) = c.decide_inner(t, states, mode);
+        mode = m;
+        tl.reasons.push((t, r));
+        if m == FrameMode::H264 && tl.first_h264_us.is_none() {
+            tl.first_h264_us = Some(t);
+        }
+    };
+    c.set_adaptation_context(ctx(8_200_000, 8_200_000, false));
+    let mut t = 0u64;
+    while t < 4_000_000 {
+        call(c, t, &[]);
+        t += 33_333;
+    }
+    let fade_start = t;
+    let fade = cdf53_states(53);
+    let mut next_ctx_check = true;
+    for i in 0..35u64 {
+        let ft = fade_start + i * 16_667;
+        if next_ctx_check {
+            c.set_adaptation_context(ctx(2_050_000, capacity_during, true));
+            next_ctx_check = false;
+        }
+        call(c, ft, &fade);
+        t = ft + 16_667;
+    }
+    tl.fade_end_us = t - 16_667;
+    let recover_at = fade_start + 1_000_000;
+    let end = t + 1_500_000;
+    let mut recovered = false;
+    while t < end {
+        if !recovered && t >= recover_at {
+            c.set_adaptation_context(ctx(8_200_000, 8_200_000, false));
+            recovered = true;
+        }
+        call(c, t, &[]);
+        t += 33_333;
+    }
+    tl
+}
+
+/// Issue #478 end to end at the classifier: 4 s idle at 8.2 Mbit/s, the
+/// restart quarters the estimate (capacity stays 8.2), a 0.58 s fade, still
+/// ticks. It never enters H.264. Mutations: read `bwe_estimate_bps` in the
+/// bandwidth rule, and switch off the live-motion rule, together make it
+/// enter (see the control below).
+#[test]
+fn issue_478_fade_after_idle_with_slow_recovery_stays_on_tiles() {
+    let mut c = Classifier::new(ClassifierConfig::default());
+    let tl = replay_issue_478(&mut c, 8_200_000);
+    assert_eq!(tl.first_h264_us, None, "{:?}", tl.reasons);
+    assert!(
+        !tl.reasons.iter().any(|(_, r)| *r == "bandwidth_short"),
+        "{:?}",
+        tl.reasons
+    );
+}
+
+/// The same timeline with the old inputs (capacity is the quartered
+/// estimate, no motion gap) enters H.264 within 0.5 s of the fade's last
+/// frame: the fixture can express the bug.
+#[test]
+fn the_same_timeline_with_the_old_inputs_enters() {
+    let mut c = Classifier::new(ClassifierConfig::default());
+    c.set_motion_gap_us(u64::MAX);
+    let tl = replay_issue_478(&mut c, 2_050_000);
+    let at = tl
+        .first_h264_us
+        .unwrap_or_else(|| panic!("never entered: {:?}", tl.reasons));
+    assert!(
+        at <= tl.fade_end_us + 500_000,
+        "entered at {at}, fade ended {}",
+        tl.fade_end_us
+    );
+    assert!(
+        tl.reasons.iter().any(|(_, r)| *r == "bandwidth_short"),
+        "{:?}",
+        tl.reasons
+    );
+}
