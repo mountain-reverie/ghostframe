@@ -16,11 +16,6 @@ license = "AGPL-3.0-or-later"
 # header is `include/ghostframe.h` (build.rs) and its guard is in `cbindgen.toml`.
 name = "ghostframe"
 crate-type = ["cdylib", "staticlib", "rlib"]
-# `ghostframe-cli`'s binary is also called `ghostframe`, and `cargo doc` writes both to
-# `target/doc/ghostframe/` ("output filename collision", a future hard error). The header
-# carries this crate's documentation for C callers; rustdoc has nothing to add. Rename the
-# library, or the binary, and this line can go.
-doc = false
 
 [lints]
 workspace = true
