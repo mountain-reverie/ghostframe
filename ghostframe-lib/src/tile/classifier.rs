@@ -223,6 +223,11 @@ mod classify_tests;
 pub(crate) const ENTER_SHARE: f64 = 0.70;
 /// Leave H.264 when the demand stays below this share of the estimate.
 pub(crate) const EXIT_SHARE: f64 = 0.40;
+/// A frame with first-pass bytes is motion; the screen counts as live for
+/// entering H.264 for this long after the last one. Two 30 Hz ticks of slack
+/// (24 fps content on a 30 Hz capture leaves one-tick gaps), far below the
+/// 500 ms enter dwell.
+pub(crate) const MOTION_GAP_US: u64 = 150_000;
 /// Leaving H.264 repaints the whole screen; leave only if that repaint's
 /// first pass drains within this long at the estimate.
 pub(crate) const REPAINT_DRAIN_MAX_US: u64 = 1_000_000;
@@ -353,6 +358,10 @@ pub struct Classifier {
     /// `ENTER_SHARE` / `EXIT_SHARE`, or their `ClassifierConfig` overrides.
     enter_share: f64,
     exit_share: f64,
+    /// `MOTION_GAP_US`, or its `ClassifierConfig` override.
+    motion_gap_us: u64,
+    /// When the last frame with first-pass bytes was decided.
+    last_motion_us: Option<u64>,
     /// Override of the loss threshold: when `Some`, `decide_inner` uses this
     /// instead of `LOSS_OVERRIDE_THRESHOLD`. Populated from
     /// `ClassifierConfig` in `Classifier::new`.
@@ -430,6 +439,10 @@ impl Classifier {
             repaint_frame_pending: false,
             enter_share: config.enter_share.map_or(ENTER_SHARE, f64::from),
             exit_share: config.exit_share.map_or(EXIT_SHARE, f64::from),
+            motion_gap_us: config
+                .motion_gap_ms
+                .map_or(MOTION_GAP_US, |ms| u64::from(ms) * 1000),
+            last_motion_us: None,
             loss_override_threshold_override: config.loss_override_threshold,
             loss_override_enabled: config.loss_override_enabled,
             headroom_min_bpus_override: config.headroom_min_bpus,
@@ -442,6 +455,12 @@ impl Classifier {
 }
 
 impl Classifier {
+    /// Test seam: set the motion gap directly (`u64::MAX` = no gap rule).
+    #[cfg(test)]
+    pub(crate) fn set_motion_gap_us(&mut self, us: u64) {
+        self.motion_gap_us = us;
+    }
+
     /// Clear hysteresis state so the next `decide_frame_mode` starts fresh.
     /// Call this when a new client session connects (so prior session's
     /// streak counters don't influence the decision for the new client).
@@ -453,6 +472,7 @@ impl Classifier {
         self.guard = GuardState::default();
         self.demand.clear();
         self.last_demand_bps = 0;
+        self.last_motion_us = None;
         self.repaint_bytes = 0;
         self.repaint_grace_until_us = None;
         self.repaint_frame_pending = false;
@@ -676,9 +696,11 @@ impl Classifier {
         let is_repaint = (in_grace || marked)
             && self.screen_tiles > 0
             && (tentative_states.len() as u64) * 10 >= u64::from(self.screen_tiles) * 9;
-        self.last_demand_bps = self
-            .demand
-            .push(now_us, if is_repaint { 0.0 } else { frame_bytes });
+        let demand_bytes = if is_repaint { 0.0 } else { frame_bytes };
+        if demand_bytes > 0.0 {
+            self.last_motion_us = Some(now_us);
+        }
+        self.last_demand_bps = self.demand.push(now_us, demand_bytes);
         let out = self.decide_core(now_us, tentative_states, prev_mode);
         // H.264 that has run for a while without a stall earns the short
         // re-entry holdoff back.
@@ -802,6 +824,11 @@ impl Classifier {
         let estimate = ctx.capacity_bps as f64;
         let demand = self.last_demand_bps as f64;
         let enter_now = demand > self.enter_share * estimate;
+        // Entering needs live motion: a demand window that still holds a
+        // finished animation says nothing about what the screen sends next.
+        let live = self
+            .last_motion_us
+            .is_some_and(|t| now_us.saturating_sub(t) <= self.motion_gap_us);
         let exit_now =
             demand < self.exit_share * estimate && self.repaint_drain_us() <= REPAINT_DRAIN_MAX_US;
 
@@ -812,7 +839,7 @@ impl Classifier {
         // regression in `feedback_classifier_hysteresis_micros_regression`.
         match prev_mode {
             FrameMode::TileCodec => {
-                if enter_now {
+                if enter_now && live {
                     let started = self.state.enter_started_us.get_or_insert(now_us);
                     self.state.enter_streak = self.state.enter_streak.saturating_add(1);
                     self.state.exit_started_us = None;

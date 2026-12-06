@@ -1836,3 +1836,88 @@ fn the_headroom_guard_reads_capacity() {
     assert_eq!(mode, FrameMode::H264, "{reasons:?}");
     assert!(reasons.contains(&"headroom_guard"), "{reasons:?}");
 }
+
+/// Drive `changing` frames of `states` at `step_us`, then `still` empty ticks
+/// at 30 Hz; every `still_every`-th call (0 = none) of the changing phase is
+/// an empty tick too. Returns every reason and the final mode.
+fn drive_motion(
+    c: &mut Classifier,
+    states: &[CodecState],
+    changing: u32,
+    step_us: u64,
+    still_every: u32,
+    still: u32,
+) -> (FrameMode, Vec<&'static str>) {
+    let mut mode = FrameMode::TileCodec;
+    let mut reasons = Vec::new();
+    let mut t = 0u64;
+    for i in 0..changing {
+        let frame: &[CodecState] = if still_every > 0 && i % still_every == still_every - 1 {
+            &[]
+        } else {
+            states
+        };
+        let (m, r) = c.decide_inner(t, frame, mode);
+        mode = m;
+        reasons.push(r);
+        t += step_us;
+    }
+    for _ in 0..still {
+        let (m, r) = c.decide_inner(t, &[], mode);
+        mode = m;
+        reasons.push(r);
+        t += 33_333;
+    }
+    (mode, reasons)
+}
+
+fn motion_classifier() -> Classifier {
+    let mut c = Classifier::new(ClassifierConfig::default());
+    c.set_adaptation_context(known(2_000_000));
+    c
+}
+
+/// A short fade pushes the 1 s demand window over 0.70 x 2 Mbit/s at frame 30
+/// and the window stays over it for about 0.6 s of still ticks, long enough to
+/// complete the 500 ms enter dwell. Without the live-motion rule that enters
+/// H.264 on a still screen (issue #478); with it the dwell only advances
+/// while frames carry first-pass bytes.
+#[test]
+fn a_fade_followed_by_still_ticks_does_not_enter() {
+    let mut c = motion_classifier();
+    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(38), 35, 16_667, 0, 45);
+    assert_eq!(mode, FrameMode::TileCodec, "{reasons:?}");
+    assert!(!reasons.contains(&"bandwidth_short"), "{reasons:?}");
+}
+
+/// The same demand kept up (frames keep changing) does enter: the control
+/// that shows the fade test's demand really crosses the line.
+#[test]
+fn sustained_motion_above_the_line_still_enters() {
+    let mut c = motion_classifier();
+    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(38), 75, 16_667, 0, 0);
+    assert_eq!(mode, FrameMode::H264, "{reasons:?}");
+    assert!(reasons.contains(&"bandwidth_short"), "{reasons:?}");
+}
+
+/// 24 fps content on a 30 Hz capture (every 5th call empty) leaves gaps of
+/// one tick, well inside the 150 ms motion gap.
+#[test]
+fn motion_slower_than_the_capture_rate_still_enters() {
+    let mut c = motion_classifier();
+    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(68), 60, 33_333, 5, 0);
+    assert_eq!(mode, FrameMode::H264, "{reasons:?}");
+    assert!(reasons.contains(&"bandwidth_short"), "{reasons:?}");
+}
+
+/// Control for the fade test: with the gap rule off (`u64::MAX`) the same fade
+/// enters H.264, so the fade's demand does cross the line and complete the
+/// dwell on the still ticks, and only the motion rule keeps it on tiles.
+#[test]
+fn the_fade_enters_when_the_motion_gap_rule_is_off() {
+    let mut c = motion_classifier();
+    c.set_motion_gap_us(u64::MAX);
+    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(38), 35, 16_667, 0, 45);
+    assert_eq!(mode, FrameMode::H264, "{reasons:?}");
+    assert!(reasons.contains(&"bandwidth_short"), "{reasons:?}");
+}
