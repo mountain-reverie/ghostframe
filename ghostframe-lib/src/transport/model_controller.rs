@@ -445,6 +445,70 @@ impl RestartPolicy {
     }
 }
 
+/// The path's capacity: the highest bandwidth estimate it has shown, lowered
+/// only by congestion evidence. The estimate can fall for reasons that are
+/// not the path (an idle restart resumes it low), so the classifier reads
+/// this rather than the estimate. Outside a restart span, congestion sets
+/// capacity to the estimate. Inside one (a cold idle restart is open), a
+/// congested fall lowers capacity by the ratio of the fall, not to the
+/// estimate, so the restart's own low start cannot drag it down.
+// used from Task 2 (model_glue)
+#[allow(dead_code, reason = "used from Task 2 (model_glue)")]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CapacityTracker {
+    capacity: Option<u64>,
+    /// The previous estimate, for the size of a fall.
+    prev: Option<u64>,
+    /// A cold idle restart is open and no estimate has yet reached capacity.
+    span: bool,
+}
+
+// used from Task 2 (model_glue)
+#[allow(dead_code, reason = "used from Task 2 (model_glue)")]
+impl CapacityTracker {
+    /// One estimator update after feedback.
+    pub(crate) fn on_estimate(&mut self, estimate_bps: u64, congested: bool) {
+        let Some(cap) = self.capacity else {
+            self.capacity = Some(estimate_bps);
+            self.prev = Some(estimate_bps);
+            return;
+        };
+        // `prev` is set with `capacity`, so it is present here.
+        let prev = self.prev.unwrap_or(cap);
+        if estimate_bps >= cap {
+            self.capacity = Some(estimate_bps);
+            self.span = false;
+        } else if congested && estimate_bps < prev {
+            self.capacity = Some(if self.span {
+                // capacity x estimate / prev, exact in u128 (prev > estimate >= 0).
+                (u128::from(cap) * u128::from(estimate_bps) / u128::from(prev)) as u64
+            } else {
+                cap.min(estimate_bps)
+            });
+        }
+        self.prev = Some(estimate_bps);
+    }
+
+    /// A cold idle restart begins: the next low estimates are its own start.
+    pub(crate) fn on_cold_restart(&mut self) {
+        self.span = true;
+    }
+
+    /// The capacity, or `None` until the first estimate.
+    pub(crate) fn capacity_bps(&self) -> Option<u64> {
+        self.capacity
+    }
+
+    pub(crate) fn in_restart_span(&self) -> bool {
+        self.span
+    }
+
+    /// Forget everything (a new session).
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,5 +741,72 @@ mod tests {
             "floor: the start rate"
         );
         assert_eq!(p.cold_rate_bps(0, 2_000_000), 2_000_000);
+    }
+
+    #[test]
+    fn capacity_starts_unknown_and_takes_the_first_estimate() {
+        let mut c = CapacityTracker::default();
+        assert_eq!(c.capacity_bps(), None);
+        c.on_estimate(8_000_000, false);
+        assert_eq!(c.capacity_bps(), Some(8_000_000));
+    }
+
+    #[test]
+    fn a_cold_restart_does_not_lower_capacity() {
+        let mut c = CapacityTracker::default();
+        c.on_estimate(8_000_000, false);
+        c.on_cold_restart();
+        c.on_estimate(2_000_000, false); // the quartered estimate
+        assert_eq!(c.capacity_bps(), Some(8_000_000));
+        assert!(c.in_restart_span());
+    }
+
+    #[test]
+    fn the_span_ends_when_the_estimate_is_back() {
+        let mut c = CapacityTracker::default();
+        c.on_estimate(8_000_000, false);
+        c.on_cold_restart();
+        c.on_estimate(2_000_000, false);
+        c.on_estimate(8_500_000, false);
+        assert_eq!(c.capacity_bps(), Some(8_500_000));
+        assert!(!c.in_restart_span());
+    }
+
+    #[test]
+    fn congestion_outside_a_span_lowers_capacity_to_the_estimate() {
+        let mut c = CapacityTracker::default();
+        c.on_estimate(8_000_000, false);
+        c.on_estimate(5_000_000, true);
+        assert_eq!(c.capacity_bps(), Some(5_000_000));
+    }
+
+    #[test]
+    fn congestion_inside_a_span_lowers_capacity_by_the_ratio_only() {
+        let mut c = CapacityTracker::default();
+        c.on_estimate(8_000_000, false);
+        c.on_cold_restart();
+        c.on_estimate(2_000_000, false);
+        c.on_estimate(1_000_000, true);
+        // 8M x 1M / 2M: the fall halves the capacity, not 1M.
+        assert_eq!(c.capacity_bps(), Some(4_000_000));
+        assert!(c.in_restart_span());
+    }
+
+    #[test]
+    fn a_fall_without_congestion_is_not_evidence() {
+        let mut c = CapacityTracker::default();
+        c.on_estimate(8_000_000, false);
+        c.on_estimate(5_000_000, false);
+        assert_eq!(c.capacity_bps(), Some(8_000_000));
+    }
+
+    #[test]
+    fn reset_forgets_capacity() {
+        let mut c = CapacityTracker::default();
+        c.on_estimate(8_000_000, false);
+        c.on_cold_restart();
+        c.reset();
+        assert_eq!(c.capacity_bps(), None);
+        assert!(!c.in_restart_span());
     }
 }
