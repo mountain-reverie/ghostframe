@@ -363,7 +363,7 @@ impl ClientCore {
                     // silently rather than crashing.
                     return;
                 };
-                self.repaint_hold.supersede((tx, ty));
+                self.repaint_hold.supersede((tx, ty), frame_seq);
                 events.push(Event::TilePayload {
                     frame_seq,
                     tile_x: tx,
@@ -392,7 +392,7 @@ impl ClientCore {
                                 colors: reported,
                             });
                         }
-                        self.repaint_hold.supersede((tx, ty));
+                        self.repaint_hold.supersede((tx, ty), frame_seq);
                         events.push(Event::TilePayload {
                             frame_seq,
                             tile_x: tx,

@@ -583,9 +583,13 @@ fn superseded_by(other: Vec<u8>) {
 }
 
 fn tile_2_3(codec: Codec, payload: &[u8]) -> Vec<u8> {
+    tile_2_3_at(10, codec, payload)
+}
+
+fn tile_2_3_at(frame_seq: u32, codec: Codec, payload: &[u8]) -> Vec<u8> {
     fragment_tile(
         &TileFragmentInputs {
-            frame_seq: 10 | TILE_DATAGRAM_FLAG,
+            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
             tile_x: 2,
             tile_y: 3,
             codec,
@@ -612,4 +616,31 @@ fn a_palrle_tile_supersedes_a_held_repaint() {
     let mut p = vec![0x01u8, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xFF];
     p.extend(std::iter::repeat_n(0x0Fu8, 64));
     superseded_by(tile_2_3(Codec::PalRle, &p));
+}
+
+/// Content from a frame older than the hold's must not drop the hold: the held
+/// tile is the newer picture. Mutation: drop the `frame_seq_is_newer` check in
+/// `RepaintHold::supersede` and these fail.
+fn not_superseded_by(other: Vec<u8>) {
+    let mut core = payload_core();
+    // The held repaint is from frame 9; the stale content from frame 8.
+    assert!(pass_flags(&core.handle_datagram(&cdf_pass(9, 0, true), 1_000)).is_empty());
+    core.handle_datagram(&ghostframe_client_core::frame_one(other), 2_000);
+    assert_eq!(core.repaint_hold_stats().superseded, 0);
+    // The hold is still there: it releases at its bound.
+    let out = core.on_timeout(2_000 + 5_000_000);
+    assert_eq!(pass_flags(&out), vec![(0, true)], "{out:?}");
+    assert_eq!(core.repaint_hold_stats().timeouts, 1);
+}
+
+#[test]
+fn an_older_solid_tile_does_not_supersede_a_newer_hold() {
+    not_superseded_by(tile_2_3_at(8, Codec::Solid, &[1, 2, 3, 0xFF]));
+}
+
+#[test]
+fn an_older_palrle_tile_does_not_supersede_a_newer_hold() {
+    let mut p = vec![0x01u8, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xFF];
+    p.extend(std::iter::repeat_n(0x0Fu8, 64));
+    not_superseded_by(tile_2_3_at(8, Codec::PalRle, &p));
 }
