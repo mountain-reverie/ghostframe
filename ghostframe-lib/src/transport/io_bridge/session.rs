@@ -381,6 +381,8 @@ impl IoBridge {
         // An error the previous client sent is not the new client's.
         self.frame_path.deferred_decode_errors.clear();
         self.mode.classifier.reset();
+        // The session starts in H.264 with nothing on the client's screen.
+        self.mode.exit_repaint.on_session_reset();
         // The previous client's send rate and held run limit are not the new
         // client's.
         if let Some(a) = self.fec.fec_adapt.as_mut() {
