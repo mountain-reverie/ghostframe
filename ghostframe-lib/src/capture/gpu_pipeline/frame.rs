@@ -4092,7 +4092,6 @@ impl GpuFrameProcessor {
                     &vk::CommandBufferBeginInfo::default()
                         .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
                 )?;
-                fail_point("encode_cdf53_chunk")?;
                 let barrier = vk::ImageMemoryBarrier::default()
                     .old_layout(vk::ImageLayout::PREINITIALIZED)
                     .new_layout(vk::ImageLayout::GENERAL)

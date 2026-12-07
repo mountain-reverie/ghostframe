@@ -1154,14 +1154,6 @@ impl GpuFrameProcessor {
         }
     }
 
-    /// Make the next CDF 5/3 chunk encode fail, for the failure-path tests
-    /// outside this module (`pipeline_builder::inject_failure` is private to
-    /// `capture`).
-    #[cfg(test)]
-    pub(crate) fn fail_next_encode_chunk_for_test(&mut self) {
-        super::pipeline_builder::inject_failure("encode_cdf53_chunk");
-    }
-
     /// Mark compact slot `slot`'s record of the last frame as refused by the
     /// shader (status 1, "no room"), as a broken or overflowing encode would
     /// leave it. For the tests of `finish_tile`'s re-encode, between `analyse`
