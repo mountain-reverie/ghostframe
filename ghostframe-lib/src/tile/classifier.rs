@@ -21,7 +21,7 @@ use super::{CodecState, FrameMode, TileMetrics};
 pub struct AdaptationContext {
     /// Smoothed throughput estimate, bytes per µs. Sourced from
     /// `min(cwnd/rtt, recent_emit_bytes/window)`. The classifier does not
-    /// read it (the bandwidth rule uses `bwe_estimate_bps`); it is the
+    /// read it (the bandwidth rule uses `capacity_bps`); it is the
     /// bridge's probe-inclusive model rate, kept for the bridge's own tests
     /// and logs.
     pub bytes_per_us: f32,
@@ -45,8 +45,8 @@ pub struct AdaptationContext {
     pub supports_h264: bool,
     /// The bandwidth *estimate* (goog_cc's `bitrate_bps`), bits per second;
     /// `0` means "no estimate yet". Unlike `bytes_per_us` it is not
-    /// probe-inclusive and not a token rate: it is what the headroom guard
-    /// reads, so a probe window opening cannot hide a starved link.
+    /// probe-inclusive and not a token rate. The classifier reads only its
+    /// zero (`estimate_unknown`); the rules read `capacity_bps`.
     pub bwe_estimate_bps: u64,
     /// The path's validated capacity, bits per second (`CapacityTracker`):
     /// the highest estimate shown, lowered only by congestion evidence. An
@@ -219,9 +219,9 @@ pub(crate) fn classify_tile(metrics: &TileMetrics, prev: &CodecState) -> CodecSt
 mod classify_tests;
 
 /// Enter H.264 when the first-pass demand stays above this share of the
-/// estimate. Below the 0.8 the H.264 rate targets, so H.264 has headroom.
+/// capacity. Below the 0.8 the H.264 rate targets, so H.264 has headroom.
 pub(crate) const ENTER_SHARE: f64 = 0.70;
-/// Leave H.264 when the demand stays below this share of the estimate.
+/// Leave H.264 when the demand stays below this share of the capacity.
 pub(crate) const EXIT_SHARE: f64 = 0.40;
 /// A frame with first-pass bytes is motion; the screen counts as live for
 /// entering H.264 for this long after the last one. Two 30 Hz ticks of slack
@@ -229,20 +229,20 @@ pub(crate) const EXIT_SHARE: f64 = 0.40;
 /// 500 ms enter dwell.
 pub(crate) const MOTION_GAP_US: u64 = 150_000;
 /// Leaving H.264 repaints the whole screen; leave only if that repaint's
-/// first pass drains within this long at the estimate.
+/// first pass drains within this long at the capacity.
 pub(crate) const REPAINT_DRAIN_MAX_US: u64 = 1_000_000;
 /// After a repaint is requested, a frame covering most of the screen is the
 /// repaint, not demand, for this long.
 pub(crate) const REPAINT_GRACE_US: u64 = 1_000_000;
 
-/// Headroom guard: the bandwidth *estimate* below which the classifier
+/// Headroom guard: the capacity (`capacity_bps`) below which the classifier
 /// forces H264 regardless of the bandwidth rule, held for
 /// [`HEADROOM_ENTER_HOLD_US`] before it engages. Below ~2 Mbit/s the tile
 /// codec cannot keep up with the frame rate.
 pub(crate) const HEADROOM_ENTER_BPS: u64 = 2_000_000;
-/// The estimate above which an engaged headroom guard lets go, held for
+/// The capacity above which an engaged headroom guard lets go, held for
 /// [`HEADROOM_EXIT_HOLD_US`]. Between the two the guard keeps its state, so
-/// an estimate wandering around 2 Mbit/s cannot flap the mode.
+/// a capacity wandering around 2 Mbit/s cannot flap the mode.
 pub(crate) const HEADROOM_EXIT_BPS: u64 = 3_000_000;
 pub(crate) const HEADROOM_ENTER_HOLD_US: u64 = 500_000;
 pub(crate) const HEADROOM_EXIT_HOLD_US: u64 = 1_000_000;
@@ -258,8 +258,8 @@ pub(crate) const H264_STALL_REENTRY_MAX_US: u64 = 30_000_000;
 /// [`H264_STALL_REENTRY_US`].
 pub(crate) const H264_STALL_HEALTHY_RESET_US: u64 = 10_000_000;
 /// An idle screen (no dirty tiles) this long releases an engaged headroom
-/// guard whose estimate is back above the enter threshold: tiny P frames
-/// cannot raise the estimate, so on a static screen it would never leave.
+/// guard whose capacity is back at or above the enter threshold: tiny P
+/// frames cannot raise the estimate, so on a static screen it would never leave.
 pub(crate) const HEADROOM_IDLE_RELEASE_US: u64 = 2_000_000;
 
 /// Smoothed loss-rate threshold above which the classifier hard-overrides
@@ -606,12 +606,12 @@ impl Classifier {
         self.last_reason
     }
 
-    /// The headroom guard with hysteresis, on the bandwidth estimate: engages
-    /// after the estimate has stayed below the enter threshold for
+    /// The headroom guard with hysteresis, on the capacity: engages
+    /// after it has stayed below the enter threshold for
     /// [`HEADROOM_ENTER_HOLD_US`], lets go after it has stayed above the exit
     /// threshold for [`HEADROOM_EXIT_HOLD_US`], and keeps its state in
     /// between. Both holds also need [`HEADROOM_MIN_EVALUATIONS`] consecutive
-    /// evaluations. An unknown estimate (0) changes nothing and restarts both
+    /// evaluations. An unknown capacity (0) changes nothing and restarts both
     /// holds. Returns whether the guard is engaged.
     fn headroom_guard_engaged(&mut self, now_us: u64, estimate_bps: u64, idle_us: u64) -> bool {
         // An overridden enter threshold brings the exit threshold along at the
@@ -626,7 +626,7 @@ impl Classifier {
         let g = &mut self.guard;
         let known = estimate_bps > 0;
         // A static screen cannot raise the estimate (a P frame of a few
-        // hundred bytes is no probe): once the estimate is back above the
+        // hundred bytes is no probe): once capacity is back at or above the
         // enter threshold and nothing has changed for a while, let go.
         if g.headroom_active
             && known
@@ -816,7 +816,7 @@ impl Classifier {
         }
 
         // Bandwidth path (see docs/design/h264-transport.md, section 1): H.264 only when the tile codec's
-        // first pass does not fit the estimate.
+        // first pass does not fit the capacity.
         if !ctx.estimate_known || ctx.bwe_estimate_bps == 0 {
             self.state = ClassifierHysteresis::default();
             return (prev_mode, "estimate_unknown");
@@ -881,7 +881,7 @@ impl Classifier {
         }
     }
 
-    /// How long repainting the screen's first pass takes at the estimate, µs.
+    /// How long repainting the screen's first pass takes at the capacity, µs.
     fn repaint_drain_us(&self) -> u64 {
         let est = self.adaptation_context.capacity_bps;
         if est == 0 {
