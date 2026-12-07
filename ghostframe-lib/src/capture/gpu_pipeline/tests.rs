@@ -1227,6 +1227,33 @@ fn dmabuf_real_invalidate_baseline_cushion_keeps_all_dirty_and_prev_image_none()
     );
 }
 
+/// `invalidate_baseline(0)` (the H.264 to tile handoff) is exactly one all-dirty
+/// frame: the first-frame branch takes the snapshot at once, so the next frame
+/// is compared against it normally. (`(n)` is `n + 1` frames: see the cushion
+/// test above.)
+#[test]
+fn dmabuf_real_invalidate_baseline_zero_is_one_all_dirty_frame() {
+    let (width, height) = (64u32, 64u32);
+    let stride = width * 4;
+    let pixel: [u8; 4] = [0, 0, 255, 255];
+    let tile_count = (width / 32) * (height / 32);
+    let mut processor = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+    let d = udmabuf_solid(width, height, pixel);
+    processor.diff(d.fd(), width, height, stride).unwrap();
+    processor.invalidate_baseline(0);
+    assert!(processor.prev_image.is_none());
+    assert_eq!(processor.force_all_dirty_remaining, 0);
+
+    let d = udmabuf_solid(width, height, pixel);
+    let dirty = processor.diff(d.fd(), width, height, stride).unwrap();
+    assert_eq!(dirty.len() as u32, tile_count, "the repaint frame");
+    assert!(processor.prev_image.is_some(), "it took the snapshot");
+
+    let d = udmabuf_solid(width, height, pixel);
+    let dirty = processor.diff(d.fd(), width, height, stride).unwrap();
+    assert_eq!(dirty.len(), 0, "the frame after it is not a second repaint");
+}
+
 #[test]
 fn dmabuf_real_cdf53_compact_filters_high_color_tiles_only() {
     let mut processor = GpuFrameProcessor::new(256).expect(NEEDS_GPU);

@@ -289,6 +289,10 @@ pub struct Scheduler {
     /// per tile is sufficient for the *readers*; see `slots.rs` and
     /// `record_cdf53_ack` for why delivery accounting stays separate.
     slots: SlotMap,
+    /// The generation of a tile that is part of the exit repaint, when it is
+    /// (`mark_repaint_generation`). Every bump of the tile drops its entry, so
+    /// a generation is marked only if it was started as one.
+    repaint_generation: std::collections::HashMap<(u8, u8), u8>,
     /// Work items examined by `mark_acked`. Test-only observability: the
     /// index exists so this stays flat as the queue grows — `mark_acked`
     /// is a single slot-index lookup, so this increments at most once per
@@ -326,6 +330,7 @@ impl Scheduler {
             low_delivery_rounds: 0,
             high_delivery_rounds: 0,
             slots: SlotMap::new(cols, rows),
+            repaint_generation: std::collections::HashMap::new(),
             #[cfg(test)]
             mark_acked_comparisons: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -346,6 +351,7 @@ impl Scheduler {
         self.refinement_fresh = [FreshRun::default(); PASS_SLOTS];
         self.refinement_deficit.reset(cols, rows);
         self.slots.resize(cols, rows);
+        self.repaint_generation.clear();
     }
 
     /// Drain all pending and in-flight work. Generations are preserved so
@@ -647,7 +653,16 @@ impl Scheduler {
         self.supersede_pending_for_tile(tile_x, tile_y);
         // Per-tile ACK state is cleared by the bump itself; there is no
         // longer a map to scan.
+        self.repaint_generation.remove(&(tile_x, tile_y));
         self.slots.bump_generation(tile_x, tile_y)
+    }
+
+    /// Say that `gen`, the generation just started for the tile, is part of
+    /// the exit repaint: its passes, those enqueued later (a stranded
+    /// re-enqueue) included, carry the repaint bit. The next bump of the tile
+    /// ends it.
+    pub fn mark_repaint_generation(&mut self, tile_x: u8, tile_y: u8, gen: u8) {
+        self.repaint_generation.insert((tile_x, tile_y), gen);
     }
 
     #[cfg(test)]
@@ -933,6 +948,7 @@ impl Scheduler {
             }
             entry.state = WorkState::Superseded;
         }
+        self.repaint_generation.remove(&(tile_x, tile_y));
         (self.slots.bump_generation(tile_x, tile_y), resolved)
     }
 
@@ -1466,32 +1482,14 @@ impl Scheduler {
         payloads: Vec<Vec<u8>>,
         now: Instant,
     ) {
-        self.enqueue_refinement_subset_repaint_at(
-            tile_x, tile_y, gen, pass_mask, payloads, now, false,
-        );
-    }
-
-    /// `enqueue_refinement_subset_at`, with every pass's `TileWork::repaint`
-    /// set to `repaint`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the scheduler's per-pass state (queue, budget, clocks, sinks) threaded through one helper"
-    )]
-    pub fn enqueue_refinement_subset_repaint_at(
-        &mut self,
-        tile_x: u8,
-        tile_y: u8,
-        gen: u8,
-        pass_mask: u16,
-        payloads: Vec<Vec<u8>>,
-        now: Instant,
-        repaint: bool,
-    ) {
         debug_assert_eq!(
             pass_mask.count_ones() as usize,
             payloads.len(),
             "pass_mask popcount must match payloads length"
         );
+        // Every pass of a generation, a stranded re-enqueue's included, is
+        // marked or not as the generation was when it was started.
+        let repaint = self.repaint_generation.get(&(tile_x, tile_y)) == Some(&gen);
         let mut iter = payloads.into_iter();
         for pass_idx in 0..16u8 {
             if (pass_mask & (1u16 << pass_idx)) == 0 {

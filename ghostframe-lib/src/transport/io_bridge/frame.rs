@@ -735,16 +735,22 @@ impl IoBridge {
         }
         let payloads: Vec<Vec<u8>> = passes.into_iter().map(|(_, p)| p).collect();
         // `emitting_repaint` is set only around the dispatch of the one frame
-        // the exit repaint landed on, so this marks that frame's tiles, all
-        // their passes at once, and nobody else's.
-        self.tile.scheduler.enqueue_refinement_subset_repaint_at(
+        // the exit repaint landed on, so this marks that frame's tiles and
+        // nobody else's. The scheduler remembers it per (tile, generation),
+        // so every pass of the generation, enqueued now or by a stranded
+        // re-enqueue, carries the bit.
+        if self.frame_path.emitting_repaint {
+            self.tile
+                .scheduler
+                .mark_repaint_generation(tile_x, tile_y, gen);
+        }
+        self.tile.scheduler.enqueue_refinement_subset_at(
             tile_x,
             tile_y,
             r#gen,
             present_passes,
             payloads,
             now_std(),
-            self.frame_path.emitting_repaint,
         );
     }
 
@@ -1036,7 +1042,11 @@ impl IoBridge {
     pub(super) fn backend_apply(&mut self, control: Control) {
         if self.frame_path.frame_pipeline.is_some() {
             if let Control::InvalidateBaseline(n) = control {
-                self.frame_path.gpu_cushion_left = self.frame_path.gpu_cushion_left.max(n);
+                // `invalidate_baseline(n)` makes n frames no-commit and then
+                // the first-frame branch commits the snapshot on one more,
+                // all of them reported fully dirty: n + 1 repaint frames.
+                self.frame_path.gpu_cushion_left =
+                    self.frame_path.gpu_cushion_left.max(n.saturating_add(1));
             }
             self.frame_path.pending_controls.push(control);
         }
@@ -1056,8 +1066,15 @@ impl IoBridge {
     /// and mark that frame's tiles. Called at the H.264 to tile handoff,
     /// when there is a worker whose baseline `InvalidateBaseline` drops.
     pub(super) fn mark_next_repaint(&mut self) {
-        self.frame_path.repaint_mark_left = 1;
-        self.backend_apply(Control::InvalidateBaseline(1));
+        // `InvalidateBaseline(0)`: drop the baseline, no cushion. The processor
+        // then reports exactly one fully dirty frame (the first-frame branch,
+        // which also takes the new snapshot); `(1)` would report two, and the
+        // second would supersede every marked generation with an unmarked one.
+        self.backend_apply(Control::InvalidateBaseline(0));
+        // One mark per all-dirty frame the worker will produce: a cushion
+        // already running (`gpu_cushion_left`, n + 1 frames) is repainted
+        // too, and without a worker there is just the one.
+        self.frame_path.repaint_mark_left = self.frame_path.gpu_cushion_left.max(1);
     }
 
     /// Consume the repaint mark for the frame being classified: true for
@@ -1807,9 +1824,10 @@ impl IoBridge {
             // relies on (H.264 GOP for the H264 direction, GPU SAD baseline for
             // the TileCodec direction).
             //
-            // force_frames = 1 (not 20) because we're past QUIC slow-start by
-            // the time exit_sustain elapses; ACK-based retries handle
-            // individual datagram drops on the lossless tiles.
+            // No 20-frame cushion (and `InvalidateBaseline(0)`, not `(1)`)
+            // because we're past QUIC slow-start by the time exit_sustain
+            // elapses; ACK-based retries handle individual datagram drops on
+            // the lossless tiles.
             if prev_mode == FrameMode::H264 && new_mode == FrameMode::TileCodec {
                 self.abandon_h264_inflight(seq, now);
             }
@@ -1825,11 +1843,13 @@ impl IoBridge {
                 tracing::info!(
                     target: LOG_TARGET,
                     seq,
-                    "H264→TileCodec handoff: invalidate_baseline(1) — lossless repaint"
+                    "H264→TileCodec handoff: invalidate_baseline(0) — one lossless repaint frame, marked"
                 );
-            } // No frame worker (the CPU path): the baseline is untouched, but
-            // the first tile frames after H.264 still re-send what changed
-            // while it ran; mark them as a repaint all the same.
+            } // No frame worker: only unit tests (the CPU path is `#[cfg(test)]`;
+              // production refuses to start without a worker and drops frames
+              // without one, and this classification runs only for worker
+              // frames), so no H.264 picture can be on screen there and there
+              // is no repaint frame to mark. The classifier still hears it.
             if prev_mode == FrameMode::H264
                 && new_mode == FrameMode::TileCodec
                 && self.frame_path.frame_pipeline.is_none()
