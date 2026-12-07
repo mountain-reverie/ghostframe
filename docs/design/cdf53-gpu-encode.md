@@ -77,10 +77,7 @@ is refused), the zero word 11, that pass 0 is present, that no bit past the last
 that the 14 lengths add up to the record's length, that no absent pass has
 bytes and no present pass is empty, that pass 0 starts with the big-endian
 `present_passes`, and that each present pass's three channel streams (a
-2-byte length and that many bytes) end exactly at the pass's end, and that
-each stream RLE-decodes to exactly 128 bytes (one bit-plane; counted as
-`cdf53::rle_expanded_len` counts, without decoding, three streams at a time:
-the scan costs about 1 ns per payload byte, see section 8). The
+2-byte length and that many bytes) end exactly at the pass's end. The
 cross-record overlap of two tiles' bytes is not checked (that would cost
 O(n log n)): a record that points into another tile's bytes is still
 bounds-safe, and the oracle tests catch a shader that does it.
@@ -223,27 +220,19 @@ branch):
 
 | 3840x2160 scene | total p50 | analyse p50 | CPU p50 |
 |---|---|---|---|
-| video (8,160 CDF 5/3 tiles) | 725,790 to 41,956 | 29,068 to 20,364 | 692,086 to 23,509 |
-| h264-exit (4,320 dirty, 3,840 fallback) | 867,375 to 72,569 | 22,607 to 17,041 | 828,447 to 39,676 |
-| scrolling | 116,152 to 20,558 | 18,567 to 17,439 | 85,222 to 5,422 |
-| idle | 237 to 218 | 236 to 217 | 38 to 38 |
+| video (8,160 CDF 5/3 tiles) | 725,790 to 26,633 | 29,068 to 20,597 | 692,086 to 8,511 |
+| h264-exit (4,320 dirty, 3,840 fallback) | 867,375 to 55,606 | 22,607 to 17,033 | 828,447 to 19,255 |
+| scrolling | 116,152 to 18,660 | 18,567 to 17,527 | 85,222 to 3,406 |
+| idle | 237 to 219 | 236 to 218 | 38 to 38 |
 
 `analyse` falls, most likely because master's frame wrote the coefficients
 (12 KiB per tile) to host memory and the encode writes the payload only (the
 cause was not isolated). In the 4K video scene,
-`finish_tile` p95 is 21.6 ms, of which `payload_copy` is 20.8 ms per frame. In the
-4K h264-exit scene `finish_tile` p95 is 56 ms: `payload_copy` is 11.9 ms
-and the fallback encode 28.6 ms per frame for 3,840 tiles in eight round trips
-(about 7.4 us per tile against about 1.5 us of GPU time per tile).
-
-Most of that is the record check's RLE-length scan (section 2), about 1 ns per
-payload byte: before it was added the same scenes read 6.1 ms (`payload_copy`
-5.3 ms) and 31 to 39 ms (`payload_copy` 3.0 ms, fallback encode 15.6 ms).
-Noise is its worst case (2.2 KB a tile, close to one token a byte, a chain of
-dependent loads); the tables above are one run of the harness, not the median
-of three, and the 4K scrolling scene, which is nearer real content, goes from
-1.0 to 3.2 ms of `finish_tile` p95. The three channel streams of a pass are
-scanned together, which cut the cost to a third of the single-stream scan.
+`finish_tile` p95 is 6.1 ms, of which `payload_copy` is 5.3 ms per frame. In the
+4K h264-exit scene `finish_tile` p95 is 31 to 39 ms: `payload_copy` is 3.0 ms
+and the fallback encode 15.6 ms per frame for 3,840 tiles in eight round trips
+(about 3.8 us per tile against about 1.5 us of GPU time per tile; the first
+call after start-up is slower still, 26 ms against 14.7 ms steady).
 
 The workgroup variant, forced on the same GPU, matches master's digests too
 and costs 2.9 ms more `analyse` at 4K video (23.3 ms against 20.5 ms), which
