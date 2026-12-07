@@ -303,6 +303,7 @@ fn the_gpu_model_agrees_when_no_trailing_pass_is_skipped() {
 /// and K reaches 14, so no correction is applied to a tile that is in fact
 /// losslessly reconstructed.
 #[test]
+#[cfg_attr(miri, ignore = "over two minutes under Miri")]
 fn the_gpu_is_exact_when_trailing_passes_are_skipped() {
     let (gpu_err, present, highest) = compare("flat", &flat_tile());
     assert!(

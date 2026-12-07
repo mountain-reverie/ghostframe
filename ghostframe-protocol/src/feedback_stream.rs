@@ -1471,6 +1471,7 @@ mod reader_tests {
         /// The message sequence does not depend on how the stream chunks it,
         /// and a partial message is all that is ever held back.
         #[test]
+        #[cfg_attr(miri, ignore = "over two minutes under Miri")]
         fn chunking_does_not_change_the_messages(
             msgs in proptest::collection::vec(msg(), 0..24),
             cuts in proptest::collection::vec(any::<usize>(), 0..12),

@@ -486,6 +486,7 @@ use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInput
 /// Built through `handle_datagram` rather than by poking the coverage map,
 /// so this exercises the path a live session actually takes.
 #[test]
+#[cfg_attr(miri, ignore = "over two minutes under Miri")]
 fn incomplete_tiles_names_the_tile_and_the_passes_it_is_owed() {
     const TX: u8 = 4;
     const TY: u8 = 6;

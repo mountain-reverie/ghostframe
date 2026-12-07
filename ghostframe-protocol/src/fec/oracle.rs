@@ -157,6 +157,7 @@ mod tests {
         /// Every square submatrix of rows x sources is nonsingular (MDS),
         /// for blocks anywhere in the valid range.
         #[test]
+        #[cfg_attr(miri, ignore = "over two minutes under Miri")]
         fn every_submatrix_is_invertible(
             k in 1usize..=240,
             seed in any::<u64>(),
