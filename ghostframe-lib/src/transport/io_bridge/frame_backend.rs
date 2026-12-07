@@ -275,7 +275,8 @@ impl From<GpuError> for AnalyseError {
             | GpuError::TooManyTiles { .. }
             | GpuError::Io(_)
             | GpuError::Geometry(_)
-            | GpuError::Import(_)) => Self::Failed(e.to_string()),
+            | GpuError::Import(_)
+            | GpuError::Cdf53Encode(_)) => Self::Failed(e.to_string()),
             #[cfg(test)]
             e @ GpuError::Injected(_) => Self::Failed(e.to_string()),
         }

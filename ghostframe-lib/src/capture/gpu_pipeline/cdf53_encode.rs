@@ -17,14 +17,6 @@
 //! The record is GPU-written memory: [`decode_record`] checks all of it and
 //! never reads past what the shader reports as used.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired into the processor by the later tasks; delete this attribute when clippy reports the expectation unfulfilled"
-    )
-)]
-
 use crate::encoder::cdf53::{self, CDF53_PASS_COUNT, MAX_PASS_PAYLOAD};
 
 /// One CDF 5/3 tile's passes, encoded: what `cdf53::encode_passes_sparse`
@@ -191,6 +183,80 @@ fn streams_fit(pass: &[u8], has_prefix: bool) -> bool {
         }
     }
     at == pass.len()
+}
+
+/// One 32x32 BGRA tile of pattern `kind` (0..=7); `seed` varies the noise, the
+/// impulse's corner and the gradient's phase (the flat and striped patterns do
+/// not depend on it).
+/// The patterns hit the transform's edges: flat extremes, maximal
+/// high-pass energy (checkerboard, stripes), a lone corner impulse
+/// (mirror boundary), full-range noise and a gradient.
+pub(crate) fn fixture_tile(kind: u32, seed: u64) -> Vec<u8> {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut t = vec![0u8; 32 * 32 * 4];
+    for i in 0..1024usize {
+        let (x, y) = (i % 32, i / 32);
+        for c in 0..3usize {
+            t[i * 4 + c] = match kind {
+                0 => 0,
+                1 => 255,
+                2 => {
+                    if (x + y + c) % 2 == 0 {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                3 => {
+                    if x % 2 == 0 {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                4 => {
+                    if y % 2 == 0 {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                5 => {
+                    // A lone impulse in one corner per seed: both mirror ends.
+                    let (cx, cy) = [(0, 0), (31, 0), (0, 31), (31, 31)][(seed % 4) as usize];
+                    if x == cx && y == cy { 255 } else { 0 }
+                }
+                6 => rnd() as u8,
+                // A checkerboard of 2x2 blocks: the largest coefficient the 3-level
+                // lift reaches here (645, past 512), so pass 4 is present.
+                8 => {
+                    if ((x / 2 + y / 2) as u64 + seed).is_multiple_of(2) {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                _ => ((x * 8 + y * 3 + c * 40 + seed as usize * 17) % 256) as u8,
+            };
+        }
+        t[i * 4 + 3] = 255;
+    }
+    t
+}
+
+/// What the start-up self-test and the gate encode: every fixture kind (flat
+/// extremes, maximal high-pass energy, a corner impulse, noise, a gradient, a
+/// 2x2-block checkerboard) at four seeds. 36 tiles, one chunk.
+pub(crate) fn self_test_tiles() -> Vec<Vec<u8>> {
+    (0..9u32)
+        .flat_map(|k| (0..4u64).map(move |s| fixture_tile(k, s)))
+        .collect()
 }
 
 /// Which encode pipeline a processor uses.
@@ -580,6 +646,93 @@ mod tests {
         assert_eq!(enc.passes.len(), enc.present_passes.count_ones() as usize);
     }
 
+    /// The channel planes of every present pass of `enc`, decoded from its own
+    /// RLE streams: `(pass, plane bytes)`.
+    fn planes_of(enc: &Cdf53Encoded) -> Vec<(u8, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (p, bytes) in &enc.passes {
+            let mut at = if *p == 0 { 2 } else { 0 };
+            for _ in 0..3 {
+                let n = usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]));
+                out.push((*p, cdf53::rle_decode(&bytes[at + 2..at + 2 + n])));
+                at += 2 + n;
+            }
+        }
+        out
+    }
+
+    /// The fixtures the start-up self-test runs must reach the encoder's
+    /// special cases, or a shader that gets one wrong passes the self-test.
+    #[test]
+    fn self_test_tiles_exercise_the_encoder_paths() {
+        let encoded: Vec<Cdf53Encoded> = self_test_tiles()
+            .iter()
+            .map(|t| Cdf53Encoded::of_tile(t))
+            .collect();
+        let planes: Vec<Vec<u8>> = encoded
+            .iter()
+            .flat_map(planes_of)
+            .map(|(_, plane)| plane)
+            .collect();
+        assert!(
+            planes.iter().all(|p| p.len() == 128),
+            "premise: 128-byte planes"
+        );
+        let has = |f: &dyn Fn(u8) -> bool| planes.iter().flatten().any(|&b| f(b));
+        // (a) the RLE literal / escape boundary.
+        assert!(has(&|b| b == 0x7E), "no plane byte 0x7E");
+        assert!(has(&|b| b == 0x7F), "no plane byte 0x7F");
+        assert!(has(&|b| b >= 0x80), "no plane byte >= 0x80");
+        // (b) a full 128-byte zero run, and a zero run that starts off a word
+        // boundary and crosses one.
+        assert!(
+            planes.iter().any(|p| p.iter().all(|&b| b == 0)),
+            "no all-zero plane (a 128-byte run)"
+        );
+        let crosses = |p: &Vec<u8>| {
+            let mut i = 0;
+            while i < p.len() {
+                if p[i] != 0 {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < p.len() && p[i] == 0 {
+                    i += 1;
+                }
+                if start % 4 != 0 && (start / 4) != ((i - 1) / 4) {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(
+            planes.iter().any(crosses),
+            "no zero run crossing a word boundary"
+        );
+        // (c) every pass 8-bit pixels can reach. The coefficients stay under
+        // 1024 in magnitude (the largest found by search is 753), so passes 1-3
+        // (bits 12-10) can never be present; passes 4 to 13 must all be.
+        let seen = encoded.iter().fold(0u16, |m, e| m | e.present_passes);
+        assert_eq!(
+            seen & 0x3FF1,
+            0x3FF1,
+            "passes 4..=13 and 0 must each be present in some tile: {seen:014b}"
+        );
+        assert!(
+            encoded.iter().all(|e| e.present_passes & 0b1110 == 0),
+            "premise: no 8-bit tile reaches passes 1-3; if one does, extend this test"
+        );
+        // (d) an absent pass between present ones.
+        assert!(
+            encoded.iter().any(|e| {
+                let top = 15 - e.present_passes.leading_zeros();
+                (0..top).any(|p| e.present_passes & (1 << p) == 0)
+            }),
+            "no tile with a hole between present passes"
+        );
+    }
+
     #[test]
     fn a_slot_is_read_from_its_own_twelve_words() {
         let enc = sample();
@@ -597,6 +750,17 @@ mod tests {
         // Past the records, and an index that would overflow: no slot.
         assert_eq!(decode_slot(&records, &payload, used, 2), None);
         assert_eq!(decode_slot(&records, &payload, used, usize::MAX), None);
+    }
+
+    #[test]
+    fn max_tiles_above_the_frame_ceiling_is_refused() {
+        use super::super::{GpuError, GpuFrameProcessor, MAX_FRAME_TILES};
+        assert!(GpuFrameProcessor::check_max_tiles(MAX_FRAME_TILES).is_ok());
+        assert!(GpuFrameProcessor::check_max_tiles(0).is_ok());
+        assert!(matches!(
+            GpuFrameProcessor::check_max_tiles(MAX_FRAME_TILES + 1),
+            Err(GpuError::Geometry(_))
+        ));
     }
 
     #[test]

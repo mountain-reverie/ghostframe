@@ -38,6 +38,7 @@ fn every_other_gpu_error_is_a_failure_with_its_own_text() {
         GpuError::Io(std::io::Error::other("short read")),
         GpuError::Geometry("from-pixels frame has a zero dimension: 0x0".into()),
         GpuError::Import("dma-buf import: stride 3 is not a multiple of 4".into()),
+        GpuError::Cdf53Encode("failed its start-up self-test".into()),
         GpuError::Injected("setup.sad"),
     ];
     for e in others {

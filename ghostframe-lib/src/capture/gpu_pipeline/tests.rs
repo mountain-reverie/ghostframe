@@ -2712,13 +2712,20 @@ mod error_path_cleanup {
     // pipeline three (set layout, pipeline layout, pipeline); the descriptor
     // pool is one; every host buffer is two (buffer, memory).
     const CONTEXT: usize = 3;
-    const MODULES: usize = 12;
-    const PIPELINES: usize = 12;
+    // The always-built encode variant is counted here; the subgroup variant adds
+    // one module and one pipeline (four objects) when the device built it, which
+    // `pipelines_done` takes as `sg` (0 or 1).
+    const MODULES: usize = 13;
+    const PIPELINES: usize = 13;
     const POOL: usize = 1;
-    const BUFFERS: usize = 19;
+    // 19 before the encode: the three coefficient buffers stay for now, and the
+    // three `Cdf53Out`s add three buffers each.
+    const BUFFERS: usize = 19 + 9;
     /// The fence `new_inner` makes after the buffers.
     const FENCE: usize = 1;
-    const PIPELINES_DONE: usize = MODULES + 3 * PIPELINES;
+    fn pipelines_done(sg: usize) -> usize {
+        MODULES + 3 * PIPELINES + 4 * sg
+    }
     const BUFFERS_DONE: usize = 2 * BUFFERS;
 
     /// Build a processor with `point` forced to fail; the number of objects
@@ -2737,19 +2744,16 @@ mod error_path_cleanup {
     #[test]
     fn dmabuf_real_setup_releases_every_stage_it_finished_when_a_later_one_fails() {
         // Probe first: a machine with no usable GPU fails the setup for real.
-        drop(GpuFrameProcessor::new(256).expect(NEEDS_GPU));
+        let probe = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+        let sg = usize::from(probe.cdf53_encode_sg.is_some());
+        drop(probe);
+        let done = pipelines_done(sg);
         let stages = [
             ("setup.pipelines", CONTEXT),
-            ("setup.pool", CONTEXT + PIPELINES_DONE),
-            ("setup.buffers", CONTEXT + PIPELINES_DONE + POOL),
-            (
-                "setup.frame_sync",
-                CONTEXT + PIPELINES_DONE + POOL + BUFFERS_DONE,
-            ),
-            (
-                "setup.done",
-                CONTEXT + PIPELINES_DONE + POOL + BUFFERS_DONE + FENCE,
-            ),
+            ("setup.pool", CONTEXT + done),
+            ("setup.buffers", CONTEXT + done + POOL),
+            ("setup.frame_sync", CONTEXT + done + POOL + BUFFERS_DONE),
+            ("setup.done", CONTEXT + done + POOL + BUFFERS_DONE + FENCE),
         ];
         for (point, expected) in stages {
             assert_eq!(released_by_a_failed_setup(point), expected, "{point}");
@@ -2759,7 +2763,9 @@ mod error_path_cleanup {
     /// A failure in the middle of a stage releases what that stage had made.
     #[test]
     fn dmabuf_real_setup_releases_a_half_built_stage() {
-        drop(GpuFrameProcessor::new(256).expect(NEEDS_GPU));
+        let probe = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+        let done = pipelines_done(usize::from(probe.cdf53_encode_sg.is_some()));
+        drop(probe);
         // Only the instance exists (the loader's `Entry` is already gone from
         // the stage; the guard keeps the library mapped until it is destroyed).
         assert_eq!(released_by_a_failed_setup("setup.context.instance"), 1);
@@ -2771,7 +2777,7 @@ mod error_path_cleanup {
         // The first five buffers.
         assert_eq!(
             released_by_a_failed_setup("setup.buffers.mid"),
-            CONTEXT + PIPELINES_DONE + POOL + 2 * 5
+            CONTEXT + done + POOL + 2 * 5
         );
     }
 
@@ -2779,10 +2785,12 @@ mod error_path_cleanup {
     /// attempt can use (the failure was consumed, nothing is half-held).
     #[test]
     fn dmabuf_real_setup_works_again_after_a_failed_attempt() {
-        drop(GpuFrameProcessor::new(256).expect(NEEDS_GPU));
+        let probe = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+        let done = pipelines_done(usize::from(probe.cdf53_encode_sg.is_some()));
+        drop(probe);
         assert_eq!(
             released_by_a_failed_setup("setup.buffers"),
-            CONTEXT + PIPELINES_DONE + POOL
+            CONTEXT + done + POOL
         );
         let mut p = GpuFrameProcessor::new(256).expect("setup after a failed one");
         let px = vec![0x40u8; 64 * 64 * 4];

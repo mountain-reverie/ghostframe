@@ -47,6 +47,10 @@ pub enum GpuError {
     /// An unchanged tick the processor cannot honour; not a GPU fault.
     #[error("{0}")]
     UnchangedRefused(String),
+    /// The CDF 5/3 GPU encode failed its start-up self-test, or the GPU wrote a
+    /// record that failed its checks.
+    #[error("CDF 5/3 GPU encode: {0}")]
+    Cdf53Encode(String),
     /// A test forced a failure at a named fail point.
     #[cfg(test)]
     #[error("injected failure at {0}")]
@@ -83,5 +87,9 @@ mod tests {
             vk::Result::ERROR_OUT_OF_DEVICE_MEMORY.to_string()
         );
         assert_eq!(GpuError::NoDevice("x".into()).to_string(), "x");
+        assert_eq!(
+            GpuError::Cdf53Encode("tile 3 differs".into()).to_string(),
+            "CDF 5/3 GPU encode: tile 3 differs"
+        );
     }
 }

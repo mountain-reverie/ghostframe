@@ -14,6 +14,10 @@ use super::super::pipeline_builder::{
     self, BindingSpec, alloc_host_buffer, alloc_host_buffer_mapped,
     alloc_host_readback_buffer_mapped,
 };
+use super::cdf53_encode::{
+    Cdf53Encoder, MAX_TILE_PAYLOAD, RECORD_WORDS, SHARED_BYTES_WG, SizeControl, SubgroupCaps,
+    SubgroupPlan, device_can_run_encode, plan_subgroups,
+};
 use super::*;
 
 const SAD_BINDINGS: [BindingSpec; 3] = [
@@ -65,6 +69,15 @@ const CDF53_FORWARD_BINDINGS: [BindingSpec; 3] = [
     BindingSpec::storage_buffer(1),
     BindingSpec::storage_buffer(2),
 ];
+/// `cdf53_encode.comp`'s encode variants: the frame, the tile list, the
+/// payload, the records and the byte counter.
+const CDF53_ENCODE_BINDINGS: [BindingSpec; 5] = [
+    BindingSpec::storage_image(0),
+    BindingSpec::storage_buffer(1),
+    BindingSpec::storage_buffer(2),
+    BindingSpec::storage_buffer(3),
+    BindingSpec::storage_buffer(4),
+];
 const CDF53_INDIRECT_ARGS_BINDINGS: [BindingSpec; 2] = [
     BindingSpec::storage_buffer(0),
     BindingSpec::storage_buffer(1),
@@ -85,8 +98,9 @@ const PALETTE_SUBSET_FOLD_BINDINGS: [BindingSpec; 2] = [
 
 /// Number of `record_stage` descriptor sets each stage holds at once, i.e.
 /// how many times a stage's layout is allocated from the shared pool per
-/// frame. The cdf53 forward stage runs twice (refinement and escalation).
-const STAGE_POOL_USES: [(&[BindingSpec], u32); 12] = [
+/// frame. The encode stage runs twice (the dirty list and escalation); the
+/// fallback chunk's set is allocated and freed within its own submit.
+const STAGE_POOL_USES: [(&[BindingSpec], u32); 13] = [
     (&SAD_BINDINGS, 1),
     (&NV12_BINDINGS, 1),
     (&ANALYSIS_BINDINGS, 1),
@@ -94,7 +108,10 @@ const STAGE_POOL_USES: [(&[BindingSpec], u32); 12] = [
     (&CDF53_COMPACT_BINDINGS, 1),
     (&PALRLE_INDIRECT_ARGS_BINDINGS, 1),
     (&PAL_RLE_INDEX_BINDINGS, 1),
-    (&CDF53_FORWARD_BINDINGS, 2),
+    // Dispatched only under `cdf53-diag`; always counted so pool sizes do not
+    // depend on features.
+    (&CDF53_FORWARD_BINDINGS, 1),
+    (&CDF53_ENCODE_BINDINGS, 2),
     (&CDF53_INDIRECT_ARGS_BINDINGS, 1),
     (&PALETTE_FOLD_BINDINGS, 1),
     (&PALETTE_SUBSET_FOLD_INIT_BINDINGS, 1),
@@ -144,6 +161,62 @@ struct VkContext {
     device: ash::Device,
     queue: vk::Queue,
     command_pool: vk::CommandPool,
+    /// How the subgroup encode variant can run on this device, if it can
+    /// (`None` also when the operator chose the workgroup variant).
+    subgroup_plan: Option<SubgroupPlan>,
+}
+
+/// What the encode needs to know about `physical_device`'s subgroups.
+///
+/// # Safety
+/// `physical_device` was enumerated from `instance`.
+unsafe fn probe_subgroups(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+) -> Result<SubgroupCaps, vk::Result> {
+    // SAFETY: the caller's contract; every struct below outlives the calls that fill it.
+    unsafe {
+        let has_ext = instance
+            .enumerate_device_extension_properties(physical_device)?
+            .iter()
+            .any(|e| {
+                CStr::from_ptr(e.extension_name.as_ptr()) == ash::ext::subgroup_size_control::NAME
+            });
+        let mut sg = vk::PhysicalDeviceSubgroupProperties::default();
+        let mut sz = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
+        {
+            let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut sg);
+            if has_ext {
+                props = props.push_next(&mut sz);
+            }
+            instance.get_physical_device_properties2(physical_device, &mut props);
+        }
+        let mut feat = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
+        if has_ext {
+            let mut f2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut feat);
+            instance.get_physical_device_features2(physical_device, &mut f2);
+        }
+        let needed = vk::SubgroupFeatureFlags::BASIC
+            | vk::SubgroupFeatureFlags::BALLOT
+            | vk::SubgroupFeatureFlags::SHUFFLE
+            | vk::SubgroupFeatureFlags::SHUFFLE_RELATIVE;
+        Ok(SubgroupCaps {
+            size: sg.subgroup_size,
+            compute_ops: sg.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
+                && sg.supported_operations.contains(needed),
+            size_control: (has_ext && feat.subgroup_size_control == vk::TRUE).then(|| {
+                SizeControl {
+                    min: sz.min_subgroup_size,
+                    max: sz.max_subgroup_size,
+                    compute: sz
+                        .required_subgroup_size_stages
+                        .contains(vk::ShaderStageFlags::COMPUTE),
+                    full_subgroups: feat.compute_full_subgroups == vk::TRUE,
+                    max_compute_workgroup_subgroups: sz.max_compute_workgroup_subgroups,
+                }
+            }),
+        })
+    }
 }
 
 /// Every shader module and compute pipeline, with the layouts they were built from.
@@ -180,6 +253,10 @@ struct Pipelines {
     cdf53_forward_descriptor_set_layout: vk::DescriptorSetLayout,
     cdf53_forward_pipeline_layout: vk::PipelineLayout,
     cdf53_forward_pipeline: vk::Pipeline,
+    /// The workgroup-memory encode variant: every device that gets this far can run it.
+    cdf53_encode_wg: ComputeStage,
+    /// The subgroup variant, when the device supports it and its pipeline built.
+    cdf53_encode_sg: Option<ComputeStage>,
     cdf53_indirect_args_shader_module: vk::ShaderModule,
     cdf53_indirect_args_descriptor_set_layout: vk::DescriptorSetLayout,
     cdf53_indirect_args_pipeline_layout: vk::PipelineLayout,
@@ -255,6 +332,9 @@ struct Buffers {
     fb_coeff_buffer: vk::Buffer,
     fb_coeff_memory: vk::DeviceMemory,
     fb_coeff_ptr: *mut i32,
+    cdf53_dirty_out: Cdf53Out,
+    cdf53_escalation_out: Cdf53Out,
+    cdf53_fallback_out: Cdf53Out,
 }
 
 /// One Vulkan object `new_inner` made, in the order it was made.
@@ -390,7 +470,10 @@ impl Drop for SetupGuard {
 impl GpuFrameProcessor {
     /// The loader, the instance, the chosen device, its queue and
     /// the command pool.
-    unsafe fn create_context(g: &mut SetupGuard) -> Result<VkContext, GpuError> {
+    unsafe fn create_context(
+        g: &mut SetupGuard,
+        choice: crate::config::Cdf53RleChoice,
+    ) -> Result<VkContext, GpuError> {
         // SAFETY: this stage takes no handle from the caller; it loads the Vulkan loader
         // (`Entry::load`, kept in the returned context for the processor's life, so the library
         // outlives every call made through it) and then creates instance, device, queue and
@@ -474,6 +557,35 @@ impl GpuFrameProcessor {
                 "selected Vulkan device"
             );
 
+            // The CDF 5/3 encode's workgroup variant is the one every device must
+            // run: 96 invocations and SHARED_BYTES_WG of workgroup memory. Vulkan
+            // guarantees only 16 KB of the latter, so this is a real check.
+            let limits = instance
+                .get_physical_device_properties(physical_device)
+                .limits;
+            if !device_can_run_encode(
+                limits.max_compute_shared_memory_size,
+                limits.max_compute_work_group_invocations,
+                limits.max_compute_work_group_size[0],
+            ) {
+                return Err(GpuError::NoDevice(format!(
+                    "Vulkan device offers {} bytes of workgroup memory, {} invocations per \
+                     workgroup and {} in x; the CDF 5/3 GPU encode needs {SHARED_BYTES_WG} bytes \
+                     and 96 invocations",
+                    limits.max_compute_shared_memory_size,
+                    limits.max_compute_work_group_invocations,
+                    limits.max_compute_work_group_size[0],
+                )));
+            }
+            let subgroup_plan = if choice == crate::config::Cdf53RleChoice::Workgroup {
+                None
+            } else {
+                let caps = probe_subgroups(&instance, physical_device)?;
+                let plan = plan_subgroups(&caps);
+                tracing::debug!(?caps, ?plan, "CDF 5/3 encode: subgroup capabilities");
+                plan
+            };
+
             // --- Queue family: prefer COMPUTE-only, fall back to GRAPHICS|COMPUTE ---
             let queue_families =
                 instance.get_physical_device_queue_family_properties(physical_device);
@@ -498,12 +610,21 @@ impl GpuFrameProcessor {
                 .queue_family_index(queue_family_index)
                 .queue_priorities(&queue_priorities)];
 
-            let ext_names_raw: Vec<*const i8> =
+            let pin_subgroups = subgroup_plan == Some(SubgroupPlan::Pinned32);
+            let mut names: Vec<*const std::ffi::c_char> =
                 required_device_exts.iter().map(|e| e.as_ptr()).collect();
-
-            let device_ci = vk::DeviceCreateInfo::default()
+            if pin_subgroups {
+                names.push(ash::ext::subgroup_size_control::NAME.as_ptr());
+            }
+            let mut enable_size_control = vk::PhysicalDeviceSubgroupSizeControlFeatures::default()
+                .subgroup_size_control(true)
+                .compute_full_subgroups(true);
+            let mut device_ci = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&queue_ci)
-                .enabled_extension_names(&ext_names_raw);
+                .enabled_extension_names(&names);
+            if pin_subgroups {
+                device_ci = device_ci.push_next(&mut enable_size_control);
+            }
 
             let device = instance.create_device(physical_device, &device_ci, None)?;
             g.device(&device);
@@ -524,6 +645,7 @@ impl GpuFrameProcessor {
                 device,
                 queue,
                 command_pool,
+                subgroup_plan,
             })
         }
     }
@@ -532,6 +654,7 @@ impl GpuFrameProcessor {
     unsafe fn create_pipelines(
         device: ash::Device,
         g: &mut SetupGuard,
+        subgroup_plan: Option<SubgroupPlan>,
     ) -> Result<Pipelines, GpuError> {
         // SAFETY: `device` is the live device `create_context` returned and `g` tracks it. Each
         // shader module is created from SPIR-V words `read_spv` has aligned and length-checked,
@@ -783,6 +906,75 @@ impl GpuFrameProcessor {
                 cdf53_forward_pipeline,
             );
 
+            // --- CDF 5/3 encode, workgroup variant (every device that got here) ---
+            // Bindings: CDF53_ENCODE_BINDINGS. Push constants: 3 x u32 = 12 bytes
+            // (cols, rows, cap_bytes).
+            let wg_spv = include_bytes!("../shaders/cdf53_encode_wg.spv");
+            let wg_words = ash::util::read_spv(&mut std::io::Cursor::new(wg_spv.as_slice()))?;
+            let wg_module = device.create_shader_module(
+                &vk::ShaderModuleCreateInfo::default().code(&wg_words),
+                None,
+            )?;
+            g.module(wg_module);
+            let (wg_dsl, wg_layout, wg_pipeline) = pipeline_builder::build_compute_pipeline_sized(
+                &device,
+                &CDF53_ENCODE_BINDINGS,
+                12,
+                wg_module,
+                None,
+            )?;
+            g.pipeline(wg_dsl, wg_layout, wg_pipeline);
+            let cdf53_encode_wg = ComputeStage {
+                module: wg_module,
+                dsl: wg_dsl,
+                layout: wg_layout,
+                pipeline: wg_pipeline,
+            };
+
+            // --- CDF 5/3 encode, subgroup variant (where the device has 32-lane subgroups) ---
+            // A subgroup pipeline that fails to build is not a setup error: the workgroup
+            // variant serves. Its module is not registered in `g` until its pipeline exists,
+            // so nothing is orphaned when the build fails.
+            let cdf53_encode_sg = match subgroup_plan {
+                None => None,
+                Some(plan) => {
+                    let sg_spv = include_bytes!("../shaders/cdf53_encode_sg.spv");
+                    let sg_words =
+                        ash::util::read_spv(&mut std::io::Cursor::new(sg_spv.as_slice()))?;
+                    let sg_module = device.create_shader_module(
+                        &vk::ShaderModuleCreateInfo::default().code(&sg_words),
+                        None,
+                    )?;
+                    let required = (plan == SubgroupPlan::Pinned32).then_some(32);
+                    match pipeline_builder::build_compute_pipeline_sized(
+                        &device,
+                        &CDF53_ENCODE_BINDINGS,
+                        12,
+                        sg_module,
+                        required,
+                    ) {
+                        Ok((dsl, layout, pipeline)) => {
+                            g.module(sg_module);
+                            g.pipeline(dsl, layout, pipeline);
+                            Some(ComputeStage {
+                                module: sg_module,
+                                dsl,
+                                layout,
+                                pipeline,
+                            })
+                        }
+                        Err(e) => {
+                            device.destroy_shader_module(sg_module, None);
+                            tracing::warn!(
+                                error = %e,
+                                "CDF 5/3 subgroup encode pipeline failed to build: using the workgroup variant"
+                            );
+                            None
+                        }
+                    }
+                }
+            };
+
             // --- Cdf53 indirect-args shader module (Stage 4b) ---
             let cdf53_indirect_args_spv = include_bytes!("../shaders/cdf53_indirect_args.spv");
             let cdf53_indirect_args_spv_words = ash::util::read_spv(&mut std::io::Cursor::new(
@@ -959,6 +1151,8 @@ impl GpuFrameProcessor {
                 palette_subset_fold_descriptor_set_layout,
                 palette_subset_fold_pipeline_layout,
                 palette_subset_fold_pipeline,
+                cdf53_encode_wg,
+                cdf53_encode_sg,
             })
         }
     }
@@ -1326,6 +1520,31 @@ impl GpuFrameProcessor {
                 )?;
             g.buffer(fb_coeff_buffer, fb_coeff_memory, true);
 
+            // --- CDF 5/3 encode outputs: payload, records and byte counter per list ---
+            // The dirty list has a slot per tile of the frame, escalation and the
+            // fallback chunk MAX_ESCALATION_PER_FRAME. `max_tiles = 0` still gets one slot.
+            let cdf53_dirty_out = Cdf53Out::alloc(
+                g,
+                &device,
+                &mem_props,
+                (max_tiles as usize).max(1),
+                "cdf53 dirty",
+            )?;
+            let cdf53_escalation_out = Cdf53Out::alloc(
+                g,
+                &device,
+                &mem_props,
+                MAX_ESCALATION_PER_FRAME,
+                "cdf53 escalation",
+            )?;
+            let cdf53_fallback_out = Cdf53Out::alloc(
+                g,
+                &device,
+                &mem_props,
+                MAX_ESCALATION_PER_FRAME,
+                "cdf53 fallback",
+            )?;
+
             Ok(Buffers {
                 sad_buffer,
                 sad_memory,
@@ -1382,11 +1601,17 @@ impl GpuFrameProcessor {
                 fb_coeff_buffer,
                 fb_coeff_memory,
                 fb_coeff_ptr,
+                cdf53_dirty_out,
+                cdf53_escalation_out,
+                cdf53_fallback_out,
             })
         }
     }
 
-    pub(super) unsafe fn new_inner(max_tiles: u32) -> Result<Self, GpuError> {
+    pub(super) unsafe fn new_inner(
+        max_tiles: u32,
+        choice: crate::config::Cdf53RleChoice,
+    ) -> Result<Self, GpuError> {
         // SAFETY: this fn takes no handle or pointer, only the tile count. It builds the
         // context, pipelines, pool and buffers through the stage fns above (each of which
         // registers what it makes in `g`, so a `?` anywhere releases everything), creates the
@@ -1405,7 +1630,8 @@ impl GpuFrameProcessor {
                 device,
                 queue,
                 command_pool,
-            } = Self::create_context(&mut g)?;
+                subgroup_plan,
+            } = Self::create_context(&mut g, choice)?;
             pipeline_builder::fail_point("setup.pipelines")?;
             let Pipelines {
                 shader_module,
@@ -1456,7 +1682,9 @@ impl GpuFrameProcessor {
                 palette_subset_fold_descriptor_set_layout,
                 palette_subset_fold_pipeline_layout,
                 palette_subset_fold_pipeline,
-            } = Self::create_pipelines(device.clone(), &mut g)?;
+                cdf53_encode_wg,
+                cdf53_encode_sg,
+            } = Self::create_pipelines(device.clone(), &mut g, subgroup_plan)?;
             pipeline_builder::fail_point("setup.pool")?;
             let descriptor_pool = Self::create_descriptor_pool(device.clone(), &mut g)?;
             pipeline_builder::fail_point("setup.buffers")?;
@@ -1516,6 +1744,9 @@ impl GpuFrameProcessor {
                 fb_coeff_buffer,
                 fb_coeff_memory,
                 fb_coeff_ptr,
+                cdf53_dirty_out,
+                cdf53_escalation_out,
+                cdf53_fallback_out,
             } = Self::create_buffers(
                 &mut g,
                 device.clone(),
@@ -1639,6 +1870,15 @@ impl GpuFrameProcessor {
                     layout: cdf53_forward_pipeline_layout,
                     dsl: cdf53_forward_descriptor_set_layout,
                 },
+                cdf53_dirty_out,
+                cdf53_escalation_out,
+                cdf53_fallback_out,
+                cdf53_encode_wg,
+                cdf53_encode_sg,
+                cdf53_subgroup_plan: subgroup_plan,
+                // Chosen by the self-test in `with_cdf53_rle`; until then the variant every
+                // device that got this far can run.
+                cdf53_encoder: Cdf53Encoder::Workgroup,
                 palrle_indirect_args: ComputeStage {
                     module: palrle_indirect_args_shader_module,
                     pipeline: palrle_indirect_args_pipeline,
@@ -1730,16 +1970,85 @@ impl GpuFrameProcessor {
     }
 }
 
+impl Cdf53Out {
+    /// The three buffers of one CDF 5/3 encode list with `slots` tiles, each
+    /// registered in `g` as it is made. The payload and the records are read in
+    /// bulk, so they take cached memory when there is some; the byte counter is
+    /// the allocator and usage `cdf53_compact_count` has (`TRANSFER_DST` for the
+    /// fill that zeroes it before each dispatch).
+    ///
+    /// # Safety
+    /// `device` is live and `mem_props` are its physical device's.
+    unsafe fn alloc(
+        g: &mut SetupGuard,
+        device: &ash::Device,
+        mem_props: &vk::PhysicalDeviceMemoryProperties,
+        slots: usize,
+        label: &str,
+    ) -> Result<Self, GpuError> {
+        // SAFETY: the caller's contract (`# Safety`) is the allocators'. Each buffer is
+        // registered in `g` the moment it exists, so a `?` releases the ones before it.
+        unsafe {
+            let (payload_buffer, payload_memory, payload_ptr) =
+                alloc_host_readback_buffer_mapped::<u8>(
+                    device,
+                    mem_props,
+                    (slots * MAX_TILE_PAYLOAD) as vk::DeviceSize,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    &format!("{label} payload buffer"),
+                )?;
+            g.buffer(payload_buffer, payload_memory, true);
+            let (records_buffer, records_memory, records_ptr) =
+                alloc_host_readback_buffer_mapped::<u32>(
+                    device,
+                    mem_props,
+                    (slots * RECORD_WORDS * 4) as vk::DeviceSize,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    &format!("{label} records buffer"),
+                )?;
+            g.buffer(records_buffer, records_memory, true);
+            let (used_buffer, used_memory, used_ptr) = alloc_host_readback_buffer_mapped::<u32>(
+                device,
+                mem_props,
+                4,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+                &format!("{label} used buffer"),
+            )?;
+            g.buffer(used_buffer, used_memory, true);
+            Ok(Self {
+                payload: HostBuffer {
+                    buffer: payload_buffer,
+                    memory: payload_memory,
+                    ptr: payload_ptr,
+                },
+                records: HostBuffer {
+                    buffer: records_buffer,
+                    memory: records_memory,
+                    ptr: records_ptr,
+                },
+                used: HostBuffer {
+                    buffer: used_buffer,
+                    memory: used_memory,
+                    ptr: used_ptr,
+                },
+                slots,
+                #[cfg(test)]
+                cap_limit: None,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod pool_tests {
     use super::*;
 
     #[test]
     fn pool_sizes_follow_the_stage_binding_table() {
-        assert_eq!(POOL_NEED, (7, 33, 13));
+        assert_eq!(POOL_NEED, (8, 39, 14));
         assert_eq!(
             (POOL_STORAGE_IMAGES, POOL_STORAGE_BUFFERS, POOL_MAX_SETS),
-            (8, 33, 16)
+            (9, 39, 17)
         );
         assert!(POOL_STORAGE_IMAGES >= POOL_NEED.0);
         assert!(POOL_STORAGE_BUFFERS >= POOL_NEED.1);
