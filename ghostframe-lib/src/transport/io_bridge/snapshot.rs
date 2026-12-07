@@ -24,6 +24,12 @@ use super::*;
 pub struct BridgeSnapshot {
     /// The bandwidth estimate and its inputs.
     pub bwe: crate::transport::bwe::BweSnapshot,
+    /// The `capacity_bps` the classifier was last handed (what its bandwidth
+    /// rule, repaint-drain gate and headroom guard read): the capacity
+    /// tracker's value, or the estimate before the first feedback. Zero until
+    /// the first path-stats update. Observability, so a harness can replay the
+    /// classifier's own input rather than the raw estimate in `bwe`.
+    pub capacity_bps: u64,
     /// Reliable-emitter counters: retransmits, NACKs, RTO fires. Kept apart
     /// from `bwe`: they are a reliability-layer concept, not an estimator's.
     pub emitter: crate::transport::reliable_emitter::emitter::EmitterStats,
@@ -54,6 +60,7 @@ impl BridgeSnapshot {
                 now,
             )
             .snapshot(),
+            capacity_bps: 0,
             emitter: Default::default(),
             h264: H264Report::default(),
             transport: TransportProbe::default(),
@@ -79,6 +86,7 @@ impl IoBridge {
         emitter.cache_entries = self.wire.reliable_emitter.pending_cache_entries();
         let snapshot = BridgeSnapshot {
             bwe: self.rate.bwe.snapshot(),
+            capacity_bps: self.mode.adaptation_context.capacity_bps,
             emitter,
             h264: H264Report {
                 stats: self.h264.stats,
