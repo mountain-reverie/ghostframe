@@ -284,6 +284,7 @@ fn a_tile_is_never_drawn_black_while_its_passes_arrive() {
 /// The other side of the rule above: a tile that really is black is still
 /// drawn, once every pass is accounted for.
 #[test]
+#[cfg_attr(miri, ignore = "over two minutes under Miri")]
 fn a_black_tile_is_drawn_once_complete() {
     let black: Vec<u8> = (0..1024).flat_map(|_| [0, 0, 0, 0xFF]).collect();
     let coeffs = cdf53::forward(&black);
@@ -308,6 +309,7 @@ fn a_black_tile_is_drawn_once_complete() {
 
 /// A pass held behind a gap changes nothing on screen, so it draws nothing.
 #[test]
+#[cfg_attr(miri, ignore = "over two minutes under Miri")]
 fn a_pass_behind_a_gap_draws_nothing() {
     let coeffs = cdf53::forward(&make_tile());
     let passes = cdf53::encode_passes(&coeffs);

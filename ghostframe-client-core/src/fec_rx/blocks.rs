@@ -955,6 +955,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over two minutes under Miri")]
     fn byte_cap_evicts_with_reason_evicted() {
         let mut s = BlockStore::new();
         let big = recs(&[&[7u8; 1100]]);
