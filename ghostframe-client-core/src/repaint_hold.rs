@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::cdf53_coverage::frame_seq_is_newer;
 use crate::event::{Event, TileData};
 
 /// A hold that has not completed, and has seen no new pass, within this long
@@ -41,6 +42,8 @@ pub struct RepaintHoldStats {
 }
 
 struct Hold {
+    /// The frame the generation was sent in: older content cannot supersede it.
+    frame_seq: u32,
     /// When the latest pass of this generation arrived.
     last_us: u64,
     /// The `present_passes` bitmap, known once pass 0 has arrived.
@@ -125,9 +128,15 @@ impl RepaintHold {
                 self.stats.superseded += 1;
             }
             self.stats.holds += 1;
+            let frame_seq = if let Event::TilePayload { frame_seq, .. } = &ev {
+                *frame_seq
+            } else {
+                0
+            };
             self.holds.insert(
                 tile,
                 Hold {
+                    frame_seq,
                     last_us: now_us,
                     present: None,
                     passes: BTreeMap::new(),
@@ -155,9 +164,15 @@ impl RepaintHold {
         Vec::new()
     }
 
-    /// Solid or PalRle content for `tile` arrived: it replaces whatever is held.
-    pub(crate) fn supersede(&mut self, tile: (u8, u8)) {
-        if self.holds.remove(&tile).is_some() {
+    /// Solid or PalRle content for `tile`, sent in frame `frame_seq`, arrived:
+    /// it replaces whatever is held, unless the hold is from a newer frame (a
+    /// datagram that overtook the repaint, or was delayed behind it, is stale).
+    pub(crate) fn supersede(&mut self, tile: (u8, u8), frame_seq: u32) {
+        if let Some(hold) = self.holds.get(&tile) {
+            if frame_seq_is_newer(hold.frame_seq, frame_seq) {
+                return;
+            }
+            self.holds.remove(&tile);
             self.stats.superseded += 1;
         }
     }
@@ -291,10 +306,10 @@ mod tests {
     fn solid_or_palrle_content_supersedes_the_hold() {
         let mut h = RepaintHold::new();
         assert!(offer(&mut h, true, true, 0, 10).is_empty());
-        h.supersede((0, 0));
+        h.supersede((0, 0), 1);
         assert_eq!(h.held_tiles(), 0);
         assert_eq!(h.stats().superseded, 1);
-        h.supersede((0, 0));
+        h.supersede((0, 0), 1);
         assert_eq!(h.stats().superseded, 1);
     }
 
