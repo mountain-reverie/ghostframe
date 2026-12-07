@@ -63,7 +63,7 @@ rcgen = { workspace = true, features = ["pem"] }
 # host's CA store, and fails to build one on a machine without it.
 reqwest = { version = "0.13", features = ["json"], default-features = false }
 sha2 = { workspace = true }
-base64 = "0.22"
+base64 = "0.23"
 async-trait = "0.1"
 fantoccini = { version = "0.21", default-features = false, features = ["rustls-tls"] }
 tempfile = "3"
