@@ -73,7 +73,6 @@ fn main() {
 
 fn tile_datagrams() -> Vec<Vec<u8>> {
     let inputs = TileFragmentInputs {
-        repaint: false,
         frame_seq: 7,
         tile_x: 3,
         tile_y: 2,
@@ -81,6 +80,7 @@ fn tile_datagrams() -> Vec<Vec<u8>> {
         generation: 1,
         pass: 0,
         timestamp_us: 100,
+        repaint: false,
     };
     let mut v = fragment_tile(&inputs, &[1, 2, 3, 4], 512).unwrap();
     v.extend(fragment_frame_ref(9, 200, FrameRefInfo::IDR, &[0u8; 3000], 1000).unwrap());

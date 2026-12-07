@@ -135,7 +135,6 @@ fn one_frame(cols: u32, rows: u32, payload_len: usize) -> Stage {
     for work in drained {
         let dgs = fragment_tile(
             &TileFragmentInputs {
-                repaint: false,
                 frame_seq: seq,
                 tile_x: work.tile_x,
                 tile_y: work.tile_y,
@@ -143,6 +142,7 @@ fn one_frame(cols: u32, rows: u32, payload_len: usize) -> Stage {
                 generation: work.generation,
                 pass: work.pass_idx,
                 timestamp_us: 0,
+                repaint: false,
             },
             &work.payload,
             MAX_FRAG,

@@ -14,7 +14,6 @@ fn solid_tile_datagram_becomes_tile_ready() {
     let bgra = [10u8, 20, 30, 255];
     let payload = ghostframe_protocol::codec::solid::encode_solid(&bgra.repeat(32 * 32));
     let inputs = ghostframe_protocol::protocol::TileFragmentInputs {
-        repaint: false,
         // NOTE: the server ORs in TILE_DATAGRAM_FLAG; without it the client
         // does not treat this as a tile datagram at all.
         frame_seq: 1 | ghostframe_protocol::protocol::TILE_DATAGRAM_FLAG,
@@ -24,6 +23,7 @@ fn solid_tile_datagram_becomes_tile_ready() {
         generation: 0,
         pass: 0,
         timestamp_us: 0,
+        repaint: false,
     };
     let datagrams = ghostframe_protocol::protocol::fragment_tile(&inputs, &payload, 1000).unwrap();
 

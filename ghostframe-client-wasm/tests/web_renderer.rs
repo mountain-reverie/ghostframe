@@ -108,7 +108,6 @@ async fn datagrams_reach_the_renderer_without_their_bytes_reaching_js() {
 
     let datagrams = fragment_tile(
         &TileFragmentInputs {
-            repaint: false,
             frame_seq: 5 | TILE_DATAGRAM_FLAG,
             tile_x: 1,
             tile_y: 1,
@@ -116,6 +115,7 @@ async fn datagrams_reach_the_renderer_without_their_bytes_reaching_js() {
             generation: 1,
             pass: 0,
             timestamp_us: 0,
+            repaint: false,
         },
         &RED, // a Solid payload is one BGRA quad
         1200,

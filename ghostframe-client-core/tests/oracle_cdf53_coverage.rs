@@ -516,7 +516,6 @@ fn incomplete_tiles_names_the_tile_and_the_passes_it_is_owed() {
         }
         for dg in fragment_tile(
             &TileFragmentInputs {
-                repaint: false,
                 frame_seq: 1 | TILE_DATAGRAM_FLAG,
                 tile_x: TX,
                 tile_y: TY,
@@ -524,6 +523,7 @@ fn incomplete_tiles_names_the_tile_and_the_passes_it_is_owed() {
                 generation: 1,
                 pass: *pass_idx,
                 timestamp_us: 0,
+                repaint: false,
             },
             payload,
             1200,
@@ -583,7 +583,6 @@ fn incomplete_tiles_is_empty_when_every_present_pass_arrived() {
     for (i, (pass_idx, payload)) in passes.iter().enumerate() {
         for dg in fragment_tile(
             &TileFragmentInputs {
-                repaint: false,
                 frame_seq: 1 | TILE_DATAGRAM_FLAG,
                 tile_x: 0,
                 tile_y: 0,
@@ -591,6 +590,7 @@ fn incomplete_tiles_is_empty_when_every_present_pass_arrived() {
                 generation: 1,
                 pass: *pass_idx,
                 timestamp_us: 0,
+                repaint: false,
             },
             payload,
             1200,

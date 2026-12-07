@@ -131,7 +131,6 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
                 _ => Codec::Cdf53,
             };
             let inputs = TileFragmentInputs {
-                repaint: false,
                 frame_seq: *frame_seq,
                 tile_x: *tile_x,
                 tile_y: *tile_y,
@@ -139,6 +138,7 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
                 generation: *generation,
                 pass: *pass,
                 timestamp_us: 0,
+                repaint: false,
             };
             // A payload over MAX_TILE_PAYLOAD is refused: no datagrams.
             fragment_tile(&inputs, &payload[..payload.len().min(1024)], 512).unwrap_or_default()

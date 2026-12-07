@@ -92,7 +92,6 @@ fn passes_for(frame_seq: u32, generation: u8, salt: u32) -> (Vec<Dg>, Vec<Vec<u8
         .map(|(i, p)| {
             let frags = fragment_tile(
                 &TileFragmentInputs {
-                    repaint: false,
                     frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
                     tile_x: TILE_X,
                     tile_y: TILE_Y,
@@ -100,6 +99,7 @@ fn passes_for(frame_seq: u32, generation: u8, salt: u32) -> (Vec<Dg>, Vec<Vec<u8
                     generation,
                     pass: i as u8,
                     timestamp_us: 0,
+                    repaint: false,
                 },
                 p,
                 1200,

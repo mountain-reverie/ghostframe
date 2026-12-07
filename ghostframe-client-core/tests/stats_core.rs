@@ -78,7 +78,6 @@ fn the_server_stream_reaches_the_view() {
 fn solid_datagram(frame_seq: u32, x: u8) -> Vec<u8> {
     let mut dgs = fragment_tile(
         &TileFragmentInputs {
-            repaint: false,
             frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
             tile_x: x,
             tile_y: 0,
@@ -86,6 +85,7 @@ fn solid_datagram(frame_seq: u32, x: u8) -> Vec<u8> {
             generation: 1,
             pass: 0,
             timestamp_us: 0,
+            repaint: false,
         },
         &[0x11, 0x22, 0x33, 0xFF],
         1200,
