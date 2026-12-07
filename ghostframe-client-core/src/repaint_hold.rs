@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::event::{Event, TileData};
 
-/// A hold that has not completed within this long is released as it stands.
+/// A hold that has not completed, and has seen no new pass, within this long
+/// is released as it stands. Each arriving pass restarts the clock, so a slow
+/// link that is still delivering is not cut off, and one that has stopped is.
 ///
 /// 5 s: well above the repaint drain gate (1 s, so a link that drains the
 /// repaint in time never hits it) and far below the 30 s stuck-entry retire
@@ -39,7 +41,8 @@ pub struct RepaintHoldStats {
 }
 
 struct Hold {
-    first_us: u64,
+    /// When the latest pass of this generation arrived.
+    last_us: u64,
     /// The `present_passes` bitmap, known once pass 0 has arrived.
     present: Option<u16>,
     passes: BTreeMap<u8, Event>,
@@ -125,7 +128,7 @@ impl RepaintHold {
             self.holds.insert(
                 tile,
                 Hold {
-                    first_us: now_us,
+                    last_us: now_us,
                     present: None,
                     passes: BTreeMap::new(),
                 },
@@ -139,6 +142,7 @@ impl RepaintHold {
         if pass_idx == 0 {
             hold.present = present_passes;
         }
+        hold.last_us = now_us;
         hold.passes.insert(pass_idx, ev);
         if hold.complete() {
             self.stats.released_complete += 1;
@@ -167,7 +171,7 @@ impl RepaintHold {
     pub(crate) fn deadline(&self) -> Option<u64> {
         self.holds
             .values()
-            .map(|h| h.first_us.saturating_add(REPAINT_HOLD_MAX_US))
+            .map(|h| h.last_us.saturating_add(REPAINT_HOLD_MAX_US))
             .min()
     }
 
@@ -176,7 +180,7 @@ impl RepaintHold {
         let mut due: Vec<(u8, u8)> = self
             .holds
             .iter()
-            .filter(|(_, h)| now_us >= h.first_us.saturating_add(REPAINT_HOLD_MAX_US))
+            .filter(|(_, h)| now_us >= h.last_us.saturating_add(REPAINT_HOLD_MAX_US))
             .map(|(&t, _)| t)
             .collect();
         due.sort_unstable();
@@ -299,9 +303,9 @@ mod tests {
         let mut h = RepaintHold::new();
         assert!(offer(&mut h, true, true, 2, 1_000).is_empty());
         assert!(offer(&mut h, true, false, 1, 2_000).is_empty());
-        assert_eq!(h.deadline(), Some(1_000 + REPAINT_HOLD_MAX_US));
-        assert!(h.on_timeout(1_000 + REPAINT_HOLD_MAX_US - 1).is_empty());
-        let out = h.on_timeout(1_000 + REPAINT_HOLD_MAX_US);
+        assert_eq!(h.deadline(), Some(2_000 + REPAINT_HOLD_MAX_US));
+        assert!(h.on_timeout(2_000 + REPAINT_HOLD_MAX_US - 1).is_empty());
+        let out = h.on_timeout(2_000 + REPAINT_HOLD_MAX_US);
         assert_eq!(passes(&out), vec![(1, true), (2, false)]);
         assert_eq!(h.stats().timeouts, 1);
         assert_eq!(h.deadline(), None);
@@ -310,6 +314,30 @@ mod tests {
             passes(&offer(&mut h, true, false, 0, 6_000_000)),
             vec![(0, false)]
         );
+    }
+
+    #[test]
+    fn a_new_pass_restarts_the_bound_and_silence_still_ends_it() {
+        let mut h = RepaintHold::new();
+        let max = REPAINT_HOLD_MAX_US;
+        // present = 0b111: passes 0, 1, 2. One pass every 3 s, over 5 s total.
+        assert!(offer(&mut h, true, true, 0, 0).is_empty());
+        assert!(offer(&mut h, true, false, 1, 3_000_000).is_empty());
+        // Past 5 s from the first arrival, but 2 s from the latest pass.
+        assert_eq!(h.deadline(), Some(3_000_000 + max));
+        assert!(h.on_timeout(max + 1).is_empty());
+        assert_eq!(h.stats().timeouts, 0);
+        // The last pass completes it, 6 s in: released whole, not timed out.
+        let out = offer(&mut h, true, false, 2, 6_000_000);
+        assert_eq!(passes(&out), vec![(0, true), (1, false), (2, false)]);
+        assert_eq!(h.stats().timeouts, 0);
+        // Passes that stop arriving: the bound still applies, from the last.
+        assert!(offer(&mut h, true, true, 0, 10_000_000).is_empty());
+        assert!(offer(&mut h, true, false, 1, 12_000_000).is_empty());
+        assert!(h.on_timeout(12_000_000 + max - 1).is_empty());
+        let out = h.on_timeout(12_000_000 + max);
+        assert_eq!(passes(&out), vec![(0, true), (1, false)]);
+        assert_eq!(h.stats().timeouts, 1);
     }
 
     #[test]
