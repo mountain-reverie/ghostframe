@@ -10706,6 +10706,29 @@ async fn the_handoff_marks_as_many_frames_as_it_makes_all_dirty() {
     assert_eq!(bridge.frame_path.repaint_mark_left, 21);
 }
 
+/// A later `InvalidateBaseline` (the emit fallback, a retire) while the exit
+/// repaint's marks remain adds all-dirty frames of its own; they are marked
+/// too. With no marks left, it adds none. Mutation: drop the extension in
+/// `backend_apply` and the first assertion fails.
+#[tokio::test]
+async fn a_late_invalidate_while_marks_remain_extends_them() {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.mark_next_repaint();
+    assert_eq!(bridge.frame_path.repaint_mark_left, 1);
+    bridge.backend_apply(Control::InvalidateBaseline(2));
+    assert_eq!(bridge.frame_path.gpu_cushion_left, 3, "premise: 3 frames");
+    assert_eq!(
+        bridge.frame_path.repaint_mark_left, 3,
+        "every all-dirty frame the invalidate adds is marked"
+    );
+    // Spent marks are not revived by a later invalidate.
+    for _ in 0..3 {
+        assert!(bridge.take_repaint_mark());
+    }
+    bridge.backend_apply(Control::InvalidateBaseline(1));
+    assert_eq!(bridge.frame_path.repaint_mark_left, 0);
+}
+
 /// A tile of the repaint that is stranded (a pass never acknowledged) is sent
 /// again at the same generation: the re-enqueued pass keeps the bit.
 #[tokio::test]
