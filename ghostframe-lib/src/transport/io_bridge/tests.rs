@@ -10661,15 +10661,76 @@ async fn a_loss_path_resend_of_a_marked_pass_keeps_the_bit() {
     assert!(resent[0].0.repaint, "the resend keeps the bit");
 }
 
-/// A mark a frame did not use up (it was classified H.264, so no tile frame
-/// followed) does not leak onto a later tile frame: the mark is for the one
-/// frame classified after it, tile frame or not.
+/// The mark is for the one frame classified after it: a real classification
+/// takes it, the next one does not, and the frame it was taken for is the one
+/// whose tiles carry the bit (the first test), not a later one.
 #[tokio::test]
 async fn the_repaint_mark_is_spent_by_the_frame_classified_after_it() {
     let (mut bridge, _peer) = repaint_test_bridge();
+    let (analysed, meta, _) = repaint_frame_parts();
     bridge.mark_next_repaint();
-    assert!(bridge.take_repaint_mark());
-    assert!(!bridge.take_repaint_mark(), "one frame per mark");
-    let plain = classify_commit_and_drain(&mut bridge, 1);
+    bridge.classify_dirty_tiles(&analysed, &meta, 4, 4, 1);
+    assert!(bridge.frame_path.frame_repaint, "the frame took the mark");
+    assert_eq!(bridge.frame_path.repaint_mark_left, 0, "and spent it");
+    bridge.classify_dirty_tiles(&analysed, &meta, 4, 4, 2);
+    assert!(
+        !bridge.frame_path.frame_repaint,
+        "the next frame classified is a plain one"
+    );
+}
+
+/// The handoff asks the worker for exactly as many all-dirty frames as it
+/// marks. `InvalidateBaseline(n)` makes `n + 1` of them on the GPU (n no-commit
+/// frames, then the first-frame branch that commits the snapshot; pinned by
+/// `dmabuf_real_invalidate_baseline_cushion_keeps_all_dirty_and_prev_image_none`
+/// and `dmabuf_real_invalidate_baseline_zero_is_one_all_dirty_frame`), so the
+/// handoff's `(0)` is one frame and one mark; a cushion already running is
+/// repainted, and marked, in full.
+#[tokio::test]
+async fn the_handoff_marks_as_many_frames_as_it_makes_all_dirty() {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.mark_next_repaint();
+    assert_eq!(
+        bridge.frame_path.pending_controls,
+        vec![Control::InvalidateBaseline(0)],
+        "drop the baseline, no cushion"
+    );
+    assert_eq!(bridge.frame_path.gpu_cushion_left, 1, "one repaint frame");
+    assert_eq!(bridge.frame_path.repaint_mark_left, 1, "one mark");
+
+    // A session reset's 20-frame cushion (21 all-dirty frames) is running.
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.backend_apply(Control::InvalidateBaseline(20));
+    bridge.mark_next_repaint();
+    assert_eq!(bridge.frame_path.gpu_cushion_left, 21);
+    assert_eq!(bridge.frame_path.repaint_mark_left, 21);
+}
+
+/// A tile of the repaint that is stranded (a pass never acknowledged) is sent
+/// again at the same generation: the re-enqueued pass keeps the bit.
+#[tokio::test]
+async fn a_stranded_reenqueue_of_a_marked_generation_keeps_the_bit() {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.mark_next_repaint();
+    let sent = classify_commit_and_drain(&mut bridge, 1);
+    assert!(sent.iter().all(|(th, _)| th.repaint), "premise: marked");
+    let (_, _, enc) = repaint_frame_parts();
+    let state = bridge.tile.metrics_tracker.get(0, 0).codec_state;
+    assert!(
+        !bridge.tile.scheduler.refinement_queue_holds_tile(0, 0),
+        "premise: everything was sent, so the tile is stranded, not unsent"
+    );
+    let before = bridge.hooks.test.sent_log_for_test.len();
+    bridge.stranded_reenqueue(0, 0, state, enc.present_passes, enc.passes);
+    let queued = bridge.tile.scheduler.refinement_peek_for_test();
+    assert!(!queued.is_empty(), "premise: passes were re-enqueued");
+    assert!(queued.iter().all(|w| w.repaint), "{queued:?}");
+    bridge.drain_scheduler_into_quinn(1, 0, 1200, usize::MAX);
+    let resent = tile_headers_since(&bridge, before);
+    assert!(!resent.is_empty() && resent.iter().all(|(th, _)| th.repaint));
+
+    // A later, unmarked generation of the tile does not inherit it.
+    bridge.frame_path.pending_controls.clear();
+    let plain = classify_commit_and_drain(&mut bridge, 2);
     assert!(plain.iter().all(|(th, _)| !th.repaint));
 }
