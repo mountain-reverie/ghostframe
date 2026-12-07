@@ -552,6 +552,9 @@ impl GpuBackend {
     }
 }
 
+/// Why a listed dirty slot with no record in the records buffer is refused.
+const NO_RECORD: &str = "the slot has no record in the records buffer";
+
 impl FrameBackend for GpuBackend {
     fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
         debug_assert!(
@@ -797,9 +800,13 @@ impl FrameBackend for GpuBackend {
             if flat_tile_idx as usize >= tiles {
                 continue;
             }
-            let Some(encoded) = out.cdf53_encoded_for(slot) else {
-                continue;
-            };
+            // `None` (no record for a slot the compact list names) is a
+            // refusal like any other: dropping the tile silently would leave
+            // the screen stale until something else dirtied it.
+            let encoded = out
+                .cdf53_encoded_for(slot)
+                .map(|r| r.map_err(|e| e.to_string()))
+                .unwrap_or_else(|| Err(NO_RECORD.to_string()));
             #[cfg(feature = "cdf53-diag")]
             let Some(coeffs_i32) = out.cdf53_coefficients_for(slot) else {
                 continue;
@@ -811,7 +818,7 @@ impl FrameBackend for GpuBackend {
             let encoded = match encoded {
                 Ok(e) => e,
                 Err(e) => {
-                    first_refusal.get_or_insert_with(|| e.to_string());
+                    first_refusal.get_or_insert(e);
                     refused_dirty.push((cdf53_dirty.len(), flat_tile_idx));
                     Cdf53Encoded {
                         present_passes: 0,
