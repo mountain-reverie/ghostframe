@@ -1136,7 +1136,8 @@ impl IoBridge {
         );
     }
 
-    /// A late decode ack after a `NoRepaint` exit: a picture did reach the
+    /// A late decode ack after an exit that made no marked repaint (`NoRepaint`
+    /// or an unmarked session-start one): a picture did reach the
     /// screen after all, so the repaint is owed, marked. Only while the
     /// session is still on the tile codec: if it has re-entered H.264 in the
     /// meantime, the new stretch's own exit decides (the tracker has already
@@ -1159,7 +1160,7 @@ impl IoBridge {
         tracing::info!(
             target: LOG_TARGET,
             seq,
-            "late decode after a no-repaint exit: marked repaint"
+            "late decode after an exit without a marked repaint: marked repaint"
         );
     }
 

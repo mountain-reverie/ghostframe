@@ -23,13 +23,32 @@ order:
 | `test_force` | `GHOSTFRAME_FORCE_FRAME_MODE` pins the mode; beats everything, `h264_unsupported` included |
 | `h264_unsupported` | HELLO bit 0x02 clear (Firefox WebGPU): tile codec only, beats everything below |
 | `h264_stalled`, `h264_stalled_holdoff` | transport stall (section 6): leave H.264 and stay out |
-| `headroom_guard` | bandwidth estimate too low for the tile codec: force H.264 |
+| `headroom_guard` | capacity too low for the tile codec: force H.264 (reads `capacity_bps`, below) |
 | `loss_override` | loss rate above 10 %: force H.264. **Off by default**; `GHOSTFRAME_LOSS_OVERRIDE=1` enables it, `GHOSTFRAME_LOSS_OVERRIDE_THRESHOLD` moves the line. One lost fragment kills a whole H.264 frame, so "H.264 rides through loss" no longer holds |
 | `suspension` | WiFi suspension detected: force H.264 |
-| `bandwidth_short` | the tile codec's first-pass demand stayed above 0.70 x the bandwidth estimate for 500 ms: enter H.264 |
-| `bandwidth_fits` | first-pass demand below 0.40 x the estimate for 1 s, and the exit repaint drains within 1 s: leave H.264 |
+| `bandwidth_short` | the tile codec's first-pass demand stayed above 0.70 x capacity for 500 ms, and a frame with first-pass bytes was seen within `MOTION_GAP_US` (150 ms; `GHOSTFRAME_MODE_MOTION_GAP_MS`, 0..=1000, overrides): enter H.264. **Reading trap:** a call blocked only by the motion rule reports the same reason as a demand drop (`hysteresis_clamp`), so a still screen with a demand above the line looks like any other held call |
+| `bandwidth_fits` | first-pass demand below 0.40 x capacity for 1 s, and the exit repaint drains within 1 s at capacity: leave H.264 |
 | `estimate_unknown` | the estimate has not moved since the session reset: hold the mode |
 | `hysteresis_clamp` | the reason on every frame that does not switch: the bandwidth rule's condition has not held long enough, or does not hold at all: keep the previous mode |
+
+Capacity (#478). The bandwidth rule, its repaint-drain gate and the headroom
+guard read `AdaptationContext::capacity_bps`, not the raw estimate; pacing,
+admission, the window and the H.264 rate target still read the estimate.
+`CapacityTracker` (`transport/model_controller.rs`, fed from
+`io_bridge/model_glue.rs`) follows the estimate up, but an idle restart's cold
+low start does not lower it. A fall of the estimate lowers it (to the estimate
+outside a restart span, by the ratio of the fall inside one) unless the growth
+gate bound on that feedback; persistent congestion lowers it on the next
+feedback. `mode.decision` logs `capacity_bps` and `restart_span`.
+
+Leaving H.264 decides one of three repaints (`io_bridge/exit_repaint.rs`,
+log field `repaint=` on `H264→TileCodec handoff`): `none` (the stretch put
+nothing on the client's screen: no dirty tile, no frame decoded), `marked`
+(an H.264 picture is on screen) or `unmarked` (session-start stretch that
+showed nothing). A repaint is `InvalidateBaseline(0)`, one all-dirty frame.
+Counters on the `h264 refs` line: `exits_no_repaint`, `exits_marked`,
+`exits_unmarked`, `exits_late_marked`; a decode acknowledged after a
+`none` or `unmarked` exit owes one marked repaint (`exits_late_marked`).
 
 The frame mode only switches the codec. Both modes share one transmission
 ledger, one admission bucket and one bandwidth estimator.
@@ -493,6 +512,15 @@ clients):
 - **Web decoder.** `FrameDecoder` (`ghostframe-client-wasm/src/app/decoder.rs`) drops deltas after an async decode error
   until the next key chunk, answering each as `NotOutput`, and rebuilds the
   decoder at it. An IDR to a healthy decoder is just another key chunk.
+- **Repaint hold** (`ghostframe-client-core/src/repaint_hold.rs`). The exit
+  repaint's tile generations carry the repaint bit (bit 7 of byte 2 of the
+  tile header, `protocol::codec_bits`; `WIRE_EPOCH` 2). The core holds a marked
+  CDF 5/3 generation until it is complete, then draws it exact, so the
+  lossless tiles replace the H.264 picture without a patchwork; a hold is
+  bounded at `REPAINT_HOLD_MAX_US` (5 s), and a newer generation supersedes
+  it. Counters on the `cdf53-coverage` line: `repaint_holds`,
+  `repaint_released_complete`, `repaint_hold_timeouts`,
+  `repaint_hold_superseded`.
 - Malformed input, oversize access units (`MAX_H264_ACCESS_UNIT_BYTES`) and
   large `frag_total` are refused without panics.
 
