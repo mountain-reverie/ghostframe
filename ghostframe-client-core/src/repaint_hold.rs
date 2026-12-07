@@ -81,13 +81,13 @@ fn set_new_generation(ev: &mut Event, value: bool) {
 
 /// Holds marked CDF 5/3 generations, per tile.
 #[derive(Default)]
-pub struct RepaintHold {
+pub(crate) struct RepaintHold {
     holds: HashMap<(u8, u8), Hold>,
     stats: RepaintHoldStats,
 }
 
 impl RepaintHold {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -97,7 +97,7 @@ impl RepaintHold {
     ///
     /// `present_passes` is `Some` on pass 0 only (as the event carries it).
     #[allow(clippy::too_many_arguments, reason = "the brief fixes this signature")]
-    pub fn offer(
+    pub(crate) fn offer(
         &mut self,
         tile: (u8, u8),
         repaint: bool,
@@ -152,19 +152,19 @@ impl RepaintHold {
     }
 
     /// Solid or PalRle content for `tile` arrived: it replaces whatever is held.
-    pub fn supersede(&mut self, tile: (u8, u8)) {
+    pub(crate) fn supersede(&mut self, tile: (u8, u8)) {
         if self.holds.remove(&tile).is_some() {
             self.stats.superseded += 1;
         }
     }
 
     /// Drop every hold (the picture size changed).
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.holds.clear();
     }
 
     /// When the oldest hold reaches its bound.
-    pub fn deadline(&self) -> Option<u64> {
+    pub(crate) fn deadline(&self) -> Option<u64> {
         self.holds
             .values()
             .map(|h| h.first_us.saturating_add(REPAINT_HOLD_MAX_US))
@@ -172,7 +172,7 @@ impl RepaintHold {
     }
 
     /// Release every hold whose bound has passed, as it stands.
-    pub fn on_timeout(&mut self, now_us: u64) -> Vec<Event> {
+    pub(crate) fn on_timeout(&mut self, now_us: u64) -> Vec<Event> {
         let mut due: Vec<(u8, u8)> = self
             .holds
             .iter()
@@ -190,12 +190,13 @@ impl RepaintHold {
         out
     }
 
-    pub fn stats(&self) -> RepaintHoldStats {
+    pub(crate) fn stats(&self) -> RepaintHoldStats {
         self.stats
     }
 
     /// Tiles currently held.
-    pub fn held_tiles(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn held_tiles(&self) -> usize {
         self.holds.len()
     }
 }
