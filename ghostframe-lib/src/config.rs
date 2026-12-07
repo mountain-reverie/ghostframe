@@ -241,6 +241,8 @@ pub struct TransportConfig {
     /// (`auto` | `vaapi` | `openh264`). `auto` is the default; any other value
     /// warns and means `auto`.
     pub h264_backend: H264BackendChoice,
+    /// The CDF 5/3 GPU encode variant, from `GHOSTFRAME_CDF53_RLE` (`auto` | `wg`).
+    pub cdf53_rle: Cdf53RleChoice,
     /// The openh264 library to load, from `GHOSTFRAME_H264_OPENH264_LIB`: an
     /// absolute path. `None` (the default) tries the system sonames. openh264
     /// is neither shipped nor linked.
@@ -367,6 +369,37 @@ impl H264BackendChoice {
                     target: "ghostframe::config",
                     value = %other,
                     "GHOSTFRAME_H264_BACKEND is not auto|vaapi|openh264: using auto"
+                );
+                Self::Auto
+            }
+        }
+    }
+}
+
+/// Which CDF 5/3 GPU encode variant the daemon may use
+/// (`GHOSTFRAME_CDF53_RLE`). `auto` takes the subgroup variant where the
+/// device supports it and it passes its start-up self-test, else the
+/// workgroup-memory one; `wg` forces the latter (A/B runs, and exercising it
+/// on hardware that would pick the subgroup one).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Cdf53RleChoice {
+    #[default]
+    Auto,
+    Workgroup,
+}
+
+impl Cdf53RleChoice {
+    /// An unset variable is `auto`; an unrecognised value is ignored with a
+    /// warning.
+    fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            None | Some("") | Some("auto") => Self::Auto,
+            Some("wg") => Self::Workgroup,
+            Some(other) => {
+                tracing::warn!(
+                    target: "ghostframe::config",
+                    value = %other,
+                    "GHOSTFRAME_CDF53_RLE is not auto|wg: using auto"
                 );
                 Self::Auto
             }
@@ -517,6 +550,7 @@ impl TransportConfig {
             }),
             model: ModelSettings::from_lookup(&get),
             h264_backend: H264BackendChoice::parse(get("GHOSTFRAME_H264_BACKEND").as_deref()),
+            cdf53_rle: Cdf53RleChoice::parse(get("GHOSTFRAME_CDF53_RLE").as_deref()),
             openh264_lib: openh264_lib_from_lookup(&get),
             vaapi_device: vaapi_device_from_lookup(&get).map(std::sync::Arc::from),
             capture_fps: 0,
@@ -1585,6 +1619,20 @@ mod tests {
             ("GHOSTFRAME_CC_T_HOLD_MS", "1000"),
         ]));
         assert_eq!((short.idle_after, short.t_hold), (d.idle_after, d.t_hold));
+    }
+
+    #[test]
+    fn the_cdf53_rle_choice() {
+        let cfg = |v: &[(&str, &str)]| TransportConfig::from_lookup(lookup(v));
+        let choice = |v: &str| cfg(&[("GHOSTFRAME_CDF53_RLE", v)]).cdf53_rle;
+        assert_eq!(cfg(&[]).cdf53_rle, Cdf53RleChoice::Auto);
+        assert_eq!(TransportConfig::default().cdf53_rle, Cdf53RleChoice::Auto);
+        assert_eq!(choice("auto"), Cdf53RleChoice::Auto);
+        assert_eq!(choice(""), Cdf53RleChoice::Auto);
+        assert_eq!(choice("wg"), Cdf53RleChoice::Workgroup);
+        assert_eq!(choice(" wg "), Cdf53RleChoice::Workgroup);
+        // Anything else is ignored with a warning: `auto`.
+        assert_eq!(choice("sg"), Cdf53RleChoice::Auto);
     }
 
     #[test]
