@@ -442,3 +442,60 @@ fn a_palrle_batch_split_into_chunks_draws_and_reports_what_one_dispatch_does() {
         "an error in a later chunk must keep its place in the batch"
     );
 }
+
+// --- an 8K frame -------------------------------------------------------------
+//
+// 7680x4320 is 240 x 135 = 32400 tiles, the web client's upper bound. One batch
+// of every tile is a 132.7 MB pixel buffer (just under a 128 MiB binding's 32768
+// tiles); forced into chunks of 10000 it is 4 chunks, the last of 2400 tiles.
+// Every tile gets a colour of its own, so a tile the dispatch skipped, drew
+// twice, or put in another tile's place shows.
+
+const W8K: u32 = 7680;
+const H8K: u32 = 4320;
+const COLS8K: usize = 240;
+const ROWS8K: usize = 135;
+
+fn index_colour(i: usize) -> [u8; 4] {
+    [i as u8, (i >> 8) as u8, 0x55, 0xFF]
+}
+
+fn rgba_8k_frame(ctx: &WgpuContext, max_tiles: Option<usize>) -> Vec<u8> {
+    let mut fb = Framebuffer::new(&ctx.device, W8K, H8K);
+    fb.debug_fill(&ctx.device, &ctx.queue, [0, 0, 0, 0xFF]);
+    let mut pipe = RgbaPipeline::new(&ctx.device);
+    pipe.set_max_tiles_per_dispatch(max_tiles);
+    let pixels: Vec<Vec<u8>> = (0..COLS8K * ROWS8K)
+        .map(|i| index_colour(i).repeat(32 * 32))
+        .collect();
+    let tiles: Vec<(u32, u32, &[u8])> = pixels
+        .iter()
+        .enumerate()
+        .map(|(i, p)| ((i % COLS8K) as u32, (i / COLS8K) as u32, &p[..]))
+        .collect();
+    pipe.draw(&ctx.device, &ctx.queue, &fb, &tiles);
+    ctx.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    fb.debug_read(&ctx.device, &ctx.queue)
+}
+
+fn assert_every_8k_tile_drawn(frame: &[u8], what: &str) {
+    for i in 0..COLS8K * ROWS8K {
+        let (tx, ty) = ((i % COLS8K) as u32, (i / COLS8K) as u32);
+        // The tile's four corners and centre: a tile drawn in part is caught.
+        for (dx, dy) in [(0, 0), (31, 0), (0, 31), (31, 31), (16, 16)] {
+            assert_eq!(
+                px(frame, W8K, tx * 32 + dx, ty * 32 + dy),
+                index_colour(i),
+                "{what}: tile {i} ({tx},{ty}) at +({dx},{dy})"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_8k_rgba_repaint_draws_every_tile_in_one_dispatch_and_in_chunks() {
+    let ctx = WgpuContext::new().expect("wgpu context");
+    assert_every_8k_tile_drawn(&rgba_8k_frame(&ctx, None), "default chunking");
+    // Four chunks of 10000: the last holds tiles 30000..32400, the frame's tail.
+    assert_every_8k_tile_drawn(&rgba_8k_frame(&ctx, Some(10_000)), "chunks of 10000");
+}
