@@ -426,7 +426,7 @@ fn payload_core() -> ClientCore {
 
 /// One CDF 5/3 pass datagram of tile (2, 3), generation 1; pass 0 names
 /// passes 0..=2.
-fn cdf_pass(frame_seq: u32, pass: u8, repaint: bool) -> Vec<u8> {
+fn cdf_pass_record(frame_seq: u32, pass: u8, repaint: bool) -> Vec<u8> {
     let mut payload = Vec::new();
     if pass == 0 {
         payload.extend_from_slice(&[0x00, 0x07]);
@@ -450,7 +450,30 @@ fn cdf_pass(frame_seq: u32, pass: u8, repaint: bool) -> Vec<u8> {
     )
     .unwrap();
     assert_eq!(dgs.len(), 1);
-    ghostframe_client_core::frame_one(&dgs[0])
+    dgs.into_iter().next().unwrap()
+}
+
+fn cdf_pass(frame_seq: u32, pass: u8, repaint: bool) -> Vec<u8> {
+    ghostframe_client_core::frame_one(cdf_pass_record(frame_seq, pass, repaint))
+}
+
+/// The bundle_seqs named by every ACK v4 batch queued by `now_us`.
+fn acked_bundle_seqs(core: &mut ClientCore, now_us: u64) -> Vec<u32> {
+    core.on_timeout(now_us);
+    let mut seqs = Vec::new();
+    for b in drain_datagrams(core) {
+        if b[0] == 0x08 {
+            seqs.extend(
+                ghostframe_protocol::fec::feedback::BundleAckBatch::decode(&b)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .map(|e| e.bundle_seq),
+            );
+        }
+    }
+    seqs.sort_unstable();
+    seqs
 }
 
 fn pass_flags(evs: &[Event]) -> Vec<(u8, bool)> {
@@ -474,22 +497,30 @@ fn pass_flags(evs: &[Event]) -> Vec<(u8, bool)> {
 #[test]
 fn a_marked_repaint_tile_is_acknowledged_on_arrival_but_drawn_once() {
     let mut core = payload_core();
-    // Out of order: 0, 2, then 1.
-    let e0 = core.handle_datagram(&cdf_pass(9, 0, true), 1_000);
-    let acks0 = drain_datagrams(&mut core).len();
-    let e2 = core.handle_datagram(&cdf_pass(9, 2, true), 2_000);
-    let e1 = core.handle_datagram(&cdf_pass(9, 1, true), 3_000);
+    // Out of order: 0, 2, then 1, each in its own bundle.
+    let send = |core: &mut ClientCore, bundle: u32, pass: u8, now: u64| {
+        core.handle_datagram(
+            &ghostframe_client_core::frame_plain(
+                bundle,
+                &[cdf_pass_record(9, pass, true).as_slice()],
+            ),
+            now,
+        )
+    };
+    let e0 = send(&mut core, 5001, 0, 1_000);
+    let e2 = send(&mut core, 5002, 2, 2_000);
+    // Every held datagram is acknowledged while it is still held.
+    assert_eq!(acked_bundle_seqs(&mut core, 20_000), vec![5001, 5002]);
     assert!(pass_flags(&e0).is_empty(), "held: {e0:?}");
     assert!(pass_flags(&e2).is_empty(), "held: {e2:?}");
+    let e1 = send(&mut core, 5003, 1, 21_000);
     assert_eq!(
         pass_flags(&e1),
         vec![(0, true), (1, false), (2, false)],
         "released whole, in pass order, first flagged"
     );
-    // The hold delays drawing, not acknowledging: coverage saw every pass.
-    core.on_timeout(10_000);
-    let acked = drain_datagrams(&mut core);
-    assert!(acks0 + acked.len() > 0, "acknowledgements still go out");
+    // The ACK batch repeats earlier entries; the last bundle is now named too.
+    assert!(acked_bundle_seqs(&mut core, 40_000).contains(&5003));
     let s = core.cdf53_coverage_summary();
     assert_eq!((s.tiles, s.complete), (1, 1));
     let h = core.repaint_hold_stats();
@@ -531,4 +562,54 @@ fn a_frame_size_change_clears_held_tiles() {
     // Nothing left to time out, and the deadline no longer includes the hold.
     assert!(core.on_timeout(1_000 + 5_000_001).is_empty());
     assert_eq!(core.repaint_hold_stats().timeouts, 0);
+}
+
+/// A marked pass 0 is held; the tile's other content (a record built by
+/// `other`) then arrives and must drop the hold, not leave it to fire at the
+/// bound over the newer picture.
+fn superseded_by(other: Vec<u8>) {
+    let mut core = payload_core();
+    assert!(pass_flags(&core.handle_datagram(&cdf_pass(9, 0, true), 1_000)).is_empty());
+    assert_eq!(core.repaint_hold_stats().holds, 1);
+    let evs = core.handle_datagram(&ghostframe_client_core::frame_one(other), 2_000);
+    assert!(
+        evs.iter().any(|e| matches!(e, Event::TilePayload { .. })),
+        "the new content is delivered: {evs:?}"
+    );
+    assert_eq!(core.repaint_hold_stats().superseded, 1);
+    let out = core.on_timeout(1_000 + 5_000_000);
+    assert!(pass_flags(&out).is_empty(), "nothing released: {out:?}");
+    assert_eq!(core.repaint_hold_stats().timeouts, 0);
+}
+
+fn tile_2_3(codec: Codec, payload: &[u8]) -> Vec<u8> {
+    fragment_tile(
+        &TileFragmentInputs {
+            frame_seq: 10 | TILE_DATAGRAM_FLAG,
+            tile_x: 2,
+            tile_y: 3,
+            codec,
+            generation: 2,
+            pass: 0,
+            timestamp_us: 0,
+            repaint: false,
+        },
+        payload,
+        1200,
+    )
+    .unwrap()
+    .remove(0)
+}
+
+#[test]
+fn a_solid_tile_supersedes_a_held_repaint() {
+    superseded_by(tile_2_3(Codec::Solid, &[1, 2, 3, 0xFF]));
+}
+
+#[test]
+fn a_palrle_tile_supersedes_a_held_repaint() {
+    // Bundled palette 0 with one entry, then 64 runs of 16 of index 0.
+    let mut p = vec![0x01u8, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xFF];
+    p.extend(std::iter::repeat_n(0x0Fu8, 64));
+    superseded_by(tile_2_3(Codec::PalRle, &p));
 }

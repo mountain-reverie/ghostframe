@@ -28,7 +28,7 @@ pub mod nack_batcher;
 pub mod pal_rle_decode;
 pub mod palette_shadow;
 mod reassembly;
-pub mod repaint_hold;
+mod repaint_hold;
 pub mod stats;
 mod stats_local;
 pub mod tile_decoder;
@@ -39,6 +39,7 @@ pub use event::{DecodeErrorCode, Event, PollOutput, TileData, TileKey};
 pub use ghostframe_protocol::feedback_stream::ResetReason;
 pub use ghostframe_protocol::stats::{MetricGroup, MetricKind};
 pub use h264_gate::{H264Gate, H264Outcome, RefuseCause, ResetCause, Verdict};
+pub use repaint_hold::RepaintHoldStats;
 pub use stats::{ClientStats, GroupView, RowView, StatsView};
 pub use tile_decoder::{BatchStep, TileDecoder};
 pub use tile_out::{Decoded, NoSlots, TILE_BYTES, TILE_ROW_BYTES, TileOut, TileSink};
@@ -657,7 +658,7 @@ impl ClientCore {
 
     /// What the repaint hold has done: holds started, released complete,
     /// released at the bound, superseded.
-    pub fn repaint_hold_stats(&self) -> repaint_hold::RepaintHoldStats {
+    pub fn repaint_hold_stats(&self) -> RepaintHoldStats {
         self.repaint_hold.stats()
     }
 
