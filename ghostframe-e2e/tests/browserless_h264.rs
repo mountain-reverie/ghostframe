@@ -1357,7 +1357,8 @@ async fn the_quiet_screen_estimate_is_not_locked_below_the_start_rate() {
     }
 }
 
-/// Replay the run's estimate through the classifier's headroom guard: whether
+/// Replay the run's estimate and the capacity the bridge handed the classifier
+/// (the guard reads the capacity) through the classifier's headroom guard: whether
 /// it held H.264 before the step, and how long after the step it let go.
 fn guard_release(st: &StepRun) -> (bool, Option<u64>) {
     use ghostframe_lib::config::ClassifierConfig;
@@ -1368,10 +1369,16 @@ fn guard_release(st: &StepRun) -> (bool, Option<u64>) {
     let mut mode = FrameMode::TileCodec;
     let mut engaged_before_step = false;
     let mut released_at = None;
-    for (t_us, bps) in &st.r.bwe_estimate_samples {
+    assert_eq!(
+        st.r.bwe_estimate_samples.len(),
+        st.r.capacity_samples.len(),
+        "the two series are sampled together"
+    );
+    for ((t_us, bps), (_, cap)) in st.r.bwe_estimate_samples.iter().zip(&st.r.capacity_samples) {
         c.set_adaptation_context(AdaptationContext {
             supports_h264: true,
             bwe_estimate_bps: *bps,
+            capacity_bps: *cap,
             smoothed_rtt_us: 40_000.0,
             loss_rate: 0.0,
             suspended: false,
@@ -1392,13 +1399,13 @@ fn guard_release(st: &StepRun) -> (bool, Option<u64>) {
 }
 
 /// The classifier's headroom guard keeps the session in H.264 while the
-/// estimate is under 2 Mbit/s and lets go after it has stayed over 3 Mbit/s for
+/// capacity is under 2 Mbit/s and lets go after it has stayed over 3 Mbit/s for
 /// a second. A CBR stream at 0.8 x its estimate cannot raise the estimate by
 /// itself (see `a_capacity_step_up_is_found_within_t_up_in_h264_mode`), so
 /// without the application's probes the guard would hold forever after a
-/// capacity step. This replays the estimate of that scene's run, sample by
-/// sample, through a real `Classifier` (the guard's exit is the classifier's
-/// own decision, on the estimate the bridge hands it) and asserts: the guard
+/// capacity step. This replays the estimate and the capacity of that scene's
+/// run, sample by sample, through a real `Classifier` (the guard's exit is the
+/// classifier's own decision, on the capacity the bridge hands it) and asserts: the guard
 /// engages before the step, and releases within `T_UP` of it.
 ///
 /// Mutation: with the application's probing disabled the estimate never

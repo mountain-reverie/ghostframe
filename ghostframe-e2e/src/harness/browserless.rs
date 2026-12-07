@@ -407,6 +407,8 @@ struct DeliverySeries<'a> {
     snapshot: &'a tokio::sync::watch::Receiver<BridgeSnapshot>,
     max: &'a mut Vec<(u64, u64)>,
     unpaced: &'a mut Vec<(u64, u64)>,
+    /// The classifier's `capacity_bps`, sampled with the estimate.
+    capacity: &'a mut Vec<(u64, u64)>,
 }
 
 /// Outcome of one `run_browserless` call.
@@ -517,6 +519,12 @@ pub struct BrowserlessResult {
     /// number. A step-up scene needs to see both sides of the step, so this
     /// records the series the final value is drawn from.
     pub bwe_estimate_samples: Vec<(u64, u64)>,
+    /// `(virtual_us, bits_per_second)`: the `capacity_bps` the classifier had
+    /// been handed, read at the same instants as `bwe_estimate_samples`. The
+    /// classifier's bandwidth rule, repaint-drain gate and headroom guard read
+    /// this, not the estimate; a replay of the classifier needs both. Zero
+    /// before the first path-stats update.
+    pub capacity_samples: Vec<(u64, u64)>,
     /// `(virtual_us, bits_per_second)`: the server's per-transmission
     /// delivery-rate sampler, windowed maximum, read at the same
     /// instants as `bwe_estimate_samples`. Observability: compare it with the
@@ -1201,6 +1209,7 @@ async fn run_inner(
     };
     let mut s2c_loss = S2cLoss::default();
     let mut bwe_estimate_samples: Vec<(u64, u64)> = Vec::new();
+    let mut capacity_samples: Vec<(u64, u64)> = Vec::new();
     let mut injections: Vec<(u64, bool)> = Vec::new();
     let mut delivery_rate_samples: Vec<(u64, u64)> = Vec::new();
     let mut delivery_rate_unpaced_samples: Vec<(u64, u64)> = Vec::new();
@@ -1221,6 +1230,7 @@ async fn run_inner(
             snapshot: &snapshot_rx,
             max: &mut delivery_rate_samples,
             unpaced: &mut delivery_rate_unpaced_samples,
+            capacity: &mut capacity_samples,
         },
         &server_live_rx,
         &links,
@@ -1251,6 +1261,7 @@ async fn run_inner(
     let stale_generation_tiles = framebuffer.stale_frame_tiles();
     let BridgeSnapshot {
         bwe: bwe_snapshot,
+        capacity_bps: _,
         emitter: emitter_stats,
         h264,
         transport,
@@ -1374,6 +1385,7 @@ async fn run_inner(
         bwe_estimate_bps: bwe_snapshot.bitrate_bps,
         pacer_rate_bps: bwe_snapshot.pacer_rate_bps,
         bwe_estimate_samples,
+        capacity_samples,
         delivery_rate_samples,
         delivery_rate_unpaced_samples,
         implausible_rtt_samples: bwe_snapshot.implausible_rtt_samples,
@@ -1712,8 +1724,12 @@ async fn drive_session(
             // `run()` publishes a snapshot every turn of its own loop, so
             // reading it here is a live sample rather than the post-abort
             // final one `run_browserless` takes.
-            let bps = snapshot_rx.borrow().bwe.bitrate_bps;
+            let (bps, cap) = {
+                let s = snapshot_rx.borrow();
+                (s.bwe.bitrate_bps, s.capacity_bps)
+            };
             bwe_samples.push((vt_now, bps));
+            delivery.capacity.push((vt_now, cap));
             let d = delivery.snapshot.borrow().transport.instr.delivery;
             delivery.max.push((vt_now, d.max_bps));
             delivery.unpaced.push((vt_now, d.max_unpaced_bps));
