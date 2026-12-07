@@ -661,8 +661,8 @@ impl Scheduler {
     /// the exit repaint: its passes, those enqueued later (a stranded
     /// re-enqueue) included, carry the repaint bit. The next bump of the tile
     /// ends it.
-    pub fn mark_repaint_generation(&mut self, tile_x: u8, tile_y: u8, gen: u8) {
-        self.repaint_generation.insert((tile_x, tile_y), gen);
+    pub fn mark_repaint_generation(&mut self, tile_x: u8, tile_y: u8, r#gen: u8) {
+        self.repaint_generation.insert((tile_x, tile_y), r#gen);
     }
 
     #[cfg(test)]
@@ -1489,7 +1489,7 @@ impl Scheduler {
         );
         // Every pass of a generation, a stranded re-enqueue's included, is
         // marked or not as the generation was when it was started.
-        let repaint = self.repaint_generation.get(&(tile_x, tile_y)) == Some(&gen);
+        let repaint = self.repaint_generation.get(&(tile_x, tile_y)) == Some(&r#gen);
         let mut iter = payloads.into_iter();
         for pass_idx in 0..16u8 {
             if (pass_mask & (1u16 << pass_idx)) == 0 {
