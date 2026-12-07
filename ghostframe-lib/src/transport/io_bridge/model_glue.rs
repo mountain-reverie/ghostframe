@@ -565,6 +565,7 @@ mod tests {
                 queued_at: now_std(),
                 last_sent_at: None,
                 state: WorkState::Pending,
+                repaint: false,
             });
         }
         bridge.tile.last_drain_frame_context = Some(DrainFrameContext {

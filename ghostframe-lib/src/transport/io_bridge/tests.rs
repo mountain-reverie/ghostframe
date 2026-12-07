@@ -711,6 +711,7 @@ async fn injected_frame_supersedes_prior_work_for_the_same_tile() {
         queued_at: now_std(),
         last_sent_at: None,
         state: WorkState::Pending,
+        repaint: false,
     };
 
     let frame_of = |seq: u32, work: TileWork| InjectedFrame {
@@ -1283,6 +1284,7 @@ async fn a_tile_falling_back_from_queued_palrle_releases_its_palette() {
             queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
+            repaint: false,
         },
         now_std(),
     );
@@ -4002,6 +4004,7 @@ async fn an_admission_pass_drains_stranded_injected_work() {
             queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
+            repaint: false,
         });
     }
     assert_eq!(
@@ -4087,6 +4090,7 @@ async fn stranded_reenqueue_skips_tiles_still_pending_in_the_queue() {
                 queued_at: now_std(),
                 last_sent_at: None,
                 state: WorkState::Pending,
+                repaint: false,
             },
             now_std(),
         );
@@ -4147,6 +4151,7 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
             queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
+            repaint: false,
         },
         now_std(),
     );
@@ -4257,6 +4262,7 @@ async fn a_tile_still_in_the_refinement_queue_is_not_a_stranded_candidate() {
             queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
+            repaint: false,
         },
         now_std(),
     );
@@ -4301,6 +4307,7 @@ async fn injected_work_is_enqueued_and_drain_is_attempted() {
             queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
+            repaint: false,
         }],
         cost: None,
         h264: None,
@@ -4349,6 +4356,7 @@ async fn injected_cdf53_work_lands_in_refinement_queue_not_priority_queue() {
         queued_at: now_std(),
         last_sent_at: None,
         state: WorkState::Pending,
+        repaint: false,
     };
 
     tx.send(InjectedFrame {
@@ -4375,6 +4383,7 @@ async fn injected_cdf53_work_lands_in_refinement_queue_not_priority_queue() {
                 queued_at: now_std(),
                 last_sent_at: None,
                 state: WorkState::Pending,
+                repaint: false,
             },
         ],
         cost: None,
@@ -4471,6 +4480,7 @@ async fn second_injected_frame_does_not_clear_first_frames_queued_work() {
         queued_at: now_std(),
         last_sent_at: None,
         state: WorkState::Pending,
+        repaint: false,
     };
 
     // Frame 1: tile (0, 0).
@@ -4543,6 +4553,7 @@ async fn out_of_grid_tile_is_skipped_not_enqueued() {
             queued_at: now_std(),
             last_sent_at: None,
             state: WorkState::Pending,
+            repaint: false,
         }],
         cost: None,
         h264: None,
@@ -4589,6 +4600,7 @@ async fn drain_injection_for_test_returns_enqueued_not_submitted_count() {
         queued_at: now_std(),
         last_sent_at: None,
         state: WorkState::Pending,
+        repaint: false,
     };
 
     tx.send(InjectedFrame {
@@ -10512,4 +10524,152 @@ async fn a_sealed_bundle_refused_as_too_large_abandons_its_idr() {
         Some(FrameState::Dead)
     );
     assert_eq!(bridge.wire.reliable_emitter.queued_h264_bytes(), 0);
+}
+
+// ---- The exit repaint's tiles carry the wire's repaint bit (#478, task 6) ----
+
+/// A one-tile-dirty `Analysed`, a frame of `128 x 128` (a 4 x 4 grid) and
+/// tile (0, 0)'s 14-pass CDF 5/3 result: the pieces of "one classified,
+/// committed tile frame".
+fn repaint_frame_parts() -> (Analysed, frame::FrameMeta, Cdf53Encoded) {
+    let analysed = Analysed {
+        dirty_tiles: vec![0],
+        dirty_analysis: vec![None],
+        ..Analysed::default()
+    };
+    let meta = frame::FrameMeta {
+        width: 128,
+        height: 128,
+        stride: 128 * 4,
+        timestamp_us: 0,
+        capture_done_ns: 0,
+        unchanged: false,
+    };
+    let coeffs: Vec<i16> = (0..3072i32)
+        .map(|i| ((i * 37) % 30000 - 15000) as i16)
+        .collect();
+    let (present_passes, passes) = crate::encoder::cdf53::encode_passes_sparse(&coeffs);
+    assert_eq!(passes.len(), 14, "premise: every pass is present");
+    (
+        analysed,
+        meta,
+        Cdf53Encoded {
+            present_passes,
+            passes,
+        },
+    )
+}
+
+/// Classify one frame (taking the repaint mark, as the worker's `Analysed`
+/// arm does), commit tile (0, 0)'s passes and hand every queued datagram to
+/// the wire log. Returns the tile datagrams of that frame.
+fn classify_commit_and_drain(
+    bridge: &mut IoBridge,
+    seq: u32,
+) -> Vec<(crate::transport::protocol::TileHeader, u8)> {
+    let (analysed, meta, enc) = repaint_frame_parts();
+    bridge.classify_dirty_tiles(&analysed, &meta, 4, 4, seq);
+    let before = bridge.hooks.test.sent_log_for_test.len();
+    bridge.emit_tile_codec_frame(
+        &[(0, 0)],
+        &meta,
+        &vec![0u8; 128 * 128 * 4],
+        frame::TileResults {
+            palrle: OwnedPalRle::default(),
+            cdf53_dirty: vec![Cdf53Tile {
+                tile_x: 0,
+                tile_y: 0,
+                encoded: enc,
+                #[cfg(feature = "cdf53-diag")]
+                coeffs_i16: Vec::new(),
+            }],
+            cdf53_escalation: Vec::new(),
+            escalation_candidates: Vec::new(),
+            stranded_count: 0,
+            timings: TileTimings::default(),
+            frame_palette_set_count: 0,
+        },
+        seq,
+        1200,
+    );
+    bridge.drain_scheduler_into_quinn(seq, 0, 1200, usize::MAX);
+    tile_headers_since(bridge, before)
+}
+
+/// `(header, pass)` of every tile datagram logged after index `from`.
+fn tile_headers_since(
+    bridge: &IoBridge,
+    from: usize,
+) -> Vec<(crate::transport::protocol::TileHeader, u8)> {
+    bridge.hooks.test.sent_log_for_test[from..]
+        .iter()
+        .filter_map(|d| crate::transport::protocol::decode_tile_datagram(d).ok())
+        .map(|(_, th, _)| (th, th.pass))
+        .collect()
+}
+
+fn repaint_test_bridge() -> (IoBridge, UnixStream) {
+    let (mut bridge, peer, _log) = recording_bridge();
+    bridge.tile.scheduler.resize(4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
+    (bridge, peer)
+}
+
+/// The mark rides on the one frame classified after the handoff: all 14
+/// passes of its tile carry the bit, and the next changed frame's do not.
+#[tokio::test]
+async fn a_marked_repaint_sets_the_bit_on_every_pass() {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.mark_next_repaint();
+    let first = classify_commit_and_drain(&mut bridge, 1);
+    assert_eq!(first.len(), 14, "all 14 passes were sent: {first:?}");
+    assert!(
+        first.iter().all(|(th, _)| th.repaint),
+        "every pass of the repaint frame carries the bit"
+    );
+    let second = classify_commit_and_drain(&mut bridge, 2);
+    assert_eq!(second.len(), 14, "the next changed frame: {second:?}");
+    assert!(
+        second.iter().all(|(th, _)| !th.repaint),
+        "the next changed frame's tiles do not"
+    );
+    assert!(!bridge.take_repaint_mark(), "the mark is spent");
+}
+
+/// A pass the loss path sends again is the same bytes: the bit stays.
+#[tokio::test]
+async fn a_loss_path_resend_of_a_marked_pass_keeps_the_bit() {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.mark_next_repaint();
+    let sent = classify_commit_and_drain(&mut bridge, 1);
+    assert!(sent.iter().all(|(th, _)| th.repaint), "premise: marked");
+    let before = bridge.hooks.test.sent_log_for_test.len();
+    let key = crate::transport::reliable_emitter::EmitKey::new(1, 0, 0, 3);
+    bridge.wire.reliable_emitter.on_nack(&[key], now_std());
+    assert_eq!(
+        bridge.wire.reliable_emitter.stats.nack_hit, 1,
+        "premise: cached"
+    );
+    bridge.record_emitted_transmissions(now_std());
+    bridge.hooks.test.forced_datagram_limit_for_test = Some(1200);
+    bridge.hooks.test.forced_fifo_depth_for_test = None;
+    bridge.pump_admission();
+    bridge.hooks.test.forced_datagram_limit_for_test = None;
+    let resent = tile_headers_since(&bridge, before);
+    assert_eq!(resent.len(), 1, "one pass went out again: {resent:?}");
+    assert_eq!(resent[0].1, 3, "it is pass 3");
+    assert!(resent[0].0.repaint, "the resend keeps the bit");
+}
+
+/// A mark a frame did not use up (it was classified H.264, so no tile frame
+/// followed) does not leak onto a later tile frame: the mark is for the one
+/// frame classified after it, tile frame or not.
+#[tokio::test]
+async fn the_repaint_mark_is_spent_by_the_frame_classified_after_it() {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.mark_next_repaint();
+    assert!(bridge.take_repaint_mark());
+    assert!(!bridge.take_repaint_mark(), "one frame per mark");
+    let plain = classify_commit_and_drain(&mut bridge, 1);
+    assert!(plain.iter().all(|(th, _)| !th.repaint));
 }

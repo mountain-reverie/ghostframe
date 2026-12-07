@@ -734,6 +734,7 @@ impl IoBridge {
                     queued_at: now,
                     last_sent_at: None,
                     state: WorkState::Pending,
+                    repaint: self.frame_path.emitting_repaint,
                 },
                 now,
             );
@@ -859,7 +860,7 @@ impl IoBridge {
                     generation: work.generation,
                     pass: work.pass_idx,
                     timestamp_us,
-                    repaint: false,
+                    repaint: work.repaint,
                 },
                 &work.payload,
             )];

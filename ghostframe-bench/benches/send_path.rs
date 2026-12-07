@@ -111,6 +111,7 @@ fn one_frame(cols: u32, rows: u32, payload_len: usize) -> Stage {
                     queued_at: now,
                     last_sent_at: None,
                     state: WorkState::Pending,
+                    repaint: false,
                 },
                 now,
             );

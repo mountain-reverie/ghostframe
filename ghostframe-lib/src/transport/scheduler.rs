@@ -109,6 +109,12 @@ pub struct TileWork {
     pub queued_at: Instant,
     pub last_sent_at: Option<Instant>,
     pub state: WorkState,
+    /// Part of the exit repaint (the first tile frame after H.264): every
+    /// datagram of this work, passes and retransmissions included, carries
+    /// the wire's repaint bit so the client can hold the tile until its
+    /// generation is complete. Not a property of the tile: the next
+    /// generation of the same tile is a plain one.
+    pub repaint: bool,
 }
 
 impl TileWork {
@@ -126,6 +132,7 @@ impl TileWork {
             queued_at: Instant::now(),
             last_sent_at: None,
             state: WorkState::Pending,
+            repaint: false,
         }
     }
 }
@@ -1398,6 +1405,7 @@ impl Scheduler {
                 queued_at: now,
                 last_sent_at: None,
                 state: WorkState::Pending,
+                repaint: false,
             };
             let h = self.work.insert(w);
             self.pending_items += 1;
@@ -1458,6 +1466,27 @@ impl Scheduler {
         payloads: Vec<Vec<u8>>,
         now: Instant,
     ) {
+        self.enqueue_refinement_subset_repaint_at(
+            tile_x, tile_y, gen, pass_mask, payloads, now, false,
+        );
+    }
+
+    /// `enqueue_refinement_subset_at`, with every pass's `TileWork::repaint`
+    /// set to `repaint`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the scheduler's per-pass state (queue, budget, clocks, sinks) threaded through one helper"
+    )]
+    pub fn enqueue_refinement_subset_repaint_at(
+        &mut self,
+        tile_x: u8,
+        tile_y: u8,
+        gen: u8,
+        pass_mask: u16,
+        payloads: Vec<Vec<u8>>,
+        now: Instant,
+        repaint: bool,
+    ) {
         debug_assert_eq!(
             pass_mask.count_ones() as usize,
             payloads.len(),
@@ -1481,6 +1510,7 @@ impl Scheduler {
                 queued_at: now,
                 last_sent_at: None,
                 state: WorkState::Pending,
+                repaint,
             };
             let h = self.work.insert(w);
             self.pending_items += 1;
@@ -1576,6 +1606,7 @@ mod tests {
             queued_at: stale_instant,
             last_sent_at: Some(stale_instant),
             state: WorkState::Acked, // wrong state — enqueue must normalize
+            repaint: false,
         });
         let queued = s.peek_for_test();
         assert_eq!(queued.len(), 1);
@@ -1990,6 +2021,7 @@ mod tests {
             queued_at: Instant::now(),
             last_sent_at: None,
             state: WorkState::Pending,
+            repaint: false,
         });
         let _ = s.tick(usize::MAX);
         let (new_gen, resolved) = s.bump_generation_collecting(1, 0);
