@@ -31,7 +31,7 @@ workspace = true
 
 [dependencies]
 ghostframe-lib = { path = "../ghostframe-lib", features = ["bench-api"] }
-lz4_flex = "0.13"
+lz4_flex = "0.14"
 bytes = { workspace = true }
 
 [dev-dependencies]
