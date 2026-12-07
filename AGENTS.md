@@ -443,6 +443,18 @@ the deferral timeout and the alarms must read 0. `h264 stats` carries
 which wait for the block's content outcome instead of reaching the manager.
 A lost fragment that is then recovered no longer shows as a suspect frame.
 
+At start-up the daemon logs one `CDF 5/3 GPU encode` info line (`encoder=`
+`Subgroup` or `Workgroup`, `subgroup_plan=`, `reason=`), after a self-test of
+the GPU encode against the CPU encoder; a `CDF 5/3 GPU encode: using the
+workgroup variant` warning means the subgroup variant failed that test, and a
+`CDF 5/3 GPU encode failed its start-up self-test: refusing to start` error
+means neither passed (the daemon does not start). While running, `cdf53 GPU
+record refused` (fields `refused`, `first_reason`, `frames_in_a_row`) says the
+GPU wrote a record the host's checks rejected; the tile is encoded again from
+the frame's pixels. `cdf53 refused records could not be encoded again` means
+that failed too and the baseline was invalidated, so the next frame repaints
+the tile. Any of these on a healthy GPU is a shader or driver bug.
+
 Client-side diagnostics are printed by the browser console. The page's stats
 line is produced by the Rust client (`ghostframe-client-wasm/src/app/stats_line.rs`)
 from the core and the renderer directly, not from `window` globals, so its
@@ -552,6 +564,21 @@ Env-gated, off by default:
   differ. The ring also falls back to the blit by itself when the export cannot
   be bound as a storage image, and per frame when the damage fills most of its
   bounding box; `ExportRing::uses_compute_copy` says which it got at creation.
+
+- `GHOSTFRAME_CDF53_RLE=wg` (server) — encode CDF 5/3 with the workgroup-memory
+  RLE variant (`cdf53_encode_wg.spv`) instead of the subgroup one. Unset
+  (`auto`), the subgroup variant is used where the device has 32-lane subgroups
+  (its own, or pinned with `VK_EXT_subgroup_size_control`) **and** it passes a
+  start-up self-test against the CPU encoder; the journal says which one ran
+  (`CDF 5/3 GPU encode`, `encoder=`). If neither variant passes, or the device
+  has too little workgroup memory, the daemon refuses to start and says so. The
+  whole encode (forward, bit-planes, RLE, packing) runs on the GPU; only the
+  payload and a 48-byte record per tile come back, and a refused record
+  (`cdf53 GPU record refused`, once per doubling of the frame count) is encoded
+  again as a new tile. Edit `cdf53_encode.comp` or `cdf53_shader_gen.rs`, then
+  `just shaders` (CI's `shaders` job fails on a stale `.spv`). The design,
+  failure handling and measurements are in
+  [docs/design/cdf53-gpu-encode.md](docs/design/cdf53-gpu-encode.md).
 
 - `GHOSTFRAME_CDF53_DECODE=cpu` — native client only: reconstruct CDF 5/3
   tiles on the decode thread's CPU (`Cdf53TileState`), as before the GPU grid.
