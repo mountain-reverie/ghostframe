@@ -36,6 +36,31 @@ pub(super) struct FramePath {
     /// longest `InvalidateBaseline` queued, counted down once per classified
     /// frame, so each cushion frame can be marked a repaint.
     pub(super) gpu_cushion_left: u32,
+    /// The exit repaint, to be marked on the wire: set to 1 by
+    /// `mark_next_repaint` at the H.264 to tile handoff, consumed by
+    /// `take_repaint_mark` when the next frame is classified.
+    ///
+    /// Why "the next classified frame" is the repaint frame. The handoff is
+    /// decided while frame k is being classified, after the worker analysed
+    /// it. `InvalidateBaseline(1)` rides on k's `Finish`, so the worker
+    /// applies it before it can start any other message, and the processor
+    /// then reports the next frame it analyses as fully dirty
+    /// (`force_all_dirty_remaining`). At most one frame is in flight, so that
+    /// next analysed frame is k + 1 whatever the pipeline depth, and its
+    /// classification is the next call of `take_repaint_mark` (the same
+    /// cadence as `gpu_cushion_left`). Frame k itself is a plain tile frame
+    /// with its own dirty set and is not marked. Frames dropped before the
+    /// worker sees them are neither analysed nor classified, so they do not
+    /// use the mark up.
+    pub(super) repaint_mark_left: u32,
+    /// Whether the frame classified last is the exit repaint (its mark was
+    /// taken at classification); read when its results are committed.
+    pub(super) frame_repaint: bool,
+    /// True only while the results of the repaint frame are being committed
+    /// (`emit_tile_codec_frame`): every CDF 5/3 generation enqueued then,
+    /// all its passes together, is marked. Retransmissions resend the cached
+    /// datagram or the same `TileWork`, so they keep the bit.
+    pub(super) emitting_repaint: bool,
     /// Consecutive frames the GPU backend failed to analyse; reset on success.
     /// Only used to keep the warning from flooding the journal.
     pub(super) gpu_analyse_failures: u32,
@@ -709,13 +734,17 @@ impl IoBridge {
             );
         }
         let payloads: Vec<Vec<u8>> = passes.into_iter().map(|(_, p)| p).collect();
-        self.tile.scheduler.enqueue_refinement_subset_at(
+        // `emitting_repaint` is set only around the dispatch of the one frame
+        // the exit repaint landed on, so this marks that frame's tiles, all
+        // their passes at once, and nobody else's.
+        self.tile.scheduler.enqueue_refinement_subset_repaint_at(
             tile_x,
             tile_y,
             r#gen,
             present_passes,
             payloads,
             now_std(),
+            self.frame_path.emitting_repaint,
         );
     }
 
@@ -1020,6 +1049,24 @@ impl IoBridge {
             self.frame_path.gpu_cushion_left -= 1;
             self.mode.classifier.note_repaint_frame();
         }
+    }
+
+    /// The next classified frame is the exit repaint (see
+    /// `FramePath::repaint_mark_left`): ask the worker for the full repaint
+    /// and mark that frame's tiles. Called at the H.264 to tile handoff,
+    /// when there is a worker whose baseline `InvalidateBaseline` drops.
+    pub(super) fn mark_next_repaint(&mut self) {
+        self.frame_path.repaint_mark_left = 1;
+        self.backend_apply(Control::InvalidateBaseline(1));
+    }
+
+    /// Consume the repaint mark for the frame being classified: true for
+    /// exactly one frame per `mark_next_repaint`.
+    pub(super) fn take_repaint_mark(&mut self) -> bool {
+        let left = &mut self.frame_path.repaint_mark_left;
+        let marked = *left > 0;
+        *left = left.saturating_sub(1);
+        marked
     }
 
     /// Queue an `InvalidateBaseline` unless one is already waiting: a reset's
@@ -1653,6 +1700,7 @@ impl IoBridge {
         // The H.264 transport's stall flag and the encoder latch are inputs of
         // this decision. A per-size "unavailable" ends with the size.
         self.note_gpu_cushion_frame();
+        self.frame_path.frame_repaint = self.take_repaint_mark();
         self.h264_availability_for((frame.width, frame.height));
         self.update_h264_stall(now);
         // What a full repaint would cost in the tile codec, summed only while
@@ -1772,7 +1820,7 @@ impl IoBridge {
                 && new_mode == FrameMode::TileCodec
                 && self.frame_path.frame_pipeline.is_some()
             {
-                self.backend_apply(Control::InvalidateBaseline(1));
+                self.mark_next_repaint();
                 self.mode.classifier.note_repaint(now_us);
                 tracing::info!(
                     target: LOG_TARGET,
@@ -2097,6 +2145,10 @@ impl IoBridge {
             debug_assert!(false, "an oversized frame reached the tile emitter");
             return;
         };
+        // This frame's results are the exit repaint when its classification
+        // took the mark; everything enqueued below carries the bit, and the
+        // flag is down again before anything else can enqueue.
+        self.frame_path.emitting_repaint = std::mem::take(&mut self.frame_path.frame_repaint);
 
         // Serial palette-table allocation per dirty PalRle-feasible tile.
         let cols = grid.cols;
@@ -2309,6 +2361,7 @@ impl IoBridge {
             codec_h264 = stats.codec_histogram.h264,
             "frame.last_send"
         );
+        self.frame_path.emitting_repaint = false;
     }
 
     /// The `cdf53-diag` GPU-versus-CPU comparison of one dirty tile (called from
