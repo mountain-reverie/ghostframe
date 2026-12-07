@@ -182,16 +182,50 @@ pub(crate) fn decode_record(
     })
 }
 
+/// The bytes of one channel's bit-plane (1024 coefficient bits).
+const PLANE_BYTES: usize = 128;
+
+/// `cdf53::rle_expanded_len` of three streams at once. One scan is a chain of
+/// dependent loads (the next token's place depends on this token), which on a
+/// payload of tens of megabytes a second is the whole cost of the check;
+/// three independent chains in one loop overlap. The same arithmetic, so the
+/// same counts, to the quirk of a lone trailing escape (a test pins it).
+fn expanded_len_3(s: [&[u8]; 3]) -> [usize; 3] {
+    let step = |t: u8, n: &mut usize, i: &mut usize| {
+        let t = usize::from(t);
+        *n += 1 + (t >> 7) * (t & 0x7F);
+        *i += 1 + usize::from(t == 0x7F);
+    };
+    let (mut n, mut i) = ([0usize; 3], [0usize; 3]);
+    while i[0] < s[0].len() && i[1] < s[1].len() && i[2] < s[2].len() {
+        for k in 0..3 {
+            step(s[k][i[k]], &mut n[k], &mut i[k]);
+        }
+    }
+    for k in 0..3 {
+        while i[k] < s[k].len() {
+            step(s[k][i[k]], &mut n[k], &mut i[k]);
+        }
+        // An escape with nothing after it ends the stream without a byte.
+        if i[k] > s[k].len() {
+            n[k] -= 1;
+        }
+        n[k] = n[k].min(PLANE_BYTES + 1);
+    }
+    n
+}
+
 /// Check that `pass` is laid out as `encode_passes_sparse` writes it: the
 /// 2-byte `present_passes` prefix when `has_prefix` (pass 0), then three channel
 /// streams, each a 2-byte big-endian length and that many bytes, ending exactly
 /// at the end of the pass; and that each stream RLE-decodes to exactly one
-/// 128-byte bit-plane (`cdf53::rle_decode_into`, which does not allocate), so a
-/// short or long stream cannot reach the client's decoder.
+/// 128-byte bit-plane (the count of `cdf53::rle_expanded_len`, which the
+/// client's prevalidation uses too), so a short or long stream cannot reach the
+/// client's decoder.
 fn check_streams(pass: &[u8], has_prefix: bool) -> Result<(), RecordError> {
     let mut at = if has_prefix { 2usize } else { 0 };
-    let mut plane = [0u8; 128];
-    for _ in 0..3 {
+    let mut streams: [&[u8]; 3] = [&[]; 3];
+    for stream in &mut streams {
         let Some(head) = pass.get(at..).and_then(|r| r.get(..2)) else {
             return Err(RecordError::StreamLengths);
         };
@@ -200,16 +234,16 @@ fn check_streams(pass: &[u8], has_prefix: bool) -> Result<(), RecordError> {
             Some(end) if end <= pass.len() => end,
             _ => return Err(RecordError::StreamLengths),
         };
-        if cdf53::rle_decode_into(&pass[at + 2..end], &mut plane) != plane.len() {
-            return Err(RecordError::StreamExpansion);
-        }
+        *stream = &pass[at + 2..end];
         at = end;
     }
-    if at == pass.len() {
-        Ok(())
-    } else {
-        Err(RecordError::StreamLengths)
+    if at != pass.len() {
+        return Err(RecordError::StreamLengths);
     }
+    if expanded_len_3(streams) != [PLANE_BYTES; 3] {
+        return Err(RecordError::StreamExpansion);
+    }
+    Ok(())
 }
 
 /// One 32x32 BGRA tile of pattern `kind` (0..=7); `seed` varies the noise, the
@@ -637,11 +671,48 @@ mod tests {
         let (rec, payload) = pack(&short, 0);
         assert_eq!(decode(&rec, &payload), Err(RecordError::StreamLengths));
         // Pass 0, stream 0 claims one byte more: it swallows the next stream's
-        // length byte, which expands to a 129th byte.
+        // length byte, and the streams that follow no longer line up.
         let (rec, payload) = pack(&enc, 0);
         let mut bad = payload.clone();
         bad[3] += 1;
-        assert_eq!(decode(&rec, &bad), Err(RecordError::StreamExpansion));
+        assert_eq!(decode(&rec, &bad), Err(RecordError::StreamLengths));
+    }
+
+    /// `expanded_len_3` counts what `cdf53::rle_expanded_len` counts, on
+    /// streams of every shape: random bytes (so escapes, runs and a lone
+    /// trailing escape all occur), of unequal lengths, empty ones included.
+    #[test]
+    fn three_streams_scanned_together_count_as_one_at_a_time() {
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let (mut lone_escape, mut capped) = (0, 0);
+        for _ in 0..20_000 {
+            let streams: Vec<Vec<u8>> = (0..3)
+                .map(|_| {
+                    let n = (next() % 40) as usize;
+                    // Mostly tokens that keep the count near 128, so the exact
+                    // and the capped cases both occur.
+                    (0..n)
+                        .map(|_| match next() % 6 {
+                            0 => 0x7F,
+                            1 => 0x80 | (next() % 128) as u8,
+                            _ => (next() % 0x7F) as u8,
+                        })
+                        .collect()
+                })
+                .collect();
+            let want: Vec<usize> = streams.iter().map(|x| cdf53::rle_expanded_len(x)).collect();
+            let got = expanded_len_3([&streams[0], &streams[1], &streams[2]]);
+            assert_eq!(got.to_vec(), want, "{streams:02x?}");
+            lone_escape += streams.iter().filter(|x| x.last() == Some(&0x7F)).count();
+            capped += want.iter().filter(|&&n| n == 129).count();
+        }
+        assert!(lone_escape > 100 && capped > 100, "{lone_escape} {capped}");
     }
 
     /// A stream whose lengths are right but whose tokens expand to 127 or 129
