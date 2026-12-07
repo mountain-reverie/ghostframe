@@ -284,8 +284,10 @@ Every new test is checked by breaking the code it guards and watching it fail
   case). Must not enter. Must enter for the same timeline when the fade runs
   for 2 s at a demand above 0.70 x capacity.
 - **Bridge tests:** the handoff takes `repaint=none` with no `Decoded` frame
-  acks and `repaint=marked` with one; the session-start stretch is always
-  marked, decoded or not; the late-`Decoded` case; marked tiles
+  acks and `repaint=marked` with one; the session-start stretch always
+  repaints, marked when a picture was decoded and unmarked otherwise (3.1); the
+  late-`Decoded` case, session-start stretches included: a late decode after
+  an unmarked exit owes one marked repaint; marked tiles
   carry the bit on every pass including a loss-path retransmission.
 - **Protocol tests:** round trip of the repaint bit; a fuzz/corpus update if
   the tile header has one.
