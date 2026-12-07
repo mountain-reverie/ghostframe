@@ -4138,6 +4138,224 @@ impl GpuFrameProcessor {
     }
 }
 
+/// The GPU-time measurement `cdf53_encode_gpu_time` reads: per repetition, the
+/// microseconds the GPU spent in each stage over the same tiles.
+#[cfg(all(test, feature = "cdf53-diag"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cdf53GpuSample {
+    /// The forward-only stage (the diag forward shader).
+    pub(crate) forward_us: f64,
+    /// The whole encode stage, workgroup variant: counter fill, barrier, dispatch.
+    pub(crate) encode_wg_us: f64,
+    /// The same, subgroup variant; `None` when the device has no such pipeline.
+    pub(crate) encode_sg_us: Option<f64>,
+    /// The encode stage over an empty list (zero workgroups): the fixed cost of
+    /// the counter fill and the barriers alone.
+    pub(crate) empty_us: f64,
+}
+
+#[cfg(all(test, feature = "cdf53-diag"))]
+impl GpuFrameProcessor {
+    /// Time the forward stage and each encode variant over `tiles` (at most
+    /// `MAX_ESCALATION_PER_FRAME`) with GPU timestamps, `reps` times. `Ok(None)`
+    /// when the queue family has no valid timestamp bits.
+    pub(crate) fn measure_cdf53_gpu_us(
+        &mut self,
+        tiles: &[Vec<u8>],
+        reps: usize,
+    ) -> Result<Option<Vec<Cdf53GpuSample>>, GpuError> {
+        assert!(tiles.len() <= MAX_ESCALATION_PER_FRAME && !tiles.is_empty());
+        // SAFETY: the processor's own handles, used by one thread (`&mut self`); the pixels
+        // image is imported before and destroyed after the recording, every command buffer is
+        // submitted and waited on (`submit_frame_cmd_and_wait`) before its query results are
+        // read, the descriptor-set guards outlive that wait, and the query pool is destroyed on
+        // every path once no submission uses it.
+        unsafe {
+            let _gpu = crate::gpu_test_lock::lock();
+            let family = self
+                .instance
+                .get_physical_device_queue_family_properties(self.physical_device)
+                [self.queue_family_index as usize];
+            if family.timestamp_valid_bits == 0 {
+                return Ok(None);
+            }
+            let mask = if family.timestamp_valid_bits >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << family.timestamp_valid_bits) - 1
+            };
+            let period = f64::from(
+                self.instance
+                    .get_physical_device_properties(self.physical_device)
+                    .limits
+                    .timestamp_period,
+            );
+            let n = tiles.len();
+            let cols = (n as u32).min(32);
+            let rows = (n as u32).div_ceil(cols);
+            let (w, h) = (cols * 32, rows * 32);
+            let stride = w * 4;
+            let mut pixels = vec![0u8; (stride * h) as usize];
+            for (i, t) in tiles.iter().enumerate() {
+                let (tx, ty) = (i as u32 % cols, i as u32 / cols);
+                for row in 0..32usize {
+                    let dst = ((ty * 32 + row as u32) * stride + tx * 128) as usize;
+                    pixels[dst..dst + 128].copy_from_slice(&t[row * 128..row * 128 + 128]);
+                }
+            }
+            for i in 0..n {
+                *self.cdf53_fallback_list.ptr.add(i) = i as u32;
+            }
+            let current = self.import_pixels(&pixels, w, h, stride)?;
+            let pool = self.device.create_query_pool(
+                &vk::QueryPoolCreateInfo::default()
+                    .query_type(vk::QueryType::TIMESTAMP)
+                    .query_count(5),
+                None,
+            );
+            let pool = match pool {
+                Ok(p) => p,
+                Err(e) => {
+                    self.destroy_prev_frame(current);
+                    return Err(e.into());
+                }
+            };
+            let result = (|| -> Result<Vec<Cdf53GpuSample>, GpuError> {
+                let mut samples = Vec::with_capacity(reps);
+                let have_sg = self.cdf53_encode_sg.is_some();
+                for _ in 0..reps {
+                    let cmd = self.begin_frame_cmd()?;
+                    self.device.begin_command_buffer(
+                        cmd,
+                        &vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    )?;
+                    self.device.cmd_reset_query_pool(cmd, pool, 0, 5);
+                    let to_general = vk::ImageMemoryBarrier::default()
+                        .old_layout(vk::ImageLayout::PREINITIALIZED)
+                        .new_layout(vk::ImageLayout::GENERAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(current.image)
+                        .subresource_range(vk::ImageSubresourceRange {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            base_mip_level: 0,
+                            level_count: 1,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        })
+                        .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                        .dst_access_mask(vk::AccessFlags::SHADER_READ);
+                    self.device.cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::HOST,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        std::slice::from_ref(&to_general),
+                    );
+                    // Each stamp waits for every earlier dispatch; the barrier after it keeps
+                    // the next stage from starting before the stamp.
+                    let stamp = |i: u32| {
+                        self.device.cmd_write_timestamp(
+                            cmd,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            pool,
+                            i,
+                        );
+                        let order = vk::MemoryBarrier::default()
+                            .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                            .dst_access_mask(vk::AccessFlags::SHADER_READ);
+                        self.device.cmd_pipeline_barrier(
+                            cmd,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::DependencyFlags::empty(),
+                            std::slice::from_ref(&order),
+                            &[],
+                            &[],
+                        );
+                    };
+                    let direct = |k: u32| StageDispatch::Direct(k, 1, 1);
+                    let list = self.cdf53_fallback_list.buffer;
+                    stamp(0);
+                    let g_fwd = self.run_cdf53_forward_stage(
+                        cmd,
+                        current.view,
+                        cols,
+                        rows,
+                        list,
+                        self.cdf53_coefficients_buffer,
+                        direct(n as u32),
+                    )?;
+                    stamp(1);
+                    let g_wg = self.run_cdf53_encode_stage(
+                        cmd,
+                        Cdf53Encoder::Workgroup,
+                        current.view,
+                        cols,
+                        rows,
+                        list,
+                        &self.cdf53_fallback_out,
+                        direct(n as u32),
+                    )?;
+                    stamp(2);
+                    let g_sg = if have_sg {
+                        Some(self.run_cdf53_encode_stage(
+                            cmd,
+                            Cdf53Encoder::Subgroup,
+                            current.view,
+                            cols,
+                            rows,
+                            list,
+                            &self.cdf53_fallback_out,
+                            direct(n as u32),
+                        )?)
+                    } else {
+                        None
+                    };
+                    stamp(3);
+                    let g_empty = self.run_cdf53_encode_stage(
+                        cmd,
+                        Cdf53Encoder::Workgroup,
+                        current.view,
+                        cols,
+                        rows,
+                        list,
+                        &self.cdf53_fallback_out,
+                        direct(0),
+                    )?;
+                    stamp(4);
+                    self.device.end_command_buffer(cmd)?;
+                    self.submit_frame_cmd_and_wait(cmd)?;
+                    let mut t = [0u64; 5];
+                    self.device.get_query_pool_results(
+                        pool,
+                        0,
+                        &mut t,
+                        vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                    )?;
+                    drop((g_fwd, g_wg, g_sg, g_empty));
+                    let us = |a: usize, b: usize| {
+                        ((t[b] & mask).wrapping_sub(t[a] & mask) & mask) as f64 * period / 1000.0
+                    };
+                    samples.push(Cdf53GpuSample {
+                        forward_us: us(0, 1),
+                        encode_wg_us: us(1, 2),
+                        encode_sg_us: have_sg.then(|| us(2, 3)),
+                        empty_us: us(3, 4),
+                    });
+                }
+                Ok(samples)
+            })();
+            self.device.destroy_query_pool(pool, None);
+            self.destroy_prev_frame(current);
+            result.map(Some)
+        }
+    }
+}
+
 #[cfg(test)]
 mod merge_tests {
     use super::merge_runs;

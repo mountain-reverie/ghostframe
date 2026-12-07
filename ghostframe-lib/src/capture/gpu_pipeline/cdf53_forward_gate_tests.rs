@@ -6,6 +6,7 @@
 //! shader variant gated (the encode variants are held to the oracle by
 //! `cdf53_encode_gate_tests`). Needs a Vulkan GPU; CI skips this module by name.
 
+use super::cdf53_encode::Cdf53Encoder;
 use super::*;
 use crate::encoder::cdf53;
 
@@ -16,7 +17,8 @@ const NEEDS_GPU: &str =
 fn a_full_noise_frame_matches_the_cpu_forward_on_every_listed_tile() {
     let (w, h) = (1920u32, 1088u32);
     let (cols, rows) = (w / 32, h / 32);
-    let mut gpu = GpuFrameProcessor::new(cols * rows + 8).expect(NEEDS_GPU);
+    let mut gpu =
+        GpuFrameProcessor::unchecked(cols * rows + 8, Cdf53Encoder::Workgroup).expect(NEEDS_GPU);
     let mut s = 0x2545_F491_4F6C_DD1Du64;
     let px: Vec<u8> = (0..w * h)
         .flat_map(|_| {
