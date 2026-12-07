@@ -35,8 +35,9 @@ SHADERC_VERSION=2026.4
 # One row per .spv: name|compiler|source|extra arguments. The compiler and the
 # arguments are the exact invocation that reproduces the committed bytes, which
 # were measured, not chosen: ten files are plain `glslangValidator -V`, tile_sad
-# is plain `glslc` (no -O), cdf53_forward is `glslc -O` for Vulkan 1.1 with its
-# define. Unifying them on one tool and one flag set would change the SPIR-V the
+# is plain `glslc` (no -O), and the three cdf53_* variants (forward, encode_sg,
+# encode_wg) are `glslc -O --target-env=vulkan1.1` with their define (the _wg
+# one has none). Unifying them on one tool and one flag set would change the SPIR-V the
 # GPU runs; that is a separate PR with GPU gates, not a recipe edit.
 SHADERS=(
     "bgra_to_nv12|glslang|bgra_to_nv12.comp|"
@@ -51,6 +52,8 @@ SHADERS=(
     "tile_analysis|glslang|tile_analysis.comp|"
     "tile_sad|glslc|tile_sad.comp|"
     "cdf53_forward|glslc|cdf53_encode.comp|-O --target-env=vulkan1.1 -DCDF53_FORWARD_ONLY=1"
+    "cdf53_encode_sg|glslc|cdf53_encode.comp|-O --target-env=vulkan1.1 -DCDF53_RLE_SUBGROUP=1"
+    "cdf53_encode_wg|glslc|cdf53_encode.comp|-O --target-env=vulkan1.1"
 )
 
 cmd=${1:-}

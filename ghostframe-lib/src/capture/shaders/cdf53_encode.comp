@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #version 450
-// cdf53_encode.comp -- the CDF 5/3 tile transform on the server GPU.
+// cdf53_encode.comp -- the CDF 5/3 tile transform and encode on the server GPU.
 //
-// One workgroup of 96 invocations per listed tile. Invocation l works on
-// channel l / 32 (0 = B, 1 = G, 2 = R) and line l % 32 of it. The tile is
+// One workgroup of 96 invocations per listed tile. Each invocation has a
+// role r = channel * 32 + line (channel 0 = B, 1 = G, 2 = R). The tile is
 // loaded into workgroup memory, then three levels of integer 5/3 lifting
 // run with one invocation per line, the whole line held in locals by the
 // generated lift_* functions, and one barrier between a row pass and a
@@ -11,24 +11,47 @@
 // the oracle: same predict/update rounding, same mirror boundary, same
 // coefficient layout.
 //
-// Variants (glslc -D):
-//   CDF53_FORWARD_ONLY=1  write CDF53_TOTAL_COEFFS i32 per list slot
-//                         (cdf53_forward.spv)
+// The encode variants then do what `cdf53::encode_passes_sparse` does:
+// 14 bit-planes per channel (pass 0 = sign, pass p = magnitude bit 13 - p),
+// `present_passes`, the RLE of every present (pass, channel) plane, and the
+// tile's payload, which is the concatenation of its present passes' payloads
+// in ascending pass order. It is assembled in workgroup memory, given space
+// in the payload buffer by one atomicAdd, and copied out as whole words,
+// with a 12-word record per list slot (see `cdf53_encode.rs`, RECORD_WORDS).
 //
-// Rebuild after any edit: `just shaders-cdf53` (regenerates the lifting
-// block, then compiles the variants above).
+// Variants (glslc -D):
+//   CDF53_FORWARD_ONLY=1   write CDF53_TOTAL_COEFFS i32 per list slot
+//                          (cdf53_forward.spv)
+//   CDF53_RLE_SUBGROUP=1   encode; RLE scans with subgroup shuffles and
+//                          ballots inside aligned 32-lane clusters
+//                          (cdf53_encode_sg.spv). Roles come from the
+//                          subgroup numbering, so any subgroup size that is
+//                          a multiple of 32 works.
+//   (neither)              encode; RLE scans in workgroup memory, basic
+//                          compute only (cdf53_encode_wg.spv)
+//
+// Rebuild after any edit: `just shaders` (regenerates the lifting
+// block, then compiles every variant).
+
+#if CDF53_RLE_SUBGROUP
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#endif
+#extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 96, local_size_y = 1, local_size_z = 1) in;
 
-// Binding 0: the frame, a B8G8R8A8 storage image; imageLoad's .b/.g/.r are
-// the B/G/R bytes (the rgba8 qualifier only sets the read format).
+// Binding 0: the frame, a B8G8R8A8 storage image, read as the old L1 did.
 layout(set = 0, binding = 0, rgba8) readonly uniform image2D current_frame;
 
-// Binding 1: tile list; workgroup N transforms tile tile_indices[N].
+// Binding 1: tile list; workgroup N works on tile tile_indices[N].
 layout(set = 0, binding = 1, std430) readonly buffer Cdf53TileList {
     uint tile_indices[];
 };
 
+#if CDF53_FORWARD_ONLY
 // Binding 2: 3 x 1024 i32 per list slot: B, G, R, each in the layout
 // LL3 HL3 LH3 HH3 (16 each), HL2 LH2 HH2 (64 each), HL1 LH1 HH1 (256 each).
 layout(set = 0, binding = 2, std430) writeonly buffer Cdf53Coefficients {
@@ -37,14 +60,56 @@ layout(set = 0, binding = 2, std430) writeonly buffer Cdf53Coefficients {
 
 layout(push_constant) uniform PushConstants {
     uint cols;
-    uint rows;   // unused; keeps the 8-byte push range the stage was built with
+    uint rows;
 };
+#else
+// Binding 2: the packed payloads, every tile at a 4-byte aligned offset.
+layout(set = 0, binding = 2, std430) writeonly buffer Cdf53Payload {
+    uint payload[];
+};
+// Binding 3: RECORD_WORDS (12) per list slot:
+//   0 byte offset in the payload   1 byte length
+//   2 present_passes | status << 16 (status 1: no room, nothing written)
+//   3..9 per-pass byte lengths, u16 x 14, pass 0 in the low half of word 3
+//   10, 11 zero
+layout(set = 0, binding = 3, std430) writeonly buffer Cdf53Records {
+    uint records[];
+};
+// Binding 4: bytes handed out so far; zeroed by the host before the dispatch.
+layout(set = 0, binding = 4, std430) buffer Cdf53Used {
+    uint used;
+};
+
+layout(push_constant) uniform PushConstants {
+    uint cols;
+    uint rows;
+    uint cap_bytes;   // size of the payload buffer
+};
+#endif
 
 const uint ROW = 33u;          // padded row stride, words (no bank conflicts on columns)
 const uint CHS = 32u * ROW;    // channel stride, words
 
-// The tile, one 32 x 33 plane per channel; transformed in place.
+// The tile, one 32 x 33 plane per channel, transformed in place. In the
+// encode variants it is reused, once the bit-planes are out, as the byte
+// staging area of the tile's payload (at most 14 * 776 bytes = 2716 words).
 shared int A[3u * CHS];
+
+#if !CDF53_FORWARD_ONLY
+const uint STAGE_WORDS = 2716u;  // CDF53_PASS_COUNT * MAX_PASS_PAYLOAD / 4
+const uint RECORD_WORDS = 12u;
+
+shared uint P[42u * 32u];        // plane words: stream q = pass * 3 + channel, word w
+shared uint present_bits;
+shared uint slen[42u];           // RLE bytes of stream q (0 when its pass is absent)
+shared uint soff[42u];           // offset of stream q's 2-byte length in the payload
+shared uint tile_len;            // payload bytes of this tile
+shared uint tile_base;           // byte offset in the payload buffer, 0xFFFFFFFF: no room
+#if !CDF53_RLE_SUBGROUP
+shared uint S[42u * 32u];        // per word: RLE bytes, then their inclusive prefix sum
+shared uint N[42u * 32u];        // per word: first non-zero byte at or after it (128: none)
+#endif
+#endif
 
 // BEGIN GENERATED LIFTING (cdf53_shader_gen.rs; `just shaders-cdf53`)
 void lift_rows_32(uint base) {
@@ -421,14 +486,113 @@ uint lay2pos(uint i) {
     return y * ROW + x;
 }
 
+// This invocation's role, channel * 32 + line.
+uint role() {
+#if CDF53_RLE_SUBGROUP
+    // Vulkan does not promise how a 96-wide workgroup maps onto subgroups;
+    // numbering roles by subgroup puts every 32-role channel in one aligned
+    // 32-lane cluster of one subgroup, which the scans below rely on.
+    return gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
+#else
+    return gl_LocalInvocationIndex;
+#endif
+}
+
+#if !CDF53_FORWARD_ONLY
+// RLE bytes that byte `v` costs (`cdf53::rle_encode`): a zero costs one
+// token if it starts a run (the byte before it is not zero), a literal
+// below 0x7F one byte, anything else the 0x7F escape plus itself.
+uint byte_cost(uint v, bool prev_zero) {
+    return v == 0u ? (prev_zero ? 0u : 1u) : (v < 0x7Fu ? 1u : 2u);
+}
+
+// RLE bytes of the four plane bytes in `word`; `prev0_zero`: the plane byte
+// before byte 0 exists and is zero.
+uint word_cost(uint word, bool prev0_zero) {
+    uint c = 0u;
+    [[unroll]] for (uint j = 0u; j < 4u; j++) {
+        bool pz = (j == 0u) ? prev0_zero : (((word >> (8u * (j - 1u))) & 255u) == 0u);
+        c += byte_cost((word >> (8u * j)) & 255u, pz);
+    }
+    return c;
+}
+
+// OR one byte into the staged payload.
+void put_byte(uint pos, uint v) {
+    atomicOr(A[pos >> 2], int(v << (8u * (pos & 3u))));
+}
+
+// Emit the RLE tokens of word `w` of a plane (four plane bytes, the first
+// token at payload position `pos`), as `cdf53::rle_encode` would. A run of
+// zeros is emitted by the word holding its first byte; `next_nz` is the
+// index (0..128) of the first non-zero plane byte after this word.
+void emit_word(uint word, uint w, bool prev0_zero, uint next_nz, uint pos) {
+    [[unroll]] for (uint j = 0u; j < 4u; j++) {
+        uint v = (word >> (8u * j)) & 255u;
+        bool pz = (j == 0u) ? prev0_zero : (((word >> (8u * (j - 1u))) & 255u) == 0u);
+        if (v == 0u) {
+            if (!pz) {
+                uint above = (j == 3u) ? 0u : (word >> (8u * (j + 1u)));
+                uint end = (above != 0u)
+                    ? (w * 4u + j + 1u + (uint(findLSB(above)) >> 3u))
+                    : next_nz;
+                put_byte(pos, 0x80u | (end - (w * 4u + j) - 1u));
+                pos += 1u;
+            }
+        } else if (v < 0x7Fu) {
+            put_byte(pos, v);
+            pos += 1u;
+        } else {
+            put_byte(pos, 0x7Fu);
+            put_byte(pos + 1u, v);
+            pos += 2u;
+        }
+    }
+}
+
+// For word w of stream q: its RLE cost, the RLE bytes of the words before
+// it, the stream's RLE length, and the first non-zero plane byte after it.
+// The subgroup variant must be called by all 96 invocations together.
+void stream_scan(uint q, uint w, out uint cost, out uint excl, out uint total, out uint next_nz) {
+    uint word = P[q * 32u + w];
+    bool p0z = (w != 0u) && ((P[q * 32u + w - 1u] >> 24) == 0u);
+    cost = word_cost(word, p0z);
+#if CDF53_RLE_SUBGROUP
+    const uint sub = gl_SubgroupInvocationID;
+    const uint cbase = sub & ~31u;
+    uint incl = cost;
+    [[unroll]] for (uint d = 1u; d < 32u; d <<= 1u) {
+        uint o = subgroupShuffleUp(incl, d);
+        if (w >= d) { incl += o; }
+    }
+    total = subgroupShuffle(incl, cbase + 31u);
+    excl = incl - cost;
+    uint m = subgroupBallot(word != 0u)[sub >> 5u];
+    uint later = (w == 31u) ? 0u : (m & ~((2u << w) - 1u));
+    uint nl = (later == 0u) ? w : uint(findLSB(later));
+    uint nwv = subgroupShuffle(word, cbase + nl);
+    next_nz = (later == 0u) ? 128u : (nl * 4u + (uint(findLSB(nwv)) >> 3u));
+#else
+    uint idx = q * 32u + w;
+    total = S[q * 32u + 31u];
+    excl = S[idx] - cost;
+    next_nz = (w < 31u) ? N[idx + 1u] : 128u;
+#endif
+}
+#endif
+
 void main() {
-    const uint l = gl_LocalInvocationIndex;
+    const uint l = role();
     const uint ch = l / 32u;
     const uint line = l % 32u;
     const uint slot = gl_WorkGroupID.x;
     const uint tile = tile_indices[slot];
     const uint tx = tile % cols;
     const uint ty = tile / cols;
+
+#if !CDF53_FORWARD_ONLY
+    if (l == 0u) { present_bits = 1u; }   // pass 0 is always present
+#endif
 
     // Load: 1024 pixels, coalesced along x; imageLoad of rgba8 returns
     // [0, 1] floats, so round back to the byte.
@@ -461,6 +625,149 @@ void main() {
         coefficients[slot * 3072u + u] = A[(u >> 10) * CHS + lay2pos(u & 1023u)];
     }
 #else
-#error "only the forward-only variant exists (CDF53_FORWARD_ONLY=1)"
+    // ---- Bit-planes: role (ch, line) builds word `line` of all 14 planes
+    // of channel ch, from layout coefficients 32 * line .. 32 * line + 31.
+    {
+        uint wd[14];
+        [[unroll]] for (uint p = 0u; p < 14u; p++) { wd[p] = 0u; }
+        for (uint k = 0u; k < 32u; k++) {
+            // As i16, like the CPU path's `v as i16` (a no-op for 8-bit input).
+            int v = (A[ch * CHS + lay2pos(line * 32u + k)] << 16) >> 16;
+            uint m = uint(abs(v));
+            wd[0] |= (v < 0 ? 1u : 0u) << k;
+            [[unroll]] for (uint p = 1u; p < 14u; p++) {
+                wd[p] |= ((m >> (13u - p)) & 1u) << k;
+            }
+        }
+        uint mask = 0u;
+        [[unroll]] for (uint p = 0u; p < 14u; p++) {
+            P[(p * 3u + ch) * 32u + line] = wd[p];
+            mask |= (wd[p] != 0u ? 1u : 0u) << p;
+        }
+        atomicOr(present_bits, mask);
+    }
+    barrier();   // planes complete; the coefficients in A are dead
+
+    // A becomes the payload staging area: zero it.
+    for (uint i = l; i < STAGE_WORDS; i += 96u) { A[i] = 0; }
+#if !CDF53_RLE_SUBGROUP
+    // Per-word RLE cost and first non-zero byte, for the workgroup scans.
+    [[unroll]] for (uint p = 0u; p < 14u; p++) {
+        uint idx = (p * 3u + ch) * 32u + line;
+        uint word = P[idx];
+        bool p0z = (line != 0u) && ((P[idx - 1u] >> 24) == 0u);
+        S[idx] = word_cost(word, p0z);
+        N[idx] = (word != 0u) ? (line * 4u + (uint(findLSB(word)) >> 3u)) : 128u;
+    }
+#endif
+    barrier();
+    const uint present = present_bits;
+
+#if !CDF53_RLE_SUBGROUP
+    // Inclusive prefix sum (S) and suffix minimum (N) over each stream's 32
+    // words, every stream at once: role (ch, line) owns entry `line` of the
+    // 14 streams of channel ch.
+    for (uint d = 1u; d < 32u; d <<= 1u) {
+        uint ts[14];
+        uint tn[14];
+        [[unroll]] for (uint p = 0u; p < 14u; p++) {
+            uint idx = (p * 3u + ch) * 32u + line;
+            ts[p] = (line >= d) ? S[idx - d] : 0u;
+            tn[p] = (line + d < 32u) ? N[idx + d] : 128u;
+        }
+        barrier();
+        [[unroll]] for (uint p = 0u; p < 14u; p++) {
+            uint idx = (p * 3u + ch) * 32u + line;
+            S[idx] += ts[p];
+            N[idx] = min(N[idx], tn[p]);
+        }
+        barrier();
+    }
+#endif
+
+    // ---- Stream lengths.
+    [[unroll]] for (uint p = 0u; p < 14u; p++) {
+        uint q = p * 3u + ch;
+        uint cost, excl, total, next_nz;
+        stream_scan(q, line, cost, excl, total, next_nz);
+        if (line == 0u) {
+            slen[q] = (((present >> p) & 1u) != 0u) ? total : 0u;
+        }
+    }
+    barrier();
+
+    // ---- Layout of the tile's payload, and its space in the buffer.
+    //   [present_passes u16 BE] then, per present pass in order, per channel:
+    //   [RLE length u16 BE][RLE bytes]
+    if (l == 0u) {
+        uint off = 2u;
+        for (uint q = 0u; q < 42u; q++) {
+            soff[q] = off;
+            if (((present >> (q / 3u)) & 1u) != 0u) { off += 2u + slen[q]; }
+        }
+        tile_len = off;
+        uint padded = (off + 3u) & ~3u;
+        uint base = atomicAdd(used, padded);
+        tile_base = (base + padded <= cap_bytes) ? base : 0xFFFFFFFFu;
+    }
+    barrier();
+
+    // ---- Emit: every present stream's length and tokens into A.
+    if (l == 0u) {
+        put_byte(0u, present >> 8);
+        put_byte(1u, present & 255u);
+    }
+    [[unroll]] for (uint p = 0u; p < 14u; p++) {
+        uint q = p * 3u + ch;
+        uint cost, excl, total, next_nz;
+        stream_scan(q, line, cost, excl, total, next_nz);
+        if (((present >> p) & 1u) != 0u) {
+            if (line == 0u) {
+                put_byte(soff[q], total >> 8);
+                put_byte(soff[q] + 1u, total & 255u);
+            }
+            uint word = P[q * 32u + line];
+            bool p0z = (line != 0u) && ((P[q * 32u + line - 1u] >> 24) == 0u);
+            emit_word(word, line, p0z, next_nz, soff[q] + 2u + excl);
+        }
+    }
+    barrier();
+
+    // ---- Record and copy-out.
+    const uint rec = slot * RECORD_WORDS;
+    if (l == 0u) {
+        if (tile_base == 0xFFFFFFFFu) {
+            records[rec + 0u] = 0u;
+            records[rec + 1u] = 0u;
+            records[rec + 2u] = present | (1u << 16);
+            for (uint i = 3u; i < RECORD_WORDS; i++) { records[rec + i] = 0u; }
+        } else {
+            records[rec + 0u] = tile_base;
+            records[rec + 1u] = tile_len;
+            records[rec + 2u] = present;
+            // Per-pass lengths: pass 0 carries the 2-byte present_passes too.
+            for (uint pair = 0u; pair < 7u; pair++) {
+                uint packed = 0u;
+                for (uint h = 0u; h < 2u; h++) {
+                    uint p = pair * 2u + h;
+                    uint plen = 0u;
+                    if (((present >> p) & 1u) != 0u) {
+                        plen = (p == 0u) ? 2u : 0u;
+                        for (uint c = 0u; c < 3u; c++) { plen += 2u + slen[p * 3u + c]; }
+                    }
+                    packed |= plen << (16u * h);
+                }
+                records[rec + 3u + pair] = packed;
+            }
+            records[rec + 10u] = 0u;
+            records[rec + 11u] = 0u;
+        }
+    }
+    if (tile_base != 0xFFFFFFFFu) {
+        const uint words = (tile_len + 3u) >> 2;
+        for (uint i = l; i < words; i += 96u) {
+            payload[(tile_base >> 2) + i] = uint(A[i]);
+        }
+    }
 #endif
 }
