@@ -1348,9 +1348,12 @@ impl Drop for GpuFrameProcessor {
     }
 }
 
+mod cdf53_encode;
 mod error;
 mod frame;
 mod setup;
+
+pub use cdf53_encode::Cdf53Encoded;
 
 #[cfg(test)]
 pub(crate) mod dmabuf_fixture;

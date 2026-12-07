@@ -97,12 +97,7 @@ pub struct GpuDiag {
     pub first_nonzero: Option<(usize, u32, u32)>,
 }
 
-/// One CDF 5/3 tile's passes, encoded.
-#[derive(Debug)]
-pub struct Cdf53Encoded {
-    pub present_passes: u16,
-    pub passes: Vec<(u8, Vec<u8>)>,
-}
+pub use crate::capture::gpu_pipeline::Cdf53Encoded;
 
 /// A dirty tile from the GPU's CDF 5/3 compact list, encoded.
 #[derive(Debug)]
