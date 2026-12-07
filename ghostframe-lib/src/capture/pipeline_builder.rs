@@ -134,6 +134,32 @@ pub(super) unsafe fn build_compute_pipeline(
     push_constant_size: u32,
     shader_module: vk::ShaderModule,
 ) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), GpuError> {
+    // SAFETY: the caller's contract (`# Safety`) is `build_compute_pipeline_sized`'s, and no
+    // subgroup size is requested.
+    unsafe {
+        build_compute_pipeline_sized(device, bindings, push_constant_size, shader_module, None)
+    }
+}
+
+/// As [`build_compute_pipeline`], optionally pinning the stage's subgroup size.
+///
+/// # Safety
+///
+/// Caller must ensure `device` is a valid `ash::Device` and `shader_module`
+/// is a valid compute shader module created against the same device.
+/// `required_subgroup_size`: see `VkPipelineShaderStageRequiredSubgroupSizeCreateInfo`;
+/// the device must have been created with `VK_EXT_subgroup_size_control` and its
+/// `subgroupSizeControl` and `computeFullSubgroups` features, and the shader's
+/// workgroup must be a whole number of subgroups of that size (when it is `Some`
+/// the stage also sets `REQUIRE_FULL_SUBGROUPS`: the encode's 96 invocations are
+/// 3 x 32).
+pub(super) unsafe fn build_compute_pipeline_sized(
+    device: &ash::Device,
+    bindings: &[BindingSpec],
+    push_constant_size: u32,
+    shader_module: vk::ShaderModule,
+    required_subgroup_size: Option<u32>,
+) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout, vk::Pipeline), GpuError> {
     // SAFETY: the caller's contract (`# Safety`) gives a valid device and a shader module
     // created from it. The `CreateInfo`s borrow `layout_bindings`, `push_ranges` and
     // `entry_name`, which live to the end of the call; the descriptor-set layout and the
@@ -172,10 +198,17 @@ pub(super) unsafe fn build_compute_pipeline(
         fail_point("build_compute_pipeline:pipeline")?;
 
         let entry_name = c"main";
-        let stage = vk::PipelineShaderStageCreateInfo::default()
+        let mut required = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
+            .required_subgroup_size(required_subgroup_size.unwrap_or(0));
+        let mut stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(shader_module)
             .name(entry_name);
+        if required_subgroup_size.is_some() {
+            stage = stage
+                .flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS)
+                .push_next(&mut required);
+        }
         // DISPATCH_BASE lets a stage run over a band of workgroups
         // (`vkCmdDispatchBase`) with `gl_WorkGroupID` already offset, which is how
         // a damaged frame compares only the tile rows it uploaded.

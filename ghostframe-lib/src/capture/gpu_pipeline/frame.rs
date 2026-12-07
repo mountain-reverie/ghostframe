@@ -2835,6 +2835,103 @@ impl GpuFrameProcessor {
         }
     }
 
+    /// Stage 4c, encode variant: the whole of `cdf53::encode_passes_sparse` on
+    /// the GPU. One 96-invocation workgroup per list slot (`cdf53_encode.comp`,
+    /// the `_sg` or `_wg` variant by `encoder`) reads the frame image and
+    /// `list_buffer` and writes the tile's payload, a record and the shared byte
+    /// counter into `out`. Zeroes `out`'s counter first (a fill and a barrier),
+    /// and ends with a `SHADER_WRITE` to `HOST_READ` barrier on all three of
+    /// `out`'s buffers.
+    ///
+    /// # Safety
+    ///
+    /// Caller must:
+    ///   - Ensure `current_view` is in `GENERAL` layout.
+    ///   - For `StageDispatch::Indirect`, ensure the args buffer is barriered
+    ///     for `INDIRECT_COMMAND_READ`, and that `list_buffer` is barriered
+    ///     for `SHADER_READ`.
+    ///   - Hold the returned guard alive until after `wait_for_fences`.
+    ///   - Read `out` on the host only after that wait.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the stage takes the frame's whole recording state; a struct for one private helper would only rename the arguments"
+    )]
+    unsafe fn run_cdf53_encode_stage<'a>(
+        &'a self,
+        cmd: vk::CommandBuffer,
+        encoder: Cdf53Encoder,
+        current_view: vk::ImageView,
+        cols: u32,
+        rows: u32,
+        list_buffer: vk::Buffer,
+        out: &Cdf53Out,
+        dispatch: StageDispatch<'_>,
+    ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
+        // recording state of `cmd`, the layouts and barriers the inputs need, and how long the
+        // returned guard must live); every Vulkan handle used here belongs to this processor
+        // and was created from `self.device`, which is destroyed only in `Drop` after
+        // `device_wait_idle`; `out`'s buffers are the processor's own persistent allocations
+        // (the fill covers the 4 bytes of `used`, which was made `TRANSFER_DST`); the
+        // processor holds `Cell`s, so it is `!Sync` and its queue, command buffer and fence
+        // are used by one thread at a time, which is Vulkan's external-synchronisation rule.
+        unsafe {
+            let stage = match encoder {
+                Cdf53Encoder::Subgroup => self.cdf53_encode_sg.as_ref().ok_or_else(|| {
+                    GpuError::Cdf53Encode("the subgroup encode pipeline was not built".into())
+                })?,
+                Cdf53Encoder::Workgroup => &self.cdf53_encode_wg,
+            };
+            self.device.cmd_fill_buffer(cmd, out.used.buffer, 0, 4, 0);
+            let zeroed = buf_barrier(
+                out.used.buffer,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                vk::WHOLE_SIZE,
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                std::slice::from_ref(&zeroed),
+                &[],
+            );
+            let guard = self.record_stage(
+                cmd,
+                stage,
+                &[
+                    StageBinding::Image(current_view),
+                    StageBinding::Buffer(list_buffer),
+                    StageBinding::Buffer(out.payload.buffer),
+                    StageBinding::Buffer(out.records.buffer),
+                    StageBinding::Buffer(out.used.buffer),
+                ],
+                &[cols, rows, out.cap_bytes()],
+                dispatch,
+            )?;
+            let to_host = [out.payload.buffer, out.records.buffer, out.used.buffer].map(|b| {
+                buf_barrier(
+                    b,
+                    vk::AccessFlags::SHADER_WRITE,
+                    vk::AccessFlags::HOST_READ,
+                    vk::WHOLE_SIZE,
+                )
+            });
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[],
+                &to_host,
+                &[],
+            );
+            Ok(guard)
+        }
+    }
+
     /// Snapshot copy: `current_image` (GENERAL) -> `dst_image`, then restore
     /// `dst_image` to GENERAL for the next frame's SAD pass. Must be recorded
     /// after every shader dispatch that reads `current_image`.
@@ -3861,6 +3958,150 @@ impl GpuFrameProcessor {
             unsafe { self.forward_cdf53_chunk(chunk, &mut out)? };
         }
         Ok(out)
+    }
+
+    /// Encode `tiles` (32x32 BGRA, 4096 bytes each) entirely on the GPU, as
+    /// `cdf53::encode_passes_sparse` of `cdf53::forward` would, with the variant
+    /// the start-up self-test chose. One GPU round trip per chunk of
+    /// `MAX_ESCALATION_PER_FRAME` tiles. Must not be called while a frame is in
+    /// flight; the fallback outputs are separate from the frame's, so its
+    /// escalation readback is unaffected.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        expect(dead_code, reason = "called by the frame backend from the next task")
+    )]
+    pub fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, GpuError> {
+        self.encode_cdf53_tiles_with(self.cdf53_encoder, tiles)
+    }
+
+    /// [`Self::encode_cdf53_tiles`] with the variant named (the self-test and the
+    /// gate tests run each).
+    pub(crate) fn encode_cdf53_tiles_with(
+        &mut self,
+        encoder: Cdf53Encoder,
+        tiles: &[&[u8]],
+    ) -> Result<Vec<Cdf53Encoded>, GpuError> {
+        const TILE_BYTES: usize = 32 * 32 * 4;
+        if let Some(i) = tiles.iter().position(|t| t.len() != TILE_BYTES) {
+            return Err(GpuError::Geometry(format!(
+                "encode_cdf53_tiles: tile {i} is not {TILE_BYTES} bytes"
+            )));
+        }
+        let mut out = Vec::with_capacity(tiles.len());
+        for chunk in tiles.chunks(MAX_ESCALATION_PER_FRAME) {
+            // SAFETY: the chunk is validated above; the unsafe block records and submits one
+            // command buffer and waits for its fence before reading the mapped outputs, then
+            // frees every object it made.
+            unsafe { self.encode_cdf53_chunk(encoder, chunk, &mut out)? };
+        }
+        Ok(out)
+    }
+
+    unsafe fn encode_cdf53_chunk(
+        &mut self,
+        encoder: Cdf53Encoder,
+        chunk: &[&[u8]],
+        out: &mut Vec<Cdf53Encoded>,
+    ) -> Result<(), GpuError> {
+        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
+        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
+        // command buffer and fence are used by one thread at a time, which is Vulkan's external-
+        // synchronisation rule, `&mut self` gives exclusive access, and every Vulkan handle used
+        // here belongs to this processor and was created from `self.device`, which is destroyed
+        // only in `Drop` after `device_wait_idle`. The fallback list and outputs are the
+        // processor's persistent `HOST_VISIBLE` mappings, sized for `MAX_ESCALATION_PER_FRAME`
+        // tiles, and `encode_cdf53_tiles_with` passes at most that many per chunk, so the
+        // `ptr.add(i)` writes stay inside them. The host reads the outputs only after the
+        // host-read barrier was recorded and `submit_frame_cmd_and_wait` returned `Ok` (the
+        // fence wait), and the transient `current` image is destroyed on every path
+        // (failed-wait exception as in `process_frame_with_imported`).
+        unsafe {
+            #[cfg(test)]
+            let _gpu = crate::gpu_test_lock::lock();
+            let n = chunk.len();
+            let cols = (n as u32).min(32);
+            let rows = (n as u32).div_ceil(cols.max(1));
+            let (w, h) = (cols * 32, rows * 32);
+            let stride = w * 4;
+            let mut pixels = vec![0u8; (stride * h) as usize];
+            for (i, t) in chunk.iter().enumerate() {
+                let (tx, ty) = (i as u32 % cols, i as u32 / cols);
+                for row in 0..32usize {
+                    let dst = ((ty * 32 + row as u32) * stride + tx * 128) as usize;
+                    pixels[dst..dst + 128].copy_from_slice(&t[row * 128..row * 128 + 128]);
+                }
+            }
+            for i in 0..n {
+                *self.cdf53_fallback_list.ptr.add(i) = i as u32;
+            }
+            let current = self.import_pixels(&pixels, w, h, stride)?;
+            let result = (|| -> Result<(), GpuError> {
+                let cmd = self.begin_frame_cmd()?;
+                self.device.begin_command_buffer(
+                    cmd,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )?;
+                fail_point("encode_cdf53_chunk")?;
+                let barrier = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::PREINITIALIZED)
+                    .new_layout(vk::ImageLayout::GENERAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(current.image)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ);
+                self.device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::HOST,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    std::slice::from_ref(&barrier),
+                );
+                let guard = self.run_cdf53_encode_stage(
+                    cmd,
+                    encoder,
+                    current.view,
+                    cols,
+                    rows,
+                    self.cdf53_fallback_list.buffer,
+                    &self.cdf53_fallback_out,
+                    StageDispatch::Direct(n as u32, 1, 1),
+                )?;
+                self.device.end_command_buffer(cmd)?;
+                self.submit_frame_cmd_and_wait(cmd)?;
+                // The fence wait returned: the GPU's writes are done.
+                let decoded = self.cdf53_fallback_out.decode(n);
+                // The descriptor sets were in use until the wait above.
+                drop(guard);
+                if decoded.len() != n {
+                    return Err(GpuError::Cdf53Encode(format!(
+                        "the encode returned {} records for {n} tiles",
+                        decoded.len()
+                    )));
+                }
+                for (i, r) in decoded.into_iter().enumerate() {
+                    match r {
+                        Ok(e) => out.push(e),
+                        Err(e) => {
+                            return Err(GpuError::Cdf53Encode(format!("tile {i}: {e}")));
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            self.destroy_prev_frame(current);
+            result
+        }
     }
 
     unsafe fn forward_cdf53_chunk(

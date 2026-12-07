@@ -75,6 +75,9 @@ pub(crate) const MAX_ESCALATION_PER_FRAME: usize = 512;
 /// ceiling to raise deliberately, not a default to forget.
 pub(crate) const MAX_FRAME_TILES: u32 = 16_384;
 
+// The encode shader's `cap_bytes` is a `u32`: the dirty payload buffer must fit it.
+const _: () = assert!(MAX_FRAME_TILES as usize * MAX_TILE_PAYLOAD <= u32::MAX as usize);
+
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -610,6 +613,22 @@ pub struct GpuFrameProcessor {
     // `cdf53_encode.comp` built with CDF53_FORWARD_ONLY=1.
     cdf53_forward: ComputeStage,
 
+    // CDF 5/3 GPU encode: the frame's dirty list, escalation and the fallback
+    // chunk each get a payload, a record per slot and a byte counter.
+    cdf53_dirty_out: Cdf53Out,
+    cdf53_escalation_out: Cdf53Out,
+    cdf53_fallback_out: Cdf53Out,
+    /// `cdf53_encode.comp`'s workgroup-memory variant: always built.
+    cdf53_encode_wg: ComputeStage,
+    /// Its subgroup variant, when the device supports it and the pipeline built.
+    cdf53_encode_sg: Option<ComputeStage>,
+    /// How the subgroup variant can run on this device (`None`: it cannot, or
+    /// the operator chose `wg`). Tells "the device cannot" from "it could and
+    /// the build failed".
+    cdf53_subgroup_plan: Option<cdf53_encode::SubgroupPlan>,
+    /// The variant frames use, chosen by the start-up self-test.
+    cdf53_encoder: Cdf53Encoder,
+
     // PalRLE indirect-args pipeline (Stage 1.5b)
     palrle_indirect_args: ComputeStage,
     // HOST_VISIBLE | HOST_COHERENT, size = 12 bytes. Written by shader; used as
@@ -764,6 +783,67 @@ impl<T> HostBuffer<T> {
     }
 }
 
+/// One list's CDF 5/3 encode outputs: the payload bytes, a
+/// [`RECORD_WORDS`]-word record per slot, and the byte counter the shader hands
+/// payload space out with. See `cdf53_encode.rs` for the layout.
+pub(super) struct Cdf53Out {
+    pub(super) payload: HostBuffer<u8>,
+    pub(super) records: HostBuffer<u32>,
+    pub(super) used: HostBuffer<u32>,
+    /// List slots the records buffer holds; the payload buffer holds
+    /// `slots * MAX_TILE_PAYLOAD` bytes.
+    pub(super) slots: usize,
+    /// Test builds: a smaller payload capacity to hand the shader (a capacity
+    /// overflow on demand). `None` after `alloc`.
+    #[cfg(test)]
+    pub(super) cap_limit: Option<u32>,
+}
+
+impl Cdf53Out {
+    /// The payload capacity the shader is told, in bytes.
+    pub(super) fn cap_bytes(&self) -> u32 {
+        let cap = u32::try_from(self.slots * MAX_TILE_PAYLOAD).unwrap_or(u32::MAX);
+        #[cfg(test)]
+        let cap = self.cap_limit.map_or(cap, |l| l.min(cap));
+        cap
+    }
+
+    /// Unmap, destroy and free the three buffers.
+    ///
+    /// # Safety
+    /// `d` must be the device that created these objects, the GPU must be done
+    /// with them, and this must be called at most once for them.
+    pub(super) unsafe fn destroy(&self, d: &ash::Device) {
+        // SAFETY: the caller's contract (`# Safety`), for each of the three buffers, all
+        // persistently mapped by `Cdf53Out::alloc`.
+        unsafe {
+            self.payload.destroy(d);
+            self.records.destroy(d);
+            self.used.destroy(d);
+        }
+    }
+
+    /// Slots `0..n` of the last encode into this set, each checked and decoded.
+    ///
+    /// # Safety
+    /// The GPU work that wrote these buffers has completed (the caller waited the
+    /// fence), the mappings are live, and nothing writes them while the result is built.
+    pub(super) unsafe fn decode(&self, n: usize) -> Vec<Result<Cdf53Encoded, RecordError>> {
+        // SAFETY: the caller's contract: the writes are finished and the mappings live. The
+        // lengths are the allocations' own (`alloc` sized them from `slots`), the types are
+        // integers (every bit pattern is valid), and `decode_slot` never reads past what the
+        // shader reports as used.
+        unsafe {
+            let payload = mapped(self.payload.ptr as *const u8, self.slots * MAX_TILE_PAYLOAD);
+            let records = mapped(self.records.ptr as *const u32, self.slots * RECORD_WORDS);
+            let used = *self.used.ptr;
+            (0..n.min(self.slots))
+                .filter_map(|slot| decode_slot(records, payload, used, slot))
+                .collect()
+        }
+    }
+}
+
 struct NV12Buffer {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
@@ -904,15 +984,121 @@ unsafe impl Send for GpuFrameProcessor {}
 impl GpuFrameProcessor {
     /// Create a new `GpuFrameProcessor` capable of tracking up to `max_tiles` tiles.
     pub fn new(max_tiles: u32) -> Result<Self, GpuError> {
+        Self::with_cdf53_rle(max_tiles, crate::config::Cdf53RleChoice::Auto)
+    }
+
+    /// As [`Self::new`], with the operator's `GHOSTFRAME_CDF53_RLE` choice.
+    /// Fails with [`GpuError::Cdf53Encode`] when no CDF 5/3 encode variant
+    /// reproduces the CPU encoder on this device (the start-up self-test).
+    pub fn with_cdf53_rle(
+        max_tiles: u32,
+        choice: crate::config::Cdf53RleChoice,
+    ) -> Result<Self, GpuError> {
         // Test builds: GPU use is mutually exclusive with the VA-API encoder
         // tests, per call (never for the processor's lifetime: tests move
         // processors between threads and tasks).
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
+        Self::check_max_tiles(max_tiles)?;
         // SAFETY: `new_inner` is `unsafe` for its Vulkan calls only; it takes no
-        // handle or pointer from here, just the tile count, and creates and owns
-        // everything it uses (a failure releases it all and returns `Err`).
-        unsafe { Self::new_inner(max_tiles) }
+        // handle or pointer from here, just the tile count and the choice (plain
+        // data), and creates and owns everything it uses (a failure releases it
+        // all and returns `Err`).
+        let mut p = unsafe { Self::new_inner(max_tiles, choice)? };
+        p.select_cdf53_encoder()?;
+        Ok(p)
+    }
+
+    /// A processor that has not run the self-test and encodes with `encoder`:
+    /// the gate tests use it so a broken shader fails them directly.
+    #[cfg(test)]
+    pub(crate) fn unchecked(max_tiles: u32, encoder: Cdf53Encoder) -> Result<Self, GpuError> {
+        let _gpu = crate::gpu_test_lock::lock();
+        Self::check_max_tiles(max_tiles)?;
+        // SAFETY: as in `with_cdf53_rle`.
+        let mut p = unsafe { Self::new_inner(max_tiles, crate::config::Cdf53RleChoice::Auto)? };
+        p.cdf53_encoder = encoder;
+        Ok(p)
+    }
+
+    /// The processor's buffers are sized for at most [`MAX_FRAME_TILES`] tiles.
+    fn check_max_tiles(max_tiles: u32) -> Result<(), GpuError> {
+        if max_tiles > MAX_FRAME_TILES {
+            return Err(GpuError::Geometry(format!(
+                "max_tiles {max_tiles} exceeds MAX_FRAME_TILES {MAX_FRAME_TILES}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Run the start-up self-test and keep the winning encode variant, or
+    /// refuse: no variant reproduces the CPU encoder on this device.
+    fn select_cdf53_encoder(&mut self) -> Result<(), GpuError> {
+        let have_subgroup = self.cdf53_encode_sg.is_some();
+        match cdf53_encode::choose_encoder(have_subgroup, |e| self.cdf53_self_test(e)) {
+            Ok((encoder, reason)) => {
+                if have_subgroup && encoder == Cdf53Encoder::Workgroup {
+                    tracing::warn!(reason, "CDF 5/3 GPU encode: using the workgroup variant");
+                }
+                tracing::info!(
+                    encoder = ?encoder,
+                    subgroup_plan = ?self.cdf53_subgroup_plan,
+                    reason,
+                    "CDF 5/3 GPU encode"
+                );
+                self.cdf53_encoder = encoder;
+                Ok(())
+            }
+            Err(msg) => {
+                tracing::error!(%msg, "CDF 5/3 GPU encode failed its start-up self-test: refusing to start");
+                Err(GpuError::Cdf53Encode(format!(
+                    "failed its start-up self-test on this device ({msg}); refusing to start"
+                )))
+            }
+        }
+    }
+
+    /// Encode the fixture tiles with `encoder` and compare each with the CPU
+    /// encoder, byte for byte. Validation only: nothing here is ever sent.
+    fn cdf53_self_test(&mut self, encoder: Cdf53Encoder) -> Result<(), String> {
+        #[cfg(test)]
+        if FAIL_SELF_TEST.with(|f| f.borrow().contains(&encoder)) {
+            return Err("injected".to_string());
+        }
+        let tiles = self_test_tiles();
+        let refs: Vec<&[u8]> = tiles.iter().map(Vec::as_slice).collect();
+        let got = self
+            .encode_cdf53_tiles_with(encoder, &refs)
+            .map_err(|e| e.to_string())?;
+        if got.len() != tiles.len() {
+            return Err(format!(
+                "{encoder:?} returned {} tiles for {}",
+                got.len(),
+                tiles.len()
+            ));
+        }
+        match tiles
+            .iter()
+            .zip(&got)
+            .position(|(t, g)| *g != Cdf53Encoded::of_tile(t))
+        {
+            None => Ok(()),
+            Some(i) => Err(format!(
+                "{encoder:?} differs from the CPU encoder on tile {i}"
+            )),
+        }
+    }
+
+    /// Make the next CDF 5/3 chunk encode fail, for the failure-path tests
+    /// outside this module (`pipeline_builder::inject_failure` is private to
+    /// `capture`).
+    #[cfg(test)]
+    #[expect(
+        dead_code,
+        reason = "called by the failure-path tests of a later task; delete this attribute then"
+    )]
+    pub(crate) fn fail_next_encode_chunk_for_test(&mut self) {
+        super::pipeline_builder::inject_failure("encode_cdf53_chunk");
     }
 
     /// Start of every entry that can rewrite or free the output buffers: a new
@@ -1314,6 +1500,15 @@ impl Drop for GpuFrameProcessor {
             // Cdf53 forward pipeline (Stage 4c)
             self.cdf53_forward.destroy(&self.device);
 
+            // Cdf53 encode pipelines and outputs
+            self.cdf53_encode_wg.destroy(&self.device);
+            if let Some(sg) = &self.cdf53_encode_sg {
+                sg.destroy(&self.device);
+            }
+            self.cdf53_dirty_out.destroy(&self.device);
+            self.cdf53_escalation_out.destroy(&self.device);
+            self.cdf53_fallback_out.destroy(&self.device);
+
             // PalRLE indirect-args pipeline
             self.palrle_indirect_args.destroy(&self.device);
 
@@ -1353,7 +1548,18 @@ mod error;
 mod frame;
 mod setup;
 
+// Test builds: encoders whose start-up self-test fails on purpose, per
+// thread (the construction runs the self-test on the calling thread).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_SELF_TEST: std::cell::RefCell<Vec<Cdf53Encoder>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub use cdf53_encode::Cdf53Encoded;
+use cdf53_encode::{
+    Cdf53Encoder, MAX_TILE_PAYLOAD, RECORD_WORDS, RecordError, decode_slot, self_test_tiles,
+};
 
 #[cfg(test)]
 pub(crate) mod dmabuf_fixture;
@@ -1386,3 +1592,6 @@ mod cdf53_shader_gen;
 
 #[cfg(test)]
 mod cdf53_forward_gate_tests;
+
+#[cfg(test)]
+mod cdf53_encode_gate_tests;

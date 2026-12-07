@@ -5,73 +5,18 @@
 //! `process_frame_from_pixels` (the frame's own compact list, indirect
 //! dispatch). Needs a Vulkan GPU; CI skips this module by name.
 
+use super::cdf53_encode::fixture_tile;
 use super::*;
 use crate::encoder::cdf53;
 
 const NEEDS_GPU: &str =
     "GpuFrameProcessor::new failed: this test needs a Vulkan GPU and must not skip";
 
-/// One 32x32 BGRA tile of pattern `kind` (0..=7); `seed` varies the noise, the
-/// impulse's corner and the gradient's phase (the flat and striped patterns do
-/// not depend on it).
-/// The patterns hit the transform's edges: flat extremes, maximal
-/// high-pass energy (checkerboard, stripes), a lone corner impulse
-/// (mirror boundary), full-range noise and a gradient.
-fn pattern(kind: u32, seed: u64) -> Vec<u8> {
-    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut rnd = move || {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        s
-    };
-    let mut t = vec![0u8; 32 * 32 * 4];
-    for i in 0..1024usize {
-        let (x, y) = (i % 32, i / 32);
-        for c in 0..3usize {
-            t[i * 4 + c] = match kind {
-                0 => 0,
-                1 => 255,
-                2 => {
-                    if (x + y + c) % 2 == 0 {
-                        255
-                    } else {
-                        0
-                    }
-                }
-                3 => {
-                    if x % 2 == 0 {
-                        255
-                    } else {
-                        0
-                    }
-                }
-                4 => {
-                    if y % 2 == 0 {
-                        255
-                    } else {
-                        0
-                    }
-                }
-                5 => {
-                    // A lone impulse in one corner per seed: both mirror ends.
-                    let (cx, cy) = [(0, 0), (31, 0), (0, 31), (31, 31)][(seed % 4) as usize];
-                    if x == cx && y == cy { 255 } else { 0 }
-                }
-                6 => rnd() as u8,
-                _ => ((x * 8 + y * 3 + c * 40 + seed as usize * 17) % 256) as u8,
-            };
-        }
-        t[i * 4 + 3] = 255;
-    }
-    t
-}
-
 #[test]
 fn adversarial_tiles_match_the_cpu_forward_exactly() {
     let mut gpu = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
     let tiles: Vec<Vec<u8>> = (0..8u32)
-        .flat_map(|k| (0..4u64).map(move |s| pattern(k, s)))
+        .flat_map(|k| (0..4u64).map(move |s| fixture_tile(k, s)))
         .collect();
     let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
     let got = gpu.forward_cdf53_tiles(&refs).expect("forward_cdf53_tiles");
