@@ -451,9 +451,11 @@ workgroup variant` warning means the subgroup variant failed that test, and a
 means neither passed (the daemon does not start). While running, `cdf53 GPU
 record refused` (fields `refused`, `first_reason`, `frames_in_a_row`) says the
 GPU wrote a record the host's checks rejected; the tile is encoded again from
-the frame's pixels. `cdf53 refused records could not be encoded again` means
-that failed too and the baseline was invalidated, so the next frame repaints
-the tile. Any of these on a healthy GPU is a shader or driver bug.
+the frame's pixels, by the CPU encoder (not the shader again, which would
+refuse it again). `cdf53 refused records have no pixels to be encoded again
+from` means the frame had none (an idle tick) and the baseline was invalidated,
+so the next frame repaints the tile. Any of these on a healthy GPU is a shader
+or driver bug.
 
 Client-side diagnostics are printed by the browser console. The page's stats
 line is produced by the Rust client (`ghostframe-client-wasm/src/app/stats_line.rs`)
@@ -575,7 +577,7 @@ Env-gated, off by default:
   whole encode (forward, bit-planes, RLE, packing) runs on the GPU; only the
   payload and a 48-byte record per tile come back, and a refused record
   (`cdf53 GPU record refused`, once per doubling of the frame count) is encoded
-  again as a new tile. Edit `cdf53_encode.comp` or `cdf53_shader_gen.rs`, then
+  again as a new tile by the CPU encoder. Edit `cdf53_encode.comp` or `cdf53_shader_gen.rs`, then
   `just shaders` (CI's `shaders` job fails on a stale `.spv`). The design,
   failure handling and measurements are in
   [docs/design/cdf53-gpu-encode.md](docs/design/cdf53-gpu-encode.md).

@@ -143,32 +143,37 @@ A record the checks in section 2 refuse (or status 1) is not trusted, and the
 tile is not dropped:
 
 - **Dirty or escalation list, frame with pixels:** `finish_tile`
-  (`io_bridge/frame_backend.rs`) logs once per frame, then
-  `reencode_refused` encodes the tile again as a new tile, from the frame's
-  own pixels, through the fallback encode, and emits it in the same frame in
-  the list it came from. The dirty list keeps its order.
-- **If that fails too, or there are no pixels** (an unchanged tick: idle
-  escalation happens on exactly those, and its pixel source is empty): the
-  baseline is invalidated (`invalidate_baseline(1)`), the escalation slot
-  stays empty and the dirty placeholder is dropped, and the next frame
-  repaints the tile.
+  (`io_bridge/frame_backend.rs`) logs (see below), then `reencode_refused`
+  encodes each refused tile again as a new tile, from the frame's own pixels,
+  **on the CPU** (`Cdf53Encoded::of_tile`, the oracle the start-up self-test
+  holds the shader to), and emits it in the same frame in the list it came
+  from. The dirty list keeps its order. The GPU is deliberately not asked
+  again: a tile the shader gets wrong deterministically would be refused again,
+  the baseline would be invalidated, the whole screen repainted every frame and
+  the tile would never arrive. Each tile is encoded on its own, so one cannot
+  sink the others, and the CPU result is the same bytes the shader is held to,
+  so the client sees nothing different.
+- **No pixels** (an unchanged tick: idle escalation happens on exactly those,
+  and its pixel source is empty): there is nothing to encode from. The baseline
+  is invalidated (`invalidate_baseline(1)`), the escalation slot stays empty
+  and the dirty placeholder is dropped, and the next frame repaints the tile.
 - **A fallback batch:** a refused record fails the batch. The caller
   (`commit_cdf53_fallback`) logs, invalidates and retries, as it did.
 
 The warning `cdf53 GPU record refused` (fields `refused`, `first_reason`,
-`frames_in_a_row`) is written for the first frame and then once per doubling
-of the count of consecutive refusing frames (`log_gpu_failure`), so a
-persistent shader fault does not become a line per tile (the journal's rate
-limit would hide the cause). The count resets on a frame with no refusal.
-Related messages: `cdf53 refused records could not be encoded again` (the
-baseline was invalidated) and `cdf53 re-encode of refused records failed`.
+`frames_in_a_row`) is written at most once per frame, and only when the count
+of consecutive refusing frames is a power of two (1, 2, 4, 8, ...;
+`log_gpu_failure`), so a persistent shader fault does not become a line per
+tile (the journal's rate limit would hide the cause). The count resets on a
+frame with no refusal. The related message is `cdf53 refused records have no
+pixels to be encoded again from` (the baseline was invalidated).
 
 ## 6. Counters
 
 On the per-frame trace (`io_bridge/frame.rs`) `TileTimings` has
 `payload_copy_ns` (checking and copying dirty and escalation payloads out of
 the mapped buffers into `Cdf53Encoded`) and `fallback_encode_ns` (the whole
-fallback encode, GPU round trips included, and any re-encode of refused
+fallback encode, GPU round trips included, and the CPU re-encode of refused
 records), and the trace carries `blocking_encodes_total`. These replace
 `coef_read_ns` and `coef_encode_ns`, which measured a different thing (reading
 12 KiB of coefficients per tile and encoding them on the CPU): the two sets

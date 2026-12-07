@@ -152,8 +152,8 @@ pub enum PixelSource {
 pub struct TileTimings {
     /// Checking the dirty and escalation records and copying their payloads out.
     pub payload_copy_ns: u64,
-    /// The fallback encode, GPU round trip included (and the re-encode of
-    /// refused records, which is the same call).
+    /// The fallback encode, GPU round trip included, and the CPU re-encode of
+    /// refused records.
     pub fallback_encode_ns: u64,
 }
 
@@ -516,16 +516,14 @@ impl GpuBackend {
     }
 
     /// Encode the tiles whose GPU records were refused again, as new tiles, from
-    /// the frame's own pixels: the dirty ones first, then the escalation ones.
-    /// `None` when that cannot be done (no pixels, no grid, the GPU call failed
-    /// or returned a different number of tiles), and the caller invalidates the
-    /// baseline.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one private helper over the frame's own state; a struct would only rename the arguments"
-    )]
+    /// the frame's own pixels, with the CPU encoder (`Cdf53Encoded::of_tile`,
+    /// the oracle the start-up self-test holds the shader to): the dirty ones
+    /// first, then the escalation ones. The GPU is not asked again: a tile its
+    /// shader deterministically gets wrong would be refused again, every frame.
+    /// Each tile is encoded on its own, so one cannot sink the others. `None`
+    /// only when there are no pixels to extract from (an unchanged tick) or no
+    /// grid; the caller invalidates the baseline then.
     fn reencode_refused(
-        &mut self,
         grid: Option<&crate::tile::TileGrid>,
         source_pixels: &[u8],
         stride: u32,
@@ -536,33 +534,21 @@ impl GpuBackend {
     ) -> Option<Vec<Cdf53Encoded>> {
         // An unchanged tick has no pixels to extract from.
         let grid = grid.filter(|_| !source_pixels.is_empty())?;
-        let mut coords: Vec<(u32, u32)> = refused_dirty
+        let coords = refused_dirty
             .iter()
             .map(|&(pos, _)| (u32::from(dirty[pos].tile_x), u32::from(dirty[pos].tile_y)))
-            .collect();
-        coords.extend(
-            refused_escalation
-                .iter()
-                .map(|&(_, flat)| (flat % cols, flat / cols)),
-        );
-        let tiles: Vec<Vec<u8>> = coords
-            .iter()
-            .map(|&(x, y)| grid.extract_tile(source_pixels, stride, x, y))
-            .collect();
-        let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
-        match self.processor.encode_cdf53_tiles(&refs) {
-            Ok(e) if e.len() == refs.len() => Some(e),
-            Ok(e) => {
-                tracing::warn!(target: LOG_TARGET, wanted = refs.len(), got = e.len(),
-                    "cdf53 re-encode of refused records returned the wrong number of tiles");
-                None
-            }
-            Err(e) => {
-                tracing::warn!(target: LOG_TARGET, error = %e, tiles = refs.len(),
-                    "cdf53 re-encode of refused records failed");
-                None
-            }
-        }
+            .chain(
+                refused_escalation
+                    .iter()
+                    .map(|&(_, flat)| (flat % cols, flat / cols)),
+            );
+        Some(
+            coords
+                .map(|(x, y)| {
+                    Cdf53Encoded::of_tile(&grid.extract_tile(source_pixels, stride, x, y))
+                })
+                .collect(),
+        )
     }
 }
 
@@ -897,10 +883,10 @@ impl FrameBackend for GpuBackend {
         let grid = crate::tile::TileGrid::try_new(frame.width, frame.height);
 
         // A refused record: the tile is encoded again, as a new tile, from this
-        // frame's pixels, and takes the place the record had. Without pixels
-        // (an unchanged tick: idle escalation happens on exactly those) or when
-        // the encode fails, the baseline is invalidated so the next frame
-        // repaints the tile.
+        // frame's pixels, by the CPU encoder (not the shader that was just
+        // refused), and takes the place the record had. Without pixels (an
+        // unchanged tick: idle escalation happens on exactly those) the
+        // baseline is invalidated so the next frame repaints the tile.
         if !refused_dirty.is_empty() || !refused_escalation.is_empty() {
             self.refused_record_frames = self.refused_record_frames.saturating_add(1);
             if super::frame::log_gpu_failure(self.refused_record_frames) {
@@ -911,7 +897,7 @@ impl FrameBackend for GpuBackend {
                     "cdf53 GPU record refused");
             }
             lap.lap_ns();
-            let redone = self.reencode_refused(
+            let redone = Self::reencode_refused(
                 grid.as_ref().ok(),
                 source_pixels,
                 frame.stride,
@@ -943,7 +929,7 @@ impl FrameBackend for GpuBackend {
                     });
                     tracing::warn!(target: LOG_TARGET,
                         tiles = refused_dirty.len() + refused_escalation.len(),
-                        "cdf53 refused records could not be encoded again; \
+                        "cdf53 refused records have no pixels to be encoded again from; \
                          the baseline is invalidated so the next frame repaints them");
                     self.processor.invalidate_baseline(1);
                 }

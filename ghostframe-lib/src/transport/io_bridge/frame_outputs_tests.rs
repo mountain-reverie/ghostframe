@@ -2,7 +2,7 @@
 //! `GpuBackend::finish_tile` reads the GPU's CDF 5/3 records through the
 //! processor's `FrameOutputs` view: a slot the GPU did not dispatch this
 //! frame is never decoded, because its buffers still hold the previous frame's
-//! record; and a record the checks refuse is encoded again as a new tile.
+//! record; and a record the checks refuse is encoded again, on the CPU, as a new tile.
 //!
 //! GPU tests: they fail rather than skip without a Vulkan device, and carry
 //! the `gpu_backend_pre_encodes_` or `gpu_backend_reencodes_` prefix CI skips
@@ -394,45 +394,64 @@ fn gpu_backend_reencodes_leaves_an_escalation_slot_empty_on_an_unchanged_tick() 
     );
 }
 
-/// When encoding the refused tile again fails too, the tile is dropped from the
-/// list and the baseline is invalidated so the next frame repaints it.
+/// A shader that gets a tile wrong gets it wrong again: here every dirty record
+/// of two frames in a row is refused (what a deterministic shader fault looks
+/// like), and every dirty tile is still sent, exactly the CPU encoder's
+/// encoding, in both frames. The baseline is not invalidated: the last frame's
+/// pixels, sent again, list nothing, so no repaint was scheduled for a tile
+/// that would be refused again.
 #[test]
-fn gpu_backend_reencodes_invalidates_the_baseline_when_the_reencode_fails() {
+fn gpu_backend_reencodes_a_tile_the_gpu_refuses_every_frame() {
     let _gpu = crate::gpu_test_lock::lock();
-    let (px, px2) = (pixels(4), pixels(5));
-    // What a frame of `px2` lists with no refusal, from a processor of its own.
-    let listed = control_dirty(&mut backend(), &px2).len();
-
     let mut b = backend();
-    let f = submission(&px);
+    let first = pixels(4);
+    let f = submission(&first);
     b.analyse(&f, &[], false).expect("first frame");
     let _ = b.finish_tile(&f, &request(&[]));
-    // Premise: without an invalidation the same pixels list nothing.
-    let a = b.analyse(&f, &[], false).expect("identical frame");
+
+    let mut last = first;
+    for frame in 1..=2u32 {
+        // A frame whose every tile changed.
+        last = pixels(4 + frame);
+        let f = submission(&last);
+        let analysed = b.analyse(&f, &[], false).expect("analyse");
+        assert!(
+            analysed.dirty_tiles.len() >= 3,
+            "premise: the changed frame lists tiles, got {}",
+            analysed.dirty_tiles.len()
+        );
+        for slot in 0..analysed.dirty_tiles.len() {
+            b.processor_mut().refuse_cdf53_dirty_record(slot);
+        }
+        let out = b.finish_tile(&f, &request(&[]));
+        assert_eq!(
+            b.refused_record_frames(),
+            frame,
+            "premise: the records of frame {frame} were refused and counted"
+        );
+        let got = dirty_by_tile(&out);
+        let mut listed = analysed.dirty_tiles.clone();
+        listed.sort_unstable();
+        assert_eq!(
+            got.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            listed,
+            "frame {frame}: no refused tile is dropped"
+        );
+        for (tile, e) in &got {
+            assert_eq!(
+                e,
+                &Cdf53Encoded::of_tile(&tile_of(&last, *tile)),
+                "frame {frame} tile {tile}"
+            );
+        }
+    }
+
+    // Nothing was invalidated: the same pixels again list nothing.
+    let f = submission(&last);
+    let a = b.analyse(&f, &[], false).expect("the next frame");
     assert!(
         a.dirty_tiles.is_empty(),
-        "premise: identical pixels, nothing dirty"
+        "no repaint was scheduled: {} tiles dirty",
+        a.dirty_tiles.len()
     );
-    let _ = b.finish_tile(&f, &request(&[]));
-
-    // A changed frame, whose first record is refused and whose re-encode fails.
-    let f2 = submission(&px2);
-    b.analyse(&f2, &[], false).expect("changed frame");
-    b.processor_mut().refuse_cdf53_dirty_record(0);
-    b.processor_mut().fail_next_encode_chunk_for_test();
-    let out = b.finish_tile(&f2, &request(&[]));
-    assert_eq!(
-        b.refused_record_frames(),
-        1,
-        "the refusal reached finish_tile"
-    );
-    assert_eq!(
-        out.cdf53_dirty.len() + 1,
-        listed,
-        "the tile that could not be encoded is dropped, the rest stay"
-    );
-    // The frame committed on the GPU, so only the invalidation makes identical
-    // pixels dirty again: the next frame repaints every tile.
-    let a = b.analyse(&f2, &[], false).expect("the next frame");
-    assert_eq!(a.dirty_tiles.len(), (COLS * ROWS) as usize);
 }
