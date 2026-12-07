@@ -1039,7 +1039,7 @@ struct RecordingBackend {
     script: Arc<std::sync::Mutex<std::collections::VecDeque<PlannedMode>>>,
     /// The stand-in library behind `PlannedMode::Observed`.
     sim: Option<Arc<std::sync::Mutex<crate::encoder::h264::openh264_sim::Openh264Sim>>>,
-    /// `forward_cdf53_tiles` fails, as a lost device or a failed submit would.
+    /// `encode_cdf53_tiles` fails, as a lost device or a failed submit would.
     fail_forward: bool,
     analyse_err: Option<String>,
     /// `analyse` refuses the (unchanged) tick instead of failing.
@@ -1169,19 +1169,16 @@ impl FrameBackend for RecordingBackend {
     fn finish_discard(&mut self) {
         self.log.lock().unwrap().push("finish_discard".into());
     }
-    fn forward_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<i16>, String> {
+    fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
         self.log
             .lock()
             .unwrap()
-            .push(format!("forward_cdf53_tiles {}", tiles.len()));
+            .push(format!("encode_cdf53_tiles {}", tiles.len()));
         if self.fail_forward {
             return Err("injected".into());
         }
-        // Test scaffolding: the CPU transform stands in for the GPU one.
-        Ok(tiles
-            .iter()
-            .flat_map(|t| crate::encoder::cdf53::forward(t))
-            .collect())
+        // Test scaffolding: the CPU encoder stands in for the GPU one.
+        Ok(tiles.iter().map(|t| Cdf53Encoded::of_tile(t)).collect())
     }
 }
 
@@ -1207,7 +1204,7 @@ fn recording_bridge() -> (IoBridge, UnixStream, Arc<std::sync::Mutex<Vec<String>
 /// The CDF 5/3 fallback reaches the GPU through the backend seam, once per
 /// batch, with every tile of the batch: not through the processor.
 #[tokio::test]
-async fn the_cdf53_fallback_forwards_its_tiles_through_the_backend_in_one_call() {
+async fn the_cdf53_fallback_encodes_its_tiles_through_the_backend_in_one_call() {
     use crate::tile::CodecState;
     let (mut bridge, _peer, log) = recording_bridge();
     bridge.tile.scheduler.resize(4, 4);
@@ -1234,10 +1231,10 @@ async fn the_cdf53_fallback_forwards_its_tiles_through_the_backend_in_one_call()
         .lock()
         .unwrap()
         .iter()
-        .filter(|l| l.starts_with("forward_cdf53_tiles"))
+        .filter(|l| l.starts_with("encode_cdf53_tiles"))
         .cloned()
         .collect();
-    assert_eq!(calls, vec!["forward_cdf53_tiles 2".to_string()]);
+    assert_eq!(calls, vec!["encode_cdf53_tiles 2".to_string()]);
 }
 
 fn fallback_dispatch(bridge: &mut IoBridge, dirty: &[(u32, u32)]) {
@@ -1594,8 +1591,8 @@ async fn a_frame_with_dirty_tiles_does_not_announce_its_dimensions_at_analysis()
         fn finish_discard(&mut self) {
             self.0.finish_discard()
         }
-        fn forward_cdf53_tiles(&mut self, t: &[&[u8]]) -> Result<Vec<i16>, String> {
-            self.0.forward_cdf53_tiles(t)
+        fn encode_cdf53_tiles(&mut self, t: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
+            self.0.encode_cdf53_tiles(t)
         }
     }
     let (mut bridge, _peer) = {
@@ -6794,16 +6791,16 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
             .frame_pipeline
             .as_ref()
             .unwrap()
-            .forward_requests(),
+            .encode_requests(),
         0,
-        "no blocking Forward request"
+        "no blocking Encode request"
     );
     assert!(
         !log.lock()
             .unwrap()
             .iter()
-            .any(|l| l.starts_with("forward_cdf53_tiles")),
-        "the worker was never asked to forward"
+            .any(|l| l.starts_with("encode_cdf53_tiles")),
+        "the worker was never asked to encode"
     );
     for &(x, y) in &all {
         assert!(
@@ -6878,14 +6875,14 @@ async fn a_fallback_tile_the_worker_did_not_encode_still_asks_for_it() {
             .frame_pipeline
             .as_ref()
             .unwrap()
-            .forward_requests(),
+            .encode_requests(),
         1
     );
     assert!(
         log.lock()
             .unwrap()
             .iter()
-            .any(|l| l == "forward_cdf53_tiles 1")
+            .any(|l| l == "encode_cdf53_tiles 1")
     );
 }
 

@@ -59,8 +59,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use super::frame_backend::{
-    AnalyseError, Analysed, Control, EscalationSlot, FrameBackend, H264Reply, H264Request,
-    PixelSource, TileOut, TileRequest,
+    AnalyseError, Analysed, Cdf53Encoded, Control, EscalationSlot, FrameBackend, H264Reply,
+    H264Request, PixelSource, TileOut, TileRequest,
 };
 use crate::frame_pool::FrameBuf;
 use crate::server::FrameSubmission;
@@ -68,8 +68,8 @@ use crate::server::FrameSubmission;
 /// Serialises every backend call in the process. See the module docs.
 static FRAME_HW_LOCK: Mutex<()> = Mutex::new(());
 
-/// How long the loop waits for a CDF 5/3 forward before failing the batch.
-const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the loop waits for a CDF 5/3 encode before failing the batch.
+const ENCODE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long dropping a [`FramePipeline`] waits for the worker to finish.
 pub(super) const SHUTDOWN_JOIN: Duration = Duration::from_millis(1500);
@@ -100,12 +100,12 @@ pub(super) enum ToWorker {
         action: FinishAction,
         controls: Vec<Control>,
     },
-    /// `FrameBackend::forward_cdf53_tiles`, for tiles the loop needs encoded
+    /// `FrameBackend::encode_cdf53_tiles`, for tiles the loop needs encoded
     /// while committing a frame. Answered on `reply`. The loop is single
     /// threaded and waits for the answer, so no frame step is outstanding.
-    Forward {
+    Encode {
         tiles: Vec<Vec<u8>>,
-        reply: std_mpsc::Sender<Result<Vec<i16>, String>>,
+        reply: std_mpsc::Sender<Result<Vec<Cdf53Encoded>, String>>,
     },
 }
 
@@ -152,7 +152,7 @@ pub(super) struct FramePipeline {
     /// Blocking `Forward` requests made, for the trace and the tests: with
     /// the worker pre-encoding the fallback tiles it can know about, the common
     /// full-screen case makes none.
-    forward_requests: std::sync::atomic::AtomicU64,
+    encode_requests: std::sync::atomic::AtomicU64,
 }
 
 impl FramePipeline {
@@ -187,13 +187,13 @@ impl FramePipeline {
             exited,
             handle: Some(handle),
             failure,
-            forward_requests: std::sync::atomic::AtomicU64::new(0),
+            encode_requests: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
-    /// How many blocking `Forward` requests the loop has made.
-    pub(super) fn forward_requests(&self) -> u64 {
-        self.forward_requests
+    /// How many blocking `Encode` requests the loop has made.
+    pub(super) fn encode_requests(&self) -> u64 {
+        self.encode_requests
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -210,7 +210,7 @@ impl FramePipeline {
         self.tx.as_ref().is_some_and(|tx| tx.send(msg).is_ok())
     }
 
-    /// Forward-transform `tiles` on the worker and wait for the coefficients.
+    /// Encode `tiles` on the worker and wait for the encodings.
     ///
     /// Called from the loop while it commits a frame, for the CDF 5/3 fallback
     /// tiles the worker did not already encode with the frame's finish (a PalRle
@@ -221,24 +221,24 @@ impl FramePipeline {
     /// proceed without the result. No session event can be handled meanwhile,
     /// so a frame's epoch cannot change under it. Bounded, so a stuck GPU
     /// fails the batch (its tiles are retried) instead of freezing the loop.
-    pub(super) fn forward_cdf53_tiles(&self, tiles: &[&[u8]]) -> Result<Vec<i16>, String> {
-        self.forward_requests
+    pub(super) fn encode_cdf53_tiles(&self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
+        self.encode_requests
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (reply, answer) = std_mpsc::channel();
-        let sent = self.send(ToWorker::Forward {
+        let sent = self.send(ToWorker::Encode {
             tiles: tiles.iter().map(|t| t.to_vec()).collect(),
             reply,
         });
         if !sent {
             return Err("the frame worker has stopped".into());
         }
-        match answer.recv_timeout(FORWARD_TIMEOUT) {
+        match answer.recv_timeout(ENCODE_TIMEOUT) {
             Ok(result) => result,
             Err(std_mpsc::RecvTimeoutError::Timeout) => {
-                Err("the frame worker did not answer a CDF 5/3 forward in time".into())
+                Err("the frame worker did not answer a CDF 5/3 encode in time".into())
             }
             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
-                Err("the frame worker stopped during a CDF 5/3 forward".into())
+                Err("the frame worker stopped during a CDF 5/3 encode".into())
             }
         }
     }
@@ -369,9 +369,9 @@ fn run_worker(
                     return;
                 }
             }
-            ToWorker::Forward { tiles, reply } => {
+            ToWorker::Encode { tiles, reply } => {
                 let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
-                let result = locked(|| backend.forward_cdf53_tiles(&refs));
+                let result = locked(|| backend.encode_cdf53_tiles(&refs));
                 let _ = reply.send(result);
             }
             ToWorker::Finish {

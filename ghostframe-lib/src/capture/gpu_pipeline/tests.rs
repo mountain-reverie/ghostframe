@@ -1310,9 +1310,7 @@ fn dmabuf_real_cdf53_compact_filters_high_color_tiles_only() {
 }
 
 #[test]
-fn dmabuf_real_cdf53_forward_gpu_matches_cpu_reference() {
-    use crate::encoder::cdf53;
-
+fn dmabuf_real_cdf53_encode_gpu_matches_cpu_encoder() {
     let mut processor = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
 
     // 64×64 frame: tile (0,0) has high-color gradient (→ Cdf53 path),
@@ -1348,11 +1346,11 @@ fn dmabuf_real_cdf53_forward_gpu_matches_cpu_reference() {
             tile_bgra[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
         }
     }
-    let cpu_coefficients = cdf53::forward(&tile_bgra);
+    let cpu_encoded = Cdf53Encoded::of_tile(&tile_bgra);
 
     // Run GPU pipeline.
     let d = udmabuf_from_tight(&pixels, width, height, stride, 0);
-    processor
+    let analysis = processor
         .process_frame(d.fd(), width, height, stride)
         .expect("process_frame on a real dma-buf failed");
     assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
@@ -1366,32 +1364,18 @@ fn dmabuf_real_cdf53_forward_gpu_matches_cpu_reference() {
         "cdf53_compact_count=0: the gradient tile was not classified Cdf53"
     );
 
-    // Read GPU coefficients for compact slot 0.
-    // The coefficient buffer stores i32 per coefficient; the encode step casts to i16.
-    // SAFETY: `cdf53_coefficients_ptr` is the persistent mapping of the coefficient buffer, which
-    // holds at least `CDF53_TOTAL_COEFFS` `i32`s for compact slot 0; the frame has returned, so the
-    // GPU is idle, and `processor` outlives the read.
-    let gpu_coeffs: Vec<i16> = unsafe {
-        let raw =
-            std::slice::from_raw_parts(processor.cdf53_coefficients_ptr, cdf53::CDF53_TOTAL_COEFFS);
-        raw.iter().map(|&v| v as i16).collect()
-    };
-
-    // Compare exact: integer CDF 5/3 lifting must match the CPU reference.
-    for (i, (&gpu, &cpu)) in gpu_coeffs.iter().zip(cpu_coefficients.iter()).enumerate() {
-        if gpu != cpu {
-            let channel = i / cdf53::CDF53_COEFFS_PER_CHANNEL;
-            let in_channel = i % cdf53::CDF53_COEFFS_PER_CHANNEL;
-            panic!(
-                "coefficient mismatch at i={i} (channel={channel}, in_channel={in_channel}): \
-                 GPU={gpu} vs CPU={cpu}"
-            );
-        }
-    }
+    // The GPU's encoding of compact slot 0 must be exactly the CPU encoder's:
+    // integer CDF 5/3 lifting and the pass encode are lossless and bit-exact.
+    let out = processor.outputs(&analysis).expect("a fresh analysis");
+    let gpu_encoded = out
+        .cdf53_encoded_for(0)
+        .expect("slot 0 is in the compact list")
+        .expect("the record was accepted");
+    assert_same_encoding(&gpu_encoded, &cpu_encoded, "dma-buf path, compact slot 0");
 }
 
-/// Same coefficient-equivalence assertion as
-/// `cdf53_forward_gpu_matches_cpu_reference`, but drives the GPU pipeline
+/// Same encoding-equivalence assertion as
+/// `dmabuf_real_cdf53_encode_gpu_matches_cpu_encoder`, but drives the GPU pipeline
 /// via `process_frame_from_pixels` (the CPU-upload path that goes through
 /// `import_pixels`) instead of `process_frame` (the DMA-BUF path).
 ///
@@ -1410,16 +1394,14 @@ fn dmabuf_real_cdf53_forward_gpu_matches_cpu_reference() {
 /// Test acts as a regression net: if the BGRA bytes ever stop reaching
 /// the encoder's input image correctly (e.g. wrong memory type for the
 /// host-coherent mapping, row-pitch mismatch, missing layout transition),
-/// the GPU coefficients diverge from the CPU reference and the test
+/// the GPU encoding diverges from the CPU encoder and the test
 /// fails loudly here instead of going dark on a remote install.
 #[test]
-fn cdf53_forward_from_pixels_matches_cpu_reference() {
-    use crate::encoder::cdf53;
-
+fn cdf53_encode_from_pixels_matches_cpu_encoder() {
     let mut processor = match GpuFrameProcessor::new(256) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("Skipping cdf53_forward_from_pixels equivalence test (no Vulkan?): {e}");
+            eprintln!("Skipping cdf53_encode_from_pixels equivalence test (no Vulkan?): {e}");
             return;
         }
     };
@@ -1455,20 +1437,20 @@ fn cdf53_forward_from_pixels_matches_cpu_reference() {
             tile_bgra[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
         }
     }
-    let cpu_coefficients = cdf53::forward(&tile_bgra);
+    let cpu_encoded = Cdf53Encoded::of_tile(&tile_bgra);
 
     // Run GPU pipeline via the CPU-upload path. `process_frame_from_pixels`
     // calls `import_pixels` under the hood — this is the exact code path
     // exercised by an X11-capture-only deployment.
-    match processor.process_frame_from_pixels(&pixels, width, height, stride) {
-        Ok(_) => {}
+    let analysis = match processor.process_frame_from_pixels(&pixels, width, height, stride) {
+        Ok(a) => a,
         Err(e) => panic!(
             "process_frame_from_pixels failed: {e} \
              (this is the bug we're trying to catch — should NOT silently \
              skip; if Vulkan was unavailable, processor creation above \
              would already have returned)"
         ),
-    }
+    };
 
     // SAFETY: `cdf53_compact_count_ptr` is a persistent `HOST_VISIBLE` mapping of one `u32` that
     // `setup.rs` made; the frame has returned, so the GPU is idle.
@@ -1483,45 +1465,19 @@ fn cdf53_forward_from_pixels_matches_cpu_reference() {
          CPU path should produce the same classification."
     );
 
-    // SAFETY: `cdf53_coefficients_ptr` is the persistent mapping of the coefficient buffer, which
-    // holds at least `CDF53_TOTAL_COEFFS` `i32`s for compact slot 0; the frame has returned, so the
-    // GPU is idle, and `processor` outlives the read.
-    let gpu_coeffs: Vec<i16> = unsafe {
-        let raw =
-            std::slice::from_raw_parts(processor.cdf53_coefficients_ptr, cdf53::CDF53_TOTAL_COEFFS);
-        raw.iter().map(|&v| v as i16).collect()
-    };
-
-    // First-failure diagnostic: report up to 10 mismatches with their
-    // positions so a regression yields actionable output, not just the
-    // first divergence. Crucial because an `import_pixels` bug typically
-    // produces ALL-coefficients-wrong, and seeing a few examples makes
-    // the failure mode obvious (e.g. all coeffs = the DC term of zeros
-    // → upload delivered all-black).
-    let mut mismatches = Vec::new();
-    for (i, (&gpu, &cpu)) in gpu_coeffs.iter().zip(cpu_coefficients.iter()).enumerate() {
-        if gpu != cpu {
-            let channel = i / cdf53::CDF53_COEFFS_PER_CHANNEL;
-            let in_channel = i % cdf53::CDF53_COEFFS_PER_CHANNEL;
-            mismatches.push(format!(
-                "coeff[{i}] (channel={channel}, idx_in_channel={in_channel}): \
-                 GPU={gpu} vs CPU={cpu}"
-            ));
-            if mismatches.len() >= 10 {
-                break;
-            }
-        }
-    }
-    assert!(
-        mismatches.is_empty(),
-        "GPU coefficients (via process_frame_from_pixels) diverge from \
-         CPU reference. First {} mismatch(es):\n  {}",
-        mismatches.len(),
-        mismatches.join("\n  ")
+    let out = processor.outputs(&analysis).expect("a fresh analysis");
+    let gpu_encoded = out
+        .cdf53_encoded_for(0)
+        .expect("slot 0 is in the compact list")
+        .expect("the record was accepted");
+    assert_same_encoding(
+        &gpu_encoded,
+        &cpu_encoded,
+        "process_frame_from_pixels, compact slot 0",
     );
 }
 
-/// Live-deployment scaling of `cdf53_forward_from_pixels_matches_cpu_reference`:
+/// Live-deployment scaling of `cdf53_encode_from_pixels_matches_cpu_encoder`:
 /// runs the CPU-upload path at 1920×1080 with max_tiles=2040, the actual
 /// frame shape the X11-capture daemon sends. Catches bugs that only
 /// manifest at production scale — e.g. row-pitch padding mismatches
@@ -1534,14 +1490,12 @@ fn cdf53_forward_from_pixels_matches_cpu_reference() {
 /// the gradient tile via the compact list and compare to the CPU
 /// reference exactly.
 #[test]
-fn cdf53_forward_from_pixels_live_dims_matches_cpu_reference() {
-    use crate::encoder::cdf53;
-
+fn cdf53_encode_from_pixels_live_dims_matches_cpu_encoder() {
     // 2040 = ⌈1920/32⌉ × ⌈1080/32⌉ — what the live processor is built with.
     let mut processor = match GpuFrameProcessor::new(2040) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("Skipping cdf53_forward_from_pixels_live_dims test (no Vulkan?): {e}");
+            eprintln!("Skipping cdf53_encode_from_pixels_live_dims test (no Vulkan?): {e}");
             return;
         }
     };
@@ -1576,12 +1530,12 @@ fn cdf53_forward_from_pixels_live_dims_matches_cpu_reference() {
             tile_bgra[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
         }
     }
-    let cpu_coefficients = cdf53::forward(&tile_bgra);
+    let cpu_encoded = Cdf53Encoded::of_tile(&tile_bgra);
 
-    match processor.process_frame_from_pixels(&pixels, width, height, stride) {
-        Ok(_) => {}
+    let analysis = match processor.process_frame_from_pixels(&pixels, width, height, stride) {
+        Ok(a) => a,
         Err(e) => panic!("process_frame_from_pixels failed at live dims: {e}"),
-    }
+    };
 
     // SAFETY: `cdf53_compact_count_ptr` is a persistent `HOST_VISIBLE` mapping of one `u32` that
     // `setup.rs` made; the frame has returned, so the GPU is idle.
@@ -1593,36 +1547,40 @@ fn cdf53_forward_from_pixels_live_dims_matches_cpu_reference() {
          the live-deployment row-pitch left the staging image zeroed."
     );
 
-    // SAFETY: `cdf53_coefficients_ptr` is the persistent mapping of the coefficient buffer, which
-    // holds at least `CDF53_TOTAL_COEFFS` `i32`s for compact slot 0; the frame has returned, so the
-    // GPU is idle, and `processor` outlives the read.
-    let gpu_coeffs: Vec<i16> = unsafe {
-        let raw =
-            std::slice::from_raw_parts(processor.cdf53_coefficients_ptr, cdf53::CDF53_TOTAL_COEFFS);
-        raw.iter().map(|&v| v as i16).collect()
-    };
-
-    let mut mismatches = Vec::new();
-    for (i, (&gpu, &cpu)) in gpu_coeffs.iter().zip(cpu_coefficients.iter()).enumerate() {
-        if gpu != cpu {
-            let channel = i / cdf53::CDF53_COEFFS_PER_CHANNEL;
-            let in_channel = i % cdf53::CDF53_COEFFS_PER_CHANNEL;
-            mismatches.push(format!(
-                "coeff[{i}] (channel={channel}, idx_in_channel={in_channel}): \
-                 GPU={gpu} vs CPU={cpu}"
-            ));
-            if mismatches.len() >= 10 {
-                break;
-            }
-        }
-    }
-    assert!(
-        mismatches.is_empty(),
-        "GPU coefficients at 1920×1080 diverge from CPU reference. First \
-         {} mismatch(es):\n  {}",
-        mismatches.len(),
-        mismatches.join("\n  ")
+    let out = processor.outputs(&analysis).expect("a fresh analysis");
+    let gpu_encoded = out
+        .cdf53_encoded_for(0)
+        .expect("slot 0 is in the compact list")
+        .expect("the record was accepted");
+    assert_same_encoding(
+        &gpu_encoded,
+        &cpu_encoded,
+        "1920x1080 process_frame_from_pixels, compact slot 0",
     );
+}
+
+/// `got` is exactly `want`, or a panic that says where they first differ: the
+/// present-pass mask, then the first pass whose bytes differ.
+pub(super) fn assert_same_encoding(got: &Cdf53Encoded, want: &Cdf53Encoded, what: &str) {
+    assert_eq!(
+        got.present_passes, want.present_passes,
+        "{what}: present_passes differ"
+    );
+    assert_eq!(
+        got.passes.len(),
+        want.passes.len(),
+        "{what}: number of passes differs"
+    );
+    for ((gp, gb), (wp, wb)) in got.passes.iter().zip(&want.passes) {
+        assert_eq!(gp, wp, "{what}: pass index differs");
+        assert!(
+            gb == wb,
+            "{what}: pass {gp} differs ({} bytes on the GPU, {} on the CPU, first mismatch at byte {:?})",
+            gb.len(),
+            wb.len(),
+            gb.iter().zip(wb).position(|(a, b)| a != b)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1659,11 +1617,6 @@ impl Fnv {
     }
     fn u32(&mut self, v: u32) {
         self.bytes(&v.to_le_bytes());
-    }
-    fn i32s(&mut self, v: &[i32]) {
-        for &x in v {
-            self.bytes(&x.to_le_bytes());
-        }
     }
 }
 
@@ -1819,9 +1772,12 @@ unsafe fn golden_surfaces(
     a: &FrameAnalysis,
     w: u32,
     h: u32,
-    esc_count: usize,
+    px: &[u8],
+    esc: &[u32],
     stats: &mut GoldenStats,
 ) -> Vec<(&'static str, u64)> {
+    let esc_count = esc.len();
+    let grid = crate::tile::TileGrid::new(w, h);
     let mut rows: Vec<(&'static str, u64)> = Vec::new();
     let out = p
         .outputs(a)
@@ -1922,39 +1878,58 @@ unsafe fn golden_surfaces(
     let mut corder: Vec<usize> = (0..cn).collect();
     corder.sort_by_key(|&c| clist[c]);
     let mut f_cl = Fnv::new();
-    let mut f_cc = Fnv::new();
+    let mut f_cp = Fnv::new();
     f_cl.u32(cn as u32);
     for &c in &corder {
         f_cl.u32(clist[c]);
-        f_cc.u32(clist[c]);
-        let co = out
-            .cdf53_coefficients_for(c)
-            .expect("a listed slot has coefficients");
-        if co.iter().any(|&v| v != 0) {
+        f_cp.u32(clist[c]);
+        let enc = out
+            .cdf53_encoded_for(c)
+            .expect("a listed slot has a record")
+            .expect("the GPU's record was accepted");
+        // The hash pins bytes that are also proven equal to the oracle, not
+        // merely stable: the CPU encoder on the tile this slot names.
+        let (tx, ty) = (clist[c] % cols, clist[c] / cols);
+        assert_same_encoding(
+            &enc,
+            &Cdf53Encoded::of_tile(&grid.extract_tile(px, w * 4, tx, ty)),
+            &format!("golden dirty slot {c} (tile {})", clist[c]),
+        );
+        // A non-zero coefficient has a magnitude bit, so it sets a plane above pass 0.
+        if enc.passes.len() > 1 {
             stats.cdf_nonzero_tiles += 1;
         }
-        f_cc.i32s(co);
+        f_cp.u32(u32::from(enc.present_passes));
+        for (pass, bytes) in &enc.passes {
+            f_cp.u32(u32::from(*pass));
+            f_cp.bytes(bytes);
+        }
     }
     rows.push(("cdf53_list", f_cl.0));
-    rows.push(("cdf53_coeffs", f_cc.0));
+    rows.push(("cdf53_payload", f_cp.0));
 
-    // Escalation forward pass (candidate order is CPU-defined, so raw order).
+    // Escalation encode pass (candidate order is CPU-defined, so raw order).
     let mut f = Fnv::new();
     f.u32(esc_count as u32);
-    if esc_count > 0 {
-        let co: Vec<i32> = (0..esc_count)
-            .flat_map(|slot| {
-                out.escalation_coefficients_for(slot)
-                    .expect("a dispatched slot has coefficients")
-                    .iter()
-                    .copied()
-            })
-            .collect();
-        let co = co.as_slice();
-        if co.iter().any(|&v| v != 0) {
+    for (slot, &tile) in esc.iter().enumerate() {
+        let enc = out
+            .escalation_encoded_for(slot)
+            .expect("a dispatched slot has a record")
+            .expect("the GPU's record was accepted");
+        let (tx, ty) = (tile % cols, tile / cols);
+        assert_same_encoding(
+            &enc,
+            &Cdf53Encoded::of_tile(&grid.extract_tile(px, w * 4, tx, ty)),
+            &format!("golden escalation slot {slot} (tile {tile})"),
+        );
+        if enc.passes.len() > 1 {
             stats.esc_nonzero += 1;
         }
-        f.i32s(co);
+        f.u32(u32::from(enc.present_passes));
+        for (pass, bytes) in &enc.passes {
+            f.u32(u32::from(*pass));
+            f.bytes(bytes);
+        }
     }
     rows.push(("escalation", f.0));
 
@@ -1997,8 +1972,8 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (0, "folded_into", 0xd2c24be1f366bc71),
     (0, "index_buffer", 0x6e409381c03a249f),
     (0, "cdf53_list", 0x7d183f858df0e7d7),
-    (0, "cdf53_coeffs", 0xee49e08b3800f02e),
-    (0, "escalation", 0x8a00d4cb41533a7f),
+    (0, "cdf53_payload", 0x6ad33b0d1a23625e),
+    (0, "escalation", 0x9738b33993265198),
     (0, "indirect_args", 0x8df210e64d643c96),
     (1, "dirty", 0x4d25767f9dce13f5),
     (1, "nv12_y", 0x24f2470444498a7f),
@@ -2009,7 +1984,7 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (1, "folded_into", 0xcbf29ce484222325),
     (1, "index_buffer", 0xcbf29ce484222325),
     (1, "cdf53_list", 0x4d25767f9dce13f5),
-    (1, "cdf53_coeffs", 0xcbf29ce484222325),
+    (1, "cdf53_payload", 0xcbf29ce484222325),
     (1, "escalation", 0x4d25767f9dce13f5),
     (1, "indirect_args", 0x6fa37ebc366034e5),
     (2, "dirty", 0x1ff8f72c544488b3),
@@ -2021,8 +1996,8 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (2, "folded_into", 0x4ace64933a4683b6),
     (2, "index_buffer", 0xe43745c26e188452),
     (2, "cdf53_list", 0xc6433a907e3e2df7),
-    (2, "cdf53_coeffs", 0xeaf3c8d6d5c822c2),
-    (2, "escalation", 0x1715fcc7dac20932),
+    (2, "cdf53_payload", 0x4e1df50fb13b956f),
+    (2, "escalation", 0xc81fcc304b41569c),
     (2, "indirect_args", 0x3582fdfddc3de0a0),
     (3, "dirty", 0x4d25767f9dce13f5),
     (3, "nv12_y", 0x82ab1602c67f7b63),
@@ -2033,8 +2008,8 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (3, "folded_into", 0xcbf29ce484222325),
     (3, "index_buffer", 0xcbf29ce484222325),
     (3, "cdf53_list", 0x4d25767f9dce13f5),
-    (3, "cdf53_coeffs", 0xcbf29ce484222325),
-    (3, "escalation", 0xa6e941a0ec6bb586),
+    (3, "cdf53_payload", 0xcbf29ce484222325),
+    (3, "escalation", 0x012b441846b2c85f),
     (3, "indirect_args", 0x6fa37ebc366034e5),
     (4, "dirty", 0x1fbd886ecf874ea5),
     (4, "nv12_y", 0x8f932450acfcca1a),
@@ -2045,8 +2020,8 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (4, "folded_into", 0xa0f87e7569508665),
     (4, "index_buffer", 0xc1b1a0401286e97b),
     (4, "cdf53_list", 0x7d183f858df0e7d7),
-    (4, "cdf53_coeffs", 0x5ab2ab9919fb0fee),
-    (4, "escalation", 0xb69f9634eb15b371),
+    (4, "cdf53_payload", 0x12aa8270679bfcaa),
+    (4, "escalation", 0xc8a2c8bf3c9c8216),
     (4, "indirect_args", 0x8df210e64d643c96),
     (5, "dirty", 0x1fbd886ecf874ea5),
     (5, "nv12_y", 0x8f932450acfcca1a),
@@ -2057,7 +2032,7 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (5, "folded_into", 0xa0f87e7569508665),
     (5, "index_buffer", 0xc1b1a0401286e97b),
     (5, "cdf53_list", 0x7d183f858df0e7d7),
-    (5, "cdf53_coeffs", 0x5ab2ab9919fb0fee),
+    (5, "cdf53_payload", 0x12aa8270679bfcaa),
     (5, "escalation", 0x4d25767f9dce13f5),
     (5, "indirect_args", 0x8df210e64d643c96),
     (6, "dirty", 0x1fbd886ecf874ea5),
@@ -2069,8 +2044,8 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (6, "folded_into", 0xa0f87e7569508665),
     (6, "index_buffer", 0xc1b1a0401286e97b),
     (6, "cdf53_list", 0x7d183f858df0e7d7),
-    (6, "cdf53_coeffs", 0x5ab2ab9919fb0fee),
-    (6, "escalation", 0xf6ccfe9dcf8b9e4f),
+    (6, "cdf53_payload", 0x12aa8270679bfcaa),
+    (6, "escalation", 0x150a37c23500baf0),
     (6, "indirect_args", 0x8df210e64d643c96),
     (7, "dirty", 0xfb3dbba6c0a52cab),
     (7, "nv12_y", 0x82ab1602c67f7b63),
@@ -2081,8 +2056,8 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (7, "folded_into", 0x844be3727db0d6bb),
     (7, "index_buffer", 0xc8519dc04141749f),
     (7, "cdf53_list", 0x5c72edf88918efc6),
-    (7, "cdf53_coeffs", 0x76d2cb63f90362d0),
-    (7, "escalation", 0x70eadc68f2818f23),
+    (7, "cdf53_payload", 0x3c8068fe1419e912),
+    (7, "escalation", 0x5daba2da0f2e4500),
     (7, "indirect_args", 0x8460f6739ef508bf),
     (8, "dirty", 0xd714d758fe1693cd),
     (8, "nv12_y", 0x44dbc2870e5b60f5),
@@ -2093,8 +2068,8 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (8, "folded_into", 0x2274cef655c982a8),
     (8, "index_buffer", 0xafffc5cbd0d15a70),
     (8, "cdf53_list", 0x7d183f858df0e7d7),
-    (8, "cdf53_coeffs", 0x0cedc4a74a231b31),
-    (8, "escalation", 0x5921fc86d680a393),
+    (8, "cdf53_payload", 0x9d331c98731b7350),
+    (8, "escalation", 0x1d2ccc609fd831a7),
     (8, "indirect_args", 0x1eff9b62949cb243),
     (9, "dirty", 0xc7a3dfd7f80248f0),
     (9, "nv12_y", 0x7369b8fe727e9bc5),
@@ -2105,8 +2080,8 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (9, "folded_into", 0x4f2a976eab7c74ec),
     (9, "index_buffer", 0x2678fc675d6dca50),
     (9, "cdf53_list", 0xc6433a907e3e2df7),
-    (9, "cdf53_coeffs", 0xeaf3c8d6d5c822c2),
-    (9, "escalation", 0xd81f8f53fee936ac),
+    (9, "cdf53_payload", 0x4e1df50fb13b956f),
+    (9, "escalation", 0x525e24d3f0326c4a),
     (9, "indirect_args", 0x37cd250405efeec1),
     (10, "dirty", 0x4d25767f9dce13f5),
     (10, "nv12_y", 0x7369b8fe727e9bc5),
@@ -2117,7 +2092,7 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (10, "folded_into", 0xcbf29ce484222325),
     (10, "index_buffer", 0xcbf29ce484222325),
     (10, "cdf53_list", 0x4d25767f9dce13f5),
-    (10, "cdf53_coeffs", 0xcbf29ce484222325),
+    (10, "cdf53_payload", 0xcbf29ce484222325),
     (10, "escalation", 0x4d25767f9dce13f5),
     (10, "indirect_args", 0x6fa37ebc366034e5),
     (11, "dirty", 0x1fbd886ecf874ea5),
@@ -2129,21 +2104,29 @@ const GOLDEN_EXPECTED: &[(usize, &str, u64)] = &[
     (11, "folded_into", 0xa0f87e7569508665),
     (11, "index_buffer", 0xc1b1a0401286e97b),
     (11, "cdf53_list", 0x7d183f858df0e7d7),
-    (11, "cdf53_coeffs", 0x5ab2ab9919fb0fee),
-    (11, "escalation", 0x1d2759b0f18c6fb3),
+    (11, "cdf53_payload", 0x12aa8270679bfcaa),
+    (11, "escalation", 0x7c259c0b269ef09d),
     (11, "indirect_args", 0x8df210e64d643c96),
 ];
 
 #[test]
 fn golden_from_pixels_sequence() {
-    let mut p = match GpuFrameProcessor::new(64) {
+    // Both encode variants against the one table: the bytes do not depend on
+    // which variant the device chose.
+    let default = match GpuFrameProcessor::new(64) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("Skipping golden_from_pixels_sequence (no Vulkan?): {e}");
             return;
         }
     };
+    golden_sequence(default, "default variant");
+    let workgroup = GpuFrameProcessor::with_cdf53_rle(64, crate::config::Cdf53RleChoice::Workgroup)
+        .expect("the workgroup variant is built on every device that got this far");
+    golden_sequence(workgroup, "workgroup variant");
+}
 
+fn golden_sequence(mut p: GpuFrameProcessor, label: &str) {
     // (width, height, script version, invalidate_baseline(n) before, escalation candidates)
     struct Step {
         w: u32,
@@ -2184,13 +2167,13 @@ fn golden_from_pixels_sequence() {
         p.set_escalation_candidates(st.esc);
         let a = match p.process_frame_from_pixels(&px, st.w, st.h, st.w * 4) {
             Ok(a) => a,
-            Err(e) => panic!("golden frame {i}: process_frame_from_pixels failed: {e}"),
+            Err(e) => panic!("golden frame {i} ({label}): process_frame_from_pixels failed: {e}"),
         };
         // SAFETY: `golden_surfaces` is `unsafe` only because `golden_read_args` maps the indirect-
         // args memories; `p` is this test's own processor, `a` is the analysis of the frame that
         // just returned (so the GPU is idle and neither memory is mapped), and `p` outlives the
         // call.
-        let rows = unsafe { golden_surfaces(&p, &a, st.w, st.h, st.esc.len(), &mut stats) };
+        let rows = unsafe { golden_surfaces(&p, &a, st.w, st.h, &px, st.esc, &mut stats) };
         for (name, h) in rows {
             got.push((i, name, h));
         }
@@ -2212,13 +2195,16 @@ fn golden_from_pixels_sequence() {
     assert!(stats.palrle_max >= 4, "PalRLE compact list never populated");
     assert!(stats.folds > 0, "palette subset fold never triggered");
     assert!(stats.cdf_max > 0, "CDF53 compact list never populated");
-    assert!(stats.cdf_nonzero_tiles > 0, "CDF53 coefficients all zero");
-    assert!(stats.esc_nonzero > 0, "escalation coefficients all zero");
+    assert!(
+        stats.cdf_nonzero_tiles > 0,
+        "CDF53 payloads all pass 0 only"
+    );
+    assert!(stats.esc_nonzero > 0, "escalation payloads all pass 0 only");
 
     // On any mismatch, print the whole observed table before failing, so an
     // intended change can be pasted into GOLDEN_EXPECTED from the test output.
     if got.as_slice() != GOLDEN_EXPECTED {
-        eprintln!("GOLDEN_TABLE_BEGIN");
+        eprintln!("GOLDEN_TABLE_BEGIN ({label})");
         for (i, n, h) in &got {
             eprintln!("    ({i}, \"{n}\", 0x{h:016x}),");
         }
@@ -2228,7 +2214,7 @@ fn golden_from_pixels_sequence() {
         match GOLDEN_EXPECTED.get(k) {
             Some(e) if e == g => {}
             e => panic!(
-                "golden mismatch at (frame {}, surface {}): got 0x{:016x}, expected {:x?}",
+                "golden mismatch ({label}) at (frame {}, surface {}): got 0x{:016x}, expected {:x?}",
                 g.0, g.1, g.2, e
             ),
         }
@@ -2718,9 +2704,10 @@ mod error_path_cleanup {
     const MODULES: usize = 13;
     const PIPELINES: usize = 13;
     const POOL: usize = 1;
-    // 19 before the encode: the three coefficient buffers stay for now, and the
-    // three `Cdf53Out`s add three buffers each.
-    const BUFFERS: usize = 19 + 9;
+    // 19 before the encode, less the three coefficient buffers (the dirty one
+    // returns under `cdf53-diag`), plus three buffers for each of the three
+    // `Cdf53Out`s.
+    const BUFFERS: usize = 19 - 3 + 9 + cfg!(feature = "cdf53-diag") as usize;
     /// The fence `new_inner` makes after the buffers.
     const FENCE: usize = 1;
     fn pipelines_done(sg: usize) -> usize {

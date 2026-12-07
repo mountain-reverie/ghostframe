@@ -29,6 +29,19 @@ struct Snap {
     analysis: Vec<String>,
     /// The committed per-tile reference, tightly packed BGRA.
     reference: Vec<u8>,
+    /// The escalation candidates' encodings the GPU dispatched this frame.
+    escalation: Vec<Cdf53Encoded>,
+}
+
+/// The encodings of every escalation slot the GPU dispatched.
+fn escalation_encoded(view: &FrameOutputs<'_>) -> Vec<Cdf53Encoded> {
+    (0..view.escalation_dispatched())
+        .map(|k| {
+            view.escalation_encoded_for(k)
+                .expect("a dispatched slot has a record")
+                .expect("the GPU's record was accepted")
+        })
+        .collect()
 }
 
 fn step(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32, d: &FrameDamage) -> Snap {
@@ -55,6 +68,7 @@ fn step(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32, d: &FrameDamage)
         })
         .collect();
     let dirty = a.dirty_tiles.clone();
+    let escalation = escalation_encoded(&view);
     // SAFETY: `gpu` is this test's own processor and the frame above has returned, so the GPU is
     // idle; `read_reference` records and submits on the processor's own frame command buffer and
     // fence, which are free once the frame has returned, reading `prev_image` into its own staging
@@ -65,6 +79,7 @@ fn step(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32, d: &FrameDamage)
         nv12,
         analysis,
         reference,
+        escalation,
     }
 }
 
@@ -678,21 +693,9 @@ fn oracle_holds_across_a_baseline_invalidation() {
 
 // -- Content::Unchanged ------------------------------------------------
 
-/// The escalation forward's coefficients for `n` candidates, read back.
-fn escalation_coeffs(gpu: &GpuFrameProcessor, n: usize) -> Vec<i32> {
-    if n == 0 {
-        return Vec::new();
-    }
-    // SAFETY: `cdf53_escalation_coefficients_ptr` is the persistent `HOST_VISIBLE` mapping
-    // `setup.rs` made, sized for `MAX_ESCALATION_PER_FRAME` candidates of 3072 `i32`s, and the only
-    // callers pass `candidates.len()` (4), well under that; the frame that wrote it has returned
-    // (every frame waits on its fence), and `gpu` is borrowed, so the mapping outlives the copy.
-    unsafe { std::slice::from_raw_parts(gpu.cdf53_escalation_coefficients_ptr, n * 3072).to_vec() }
-}
-
 /// An unchanged tick leaves what a full compare of identical pixels leaves:
 /// no dirty tile, the same NV12, analysis and reference, and an escalation
-/// forward that reads the screen (the upload image), not the SAD reference.
+/// encode that reads the screen (the upload image), not the SAD reference.
 #[test]
 fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
     let (w, h) = (160u32, 128u32);
@@ -731,15 +734,11 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
             // `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls and takes plain
             // integers.
             let a = unsafe { unch.process_frame_inner_unchanged(w, h) }.expect("unchanged tick");
-            let got = {
+            let (got, ge) = {
                 // Same readback as `step`, from the analysis just made.
-                let nv12 = unch
-                    .outputs(&a)
-                    .unwrap()
-                    .nv12()
-                    .expect("the frame's NV12 image")
-                    .to_vec();
-                (a.dirty_tiles.clone(), nv12)
+                let view = unch.outputs(&a).unwrap();
+                let nv12 = view.nv12().expect("the frame's NV12 image").to_vec();
+                ((a.dirty_tiles.clone(), nv12), escalation_encoded(&view))
             };
             assert!(
                 got.0.is_empty(),
@@ -757,31 +756,26 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
                 unsafe { read_reference(&unch, w, h) },
                 "round {round} tick {tick}: reference"
             );
-            let (we, ge) = (
-                escalation_coeffs(&full, candidates.len()),
-                escalation_coeffs(&unch, candidates.len()),
+            let we = &want.escalation;
+            assert_eq!(
+                we.len(),
+                candidates.len(),
+                "premise: the full frame dispatched them"
             );
-            assert_eq!(we, ge, "round {round} tick {tick}: escalation forward");
-            // And both are the CPU transform of what the screen shows.
+            assert_eq!(we, &ge, "round {round} tick {tick}: escalation encode");
+            // And both are the CPU encoding of what the screen shows.
             let grid = crate::tile::TileGrid::new(w, h);
             let (cols, _) = cols_rows(w, h);
             for (k, &tile) in candidates.iter().enumerate() {
-                let cpu = crate::encoder::cdf53::forward(&grid.extract_tile(
-                    &px,
-                    w * 4,
-                    tile % cols,
-                    tile / cols,
-                ));
-                let gpu: Vec<i16> = ge[k * 3072..(k + 1) * 3072]
-                    .iter()
-                    .map(|&v| v as i16)
-                    .collect();
+                let cpu =
+                    Cdf53Encoded::of_tile(&grid.extract_tile(&px, w * 4, tile % cols, tile / cols));
                 assert_eq!(
-                    gpu, cpu,
-                    "round {round} tick {tick}: tile {tile} forward vs CPU of the screen"
+                    ge[k], cpu,
+                    "round {round} tick {tick}: tile {tile} encode vs CPU of the screen"
                 );
             }
-            esc_nonzero += usize::from(ge.iter().any(|&v| v != 0));
+            // A non-zero coefficient has a magnitude bit, so it sets a plane above pass 0.
+            esc_nonzero += usize::from(ge.iter().any(|e| e.passes.len() > 1));
             // Nothing was uploaded or compared.
             assert_eq!(unch.probe.uploaded_rows, 0);
             assert_eq!(unch.probe.dispatched_tile_rows, 0);
@@ -789,7 +783,7 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
     }
     assert!(
         esc_nonzero > 0,
-        "the escalation forward never produced coefficients"
+        "the escalation encode never produced a pass above pass 0"
     );
 }
 

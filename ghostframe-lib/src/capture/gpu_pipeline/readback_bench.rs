@@ -88,14 +88,17 @@ fn readback_report() {
                     acc += entry.count as u64;
                 }
                 t_pal.push(t0.elapsed().as_secs_f64() * 1e3);
-                // cdf53: per-tile 3072 i32 -> i16, as the production encode step does
+                // cdf53: each listed slot's record checked and its payload copied
+                // out, as the production finish does
                 let t0 = Instant::now();
                 ncdf = out.cdf53_compact_list().len().min(tiles);
                 let mut keep = 0usize;
                 for slot in 0..ncdf {
-                    let c = out.cdf53_coefficients_for(slot).expect("a listed slot");
-                    let v: Vec<i16> = c.iter().map(|&x| x as i16).collect();
-                    keep += v.len();
+                    let e = out
+                        .cdf53_encoded_for(slot)
+                        .expect("a listed slot")
+                        .expect("the GPU's record was accepted");
+                    keep += e.passes.iter().map(|(_, b)| b.len()).sum::<usize>();
                 }
                 t_cdf.push(t0.elapsed().as_secs_f64() * 1e3);
                 // NV12: a straight copy, as handing it to an encoder would
@@ -113,7 +116,7 @@ fn readback_report() {
             );
             println!(
                 "READBACK {label} {content}: tiles={tiles} cdf53_tiles={ncdf} palrle_tiles={npal} | \
-                 process_frame {:.2} ms (min {:.2} max {:.2}) | analysis {:.2} | palrle {:.2} | cdf53 coeffs {:.2} | nv12 copy {:.2}",
+                 process_frame {:.2} ms (min {:.2} max {:.2}) | analysis {:.2} | palrle {:.2} | cdf53 payload {:.2} | nv12 copy {:.2}",
                 p.0, p.1, p.2, an.0, pal.0, cdf.0, nv.0
             );
         }

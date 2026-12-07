@@ -130,12 +130,7 @@ fn hash(b: &[u8]) -> u64 {
 fn encode(pixels: &[u8], x: u32, y: u32) -> Cdf53Encoded {
     let grid = TileGrid::new(W, H);
     let tile = grid.extract_tile(pixels, W * 4, x, y);
-    let coeffs = crate::encoder::cdf53::forward(&tile);
-    let (present_passes, passes) = crate::encoder::cdf53::encode_passes_sparse(&coeffs);
-    Cdf53Encoded {
-        present_passes,
-        passes,
-    }
+    Cdf53Encoded::of_tile(&tile)
 }
 
 impl FrameBackend for ScreenBackend {
@@ -245,11 +240,8 @@ impl FrameBackend for ScreenBackend {
 
     fn finish_discard(&mut self) {}
 
-    fn forward_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<i16>, String> {
-        Ok(tiles
-            .iter()
-            .flat_map(|t| crate::encoder::cdf53::forward(t))
-            .collect())
+    fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
+        Ok(tiles.iter().map(|t| Cdf53Encoded::of_tile(t)).collect())
     }
 }
 

@@ -1680,10 +1680,10 @@ impl IoBridge {
             seq = inflight.seq, mode = "tile",
             pre_us = trace.pre_us, gpu_us = trace.gpu_us, classify_us = trace.classify_us,
             worker_finish_us = worker_us, emit_us,
-            blocking_forwards_total = self
+            blocking_encodes_total = self
                 .frame_path.frame_pipeline
                 .as_ref()
-                .map_or(0, |p| p.forward_requests()),
+                .map_or(0, |p| p.encode_requests()),
             "[BRIDGE] frame.stages"
         );
     }
@@ -2286,7 +2286,8 @@ impl IoBridge {
             .unwrap_or(false);
         let mut palrle_payloads = IoBridge::encode_palrle_payloads_with_caps(&preps, &caps, inject);
         let palrle_encode_us = lap.lap();
-        let (coef_read_ns, coef_encode_ns) = (timings.coef_read_ns, timings.coef_encode_ns);
+        let (payload_copy_ns, fallback_encode_ns) =
+            (timings.payload_copy_ns, timings.fallback_encode_ns);
         #[cfg(any(test, feature = "test-loss-injection"))]
         if inject_will_fire {
             self.hooks.loss.oob_inject_at = None;
@@ -2409,7 +2410,8 @@ impl IoBridge {
         tracing::trace!(
             target: "ghostframe::io_bridge::diag",
             seq, palette_alloc_us, palrle_encode_us, cdf53_total_us,
-            coef_read_us = coef_read_ns / 1000, coef_encode_us = coef_encode_ns / 1000,
+            payload_copy_us = payload_copy_ns / 1000,
+            fallback_encode_us = fallback_encode_ns / 1000,
             sched_dispatch_us, rto_us,
             "[BRIDGE] frame.tile_stages"
         );

@@ -1029,8 +1029,9 @@ impl IoBridge {
     ) -> Result<Self, BridgeError> {
         // First, before the tailnet join: a host with no usable GPU must not
         // register a node, log "ready", and then exit.
-        let frame_backend = Some(require_gpu_backend(GpuFrameProcessor::new(
+        let frame_backend = Some(require_gpu_backend(GpuFrameProcessor::with_cdf53_rle(
             crate::capture::gpu_pipeline::MAX_FRAME_TILES,
+            lib_config.transport.cdf53_rle,
         ))?);
         tracing::info!("GPU frame processor initialized (Vulkan compute)");
         let handle = GhostbridgeHandle::connect(ghostbridge_config)?;
