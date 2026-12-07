@@ -348,3 +348,121 @@ fn the_encoder_never_writes_past_its_capacity() {
         );
     }
 }
+
+/// A 32x32 tile that looks like text: a light ground with a few dark 2-3 pixel
+/// strokes and an anti-aliased edge here and there.
+#[cfg(feature = "cdf53-diag")]
+fn text_like_tile(seed: u64) -> Vec<u8> {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut t = vec![240u8; 32 * 32 * 4];
+    for px in t.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    for _ in 0..6 {
+        let (x0, y0) = ((rnd() % 28) as usize, (rnd() % 26) as usize);
+        let (w, h) = (1 + (rnd() % 3) as usize, 3 + (rnd() % 5) as usize);
+        for y in y0..(y0 + h).min(32) {
+            for x in x0..(x0 + w).min(32) {
+                for c in 0..3 {
+                    t[(y * 32 + x) * 4 + c] = 20;
+                }
+            }
+        }
+    }
+    t
+}
+
+/// A 32x32 tile that looks like a photograph: a smooth gradient plus a little
+/// noise.
+#[cfg(feature = "cdf53-diag")]
+fn photo_like_tile(seed: u64) -> Vec<u8> {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut t = vec![0u8; 32 * 32 * 4];
+    for i in 0..1024usize {
+        let (x, y) = (i % 32, i / 32);
+        for c in 0..3usize {
+            let base = 40 + (x * 3 + y * 2 + c * 30 + (seed as usize % 64)) % 160;
+            t[i * 4 + c] = (base as u64 + rnd() % 6) as u8;
+        }
+        t[i * 4 + 3] = 255;
+    }
+    t
+}
+
+/// GPU time of the forward stage and of each encode variant over 512 tiles,
+/// with timestamps around the same dispatches in one command buffer. Prints the
+/// microseconds per tile and the extra the encode costs over the forward alone
+/// (acceptance criterion 5). `cargo test --release -p ghostframe-lib --lib
+/// --features cdf53-diag cdf53_encode_gpu_time -- --ignored --nocapture
+/// --test-threads=1`, under `gf-gpu-run`.
+#[test]
+#[ignore = "measurement"]
+#[cfg(feature = "cdf53-diag")]
+fn cdf53_encode_gpu_time() {
+    const TILES: u64 = MAX_ESCALATION_PER_FRAME as u64;
+    fn median(mut v: Vec<f64>) -> f64 {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    }
+    let mut gpu = GpuFrameProcessor::unchecked(600, Cdf53Encoder::Workgroup).expect(NEEDS_GPU);
+    let classes: [(&str, Vec<Vec<u8>>); 4] = [
+        (
+            "noise",
+            (0..TILES)
+                .map(|i| cdf53_encode::fixture_tile(6, i))
+                .collect(),
+        ),
+        ("photo", (0..TILES).map(photo_like_tile).collect()),
+        ("text", (0..TILES).map(text_like_tile).collect()),
+        (
+            "mixed",
+            (0..TILES)
+                .map(|i| match i % 3 {
+                    0 => cdf53_encode::fixture_tile(6, i),
+                    1 => photo_like_tile(i),
+                    _ => text_like_tile(i),
+                })
+                .collect(),
+        ),
+    ];
+    println!(
+        "cdf53 GPU time, {TILES} tiles per dispatch, median of 30 (microseconds per tile; \
+         extra = encode - forward):"
+    );
+    for (name, tiles) in &classes {
+        let Some(samples) = gpu.measure_cdf53_gpu_us(tiles, 30).expect("measure") else {
+            println!("no valid timestamp bits on this queue family: nothing measured");
+            return;
+        };
+        let per = |f: &dyn Fn(&frame::Cdf53GpuSample) -> f64| {
+            median(samples.iter().map(f).collect()) / TILES as f64
+        };
+        let fwd = per(&|s| s.forward_us);
+        let wg = per(&|s| s.encode_wg_us);
+        let empty_us = median(samples.iter().map(|s| s.empty_us).collect());
+        let sg = samples[0]
+            .encode_sg_us
+            .map(|_| per(&|s| s.encode_sg_us.expect("every sample has the subgroup time")));
+        println!(
+            "{name:6} forward {fwd:7.3}  wg {wg:7.3} (extra {:7.3})  sg {} \
+             | fixed cost of fill+barriers+empty dispatch: {empty_us:.1} us per frame",
+            wg - fwd,
+            sg.map_or("n/a".to_string(), |v| format!(
+                "{v:7.3} (extra {:7.3})",
+                v - fwd
+            )),
+        );
+    }
+}
