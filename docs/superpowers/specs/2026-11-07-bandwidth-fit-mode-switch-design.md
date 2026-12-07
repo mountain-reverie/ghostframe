@@ -95,6 +95,8 @@ also requires `repaint_bytes x 8 / E <= REPAINT_DRAIN_MAX` (1 s). On a slow
 link a static screen therefore stays in H.264, where a static P frame costs a
 few hundred bytes.
 
+Superseded for the exit by `2026-12-06-still-screen-h264-design.md`: the repaint is skipped when no picture reached the screen, and is marked and held by the client otherwise; the drain gate reads capacity, not the estimate.
+
 ### 3. Known estimate
 
 The estimate is known once both hold:

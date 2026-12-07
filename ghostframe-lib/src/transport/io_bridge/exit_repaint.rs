@@ -91,8 +91,9 @@ impl ExitRepaint {
     }
 
     /// The client reports frame `seq` decoded. In a stretch it records the
-    /// picture; after a `NoRepaint` exit the first decode of that stretch's
-    /// frames returns the marked repaint now owed.
+    /// picture; after an exit that made no marked repaint (`NoRepaint` or an
+    /// unmarked session-start one) the first decode of that stretch's frames
+    /// returns the marked repaint now owed.
     pub(super) fn on_decoded(&mut self, seq: u32) -> Option<ExitAction> {
         if self.first_seq.is_some_and(|f| seq_lt(seq, f)) {
             return None;

@@ -472,6 +472,28 @@ H.264. `first_pass_demand_bps` on the same line is the demand it compared.
 `GHOSTFRAME_MODE_ENTER_SHARE` and `GHOSTFRAME_MODE_EXIT_SHARE` move the two
 shares (values in (0, 1]; the exit must be below the enter, or both are ignored).
 
+The rule, its repaint-drain gate and the headroom guard read **capacity**
+(`capacity_bps`, `restart_span` on `mode.decision`; `CapacityTracker`,
+`transport/model_controller.rs`), not the raw estimate: a cold idle restart
+does not lower it, a fall of the estimate does (unless the growth gate bound),
+persistent congestion does on the next feedback. Pacing, admission and the
+rate target still read the estimate. Entering H.264 also needs live motion: a
+frame with first-pass bytes within 150 ms (`GHOSTFRAME_MODE_MOTION_GAP_MS`,
+0..=1000). **A call blocked only by the motion rule logs `hysteresis_clamp`,
+the same as a demand drop**; read `first_pass_demand_bps` against the line to
+tell them apart.
+
+The `H264→TileCodec handoff` line carries `repaint=none|marked|unmarked`
+(`io_bridge/exit_repaint.rs`): no repaint when no picture reached the client's
+screen. The `h264 refs` line counts `exits_no_repaint`, `exits_marked`,
+`exits_unmarked` and `exits_late_marked` (a decode acked after a none/unmarked
+exit owes one marked repaint). The handoff queues `InvalidateBaseline(0)`, one
+all-dirty frame. Its tiles carry the repaint bit (bit 7 of tile header byte 2,
+`protocol::codec_bits`; `WIRE_EPOCH` 2) and the client core holds a marked
+CDF 5/3 generation until complete (5 s bound, `repaint_holds`,
+`repaint_released_complete`, `repaint_hold_timeouts`, `repaint_hold_superseded`
+on the `cdf53-coverage` line).
+
 ## Diagnostic probes
 
 Env-gated, off by default:

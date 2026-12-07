@@ -307,7 +307,7 @@ In `decide_core` and `repaint_drain_us`, `ctx.bwe_estimate_bps` → `ctx.capacit
 
 ### Task 10: e-ghostframe catches it (separate repo)
 
-Repo: `/home/cedric/work/enlightenment/core/e-ghostframe`, new branch `test/478-no-h264-on-still`. Build against the `ghostframe-e-module` worktree after rebasing it on this branch (or point `-Dghostframe-lib`/`-Dghostframe-include`/`-Dghostframe-cli` at this branch's `target/release` and `ghostframe-server-capi/include`). The existing `build/` dir has a stale pkg-config cache; configure a fresh build dir with `PKG_CONFIG_PATH` at a copy of `wt/e-test-build/build-gl/test-root/.../enlightenment.pc` whose prefix points into `test-root`, and `-Denlightenment-build=/home/cedric/work/enlightenment/core/wt/e-test-build/build-gl`.
+Repo: the e-ghostframe checkout, new branch `test/478-no-h264-on-still`. Build against the `ghostframe-e-module` worktree after rebasing it on this branch (or point `-Dghostframe-lib`/`-Dghostframe-include`/`-Dghostframe-cli` at this branch's `target/release` and `ghostframe-server-capi/include`). The existing `build/` dir has a stale pkg-config cache; configure a fresh build dir with `PKG_CONFIG_PATH` at a copy of the `build-gl/test-root/.../enlightenment.pc` of that worktree whose prefix points into `test-root`, and `-Denlightenment-build=<the e-test-build worktree>/build-gl`.
 
 **Files:**
 - Modify: `src/e_mod_main.c` (register a `gf_log_set_callback` that forwards records to the `ghostframe` eina log domain at the matching level, max level INFO; unregister on shutdown)
