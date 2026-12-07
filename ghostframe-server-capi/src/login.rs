@@ -10,14 +10,14 @@
 //! keeps one state directory usable by both.
 
 use std::convert::Infallible;
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::Write;
 use std::path::Path;
 
-use ghostframe_lib::state_dir::{ensure_private_dir, mark_joined, LockError, StateLock};
+use ghostframe_lib::state_dir::{LockError, StateLock, ensure_private_dir, mark_joined};
 use ghostframe_lib::{
-    enroll, EnrollError, GhostbridgeConfig, GhostbridgeError, GhostbridgeHandle, Tailnet,
-    LOGIN_URL_MACHINE_AUTH_RC, LOGIN_URL_TIMEOUT_RC,
+    EnrollError, GhostbridgeConfig, GhostbridgeError, GhostbridgeHandle, LOGIN_URL_MACHINE_AUTH_RC,
+    LOGIN_URL_TIMEOUT_RC, Tailnet, enroll,
 };
 
 use super::guarded;
@@ -339,7 +339,7 @@ fn login_with<T: Tailnet>(
 /// thread during the call, whose string pointers are null or valid,
 /// NUL-terminated C strings. `on_url`, when set, must be safe to call with
 /// `user_data` and a C string.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_login(options: *const GfLoginOptions) -> i32 {
     if options.is_null() {
         return GF_LOGIN_INVALID_ARGUMENT;
