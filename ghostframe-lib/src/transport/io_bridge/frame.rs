@@ -36,13 +36,15 @@ pub(super) struct FramePath {
     /// longest `InvalidateBaseline` queued, counted down once per classified
     /// frame, so each cushion frame can be marked a repaint.
     pub(super) gpu_cushion_left: u32,
-    /// The exit repaint, to be marked on the wire: set to 1 by
-    /// `mark_next_repaint` at the H.264 to tile handoff, consumed by
-    /// `take_repaint_mark` when the next frame is classified.
+    /// The exit repaint, to be marked on the wire: set by `mark_next_repaint`
+    /// at the H.264 to tile handoff to one mark per all-dirty frame the worker
+    /// will produce (`max(gpu_cushion_left, 1)`), extended by a later
+    /// `InvalidateBaseline` (`backend_apply`) while marks remain, and consumed
+    /// one per call of `take_repaint_mark` as frames are classified.
     ///
     /// Why "the next classified frame" is the repaint frame. The handoff is
     /// decided while frame k is being classified, after the worker analysed
-    /// it. `InvalidateBaseline(1)` rides on k's `Finish`, so the worker
+    /// it. `InvalidateBaseline(0)` rides on k's `Finish`, so the worker
     /// applies it before it can start any other message, and the processor
     /// then reports the next frame it analyses as fully dirty
     /// (`force_all_dirty_remaining`). At most one frame is in flight, so that

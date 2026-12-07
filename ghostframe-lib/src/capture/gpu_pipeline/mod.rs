@@ -1177,8 +1177,8 @@ impl GpuFrameProcessor {
     ///   slow-start datagram loss after a new session connects.
     /// - The H264 → TileCodec handoff (`h264_exit_repaint`, `mark_next_repaint`)
     ///   queues `InvalidateBaseline(0)`: exactly one all-dirty frame, no
-    ///   cushion, to overwrite the H.264 lossy render (or none at all when no
-    ///   picture reached the screen).
+    ///   cushion, to overwrite the H.264 lossy render. It is not called when no
+    ///   picture reached the screen.
     pub fn invalidate_baseline(&mut self, force_frames: u32) {
         // SAFETY: `&mut self` owns the device and `prev_image`. After a successful
         // `device_wait_idle` below no GPU work references the image (on an error, normally device
