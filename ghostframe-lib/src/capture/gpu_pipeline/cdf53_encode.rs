@@ -1,0 +1,713 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! CDF 5/3 tile encode on the GPU: what the host reads back, and how it is
+//! checked before anything is sent.
+//!
+//! `cdf53_encode.comp` writes, per list slot, a record of [`RECORD_WORDS`]
+//! `u32` and the tile's payload: the concatenation of the passes
+//! `cdf53::encode_passes_sparse` returns, in ascending pass order, at a 4-byte
+//! aligned offset of one payload buffer. Record words:
+//!
+//! ```text
+//! 0       byte offset of the payload       1  byte length
+//! 2       present_passes (low 16) | status << 16   (0 ok, 1 no room)
+//! 3..=9   per-pass byte lengths, u16 x 14, pass 0 in the low half of word 3
+//! 10, 11  zero
+//! ```
+//!
+//! The record is GPU-written memory: [`decode_record`] checks all of it and
+//! never reads past what the shader reports as used.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired into the processor by the later tasks; delete this attribute when clippy reports the expectation unfulfilled"
+    )
+)]
+
+use crate::encoder::cdf53::{self, CDF53_PASS_COUNT, MAX_PASS_PAYLOAD};
+
+/// One CDF 5/3 tile's passes, encoded: what `cdf53::encode_passes_sparse`
+/// returns. `passes` is sorted by pass index; pass 0 is always present and its
+/// payload starts with the 2-byte big-endian `present_passes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cdf53Encoded {
+    pub present_passes: u16,
+    pub passes: Vec<(u8, Vec<u8>)>,
+}
+
+impl Cdf53Encoded {
+    /// The CPU encoder's result for a 32x32 BGRA tile: the oracle the GPU
+    /// encode is held to, byte for byte (the start-up self-test and the tests).
+    pub(crate) fn of_tile(tile_bgra: &[u8]) -> Self {
+        let (present_passes, passes) = cdf53::encode_passes_sparse(&cdf53::forward(tile_bgra));
+        Self {
+            present_passes,
+            passes,
+        }
+    }
+}
+
+/// `u32` words per list slot in a records buffer.
+pub(crate) const RECORD_WORDS: usize = 12;
+
+/// The most payload bytes one tile can take: every pass at its ceiling.
+pub(crate) const MAX_TILE_PAYLOAD: usize = CDF53_PASS_COUNT * MAX_PASS_PAYLOAD;
+
+/// Why a record was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum RecordError {
+    /// The shader reported a status; 1 is "no room in the payload buffer".
+    #[error("the shader reported status {0}")]
+    Status(u32),
+    /// The offset is not a multiple of 4.
+    #[error("the payload offset is not 4-byte aligned")]
+    Misaligned,
+    /// The payload runs past what the shader reports as used.
+    #[error("the payload runs past the bytes the shader handed out")]
+    OutOfRange,
+    /// The two reserved words are not zero.
+    #[error("a reserved record word is not zero")]
+    Reserved,
+    /// Pass 0, which carries `present_passes`, is not marked present.
+    #[error("pass 0 is not marked present")]
+    Pass0Missing,
+    /// A bit at or above `CDF53_PASS_COUNT` is set in `present_passes`.
+    #[error("present_passes has a bit past the last pass")]
+    UnknownPass,
+    /// The per-pass lengths do not add up to the record's length.
+    #[error("the per-pass lengths do not add up to the payload length")]
+    LengthsDisagree,
+    /// A pass not marked present has bytes.
+    #[error("a pass that is not present has bytes")]
+    AbsentPassHasBytes,
+    /// A pass marked present has no bytes.
+    #[error("a pass that is present has no bytes")]
+    PresentPassEmpty,
+    /// Pass 0 does not start with the big-endian `present_passes`.
+    #[error("pass 0 does not start with present_passes")]
+    PrefixMismatch,
+    /// A pass's three channel streams do not add up to its length.
+    #[error("a pass's three channel streams do not add up to its length")]
+    StreamLengths,
+}
+
+/// Slot `slot` of a mapped output set: its record, from `records`, checked
+/// against `payload` and the shader's byte counter `used`, then cut into
+/// passes. `None` when the slot's record is not inside `records`.
+pub(crate) fn decode_slot(
+    records: &[u32],
+    payload: &[u8],
+    used: u32,
+    slot: usize,
+) -> Option<Result<Cdf53Encoded, RecordError>> {
+    let from = slot.checked_mul(RECORD_WORDS)?;
+    let rec: &[u32; RECORD_WORDS] = records
+        .get(from..from.checked_add(RECORD_WORDS)?)?
+        .try_into()
+        .ok()?;
+    Some(decode_record(rec, payload, used as usize))
+}
+
+/// Check one slot's record against the payload buffer and cut the payload into
+/// passes. `used` is the shader's byte counter; nothing at or past
+/// `min(used, payload.len())` is read.
+pub(crate) fn decode_record(
+    rec: &[u32; RECORD_WORDS],
+    payload: &[u8],
+    used: usize,
+) -> Result<Cdf53Encoded, RecordError> {
+    let status = rec[2] >> 16;
+    if status != 0 {
+        return Err(RecordError::Status(status));
+    }
+    // The low 16 bits, so the cast loses nothing.
+    let present = (rec[2] & 0xFFFF) as u16;
+    let (off, len) = (rec[0] as usize, rec[1] as usize);
+    if !off.is_multiple_of(4) {
+        return Err(RecordError::Misaligned);
+    }
+    match off.checked_add(len) {
+        Some(end) if end <= used.min(payload.len()) => {}
+        _ => return Err(RecordError::OutOfRange),
+    }
+    if rec[10] != 0 || rec[11] != 0 {
+        return Err(RecordError::Reserved);
+    }
+    if present & 1 == 0 {
+        return Err(RecordError::Pass0Missing);
+    }
+    if u32::from(present) >> CDF53_PASS_COUNT != 0 {
+        return Err(RecordError::UnknownPass);
+    }
+    let lens: Vec<usize> = (0..CDF53_PASS_COUNT)
+        .map(|p| ((rec[3 + p / 2] >> (16 * (p % 2))) & 0xFFFF) as usize)
+        .collect();
+    if lens.iter().sum::<usize>() != len {
+        return Err(RecordError::LengthsDisagree);
+    }
+    let mut passes = Vec::with_capacity(present.count_ones() as usize);
+    let mut at = off;
+    for (p, &l) in lens.iter().enumerate() {
+        if present & (1 << p) == 0 {
+            if l != 0 {
+                return Err(RecordError::AbsentPassHasBytes);
+            }
+            continue;
+        }
+        if l == 0 {
+            return Err(RecordError::PresentPassEmpty);
+        }
+        let bytes = &payload[at..at + l];
+        if p == 0 && bytes.get(..2) != Some(&present.to_be_bytes()[..]) {
+            return Err(RecordError::PrefixMismatch);
+        }
+        if !streams_fit(bytes, p == 0) {
+            return Err(RecordError::StreamLengths);
+        }
+        passes.push((p as u8, bytes.to_vec()));
+        at += l;
+    }
+    Ok(Cdf53Encoded {
+        present_passes: present,
+        passes,
+    })
+}
+
+/// Whether `pass` is laid out as `encode_passes_sparse` writes it: the 2-byte
+/// `present_passes` prefix when `has_prefix` (pass 0), then three channel
+/// streams, each a 2-byte big-endian length and that many bytes, ending exactly
+/// at the end of the pass.
+fn streams_fit(pass: &[u8], has_prefix: bool) -> bool {
+    let mut at = if has_prefix { 2usize } else { 0 };
+    for _ in 0..3 {
+        let Some(head) = pass.get(at..).and_then(|r| r.get(..2)) else {
+            return false;
+        };
+        let n = usize::from(u16::from_be_bytes([head[0], head[1]]));
+        match at.checked_add(2).and_then(|a| a.checked_add(n)) {
+            Some(end) if end <= pass.len() => at = end,
+            _ => return false,
+        }
+    }
+    at == pass.len()
+}
+
+/// Which encode pipeline a processor uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cdf53Encoder {
+    /// RLE scans with subgroup shuffles in 32-lane clusters (`cdf53_encode_sg.spv`).
+    Subgroup,
+    /// RLE scans in workgroup memory, basic compute only (`cdf53_encode_wg.spv`).
+    Workgroup,
+}
+
+/// What the device says about subgroups, as far as the encode cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SubgroupCaps {
+    /// `VkPhysicalDeviceSubgroupProperties::subgroupSize`.
+    pub(crate) size: u32,
+    /// The compute stage has the BASIC, BALLOT, SHUFFLE and SHUFFLE_RELATIVE operations.
+    pub(crate) compute_ops: bool,
+    /// `VK_EXT_subgroup_size_control`, when present with `subgroupSizeControl` on.
+    pub(crate) size_control: Option<SizeControl>,
+}
+
+/// `VkPhysicalDeviceSubgroupSizeControlProperties`, the parts used here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SizeControl {
+    pub(crate) min: u32,
+    pub(crate) max: u32,
+    /// `requiredSubgroupSizeStages` includes compute.
+    pub(crate) compute: bool,
+    /// `computeFullSubgroups`: the stage may demand full subgroups, which a
+    /// pinned 96-invocation workgroup (3 x 32) needs.
+    pub(crate) full_subgroups: bool,
+    pub(crate) max_compute_workgroup_subgroups: u32,
+}
+
+/// How the subgroup pipeline is created, when it can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubgroupPlan {
+    /// The device's own subgroup size is a multiple of 32.
+    Native,
+    /// Pin the pipeline to 32 lanes with `VK_EXT_subgroup_size_control`.
+    Pinned32,
+}
+
+/// Whether the subgroup variant can run here, and how. Its RLE scans need the
+/// 32 roles of a channel in one aligned 32-lane cluster: a subgroup size that
+/// is a multiple of 32, the device's own or pinned.
+pub(crate) fn plan_subgroups(c: &SubgroupCaps) -> Option<SubgroupPlan> {
+    if !c.compute_ops {
+        return None;
+    }
+    if c.size >= 32 && c.size.is_multiple_of(32) {
+        return Some(SubgroupPlan::Native);
+    }
+    match c.size_control {
+        // 96 invocations in 32-lane subgroups is 3 of them.
+        Some(s)
+            if s.compute
+                && s.full_subgroups
+                && s.min <= 32
+                && 32 <= s.max
+                && s.max_compute_workgroup_subgroups >= 3 =>
+        {
+            Some(SubgroupPlan::Pinned32)
+        }
+        _ => None,
+    }
+}
+
+/// Workgroup memory, in 32-bit words, of the arrays both encode variants
+/// declare: the tile (`A`, 3 channels x 32 rows x 33), the plane words (`P`),
+/// `present_bits`, `slen`, `soff`, `tile_len`, `tile_base`. The test in
+/// `cdf53_shader_gen.rs` pins these declarations in `cdf53_encode.comp`.
+const SHARED_WORDS_COMMON: u32 = 3 * 32 * 33 + 42 * 32 + 1 + 42 + 42 + 1 + 1;
+
+/// What the workgroup variant adds: the per-word cost and next-non-zero arrays
+/// (`S` and `N`, 42 x 32 each).
+const SHARED_WORDS_WG_EXTRA: u32 = 2 * 42 * 32;
+
+/// `shared` bytes the subgroup variant declares (18,396); documentation, the
+/// check below uses the larger figure.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "documents the figure; asserted by a test")
+)]
+pub(crate) const SHARED_BYTES_SG: u32 = 4 * SHARED_WORDS_COMMON;
+
+/// `shared` bytes the workgroup variant declares (29,148). It is the variant
+/// every device must be able to run (the subgroup one is an optimisation), so
+/// this is what a device must offer.
+pub(crate) const SHARED_BYTES_WG: u32 = 4 * (SHARED_WORDS_COMMON + SHARED_WORDS_WG_EXTRA);
+
+/// Whether the device's compute limits admit the workgroup variant: a
+/// 96-invocation workgroup and `SHARED_BYTES_WG` of workgroup memory. Every
+/// Vulkan version (1.0 to 1.4) guarantees only 16 KB of the latter (32 KB is
+/// the Roadmap 2026 profile), so this is a real check.
+pub(crate) fn device_can_run_encode(
+    max_shared_bytes: u32,
+    max_invocations: u32,
+    max_size_x: u32,
+) -> bool {
+    max_invocations >= 96 && max_size_x >= 96 && max_shared_bytes >= SHARED_BYTES_WG
+}
+
+/// Run the start-up self-test in the order the policy needs and return the
+/// variant to use, with the reason when it is not the subgroup one.
+///
+/// `self_test` runs one variant against the CPU oracle. `have_subgroup` says
+/// whether a subgroup pipeline was built. Both failing is `Err` with both
+/// reasons: the daemon refuses to start.
+pub(crate) fn choose_encoder(
+    have_subgroup: bool,
+    mut self_test: impl FnMut(Cdf53Encoder) -> Result<(), String>,
+) -> Result<(Cdf53Encoder, &'static str), String> {
+    let mut sg_failure = None;
+    if have_subgroup {
+        match self_test(Cdf53Encoder::Subgroup) {
+            Ok(()) => return Ok((Cdf53Encoder::Subgroup, "subgroup variant passed")),
+            Err(e) => sg_failure = Some(e),
+        }
+    }
+    match self_test(Cdf53Encoder::Workgroup) {
+        Ok(()) => Ok((
+            Cdf53Encoder::Workgroup,
+            if sg_failure.is_some() {
+                "the subgroup variant failed its self-test"
+            } else {
+                "no usable subgroup variant on this device, or GHOSTFRAME_CDF53_RLE=wg"
+            },
+        )),
+        Err(wg) => Err(match sg_failure {
+            Some(sg) => format!("subgroup variant: {sg}; workgroup variant: {wg}"),
+            None => format!("workgroup variant: {wg}"),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The record and payload buffer a correct shader would write for `enc`
+    /// at byte offset `off`.
+    fn pack(enc: &Cdf53Encoded, off: usize) -> ([u32; RECORD_WORDS], Vec<u8>) {
+        let mut payload = vec![0u8; off];
+        let mut rec = [0u32; RECORD_WORDS];
+        let mut len = 0usize;
+        for (p, bytes) in &enc.passes {
+            let p = usize::from(*p);
+            rec[3 + p / 2] |= (bytes.len() as u32) << (16 * (p % 2));
+            payload.extend_from_slice(bytes);
+            len += bytes.len();
+        }
+        rec[0] = off as u32;
+        rec[1] = len as u32;
+        rec[2] = u32::from(enc.present_passes);
+        (rec, payload)
+    }
+
+    /// A tile with passes 0, 1 and 3 present and 2 absent, so absent-pass
+    /// tests have a hole to put bytes in. Pass 0 carries its prefix.
+    fn sample() -> Cdf53Encoded {
+        let body = |n: usize| {
+            let mut v = Vec::new();
+            for c in 0..3u8 {
+                v.extend_from_slice(&[0, n as u8]);
+                v.extend(std::iter::repeat_n(c + 1, n));
+            }
+            v
+        };
+        let mut p0 = vec![0, 0b1011];
+        p0.extend(body(2));
+        Cdf53Encoded {
+            present_passes: 0b1011,
+            passes: vec![(0, p0), (1, body(3)), (3, body(1))],
+        }
+    }
+
+    fn decode(rec: &[u32; RECORD_WORDS], payload: &[u8]) -> Result<Cdf53Encoded, RecordError> {
+        decode_record(rec, payload, payload.len())
+    }
+
+    #[test]
+    fn a_correct_record_decodes_to_what_was_packed() {
+        let enc = sample();
+        let (rec, payload) = pack(&enc, 8);
+        assert_eq!(decode(&rec, &payload), Ok(enc));
+    }
+
+    #[test]
+    fn a_status_is_refused() {
+        let (mut rec, payload) = pack(&sample(), 0);
+        rec[2] |= 1 << 16;
+        assert_eq!(decode(&rec, &payload), Err(RecordError::Status(1)));
+    }
+
+    #[test]
+    fn a_misaligned_offset_is_refused() {
+        let (mut rec, mut payload) = pack(&sample(), 4);
+        payload.insert(0, 0);
+        rec[0] = 2;
+        assert_eq!(decode(&rec, &payload), Err(RecordError::Misaligned));
+    }
+
+    #[test]
+    fn bytes_past_the_used_counter_are_never_read() {
+        let (rec, payload) = pack(&sample(), 4);
+        assert_eq!(
+            decode_record(&rec, &payload, payload.len() - 1),
+            Err(RecordError::OutOfRange)
+        );
+        let mut huge = rec;
+        huge[1] = u32::MAX;
+        assert_eq!(
+            decode_record(&huge, &payload, usize::MAX),
+            Err(RecordError::OutOfRange)
+        );
+        let mut wrapping = rec;
+        wrapping[0] = u32::MAX - 3;
+        assert_eq!(
+            decode_record(&wrapping, &payload, usize::MAX),
+            Err(RecordError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn a_reserved_word_must_be_zero() {
+        let (mut rec, payload) = pack(&sample(), 0);
+        rec[11] = 1;
+        assert_eq!(decode(&rec, &payload), Err(RecordError::Reserved));
+    }
+
+    #[test]
+    fn pass_zero_must_be_present() {
+        let (mut rec, payload) = pack(&sample(), 0);
+        rec[2] &= !1;
+        assert_eq!(decode(&rec, &payload), Err(RecordError::Pass0Missing));
+    }
+
+    #[test]
+    fn a_bit_past_the_last_pass_is_refused() {
+        let (mut rec, payload) = pack(&sample(), 0);
+        rec[2] |= 1 << 14;
+        assert_eq!(decode(&rec, &payload), Err(RecordError::UnknownPass));
+    }
+
+    #[test]
+    fn lengths_that_do_not_add_up_are_refused() {
+        let (mut rec, mut payload) = pack(&sample(), 0);
+        rec[1] += 1;
+        payload.push(0);
+        assert_eq!(decode(&rec, &payload), Err(RecordError::LengthsDisagree));
+    }
+
+    #[test]
+    fn an_absent_pass_with_bytes_is_refused() {
+        let enc = sample();
+        assert_eq!(enc.present_passes & (1 << 2), 0, "fixture: pass 2 absent");
+        let (mut rec, mut payload) = pack(&enc, 0);
+        rec[3 + 1] |= 1; // pass 2: the low half of word 4
+        rec[1] += 1;
+        payload.push(0);
+        assert_eq!(decode(&rec, &payload), Err(RecordError::AbsentPassHasBytes));
+    }
+
+    #[test]
+    fn a_present_pass_without_bytes_is_refused() {
+        let enc = sample();
+        let (mut rec, mut payload) = pack(&enc, 0);
+        rec[2] |= 1 << 2; // pass 2 marked present, still zero bytes
+        payload[1] |= 1 << 2; // and in pass 0's own prefix, which is checked first
+        assert_eq!(decode(&rec, &payload), Err(RecordError::PresentPassEmpty));
+    }
+
+    #[test]
+    fn a_pass_whose_streams_disagree_with_its_length_is_refused() {
+        // Pass 0: prefix, then streams at payload[2..], [2+2+2..], ... in sample().
+        // First stream's length byte is payload[3] (prefix 2 bytes + high byte).
+        let (rec, payload) = pack(&sample(), 0);
+        let mut bad = payload.clone();
+        bad[3] += 1; // pass 0, stream 0 claims one byte more
+        assert_eq!(decode(&rec, &bad), Err(RecordError::StreamLengths));
+        // A later pass: pass 1 starts after pass 0's bytes; its first
+        // stream's length low byte is at pass1_start + 1.
+        let p0 = sample().passes[0].1.len();
+        let mut bad = payload.clone();
+        bad[p0 + 1] += 1;
+        assert_eq!(decode(&rec, &bad), Err(RecordError::StreamLengths));
+        // A pass truncated to one byte (the record's lengths follow).
+        let enc = sample();
+        let mut short = enc.clone();
+        short.passes[1].1.truncate(1);
+        let (rec, payload) = pack(&short, 0);
+        assert_eq!(decode(&rec, &payload), Err(RecordError::StreamLengths));
+    }
+
+    #[test]
+    fn pass_zero_must_start_with_present_passes() {
+        let (rec, mut payload) = pack(&sample(), 0);
+        payload[1] ^= 0x01;
+        assert_eq!(decode(&rec, &payload), Err(RecordError::PrefixMismatch));
+    }
+
+    /// Whatever the GPU wrote, decoding never panics, and what it accepts
+    /// stays inside the bytes the shader says it handed out. Half the records
+    /// are made nearly valid (consistent lengths, a correct pass-0 prefix, structurally valid passes), so
+    /// the later checks run and some are accepted: the count is asserted.
+    #[test]
+    fn hostile_records_never_panic_and_accepted_ones_stay_in_bounds() {
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let (mut accepted, mut refused) = (0usize, 0usize);
+        for i in 0..50_000usize {
+            let mut payload: Vec<u8> = (0..1024).map(|_| next() as u8).collect();
+            let mut rec = [0u32; RECORD_WORDS];
+            for w in &mut rec {
+                *w = next() as u32;
+            }
+            if i % 2 == 0 {
+                let off = (next() % 100) as usize * 4;
+                let mut present = 1u32;
+                let mut lens = [0u32; CDF53_PASS_COUNT];
+                let mut at = off;
+                for (p, l) in lens.iter_mut().enumerate() {
+                    if p == 0 || next() % 3 == 0 {
+                        present |= 1 << p;
+                    } else {
+                        continue;
+                    }
+                    // A structurally valid pass: (prefix for pass 0), then three
+                    // length-prefixed streams.
+                    let start = at;
+                    if p == 0 {
+                        at += 2;
+                    }
+                    for _ in 0..3 {
+                        let n = (next() % 6) as usize;
+                        payload[at..at + 2].copy_from_slice(&(n as u16).to_be_bytes());
+                        at += 2 + n;
+                    }
+                    *l = (at - start) as u32;
+                }
+                rec[0] = off as u32;
+                rec[1] = lens.iter().sum();
+                rec[2] = present;
+                rec[3..10].fill(0);
+                for (p, l) in lens.iter().enumerate() {
+                    rec[3 + p / 2] |= l << (16 * (p % 2));
+                }
+                rec[10] = 0;
+                rec[11] = 0;
+                payload[off..off + 2].copy_from_slice(&(present as u16).to_be_bytes());
+            }
+            let used = (next() % 1100) as usize;
+            match decode_record(&rec, &payload, used) {
+                Ok(enc) => {
+                    accepted += 1;
+                    let total: usize = enc.passes.iter().map(|(_, b)| b.len()).sum();
+                    assert!(rec[0] as usize + total <= used.min(payload.len()));
+                }
+                Err(_) => refused += 1,
+            }
+        }
+        assert!(
+            accepted > 1_000,
+            "only {accepted} accepted: the test is not reaching the checks"
+        );
+        assert!(refused > 1_000, "only {refused} refused");
+    }
+
+    /// `decode_record` holds the GPU to the layout the CPU encoder writes; pin
+    /// the layout it relies on in the CPU encoder itself: ascending passes,
+    /// pass 0 first, and pass 0's payload starting with `present_passes`.
+    #[test]
+    fn the_cpu_encoder_writes_the_layout_the_decoder_checks() {
+        let tile: Vec<u8> = (0..32 * 32 * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let enc = Cdf53Encoded::of_tile(&tile);
+        assert_eq!(enc.present_passes & 1, 1);
+        assert_eq!(enc.passes[0].0, 0);
+        assert_eq!(enc.passes[0].1[..2], enc.present_passes.to_be_bytes());
+        assert!(enc.passes.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(enc.passes.len(), enc.present_passes.count_ones() as usize);
+    }
+
+    #[test]
+    fn a_slot_is_read_from_its_own_twelve_words() {
+        let enc = sample();
+        let (rec, payload) = pack(&enc, 0);
+        // Slot 1 holds the record; slot 0 holds a refused one.
+        let mut records = [0u32; 2 * RECORD_WORDS];
+        records[0] = 1; // slot 0: an offset that is not a multiple of 4
+        records[RECORD_WORDS..].copy_from_slice(&rec);
+        let used = payload.len() as u32;
+        assert_eq!(
+            decode_slot(&records, &payload, used, 0),
+            Some(Err(RecordError::Misaligned))
+        );
+        assert_eq!(decode_slot(&records, &payload, used, 1), Some(Ok(enc)));
+        // Past the records, and an index that would overflow: no slot.
+        assert_eq!(decode_slot(&records, &payload, used, 2), None);
+        assert_eq!(decode_slot(&records, &payload, used, usize::MAX), None);
+    }
+
+    #[test]
+    fn the_staging_area_holds_the_largest_tile() {
+        assert_eq!(MAX_TILE_PAYLOAD, 14 * 776);
+        assert_eq!(MAX_TILE_PAYLOAD % 4, 0);
+    }
+
+    fn caps(size: u32, ops: bool, ctl: Option<(u32, u32, bool, u32, bool)>) -> SubgroupCaps {
+        SubgroupCaps {
+            size,
+            compute_ops: ops,
+            size_control: ctl.map(|(min, max, compute, n, full)| SizeControl {
+                min,
+                max,
+                compute,
+                full_subgroups: full,
+                max_compute_workgroup_subgroups: n,
+            }),
+        }
+    }
+
+    #[test]
+    fn subgroup_plans_for_known_devices() {
+        // RADV GCN (RX 480): wave64 fixed.
+        assert_eq!(
+            plan_subgroups(&caps(64, true, Some((64, 64, true, 16, true)))),
+            Some(SubgroupPlan::Native)
+        );
+        // NVIDIA: 32.
+        assert_eq!(
+            plan_subgroups(&caps(32, true, None)),
+            Some(SubgroupPlan::Native)
+        );
+        // Intel: reports 16, can be pinned anywhere in 8..=32.
+        assert_eq!(
+            plan_subgroups(&caps(16, true, Some((8, 32, true, 64, true)))),
+            Some(SubgroupPlan::Pinned32)
+        );
+        // The same without computeFullSubgroups: the workgroup variant serves.
+        assert_eq!(
+            plan_subgroups(&caps(16, true, Some((8, 32, true, 64, false)))),
+            None
+        );
+        // Intel without the extension: no subgroup variant.
+        assert_eq!(plan_subgroups(&caps(16, true, None)), None);
+        // Missing operations.
+        assert_eq!(plan_subgroups(&caps(64, false, None)), None);
+        // Size control that cannot reach 32, or not for compute, or too few subgroups.
+        assert_eq!(
+            plan_subgroups(&caps(16, true, Some((8, 16, true, 64, true)))),
+            None
+        );
+        assert_eq!(
+            plan_subgroups(&caps(16, true, Some((8, 32, false, 64, true)))),
+            None
+        );
+        assert_eq!(
+            plan_subgroups(&caps(16, true, Some((8, 32, true, 2, true)))),
+            None
+        );
+        // A size that is not a multiple of 32 is not native (48 is not a real
+        // size; the point is the arithmetic, not the table).
+        assert_eq!(plan_subgroups(&caps(48, true, None)), None);
+    }
+
+    #[test]
+    fn the_device_limits_decide_whether_the_encode_can_run() {
+        assert_eq!((SHARED_BYTES_SG, SHARED_BYTES_WG), (18_396, 29_148));
+        // A shader change that outgrows the common 32 KB fails here, on CPU.
+        const { assert!(SHARED_BYTES_WG <= 32_768) };
+        // The Vulkan core minimum (16 KB, every version) does not fit.
+        assert!(!device_can_run_encode(16_384, 128, 128));
+        // One word short, and exactly enough.
+        assert!(!device_can_run_encode(SHARED_BYTES_WG - 4, 1024, 1024));
+        assert!(device_can_run_encode(SHARED_BYTES_WG, 1024, 1024));
+        // The common desktop sizes.
+        assert!(device_can_run_encode(32_768, 1024, 1024));
+        assert!(device_can_run_encode(65_536, 1024, 1024));
+        // A workgroup of 96 must be allowed in both dimensions that matter.
+        assert!(!device_can_run_encode(65_536, 64, 1024));
+        assert!(!device_can_run_encode(65_536, 1024, 64));
+    }
+
+    #[test]
+    fn the_variant_choice_follows_the_self_test() {
+        use Cdf53Encoder::{Subgroup, Workgroup};
+        let ok = |_| Ok(());
+        assert_eq!(choose_encoder(true, ok).map(|c| c.0), Ok(Subgroup));
+        assert_eq!(choose_encoder(false, ok).map(|c| c.0), Ok(Workgroup));
+        // The subgroup variant fails, the workgroup one passes.
+        let sg_bad = |e| match e {
+            Subgroup => Err("sg wrong".to_string()),
+            Workgroup => Ok(()),
+        };
+        let (enc, why) = choose_encoder(true, sg_bad).expect("falls back");
+        assert_eq!(enc, Workgroup);
+        assert!(why.contains("subgroup variant failed"), "{why}");
+        // Both fail: no encoder, and both reasons are said.
+        let both_bad = |e| Err(format!("{e:?} wrong"));
+        let err = choose_encoder(true, both_bad).unwrap_err();
+        assert!(
+            err.contains("Subgroup wrong") && err.contains("Workgroup wrong"),
+            "{err}"
+        );
+        // No subgroup pipeline: the subgroup variant is never run.
+        let mut ran = Vec::new();
+        let _ = choose_encoder(false, |e| {
+            ran.push(e);
+            Ok(())
+        });
+        assert_eq!(ran, vec![Workgroup]);
+    }
+}
