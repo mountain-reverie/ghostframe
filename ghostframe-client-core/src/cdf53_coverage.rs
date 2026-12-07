@@ -416,6 +416,8 @@ pub struct Cdf53CoverageSummary {
     /// Histogram over the number of received passes (index = popcount of
     /// `pass_mask`, 0..=14).
     pub pass_hist: [u32; 15],
+    /// The repaint hold's counters (filled in by the core, not by `summarize`).
+    pub repaint: crate::repaint_hold::RepaintHoldStats,
 }
 
 impl Cdf53CoverageSummary {
@@ -429,13 +431,17 @@ impl Cdf53CoverageSummary {
             .map(|(i, n)| format!("{i}:{n}"))
             .collect();
         format!(
-            "tiles={} complete={} partial={} bitmap_unknown={} gave_up={} pass-hist{{{}}}",
+            "tiles={} complete={} partial={} bitmap_unknown={} gave_up={} pass-hist{{{}}} repaint_holds={} repaint_released_complete={} repaint_hold_timeouts={} repaint_hold_superseded={}",
             self.tiles,
             self.complete,
             self.partial,
             self.bitmap_unknown,
             self.gave_up,
-            hist.join(" ")
+            hist.join(" "),
+            self.repaint.holds,
+            self.repaint.released_complete,
+            self.repaint.timeouts,
+            self.repaint.superseded,
         )
     }
 }

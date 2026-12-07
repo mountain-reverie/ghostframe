@@ -28,6 +28,7 @@ pub mod nack_batcher;
 pub mod pal_rle_decode;
 pub mod palette_shadow;
 mod reassembly;
+pub mod repaint_hold;
 pub mod stats;
 mod stats_local;
 pub mod tile_decoder;
@@ -210,6 +211,8 @@ pub struct ClientCore {
     pub(crate) loss_tracker: LossTracker,
     pub(crate) palette_shadow: PaletteShadow,
     pub(crate) cdf53_coverage: HashMap<(u8, u8), CoverageEntry>,
+    /// Marked (repaint) CDF 5/3 generations waiting to be complete.
+    pub(crate) repaint_hold: repaint_hold::RepaintHold,
     /// Newest `frame_seq` label on a tile datagram that came off the wire
     /// (not one rebuilt by FEC). The yardstick for judging a label
     /// plausible; see `cdf53_coverage::label_runs_ahead`.
@@ -277,6 +280,7 @@ impl ClientCore {
             loss_tracker: LossTracker::new(),
             palette_shadow: PaletteShadow::new(),
             cdf53_coverage: HashMap::new(),
+            repaint_hold: repaint_hold::RepaintHold::new(),
             newest_received_label: None,
             frame_assemblies: HashMap::new(),
             latest_full_frame_seq: None,
@@ -520,6 +524,9 @@ impl ClientCore {
         {
             deadline = deadline.min(d);
         }
+        if let Some(d) = self.repaint_hold.deadline() {
+            deadline = deadline.min(d);
+        }
         deadline = deadline.min(self.stats.next_local_sample_us());
         Some(deadline)
     }
@@ -642,7 +649,16 @@ impl ClientCore {
     /// pass was lost has no gap evidence, so it never asks and never counts as
     /// `gave_up`; only `partial` shows it.
     pub fn cdf53_coverage_summary(&self) -> cdf53_coverage::Cdf53CoverageSummary {
-        cdf53_coverage::summarize(self.cdf53_coverage.values(), MAX_TAIL_SWEEP_ATTEMPTS)
+        let mut summary =
+            cdf53_coverage::summarize(self.cdf53_coverage.values(), MAX_TAIL_SWEEP_ATTEMPTS);
+        summary.repaint = self.repaint_hold.stats();
+        summary
+    }
+
+    /// What the repaint hold has done: holds started, released complete,
+    /// released at the bound, superseded.
+    pub fn repaint_hold_stats(&self) -> repaint_hold::RepaintHoldStats {
+        self.repaint_hold.stats()
     }
 
     /// Protocol records accepted so far as `(tile, frame)`. With FEC framing
@@ -783,8 +799,8 @@ impl ClientCore {
 
     /// Fire any batcher/timer deadlines that `now_us` has reached; flushed
     /// datagrams and feedback messages are queued to the outbox. Multiple
-    /// deadlines may be due in a single call. Returns no render events
-    /// (`handle_datagram` is the sole source of `Event`s).
+    /// deadlines may be due in a single call. Returns the render events of repaint holds that
+    /// reached their bound (otherwise `handle_datagram` is the source of `Event`s).
     pub fn on_timeout(&mut self, now_us: u64) -> Vec<Event> {
         // `FecRx` flushes the ACK v4 batch (and the reports and repair
         // requests) first: a frame ack goes out right behind a batch that left
@@ -818,7 +834,18 @@ impl ClientCore {
             self.outbox.push_back(PollOutput::Stream(msg));
             self.next_feedback_us = now_us + FEEDBACK_INTERVAL_US;
         }
-        Vec::new()
+        // Repaint holds that reached their bound are drawn as they stand.
+        // These are payload events like `handle_datagram`'s, so they take the
+        // same path: counted, then pixel-decoded if this core decodes.
+        let released = self.repaint_hold.on_timeout(now_us);
+        self.tally_events(&released);
+        match self.decoder.as_mut() {
+            Some(decoder) => released
+                .into_iter()
+                .filter_map(|e| decoder.decode(e))
+                .collect(),
+            None => released,
+        }
     }
 
     /// Move what `FecRx` queued (ACK v4, reports, repair requests, repair-status

@@ -100,6 +100,7 @@ impl ClientCore {
         let changed = self.frame_dims != Some((width, height));
         self.frame_dims = Some((width, height));
         if changed {
+            self.repaint_hold.clear();
             self.purge_outside_grid();
         }
         events.push(Event::FrameDimensions { width, height });
@@ -133,7 +134,7 @@ impl ClientCore {
     /// `TileReady`, so `Decoded` and `Payload` delivery count the same.
     /// Decode errors the pixel decoder produces after this step (`Decoded`
     /// delivery) are not counted, so "Decode errors" undercounts there.
-    fn tally_events(&mut self, events: &[Event]) {
+    pub(crate) fn tally_events(&mut self, events: &[Event]) {
         let c = &mut self.stats.local.counters;
         for e in events {
             match e {
@@ -362,6 +363,7 @@ impl ClientCore {
                     // silently rather than crashing.
                     return;
                 };
+                self.repaint_hold.supersede((tx, ty));
                 events.push(Event::TilePayload {
                     frame_seq,
                     tile_x: tx,
@@ -390,6 +392,7 @@ impl ClientCore {
                                 colors: reported,
                             });
                         }
+                        self.repaint_hold.supersede((tx, ty));
                         events.push(Event::TilePayload {
                             frame_seq,
                             tile_x: tx,
@@ -529,13 +532,26 @@ impl ClientCore {
                                 new_generation,
                             },
                         };
-                        events.push(Event::TilePayload {
+                        let ev = Event::TilePayload {
                             frame_seq,
                             tile_x: tx,
                             tile_y: ty,
                             generation: th.generation,
                             data,
-                        });
+                        };
+                        // A marked (repaint) generation is held until it is
+                        // complete; everything else passes straight through.
+                        // After the bookkeeping above, so ACKs, NACKs and the
+                        // tail sweep see held passes as received.
+                        events.extend(self.repaint_hold.offer(
+                            (tx, ty),
+                            th.repaint,
+                            new_generation,
+                            th.pass,
+                            present_passes,
+                            ev,
+                            now_us,
+                        ));
                     }
                     Err(code) => {
                         self.reject_current_record();

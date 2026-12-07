@@ -397,3 +397,138 @@ fn content_after_an_idle_screen_is_not_reported_as_a_suspension() {
     );
     assert!(suspension_reported(&mut core, 12_500_000));
 }
+
+// ---- repaint hold (#478) ----
+
+fn drain_datagrams(core: &mut ClientCore) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(o) = core.poll_transmit(0) {
+        if let PollOutput::Datagram(b) = o {
+            out.push(b);
+        }
+    }
+    out
+}
+
+fn payload_core() -> ClientCore {
+    let mut core = ClientCore::new(
+        ClientConfig {
+            indices_raw_enabled: true,
+            supports_h264: true,
+            tile_delivery: ghostframe_client_core::TileDelivery::Payload,
+            ..Default::default()
+        },
+        0,
+    );
+    while core.poll_transmit(0).is_some() {}
+    core
+}
+
+/// One CDF 5/3 pass datagram of tile (2, 3), generation 1; pass 0 names
+/// passes 0..=2.
+fn cdf_pass(frame_seq: u32, pass: u8, repaint: bool) -> Vec<u8> {
+    let mut payload = Vec::new();
+    if pass == 0 {
+        payload.extend_from_slice(&[0x00, 0x07]);
+    }
+    for _ in 0..3 {
+        payload.extend_from_slice(&[0x00, 0x01, 0xFF]);
+    }
+    let dgs = fragment_tile(
+        &TileFragmentInputs {
+            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+            tile_x: 2,
+            tile_y: 3,
+            codec: Codec::Cdf53,
+            generation: 1,
+            pass,
+            timestamp_us: 0,
+            repaint,
+        },
+        &payload,
+        1200,
+    )
+    .unwrap();
+    assert_eq!(dgs.len(), 1);
+    ghostframe_client_core::frame_one(&dgs[0])
+}
+
+fn pass_flags(evs: &[Event]) -> Vec<(u8, bool)> {
+    use ghostframe_client_core::TileData;
+    evs.iter()
+        .filter_map(|e| match e {
+            Event::TilePayload {
+                data:
+                    TileData::Cdf53 {
+                        pass_idx,
+                        new_generation,
+                        ..
+                    },
+                ..
+            } => Some((*pass_idx, *new_generation)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_marked_repaint_tile_is_acknowledged_on_arrival_but_drawn_once() {
+    let mut core = payload_core();
+    // Out of order: 0, 2, then 1.
+    let e0 = core.handle_datagram(&cdf_pass(9, 0, true), 1_000);
+    let acks0 = drain_datagrams(&mut core).len();
+    let e2 = core.handle_datagram(&cdf_pass(9, 2, true), 2_000);
+    let e1 = core.handle_datagram(&cdf_pass(9, 1, true), 3_000);
+    assert!(pass_flags(&e0).is_empty(), "held: {e0:?}");
+    assert!(pass_flags(&e2).is_empty(), "held: {e2:?}");
+    assert_eq!(
+        pass_flags(&e1),
+        vec![(0, true), (1, false), (2, false)],
+        "released whole, in pass order, first flagged"
+    );
+    // The hold delays drawing, not acknowledging: coverage saw every pass.
+    core.on_timeout(10_000);
+    let acked = drain_datagrams(&mut core);
+    assert!(acks0 + acked.len() > 0, "acknowledgements still go out");
+    let s = core.cdf53_coverage_summary();
+    assert_eq!((s.tiles, s.complete), (1, 1));
+    let h = core.repaint_hold_stats();
+    assert_eq!((h.holds, h.released_complete, h.timeouts), (1, 1, 0));
+}
+
+#[test]
+fn a_held_marked_tile_is_released_by_the_timeout_without_a_driver_change() {
+    let mut core = payload_core();
+    assert!(
+        pass_flags(&core.handle_datagram(&cdf_pass(9, 0, true), 1_000)).is_empty(),
+        "held"
+    );
+    let deadline = core.poll_timeout().unwrap();
+    assert!(deadline <= 1_000 + 5_000_000);
+    // Not yet at the bound.
+    assert!(pass_flags(&core.on_timeout(1_000 + 4_999_999)).is_empty());
+    let out = core.on_timeout(1_000 + 5_000_000);
+    assert_eq!(pass_flags(&out), vec![(0, true)]);
+    assert_eq!(core.repaint_hold_stats().timeouts, 1);
+}
+
+#[test]
+fn an_unmarked_tile_is_never_held() {
+    let mut core = payload_core();
+    let e = core.handle_datagram(&cdf_pass(9, 0, false), 1_000);
+    assert_eq!(pass_flags(&e), vec![(0, true)]);
+    assert_eq!(core.repaint_hold_stats().holds, 0);
+}
+
+#[test]
+fn a_frame_size_change_clears_held_tiles() {
+    let mut core = payload_core();
+    let dims =
+        |w, h| ghostframe_client_core::frame_one(build_frame_dimensions_datagram(7, 0, w, h));
+    core.handle_datagram(&dims(1920, 1080), 500);
+    assert!(pass_flags(&core.handle_datagram(&cdf_pass(9, 0, true), 1_000)).is_empty());
+    core.handle_datagram(&dims(1280, 720), 1_500);
+    // Nothing left to time out, and the deadline no longer includes the hold.
+    assert!(core.on_timeout(1_000 + 5_000_001).is_empty());
+    assert_eq!(core.repaint_hold_stats().timeouts, 0);
+}
