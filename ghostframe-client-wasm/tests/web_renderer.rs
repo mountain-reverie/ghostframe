@@ -108,6 +108,7 @@ async fn datagrams_reach_the_renderer_without_their_bytes_reaching_js() {
 
     let datagrams = fragment_tile(
         &TileFragmentInputs {
+            repaint: false,
             frame_seq: 5 | TILE_DATAGRAM_FLAG,
             tile_x: 1,
             tile_y: 1,

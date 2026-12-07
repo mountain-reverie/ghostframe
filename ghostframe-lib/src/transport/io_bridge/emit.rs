@@ -852,6 +852,7 @@ impl IoBridge {
             }
             let datagrams = vec![encode_tile_datagram(
                 &TileFragmentInputs {
+                    repaint: false,
                     frame_seq: frame_seq_with_flag,
                     tile_x: work.tile_x,
                     tile_y: work.tile_y,

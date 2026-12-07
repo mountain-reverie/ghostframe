@@ -184,7 +184,7 @@ impl DatagramHeader {
 // TileHeader (8 bytes)
 //   [0]    tile_x
 //   [1]    tile_y
-//   [2]    (codec << 1) | lz4
+//   [2]    repaint << 7 | (codec << 1) | lz4
 //   [3]    (generation: u4) << 4 | (pass: u4)
 //   [4..8] payload_len: u32 BE
 // ---------------------------------------------------------------------------
@@ -198,13 +198,16 @@ pub struct TileHeader {
     pub generation: u8, // 4 bits effective (0..=15)
     pub pass: u8,       // 4 bits effective (0..=15)
     pub payload_len: u32,
+    /// Bit 7 of byte 2: the tile is a repaint of a still screen, sent to
+    /// re-deliver content the client already had, not a change of it.
+    pub repaint: bool,
 }
 
 impl TileHeader {
     pub fn encode(&self, buf: &mut Vec<u8>) {
         buf.push(self.tile_x);
         buf.push(self.tile_y);
-        buf.push(((self.codec as u8) << 1) | (self.lz4 as u8));
+        buf.push(((self.repaint as u8) << 7) | ((self.codec as u8) << 1) | (self.lz4 as u8));
         buf.push(((self.generation & 0x0F) << 4) | (self.pass & 0x0F));
         buf.extend_from_slice(&self.payload_len.to_be_bytes());
     }
@@ -217,7 +220,8 @@ impl TileHeader {
             });
         }
         let packed = data[2];
-        let codec = Codec::from_u8(packed >> 1)?;
+        let repaint = (packed & 0x80) != 0;
+        let codec = Codec::from_u8((packed & 0x7F) >> 1)?;
         let lz4 = (packed & 1) != 0;
         let gen_pass = data[3];
         Ok(TileHeader {
@@ -228,6 +232,7 @@ impl TileHeader {
             generation: gen_pass >> 4,
             pass: gen_pass & 0x0F,
             payload_len: u32::from_be_bytes(data[4..8].try_into().unwrap()),
+            repaint,
         })
     }
 }
@@ -261,6 +266,8 @@ pub struct TileFragmentInputs {
     pub generation: u8,
     pub pass: u8,
     pub timestamp_us: u32,
+    /// Stamped into every fragment's [`TileHeader::repaint`].
+    pub repaint: bool,
 }
 
 /// Fragments a tile payload into MTU-sized datagrams.
@@ -322,6 +329,7 @@ pub fn fragment_tile(
                 generation: inputs.generation,
                 pass: inputs.pass,
                 payload_len: payload.len() as u32,
+                repaint: inputs.repaint,
             };
             let mut buf = Vec::with_capacity(DATAGRAM_HEADER_SIZE + TILE_HEADER_SIZE + chunk.len());
             dh.encode(&mut buf);
@@ -429,6 +437,7 @@ pub fn build_frame_dimensions_datagram(
     payload.extend_from_slice(&height.to_be_bytes());
 
     let inputs = TileFragmentInputs {
+        repaint: false,
         frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
         tile_x: FRAME_DIMENSIONS_SENTINEL_X,
         tile_y: FRAME_DIMENSIONS_SENTINEL_Y,
@@ -1025,6 +1034,7 @@ mod tests {
     #[test]
     fn tile_header_roundtrip() {
         let original = TileHeader {
+            repaint: false,
             tile_x: 5,
             tile_y: 3,
             codec: Codec::H264,
@@ -1041,9 +1051,50 @@ mod tests {
     }
 
     #[test]
+    fn tile_header_round_trips_the_repaint_bit() {
+        for codec in [
+            Codec::Skip,
+            Codec::H264,
+            Codec::PalRle,
+            Codec::Solid,
+            Codec::Cdf53,
+        ] {
+            for repaint in [false, true] {
+                for lz4 in [false, true] {
+                    let original = TileHeader {
+                        tile_x: 7,
+                        tile_y: 9,
+                        codec,
+                        lz4,
+                        generation: 3,
+                        pass: 4,
+                        payload_len: 12,
+                        repaint,
+                    };
+                    let mut buf = Vec::new();
+                    original.encode(&mut buf);
+                    let decoded = TileHeader::decode(&buf).unwrap();
+                    assert_eq!(decoded, original, "codec {codec:?} repaint {repaint}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_repaint_bit_does_not_change_the_codec() {
+        // Bit 7 is repaint; bits 6..1 are the codec; bit 0 is lz4.
+        let buf = vec![0, 0, 0x80 | (5 << 1), 0, 0, 0, 0, 0];
+        let decoded = TileHeader::decode(&buf).unwrap();
+        assert_eq!(decoded.codec, Codec::Cdf53);
+        assert!(decoded.repaint);
+        assert!(!decoded.lz4);
+    }
+
+    #[test]
     fn tile_header_codec_lz4_packing() {
         // Cdf53=5, lz4=true → packed byte = (5 << 1) | 1 = 11
         let th = TileHeader {
+            repaint: false,
             tile_x: 0,
             tile_y: 0,
             codec: Codec::Cdf53,
@@ -1076,6 +1127,7 @@ mod tests {
     #[test]
     fn tile_header_gen_pass_packing_roundtrip() {
         let original = TileHeader {
+            repaint: false,
             tile_x: 1,
             tile_y: 2,
             codec: Codec::Solid,
@@ -1107,6 +1159,7 @@ mod tests {
     fn tile_header_encode_clips_generation_and_pass_to_4_bits() {
         // generation=0x1F and pass=0x1F should both clip to 0x0F on the wire.
         let h = TileHeader {
+            repaint: false,
             tile_x: 0,
             tile_y: 0,
             codec: Codec::Solid,
@@ -1137,6 +1190,7 @@ mod tests {
         let payload = vec![0xABu8; 100];
         let datagrams = fragment_tile(
             &TileFragmentInputs {
+                repaint: false,
                 frame_seq: 1,
                 tile_x: 2,
                 tile_y: 3,
@@ -1177,6 +1231,7 @@ mod tests {
         assert_eq!(frags, 3, "premise");
         let datagrams = fragment_tile(
             &TileFragmentInputs {
+                repaint: false,
                 frame_seq: 7,
                 tile_x: 0,
                 tile_y: 0,
@@ -1214,6 +1269,7 @@ mod tests {
     fn fragment_tile_empty_payload_skip_codec() {
         let datagrams = fragment_tile(
             &TileFragmentInputs {
+                repaint: false,
                 frame_seq: 0,
                 tile_x: 0,
                 tile_y: 0,
@@ -1737,6 +1793,7 @@ mod tests {
         const { assert!(MAX_TILE_PAYLOAD <= FLOOR_PAYLOAD) };
         let payload = vec![0xA5u8; MAX_TILE_PAYLOAD];
         let inputs = TileFragmentInputs {
+            repaint: false,
             frame_seq: 1,
             tile_x: 0,
             tile_y: 0,
@@ -1820,6 +1877,7 @@ mod tests {
 
     fn tile_inputs() -> TileFragmentInputs {
         TileFragmentInputs {
+            repaint: false,
             frame_seq: 1,
             tile_x: 0,
             tile_y: 0,
@@ -1827,6 +1885,24 @@ mod tests {
             generation: 0,
             pass: 0,
             timestamp_us: 0,
+        }
+    }
+
+    #[test]
+    fn fragment_tile_stamps_the_repaint_bit_into_every_fragment() {
+        for repaint in [false, true] {
+            let inputs = TileFragmentInputs {
+                repaint,
+                ..tile_inputs()
+            };
+            // Three fragments, so every one of them is checked.
+            let dgs = fragment_tile(&inputs, &[7u8; 25], 10).unwrap();
+            assert_eq!(dgs.len(), 3);
+            for dg in &dgs {
+                let th = TileHeader::decode(&dg[DATAGRAM_HEADER_SIZE..]).unwrap();
+                assert_eq!(th.repaint, repaint);
+                assert_eq!(th.codec, Codec::Cdf53);
+            }
         }
     }
 

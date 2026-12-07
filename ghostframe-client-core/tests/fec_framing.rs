@@ -27,6 +27,7 @@ fn core() -> ClientCore {
 fn tile(frame_seq: u32, x: u8, y: u8, codec: Codec, payload: &[u8]) -> Vec<u8> {
     let mut v = fragment_tile(
         &TileFragmentInputs {
+            repaint: false,
             frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
             tile_x: x,
             tile_y: y,
@@ -244,6 +245,7 @@ fn ack_types(c: &mut ClientCore, from: u64) -> Vec<u8> {
 fn tile_pass(frame_seq: u32, x: u8, y: u8, pass: u8, payload: &[u8]) -> Vec<u8> {
     let mut v = fragment_tile(
         &TileFragmentInputs {
+            repaint: false,
             frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
             tile_x: x,
             tile_y: y,

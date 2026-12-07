@@ -1729,8 +1729,8 @@ fn datagram_fp(f: &[u8]) -> (u32, u8, u8, u8) {
         h ^= b as u32;
         h = h.wrapping_mul(0x0100_0193);
     }
-    // TileHeader.codec lives at [18] as (codec << 1) | lz4.
-    let codec_byte = f.get(18).copied().map(|b| b >> 1).unwrap_or(0xFF);
+    // TileHeader.codec lives at [18] as repaint << 7 | (codec << 1) | lz4.
+    let codec_byte = f.get(18).copied().map(|b| (b & 0x7F) >> 1).unwrap_or(0xFF);
     // PalRle payload starts at [24]: [24]=flags, [25]=palette_id.
     let flags_byte = f.get(24).copied().unwrap_or(0xFF);
     let pid_byte = f.get(25).copied().unwrap_or(0xFF);
