@@ -375,6 +375,35 @@ mod tests {
     }
 
     #[test]
+    fn the_route_applies_8k_and_dual_4k_and_refuses_one_tile_past_8k() {
+        let sizes = [
+            (7680, 4320),
+            (7680, 2160),
+            (7680 + 32, 4320),
+            (7680, 4320 + 32),
+        ];
+        let events = sizes
+            .iter()
+            .map(|&(width, height)| Event::FrameDimensions { width, height })
+            .collect();
+        let mut sink = FakeSink::default();
+        let out = route(events, &mut sink);
+        let applied: Vec<bool> = out
+            .iter()
+            .map(|r| match r {
+                Routed::Tile(SlimEvent::FrameDimensions { applied, .. }) => *applied,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(applied, [true, true, false, false]);
+        assert_eq!(
+            sink.seen.len(),
+            2,
+            "only the two accepted sizes got through"
+        );
+    }
+
+    #[test]
     fn a_bad_frame_size_is_reported_and_not_applied_and_a_good_one_is() {
         let mut sink = FakeSink::default();
         let out = route(
