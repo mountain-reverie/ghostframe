@@ -441,14 +441,14 @@ impl IoBridge {
         }
     }
 
-    /// Send `tiles` as CDF 5/3: forward-transform them on the GPU in one round
-    /// trip, encode the passes, and commit each through the same path the
+    /// Send `tiles` as CDF 5/3: encode them on the GPU in one round
+    /// trip and commit each through the same path the
     /// frame's own Cdf53 tiles take. See the caller for which tiles come here.
     ///
     /// Software encoding is not a runtime option. With no GPU processor
     /// (which the GPU policy cannot reach in production) the tiles are left
     /// uncommitted and an error is logged; unit-test builds use the CPU
-    /// forward as scaffolding so the routing can be tested without a GPU.
+    /// encoder as scaffolding so the routing can be tested without a GPU.
     fn commit_cdf53_fallback(
         &mut self,
         tiles: &[(u32, u32)],
@@ -456,7 +456,7 @@ impl IoBridge {
         pixels: &[u8],
         stride: u32,
     ) -> Vec<(u32, u32)> {
-        // Tiles the frame worker already transformed and encoded in the frame's
+        // Tiles the frame worker already encoded in the frame's
         // own finish; the rest (a PalRle tile that lost its palette at commit)
         // still need the GPU, which is a round trip to the worker.
         let mut encoded: HashMap<(u32, u32), Cdf53Encoded> = HashMap::new();
@@ -476,19 +476,18 @@ impl IoBridge {
                 .map(|&(x, y)| grid.extract_tile(pixels, stride, x, y))
                 .collect();
             let refs: Vec<&[u8]> = tile_bgra.iter().map(|t| t.as_slice()).collect();
-            let n = crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
             // A round trip to the frame worker, which owns the GPU. The loop
-            // waits for it (see `FramePipeline::forward_cdf53_tiles`).
-            let forwarded = self
+            // waits for it (see `FramePipeline::encode_cdf53_tiles`).
+            let encoded_by_gpu = self
                 .frame_path
                 .frame_pipeline
                 .as_ref()
-                .map(|p| p.forward_cdf53_tiles(&refs));
-            let coeffs: Option<Vec<i16>> = match forwarded {
+                .map(|p| p.encode_cdf53_tiles(&refs));
+            let batch: Option<Vec<Cdf53Encoded>> = match encoded_by_gpu {
                 Some(Ok(c)) => Some(c),
                 Some(Err(e)) => {
                     tracing::error!(target: LOG_TARGET, error = %e, tiles = missing.len(),
-                        "cdf53 fallback forward failed; tiles not sent this frame");
+                        "cdf53 fallback encode failed; tiles not sent this frame");
                     // Report the whole GPU baseline as stale so the next frame
                     // marks these tiles dirty again and they are retried.
                     self.backend_apply(Control::InvalidateBaseline(1));
@@ -497,11 +496,7 @@ impl IoBridge {
                     None
                 }
                 #[cfg(test)]
-                None => Some(
-                    refs.iter()
-                        .flat_map(|t| crate::encoder::cdf53::forward(t))
-                        .collect(),
-                ),
+                None => Some(refs.iter().map(|t| Cdf53Encoded::of_tile(t)).collect()),
                 #[cfg(not(test))]
                 None => {
                     tracing::error!(target: LOG_TARGET, tiles = missing.len(),
@@ -509,20 +504,16 @@ impl IoBridge {
                     None
                 }
             };
-            match coeffs {
-                Some(coeffs) => {
-                    for (i, &xy) in missing.iter().enumerate() {
-                        let (present_passes, passes) = crate::encoder::cdf53::encode_passes_sparse(
-                            &coeffs[i * n..(i + 1) * n],
-                        );
-                        encoded.insert(
-                            xy,
-                            Cdf53Encoded {
-                                present_passes,
-                                passes,
-                            },
-                        );
-                    }
+            match batch {
+                // One encoding per tile, or the batch failed: a short answer
+                // would leave tiles out without a word.
+                Some(batch) if batch.len() == missing.len() => {
+                    encoded.extend(missing.iter().copied().zip(batch));
+                }
+                Some(batch) => {
+                    tracing::error!(target: LOG_TARGET, tiles = missing.len(), got = batch.len(),
+                        "cdf53 fallback encode answered with the wrong number of tiles; tiles not sent this frame");
+                    failed = missing;
                 }
                 None => failed = missing,
             }

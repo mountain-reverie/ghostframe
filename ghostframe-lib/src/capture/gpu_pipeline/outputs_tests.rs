@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The view over a frame's GPU outputs: which analyses a
-//! processor still honours, and how far the escalation coefficients reach.
+//! processor still honours, and how far the escalation encodings reach.
 //!
 //! The first two tests need no GPU. The `dmabuf_real_` ones create a processor
 //! and fail rather than skip without a Vulkan device; CI skips that prefix.
 
+use super::cdf53_encode::decode_slot;
 use super::*;
 
 const NEEDS_GPU: &str =
@@ -37,20 +38,49 @@ fn a_token_from_another_processor_or_generation_is_stale() {
     );
 }
 
-/// A slot the GPU did not dispatch holds a previous frame's coefficients, so
-/// the view lends only the slots up to the dispatched count, and never more
-/// than the buffer's 512.
+/// The records, payload and byte counter a correct shader would leave for
+/// `encs`, one slot each, every payload at a 4-byte aligned offset.
+fn pack_slots(encs: &[Cdf53Encoded]) -> (Vec<u32>, Vec<u8>, u32) {
+    let mut records = vec![0u32; encs.len() * RECORD_WORDS];
+    let mut payload = Vec::new();
+    for (slot, enc) in encs.iter().enumerate() {
+        let rec = &mut records[slot * RECORD_WORDS..][..RECORD_WORDS];
+        let off = payload.len();
+        for (p, bytes) in &enc.passes {
+            let p = usize::from(*p);
+            rec[3 + p / 2] |= (bytes.len() as u32) << (16 * (p % 2));
+            payload.extend_from_slice(bytes);
+        }
+        rec[0] = off as u32;
+        rec[1] = (payload.len() - off) as u32;
+        rec[2] = u32::from(enc.present_passes);
+        payload.resize(payload.len().next_multiple_of(4), 0);
+    }
+    let used = payload.len() as u32;
+    (records, payload, used)
+}
+
+/// A slot the GPU did not dispatch holds a previous frame's record, so the
+/// view decodes only the slots up to the dispatched count, and never more than
+/// the buffer's 512.
 #[test]
-fn escalation_coefficients_stop_at_the_dispatched_count() {
-    let n = crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
-    // Every slot holds its own index, so a slice from the wrong slot shows.
-    let backing: Vec<i32> = (0..MAX_ESCALATION_PER_FRAME)
-        .flat_map(|slot| std::iter::repeat_n(slot as i32, n))
+fn escalation_encodings_stop_at_the_dispatched_count() {
+    // Every slot holds its own tile, so a decode from the wrong slot shows.
+    let encs: Vec<Cdf53Encoded> = (0..MAX_ESCALATION_PER_FRAME)
+        .map(|slot| {
+            Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(
+                4 + (slot % 4) as u32,
+                slot as u64,
+            ))
+        })
         .collect();
+    let (records, payload, used) = pack_slots(&encs);
     let view = |dispatched: u32| {
         FrameOutputs::from_backing(
             OutputBacking {
-                escalation_coefficients: &backing,
+                escalation_records: &records,
+                escalation_payload: &payload,
+                escalation_used: used,
                 ..OutputBacking::default()
             },
             0,
@@ -61,19 +91,24 @@ fn escalation_coefficients_stop_at_the_dispatched_count() {
 
     let out = view(2);
     assert_eq!(out.escalation_dispatched(), 2);
-    for slot in 0..2 {
-        let c = out
-            .escalation_coefficients_for(slot)
-            .unwrap_or_else(|| panic!("slot {slot} was dispatched"));
-        assert_eq!(c.len(), n);
+    for (slot, want) in encs.iter().enumerate().take(2) {
+        let e = out
+            .escalation_encoded_for(slot)
+            .unwrap_or_else(|| panic!("slot {slot} was dispatched"))
+            .expect("the record is valid");
+        assert_eq!(&e, want, "slot {slot}'s own data");
+    }
+    // Premise: the records of the slots below are valid, so that `None` is the
+    // view's rule and not a refused record.
+    for slot in [2, 3, 511] {
         assert!(
-            c.iter().all(|&v| v == slot as i32),
-            "slot {slot}'s own data"
+            decode_slot(&records, &payload, used, slot).is_some_and(|r| r.is_ok()),
+            "slot {slot}'s record is valid"
         );
     }
     for slot in [2, 3, 511, 512, 513, usize::MAX] {
         assert!(
-            out.escalation_coefficients_for(slot).is_none(),
+            out.escalation_encoded_for(slot).is_none(),
             "slot {slot} was not dispatched"
         );
     }
@@ -81,13 +116,13 @@ fn escalation_coefficients_stop_at_the_dispatched_count() {
     // A count past what the buffer can hold is capped at the buffer.
     let out = view(u32::MAX);
     assert_eq!(out.escalation_dispatched(), MAX_ESCALATION_PER_FRAME);
-    assert!(out.escalation_coefficients_for(511).is_some());
-    assert!(out.escalation_coefficients_for(512).is_none());
+    assert!(out.escalation_encoded_for(511).is_some());
+    assert!(out.escalation_encoded_for(512).is_none());
 
-    // Nothing dispatched, nothing lent.
+    // Nothing dispatched, nothing decoded.
     let out = view(0);
     assert_eq!(out.escalation_dispatched(), 0);
-    assert!(out.escalation_coefficients_for(0).is_none());
+    assert!(out.escalation_encoded_for(0).is_none());
 }
 
 fn flat(w: u32, h: u32, v: u8) -> Vec<u8> {
@@ -153,13 +188,13 @@ fn dmabuf_real_outputs_report_the_escalation_candidates_the_gpu_dispatched() {
         .expect("frame");
     let out = p.outputs(&a).unwrap();
     assert_eq!(out.escalation_dispatched(), 2);
-    assert!(out.escalation_coefficients_for(1).is_some());
-    assert!(out.escalation_coefficients_for(2).is_none());
+    assert!(out.escalation_encoded_for(1).is_some());
+    assert!(out.escalation_encoded_for(2).is_none());
     // The staged list is consumed by the frame; the next one has none.
     let a = p
         .process_frame_from_pixels(&px, 64, 64, 256)
         .expect("frame");
     let out = p.outputs(&a).unwrap();
     assert_eq!(out.escalation_dispatched(), 0);
-    assert!(out.escalation_coefficients_for(0).is_none());
+    assert!(out.escalation_encoded_for(0).is_none());
 }

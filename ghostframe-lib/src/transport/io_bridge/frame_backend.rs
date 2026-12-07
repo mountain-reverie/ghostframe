@@ -31,7 +31,7 @@
 //! never cross the seam.
 //!
 //! A GPU call that must run between a frame's fence and its tile commit
-//! (`forward_cdf53_tiles`, for tiles the tile encoders cannot carry) is one
+//! (`encode_cdf53_tiles`, for tiles the tile encoders cannot carry) is one
 //! more method here, not a reach into the processor.
 //!
 //! The backend must stamp nothing protocol-visible: no `now_std()`. Time on the
@@ -131,7 +131,7 @@ pub struct TileRequest<'a> {
     pub escalation: &'a [EscalationSlot],
     /// Dirty tiles that no tile encoder will carry (their codec state is
     /// Skip, H264 or PixelPerfect), which the loop will send as CDF 5/3. The
-    /// backend forward-transforms and encodes them here, in the same call,
+    /// backend encodes them here, in the same call,
     /// so the loop does not have to wait for the GPU when it commits.
     pub fallback: &'a [(u32, u32)],
 }
@@ -150,8 +150,11 @@ pub enum PixelSource {
 /// trace. Zero unless the trace is on.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TileTimings {
-    pub coef_read_ns: u64,
-    pub coef_encode_ns: u64,
+    /// Checking the dirty and escalation records and copying their payloads out.
+    pub payload_copy_ns: u64,
+    /// The fallback encode, GPU round trip included (and the re-encode of
+    /// refused records, which is the same call).
+    pub fallback_encode_ns: u64,
 }
 
 /// The PalRle inputs the GPU wrote, copied out, with the same clamps the
@@ -174,7 +177,7 @@ pub struct TileOut {
     pub cdf53_dirty: Vec<Cdf53Tile>,
     /// Same length as `TileRequest::escalation`; `None` where a slot was skipped.
     pub cdf53_escalation: Vec<Option<Cdf53Encoded>>,
-    /// `TileRequest::fallback` tiles, encoded. A tile whose forward failed is
+    /// `TileRequest::fallback` tiles, encoded. A tile whose encode failed is
     /// simply absent; the loop then asks for it again when it commits.
     pub cdf53_fallback: Vec<((u32, u32), Cdf53Encoded)>,
     pub timings: TileTimings,
@@ -301,7 +304,7 @@ pub trait FrameBackend: Send {
     /// Apply a control. Controls are applied in the order the loop issued them.
     fn apply(&mut self, control: Control);
 
-    /// GPU stage. `escalation` is the flat tile indices to forward for
+    /// GPU stage. `escalation` is the flat tile indices to encode for
     /// escalation in the same command buffer. Errors carry the message the
     /// loop logs before falling back to the CPU path.
     fn analyse(
@@ -327,13 +330,13 @@ pub trait FrameBackend: Send {
     /// The loop will not use this frame's outputs.
     fn finish_discard(&mut self);
 
-    /// CDF 5/3 forward transform of the given 32x32 BGRA tiles (4096 bytes
-    /// each), `CDF53_TOTAL_COEFFS` coefficients per tile, in order. For tiles
-    /// the frame's own compact pass did not list and no tile encoder can
-    /// carry (see `dispatch_dirty_tiles_via_scheduler`). Independent of any
-    /// frame in flight: it reads the tiles it is given, not the GPU's
-    /// outputs. One GPU round trip per 512 tiles.
-    fn forward_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<i16>, String>;
+    /// CDF 5/3 encode of the given 32x32 BGRA tiles (4096 bytes each): one
+    /// [`Cdf53Encoded`] per tile, in order. For tiles the frame's own compact
+    /// pass did not list and no tile encoder can carry (see
+    /// `dispatch_dirty_tiles_via_scheduler`). Independent of any frame in
+    /// flight: it reads the tiles it is given, not the GPU's outputs. One GPU
+    /// round trip per 512 tiles.
+    fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String>;
 }
 
 /// The stream a planned request opens: its picture size, rate and frame rate,
@@ -484,6 +487,9 @@ pub(crate) struct GpuBackend {
     direct: Option<OpenedBackend>,
     /// The GPU outputs of the frame in flight, between `analyse` and `finish_*`.
     held: Option<FrameAnalysis>,
+    /// Consecutive frames with a refused GPU record, for the doubling log rule
+    /// (a persistent shader fault must not write a line per frame).
+    refused_record_frames: u32,
 }
 
 impl GpuBackend {
@@ -492,18 +498,69 @@ impl GpuBackend {
             processor,
             direct: None,
             held: None,
+            refused_record_frames: 0,
+        }
+    }
+
+    /// Encode the tiles whose GPU records were refused again, as new tiles, from
+    /// the frame's own pixels: the dirty ones first, then the escalation ones.
+    /// `None` when that cannot be done (no pixels, no grid, the GPU call failed
+    /// or returned a different number of tiles), and the caller invalidates the
+    /// baseline.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one private helper over the frame's own state; a struct would only rename the arguments"
+    )]
+    fn reencode_refused(
+        &mut self,
+        grid: Option<&crate::tile::TileGrid>,
+        source_pixels: &[u8],
+        stride: u32,
+        cols: u32,
+        dirty: &[Cdf53Tile],
+        refused_dirty: &[(usize, u32)],
+        refused_escalation: &[(usize, u32)],
+    ) -> Option<Vec<Cdf53Encoded>> {
+        // An unchanged tick has no pixels to extract from.
+        let grid = grid.filter(|_| !source_pixels.is_empty())?;
+        let mut coords: Vec<(u32, u32)> = refused_dirty
+            .iter()
+            .map(|&(pos, _)| (u32::from(dirty[pos].tile_x), u32::from(dirty[pos].tile_y)))
+            .collect();
+        coords.extend(
+            refused_escalation
+                .iter()
+                .map(|&(_, flat)| (flat % cols, flat / cols)),
+        );
+        let tiles: Vec<Vec<u8>> = coords
+            .iter()
+            .map(|&(x, y)| grid.extract_tile(source_pixels, stride, x, y))
+            .collect();
+        let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
+        match self.processor.encode_cdf53_tiles(&refs) {
+            Ok(e) if e.len() == refs.len() => Some(e),
+            Ok(e) => {
+                tracing::warn!(target: LOG_TARGET, wanted = refs.len(), got = e.len(),
+                    "cdf53 re-encode of refused records returned the wrong number of tiles");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(target: LOG_TARGET, error = %e, tiles = refs.len(),
+                    "cdf53 re-encode of refused records failed");
+                None
+            }
         }
     }
 }
 
 impl FrameBackend for GpuBackend {
-    fn forward_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<i16>, String> {
+    fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
         debug_assert!(
             self.held.is_none(),
-            "forward_cdf53_tiles during a frame in flight"
+            "encode_cdf53_tiles during a frame in flight"
         );
         self.processor
-            .forward_cdf53_tiles(tiles)
+            .encode_cdf53_tiles(tiles)
             .map_err(|e| e.to_string())
     }
 
@@ -685,8 +742,8 @@ impl FrameBackend for GpuBackend {
             return empty(pixels);
         };
         // The frame's GPU outputs, lent by the processor for the reads below.
-        // The view borrows it shared, so it must be dead before the fallback
-        // forward (`&mut`) further down: the borrow checker enforces that.
+        // The view borrows it shared, so it must be dead before the re-encode and the fallback
+        // encode (`&mut`) further down: the borrow checker enforces that.
         let out = match self.processor.outputs(&analysis) {
             Ok(out) => out,
             Err(e) => {
@@ -713,10 +770,26 @@ impl FrameBackend for GpuBackend {
             index: out.palrle_index(tiles).to_vec(),
         };
 
-        // Dirty CDF 5/3 tiles: the GPU compact list, read from the
-        // coefficient buffer by compact slot.
+        // Pixels the tile path reads: the dirty and escalation re-encodes of a
+        // refused record and the fallback tiles all extract from the same source.
+        let source_pixels: &[u8] = match &pixels {
+            Ok(PixelSource::Frame) => &frame.pixels,
+            Ok(PixelSource::Readback(rb)) => rb,
+            Ok(PixelSource::Owned(v)) => v,
+            Err(_) => &[],
+        };
+
+        // Dirty CDF 5/3 tiles: the GPU compact list, one record per compact
+        // slot. A record the checks refuse keeps its place in the list with an
+        // empty placeholder, filled below by encoding the tile again.
         let mut cdf53_dirty = Vec::new();
         let mut in_dirty_list = std::collections::HashSet::new();
+        // `(position in cdf53_dirty, flat tile index)` of the refused records,
+        // the same for the escalation slots, and the first refusal's reason.
+        let mut refused_dirty: Vec<(usize, u32)> = Vec::new();
+        let mut refused_escalation: Vec<(usize, u32)> = Vec::new();
+        let mut first_refusal: Option<String> = None;
+        lap.lap_ns();
         // The view clamps the count the GPU wrote to the frame's tile count
         // before it sizes the list.
         for (slot, &flat_tile_idx) in out.cdf53_compact_list().iter().take(tiles).enumerate() {
@@ -725,45 +798,58 @@ impl FrameBackend for GpuBackend {
             if flat_tile_idx as usize >= tiles {
                 continue;
             }
+            let Some(encoded) = out.cdf53_encoded_for(slot) else {
+                continue;
+            };
+            #[cfg(feature = "cdf53-diag")]
             let Some(coeffs_i32) = out.cdf53_coefficients_for(slot) else {
                 continue;
             };
-            lap.lap_ns();
-            // The GPU writes i32-wide values; the coefficients are i16
-            // (high bits are sign extension).
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "the GPU writes i32-wide values; the coefficients are i16 (the high bits are sign extension)"
-            )]
-            let coeffs_i16: Vec<i16> = coeffs_i32.iter().map(|&v| v as i16).collect();
-            timings.coef_read_ns += lap.lap_ns();
-            let (present_passes, passes) = crate::encoder::cdf53::encode_passes_sparse(&coeffs_i16);
-            timings.coef_encode_ns += lap.lap_ns();
             let Some(coord) = crate::tile::TileCoord::from_flat(flat_tile_idx, cols) else {
                 continue;
             };
             in_dirty_list.insert(flat_tile_idx);
+            let encoded = match encoded {
+                Ok(e) => e,
+                Err(e) => {
+                    first_refusal.get_or_insert_with(|| e.to_string());
+                    refused_dirty.push((cdf53_dirty.len(), flat_tile_idx));
+                    Cdf53Encoded {
+                        present_passes: 0,
+                        passes: Vec::new(),
+                    }
+                }
+            };
             cdf53_dirty.push(Cdf53Tile {
                 tile_x: coord.x,
                 tile_y: coord.y,
-                encoded: Cdf53Encoded {
-                    present_passes,
-                    passes,
-                },
+                encoded,
+                // The GPU writes i32-wide values; the coefficients are i16
+                // (high bits are sign extension).
                 #[cfg(feature = "cdf53-diag")]
-                coeffs_i16,
+                coeffs_i16: coeffs_i32
+                    .iter()
+                    .map(|&v| {
+                        #[allow(
+                            clippy::cast_possible_truncation,
+                            reason = "the GPU writes i32-wide values; the coefficients are i16 (the high bits are sign extension)"
+                        )]
+                        let v = v as i16;
+                        v
+                    })
+                    .collect(),
             });
         }
 
         // Escalation slots: stranded ones always; H.264 escalations unless the
         // tile is (or just became) CDF 5/3 this frame, since re-firing would
         // bump again, supersede the passes just enqueued and encode the same
-        // coefficients twice. A tile in the dirty list becomes CDF 5/3 when the
+        // tile twice. A tile in the dirty list becomes CDF 5/3 when the
         // loop commits it, which is why membership counts as "already".
         let mut cdf53_escalation = Vec::with_capacity(req.escalation.len());
         // The loop asks for exactly the candidates it handed to `analyse`, and
         // the GPU dispatched each of them. A slot it did not dispatch holds a
-        // previous frame's coefficients; the view does not lend it (`None`), so
+        // previous frame's record; the view does not decode it (`None`), so
         // that is skipped like a slot not encoded, and loud in a debug build.
         debug_assert!(
             req.escalation.len() <= out.escalation_dispatched(),
@@ -777,77 +863,117 @@ impl FrameBackend for GpuBackend {
                     cdf53_escalation.push(None);
                     continue;
                 }
-                let Some(coeffs_i32) = out.escalation_coefficients_for(slot) else {
-                    cdf53_escalation.push(None);
-                    continue;
-                };
-                lap.lap_ns();
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    reason = "the GPU writes i32-wide values; the coefficients are i16 (the high bits are sign extension)"
-                )]
-                let coeffs_i16: Vec<i16> = coeffs_i32.iter().map(|&v| v as i16).collect();
-                timings.coef_read_ns += lap.lap_ns();
-                let (present_passes, passes) =
-                    crate::encoder::cdf53::encode_passes_sparse(&coeffs_i16);
-                timings.coef_encode_ns += lap.lap_ns();
-                cdf53_escalation.push(Some(Cdf53Encoded {
-                    present_passes,
-                    passes,
-                }));
+                match out.escalation_encoded_for(slot) {
+                    Some(Ok(e)) => cdf53_escalation.push(Some(e)),
+                    Some(Err(e)) => {
+                        first_refusal.get_or_insert_with(|| e.to_string());
+                        refused_escalation.push((slot, s.tile_idx));
+                        cdf53_escalation.push(None);
+                    }
+                    None => cdf53_escalation.push(None),
+                }
             }
         }
+        timings.payload_copy_ns += lap.lap_ns();
+        // The view is dead from here: the re-encode and the fallback encode
+        // below take `&mut self.processor`.
 
-        // Tiles no tile encoder will carry: forward them on the GPU in one
-        // round trip and encode their passes, here, off the loop.
+        // The grid is the frame's own (`process_frame` refuses a picture the
+        // wire cannot address before it reaches the worker); a frame that has
+        // none has no valid tile coordinates to extract or to encode.
+        let grid = crate::tile::TileGrid::try_new(frame.width, frame.height);
+
+        // A refused record: the tile is encoded again, as a new tile, from this
+        // frame's pixels, and takes the place the record had. Without pixels
+        // (an unchanged tick: idle escalation happens on exactly those) or when
+        // the encode fails, the baseline is invalidated so the next frame
+        // repaints the tile.
+        if !refused_dirty.is_empty() || !refused_escalation.is_empty() {
+            self.refused_record_frames = self.refused_record_frames.saturating_add(1);
+            if super::frame::log_gpu_failure(self.refused_record_frames) {
+                tracing::warn!(target: LOG_TARGET,
+                    refused = refused_dirty.len() + refused_escalation.len(),
+                    first_reason = first_refusal.as_deref().unwrap_or(""),
+                    frames_in_a_row = self.refused_record_frames,
+                    "cdf53 GPU record refused");
+            }
+            lap.lap_ns();
+            let redone = self.reencode_refused(
+                grid.as_ref().ok(),
+                source_pixels,
+                frame.stride,
+                cols,
+                &cdf53_dirty,
+                &refused_dirty,
+                &refused_escalation,
+            );
+            match redone {
+                Some(encodings) => {
+                    let (dirty_enc, esc_enc) = encodings.split_at(refused_dirty.len());
+                    for (&(pos, _), e) in refused_dirty.iter().zip(dirty_enc) {
+                        cdf53_dirty[pos].encoded = e.clone();
+                    }
+                    for (&(slot, _), e) in refused_escalation.iter().zip(esc_enc) {
+                        cdf53_escalation[slot] = Some(e.clone());
+                    }
+                }
+                None => {
+                    // Keep the dirty list's order, minus the tiles that have no
+                    // encoding; the escalation `None`s stay.
+                    let gone: std::collections::HashSet<usize> =
+                        refused_dirty.iter().map(|&(pos, _)| pos).collect();
+                    let mut i = 0;
+                    cdf53_dirty.retain(|_| {
+                        let keep = !gone.contains(&i);
+                        i += 1;
+                        keep
+                    });
+                    tracing::warn!(target: LOG_TARGET,
+                        tiles = refused_dirty.len() + refused_escalation.len(),
+                        "cdf53 refused records could not be encoded again; \
+                         the baseline is invalidated so the next frame repaints them");
+                    self.processor.invalidate_baseline(1);
+                }
+            }
+            timings.fallback_encode_ns += lap.lap_ns();
+        } else {
+            self.refused_record_frames = 0;
+        }
+
+        // Tiles no tile encoder will carry: encode them on the GPU in one
+        // round trip, here, off the loop.
         let mut cdf53_fallback = Vec::new();
         // Tiles already in the GPU's compact list are encoded above and become
-        // CDF 5/3 when the loop commits them; transforming them again would be
+        // CDF 5/3 when the loop commits them; encoding them again would be
         // a wasted full-screen GPU round trip after an H.264 exit.
         let fallback = fallback_not_in_compact_list(req.fallback, req.cols, &in_dirty_list);
-        // `process_frame` refuses a picture the wire cannot address before it
-        // reaches the worker, so this is the same grid; a frame that is not
-        // would have no valid tile coordinates to forward.
-        let grid = crate::tile::TileGrid::try_new(frame.width, frame.height);
         if let (Err(e), false) = (&grid, fallback.is_empty()) {
             tracing::error!(target: LOG_TARGET, error = %e, tiles = fallback.len(),
                 "cdf53 fallback skipped: the frame has no valid tile grid");
         }
         if let Some(grid) = grid.as_ref().ok().filter(|_| !fallback.is_empty()) {
-            let source_pixels: &[u8] = match &pixels {
-                Ok(PixelSource::Frame) => &frame.pixels,
-                Ok(PixelSource::Readback(rb)) => rb,
-                Ok(PixelSource::Owned(v)) => v,
-                Err(_) => &[],
-            };
             let tiles: Vec<Vec<u8>> = fallback
                 .iter()
                 .map(|&(x, y)| grid.extract_tile(source_pixels, frame.stride, x, y))
                 .collect();
             let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
             lap.lap_ns();
-            match self.processor.forward_cdf53_tiles(&refs) {
-                Ok(coeffs) => {
-                    let n = crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
-                    for (i, &xy) in fallback.iter().enumerate() {
-                        let (present_passes, passes) = crate::encoder::cdf53::encode_passes_sparse(
-                            &coeffs[i * n..(i + 1) * n],
-                        );
-                        cdf53_fallback.push((
-                            xy,
-                            Cdf53Encoded {
-                                present_passes,
-                                passes,
-                            },
-                        ));
-                    }
+            match self.processor.encode_cdf53_tiles(&refs) {
+                // One encoding per tile; a short result would leave tiles out
+                // of the output without a word.
+                Ok(encodings) if encodings.len() == fallback.len() => {
+                    cdf53_fallback.extend(fallback.iter().copied().zip(encodings));
+                }
+                Ok(encodings) => {
+                    tracing::warn!(target: LOG_TARGET, tiles = fallback.len(), got = encodings.len(),
+                        "cdf53 fallback encode returned the wrong number of tiles in the frame's finish; the commit retries");
                 }
                 Err(e) => {
                     tracing::warn!(target: LOG_TARGET, error = %e, tiles = fallback.len(),
-                        "cdf53 fallback forward failed in the frame's finish; the commit retries");
+                        "cdf53 fallback encode failed in the frame's finish; the commit retries");
                 }
             }
-            timings.coef_encode_ns += lap.lap_ns();
+            timings.fallback_encode_ns += lap.lap_ns();
         }
 
         TileOut {

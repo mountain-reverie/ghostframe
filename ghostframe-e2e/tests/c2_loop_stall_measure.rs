@@ -19,7 +19,7 @@
 //! probe's DCID; the time from write to that reply is the loop's inbound
 //! turnaround. Probes are tagged "during encode" when they overlap a
 //! worker-call ENTER..EXIT window (the frame worker; before it existed this was process_frame on the loop). Stage fields
-//! overlap (coef_* are inside cdf53_total; tile_stages is inside emit), do not
+//! overlap (payload_copy_* and fallback_encode_* are inside cdf53_total; tile_stages is inside emit), do not
 //! sum across them.
 
 use std::net::SocketAddr;

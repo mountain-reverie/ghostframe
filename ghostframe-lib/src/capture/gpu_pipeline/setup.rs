@@ -317,21 +317,18 @@ struct Buffers {
     index_buffer: vk::Buffer,
     index_buffer_memory: vk::DeviceMemory,
     index_buffer_ptr: *mut u8,
+    #[cfg(feature = "cdf53-diag")]
     cdf53_coefficients_buffer: vk::Buffer,
+    #[cfg(feature = "cdf53-diag")]
     cdf53_coefficients_memory: vk::DeviceMemory,
+    #[cfg(feature = "cdf53-diag")]
     cdf53_coefficients_ptr: *const i32,
     cdf53_escalation_list_buffer: vk::Buffer,
     cdf53_escalation_list_memory: vk::DeviceMemory,
     cdf53_escalation_list_ptr: *mut u32,
-    cdf53_escalation_coefficients_buffer: vk::Buffer,
-    cdf53_escalation_coefficients_memory: vk::DeviceMemory,
-    cdf53_escalation_coefficients_ptr: *const i32,
     fb_list_buffer: vk::Buffer,
     fb_list_memory: vk::DeviceMemory,
     fb_list_ptr: *mut u32,
-    fb_coeff_buffer: vk::Buffer,
-    fb_coeff_memory: vk::DeviceMemory,
-    fb_coeff_ptr: *mut i32,
     cdf53_dirty_out: Cdf53Out,
     cdf53_escalation_out: Cdf53Out,
     cdf53_fallback_out: Cdf53Out,
@@ -1435,14 +1432,16 @@ impl GpuFrameProcessor {
                 )?;
             g.buffer(index_buffer, index_buffer_memory, true);
 
-            // --- Cdf53 coefficient buffer (Stage 4c) ---
+            // --- Cdf53 coefficient buffer (the cdf53-diag forward comparison only) ---
             // max_tiles * 3 channels * 1024 i32 = max_tiles * 12 KiB.
             // Using i32 (4 bytes) storage for GPU shader compatibility — GLSL
             // `int coefficients[]` writes full 32-bit words. The CPU readback reads and
             // casts to i16 via `v as i16` (truncates high 16 bits, which are
             // always sign-extension of a 16-bit wavelet coefficient).
             // Minimum size: 1 slot * 3 * 1024 * 4 = 12288 bytes.
+            #[cfg(feature = "cdf53-diag")]
             let cdf53_coefficients_size = (caps.cdf53_coefficients * 4) as vk::DeviceSize;
+            #[cfg(feature = "cdf53-diag")]
             let (cdf53_coefficients_buffer, cdf53_coefficients_memory, cdf53_coefficients_ptr_mut) =
                 alloc_host_readback_buffer_mapped::<i32>(
                     &device,
@@ -1451,7 +1450,9 @@ impl GpuFrameProcessor {
                     vk::BufferUsageFlags::STORAGE_BUFFER,
                     "cdf53 coefficients buffer",
                 )?;
+            #[cfg(feature = "cdf53-diag")]
             g.buffer(cdf53_coefficients_buffer, cdf53_coefficients_memory, true);
+            #[cfg(feature = "cdf53-diag")]
             let cdf53_coefficients_ptr = cdf53_coefficients_ptr_mut as *const i32;
 
             // --- Idle-escalation list buffer ---
@@ -1475,33 +1476,8 @@ impl GpuFrameProcessor {
                 true,
             );
 
-            // --- Idle-escalation coefficients buffer ---
-            // K * CDF53_TOTAL_COEFFS * size_of::<i32>() = 512 * 3072 * 4 = 6 MiB.
-            // HOST_VISIBLE | HOST_COHERENT, persistently mapped for post-fence readback.
-            // CPU reads escalation forward output after fence via *const i32 ptr.
-            let cdf53_escalation_coefficients_size =
-                (caps.escalation_coefficients * 4) as vk::DeviceSize;
-            let (
-                cdf53_escalation_coefficients_buffer,
-                cdf53_escalation_coefficients_memory,
-                cdf53_escalation_coefficients_ptr_mut,
-            ) = alloc_host_readback_buffer_mapped::<i32>(
-                &device,
-                &mem_props,
-                cdf53_escalation_coefficients_size,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                "cdf53 escalation coefficients buffer",
-            )?;
-            g.buffer(
-                cdf53_escalation_coefficients_buffer,
-                cdf53_escalation_coefficients_memory,
-                true,
-            );
-            let cdf53_escalation_coefficients_ptr =
-                cdf53_escalation_coefficients_ptr_mut as *const i32;
-
-            // --- CDF 5/3 fallback buffers (see `forward_cdf53_tiles`): same sizes
-            // as the escalation pair, MAX_ESCALATION_PER_FRAME tiles per chunk.
+            // --- CDF 5/3 fallback list: MAX_ESCALATION_PER_FRAME tiles per chunk (see
+            // `encode_cdf53_tiles`).
             let (fb_list_buffer, fb_list_memory, fb_list_ptr) = alloc_host_buffer_mapped::<u32>(
                 &device,
                 &mem_props,
@@ -1510,15 +1486,6 @@ impl GpuFrameProcessor {
                 "cdf53 fallback list buffer",
             )?;
             g.buffer(fb_list_buffer, fb_list_memory, true);
-            let (fb_coeff_buffer, fb_coeff_memory, fb_coeff_ptr) =
-                alloc_host_readback_buffer_mapped::<i32>(
-                    &device,
-                    &mem_props,
-                    cdf53_escalation_coefficients_size,
-                    vk::BufferUsageFlags::STORAGE_BUFFER,
-                    "cdf53 fallback coefficients buffer",
-                )?;
-            g.buffer(fb_coeff_buffer, fb_coeff_memory, true);
 
             // --- CDF 5/3 encode outputs: payload, records and byte counter per list ---
             // The dirty list has a slot per tile of the frame, escalation and the
@@ -1586,21 +1553,18 @@ impl GpuFrameProcessor {
                 index_buffer,
                 index_buffer_memory,
                 index_buffer_ptr,
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_buffer,
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_memory,
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_ptr,
                 cdf53_escalation_list_buffer,
                 cdf53_escalation_list_memory,
                 cdf53_escalation_list_ptr,
-                cdf53_escalation_coefficients_buffer,
-                cdf53_escalation_coefficients_memory,
-                cdf53_escalation_coefficients_ptr,
                 fb_list_buffer,
                 fb_list_memory,
                 fb_list_ptr,
-                fb_coeff_buffer,
-                fb_coeff_memory,
-                fb_coeff_ptr,
                 cdf53_dirty_out,
                 cdf53_escalation_out,
                 cdf53_fallback_out,
@@ -1729,21 +1693,18 @@ impl GpuFrameProcessor {
                 index_buffer,
                 index_buffer_memory,
                 index_buffer_ptr,
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_buffer,
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_memory,
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_ptr,
                 cdf53_escalation_list_buffer,
                 cdf53_escalation_list_memory,
                 cdf53_escalation_list_ptr,
-                cdf53_escalation_coefficients_buffer,
-                cdf53_escalation_coefficients_memory,
-                cdf53_escalation_coefficients_ptr,
                 fb_list_buffer,
                 fb_list_memory,
                 fb_list_ptr,
-                fb_coeff_buffer,
-                fb_coeff_memory,
-                fb_coeff_ptr,
                 cdf53_dirty_out,
                 cdf53_escalation_out,
                 cdf53_fallback_out,
@@ -1843,26 +1804,21 @@ impl GpuFrameProcessor {
                     layout: cdf53_indirect_args_pipeline_layout,
                     dsl: cdf53_indirect_args_descriptor_set_layout,
                 },
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_buffer,
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_memory,
+                #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients_ptr,
                 cdf53_escalation_list: HostBuffer {
                     buffer: cdf53_escalation_list_buffer,
                     memory: cdf53_escalation_list_memory,
                     ptr: cdf53_escalation_list_ptr,
                 },
-                cdf53_escalation_coefficients_buffer,
-                cdf53_escalation_coefficients_memory,
-                cdf53_escalation_coefficients_ptr,
                 cdf53_fallback_list: HostBuffer {
                     buffer: fb_list_buffer,
                     memory: fb_list_memory,
                     ptr: fb_list_ptr,
-                },
-                cdf53_fallback_coefficients: HostBuffer {
-                    buffer: fb_coeff_buffer,
-                    memory: fb_coeff_memory,
-                    ptr: fb_coeff_ptr,
                 },
                 cdf53_forward: ComputeStage {
                     module: cdf53_forward_shader_module,

@@ -64,7 +64,7 @@ const UNIQUE_COLORS_UNKNOWN_SENTINEL: u32 = u16::MAX as u32;
 
 /// Idle-escalation cap: maximum number of idle-escalation candidates the
 /// io_bridge will dispatch in a single frame. Bounds GPU memory for the
-/// dedicated escalation_coefficients_buffer (K × 3072 × 4 = 6 MB at K=512).
+/// escalation and fallback `Cdf53Out` payload buffers (K × `MAX_TILE_PAYLOAD`).
 pub(crate) const MAX_ESCALATION_PER_FRAME: usize = 512;
 
 /// The most tiles one frame may have, which sizes the processor's buffers
@@ -229,16 +229,24 @@ pub(super) struct OutputCaps {
     pub(super) index_bytes: usize,
     /// `u32` entries of the CDF 5/3 compact list.
     pub(super) cdf53_compact_list: usize,
-    /// `i32` entries of the CDF 5/3 coefficient buffer.
+    /// Bytes of the dirty list's CDF 5/3 payload buffer.
+    pub(super) cdf53_payload: usize,
+    /// `u32` words of the dirty list's record buffer.
+    pub(super) cdf53_records: usize,
+    /// Bytes of the idle-escalation payload buffer.
+    pub(super) escalation_payload: usize,
+    /// `u32` words of the idle-escalation record buffer.
+    pub(super) escalation_records: usize,
+    /// `i32` entries of the diagnostic forward's coefficient buffer.
+    #[cfg(feature = "cdf53-diag")]
     pub(super) cdf53_coefficients: usize,
-    /// `i32` entries of the idle-escalation coefficient buffer.
-    pub(super) escalation_coefficients: usize,
 }
 
 impl OutputCaps {
     pub(super) fn for_max_tiles(max_tiles: u32) -> Self {
         let tiles = max_tiles as usize;
-        let slot_coeffs = crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
+        // `Cdf53Out::alloc` is given at least one slot.
+        let dirty_slots = tiles.max(1);
         Self {
             tile_analysis: tiles,
             palrle_compact_list: tiles,
@@ -247,8 +255,12 @@ impl OutputCaps {
             folded_into: PALETTE_HASH_SLOTS,
             index_bytes: (tiles * PER_TILE_INDEX_BYTES as usize).max(PER_TILE_INDEX_BYTES as usize),
             cdf53_compact_list: tiles,
-            cdf53_coefficients: (tiles * slot_coeffs).max(slot_coeffs),
-            escalation_coefficients: MAX_ESCALATION_PER_FRAME * slot_coeffs,
+            cdf53_payload: dirty_slots * MAX_TILE_PAYLOAD,
+            cdf53_records: dirty_slots * RECORD_WORDS,
+            escalation_payload: MAX_ESCALATION_PER_FRAME * MAX_TILE_PAYLOAD,
+            escalation_records: MAX_ESCALATION_PER_FRAME * RECORD_WORDS,
+            #[cfg(feature = "cdf53-diag")]
+            cdf53_coefficients: dirty_slots * crate::encoder::cdf53::CDF53_TOTAL_COEFFS,
         }
     }
 }
@@ -271,8 +283,17 @@ pub(crate) struct OutputBacking<'p> {
     pub(crate) cdf53_compact_list: &'p [u32],
     /// The count word the GPU wrote next to the compact list.
     pub(crate) cdf53_compact_count: u32,
+    /// The dirty list's payload buffer, its record buffer (a [`RECORD_WORDS`]-word
+    /// record per slot) and the byte counter the shader wrote beside them.
+    pub(crate) cdf53_payload: &'p [u8],
+    pub(crate) cdf53_records: &'p [u32],
+    pub(crate) cdf53_used: u32,
+    /// The same three for the idle-escalation list.
+    pub(crate) escalation_payload: &'p [u8],
+    pub(crate) escalation_records: &'p [u32],
+    pub(crate) escalation_used: u32,
+    #[cfg(feature = "cdf53-diag")]
     pub(crate) cdf53_coefficients: &'p [i32],
-    pub(crate) escalation_coefficients: &'p [i32],
 }
 
 /// A frame's GPU outputs, borrowed from the processor that holds them.
@@ -320,8 +341,17 @@ pub struct FrameOutputs<'p> {
     index_buffer: &'p [u8],
     nv12: &'p [u8],
     cdf53_compact_list: &'p [u32],
+    cdf53_payload: &'p [u8],
+    cdf53_records: &'p [u32],
+    cdf53_used: u32,
+    escalation_payload: &'p [u8],
+    escalation_records: &'p [u32],
+    escalation_used: u32,
+    /// How many escalation candidates the GPU dispatched this frame: the only
+    /// slots whose record is this frame's.
+    escalation_dispatched: usize,
+    #[cfg(feature = "cdf53-diag")]
     cdf53_coefficients: &'p [i32],
-    escalation_coefficients: &'p [i32],
 }
 
 /// `len` elements at `ptr`, or an empty slice for a null pointer or a zero
@@ -374,11 +404,18 @@ impl<'p> FrameOutputs<'p> {
             index_buffer: upto(b.index_buffer, compact.min(index_slots) * slot_bytes),
             nv12: b.nv12,
             cdf53_compact_list: upto(b.cdf53_compact_list, cdf53_count as usize),
+            // The records and payload are whole allocations; `decode_slot` bounds every
+            // read by the slice and by `used.min(payload.len())`, so a hostile word
+            // cannot reach past them.
+            cdf53_payload: b.cdf53_payload,
+            cdf53_records: b.cdf53_records,
+            cdf53_used: b.cdf53_used,
+            escalation_payload: b.escalation_payload,
+            escalation_records: b.escalation_records,
+            escalation_used: b.escalation_used,
+            escalation_dispatched: escalation,
+            #[cfg(feature = "cdf53-diag")]
             cdf53_coefficients: b.cdf53_coefficients,
-            escalation_coefficients: upto(
-                b.escalation_coefficients,
-                escalation * crate::encoder::cdf53::CDF53_TOTAL_COEFFS,
-            ),
         }
     }
 
@@ -467,34 +504,60 @@ impl<'p> FrameOutputs<'p> {
         self.cdf53_compact_list
     }
 
-    /// The CDF 5/3 coefficients of compact slot `slot` (a position in
-    /// [`cdf53_compact_list`](Self::cdf53_compact_list)): `CDF53_TOTAL_COEFFS`
-    /// values. `None` for a slot the GPU did not list.
+    /// The GPU-encoded CDF 5/3 tile of compact slot `slot` (a position in
+    /// [`cdf53_compact_list`](Self::cdf53_compact_list)): its record checked
+    /// against the payload and cut into passes. `None` for a slot the GPU did
+    /// not list; `Some(Err(_))` when the record was refused (the caller encodes
+    /// that tile again).
+    pub(crate) fn cdf53_encoded_for(
+        &self,
+        slot: usize,
+    ) -> Option<Result<Cdf53Encoded, RecordError>> {
+        if slot >= self.cdf53_compact_list.len() {
+            return None;
+        }
+        decode_slot(
+            self.cdf53_records,
+            self.cdf53_payload,
+            self.cdf53_used,
+            slot,
+        )
+    }
+
+    /// The idle-escalation encoding of candidate `slot`. `None` for a slot the
+    /// GPU did not dispatch this frame: the buffers still hold a previous
+    /// frame's record there.
+    pub(crate) fn escalation_encoded_for(
+        &self,
+        slot: usize,
+    ) -> Option<Result<Cdf53Encoded, RecordError>> {
+        if slot >= self.escalation_dispatched {
+            return None;
+        }
+        decode_slot(
+            self.escalation_records,
+            self.escalation_payload,
+            self.escalation_used,
+            slot,
+        )
+    }
+
+    /// The diagnostic forward's coefficients of compact slot `slot`:
+    /// `CDF53_TOTAL_COEFFS` values. `None` for a slot the GPU did not list.
+    #[cfg(feature = "cdf53-diag")]
     pub fn cdf53_coefficients_for(&self, slot: usize) -> Option<&'p [i32]> {
         if slot >= self.cdf53_compact_list.len() {
             return None;
         }
-        Self::slot_coefficients(self.cdf53_coefficients, slot)
-    }
-
-    /// The idle-escalation coefficients of candidate `slot`: `CDF53_TOTAL_COEFFS`
-    /// values. `None` for a slot the GPU did not dispatch this frame: the
-    /// buffer still holds a previous frame's coefficients there.
-    pub fn escalation_coefficients_for(&self, slot: usize) -> Option<&'p [i32]> {
-        Self::slot_coefficients(self.escalation_coefficients, slot)
+        let n = crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
+        let from = slot.checked_mul(n)?;
+        self.cdf53_coefficients.get(from..from.checked_add(n)?)
     }
 
     /// How many idle-escalation candidates the GPU dispatched this frame (the
-    /// slots [`escalation_coefficients_for`](Self::escalation_coefficients_for)
-    /// lends).
+    /// slots [`escalation_encoded_for`](Self::escalation_encoded_for) decodes).
     pub fn escalation_dispatched(&self) -> usize {
-        self.escalation_coefficients.len() / crate::encoder::cdf53::CDF53_TOTAL_COEFFS
-    }
-
-    fn slot_coefficients(buf: &'p [i32], slot: usize) -> Option<&'p [i32]> {
-        let n = crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
-        let from = slot.checked_mul(n)?;
-        buf.get(from..from.checked_add(n)?)
+        self.escalation_dispatched
     }
 }
 
@@ -577,15 +640,18 @@ pub struct GpuFrameProcessor {
     // vkCmdDispatchIndirect. Written once per frame by cdf53_indirect_args shader.
     cdf53_indirect_args: ComputeStage,
 
-    // Cdf53 coefficient buffer (Stage 4c)
+    // Cdf53 coefficient buffer: the diagnostic forward's output (cdf53-diag only).
     // max_tiles * 3 channels * 1024 i32 = max_tiles * 12 KiB.
     // HOST_VISIBLE | HOST_COHERENT, persistently mapped for the post-fence CPU readback.
+    #[cfg(feature = "cdf53-diag")]
     cdf53_coefficients_buffer: vk::Buffer,
+    #[cfg(feature = "cdf53-diag")]
     cdf53_coefficients_memory: vk::DeviceMemory,
     // Persistent CPU mapping of the coefficient buffer.
     // Each compact slot `c` occupies `3 * 1024` i32 entries at
     // offset `c * 3 * 1024`. `FrameOutputs` lends it; the reader casts each
     // i32 to i16.
+    #[cfg(feature = "cdf53-diag")]
     pub(super) cdf53_coefficients_ptr: *const i32,
 
     // Idle-escalation second-dispatch resources. CPU writes the
@@ -596,21 +662,13 @@ pub struct GpuFrameProcessor {
     /// CPU writes tile-idx values via this pointer (host-coherent).
     cdf53_escalation_list: HostBuffer<u32>,
 
-    pub(crate) cdf53_escalation_coefficients_buffer: vk::Buffer,
-    pub(crate) cdf53_escalation_coefficients_memory: vk::DeviceMemory,
-    /// CPU reads escalation forward coefficients via this pointer post-fence.
-    pub(super) cdf53_escalation_coefficients_ptr: *const i32,
-
-    // CDF 5/3 fallback forward (`forward_cdf53_tiles`): tiles the CPU rejected
-    // for PalRle after the palette-table pass. Separate from the escalation buffers so the
-    // call never aliases a frame's escalation output, which matters as soon as
-    // a backend pipelines frames (today `finish_tile` has already copied the
-    // escalation coefficients out before the fallback runs).
+    // CDF 5/3 fallback list (`encode_cdf53_tiles`): tiles the CPU rejected for PalRle
+    // after the palette-table pass. Its outputs are `cdf53_fallback_out`, separate from
+    // the escalation's so the call never aliases a frame's escalation output.
     cdf53_fallback_list: HostBuffer<u32>,
-    cdf53_fallback_coefficients: HostBuffer<i32>,
 
-    // Cdf53 forward pipeline (Stage 4c): all three levels in one dispatch,
-    // `cdf53_encode.comp` built with CDF53_FORWARD_ONLY=1.
+    // Cdf53 forward-only pipeline: `cdf53_encode.comp` built with CDF53_FORWARD_ONLY=1. Frames
+    // no longer run it; the cdf53-diag comparison and the forward gate do.
     cdf53_forward: ComputeStage,
 
     // CDF 5/3 GPU encode: the frame's dirty list, escalation and the fallback
@@ -983,6 +1041,13 @@ unsafe impl Send for GpuFrameProcessor {}
 
 impl GpuFrameProcessor {
     /// Create a new `GpuFrameProcessor` capable of tracking up to `max_tiles` tiles.
+    #[cfg_attr(
+        not(any(test, feature = "browserless-harness")),
+        allow(
+            dead_code,
+            reason = "the daemon names the CDF 5/3 choice (`with_cdf53_rle`); this is for the tests and `harness_api`"
+        )
+    )]
     pub fn new(max_tiles: u32) -> Result<Self, GpuError> {
         Self::with_cdf53_rle(max_tiles, crate::config::Cdf53RleChoice::Auto)
     }
@@ -1151,6 +1216,9 @@ impl GpuFrameProcessor {
         //   `submit_frame_cmd_and_wait` waited on the frame fence, so the GPU
         //   has finished writing, and `&self` excludes the next submit (they all
         //   take `&mut self`) for as long as the returned view lives;
+        // - the three `used` words are one-element mappings of the byte counters,
+        //   read as plain integers; the payload and record slices are the whole
+        //   allocations and `decode_slot` bounds each read by them;
         // - validity of the values: each element type is a `#[repr(C)]`
         //   aggregate of integers, so every bit pattern is valid (bytes no pass
         //   has written yet are arbitrary, not uninitialised host memory: the
@@ -1176,11 +1244,26 @@ impl GpuFrameProcessor {
                     .first()
                     .copied()
                     .unwrap_or(0),
-                cdf53_coefficients: mapped(self.cdf53_coefficients_ptr, caps.cdf53_coefficients),
-                escalation_coefficients: mapped(
-                    self.cdf53_escalation_coefficients_ptr,
-                    caps.escalation_coefficients,
+                cdf53_payload: mapped(self.cdf53_dirty_out.payload.ptr, caps.cdf53_payload),
+                cdf53_records: mapped(self.cdf53_dirty_out.records.ptr, caps.cdf53_records),
+                cdf53_used: mapped(self.cdf53_dirty_out.used.ptr, 1)
+                    .first()
+                    .copied()
+                    .unwrap_or(0),
+                escalation_payload: mapped(
+                    self.cdf53_escalation_out.payload.ptr,
+                    caps.escalation_payload,
                 ),
+                escalation_records: mapped(
+                    self.cdf53_escalation_out.records.ptr,
+                    caps.escalation_records,
+                ),
+                escalation_used: mapped(self.cdf53_escalation_out.used.ptr, 1)
+                    .first()
+                    .copied()
+                    .unwrap_or(0),
+                #[cfg(feature = "cdf53-diag")]
+                cdf53_coefficients: mapped(self.cdf53_coefficients_ptr, caps.cdf53_coefficients),
             }
         };
         Ok(FrameOutputs::from_backing(
@@ -1478,24 +1561,19 @@ impl Drop for GpuFrameProcessor {
             // Cdf53 indirect-args pipeline (Stage 4b)
             self.cdf53_indirect_args.destroy(&self.device);
 
-            // Cdf53 coefficient buffer (Stage 4c)
-            self.device.unmap_memory(self.cdf53_coefficients_memory);
-            self.device
-                .destroy_buffer(self.cdf53_coefficients_buffer, None);
-            self.device
-                .free_memory(self.cdf53_coefficients_memory, None);
+            // Cdf53 coefficient buffer (the cdf53-diag forward comparison)
+            #[cfg(feature = "cdf53-diag")]
+            {
+                self.device.unmap_memory(self.cdf53_coefficients_memory);
+                self.device
+                    .destroy_buffer(self.cdf53_coefficients_buffer, None);
+                self.device
+                    .free_memory(self.cdf53_coefficients_memory, None);
+            }
 
             // Idle-escalation buffers
             self.cdf53_escalation_list.destroy(&self.device);
             self.cdf53_fallback_list.destroy(&self.device);
-            self.cdf53_fallback_coefficients.destroy(&self.device);
-
-            self.device
-                .unmap_memory(self.cdf53_escalation_coefficients_memory);
-            self.device
-                .destroy_buffer(self.cdf53_escalation_coefficients_buffer, None);
-            self.device
-                .free_memory(self.cdf53_escalation_coefficients_memory, None);
 
             // Cdf53 forward pipeline (Stage 4c)
             self.cdf53_forward.destroy(&self.device);
@@ -1590,7 +1668,7 @@ mod fallback_tests;
 #[cfg(test)]
 mod cdf53_shader_gen;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cdf53-diag"))]
 mod cdf53_forward_gate_tests;
 
 #[cfg(test)]

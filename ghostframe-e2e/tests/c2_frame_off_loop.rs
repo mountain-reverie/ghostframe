@@ -81,12 +81,14 @@ impl FrameBackend for SleepyBackend {
 
     fn finish_discard(&mut self) {}
 
-    fn forward_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<i16>, String> {
-        Ok(vec![
-            0;
-            tiles.len()
-                * ghostframe_protocol::codec::cdf53::CDF53_TOTAL_COEFFS
-        ])
+    fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
+        Ok(tiles
+            .iter()
+            .map(|_| Cdf53Encoded {
+                present_passes: 1,
+                passes: vec![(0, vec![0, 1, 0, 0, 0, 0, 0, 0])],
+            })
+            .collect())
     }
 }
 

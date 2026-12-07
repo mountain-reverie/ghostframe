@@ -299,8 +299,8 @@ struct FrameStats {
     cdf53_fallback: usize,
     palrle: usize,
     bytes: usize,
-    coef_read_us: u64,
-    coef_encode_us: u64,
+    payload_copy_us: u64,
+    fallback_encode_us: u64,
 }
 
 impl FrameStats {
@@ -424,8 +424,8 @@ impl Runner {
         st.finish_us = (t2 - t1).as_micros() as u64;
         st.cpu_us = cpu;
         st.dirty = analysed.dirty_tiles.len();
-        st.coef_read_us = out.timings.coef_read_ns / 1000;
-        st.coef_encode_us = out.timings.coef_encode_ns / 1000;
+        st.payload_copy_us = out.timings.payload_copy_ns / 1000;
+        st.fallback_encode_us = out.timings.fallback_encode_ns / 1000;
         self.frames.push(st);
         self.index += 1;
     }
@@ -644,8 +644,8 @@ fn cdf53_tile_path_report() {
             timing_rows.push(format!(
                 "| {layout} | {} | {:.0} | {:.0} | {} | {} | {} |",
                 scene.name(),
-                all.iter().map(|f| f.coef_read_us).sum::<u64>() as f64 / n.max(1) as f64,
-                all.iter().map(|f| f.coef_encode_us).sum::<u64>() as f64 / n.max(1) as f64,
+                all.iter().map(|f| f.payload_copy_us).sum::<u64>() as f64 / n.max(1) as f64,
+                all.iter().map(|f| f.fallback_encode_us).sum::<u64>() as f64 / n.max(1) as f64,
                 mean(all.iter().map(|f| f.cdf53_dirty), n).round(),
                 mean(all.iter().map(|f| f.cdf53_escalation), n).round(),
                 mean(all.iter().map(|f| f.cdf53_fallback), n).round(),
@@ -671,12 +671,15 @@ fn cdf53_tile_path_report() {
         println!("{l}");
     }
     println!(
-        "\n| layout | scene | coef_read us/f | coef_encode us/f | dirty tiles/f | escalation tiles/f | fallback tiles/f |"
+        "\n| layout | scene | payload_copy us/f | fallback_encode us/f | dirty tiles/f | escalation tiles/f | fallback tiles/f |"
     );
     println!("|---|---|---|---|---|---|---|");
     for l in &timing_rows {
         println!("{l}");
     }
+    println!(
+        "\nThe payload_copy and fallback_encode columns are not column-comparable with the CPU-encode baseline's coef_read and coef_encode: they measure different things. The main table and the digests are comparable."
+    );
     assert!(
         unstable.is_empty(),
         "digests differ between runs of one cell: {unstable:#?}"

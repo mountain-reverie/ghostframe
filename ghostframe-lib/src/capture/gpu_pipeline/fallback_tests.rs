@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `forward_cdf53_tiles`: the GPU forward transform for tiles the frame's own
-//! compact pass did not list. The oracle is the CPU `cdf53::forward`, which
-//! the lossless contract is defined against: exact, never toleranced.
+//! `encode_cdf53_tiles`: the GPU encode for tiles the frame's own compact pass
+//! did not list. The oracle is the CPU encoder (`cdf53::forward` then
+//! `encode_passes_sparse`), which the lossless contract is defined against:
+//! exact, never toleranced.
 
 use super::*;
-use crate::encoder::cdf53;
 
 const NEEDS_GPU: &str =
     "GpuFrameProcessor::new failed: this test needs a Vulkan GPU and must not skip";
@@ -37,33 +37,30 @@ fn check(n: usize) {
     let mut gpu = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
     let tiles: Vec<Vec<u8>> = (0..n as u64).map(tile).collect();
     let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
-    let got = gpu.forward_cdf53_tiles(&refs).expect("forward failed");
-    assert_eq!(got.len(), n * cdf53::CDF53_TOTAL_COEFFS);
-    let mut bad = 0;
-    for (i, t) in tiles.iter().enumerate() {
-        let want = cdf53::forward(t);
-        let have = &got[i * cdf53::CDF53_TOTAL_COEFFS..(i + 1) * cdf53::CDF53_TOTAL_COEFFS];
-        if have != want.as_slice() {
-            bad += 1;
-        }
-    }
-    assert_eq!(bad, 0, "{bad}/{n} tiles differ from the CPU forward");
+    let got = gpu.encode_cdf53_tiles(&refs).expect("encode failed");
+    assert_eq!(got.len(), n);
+    let bad = tiles
+        .iter()
+        .zip(&got)
+        .filter(|(t, have)| **have != Cdf53Encoded::of_tile(t))
+        .count();
+    assert_eq!(bad, 0, "{bad}/{n} tiles differ from the CPU encoder");
 }
 
 #[test]
-fn one_tile_matches_the_cpu_forward_exactly() {
+fn one_tile_matches_the_cpu_encoder_exactly() {
     check(1);
 }
 
 /// More than one row of the staging layout (32 per row) and a partial last row.
 #[test]
-fn a_multi_row_batch_matches_the_cpu_forward_exactly() {
+fn a_multi_row_batch_matches_the_cpu_encoder_exactly() {
     check(70);
 }
 
 /// Crosses the chunk boundary, so the second submit reuses the buffers.
 #[test]
-fn a_batch_over_one_chunk_matches_the_cpu_forward_exactly() {
+fn a_batch_over_one_chunk_matches_the_cpu_encoder_exactly() {
     check(MAX_ESCALATION_PER_FRAME + 40);
 }
 
@@ -71,10 +68,10 @@ fn a_batch_over_one_chunk_matches_the_cpu_forward_exactly() {
 fn a_wrongly_sized_tile_is_rejected() {
     let mut gpu = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
     let short = vec![0u8; 100];
-    assert!(gpu.forward_cdf53_tiles(&[&short]).is_err());
+    assert!(gpu.encode_cdf53_tiles(&[&short]).is_err());
 }
 
-/// Round-trip cost of `forward_cdf53_tiles`, for the PR description. Prints
+/// Round-trip cost of `encode_cdf53_tiles`, for the PR description. Prints
 /// median and spread over 15 runs per size. `#[ignore]`d: a measurement, not
 /// a gate. Run:
 /// `gf-gpu-run cargo test -p ghostframe-lib --lib fallback_round_trip -- --ignored --nocapture`
@@ -94,8 +91,8 @@ fn fallback_round_trip_cost() {
         let mut ms: Vec<f64> = (0..15)
             .map(|_| {
                 let t0 = std::time::Instant::now();
-                let out = gpu.forward_cdf53_tiles(&refs).unwrap();
-                assert_eq!(out.len(), n * cdf53::CDF53_TOTAL_COEFFS);
+                let out = gpu.encode_cdf53_tiles(&refs).unwrap();
+                assert_eq!(out.len(), n);
                 #[allow(
                     clippy::disallowed_methods,
                     reason = "deliberate wall-clock measurement of real GPU round-trip time; no tokio clock in this test"

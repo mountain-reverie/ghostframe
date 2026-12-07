@@ -292,7 +292,7 @@ impl FrameBackend for IdleBackend {
         unreachable!("no frame is sent")
     }
     fn finish_discard(&mut self) {}
-    fn forward_cdf53_tiles(&mut self, _tiles: &[&[u8]]) -> Result<Vec<i16>, String> {
+    fn encode_cdf53_tiles(&mut self, _tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
         unreachable!("no frame is sent")
     }
 }

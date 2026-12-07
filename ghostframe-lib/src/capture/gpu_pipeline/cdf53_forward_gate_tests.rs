@@ -1,35 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The server GPU's CDF 5/3 forward against the CPU oracle, `cdf53::forward`,
-//! exactly. Two entry points: `forward_cdf53_tiles` (the escalation/fallback
-//! dispatch) on adversarial tiles, and a full noise frame through
+//! The server GPU's forward-only CDF 5/3 variant against the CPU oracle,
+//! `cdf53::forward`, exactly: a full noise frame through
 //! `process_frame_from_pixels` (the frame's own compact list, indirect
-//! dispatch). Needs a Vulkan GPU; CI skips this module by name.
+//! dispatch). Built only with `cdf53-diag`, whose forward stage keeps this
+//! shader variant gated (the encode variants are held to the oracle by
+//! `cdf53_encode_gate_tests`). Needs a Vulkan GPU; CI skips this module by name.
 
-use super::cdf53_encode::fixture_tile;
 use super::*;
 use crate::encoder::cdf53;
 
 const NEEDS_GPU: &str =
     "GpuFrameProcessor::new failed: this test needs a Vulkan GPU and must not skip";
-
-#[test]
-fn adversarial_tiles_match_the_cpu_forward_exactly() {
-    let mut gpu = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
-    let tiles: Vec<Vec<u8>> = (0..8u32)
-        .flat_map(|k| (0..4u64).map(move |s| fixture_tile(k, s)))
-        .collect();
-    let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
-    let got = gpu.forward_cdf53_tiles(&refs).expect("forward_cdf53_tiles");
-    let n = cdf53::CDF53_TOTAL_COEFFS;
-    assert_eq!(got.len(), tiles.len() * n);
-    let bad: Vec<usize> = (0..tiles.len())
-        .filter(|&i| got[i * n..(i + 1) * n] != cdf53::forward(&tiles[i])[..])
-        .collect();
-    assert!(
-        bad.is_empty(),
-        "tiles differing from the CPU forward: {bad:?}"
-    );
-}
 
 #[test]
 fn a_full_noise_frame_matches_the_cpu_forward_on_every_listed_tile() {

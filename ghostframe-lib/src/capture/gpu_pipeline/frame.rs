@@ -836,7 +836,8 @@ impl GpuFrameProcessor {
             //    sad_ds_guard, nv12_ds_guard, analysis_ds_guard,
             //    palrle_compact_ds_guard, palrle_indirect_args_ds_guard,
             //    cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard,
-            //    cdf53_forward_ds_guard, cdf53_escalation_ds_guard,
+            //    cdf53_encode_ds_guard (and cdf53_diag_forward_ds_guard under cdf53-diag),
+            //    cdf53_escalation_ds_guard,
             //    palette_fold_ds_guard, palette_subset_fold_init_ds_guard,
             //    palette_subset_fold_ds_guard, and pal_rle_index_ds_guard are
             //    dropped explicitly before step 9 to
@@ -2779,7 +2780,9 @@ impl GpuFrameProcessor {
         }
     }
 
-    /// Stage 4c — CDF 5/3 forward wavelet, all three levels in one dispatch.
+    /// Stage 4c, forward-only variant (the `cdf53-diag` comparison and the
+    /// forward gate; not run in production) — CDF 5/3 forward wavelet, all three
+    /// levels in one dispatch.
     ///
     /// One 96-invocation workgroup per list slot (`cdf53_encode.comp`,
     /// forward-only variant): reads the frame image and `list_buffer`,
@@ -2801,6 +2804,8 @@ impl GpuFrameProcessor {
         clippy::too_many_arguments,
         reason = "the stage takes the frame's whole recording state; a struct for one private helper would only rename the arguments"
     )]
+    // Diag builds only for now; the GPU-time measurement widens this to test builds.
+    #[cfg(feature = "cdf53-diag")]
     unsafe fn run_cdf53_forward_stage<'a>(
         &'a self,
         cmd: vk::CommandBuffer,
@@ -3187,8 +3192,12 @@ impl GpuFrameProcessor {
                 self.record_compact_scan(cmd, cols, rows)?;
             let (cdf53_compact_ds_guard, cdf53_indirect_args_ds_guard) =
                 self.record_cdf53_compact(cmd, cols, rows)?;
-            let (cdf53_forward_ds_guard, cdf53_escalation_ds_guard) =
-                self.record_cdf53_forward(cmd, current_view, cols, rows, escalation_count)?;
+            #[cfg(not(feature = "cdf53-diag"))]
+            let (cdf53_encode_ds_guard, cdf53_escalation_ds_guard) =
+                self.record_cdf53_encode(cmd, current_view, cols, rows, escalation_count)?;
+            #[cfg(feature = "cdf53-diag")]
+            let (cdf53_encode_ds_guard, cdf53_escalation_ds_guard, cdf53_diag_forward_ds_guard) =
+                self.record_cdf53_encode(cmd, current_view, cols, rows, escalation_count)?;
             let (
                 palette_fold_ds_guard,
                 palette_subset_fold_init_ds_guard,
@@ -3202,7 +3211,9 @@ impl GpuFrameProcessor {
                 palrle_indirect_args_ds_guard,
                 cdf53_compact_ds_guard,
                 cdf53_indirect_args_ds_guard,
-                cdf53_forward_ds_guard,
+                cdf53_encode_ds_guard,
+                #[cfg(feature = "cdf53-diag")]
+                cdf53_diag_forward_ds_guard,
                 cdf53_escalation_ds_guard,
                 palette_fold_ds_guard,
                 palette_subset_fold_init_ds_guard,
@@ -3411,13 +3422,17 @@ impl GpuFrameProcessor {
         }
     }
 
-    /// Stage 4c/4d: the CDF 5/3 forward wavelet and, when there are
-    /// idle-escalation candidates, its escalation pass.
+    /// Stage 4c/4d: the CDF 5/3 encode of the frame's compact list and, when
+    /// there are idle-escalation candidates, of the escalation list. Each
+    /// lands in its own `Cdf53Out`. With `cdf53-diag` the dirty list is also run
+    /// through the forward-only stage into the coefficient buffer, which the
+    /// diff log reads.
     ///
     /// # Safety
     ///
     /// As [`Self::record_shared_stages`].
-    unsafe fn record_cdf53_forward<'a>(
+    #[cfg(not(feature = "cdf53-diag"))]
+    unsafe fn record_cdf53_encode<'a>(
         &'a self,
         cmd: vk::CommandBuffer,
         current_view: vk::ImageView,
@@ -3433,11 +3448,42 @@ impl GpuFrameProcessor {
         // after `device_wait_idle`; and the processor holds `Cell`s, so it is `!Sync` and its
         // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
         // external-synchronisation rule.
+        unsafe { self.record_cdf53_encode_stages(cmd, current_view, cols, rows, escalation_count) }
+    }
+
+    /// As the non-diag build's, plus the diag forward over the dirty list.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::record_shared_stages`].
+    #[cfg(feature = "cdf53-diag")]
+    unsafe fn record_cdf53_encode<'a>(
+        &'a self,
+        cmd: vk::CommandBuffer,
+        current_view: vk::ImageView,
+        cols: u32,
+        rows: u32,
+        escalation_count: u32,
+    ) -> Result<
+        (
+            ScopedDescriptorSets<'a>,
+            Option<ScopedDescriptorSets<'a>>,
+            ScopedDescriptorSets<'a>,
+        ),
+        GpuError,
+    > {
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it is that of
+        // `record_shared_stages`: `cmd` recording, the inputs' layouts and barriers in place,
+        // the returned guards kept alive until `wait_for_fences`); the callees are the
+        // `run_*_stage` helpers under that contract; every Vulkan handle used here belongs to
+        // this processor and was created from `self.device`, which is destroyed only in `Drop`
+        // after `device_wait_idle`; and the processor holds `Cell`s, so it is `!Sync` and its
+        // queue, command buffer and fence are used by one thread at a time, which is Vulkan's
+        // external-synchronisation rule.
         unsafe {
-            // ============================================================
-            // Stage 4c: cdf53_forward, all three levels in one dispatch
-            // ============================================================
-            let cdf53_forward_ds_guard = self.run_cdf53_forward_stage(
+            let (encode, escalation) =
+                self.record_cdf53_encode_stages(cmd, current_view, cols, rows, escalation_count)?;
+            let diag = self.run_cdf53_forward_stage(
                 cmd,
                 current_view,
                 cols,
@@ -3446,9 +3492,7 @@ impl GpuFrameProcessor {
                 self.cdf53_coefficients_buffer,
                 StageDispatch::Indirect(self.cdf53_dispatch_args.buffer),
             )?;
-
-            // Barrier → HOST_READ: the CPU reads the coefficient buffer after the fence.
-            let buf_barrier_forward_host = buf_barrier(
+            let to_host = buf_barrier(
                 self.cdf53_coefficients_buffer,
                 vk::AccessFlags::SHADER_WRITE,
                 vk::AccessFlags::HOST_READ,
@@ -3460,45 +3504,63 @@ impl GpuFrameProcessor {
                 vk::PipelineStageFlags::HOST,
                 vk::DependencyFlags::empty(),
                 &[],
-                std::slice::from_ref(&buf_barrier_forward_host),
+                std::slice::from_ref(&to_host),
                 &[],
             );
+            Ok((encode, escalation, diag))
+        }
+    }
 
-            // ============================================================
-            // Stage 4d: cdf53_forward escalation (idle-escalation candidates)
-            // ============================================================
-            let cdf53_escalation_ds_guard = if escalation_count > 0 {
-                let guard = self.run_cdf53_forward_stage(
+    /// Stages 4c and 4d proper, shared by both builds of
+    /// [`Self::record_cdf53_encode`].
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::record_shared_stages`].
+    unsafe fn record_cdf53_encode_stages<'a>(
+        &'a self,
+        cmd: vk::CommandBuffer,
+        current_view: vk::ImageView,
+        cols: u32,
+        rows: u32,
+        escalation_count: u32,
+    ) -> Result<(ScopedDescriptorSets<'a>, Option<ScopedDescriptorSets<'a>>), GpuError> {
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds (it is that of
+        // `record_shared_stages`); the callees are `run_cdf53_encode_stage` under that
+        // contract, with the compact list barriered for `SHADER_READ` and the dispatch
+        // arguments for `INDIRECT_COMMAND_READ` by `record_cdf53_compact`, and the escalation
+        // list written by the host before the submission; every Vulkan handle used here
+        // belongs to this processor and was created from `self.device`; the processor holds
+        // `Cell`s, so it is `!Sync` and its queue, command buffer and fence are used by one
+        // thread at a time, which is Vulkan's external-synchronisation rule.
+        unsafe {
+            // Stage 4c: the dirty list, indirect.
+            let dirty = self.run_cdf53_encode_stage(
+                cmd,
+                self.cdf53_encoder,
+                current_view,
+                cols,
+                rows,
+                self.cdf53_compact_list_buffer,
+                &self.cdf53_dirty_out,
+                StageDispatch::Indirect(self.cdf53_dispatch_args.buffer),
+            )?;
+            // Stage 4d: the idle-escalation candidates.
+            let escalation = if escalation_count > 0 {
+                Some(self.run_cdf53_encode_stage(
                     cmd,
+                    self.cdf53_encoder,
                     current_view,
                     cols,
                     rows,
                     self.cdf53_escalation_list.buffer,
-                    self.cdf53_escalation_coefficients_buffer,
+                    &self.cdf53_escalation_out,
                     StageDispatch::Direct(escalation_count, 1, 1),
-                )?;
-                // → HOST_READ so the CPU can read after the fence.
-                let buf_barrier_esc_host = buf_barrier(
-                    self.cdf53_escalation_coefficients_buffer,
-                    vk::AccessFlags::SHADER_WRITE,
-                    vk::AccessFlags::HOST_READ,
-                    vk::WHOLE_SIZE,
-                );
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::HOST,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    std::slice::from_ref(&buf_barrier_esc_host),
-                    &[],
-                );
-                Some(guard)
+                )?)
             } else {
                 None
             };
-
-            Ok((cdf53_forward_ds_guard, cdf53_escalation_ds_guard))
+            Ok((dirty, escalation))
         }
     }
 
@@ -3767,7 +3829,9 @@ struct SharedStageGuards<'a> {
     palette_subset_fold_init_ds_guard: ScopedDescriptorSets<'a>,
     palette_fold_ds_guard: ScopedDescriptorSets<'a>,
     cdf53_escalation_ds_guard: Option<ScopedDescriptorSets<'a>>,
-    cdf53_forward_ds_guard: ScopedDescriptorSets<'a>,
+    #[cfg(feature = "cdf53-diag")]
+    cdf53_diag_forward_ds_guard: ScopedDescriptorSets<'a>,
+    cdf53_encode_ds_guard: ScopedDescriptorSets<'a>,
     cdf53_indirect_args_ds_guard: ScopedDescriptorSets<'a>,
     cdf53_compact_ds_guard: ScopedDescriptorSets<'a>,
     palrle_indirect_args_ds_guard: ScopedDescriptorSets<'a>,
@@ -3785,7 +3849,9 @@ impl SharedStageGuards<'_> {
             palrle_indirect_args_ds_guard,
             cdf53_compact_ds_guard,
             cdf53_indirect_args_ds_guard,
-            cdf53_forward_ds_guard,
+            cdf53_encode_ds_guard,
+            #[cfg(feature = "cdf53-diag")]
+            cdf53_diag_forward_ds_guard,
             cdf53_escalation_ds_guard,
             palette_fold_ds_guard,
             palette_subset_fold_init_ds_guard,
@@ -3797,7 +3863,9 @@ impl SharedStageGuards<'_> {
         drop(palrle_indirect_args_ds_guard);
         drop(cdf53_compact_ds_guard);
         drop(cdf53_indirect_args_ds_guard);
-        drop(cdf53_forward_ds_guard);
+        drop(cdf53_encode_ds_guard);
+        #[cfg(feature = "cdf53-diag")]
+        drop(cdf53_diag_forward_ds_guard);
         drop(cdf53_escalation_ds_guard);
         drop(palette_fold_ds_guard);
         drop(palette_subset_fold_init_ds_guard);
@@ -3813,7 +3881,9 @@ impl SharedStageGuards<'_> {
             palrle_indirect_args_ds_guard,
             cdf53_compact_ds_guard,
             cdf53_indirect_args_ds_guard,
-            cdf53_forward_ds_guard,
+            cdf53_encode_ds_guard,
+            #[cfg(feature = "cdf53-diag")]
+            cdf53_diag_forward_ds_guard,
             cdf53_escalation_ds_guard,
             palette_fold_ds_guard,
             palette_subset_fold_init_ds_guard,
@@ -3826,7 +3896,9 @@ impl SharedStageGuards<'_> {
         drop(palette_subset_fold_init_ds_guard);
         drop(palette_fold_ds_guard);
         drop(cdf53_escalation_ds_guard);
-        drop(cdf53_forward_ds_guard);
+        #[cfg(feature = "cdf53-diag")]
+        drop(cdf53_diag_forward_ds_guard);
+        drop(cdf53_encode_ds_guard);
         drop(cdf53_indirect_args_ds_guard);
         drop(cdf53_compact_ds_guard);
         drop(palrle_indirect_args_ds_guard);
@@ -3925,51 +3997,12 @@ fn dmabuf_frame_bytes(width: u32, height: u32, stride: u32) -> Result<u64, GpuEr
 }
 
 impl GpuFrameProcessor {
-    /// Run the CDF 5/3 forward transform on the GPU for tiles the CPU has
-    /// already decided to send as CDF 5/3 but that the frame's own compact
-    /// pass did not list (it only lists dirty tiles with more than 16
-    /// colours): PalRle fell through (table full, palette overflow) or the
-    /// tile was classified H.264 in a tile-codec frame.
-    ///
-    /// `tiles` are 32x32 BGRA tiles, 4096 bytes each, in the order the
-    /// caller wants the coefficients back. They are laid out in a small
-    /// transient image so the forward shader runs with an identity tile
-    /// list; nothing here depends on the frame's own image,
-    /// which is gone once `process_frame` returns. One GPU round trip (one
-    /// submit and fence wait) per chunk of `MAX_ESCALATION_PER_FRAME` tiles.
-    ///
-    /// Returns `3 * 1024` coefficients per tile (`CDF53_TOTAL_COEFFS`), in
-    /// the layout `cdf53::encode_passes_sparse` takes. Must not be called
-    /// while a frame is in flight; the fallback buffers are separate from the
-    /// escalation ones so the frame's escalation readback is unaffected.
-    pub fn forward_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<i16>, GpuError> {
-        use crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
-        const TILE_BYTES: usize = 32 * 32 * 4;
-        if let Some(i) = tiles.iter().position(|t| t.len() != TILE_BYTES) {
-            return Err(GpuError::Geometry(format!(
-                "forward_cdf53_tiles: tile {i} is not {TILE_BYTES} bytes"
-            )));
-        }
-        let mut out: Vec<i16> = Vec::with_capacity(tiles.len() * CDF53_TOTAL_COEFFS);
-        for chunk in tiles.chunks(MAX_ESCALATION_PER_FRAME) {
-            // SAFETY: the chunk is validated above; the unsafe block records
-            // and submits one command buffer and waits for its fence before
-            // reading the mapped coefficients, then frees every object it made.
-            unsafe { self.forward_cdf53_chunk(chunk, &mut out)? };
-        }
-        Ok(out)
-    }
-
     /// Encode `tiles` (32x32 BGRA, 4096 bytes each) entirely on the GPU, as
     /// `cdf53::encode_passes_sparse` of `cdf53::forward` would, with the variant
     /// the start-up self-test chose. One GPU round trip per chunk of
     /// `MAX_ESCALATION_PER_FRAME` tiles. Must not be called while a frame is in
     /// flight; the fallback outputs are separate from the frame's, so its
     /// escalation readback is unaffected.
-    #[cfg_attr(
-        not(any(test, feature = "browserless-harness")),
-        expect(dead_code, reason = "called by the frame backend from the next task")
-    )]
     pub fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, GpuError> {
         self.encode_cdf53_tiles_with(self.cdf53_encoder, tiles)
     }
@@ -4097,115 +4130,6 @@ impl GpuFrameProcessor {
                         }
                     }
                 }
-                Ok(())
-            })();
-            self.destroy_prev_frame(current);
-            result
-        }
-    }
-
-    unsafe fn forward_cdf53_chunk(
-        &mut self,
-        chunk: &[&[u8]],
-        out: &mut Vec<i16>,
-    ) -> Result<(), GpuError> {
-        // SAFETY: every callee is an `unsafe fn` of this processor whose contract this fn's own
-        // caller already upholds: the processor holds `Cell`s, so it is `!Sync` and its queue,
-        // command buffer and fence are used by one thread at a time, which is Vulkan's external-
-        // synchronisation rule, `&mut self` gives exclusive access, and every Vulkan handle used
-        // here belongs to this processor and was created from `self.device`, which is destroyed
-        // only in `Drop` after `device_wait_idle`. The fallback list and coefficient buffers are
-        // the processor's persistent `HOST_VISIBLE` mappings, sized like the escalation buffers for
-        // `MAX_ESCALATION_PER_FRAME` tiles, and `forward_cdf53_tiles` passes at most that many per
-        // chunk, so the `ptr.add(i)` writes and the `n * CDF53_TOTAL_COEFFS` read stay inside them.
-        // The host reads the coefficients only after the host-read barrier was recorded and
-        // `submit_frame_cmd_and_wait` returned `Ok`, and the transient `current` image is destroyed
-        // on every path (failed-wait exception as in `process_frame_with_imported`).
-        unsafe {
-            #[cfg(test)]
-            let _gpu = crate::gpu_test_lock::lock();
-            use crate::encoder::cdf53::CDF53_TOTAL_COEFFS;
-            let n = chunk.len();
-            let cols = (n as u32).min(32);
-            let rows = (n as u32).div_ceil(cols);
-            let (w, h) = (cols * 32, rows * 32);
-            let stride = w * 4;
-            let mut pixels = vec![0u8; (stride * h) as usize];
-            for (i, t) in chunk.iter().enumerate() {
-                let (tx, ty) = (i as u32 % cols, i as u32 / cols);
-                for row in 0..32usize {
-                    let dst = ((ty * 32 + row as u32) * stride + tx * 128) as usize;
-                    pixels[dst..dst + 128].copy_from_slice(&t[row * 128..row * 128 + 128]);
-                }
-            }
-            for i in 0..n {
-                *self.cdf53_fallback_list.ptr.add(i) = i as u32;
-            }
-            let current = self.import_pixels(&pixels, w, h, stride)?;
-            let result = (|| -> Result<(), GpuError> {
-                let cmd = self.begin_frame_cmd()?;
-                self.device.begin_command_buffer(
-                    cmd,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )?;
-                let barrier = vk::ImageMemoryBarrier::default()
-                    .old_layout(vk::ImageLayout::PREINITIALIZED)
-                    .new_layout(vk::ImageLayout::GENERAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(current.image)
-                    .subresource_range(vk::ImageSubresourceRange {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        base_mip_level: 0,
-                        level_count: 1,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    })
-                    .src_access_mask(vk::AccessFlags::HOST_WRITE)
-                    .dst_access_mask(vk::AccessFlags::SHADER_READ);
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::HOST,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[],
-                    std::slice::from_ref(&barrier),
-                );
-                let guard = self.run_cdf53_forward_stage(
-                    cmd,
-                    current.view,
-                    cols,
-                    rows,
-                    self.cdf53_fallback_list.buffer,
-                    self.cdf53_fallback_coefficients.buffer,
-                    StageDispatch::Direct(n as u32, 1, 1),
-                )?;
-                let host_barrier = buf_barrier(
-                    self.cdf53_fallback_coefficients.buffer,
-                    vk::AccessFlags::SHADER_WRITE,
-                    vk::AccessFlags::HOST_READ,
-                    vk::WHOLE_SIZE,
-                );
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::HOST,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    std::slice::from_ref(&host_barrier),
-                    &[],
-                );
-                self.device.end_command_buffer(cmd)?;
-                self.submit_frame_cmd_and_wait(cmd)?;
-                let coeffs = std::slice::from_raw_parts(
-                    self.cdf53_fallback_coefficients.ptr as *const i32,
-                    n * CDF53_TOTAL_COEFFS,
-                );
-                out.extend(coeffs.iter().map(|&v| v as i16));
-                // The descriptor sets were in use until the wait above.
-                drop(guard);
                 Ok(())
             })();
             self.destroy_prev_frame(current);
