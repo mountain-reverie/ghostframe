@@ -27,6 +27,10 @@ pub enum TileSpec {
     /// Arbitrary-content tile — encodes to 14 progressive Cdf53 passes.
     /// `bgra` must be exactly 32*32*4 = 4096 bytes.
     Cdf53 { bgra: Vec<u8> },
+    /// [`TileSpec::Cdf53`], marked as part of the exit repaint (the wire's
+    /// repaint bit, set on every pass): the client holds the generation
+    /// until it is complete.
+    Cdf53Repaint { bgra: Vec<u8> },
     /// Palette tile — encodes to a single bundled PalRle payload (the
     /// palette travels inline, so no server-side palette-table state is
     /// needed for injected tiles). `bgra` must be exactly 32*32*4 = 4096
@@ -83,6 +87,18 @@ pub fn encode_tile(spec: &TileSpec, tile_x: u8, tile_y: u8, generation: u8) -> V
                     )
                 })
                 .collect()
+        }
+        TileSpec::Cdf53Repaint { bgra } => {
+            let mut work = encode_tile(
+                &TileSpec::Cdf53 { bgra: bgra.clone() },
+                tile_x,
+                tile_y,
+                generation,
+            );
+            for w in &mut work {
+                w.repaint = true;
+            }
+            work
         }
         TileSpec::PalRle { bgra, palette_id } => {
             let (palette, packed_indices) = build_palette(bgra, tile_x, tile_y);
