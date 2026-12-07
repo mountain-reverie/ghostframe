@@ -1112,6 +1112,8 @@ impl IoBridge {
                 "unmarked"
             }
         };
+        // Guard: `mark_next_repaint` sets `repaint_mark_left` unconditionally,
+        // and with no worker no all-dirty frame would ever spend the mark.
         if self.frame_path.frame_pipeline.is_some() {
             match action {
                 ExitAction::NoRepaint => {}

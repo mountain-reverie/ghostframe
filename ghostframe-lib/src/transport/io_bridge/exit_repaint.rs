@@ -39,7 +39,8 @@ pub(super) struct ExitRepaint {
     decoded: bool,
     /// Some frame of the stretch, the entering one included, had a dirty tile.
     dirty: bool,
-    /// The last stretch ended `NoRepaint`: a decode of one of its frames,
+    /// The last stretch ended without a marked repaint (`NoRepaint` or an
+    /// unmarked one): a decode of one of its frames,
     /// reported late, still owes a marked repaint (once).
     late_owed: bool,
 }
@@ -119,7 +120,12 @@ impl ExitRepaint {
             ExitAction::NoRepaint
         };
         self.in_h264 = false;
-        self.late_owed = action == ExitAction::NoRepaint;
+        // A decode acknowledged late is the same as one decoded before: owe a
+        // marked repaint after any exit that did not already make one.
+        self.late_owed = matches!(
+            action,
+            ExitAction::NoRepaint | ExitAction::Repaint { marked: false }
+        );
         action
     }
 }
@@ -187,6 +193,20 @@ mod tests {
         let mut e = entered(true);
         e.on_exit();
         assert_eq!(e.on_decoded(102), None);
+    }
+
+    #[test]
+    fn a_late_decode_after_an_unmarked_session_start_exit_asks_once() {
+        let mut e = ExitRepaint::new();
+        e.on_frame(1, true);
+        assert_eq!(e.on_exit(), ExitAction::Repaint { marked: false });
+        assert_eq!(e.on_decoded(1), Some(ExitAction::Repaint { marked: true }));
+        assert_eq!(e.on_decoded(2), None);
+        // A marked exit owes nothing more.
+        let mut e = ExitRepaint::new();
+        e.on_decoded(1);
+        assert_eq!(e.on_exit(), ExitAction::Repaint { marked: true });
+        assert_eq!(e.on_decoded(2), None);
     }
 
     #[test]
