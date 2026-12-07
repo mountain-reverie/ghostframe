@@ -274,9 +274,10 @@ verdict on every one. `h264_stalled_ms` and `stalls_inflight` /
 `stalls_no_progress` / `stalls_reset` say how long, and why, the bridge told the
 classifier to leave H.264 (`mode.decision` reason `h264_stalled`; H.264 is not
 re-entered for 2 s after, doubling per repeated stall up to 30 s; 10 s of
-healthy H.264 resets it). The headroom guard reads the bandwidth *estimate*
-(engage below 2 Mbit/s for 500 ms, release above 3 Mbit/s for 1 s, or once the
-estimate is back over 2 Mbit/s and the screen has been idle for 2 s);
+healthy H.264 resets it). The headroom guard reads capacity (`capacity_bps`),
+not the raw estimate (engage below 2 Mbit/s for 500 ms, release above 3 Mbit/s
+for 1 s, or once capacity is back above the enter line, 2 Mbit/s, and the screen
+has been idle for 2 s);
 `loss_override` is off unless `GHOSTFRAME_LOSS_OVERRIDE=1`.
 
 The `h264 refs` line (same target and cadence) is the manager's side: `plans`,
@@ -476,7 +477,7 @@ The rule, its repaint-drain gate and the headroom guard read **capacity**
 (`capacity_bps`, `restart_span` on `mode.decision`; `CapacityTracker`,
 `transport/model_controller.rs`), not the raw estimate: a cold idle restart
 does not lower it, a fall of the estimate does (unless the growth gate bound),
-persistent congestion does on the next feedback. Pacing, admission and the
+and persistent congestion makes the next fall count. Pacing, admission and the
 rate target still read the estimate. Entering H.264 also needs live motion: a
 frame with first-pass bytes within 150 ms (`GHOSTFRAME_MODE_MOTION_GAP_MS`,
 0..=1000). **A call blocked only by the motion rule logs `hysteresis_clamp`,

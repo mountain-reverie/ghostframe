@@ -38,8 +38,8 @@ admission, the window and the H.264 rate target still read the estimate.
 `io_bridge/model_glue.rs`) follows the estimate up, but an idle restart's cold
 low start does not lower it. A fall of the estimate lowers it (to the estimate
 outside a restart span, by the ratio of the fall inside one) unless the growth
-gate bound on that feedback; persistent congestion lowers it on the next
-feedback. `mode.decision` logs `capacity_bps` and `restart_span`.
+gate bound on that feedback; persistent congestion makes the next fall
+count (capacity moves only when the estimate also fell). `mode.decision` logs `capacity_bps` and `restart_span`.
 
 Leaving H.264 decides one of three repaints (`io_bridge/exit_repaint.rs`,
 log field `repaint=` on `H264→TileCodec handoff`): `none` (the stretch put
@@ -449,11 +449,11 @@ evaluation, so the holdoff runs from when the stall clears: 2 s after the first 
 stall that ends a stretch of H.264 (2, 4, 8, 16, 30 s cap). H.264 that then
 runs 10 s without a stall resets the holdoff to 2 s.
 
-**headroom_guard** reads the bandwidth estimate (not the probe-inclusive rate):
-engage below 2 Mbit/s held 500 ms, release above 3 Mbit/s held 1 s, at least 3
+**headroom_guard** reads capacity (`capacity_bps`; not the raw estimate, nor the
+probe-inclusive rate): engage below 2 Mbit/s held 500 ms, release above 3 Mbit/s held 1 s, at least 3
 consecutive evaluations either way; between the thresholds it keeps its state.
-An idle screen for 2 s releases an engaged guard whose estimate is back above
-the enter line (tiny P frames cannot raise the estimate). The guard's timers
+An idle screen for 2 s releases an engaged guard whose capacity is back at or
+above the enter line (tiny P frames cannot raise the estimate). The guard's timers
 keep running through a stall and its holdoff. `GHOSTFRAME_HEADROOM_MIN_BPUS`
 moves the enter threshold (bytes per microsecond; 0.25 is 2 Mbit/s), the exit
 keeps the 3:2 ratio.
@@ -571,6 +571,7 @@ and read 0 until 32 have been taken.
 | client answers | `frame_acks_applied`, `frames_decoded_acked`, `frames_refused`, `suspect_overridden`, `verdicts`, `frames_dead` (refused, or suspect and then superseded by a decoded recovery) |
 | recovery cost | `dead_chain_ms_max` (the longest recovery episode, ms, from the frame decision that found no usable reference to the decoded re-root, or to the IDR that replaced it; a return from the tile codec starts a new episode), `reentries`, `reentry_bytes`, `anchor_age_ms` (at the last return from the tile codec) |
 | encoder | `encode_us_p50` / `_p99` (the backend call, measured by the encode path; 0 for the PCM test backend) |
+| exits | `exits_no_repaint`, `exits_marked`, `exits_unmarked` (exits from H.264 by what they did to the screen: no repaint, a marked repaint, an unmarked one), `exits_late_marked` (marked repaints owed by a decode acknowledged after a no-repaint or unmarked exit) |
 | rate | `rate_updates`, `rate_applies_up` / `_down`, `rate_sends`, `rate_sends_10s` |
 | probe raise | `probe_raise_windows` / `_frames` / `_bytes`, `raised_frame_lost`, `raised_frames_acked`, `raised_delivery_us_max` / `_mean` |
 
@@ -637,7 +638,8 @@ have none):
 | `GHOSTFRAME_LOSS_OVERRIDE_THRESHOLD` | loss rate that triggers it | 0.10 |
 | `GHOSTFRAME_HEADROOM_MIN_BPUS` | headroom guard enter threshold | 0.25 (2 Mbit/s) |
 | `GHOSTFRAME_FORCE_FRAME_MODE` | pin the frame mode (tests) | unset |
-| `GHOSTFRAME_MODE_ENTER_SHARE`, `GHOSTFRAME_MODE_EXIT_SHARE` | classifier: H.264 when the tile codec's first pass stays above the enter share of the estimate (0.70), back when below the exit share (0.40) | compiled in |
+| `GHOSTFRAME_MODE_ENTER_SHARE`, `GHOSTFRAME_MODE_EXIT_SHARE` | classifier: H.264 when the tile codec's first pass stays above the enter share of capacity (0.70), back when below the exit share (0.40) | compiled in |
+| `GHOSTFRAME_MODE_MOTION_GAP_MS` | classifier: entering H.264 needs a frame with first-pass bytes within this many ms. An integer in 0..=1000; anything else (non-integer, above 1000) warns once and is ignored | 150 |
 | `GHOSTFRAME_RTO_PROBE=1` | one line per loss-path retransmission and verdict | off |
 
 ## 9. Known limitations
