@@ -453,6 +453,7 @@ pub fn pcm_load(mode: ghostframe_lib::harness_api::h264_harness::PcmMode) -> H26
         no_probe_raise: false,
         spike_tune: None,
         tile_phases: [None, None],
+        repaint_exit: false,
     }
 }
 

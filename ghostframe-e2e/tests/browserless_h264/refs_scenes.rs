@@ -1600,3 +1600,116 @@ async fn reorder8_seed_7108_stays_live() {
     );
     assert!(o.frozen_us <= 1_500_000, "frozen {} us", o.frozen_us);
 }
+
+/// Sum of absolute channel differences between a drawn RGBA tile and BGRA truth.
+fn tile_error(rgba: &[u8], truth_bgra: &[u8]) -> u64 {
+    truth_bgra
+        .chunks_exact(4)
+        .zip(rgba.chunks_exact(4))
+        .map(|(t, d)| {
+            u64::from(t[2].abs_diff(d[0]))
+                + u64::from(t[1].abs_diff(d[1]))
+                + u64::from(t[0].abs_diff(d[2]))
+                + u64::from(t[3].abs_diff(d[3]))
+        })
+        .sum()
+}
+
+/// #478, spec section 5: an H.264 -> tile exit carrying the repaint mark never
+/// draws a tile worse than the one before it. The first tile frame after the
+/// H.264 stretch repaints three tiles with detailed CDF 5/3 content, every
+/// pass marked, and the link loses passes of two of them. The client holds
+/// each generation until it is complete, so each tile is drawn once, in one
+/// uninterrupted run that ends exact; without the hold the passes interleave
+/// with the other tiles' and the tile shows coarse prefixes in between.
+///
+/// What the harness can observe is the client core's draw events
+/// (`TileReady`, one per pass, in the order the renderer is handed them), not
+/// the H.264 picture on screen; the property asserted is the one that makes
+/// the exit non-destructive: nothing worse than "before" is drawn, where
+/// before is the previous draw of the tile, and the first visible state of a
+/// held tile is its final, exact one.
+///
+/// Mutations (each makes this fail): `th.repaint` forced to false at the
+/// hold's offer in `reassembly.rs` (no client hold); `TileSpec::Cdf53Repaint`
+/// not setting `repaint` (no server mark).
+#[tokio::test(start_paused = true)]
+async fn refs_an_exit_with_the_repaint_mark_never_draws_a_tile_worse_than_before() {
+    use ghostframe_e2e::harness::browserless::{REPAINT_TILES, repaint_bgra};
+    use ghostframe_e2e::netsim::DropRule;
+    for seed in SEEDS {
+        let mut l = refs();
+        l.tile_phases = [Some((90, 150)), None];
+        l.repaint_exit = true;
+        let drops = DropPlan::new(vec![
+            DropRule {
+                tile_x: 1,
+                tile_y: 0,
+                occurrences: vec![0, 4],
+            },
+            DropRule {
+                tile_x: 2,
+                tile_y: 0,
+                occurrences: vec![2],
+            },
+        ]);
+        let (r, o) = run_on(
+            seed,
+            SECS,
+            link_20ms(),
+            Pattern::Clean,
+            l,
+            drops,
+            RunOptions::default(),
+        )
+        .await;
+        line("exit-repaint", seed, &r, &o);
+        let ctx = format!("exit-repaint {seed:#x}");
+        // Premises: the losses fired, so a hold had something to wait for, and
+        // every repaint generation was marked and held.
+        assert!(
+            r.drops_fired.iter().sum::<u32>() >= 3,
+            "{ctx}: the planned passes were lost: {:?}",
+            r.drops_fired
+        );
+        let hold = r.client_cdf53.repaint;
+        assert_eq!(hold.holds, REPAINT_TILES.len() as u64, "{ctx}: {hold:?}");
+        assert_eq!(hold.released_complete, hold.holds, "{ctx}: {hold:?}");
+        assert_eq!((hold.timeouts, hold.superseded), (0, 0), "{ctx}: {hold:?}");
+        // The draws of each repaint tile, in the order the client core
+        // produced them, with their position in the event stream.
+        for &(x, y) in &REPAINT_TILES {
+            let truth = repaint_bgra((x, y));
+            let draws: Vec<(usize, u64)> = r
+                .events
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| match e {
+                    ClientNetEvent::Core(CoreEvent::TileReady {
+                        tile_x,
+                        tile_y,
+                        rgba,
+                        ..
+                    }) if (*tile_x, *tile_y) == (x, y) => Some((i, tile_error(rgba, &truth))),
+                    _ => None,
+                })
+                .collect();
+            assert!(!draws.is_empty(), "{ctx}: tile ({x},{y}) never drawn");
+            // Never worse than the draw before it.
+            assert!(
+                draws.windows(2).all(|w| w[1].1 <= w[0].1),
+                "{ctx}: tile ({x},{y}) got worse: {draws:?}"
+            );
+            // One uninterrupted run: a held generation is released whole, so
+            // no other draw (and no other tile's pass) falls inside it.
+            let (first, last) = (draws[0].0, draws[draws.len() - 1].0);
+            assert_eq!(
+                last - first + 1,
+                draws.len(),
+                "{ctx}: tile ({x},{y}) was drawn in pieces: {draws:?}"
+            );
+            // And it ends exact: the first state anyone sees is the final one.
+            assert_eq!(draws[draws.len() - 1].1, 0, "{ctx}: tile ({x},{y})");
+        }
+    }
+}

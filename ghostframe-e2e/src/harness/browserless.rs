@@ -191,6 +191,28 @@ pub struct H264Load {
     /// tile codec instead: one solid tile changes per frame. Entering one
     /// abandons the H.264 frames in flight, leaving it is a re-entry.
     pub tile_phases: [Option<(usize, usize)>; 2],
+    /// The first frame of each tile phase is an exit repaint of
+    /// [`REPAINT_TILES`] with detailed CDF 5/3 content ([`repaint_bgra`]),
+    /// marked as the server marks the repaint after an H.264 picture was
+    /// shown: the client must hold each tile until it is complete.
+    pub repaint_exit: bool,
+}
+
+/// The tiles an `H264Load::repaint_exit` repaints.
+pub const REPAINT_TILES: [(u8, u8); 3] = [(1, 0), (2, 0), (1, 1)];
+
+/// The true content of a repaint tile: a gradient with texture, so that a
+/// coarse prefix of its CDF 5/3 passes differs visibly from it.
+pub fn repaint_bgra((x, y): (u8, u8)) -> Vec<u8> {
+    let mut v = Vec::with_capacity(32 * 32 * 4);
+    for py in 0..32u32 {
+        for px in 0..32u32 {
+            let t = (px * 8 + py * 5 + u32::from(x) * 40 + u32::from(y) * 90) as u8;
+            let n = ((px * 7919 + py * 104_729) % 61) as u8;
+            v.extend_from_slice(&[t.wrapping_add(n), 255 - t, (px * 8) as u8 ^ n, 0xFF]);
+        }
+    }
+    v
 }
 
 impl H264Load {
@@ -1554,7 +1576,23 @@ async fn drive_session(
         SceneLoad::H264(h) => {
             generated = (0..(scene.duration.as_micros() as u64 / h.cadence_us) as usize)
                 .map(|i| {
-                    if h.in_tile_phase(i) {
+                    let phase_start = h.tile_phases.iter().flatten().any(|&(from, _)| from == i);
+                    if h.repaint_exit && phase_start {
+                        // The exit repaint: the marked tile generations.
+                        FrameScript {
+                            tiles: REPAINT_TILES
+                                .iter()
+                                .map(|&t| {
+                                    (
+                                        t,
+                                        TileSpec::Cdf53Repaint {
+                                            bgra: repaint_bgra(t),
+                                        },
+                                    )
+                                })
+                                .collect(),
+                        }
+                    } else if h.in_tile_phase(i) {
                         // The tile codec's stretch: one solid tile changes
                         // per frame.
                         FrameScript {
