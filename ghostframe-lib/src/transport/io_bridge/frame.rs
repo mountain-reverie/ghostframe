@@ -1049,6 +1049,15 @@ impl IoBridge {
                 // all of them reported fully dirty: n + 1 repaint frames.
                 self.frame_path.gpu_cushion_left =
                     self.frame_path.gpu_cushion_left.max(n.saturating_add(1));
+                // The repaint is still being marked: the frames this adds
+                // are all-dirty too, and an unmarked one would supersede a
+                // marked generation.
+                if self.frame_path.repaint_mark_left > 0 {
+                    self.frame_path.repaint_mark_left = self
+                        .frame_path
+                        .repaint_mark_left
+                        .max(self.frame_path.gpu_cushion_left);
+                }
             }
             self.frame_path.pending_controls.push(control);
         }
