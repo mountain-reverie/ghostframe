@@ -587,14 +587,16 @@ fn loss_injector_from_lookup(
     fn predicate_palrle_bundled(dg: &[u8]) -> bool {
         dg.len() >= MIN_BUNDLE_LEN
             && (dg[0] & 0x80) != 0
-            && ((dg[CODEC_BYTE] & 0x7F) >> 1) == (crate::transport::protocol::Codec::PalRle as u8)
+            && crate::transport::protocol::codec_bits(dg[CODEC_BYTE])
+                == (crate::transport::protocol::Codec::PalRle as u8)
             && (dg[PAYLOAD_START] & 0x01) != 0
     }
     // Inverse: PalRle tile datagrams without the bundle flag.
     fn predicate_palrle_thin(dg: &[u8]) -> bool {
         dg.len() >= MIN_BUNDLE_LEN
             && (dg[0] & 0x80) != 0
-            && ((dg[CODEC_BYTE] & 0x7F) >> 1) == (crate::transport::protocol::Codec::PalRle as u8)
+            && crate::transport::protocol::codec_bits(dg[CODEC_BYTE])
+                == (crate::transport::protocol::Codec::PalRle as u8)
             && (dg[PAYLOAD_START] & 0x01) == 0
     }
 

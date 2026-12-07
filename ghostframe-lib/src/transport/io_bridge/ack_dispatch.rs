@@ -353,7 +353,7 @@ impl IoBridge {
                         .cache
                         .get(&k)
                         .and_then(|e| e.datagram.get(18).copied())
-                        .map(|b| b >> 1)
+                        .map(crate::transport::protocol::codec_bits)
                         .unwrap_or(255);
                     eprintln!(
                         "RTOPROBE ack codec={} pass={} latency_us={}",

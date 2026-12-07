@@ -33,7 +33,6 @@ fn core(delivery: TileDelivery, wire: bool) -> ClientCore {
 fn datagram(frame_seq: u32, generation: u8, pass: u8, payload: &[u8]) -> Vec<u8> {
     let mut v = fragment_tile(
         &TileFragmentInputs {
-            repaint: false,
             frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
             tile_x: 0,
             tile_y: 0,
@@ -41,6 +40,7 @@ fn datagram(frame_seq: u32, generation: u8, pass: u8, payload: &[u8]) -> Vec<u8>
             generation,
             pass,
             timestamp_us: 0,
+            repaint: false,
         },
         payload,
         1200,
@@ -360,7 +360,6 @@ fn net_side_cost() {
             let (idx, p) = &passes[k % n];
             let mut v = fragment_tile(
                 &TileFragmentInputs {
-                    repaint: false,
                     frame_seq: (k as u32 / 14) | TILE_DATAGRAM_FLAG,
                     tile_x: (k % 60) as u8,
                     tile_y: ((k / 60) % 34) as u8,
@@ -368,6 +367,7 @@ fn net_side_cost() {
                     generation: 1,
                     pass: *idx,
                     timestamp_us: 0,
+                    repaint: false,
                 },
                 p,
                 1200,

@@ -39,7 +39,6 @@ fn valid_cdf53_payload() -> Vec<u8> {
 fn valid_cdf53_datagram() -> Vec<u8> {
     let dgs = fragment_tile(
         &TileFragmentInputs {
-            repaint: false,
             frame_seq: 1 | TILE_DATAGRAM_FLAG,
             tile_x: 2,
             tile_y: 3,
@@ -47,6 +46,7 @@ fn valid_cdf53_datagram() -> Vec<u8> {
             generation: 1,
             pass: 0,
             timestamp_us: 0,
+            repaint: false,
         },
         &valid_cdf53_payload(),
         1200,

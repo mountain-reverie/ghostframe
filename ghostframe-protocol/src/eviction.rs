@@ -63,7 +63,6 @@ impl EvictionReason {
 pub fn build_eviction_datagram(reason: EvictionReason) -> Vec<u8> {
     let payload = [reason.to_byte()];
     let inputs = TileFragmentInputs {
-        repaint: false,
         frame_seq: TILE_DATAGRAM_FLAG,
         tile_x: EVICTION_SENTINEL_X,
         tile_y: EVICTION_SENTINEL_Y,
@@ -71,6 +70,7 @@ pub fn build_eviction_datagram(reason: EvictionReason) -> Vec<u8> {
         generation: 0,
         pass: 0,
         timestamp_us: 0,
+        repaint: false,
     };
     let datagrams = fragment_tile(&inputs, &payload, payload.len())
         .expect("a one-byte payload is within MAX_TILE_PAYLOAD");
@@ -126,7 +126,6 @@ mod tests {
         // must not be mistaken for one, or a busy screen would disconnect
         // the client.
         let inputs = TileFragmentInputs {
-            repaint: false,
             frame_seq: 7 | TILE_DATAGRAM_FLAG,
             tile_x: 3,
             tile_y: 4,
@@ -134,6 +133,7 @@ mod tests {
             generation: 0,
             pass: 0,
             timestamp_us: 0,
+            repaint: false,
         };
         let dg = fragment_tile(&inputs, &[0u8; 4], 4)
             .unwrap()
@@ -184,7 +184,6 @@ mod tests {
         // is an eviction. Untested before this review: `parse_eviction`
         // used to return `None` here, contradicting its own doc comment.
         let inputs = TileFragmentInputs {
-            repaint: false,
             frame_seq: TILE_DATAGRAM_FLAG,
             tile_x: EVICTION_SENTINEL_X,
             tile_y: EVICTION_SENTINEL_Y,
@@ -192,6 +191,7 @@ mod tests {
             generation: 0,
             pass: 0,
             timestamp_us: 0,
+            repaint: false,
         };
         let dg = fragment_tile(&inputs, &[], 1)
             .unwrap()

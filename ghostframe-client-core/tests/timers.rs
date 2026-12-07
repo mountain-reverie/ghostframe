@@ -30,7 +30,6 @@ fn tile_datagrams(
 ) -> Vec<Vec<u8>> {
     fragment_tile(
         &TileFragmentInputs {
-            repaint: false,
             frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
             tile_x: x,
             tile_y: y,
@@ -38,6 +37,7 @@ fn tile_datagrams(
             generation: 1,
             pass,
             timestamp_us: 0,
+            repaint: false,
         },
         payload,
         mtu_payload,
