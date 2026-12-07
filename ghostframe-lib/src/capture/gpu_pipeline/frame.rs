@@ -2844,8 +2844,9 @@ impl GpuFrameProcessor {
     /// the GPU. One 96-invocation workgroup per list slot (`cdf53_encode.comp`,
     /// the `_sg` or `_wg` variant by `encoder`) reads the frame image and
     /// `list_buffer` and writes the tile's payload, a record and the shared byte
-    /// counter into `out`. Zeroes `out`'s counter first (a fill and a barrier),
-    /// and ends with a `SHADER_WRITE` to `HOST_READ` barrier on all three of
+    /// counter into `out`. Zeroes `out`'s counter first (a fill and a barrier)
+    /// when `zero_used`; the frame's dirty list passes `false` because
+    /// `record_cdf53_compact` zeroed it in its own fill. Ends with a `SHADER_WRITE` to `HOST_READ` barrier on all three of
     /// `out`'s buffers.
     ///
     /// # Safety
@@ -2870,6 +2871,7 @@ impl GpuFrameProcessor {
         rows: u32,
         list_buffer: vk::Buffer,
         out: &Cdf53Out,
+        zero_used: bool,
         dispatch: StageDispatch<'_>,
     ) -> Result<ScopedDescriptorSets<'a>, GpuError> {
         // SAFETY: the caller's contract in this fn's `# Safety` section holds (it names the
@@ -2877,7 +2879,7 @@ impl GpuFrameProcessor {
         // returned guard must live); every Vulkan handle used here belongs to this processor
         // and was created from `self.device`, which is destroyed only in `Drop` after
         // `device_wait_idle`; `out`'s buffers are the processor's own persistent allocations
-        // (the fill covers the 4 bytes of `used`, which was made `TRANSFER_DST`); the
+        // (the fill, when `zero_used`, covers the 4 bytes of `used`, which was made `TRANSFER_DST`; with `zero_used` false the caller zeroed it, and barriered it for the shader, earlier in the same command buffer); the
         // processor holds `Cell`s, so it is `!Sync` and its queue, command buffer and fence
         // are used by one thread at a time, which is Vulkan's external-synchronisation rule.
         unsafe {
@@ -2887,22 +2889,24 @@ impl GpuFrameProcessor {
                 })?,
                 Cdf53Encoder::Workgroup => &self.cdf53_encode_wg,
             };
-            self.device.cmd_fill_buffer(cmd, out.used.buffer, 0, 4, 0);
-            let zeroed = buf_barrier(
-                out.used.buffer,
-                vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-                vk::WHOLE_SIZE,
-            );
-            self.device.cmd_pipeline_barrier(
-                cmd,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::COMPUTE_SHADER,
-                vk::DependencyFlags::empty(),
-                &[],
-                std::slice::from_ref(&zeroed),
-                &[],
-            );
+            if zero_used {
+                self.device.cmd_fill_buffer(cmd, out.used.buffer, 0, 4, 0);
+                let zeroed = buf_barrier(
+                    out.used.buffer,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                    vk::WHOLE_SIZE,
+                );
+                self.device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    std::slice::from_ref(&zeroed),
+                    &[],
+                );
+            }
             let guard = self.record_stage(
                 cmd,
                 stage,
@@ -3339,19 +3343,30 @@ impl GpuFrameProcessor {
             // buf_barrier_inputs above); writes cdf53_compact_list + count.
             self.device
                 .cmd_fill_buffer(cmd, self.cdf53_compact_count_buffer, 0, 4, 0);
-            let buf_barrier_cdf53_fill = buf_barrier(
+            // The dirty encode's byte counter is zeroed here, in the same fill and barrier,
+            // so the encode stage that follows (Stage 4c) records neither of its own: this
+            // stage runs on every frame, idle ones included.
+            self.device
+                .cmd_fill_buffer(cmd, self.cdf53_dirty_out.used.buffer, 0, 4, 0);
+            let buf_barrier_cdf53_fill = [
                 self.cdf53_compact_count_buffer,
-                vk::AccessFlags::TRANSFER_WRITE,
-                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-                4,
-            );
+                self.cdf53_dirty_out.used.buffer,
+            ]
+            .map(|b| {
+                buf_barrier(
+                    b,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                    4,
+                )
+            });
             self.device.cmd_pipeline_barrier(
                 cmd,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::COMPUTE_SHADER,
                 vk::DependencyFlags::empty(),
                 &[],
-                std::slice::from_ref(&buf_barrier_cdf53_fill),
+                &buf_barrier_cdf53_fill,
                 &[],
             );
             let cdf53_compact_push: [u32; 4] =
@@ -3543,6 +3558,7 @@ impl GpuFrameProcessor {
                 rows,
                 self.cdf53_compact_list_buffer,
                 &self.cdf53_dirty_out,
+                false,
                 StageDispatch::Indirect(self.cdf53_dispatch_args.buffer),
             )?;
             // Stage 4d: the idle-escalation candidates.
@@ -3555,6 +3571,7 @@ impl GpuFrameProcessor {
                     rows,
                     self.cdf53_escalation_list.buffer,
                     &self.cdf53_escalation_out,
+                    true,
                     StageDispatch::Direct(escalation_count, 1, 1),
                 )?)
             } else {
@@ -4108,6 +4125,7 @@ impl GpuFrameProcessor {
                     rows,
                     self.cdf53_fallback_list.buffer,
                     &self.cdf53_fallback_out,
+                    true,
                     StageDispatch::Direct(n as u32, 1, 1),
                 )?;
                 self.device.end_command_buffer(cmd)?;
@@ -4298,6 +4316,7 @@ impl GpuFrameProcessor {
                         rows,
                         list,
                         &self.cdf53_fallback_out,
+                        true,
                         direct(n as u32),
                     )?;
                     stamp(2);
@@ -4310,6 +4329,7 @@ impl GpuFrameProcessor {
                             rows,
                             list,
                             &self.cdf53_fallback_out,
+                            true,
                             direct(n as u32),
                         )?)
                     } else {
@@ -4324,6 +4344,7 @@ impl GpuFrameProcessor {
                         rows,
                         list,
                         &self.cdf53_fallback_out,
+                        true,
                         direct(0),
                     )?;
                     stamp(4);
