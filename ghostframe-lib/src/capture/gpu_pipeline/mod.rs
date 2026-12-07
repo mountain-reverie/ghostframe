@@ -292,6 +292,9 @@ pub(crate) struct OutputBacking<'p> {
     pub(crate) escalation_payload: &'p [u8],
     pub(crate) escalation_records: &'p [u32],
     pub(crate) escalation_used: u32,
+    /// The tile indices the escalation dispatch was given (the host's own
+    /// candidate list), which each escalation record must name.
+    pub(crate) escalation_list: &'p [u32],
     #[cfg(feature = "cdf53-diag")]
     pub(crate) cdf53_coefficients: &'p [i32],
 }
@@ -347,6 +350,9 @@ pub struct FrameOutputs<'p> {
     escalation_payload: &'p [u8],
     escalation_records: &'p [u32],
     escalation_used: u32,
+    /// The candidates the escalation dispatch was given, cut to the count it
+    /// ran: slot `k`'s record must name `escalation_list[k]`.
+    escalation_list: &'p [u32],
     /// How many escalation candidates the GPU dispatched this frame: the only
     /// slots whose record is this frame's.
     escalation_dispatched: usize,
@@ -413,6 +419,7 @@ impl<'p> FrameOutputs<'p> {
             escalation_payload: b.escalation_payload,
             escalation_records: b.escalation_records,
             escalation_used: b.escalation_used,
+            escalation_list: upto(b.escalation_list, escalation),
             escalation_dispatched: escalation,
             #[cfg(feature = "cdf53-diag")]
             cdf53_coefficients: b.cdf53_coefficients,
@@ -513,14 +520,14 @@ impl<'p> FrameOutputs<'p> {
         &self,
         slot: usize,
     ) -> Option<Result<Cdf53Encoded, RecordError>> {
-        if slot >= self.cdf53_compact_list.len() {
-            return None;
-        }
+        // The record must name the tile the compact list has at this slot.
+        let tile = *self.cdf53_compact_list.get(slot)?;
         decode_slot(
             self.cdf53_records,
             self.cdf53_payload,
             self.cdf53_used,
             slot,
+            tile,
         )
     }
 
@@ -534,11 +541,14 @@ impl<'p> FrameOutputs<'p> {
         if slot >= self.escalation_dispatched {
             return None;
         }
+        // The record must name the candidate the dispatch was given.
+        let tile = *self.escalation_list.get(slot)?;
         decode_slot(
             self.escalation_records,
             self.escalation_payload,
             self.escalation_used,
             slot,
+            tile,
         )
     }
 
@@ -881,12 +891,17 @@ impl Cdf53Out {
         }
     }
 
-    /// Slots `0..n` of the last encode into this set, each checked and decoded.
+    /// Slots `0..n` of the last encode into this set, each checked and decoded;
+    /// `tile_of(slot)` is the tile the slot was listed for.
     ///
     /// # Safety
     /// The GPU work that wrote these buffers has completed (the caller waited the
     /// fence), the mappings are live, and nothing writes them while the result is built.
-    pub(super) unsafe fn decode(&self, n: usize) -> Vec<Result<Cdf53Encoded, RecordError>> {
+    pub(super) unsafe fn decode(
+        &self,
+        n: usize,
+        tile_of: impl Fn(usize) -> u32,
+    ) -> Vec<Result<Cdf53Encoded, RecordError>> {
         // SAFETY: the caller's contract: the writes are finished and the mappings live. The
         // lengths are the allocations' own (`alloc` sized them from `slots`), the types are
         // integers (every bit pattern is valid), and `decode_slot` never reads past what the
@@ -896,7 +911,7 @@ impl Cdf53Out {
             let records = mapped(self.records.ptr as *const u32, self.slots * RECORD_WORDS);
             let used = *self.used.ptr;
             (0..n.min(self.slots))
-                .filter_map(|slot| decode_slot(records, payload, used, slot))
+                .filter_map(|slot| decode_slot(records, payload, used, slot, tile_of(slot)))
                 .collect()
         }
     }
@@ -1234,6 +1249,9 @@ impl GpuFrameProcessor {
         // - the three `used` words are one-element mappings of the byte counters,
         //   read as plain integers; the payload and record slices are the whole
         //   allocations and `decode_slot` bounds each read by them;
+        // - the escalation list is the host-written candidate buffer of exactly
+        //   `MAX_ESCALATION_PER_FRAME` entries; only `set_escalation_candidates`
+        //   (`&mut self`) writes it, so nothing does while the view lives;
         // - validity of the values: each element type is a `#[repr(C)]`
         //   aggregate of integers, so every bit pattern is valid (bytes no pass
         //   has written yet are arbitrary, not uninitialised host memory: the
@@ -1277,6 +1295,10 @@ impl GpuFrameProcessor {
                     .first()
                     .copied()
                     .unwrap_or(0),
+                escalation_list: mapped(
+                    self.cdf53_escalation_list.ptr as *const u32,
+                    MAX_ESCALATION_PER_FRAME,
+                ),
                 #[cfg(feature = "cdf53-diag")]
                 cdf53_coefficients: mapped(self.cdf53_coefficients_ptr, caps.cdf53_coefficients),
             }

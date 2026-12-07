@@ -4130,7 +4130,7 @@ impl GpuFrameProcessor {
                 self.device.end_command_buffer(cmd)?;
                 self.submit_frame_cmd_and_wait(cmd)?;
                 // The fence wait returned: the GPU's writes are done.
-                let decoded = self.cdf53_fallback_out.decode(n);
+                let decoded = self.cdf53_fallback_out.decode(n, |i| i as u32);
                 // The descriptor sets were in use until the wait above.
                 drop(guard);
                 if decoded.len() != n {

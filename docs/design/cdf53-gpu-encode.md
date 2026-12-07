@@ -56,7 +56,8 @@ ascending pass order. Record words (as in the module doc of
 0       byte offset of the payload       1  byte length
 2       present_passes (low 16) | status << 16   (0 ok, 1 no room)
 3..=9   per-pass byte lengths, u16 x 14, pass 0 in the low half of word 3
-10, 11  zero
+10      the tile index the slot encoded (what the shader read from its list)
+11      zero
 ```
 
 Space comes from one `atomicAdd` on the list's byte counter (`used`), so the
@@ -68,8 +69,11 @@ copies the payload out as whole 32-bit words from workgroup memory: no
 The record and the payload are GPU-written memory. `decode_slot` and
 `decode_record` (`cdf53_encode.rs`) check all of it before anything is
 trusted: the status, 4-byte alignment, that `offset + length` lies inside the
-payload buffer and inside the bytes the counter says were handed out, the two
-zero words, that pass 0 is present, that no bit past the last pass is set,
+payload buffer and inside the bytes the counter says were handed out, the tile
+index in word 10 against the tile the slot was listed for (the compact list
+entry for the dirty list, the candidate for escalation, the position in the
+batch for the fallback; a record written for another tile, or never written,
+is refused), the zero word 11, that pass 0 is present, that no bit past the last pass is set,
 that the 14 lengths add up to the record's length, that no absent pass has
 bytes and no present pass is empty, that pass 0 starts with the big-endian
 `present_passes`, and that each present pass's three channel streams (a
