@@ -219,14 +219,14 @@ pollster = { version = "1.0.1" }
 # newer release must be re-forked, not picked up silently.
 goog_cc = { version = "=0.1.4" }
 
-# ffmpeg-next 9.0.0 — Rust bindings for FFmpeg (libavcodec, libavutil, libswscale)
+# ffmpeg-next 9.1.0 — Rust bindings for FFmpeg (libavcodec, libavutil, libswscale)
 # Pinned `=`: the major must match the host's libavcodec/libav* ABI.
-ffmpeg-next = { version = "=9.0.0" }
+ffmpeg-next = { version = "=9.1.0" }
 
-# ffmpeg-sys-next 9.0.0 — raw FFmpeg bindings, for the unsafe hwdevice/hwframe
+# ffmpeg-sys-next 9.1.1 — raw FFmpeg bindings, for the unsafe hwdevice/hwframe
 # calls ffmpeg-next doesn't expose (VA-API device/frame context setup). Pinned
 # `=` for the same reason as ffmpeg-next, and must match its version.
-ffmpeg-sys-next = { version = "=9.0.0" }
+ffmpeg-sys-next = { version = "=9.1.1" }
 
 # GStreamer 0.25 — H.264 decode for the ARM client, where there is no VA-API
 # driver at all. Only reached by `ghostframe-client-h264/gstreamer`, which is
