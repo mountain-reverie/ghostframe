@@ -1158,12 +1158,35 @@ impl GpuFrameProcessor {
     /// outside this module (`pipeline_builder::inject_failure` is private to
     /// `capture`).
     #[cfg(test)]
-    #[expect(
-        dead_code,
-        reason = "called by the failure-path tests of a later task; delete this attribute then"
-    )]
     pub(crate) fn fail_next_encode_chunk_for_test(&mut self) {
         super::pipeline_builder::inject_failure("encode_cdf53_chunk");
+    }
+
+    /// Mark compact slot `slot`'s record of the last frame as refused by the
+    /// shader (status 1, "no room"), as a broken or overflowing encode would
+    /// leave it. For the tests of `finish_tile`'s re-encode, between `analyse`
+    /// and `finish_tile`.
+    #[cfg(test)]
+    pub(crate) fn refuse_cdf53_dirty_record(&mut self, slot: usize) {
+        Self::refuse_record(&self.cdf53_dirty_out, slot);
+    }
+
+    /// As [`Self::refuse_cdf53_dirty_record`], for escalation slot `slot`.
+    #[cfg(test)]
+    pub(crate) fn refuse_cdf53_escalation_record(&mut self, slot: usize) {
+        Self::refuse_record(&self.cdf53_escalation_out, slot);
+    }
+
+    #[cfg(test)]
+    fn refuse_record(out: &Cdf53Out, slot: usize) {
+        assert!(slot < out.slots, "slot {slot} is outside the record buffer");
+        // SAFETY: the records buffer is a persistent coherent mapping of
+        // `out.slots * RECORD_WORDS` words, so word 2 of an in-bounds slot (asserted just
+        // above) is inside it; every frame waits on its fence before returning, so the GPU is
+        // idle, and `&mut` on the processor (the callers') excludes a concurrent frame.
+        unsafe {
+            *out.records.ptr.add(slot * RECORD_WORDS + 2) |= 1 << 16;
+        }
     }
 
     /// Start of every entry that can rewrite or free the output buffers: a new

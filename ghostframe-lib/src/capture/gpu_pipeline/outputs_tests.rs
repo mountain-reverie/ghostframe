@@ -125,6 +125,139 @@ fn escalation_encodings_stop_at_the_dispatched_count() {
     assert!(out.escalation_encoded_for(0).is_none());
 }
 
+/// A view with a dirty list of `listed` tiles over `backing_encs` (one per
+/// slot, packed like the GPU leaves them), counted by the GPU word `count`.
+fn dirty_view<'a>(
+    list: &'a [u32],
+    analysis: &'a [TileAnalysis],
+    records: &'a [u32],
+    payload: &'a [u8],
+    used: u32,
+) -> FrameOutputs<'a> {
+    FrameOutputs::from_backing(
+        OutputBacking {
+            tile_analysis: analysis,
+            cdf53_compact_list: list,
+            cdf53_compact_count: list.len() as u32,
+            cdf53_records: records,
+            cdf53_payload: payload,
+            cdf53_used: used,
+            ..OutputBacking::default()
+        },
+        analysis.len() as u32,
+        0,
+        0,
+    )
+}
+
+/// A slot at or past the dirty list's length is not decoded, though the same
+/// record decodes through `decode_slot` directly.
+#[test]
+fn a_dirty_slot_past_the_list_is_not_decoded() {
+    let encs: Vec<Cdf53Encoded> = (0..4)
+        .map(|k| Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(4 + k, u64::from(k))))
+        .collect();
+    let (records, payload, used) = pack_slots(&encs);
+    let analysis = vec![TileAnalysis::default(); 8];
+    // The list names two tiles; the buffers hold four valid records.
+    let list = [3u32, 5];
+    let out = dirty_view(&list, &analysis, &records, &payload, used);
+    for (slot, want) in encs.iter().enumerate().take(2) {
+        assert_eq!(
+            out.cdf53_encoded_for(slot).expect("listed").as_ref(),
+            Ok(want),
+            "slot {slot}"
+        );
+    }
+    for slot in [2usize, 3, 4, usize::MAX] {
+        if slot < encs.len() {
+            // Premise: the record is valid, so `None` is the view's rule.
+            assert_eq!(
+                decode_slot(&records, &payload, used, slot).expect("in the buffer"),
+                Ok(encs[slot].clone()),
+                "premise: slot {slot}'s record decodes directly"
+            );
+        }
+        assert!(
+            out.cdf53_encoded_for(slot).is_none(),
+            "slot {slot} is past the list"
+        );
+    }
+}
+
+/// A slot the GPU did not dispatch is not decoded although its record is
+/// valid (the stale-slot rule: it holds a previous frame's tile).
+#[test]
+fn a_stale_escalation_slot_is_not_decoded_though_its_record_is_valid() {
+    let encs: Vec<Cdf53Encoded> = (0..3)
+        .map(|k| Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(5 + k, 9)))
+        .collect();
+    let (records, payload, used) = pack_slots(&encs);
+    let out = FrameOutputs::from_backing(
+        OutputBacking {
+            escalation_records: &records,
+            escalation_payload: &payload,
+            escalation_used: used,
+            ..OutputBacking::default()
+        },
+        0,
+        0,
+        1,
+    );
+    assert!(out.escalation_encoded_for(0).is_some_and(|r| r.is_ok()));
+    assert!(
+        decode_slot(&records, &payload, used, 1).is_some_and(|r| r.is_ok()),
+        "premise: slot 1's record is valid"
+    );
+    assert!(out.escalation_encoded_for(1).is_none());
+    assert!(out.escalation_encoded_for(2).is_none());
+}
+
+/// A hostile `used` (`u32::MAX`) with a record that points past the payload
+/// slice is refused, not read.
+#[test]
+fn a_hostile_used_word_cannot_reach_past_the_payload() {
+    let enc = Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(4, 1));
+    let (mut records, payload, _) = pack_slots(std::slice::from_ref(&enc));
+    // The record claims bytes beyond the payload slice.
+    let len = records[1];
+    records[0] = payload.len() as u32;
+    records[1] = len;
+    let analysis = vec![TileAnalysis::default(); 2];
+    let list = [0u32];
+    let out = dirty_view(&list, &analysis, &records, &payload, u32::MAX);
+    assert_eq!(
+        out.cdf53_encoded_for(0),
+        Some(Err(RecordError::OutOfRange)),
+        "refused, not read"
+    );
+    // Premise: with the record pointing inside, the same hostile `used` is harmless.
+    let (records, payload, _) = pack_slots(std::slice::from_ref(&enc));
+    let out = dirty_view(&list, &analysis, &records, &payload, u32::MAX);
+    assert_eq!(out.cdf53_encoded_for(0), Some(Ok(enc)));
+}
+
+/// A records slice shorter than `slots * RECORD_WORDS` yields `None`, not a
+/// panic, for every slot the slice does not wholly hold.
+#[test]
+fn a_short_records_slice_yields_none() {
+    let encs: Vec<Cdf53Encoded> = (0..2)
+        .map(|k| Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(4 + k, 2)))
+        .collect();
+    let (records, payload, used) = pack_slots(&encs);
+    let analysis = vec![TileAnalysis::default(); 4];
+    let list = [0u32, 1, 2];
+    // Slot 1's record is cut one word short.
+    let cut = &records[..RECORD_WORDS + RECORD_WORDS - 1];
+    let out = dirty_view(&list, &analysis, cut, &payload, used);
+    assert!(out.cdf53_encoded_for(0).is_some_and(|r| r.is_ok()));
+    assert!(out.cdf53_encoded_for(1).is_none(), "the half record");
+    assert!(out.cdf53_encoded_for(2).is_none(), "no record at all");
+    // No records at all.
+    let out = dirty_view(&list, &analysis, &[], &payload, used);
+    assert!(out.cdf53_encoded_for(0).is_none());
+}
+
 fn flat(w: u32, h: u32, v: u8) -> Vec<u8> {
     vec![v; (w * h * 4) as usize]
 }

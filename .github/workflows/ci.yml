@@ -97,7 +97,8 @@ jobs:
       # `gpu_pipeline::fallback_tests` drive the CDF 5/3 fallback forward on a
       # real Vulkan device and fail rather than skip without one; exempted
       # here for the same reason as `dmabuf_real_*`; `gpu_backend_pre_encodes_*`
-      # does the same through the frame backend.
+      # does the same through the frame backend, and `gpu_backend_reencodes_*`
+      # for a refused record that `finish_tile` encodes again.
       # `invalidate_baseline_keeps_the_longer_cushion` needs a real device too.
       # `gpu_pipeline::reference_tests` run tile_sad's commit-into-reference
       # on a real Vulkan device and panic "needs a Vulkan GPU" without one.
@@ -105,12 +106,15 @@ jobs:
       # a real Vulkan device and panic "needs a Vulkan GPU" without one.
       # `gpu_pipeline::cdf53_forward_gate_tests` compare the GPU CDF 5/3 forward
       # with the CPU oracle on a real Vulkan device and panic without one.
-      # `gpu_pipeline::cdf53_encode_gate_tests` do the same for the GPU encode.
+      # `gpu_pipeline::cdf53_encode_gate_tests` do the same for the GPU encode
+      # (each variant on the fallback path, on a frame's dirty and escalation
+      # lists, and at its capacity). `cdf53_forward_gate_tests` is compiled only
+      # with `cdf53-diag`; its skip stays for the day it is.
       # `h264_direct_*` drive the libva-direct H.264 encoder on a real VA-API
       # device (and are local-only like the above); the exemption lives here so
       # a developer with a GPU always sees them run.
       - run: |
-          just ci-unit "--skip dmabuf_real_ --skip gpu_pipeline::fallback_tests:: --skip gpu_pipeline::cdf53_forward_gate_tests:: --skip gpu_pipeline::cdf53_encode_gate_tests:: --skip gpu_backend_pre_encodes_ --skip invalidate_baseline_keeps_the_longer_cushion --skip gpu_pipeline::reference_tests:: --skip gpu_pipeline::damage_tests:: --skip h264_direct_"
+          just ci-unit "--skip dmabuf_real_ --skip gpu_pipeline::fallback_tests:: --skip gpu_pipeline::cdf53_forward_gate_tests:: --skip gpu_pipeline::cdf53_encode_gate_tests:: --skip gpu_backend_pre_encodes_ --skip gpu_backend_reencodes_ --skip invalidate_baseline_keeps_the_longer_cushion --skip gpu_pipeline::reference_tests:: --skip gpu_pipeline::damage_tests:: --skip h264_direct_"
 
   # The checked-in SPIR-V (ghostframe-lib/src/capture/shaders/*.spv) must be what
   # its .comp compiles to. The build never runs a shader compiler, so an edited
