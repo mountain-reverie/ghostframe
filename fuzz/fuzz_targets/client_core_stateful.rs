@@ -28,6 +28,7 @@ use ghostframe_protocol::protocol::{
     build_frame_dimensions_datagram, classify_inbound, fragment_frame_ref, fragment_tile, Codec,
     FrameRefInfo, InboundKind, TileFragmentInputs,
 };
+use ghostframe_protocol::seq::FRAME_SEQ_MASK;
 use libfuzzer_sys::fuzz_target;
 
 /// Caps that keep an execution around a thousand per second.
@@ -157,8 +158,12 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
                 ref_frame_seq: *ref_frame_seq,
             };
             let size = 16 + usize::from(*fragment % 512);
+            // A frame_seq is 31 bits; one with bit 31 set is a caller bug that
+            // `fragment_frame_ref` asserts on in a debug build (the fuzz build
+            // keeps debug assertions), so the fuzzer's value is masked the way
+            // the server's sequence counter keeps it.
             fragment_frame_ref(
-                *frame_seq,
+                *frame_seq & FRAME_SEQ_MASK,
                 0,
                 info,
                 &payload[..payload.len().min(4096)],
