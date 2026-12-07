@@ -2377,6 +2377,10 @@ mod emit_log_golden_tests;
 #[cfg(test)]
 #[path = "io_bridge/frame_outputs_tests.rs"]
 mod frame_outputs_tests;
+
+#[cfg(test)]
+#[path = "io_bridge/cdf53_tile_path_report.rs"]
+mod cdf53_tile_path_report;
 #[cfg(test)]
 #[path = "io_bridge/gpu_error_tests.rs"]
 mod gpu_error_tests;
