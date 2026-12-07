@@ -77,9 +77,10 @@ is refused), the zero word 11, that pass 0 is present, that no bit past the last
 that the 14 lengths add up to the record's length, that no absent pass has
 bytes and no present pass is empty, that pass 0 starts with the big-endian
 `present_passes`, and that each present pass's three channel streams (a
-2-byte length and that many bytes) end exactly at the pass's end, and that each stream RLE-decodes to
-exactly 128 bytes (one bit-plane; `cdf53::rle_decode_into`, which allocates
-nothing). The
+2-byte length and that many bytes) end exactly at the pass's end, and that
+each stream RLE-decodes to exactly 128 bytes (one bit-plane; counted as
+`cdf53::rle_expanded_len` counts, without decoding, three streams at a time:
+the scan costs about 1 ns per payload byte, see section 8). The
 cross-record overlap of two tiles' bytes is not checked (that would cost
 O(n log n)): a record that points into another tile's bytes is still
 bounds-safe, and the oracle tests catch a shader that does it.
