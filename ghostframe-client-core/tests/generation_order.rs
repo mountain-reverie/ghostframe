@@ -132,6 +132,7 @@ fn raw_datagram(
 ) -> Vec<u8> {
     let frags = fragment_tile(
         &TileFragmentInputs {
+            repaint: false,
             frame_seq: label | TILE_DATAGRAM_FLAG,
             tile_x: tile.0,
             tile_y: tile.1,

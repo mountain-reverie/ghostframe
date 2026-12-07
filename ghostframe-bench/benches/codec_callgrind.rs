@@ -56,6 +56,7 @@ fn frame_header_encode_decode() {
 #[library_benchmark]
 fn tile_header_encode_decode() {
     let h = TileHeader {
+        repaint: false,
         tile_x: 7,
         tile_y: 3,
         codec: Codec::H264,
@@ -77,6 +78,7 @@ fn fragment_tile_max() {
     let payload = vec![0u8; MAX_TILE_PAYLOAD];
     let max = max_fragment_payload(1200);
     let inputs = TileFragmentInputs {
+        repaint: false,
         frame_seq: 0,
         tile_x: 0,
         tile_y: 0,

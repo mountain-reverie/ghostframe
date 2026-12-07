@@ -34,6 +34,7 @@ fn test_core() -> ClientCore {
 fn tile_dgs(frame_seq: u32, x: u8, y: u8, pass: u8, payload: &[u8], mtu: usize) -> Vec<Vec<u8>> {
     fragment_tile(
         &TileFragmentInputs {
+            repaint: false,
             frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
             tile_x: x,
             tile_y: y,
@@ -151,6 +152,7 @@ fn the_largest_cdf53_pass_is_one_datagram_and_completes() {
     );
     let dgs = fragment_tile(
         &TileFragmentInputs {
+            repaint: false,
             frame_seq: 1 | TILE_DATAGRAM_FLAG,
             tile_x: 3,
             tile_y: 4,
@@ -399,6 +401,7 @@ fn before_any_dimensions_tiles_are_not_refused() {
 fn pal_rle_dg(frame_seq: u32, x: u8, y: u8, payload: &[u8]) -> Vec<u8> {
     fragment_tile(
         &TileFragmentInputs {
+            repaint: false,
             frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
             tile_x: x,
             tile_y: y,

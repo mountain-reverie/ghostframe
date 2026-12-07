@@ -92,6 +92,7 @@ fn passes_for(frame_seq: u32, generation: u8, salt: u32) -> (Vec<Dg>, Vec<Vec<u8
         .map(|(i, p)| {
             let frags = fragment_tile(
                 &TileFragmentInputs {
+                    repaint: false,
                     frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
                     tile_x: TILE_X,
                     tile_y: TILE_Y,

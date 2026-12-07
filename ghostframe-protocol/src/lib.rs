@@ -91,8 +91,9 @@ pub enum WireError {
     PalRle(#[from] codec::pal_rle::PalRleDecodeError),
 }
 
-/// The wire revision this build speaks; see the module docs. Starts at 1.
-pub const WIRE_EPOCH: u16 = 1;
+/// The wire revision this build speaks; see the module docs. 2 adds the tile
+/// header repaint bit (#478).
+pub const WIRE_EPOCH: u16 = 2;
 
 /// The CONNECT URL query key that carries the client's [`WIRE_EPOCH`].
 pub const WIRE_EPOCH_QUERY_KEY: &str = "gf_epoch";

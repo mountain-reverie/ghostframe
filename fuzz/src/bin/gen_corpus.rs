@@ -73,6 +73,7 @@ fn main() {
 
 fn tile_datagrams() -> Vec<Vec<u8>> {
     let inputs = TileFragmentInputs {
+        repaint: false,
         frame_seq: 7,
         tile_x: 3,
         tile_y: 2,

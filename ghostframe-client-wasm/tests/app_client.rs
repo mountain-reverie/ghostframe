@@ -133,6 +133,7 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
     let dims = build_frame_dimensions_datagram(1, 0, 64, 64);
     let mut tile = fragment_tile(
         &TileFragmentInputs {
+            repaint: false,
             frame_seq: 2 | TILE_DATAGRAM_FLAG,
             tile_x: 0,
             tile_y: 0,

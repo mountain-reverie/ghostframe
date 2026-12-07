@@ -131,6 +131,7 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
                 _ => Codec::Cdf53,
             };
             let inputs = TileFragmentInputs {
+                repaint: false,
                 frame_seq: *frame_seq,
                 tile_x: *tile_x,
                 tile_y: *tile_y,

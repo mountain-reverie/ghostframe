@@ -63,6 +63,7 @@ impl EvictionReason {
 pub fn build_eviction_datagram(reason: EvictionReason) -> Vec<u8> {
     let payload = [reason.to_byte()];
     let inputs = TileFragmentInputs {
+        repaint: false,
         frame_seq: TILE_DATAGRAM_FLAG,
         tile_x: EVICTION_SENTINEL_X,
         tile_y: EVICTION_SENTINEL_Y,
@@ -125,6 +126,7 @@ mod tests {
         // must not be mistaken for one, or a busy screen would disconnect
         // the client.
         let inputs = TileFragmentInputs {
+            repaint: false,
             frame_seq: 7 | TILE_DATAGRAM_FLAG,
             tile_x: 3,
             tile_y: 4,
@@ -182,6 +184,7 @@ mod tests {
         // is an eviction. Untested before this review: `parse_eviction`
         // used to return `None` here, contradicting its own doc comment.
         let inputs = TileFragmentInputs {
+            repaint: false,
             frame_seq: TILE_DATAGRAM_FLAG,
             tile_x: EVICTION_SENTINEL_X,
             tile_y: EVICTION_SENTINEL_Y,

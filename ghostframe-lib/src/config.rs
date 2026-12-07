@@ -578,7 +578,7 @@ fn loss_injector_from_lookup(
     // PalRle tile datagrams: tile datagram flag set, codec field = PalRle (2),
     // payload byte 0 has bundle flag set (0x01).
     // Wire layout: [DatagramHeader DATAGRAM_HEADER_SIZE][TileHeader TILE_HEADER_SIZE][payload].
-    // TileHeader byte [2] (wire index DATAGRAM_HEADER_SIZE + 2) = (codec << 1) | lz4.
+    // TileHeader byte [2] (wire index DATAGRAM_HEADER_SIZE + 2) = repaint << 7 | (codec << 1) | lz4.
     // First payload byte is at DATAGRAM_HEADER_SIZE + TILE_HEADER_SIZE.
     const CODEC_BYTE: usize = crate::transport::protocol::DATAGRAM_HEADER_SIZE + 2;
     const PAYLOAD_START: usize = crate::transport::protocol::DATAGRAM_HEADER_SIZE
@@ -587,14 +587,14 @@ fn loss_injector_from_lookup(
     fn predicate_palrle_bundled(dg: &[u8]) -> bool {
         dg.len() >= MIN_BUNDLE_LEN
             && (dg[0] & 0x80) != 0
-            && (dg[CODEC_BYTE] >> 1) == (crate::transport::protocol::Codec::PalRle as u8)
+            && ((dg[CODEC_BYTE] & 0x7F) >> 1) == (crate::transport::protocol::Codec::PalRle as u8)
             && (dg[PAYLOAD_START] & 0x01) != 0
     }
     // Inverse: PalRle tile datagrams without the bundle flag.
     fn predicate_palrle_thin(dg: &[u8]) -> bool {
         dg.len() >= MIN_BUNDLE_LEN
             && (dg[0] & 0x80) != 0
-            && (dg[CODEC_BYTE] >> 1) == (crate::transport::protocol::Codec::PalRle as u8)
+            && ((dg[CODEC_BYTE] & 0x7F) >> 1) == (crate::transport::protocol::Codec::PalRle as u8)
             && (dg[PAYLOAD_START] & 0x01) == 0
     }
 
@@ -1676,6 +1676,23 @@ mod tests {
         wire[0] = 0x80; // tile datagram flag
         wire[CODEC_BYTE_OFFSET] = (crate::transport::protocol::Codec::PalRle as u8) << 1;
         wire[PAYLOAD_START_OFFSET] = 0x01; // bundled
+        let mut inj = TransportConfig::from_lookup(lookup(&[
+            ("GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY", "1.0"),
+            ("GHOSTFRAME_OUTBOUND_LOSS_PREDICATE", "palrle_bundled"),
+            ("GHOSTFRAME_OUTBOUND_LOSS_SEED", "1"),
+        ]))
+        .outbound_loss
+        .unwrap();
+        assert!(inj.should_drop(&wire));
+    }
+
+    /// The repaint bit (bit 7 of the codec byte) must not hide the codec.
+    #[test]
+    fn transport_config_palrle_bundled_predicate_ignores_the_repaint_bit() {
+        let mut wire = vec![0u8; PALRLE_MIN_WIRE_LEN];
+        wire[0] = 0x80;
+        wire[CODEC_BYTE_OFFSET] = 0x80 | ((crate::transport::protocol::Codec::PalRle as u8) << 1);
+        wire[PAYLOAD_START_OFFSET] = 0x01;
         let mut inj = TransportConfig::from_lookup(lookup(&[
             ("GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY", "1.0"),
             ("GHOSTFRAME_OUTBOUND_LOSS_PREDICATE", "palrle_bundled"),

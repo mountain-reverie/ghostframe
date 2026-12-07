@@ -64,6 +64,7 @@ fn bench_fragment_tile(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(n), &payload, |b, p| {
             let max_payload = max_fragment_payload(1200);
             let inputs = TileFragmentInputs {
+                repaint: false,
                 frame_seq: 0,
                 tile_x: 0,
                 tile_y: 0,
