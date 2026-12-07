@@ -66,10 +66,15 @@ impl ModelGlue {
     /// the path, so the gate is the one app-side source of a published fall.
     /// A pending persistent-congestion event counts too. The tracker itself
     /// ignores `congested` unless the estimate fell since its previous one.
-    pub(super) fn note_capacity(&mut self, estimate_bps: u64, gate_bound: bool) {
+    pub(super) fn note_capacity(
+        &mut self,
+        now: std::time::Instant,
+        estimate_bps: u64,
+        gate_bound: bool,
+    ) {
         let congested = !gate_bound || self.congestion_pending;
         self.congestion_pending = false;
-        self.capacity.on_estimate(estimate_bps, congested);
+        self.capacity.on_estimate(now, estimate_bps, congested);
     }
 }
 
@@ -122,7 +127,7 @@ impl IoBridge {
                 self.rate.bwe.restart_from(now, cold_bps);
                 // The restart re-seeds the tracker's own prev: a fall is
                 // measured from the restarted value.
-                self.rate.model.capacity.on_cold_restart(cold_bps);
+                self.rate.model.capacity.on_cold_restart(now, cold_bps);
             }
         } else {
             self.telemetry.instr.model_restarts_hold += 1;
@@ -194,19 +199,19 @@ impl RateCtl {
         let m = &mut self.model;
         let gate_bound = held > m.prev_growth_held;
         m.prev_growth_held = held;
-        m.note_capacity(snap.bitrate_bps, gate_bound);
+        let now = now_std();
+        m.note_capacity(now, snap.bitrate_bps, gate_bound);
         m.restart.on_feedback();
-        if let Some((base, _)) = m.cell.rtts() {
-            let now = now_std();
-            if let Some(bps) = m.base_rise.on_feedback(
+        if let Some((base, _)) = m.cell.rtts()
+            && let Some(bps) = m.base_rise.on_feedback(
                 now,
                 snap.bitrate_bps,
                 snap.stats.ceiling_acked_bps,
                 stale,
                 base,
-            ) {
-                self.bwe.restore_from(now, bps);
-            }
+            )
+        {
+            self.bwe.restore_from(now, bps);
         }
         self.publish_model_window(true);
     }
@@ -489,7 +494,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_gated_fall_leaves_capacity() {
         let (mut bridge, _) = bridge_at_8m().await;
-        bridge.rate.model.note_capacity(4_000_000, true);
+        bridge.rate.model.note_capacity(now_std(), 4_000_000, true);
         assert_eq!(bridge.rate.model.capacity.capacity_bps(), Some(8_000_000));
     }
 
@@ -506,7 +511,7 @@ mod tests {
         cell.test_bump_persistent_congestion();
         bridge.rate.model_note_persistent_congestion();
         assert!(bridge.rate.model.congestion_pending);
-        bridge.rate.model.note_capacity(4_000_000, true);
+        bridge.rate.model.note_capacity(now_std(), 4_000_000, true);
         assert_eq!(bridge.rate.model.capacity.capacity_bps(), Some(4_000_000));
         assert!(!bridge.rate.model.congestion_pending, "consumed");
     }
@@ -521,7 +526,10 @@ mod tests {
         assert!(bridge.rate.model.capacity.in_restart_span(), "premise");
         let restart = bridge.rate.bwe.snapshot().bitrate_bps;
         // Half of the restarted estimate: capacity 8M x 1/2 = 4M.
-        bridge.rate.model.note_capacity(restart / 2, false);
+        bridge
+            .rate
+            .model
+            .note_capacity(t0 + Duration::from_millis(4_300), restart / 2, false);
         assert_eq!(bridge.rate.model.capacity.capacity_bps(), Some(4_000_000));
     }
 

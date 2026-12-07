@@ -39,7 +39,7 @@ admission, the window and the H.264 rate target still read the estimate.
 low start does not lower it. A fall of the estimate lowers it (to the estimate
 outside a restart span, by the ratio of the fall inside one) unless the growth
 gate bound on that feedback; persistent congestion makes the next fall
-count (capacity moves only when the estimate also fell). `mode.decision` logs `capacity_bps` and `restart_span`.
+count (capacity moves only when the estimate also fell). A restart span ends at the latest 3 s after the cold restart (`RESTART_SPAN_MAX`); capacity then drops to the highest estimate seen in it, so a path that got worse while idle is believed. `mode.decision` logs `capacity_bps` and `restart_span`.
 
 Leaving H.264 decides one of three repaints (`io_bridge/exit_repaint.rs`,
 log field `repaint=` on `H264→TileCodec handoff`): `none` (the stretch put

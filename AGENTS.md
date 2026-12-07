@@ -477,7 +477,9 @@ The rule, its repaint-drain gate and the headroom guard read **capacity**
 (`capacity_bps`, `restart_span` on `mode.decision`; `CapacityTracker`,
 `transport/model_controller.rs`), not the raw estimate: a cold idle restart
 does not lower it, a fall of the estimate does (unless the growth gate bound),
-and persistent congestion makes the next fall count. Pacing, admission and the
+and persistent congestion makes the next fall count. A restart span closes after
+3 s (`RESTART_SPAN_MAX`) if the estimate has not recovered, and capacity drops to
+the highest estimate the span saw. Pacing, admission and the
 rate target still read the estimate. Entering H.264 also needs live motion: a
 frame with first-pass bytes within 150 ms (`GHOSTFRAME_MODE_MOTION_GAP_MS`,
 0..=1000). **A call blocked only by the motion rule logs `hysteresis_clamp`,
