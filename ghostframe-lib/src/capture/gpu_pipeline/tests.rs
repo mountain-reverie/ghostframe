@@ -11,6 +11,7 @@ fn gpu_dirty_tracker_creates_successfully() {
         Ok(tracker) => {
             assert!(tracker.max_tiles > 0);
         }
+        Err(e @ GpuError::Cdf53Encode(_)) => panic!("{e}"),
         Err(e) => {
             eprintln!("Skipping GPU diff test (no Vulkan GPU?): {e}");
         }
@@ -1400,6 +1401,7 @@ fn dmabuf_real_cdf53_encode_gpu_matches_cpu_encoder() {
 fn cdf53_encode_from_pixels_matches_cpu_encoder() {
     let mut processor = match GpuFrameProcessor::new(256) {
         Ok(p) => p,
+        Err(e @ GpuError::Cdf53Encode(_)) => panic!("{e}"),
         Err(e) => {
             eprintln!("Skipping cdf53_encode_from_pixels equivalence test (no Vulkan?): {e}");
             return;
@@ -1494,6 +1496,7 @@ fn cdf53_encode_from_pixels_live_dims_matches_cpu_encoder() {
     // 2040 = ⌈1920/32⌉ × ⌈1080/32⌉ — what the live processor is built with.
     let mut processor = match GpuFrameProcessor::new(2040) {
         Ok(p) => p,
+        Err(e @ GpuError::Cdf53Encode(_)) => panic!("{e}"),
         Err(e) => {
             eprintln!("Skipping cdf53_encode_from_pixels_live_dims test (no Vulkan?): {e}");
             return;
@@ -2115,6 +2118,7 @@ fn golden_from_pixels_sequence() {
     // which variant the device chose.
     let default = match GpuFrameProcessor::new(64) {
         Ok(p) => p,
+        Err(e @ GpuError::Cdf53Encode(_)) => panic!("{e}"),
         Err(e) => {
             eprintln!("Skipping golden_from_pixels_sequence (no Vulkan?): {e}");
             return;
@@ -2293,6 +2297,7 @@ fn bench_process_frame() {
         for esc in [false, true] {
             let mut p = match GpuFrameProcessor::new(4096) {
                 Ok(p) => p,
+                Err(e @ GpuError::Cdf53Encode(_)) => panic!("{e}"),
                 Err(e) => {
                     eprintln!("Skipping bench_process_frame (no Vulkan?): {e}");
                     return;
@@ -2333,6 +2338,7 @@ fn bench_process_frame() {
 fn persistent_cmd_and_fence_survive_abnormal_frame_ends() {
     let mut p = match GpuFrameProcessor::new(64) {
         Ok(p) => p,
+        Err(e @ GpuError::Cdf53Encode(_)) => panic!("{e}"),
         Err(e) => {
             eprintln!("Skipping (no Vulkan?): {e}");
             return;

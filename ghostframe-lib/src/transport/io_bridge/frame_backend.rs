@@ -502,6 +502,19 @@ impl GpuBackend {
         }
     }
 
+    /// The processor, for the tests that tamper with a frame's records between
+    /// `analyse` and `finish_tile`.
+    #[cfg(test)]
+    pub(crate) fn processor_mut(&mut self) -> &mut GpuFrameProcessor {
+        &mut self.processor
+    }
+
+    /// Consecutive frames with a refused GPU record, as of the last `finish_tile`.
+    #[cfg(test)]
+    pub(crate) fn refused_record_frames(&self) -> u32 {
+        self.refused_record_frames
+    }
+
     /// Encode the tiles whose GPU records were refused again, as new tiles, from
     /// the frame's own pixels: the dirty ones first, then the escalation ones.
     /// `None` when that cannot be done (no pixels, no grid, the GPU call failed
