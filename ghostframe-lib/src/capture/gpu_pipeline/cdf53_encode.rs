@@ -82,6 +82,9 @@ pub(crate) enum RecordError {
     /// A pass's three channel streams do not add up to its length.
     #[error("a pass's three channel streams do not add up to its length")]
     StreamLengths,
+    /// A channel stream does not RLE-decode to exactly one 128-byte bit-plane.
+    #[error("a channel stream does not expand to 128 bytes")]
+    StreamExpansion,
 }
 
 /// Slot `slot` of a mapped output set: its record, from `records`, checked
@@ -154,9 +157,7 @@ pub(crate) fn decode_record(
         if p == 0 && bytes.get(..2) != Some(&present.to_be_bytes()[..]) {
             return Err(RecordError::PrefixMismatch);
         }
-        if !streams_fit(bytes, p == 0) {
-            return Err(RecordError::StreamLengths);
-        }
+        check_streams(bytes, p == 0)?;
         passes.push((p as u8, bytes.to_vec()));
         at += l;
     }
@@ -166,23 +167,34 @@ pub(crate) fn decode_record(
     })
 }
 
-/// Whether `pass` is laid out as `encode_passes_sparse` writes it: the 2-byte
-/// `present_passes` prefix when `has_prefix` (pass 0), then three channel
+/// Check that `pass` is laid out as `encode_passes_sparse` writes it: the
+/// 2-byte `present_passes` prefix when `has_prefix` (pass 0), then three channel
 /// streams, each a 2-byte big-endian length and that many bytes, ending exactly
-/// at the end of the pass.
-fn streams_fit(pass: &[u8], has_prefix: bool) -> bool {
+/// at the end of the pass; and that each stream RLE-decodes to exactly one
+/// 128-byte bit-plane (`cdf53::rle_decode_into`, which does not allocate), so a
+/// short or long stream cannot reach the client's decoder.
+fn check_streams(pass: &[u8], has_prefix: bool) -> Result<(), RecordError> {
     let mut at = if has_prefix { 2usize } else { 0 };
+    let mut plane = [0u8; 128];
     for _ in 0..3 {
         let Some(head) = pass.get(at..).and_then(|r| r.get(..2)) else {
-            return false;
+            return Err(RecordError::StreamLengths);
         };
         let n = usize::from(u16::from_be_bytes([head[0], head[1]]));
-        match at.checked_add(2).and_then(|a| a.checked_add(n)) {
-            Some(end) if end <= pass.len() => at = end,
-            _ => return false,
+        let end = match at.checked_add(2).and_then(|a| a.checked_add(n)) {
+            Some(end) if end <= pass.len() => end,
+            _ => return Err(RecordError::StreamLengths),
+        };
+        if cdf53::rle_decode_into(&pass[at + 2..end], &mut plane) != plane.len() {
+            return Err(RecordError::StreamExpansion);
         }
+        at = end;
     }
-    at == pass.len()
+    if at == pass.len() {
+        Ok(())
+    } else {
+        Err(RecordError::StreamLengths)
+    }
 }
 
 /// One 32x32 BGRA tile of pattern `kind` (0..=7); `seed` varies the noise, the
@@ -416,23 +428,47 @@ mod tests {
         (rec, payload)
     }
 
-    /// A tile with passes 0, 1 and 3 present and 2 absent, so absent-pass
-    /// tests have a hole to put bytes in. Pass 0 carries its prefix.
-    fn sample() -> Cdf53Encoded {
-        let body = |n: usize| {
-            let mut v = Vec::new();
-            for c in 0..3u8 {
-                v.extend_from_slice(&[0, n as u8]);
-                v.extend(std::iter::repeat_n(c + 1, n));
-            }
-            v
+    /// A valid channel stream of `n` bytes (1 to 3) that RLE-decodes to one
+    /// 128-byte plane: a 128-zero run; two runs of 64; a literal and runs of
+    /// 63 and 64.
+    fn stream(n: usize) -> Vec<u8> {
+        let tokens: &[u8] = match n {
+            1 => &[0xFF],
+            2 => &[0xBF, 0xBF],
+            3 => &[0x01, 0xBE, 0xBF],
+            _ => panic!("no stream of {n} bytes"),
         };
+        tokens.to_vec()
+    }
+
+    /// Three streams, each with its 2-byte big-endian length.
+    fn body(streams: [Vec<u8>; 3]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for s in streams {
+            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend(s);
+        }
+        v
+    }
+
+    /// A tile with passes 0, 1 and 3 present and 2 absent, so absent-pass
+    /// tests have a hole to put bytes in. Pass 0 carries its prefix. Every
+    /// stream is a valid plane, except that pass 3's first one is `p3_first`.
+    fn sample_with(p3_first: Vec<u8>) -> Cdf53Encoded {
         let mut p0 = vec![0, 0b1011];
-        p0.extend(body(2));
+        p0.extend(body([stream(2), stream(2), stream(2)]));
         Cdf53Encoded {
             present_passes: 0b1011,
-            passes: vec![(0, p0), (1, body(3)), (3, body(1))],
+            passes: vec![
+                (0, p0),
+                (1, body([stream(3), stream(3), stream(3)])),
+                (3, body([p3_first, stream(1), stream(1)])),
+            ],
         }
+    }
+
+    fn sample() -> Cdf53Encoded {
+        sample_with(stream(1))
     }
 
     fn decode(rec: &[u32; RECORD_WORDS], payload: &[u8]) -> Result<Cdf53Encoded, RecordError> {
@@ -533,24 +569,65 @@ mod tests {
 
     #[test]
     fn a_pass_whose_streams_disagree_with_its_length_is_refused() {
-        // Pass 0: prefix, then streams at payload[2..], [2+2+2..], ... in sample().
-        // First stream's length byte is payload[3] (prefix 2 bytes + high byte).
-        let (rec, payload) = pack(&sample(), 0);
-        let mut bad = payload.clone();
-        bad[3] += 1; // pass 0, stream 0 claims one byte more
-        assert_eq!(decode(&rec, &bad), Err(RecordError::StreamLengths));
-        // A later pass: pass 1 starts after pass 0's bytes; its first
-        // stream's length low byte is at pass1_start + 1.
-        let p0 = sample().passes[0].1.len();
-        let mut bad = payload.clone();
-        bad[p0 + 1] += 1;
-        assert_eq!(decode(&rec, &bad), Err(RecordError::StreamLengths));
-        // A pass truncated to one byte (the record's lengths follow).
         let enc = sample();
+        let (rec, payload) = pack(&enc, 0);
+        let p0 = enc.passes[0].1.len();
+        // The last stream of pass 1 (three 5-byte streams; its length is at
+        // bytes 10 and 11) claims one byte more than the pass has.
+        let mut bad = payload.clone();
+        bad[p0 + 11] += 1;
+        assert_eq!(decode(&rec, &bad), Err(RecordError::StreamLengths));
+        // The streams end before the pass does: a trailing byte.
+        let mut long = enc.clone();
+        long.passes[1].1.push(0);
+        let (rec, payload) = pack(&long, 0);
+        assert_eq!(decode(&rec, &payload), Err(RecordError::StreamLengths));
+        // A pass truncated to one byte (the record's lengths follow).
         let mut short = enc.clone();
         short.passes[1].1.truncate(1);
         let (rec, payload) = pack(&short, 0);
         assert_eq!(decode(&rec, &payload), Err(RecordError::StreamLengths));
+        // Pass 0, stream 0 claims one byte more: it swallows the next stream's
+        // length byte, which expands to a 129th byte.
+        let (rec, payload) = pack(&enc, 0);
+        let mut bad = payload.clone();
+        bad[3] += 1;
+        assert_eq!(decode(&rec, &bad), Err(RecordError::StreamExpansion));
+    }
+
+    /// A stream whose lengths are right but whose tokens expand to 127 or 129
+    /// bytes would reach the client's decoder as a malformed plane. 128 passes,
+    /// by any tokens.
+    #[test]
+    fn a_stream_that_does_not_expand_to_128_bytes_is_refused() {
+        // Premise: the fixture decodes as it stands, and a different tokenisation
+        // of 128 bytes is fine too.
+        for ok in [
+            vec![0xFF],
+            vec![0xBF, 0xBF],
+            vec![0xFE, 0x01],
+            vec![0x7F, 0x80, 0xFE],
+        ] {
+            let (rec, payload) = pack(&sample_with(ok.clone()), 0);
+            assert!(
+                decode(&rec, &payload).is_ok(),
+                "{ok:02x?} expands to 128 bytes and is accepted"
+            );
+        }
+        for (name, bad) in [
+            ("127", vec![0xFE]),
+            ("129", vec![0xFF, 0x01]),
+            ("129 by literals", vec![0xFE, 0x01, 0x01]),
+            ("127 and a lone escape", vec![0xFE, 0x7F]),
+            ("0", vec![]),
+        ] {
+            let (rec, payload) = pack(&sample_with(bad.clone()), 0);
+            assert_eq!(
+                decode(&rec, &payload),
+                Err(RecordError::StreamExpansion),
+                "a stream of {name} bytes ({bad:02x?})"
+            );
+        }
     }
 
     #[test]
@@ -562,7 +639,7 @@ mod tests {
 
     /// Whatever the GPU wrote, decoding never panics, and what it accepts
     /// stays inside the bytes the shader says it handed out. Half the records
-    /// are made nearly valid (consistent lengths, a correct pass-0 prefix, structurally valid passes), so
+    /// are made nearly valid (consistent lengths, a correct pass-0 prefix, structurally valid passes of streams that expand to 128 bytes), so
     /// the later checks run and some are accepted: the count is asserted.
     #[test]
     fn hostile_records_never_panic_and_accepted_ones_stay_in_bounds() {
@@ -592,14 +669,15 @@ mod tests {
                         continue;
                     }
                     // A structurally valid pass: (prefix for pass 0), then three
-                    // length-prefixed streams.
+                    // length-prefixed streams, each expanding to 128 bytes.
                     let start = at;
                     if p == 0 {
                         at += 2;
                     }
                     for _ in 0..3 {
-                        let n = (next() % 6) as usize;
+                        let n = (next() % 3) as usize + 1;
                         payload[at..at + 2].copy_from_slice(&(n as u16).to_be_bytes());
+                        payload[at + 2..at + 2 + n].copy_from_slice(&stream(n));
                         at += 2 + n;
                     }
                     *l = (at - start) as u32;
