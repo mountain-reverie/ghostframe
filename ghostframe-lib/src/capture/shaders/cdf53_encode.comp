@@ -71,7 +71,10 @@ layout(set = 0, binding = 2, std430) writeonly buffer Cdf53Payload {
 //   0 byte offset in the payload   1 byte length
 //   2 present_passes | status << 16 (status 1: no room, nothing written)
 //   3..9 per-pass byte lengths, u16 x 14, pass 0 in the low half of word 3
-//   10, 11 zero
+//   10 the tile index this slot encoded (tile_indices[slot]); the host
+//      checks it against the tile it listed, so a record cannot be taken for
+//      another tile's
+//   11 zero
 layout(set = 0, binding = 3, std430) writeonly buffer Cdf53Records {
     uint records[];
 };
@@ -741,6 +744,7 @@ void main() {
             records[rec + 1u] = 0u;
             records[rec + 2u] = present | (1u << 16);
             for (uint i = 3u; i < RECORD_WORDS; i++) { records[rec + i] = 0u; }
+            records[rec + 10u] = tile;
         } else {
             records[rec + 0u] = tile_base;
             records[rec + 1u] = tile_len;
@@ -759,7 +763,7 @@ void main() {
                 }
                 records[rec + 3u + pair] = packed;
             }
-            records[rec + 10u] = 0u;
+            records[rec + 10u] = tile;
             records[rec + 11u] = 0u;
         }
     }

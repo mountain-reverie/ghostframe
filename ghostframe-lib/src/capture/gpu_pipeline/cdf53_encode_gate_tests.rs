@@ -313,7 +313,7 @@ fn the_encoder_never_writes_past_its_capacity() {
         );
         // SAFETY: `encode_cdf53_tiles_with` returned after waiting for its fence, so the GPU
         // is idle and the mappings are live; nothing writes them meanwhile.
-        let records = unsafe { gpu.cdf53_fallback_out.decode(tiles.len()) };
+        let records = unsafe { gpu.cdf53_fallback_out.decode(tiles.len(), |i| i as u32) };
         assert_eq!(records.len(), tiles.len());
         let (mut ok, mut refused) = (0, 0);
         for (slot, r) in records.iter().enumerate() {

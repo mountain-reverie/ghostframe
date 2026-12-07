@@ -39,8 +39,10 @@ fn a_token_from_another_processor_or_generation_is_stale() {
 }
 
 /// The records, payload and byte counter a correct shader would leave for
-/// `encs`, one slot each, every payload at a 4-byte aligned offset.
-fn pack_slots(encs: &[Cdf53Encoded]) -> (Vec<u32>, Vec<u8>, u32) {
+/// `encs`, one slot each, slot `k` for tile `tiles[k]`, every payload at a
+/// 4-byte aligned offset.
+fn pack_slots(encs: &[Cdf53Encoded], tiles: &[u32]) -> (Vec<u32>, Vec<u8>, u32) {
+    assert_eq!(encs.len(), tiles.len());
     let mut records = vec![0u32; encs.len() * RECORD_WORDS];
     let mut payload = Vec::new();
     for (slot, enc) in encs.iter().enumerate() {
@@ -54,6 +56,7 @@ fn pack_slots(encs: &[Cdf53Encoded]) -> (Vec<u32>, Vec<u8>, u32) {
         rec[0] = off as u32;
         rec[1] = (payload.len() - off) as u32;
         rec[2] = u32::from(enc.present_passes);
+        rec[10] = tiles[slot];
         payload.resize(payload.len().next_multiple_of(4), 0);
     }
     let used = payload.len() as u32;
@@ -74,13 +77,18 @@ fn escalation_encodings_stop_at_the_dispatched_count() {
             ))
         })
         .collect();
-    let (records, payload, used) = pack_slots(&encs);
+    // Slot k was dispatched for tile 3k + 1.
+    let list: Vec<u32> = (0..MAX_ESCALATION_PER_FRAME as u32)
+        .map(|k| 3 * k + 1)
+        .collect();
+    let (records, payload, used) = pack_slots(&encs, &list);
     let view = |dispatched: u32| {
         FrameOutputs::from_backing(
             OutputBacking {
                 escalation_records: &records,
                 escalation_payload: &payload,
                 escalation_used: used,
+                escalation_list: &list,
                 ..OutputBacking::default()
             },
             0,
@@ -102,7 +110,7 @@ fn escalation_encodings_stop_at_the_dispatched_count() {
     // view's rule and not a refused record.
     for slot in [2, 3, 511] {
         assert!(
-            decode_slot(&records, &payload, used, slot).is_some_and(|r| r.is_ok()),
+            decode_slot(&records, &payload, used, slot, list[slot]).is_some_and(|r| r.is_ok()),
             "slot {slot}'s record is valid"
         );
     }
@@ -157,9 +165,10 @@ fn a_dirty_slot_past_the_list_is_not_decoded() {
     let encs: Vec<Cdf53Encoded> = (0..4)
         .map(|k| Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(4 + k, u64::from(k))))
         .collect();
-    let (records, payload, used) = pack_slots(&encs);
-    let analysis = vec![TileAnalysis::default(); 8];
     // The list names two tiles; the buffers hold four valid records.
+    let tiles = [3u32, 5, 6, 7];
+    let (records, payload, used) = pack_slots(&encs, &tiles);
+    let analysis = vec![TileAnalysis::default(); 8];
     let list = [3u32, 5];
     let out = dirty_view(&list, &analysis, &records, &payload, used);
     for (slot, want) in encs.iter().enumerate().take(2) {
@@ -173,7 +182,7 @@ fn a_dirty_slot_past_the_list_is_not_decoded() {
         if slot < encs.len() {
             // Premise: the record is valid, so `None` is the view's rule.
             assert_eq!(
-                decode_slot(&records, &payload, used, slot).expect("in the buffer"),
+                decode_slot(&records, &payload, used, slot, tiles[slot]).expect("in the buffer"),
                 Ok(encs[slot].clone()),
                 "premise: slot {slot}'s record decodes directly"
             );
@@ -192,12 +201,14 @@ fn a_stale_escalation_slot_is_not_decoded_though_its_record_is_valid() {
     let encs: Vec<Cdf53Encoded> = (0..3)
         .map(|k| Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(5 + k, 9)))
         .collect();
-    let (records, payload, used) = pack_slots(&encs);
+    let tiles = [4u32, 9, 2];
+    let (records, payload, used) = pack_slots(&encs, &tiles);
     let out = FrameOutputs::from_backing(
         OutputBacking {
             escalation_records: &records,
             escalation_payload: &payload,
             escalation_used: used,
+            escalation_list: &tiles,
             ..OutputBacking::default()
         },
         0,
@@ -206,7 +217,7 @@ fn a_stale_escalation_slot_is_not_decoded_though_its_record_is_valid() {
     );
     assert!(out.escalation_encoded_for(0).is_some_and(|r| r.is_ok()));
     assert!(
-        decode_slot(&records, &payload, used, 1).is_some_and(|r| r.is_ok()),
+        decode_slot(&records, &payload, used, 1, tiles[1]).is_some_and(|r| r.is_ok()),
         "premise: slot 1's record is valid"
     );
     assert!(out.escalation_encoded_for(1).is_none());
@@ -218,7 +229,7 @@ fn a_stale_escalation_slot_is_not_decoded_though_its_record_is_valid() {
 #[test]
 fn a_hostile_used_word_cannot_reach_past_the_payload() {
     let enc = Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(4, 1));
-    let (mut records, payload, _) = pack_slots(std::slice::from_ref(&enc));
+    let (mut records, payload, _) = pack_slots(std::slice::from_ref(&enc), &[0]);
     // The record claims bytes beyond the payload slice.
     let len = records[1];
     records[0] = payload.len() as u32;
@@ -232,7 +243,7 @@ fn a_hostile_used_word_cannot_reach_past_the_payload() {
         "refused, not read"
     );
     // Premise: with the record pointing inside, the same hostile `used` is harmless.
-    let (records, payload, _) = pack_slots(std::slice::from_ref(&enc));
+    let (records, payload, _) = pack_slots(std::slice::from_ref(&enc), &[0]);
     let out = dirty_view(&list, &analysis, &records, &payload, u32::MAX);
     assert_eq!(out.cdf53_encoded_for(0), Some(Ok(enc)));
 }
@@ -244,7 +255,7 @@ fn a_short_records_slice_yields_none() {
     let encs: Vec<Cdf53Encoded> = (0..2)
         .map(|k| Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(4 + k, 2)))
         .collect();
-    let (records, payload, used) = pack_slots(&encs);
+    let (records, payload, used) = pack_slots(&encs, &[0, 1]);
     let analysis = vec![TileAnalysis::default(); 4];
     let list = [0u32, 1, 2];
     // Slot 1's record is cut one word short.
@@ -256,6 +267,74 @@ fn a_short_records_slice_yields_none() {
     // No records at all.
     let out = dirty_view(&list, &analysis, &[], &payload, used);
     assert!(out.cdf53_encoded_for(0).is_none());
+}
+
+/// A record that names another tile than the slot was listed for is refused
+/// through the view, for the dirty list and for the escalation list: a valid
+/// record in the wrong slot (or left from another frame) is not sent as this
+/// tile.
+#[test]
+fn a_record_for_another_tile_is_refused_through_the_view() {
+    let encs: Vec<Cdf53Encoded> = (0..2)
+        .map(|k| Cdf53Encoded::of_tile(&cdf53_encode::fixture_tile(4 + k, 5)))
+        .collect();
+    let (records, payload, used) = pack_slots(&encs, &[3, 5]);
+    let analysis = vec![TileAnalysis::default(); 8];
+    // Premise: listed for the tiles the records name, both decode.
+    let right = dirty_view(&[3, 5], &analysis, &records, &payload, used);
+    assert!(right.cdf53_encoded_for(0).is_some_and(|r| r.is_ok()));
+    assert!(right.cdf53_encoded_for(1).is_some_and(|r| r.is_ok()));
+    // Listed in the other order, each record names the other slot's tile.
+    let swapped = dirty_view(&[5, 3], &analysis, &records, &payload, used);
+    assert_eq!(
+        swapped.cdf53_encoded_for(0),
+        Some(Err(RecordError::WrongTile {
+            expected: 5,
+            found: 3
+        }))
+    );
+    assert!(matches!(
+        swapped.cdf53_encoded_for(1),
+        Some(Err(RecordError::WrongTile { .. }))
+    ));
+    // The same for the escalation list.
+    fn view<'a>(
+        records: &'a [u32],
+        payload: &'a [u8],
+        used: u32,
+        list: &'a [u32],
+    ) -> FrameOutputs<'a> {
+        FrameOutputs::from_backing(
+            OutputBacking {
+                escalation_records: records,
+                escalation_payload: payload,
+                escalation_used: used,
+                escalation_list: list,
+                ..OutputBacking::default()
+            },
+            0,
+            0,
+            2,
+        )
+    }
+    assert!(
+        view(&records, &payload, used, &[3, 5])
+            .escalation_encoded_for(1)
+            .is_some_and(|r| r.is_ok())
+    );
+    assert_eq!(
+        view(&records, &payload, used, &[3, 6]).escalation_encoded_for(1),
+        Some(Err(RecordError::WrongTile {
+            expected: 6,
+            found: 5
+        }))
+    );
+    // Dispatched slots with no candidate behind them are not decoded.
+    assert!(
+        view(&records, &payload, used, &[3])
+            .escalation_encoded_for(1)
+            .is_none()
+    );
 }
 
 fn flat(w: u32, h: u32, v: u8) -> Vec<u8> {

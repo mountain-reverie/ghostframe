@@ -11,7 +11,8 @@
 //! 0       byte offset of the payload       1  byte length
 //! 2       present_passes (low 16) | status << 16   (0 ok, 1 no room)
 //! 3..=9   per-pass byte lengths, u16 x 14, pass 0 in the low half of word 3
-//! 10, 11  zero
+//! 10      the tile index the slot encoded (what the shader read from its list)
+//! 11      zero
 //! ```
 //!
 //! The record is GPU-written memory: [`decode_record`] checks all of it and
@@ -58,9 +59,12 @@ pub(crate) enum RecordError {
     /// The payload runs past what the shader reports as used.
     #[error("the payload runs past the bytes the shader handed out")]
     OutOfRange,
-    /// The two reserved words are not zero.
-    #[error("a reserved record word is not zero")]
+    /// The reserved word is not zero.
+    #[error("the reserved record word is not zero")]
     Reserved,
+    /// The record names another tile than the one the slot was listed for.
+    #[error("the record is for tile {found}, not tile {expected}")]
+    WrongTile { expected: u32, found: u32 },
     /// Pass 0, which carries `present_passes`, is not marked present.
     #[error("pass 0 is not marked present")]
     Pass0Missing,
@@ -88,29 +92,34 @@ pub(crate) enum RecordError {
 }
 
 /// Slot `slot` of a mapped output set: its record, from `records`, checked
-/// against `payload` and the shader's byte counter `used`, then cut into
-/// passes. `None` when the slot's record is not inside `records`.
+/// against `payload` and the shader's byte counter `used`, and against `tile`,
+/// the flat index of the tile the slot was listed for, then cut into passes.
+/// `None` when the slot's record is not inside `records`.
 pub(crate) fn decode_slot(
     records: &[u32],
     payload: &[u8],
     used: u32,
     slot: usize,
+    tile: u32,
 ) -> Option<Result<Cdf53Encoded, RecordError>> {
     let from = slot.checked_mul(RECORD_WORDS)?;
     let rec: &[u32; RECORD_WORDS] = records
         .get(from..from.checked_add(RECORD_WORDS)?)?
         .try_into()
         .ok()?;
-    Some(decode_record(rec, payload, used as usize))
+    Some(decode_record(rec, payload, used as usize, tile))
 }
 
 /// Check one slot's record against the payload buffer and cut the payload into
 /// passes. `used` is the shader's byte counter; nothing at or past
-/// `min(used, payload.len())` is read.
+/// `min(used, payload.len())` is read. `tile` is the flat index of the tile
+/// the slot was listed for: the record must name it (word 10), so a record
+/// written for, or left over from, another tile is not sent as this one.
 pub(crate) fn decode_record(
     rec: &[u32; RECORD_WORDS],
     payload: &[u8],
     used: usize,
+    tile: u32,
 ) -> Result<Cdf53Encoded, RecordError> {
     let status = rec[2] >> 16;
     if status != 0 {
@@ -126,8 +135,14 @@ pub(crate) fn decode_record(
         Some(end) if end <= used.min(payload.len()) => {}
         _ => return Err(RecordError::OutOfRange),
     }
-    if rec[10] != 0 || rec[11] != 0 {
+    if rec[11] != 0 {
         return Err(RecordError::Reserved);
+    }
+    if rec[10] != tile {
+        return Err(RecordError::WrongTile {
+            expected: tile,
+            found: rec[10],
+        });
     }
     if present & 1 == 0 {
         return Err(RecordError::Pass0Missing);
@@ -410,8 +425,11 @@ pub(crate) fn choose_encoder(
 mod tests {
     use super::*;
 
+    /// The tile the fixtures' records are for (not 0, which an unwritten word is).
+    const TILE: u32 = 7;
+
     /// The record and payload buffer a correct shader would write for `enc`
-    /// at byte offset `off`.
+    /// at byte offset `off`, for tile [`TILE`].
     fn pack(enc: &Cdf53Encoded, off: usize) -> ([u32; RECORD_WORDS], Vec<u8>) {
         let mut payload = vec![0u8; off];
         let mut rec = [0u32; RECORD_WORDS];
@@ -425,6 +443,7 @@ mod tests {
         rec[0] = off as u32;
         rec[1] = len as u32;
         rec[2] = u32::from(enc.present_passes);
+        rec[10] = TILE;
         (rec, payload)
     }
 
@@ -472,7 +491,7 @@ mod tests {
     }
 
     fn decode(rec: &[u32; RECORD_WORDS], payload: &[u8]) -> Result<Cdf53Encoded, RecordError> {
-        decode_record(rec, payload, payload.len())
+        decode_record(rec, payload, payload.len(), TILE)
     }
 
     #[test]
@@ -501,19 +520,19 @@ mod tests {
     fn bytes_past_the_used_counter_are_never_read() {
         let (rec, payload) = pack(&sample(), 4);
         assert_eq!(
-            decode_record(&rec, &payload, payload.len() - 1),
+            decode_record(&rec, &payload, payload.len() - 1, TILE),
             Err(RecordError::OutOfRange)
         );
         let mut huge = rec;
         huge[1] = u32::MAX;
         assert_eq!(
-            decode_record(&huge, &payload, usize::MAX),
+            decode_record(&huge, &payload, usize::MAX, TILE),
             Err(RecordError::OutOfRange)
         );
         let mut wrapping = rec;
         wrapping[0] = u32::MAX - 3;
         assert_eq!(
-            decode_record(&wrapping, &payload, usize::MAX),
+            decode_record(&wrapping, &payload, usize::MAX, TILE),
             Err(RecordError::OutOfRange)
         );
     }
@@ -523,6 +542,36 @@ mod tests {
         let (mut rec, payload) = pack(&sample(), 0);
         rec[11] = 1;
         assert_eq!(decode(&rec, &payload), Err(RecordError::Reserved));
+    }
+
+    /// A record that names another tile than the slot was listed for, or none
+    /// (word 10 still zero, as an unwritten record is), is refused.
+    #[test]
+    fn a_record_for_another_tile_is_refused() {
+        for found in [0, TILE + 1, TILE ^ 0x8000_0000, u32::MAX] {
+            let (mut rec, payload) = pack(&sample(), 0);
+            rec[10] = found;
+            assert_eq!(
+                decode(&rec, &payload),
+                Err(RecordError::WrongTile {
+                    expected: TILE,
+                    found
+                })
+            );
+        }
+        // The same record is right for the tile it names.
+        let (rec, payload) = pack(&sample(), 0);
+        assert_eq!(
+            decode_record(&rec, &payload, payload.len(), TILE + 1),
+            Err(RecordError::WrongTile {
+                expected: TILE + 1,
+                found: TILE
+            })
+        );
+        assert_eq!(
+            decode_record(&rec, &payload, payload.len(), TILE),
+            Ok(sample())
+        );
     }
 
     #[test]
@@ -653,6 +702,7 @@ mod tests {
         let (mut accepted, mut refused) = (0usize, 0usize);
         for i in 0..50_000usize {
             let mut payload: Vec<u8> = (0..1024).map(|_| next() as u8).collect();
+            let tile = next() as u32;
             let mut rec = [0u32; RECORD_WORDS];
             for w in &mut rec {
                 *w = next() as u32;
@@ -689,12 +739,15 @@ mod tests {
                 for (p, l) in lens.iter().enumerate() {
                     rec[3 + p / 2] |= l << (16 * (p % 2));
                 }
-                rec[10] = 0;
+                rec[10] = tile;
                 rec[11] = 0;
                 payload[off..off + 2].copy_from_slice(&(present as u16).to_be_bytes());
             }
             let used = (next() % 1100) as usize;
-            match decode_record(&rec, &payload, used) {
+            // Half the unstructured records are decoded for the tile they name,
+            // so the checks after the tile check run on them too.
+            let expected = if i % 4 == 1 { rec[10] } else { tile };
+            match decode_record(&rec, &payload, used, expected) {
                 Ok(enc) => {
                     accepted += 1;
                     let total: usize = enc.passes.iter().map(|(_, b)| b.len()).sum();
@@ -821,13 +874,19 @@ mod tests {
         records[RECORD_WORDS..].copy_from_slice(&rec);
         let used = payload.len() as u32;
         assert_eq!(
-            decode_slot(&records, &payload, used, 0),
+            decode_slot(&records, &payload, used, 0, TILE),
             Some(Err(RecordError::Misaligned))
         );
-        assert_eq!(decode_slot(&records, &payload, used, 1), Some(Ok(enc)));
+        assert_eq!(
+            decode_slot(&records, &payload, used, 1, TILE),
+            Some(Ok(enc))
+        );
         // Past the records, and an index that would overflow: no slot.
-        assert_eq!(decode_slot(&records, &payload, used, 2), None);
-        assert_eq!(decode_slot(&records, &payload, used, usize::MAX), None);
+        assert_eq!(decode_slot(&records, &payload, used, 2, TILE), None);
+        assert_eq!(
+            decode_slot(&records, &payload, used, usize::MAX, TILE),
+            None
+        );
     }
 
     #[test]
