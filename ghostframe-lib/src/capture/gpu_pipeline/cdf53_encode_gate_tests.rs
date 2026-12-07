@@ -307,12 +307,24 @@ fn the_encoder_never_writes_past_its_capacity() {
         // SAFETY: the payload buffer is a persistent coherent mapping of `total` bytes, no
         // frame is in flight, and `gpu` is borrowed exclusively.
         unsafe { std::ptr::write_bytes(gpu.cdf53_fallback_out.payload.ptr, FILL, total) };
+        let result = gpu.encode_cdf53_tiles_with(encoder, &refs);
+        // The canary first: it is the property under test, and with the shader's
+        // capacity check removed it fails here, ahead of any premise below.
+        // SAFETY: `encode_cdf53_tiles_with` returned after waiting for its fence (or failing
+        // before the submission, in which case nothing writes), so the GPU is idle and the
+        // mapping is live; the slice is the whole payload buffer, read once.
+        let payload =
+            unsafe { std::slice::from_raw_parts(gpu.cdf53_fallback_out.payload.ptr, total) };
+        let first_touched = payload[limit..].iter().position(|&b| b != FILL);
+        assert_eq!(
+            first_touched, None,
+            "{encoder:?}: the shader wrote past its capacity of {limit} bytes"
+        );
         assert!(
-            gpu.encode_cdf53_tiles_with(encoder, &refs).is_err(),
+            result.is_err(),
             "{encoder:?}: premise: tiles that do not fit make the batch fail"
         );
-        // SAFETY: `encode_cdf53_tiles_with` returned after waiting for its fence, so the GPU
-        // is idle and the mappings are live; nothing writes them meanwhile.
+        // SAFETY: as above; nothing writes the mappings meanwhile.
         let records = unsafe { gpu.cdf53_fallback_out.decode(tiles.len(), |i| i as u32) };
         assert_eq!(records.len(), tiles.len());
         let (mut ok, mut refused) = (0, 0);
@@ -332,14 +344,6 @@ fn the_encoder_never_writes_past_its_capacity() {
         assert!(
             (1..=3).contains(&ok) && refused >= 5 && ok + refused == tiles.len(),
             "{encoder:?}: {ok} accepted, {refused} refused with room for about three"
-        );
-        // SAFETY: as above; the slice is the whole payload buffer, read once.
-        let payload =
-            unsafe { std::slice::from_raw_parts(gpu.cdf53_fallback_out.payload.ptr, total) };
-        let first_touched = payload[limit..].iter().position(|&b| b != FILL);
-        assert_eq!(
-            first_touched, None,
-            "{encoder:?}: the shader wrote past its capacity of {limit} bytes"
         );
         // Premise: the fill was not simply never overwritten.
         assert!(
