@@ -10734,3 +10734,173 @@ async fn a_stranded_reenqueue_of_a_marked_generation_keeps_the_bit() {
     let plain = classify_commit_and_drain(&mut bridge, 2);
     assert!(plain.iter().all(|(th, _)| !th.repaint));
 }
+
+// ---- Leaving H.264 repaints only a screen that holds an H.264 picture (#478) ----
+
+/// A bridge on the GPU path (a worker, so the handoff has a baseline to drop)
+/// in an H.264 stretch entered from the tile codec at frame 10.
+fn in_h264_stretch(first_frame_dirty: bool) -> IoBridge {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.mode.frame_mode = crate::tile::FrameMode::H264;
+    bridge.mode.exit_repaint.on_tile_frame();
+    bridge.mode.exit_repaint.on_enter(10, first_frame_dirty);
+    bridge
+}
+
+/// Make the next classification leave H.264 (the encoder is gone) and run it.
+fn leave_h264(bridge: &mut IoBridge, seq: u32) {
+    bridge.set_h264_encoder_unavailable(true);
+    let (_, prev, new) = bridge.classify_dirty_tiles(
+        &Analysed::default(),
+        &frame::FrameMeta::of(&tiny_frame()),
+        4,
+        4,
+        seq,
+    );
+    assert_eq!(
+        (prev, new),
+        (
+            crate::tile::FrameMode::H264,
+            crate::tile::FrameMode::TileCodec
+        ),
+        "premise: the frame decision left H.264"
+    );
+}
+
+#[tokio::test]
+async fn leaving_h264_on_a_still_screen_without_a_decoded_frame_does_not_invalidate() {
+    let mut bridge = in_h264_stretch(false);
+    leave_h264(&mut bridge, 20);
+    assert!(
+        bridge.frame_path.pending_controls.is_empty(),
+        "no repaint asked: {:?}",
+        bridge.frame_path.pending_controls
+    );
+    assert_eq!(bridge.frame_path.repaint_mark_left, 0);
+    assert_eq!(bridge.h264.refs_counters.exits_no_repaint, 1);
+}
+
+#[tokio::test]
+async fn leaving_h264_with_a_decoded_frame_marks_the_repaint() {
+    let mut bridge = in_h264_stretch(false);
+    bridge.h264_refs_frame_ack(12, 1, 0);
+    leave_h264(&mut bridge, 20);
+    assert_eq!(
+        bridge.frame_path.pending_controls,
+        vec![Control::InvalidateBaseline(0)]
+    );
+    assert_eq!(bridge.frame_path.repaint_mark_left, 1);
+    assert_eq!(bridge.h264.refs_counters.exits_marked, 1);
+}
+
+/// A frame with dirty tiles in the stretch is a picture the client may hold,
+/// decoded or not.
+#[tokio::test]
+async fn leaving_h264_after_a_dirty_frame_marks_the_repaint() {
+    let mut bridge = in_h264_stretch(false);
+    let (analysed, meta, _) = repaint_frame_parts();
+    bridge.classify_dirty_tiles(&analysed, &meta, 4, 4, 11);
+    leave_h264(&mut bridge, 20);
+    assert_eq!(bridge.frame_path.repaint_mark_left, 1);
+}
+
+/// The session-start stretch has no tile picture to protect: unmarked when
+/// nothing was decoded (the client holds nothing back), marked when it was.
+#[tokio::test]
+async fn leaving_h264_from_the_session_start_repaints_unmarked_unless_decoded() {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.fire_session_reset(ConnectionHandle(0));
+    bridge.frame_path.pending_controls.clear();
+    bridge.frame_path.gpu_cushion_left = 0;
+    leave_h264(&mut bridge, 20);
+    assert_eq!(
+        bridge.frame_path.pending_controls,
+        vec![Control::InvalidateBaseline(0)],
+        "a repaint is asked"
+    );
+    assert_eq!(bridge.frame_path.repaint_mark_left, 0, "but not marked");
+    assert_eq!(bridge.h264.refs_counters.exits_unmarked, 1);
+
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.fire_session_reset(ConnectionHandle(0));
+    bridge.frame_path.pending_controls.clear();
+    bridge.frame_path.gpu_cushion_left = 0;
+    bridge.h264_refs_frame_ack(3, 1, 0);
+    leave_h264(&mut bridge, 20);
+    assert_eq!(
+        bridge.frame_path.repaint_mark_left, 1,
+        "marked after a decode"
+    );
+}
+
+/// A decode acknowledged after a no-repaint exit still counts, even though no
+/// manager serves the session any more (the hook is before `h264_refs_live`),
+/// and asks for the repaint once.
+#[tokio::test]
+async fn a_late_decode_ack_after_a_no_repaint_exit_marks_the_repaint_once() {
+    let mut bridge = in_h264_stretch(false);
+    leave_h264(&mut bridge, 20);
+    assert!(!bridge.h264_refs_live(), "premise: no manager serves it");
+    assert!(bridge.frame_path.pending_controls.is_empty(), "premise");
+    bridge.h264_refs_frame_ack(12, 1, 0);
+    assert_eq!(bridge.frame_path.repaint_mark_left, 1);
+    assert_eq!(
+        bridge.frame_path.pending_controls,
+        vec![Control::InvalidateBaseline(0)]
+    );
+    // The same cumulative bit again asks nothing more.
+    bridge.frame_path.pending_controls.clear();
+    bridge.h264_refs_frame_ack(13, 3, 0);
+    assert!(bridge.frame_path.pending_controls.is_empty());
+}
+
+/// Back in H.264 by the time the ack arrives, the new stretch's own exit
+/// decides: the late ack of the old stretch asks for nothing now.
+#[tokio::test]
+async fn a_late_decode_ack_after_h264_was_reentered_asks_nothing() {
+    let mut bridge = in_h264_stretch(false);
+    leave_h264(&mut bridge, 20);
+    bridge.mode.frame_mode = crate::tile::FrameMode::H264;
+    bridge.mode.exit_repaint.on_tile_frame();
+    bridge.mode.exit_repaint.on_enter(30, false);
+    bridge.h264_refs_frame_ack(12, 1, 0);
+    assert!(bridge.frame_path.pending_controls.is_empty());
+    assert_eq!(bridge.frame_path.repaint_mark_left, 0);
+}
+
+/// Go to H.264 through the real frame decision, on a starved link: every
+/// frame up to and including the one that flips the mode is dirty (or none
+/// is), so the entering frame is too.
+async fn enter_h264_through_the_classifier(dirty_frames: bool) -> IoBridge {
+    let (mut bridge, _peer) = repaint_test_bridge();
+    bridge.mode.frame_mode = crate::tile::FrameMode::TileCodec;
+    bridge.mode.adaptation_context.bwe_estimate_bps = 100_000;
+    bridge.mode.adaptation_context.capacity_bps = 100_000;
+    bridge
+        .mode
+        .classifier
+        .set_adaptation_context(bridge.mode.adaptation_context);
+    let (dirty, meta, _) = repaint_frame_parts();
+    let still = Analysed::default();
+    let analysed = if dirty_frames { &dirty } else { &still };
+    for seq in 1..100u32 {
+        tokio::time::advance(std::time::Duration::from_millis(100)).await;
+        bridge.classify_dirty_tiles(analysed, &meta, 4, 4, seq);
+        if bridge.mode.frame_mode == crate::tile::FrameMode::H264 {
+            return bridge;
+        }
+    }
+    panic!("premise: the starved link never entered H.264");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_entering_frame_with_dirty_tiles_makes_the_exit_repaint_marked() {
+    let mut bridge = enter_h264_through_the_classifier(true).await;
+    leave_h264(&mut bridge, 200);
+    assert_eq!(bridge.frame_path.repaint_mark_left, 1);
+
+    let mut bridge = enter_h264_through_the_classifier(false).await;
+    leave_h264(&mut bridge, 200);
+    assert_eq!(bridge.frame_path.repaint_mark_left, 0);
+    assert_eq!(bridge.h264.refs_counters.exits_no_repaint, 1);
+}

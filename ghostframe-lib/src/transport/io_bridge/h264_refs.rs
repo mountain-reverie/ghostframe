@@ -97,6 +97,13 @@ pub(super) struct RefsCounters {
     pub(super) decoded_bits: u64,
     pub(super) refused_bits: u64,
     pub(super) reentries: u64,
+    /// Exits from H.264, by what they did to the screen (#478): no repaint,
+    /// a marked one, an unmarked one; and `exits_late_marked`, the marked
+    /// repaints owed by a decode acknowledged after a no-repaint exit.
+    pub(super) exits_no_repaint: u64,
+    pub(super) exits_marked: u64,
+    pub(super) exits_unmarked: u64,
+    pub(super) exits_late_marked: u64,
     pub(super) reentry_bytes: u64,
     pub(super) anchor_age_ms: u64,
     pub(super) rate_updates: u64,
@@ -260,6 +267,12 @@ pub struct RefsReport {
     /// libva-direct streams moved to openh264 after its fault limit.
     pub backend_demotions: u64,
     pub reentries: u64,
+    /// Exits from H.264 that left the screen alone, repainted it marked, or
+    /// repainted it unmarked; and marked repaints owed to a late decode ack.
+    pub exits_no_repaint: u64,
+    pub exits_marked: u64,
+    pub exits_unmarked: u64,
+    pub exits_late_marked: u64,
     /// Wire bytes of the first frame after each return from the tile codec,
     /// summed; and the age of the anchor it predicted from, last.
     pub reentry_bytes: u64,
@@ -813,6 +826,14 @@ impl IoBridge {
     /// The client's frame ack (0x0A) on an acked-reference session.
     pub(super) fn h264_refs_frame_ack(&mut self, newest: u32, decoded: u64, refused: u64) {
         let now = now_std();
+        // Before the liveness test: a decode acknowledged after the exit still
+        // says a picture reached the screen. The numbering is the capture
+        // sequence, as the manager's.
+        for i in 0..64u32 {
+            if decoded >> i & 1 == 1 {
+                self.note_decoded_for_exit_repaint(newest.wrapping_sub(i) & 0x7FFF_FFFF);
+            }
+        }
         if !self.h264_refs_live() {
             return;
         }
@@ -1142,6 +1163,10 @@ impl IoBridge {
             mtu_retired_idr: c.mtu_retired_idr,
             backend_demotions: c.backend_demotions,
             reentries: c.reentries,
+            exits_no_repaint: c.exits_no_repaint,
+            exits_marked: c.exits_marked,
+            exits_unmarked: c.exits_unmarked,
+            exits_late_marked: c.exits_late_marked,
             reentry_bytes: c.reentry_bytes,
             anchor_age_ms: c.anchor_age_ms,
             rate_updates: c.rate_updates,

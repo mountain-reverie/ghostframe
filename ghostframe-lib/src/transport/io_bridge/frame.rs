@@ -121,6 +121,8 @@ pub(super) struct Mode {
     /// Last two windows' `suspension_detected` flag, OR'd into
     /// `adaptation_context.suspended` to debounce single-window flaps.
     pub(super) recent_suspension_flags: [bool; 2],
+    /// Whether leaving H.264 needs a repaint, and of what kind.
+    pub(super) exit_repaint: exit_repaint::ExitRepaint,
 }
 
 /// Bytes every H.264 fragment is cut short of the datagram limit. It was the
@@ -1086,6 +1088,79 @@ impl IoBridge {
         marked
     }
 
+    /// The H.264 to tile handoff: ask the tracker whether the screen holds an
+    /// H.264 picture and repaint (marked or not) only if it can.
+    ///
+    /// With no worker (unit tests only: production classifies worker frames)
+    /// no H.264 picture can be on screen and there is no baseline to drop,
+    /// but the classifier still hears a repaint.
+    fn h264_exit_repaint(&mut self, seq: u32, now_us: u64) {
+        use super::exit_repaint::ExitAction;
+        let action = self.mode.exit_repaint.on_exit();
+        let c = &mut self.h264.refs_counters;
+        let repaint = match action {
+            ExitAction::NoRepaint => {
+                c.exits_no_repaint += 1;
+                "none"
+            }
+            ExitAction::Repaint { marked: true } => {
+                c.exits_marked += 1;
+                "marked"
+            }
+            ExitAction::Repaint { marked: false } => {
+                c.exits_unmarked += 1;
+                "unmarked"
+            }
+        };
+        if self.frame_path.frame_pipeline.is_some() {
+            match action {
+                ExitAction::NoRepaint => {}
+                ExitAction::Repaint { marked: true } => self.mark_next_repaint(),
+                // One all-dirty frame (`InvalidateBaseline(0)`), no mark: the
+                // client holds nothing back and there is no picture to hide.
+                ExitAction::Repaint { marked: false } => {
+                    self.backend_apply(Control::InvalidateBaseline(0));
+                }
+            }
+        }
+        if action != ExitAction::NoRepaint {
+            self.mode.classifier.note_repaint(now_us);
+        }
+        tracing::info!(
+            target: LOG_TARGET,
+            seq,
+            repaint,
+            "H264→TileCodec handoff"
+        );
+    }
+
+    /// A late decode ack after a `NoRepaint` exit: a picture did reach the
+    /// screen after all, so the repaint is owed, marked. Only while the
+    /// session is still on the tile codec: if it has re-entered H.264 in the
+    /// meantime, the new stretch's own exit decides (the tracker has already
+    /// dropped the debt).
+    pub(super) fn note_decoded_for_exit_repaint(&mut self, seq: u32) {
+        use super::exit_repaint::ExitAction;
+        let Some(action) = self.mode.exit_repaint.on_decoded(seq) else {
+            return;
+        };
+        if self.mode.frame_mode != crate::tile::FrameMode::TileCodec {
+            return;
+        }
+        debug_assert_eq!(action, ExitAction::Repaint { marked: true });
+        self.h264.refs_counters.exits_late_marked += 1;
+        if self.frame_path.frame_pipeline.is_some() {
+            self.mark_next_repaint();
+        }
+        let now_us = crate::narrow::us(now_std().duration_since(self.epoch));
+        self.mode.classifier.note_repaint(now_us);
+        tracing::info!(
+            target: LOG_TARGET,
+            seq,
+            "late decode after a no-repaint exit: marked repaint"
+        );
+    }
+
     /// Queue an `InvalidateBaseline` unless one is already waiting: a reset's
     /// 20-frame cushion must not be shortened to 1 by a discard queued after it
     /// (the processor keeps the last value it is given).
@@ -1834,28 +1909,27 @@ impl IoBridge {
             if prev_mode == FrameMode::TileCodec && new_mode == FrameMode::H264 {
                 self.h264_refs_reentry(now);
             }
-            if prev_mode == FrameMode::H264
-                && new_mode == FrameMode::TileCodec
-                && self.frame_path.frame_pipeline.is_some()
-            {
-                self.mark_next_repaint();
-                self.mode.classifier.note_repaint(now_us);
-                tracing::info!(
-                    target: LOG_TARGET,
-                    seq,
-                    "H264→TileCodec handoff: invalidate_baseline(0) — one lossless repaint frame, marked"
-                );
-            } // No frame worker: only unit tests (the CPU path is `#[cfg(test)]`;
-              // production refuses to start without a worker and drops frames
-              // without one, and this classification runs only for worker
-              // frames), so no H.264 picture can be on screen there and there
-              // is no repaint frame to mark. The classifier still hears it.
-            if prev_mode == FrameMode::H264
-                && new_mode == FrameMode::TileCodec
-                && self.frame_path.frame_pipeline.is_none()
-            {
-                self.mode.classifier.note_repaint(now_us);
+            if prev_mode == FrameMode::H264 && new_mode == FrameMode::TileCodec {
+                self.h264_exit_repaint(seq, now_us);
             }
+        }
+
+        // The exit-repaint tracker follows every classified frame (#478): a
+        // stretch in H.264 is repainted only if it put a picture on the
+        // client's screen. `seq` is the capture sequence, which is also the
+        // manager's frame_seq and what the client's frame ack reports.
+        let has_dirty = !dirty_xy.is_empty();
+        match (prev_mode, new_mode) {
+            (FrameMode::TileCodec, FrameMode::TileCodec) => {
+                self.mode.exit_repaint.on_tile_frame();
+            }
+            (FrameMode::TileCodec, FrameMode::H264) => {
+                self.mode.exit_repaint.on_enter(seq, has_dirty);
+            }
+            (FrameMode::H264, FrameMode::H264) => {
+                self.mode.exit_repaint.on_frame(seq, has_dirty);
+            }
+            (FrameMode::H264, FrameMode::TileCodec) => {} // decided in the flip above
         }
 
         // Update frame mode for next frame's hysteresis reference.

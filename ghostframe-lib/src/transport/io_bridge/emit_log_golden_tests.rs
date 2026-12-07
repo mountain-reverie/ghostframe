@@ -288,6 +288,10 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.h264.refs_counters.decoded_bits);
     set!(b.h264.refs_counters.refused_bits);
     set!(b.h264.refs_counters.reentries);
+    set!(b.h264.refs_counters.exits_no_repaint);
+    set!(b.h264.refs_counters.exits_marked);
+    set!(b.h264.refs_counters.exits_unmarked);
+    set!(b.h264.refs_counters.exits_late_marked);
     set!(b.h264.refs_counters.reentry_bytes);
     set!(b.h264.refs_counters.anchor_age_ms);
     set!(b.h264.refs_counters.rate_updates);
@@ -437,7 +441,7 @@ async fn the_golden_covers_every_event_and_reads_back_every_set_value() {
 /// from derived state (`cache_entries`, `k_pkt`). A refactor that stops
 /// reading a source drops this number; one that starts reading another raises
 /// it; either way the golden changes too, and this says which kind it was.
-const SET_VALUES_ON_A_LINE: usize = 200;
+const SET_VALUES_ON_A_LINE: usize = 203;
 
 /// The rate limit and the accumulator resets: one call logs, a second inside
 /// the interval does not, and the next interval logs the bump counts and the

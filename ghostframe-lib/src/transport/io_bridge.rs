@@ -116,6 +116,8 @@ pub(crate) use pacing::SCHEDULER_TICK_INTERVAL_US;
 mod emit;
 use emit::TileTx;
 
+#[path = "io_bridge/exit_repaint.rs"]
+mod exit_repaint;
 #[path = "io_bridge/h264_rate.rs"]
 mod h264_rate;
 #[path = "io_bridge/h264_refs.rs"]
@@ -840,6 +842,7 @@ impl IoBridge {
                 frame_mode: crate::tile::FrameMode::TileCodec,
                 adaptation_context: crate::tile::classifier::AdaptationContext::default(),
                 recent_suspension_flags: [false, false],
+                exit_repaint: exit_repaint::ExitRepaint::new(),
             },
             epoch: now_std(),
             rate: RateCtl {
