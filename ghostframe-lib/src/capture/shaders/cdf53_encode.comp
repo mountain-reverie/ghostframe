@@ -25,8 +25,11 @@
 //   CDF53_RLE_SUBGROUP=1   encode; RLE scans with subgroup shuffles and
 //                          ballots inside aligned 32-lane clusters
 //                          (cdf53_encode_sg.spv). Roles come from the
-//                          subgroup numbering, so any subgroup size that is
-//                          a multiple of 32 works.
+//                          subgroup numbering. This relies on lanes 0..31 of
+//                          a partial subgroup being active (a 96-invocation
+//                          workgroup fills a 64-lane one only in part), which
+//                          Vulkan does not guarantee; the start-up self-test
+//                          verifies it.
 //   (neither)              encode; RLE scans in workgroup memory, basic
 //                          compute only (cdf53_encode_wg.spv)
 //

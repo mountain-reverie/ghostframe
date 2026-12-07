@@ -120,6 +120,10 @@ When a processor is built, `select_cdf53_encoder` encodes `self_test_tiles()`
 gradient and a 2x2-block checkerboard, at four seeds each) with each
 candidate variant and compares every result with `Cdf53Encoded::of_tile`, the
 CPU encoder. This is validation only; the CPU result is never sent.
+The self-test runs the direct-dispatch fallback path only (at most 36
+workgroups, the byte counter zeroed in the encode stage itself); the production
+dirty path is an indirect dispatch with the counter zeroed in the compact
+stage, which only the GPU gate tests (`cdf53_encode_gate_tests`) cover.
 `choose_encoder` applies the policy:
 
 1. A subgroup variant that was built is tested first; if it passes, it is used.
