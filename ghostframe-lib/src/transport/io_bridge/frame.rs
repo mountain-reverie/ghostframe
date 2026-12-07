@@ -744,7 +744,7 @@ impl IoBridge {
         if self.frame_path.emitting_repaint {
             self.tile
                 .scheduler
-                .mark_repaint_generation(tile_x, tile_y, gen);
+                .mark_repaint_generation(tile_x, tile_y, r#gen);
         }
         self.tile.scheduler.enqueue_refinement_subset_at(
             tile_x,
