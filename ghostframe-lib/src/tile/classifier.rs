@@ -276,7 +276,7 @@ pub(crate) const LOSS_OVERRIDE_THRESHOLD: f32 = 0.10;
 struct GuardState {
     /// The guard is engaged (forcing H264).
     headroom_active: bool,
-    /// When the estimate first went (and has stayed) below the enter
+    /// When capacity first went (and has stayed) below the enter
     /// threshold / above the exit threshold, and for how many evaluations.
     below_since_us: Option<u64>,
     below_evals: u32,
@@ -613,7 +613,7 @@ impl Classifier {
     /// between. Both holds also need [`HEADROOM_MIN_EVALUATIONS`] consecutive
     /// evaluations. An unknown capacity (0) changes nothing and restarts both
     /// holds. Returns whether the guard is engaged.
-    fn headroom_guard_engaged(&mut self, now_us: u64, estimate_bps: u64, idle_us: u64) -> bool {
+    fn headroom_guard_engaged(&mut self, now_us: u64, capacity_bps: u64, idle_us: u64) -> bool {
         // An overridden enter threshold brings the exit threshold along at the
         // 3:2 ratio of the defaults.
         let (enter_bps, exit_bps) = match self.headroom_min_bpus_override {
@@ -624,13 +624,13 @@ impl Classifier {
             None => (HEADROOM_ENTER_BPS, HEADROOM_EXIT_BPS),
         };
         let g = &mut self.guard;
-        let known = estimate_bps > 0;
+        let known = capacity_bps > 0;
         // A static screen cannot raise the estimate (a P frame of a few
         // hundred bytes is no probe): once capacity is back at or above the
         // enter threshold and nothing has changed for a while, let go.
         if g.headroom_active
             && known
-            && estimate_bps >= enter_bps
+            && capacity_bps >= enter_bps
             && idle_us >= HEADROOM_IDLE_RELEASE_US
         {
             g.headroom_active = false;
@@ -640,7 +640,7 @@ impl Classifier {
             g.above_evals = 0;
             return false;
         }
-        if known && estimate_bps < enter_bps {
+        if known && capacity_bps < enter_bps {
             g.above_since_us = None;
             g.above_evals = 0;
             if !g.headroom_active {
@@ -654,7 +654,7 @@ impl Classifier {
                     g.below_evals = 0;
                 }
             }
-        } else if known && estimate_bps > exit_bps {
+        } else if known && capacity_bps > exit_bps {
             g.below_since_us = None;
             g.below_evals = 0;
             if g.headroom_active {
@@ -760,7 +760,7 @@ impl Classifier {
         // when the path stops carrying it. Re-entry (by any path) waits for
         // the flag to have been clear for `H264_STALL_REENTRY_US`.
         // The guard's timers run through a stall and its holdoff (its result
-        // is discarded there): an estimate that recovered while the session
+        // is discarded there): a capacity that recovered while the session
         // was in tile must release the guard on time, not when H.264 returns.
         if tentative_states.is_empty() {
             self.guard.idle_since_us.get_or_insert(now_us);

@@ -428,11 +428,9 @@ impl ClientNet {
     /// internally, so calling it a little early would be harmless, not
     /// wrong).
     ///
-    /// `ClientCore::on_timeout` returns `Vec<Event>` (currently always
-    /// empty — `on_timeout`'s own doc comment notes `handle_datagram` is the
-    /// sole source of render events today) which must still be surfaced
-    /// rather than discarded, in case a future `core` revision starts
-    /// producing timer-driven events; `drain_connection_events` at the end
+    /// `ClientCore::on_timeout` returns `Vec<Event>`: the repaint hold's
+    /// release at its bound (#478) produces tile events there, and they must
+    /// be surfaced rather than discarded. `drain_connection_events` at the end
     /// picks up everything either timer queued onto `core`'s outbox (e.g.
     /// periodic `ReceiverFeedback`) and writes it out over the QUIC
     /// connection / feedback stream.
