@@ -350,8 +350,8 @@ pub struct FrameOutputs<'p> {
     escalation_payload: &'p [u8],
     escalation_records: &'p [u32],
     escalation_used: u32,
-    /// The candidates the escalation dispatch was given, cut to the count it
-    /// ran: slot `k`'s record must name `escalation_list[k]`.
+    /// The candidate buffer the escalation dispatch read: slot `k`'s record must
+    /// name `escalation_list[k]`. Entries past the dispatched count are stale.
     escalation_list: &'p [u32],
     /// How many escalation candidates the GPU dispatched this frame: the only
     /// slots whose record is this frame's.
@@ -419,7 +419,10 @@ impl<'p> FrameOutputs<'p> {
             escalation_payload: b.escalation_payload,
             escalation_records: b.escalation_records,
             escalation_used: b.escalation_used,
-            escalation_list: upto(b.escalation_list, escalation),
+            // Not cut to the count: a slot past it still holds a previous frame's
+            // candidate, which matches its stale record, so only
+            // `escalation_dispatched` keeps such a slot from being decoded.
+            escalation_list: b.escalation_list,
             escalation_dispatched: escalation,
             #[cfg(feature = "cdf53-diag")]
             cdf53_coefficients: b.cdf53_coefficients,
