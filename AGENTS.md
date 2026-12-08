@@ -262,7 +262,9 @@ unit does not restart it.
 **The server joins by interactive login only (owner decision 2026-12-07).**
 `login` and `capture` exit non-zero, naming the variable, when `TS_AUTHKEY`,
 `TS_AUTH_KEY` or `TS_CLIENT_SECRET` is set non-empty, and nothing passes a key
-to tsnet. Do not add a flag, env var or feature that lets one through: a reusable
+to tsnet. The server C API (`ghostframe-server-capi`) has no key parameter and refuses the same variables
+(`gf_server_new*` returns null, `gf_login` returns `GF_LOGIN_KEY_IN_ENVIRONMENT`); the refusal
+lives in `ghostframe_lib::config` and is shared with the daemon. Do not add a flag, env var or feature that lets one through: a reusable
 key lets anyone register a device the access rule admits as the owner. tsnet
 reads those variables itself when `Server.AuthKey` is empty (an empty field is
 not "no key"), so `ghostbridge`'s `newTsnetServer` clears them from the process

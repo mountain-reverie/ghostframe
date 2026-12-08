@@ -102,17 +102,12 @@ pub type GfServerHandle = *mut FfiHandle;
 
 /// The tailnet configuration for a C-API embedder. Embedders are daemons:
 /// sign-in URLs stay out of their logs, so the join must be non-interactive
-/// too, or an unseeded node with no auth key would wait forever for a URL
-/// nobody can read.
-fn embedder_config(
-    hostname: String,
-    authkey: String,
-    state_dir: String,
-    control_url: String,
-) -> GhostbridgeConfig {
+/// too, or an unjoined node would wait forever for a URL nobody can read.
+fn embedder_config(hostname: String, state_dir: String, control_url: String) -> GhostbridgeConfig {
     GhostbridgeConfig {
         hostname,
-        authkey,
+        // Never a key: the server joins by interactive sign-in only.
+        authkey: String::new(),
         state_dir,
         control_url,
         quiet: false,
@@ -129,10 +124,11 @@ fn embedder_config(
 /// redacted from the logs, so a `state_dir` that holds no joined node could
 /// only wait for a sign-in nobody can see; it fails instead (null).
 ///
-/// Passing an `authkey` is discouraged and kept only for ABI compatibility:
-/// a reusable key can be replayed to register a device that the access rule
-/// admits as the owner's, and `ghostframe-server` itself refuses keys. Pass
-/// NULL or an empty string.
+/// There is no auth key: a reusable key can be replayed to register a device
+/// that the access rule admits as the owner's. When `TS_AUTHKEY`,
+/// `TS_AUTH_KEY` or `TS_CLIENT_SECRET` is set (non-empty) in the process
+/// environment this fails (null) and the log names the variable, as
+/// `ghostframe-server` does.
 ///
 /// The server has no input injector and no display controller: the client's
 /// input and display-mode requests are dropped. Use
@@ -143,7 +139,6 @@ fn embedder_config(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_new(
     hostname: *const c_char,
-    authkey: *const c_char,
     state_dir: *const c_char,
     control_url: *const c_char,
 ) -> GfServerHandle {
@@ -151,12 +146,11 @@ pub unsafe extern "C" fn gf_server_new(
     guarded(std::ptr::null_mut(), || {
         // SAFETY: `start_server` needs each string pointer null or a valid,
         // NUL-terminated C string for the call. This function's caller
-        // promised all four are valid C strings.
+        // promised all three are valid C strings.
         unsafe {
             start_server(
                 "gf_server_new",
                 hostname,
-                authkey,
                 state_dir,
                 control_url,
                 None,
@@ -175,16 +169,23 @@ pub unsafe extern "C" fn gf_server_new(
 unsafe fn start_server(
     caller: &str,
     hostname: *const c_char,
-    authkey: *const c_char,
     state_dir: *const c_char,
     control_url: *const c_char,
     input: Option<Arc<dyn InputInjector>>,
     display: Option<Arc<dyn DisplayController>>,
 ) -> GfServerHandle {
-    if hostname.is_null() || authkey.is_null() || state_dir.is_null() || control_url.is_null() {
+    if hostname.is_null() || state_dir.is_null() || control_url.is_null() {
         return std::ptr::null_mut();
     }
-    // SAFETY: all four pointers were checked non-null above, and this
+    // Before anything else is built: a join credential in the environment is
+    // refused, not scrubbed and ignored.
+    if let Some(var) = ghostframe_lib::config::forbidden_auth_env_in_process() {
+        let msg = ghostframe_lib::config::auth_key_refusal(var);
+        tracing::error!("{caller} refused: {msg}");
+        let _ = writeln!(std::io::stderr(), "{caller} failed: {msg}");
+        return std::ptr::null_mut();
+    }
+    // SAFETY: all three pointers were checked non-null above, and this
     // function's caller promised each is a NUL-terminated C string that stays
     // valid for the whole call (and, as "valid" means for a `CStr`, is not
     // written by another thread meanwhile; the `# Safety` doc does not spell
@@ -194,7 +195,6 @@ unsafe fn start_server(
     let config = unsafe {
         embedder_config(
             CStr::from_ptr(hostname).to_string_lossy().into_owned(),
-            CStr::from_ptr(authkey).to_string_lossy().into_owned(),
             CStr::from_ptr(state_dir).to_string_lossy().into_owned(),
             CStr::from_ptr(control_url).to_string_lossy().into_owned(),
         )
@@ -308,12 +308,9 @@ pub struct GfDisplayCallbacks {
 pub struct GfServerOptions {
     /// `sizeof(GfServerOptions)` of the caller's header.
     pub struct_size: u32,
-    /// The four strings follow the rules of `gf_server_new`: non-null,
+    /// The three strings follow the rules of `gf_server_new`: non-null,
     /// NUL-terminated.
     pub hostname: *const c_char,
-    /// Discouraged (replay; the daemon refuses keys), kept for ABI
-    /// compatibility: NULL or empty, and join with `gf_login` instead.
-    pub authkey: *const c_char,
     pub state_dir: *const c_char,
     pub control_url: *const c_char,
     /// NULL: the client's input is dropped.
@@ -454,7 +451,6 @@ impl DisplayController for CDisplayController {
 /// What `gf_server_new_with_options` reads out of the caller's struct.
 struct ParsedOptions {
     hostname: *const c_char,
-    authkey: *const c_char,
     state_dir: *const c_char,
     control_url: *const c_char,
     input: Option<Arc<dyn InputInjector>>,
@@ -483,7 +479,7 @@ unsafe fn parse_options(options: *const GfServerOptions) -> Option<ParsedOptions
     }
     // SAFETY: `struct_size` was just checked to cover the first version of the
     // struct, up to and including `display`, so `input`, `display` and the
-    // four strings are all within the readable bytes. The caller promised the
+    // three strings are all within the readable bytes. The caller promised the
     // callback struct pointers are null or valid, so `as_ref` yields `None` or
     // a reference to an initialised struct (alignment, and no writes by the
     // caller meanwhile, follow from the C pointer type and from "copied during
@@ -498,13 +494,12 @@ unsafe fn parse_options(options: *const GfServerOptions) -> Option<ParsedOptions
         None => None,
         Some(c) => Some(Arc::new(CDisplayController::from_c(c)?) as Arc<dyn DisplayController>),
     };
-    // SAFETY: the four string fields lie within the first-version bytes
+    // SAFETY: the three string fields lie within the first-version bytes
     // checked above, exactly as for `input`. Only the pointers are read here;
     // the strings are not dereferenced.
     unsafe {
         Some(ParsedOptions {
             hostname: std::ptr::addr_of!((*options).hostname).read(),
-            authkey: std::ptr::addr_of!((*options).authkey).read(),
             state_dir: std::ptr::addr_of!((*options).state_dir).read(),
             control_url: std::ptr::addr_of!((*options).control_url).read(),
             input,
@@ -565,7 +560,6 @@ pub unsafe extern "C" fn gf_server_new_with_options(
             start_server(
                 "gf_server_new_with_options",
                 parsed.hostname,
-                parsed.authkey,
                 parsed.state_dir,
                 parsed.control_url,
                 parsed.input,
@@ -1876,8 +1870,9 @@ mod tests {
     /// sign-in nobody can see.
     #[test]
     fn embedder_config_redacts_urls_and_never_waits_for_a_person() {
-        let c = embedder_config("h".into(), String::new(), "/s".into(), String::new());
+        let c = embedder_config("h".into(), "/s".into(), String::new());
         assert!(c.redact_auth_urls && c.non_interactive);
+        assert_eq!(c.authkey, "", "no key ever reaches tsnet");
     }
 
     /// stride * height = 2^32 wraps to 0 in u32; it must be rejected, not accepted as
@@ -2565,10 +2560,9 @@ mod tests {
         // null check before dereferencing any of them; the non-null ones point
         // at a `'static` NUL-terminated C-string literal.
         unsafe {
-            assert!(gf_server_new(n, s, s, s).is_null());
-            assert!(gf_server_new(s, n, s, s).is_null());
-            assert!(gf_server_new(s, s, n, s).is_null());
-            assert!(gf_server_new(s, s, s, n).is_null());
+            assert!(gf_server_new(n, s, s).is_null());
+            assert!(gf_server_new(s, n, s).is_null());
+            assert!(gf_server_new(s, s, n).is_null());
         }
     }
 
@@ -2761,7 +2755,6 @@ mod tests {
         GfServerOptions {
             struct_size: GF_SERVER_OPTIONS_V1_SIZE as u32,
             hostname: s,
-            authkey: s,
             state_dir: s,
             control_url: s,
             input,

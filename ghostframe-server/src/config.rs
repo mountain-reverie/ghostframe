@@ -31,14 +31,7 @@
 //! | `XDG_RUNTIME_DIR` | whether a user systemd manager can be asked (`login` enables and starts the installed unit through it) | unset |
 //! | `GHOSTFRAME_MAX_RESOLUTION` | `WxH` resolution ceiling, or `none` | none (the unit `install` writes sets `1920x1080`) |
 
-/// Environment variables through which tsnet would take a credential to join
-/// a tailnet without a person: its two auth-key spellings, and an OAuth client
-/// secret (which tsnet exchanges for an auth key). Owner decision 2026-12-07:
-/// the server joins by interactive login only, so that a reusable key cannot
-/// be replayed to register a device the access rule would admit as the owner's.
-/// There is no switch to allow one. An empty value carries no key and is
-/// ignored, as tsnet itself ignores it.
-pub(crate) const FORBIDDEN_AUTH_ENV: [&str; 3] = ["TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"];
+pub(crate) use ghostframe_lib::config::FORBIDDEN_AUTH_ENV;
 
 pub(crate) const DEFAULT_CAPTURE_FPS: u64 = 30;
 const DEFAULT_HEARTBEAT_EVERY: u64 = 5;
@@ -156,14 +149,7 @@ impl ServerConfig {
     pub(crate) fn refuse_auth_key_env(&self) -> Result<(), String> {
         match self.auth_key_var {
             None => Ok(()),
-            Some(var) => Err(format!(
-                "{var} is set in the environment, and ghostframe-server does not accept \
-                 auth keys: a node joins the tailnet by interactive sign-in only. Unset \
-                 {var} (for the service: remove it from the unit, its drop-ins and \
-                 the user manager's environment: environment.d, `systemctl --user \
-                 unset-environment {var}`; `systemctl --user show-environment` lists \
-                 it) and run `ghostframe-server login`"
-            )),
+            Some(var) => Err(ghostframe_lib::config::auth_key_refusal(var)),
         }
     }
 
@@ -270,10 +256,7 @@ impl ServerConfig {
             xdg_state_home: nonempty("XDG_STATE_HOME"),
             xdg_runtime_dir: nonempty("XDG_RUNTIME_DIR"),
             home: nonempty("HOME"),
-            auth_key_var: FORBIDDEN_AUTH_ENV
-                .iter()
-                .copied()
-                .find(|k| nonempty(k).is_some()),
+            auth_key_var: ghostframe_lib::config::forbidden_auth_env(&get),
             ts_control_url: get("TS_CONTROL_URL").unwrap_or_default(),
             capture_fps: parse_positive("CAPTURE_FPS", get("CAPTURE_FPS"), DEFAULT_CAPTURE_FPS),
             capture_dump_dir: knob("GHOSTFRAME_CAPTURE_DUMP_DIR")
