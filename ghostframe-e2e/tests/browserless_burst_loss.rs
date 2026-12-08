@@ -1381,7 +1381,7 @@ async fn p5a(ignore_client_nacks: bool, fec_off: bool) -> P5aTotals {
         nack: 0,
         handoff: 0,
     };
-    for i in 0..12u64 {
+    for i in 0..16u64 {
         let seed = 0xB0_B057 ^ (i * 0x100);
         for (model, links) in [
             ("iid5%", s2c_only(|p| p.loss = LOSS_RATE)),
@@ -1518,15 +1518,19 @@ async fn p5a_alone_the_detector_and_the_probe_repair_everything_without_the_clie
 /// A lossy screen with the production adaptive FEC (the two tests above pin it off: their
 /// premise is the ARQ repair). FEC engages on this loss and repairs most of it
 /// before ARQ is asked; the sources of a block it did not recover are handed to
-/// ARQ (`RetxCause::Handoff`). Measured over the 24 runs (12 seeds, quinn-proto
-/// 0.11.19): 2712 retransmissions for 3082 missing records (0.880): 2441 the
-/// detector's, 11 the probe's, 231 NACKs, 29 hand-offs (seed 0xb0bb57, i.i.d.),
-/// and every retransmission is one of loss, probe, NACK or hand-off. Hand-offs
-/// are rare: they need a block FEC could not recover, and which seed has one
-/// moves with every change to the packets quinn sends (ACKs bundled into data
-/// packets in 0.11.19 moved it from seed 0xb0b357 on the 10 runs of the first
-/// five seeds to one of the seven added), which is why the sweep is 12 seeds
-/// wide: the premise below is that one of them handed off. On the first five
+/// ARQ (`RetxCause::Handoff`). Measured over the 32 runs (16 seeds, quinn-proto
+/// 0.11.19, goog_cc primed before the first feedback, #508): 3072 retransmissions
+/// for 3744 missing records (0.821): 2742 the detector's, 2 the probe's, 298
+/// NACKs, 30 hand-offs (seed 0xb0bc57, i.i.d.), and every retransmission is one
+/// of loss, probe, NACK or hand-off. Hand-offs are rare: they need a block FEC
+/// could not recover, and which seed has one moves with every change to the
+/// packets sent (ACKs bundled into data packets in 0.11.19 moved it from seed
+/// 0xb0b357 on the 10 runs of the first five seeds to 0xb0bb57; #508's earlier
+/// application of goog_cc's initial constraints moved the start-up estimate by
+/// one feedback and left none of the first 12 seeds with one, so the sweep grew
+/// to 16), which is why the sweep is wide: the premise below is that one of
+/// them handed off. Before #508, on the first 12 seeds: 2712 retransmissions
+/// for 3082 records (0.880), 29 hand-offs (seed 0xb0bb57). On the first five
 /// seeds (10 runs): 824 retransmissions for 1098 records (0.750) with 33
 /// hand-offs on quinn-proto 0.11.14, 1095 for 1307 (0.838) with none on
 /// 0.11.19. The ratio bound does not measure what FEC repairs: it holds with
