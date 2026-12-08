@@ -74,6 +74,18 @@ pub(super) struct FramePath {
     /// producer whose ticks are refused renders and resubmits a still screen.
     pub(super) unchanged_ticks: u64,
     pub(super) unchanged_ticks_refused: u64,
+    /// Of `unchanged_ticks`, those the worker applied with no image of the
+    /// screen: after a dma-buf frame whose image was freed.
+    pub(super) unchanged_ticks_no_screen: u64,
+    /// The worker holds an image of the last dma-buf frame, as of its last
+    /// answer and of what it has been told since (`ScreenImage::Kept`). See
+    /// [`IoBridge::release_unread_screen`].
+    pub(super) screen_kept: bool,
+    /// Frames and ticks that ended with that image still held, because a
+    /// tile may be encoded from it later, and times it was freed (lifetime
+    /// counts, on `cumulative emit`).
+    pub(super) screen_held_frames: u64,
+    pub(super) screen_releases: u64,
     /// The size of the last refused frame, so a new size always warns, and
     /// when the warn last fired.
     pub(super) last_refused_grid: Option<(u32, u32)>,
@@ -1218,9 +1230,56 @@ impl IoBridge {
         self.frame_path.in_flight = Some(inflight);
     }
 
+    /// Whether an unchanged tick may still be asked to encode a tile from the
+    /// screen, with no frame in between: the condition under which the worker
+    /// keeps the image of a dma-buf frame after the loop has committed it.
+    ///
+    /// The escalation list of a tick is the one thing that reads the screen
+    /// (see `process_frame_inner_unchanged`), and it is made of the tiles
+    /// [`crate::tile::detect_escalation_candidates`] and
+    /// [`Self::detect_stranded_cdf53_tiles`] return. Idle time, ACKs and their
+    /// absence are all that changes between frames, so those can only come to
+    /// return a tile that is already lossy and not yet escalated
+    /// ([`crate::tile::may_escalate_when_idle`]) or one in CDF 5/3 refinement
+    /// (stranded if its passes are lost for good; `PixelPerfect` once they
+    /// are all acknowledged). Solid, PalRle, PixelPerfect and Skip tiles are
+    /// never encoded again without a frame. A session reset or a new client,
+    /// which do re-send every tile, drop the reference: the tick is refused
+    /// and the producer sends pixels.
+    pub(super) fn screen_may_be_read(&self) -> bool {
+        self.tile.metrics_tracker.metrics().iter().any(|m| {
+            crate::tile::may_escalate_when_idle(m)
+                || matches!(m.codec_state, crate::tile::CodecState::Cdf53 { .. })
+        })
+    }
+
+    /// With no frame in flight, tell the worker to free the image it keeps of
+    /// the last dma-buf frame unless a tile may still be encoded from it
+    /// ([`Self::screen_may_be_read`]). Run when a frame or a tick ends: the
+    /// tile states change nowhere else.
+    fn release_unread_screen(&mut self) {
+        if self.frame_path.in_flight.is_some() || !self.frame_path.screen_kept {
+            return;
+        }
+        if self.screen_may_be_read() {
+            self.frame_path.screen_held_frames += 1;
+            return;
+        }
+        let sent = self
+            .frame_path
+            .frame_pipeline
+            .as_ref()
+            .is_some_and(|p| p.send(ToWorker::ReleaseScreen));
+        if sent {
+            self.frame_path.screen_kept = false;
+            self.frame_path.screen_releases += 1;
+        }
+    }
+
     /// A message from the frame worker, for the frame in flight.
     pub(super) fn on_frame_worker_message(&mut self, msg: FromWorker) {
         self.handle_frame_worker_message(msg);
+        self.release_unread_screen();
         // Decode errors that named a tile of the frame that was being committed
         // wait for the commit, so they see the tile's real codec state.
         if self.frame_path.in_flight.is_none() && !self.frame_path.deferred_decode_errors.is_empty()
@@ -1269,13 +1328,22 @@ impl IoBridge {
                 ..
             } => {
                 self.frame_path.gpu_analyse_failures = 0;
+                self.frame_path.screen_kept = analysed.screen == ScreenImage::Kept;
                 if inflight.meta.unchanged {
                     self.frame_path.unchanged_ticks += 1;
+                    if analysed.screen == ScreenImage::Released {
+                        self.frame_path.unchanged_ticks_no_screen += 1;
+                    }
                 }
                 self.on_analysed(inflight, *analysed, worker_us)
             }
             FromWorker::AnalyseFailed { error, .. } => {
                 self.publish_dropped(&inflight.meta);
+                // A stage that failed gave up the image of the last frame; a
+                // refused tick may have left it where it was.
+                if !matches!(error, AnalyseError::Refused(_)) {
+                    self.frame_path.screen_kept = false;
+                }
                 if inflight.epoch != self.sessions.session_epoch {
                     return;
                 }

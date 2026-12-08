@@ -4275,6 +4275,65 @@ async fn a_tile_still_in_the_refinement_queue_is_not_a_stranded_candidate() {
     );
 }
 
+/// `screen_may_be_read` is what keeps the image of a dma-buf frame after the
+/// frame: it has to hold for as long as a later tick, with no frame in
+/// between, can list a tile to encode from the screen. Idle time is all that
+/// passes on such ticks, so for a tile in each state: when it holds, idling
+/// does make the tile a candidate (an idle escalation, or a stranded CDF 5/3
+/// tile); when it does not, no amount of idling does.
+#[tokio::test(start_paused = true)]
+async fn the_screen_may_be_read_exactly_while_idling_can_make_a_tile_a_candidate() {
+    use crate::tile::CodecState;
+
+    let (ours, _peer) = UnixStream::pair().expect("pair");
+    let server = QuicServer::new().expect("QuicServer::new");
+    let (_tx, rx) = mpsc::channel(8);
+    let mut bridge = IoBridge::new_with_injection_for_test(ours, server, rx, 4, 4);
+    bridge.tile.metrics_tracker.resize(4, 4);
+    bridge.mode.frame_mode = crate::tile::FrameMode::TileCodec;
+    assert!(!bridge.screen_may_be_read(), "a grid of untouched tiles");
+
+    let cdf53 = CodecState::Cdf53 {
+        passes_sent: 0,
+        present_passes: 0b0011_1110_0001,
+    };
+    let cases = [
+        (CodecState::Skip, false, false),
+        (CodecState::Solid, false, false),
+        (CodecState::PalRle { palette_id: 2 }, false, false),
+        (CodecState::PixelPerfect, false, false),
+        (CodecState::H264 { frames_in_h264: 3 }, true, false),
+        // Escalated already: its CDF 5/3 generation is what is refined now.
+        (CodecState::H264 { frames_in_h264: 3 }, false, true),
+        // In refinement with passes not acknowledged and nothing left to
+        // retransmit them from: stranded once idle.
+        (cdf53, true, false),
+        (cdf53, true, true),
+    ];
+    for (state, may, escalated) in cases {
+        let at = format!("{state:?} escalated={escalated}");
+        {
+            let m = bridge.tile.metrics_tracker.get_mut(1, 2);
+            m.codec_state = state;
+            m.already_escalated_this_gen = escalated;
+            m.idle_frames = 0;
+        }
+        assert_eq!(bridge.screen_may_be_read(), may, "{at}");
+        assert!(
+            bridge.collect_escalation_candidates().is_empty(),
+            "{at}: premise, a tile that just changed is no candidate"
+        );
+        bridge.tile.metrics_tracker.get_mut(1, 2).idle_frames = 100_000;
+        assert_eq!(bridge.screen_may_be_read(), may, "{at}, idle");
+        let candidates = bridge.collect_escalation_candidates();
+        assert_eq!(
+            candidates,
+            if may { vec![2 * 4 + 1] } else { Vec::new() },
+            "{at}: what a tick would be asked to encode from the screen"
+        );
+    }
+}
+
 /// The tile-injection channel must enqueue injected work into
 /// the scheduler and attempt a drain. With no connected WebTransport
 /// session, `compute_max_datagram_size()` returns `None`, so the drain

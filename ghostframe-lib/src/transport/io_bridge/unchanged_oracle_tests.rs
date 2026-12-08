@@ -85,6 +85,9 @@ fn screen(tick: u32) -> Vec<u8> {
     px
 }
 
+/// Tiles long idle at tick 45, when they go back to the full-frame encoder.
+const IDLE_TO_H264: [u32; 4] = [0, 1, 4, 11];
+
 /// Whether `tick` carries a change the producer would report.
 fn changes_at(tick: u32) -> bool {
     matches!(tick, 0 | 5 | 20 | 40 | 90)
@@ -98,6 +101,9 @@ struct Seen {
     /// `(tick, tile)` for every escalation forward the finish encoded, with
     /// a hash of the pixels it read.
     forwarded: Vec<(usize, u32, u64)>,
+    /// Whether the stand-in held an image of the last frame when each
+    /// `analyse` began, where it models one (`ScreenBackend::image`).
+    image_at_analyse: Vec<bool>,
 }
 
 struct ScreenBackend {
@@ -106,6 +112,11 @@ struct ScreenBackend {
     /// The persistent upload image.
     upload: Option<Vec<u8>>,
     dirty: Vec<u32>,
+    /// `Some` when the stand-in behaves as the GPU path does after a dma-buf
+    /// frame: it holds an image of the frame (`true`) until it is told to
+    /// free it, and an unchanged tick with escalation candidates and no image
+    /// is refused. `upload` stays, as the test's record of the screen.
+    image: Option<bool>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -142,13 +153,16 @@ impl FrameBackend for ScreenBackend {
         escalation: &[u32],
         _want_diag: bool,
     ) -> Result<Analysed, AnalyseError> {
-        self.seen
-            .lock()
-            .unwrap()
-            .escalation
-            .push(escalation.to_vec());
+        {
+            let mut seen = self.seen.lock().unwrap();
+            seen.escalation.push(escalation.to_vec());
+            seen.image_at_analyse.push(self.image == Some(true));
+        }
         match frame.content {
-            Content::Pixels => self.upload = Some(frame.pixels.to_vec()),
+            Content::Pixels => {
+                self.upload = Some(frame.pixels.to_vec());
+                self.image = self.image.map(|_| true);
+            }
             Content::Unchanged => {
                 assert!(
                     frame.pixels.is_empty(),
@@ -156,6 +170,12 @@ impl FrameBackend for ScreenBackend {
                 );
                 if self.upload.is_none() {
                     return Err(String::from("no upload image").into());
+                }
+                if self.image == Some(false) && !escalation.is_empty() {
+                    return Err(AnalyseError::Refused(format!(
+                        "{} tiles to encode and no image",
+                        escalation.len()
+                    )));
                 }
             }
         }
@@ -185,8 +205,18 @@ impl FrameBackend for ScreenBackend {
         Ok(Analysed {
             dirty_analysis: vec![Some(rich); self.dirty.len()],
             dirty_tiles: self.dirty.clone(),
+            screen: match self.image {
+                None => ScreenImage::Persistent,
+                Some(true) => ScreenImage::Kept,
+                Some(false) => ScreenImage::Released,
+            },
             ..Default::default()
         })
+    }
+
+    fn release_screen(&mut self) {
+        assert_eq!(self.image, Some(true), "asked to free an image not held");
+        self.image = Some(false);
     }
 
     fn finish_tile(&mut self, frame: &FrameSubmission, req: &TileRequest<'_>) -> TileOut {
@@ -314,9 +344,31 @@ fn snapshot(b: &IoBridge, seen: &Seen, tick: usize) -> Snap {
     }
 }
 
+/// How a run submits the script.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// Every tick carries its pixels.
+    Full,
+    /// The ticks nothing changed on are sent as `Unchanged`.
+    Damage,
+    /// As `Damage`, to a backend that keeps an image of each frame until the
+    /// loop has it freed, as the GPU path does for dma-buf frames.
+    DamageKeptImage,
+}
+
 /// What a run ended with, besides the per-tick states.
 struct Run {
     snaps: Vec<Snap>,
+    /// After each tick: whether `IoBridge::screen_may_be_read`, and whether
+    /// the tick carried pixels.
+    screen_may_be_read: Vec<bool>,
+    carried_pixels: Vec<bool>,
+    image_at_analyse: Vec<bool>,
+    /// The loop's own counts (`cumulative emit`).
+    ticks_refused: u64,
+    ticks_no_screen: u64,
+    screen_held_frames: u64,
+    screen_releases: u64,
     unchanged_ticks: u32,
     pixel_perfect_tiles: usize,
     escalated: usize,
@@ -341,14 +393,15 @@ fn forwards_read_the_screen(run: &Run, forwards: &[(usize, u32, u64)]) -> Result
     Ok(())
 }
 
-/// One pass over the script. `damage_mode` sends `Unchanged` for the ticks
-/// the script says nothing changed on.
-async fn run(damage_mode: bool) -> Run {
+/// One pass over the script. `to_h264` are the tiles that go back to the
+/// full-frame encoder at tick 45.
+async fn run(mode: Mode, to_h264: &[u32]) -> Run {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let backend = ScreenBackend {
         prev: None,
         upload: None,
         dirty: Vec::new(),
+        image: (mode == Mode::DamageKeptImage).then_some(false),
         seen: seen.clone(),
     };
     let (our_end, peer) = std::os::unix::net::UnixStream::pair().expect("pair");
@@ -366,12 +419,18 @@ async fn run(damage_mode: bool) -> Run {
     let _peer = tokio::net::UnixStream::from_std(peer).unwrap();
 
     let mut snaps = Vec::new();
+    let mut screen_may_be_read = Vec::new();
+    let mut carried_pixels = Vec::new();
     let mut unchanged_ticks = 0;
     for tick in 0..TICKS {
         // A few tiles go back to the full-frame encoder mid-run, so the
-        // idle-escalation counters have something to count.
-        if tick == 45 {
-            for t in [0u32, 1, 4, 11] {
+        // idle-escalation counters have something to count. A tile only
+        // gets there through a frame (the classifier reads a tile that
+        // changed), so where the image of the frame matters that tick
+        // carries the screen again.
+        let h264_tick = tick == 45;
+        if h264_tick {
+            for &t in to_h264 {
                 bridge
                     .tile
                     .metrics_tracker
@@ -379,7 +438,12 @@ async fn run(damage_mode: bool) -> Run {
                     .codec_state = CodecState::H264 { frames_in_h264: 40 };
             }
         }
-        let unchanged = damage_mode && !changes_at(tick);
+        let unchanged = match mode {
+            Mode::Full => false,
+            Mode::Damage => !changes_at(tick),
+            Mode::DamageKeptImage => !changes_at(tick) && !h264_tick,
+        };
+        carried_pixels.push(!unchanged);
         let frame = FrameSubmission {
             width: W,
             height: H,
@@ -440,6 +504,11 @@ async fn run(damage_mode: bool) -> Run {
             }
         }
         snaps.push(snapshot(&bridge, &seen.lock().unwrap(), tick as usize));
+        screen_may_be_read.push(bridge.screen_may_be_read());
+    }
+    // One more call, so the stand-in has seen what the last tick left it.
+    if let Some(p) = bridge.frame_path.frame_pipeline.take() {
+        drop(p);
     }
     let pixel_perfect_tiles = (0..COLS * ROWS)
         .filter(|&i| {
@@ -461,9 +530,17 @@ async fn run(damage_mode: bool) -> Run {
         .filter(|e| !e.is_empty())
         .count();
     let forwarded = seen.lock().unwrap().forwarded.clone();
+    let image_at_analyse = seen.lock().unwrap().image_at_analyse.clone();
     Run {
         forwarded,
         snaps,
+        screen_may_be_read,
+        carried_pixels,
+        image_at_analyse,
+        ticks_refused: bridge.frame_path.unchanged_ticks_refused,
+        ticks_no_screen: bridge.frame_path.unchanged_ticks_no_screen,
+        screen_held_frames: bridge.frame_path.screen_held_frames,
+        screen_releases: bridge.frame_path.screen_releases,
         unchanged_ticks,
         pixel_perfect_tiles,
         escalated,
@@ -510,8 +587,8 @@ fn first_divergence(a: &Run, b: &Run) -> Option<String> {
 
 #[tokio::test]
 async fn unchanged_ticks_leave_the_state_machine_where_a_full_compare_does() {
-    let full = run(false).await;
-    let damage = run(true).await;
+    let full = run(Mode::Full, &IDLE_TO_H264).await;
+    let damage = run(Mode::Damage, &IDLE_TO_H264).await;
     // The measurement is not vacuous: the damage run really skipped pixels,
     // tiles reached PixelPerfect and idle escalation fired, in both.
     assert!(
@@ -541,4 +618,77 @@ async fn unchanged_ticks_leave_the_state_machine_where_a_full_compare_does() {
     );
     assert_eq!(first_divergence(&full, &damage), None);
     assert_eq!(full.snaps, damage.snaps);
+}
+
+/// The image of a frame is kept only while a tile may still be encoded from
+/// it. The stand-in holds an image of each frame it is given until the loop
+/// has it freed, and refuses a tick that has tiles to encode and no image, as
+/// the GPU path does after a dma-buf frame. Over the script:
+///
+/// - no tick is refused, and the state machine is where a full compare
+///   leaves it after every tick: whenever the loop asked for an encode from
+///   the screen (an idle escalation of a lossy tile, or a stranded CDF 5/3
+///   tile sent again), the image was there;
+/// - the image is held after a tick exactly when a frame left one and some
+///   tile is lossy and not yet escalated, or in CDF 5/3 refinement: it is
+///   freed with the frame when no tile is, and on the tick the last such
+///   tile is acknowledged whole;
+/// - with the image freed the ticks go on being applied.
+#[tokio::test]
+async fn the_image_of_a_frame_is_kept_only_while_a_tile_may_be_encoded_from_it() {
+    // Tile 2 changed at tick 40: it is not idle enough to escalate when it
+    // goes to the full-frame encoder, and does on a later, unchanged, tick.
+    let to_h264 = [0u32, 1, 2, 4, 11];
+    let full = run(Mode::Full, &to_h264).await;
+    let kept = run(Mode::DamageKeptImage, &to_h264).await;
+    assert!(
+        kept.unchanged_ticks >= TICKS - 10,
+        "only {} unchanged ticks",
+        kept.unchanged_ticks
+    );
+    assert_eq!(
+        kept.ticks_refused, 0,
+        "a tick found no image to encode from"
+    );
+    assert_eq!(first_divergence(&full, &kept), None);
+    assert_eq!(full.snaps, kept.snaps);
+    assert_eq!(forwards_read_the_screen(&kept, &kept.forwarded), Ok(()));
+
+    // What each tick left the worker holding, as the next `analyse` saw it.
+    let mut held = false;
+    let (mut held_ticks, mut freed_ticks) = (0u64, 0u64);
+    for t in 0..(TICKS - 1) as usize {
+        let had = held || kept.carried_pixels[t];
+        held = had && kept.screen_may_be_read[t];
+        assert_eq!(
+            kept.image_at_analyse[t + 1],
+            held,
+            "tick {t}: frame={} an image before={} a tile may be encoded from it={}",
+            kept.carried_pixels[t],
+            had && !kept.carried_pixels[t],
+            kept.screen_may_be_read[t]
+        );
+        held_ticks += u64::from(held);
+        freed_ticks += u64::from(!held);
+    }
+    // Not vacuous: both happened, for long enough, and the forwards the
+    // image is kept for ran on unchanged ticks.
+    assert!(
+        held_ticks > 20,
+        "the image was held after {held_ticks} ticks"
+    );
+    assert!(freed_ticks > 20, "and freed after {freed_ticks}");
+    assert!(
+        kept.forwarded.iter().any(|f| !kept.carried_pixels[f.0 - 1]),
+        "no escalation forward ran on an unchanged tick"
+    );
+    assert!(
+        kept.ticks_no_screen > 20,
+        "{} ticks were applied without an image",
+        kept.ticks_no_screen
+    );
+    assert!(kept.screen_releases >= 2, "{}", kept.screen_releases);
+    assert!(kept.screen_held_frames >= held_ticks);
+    // The runs that model no image are not told to free one.
+    assert_eq!(full.screen_releases + full.screen_held_frames, 0);
 }

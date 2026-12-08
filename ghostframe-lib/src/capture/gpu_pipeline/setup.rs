@@ -1904,7 +1904,7 @@ impl GpuFrameProcessor {
                 prev_image: None,
                 upload: None,
                 damage_baseline: false,
-                dmabuf_screen: None,
+                dmabuf_screen: DmabufScreen::None,
                 #[cfg(test)]
                 probe: Default::default(),
                 sad_buf: HostBuffer {

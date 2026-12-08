@@ -473,11 +473,14 @@ int32_t gf_server_submit_frame(GfServerHandle handle,
  * Quality refinement of a still picture advances with the submissions, so
  * an embedder whose screen goes still keeps ticking with
  * `gf_server_try_submit_unchanged`, after a dmabuf frame as after a pixels
- * frame. The library applies the ticks to its own copy of the frame, on its
- * GPU (processing a dmabuf frame makes that copy; it costs the memory of
- * one frame there until the next frame). The dmabuf is not held for them:
- * `release` runs when the frame was processed, and the embedder may draw
- * into the buffer again while it ticks.
+ * frame. The dmabuf is not held for them: `release` runs when the frame was
+ * processed, and the embedder may draw into the buffer again while it
+ * ticks. Nor is a copy of the picture, as a rule: processing a dmabuf frame
+ * copies it into an image on the library's GPU, and that image, the memory
+ * of one frame there, is freed once the frame is sent unless some part of
+ * the picture went out lossy or is still being refined, in which case it is
+ * kept until that part has been sent again exactly. Ticks are taken either
+ * way.
  *
  * # Safety
  * `handle` must be a valid pointer from `gf_server_new` or
@@ -510,7 +513,9 @@ int32_t gf_server_try_submit_frame(GfServerHandle handle, const struct GfFrame *
  *   the same.
  * - `2`  -- the library holds no screen to apply a tick to: before the
  *   first frame, while a client that just connected is still being sent
- *   whole pictures, after a frame the library dropped. Nothing was queued.
+ *   whole pictures, after a frame the library dropped, or when a part of
+ *   the picture has to be sent again and the library has freed its copy of
+ *   the last dmabuf frame. Nothing was queued.
  *   Submit the current pixels (either submit function) and tick again once
  *   they are queued. This repeats for a few tens of frames after a client
  *   connects, and a tick can be answered `2` once more after the pixels

@@ -16,8 +16,8 @@ pub use crate::transport::instruments::BlockRepairSplit;
 pub use crate::transport::io_bridge::{
     AnalyseError, Analysed, BridgeSnapshot, Cdf53Encoded, Control, FecAdaptProbe, FrameBackend,
     H264Report, IdrCause, InjectedFrame, InjectedH264, IoBridge, MemStream, OwnedPalRle,
-    PixelSource, TileOut, TileRequest, TileTimings, TransportProbe, block_k_bucket_range,
-    mem_stream_pair,
+    PixelSource, ScreenImage, TileOut, TileRequest, TileTimings, TransportProbe,
+    block_k_bucket_range, mem_stream_pair,
 };
 pub use crate::transport::model_controller::{RTT_WINDOW, model_window};
 pub use crate::transport::origin::OriginPolicy;

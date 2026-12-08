@@ -33,9 +33,14 @@ pub(crate) fn detect_escalation_candidates(metrics: &MetricsTracker, k_max: usiz
 }
 
 fn is_eligible(m: &TileMetrics) -> bool {
-    if m.idle_frames <= IDLE_THRESHOLD {
-        return false;
-    }
+    m.idle_frames > IDLE_THRESHOLD && may_escalate_when_idle(m)
+}
+
+/// Whether idle time alone makes the tile a candidate: everything of the
+/// eligibility but the idle threshold. While this holds for some tile, a
+/// later tick may ask for an encode from the screen with no frame in between,
+/// so whoever holds the screen's pixels has to keep them.
+pub(crate) fn may_escalate_when_idle(m: &TileMetrics) -> bool {
     if m.already_escalated_this_gen {
         return false;
     }
@@ -123,6 +128,45 @@ mod tests {
         m.codec_state = CodecState::H264 { frames_in_h264: 5 };
         m.already_escalated_this_gen = true;
         assert!(detect_escalation_candidates(&t, 100).is_empty());
+    }
+
+    /// A tile that is not a candidate-to-be never becomes one by idling.
+    #[test]
+    fn idle_time_only_escalates_a_tile_that_may_escalate() {
+        let states = [
+            CodecState::Skip,
+            CodecState::Solid,
+            CodecState::PalRle { palette_id: 3 },
+            CodecState::PixelPerfect,
+            CodecState::Cdf53 {
+                passes_sent: 0,
+                present_passes: 0x3FFF,
+            },
+            CodecState::H264 { frames_in_h264: 2 },
+        ];
+        for state in states {
+            for escalated in [false, true] {
+                let mut t = make_tracker(1, 1);
+                let m = t.get_mut(0, 0);
+                m.codec_state = state;
+                m.already_escalated_this_gen = escalated;
+                let may = may_escalate_when_idle(t.get(0, 0));
+                assert_eq!(
+                    may,
+                    matches!(state, CodecState::H264 { .. }) && !escalated,
+                    "{state:?} escalated={escalated}"
+                );
+                for idle in [0, IDLE_THRESHOLD, IDLE_THRESHOLD + 1, 10_000] {
+                    t.get_mut(0, 0).idle_frames = idle;
+                    let candidate = !detect_escalation_candidates(&t, 4).is_empty();
+                    assert_eq!(
+                        candidate,
+                        may && idle > IDLE_THRESHOLD,
+                        "{state:?} escalated={escalated} idle={idle}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
