@@ -1662,7 +1662,8 @@ async fn a_decode_error_for_a_tile_in_flight_waits_for_the_commit() {
 }
 
 /// Dropping the bridge stops waiting for a stuck worker after the bound, not
-/// when the stuck call returns.
+/// when the stuck call returns. The worker here owes no dma-buf release; one
+/// that does is waited for (`dmabuf_release_tests`).
 #[tokio::test]
 async fn shutdown_waits_for_the_worker_only_for_the_bound() {
     let backend = RecordingBackend {

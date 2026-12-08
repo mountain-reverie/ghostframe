@@ -1814,14 +1814,14 @@ pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeo
 /// Then calls the input `release_held` callback, if one was given, on the
 /// calling thread. Must not be called from a callback.
 ///
-/// Every dmabuf frame the library still holds is given back: `release` (see
-/// `GfDmabuf`) has been called for each frame that was queued or being
-/// processed by the time this returns. The one exception is a frame whose
-/// processing is stuck in a GPU or encoder call: the library waits 1.5 s
-/// for it, then leaves that thread behind, and the `release` of that one
-/// frame runs when the call comes back, after this function returned, or
-/// never. Keep the `user_data` of a `release` valid until it was called,
-/// not until this returns.
+/// Every dmabuf frame the library still holds is given back: when this
+/// returns, `release` (see `GfDmabuf`) has been called for every
+/// `gf_server_try_submit_frame` that returned `0`, with no exception, and
+/// will not be called again. A frame that is being processed is waited for,
+/// however long its GPU or encoder call takes: this function does not return
+/// while a `release` is owed. Processing a frame normally takes a few
+/// milliseconds; a GPU or encoder driver call that never returns makes this
+/// function never return either (the library logs a warning after 1.5 s).
 ///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
