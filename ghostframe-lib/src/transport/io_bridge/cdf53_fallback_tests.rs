@@ -236,3 +236,74 @@ fn the_classifier_never_outputs_pixel_perfect() {
         prop_assert!(!matches!(out, CodecState::PixelPerfect));
     });
 }
+
+/// The backend of a frame left on the GPU: it holds the frame, encodes its
+/// tiles by coordinate, and is handed no pixels (the loop has none).
+struct HeldFrameBackend {
+    held: Vec<u8>,
+    asked: Arc<std::sync::Mutex<Vec<(u32, u32)>>>,
+}
+
+impl FrameBackend for HeldFrameBackend {
+    fn apply(&mut self, _control: Control) {}
+    fn analyse(
+        &mut self,
+        _frame: &FrameSubmission,
+        _escalation: &[u32],
+        _want_diag: bool,
+    ) -> Result<Analysed, AnalyseError> {
+        unreachable!("no frame is sent")
+    }
+    fn finish_tile(&mut self, _frame: &FrameSubmission, _req: &TileRequest<'_>) -> TileOut {
+        unreachable!("no frame is sent")
+    }
+    fn finish_discard(&mut self) {}
+    fn encode_cdf53_tiles(&mut self, _tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
+        Err("the loop has no pixels of this frame to hand over".into())
+    }
+    fn encode_cdf53_frame_tiles(
+        &mut self,
+        tiles: &[(u32, u32)],
+    ) -> Result<Vec<Cdf53Encoded>, String> {
+        self.asked.lock().unwrap().extend_from_slice(tiles);
+        let grid = TileGrid::new(W, W);
+        Ok(tiles
+            .iter()
+            .map(|&(x, y)| Cdf53Encoded::of_tile(&grid.extract_tile(&self.held, W * 4, x, y)))
+            .collect())
+    }
+}
+
+/// A frame whose pixels were left on the GPU reaches the dispatch with none.
+/// The tiles it must still send as CDF 5/3 when it commits (a PalRle tile
+/// whose payload was never made, and a Solid tile whose colour the analysis
+/// could not name) are asked of the backend by coordinate and decode to
+/// exactly the frame it holds; a Solid tile with a colour sends that colour.
+#[tokio::test]
+async fn a_frame_left_on_the_gpu_commits_its_fallback_tiles_by_coordinate() {
+    let mut b = bridge();
+    let held = frame();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    b.set_frame_backend(Box::new(HeldFrameBackend {
+        held: held.clone(),
+        asked: asked.clone(),
+    }));
+    b.tile.metrics_tracker.get_mut(2, 1).codec_state = CodecState::PalRle { palette_id: 3 };
+    b.tile.metrics_tracker.get_mut(0, 3).codec_state = CodecState::Solid;
+    b.tile.metrics_tracker.get_mut(1, 0).codec_state = CodecState::Solid;
+    b.frame_path.solid_colors.insert((1, 0), [4, 3, 2, 1]);
+    let mut none = HashMap::new();
+    dispatch(&mut b, &[], &[(2, 1), (0, 3), (1, 0)], Some(&mut none));
+    assert_eq!(*asked.lock().unwrap(), [(2, 1), (0, 3)]);
+    for (tx, ty) in [(2u8, 1u8), (0, 3)] {
+        let grid = TileGrid::new(W, W);
+        assert_eq!(
+            decode_from_scheduler(&b, tx, ty),
+            bgr(&grid.extract_tile(&held, W * 4, tx as u32, ty as u32)),
+            "tile ({tx},{ty}) must decode to the held frame exactly"
+        );
+    }
+    let solid = crate::transport::reliable_emitter::EmitKey::new(1 | TILE_DATAGRAM_FLAG, 1, 0, 0);
+    let sent = b.wire.reliable_emitter.cache.get(&solid).expect("sent");
+    assert_eq!(sent.datagram[24..], [4, 3, 2, 1]);
+}

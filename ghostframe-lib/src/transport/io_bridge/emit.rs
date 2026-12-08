@@ -449,6 +449,10 @@ impl IoBridge {
     /// (which the GPU policy cannot reach in production) the tiles are left
     /// uncommitted and an error is logged; unit-test builds use the CPU
     /// encoder as scaffolding so the routing can be tested without a GPU.
+    ///
+    /// An empty `pixels` is a frame whose pixels were left on the GPU
+    /// (`PixelSource::Gpu`): the worker encodes the tiles from its own image
+    /// of the frame, by coordinate.
     fn commit_cdf53_fallback(
         &mut self,
         tiles: &[(u32, u32)],
@@ -471,18 +475,25 @@ impl IoBridge {
         }
         let mut failed: Vec<(u32, u32)> = Vec::new();
         if !missing.is_empty() {
-            let tile_bgra: Vec<Vec<u8>> = missing
-                .iter()
-                .map(|&(x, y)| grid.extract_tile(pixels, stride, x, y))
-                .collect();
+            let on_gpu = pixels.is_empty();
+            let tile_bgra: Vec<Vec<u8>> = if on_gpu {
+                Vec::new()
+            } else {
+                missing
+                    .iter()
+                    .map(|&(x, y)| grid.extract_tile(pixels, stride, x, y))
+                    .collect()
+            };
             let refs: Vec<&[u8]> = tile_bgra.iter().map(|t| t.as_slice()).collect();
             // A round trip to the frame worker, which owns the GPU. The loop
             // waits for it (see `FramePipeline::encode_cdf53_tiles`).
-            let encoded_by_gpu = self
-                .frame_path
-                .frame_pipeline
-                .as_ref()
-                .map(|p| p.encode_cdf53_tiles(&refs));
+            let encoded_by_gpu = self.frame_path.frame_pipeline.as_ref().map(|p| {
+                if on_gpu {
+                    p.encode_cdf53_frame_tiles(&missing)
+                } else {
+                    p.encode_cdf53_tiles(&refs)
+                }
+            });
             let batch: Option<Vec<Cdf53Encoded>> = match encoded_by_gpu {
                 Some(Ok(c)) => Some(c),
                 Some(Err(e)) => {
@@ -496,8 +507,7 @@ impl IoBridge {
                     None
                 }
                 #[cfg(test)]
-                None => Some(refs.iter().map(|t| Cdf53Encoded::of_tile(t)).collect()),
-                #[cfg(not(test))]
+                None if !on_gpu => Some(refs.iter().map(|t| Cdf53Encoded::of_tile(t)).collect()),
                 None => {
                     tracing::error!(target: LOG_TARGET, tiles = missing.len(),
                         "cdf53 fallback needs the frame backend; tiles not sent this frame");
@@ -603,7 +613,15 @@ impl IoBridge {
                     .copied()
                     .filter(
                         |&(x, y)| match self.tile.metrics_tracker.get(x, y).codec_state {
-                            CodecState::Cdf53 { .. } | CodecState::Solid => false,
+                            CodecState::Cdf53 { .. } => false,
+                            // Its colour is the frame's own pixel, or what
+                            // the analysis named for a frame with no pixels
+                            // on the CPU; the rare tile with neither (see
+                            // `solid_color`) has no encoder left but this one.
+                            CodecState::Solid => {
+                                pixels.is_empty()
+                                    && !self.frame_path.solid_colors.contains_key(&(x, y))
+                            }
                             CodecState::PalRle { .. } => !has_payload(&palrle_payloads, (x, y)),
                             CodecState::H264 { .. }
                             | CodecState::PixelPerfect
@@ -702,10 +720,7 @@ impl IoBridge {
                         Some(px)
                     };
                     let Some(solid) = solid else {
-                        tracing::error!(target: LOG_TARGET, tile_x, tile_y,
-                            "solid tile with neither pixels nor a colour from the analysis; \
-                             tile not sent, the baseline is invalidated so it is sent again");
-                        self.ensure_baseline_invalidated();
+                        debug_assert!(false, "Solid tile without a colour was not sent as CDF 5/3");
                         continue;
                     };
                     (Codec::Solid, solid.to_vec())

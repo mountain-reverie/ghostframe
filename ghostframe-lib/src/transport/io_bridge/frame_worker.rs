@@ -121,6 +121,12 @@ pub(super) enum ToWorker {
         tiles: Vec<Vec<u8>>,
         reply: std_mpsc::Sender<Result<Vec<Cdf53Encoded>, String>>,
     },
+    /// `FrameBackend::encode_cdf53_frame_tiles`: the same, for tiles of the
+    /// frame just finished that the loop has no pixels of.
+    EncodeFrameTiles {
+        tiles: Vec<(u32, u32)>,
+        reply: std_mpsc::Sender<Result<Vec<Cdf53Encoded>, String>>,
+    },
     /// `FrameBackend::release_screen`: sent once the frame in flight has been
     /// committed, when the tile states say no tick will read the screen. Not
     /// answered.
@@ -267,13 +273,34 @@ impl FramePipeline {
     /// so a frame's epoch cannot change under it. Bounded, so a stuck GPU
     /// fails the batch (its tiles are retried) instead of freezing the loop.
     pub(super) fn encode_cdf53_tiles(&self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
+        let tiles = tiles.iter().map(|t| t.to_vec()).collect();
+        self.encode_on_worker(|reply| ToWorker::Encode { tiles, reply })
+    }
+
+    /// [`Self::encode_cdf53_tiles`] for tiles `(x, y)` of the frame the worker
+    /// just finished, read from the backend's own image of it: for a frame
+    /// whose pixels were left on the GPU (`PixelSource::Gpu`). The worker has
+    /// started no other frame since (the loop has one in flight at most and
+    /// is committing it) and has not been told to free the image (the loop
+    /// sends `ReleaseScreen` after the commit), so that image is still this
+    /// frame's.
+    pub(super) fn encode_cdf53_frame_tiles(
+        &self,
+        tiles: &[(u32, u32)],
+    ) -> Result<Vec<Cdf53Encoded>, String> {
+        let tiles = tiles.to_vec();
+        self.encode_on_worker(|reply| ToWorker::EncodeFrameTiles { tiles, reply })
+    }
+
+    /// Send the worker an encode request and wait for its answer.
+    fn encode_on_worker(
+        &self,
+        request: impl FnOnce(std_mpsc::Sender<Result<Vec<Cdf53Encoded>, String>>) -> ToWorker,
+    ) -> Result<Vec<Cdf53Encoded>, String> {
         self.encode_requests
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (reply, answer) = std_mpsc::channel();
-        let sent = self.send(ToWorker::Encode {
-            tiles: tiles.iter().map(|t| t.to_vec()).collect(),
-            reply,
-        });
+        let sent = self.send(request(reply));
         if !sent {
             return Err("the frame worker has stopped".into());
         }
@@ -434,6 +461,10 @@ fn run_worker(
             ToWorker::Encode { tiles, reply } => {
                 let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
                 let result = locked(|| backend.encode_cdf53_tiles(&refs));
+                let _ = reply.send(result);
+            }
+            ToWorker::EncodeFrameTiles { tiles, reply } => {
+                let result = locked(|| backend.encode_cdf53_frame_tiles(&tiles));
                 let _ = reply.send(result);
             }
             ToWorker::ReleaseScreen => locked(|| backend.release_screen()),

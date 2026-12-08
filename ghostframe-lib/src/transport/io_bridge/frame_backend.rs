@@ -168,6 +168,12 @@ pub enum PixelSource {
     Readback(ReadbackFrame),
     /// Pixels the backend holds itself: none, for an unchanged tick.
     Owned(Vec<u8>),
+    /// No pixels on the CPU: the frame is a dma-buf whose whole image the
+    /// backend keeps on the GPU. A solid tile's colour is in the analysis
+    /// (`Analysed::dirty_analysis`), and a tile the loop needs encoded when it
+    /// commits is asked for by coordinate
+    /// ([`FrameBackend::encode_cdf53_frame_tiles`]).
+    Gpu,
 }
 
 /// Real-clock nanoseconds the tile stage spent, for the `frame.tile_stages`
@@ -355,7 +361,9 @@ pub trait FrameBackend: Send {
     fn finish_discard(&mut self);
 
     /// Free the image kept of the last frame ([`ScreenImage::Kept`]), if any.
-    /// The loop calls this between frames, once no tile's state can make it
+    /// The loop calls this between frames, after it has committed the last
+    /// one (its commit may still ask for tiles of that image, see
+    /// [`Self::encode_cdf53_frame_tiles`]), once no tile's state can make it
     /// ask a tick for an encode from the screen (`IoBridge::screen_may_be_read`).
     /// The ticks that follow are still applied.
     fn release_screen(&mut self) {}
@@ -367,6 +375,26 @@ pub trait FrameBackend: Send {
     /// flight: it reads the tiles it is given, not the GPU's outputs. One GPU
     /// round trip per 512 tiles.
     fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String>;
+
+    /// CDF 5/3 encode of the tiles `(x, y)` of the frame `finish_tile` last
+    /// finished, read from the backend's own image of that frame: one
+    /// [`Cdf53Encoded`] per tile, in order. What
+    /// [`Self::encode_cdf53_tiles`] is to a frame whose pixels the loop
+    /// holds, for a frame it holds none of ([`PixelSource::Gpu`]). `Err`,
+    /// with nothing encoded, when the backend holds no image of that frame.
+    ///
+    /// The image of a frame left on the GPU lives from its `analyse` to the
+    /// [`Self::release_screen`] or the `analyse` that follows, whatever the
+    /// tile states: `finish_tile` reads it, then this call, which the loop
+    /// makes while it commits the frame. The loop sends `release_screen` only
+    /// once that commit is done.
+    fn encode_cdf53_frame_tiles(
+        &mut self,
+        tiles: &[(u32, u32)],
+    ) -> Result<Vec<Cdf53Encoded>, String> {
+        let _ = tiles;
+        Err("this frame backend keeps no image of a frame".into())
+    }
 }
 
 /// The stream a planned request opens: its picture size, rate and frame rate,
@@ -522,12 +550,19 @@ pub(crate) struct GpuBackend {
     refused_record_frames: u32,
     /// What the tile path copied out of dma-buf frames through a CPU mapping.
     dmabuf_readback: DmabufReadbackStats,
+    /// The frame `finish_tile` last finished is the dma-buf frame whose
+    /// image the processor keeps (`GpuFrameProcessor::dmabuf_screen_size`),
+    /// and its pixels were left there ([`PixelSource::Gpu`]). Cleared by the
+    /// next `analyse`, which replaces that image, and by `release_screen`,
+    /// which frees it.
+    frame_on_gpu: bool,
 }
 
 /// The tile path's CPU reads of dma-buf frames, since the backend started.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DmabufReadbackStats {
-    /// Dma-buf frames the tile path read pixels of.
+    /// Dma-buf frames the tile path finished, whether or not it read any
+    /// pixel of them.
     pub frames: u64,
     /// Bytes copied out of their mappings.
     pub copied_bytes: u64,
@@ -578,6 +613,7 @@ impl GpuBackend {
             held: None,
             refused_record_frames: 0,
             dmabuf_readback: DmabufReadbackStats::default(),
+            frame_on_gpu: false,
         }
     }
 
@@ -587,7 +623,8 @@ impl GpuBackend {
         self.dmabuf_readback
     }
 
-    /// Where the tile path reads `frame`'s pixels from. A dma-buf frame is
+    /// Where the tile path reads `frame`'s pixels from, for a frame that
+    /// does not stay on the GPU ([`Self::stays_on_gpu`]). A dma-buf frame is
     /// read back through a CPU mapping: only `tiles` (flat indices) when the
     /// caller knows which tiles it will read, the whole frame otherwise.
     fn pixel_source(
@@ -604,6 +641,18 @@ impl GpuBackend {
         if !frame.pixels.is_empty() {
             return Ok(PixelSource::Frame);
         }
+        let read = self.read_dmabuf(frame, tiles)?;
+        self.count_dmabuf_frame(frame);
+        Ok(PixelSource::Readback(read))
+    }
+
+    /// Copy `frame`'s dma-buf out through a CPU mapping, and count the bytes:
+    /// only `tiles` (flat indices) when given, the whole frame otherwise.
+    fn read_dmabuf(
+        &mut self,
+        frame: &FrameSubmission,
+        tiles: Option<&[u32]>,
+    ) -> Result<ReadbackFrame, String> {
         let Some(fd) = frame.dmabuf_fd.as_ref() else {
             return Err(
                 "TileCodec mode but no pixels and no DMA-BUF fd; skipping frame".to_string(),
@@ -630,9 +679,15 @@ impl GpuBackend {
                  skipping frame to avoid emitting zero-filled tiles"
             )
         })?;
+        self.dmabuf_readback.copied_bytes += read.copied_bytes() as u64;
+        Ok(read)
+    }
+
+    /// Count a dma-buf frame the tile path finished, after what it copied of
+    /// it was counted, and say where the totals stand.
+    fn count_dmabuf_frame(&mut self, frame: &FrameSubmission) {
         let stats = &mut self.dmabuf_readback;
         stats.frames += 1;
-        stats.copied_bytes += read.copied_bytes() as u64;
         stats.frame_bytes += u64::from(frame.stride) * u64::from(frame.height);
         // At each doubling, so a session of any length writes a handful of lines.
         if stats.frames.is_power_of_two() {
@@ -643,7 +698,44 @@ impl GpuBackend {
                 "dmabuf tile readback (bytes the tile path copied out of dma-buf frames \
                  through a CPU mapping, against the size of those frames; cumulative)");
         }
-        Ok(PixelSource::Readback(read))
+    }
+
+    /// Whether the tile path leaves `frame`'s pixels on the GPU: a dma-buf
+    /// frame the processor imported and kept whole in an image of its own, so
+    /// the fallback tiles are encoded from that image and no dirty tile is
+    /// copied to the CPU. Not so for a frame with pixels on the CPU, a
+    /// dma-buf the GPU refused to import (read through a CPU mapping by the
+    /// processor already), a frame whose image was given up before its finish
+    /// (`Control::ForgetDamage`), or a `cdf53-diag` build, whose comparison
+    /// reads the pixels of the dirty tiles.
+    fn stays_on_gpu(&self, frame: &FrameSubmission) -> bool {
+        !cfg!(feature = "cdf53-diag")
+            && frame.content != crate::frame_damage::Content::Unchanged
+            && frame.pixels.is_empty()
+            && frame.dmabuf_fd.is_some()
+            && self.processor.dmabuf_screen_size() == Some((frame.width, frame.height))
+    }
+
+    /// CDF 5/3 encodings of the tiles `(x, y)` of the dma-buf frame the
+    /// processor keeps, read from its image on the GPU.
+    fn encode_screen_tiles(&mut self, tiles: &[(u32, u32)]) -> Result<Vec<Cdf53Encoded>, String> {
+        use crate::tile::TILE_SIZE;
+        let (w, h) = self
+            .processor
+            .dmabuf_screen_size()
+            .ok_or("no image of the last dma-buf frame is kept")?;
+        let (cols, rows) = (w.div_ceil(TILE_SIZE), h.div_ceil(TILE_SIZE));
+        let flat = tiles
+            .iter()
+            .map(|&(x, y)| {
+                (x < cols && y < rows)
+                    .then_some(y * cols + x)
+                    .ok_or_else(|| format!("tile ({x}, {y}) is off the {cols}x{rows} grid"))
+            })
+            .collect::<Result<Vec<u32>, String>>()?;
+        self.processor
+            .encode_cdf53_screen_tiles(&flat)
+            .map_err(|e| e.to_string())
     }
 
     /// The processor, for the tests that tamper with a frame's records between
@@ -710,6 +802,20 @@ impl FrameBackend for GpuBackend {
             .map_err(|e| e.to_string())
     }
 
+    fn encode_cdf53_frame_tiles(
+        &mut self,
+        tiles: &[(u32, u32)],
+    ) -> Result<Vec<Cdf53Encoded>, String> {
+        debug_assert!(
+            self.held.is_none(),
+            "encode_cdf53_frame_tiles during a frame in flight"
+        );
+        if !self.frame_on_gpu {
+            return Err("the last frame finished was not left on the GPU".into());
+        }
+        self.encode_screen_tiles(tiles)
+    }
+
     fn apply(&mut self, control: Control) {
         match control {
             Control::InvalidateBaseline(n) => self.processor.invalidate_baseline(n),
@@ -724,6 +830,7 @@ impl FrameBackend for GpuBackend {
         want_diag: bool,
     ) -> Result<Analysed, AnalyseError> {
         self.held = None;
+        self.frame_on_gpu = false;
         self.processor.set_escalation_candidates(escalation);
         let borrowed_fd = frame.dmabuf_fd.as_ref().map(|fd| fd.as_fd());
         let result = match borrowed_fd {
@@ -794,6 +901,11 @@ impl FrameBackend for GpuBackend {
     fn release_screen(&mut self) {
         #[cfg(test)]
         let _gpu = crate::gpu_test_lock::lock();
+        debug_assert!(
+            self.held.is_none(),
+            "release_screen during a frame in flight"
+        );
+        self.frame_on_gpu = false;
         self.processor.release_dmabuf_screen();
     }
 
@@ -1015,20 +1127,31 @@ impl FrameBackend for GpuBackend {
         // The view is dead from here: the re-encode and the fallback encode
         // below take `&mut self.processor`.
 
-        // Pixels the tile path reads: the dirty and escalation re-encodes of a
-        // refused record and the fallback tiles here, then the loop's own
-        // (a solid tile's colour, a fallback tile it encodes at commit), all
-        // from the same source and all of dirty tiles, but for the escalation
-        // tiles encoded again. Those are all a dma-buf frame is read back for.
-        let read_tiles: Vec<u32> = analysis
-            .dirty_tiles
-            .iter()
-            .copied()
-            .chain(in_dirty_list.iter().copied())
-            .chain(refused_escalation.iter().map(|&(_, flat)| flat))
-            .chain(req.fallback.iter().map(|&(x, y)| y * cols + x))
-            .collect();
-        let pixels = self.pixel_source(frame, Some(&read_tiles));
+        // A dma-buf frame the processor kept whole stays on the GPU: its
+        // fallback tiles are encoded from that image, and the loop takes a
+        // solid tile's colour from the analysis. Only the tiles of a refused
+        // record are read back, when there is one.
+        let on_gpu = self.stays_on_gpu(frame);
+        self.frame_on_gpu = on_gpu;
+        // Otherwise, the pixels the tile path reads: the dirty and escalation
+        // re-encodes of a refused record and the fallback tiles here, then
+        // the loop's own (a solid tile's colour, a fallback tile it encodes
+        // at commit), all from the same source and all of dirty tiles, but
+        // for the escalation tiles encoded again. Those are all such a
+        // dma-buf frame is read back for.
+        let pixels = if on_gpu {
+            Ok(PixelSource::Gpu)
+        } else {
+            let read_tiles: Vec<u32> = analysis
+                .dirty_tiles
+                .iter()
+                .copied()
+                .chain(in_dirty_list.iter().copied())
+                .chain(refused_escalation.iter().map(|&(_, flat)| flat))
+                .chain(req.fallback.iter().map(|&(x, y)| y * cols + x))
+                .collect();
+            self.pixel_source(frame, Some(&read_tiles))
+        };
         if pixels.is_err() {
             return empty(pixels);
         }
@@ -1036,7 +1159,7 @@ impl FrameBackend for GpuBackend {
             Ok(PixelSource::Frame) => &frame.pixels,
             Ok(PixelSource::Readback(rb)) => rb,
             Ok(PixelSource::Owned(v)) => v,
-            Err(_) => &[],
+            Ok(PixelSource::Gpu) | Err(_) => &[],
         };
 
         // The grid is the frame's own (`process_frame` refuses a picture the
@@ -1059,9 +1182,24 @@ impl FrameBackend for GpuBackend {
                     "cdf53 GPU record refused");
             }
             lap.lap_ns();
+            // A frame left on the GPU has no pixels here: the refused tiles,
+            // and only they, are read back from its dma-buf.
+            let refused_pixels = on_gpu.then(|| {
+                let refused: Vec<u32> = refused_dirty
+                    .iter()
+                    .chain(&refused_escalation)
+                    .map(|&(_, flat)| flat)
+                    .collect();
+                self.read_dmabuf(frame, Some(&refused))
+                    .inspect_err(|e| tracing::warn!(target: LOG_TARGET, "{e}"))
+                    .ok()
+            });
             let redone = Self::reencode_refused(
                 grid.as_ref().ok(),
-                source_pixels,
+                match &refused_pixels {
+                    Some(read) => read.as_deref().unwrap_or(&[]),
+                    None => source_pixels,
+                },
                 frame.stride,
                 cols,
                 &cdf53_dirty,
@@ -1113,13 +1251,20 @@ impl FrameBackend for GpuBackend {
                 "cdf53 fallback skipped: the frame has no valid tile grid");
         }
         if let Some(grid) = grid.as_ref().ok().filter(|_| !fallback.is_empty()) {
-            let tiles: Vec<Vec<u8>> = fallback
-                .iter()
-                .map(|&(x, y)| grid.extract_tile(source_pixels, frame.stride, x, y))
-                .collect();
-            let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
             lap.lap_ns();
-            match self.processor.encode_cdf53_tiles(&refs) {
+            let encoded = if on_gpu {
+                self.encode_screen_tiles(&fallback)
+            } else {
+                let tiles: Vec<Vec<u8>> = fallback
+                    .iter()
+                    .map(|&(x, y)| grid.extract_tile(source_pixels, frame.stride, x, y))
+                    .collect();
+                let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
+                self.processor
+                    .encode_cdf53_tiles(&refs)
+                    .map_err(|e| e.to_string())
+            };
+            match encoded {
                 // One encoding per tile; a short result would leave tiles out
                 // of the output without a word.
                 Ok(encodings) if encodings.len() == fallback.len() => {
@@ -1137,6 +1282,9 @@ impl FrameBackend for GpuBackend {
             timings.fallback_encode_ns += lap.lap_ns();
         }
 
+        if on_gpu {
+            self.count_dmabuf_frame(frame);
+        }
         TileOut {
             pixels,
             palrle,

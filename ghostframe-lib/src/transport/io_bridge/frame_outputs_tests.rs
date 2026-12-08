@@ -815,3 +815,462 @@ fn dmabuf_real_a_solid_tiles_color_in_the_analysis_is_its_first_pixel() {
     }
     buffer.destroy(b.processor_mut());
 }
+
+/// `px` (tight `W` x `H` BGRA) laid out at `stride`, the bytes between the
+/// rows set to `0xEE`.
+#[cfg(not(feature = "cdf53-diag"))]
+fn strided(px: &[u8], stride: u32) -> Vec<u8> {
+    let mut bytes = vec![0xEE; (stride * H) as usize];
+    for y in 0..H as usize {
+        let (from, to) = (y * (W * 4) as usize, y * stride as usize);
+        bytes[to..to + (W * 4) as usize].copy_from_slice(&px[from..from + (W * 4) as usize]);
+    }
+    bytes
+}
+
+/// The fallback tiles of a `finish_tile`, by flat index, sorted.
+#[cfg(not(feature = "cdf53-diag"))]
+fn fallback_by_tile(out: &super::frame_backend::TileOut) -> Vec<(u32, Cdf53Encoded)> {
+    let mut v: Vec<(u32, Cdf53Encoded)> = out
+        .cdf53_fallback
+        .iter()
+        .map(|((x, y), e)| (y * COLS + x, e.clone()))
+        .collect();
+    v.sort_by_key(|(t, _)| *t);
+    v
+}
+
+/// The PalRle index of each tile of the compact list, by flat index, sorted:
+/// the GPU fills the list in no fixed order.
+#[cfg(not(feature = "cdf53-diag"))]
+fn palrle_index_by_tile(out: &super::frame_backend::TileOut) -> Vec<(u32, Vec<u8>)> {
+    let list = &out.palrle.compact_list;
+    if list.is_empty() {
+        return Vec::new();
+    }
+    assert_eq!(out.palrle.index.len() % list.len(), 0);
+    let per_tile = out.palrle.index.len() / list.len();
+    let mut v: Vec<(u32, Vec<u8>)> = list
+        .iter()
+        .zip(out.palrle.index.chunks(per_tile.max(1)))
+        .map(|(&t, index)| (t, index.to_vec()))
+        .collect();
+    v.sort_by_key(|(t, _)| *t);
+    v
+}
+
+/// A dma-buf frame the GPU imported stays on the GPU: the tile path copies no
+/// byte of it to the CPU, in its finish or when the loop commits it. Its
+/// fallback tiles are encoded from the image the processor keeps, and they,
+/// with the dirty list and the PalRle inputs, are what the same pixels
+/// submitted as CPU pixels produce, byte for byte. The producer draws over
+/// its buffer as soon as the frame is finished. A frame whose image was given
+/// up before its finish is read back as before. Needs a Vulkan GPU, which CI
+/// has not: it skips the `dmabuf_real_` prefix.
+#[cfg(not(feature = "cdf53-diag"))]
+#[test]
+fn dmabuf_real_finish_tile_leaves_an_imported_frame_on_the_gpu() {
+    use super::frame_backend::{Control, PixelSource};
+    const STRIDE: u32 = W * 4 + 64;
+    let _gpu = crate::gpu_test_lock::lock();
+    let _readback = crate::capture::dmabuf::serial_for_tests();
+    let mut b = backend();
+    // The same frames as CPU pixels, through another backend.
+    let mut cpu = backend();
+    let buffer =
+        crate::capture::gpu_pipeline::ProducerBuffer::new(b.processor_mut(), (STRIDE * H) as usize);
+    let oracle = |px: &[u8], tiles: &[u32]| -> Vec<(u32, Cdf53Encoded)> {
+        tiles
+            .iter()
+            .map(|&t| (t, Cdf53Encoded::of_tile(&tile_of(px, t))))
+            .collect()
+    };
+    let scribble = vec![0x5A; (STRIDE * H) as usize];
+    let mut frames = 0;
+    let mut finish = |b: &mut GpuBackend,
+                      cpu: &mut GpuBackend,
+                      px: &[u8],
+                      fallback: &[(u32, u32)],
+                      forget: bool| {
+        let req = TileRequest {
+            cols: COLS,
+            rows: ROWS,
+            escalation: &[],
+            fallback,
+        };
+        buffer.draw(&strided(px, STRIDE));
+        let f = real_dmabuf_submission(&buffer, (W, H, STRIDE));
+        let analysed = b
+            .analyse(&f, &[], false)
+            .expect("analyse the dma-buf frame");
+        assert_eq!(
+            b.processor_mut().last_ingest_tier(),
+            Some(crate::capture::gpu_pipeline::IngestTier::DmabufBuffer),
+            "premise: the frame went through the GPU import"
+        );
+        if forget {
+            b.apply(Control::ForgetDamage);
+        }
+        let before = b.dmabuf_readback_stats();
+        let out = b.finish_tile(&f, &req);
+        let after = b.dmabuf_readback_stats();
+        frames += 1;
+        assert_eq!(after.frames, frames, "every dma-buf frame is counted");
+        assert_eq!(
+            after.frame_bytes - before.frame_bytes,
+            u64::from(STRIDE * H)
+        );
+        // The library is done with the buffer: its producer draws again.
+        drop(f);
+        buffer.draw(&scribble);
+
+        let p = submission(px);
+        let cpu_analysed = cpu.analyse(&p, &[], false).expect("analyse the pixels");
+        assert_eq!(analysed.dirty_tiles, cpu_analysed.dirty_tiles);
+        let cpu_out = cpu.finish_tile(&p, &req);
+        assert_eq!(dirty_by_tile(&out), dirty_by_tile(&cpu_out), "dirty list");
+        assert_eq!(fallback_by_tile(&out), fallback_by_tile(&cpu_out));
+        assert_eq!(palrle_index_by_tile(&out), palrle_index_by_tile(&cpu_out));
+        (
+            out,
+            analysed.dirty_tiles,
+            after.copied_bytes - before.copied_bytes,
+        )
+    };
+
+    // Frame 1: every tile dirty, and noise, so the frame's own compact list
+    // holds them all and there is no fallback tile to encode.
+    let px1 = pixels(1);
+    let (out1, dirty1, copied1) = finish(&mut b, &mut cpu, &px1, &[], false);
+    assert_eq!(dirty1.len(), (COLS * ROWS) as usize, "premise: all dirty");
+    assert!(matches!(out1.pixels, Ok(PixelSource::Gpu)));
+    assert_eq!(copied1, 0, "no byte of frame 1 was copied to the CPU");
+
+    // What the loop asks for when it commits: by coordinate, from the image.
+    assert_eq!(
+        b.encode_cdf53_frame_tiles(&[(1, 1), (3, 2), (0, 0)])
+            .expect("frame tiles"),
+        oracle(&px1, &[5, 11, 0])
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect::<Vec<_>>(),
+        "tiles of the frame just finished, though its buffer was drawn over"
+    );
+    assert!(
+        b.encode_cdf53_frame_tiles(&[(COLS, 0)]).is_err(),
+        "a tile off the grid is refused, not read from the next row"
+    );
+
+    // Frame 2: two tiles change, to one colour each, which the compact list
+    // leaves out. One of them and an unchanged tile are fallback tiles.
+    let mut px2 = px1.clone();
+    for (idx, color) in [(5u32, [1u8, 2, 3, 4]), (10, [250, 0, 9, 0xFF])] {
+        let (x0, y0) = ((idx % COLS) * 32, (idx / COLS) * 32);
+        for y in y0..y0 + 32 {
+            for x in x0..x0 + 32 {
+                let at = ((y * W + x) * 4) as usize;
+                px2[at..at + 4].copy_from_slice(&color);
+            }
+        }
+    }
+    let (out2, mut dirty2, copied2) = finish(&mut b, &mut cpu, &px2, &[(2, 0), (1, 1)], false);
+    dirty2.sort_unstable();
+    assert_eq!(dirty2, [5, 10], "premise: two tiles changed");
+    assert!(matches!(out2.pixels, Ok(PixelSource::Gpu)));
+    assert_eq!(copied2, 0, "no byte of frame 2 was copied to the CPU");
+    assert_eq!(fallback_by_tile(&out2), oracle(&px2, &[2, 5]));
+
+    // Frame 3: its image is given up before the finish, so it is read back
+    // as a frame the GPU could not import is, and encodes the same.
+    let px3 = pixels(3);
+    let (out3, dirty3, copied3) = finish(&mut b, &mut cpu, &px3, &[(2, 0)], true);
+    assert!(matches!(out3.pixels, Ok(PixelSource::Readback(_))));
+    assert!(copied3 > 0 && !dirty3.is_empty());
+    assert!(
+        b.encode_cdf53_frame_tiles(&[(0, 0)]).is_err(),
+        "no image of a frame that was read back"
+    );
+    buffer.destroy(b.processor_mut());
+}
+
+/// A refused record of a frame left on the GPU: its tile, and no other, is
+/// read back and encoded again on the CPU, and takes its place in the list.
+#[cfg(not(feature = "cdf53-diag"))]
+#[test]
+fn dmabuf_real_a_refused_record_of_a_frame_on_the_gpu_reads_back_its_tile_only() {
+    use super::frame_backend::PixelSource;
+    const STRIDE: u32 = W * 4 + 64;
+    const TILE: u64 = 32 * 32 * 4;
+    let _gpu = crate::gpu_test_lock::lock();
+    let _readback = crate::capture::dmabuf::serial_for_tests();
+    let mut b = backend();
+    let buffer =
+        crate::capture::gpu_pipeline::ProducerBuffer::new(b.processor_mut(), (STRIDE * H) as usize);
+    let px = pixels(6);
+    buffer.draw(&strided(&px, STRIDE));
+    let f = real_dmabuf_submission(&buffer, (W, H, STRIDE));
+    let analysed = b.analyse(&f, &[0, 1, 2], false).expect("analyse");
+    assert!(
+        analysed.dirty_tiles.len() >= 3,
+        "premise: the first frame lists tiles"
+    );
+    b.processor_mut().refuse_cdf53_dirty_record(1);
+    b.processor_mut().refuse_cdf53_escalation_record(2);
+    let slots = [stranded(0), stranded(1), stranded(2)];
+    let out = b.finish_tile(&f, &request(&slots));
+    assert_eq!(
+        b.refused_record_frames(),
+        1,
+        "the refusals reached finish_tile"
+    );
+    assert!(matches!(out.pixels, Ok(PixelSource::Gpu)));
+    let stats = b.dmabuf_readback_stats();
+    assert!(
+        stats.copied_bytes == TILE || stats.copied_bytes == 2 * TILE,
+        "the refused tiles alone were read back (one tile if both records \
+         are of the same tile), not the {} dirty ones: {} bytes",
+        analysed.dirty_tiles.len(),
+        stats.copied_bytes
+    );
+    let got = dirty_by_tile(&out);
+    assert!(got.len() >= 3, "premise: the frame lists tiles");
+    for (tile, e) in &got {
+        assert_eq!(
+            e,
+            &Cdf53Encoded::of_tile(&tile_of(&px, *tile)),
+            "tile {tile}"
+        );
+    }
+    for (slot, idx) in [0u32, 1, 2].into_iter().enumerate() {
+        let got = out.cdf53_escalation[slot]
+            .as_ref()
+            .unwrap_or_else(|| panic!("slot {slot} has an encoding"));
+        assert_eq!(
+            got,
+            &Cdf53Encoded::of_tile(&tile_of(&px, idx)),
+            "slot {slot}"
+        );
+    }
+    drop(f);
+    buffer.destroy(b.processor_mut());
+}
+
+/// Run one submission through the loop and the frame worker, as
+/// `begin_gpu_frame` does once a client is connected, until it is committed.
+#[cfg(not(feature = "cdf53-diag"))]
+async fn through_the_loop(bridge: &mut super::IoBridge, frame: FrameSubmission) {
+    bridge.frame_path.frame_seq += 1;
+    let seq = bridge.frame_path.frame_seq;
+    let candidates = bridge.collect_escalation_candidates();
+    bridge.start_analysis(frame, seq, 1200, candidates, 0);
+    while bridge.frame_path.in_flight.is_some() {
+        let rx = &mut bridge.frame_path.frame_pipeline.as_mut().unwrap().rx;
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the worker answered within 10 s")
+            .expect("the worker is alive");
+        bridge.on_frame_worker_message(msg);
+    }
+}
+
+/// The image of a dma-buf frame left on the GPU lives from the frame's
+/// analysis until the loop has committed the frame, whatever the tile states,
+/// and past that only while a tile may still be encoded from it.
+///
+/// The frame here has no lossy tile: every tile is one colour. One of them
+/// (a single white pixel, the colour the analysis cannot name) has no encoder
+/// left when the frame commits, so the loop asks the worker for it by
+/// coordinate then, after the frame's finish and after the producer has drawn
+/// over its buffer: what is queued for it is the CPU encoding of the frame's
+/// tile, byte for byte. That tile is then in CDF 5/3 refinement, so the image
+/// stays; once its passes are acknowledged the next tick frees the image, the
+/// worker has none to encode from, and the ticks go on. A frame that leaves
+/// no such tile loses its image as soon as it is committed.
+#[cfg(not(feature = "cdf53-diag"))]
+#[tokio::test]
+async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it() {
+    use crate::tile::CodecState;
+    const FW: u32 = 97;
+    const FH: u32 = 65;
+    const STRIDE: u32 = FW * 4 + 20;
+    const TCOLS: u32 = 4;
+    const CORNER: (u32, u32) = (3, 2);
+    let grid = crate::tile::TileGrid::new(FW, FH);
+    // The buffer is the producer's: made on a device of its own, so that the
+    // backend, which moves to the worker thread, owns nothing of it.
+    let producer = GpuFrameProcessor::new(256).expect("the producer's Vulkan device");
+    let buffer =
+        crate::capture::gpu_pipeline::ProducerBuffer::new(&producer, (STRIDE * FH) as usize);
+    let drawn = |corner: [u8; 4]| -> Vec<u8> {
+        let mut bytes = vec![0xEE; (STRIDE * FH) as usize];
+        for y in 0..FH {
+            for x in 0..FW {
+                let idx = (y / 32) * TCOLS + x / 32;
+                let px = if (x / 32, y / 32) == CORNER {
+                    corner
+                } else {
+                    [(idx * 17 + 1) as u8, (idx * 29 + 3) as u8, idx as u8, 255]
+                };
+                let at = (y * STRIDE + x * 4) as usize;
+                bytes[at..at + 4].copy_from_slice(&px);
+            }
+        }
+        bytes
+    };
+    let tick = |timestamp_us: u32| FrameSubmission {
+        width: FW,
+        height: FH,
+        stride: FW * 4,
+        pixels: Vec::new().into(),
+        dmabuf_fd: None,
+        timestamp_us,
+        content: Content::Unchanged,
+        damage: FrameDamage::Unknown,
+        capture_done_ns: 0,
+    };
+
+    let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+    let server = crate::QuicServer::new().expect("server");
+    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+    let mut bridge = super::IoBridge::new_with_frames_for_test(ours, server, rx);
+    bridge.set_frame_backend(Box::new(backend()));
+    bridge.hooks.test.test_commit_dg_size = Some(1200);
+    // The worker's answer to "encode tile 0 of the frame you keep".
+    let ask = |bridge: &super::IoBridge| {
+        bridge
+            .frame_path
+            .frame_pipeline
+            .as_ref()
+            .unwrap()
+            .encode_cdf53_frame_tiles(&[(0, 0)])
+    };
+    let state = |bridge: &super::IoBridge, (x, y): (u32, u32)| {
+        bridge.tile.metrics_tracker.get(x, y).codec_state
+    };
+
+    // A frame whose corner tile the analysis cannot name the colour of.
+    let bytes = drawn([0xFF; 4]);
+    buffer.draw(&bytes);
+    let mut frame = real_dmabuf_submission(&buffer, (FW, FH, STRIDE));
+    frame.timestamp_us = 1_000_000;
+    through_the_loop(&mut bridge, frame).await;
+    // The producer has its buffer back.
+    buffer.draw(&vec![0x5A; bytes.len()]);
+    for idx in 0..TCOLS * 3 {
+        let xy = (idx % TCOLS, idx / TCOLS);
+        if xy == CORNER {
+            assert!(
+                matches!(state(&bridge, xy), CodecState::Cdf53 { .. }),
+                "the corner tile went out as CDF 5/3: {:?}",
+                state(&bridge, xy)
+            );
+        } else {
+            assert_eq!(state(&bridge, xy), CodecState::Solid, "tile {idx}");
+        }
+    }
+    // Its passes, wherever the dispatch left them: sent (the emitter's cache
+    // of datagrams, header stripped) or still queued.
+    let (cx, cy) = (CORNER.0 as u8, CORNER.1 as u8);
+    let queued: Vec<(u8, Vec<u8>)> = {
+        use crate::transport::reliable_emitter::EmitKey;
+        let seq = bridge.frame_path.frame_seq | super::TILE_DATAGRAM_FLAG;
+        let sent = (0..crate::encoder::cdf53::CDF53_PASS_COUNT as u8).filter_map(|p| {
+            let entry = bridge
+                .wire
+                .reliable_emitter
+                .cache
+                .get(&EmitKey::new(seq, cx, cy, p))?;
+            Some((p, entry.datagram[24..].to_vec()))
+        });
+        let mut v: Vec<(u8, Vec<u8>)> = bridge
+            .tile
+            .scheduler
+            .refinement_peek_for_test()
+            .into_iter()
+            .chain(bridge.tile.scheduler.peek_for_test())
+            .filter(|w| (w.tile_x, w.tile_y) == (cx, cy))
+            .map(|w| (w.pass_idx, w.payload))
+            .chain(sent)
+            .collect();
+        v.sort();
+        v
+    };
+    let want = Cdf53Encoded::of_tile(&grid.extract_tile(&bytes, STRIDE, CORNER.0, CORNER.1));
+    assert_eq!(
+        queued, want.passes,
+        "the tile encoded at commit is the frame's, byte for byte"
+    );
+    assert_eq!(
+        bridge
+            .frame_path
+            .frame_pipeline
+            .as_ref()
+            .unwrap()
+            .encode_requests(),
+        1,
+        "premise: the loop asked the worker for it while committing"
+    );
+    // In refinement: it may have to be encoded again, so the image stays.
+    assert!(bridge.screen_may_be_read());
+    assert!(bridge.frame_path.screen_kept);
+    assert_eq!(bridge.frame_path.screen_releases, 0);
+    assert_eq!(
+        ask(&bridge).expect("the image is held"),
+        vec![Cdf53Encoded::of_tile(
+            &grid.extract_tile(&bytes, STRIDE, 0, 0)
+        )],
+        "and is the frame, not the buffer drawn over since"
+    );
+
+    // An idle tick changes nothing of that: the worker says it still holds
+    // the image.
+    through_the_loop(&mut bridge, tick(2_000_000)).await;
+    assert!(bridge.frame_path.screen_kept);
+    assert_eq!(bridge.frame_path.screen_releases, 0);
+
+    // The client acknowledges every pass: the next tick sees the tile whole
+    // and nothing is left that could read the image.
+    let CodecState::Cdf53 { present_passes, .. } = state(&bridge, CORNER) else {
+        unreachable!("checked above");
+    };
+    let generation = bridge.tile.scheduler.generation_for(cx, cy);
+    for p in (0..16u8).filter(|p| present_passes & (1 << p) != 0) {
+        bridge
+            .tile
+            .scheduler
+            .record_cdf53_ack(cx, cy, generation, p);
+    }
+    through_the_loop(&mut bridge, tick(3_000_000)).await;
+    assert_eq!(state(&bridge, CORNER), CodecState::PixelPerfect);
+    assert!(!bridge.screen_may_be_read());
+    assert!(!bridge.frame_path.screen_kept);
+    assert_eq!(bridge.frame_path.screen_releases, 1);
+    // The next tick is applied, and the worker says it ran with no image.
+    let before = bridge.frame_path.unchanged_ticks;
+    through_the_loop(&mut bridge, tick(4_000_000)).await;
+    assert_eq!(
+        bridge.frame_path.unchanged_ticks,
+        before + 1,
+        "still ticking"
+    );
+    assert_eq!(bridge.frame_path.unchanged_ticks_no_screen, 1);
+    assert_eq!(bridge.frame_path.unchanged_ticks_refused, 0);
+
+    // A frame that leaves no tile to encode later: its image goes with its commit.
+    let bytes = drawn([0x10, 0x20, 0x30, 0x00]);
+    buffer.draw(&bytes);
+    let mut frame = real_dmabuf_submission(&buffer, (FW, FH, STRIDE));
+    frame.timestamp_us = 9_000_000;
+    through_the_loop(&mut bridge, frame).await;
+    assert_eq!(state(&bridge, CORNER), CodecState::Solid);
+    assert!(!bridge.screen_may_be_read());
+    assert!(!bridge.frame_path.screen_kept);
+    assert_eq!(bridge.frame_path.screen_releases, 2);
+    assert!(
+        ask(&bridge).is_err(),
+        "freed as soon as the frame was committed"
+    );
+
+    drop(bridge);
+    buffer.destroy(&producer);
+}

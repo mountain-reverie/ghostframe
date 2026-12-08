@@ -71,6 +71,115 @@ fn a_wrongly_sized_tile_is_rejected() {
     assert!(gpu.encode_cdf53_tiles(&[&short]).is_err());
 }
 
+/// `encode_cdf53_screen_tiles` encodes tiles of the image kept from the last
+/// dma-buf frame, where `encode_cdf53_tiles` is handed their pixels: both
+/// must be the CPU encoding of the tile, so a fallback tile is the same bytes
+/// whether its pixels crossed to the CPU or not. The frame is 200 x 100 at a
+/// stride that is not tight: its last column of tiles is 8 pixels wide and
+/// its last row 4 high, which the CPU path pads with zeroes. The producer
+/// draws over its buffer once the frame has returned: the image is the
+/// processor's own.
+#[test]
+fn dmabuf_real_screen_tiles_match_the_cpu_encoder_and_the_pixel_path_exactly() {
+    use super::damage_tests::ProducerBuffer;
+    use std::os::fd::AsFd;
+    let (w, h, stride) = (200u32, 100u32, 200 * 4 + 24);
+    let (cols, rows) = (7u32, 4u32);
+    let mut gpu = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+    assert!(
+        gpu.encode_cdf53_screen_tiles(&[0]).is_err(),
+        "no frame yet: there is no screen to encode from"
+    );
+    let buffer = ProducerBuffer::new(&gpu, (stride * h) as usize);
+    let grid = crate::tile::TileGrid::new(w, h);
+    // Tiles 3 and 11 are uniform, the others noise; the fourth byte varies.
+    let frame = |seed: u64| -> Vec<u8> {
+        let mut bytes = vec![0xEE; (stride * h) as usize];
+        for ty in 0..rows {
+            for tx in 0..cols {
+                let idx = ty * cols + tx;
+                let t = tile(seed * 100 + u64::from(idx));
+                for y in ty * 32..((ty + 1) * 32).min(h) {
+                    for x in tx * 32..((tx + 1) * 32).min(w) {
+                        let from = (((y % 32) * 32 + x % 32) * 4) as usize;
+                        let at = (y * stride + x * 4) as usize;
+                        if idx == 3 || idx == 11 {
+                            bytes[at..at + 4].copy_from_slice(&[7, idx as u8, 200, 0]);
+                        } else {
+                            bytes[at..at + 3].copy_from_slice(&t[from..from + 3]);
+                            bytes[at + 3] = (x ^ y) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        bytes
+    };
+    let all: Vec<u32> = (0..cols * rows).collect();
+    for seed in [1u64, 2] {
+        let bytes = frame(seed);
+        buffer.draw(&bytes);
+        gpu.process_frame(buffer.fd.as_fd(), w, h, stride)
+            .expect("process_frame");
+        assert_eq!(
+            gpu.last_ingest_tier(),
+            Some(IngestTier::DmabufBuffer),
+            "premise: the frame went through the GPU import"
+        );
+        assert_eq!(gpu.dmabuf_screen_size(), Some((w, h)));
+        // The library has let go of the buffer; its producer draws again.
+        buffer.draw(&vec![0x5A; bytes.len()]);
+
+        let cpu_tiles: Vec<Vec<u8>> = all
+            .iter()
+            .map(|&idx| grid.extract_tile(&bytes, stride, idx % cols, idx / cols))
+            .collect();
+        let want: Vec<Cdf53Encoded> = cpu_tiles.iter().map(|t| Cdf53Encoded::of_tile(t)).collect();
+        // Out of order and with a repeat: each slot is the tile it names.
+        let asked: Vec<u32> = all.iter().rev().copied().chain([5, 5, 27]).collect();
+        let got = gpu.encode_cdf53_screen_tiles(&asked).expect("screen tiles");
+        assert_eq!(got.len(), asked.len());
+        for (&idx, have) in asked.iter().zip(&got) {
+            assert_eq!(
+                have, &want[idx as usize],
+                "seed {seed} tile {idx}: the screen encode against the CPU encoder"
+            );
+        }
+        let refs: Vec<&[u8]> = cpu_tiles.iter().map(|t| t.as_slice()).collect();
+        assert_eq!(
+            gpu.encode_cdf53_tiles(&refs).expect("pixel tiles"),
+            want,
+            "seed {seed}: the pixel path gives the same bytes"
+        );
+        assert!(
+            want.iter().any(|e| e.passes.len() > 1),
+            "premise: some tile has a pass above pass 0"
+        );
+        assert!(
+            gpu.encode_cdf53_screen_tiles(&[cols * rows]).is_err(),
+            "a tile off the grid is refused"
+        );
+    }
+    // More than one chunk, so the second submit reuses the list and outputs.
+    let many: Vec<u32> = (0..MAX_ESCALATION_PER_FRAME as u32 + 9)
+        .map(|i| i % (cols * rows))
+        .collect();
+    let bytes = frame(2);
+    let got = gpu.encode_cdf53_screen_tiles(&many).expect("two chunks");
+    for (&idx, have) in many.iter().zip(&got) {
+        let t = grid.extract_tile(&bytes, stride, idx % cols, idx / cols);
+        assert_eq!(
+            have,
+            &Cdf53Encoded::of_tile(&t),
+            "tile {idx} over two chunks"
+        );
+    }
+    // The screen goes with the frame that made it.
+    gpu.forget_damage();
+    assert!(gpu.encode_cdf53_screen_tiles(&[0]).is_err());
+    buffer.destroy(&gpu);
+}
+
 /// Round-trip cost of `encode_cdf53_tiles`, for the PR description. Prints
 /// median and spread over 15 runs per size. `#[ignore]`d: a measurement, not
 /// a gate. Run:
