@@ -75,7 +75,10 @@ pub struct GfLoginOptions {
     /// The node name; UTF-8, non-null and non-empty. Use the one
     /// `gf_server_new*` will get.
     pub hostname: *const c_char,
-    /// A Tailscale auth key, or NULL or empty to sign in interactively.
+    /// NULL or empty, to sign in interactively through `on_url` (recommended).
+    /// A Tailscale auth key is discouraged and kept only for ABI
+    /// compatibility: a reusable key can be replayed to register a device
+    /// that the access rule admits as the owner's.
     pub authkey: *const c_char,
     /// The state directory; UTF-8, non-null and non-empty. Created, with its
     /// missing parents, with mode 0700 when missing. Use the one
@@ -300,8 +303,9 @@ fn login_with<T: Tailnet>(
 /// marker that `ghostframe-server` needs, so one directory serves both.
 /// `hostname`, `state_dir` and `control_url` must be UTF-8.
 ///
-/// With a non-empty `authkey` the key authorises the node. Without, the
-/// control server is asked for a sign-in URL. When there is one, `on_url` is
+/// Sign in interactively: leave `authkey` NULL or empty and the control
+/// server is asked for a sign-in URL. (A non-empty `authkey` authorises the
+/// node without a person; that is discouraged, see `GfLoginOptions.authkey`.) When there is one, `on_url` is
 /// called exactly once with it, on the calling thread and before `gf_login`
 /// returns, and the call then waits until a person has signed in at it. When
 /// there is none the node is already authorised and `on_url` is not called.
