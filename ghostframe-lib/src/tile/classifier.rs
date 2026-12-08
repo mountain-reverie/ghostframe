@@ -697,6 +697,13 @@ impl Classifier {
     /// returns a static `&'static str` naming the cause:
     /// "headroom_guard", "loss_override", "suspension", "bandwidth_short",
     /// "bandwidth_fits", "estimate_unknown" or "hysteresis_clamp".
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the production path calls `decide_inner_faint`; this is the unmasked form the unit tests use"
+        )
+    )]
     pub(crate) fn decide_inner(
         &mut self,
         now_us: u64,
