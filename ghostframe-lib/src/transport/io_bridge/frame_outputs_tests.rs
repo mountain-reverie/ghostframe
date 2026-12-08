@@ -455,3 +455,129 @@ fn gpu_backend_reencodes_a_tile_the_gpu_refuses_every_frame() {
         a.dirty_tiles.len()
     );
 }
+
+/// A descriptor holding `px` (tight `W` x `H` BGRA) at `stride`, the bytes
+/// between the rows set to `0xEE`. A memfd, not a dma-buf: the GPU refuses to
+/// import it, which leaves the read-back under test as it is for a real one.
+fn dmabuf_of(px: &[u8], stride: u32) -> std::os::fd::OwnedFd {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let mut bytes = vec![0xEE; (stride * H) as usize];
+    for y in 0..H as usize {
+        let (from, to) = (y * (W * 4) as usize, y * stride as usize);
+        bytes[to..to + (W * 4) as usize].copy_from_slice(&px[from..from + (W * 4) as usize]);
+    }
+    // SAFETY: plain libc calls; the name is a NUL-terminated literal, the
+    // descriptor is owned here once `memfd_create` succeeded, and `pwrite`
+    // reads `bytes.len()` bytes from a live vector.
+    unsafe {
+        let fd = libc::memfd_create(c"gf-tile-readback".as_ptr(), 0);
+        assert!(fd >= 0, "memfd_create");
+        let fd = std::os::fd::OwnedFd::from_raw_fd(fd);
+        let written = libc::pwrite(fd.as_raw_fd(), bytes.as_ptr().cast(), bytes.len(), 0);
+        assert_eq!(written, bytes.len() as isize, "pwrite");
+        fd
+    }
+}
+
+fn dmabuf_submission(px: &[u8], stride: u32) -> FrameSubmission {
+    FrameSubmission {
+        width: W,
+        height: H,
+        stride,
+        pixels: Vec::new().into(),
+        dmabuf_fd: Some(crate::server::DmabufFrame::new(dmabuf_of(px, stride))),
+        timestamp_us: 0,
+        content: Content::Pixels,
+        damage: FrameDamage::Unknown,
+        capture_done_ns: 0,
+    }
+}
+
+/// A dma-buf frame is read back for the tiles the tile path reads, not whole:
+/// the first frame for every tile (and no byte of the stride's padding), the
+/// next one for its two changed tiles and the fallback tile asked for. What
+/// was read is the frame's own pixels. Needs a Vulkan GPU, which CI has not:
+/// it skips the `dmabuf_real_` prefix.
+#[test]
+fn dmabuf_real_finish_tile_reads_back_only_the_tiles_it_reads() {
+    use super::frame_backend::PixelSource;
+    const STRIDE: u32 = W * 4 + 64;
+    const TILE: u64 = 32 * 32 * 4;
+    let _gpu = crate::gpu_test_lock::lock();
+    let _readback = crate::capture::dmabuf::serial_for_tests();
+    let mut b = backend();
+    let grid = crate::tile::TileGrid::new(W, H);
+    let read_tile = |out: &super::frame_backend::TileOut, idx: u32| match &out.pixels {
+        Ok(PixelSource::Readback(rb)) => grid.extract_tile(rb, STRIDE, idx % COLS, idx / COLS),
+        _ => panic!("a dma-buf frame is read back"),
+    };
+
+    let px1 = pixels(1);
+    let f1 = dmabuf_submission(&px1, STRIDE);
+    let analysed = b.analyse(&f1, &[], false).expect("analyse 1");
+    assert_eq!(
+        analysed.dirty_tiles.len(),
+        (COLS * ROWS) as usize,
+        "premise: the first frame is dirty everywhere"
+    );
+    let out1 = b.finish_tile(&f1, &request(&[]));
+    let first = b.dmabuf_readback_stats();
+    assert_eq!(
+        (first.frames, first.copied_bytes, first.frame_bytes),
+        (1, u64::from(W * 4 * H), u64::from(STRIDE * H)),
+    );
+    for idx in 0..COLS * ROWS {
+        assert_eq!(
+            read_tile(&out1, idx),
+            tile_of(&px1, idx),
+            "frame 1 tile {idx}"
+        );
+    }
+    drop(out1);
+
+    // Tiles 5 and 11 change; tile 2 does not, and is asked for as a fallback.
+    let mut px2 = px1.clone();
+    let other = pixels(2);
+    for idx in [5u32, 11] {
+        let (x0, y0) = ((idx % COLS) * 32, (idx / COLS) * 32);
+        for y in y0..y0 + 32 {
+            let at = ((y * W + x0) * 4) as usize;
+            px2[at..at + 128].copy_from_slice(&other[at..at + 128]);
+        }
+    }
+    let f2 = dmabuf_submission(&px2, STRIDE);
+    let mut dirty = b.analyse(&f2, &[], false).expect("analyse 2").dirty_tiles;
+    dirty.sort_unstable();
+    assert_eq!(dirty, [5, 11], "premise: two tiles changed");
+    let out2 = b.finish_tile(
+        &f2,
+        &TileRequest {
+            cols: COLS,
+            rows: ROWS,
+            escalation: &[],
+            fallback: &[(2, 0)],
+        },
+    );
+    let second = b.dmabuf_readback_stats();
+    assert_eq!(
+        (
+            second.frames,
+            second.copied_bytes - first.copied_bytes,
+            second.frame_bytes - first.frame_bytes
+        ),
+        (2, 3 * TILE, u64::from(STRIDE * H)),
+        "three tiles of the second frame, not the frame"
+    );
+    for idx in [2u32, 5, 11] {
+        assert_eq!(
+            read_tile(&out2, idx),
+            tile_of(&px2, idx),
+            "frame 2 tile {idx}"
+        );
+    }
+    assert_eq!(
+        out2.cdf53_fallback,
+        vec![((2, 0), Cdf53Encoded::of_tile(&tile_of(&px2, 2)))],
+        "the fallback tile is encoded from this frame's pixels"
+    );
+}
