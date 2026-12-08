@@ -9,7 +9,7 @@
 //!
 //! The backend is a stand-in that behaves as the GPU path does where it
 //! matters here: the SAD reference (`prev`) and the upload image (`upload`)
-//! are separate, the compare is thresholded so they can differ, an unchanged
+//! are separate, an unchanged
 //! tick never sees pixels, and the escalation forward reads `upload`, never
 //! `prev`.
 
@@ -49,7 +49,7 @@ fn tile_bytes(tile: u32, version: u32) -> Vec<u8> {
 }
 
 /// The scripted screen at `tick`: which version each tile shows, and a few
-/// pixels nudged under the threshold on the drifting tile.
+/// pixels nudged by one on the drifting tile (a faint change, committed by the exact compare).
 fn screen(tick: u32) -> Vec<u8> {
     let mut v = vec![1u32; (COLS * ROWS) as usize];
     if tick >= 5 {
@@ -75,7 +75,7 @@ fn screen(tick: u32) -> Vec<u8> {
         }
     }
     let _ = grid;
-    // Sub-threshold drift on tile 11: a few bytes by 1, from tick 20 on.
+    // Faint drift on tile 11: a few bytes by 1, from tick 20 on.
     if tick >= 20 {
         let base = (((2 * TILE_SIZE) * W + 3 * TILE_SIZE) * 4) as usize;
         for k in 0..8 {

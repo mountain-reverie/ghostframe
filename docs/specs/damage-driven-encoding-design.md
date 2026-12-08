@@ -1,5 +1,7 @@
 # Design note: damage-driven encoding
 
+> **Update (#469).** The compare is now exact: a tile is dirty when any R, G or B byte differs from its reference (integer SAD above `DIRTY_ABOVE` = 0), so the `SAD_THRESHOLD` of 64 and the sub-threshold drift discussed below no longer exist. What was a threshold of 64 survives only as `MOTION_SAD`, a magnitude the frame-mode classifier reads: a dirty tile with SAD at most 64 is sent but is not demand toward H.264. The text below is the design as written; read "threshold" in it as history.
+
 **Status:** design, not implemented. **Date:** 2026-10-29 · **Base:** master at 173ba45f
 **Context:** [ghostframe-server X11 spec](../superpowers/specs/2026-10-29-ghostframe-server-x11-design.md) §2 (non-goal: "`FrameSubmission::damage_tiles` is ignored by the library today"), [remediation scoreboard](../reviews/remediation-scoreboard.md) (C2 measurement, B2 note).
 
