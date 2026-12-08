@@ -641,7 +641,7 @@ impl GpuFrameProcessor {
     /// the image that holds what the screen shows, and upload and compare
     /// nothing. That image is the persistent upload image after a from-pixels
     /// frame, and the pipeline image the last dma-buf frame was copied into
-    /// after a dma-buf frame (`dmabuf_screen`); never the SAD reference,
+    /// after a dma-buf frame (`DmabufScreen::Kept`); never the SAD reference,
     /// which keeps the old pixels of every tile that changed by less than
     /// the threshold.
     ///
@@ -650,6 +650,15 @@ impl GpuFrameProcessor {
     /// stages read the persistent image and the persistent NV12 and analysis
     /// buffers exactly as they do after a full compare of an identical frame.
     ///
+    /// With no tile row dispatched, the one thing that reads the image is
+    /// the escalation encode: the SAD, NV12 and analysis stages dispatch
+    /// nothing, and the dirty CDF 5/3 encode and the PalRle index stage are
+    /// dispatched indirectly with the count of dirty tiles, which is zero.
+    /// So a tick with no escalation candidate is applied just the same after
+    /// the image of a dma-buf frame was freed (`DmabufScreen::Released`): the
+    /// same command buffer, with the SAD reference bound where the screen
+    /// would be, read by nothing.
+    ///
     /// Refused ([`GpuError::UnchangedRefused`], nothing else touched) when no
     /// image can stand in for the screen: the last frame did not leave one
     /// consistent, or it has another size (what there was is given up, so
@@ -657,7 +666,9 @@ impl GpuFrameProcessor {
     /// with no SAD reference (the session-reset cushion): that tick would
     /// re-send every tile and need their pixels, and reading the
     /// host-visible upload image back costs 30-190 ms (1080p-4K), so the
-    /// next pixels frame does it instead.
+    /// next pixels frame does it instead. And refused with escalation
+    /// candidates after the image of a dma-buf frame was freed: the producer
+    /// sends the frame again, and its tiles are encoded from that.
     pub(super) unsafe fn process_frame_inner_unchanged(
         &mut self,
         width: u32,
@@ -671,12 +682,15 @@ impl GpuFrameProcessor {
         // is destroyed only in `Drop` after `device_wait_idle`. The screen image is checked to
         // be a consistent screen of this size, and it is put back in `self.upload` or
         // `self.dmabuf_screen`, or destroyed, exactly once, whichever way the frame ends.
+        // `Screen::Unread` owns nothing: it names the image and view of `self.prev_image`,
+        // which stays in place and alive for the whole call, and is dropped, not destroyed.
         unsafe {
             #[cfg(test)]
             let _gpu = crate::gpu_test_lock::lock();
             self.begin_frame();
             let baseline = std::mem::replace(&mut self.damage_baseline, false);
-            let consistent = self.dmabuf_screen.is_some() || (baseline && self.upload.is_some());
+            let consistent = !matches!(self.dmabuf_screen, DmabufScreen::None)
+                || (baseline && self.upload.is_some());
             if !consistent || width != self.last_width || height != self.last_height {
                 self.drop_dmabuf_screen();
                 return Err(GpuError::UnchangedRefused(format!(
@@ -691,6 +705,14 @@ impl GpuFrameProcessor {
                     "unchanged tick with no SAD reference (reset cushion)".into(),
                 ));
             }
+            if matches!(self.dmabuf_screen, DmabufScreen::Released)
+                && self.staged_escalation_count > 0
+            {
+                return Err(GpuError::UnchangedRefused(format!(
+                    "unchanged tick with {} tiles to encode from the screen, whose image was freed",
+                    self.staged_escalation_count
+                )));
+            }
             let escalation_count_this_frame = self.staged_escalation_count;
             self.staged_escalation_count = 0;
             let geom = FrameGeometry::from_dims(width, height);
@@ -698,9 +720,21 @@ impl GpuFrameProcessor {
                 self.drop_dmabuf_screen();
                 return Err(e);
             }
-            let screen = match self.dmabuf_screen.take() {
-                Some(frame) => Screen::Dmabuf(frame),
-                None => Screen::Upload(self.upload.take().expect("checked above")),
+            let screen = match std::mem::replace(&mut self.dmabuf_screen, DmabufScreen::None) {
+                DmabufScreen::Kept(frame) => Screen::Dmabuf(frame),
+                DmabufScreen::Released => {
+                    let reference = self.prev_image.as_ref().expect("checked above");
+                    Screen::Unread(PrevFrame {
+                        image: reference.image,
+                        memory: vk::DeviceMemory::null(),
+                        view: reference.view,
+                        layout: reference.layout,
+                        width: reference.width,
+                        height: reference.height,
+                        ingest: None,
+                    })
+                }
+                DmabufScreen::None => Screen::Upload(self.upload.take().expect("checked above")),
             };
             // Zero runs: nothing is dispatched and every tile reads as clean.
             let dispatch_runs: Option<&[RowRun]> = Some(&[]);
@@ -731,7 +765,11 @@ impl GpuFrameProcessor {
                     Ok(analysis)
                 }
                 (Ok(analysis), Screen::Dmabuf(frame)) => {
-                    self.dmabuf_screen = Some(frame);
+                    self.dmabuf_screen = DmabufScreen::Kept(frame);
+                    Ok(analysis)
+                }
+                (Ok(analysis), Screen::Unread(_)) => {
+                    self.dmabuf_screen = DmabufScreen::Released;
                     Ok(analysis)
                 }
                 (Err(e), Screen::Upload(up)) => {
@@ -742,6 +780,7 @@ impl GpuFrameProcessor {
                     self.destroy_prev_frame(frame);
                     Err(e)
                 }
+                (Err(e), Screen::Unread(_)) => Err(e),
             }
         }
     }
@@ -763,17 +802,20 @@ impl GpuFrameProcessor {
         // Where every path of a frame leaves `current`: the first frame's
         // snapshot copy puts it back.
         frame.layout = vk::ImageLayout::GENERAL;
-        self.dmabuf_screen = Some(frame);
+        self.dmabuf_screen = DmabufScreen::Kept(frame);
     }
 
-    /// Give up the screen kept from the last dma-buf frame, if any: an
-    /// unchanged tick is refused until a frame succeeds again.
+    /// Stop taking the last dma-buf frame for the screen, and free its image
+    /// if it is kept: an unchanged tick is refused until a frame succeeds
+    /// again.
     pub(super) unsafe fn drop_dmabuf_screen(&mut self) {
         // SAFETY: the image is owned by this processor and idle: every frame waits on its
         // fence before it returns, and this is called between frames or before a frame
         // records anything; `take` makes this the one destruction.
         unsafe {
-            if let Some(frame) = self.dmabuf_screen.take() {
+            if let DmabufScreen::Kept(frame) =
+                std::mem::replace(&mut self.dmabuf_screen, DmabufScreen::None)
+            {
                 self.destroy_prev_frame(frame);
             }
         }
@@ -1138,8 +1180,10 @@ impl GpuFrameProcessor {
                     .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE),
             ];
             // A dma-buf ingest acquires `current` itself (copy + GENERAL); only
-            // `prev` still needs the barrier then (element 1).
-            let acquired = self.record_acquire_current(cmd, current);
+            // `prev` still needs the barrier then (element 1). So does an
+            // unchanged tick with no image of the screen, where `current` is
+            // `prev` (`Screen::Unread`): one image, one barrier.
+            let acquired = current.image == prev_image || self.record_acquire_current(cmd, current);
             self.device.cmd_pipeline_barrier(
                 cmd,
                 vk::PipelineStageFlags::HOST | vk::PipelineStageFlags::COMPUTE_SHADER,

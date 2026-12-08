@@ -581,3 +581,124 @@ fn dmabuf_real_finish_tile_reads_back_only_the_tiles_it_reads() {
         "the fallback tile is encoded from this frame's pixels"
     );
 }
+
+/// A frame the producer drew into `buffer`, submitted as its dma-buf.
+fn real_dmabuf_submission(
+    buffer: &crate::capture::gpu_pipeline::ProducerBuffer,
+    (w, h, stride): (u32, u32, u32),
+) -> FrameSubmission {
+    FrameSubmission {
+        width: w,
+        height: h,
+        stride,
+        pixels: Vec::new().into(),
+        dmabuf_fd: Some(crate::server::DmabufFrame::new(
+            buffer.fd.try_clone().expect("dup the dma-buf"),
+        )),
+        timestamp_us: 0,
+        content: Content::Pixels,
+        damage: FrameDamage::Unknown,
+        capture_done_ns: 0,
+    }
+}
+
+/// The backend says what it holds of the screen with each analysis, and frees
+/// the image of a dma-buf frame when it is told to. With no image the ticks
+/// that encode nothing are still applied; one with a tile to encode is
+/// refused. An image that was not freed is what a tick's tiles are encoded
+/// from, exactly, after the producer has drawn over its buffer. A from-pixels
+/// frame leaves nothing to free. Needs a Vulkan GPU, which CI has not: it
+/// skips the `dmabuf_real_` prefix.
+#[test]
+fn dmabuf_real_backend_frees_the_image_of_a_frame_when_told_and_still_ticks() {
+    use super::frame_backend::{AnalyseError, PixelSource, ScreenImage};
+    let _gpu = crate::gpu_test_lock::lock();
+    let _readback = crate::capture::dmabuf::serial_for_tests();
+    let mut b = backend();
+    let buffer =
+        crate::capture::gpu_pipeline::ProducerBuffer::new(b.processor_mut(), (W * 4 * H) as usize);
+    let geometry = (W, H, W * 4);
+    let px = pixels(4);
+    let frame = |b: &mut GpuBackend| {
+        buffer.draw(&px);
+        let f = real_dmabuf_submission(&buffer, geometry);
+        let analysed = b.analyse(&f, &[], false).expect("analyse");
+        assert_eq!(
+            b.processor_mut().last_ingest_tier(),
+            Some(crate::capture::gpu_pipeline::IngestTier::DmabufBuffer),
+            "premise: the frame went through the GPU import"
+        );
+        assert_eq!(
+            analysed.screen,
+            ScreenImage::Kept,
+            "a frame leaves its image"
+        );
+        let out = b.finish_tile(&f, &request(&[]));
+        assert!(out.pixels.is_ok());
+        // The producer has its buffer back and draws the next thing into it.
+        buffer.draw(&vec![0x5A; px.len()]);
+    };
+
+    // No tile left to encode: the image goes, the ticks stay.
+    frame(&mut b);
+    frame(&mut b);
+    assert!(b.processor_mut().dmabuf_screen_is_kept());
+    b.release_screen();
+    assert!(!b.processor_mut().dmabuf_screen_is_kept(), "freed");
+    for tick in 0..3 {
+        let analysed = b
+            .analyse(&unchanged(), &[], false)
+            .unwrap_or_else(|e| panic!("tick {tick} with no image: {e}"));
+        assert_eq!(analysed.screen, ScreenImage::Released);
+        assert!(analysed.dirty_tiles.is_empty());
+        let out = b.finish_tile(&unchanged(), &request(&[]));
+        assert!(matches!(out.pixels, Ok(PixelSource::Owned(ref v)) if v.is_empty()));
+        assert!(out.cdf53_dirty.is_empty() && out.palrle.compact_list.is_empty());
+        assert!(!b.processor_mut().dmabuf_screen_is_kept());
+    }
+    assert!(
+        matches!(
+            b.analyse(&unchanged(), &[5], false),
+            Err(AnalyseError::Refused(_))
+        ),
+        "a tile to encode and no image: the producer is asked for the frame"
+    );
+
+    // A tile may still be encoded: the image stays until it has been.
+    frame(&mut b);
+    for tick in 0..2 {
+        let analysed = b.analyse(&unchanged(), &[], false).expect("idle tick");
+        assert_eq!(analysed.screen, ScreenImage::Kept, "tick {tick}");
+        b.finish_tile(&unchanged(), &request(&[]));
+    }
+    let slots = [stranded(5), stranded(10)];
+    let analysed = b.analyse(&unchanged(), &[5, 10], false).expect("tick");
+    assert_eq!(analysed.screen, ScreenImage::Kept);
+    let out = b.finish_tile(&unchanged(), &request(&slots));
+    for (slot, idx) in [5u32, 10].into_iter().enumerate() {
+        let got = out.cdf53_escalation[slot].as_ref().expect("encoded");
+        assert_eq!(
+            (got.present_passes, got.passes.clone()),
+            expected(&px, idx),
+            "tile {idx} is encoded from the frame, not from the drawn-over buffer"
+        );
+    }
+    b.release_screen();
+    assert!(!b.processor_mut().dmabuf_screen_is_kept(), "freed after it");
+    b.analyse(&unchanged(), &[], false)
+        .expect("and the ticks go on");
+    b.finish_tile(&unchanged(), &request(&[]));
+
+    // The upload image of the from-pixels path is not this call's to free.
+    let f = submission(&px);
+    assert_eq!(
+        b.analyse(&f, &[], false).expect("analyse").screen,
+        ScreenImage::Persistent
+    );
+    b.finish_tile(&f, &request(&[]));
+    b.release_screen();
+    let analysed = b.analyse(&unchanged(), &[5], false).expect("tick");
+    assert_eq!(analysed.screen, ScreenImage::Persistent);
+    b.finish_tile(&unchanged(), &request(&[stranded(5)]));
+    buffer.destroy(b.processor_mut());
+}

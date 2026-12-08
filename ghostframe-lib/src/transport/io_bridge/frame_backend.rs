@@ -82,8 +82,27 @@ pub struct Analysed {
     pub dirty_analysis: Vec<Option<TileAnalysis>>,
     pub palrle_compact_count: u32,
     pub frame_palette_set_count: u32,
+    /// What the backend holds of the screen now, for the ticks to come.
+    pub screen: ScreenImage,
     /// Filled only when asked for (`analyse`'s `want_diag`).
     pub diag: Option<GpuDiag>,
+}
+
+/// What a backend holds of the screen after a GPU stage, for the tiles an
+/// unchanged tick may be asked to encode from it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenImage {
+    /// Nothing the loop has a say on: the image the from-pixels path uploads
+    /// every frame into, or none at all.
+    #[default]
+    Persistent,
+    /// An image of the frame, made to process it: the memory of one frame,
+    /// held until the next frame or [`FrameBackend::release_screen`].
+    Kept,
+    /// That image was freed, and the frame is still the screen: an unchanged
+    /// tick with nothing to encode is applied, one with escalation candidates
+    /// is refused.
+    Released,
 }
 
 /// What the `diagnose_gpu_pipeline` log line prints about the GPU buffers.
@@ -331,6 +350,12 @@ pub trait FrameBackend: Send {
 
     /// The loop will not use this frame's outputs.
     fn finish_discard(&mut self);
+
+    /// Free the image kept of the last frame ([`ScreenImage::Kept`]), if any.
+    /// The loop calls this between frames, once no tile's state can make it
+    /// ask a tick for an encode from the screen (`IoBridge::screen_may_be_read`).
+    /// The ticks that follow are still applied.
+    fn release_screen(&mut self) {}
 
     /// CDF 5/3 encode of the given 32x32 BGRA tiles (4096 bytes each): one
     /// [`Cdf53Encoded`] per tile, in order. For tiles the frame's own compact
@@ -749,10 +774,23 @@ impl FrameBackend for GpuBackend {
             dirty_analysis,
             palrle_compact_count: analysis.palrle_compact_count,
             frame_palette_set_count: analysis.frame_palette_set_count,
+            screen: if self.processor.dmabuf_screen_is_kept() {
+                ScreenImage::Kept
+            } else if self.processor.dmabuf_screen_is_released() {
+                ScreenImage::Released
+            } else {
+                ScreenImage::Persistent
+            },
             diag,
         };
         self.held = Some(analysis);
         Ok(out)
+    }
+
+    fn release_screen(&mut self) {
+        #[cfg(test)]
+        let _gpu = crate::gpu_test_lock::lock();
+        self.processor.release_dmabuf_screen();
     }
 
     fn finish_h264_planned(&mut self, frame: &FrameSubmission, req: &H264Request) -> H264Reply {

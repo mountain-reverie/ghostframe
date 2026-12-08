@@ -23,6 +23,12 @@
 //! path reads from them. Controls (`invalidate_baseline`, `request_keyframe`)
 //! ride along with the next message and are applied, in order, before it runs.
 //!
+//! A backend may keep an image of the frame past its finish, for the tiles an
+//! unchanged tick can be asked to encode from the screen. The tile states
+//! that decide whether one can are the loop's, so the worker says what it
+//! holds with each `Analysed` and the loop sends `ReleaseScreen` when it has
+//! committed a frame and no tile can need the image before the next one.
+//!
 //! A dedicated thread, not `spawn_blocking`: the Vulkan queue, command buffer
 //! and fence and the VA-API context each have exactly one user, there is no
 //! take-and-put-back window for the processor, and a fence wait stuck at
@@ -115,6 +121,10 @@ pub(super) enum ToWorker {
         tiles: Vec<Vec<u8>>,
         reply: std_mpsc::Sender<Result<Vec<Cdf53Encoded>, String>>,
     },
+    /// `FrameBackend::release_screen`: sent once the frame in flight has been
+    /// committed, when the tile states say no tick will read the screen. Not
+    /// answered.
+    ReleaseScreen,
 }
 
 pub(super) enum FromWorker {
@@ -426,6 +436,7 @@ fn run_worker(
                 let result = locked(|| backend.encode_cdf53_tiles(&refs));
                 let _ = reply.send(result);
             }
+            ToWorker::ReleaseScreen => locked(|| backend.release_screen()),
             ToWorker::Finish {
                 seq,
                 action,

@@ -377,6 +377,9 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     }
     set!(b.frame_path.unchanged_ticks);
     set!(b.frame_path.unchanged_ticks_refused);
+    set!(b.frame_path.unchanged_ticks_no_screen);
+    set!(b.frame_path.screen_held_frames);
+    set!(b.frame_path.screen_releases);
     set_values
 }
 
@@ -443,7 +446,7 @@ async fn the_golden_covers_every_event_and_reads_back_every_set_value() {
 /// from derived state (`cache_entries`, `k_pkt`). A refactor that stops
 /// reading a source drops this number; one that starts reading another raises
 /// it; either way the golden changes too, and this says which kind it was.
-const SET_VALUES_ON_A_LINE: usize = 205;
+const SET_VALUES_ON_A_LINE: usize = 208;
 
 /// The rate limit and the accumulator resets: one call logs, a second inside
 /// the interval does not, and the next interval logs the bump counts and the
