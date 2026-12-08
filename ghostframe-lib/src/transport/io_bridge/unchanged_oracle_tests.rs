@@ -23,8 +23,8 @@ const COLS: u32 = 4;
 const ROWS: u32 = 3;
 const W: u32 = COLS * TILE_SIZE;
 const H: u32 = ROWS * TILE_SIZE;
-/// The real compare's threshold: a tile is dirty above this SAD.
-const SAD_THRESHOLD: u64 = 64;
+/// The real compare's gate: a tile is dirty above this SAD (0: any difference).
+const SAD_THRESHOLD: u64 = 0;
 const TICKS: u32 = 150;
 
 /// Wait for the worker's next message (it runs on its own thread).

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // tile_sad.comp
 // Compute per-tile Sum of Absolute Differences (SAD) between current and previous frame.
+// The SAD is over the 8-bit channel values as integers (no float truncation), so it is
+// zero exactly when every R, G and B byte of the tile equals its reference.
 //
 // Dispatch: one workgroup per tile (ceil(width/32) * ceil(height/32) workgroups).
 // Each thread handles one pixel within the 32x32 tile.
@@ -9,10 +11,9 @@
 // prev_frame is the per-tile LAST-COMMITTED reference, not the previous frame:
 // a tile whose SAD exceeds `threshold` (i.e. the tile the host will report
 // dirty) has its pixels copied from current_frame into prev_frame at the end
-// of this same dispatch. Tiles at or under the threshold keep their old
-// reference, so sub-threshold change accumulates until it crosses. This
-// replaces the whole-frame vkCmdCopyImage snapshot: write cost is
-// proportional to committed tiles.
+// of this same dispatch. The host pushes 0, so ANY difference commits the tile
+// and a still screen ends exact (issue 469). This replaces the whole-frame
+// vkCmdCopyImage snapshot: write cost is proportional to committed tiles.
 
 #version 450
 
@@ -51,10 +52,13 @@ void main() {
         cur = imageLoad(current_frame, coord);
         vec4 prev = imageLoad(prev_frame, coord);
 
-        // SAD over RGB channels (ignore alpha), scale from [0,1] to [0,255]
-        diff = uint(abs(cur.r - prev.r) * 255.0)
-             + uint(abs(cur.g - prev.g) * 255.0)
-             + uint(abs(cur.b - prev.b) * 255.0);
+        // SAD over RGB channels (ignore alpha) on the 8-bit values. rgba8 loads are
+        // v/255.0, so round(x * 255.0) recovers v exactly. (uint(abs(a - b) * 255.0)
+        // truncated a one-level change, 0.99999, to 0.)
+        uvec3 c8 = uvec3(round(cur.rgb * 255.0));
+        uvec3 p8 = uvec3(round(prev.rgb * 255.0));
+        uvec3 d = max(c8, p8) - min(c8, p8);
+        diff = d.r + d.g + d.b;
     }
 
     shared_sad[local_idx] = diff;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The SAD reference is a per-tile last-committed reference (damage-driven
-//! encoding): a tile's reference pixels are replaced only when the tile
-//! is committed dirty, so sub-threshold change accumulates against it.
+//! The compare is exact (#469): a tile is dirty when any R, G or B byte differs from its
+//! reference, and the reference (per tile, damage-driven encoding) is replaced exactly when the
+//! tile is committed dirty.
 #![allow(
     clippy::disallowed_methods,
     reason = "wall-clock measurement of real GPU time in the #[ignore]d report"
@@ -27,50 +27,33 @@ fn ramp_frame(w: u32, h: u32, delta: u8) -> Vec<u8> {
     for p in px.chunks_exact_mut(4) {
         p[3] = 255;
     }
-    // One pixel of tile 0: SAD contribution is exactly `delta` per channel
-    // (R only here), far below SAD_THRESHOLD per tick.
+    // One pixel of tile 0: SAD contribution is exactly `delta` (R only here).
     px[2] = 128u8.saturating_add(delta);
     px
 }
 
-/// A ramp whose per-tick change is under the SAD threshold is sent once the
-/// accumulated change against the committed reference crosses it. With the
-/// previous-frame reference (master) the tile is never sent.
+/// Any change, however small, is sent the tick it happens, and the reference then is that frame:
+/// a ramp of one-level steps is sent at every step and an identical frame is clean. (Before #469
+/// a change scoring at most 64 was never sent, and a one-level step scored 0.)
 #[test]
-fn drift_below_threshold_is_eventually_committed() {
+fn every_difference_is_committed_at_once() {
     let (w, h) = (64u32, 64u32);
     let mut gpu = GpuFrameProcessor::new(64).expect(NEEDS_GPU);
-    // First frame: everything dirty, becomes the reference.
     let first = run(&mut gpu, &ramp_frame(w, h, 0), w, h);
     assert_eq!(first.len(), 4);
-
-    const STEP: u8 = 10; // per-tick SAD 10 < SAD_THRESHOLD (64)
-    assert!((STEP as u32) < SAD_THRESHOLD);
-    let mut sent_at = None;
-    for tick in 1..=20u32 {
-        let d = run(
-            &mut gpu,
-            &ramp_frame(w, h, (STEP as u32 * tick) as u8),
-            w,
-            h,
+    for tick in 1..=20u8 {
+        let d = run(&mut gpu, &ramp_frame(w, h, tick), w, h);
+        assert_eq!(d, vec![0], "tick {tick}: only tile 0 changes, by one level");
+        assert_eq!(sad0(&gpu), 1, "tick {tick}: the score is the integer SAD");
+        assert!(
+            run(&mut gpu, &ramp_frame(w, h, tick), w, h).is_empty(),
+            "tick {tick}: the same frame again is clean"
         );
-        if d.contains(&0) {
-            sent_at = Some(tick);
-            break;
-        }
-        assert!(d.is_empty(), "only tile 0 changes; got {d:?}");
     }
-    // Accumulated 10 * tick > 64 first at tick 7.
-    assert_eq!(sent_at, Some(7), "tile must be sent when drift crosses 64");
-
-    // After the commit the reference is the committed frame: the next small
-    // step is again sub-threshold and not sent.
-    let d = run(&mut gpu, &ramp_frame(w, h, (STEP as u32 * 8) as u8), w, h);
-    assert!(d.is_empty(), "reference advanced on commit; got {d:?}");
 }
 
-/// Tiles that are not committed keep their reference: a tile that drifts
-/// while its neighbour is committed is unaffected by the neighbour's commit.
+/// A tile is committed alone: a neighbour's commit does not move another tile's reference, and
+/// a clean tile stays clean.
 #[test]
 fn commit_updates_only_committed_tiles() {
     let (w, h) = (64u32, 32u32); // tiles 0 and 1
@@ -85,11 +68,10 @@ fn commit_updates_only_committed_tiles() {
         px
     };
     run(&mut gpu, &mk(0, 0), w, h);
-    // Tile 1 drifts by 40 (kept), then tile 0 jumps by 100 (committed).
-    assert!(run(&mut gpu, &mk(0, 40), w, h).is_empty());
+    assert_eq!(run(&mut gpu, &mk(0, 40), w, h), vec![1]);
     assert_eq!(run(&mut gpu, &mk(100, 40), w, h), vec![0]);
-    // Tile 1 is now 40 + 40 = 80 away from ITS (old) reference.
-    assert_eq!(run(&mut gpu, &mk(100, 80), w, h), vec![1]);
+    assert_eq!(run(&mut gpu, &mk(100, 41), w, h), vec![1]);
+    assert!(run(&mut gpu, &mk(100, 41), w, h).is_empty());
 }
 
 /// SAD of tile 0 as the shader last wrote it.
@@ -100,51 +82,48 @@ fn sad0(gpu: &GpuFrameProcessor) -> u32 {
     unsafe { *gpu.sad_buf.ptr }
 }
 
-/// Grey frame with the first `n` pixels of tile 0 (row-major within the tile) two levels up in R.
-/// The shader scores `uint(abs(d) * 255.0)`, which truncates a one-level
-/// change (float 0.99999) to 0 and a two-level change to 1, so each pixel
-/// here contributes exactly 1 (measured, and asserted by the test below).
-fn bump_frame(w: u32, h: u32, n: usize) -> Vec<u8> {
+/// Grey frame with the first `n` pixels of tile 0 (row-major within the tile) `d` levels up in R.
+fn bump_frame(w: u32, h: u32, n: usize, d: u8) -> Vec<u8> {
     let mut px = ramp_frame(w, h, 0);
     for i in 0..n {
         let (x, y) = (i % 32, i / 32); // fill tile 0 row by row
-        px[(y * w as usize + x) * 4 + 2] = 130;
+        px[(y * w as usize + x) * 4 + 2] = 128 + d;
     }
     px
 }
 
-/// The commit threshold is strict: SAD == 64 is not dirty, SAD 65 is, and the
-/// 64-SAD frame did not move the reference (C is measured against A).
+/// The score is the exact integer SAD (one level is 1, not 0), faint tiles are marked faint at
+/// `MOTION_SAD` and above that are not, and the reference is committed in both cases.
 #[test]
-fn threshold_is_strict_and_boundary_is_measured_against_the_reference() {
+fn score_is_the_exact_integer_sad_and_faint_is_at_most_motion_sad() {
     let (w, h) = (64u32, 32u32);
     let mut gpu = GpuFrameProcessor::new(64).expect(NEEDS_GPU);
-    run(&mut gpu, &bump_frame(w, h, 0), w, h); // A
-    let d = run(&mut gpu, &bump_frame(w, h, SAD_THRESHOLD as usize), w, h); // B
-    assert_eq!(
-        sad0(&gpu),
-        SAD_THRESHOLD,
-        "calibration: B must score exactly 64"
-    );
-    assert!(d.is_empty(), "SAD == threshold is not dirty; got {d:?}");
-    let d = run(
-        &mut gpu,
-        &bump_frame(w, h, SAD_THRESHOLD as usize + 1),
-        w,
-        h,
-    ); // C
-    assert_eq!(
-        sad0(&gpu),
-        SAD_THRESHOLD + 1,
-        "C is scored against A, not B"
-    );
-    assert_eq!(d, vec![0]);
+    let analyse = |gpu: &mut GpuFrameProcessor, px: &[u8]| {
+        // SAFETY: as `run`.
+        unsafe { gpu.process_frame_inner_from_pixels(px, w, h, w * 4) }.expect("process_frame")
+    };
+    analyse(&mut gpu, &bump_frame(w, h, 0, 0));
+    let mut prev_n = 0usize;
+    for (n, d, faint) in [
+        (1usize, 1u8, true),
+        (64, 1, true),
+        (65, 1, false),
+        (30, 2, true),
+    ] {
+        // Back to grey first so every case is scored against the same reference.
+        analyse(&mut gpu, &bump_frame(w, h, 0, 0));
+        let a = analyse(&mut gpu, &bump_frame(w, h, n, d));
+        assert_eq!(sad0(&gpu), n as u32 * u32::from(d), "n={n} d={d}");
+        assert_eq!(a.dirty_tiles, vec![0], "n={n} d={d}");
+        assert_eq!(a.dirty_faint, vec![faint], "n={n} d={d}");
+        prev_n = n;
+    }
+    assert!(prev_n > 0);
 }
 
-/// Frame size not a multiple of 32: drift in the partial right and bottom
-/// tiles accumulates and commits like any other.
+/// Frame size not a multiple of 32: a change in the partial right and bottom tiles is sent at once.
 #[test]
-fn drift_in_partial_edge_tiles() {
+fn change_in_partial_edge_tiles() {
     let (w, h) = (70u32, 40u32); // 3x2 tiles; x 64..70 and y 32..40 are partial
     let mut gpu = GpuFrameProcessor::new(64).expect(NEEDS_GPU);
     let mk = |delta: u8| {
@@ -155,16 +134,8 @@ fn drift_in_partial_edge_tiles() {
         px
     };
     assert_eq!(run(&mut gpu, &mk(0), w, h).len(), 6);
-    let mut sent = None;
-    for tick in 1..=12u32 {
-        let d = run(&mut gpu, &mk((10 * tick) as u8), w, h);
-        if !d.is_empty() {
-            sent = Some((tick, d));
-            break;
-        }
-    }
-    assert_eq!(sent, Some((7, vec![2, 3, 5])));
-    assert!(run(&mut gpu, &mk(80), w, h).is_empty());
+    assert_eq!(run(&mut gpu, &mk(1), w, h), vec![2, 3, 5]);
+    assert!(run(&mut gpu, &mk(1), w, h).is_empty());
 }
 
 fn dirty_frame(w: u32, h: u32, tiles_dirty: u32, n: u32) -> Vec<u8> {
@@ -240,4 +211,126 @@ fn reference_report() {
             );
         }
     }
+}
+
+// ---- issue 469: a still screen must end exact ------------------------------
+
+const W469: u32 = 128;
+const H469: u32 = 64;
+
+fn dark_frame() -> Vec<u8> {
+    let mut px = vec![20u8; (W469 * H469 * 4) as usize];
+    for p in px.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    px
+}
+
+fn put(px: &mut [u8], x: u32, y: u32, ch: usize, v: i32) {
+    let o = ((y * W469 + x) * 4) as usize + ch;
+    px[o] = (i32::from(px[o]) + v).clamp(0, 255) as u8;
+}
+
+/// Replays `frames` through the real compare, then `still` identical ticks of the last frame, and
+/// models the client as "a tile's pixels are replaced by the current frame's when the tile is
+/// reported dirty". Returns `(max per-channel error, wrong pixels)` of that model against the last
+/// frame. (Damage always covers every changed pixel in the issue, so the compare is the only gate.)
+fn residue(frames: &[Vec<u8>], still: u32) -> (u8, usize) {
+    let mut gpu = GpuFrameProcessor::new(64).expect(NEEDS_GPU);
+    let mut client = frames[0].clone();
+    run(&mut gpu, &frames[0], W469, H469);
+    let last = frames.last().unwrap();
+    let seq = frames[1..]
+        .iter()
+        .chain(std::iter::repeat_n(last, still as usize));
+    for f in seq {
+        for t in run(&mut gpu, f, W469, H469) {
+            let (tx, ty) = ((t % (W469 / 32)) * 32, (t / (W469 / 32)) * 32);
+            for y in ty..(ty + 32).min(H469) {
+                let o = ((y * W469 + tx) * 4) as usize;
+                let n = (32.min(W469 - tx) * 4) as usize;
+                client[o..o + n].copy_from_slice(&f[o..o + n]);
+            }
+        }
+    }
+    let mut max = 0u8;
+    let mut wrong = 0usize;
+    for (c, l) in client.chunks_exact(4).zip(last.chunks_exact(4)) {
+        let e = (0..3).map(|i| c[i].abs_diff(l[i])).max().unwrap();
+        max = max.max(e);
+        wrong += usize::from(e > 0);
+    }
+    (max, wrong)
+}
+
+/// #469. What stayed wrong on a screen that is still before the compare was exact: every case ends with 60 unchanged ticks, and the
+/// client must then equal the last frame. Prints the residue of each case (`--nocapture`).
+#[test]
+fn issue_469_a_still_screen_ends_exact() {
+    let mut cases: Vec<(String, (u8, usize))> = Vec::new();
+    // One pixel, one channel, by d levels (a pointer-shadow tail is a handful of these).
+    for d in [1, 2, 3, 10, 40, 63, 64, 65] {
+        let mut b = dark_frame();
+        put(&mut b, 5, 5, 0, d);
+        cases.push((format!("1 px R+{d}"), residue(&[dark_frame(), b], 60)));
+    }
+    // A whole tile, every pixel one channel up by d (a 1-step gradient / theme tweak).
+    for d in [1, 2, 3] {
+        let mut b = dark_frame();
+        for y in 0..32 {
+            for x in 0..32 {
+                put(&mut b, x, y, 0, d);
+            }
+        }
+        cases.push((format!("whole tile R+{d}"), residue(&[dark_frame(), b], 60)));
+    }
+    // The whole screen one level up in R: invisible to the old truncating score.
+    {
+        let mut b = dark_frame();
+        for y in 0..H469 {
+            for x in 0..W469 {
+                put(&mut b, x, y, 0, 1);
+            }
+        }
+        cases.push(("whole screen R+1".into(), residue(&[dark_frame(), b], 60)));
+    }
+    // A cursor fading in: 5 pixels, +1 a frame for 10 frames (the sum, 50, never reaches 64).
+    {
+        let mut fr = vec![dark_frame()];
+        for step in 1..=10 {
+            let mut b = dark_frame();
+            for x in 0..5 {
+                put(&mut b, 8 + x, 8, 0, step);
+            }
+            fr.push(b);
+        }
+        cases.push(("fade 5 px, 10 frames of +1".into(), residue(&fr, 60)));
+    }
+    // A soft shadow tail (peak 14) centred on a tile corner: each of the four tiles sees a few
+    // faint pixels.
+    {
+        let mut b = dark_frame();
+        for y in 24..40u32 {
+            for x in 24..40u32 {
+                let r2 = ((x as f32 - 31.5).powi(2) + (y as f32 - 31.5).powi(2)) / 16.0;
+                let v = (14.0 * (-r2).exp()).round() as i32;
+                put(&mut b, x, y, 0, v);
+            }
+        }
+        cases.push((
+            "soft patch peak 14 on a 4-tile corner".into(),
+            residue(&[dark_frame(), b], 60),
+        ));
+    }
+    let mut bad = Vec::new();
+    for (name, (max, wrong)) in &cases {
+        println!("issue469 {name:<42} max_err={max:<3} wrong_px={wrong}");
+        if *wrong > 0 {
+            bad.push(name.clone());
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "client != screen after 60 still ticks: {bad:?}"
+    );
 }
