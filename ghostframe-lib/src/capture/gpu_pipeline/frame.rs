@@ -4385,6 +4385,122 @@ impl GpuFrameProcessor {
         }
         Ok(out)
     }
+
+    /// The pixels of `tiles` (flat indices) of the image kept from the last
+    /// dma-buf frame, each a whole tile of tight BGRA rows, an edge tile padded
+    /// with zeroes as `TileGrid::extract_tile` pads it. This is a read back
+    /// from the GPU: it is for the few tiles the CPU must see (a refused
+    /// record), not for a frame. Errors when no such image is kept or a tile
+    /// is off its grid.
+    pub fn read_screen_tiles(&mut self, tiles: &[u32]) -> Result<Vec<Vec<u8>>, GpuError> {
+        const TILE_BYTES: usize = (TILE_SIZE * TILE_SIZE * 4) as usize;
+        let Some(screen) = self.kept_dmabuf_screen() else {
+            return Err(GpuError::Geometry(
+                "read_screen_tiles: no image of the last dma-buf frame is kept".into(),
+            ));
+        };
+        let (image, width, height) = (screen.image, screen.width, screen.height);
+        let geom = FrameGeometry::from_dims(width, height);
+        if let Some(&t) = tiles.iter().find(|&&t| t >= geom.tile_count()) {
+            return Err(GpuError::Geometry(format!(
+                "read_screen_tiles: tile {t} is off the {}x{} grid",
+                geom.cols, geom.rows
+            )));
+        }
+        if tiles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let size = tiles.len() * TILE_BYTES;
+        let regions: Vec<vk::BufferImageCopy> = tiles
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| {
+                let (x, y) = ((t % geom.cols) * TILE_SIZE, (t / geom.cols) * TILE_SIZE);
+                vk::BufferImageCopy::default()
+                    .buffer_offset((i * TILE_BYTES) as vk::DeviceSize)
+                    .buffer_row_length(TILE_SIZE)
+                    .buffer_image_height(TILE_SIZE)
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .layer_count(1),
+                    )
+                    .image_offset(vk::Offset3D {
+                        x: x as i32,
+                        y: y as i32,
+                        z: 0,
+                    })
+                    .image_extent(vk::Extent3D {
+                        width: (width - x).min(TILE_SIZE),
+                        height: (height - y).min(TILE_SIZE),
+                        depth: 1,
+                    })
+            })
+            .collect();
+        // SAFETY: `&mut self` gives exclusive access to the processor's queue, command
+        // buffer and fence. The buffer is created here from `self.device` with memory
+        // properties of its physical device, `HOST_VISIBLE`, mapped over `0..size`, and
+        // destroyed by the guard on every path, after the fence wait (a failed wait is a
+        // lost device, where destroying is allowed). The screen is this processor's own
+        // image, created with `TRANSFER_SRC`, kept in GENERAL and idle, as in
+        // `encode_cdf53_screen_tiles`. Each region is inside the image (the tiles were
+        // checked against its grid and the extent is clamped to it) and writes inside its
+        // own `TILE_BYTES` of the buffer, so no two overlap. The bytes are read after the
+        // wait, through the mapping, within `size`.
+        unsafe {
+            #[cfg(test)]
+            let _gpu = crate::gpu_test_lock::lock();
+            let mem_props = self
+                .instance
+                .get_physical_device_memory_properties(self.physical_device);
+            let (buffer, memory, ptr) = alloc_host_readback_buffer_mapped::<u8>(
+                &self.device,
+                &mem_props,
+                size as vk::DeviceSize,
+                vk::BufferUsageFlags::TRANSFER_DST,
+                "screen tile readback buffer",
+            )?;
+            let _buffer_guard = Defer::new(|| {
+                self.device.destroy_buffer(buffer, None);
+                self.device.free_memory(memory, None);
+            });
+            // The rows and columns an edge tile does not cover stay zero.
+            std::ptr::write_bytes(ptr, 0, size);
+            let cmd = self.begin_frame_cmd()?;
+            self.device.begin_command_buffer(
+                cmd,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            self.device.cmd_copy_image_to_buffer(
+                cmd,
+                image,
+                vk::ImageLayout::GENERAL,
+                buffer,
+                &regions,
+            );
+            let to_host = vk::BufferMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::HOST_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(buffer)
+                .size(vk::WHOLE_SIZE);
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[to_host],
+                &[],
+            );
+            self.device.end_command_buffer(cmd)?;
+            self.submit_frame_cmd_and_wait(cmd)?;
+            let bytes = std::slice::from_raw_parts(ptr, size);
+            Ok(bytes.chunks(TILE_BYTES).map(<[u8]>::to_vec).collect())
+        }
+    }
 }
 
 /// The GPU-time measurement `cdf53_encode_gpu_time` reads: per repetition, the

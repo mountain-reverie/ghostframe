@@ -145,6 +145,14 @@ fn dmabuf_real_screen_tiles_match_the_cpu_encoder_and_the_pixel_path_exactly() {
                 "seed {seed} tile {idx}: the screen encode against the CPU encoder"
             );
         }
+        assert_eq!(
+            gpu.read_screen_tiles(&asked).expect("read screen tiles"),
+            asked
+                .iter()
+                .map(|&idx| cpu_tiles[idx as usize].clone())
+                .collect::<Vec<_>>(),
+            "seed {seed}: the tiles read back are the frame's, edges zero-padded"
+        );
         let refs: Vec<&[u8]> = cpu_tiles.iter().map(|t| t.as_slice()).collect();
         assert_eq!(
             gpu.encode_cdf53_tiles(&refs).expect("pixel tiles"),
