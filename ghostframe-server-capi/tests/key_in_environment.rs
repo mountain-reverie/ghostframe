@@ -53,11 +53,8 @@ fn a_join_credential_in_the_environment_is_refused_by_every_entry_point() {
             user_data: std::ptr::null_mut(),
         };
         // SAFETY: `l` is a complete struct with valid strings.
-        assert_eq!(
-            unsafe { gf_login(&l) },
-            GF_LOGIN_KEY_IN_ENVIRONMENT,
-            "{var}"
-        );
+        let rc = unsafe { gf_login(&l) };
+        assert_eq!(rc, GF_LOGIN_KEY_IN_ENVIRONMENT, "{var}");
         assert!(!dir.exists(), "{var}: the state directory was touched");
 
         // SAFETY: as above.
