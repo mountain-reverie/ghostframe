@@ -74,6 +74,14 @@ pub(crate) async fn run(
     cfg: ServerConfig,
     x11_wait: Duration,
 ) -> Result<std::convert::Infallible, Box<dyn std::error::Error + Send + Sync>> {
+    // A join credential in the environment is refused before anything else:
+    // this daemon registers by interactive `login` only (owner decision
+    // 2026-12-07), and tsnet would otherwise pick the variable up by itself.
+    if let Err(e) = cfg.refuse_auth_key_env() {
+        eprintln!("error: {e}");
+        std::process::exit(2);
+    }
+
     // Checked first, and regardless of DISPLAY: the installed unit always
     // sets DISPLAY (the one `install` was run from, `:0` failing that), so on
     // a Wayland session DISPLAY is always set and, without this, capture
@@ -108,26 +116,20 @@ pub(crate) async fn run(
         }
     };
 
-    // An unseeded node can only join non-interactively, with TS_AUTHKEY (the
-    // e2e image does exactly that). A person runs `login` once instead.
-    let authkey = match (
-        cfg.ts_authkey.clone().filter(|k| !k.is_empty()),
-        state::state_dir_seeded(&state_dir_path),
-    ) {
-        (Some(k), _) => k,
-        (None, true) => String::new(),
-        (None, false) => {
-            eprintln!(
-                "error: this node has not joined a tailnet yet ({state_dir:?} holds no \
-                 completed join; tsnet's own tailscaled.state does not count).\n\
-                 run `ghostframe-server login` (it starts the service)"
-            );
-            std::process::exit(2);
-        }
-    };
+    // Only a node a person has already signed in (`ghostframe-server login`)
+    // can start: there is no key to join with, and nobody to answer a sign-in
+    // URL here.
+    if !state::state_dir_seeded(&state_dir_path) {
+        eprintln!(
+            "error: this node has not joined a tailnet yet ({state_dir:?} holds no \
+             completed join; tsnet's own tailscaled.state does not count).\n\
+             run `ghostframe-server login` (it starts the service)"
+        );
+        std::process::exit(2);
+    }
     let capture_fps = cfg.capture_fps;
 
-    let config = bridge_config(&cfg, authkey, state_dir);
+    let config = bridge_config(&cfg, state_dir);
 
     if let Err(msg) = crate::capture::x11::wait_for_x11(x11_wait, cfg.display.as_deref()) {
         let dpy = cfg.display.as_deref().unwrap_or("(unset)");
@@ -538,16 +540,17 @@ pub(crate) async fn run(
 }
 
 /// The tailnet settings `capture` runs with.
-fn bridge_config(cfg: &ServerConfig, authkey: String, state_dir: String) -> GhostbridgeConfig {
+fn bridge_config(cfg: &ServerConfig, state_dir: String) -> GhostbridgeConfig {
     GhostbridgeConfig {
         hostname: cfg.ts_hostname.clone(),
-        // Without a key nobody is there to answer a sign-in URL, and the URL
-        // in the journal would be claimable by whoever can read it: fail
-        // instead (`needs_login`).
-        non_interactive: authkey.is_empty(),
-        // Always: a key can expire and a node can be removed after start.
+        // Nobody is there to answer a sign-in URL, and the URL in the journal
+        // would be claimable by whoever can read it: fail instead
+        // (`needs_login`).
+        non_interactive: true,
+        // Always: a node can expire or be removed after start.
         redact_auth_urls: true,
-        authkey,
+        // Never a key: see `ServerConfig::refuse_auth_key_env`.
+        authkey: String::new(),
         state_dir,
         control_url: cfg.ts_control_url.clone(),
         quiet: false,
@@ -665,13 +668,16 @@ mod tests {
     }
 
     #[test]
-    fn capture_always_redacts_and_only_a_keyless_one_is_non_interactive() {
-        let cfg = ServerConfig::from_lookup(|_| None, Some("h".into()));
-        let keyed = bridge_config(&cfg, "tskey-x".into(), "/s".into());
-        assert!(keyed.redact_auth_urls && !keyed.non_interactive);
-        let keyless = bridge_config(&cfg, String::new(), "/s".into());
-        assert!(keyless.redact_auth_urls && keyless.non_interactive);
-        assert!(!keyless.quiet);
+    fn capture_never_carries_a_key_and_is_always_non_interactive() {
+        // Even with a key in the lookup, nothing reaches the bridge config.
+        let cfg = ServerConfig::from_lookup(
+            |k| (k == "TS_AUTHKEY").then(|| "tskey-x".to_string()),
+            Some("h".into()),
+        );
+        let c = bridge_config(&cfg, "/s".into());
+        assert_eq!(c.authkey, "");
+        assert!(c.redact_auth_urls && c.non_interactive);
+        assert!(!c.quiet);
     }
 
     #[test]

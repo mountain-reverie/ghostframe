@@ -19,7 +19,7 @@
 //! | `TS_HOSTNAME` | tsnet node name | `<hostname>-ghostframe` (`ghostframe-server` if the host has no name) |
 //! | `TS_STATE_DIR` | tsnet state directory (holds node keys) | `$XDG_STATE_HOME/ghostframe`, else `~/.local/state/ghostframe` |
 //! | `XDG_STATE_HOME`, `HOME` | the default state directory; `HOME` also roots `install` | unset |
-//! | `TS_AUTHKEY` | tsnet auth key: `login` without a browser | unset |
+//! | `TS_AUTHKEY`, `TS_AUTH_KEY`, `TS_CLIENT_SECRET` | refused, never read as a key: a node joins by interactive `login` only (see [`FORBIDDEN_AUTH_ENV`]) | must be unset |
 //! | `TS_CONTROL_URL` | tsnet control server | empty |
 //! | `CAPTURE_FPS` | capture rate; invalid or 0 falls back | 30 |
 //! | `GHOSTFRAME_CAPTURE_DUMP_DIR` | write each frame as PNG here (test builds only) | off |
@@ -30,6 +30,15 @@
 //! | `GHOSTFRAME_DAMAGE_MODE` | damage-driven encoding: `off`, `shadow` (hints and sweeps are computed and judged against the library's full compare, the whole screen is still grabbed), `on` (band grab: only the damaged rows are copied, the library compares only the damaged rows, and a tick with no damage is content-free) | `on` |
 //! | `XDG_RUNTIME_DIR` | whether a user systemd manager can be asked (`login` enables and starts the installed unit through it) | unset |
 //! | `GHOSTFRAME_MAX_RESOLUTION` | `WxH` resolution ceiling, or `none` | none (the unit `install` writes sets `1920x1080`) |
+
+/// Environment variables through which tsnet would take a credential to join
+/// a tailnet without a person: its two auth-key spellings, and an OAuth client
+/// secret (which tsnet exchanges for an auth key). Owner decision 2026-12-07:
+/// the server joins by interactive login only, so that a reusable key cannot
+/// be replayed to register a device the access rule would admit as the owner's.
+/// There is no switch to allow one. An empty value carries no key and is
+/// ignored, as tsnet itself ignores it.
+pub(crate) const FORBIDDEN_AUTH_ENV: [&str; 3] = ["TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"];
 
 pub(crate) const DEFAULT_CAPTURE_FPS: u64 = 30;
 const DEFAULT_HEARTBEAT_EVERY: u64 = 5;
@@ -121,7 +130,9 @@ pub(crate) struct ServerConfig {
     xdg_state_home: Option<String>,
     xdg_runtime_dir: Option<String>,
     home: Option<String>,
-    pub ts_authkey: Option<String>,
+    /// The first of [`FORBIDDEN_AUTH_ENV`] that is set to a non-empty value.
+    /// The key itself is never kept. Use [`Self::refuse_auth_key_env`].
+    auth_key_var: Option<&'static str>,
     pub ts_control_url: String,
     /// Always >= 1.
     pub capture_fps: u64,
@@ -139,6 +150,21 @@ pub(crate) struct ServerConfig {
 }
 
 impl ServerConfig {
+    /// Fail closed when the environment offers tsnet a join credential. Called
+    /// first by `login` and `capture`; the name of the variable is in the error,
+    /// its value never is.
+    pub(crate) fn refuse_auth_key_env(&self) -> Result<(), String> {
+        match self.auth_key_var {
+            None => Ok(()),
+            Some(var) => Err(format!(
+                "{var} is set in the environment, and ghostframe-server does not accept \
+                 auth keys: a node joins the tailnet by interactive sign-in only. Unset \
+                 {var} (for the service: remove it from the unit or its drop-ins) and \
+                 run `ghostframe-server login`"
+            )),
+        }
+    }
+
     /// The tsnet state directory: `TS_STATE_DIR`, else
     /// `$XDG_STATE_HOME/ghostframe`, else `$HOME/.local/state/ghostframe`.
     /// Never a world-writable location: with none of the variables set there
@@ -231,7 +257,10 @@ impl ServerConfig {
             xdg_state_home: nonempty("XDG_STATE_HOME"),
             xdg_runtime_dir: nonempty("XDG_RUNTIME_DIR"),
             home: nonempty("HOME"),
-            ts_authkey: get("TS_AUTHKEY"),
+            auth_key_var: FORBIDDEN_AUTH_ENV
+                .iter()
+                .copied()
+                .find(|k| nonempty(k).is_some()),
             ts_control_url: get("TS_CONTROL_URL").unwrap_or_default(),
             capture_fps: parse_positive("CAPTURE_FPS", get("CAPTURE_FPS"), DEFAULT_CAPTURE_FPS),
             capture_dump_dir: knob("GHOSTFRAME_CAPTURE_DUMP_DIR")
@@ -301,6 +330,30 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         ServerConfig::from_lookup(|k| m.get(k).cloned(), Some("testhost".into()))
+    }
+
+    #[test]
+    fn a_join_credential_in_the_environment_is_refused_by_name() {
+        assert!(cfg(&[]).refuse_auth_key_env().is_ok());
+        // Empty carries no key: tsnet ignores it too.
+        assert!(
+            cfg(&[("TS_AUTHKEY", ""), ("TS_AUTH_KEY", "")])
+                .refuse_auth_key_env()
+                .is_ok()
+        );
+        for var in FORBIDDEN_AUTH_ENV {
+            let e = cfg(&[(var, "tskey-auth-secret")])
+                .refuse_auth_key_env()
+                .unwrap_err();
+            assert!(
+                e.contains(var) && e.contains("ghostframe-server login"),
+                "{e}"
+            );
+            assert!(!e.contains("tskey-auth-secret"), "{e}");
+        }
+        // Both spellings are covered, whichever is set.
+        assert!(FORBIDDEN_AUTH_ENV.contains(&"TS_AUTHKEY"));
+        assert!(FORBIDDEN_AUTH_ENV.contains(&"TS_AUTH_KEY"));
     }
 
     #[test]

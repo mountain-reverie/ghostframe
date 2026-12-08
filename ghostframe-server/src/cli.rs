@@ -41,7 +41,8 @@ pub(crate) enum Command {
     /// Remove what `install` wrote. Keeps the tailnet state (see `logout`).
     Uninstall,
     /// Join the tailnet: print a sign-in URL and wait until the node is
-    /// authorised. With TS_AUTHKEY set, join without a browser.
+    /// authorised. Open the URL in any browser, on any device. Auth keys are
+    /// not accepted (TS_AUTHKEY is refused).
     Login {
         /// Node name to register (default: TS_HOSTNAME, else `<host>-ghostframe`).
         #[arg(long)]
