@@ -50,7 +50,12 @@ fn step(gpu: &mut GpuFrameProcessor, px: &[u8], w: u32, h: u32, d: &FrameDamage)
     // a pixel slice it validates against the stride before copying.
     let a = unsafe { gpu.process_frame_inner_from_pixels_damaged(px, w, h, w * 4, d) }
         .expect("process_frame");
-    let view = gpu.outputs(&a).expect("the frame just processed");
+    snap_of(gpu, &a, w, h)
+}
+
+/// What the frame of `a`, the last one `gpu` processed, left behind.
+fn snap_of(gpu: &GpuFrameProcessor, a: &FrameAnalysis, w: u32, h: u32) -> Snap {
+    let view = gpu.outputs(a).expect("the frame just processed");
     let nv12 = view.nv12().expect("the frame's NV12 image").to_vec();
     let ta = view.tile_analysis_slice();
     let analysis = a
@@ -785,6 +790,503 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
         esc_nonzero > 0,
         "the escalation encode never produced a pass above pass 0"
     );
+}
+
+/// A compositor buffer: a real dma-buf, exported from memory of the
+/// processor's own device (no `/dev/udmabuf` needed), that its producer keeps
+/// mapped and draws into again once the library has let go of it.
+pub(crate) struct ProducerBuffer {
+    pub(crate) fd: std::os::fd::OwnedFd,
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    map: *mut u8,
+    len: usize,
+}
+
+impl ProducerBuffer {
+    /// A buffer of `len` bytes. Panics where the driver exports no dma-buf: a
+    /// test that cannot get its input must fail, not pass.
+    pub(crate) fn new(gpu: &GpuFrameProcessor, len: usize) -> Self {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        const DMA_BUF: vk::ExternalMemoryHandleTypeFlags =
+            vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+        // SAFETY: every handle is created from `gpu.device`, which outlives this value (the
+        // tests call `destroy` before the processor drops); each `CreateInfo` is built here,
+        // the memory is HOST_VISIBLE and mapped once, whole, and `get_memory_fd` returns a new
+        // descriptor this value owns.
+        unsafe {
+            let info = vk::PhysicalDeviceExternalBufferInfo::default()
+                .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+                .handle_type(DMA_BUF);
+            let mut props = vk::ExternalBufferProperties::default();
+            gpu.instance.get_physical_device_external_buffer_properties(
+                gpu.physical_device,
+                &info,
+                &mut props,
+            );
+            let feats = props.external_memory_properties.external_memory_features;
+            assert!(
+                feats.contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE),
+                "this test needs a Vulkan driver that exports a buffer as a dma-buf"
+            );
+            let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(DMA_BUF);
+            let buffer = gpu
+                .device
+                .create_buffer(
+                    &vk::BufferCreateInfo::default()
+                        .size(len as u64)
+                        .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+                        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                        .push_next(&mut external),
+                    None,
+                )
+                .expect("exportable buffer");
+            let reqs = gpu.device.get_buffer_memory_requirements(buffer);
+            let mem_props = gpu
+                .instance
+                .get_physical_device_memory_properties(gpu.physical_device);
+            let memory_type = super::super::pipeline_builder::find_memory_type(
+                &mem_props,
+                reqs.memory_type_bits,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )
+            .expect("host-visible memory for the exportable buffer");
+            let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(DMA_BUF);
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+            let memory = gpu
+                .device
+                .allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(reqs.size)
+                        .memory_type_index(memory_type)
+                        .push_next(&mut export)
+                        .push_next(&mut dedicated),
+                    None,
+                )
+                .expect("exportable memory");
+            gpu.device
+                .bind_buffer_memory(buffer, memory, 0)
+                .expect("bind");
+            let map = gpu
+                .device
+                .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+                .expect("map")
+                .cast::<u8>();
+            let fd = ash::khr::external_memory_fd::Device::new(&gpu.instance, &gpu.device)
+                .get_memory_fd(
+                    &vk::MemoryGetFdInfoKHR::default()
+                        .memory(memory)
+                        .handle_type(DMA_BUF),
+                )
+                .expect("export the memory as a dma-buf");
+            Self {
+                fd: OwnedFd::from_raw_fd(fd),
+                buffer,
+                memory,
+                map,
+                len,
+            }
+        }
+    }
+
+    /// Draw `px` into the buffer.
+    pub(crate) fn draw(&self, px: &[u8]) {
+        assert_eq!(px.len(), self.len);
+        // SAFETY: `map` is the live mapping of `len` bytes of host-coherent memory, `px` is
+        // `len` bytes of host memory, and the two do not overlap.
+        unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), self.map, self.len) };
+    }
+
+    pub(crate) fn destroy(self, gpu: &GpuFrameProcessor) {
+        // SAFETY: the handles were created from `gpu.device` by `new`, no frame is running,
+        // and `self` is consumed, so each is released once.
+        unsafe {
+            gpu.device.unmap_memory(self.memory);
+            gpu.device.destroy_buffer(self.buffer, None);
+            gpu.device.free_memory(self.memory, None);
+        }
+    }
+}
+
+/// A frame the producer draws into `buffer` and submits as a dma-buf. Once
+/// the frame has returned the library has released the buffer, and the
+/// producer draws something else into it, as a compositor does with the few
+/// buffers of its swapchain.
+fn step_dmabuf(
+    gpu: &mut GpuFrameProcessor,
+    buffer: &ProducerBuffer,
+    px: &[u8],
+    w: u32,
+    h: u32,
+) -> Snap {
+    use std::os::fd::AsFd;
+    buffer.draw(px);
+    // SAFETY: `gpu` is this test's own processor, borrowed exclusively and used from this
+    // thread only; the descriptor is an open dma-buf of `w * h * 4` bytes.
+    let a =
+        unsafe { gpu.process_frame_inner(buffer.fd.as_fd(), w, h, w * 4) }.expect("process_frame");
+    assert_eq!(
+        gpu.last_ingest_tier(),
+        Some(IngestTier::DmabufBuffer),
+        "premise: the frame went through the GPU import, not the CPU mapping"
+    );
+    let snap = snap_of(gpu, &a, w, h);
+    buffer.draw(&vec![0xA5; px.len()]);
+    snap
+}
+
+/// An unchanged tick after a dma-buf frame leaves what a full compare of
+/// identical pixels leaves, as after a from-pixels frame: no dirty tile, the
+/// same NV12, analysis and reference, and an escalation encode of what the
+/// screen shows. The screen is neither the SAD reference (tile 5 differs from
+/// it by less than the threshold from round 3 on) nor the producer's buffer,
+/// which has been drawn over by the time of the tick.
+#[test]
+fn dmabuf_real_unchanged_tick_after_a_dmabuf_frame_equals_a_full_compare() {
+    let (w, h) = (160u32, 128u32);
+    let (mut full, mut unch) = pair();
+    let buffer = ProducerBuffer::new(&unch, (w * h * 4) as usize);
+    let mut r = Rng(77);
+    let mut px = noise_frame(w, h, 21);
+    let candidates = [3u32, 5, 7, 12];
+    for gpu in [&mut full, &mut unch] {
+        gpu.invalidate_baseline(0);
+    }
+    step(&mut full, &px, w, h, &FrameDamage::Unknown);
+    step_dmabuf(&mut unch, &buffer, &px, w, h);
+    let mut esc_nonzero = 0;
+    let mut differs_from_reference = false;
+    for round in 0..6 {
+        if round < 3 {
+            change_tile(&mut px, w, h, 5 + round, Change::Big, &mut r);
+        } else {
+            let o = (32 * w * 4 + 4) as usize;
+            px[o] = px[o].wrapping_add(1);
+        }
+        assert_eq!(
+            step(&mut full, &px, w, h, &FrameDamage::Unknown),
+            step_dmabuf(&mut unch, &buffer, &px, w, h),
+            "round {round}: changed frame"
+        );
+        for tick in 0..3 {
+            full.set_escalation_candidates(&candidates);
+            unch.set_escalation_candidates(&candidates);
+            let want = step(&mut full, &px, w, h, &FrameDamage::Unknown);
+            // SAFETY: `unch` is this test's own processor, used from this thread only;
+            // `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls and takes plain
+            // integers.
+            let a = unsafe { unch.process_frame_inner_unchanged(w, h) }.expect("unchanged tick");
+            let got = snap_of(&unch, &a, w, h);
+            assert!(
+                got.dirty.is_empty(),
+                "round {round} tick {tick}: dirty {:?}",
+                got.dirty
+            );
+            assert_eq!(want, got, "round {round} tick {tick}");
+            assert_eq!(
+                got.escalation.len(),
+                candidates.len(),
+                "premise: the tick dispatched the candidates"
+            );
+            // The escalation encodes are the CPU encoding of what the screen shows.
+            let grid = crate::tile::TileGrid::new(w, h);
+            let (cols, _) = cols_rows(w, h);
+            for (k, &tile) in candidates.iter().enumerate() {
+                let (x, y) = (tile % cols, tile / cols);
+                let cpu = Cdf53Encoded::of_tile(&grid.extract_tile(&px, w * 4, x, y));
+                assert_eq!(
+                    got.escalation[k], cpu,
+                    "round {round} tick {tick}: tile {tile} encode vs CPU of the screen"
+                );
+                let reference =
+                    Cdf53Encoded::of_tile(&grid.extract_tile(&got.reference, w * 4, x, y));
+                differs_from_reference |= reference != cpu;
+            }
+            esc_nonzero += usize::from(got.escalation.iter().any(|e| e.passes.len() > 1));
+            assert_eq!(unch.probe.uploaded_rows, 0);
+            assert_eq!(unch.probe.dispatched_tile_rows, 0);
+        }
+    }
+    assert!(
+        esc_nonzero > 0,
+        "the escalation encode never produced a pass above pass 0"
+    );
+    assert!(
+        differs_from_reference,
+        "premise: an escalated tile's screen differed from the SAD reference"
+    );
+    buffer.destroy(&unch);
+}
+
+/// The screen kept from a dma-buf frame is the library's own image: the
+/// import of the producer's buffer ends with the frame. And it is given up
+/// wherever it may no longer be the screen, as the upload image is: a tick of
+/// another size, a frame that never reached the processor, a from-pixels
+/// frame (whose own upload image takes over). In the reset cushion a tick is
+/// refused and the screen is kept.
+#[test]
+fn dmabuf_real_the_screen_of_a_dmabuf_frame_is_owned_and_given_up_when_stale() {
+    let (w, h) = (160u32, 128u32);
+    let mut gpu = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+    let buffer = ProducerBuffer::new(&gpu, (w * h * 4) as usize);
+    let tick = |gpu: &mut GpuFrameProcessor, w, h| {
+        // SAFETY: `gpu` is this test's own processor, used from this thread only;
+        // `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls and takes plain
+        // integers.
+        match unsafe { gpu.process_frame_inner_unchanged(w, h) } {
+            Ok(_) => true,
+            Err(GpuError::UnchangedRefused(_)) => false,
+            Err(e) => panic!("an unchanged tick failed: {e}"),
+        }
+    };
+    let px = noise_frame(w, h, 3);
+
+    // The first frame seeds the reference; the tick after it is taken.
+    step_dmabuf(&mut gpu, &buffer, &px, w, h);
+    let DmabufScreen::Kept(screen) = &gpu.dmabuf_screen else {
+        panic!("a screen is kept");
+    };
+    assert!(screen.ingest.is_none(), "nothing of the producer's is kept");
+    assert!(tick(&mut gpu, w, h), "after the first dma-buf frame");
+    assert!(tick(&mut gpu, w, h), "and again");
+
+    assert!(!tick(&mut gpu, 96, 128), "another size");
+    assert!(!tick(&mut gpu, w, h), "the refusal gave the screen up");
+
+    step_dmabuf(&mut gpu, &buffer, &px, w, h);
+    gpu.forget_damage();
+    assert!(!tick(&mut gpu, w, h), "a frame the processor never saw");
+
+    step_dmabuf(&mut gpu, &buffer, &px, w, h);
+    gpu.invalidate_baseline(2);
+    assert!(!tick(&mut gpu, w, h), "no reference in the reset cushion");
+    assert!(gpu.dmabuf_screen_is_kept(), "the cushion keeps the screen");
+
+    // A from-pixels frame takes over: its upload image is the screen, and
+    // the damage it is told is trusted against that image only.
+    step(&mut gpu, &px, w, h, &FrameDamage::Unknown);
+    assert!(matches!(gpu.dmabuf_screen, DmabufScreen::None));
+    step(&mut gpu, &px, w, h, &FrameDamage::Unknown);
+    step(&mut gpu, &px, w, h, &FrameDamage::Unknown);
+    assert!(tick(&mut gpu, w, h), "against the upload image");
+    // And a dma-buf frame takes it back: damage is not trusted after it.
+    step_dmabuf(&mut gpu, &buffer, &px, w, h);
+    assert!(tick(&mut gpu, w, h));
+    step(&mut gpu, &px, w, h, &tiles_damage(w, h, &[], &[]));
+    assert_eq!(gpu.probe.uploaded_rows, h, "uploaded whole after a dma-buf");
+    buffer.destroy(&gpu);
+}
+
+/// Everything a tick leaves that a later call can read: the frame's snapshot,
+/// the whole analysis buffer (a tick has no dirty tile to list it by) and the
+/// two counts of the palette stages.
+fn tick_outputs(
+    gpu: &GpuFrameProcessor,
+    a: &FrameAnalysis,
+    w: u32,
+    h: u32,
+) -> (Snap, Vec<String>, u32, u32) {
+    let analysis = gpu
+        .outputs(a)
+        .expect("the frame just processed")
+        .tile_analysis_slice()
+        .iter()
+        .map(|t| format!("{} {}", t.count, t.edge_density_thou))
+        .collect();
+    (
+        snap_of(gpu, a, w, h),
+        analysis,
+        a.palrle_compact_count,
+        a.frame_palette_set_count,
+    )
+}
+
+/// The image of a dma-buf frame is only read by the tiles a tick is asked to
+/// encode. Once it is freed (`release_dmabuf_screen`) a tick with no
+/// escalation candidate is still applied, and leaves what the same tick
+/// leaves with the image kept, and what a full compare of identical pixels
+/// leaves; the frames that follow are processed alike too. A tick that has
+/// candidates is refused and changes nothing, so the producer's next frame is
+/// what they are encoded from.
+#[test]
+fn dmabuf_real_an_unchanged_tick_needs_no_image_when_it_encodes_nothing() {
+    let (w, h) = (160u32, 128u32);
+    let (mut full, mut kept) = pair();
+    let mut freed = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+    let kept_buffer = ProducerBuffer::new(&kept, (w * h * 4) as usize);
+    let freed_buffer = ProducerBuffer::new(&freed, (w * h * 4) as usize);
+    let mut r = Rng(91);
+    let mut px = noise_frame(w, h, 34);
+    for gpu in [&mut full, &mut kept, &mut freed] {
+        gpu.invalidate_baseline(0);
+    }
+    step(&mut full, &px, w, h, &FrameDamage::Unknown);
+    step_dmabuf(&mut kept, &kept_buffer, &px, w, h);
+    step_dmabuf(&mut freed, &freed_buffer, &px, w, h);
+    for round in 0..5 {
+        // As in the test above: from round 3 on the screen and the SAD
+        // reference differ on tile 5, by less than the threshold.
+        if round < 3 {
+            change_tile(&mut px, w, h, 5 + round, Change::Big, &mut r);
+        } else {
+            let o = (32 * w * 4 + 4) as usize;
+            px[o] = px[o].wrapping_add(1);
+        }
+        let want = step(&mut full, &px, w, h, &FrameDamage::Unknown);
+        assert_eq!(
+            want,
+            step_dmabuf(&mut kept, &kept_buffer, &px, w, h),
+            "round {round}: changed frame, image kept before it"
+        );
+        assert_eq!(
+            want,
+            step_dmabuf(&mut freed, &freed_buffer, &px, w, h),
+            "round {round}: changed frame, image freed before it"
+        );
+        assert!(freed.dmabuf_screen_is_kept(), "a frame leaves its image");
+        freed.release_dmabuf_screen();
+        assert!(!freed.dmabuf_screen_is_kept(), "round {round}: freed");
+        assert!(freed.dmabuf_screen_is_released());
+        assert!(kept.dmabuf_screen_is_kept());
+
+        for tick in 0..3 {
+            let at = format!("round {round} tick {tick}");
+            for gpu in [&mut full, &mut kept, &mut freed] {
+                gpu.set_escalation_candidates(&[]);
+            }
+            // SAFETY: the three are this test's own processors, used from this thread only;
+            // the callees are `unsafe` for their Vulkan calls and take plain integers and a
+            // pixel slice they validate.
+            let (a_full, a_kept, a_freed) = unsafe {
+                (
+                    full.process_frame_inner_from_pixels_damaged(
+                        &px,
+                        w,
+                        h,
+                        w * 4,
+                        &FrameDamage::Unknown,
+                    )
+                    .expect("full compare"),
+                    kept.process_frame_inner_unchanged(w, h)
+                        .expect("tick with the image"),
+                    freed
+                        .process_frame_inner_unchanged(w, h)
+                        .expect("tick without the image"),
+                )
+            };
+            let want = tick_outputs(&full, &a_full, w, h);
+            assert!(want.0.dirty.is_empty(), "{at}: premise, nothing changed");
+            assert_eq!(want, tick_outputs(&kept, &a_kept, w, h), "{at}: image kept");
+            assert_eq!(
+                want,
+                tick_outputs(&freed, &a_freed, w, h),
+                "{at}: image freed"
+            );
+            assert!(freed.dmabuf_screen_is_released(), "{at}: still freed");
+            assert_eq!(freed.probe.uploaded_rows, 0);
+            assert_eq!(freed.probe.dispatched_tile_rows, 0);
+        }
+
+        // Tiles to encode need the screen's pixels: with the image the tick
+        // encodes them, without it the tick is refused.
+        let candidates = [3u32, 5, 7];
+        kept.set_escalation_candidates(&candidates);
+        freed.set_escalation_candidates(&candidates);
+        // SAFETY: as above.
+        let (a_kept, refused) = unsafe {
+            (
+                kept.process_frame_inner_unchanged(w, h)
+                    .expect("tick with the image"),
+                freed.process_frame_inner_unchanged(w, h),
+            )
+        };
+        let grid = crate::tile::TileGrid::new(w, h);
+        let (cols, _) = cols_rows(w, h);
+        let encoded = snap_of(&kept, &a_kept, w, h).escalation;
+        assert_eq!(encoded.len(), candidates.len());
+        for (k, &tile) in candidates.iter().enumerate() {
+            let cpu =
+                Cdf53Encoded::of_tile(&grid.extract_tile(&px, w * 4, tile % cols, tile / cols));
+            assert_eq!(encoded[k], cpu, "round {round}: tile {tile} from the image");
+        }
+        assert!(
+            matches!(refused, Err(GpuError::UnchangedRefused(_))),
+            "round {round}: a tick with tiles to encode and no image is refused"
+        );
+        assert!(
+            freed.dmabuf_screen_is_released(),
+            "round {round}: the refusal changes nothing"
+        );
+        // Nothing, the staged candidates included: the next call restages.
+        freed.set_escalation_candidates(&[]);
+    }
+    kept_buffer.destroy(&kept);
+    freed_buffer.destroy(&freed);
+}
+
+/// A freed image is not a stale screen: what makes the last dma-buf frame
+/// stop being the screen still refuses the tick (another size, a frame the
+/// processor never saw, no reference), and freeing is a no-op where there is
+/// no image of a dma-buf frame to free.
+#[test]
+fn dmabuf_real_a_freed_screen_is_given_up_when_stale_as_a_kept_one_is() {
+    let (w, h) = (160u32, 128u32);
+    let mut gpu = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+    let buffer = ProducerBuffer::new(&gpu, (w * h * 4) as usize);
+    let tick = |gpu: &mut GpuFrameProcessor, w, h| {
+        gpu.set_escalation_candidates(&[]);
+        // SAFETY: `gpu` is this test's own processor, used from this thread only;
+        // `process_frame_inner_unchanged` is `unsafe` for its Vulkan calls and takes plain
+        // integers.
+        match unsafe { gpu.process_frame_inner_unchanged(w, h) } {
+            Ok(_) => true,
+            Err(GpuError::UnchangedRefused(_)) => false,
+            Err(e) => panic!("an unchanged tick failed: {e}"),
+        }
+    };
+    let px = noise_frame(w, h, 3);
+
+    // Nothing to free before any frame.
+    gpu.release_dmabuf_screen();
+    assert!(matches!(gpu.dmabuf_screen, DmabufScreen::None));
+
+    step_dmabuf(&mut gpu, &buffer, &px, w, h);
+    gpu.release_dmabuf_screen();
+    gpu.release_dmabuf_screen();
+    assert!(gpu.dmabuf_screen_is_released());
+    assert!(tick(&mut gpu, w, h), "after the first dma-buf frame");
+    assert!(tick(&mut gpu, w, h), "and again");
+
+    assert!(!tick(&mut gpu, 96, 128), "another size");
+    assert!(matches!(gpu.dmabuf_screen, DmabufScreen::None));
+    assert!(!tick(&mut gpu, w, h), "the refusal gave the screen up");
+
+    step_dmabuf(&mut gpu, &buffer, &px, w, h);
+    gpu.release_dmabuf_screen();
+    gpu.forget_damage();
+    assert!(!tick(&mut gpu, w, h), "a frame the processor never saw");
+    // Freeing does not bring a screen back.
+    gpu.release_dmabuf_screen();
+    assert!(matches!(gpu.dmabuf_screen, DmabufScreen::None));
+
+    step_dmabuf(&mut gpu, &buffer, &px, w, h);
+    gpu.release_dmabuf_screen();
+    gpu.invalidate_baseline(2);
+    assert!(!tick(&mut gpu, w, h), "no reference in the reset cushion");
+    assert!(
+        gpu.dmabuf_screen_is_released(),
+        "the cushion keeps the screen"
+    );
+
+    // After a from-pixels frame the screen is the upload image, which is not
+    // this call's to free: the ticks go on against it.
+    step(&mut gpu, &px, w, h, &FrameDamage::Unknown);
+    step(&mut gpu, &px, w, h, &FrameDamage::Unknown);
+    step(&mut gpu, &px, w, h, &FrameDamage::Unknown);
+    gpu.release_dmabuf_screen();
+    assert!(matches!(gpu.dmabuf_screen, DmabufScreen::None));
+    assert!(tick(&mut gpu, w, h), "against the upload image");
+    buffer.destroy(&gpu);
 }
 
 /// An unchanged tick that the upload image cannot stand in for is refused and

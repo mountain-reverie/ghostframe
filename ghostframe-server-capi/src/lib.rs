@@ -1059,14 +1059,17 @@ unsafe fn submission_of(
 ///   descriptor that is negative or cannot be duplicated, or the server has
 ///   shut down. `release` is not called.
 ///
-/// A dmabuf frame is not followed by `gf_server_try_submit_unchanged`: the
-/// library keeps no copy of a dmabuf's picture to apply a tick to, so the
-/// tick is dropped and the next one answers `2`. Submit the same dmabuf
-/// again while the screen is still.
-///
 /// Quality refinement of a still picture advances with the submissions, so
 /// an embedder whose screen goes still keeps ticking with
-/// `gf_server_try_submit_unchanged`.
+/// `gf_server_try_submit_unchanged`, after a dmabuf frame as after a pixels
+/// frame. The dmabuf is not held for them: `release` runs when the frame was
+/// processed, and the embedder may draw into the buffer again while it
+/// ticks. Nor is a copy of the picture, as a rule: processing a dmabuf frame
+/// copies it into an image on the library's GPU, and that image, the memory
+/// of one frame there, is freed once the frame is sent unless some part of
+/// the picture went out lossy or is still being refined, in which case it is
+/// kept until that part has been sent again exactly. Ticks are taken either
+/// way.
 ///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
@@ -1189,7 +1192,9 @@ fn unchanged_tick(width: u32, height: u32, timestamp_us: u32) -> FrameSubmission
 ///   the same.
 /// - `2`  -- the library holds no screen to apply a tick to: before the
 ///   first frame, while a client that just connected is still being sent
-///   whole pictures, after a frame the library dropped. Nothing was queued.
+///   whole pictures, after a frame the library dropped, or when a part of
+///   the picture has to be sent again and the library has freed its copy of
+///   the last dmabuf frame. Nothing was queued.
 ///   Submit the current pixels (either submit function) and tick again once
 ///   they are queued. This repeats for a few tens of frames after a client
 ///   connects, and a tick can be answered `2` once more after the pixels
@@ -1815,14 +1820,14 @@ pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeo
 /// Then calls the input `release_held` callback, if one was given, on the
 /// calling thread. Must not be called from a callback.
 ///
-/// Every dmabuf frame the library still holds is given back: `release` (see
-/// `GfDmabuf`) has been called for each frame that was queued or being
-/// processed by the time this returns. The one exception is a frame whose
-/// processing is stuck in a GPU or encoder call: the library waits 1.5 s
-/// for it, then leaves that thread behind, and the `release` of that one
-/// frame runs when the call comes back, after this function returned, or
-/// never. Keep the `user_data` of a `release` valid until it was called,
-/// not until this returns.
+/// Every dmabuf frame the library still holds is given back: when this
+/// returns, `release` (see `GfDmabuf`) has been called for every
+/// `gf_server_try_submit_frame` that returned `0`, with no exception, and
+/// will not be called again. A frame that is being processed is waited for,
+/// however long its GPU or encoder call takes: this function does not return
+/// while a `release` is owed. Processing a frame normally takes a few
+/// milliseconds; a GPU or encoder driver call that never returns makes this
+/// function never return either (the library logs a warning after 1.5 s).
 ///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or

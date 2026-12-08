@@ -134,7 +134,7 @@ pub(crate) mod first_pass;
 pub(crate) use classifier::Classifier;
 
 pub(crate) mod escalation;
-pub(crate) use escalation::detect_escalation_candidates;
+pub(crate) use escalation::{detect_escalation_candidates, may_escalate_when_idle};
 
 #[derive(Debug, Clone)]
 pub(crate) struct TileGrid {

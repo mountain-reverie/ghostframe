@@ -119,6 +119,11 @@ stat_line! {
     new(this: &IoBridge, seq: u32, c: CumulativeEmitCounters, es: EmitterStats, tp: TransportProbe, ins: &InstrumentSummary) {
         val frame_seq: u32 = seq,
         val frames_refused_grid: u64 = this.frame_path.frames_refused_grid,
+        val unchanged_ticks: u64 = this.frame_path.unchanged_ticks,
+        val unchanged_ticks_refused: u64 = this.frame_path.unchanged_ticks_refused,
+        val unchanged_ticks_no_screen: u64 = this.frame_path.unchanged_ticks_no_screen,
+        val screen_held_frames: u64 = this.frame_path.screen_held_frames,
+        val screen_releases: u64 = this.frame_path.screen_releases,
         val emitted_solid: u64 = c.solid,
         val emitted_palrle: u64 = c.palrle,
         val emitted_cdf53: u64 = c.cdf53,

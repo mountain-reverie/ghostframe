@@ -139,8 +139,8 @@ pub(crate) use frame_backend::H264Request;
 #[cfg(any(test, feature = "browserless-harness"))]
 pub use frame_backend::TileRequest;
 pub use frame_backend::{
-    AnalyseError, Analysed, Cdf53Encoded, Control, FrameBackend, OwnedPalRle, PixelSource, TileOut,
-    TileTimings,
+    AnalyseError, Analysed, Cdf53Encoded, Control, FrameBackend, OwnedPalRle, PixelSource,
+    ScreenImage, TileOut, TileTimings,
 };
 pub(crate) use frame_backend::{Cdf53Tile, EscalationSlot, GpuBackend, H264Out, H264Reply};
 
@@ -903,6 +903,12 @@ impl IoBridge {
                 emitting_repaint: false,
                 gpu_analyse_failures: 0,
                 frames_refused_grid: 0,
+                unchanged_ticks: 0,
+                unchanged_ticks_refused: 0,
+                unchanged_ticks_no_screen: 0,
+                screen_kept: false,
+                screen_held_frames: 0,
+                screen_releases: 0,
                 last_refused_grid: None,
                 grid_refusal_warned_at: None,
                 cdf53_escalation_candidates_this_frame: Vec::new(),

@@ -23,6 +23,12 @@
 //! path reads from them. Controls (`invalidate_baseline`, `request_keyframe`)
 //! ride along with the next message and are applied, in order, before it runs.
 //!
+//! A backend may keep an image of the frame past its finish, for the tiles an
+//! unchanged tick can be asked to encode from the screen. The tile states
+//! that decide whether one can are the loop's, so the worker says what it
+//! holds with each `Analysed` and the loop sends `ReleaseScreen` when it has
+//! committed a frame and no tile can need the image before the next one.
+//!
 //! A dedicated thread, not `spawn_blocking`: the Vulkan queue, command buffer
 //! and fence and the VA-API context each have exactly one user, there is no
 //! take-and-put-back window for the processor, and a fence wait stuck at
@@ -51,6 +57,14 @@
 //! device wait and the encoder free happen there) and signals. The drop waits
 //! for that signal for at most [`SHUTDOWN_JOIN`], then gives up and leaves the
 //! thread, so a hung fence cannot hang process exit.
+//!
+//! Unless the worker holds a dma-buf whose producer wants it back
+//! ([`DmabufFrame::on_release`](crate::server::DmabufFrame::on_release)): the
+//! drop then waits, without a bound, until every such release has run. The
+//! producer is promised its buffers back by the time the server is gone
+//! (`gf_server_destroy` of the C API), and a release that ran later would
+//! reach into an embedder that has torn its side down. A GPU or encoder call
+//! that never returns therefore hangs that drop.
 
 use std::sync::Mutex;
 use std::sync::mpsc as std_mpsc;
@@ -107,6 +121,10 @@ pub(super) enum ToWorker {
         tiles: Vec<Vec<u8>>,
         reply: std_mpsc::Sender<Result<Vec<Cdf53Encoded>, String>>,
     },
+    /// `FrameBackend::release_screen`: sent once the frame in flight has been
+    /// committed, when the tile states say no tick will read the screen. Not
+    /// answered.
+    ReleaseScreen,
 }
 
 pub(super) enum FromWorker {
@@ -153,6 +171,11 @@ pub(super) struct FramePipeline {
     /// the worker pre-encoding the fallback tiles it can know about, the common
     /// full-screen case makes none.
     encode_requests: std::sync::atomic::AtomicU64,
+    /// Dma-buf frames sent to the worker whose release has not run yet. The
+    /// drop does not give up on the worker while this is not zero.
+    releases_owed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// [`SHUTDOWN_JOIN`], unless a test shortened it.
+    shutdown_join: Duration,
 }
 
 impl FramePipeline {
@@ -188,7 +211,16 @@ impl FramePipeline {
             handle: Some(handle),
             failure,
             encode_requests: std::sync::atomic::AtomicU64::new(0),
+            releases_owed: std::sync::Arc::default(),
+            shutdown_join: SHUTDOWN_JOIN,
         }
+    }
+
+    /// Give up on a worker that owes nothing after `bound`, so that a test
+    /// can outlast the bound without holding the hardware lock for seconds.
+    #[cfg(test)]
+    pub(super) fn set_shutdown_join(&mut self, bound: Duration) {
+        self.shutdown_join = bound;
     }
 
     /// How many blocking `Encode` requests the loop has made.
@@ -206,7 +238,20 @@ impl FramePipeline {
     }
 
     /// `false` when the worker has gone (it panicked or was told to stop).
-    pub(super) fn send(&self, msg: ToWorker) -> bool {
+    pub(super) fn send(&self, mut msg: ToWorker) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        if let ToWorker::Analyse { frame, .. } = &mut msg
+            && let Some(dmabuf) = &mut frame.dmabuf_fd
+        {
+            // Uncounted by the release itself, wherever the frame is dropped:
+            // by the worker, or right here when the worker has gone.
+            let owed = self.releases_owed.clone();
+            if dmabuf.after_release(move || {
+                owed.fetch_sub(1, SeqCst);
+            }) {
+                self.releases_owed.fetch_add(1, SeqCst);
+            }
+        }
         self.tx.as_ref().is_some_and(|tx| tx.send(msg).is_ok())
     }
 
@@ -246,20 +291,37 @@ impl FramePipeline {
 
 impl Drop for FramePipeline {
     fn drop(&mut self) {
+        use std::sync::atomic::Ordering::SeqCst;
         self.tx = None;
-        match self.exited.recv_timeout(SHUTDOWN_JOIN) {
-            // Exited (cleanly, or by panic: the channel is then disconnected).
-            Ok(()) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
-                if let Some(h) = self.handle.take() {
-                    let _ = h.join();
+        let mut said_waiting = false;
+        loop {
+            match self.exited.recv_timeout(self.shutdown_join) {
+                // Exited (cleanly, or by panic: the channel is then disconnected).
+                Ok(()) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Some(h) = self.handle.take() {
+                        let _ = h.join();
+                    }
+                    return;
                 }
+                Err(std_mpsc::RecvTimeoutError::Timeout) => {}
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => {
+            let owed = self.releases_owed.load(SeqCst);
+            if owed == 0 {
                 tracing::error!(
                     target: "ghostframe_lib::transport::io_bridge",
-                    timeout_ms = SHUTDOWN_JOIN.as_millis() as u64,
+                    timeout_ms = self.shutdown_join.as_millis() as u64,
                     "frame worker did not stop in time (a GPU or encoder call is stuck); \
                      leaving the thread behind"
+                );
+                return;
+            }
+            if !said_waiting {
+                said_waiting = true;
+                tracing::warn!(
+                    target: "ghostframe_lib::transport::io_bridge",
+                    owed,
+                    "frame worker has not stopped (a GPU or encoder call is slow or stuck) \
+                     and holds dma-buf frames their producer wants back; waiting for it"
                 );
             }
         }
@@ -374,6 +436,7 @@ fn run_worker(
                 let result = locked(|| backend.encode_cdf53_tiles(&refs));
                 let _ = reply.send(result);
             }
+            ToWorker::ReleaseScreen => locked(|| backend.release_screen()),
             ToWorker::Finish {
                 seq,
                 action,

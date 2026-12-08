@@ -82,8 +82,27 @@ pub struct Analysed {
     pub dirty_analysis: Vec<Option<TileAnalysis>>,
     pub palrle_compact_count: u32,
     pub frame_palette_set_count: u32,
+    /// What the backend holds of the screen now, for the ticks to come.
+    pub screen: ScreenImage,
     /// Filled only when asked for (`analyse`'s `want_diag`).
     pub diag: Option<GpuDiag>,
+}
+
+/// What a backend holds of the screen after a GPU stage, for the tiles an
+/// unchanged tick may be asked to encode from it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenImage {
+    /// Nothing the loop has a say on: the image the from-pixels path uploads
+    /// every frame into, or none at all.
+    #[default]
+    Persistent,
+    /// An image of the frame, made to process it: the memory of one frame,
+    /// held until the next frame or [`FrameBackend::release_screen`].
+    Kept,
+    /// That image was freed, and the frame is still the screen: an unchanged
+    /// tick with nothing to encode is applied, one with escalation candidates
+    /// is refused.
+    Released,
 }
 
 /// What the `diagnose_gpu_pipeline` log line prints about the GPU buffers.
@@ -140,7 +159,9 @@ pub struct TileRequest<'a> {
 pub enum PixelSource {
     /// `frame.pixels` (the CPU-pixel capture path).
     Frame,
-    /// A read-back of the frame's DMA-BUF.
+    /// A read-back of the frame's DMA-BUF, of the frame's size. Only the tiles
+    /// the frame's tile path reads are this frame's pixels: the dirty tiles,
+    /// and the escalation tiles whose GPU record was refused.
     Readback(ReadbackFrame),
     /// Pixels the backend holds itself: none, for an unchanged tick.
     Owned(Vec<u8>),
@@ -330,6 +351,12 @@ pub trait FrameBackend: Send {
     /// The loop will not use this frame's outputs.
     fn finish_discard(&mut self);
 
+    /// Free the image kept of the last frame ([`ScreenImage::Kept`]), if any.
+    /// The loop calls this between frames, once no tile's state can make it
+    /// ask a tick for an encode from the screen (`IoBridge::screen_may_be_read`).
+    /// The ticks that follow are still applied.
+    fn release_screen(&mut self) {}
+
     /// CDF 5/3 encode of the given 32x32 BGRA tiles (4096 bytes each): one
     /// [`Cdf53Encoded`] per tile, in order. For tiles the frame's own compact
     /// pass did not list and no tile encoder can carry (see
@@ -490,6 +517,54 @@ pub(crate) struct GpuBackend {
     /// Consecutive frames with a refused GPU record, for the doubling log rule
     /// (a persistent shader fault must not write a line per frame).
     refused_record_frames: u32,
+    /// What the tile path copied out of dma-buf frames through a CPU mapping.
+    dmabuf_readback: DmabufReadbackStats,
+}
+
+/// The tile path's CPU reads of dma-buf frames, since the backend started.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DmabufReadbackStats {
+    /// Dma-buf frames the tile path read pixels of.
+    pub frames: u64,
+    /// Bytes copied out of their mappings.
+    pub copied_bytes: u64,
+    /// `stride * height` of the same frames: what whole copies would have been.
+    pub frame_bytes: u64,
+}
+
+/// The pixel rectangles of the `tiles` (flat indices) of `grid`, one per run
+/// of neighbours in a tile row. An index off the grid is ignored.
+fn tile_rects(
+    grid: &crate::tile::TileGrid,
+    tiles: impl Iterator<Item = u32>,
+) -> Vec<crate::capture::dmabuf::PixelRect> {
+    use crate::tile::TILE_SIZE;
+    let mut wanted = vec![false; (grid.cols * grid.rows) as usize];
+    for flat in tiles {
+        if let Some(w) = wanted.get_mut(flat as usize) {
+            *w = true;
+        }
+    }
+    let mut rects = Vec::new();
+    for (y, row) in (0u32..).zip(wanted.chunks(grid.cols.max(1) as usize)) {
+        let rows = y * TILE_SIZE..((y + 1) * TILE_SIZE).min(grid.height);
+        let mut x = 0;
+        while x < grid.cols {
+            if !row[x as usize] {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < grid.cols && row[x as usize] {
+                x += 1;
+            }
+            rects.push((
+                start * TILE_SIZE..(x * TILE_SIZE).min(grid.width),
+                rows.clone(),
+            ));
+        }
+    }
+    rects
 }
 
 impl GpuBackend {
@@ -499,7 +574,73 @@ impl GpuBackend {
             direct: None,
             held: None,
             refused_record_frames: 0,
+            dmabuf_readback: DmabufReadbackStats::default(),
         }
+    }
+
+    /// What the tile path copied out of dma-buf frames so far.
+    #[cfg(test)]
+    pub(crate) fn dmabuf_readback_stats(&self) -> DmabufReadbackStats {
+        self.dmabuf_readback
+    }
+
+    /// Where the tile path reads `frame`'s pixels from. A dma-buf frame is
+    /// read back through a CPU mapping: only `tiles` (flat indices) when the
+    /// caller knows which tiles it will read, the whole frame otherwise.
+    fn pixel_source(
+        &mut self,
+        frame: &FrameSubmission,
+        tiles: Option<&[u32]>,
+    ) -> Result<PixelSource, String> {
+        // The CPU path populates `frame.pixels`; the GPU/DMA-BUF path leaves
+        // it empty.
+        if frame.content == crate::frame_damage::Content::Unchanged {
+            // Nothing is dirty on an unchanged tick, so nothing reads pixels.
+            return Ok(PixelSource::Owned(Vec::new()));
+        }
+        if !frame.pixels.is_empty() {
+            return Ok(PixelSource::Frame);
+        }
+        let Some(fd) = frame.dmabuf_fd.as_ref() else {
+            return Err(
+                "TileCodec mode but no pixels and no DMA-BUF fd; skipping frame".to_string(),
+            );
+        };
+        let grid = crate::tile::TileGrid::try_new(frame.width, frame.height).ok();
+        let read = match (tiles, grid) {
+            (Some(tiles), Some(grid)) => crate::capture::dmabuf::readback_dmabuf_rects(
+                fd.as_fd(),
+                frame.height,
+                frame.stride,
+                &tile_rects(&grid, tiles.iter().copied()),
+            ),
+            _ => crate::capture::dmabuf::readback_dmabuf(
+                fd.as_fd(),
+                frame.width,
+                frame.height,
+                frame.stride,
+            ),
+        };
+        let read = read.map_err(|e| {
+            format!(
+                "DMA-BUF readback failed in TileCodec mode: {e}; \
+                 skipping frame to avoid emitting zero-filled tiles"
+            )
+        })?;
+        let stats = &mut self.dmabuf_readback;
+        stats.frames += 1;
+        stats.copied_bytes += read.copied_bytes() as u64;
+        stats.frame_bytes += u64::from(frame.stride) * u64::from(frame.height);
+        // At each doubling, so a session of any length writes a handful of lines.
+        if stats.frames.is_power_of_two() {
+            tracing::info!(target: LOG_TARGET,
+                frames = stats.frames,
+                copied_bytes = stats.copied_bytes,
+                frame_bytes = stats.frame_bytes,
+                "dmabuf tile readback (bytes the tile path copied out of dma-buf frames \
+                 through a CPU mapping, against the size of those frames; cumulative)");
+        }
+        Ok(PixelSource::Readback(read))
     }
 
     /// The processor, for the tests that tamper with a frame's records between
@@ -633,10 +774,23 @@ impl FrameBackend for GpuBackend {
             dirty_analysis,
             palrle_compact_count: analysis.palrle_compact_count,
             frame_palette_set_count: analysis.frame_palette_set_count,
+            screen: if self.processor.dmabuf_screen_is_kept() {
+                ScreenImage::Kept
+            } else if self.processor.dmabuf_screen_is_released() {
+                ScreenImage::Released
+            } else {
+                ScreenImage::Persistent
+            },
             diag,
         };
         self.held = Some(analysis);
         Ok(out)
+    }
+
+    fn release_screen(&mut self) {
+        #[cfg(test)]
+        let _gpu = crate::gpu_test_lock::lock();
+        self.processor.release_dmabuf_screen();
     }
 
     fn finish_h264_planned(&mut self, frame: &FrameSubmission, req: &H264Request) -> H264Reply {
@@ -719,46 +873,20 @@ impl FrameBackend for GpuBackend {
             timings: TileTimings::default(),
         };
 
-        // Source for tile pixel extraction. The CPU path populates
-        // `frame.pixels`; the GPU/DMA-BUF path leaves it empty.
-        let pixels = if frame.content == crate::frame_damage::Content::Unchanged {
-            // Nothing is dirty on an unchanged tick, so nothing reads pixels.
-            Ok(PixelSource::Owned(Vec::new()))
-        } else if !frame.pixels.is_empty() {
-            Ok(PixelSource::Frame)
-        } else {
-            match frame.dmabuf_fd.as_ref() {
-                Some(fd) => match crate::capture::dmabuf::readback_dmabuf(
-                    fd.as_fd(),
-                    frame.width,
-                    frame.height,
-                    frame.stride,
-                ) {
-                    Ok(p) => Ok(PixelSource::Readback(p)),
-                    Err(e) => Err(format!(
-                        "DMA-BUF readback failed in TileCodec mode: {e}; \
-                         skipping frame to avoid emitting zero-filled tiles"
-                    )),
-                },
-                None => Err(
-                    "TileCodec mode but no pixels and no DMA-BUF fd; skipping frame".to_string(),
-                ),
-            }
-        };
-        if pixels.is_err() {
-            return empty(pixels);
-        }
+        // Without the frame's analysis nothing says which tiles the loop will
+        // read: it gets the whole frame.
         let Some(analysis) = analysis else {
-            return empty(pixels);
+            return empty(self.pixel_source(frame, None));
         };
         // The frame's GPU outputs, lent by the processor for the reads below.
-        // The view borrows it shared, so it must be dead before the re-encode and the fallback
-        // encode (`&mut`) further down: the borrow checker enforces that.
+        // The view borrows it shared, so it must be dead before the pixel
+        // source, the re-encode and the fallback encode (`&mut`) further down:
+        // the borrow checker enforces that.
         let out = match self.processor.outputs(&analysis) {
             Ok(out) => out,
             Err(e) => {
                 debug_assert!(false, "a held analysis went stale: {e}");
-                return empty(pixels);
+                return empty(self.pixel_source(frame, None));
             }
         };
 
@@ -778,15 +906,6 @@ impl FrameBackend for GpuBackend {
             folded_into: out.folded_into_slice().to_vec(),
             palette_set: out.frame_palette_set_slice().to_vec(),
             index: out.palrle_index(tiles).to_vec(),
-        };
-
-        // Pixels the tile path reads: the dirty and escalation re-encodes of a
-        // refused record and the fallback tiles all extract from the same source.
-        let source_pixels: &[u8] = match &pixels {
-            Ok(PixelSource::Frame) => &frame.pixels,
-            Ok(PixelSource::Readback(rb)) => rb,
-            Ok(PixelSource::Owned(v)) => v,
-            Err(_) => &[],
         };
 
         // Dirty CDF 5/3 tiles: the GPU compact list, one record per compact
@@ -891,6 +1010,30 @@ impl FrameBackend for GpuBackend {
         timings.payload_copy_ns += lap.lap_ns();
         // The view is dead from here: the re-encode and the fallback encode
         // below take `&mut self.processor`.
+
+        // Pixels the tile path reads: the dirty and escalation re-encodes of a
+        // refused record and the fallback tiles here, then the loop's own
+        // (a solid tile's colour, a fallback tile it encodes at commit), all
+        // from the same source and all of dirty tiles, but for the escalation
+        // tiles encoded again. Those are all a dma-buf frame is read back for.
+        let read_tiles: Vec<u32> = analysis
+            .dirty_tiles
+            .iter()
+            .copied()
+            .chain(in_dirty_list.iter().copied())
+            .chain(refused_escalation.iter().map(|&(_, flat)| flat))
+            .chain(req.fallback.iter().map(|&(x, y)| y * cols + x))
+            .collect();
+        let pixels = self.pixel_source(frame, Some(&read_tiles));
+        if pixels.is_err() {
+            return empty(pixels);
+        }
+        let source_pixels: &[u8] = match &pixels {
+            Ok(PixelSource::Frame) => &frame.pixels,
+            Ok(PixelSource::Readback(rb)) => rb,
+            Ok(PixelSource::Owned(v)) => v,
+            Err(_) => &[],
+        };
 
         // The grid is the frame's own (`process_frame` refuses a picture the
         // wire cannot address before it reaches the worker); a frame that has
@@ -1428,5 +1571,35 @@ mod backend_choice_tests {
         assert_eq!(b.device.as_deref(), Some("/dev/dri/renderD130"));
         assert_ne!(a, b);
         assert_eq!(none.device, None);
+    }
+}
+
+#[cfg(test)]
+mod tile_rects_tests {
+    use super::tile_rects;
+
+    /// One rectangle per run of neighbours in a tile row, clipped to a frame
+    /// whose last column and last row of tiles are partial; an index off the
+    /// grid is ignored.
+    #[test]
+    fn tile_rects_merge_neighbours_and_clip_to_the_frame() {
+        // 4 x 3 tiles, the last column 4 pixels wide, the last row 6 high.
+        let grid = crate::tile::TileGrid::new(100, 70);
+        let rects = tile_rects(&grid, [11, 0, 1, 3, 5, 1, 99].into_iter());
+        assert_eq!(
+            rects,
+            vec![
+                (0..64, 0..32),
+                (96..100, 0..32),
+                (32..64, 32..64),
+                (96..100, 64..70),
+            ]
+        );
+        assert!(tile_rects(&grid, std::iter::empty()).is_empty());
+        // Every tile: one full-width rectangle per tile row.
+        assert_eq!(
+            tile_rects(&grid, 0..12),
+            vec![(0..100, 0..32), (0..100, 32..64), (0..100, 64..70)]
+        );
     }
 }

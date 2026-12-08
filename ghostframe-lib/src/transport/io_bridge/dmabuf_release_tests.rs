@@ -57,9 +57,12 @@ fn dmabuf_frame() -> (FrameSubmission, Arc<AtomicUsize>) {
     (frame, released)
 }
 
-/// A backend that reads nothing: `analyse` succeeds or fails as told.
+/// A backend that reads nothing: `analyse` succeeds or fails as told, after
+/// the time it is told to take.
+#[derive(Default)]
 struct StubBackend {
     analyse_fails: bool,
+    analyse_takes: std::time::Duration,
 }
 
 impl FrameBackend for StubBackend {
@@ -70,6 +73,7 @@ impl FrameBackend for StubBackend {
         _escalation: &[u32],
         _want_diag: bool,
     ) -> Result<Analysed, AnalyseError> {
+        std::thread::sleep(self.analyse_takes);
         if self.analyse_fails {
             return Err(AnalyseError::Failed("told to fail".into()));
         }
@@ -85,7 +89,10 @@ impl FrameBackend for StubBackend {
 }
 
 fn pipeline(analyse_fails: bool) -> FramePipeline {
-    FramePipeline::new(Box::new(StubBackend { analyse_fails }))
+    FramePipeline::new(Box::new(StubBackend {
+        analyse_fails,
+        ..Default::default()
+    }))
 }
 
 fn analyse(p: &FramePipeline, frame: FrameSubmission) {
@@ -172,9 +179,7 @@ async fn a_queued_dmabuf_is_released_once_when_the_bridge_is_dropped() {
     let (tx, rx) = mpsc::channel(2);
     let mut bridge =
         IoBridge::new_with_frames_for_test(UnixStream::from_std(our_end).unwrap(), server, rx);
-    bridge.set_frame_backend(Box::new(StubBackend {
-        analyse_fails: false,
-    }));
+    bridge.set_frame_backend(Box::new(StubBackend::default()));
     let (first, first_released) = dmabuf_frame();
     let (second, second_released) = dmabuf_frame();
     assert!(tx.try_send(first).is_ok(), "room for the first");
@@ -187,6 +192,46 @@ async fn a_queued_dmabuf_is_released_once_when_the_bridge_is_dropped() {
     assert!(tx.is_closed());
 }
 
+/// The server goes away while the worker is still in a frame's GPU stage, for
+/// longer than a shutdown otherwise waits for a worker. The bridge lives in a
+/// task of a runtime, as under `gf_server_destroy`, which drops that runtime:
+/// the producer has its buffer back when that returns, not at some later time
+/// when it may have torn down what the release reaches into.
+#[test]
+fn a_dmabuf_slow_in_the_worker_is_released_before_the_runtime_drop_returns() {
+    // The stage holds the process-wide hardware lock, which the other tests'
+    // workers wait for, so the bound is shortened instead of outlasted.
+    let bound = std::time::Duration::from_millis(50);
+    let analyse_takes = bound * 6;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (frame, released) = dmabuf_frame();
+    let (bridge, peer) = runtime.block_on(async {
+        let (our_end, peer) = std::os::unix::net::UnixStream::pair().expect("pair");
+        our_end.set_nonblocking(true).unwrap();
+        let server = QuicServer::new().expect("server");
+        let (_tx, rx) = mpsc::channel(1);
+        let mut bridge =
+            IoBridge::new_with_frames_for_test(UnixStream::from_std(our_end).unwrap(), server, rx);
+        bridge.set_frame_backend(Box::new(StubBackend {
+            analyse_takes,
+            ..Default::default()
+        }));
+        let pipeline = bridge.frame_path.frame_pipeline.as_mut().expect("pipeline");
+        pipeline.set_shutdown_join(bound);
+        bridge.start_analysis(frame, 1, 1200, Vec::new(), 0);
+        (bridge, peer)
+    });
+    // An event loop that is not running the bridge when the server goes.
+    runtime.spawn(async move {
+        let _bridge = bridge;
+        pending::<()>().await;
+    });
+    assert_eq!(released.load(Ordering::SeqCst), 0);
+    drop(runtime);
+    assert_eq!(released.load(Ordering::SeqCst), 1);
+    drop(peer);
+}
+
 /// A frame the loop refuses before any pipeline sees it is dropped there.
 #[tokio::test]
 async fn a_dmabuf_the_bridge_drops_unprocessed_is_released_once() {
@@ -196,9 +241,7 @@ async fn a_dmabuf_the_bridge_drops_unprocessed_is_released_once() {
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge =
         IoBridge::new_with_frames_for_test(UnixStream::from_std(our_end).unwrap(), server, rx);
-    bridge.set_frame_backend(Box::new(StubBackend {
-        analyse_fails: false,
-    }));
+    bridge.set_frame_backend(Box::new(StubBackend::default()));
     // No session is connected: `begin_gpu_frame` drops the frame.
     let (frame, released) = dmabuf_frame();
     bridge.process_frame(frame);

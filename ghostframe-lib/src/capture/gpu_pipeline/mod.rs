@@ -758,6 +758,12 @@ pub struct GpuFrameProcessor {
     /// and set again when it completes, so a failure leaves it clear; also
     /// cleared by a resolution change, a dma-buf frame and `forget_damage`.
     damage_baseline: bool,
+    /// What is left of the last dma-buf frame for the unchanged ticks (see
+    /// [`DmabufScreen`]). Back to `None` where `damage_baseline` is cleared:
+    /// by the next frame of either kind, a refused or failed unchanged tick
+    /// and `forget_damage`. Never anything else while `damage_baseline` is
+    /// set.
+    dmabuf_screen: DmabufScreen,
     /// What the last from-pixels frame did, for the damage tests.
     #[cfg(test)]
     probe: DamageProbe,
@@ -993,6 +999,48 @@ pub(super) struct DamageProbe {
     pub(super) uploaded_rows: u32,
     /// Tile rows the SAD stage dispatched; the whole grid for a full compare.
     pub(super) dispatched_tile_rows: u32,
+}
+
+/// What the processor holds of the last dma-buf frame, for the unchanged
+/// ticks that follow it.
+///
+/// A tick with nothing to encode reads no pixel: it needs the frame to be
+/// what the NV12 buffer, the analysis buffer and the SAD reference describe,
+/// not its image. Only the tiles a tick is asked to encode (the escalation
+/// list) are read from the image, so the owner of the tile states says when
+/// none can be asked for any more ([`GpuFrameProcessor::release_dmabuf_screen`])
+/// and the image, the memory of one frame on the GPU, is freed.
+enum DmabufScreen {
+    /// The last frame was not a dma-buf imported on the GPU, or what it left
+    /// can no longer be trusted to be the screen.
+    None,
+    /// The pipeline image the frame was copied into: this processor's own,
+    /// the import of the producer's buffer ended with the frame.
+    Kept(PrevFrame),
+    /// The frame is still the screen, and its image has been freed. A tick
+    /// that encodes nothing is applied; one that has tiles to encode is
+    /// refused, so that the producer sends the frame again.
+    Released,
+}
+
+/// The image an unchanged tick runs against, taken out of the processor for
+/// the tick.
+enum Screen {
+    Upload(UploadImage),
+    Dmabuf(PrevFrame),
+    /// No image of the screen (`DmabufScreen::Released`): the handles of the
+    /// SAD reference, bound where the screen would be and read by no
+    /// dispatch of the tick. Not owned, never destroyed through this.
+    Unread(PrevFrame),
+}
+
+impl Screen {
+    fn frame(&self) -> &PrevFrame {
+        match self {
+            Self::Upload(up) => &up.frame,
+            Self::Dmabuf(frame) | Self::Unread(frame) => frame,
+        }
+    }
 }
 
 /// The persistent from-pixels upload image and its host mapping.
@@ -1388,8 +1436,8 @@ impl GpuFrameProcessor {
 
     /// A tick on which nothing changed ([`crate::Content::Unchanged`]); see
     /// `process_frame_inner_unchanged`. Refuses with [`GpuError::UnchangedRefused`] when
-    /// the persistent upload image is not a consistent `width` x `height`
-    /// screen, or there is no reference to compare against.
+    /// the last frame, from pixels or a dma-buf, left no consistent
+    /// `width` x `height` screen, or there is no reference to compare against.
     pub fn process_frame_unchanged(
         &mut self,
         width: u32,
@@ -1403,10 +1451,45 @@ impl GpuFrameProcessor {
     }
 
     /// Stop trusting damage until a whole frame has been processed: a frame
-    /// that named tile rows never reached the processor, so the upload image
-    /// lacks them.
+    /// never reached the processor, so the upload image lacks the tile rows
+    /// it named and no image is known to hold the screen any more.
     pub fn forget_damage(&mut self) {
         self.damage_baseline = false;
+        // SAFETY: `&mut self` owns the image, and no frame is running: every frame waits on
+        // its fence before it returns.
+        unsafe { self.drop_dmabuf_screen() };
+    }
+
+    /// Free the image kept of the last dma-buf frame, if there is one. That
+    /// frame stays the screen: an unchanged tick with nothing to encode is
+    /// still applied, and one with escalation candidates is refused.
+    ///
+    /// For the owner of the tile states to call, between frames, once no tile
+    /// can need the screen's pixels before the next frame.
+    pub fn release_dmabuf_screen(&mut self) {
+        if !self.dmabuf_screen_is_kept() {
+            return;
+        }
+        if let DmabufScreen::Kept(frame) =
+            std::mem::replace(&mut self.dmabuf_screen, DmabufScreen::Released)
+        {
+            // SAFETY: `&mut self` owns the image, which was created from `self.device`, and
+            // no frame is running: every frame waits on its fence before it returns. It was
+            // moved out of `self.dmabuf_screen` above, so this is its one destruction.
+            unsafe { self.destroy_prev_frame(frame) };
+        }
+    }
+
+    /// Whether an image of the last dma-buf frame is held, the memory of one
+    /// frame on the GPU.
+    pub fn dmabuf_screen_is_kept(&self) -> bool {
+        matches!(self.dmabuf_screen, DmabufScreen::Kept(_))
+    }
+
+    /// Whether the last dma-buf frame is still the screen with its image
+    /// freed ([`Self::release_dmabuf_screen`]).
+    pub fn dmabuf_screen_is_released(&self) -> bool {
+        matches!(self.dmabuf_screen, DmabufScreen::Released)
     }
 
     /// Compare the DMA-BUF frame at `fd` against the previous frame.
@@ -1524,6 +1607,7 @@ impl Drop for GpuFrameProcessor {
             if let Some(up) = self.upload.take() {
                 self.destroy_upload(up);
             }
+            self.drop_dmabuf_screen();
 
             // NV12 buffer
             if let Some(nv12) = self.nv12_buffer.take() {
@@ -1694,6 +1778,9 @@ mod reference_tests;
 
 #[cfg(test)]
 mod damage_tests;
+/// A real dma-buf for the tests of the frame backend (see its definition).
+#[cfg(test)]
+pub(crate) use damage_tests::ProducerBuffer;
 
 #[cfg(test)]
 mod fallback_tests;
