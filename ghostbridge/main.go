@@ -195,14 +195,30 @@ func setNonblock(fd int) error {
 // discardLogf drops tsnet log output (see gbridge_new's quiet argument).
 func discardLogf(string, ...any) {}
 
-//export gbridge_new
-func gbridge_new(cHostname, cAuthkey, cStateDir, cControlURL *C.char, quiet, nonInteractive, redactAuthURLs C.int32_t, sdOut *C.int32_t) C.gbridge_status {
-	hostname := C.GoString(cHostname)
-	authkey := C.GoString(cAuthkey)
-	stateDir := C.GoString(cStateDir)
-	controlURL := C.GoString(cControlURL)
+// implicitAuthEnv names the environment variables through which tsnet takes a
+// credential the caller did not hand it. tsnet.Server.getAuthKey falls back to
+// TS_AUTHKEY, then TS_AUTH_KEY, whenever Server.AuthKey is empty (so setting
+// AuthKey to "" does NOT turn that off), and this build links
+// feature/condregister/oauthkey, which exchanges TS_CLIENT_SECRET for an auth
+// key; the workload-identity variables are the same kind of door.
+var implicitAuthEnv = []string{
+	"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET",
+	"TS_CLIENT_ID", "TS_ID_TOKEN", "TS_AUDIENCE",
+}
 
-	s := &tsnet.Server{
+// newTsnetServer builds the tsnet server for gbridge_new. With no explicit
+// auth key it clears every implicit credential from the process environment
+// first, so a key left in the environment (ghostframe-server refuses one
+// itself, but this library must not depend on its caller) can never register
+// a node nobody signed in. An explicit key, which only a client may pass, is
+// used as given.
+func newTsnetServer(hostname, authkey, stateDir string) *tsnet.Server {
+	if authkey == "" {
+		for _, k := range implicitAuthEnv {
+			os.Unsetenv(k)
+		}
+	}
+	return &tsnet.Server{
 		Hostname: hostname,
 		AuthKey:  authkey,
 		Dir:      stateDir,
@@ -214,6 +230,16 @@ func gbridge_new(cHostname, cAuthkey, cStateDir, cControlURL *C.char, quiet, non
 		// tailnet/cert provisioning issue.
 		Logf: log.Printf,
 	}
+}
+
+//export gbridge_new
+func gbridge_new(cHostname, cAuthkey, cStateDir, cControlURL *C.char, quiet, nonInteractive, redactAuthURLs C.int32_t, sdOut *C.int32_t) C.gbridge_status {
+	hostname := C.GoString(cHostname)
+	authkey := C.GoString(cAuthkey)
+	stateDir := C.GoString(cStateDir)
+	controlURL := C.GoString(cControlURL)
+
+	s := newTsnetServer(hostname, authkey, stateDir)
 	// quiet: an interactive command (login, logout) owns the terminal. tsnet's
 	// backend log and its repeated "go to: <url>" would bury the one line the
 	// person must act on, which the caller prints itself.
