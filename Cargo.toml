@@ -108,7 +108,7 @@ quinn-proto = { version = "=0.11.19", default-features = false }
 # (X25519MLKEM768) and its provider wiring are version-sensitive, so a rustls
 # bump is a deliberate PR that re-runs the handshake tests, not a lockfile
 # refresh.
-rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["std", "tls12"] }
 
 # rcgen 0.14 — NOTE: field renamed key_pair -> signing_key in 0.14.x
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "aws_lc_rs"] }
@@ -130,7 +130,7 @@ thiserror = { version = "2.0.18" }
 # Pinned: owner decision 2026-11-07 (docs/specs/fec-v2/fec-v2-rev6.md §8 item 1).
 # A young crate with one maintainer; ghostframe-protocol's fec::oracle is the
 # differential check that it still computes our code.
-rusty_erasure = { version = "=0.4.3" }
+rusty_erasure = { version = "=0.4.4" }
 
 # tracing 0.1
 tracing = { version = "0.1.44" }
@@ -143,7 +143,7 @@ libc = { version = "0.2.185" }
 
 # cbindgen 0.29.2 — pinned `=`: CI diffs its output against the tracked C
 # headers (ghostframe.h, the capi header), so a minor bump rewrites them.
-cbindgen = { version = "=0.29.2" }
+cbindgen = { version = "=0.29.4" }
 
 # sha2 0.10 — stay on 0.10.x to avoid duplicate-version conflicts with other
 # RustCrypto crates in the rustls/quinn tree (0.11.x is a major bump); the
