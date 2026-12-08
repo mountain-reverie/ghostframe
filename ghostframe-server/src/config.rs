@@ -159,8 +159,10 @@ impl ServerConfig {
             Some(var) => Err(format!(
                 "{var} is set in the environment, and ghostframe-server does not accept \
                  auth keys: a node joins the tailnet by interactive sign-in only. Unset \
-                 {var} (for the service: remove it from the unit or its drop-ins) and \
-                 run `ghostframe-server login`"
+                 {var} (for the service: remove it from the unit, its drop-ins and \
+                 the user manager's environment: environment.d, `systemctl --user \
+                 unset-environment {var}`; `systemctl --user show-environment` lists \
+                 it) and run `ghostframe-server login`"
             )),
         }
     }
@@ -224,7 +226,18 @@ impl ServerConfig {
 
     /// Read the process environment. Call once, from `main()`.
     pub(crate) fn from_env() -> Self {
-        Self::from_lookup(|k| std::env::var(k).ok(), crate::util::system_hostname())
+        // A join credential counts whatever its encoding: a non-UTF-8 value is
+        // read lossily (so it is non-empty) and refused, never ignored.
+        Self::from_lookup(
+            |k| {
+                if FORBIDDEN_AUTH_ENV.contains(&k) {
+                    std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
+                } else {
+                    std::env::var(k).ok()
+                }
+            },
+            crate::util::system_hostname(),
+        )
     }
 
     /// Build from an arbitrary lookup and host name, so tests need no
@@ -351,9 +364,6 @@ mod tests {
             );
             assert!(!e.contains("tskey-auth-secret"), "{e}");
         }
-        // Both spellings are covered, whichever is set.
-        assert!(FORBIDDEN_AUTH_ENV.contains(&"TS_AUTHKEY"));
-        assert!(FORBIDDEN_AUTH_ENV.contains(&"TS_AUTH_KEY"));
     }
 
     #[test]

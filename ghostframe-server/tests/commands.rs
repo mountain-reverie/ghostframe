@@ -354,15 +354,18 @@ fn capture_on_a_16_bit_root_exits_2_so_the_unit_does_not_restart_loop() {
 fn login_and_capture_refuse_a_key_in_the_environment() {
     for cmd in ["login", "capture"] {
         for var in ["TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"] {
-            let state = joined_dir();
+            let home = joined_dir();
+            // Refused before the state directory is even created.
+            let state = home.path().join("never-created");
             let out = run(
                 &[cmd],
                 &[
                     (var, Path::new("tskey-secret-value")),
-                    ("TS_STATE_DIR", state.path()),
-                    ("HOME", state.path()),
+                    ("TS_STATE_DIR", state.as_path()),
+                    ("HOME", home.path()),
                 ],
             );
+            assert!(!state.exists(), "{cmd} {var}: touched the state directory");
             let err = stderr(&out);
             assert!(!out.status.success(), "{cmd} {var}: {err}");
             if cmd == "capture" {
