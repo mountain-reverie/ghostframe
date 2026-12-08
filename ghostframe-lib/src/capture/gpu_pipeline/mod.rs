@@ -1525,6 +1525,23 @@ impl GpuFrameProcessor {
         self.last_ingest
     }
 
+    /// The size of the screen kept from the last dma-buf frame: this
+    /// processor's own image of that whole frame, which
+    /// [`Self::encode_cdf53_screen_tiles`] reads. `None` when that frame was
+    /// not a dma-buf imported on the GPU, or its image has been given up or
+    /// freed ([`Self::release_dmabuf_screen`]).
+    pub fn dmabuf_screen_size(&self) -> Option<(u32, u32)> {
+        self.kept_dmabuf_screen().map(|s| (s.width, s.height))
+    }
+
+    /// The image kept of the last dma-buf frame, while it is held.
+    fn kept_dmabuf_screen(&self) -> Option<&PrevFrame> {
+        match &self.dmabuf_screen {
+            DmabufScreen::Kept(frame) => Some(frame),
+            DmabufScreen::None | DmabufScreen::Released => None,
+        }
+    }
+
     /// Stage the per-frame idle-escalation candidate list. Must be called
     /// before `process_frame` to take effect on the *current* frame
     /// (`process_frame_inner` consumes `staged_escalation_count` at entry and

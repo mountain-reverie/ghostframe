@@ -4240,42 +4240,150 @@ impl GpuFrameProcessor {
                     &[],
                     std::slice::from_ref(&barrier),
                 );
-                let guard = self.run_cdf53_encode_stage(
+                self.submit_cdf53_fallback_list(
                     cmd,
                     encoder,
                     current.view,
-                    cols,
-                    rows,
-                    self.cdf53_fallback_list.buffer,
-                    &self.cdf53_fallback_out,
-                    true,
-                    StageDispatch::Direct(n as u32, 1, 1),
-                )?;
-                self.device.end_command_buffer(cmd)?;
-                self.submit_frame_cmd_and_wait(cmd)?;
-                // The fence wait returned: the GPU's writes are done.
-                let decoded = self.cdf53_fallback_out.decode(n, |i| i as u32);
-                // The descriptor sets were in use until the wait above.
-                drop(guard);
-                if decoded.len() != n {
-                    return Err(GpuError::Cdf53Encode(format!(
-                        "the encode returned {} records for {n} tiles",
-                        decoded.len()
-                    )));
-                }
-                for (i, r) in decoded.into_iter().enumerate() {
-                    match r {
-                        Ok(e) => out.push(e),
-                        Err(e) => {
-                            return Err(GpuError::Cdf53Encode(format!("tile {i}: {e}")));
-                        }
-                    }
-                }
-                Ok(())
+                    (cols, rows),
+                    n,
+                    |i| i as u32,
+                    out,
+                )
             })();
             self.destroy_prev_frame(current);
             result
         }
+    }
+
+    /// Record the encode of the first `n` tiles of the fallback list, read
+    /// from `view` (an image of `grid` tiles, in GENERAL), into `cmd`, submit
+    /// it, wait, and push the `n` encodings onto `out`. Slot `i`'s record must
+    /// name tile `tile_of(i)`, which is what the list holds for it.
+    ///
+    /// # Safety
+    ///
+    /// `cmd` is recording (`begin_frame_cmd`, begun) with every barrier `view`
+    /// needs recorded, `view` is a live image view of this processor's device
+    /// that no frame is using, the first `n` entries of the fallback list are
+    /// written and lie on `grid`, and `n` is at most `MAX_ESCALATION_PER_FRAME`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call site per source image; a struct would only rename the arguments"
+    )]
+    unsafe fn submit_cdf53_fallback_list(
+        &self,
+        cmd: vk::CommandBuffer,
+        encoder: Cdf53Encoder,
+        view: vk::ImageView,
+        (cols, rows): (u32, u32),
+        n: usize,
+        tile_of: impl Fn(usize) -> u32,
+        out: &mut Vec<Cdf53Encoded>,
+    ) -> Result<(), GpuError> {
+        // SAFETY: the caller's contract in this fn's `# Safety` section holds; the fallback
+        // list and outputs are the processor's persistent `HOST_VISIBLE` mappings, sized for
+        // `MAX_ESCALATION_PER_FRAME` tiles; the host reads the outputs only after the
+        // host-read barrier was recorded and `submit_frame_cmd_and_wait` returned `Ok` (the
+        // fence wait), and the descriptor-set guard outlives that wait; every Vulkan handle
+        // used here belongs to this processor and was created from `self.device`; the
+        // processor holds `Cell`s, so it is `!Sync` and its queue, command buffer and fence
+        // are used by one thread at a time, which is Vulkan's external-synchronisation rule.
+        unsafe {
+            let guard = self.run_cdf53_encode_stage(
+                cmd,
+                encoder,
+                view,
+                cols,
+                rows,
+                self.cdf53_fallback_list.buffer,
+                &self.cdf53_fallback_out,
+                true,
+                StageDispatch::Direct(n as u32, 1, 1),
+            )?;
+            self.device.end_command_buffer(cmd)?;
+            self.submit_frame_cmd_and_wait(cmd)?;
+            // The fence wait returned: the GPU's writes are done.
+            let decoded = self.cdf53_fallback_out.decode(n, &tile_of);
+            // The descriptor sets were in use until the wait above.
+            drop(guard);
+            if decoded.len() != n {
+                return Err(GpuError::Cdf53Encode(format!(
+                    "the encode returned {} records for {n} tiles",
+                    decoded.len()
+                )));
+            }
+            for (i, r) in decoded.into_iter().enumerate() {
+                match r {
+                    Ok(e) => out.push(e),
+                    Err(e) => {
+                        return Err(GpuError::Cdf53Encode(format!("tile {}: {e}", tile_of(i))));
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Encode tiles of the screen kept from the last dma-buf frame
+    /// (`DmabufScreen::Kept`), named by their flat index in that frame's grid, as
+    /// [`Self::encode_cdf53_tiles`] encodes tiles it is given, without their
+    /// pixels leaving the GPU: the same stage reads the image the frame's own
+    /// dirty and escalation encodes read. One GPU round trip per chunk of
+    /// `MAX_ESCALATION_PER_FRAME` tiles. Must not be called while a frame is
+    /// in flight.
+    ///
+    /// Fails, encoding nothing, when no such screen is kept (see
+    /// [`Self::dmabuf_screen_size`]) or a tile is off its grid.
+    pub fn encode_cdf53_screen_tiles(
+        &mut self,
+        tiles: &[u32],
+    ) -> Result<Vec<Cdf53Encoded>, GpuError> {
+        let Some(screen) = self.kept_dmabuf_screen() else {
+            return Err(GpuError::Cdf53Encode(
+                "no image of the last dma-buf frame is kept".into(),
+            ));
+        };
+        let view = screen.view;
+        let geom = FrameGeometry::from_dims(screen.width, screen.height);
+        if let Some(&t) = tiles.iter().find(|&&t| t >= geom.tile_count()) {
+            return Err(GpuError::Geometry(format!(
+                "encode_cdf53_screen_tiles: tile {t} is off the {}x{} grid",
+                geom.cols, geom.rows
+            )));
+        }
+        let mut out = Vec::with_capacity(tiles.len());
+        for chunk in tiles.chunks(MAX_ESCALATION_PER_FRAME) {
+            // SAFETY: `&mut self` gives exclusive access to the processor's queue, command
+            // buffer and fence; the fallback list is a persistent `HOST_VISIBLE` mapping of
+            // `MAX_ESCALATION_PER_FRAME` entries and the chunk is at most that long; the
+            // screen is this processor's own image, kept in GENERAL by every frame that
+            // leaves it in place, and idle (every frame waits on its fence before it
+            // returns), so the stage needs no barrier for it; the tiles were checked
+            // against its grid above.
+            unsafe {
+                #[cfg(test)]
+                let _gpu = crate::gpu_test_lock::lock();
+                for (i, &t) in chunk.iter().enumerate() {
+                    *self.cdf53_fallback_list.ptr.add(i) = t;
+                }
+                let cmd = self.begin_frame_cmd()?;
+                self.device.begin_command_buffer(
+                    cmd,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )?;
+                self.submit_cdf53_fallback_list(
+                    cmd,
+                    self.cdf53_encoder,
+                    view,
+                    (geom.cols, geom.rows),
+                    chunk.len(),
+                    |i| chunk[i],
+                    &mut out,
+                )?;
+            }
+        }
+        Ok(out)
     }
 }
 

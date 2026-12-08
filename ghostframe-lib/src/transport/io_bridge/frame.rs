@@ -1307,7 +1307,9 @@ impl IoBridge {
     /// With no frame in flight, tell the worker to free the image it keeps of
     /// the last dma-buf frame unless a tile may still be encoded from it
     /// ([`Self::screen_may_be_read`]). Run when a frame or a tick ends: the
-    /// tile states change nowhere else.
+    /// tile states change nowhere else. That is after the frame's commit,
+    /// which reads the image of a frame left on the GPU
+    /// (`FramePipeline::encode_cdf53_frame_tiles`) whatever the tile states.
     fn release_unread_screen(&mut self) {
         if self.frame_path.in_flight.is_some() || !self.frame_path.screen_kept {
             return;
@@ -1786,6 +1788,9 @@ impl IoBridge {
             PixelSource::Frame => &frame_pixels,
             PixelSource::Readback(rb) => rb,
             PixelSource::Owned(v) => v,
+            // None on the CPU: the dispatch reads `solid_colors` and asks
+            // the worker for the tiles it needs encoded.
+            PixelSource::Gpu => &[],
         };
         let mut lap = Lap::new(stage_trace_enabled());
         // Hand the worker's pre-encoded fallback tiles to the dispatch below,
