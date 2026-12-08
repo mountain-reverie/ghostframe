@@ -53,9 +53,16 @@ const _: () = assert!(FRAME_PALETTE_SET_BYTES == 20480);
 /// Pixels-per-tile dimension (matches shader local_size_x/y).
 const TILE_SIZE: u32 = 32;
 
-/// SAD score above which a tile is considered dirty.
-/// Chosen to ignore sub-pixel rounding noise while catching any visible change.
-const SAD_THRESHOLD: u32 = 64;
+/// A tile is dirty (sent, and its reference replaced) when its integer SAD exceeds this: 0, so
+/// any difference in any R, G or B byte of the tile. Capture is exact (X11 `ShmGetImage`, dmabuf,
+/// software frames), so there is no noise to ignore, and a still screen must end exact (#469).
+/// The old gate was 64 on a score that also truncated one-level differences to 0.
+const DIRTY_ABOVE: u32 = 0;
+
+/// A dirty tile whose SAD is at most this is *faint*: a handful of levels, not motion. It is sent
+/// like any other, but the frame-mode classifier does not count it as demand, so a one-level fade
+/// or a single pixel cannot by itself push the session into H.264.
+pub(crate) const MOTION_SAD: u32 = 64;
 
 /// The sentinel value stored in `TileAnalysis::count` when the GPU analysis
 /// pass could not count unique colors (e.g., early-exit due to complexity).
@@ -128,6 +135,7 @@ pub struct FramePaletteEntryRaw {
 /// use ghostframe_lib::harness_api::FrameAnalysis;
 /// let _ = FrameAnalysis {
 ///     dirty_tiles: Vec::new(),
+///     dirty_faint: Vec::new(),
 ///     nv12_width: 0,
 ///     nv12_height: 0,
 ///     nv12_y_stride: 0,
@@ -155,6 +163,9 @@ pub struct FramePaletteEntryRaw {
 pub struct FrameAnalysis {
     /// Flat tile indices of tiles that changed since the previous frame.
     pub dirty_tiles: Vec<u32>,
+    /// For each tile of `dirty_tiles` (same order): its SAD is at most [`MOTION_SAD`], so it is sent
+    /// but is not motion for the frame-mode classifier.
+    pub dirty_faint: Vec<bool>,
     pub nv12_width: u32,
     pub nv12_height: u32,
     pub nv12_y_stride: u32,

@@ -2037,6 +2037,47 @@ mod tests {
         );
     }
 
+    /// #469: the compare is exact, so a faint change (a few levels, SAD at most `MOTION_SAD`) marks
+    /// its tile dirty and sends it, but it is not demand: a whole screen of one-level change at 30 Hz
+    /// must not take the session into H.264, where the same screen with real change does.
+    #[tokio::test(start_paused = true)]
+    async fn a_faint_whole_screen_change_is_sent_but_is_not_motion_toward_h264() {
+        use crate::tile::FrameMode;
+        let (cols, rows) = (45u32, 45u32);
+        let run_for = |faint: bool| async move {
+            let mut b = bridge().await;
+            b.mode.adaptation_context.bwe_estimate_bps = 20_000_000;
+            b.mode.adaptation_context.capacity_bps = 20_000_000;
+            b.mode.adaptation_context.estimate_known = true;
+            b.mode
+                .classifier
+                .set_adaptation_context(b.mode.adaptation_context);
+            let n = (cols * rows) as usize;
+            let analysed = Analysed {
+                dirty_tiles: (0..n as u32).collect(),
+                dirty_faint: vec![faint; n],
+                dirty_analysis: vec![None; n],
+                ..Default::default()
+            };
+            let mut entered = false;
+            let mut seq = 100;
+            for _ in 0..90 {
+                tokio::time::advance(Duration::from_millis(33)).await;
+                let (dirty_xy, _, new) =
+                    b.classify_dirty_tiles(&analysed, &meta(), cols, rows, seq);
+                seq += 1;
+                assert_eq!(dirty_xy.len(), n, "every faint or not tile is still sent");
+                entered |= new == FrameMode::H264;
+            }
+            entered
+        };
+        assert!(
+            run_for(false).await,
+            "premise: real change on every tile enters H.264"
+        );
+        assert!(!run_for(true).await, "faint change entered H.264");
+    }
+
     /// The headroom guard's input is the estimator's own estimate, published
     /// with the path stats (not the probe-inclusive model rate), and the test
     /// override of the headroom replaces both views.

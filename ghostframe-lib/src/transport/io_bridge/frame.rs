@@ -1825,10 +1825,19 @@ impl IoBridge {
             0
         };
         self.mode.classifier.set_screen(cols * rows, repaint_bytes);
+        // A faint tile (a few levels of change, `MOTION_SAD`) is sent like any other but is not
+        // demand: it must not count as motion toward H.264 or fill the bandwidth estimate's
+        // comparison. The mode follows the tiles that carry real change.
+        let demand: Vec<crate::tile::CodecState> = tentative
+            .iter()
+            .zip(analysis.dirty_faint.iter().chain(std::iter::repeat(&false)))
+            .filter(|&(_, &faint)| !faint)
+            .map(|(&s, _)| s)
+            .collect();
         let new_mode = self
             .mode
             .classifier
-            .decide_frame_mode_at(now_us, &tentative, prev_mode);
+            .decide_frame_mode_at(now_us, &demand, prev_mode);
 
         // Persist tentative state back into per-tile metrics for dirty tiles only.
         for (i, &(tx, ty)) in dirty_xy.iter().enumerate() {

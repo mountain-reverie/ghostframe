@@ -837,7 +837,7 @@ impl GpuFrameProcessor {
             // 6. Submit and wait on the persistent fence.
             self.submit_frame_cmd_and_wait(cmd)?;
 
-            let dirty = self.read_back_dirty_tiles(tile_count);
+            let (dirty, dirty_faint) = self.read_back_dirty_tiles(tile_count);
 
             // 8. Per-frame descriptor sets are freed when their RAII guards drop
             //    at end of scope. We touch the
@@ -872,6 +872,7 @@ impl GpuFrameProcessor {
 
             Ok(FrameAnalysis {
                 dirty_tiles: dirty,
+                dirty_faint,
                 nv12_width: width,
                 nv12_height: height,
                 nv12_y_stride,
@@ -964,6 +965,8 @@ impl GpuFrameProcessor {
             }
 
             Ok(FrameAnalysis {
+                // A first or reset frame is a repaint, never faint.
+                dirty_faint: vec![false; all_dirty.len()],
                 dirty_tiles: all_dirty,
                 nv12_width: width,
                 nv12_height: height,
@@ -1130,7 +1133,7 @@ impl GpuFrameProcessor {
             };
 
             // 2. SAD dispatch
-            let sad_push: [u32; 4] = [width, height, cols, SAD_THRESHOLD];
+            let sad_push: [u32; 4] = [width, height, cols, DIRTY_ABOVE];
             let sad_ds_guard =
                 self.run_sad_stage(cmd, current.view, prev_view, &sad_push, sad_dispatch)?;
 
@@ -1190,11 +1193,9 @@ impl GpuFrameProcessor {
 
             // 5a. No snapshot copy here. `prev_image` is the per-tile
             // last-committed reference and the SAD shader already advanced it for
-            // exactly the tiles whose SAD exceeded SAD_THRESHOLD (the tiles
-            // reported dirty below). Tiles under the threshold keep their old
-            // reference, so sub-threshold drift accumulates against it until it
-            // crosses. Only committed tiles advance the reference, so the copy is
-            // proportional to them, not to the frame size. See
+            // exactly the tiles whose SAD exceeded DIRTY_ABOVE (0: any difference;
+            // the tiles reported dirty below). Only committed tiles advance the
+            // reference, so the copy is proportional to them, not to the frame size. See
             // docs/specs/damage-driven-encoding-design.md section 3.2.
 
             // 5. Barriers: every output buffer -> HOST_READ.
@@ -1217,8 +1218,9 @@ impl GpuFrameProcessor {
         }
     }
 
-    /// Step 7: the tiles whose SAD crossed the threshold.
-    unsafe fn read_back_dirty_tiles(&self, tile_count: u32) -> Vec<u32> {
+    /// Step 7: the tiles with any difference (SAD above `DIRTY_ABOVE`), and for each whether it is
+    /// faint (SAD at most `MOTION_SAD`).
+    unsafe fn read_back_dirty_tiles(&self, tile_count: u32) -> (Vec<u32>, Vec<bool>) {
         // SAFETY: `self.sad_buf.ptr` is the persistent mapping of the SAD buffer, which holds
         // at least `max_tiles` `u32`s (`tile_count <= max_tiles` was checked by the caller);
         // the buffer is `HOST_VISIBLE | HOST_COHERENT`, the host-read barrier recorded before
@@ -1228,7 +1230,11 @@ impl GpuFrameProcessor {
             // 7. Read SAD values
             let sad_slice = std::slice::from_raw_parts(self.sad_buf.ptr, tile_count as usize);
             let dirty: Vec<u32> = (0..tile_count)
-                .filter(|&i| sad_slice[i as usize] > SAD_THRESHOLD)
+                .filter(|&i| sad_slice[i as usize] > DIRTY_ABOVE)
+                .collect();
+            let faint: Vec<bool> = dirty
+                .iter()
+                .map(|&i| sad_slice[i as usize] <= MOTION_SAD)
                 .collect();
 
             // Diagnostic: SAD distribution. Helps diagnose "no dirty tiles ever" cases
@@ -1242,11 +1248,11 @@ impl GpuFrameProcessor {
                     dirty_count = dirty.len(),
                     max_sad,
                     nonzero_sad_tiles = nonzero,
-                    threshold = SAD_THRESHOLD,
+                    threshold = DIRTY_ABOVE,
                     "SAD pass complete"
                 );
             }
-            dirty
+            (dirty, faint)
         }
     }
 
@@ -1376,8 +1382,8 @@ impl GpuFrameProcessor {
             //
             // No prev_image on the first frame means SAD didn't run.
             // Pre-fill sad_buffer with 0xFFFFFFFF so palrle_compact sees
-            // every tile as dirty (SAD_THRESHOLD = 64, and
-            // 0xFFFFFFFF > 64 is always TRUE).
+            // every tile as dirty (DIRTY_ABOVE = 0, and
+            // 0xFFFFFFFF > 0 is always TRUE).
             // ============================================================
             self.device.cmd_fill_buffer(
                 cmd,
@@ -3281,7 +3287,7 @@ impl GpuFrameProcessor {
 
             // Stage 1.5a: palrle_compact dispatch.
             // tile_idx = gl_WorkGroupID.x; bound check `tile_idx < cols * rows` is in the shader.
-            let palrle_compact_push: [u32; 3] = [cols, rows, SAD_THRESHOLD];
+            let palrle_compact_push: [u32; 3] = [cols, rows, DIRTY_ABOVE];
             let palrle_compact_ds_guard =
                 self.run_palrle_compact_stage(cmd, &palrle_compact_push, (cols * rows, 1, 1))?;
 
@@ -3379,7 +3385,7 @@ impl GpuFrameProcessor {
                 &[],
             );
             let cdf53_compact_push: [u32; 4] =
-                [cols, rows, SAD_THRESHOLD, UNIQUE_COLORS_UNKNOWN_SENTINEL];
+                [cols, rows, DIRTY_ABOVE, UNIQUE_COLORS_UNKNOWN_SENTINEL];
             let cdf53_compact_ds_guard =
                 self.run_cdf53_compact_stage(cmd, &cdf53_compact_push, (cols * rows, 1, 1))?;
             // Barrier between Stage 4a and 4b: shader write → shader read on count.

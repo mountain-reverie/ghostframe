@@ -76,6 +76,9 @@ pub enum Control {
 pub struct Analysed {
     /// Flat indices of tiles that changed since the previous frame.
     pub dirty_tiles: Vec<u32>,
+    /// For each tile of `dirty_tiles`: sent, but a faint change (SAD at most `MOTION_SAD`) that the
+    /// frame-mode classifier does not count as demand. Missing entries mean not faint.
+    pub dirty_faint: Vec<bool>,
     /// The per-tile analysis of each tile in `dirty_tiles`, same order. `None`
     /// where the GPU's analysis buffer has no entry for that index (the first
     /// frame, before it exists).
@@ -630,6 +633,7 @@ impl FrameBackend for GpuBackend {
         });
         let out = Analysed {
             dirty_tiles: analysis.dirty_tiles.clone(),
+            dirty_faint: analysis.dirty_faint.clone(),
             dirty_analysis,
             palrle_compact_count: analysis.palrle_compact_count,
             frame_palette_set_count: analysis.frame_palette_set_count,
