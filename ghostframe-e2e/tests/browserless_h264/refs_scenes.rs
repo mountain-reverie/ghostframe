@@ -1308,9 +1308,10 @@ async fn refs_scene_6_a_capacity_drop_is_followed_by_the_encoder() {
 ///
 /// Mutation, asserted: `spike_tune: Some((2000, false))`, the hold that is never
 /// let go early, must fail two of the bounds: more than `SCENE6C_OVER_BYTES`
-/// over the link summed over the seeds (115 kB against the shipped 55 kB), and
-/// fewer than `SCENE6C_SHOWN` frames shown on at least two seeds (133, 132 and
-/// 128 of three, against the shipped 143, 143 and 139). It does not fail the latency bound.
+/// over the link summed over the seeds (164 kB against the shipped 86 kB on
+/// 2026-12-08; 115 against 55 when written), and fewer than `SCENE6C_SHOWN`
+/// frames shown on at least two seeds (121, 125 and 125 of three, against the
+/// shipped 137, 142 and 138). It does not fail the latency bound.
 #[tokio::test(start_paused = true)]
 async fn refs_scene_6c_a_drop_right_after_a_spike_is_followed_early() {
     let (mut over, mut fixed_over, mut fixed_short) = (0, 0, 0);
@@ -1353,11 +1354,17 @@ async fn refs_scene_6c_a_drop_right_after_a_spike_is_followed_early() {
     );
 }
 
-const SCENE6C_OVER_BYTES: u64 = 85_000;
+/// Over the link, summed over the seeds, the midpoint between the shipped hold
+/// and the never-released one. 2026-11-06: shipped 55 kB, never let go 115 kB,
+/// bound 85 kB. By 2026-12-08 master had drifted to 84.6 kB shipped against
+/// 164.3 kB never let go (420 bytes under the old bound), and #508 (goog_cc's
+/// initial constraints applied before the first feedback) moved seed 0x7101
+/// by one more downward rate change, to 86.4 kB: re-centred on the same rule,
+/// (86.4 + 164.3) / 2, so about 39 kB either side.
+const SCENE6C_OVER_BYTES: u64 = 125_000;
 /// Per seed (2026-11-06, with the probe raise on): shipped 143, 143, 139
-/// frames; never let go 133, 132, 128.
-/// Over the link, summed over the seeds: shipped 55 kB, never let go 115 kB,
-/// bound `SCENE6C_OVER_BYTES` (30 kB either side).
+/// frames; never let go 133, 132, 128. 2026-12-08 (#508): shipped 137, 142,
+/// 138; never let go 121, 125, 125.
 const SCENE6C_SHOWN: usize = 136;
 /// The longest capture-to-shown time. Not a discriminator in the twin (both
 /// holds reach 410 to 500 ms); a regression guard against the 689 ms review 2
