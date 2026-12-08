@@ -49,7 +49,7 @@ fn tile_bytes(tile: u32, version: u32) -> Vec<u8> {
 }
 
 /// The scripted screen at `tick`: which version each tile shows, and a few
-/// pixels nudged by one on the drifting tile (a faint change, committed by the exact compare).
+/// alpha bytes nudged on tile 11, which the compare (R, G and B only) does not see.
 fn screen(tick: u32) -> Vec<u8> {
     let mut v = vec![1u32; (COLS * ROWS) as usize];
     if tick >= 5 {
@@ -75,11 +75,12 @@ fn screen(tick: u32) -> Vec<u8> {
         }
     }
     let _ = grid;
-    // Faint drift on tile 11: a few bytes by 1, from tick 20 on.
+    // Tile 11 changes in alpha only, from tick 20 on: the exact compare ignores alpha, so the
+    // reference keeps the old alpha while the screen (the upload image) shows the new one.
     if tick >= 20 {
         let base = (((2 * TILE_SIZE) * W + 3 * TILE_SIZE) * 4) as usize;
         for k in 0..8 {
-            px[base + k * 4] = px[base + k * 4].wrapping_add(1);
+            px[base + k * 4 + 3] = px[base + k * 4 + 3].wrapping_add(1);
         }
     }
     px
@@ -115,7 +116,10 @@ fn sad(a: &[u8], b: &[u8], tile: u32) -> u64 {
     for row in 0..TILE_SIZE {
         let o = (((ty * TILE_SIZE + row) * W + tx * TILE_SIZE) * 4) as usize;
         for i in 0..(TILE_SIZE * 4) as usize {
-            s += u64::from(a[o + i].abs_diff(b[o + i]));
+            // R, G and B only, as the shader: alpha is not compared.
+            if i % 4 != 3 {
+                s += u64::from(a[o + i].abs_diff(b[o + i]));
+            }
         }
     }
     s
@@ -324,7 +328,7 @@ struct Run {
 }
 
 /// Every escalation forward read what the screen showed at that tick, not
-/// what the SAD reference holds (they differ on the drifting tile).
+/// what the SAD reference holds (they differ in alpha on tile 11).
 fn forwards_read_the_screen(run: &Run, forwards: &[(usize, u32, u64)]) -> Result<(), String> {
     let _ = run;
     for &(tick1, tile, h) in forwards {
@@ -537,7 +541,7 @@ async fn unchanged_ticks_leave_the_state_machine_where_a_full_compare_does() {
     }
     assert!(
         full.forwarded.iter().any(|f| f.1 == 11),
-        "the drifting tile (SAD reference differs from the screen) was never escalated"
+        "tile 11 (SAD reference differs from the screen in alpha) was never escalated"
     );
     assert_eq!(first_divergence(&full, &damage), None);
     assert_eq!(full.snaps, damage.snaps);

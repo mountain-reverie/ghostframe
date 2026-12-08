@@ -557,7 +557,23 @@ impl Classifier {
         tentative_states: &[CodecState],
         prev_mode: FrameMode,
     ) -> FrameMode {
-        let (next_mode, reason) = self.decide_inner(now_us, tentative_states, prev_mode);
+        self.decide_frame_mode_faint_at(now_us, tentative_states, &[], prev_mode)
+    }
+
+    /// [`Self::decide_frame_mode_at`] with a mask: `faint[i]` marks `tentative_states[i]` as a
+    /// faint change (a handful of levels, #469). A faint tile is sent in full like any other, so
+    /// its first-pass bytes are demand, and it is not idle: both rules below treat it as a tile
+    /// that goes out. What it does not do on its own is count as live motion for entering H.264
+    /// (see `decide_inner_faint`). A missing entry means not faint.
+    pub fn decide_frame_mode_faint_at(
+        &mut self,
+        now_us: u64,
+        tentative_states: &[CodecState],
+        faint: &[bool],
+        prev_mode: FrameMode,
+    ) -> FrameMode {
+        let (next_mode, reason) =
+            self.decide_inner_faint(now_us, tentative_states, faint, prev_mode);
         if self.last_emitted_mode != Some(next_mode) {
             let ctx = self.adaptation_context;
             tracing::info!(
@@ -687,20 +703,47 @@ impl Classifier {
         tentative_states: &[CodecState],
         prev_mode: FrameMode,
     ) -> (FrameMode, &'static str) {
-        let frame_bytes: f64 = tentative_states
-            .iter()
-            .map(|s| self.first_pass.state_bytes(*s))
-            .sum();
+        self.decide_inner_faint(now_us, tentative_states, &[], prev_mode)
+    }
+
+    /// `decide_inner` with the faint mask of [`Self::decide_frame_mode_faint_at`].
+    ///
+    /// Every dirty tile's first-pass bytes are demand (the link carries a faint tile in full, and
+    /// the bandwidth rules, including the exit from H.264, must see those bytes). Idle is "no
+    /// tile went out", so a faint tile also ends idleness: the headroom guard must not release
+    /// while tiles are still being sent. Only the live-motion signal for entering H.264
+    /// (`last_motion_us`) is different: it is set by non-faint bytes, or by faint bytes once the
+    /// demand window itself exceeds the enter share (a faint load that does not fit the link
+    /// is motion as far as the link is concerned; one that fits is not a reason to leave tiles).
+    pub(crate) fn decide_inner_faint(
+        &mut self,
+        now_us: u64,
+        tentative_states: &[CodecState],
+        faint: &[bool],
+        prev_mode: FrameMode,
+    ) -> (FrameMode, &'static str) {
+        let mut frame_bytes = 0.0f64;
+        let mut live_bytes = 0.0f64;
+        for (i, st) in tentative_states.iter().enumerate() {
+            let b = self.first_pass.state_bytes(*st);
+            frame_bytes += b;
+            if !faint.get(i).copied().unwrap_or(false) {
+                live_bytes += b;
+            }
+        }
         let in_grace = self.repaint_grace_until_us.is_some_and(|t| now_us < t);
         let marked = std::mem::take(&mut self.repaint_frame_pending);
         let is_repaint = (in_grace || marked)
             && self.screen_tiles > 0
             && (tentative_states.len() as u64) * 10 >= u64::from(self.screen_tiles) * 9;
         let demand_bytes = if is_repaint { 0.0 } else { frame_bytes };
-        if demand_bytes > 0.0 {
+        self.last_demand_bps = self.demand.push(now_us, demand_bytes);
+        let faint_over_the_link = demand_bytes > live_bytes
+            && self.last_demand_bps as f64
+                > self.enter_share * self.adaptation_context.capacity_bps as f64;
+        if !is_repaint && (live_bytes > 0.0 || faint_over_the_link) {
             self.last_motion_us = Some(now_us);
         }
-        self.last_demand_bps = self.demand.push(now_us, demand_bytes);
         let out = self.decide_core(now_us, tentative_states, prev_mode);
         // H.264 that has run for a while without a stall earns the short
         // re-entry holdoff back.

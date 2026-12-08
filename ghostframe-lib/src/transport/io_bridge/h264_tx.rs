@@ -2037,43 +2037,39 @@ mod tests {
         );
     }
 
-    /// #469: the compare is exact, so a faint change (a few levels, SAD at most `MOTION_SAD`) marks
-    /// its tile dirty and sends it, but it is not demand: a whole screen of one-level change at 30 Hz
-    /// must not take the session into H.264, where the same screen with real change does.
+    /// #469, the wiring: the mask the GPU stage made reaches the classifier and every tile is
+    /// sent. A faint tile is demand like any other (the link carries it in full), so a whole screen
+    /// of faint tiles at 30 Hz against a 20 Mbit/s estimate still enters H.264. The properties
+    /// (faint is not live motion on its own, is demand, is not idle) are the classifier's unit tests.
     #[tokio::test(start_paused = true)]
-    async fn a_faint_whole_screen_change_is_sent_but_is_not_motion_toward_h264() {
+    async fn faint_tiles_are_sent_and_counted_as_demand_by_the_frame_decision() {
         use crate::tile::FrameMode;
         let (cols, rows) = (45u32, 45u32);
-        let run_for = |faint: bool| async move {
-            let mut b = bridge().await;
-            b.mode.adaptation_context.bwe_estimate_bps = 20_000_000;
-            b.mode.adaptation_context.capacity_bps = 20_000_000;
-            b.mode.adaptation_context.estimate_known = true;
-            b.mode
-                .classifier
-                .set_adaptation_context(b.mode.adaptation_context);
-            let n = (cols * rows) as usize;
-            let analysed = Analysed {
-                dirty_tiles: (0..n as u32).collect(),
-                dirty_faint: vec![faint; n],
-                dirty_analysis: vec![None; n],
-                ..Default::default()
-            };
-            let mut entered = false;
-            for seq in 100..190 {
-                tokio::time::advance(Duration::from_millis(33)).await;
-                let (dirty_xy, _, new) =
-                    b.classify_dirty_tiles(&analysed, &meta(), cols, rows, seq);
-                assert_eq!(dirty_xy.len(), n, "every faint or not tile is still sent");
-                entered |= new == FrameMode::H264;
-            }
-            entered
+        let mut b = bridge().await;
+        b.mode.adaptation_context.bwe_estimate_bps = 20_000_000;
+        b.mode.adaptation_context.capacity_bps = 20_000_000;
+        b.mode.adaptation_context.estimate_known = true;
+        b.mode
+            .classifier
+            .set_adaptation_context(b.mode.adaptation_context);
+        let n = (cols * rows) as usize;
+        let analysed = Analysed {
+            dirty_tiles: (0..n as u32).collect(),
+            dirty_faint: vec![true; n],
+            dirty_analysis: vec![None; n],
+            ..Default::default()
         };
+        let mut entered = false;
+        for seq in 100..190 {
+            tokio::time::advance(Duration::from_millis(33)).await;
+            let (dirty_xy, _, new) = b.classify_dirty_tiles(&analysed, &meta(), cols, rows, seq);
+            assert_eq!(dirty_xy.len(), n, "every faint tile is still sent");
+            entered |= new == FrameMode::H264;
+        }
         assert!(
-            run_for(false).await,
-            "premise: real change on every tile enters H.264"
+            entered,
+            "faint bytes the link cannot carry were not counted as demand"
         );
-        assert!(!run_for(true).await, "faint change entered H.264");
     }
 
     /// The headroom guard's input is the estimator's own estimate, published

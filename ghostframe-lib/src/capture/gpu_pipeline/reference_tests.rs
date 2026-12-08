@@ -103,7 +103,6 @@ fn score_is_the_exact_integer_sad_and_faint_is_at_most_motion_sad() {
         unsafe { gpu.process_frame_inner_from_pixels(px, w, h, w * 4) }.expect("process_frame")
     };
     analyse(&mut gpu, &bump_frame(w, h, 0, 0));
-    let mut prev_n = 0usize;
     for (n, d, faint) in [
         (1usize, 1u8, true),
         (64, 1, true),
@@ -116,9 +115,7 @@ fn score_is_the_exact_integer_sad_and_faint_is_at_most_motion_sad() {
         assert_eq!(sad0(&gpu), n as u32 * u32::from(d), "n={n} d={d}");
         assert_eq!(a.dirty_tiles, vec![0], "n={n} d={d}");
         assert_eq!(a.dirty_faint, vec![faint], "n={n} d={d}");
-        prev_n = n;
     }
-    assert!(prev_n > 0);
 }
 
 /// Frame size not a multiple of 32: a change in the partial right and bottom tiles is sent at once.

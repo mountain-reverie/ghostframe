@@ -76,8 +76,8 @@ pub enum Control {
 pub struct Analysed {
     /// Flat indices of tiles that changed since the previous frame.
     pub dirty_tiles: Vec<u32>,
-    /// For each tile of `dirty_tiles`: sent, but a faint change (SAD at most `MOTION_SAD`) that the
-    /// frame-mode classifier does not count as demand. Missing entries mean not faint.
+    /// For each tile of `dirty_tiles`: sent, but a faint change (SAD at most `MOTION_SAD`): its bytes are
+    /// demand, but the frame-mode classifier does not count it as live motion on its own. Missing entries mean not faint.
     pub dirty_faint: Vec<bool>,
     /// The per-tile analysis of each tile in `dirty_tiles`, same order. `None`
     /// where the GPU's analysis buffer has no entry for that index (the first
