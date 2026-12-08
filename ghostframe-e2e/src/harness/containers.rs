@@ -170,7 +170,7 @@ pub async fn register_server_node(
 /// container's `login` blocks until someone approves it, so the two must run
 /// together.
 pub async fn start_server_and_register<T, E>(
-    start: impl std::future::Future<Output = std::result::Result<T, E>>,
+    start: impl Future<Output = std::result::Result<T, E>>,
     server_container: &str,
     user: &str,
 ) -> Result<T>
@@ -188,19 +188,6 @@ where
     let (started, ()) =
         tokio::try_join!(async { start.await.map_err(anyhow::Error::from) }, register)?;
     Ok(started)
-}
-
-#[cfg(test)]
-mod register_tests {
-    use super::register_id_in;
-
-    #[test]
-    fn the_id_is_read_from_the_printed_url() {
-        let logs = "waiting\nTo authorise this node, open:\n\n    http://headscale:8080/register/AbC-12_x\n\nIf your tailnet";
-        assert_eq!(register_id_in(logs).as_deref(), Some("AbC-12_x"));
-        assert_eq!(register_id_in("no url here"), None);
-        assert_eq!(register_id_in("http://h/register/"), None);
-    }
 }
 
 /// A tsnet node running inside the test process. Joins the test headscale
@@ -274,4 +261,17 @@ pub async fn docker_run_in_container(
         String::from_utf8_lossy(&out.stderr).to_string(),
         out.status.code().unwrap_or(-1),
     ))
+}
+
+#[cfg(test)]
+mod register_tests {
+    use super::register_id_in;
+
+    #[test]
+    fn the_id_is_read_from_the_printed_url() {
+        let logs = "waiting\nTo authorise this node, open:\n\n    http://headscale:8080/register/AbC-12_x\n\nIf your tailnet";
+        assert_eq!(register_id_in(logs).as_deref(), Some("AbC-12_x"));
+        assert_eq!(register_id_in("no url here"), None);
+        assert_eq!(register_id_in("http://h/register/"), None);
+    }
 }
