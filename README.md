@@ -101,6 +101,16 @@ who holds it register a device that the access rule then admits as the node's
 owner. To join a machine with no browser, run `ghostframe-server login` there
 and open the URL it prints from any device where you can sign in.
 
+**Upgrading from a key-joined node.** A node that joined with a key keeps
+working: its state directory holds the join marker and no key is needed to
+start. Revoke the old key in your admin console. A key still present in the
+service's unit, a drop-in, or the user manager's environment
+(`environment.d`, `systemctl --user import-environment`/`set-environment`;
+`systemctl --user show-environment` lists it) now makes the service exit with
+status 2 and name the variable: remove it (`systemctl --user unset-environment
+TS_AUTHKEY`). tsnet's own log line that advises restarting with `TS_AUTHKEY`
+is rewritten to point at `ghostframe-server login`.
+
 ## Install
 
 As the desktop user whose session should be served — not root:
