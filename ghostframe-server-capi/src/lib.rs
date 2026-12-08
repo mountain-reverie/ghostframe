@@ -119,10 +119,15 @@ fn embedder_config(
 /// Create and start a new GhostframeServer.
 /// Returns a handle on success, or null on failure.
 ///
-/// The node must be able to join without a person: pass a non-empty `authkey`
-/// (a Tailscale auth key), or a `state_dir` that already holds a joined node.
-/// Sign-in URLs are redacted from the logs, so a node with neither could only
-/// wait for a sign-in nobody can see; it fails instead (null).
+/// The node must already be joined: sign in first with `gf_login` and an
+/// `on_url` callback (interactive), on the same `state_dir`. Sign-in URLs are
+/// redacted from the logs, so a `state_dir` that holds no joined node could
+/// only wait for a sign-in nobody can see; it fails instead (null).
+///
+/// Passing an `authkey` is discouraged and kept only for ABI compatibility:
+/// a reusable key can be replayed to register a device that the access rule
+/// admits as the owner's, and `ghostframe-server` itself refuses keys. Pass
+/// NULL or an empty string.
 ///
 /// The server has no input injector and no display controller: the client's
 /// input and display-mode requests are dropped. Use
@@ -300,6 +305,8 @@ pub struct GfServerOptions {
     /// The four strings follow the rules of `gf_server_new`: non-null,
     /// NUL-terminated.
     pub hostname: *const c_char,
+    /// Discouraged (replay; the daemon refuses keys), kept for ABI
+    /// compatibility: NULL or empty, and join with `gf_login` instead.
     pub authkey: *const c_char,
     pub state_dir: *const c_char,
     pub control_url: *const c_char,
