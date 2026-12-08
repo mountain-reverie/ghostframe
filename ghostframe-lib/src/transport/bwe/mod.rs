@@ -204,6 +204,13 @@ pub struct BweStats {
     pub growth_probe_proofs: u64,
     /// The largest rate such a proof carried, bits per second.
     pub growth_probe_proved_max_bps: u64,
+    /// Times a time handed to goog_cc was earlier than one it had already
+    /// been given and was raised to it (`GoogCcDriver::ctl_time`). goog_cc
+    /// reads a backwards step as a long negative interval and, in its link
+    /// capacity tracker, turns that into a negative rate it then asserts
+    /// on (issue #508). Anything above zero is a bug in what feeds the
+    /// driver; the clamp only keeps the session alive.
+    pub ctl_clock_regressions: u64,
 }
 
 /// A probe goog_cc has asked for, surfaced from

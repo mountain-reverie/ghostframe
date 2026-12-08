@@ -314,6 +314,11 @@ pub(crate) struct GoogCcDriver {
     /// (at least 250 ms of sends), so "one feedback later" can be inside one
     /// observation and says little about whether a lift held.
     lifts_to_judge: std::collections::VecDeque<(u64, u64)>,
+    /// Whether goog_cc has had its first `on_process_interval`, which is what
+    /// applies the initial constraints. See `prime`.
+    primed: bool,
+    /// The latest time any call gave goog_cc, in ms. See `ctl_time`.
+    last_ctl_ms: Option<i64>,
 }
 
 /// How long after a lift it is judged held or not.
@@ -488,7 +493,71 @@ impl GoogCcDriver {
             min_rtt: Default::default(),
             pending_lift_bps: None,
             lifts_to_judge: std::collections::VecDeque::new(),
+            primed: false,
+            last_ctl_ms: None,
         }
+    }
+
+    /// A time to hand goog_cc, never earlier than one already handed to it.
+    ///
+    /// goog_cc keeps the time of its last link-capacity update and weights
+    /// the next one by `exp(-(at_time - last) / 10 s)`. A backwards step
+    /// makes that weight exceed 1, so `alpha * capacity + (1 - alpha) * acked`
+    /// goes negative as soon as the acknowledged rate is the larger, and the
+    /// next `DataRate::from_bits_per_sec_float` of it asserts `value >= 0.0`
+    /// and kills the session (#508). Every time we hand over goes through
+    /// here, so the sequence goog_cc sees is non-decreasing whatever the
+    /// caller's clock and the send stamps do. A raise is counted and warned
+    /// about, and says there is a bug upstream of this call: it is not the
+    /// fix for one.
+    fn ctl_time(&mut self, t: Timestamp) -> Timestamp {
+        let ms = t.ms();
+        match self.last_ctl_ms {
+            Some(last) if ms < last => {
+                self.stats.ctl_clock_regressions += 1;
+                let n = self.stats.ctl_clock_regressions;
+                // Powers of two: the first is always logged, a storm is not.
+                if n.is_power_of_two() {
+                    tracing::warn!(
+                        target: "ghostframe::bwe",
+                        time_ms = ms,
+                        last_ms = last,
+                        regressions = n,
+                        "a time handed to goog_cc ran backwards; raised to the last one"
+                    );
+                }
+                Timestamp::from_millis(last)
+            }
+            _ => {
+                self.last_ctl_ms = Some(ms);
+                t
+            }
+        }
+    }
+
+    /// Give goog_cc its first `on_process_interval` before anything else.
+    ///
+    /// That call is where it applies the constructor's initial constraints,
+    /// which carry `at_time = 0`, and `update` is the only place this driver
+    /// calls it, so by default it ran *after* the first feedback had been
+    /// processed. A first acknowledgement that arrives late (a Firefox
+    /// session did so after 16 s, with the feedback 3 s behind its packets,
+    /// which also tripped the RTT back-off) had already stamped the link
+    /// capacity tracker with `now`, and the initial constraints then stepped
+    /// it back to 0: a 16 s backwards step, a weight of 5, a capacity of
+    /// minus 15 Mbit/s and the assertion in #508. Done first, the
+    /// constraints are applied before anything has a time to be compared to.
+    fn prime(&mut self, at: Timestamp) {
+        if self.primed {
+            return;
+        }
+        self.primed = true;
+        let at = self.ctl_time(at);
+        let upd = self.ctl.0.on_process_interval(ProcessInterval {
+            at_time: at,
+            ..Default::default()
+        });
+        self.absorb(upd);
     }
 
     /// Wire bytes of the transmissions recorded so far, cumulative.
@@ -683,6 +752,7 @@ impl GoogCcDriver {
     /// estimate the application knows better (`TargetRateConstraints`).
     fn reseed(&mut self, now: Instant, now_us: u64, bps: f64) {
         let at = self.to_timestamp(now);
+        let at = self.ctl_time(at);
         let rate = (bps as i64).clamp(MIN_BPS, MAX_BPS);
         let upd = self
             .ctl
@@ -833,6 +903,7 @@ impl GoogCcDriver {
         // the client epoch cancels naturally without needing to be floored
         // against anything here.
         let mut feedback_time = self.to_timestamp(now);
+        self.prime(feedback_time);
         // Safe to index: `records` is checked non-empty above.
         let mut send_ms_max = (records[0].server_emit_us / 1_000) as i64;
         let mut packet_feedbacks = Vec::with_capacity(records.len() + losses.len());
@@ -914,7 +985,7 @@ impl GoogCcDriver {
         // loss interleaved with acknowledgements lands where it belongs.
         packet_feedbacks.sort_by_key(|f| (f.sent_packet.send_time, f.sent_packet.sequence_number));
 
-        feedback_time = feedback_time.max(Timestamp::from_millis(send_ms_max));
+        let feedback_time = self.ctl_time(feedback_time.max(Timestamp::from_millis(send_ms_max)));
         self.samples_seen += records.len() as u64;
         self.observe_derived_rtt(last_derived);
 
@@ -1979,6 +2050,78 @@ mod tests {
         assert_eq!(st.growth_probe_proofs, 1, "{st:?}");
         assert_eq!(st.growth_probe_proved_max_bps, 9_600_000);
         assert_eq!(d.gate.proved_max_bps(40_000), Some(9_600_000));
+    }
+
+    /// A batch of `n` acknowledgements for packets sent from `emit_us` on,
+    /// 1.7 ms apart, received from `client_ms` on, on the client's own clock
+    /// (unrelated to the server's).
+    fn late_batch(emit_us: u64, client_ms: u64, n: u64) -> Vec<AckArrival> {
+        (0..n)
+            .map(|i| AckArrival {
+                wire_seq: i as u32,
+                server_emit_us: emit_us + i * 1_700,
+                client_arrival_ms_lo16: ((client_ms + i / 16) & 0xFFFF) as u16,
+                size_bytes: 1200,
+                probe: None,
+            })
+            .collect()
+    }
+
+    /// #508: the first acknowledgement of a session arriving more than
+    /// goog_cc's 3 s RTT limit after the packets it names made the capacity
+    /// tracker negative (the initial constraints, stamped t = 0, were applied
+    /// after the feedback had stamped it with `now`) and the next read of it
+    /// panicked with `value >= 0.0`. These are the figures of the Firefox
+    /// session that did it (first feedback at 16.2 s, packets sent at
+    /// 12.8 s, the client's clock 6 s behind the server's), and a session
+    /// that needs nothing but the delay: the feedback 3.1 s late, early on.
+    /// A panic here fails the test.
+    #[test]
+    fn a_first_feedback_more_than_3s_late_does_not_panic_goog_cc() {
+        // (start rate, sends at us, client clock ms, feedback at ms)
+        let cases = [
+            (4_000_000, 12_827_000, 6_796, 16_217),
+            (4_000_000, 12_827_000, 12_860, 15_900),
+            (200_000, 12_827_000, 6_796, 16_217),
+            (20_000_000, 12_827_000, 6_796, 16_217),
+            // The delay alone, a client withholding its first ACK.
+            (4_000_000, 10_000, 5, 3_100),
+            (4_000_000, 10_000, 5, 60_000),
+        ];
+        for (start, emit_us, client_ms, fb_ms) in cases {
+            let t0 = Instant::now();
+            let mut d = GoogCcDriver::new(start, t0);
+            let batch = late_batch(emit_us, client_ms, 32);
+            let snap = d.update(&batch, &[], t0 + Duration::from_millis(fb_ms), 14_400);
+            assert!(snap.bitrate_bps > 0, "{start} {emit_us} {fb_ms}: {snap:?}");
+            assert_eq!(
+                snap.stats.ctl_clock_regressions, 0,
+                "the fix is the order of the first call, not the clamp: {snap:?}"
+            );
+            // And it keeps working afterwards.
+            let next = late_batch(emit_us + 100_000, client_ms + 100, 32);
+            let snap = d.update(&next, &[], t0 + Duration::from_millis(fb_ms + 100), 14_400);
+            assert!(snap.bitrate_bps > 0, "{snap:?}");
+        }
+    }
+
+    /// The clamp under it: a time that runs backwards is raised to the last
+    /// one and counted, not handed to goog_cc.
+    #[test]
+    fn a_time_running_backwards_is_raised_and_counted() {
+        let t0 = Instant::now();
+        let mut d = GoogCcDriver::new(4_000_000, t0);
+        let a = late_batch(19_000_000, 19_000, 32);
+        let before = d.update(&a, &[], t0 + Duration::from_millis(20_000), 14_400);
+        assert_eq!(before.stats.ctl_clock_regressions, 0, "premise");
+        // The caller's clock steps back 19 s, and so do the send stamps.
+        let b = late_batch(1_000_000, 1_000, 32);
+        let after = d.update(&b, &[], t0 + Duration::from_millis(1_100), 14_400);
+        assert!(after.bitrate_bps > 0, "{after:?}");
+        assert_eq!(after.stats.ctl_clock_regressions, 1, "{after:?}");
+        // A reseed in the past is held to the same rule.
+        d.reseed(t0 + Duration::from_millis(500), 500_000, 3_000_000.0);
+        assert_eq!(d.snapshot().stats.ctl_clock_regressions, 2);
     }
 
     /// Drive a long, application-limited stream (one 1200 B packet per 20 ms
