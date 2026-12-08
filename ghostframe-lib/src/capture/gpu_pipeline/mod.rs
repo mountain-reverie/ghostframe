@@ -758,6 +758,14 @@ pub struct GpuFrameProcessor {
     /// and set again when it completes, so a failure leaves it clear; also
     /// cleared by a resolution change, a dma-buf frame and `forget_damage`.
     damage_baseline: bool,
+    /// The pipeline image the last dma-buf frame was copied into, kept when
+    /// that frame succeeded: with the NV12 and analysis buffers it describes
+    /// that frame fully, so an unchanged tick has a screen to run against.
+    /// It is this processor's own image; the import of the producer's buffer
+    /// ends with the frame. Dropped where `damage_baseline` is cleared: by
+    /// the next frame of either kind, a refused or failed unchanged tick and
+    /// `forget_damage`. Never `Some` while `damage_baseline` is set.
+    dmabuf_screen: Option<PrevFrame>,
     /// What the last from-pixels frame did, for the damage tests.
     #[cfg(test)]
     probe: DamageProbe,
@@ -993,6 +1001,22 @@ pub(super) struct DamageProbe {
     pub(super) uploaded_rows: u32,
     /// Tile rows the SAD stage dispatched; the whole grid for a full compare.
     pub(super) dispatched_tile_rows: u32,
+}
+
+/// The image an unchanged tick runs against, taken out of the processor for
+/// the tick.
+enum Screen {
+    Upload(UploadImage),
+    Dmabuf(PrevFrame),
+}
+
+impl Screen {
+    fn frame(&self) -> &PrevFrame {
+        match self {
+            Self::Upload(up) => &up.frame,
+            Self::Dmabuf(frame) => frame,
+        }
+    }
 }
 
 /// The persistent from-pixels upload image and its host mapping.
@@ -1388,8 +1412,8 @@ impl GpuFrameProcessor {
 
     /// A tick on which nothing changed ([`crate::Content::Unchanged`]); see
     /// `process_frame_inner_unchanged`. Refuses with [`GpuError::UnchangedRefused`] when
-    /// the persistent upload image is not a consistent `width` x `height`
-    /// screen, or there is no reference to compare against.
+    /// the last frame, from pixels or a dma-buf, left no consistent
+    /// `width` x `height` screen, or there is no reference to compare against.
     pub fn process_frame_unchanged(
         &mut self,
         width: u32,
@@ -1403,10 +1427,13 @@ impl GpuFrameProcessor {
     }
 
     /// Stop trusting damage until a whole frame has been processed: a frame
-    /// that named tile rows never reached the processor, so the upload image
-    /// lacks them.
+    /// never reached the processor, so the upload image lacks the tile rows
+    /// it named and no image is known to hold the screen any more.
     pub fn forget_damage(&mut self) {
         self.damage_baseline = false;
+        // SAFETY: `&mut self` owns the image, and no frame is running: every frame waits on
+        // its fence before it returns.
+        unsafe { self.drop_dmabuf_screen() };
     }
 
     /// Compare the DMA-BUF frame at `fd` against the previous frame.
@@ -1524,6 +1551,7 @@ impl Drop for GpuFrameProcessor {
             if let Some(up) = self.upload.take() {
                 self.destroy_upload(up);
             }
+            self.drop_dmabuf_screen();
 
             // NV12 buffer
             if let Some(nv12) = self.nv12_buffer.take() {

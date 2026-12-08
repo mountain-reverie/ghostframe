@@ -69,6 +69,11 @@ pub(super) struct FramePath {
     /// Frames dropped because the picture needs more tiles on an axis than the
     /// wire's one-byte coordinates can name (lifetime count; rate-limited warn).
     pub(super) frames_refused_grid: u64,
+    /// Unchanged ticks the GPU stage ran, and those it refused for want of
+    /// an image of the screen (lifetime counts, on `cumulative emit`). A
+    /// producer whose ticks are refused renders and resubmits a still screen.
+    pub(super) unchanged_ticks: u64,
+    pub(super) unchanged_ticks_refused: u64,
     /// The size of the last refused frame, so a new size always warns, and
     /// when the warn last fired.
     pub(super) last_refused_grid: Option<(u32, u32)>,
@@ -1264,6 +1269,9 @@ impl IoBridge {
                 ..
             } => {
                 self.frame_path.gpu_analyse_failures = 0;
+                if inflight.meta.unchanged {
+                    self.frame_path.unchanged_ticks += 1;
+                }
                 self.on_analysed(inflight, *analysed, worker_us)
             }
             FromWorker::AnalyseFailed { error, .. } => {
@@ -1275,6 +1283,7 @@ impl IoBridge {
                 // verdict above tells the producer to send pixels, and this is
                 // neither a GPU fault to warn about nor to count.
                 if let AnalyseError::Refused(why) = &error {
+                    self.frame_path.unchanged_ticks_refused += 1;
                     tracing::debug!(target: LOG_TARGET, seq, "unchanged tick refused: {why}");
                     return;
                 }

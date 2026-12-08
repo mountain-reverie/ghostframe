@@ -903,6 +903,8 @@ impl IoBridge {
                 emitting_repaint: false,
                 gpu_analyse_failures: 0,
                 frames_refused_grid: 0,
+                unchanged_ticks: 0,
+                unchanged_ticks_refused: 0,
                 last_refused_grid: None,
                 grid_refusal_warned_at: None,
                 cdf53_escalation_candidates_this_frame: Vec::new(),
