@@ -995,6 +995,9 @@ fn dmabuf_real_finish_tile_leaves_an_imported_frame_on_the_gpu() {
 
 /// A refused record of a frame left on the GPU: its tile, and no other, is
 /// read back and encoded again on the CPU, and takes its place in the list.
+/// It is read from the image the GPU keeps, not through a mapping of the
+/// dma-buf: the test draws over the dma-buf before the finish, and the tiles
+/// are still the frame's.
 #[cfg(not(feature = "cdf53-diag"))]
 #[test]
 fn dmabuf_real_a_refused_record_of_a_frame_on_the_gpu_reads_back_its_tile_only() {
@@ -1017,6 +1020,7 @@ fn dmabuf_real_a_refused_record_of_a_frame_on_the_gpu_reads_back_its_tile_only()
     b.processor_mut().refuse_cdf53_dirty_record(1);
     b.processor_mut().refuse_cdf53_escalation_record(2);
     let slots = [stranded(0), stranded(1), stranded(2)];
+    buffer.draw(&vec![0x5A; (STRIDE * H) as usize]);
     let out = b.finish_tile(&f, &request(&slots));
     assert_eq!(
         b.refused_record_frames(),
@@ -1025,12 +1029,11 @@ fn dmabuf_real_a_refused_record_of_a_frame_on_the_gpu_reads_back_its_tile_only()
     );
     assert!(matches!(out.pixels, Ok(PixelSource::Gpu)));
     let stats = b.dmabuf_readback_stats();
-    assert!(
-        stats.copied_bytes == TILE || stats.copied_bytes == 2 * TILE,
-        "the refused tiles alone were read back (one tile if both records \
-         are of the same tile), not the {} dirty ones: {} bytes",
-        analysed.dirty_tiles.len(),
-        stats.copied_bytes
+    assert_eq!(
+        stats.copied_bytes,
+        2 * TILE,
+        "the tiles of the two refused records alone were read back, not the {} dirty ones",
+        analysed.dirty_tiles.len()
     );
     let got = dirty_by_tile(&out);
     assert!(got.len() >= 3, "premise: the frame lists tiles");

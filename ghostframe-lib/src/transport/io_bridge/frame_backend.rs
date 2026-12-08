@@ -564,7 +564,8 @@ pub(crate) struct DmabufReadbackStats {
     /// Dma-buf frames the tile path finished, whether or not it read any
     /// pixel of them.
     pub frames: u64,
-    /// Bytes copied out of their mappings.
+    /// Bytes of them copied to the CPU: out of a mapping of the dma-buf, or
+    /// read back from the image the GPU keeps of it.
     pub copied_bytes: u64,
     /// `stride * height` of the same frames: what whole copies would have been.
     pub frame_bytes: u64,
@@ -695,8 +696,9 @@ impl GpuBackend {
                 frames = stats.frames,
                 copied_bytes = stats.copied_bytes,
                 frame_bytes = stats.frame_bytes,
-                "dmabuf tile readback (bytes the tile path copied out of dma-buf frames \
-                 through a CPU mapping, against the size of those frames; cumulative)");
+                "dmabuf tile readback (bytes of dma-buf frames the tile path copied to the \
+                 CPU, through a mapping or back from the GPU, against the size of those \
+                 frames; cumulative)");
         }
     }
 
@@ -1183,29 +1185,36 @@ impl FrameBackend for GpuBackend {
             }
             lap.lap_ns();
             // A frame left on the GPU has no pixels here: the refused tiles,
-            // and only they, are read back from its dma-buf.
-            let refused_pixels = on_gpu.then(|| {
+            // and only they, are read back from the image the processor keeps.
+            let redone = if on_gpu {
                 let refused: Vec<u32> = refused_dirty
                     .iter()
                     .chain(&refused_escalation)
                     .map(|&(_, flat)| flat)
                     .collect();
-                self.read_dmabuf(frame, Some(&refused))
-                    .inspect_err(|e| tracing::warn!(target: LOG_TARGET, "{e}"))
-                    .ok()
-            });
-            let redone = Self::reencode_refused(
-                grid.as_ref().ok(),
-                match &refused_pixels {
-                    Some(read) => read.as_deref().unwrap_or(&[]),
-                    None => source_pixels,
-                },
-                frame.stride,
-                cols,
-                &cdf53_dirty,
-                &refused_dirty,
-                &refused_escalation,
-            );
+                match self.processor.read_screen_tiles(&refused) {
+                    Ok(tiles) => {
+                        self.dmabuf_readback.copied_bytes +=
+                            tiles.iter().map(|t| t.len() as u64).sum::<u64>();
+                        Some(tiles.iter().map(|t| Cdf53Encoded::of_tile(t)).collect())
+                    }
+                    Err(e) => {
+                        tracing::warn!(target: LOG_TARGET, error = %e,
+                            "cdf53 refused records: the tiles could not be read back");
+                        None
+                    }
+                }
+            } else {
+                Self::reencode_refused(
+                    grid.as_ref().ok(),
+                    source_pixels,
+                    frame.stride,
+                    cols,
+                    &cdf53_dirty,
+                    &refused_dirty,
+                    &refused_escalation,
+                )
+            };
             match redone {
                 Some(encodings) => {
                     let (dirty_enc, esc_enc) = encodings.split_at(refused_dirty.len());
