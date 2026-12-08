@@ -550,3 +550,45 @@ func TestSetControlURLChoosesDERPHTTPFromTheURL(t *testing.T) {
 		t.Error("an explicit TS_DEBUG_USE_DERP_HTTP=0 must stay")
 	}
 }
+
+// tsnet falls back to TS_AUTHKEY and TS_AUTH_KEY when Server.AuthKey is empty
+// (an empty AuthKey is not "no key"), and exchanges TS_CLIENT_SECRET for one.
+// A server built with no explicit key must have none of them left to read.
+func TestNewTsnetServerWithoutAKeyClearsEveryImplicitCredential(t *testing.T) {
+	for _, k := range implicitAuthEnv {
+		t.Setenv(k, "tskey-from-the-environment")
+	}
+	s := newTsnetServer("host", "", t.TempDir())
+	if s.AuthKey != "" {
+		t.Fatalf("AuthKey = %q", s.AuthKey)
+	}
+	for _, k := range implicitAuthEnv {
+		if v := os.Getenv(k); v != "" {
+			t.Errorf("%s survived: tsnet would read it", k)
+		}
+	}
+	// The names above are the ones tsnet reads: a rename in a tailscale
+	// release must fail here, not silently reopen the door.
+	for _, want := range []string{"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"} {
+		found := false
+		for _, k := range implicitAuthEnv {
+			found = found || k == want
+		}
+		if !found {
+			t.Errorf("%s is not cleared", want)
+		}
+	}
+}
+
+// An explicit key (a client's) is used as given and its environment is left
+// alone.
+func TestNewTsnetServerKeepsAnExplicitKey(t *testing.T) {
+	t.Setenv("TS_AUTHKEY", "tskey-env")
+	s := newTsnetServer("host", "tskey-explicit", t.TempDir())
+	if s.AuthKey != "tskey-explicit" {
+		t.Fatalf("AuthKey = %q", s.AuthKey)
+	}
+	if os.Getenv("TS_AUTHKEY") != "tskey-env" {
+		t.Fatal("the environment of a keyed server was changed")
+	}
+}
