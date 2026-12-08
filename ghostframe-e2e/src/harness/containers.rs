@@ -81,19 +81,26 @@ pub async fn create_preauth_key(container_name: &str, user: &str) -> Result<Stri
 /// Create the headscale user if it does not exist yet (the "already exists"
 /// error is ignored).
 async fn ensure_user(container_name: &str, user: &str) -> Result<()> {
-    let _ = tokio::process::Command::new("docker")
+    let out = tokio::process::Command::new("docker")
         .args(["exec", container_name, "headscale", "users", "create", user])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await?;
+        .output()
+        .await
+        .context("running headscale users create")?;
+    let msg = String::from_utf8_lossy(&out.stderr).to_lowercase()
+        + &String::from_utf8_lossy(&out.stdout).to_lowercase();
+    if !out.status.success() && !msg.contains("exist") && !msg.contains("unique") {
+        return Err(anyhow!("headscale users create {user} failed: {msg}"));
+    }
     Ok(())
 }
 
 /// The registration id in a headscale sign-in URL
-/// (`http://headscale:8080/register/<id>`), from the first one in `logs`.
+/// (`http://headscale:8080/register/<id>`), from the last one in `logs`.
 pub fn register_id_in(logs: &str) -> Option<String> {
-    let rest = logs.split("/register/").nth(1)?;
+    let rest = logs
+        .rsplit("/register/")
+        .next()
+        .filter(|_| logs.contains("/register/"))?;
     let id: String = rest
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -272,6 +279,11 @@ mod register_tests {
         let logs = "waiting\nTo authorise this node, open:\n\n    http://headscale:8080/register/AbC-12_x\n\nIf your tailnet";
         assert_eq!(register_id_in(logs).as_deref(), Some("AbC-12_x"));
         assert_eq!(register_id_in("no url here"), None);
+        // A restarted login prints a new URL: the last one is the live one.
+        assert_eq!(
+            register_id_in("http://h/register/old1\nhttp://h/register/new2\n").as_deref(),
+            Some("new2")
+        );
         assert_eq!(register_id_in("http://h/register/"), None);
     }
 }
