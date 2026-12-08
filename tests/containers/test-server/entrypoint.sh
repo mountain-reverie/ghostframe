@@ -12,6 +12,19 @@ export TS_STATE_DIR=${TS_STATE_DIR:-/tmp/ghostframe-ts}
 export TS_CONTROL_URL=${TS_CONTROL_URL:-http://headscale:8080}
 export DISPLAY=:99
 
+# Join the tailnet the way a person does: `ghostframe-server login` prints a
+# sign-in URL and waits; the test harness (ghostframe-e2e,
+# `register_server_node`) reads it from this container's log and approves the
+# registration on headscale. There is no auth key: the server refuses
+# TS_AUTHKEY. `login` refuses root, so it runs as `nobody` on a state
+# directory only that user can write; `capture` below runs as root and reads
+# the same directory.
+mkdir -p "$TS_STATE_DIR"
+chown nobody:nogroup "$TS_STATE_DIR"
+chmod 700 "$TS_STATE_DIR"
+HOME=/tmp setpriv --reuid=nobody --regid=nogroup --clear-groups \
+    /usr/local/bin/ghostframe-server login
+
 # --x11-sink patterns repaint at up to 60 Hz, and the tests built on them were
 # tuned at 30 fps capture (the old DRM-direct default). Everything else keeps
 # 2 fps. A CAPTURE_FPS set by the test wins either way.
