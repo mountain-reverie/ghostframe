@@ -24,6 +24,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -407,7 +410,7 @@ func TestUserLogfKeepsDiagnosticsButRedactsURLs(t *testing.T) {
 	if len(got) != 2 || !strings.Contains(got[0], "Ignoring authkey") {
 		t.Fatalf("got %q", got)
 	}
-	if strings.Contains(got[1], "abc123") || !strings.Contains(got[1], "restart with TS_AUTHKEY") {
+	if strings.Contains(got[1], "abc123") || strings.Contains(got[1], "TS_AUTHKEY") || !strings.Contains(got[1], "ghostframe-server login") {
 		t.Fatalf("got %q", got[1])
 	}
 }
@@ -567,16 +570,41 @@ func TestNewTsnetServerWithoutAKeyClearsEveryImplicitCredential(t *testing.T) {
 			t.Errorf("%s survived: tsnet would read it", k)
 		}
 	}
-	// The names above are the ones tsnet reads: a rename in a tailscale
-	// release must fail here, not silently reopen the door.
-	for _, want := range []string{"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"} {
-		found := false
-		for _, k := range implicitAuthEnv {
-			found = found || k == want
+}
+
+// The names in implicitAuthEnv must cover every variable tsnet reads for a
+// credential. Read them from the tailscale.com module in use, so a new one in
+// a release fails here instead of silently reopening the door.
+func TestImplicitAuthEnvCoversEveryCredentialVariableTsnetReads(t *testing.T) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "tailscale.com").Output()
+	if err != nil || len(strings.TrimSpace(string(out))) == 0 {
+		t.Skipf("tailscale.com module dir not available offline: %v", err)
+	}
+	src, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(out)), "tsnet", "tsnet.go"))
+	if err != nil {
+		t.Skipf("tsnet.go unreadable: %v", err)
+	}
+	fn := regexp.MustCompile(`(?s)func \(s \*Server\) (getAuthKey|getClientSecret|getClientID|getIDToken|getAudience)\(\) string \{.*?\n\}`)
+	getenv := regexp.MustCompile(`os\.Getenv\("(TS_[A-Z_]+)"\)`)
+	funcs := fn.FindAllString(string(src), -1)
+	if len(funcs) < 5 {
+		t.Fatalf("found %d of the 5 credential getters in tsnet.go: the source changed, update this guard", len(funcs))
+	}
+	have := map[string]bool{}
+	for _, k := range implicitAuthEnv {
+		have[k] = true
+	}
+	n := 0
+	for _, f := range funcs {
+		for _, m := range getenv.FindAllStringSubmatch(f, -1) {
+			n++
+			if !have[m[1]] {
+				t.Errorf("tsnet reads %s for a credential and implicitAuthEnv does not clear it", m[1])
+			}
 		}
-		if !found {
-			t.Errorf("%s is not cleared", want)
-		}
+	}
+	if n < 6 {
+		t.Fatalf("found only %d os.Getenv calls: the guard is not reading what it should", n)
 	}
 }
 
