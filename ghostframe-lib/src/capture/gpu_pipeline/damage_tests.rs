@@ -6,7 +6,7 @@
 //! The oracle: for any `Tiles(S)` where `S` holds every tile that really
 //! changed, the dirty list, the NV12 buffer, the analysis of the dirty tiles
 //! and the committed reference equal the `Unknown` run's, frame after frame.
-//! Both runs are on the GPU (the CPU path has no SAD threshold).
+//! Both runs are on the GPU (the CPU path has its own exact compare).
 #![allow(
     clippy::disallowed_methods,
     reason = "wall-clock measurement of real GPU time in the #[ignore]d report"
@@ -201,10 +201,10 @@ fn noise_frame(w: u32, h: u32, seed: u64) -> Vec<u8> {
 /// How a tile changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Change {
-    /// Every pixel replaced: SAD far over the threshold.
+    /// Every pixel replaced: a large SAD.
     Big,
-    /// Five pixels nudged by 3 in R: SAD about 15, under the threshold, so the
-    /// tile drifts against its reference instead of being committed.
+    /// Five pixels nudged by 3 in R: SAD 15, a faint change (the compare is
+    /// exact, so the tile is committed all the same).
     Small,
 }
 
@@ -702,8 +702,7 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
     let (mut full, mut unch) = pair();
     let mut r = Rng(77);
     let mut px = noise_frame(w, h, 21);
-    // Tile 5 is the one the sub-threshold change lands on: the SAD reference
-    // never sees it, only the screen (the upload image) does.
+    // Tile 5 is the one the one-byte change lands on.
     let candidates = [3u32, 5, 7, 12];
     for gpu in [&mut full, &mut unch] {
         gpu.invalidate_baseline(0);
@@ -712,8 +711,8 @@ fn an_unchanged_tick_equals_a_full_compare_of_identical_pixels() {
     step(&mut unch, &px, w, h, &FrameDamage::Unknown);
     let mut esc_nonzero = 0;
     for round in 0..6 {
-        // A change, then idle ticks. The change on tile 5 is sub-threshold
-        // after round 2 (one byte), so the reference and the screen differ.
+        // A change, then idle ticks. After round 2 the change is one byte on
+        // one tile, which the exact compare commits like any other.
         if round < 3 {
             change_tile(&mut px, w, h, 5 + round, Change::Big, &mut r);
         } else {

@@ -326,7 +326,7 @@ impl TileGrid {
 /// `prev_tiles` is a per-tile last-committed reference: a tile is rewritten
 /// only when it is reported dirty (and not in a no-commit update), the same
 /// policy the GPU path implements in `tile_sad`. (The CPU compare is exact
-/// equality with no SAD threshold, so it is not the same rule as the GPU path: any change commits the tile, and sub-threshold drift never arises. A test comparing the two must not expect identical dirty sets for small changes.)
+/// equality over every byte, and since #469 the GPU's is exact over R, G and B: any difference commits the tile.)
 ///
 /// Uses a single flat `Vec<u8>` buffer to store all previous tile data,
 /// avoiding one heap allocation per tile. On the first frame (when the

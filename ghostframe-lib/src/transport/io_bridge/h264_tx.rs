@@ -2060,12 +2060,10 @@ mod tests {
                 ..Default::default()
             };
             let mut entered = false;
-            let mut seq = 100;
-            for _ in 0..90 {
+            for seq in 100..190 {
                 tokio::time::advance(Duration::from_millis(33)).await;
                 let (dirty_xy, _, new) =
                     b.classify_dirty_tiles(&analysed, &meta(), cols, rows, seq);
-                seq += 1;
                 assert_eq!(dirty_xy.len(), n, "every faint or not tile is still sent");
                 entered |= new == FrameMode::H264;
             }
