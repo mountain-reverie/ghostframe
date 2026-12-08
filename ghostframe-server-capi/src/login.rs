@@ -171,9 +171,8 @@ unsafe fn parse_login_options(options: *const GfLoginOptions) -> Option<LoginReq
     let hostname = hostname.filter(|s| !s.is_empty())?;
     let state_dir = state_dir.filter(|s| !s.is_empty())?;
     let control_url = control_url?;
-    if on_url.is_none() {
-        return None;
-    }
+    // A sign-in URL needs somewhere to go.
+    on_url?;
     Some(LoginRequest {
         hostname,
         state_dir,
