@@ -24,6 +24,8 @@ const NEEDS_GPU: &str = "needs a Vulkan GPU";
 #[derive(Debug, PartialEq)]
 struct Snap {
     dirty: Vec<u32>,
+    /// Which of `dirty` are faint (SAD at most `MOTION_SAD`), same order.
+    faint: Vec<bool>,
     nv12: Vec<u8>,
     /// The analysis of each dirty tile, colours sorted (the type has no `Eq`).
     analysis: Vec<String>,
@@ -73,6 +75,7 @@ fn snap_of(gpu: &GpuFrameProcessor, a: &FrameAnalysis, w: u32, h: u32) -> Snap {
         })
         .collect();
     let dirty = a.dirty_tiles.clone();
+    let faint = a.dirty_faint.clone();
     let escalation = escalation_encoded(&view);
     // SAFETY: `gpu` is this test's own processor and the frame above has returned, so the GPU is
     // idle; `read_reference` records and submits on the processor's own frame command buffer and
@@ -81,6 +84,7 @@ fn snap_of(gpu: &GpuFrameProcessor, a: &FrameAnalysis, w: u32, h: u32) -> Snap {
     let reference = unsafe { read_reference(gpu, w, h) };
     Snap {
         dirty,
+        faint,
         nv12,
         analysis,
         reference,
@@ -297,6 +301,12 @@ fn oracle_with(
             return Err(format!(
                 "frame {i}: dirty {:?} != Unknown's {:?}",
                 got.dirty, want.dirty
+            ));
+        }
+        if want.faint != got.faint {
+            return Err(format!(
+                "frame {i}: faint {:?} != Unknown's {:?}",
+                got.faint, want.faint
             ));
         }
         if want.reference != got.reference {

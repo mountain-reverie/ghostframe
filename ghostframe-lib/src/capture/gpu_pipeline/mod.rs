@@ -59,9 +59,12 @@ const TILE_SIZE: u32 = 32;
 /// The old gate was 64 on a score that also truncated one-level differences to 0.
 const DIRTY_ABOVE: u32 = 0;
 
-/// A dirty tile whose SAD is at most this is *faint*: a handful of levels, not motion. It is sent
-/// like any other, but the frame-mode classifier does not count it as demand, so a one-level fade
-/// or a single pixel cannot by itself push the session into H.264.
+/// A dirty tile whose SAD is at most this is *faint*: a handful of pixels, at most 64 levels
+/// summed over the tile (about 21 pixels one level off in all of R, G and B, or one pixel off by
+/// 64; one level on R over a whole 32x32 tile is 1024, not faint). It is sent like any other and
+/// its bytes are demand, but on its own it is not live motion for entering H.264 (see
+/// `Classifier::decide_inner_faint`): a pointer-shadow tail or the last steps of a fade must not
+/// switch the session's codec.
 pub(crate) const MOTION_SAD: u32 = 64;
 
 /// The sentinel value stored in `TileAnalysis::count` when the GPU analysis
@@ -164,7 +167,7 @@ pub struct FrameAnalysis {
     /// Flat tile indices of tiles that changed since the previous frame.
     pub dirty_tiles: Vec<u32>,
     /// For each tile of `dirty_tiles` (same order): its SAD is at most [`MOTION_SAD`], so it is sent
-    /// but is not motion for the frame-mode classifier.
+    /// and is demand, but is not live motion for the frame-mode classifier on its own.
     pub dirty_faint: Vec<bool>,
     pub nv12_width: u32,
     pub nv12_height: u32,

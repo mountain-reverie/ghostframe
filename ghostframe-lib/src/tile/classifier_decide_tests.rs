@@ -2028,3 +2028,85 @@ fn the_same_timeline_with_the_old_inputs_enters() {
         tl.reasons
     );
 }
+
+// ---- #469: a faint tile is demand, not (by itself) live motion ----------------------------
+
+const FRAME_US_469: u64 = 16_667;
+
+/// Runs `frames` ticks of `states` with `faint` marking every tile, from `prev`, and returns the
+/// modes decided and the classifier.
+fn run_faint(
+    est_bps: u64,
+    states: &[CodecState],
+    is_faint: bool,
+    frames: u32,
+    start: FrameMode,
+) -> (Vec<FrameMode>, Classifier) {
+    let mut c = Classifier::new(ClassifierConfig::default());
+    c.set_adaptation_context(known(est_bps));
+    let mask = vec![is_faint; states.len()];
+    let mut prev = start;
+    let mut modes = Vec::new();
+    for f in 0..frames {
+        prev = c.decide_frame_mode_faint_at(u64::from(f) * FRAME_US_469, states, &mask, prev);
+        modes.push(prev);
+    }
+    (modes, c)
+}
+
+/// (a) A faint load that fits the link is not live motion: `last_motion_us` is never set, where
+/// the same tiles not marked faint set it.
+#[test]
+fn faint_only_change_that_fits_is_not_live_motion() {
+    let tiles = cdf53_states(10);
+    let (modes, c) = run_faint(20_000_000, &tiles, true, 60, FrameMode::TileCodec);
+    assert!(modes.iter().all(|m| *m == FrameMode::TileCodec));
+    assert_eq!(
+        c.last_motion_us, None,
+        "faint bytes that fit are not motion"
+    );
+    let (_, c) = run_faint(20_000_000, &tiles, false, 60, FrameMode::TileCodec);
+    assert!(
+        c.last_motion_us.is_some(),
+        "premise: the same tiles, not faint, are motion"
+    );
+}
+
+/// (b) A faint load that does not fit the link counts as demand and as motion once it exceeds the
+/// enter share, so it trips `bandwidth_short`.
+#[test]
+fn faint_bytes_over_the_link_trip_bandwidth_short() {
+    let tiles = cdf53_states(2040); // 21 Mbit a frame against 20 Mbit/s
+    let (modes, c) = run_faint(20_000_000, &tiles, true, 60, FrameMode::TileCodec);
+    assert_eq!(
+        modes.last(),
+        Some(&FrameMode::H264),
+        "{:?}",
+        c.last_decision_reason()
+    );
+    assert_eq!(c.last_decision_reason(), "bandwidth_short");
+}
+
+/// (b) In H.264, faint bytes that still exceed the exit share block `bandwidth_fits`.
+#[test]
+fn faint_bytes_over_the_link_block_the_exit_from_h264() {
+    let tiles = cdf53_states(2040);
+    let (modes, _) = run_faint(20_000_000, &tiles, true, 180, FrameMode::H264);
+    assert!(
+        modes.iter().all(|m| *m == FrameMode::H264),
+        "left H.264 while faint tiles the link cannot carry were going out"
+    );
+}
+
+/// A faint tile is a tile that goes out: it is not idle for the headroom guard.
+#[test]
+fn a_faint_tile_is_not_idle() {
+    let tiles = cdf53_states(1);
+    let (_, c) = run_faint(20_000_000, &tiles, true, 10, FrameMode::TileCodec);
+    assert_eq!(c.guard.idle_since_us, None);
+    let (_, c) = run_faint(20_000_000, &[], true, 10, FrameMode::TileCodec);
+    assert!(
+        c.guard.idle_since_us.is_some(),
+        "premise: an empty frame is idle"
+    );
+}
