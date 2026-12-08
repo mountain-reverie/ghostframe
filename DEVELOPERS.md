@@ -354,7 +354,10 @@ README's [Who can connect](README.md#who-can-connect). The split:
   user; the `e2e_tailnet_*` tests use it to check refusal, admission, and
   `GHOSTFRAME_ALLOWED_USERS`. A new e2e helper that creates its own preauth
   key for the client must use the server's user, or the server will refuse
-  it.
+  it. The server node itself never uses a key: the container's `login`
+  prints a sign-in URL and `start_server_and_register` approves it on headscale
+  for the server's user (the server refuses `TS_AUTHKEY`, so a new helper that
+  starts the server container must go through it too).
 
 ## Lint and format
 

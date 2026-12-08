@@ -256,8 +256,22 @@ acknowledged-rate window is 300 ms of acknowledgements, not a packet count
 The service is `ghostframe-server.service` (`systemctl --user status
 ghostframe-server`); `login`, `logout` and the service share a lock on the state
 directory, so stop the service before `logout`. A node counts as joined when
-`<state_dir>/.joined` exists; started without it and without `TS_AUTHKEY`,
-`capture` exits 2 and the unit does not restart it.
+`<state_dir>/.joined` exists; started without it, `capture` exits 2 and the
+unit does not restart it.
+
+**The server joins by interactive login only (owner decision 2026-12-07).**
+`login` and `capture` exit non-zero, naming the variable, when `TS_AUTHKEY`,
+`TS_AUTH_KEY` or `TS_CLIENT_SECRET` is set non-empty, and nothing passes a key
+to tsnet. Do not add a flag, env var or feature that lets one through: a reusable
+key lets anyone register a device the access rule admits as the owner. tsnet
+reads those variables itself when `Server.AuthKey` is empty (an empty field is
+not "no key"), so `ghostbridge`'s `newTsnetServer` clears them from the process
+environment when no explicit key is given. The e2e harness registers the
+server container like a person: the entrypoint runs `login` (as `nobody`, since
+`login` refuses root), `register_server_node` reads the printed URL from
+`docker logs` and runs `headscale auth register --auth-id <id> --user <user>`
+(`nodes register` is deprecated in 0.29). The test clients may still join with
+a pre-auth key; they are not the server node.
 
 In H.264 mode the same cadence also logs `h264 stats` (target
 `ghostframe::h264`): `h264_unavailable` (empty, `"this_size"` or `"process"`),

@@ -91,9 +91,15 @@ Then, on either distribution:
 
 A Tailscale account. `ghostframe-server login` prints a sign-in URL; the
 tailnet user who approves it owns the node, and every device of that user may
-connect (see [Who can connect](#who-can-connect)). To join without a browser,
-set `TS_AUTHKEY` to a **one-off** pre-auth key for that one `login`: a reusable
-key that is still valid lets anyone holding it register an admitted device.
+connect (see [Who can connect](#who-can-connect)).
+
+The server joins **by interactive sign-in only**. It accepts no pre-auth key:
+with `TS_AUTHKEY`, `TS_AUTH_KEY` or `TS_CLIENT_SECRET` set in its environment,
+`login` and `capture` refuse to start and name the variable (unset it). There
+is no switch to allow one. The reason is replay: a reusable key lets anyone
+who holds it register a device that the access rule then admits as the node's
+owner. To join a machine with no browser, run `ghostframe-server login` there
+and open the URL it prints from any device where you can sign in.
 
 ## Install
 
@@ -125,10 +131,11 @@ user systemd manager to be reachable, and needs `HOME` to match your passwd
 home. It never touches `/etc`.
 
 Joined means the file `.joined` exists in the state directory, written by
-`login` or by a `capture` that joined with `TS_AUTHKEY`. The service never
-prints a sign-in URL: started without that marker and without `TS_AUTHKEY`, it
-exits with status 2 (which the unit does not restart on) and says to run
-`login`.
+`login`. The service never prints a sign-in URL: started without that marker,
+it exits with status 2 (which the unit does not restart on) and says to run
+`login`. If a join key (`TS_AUTHKEY`, `TS_AUTH_KEY`, `TS_CLIENT_SECRET`) is in
+the service's environment, for instance from a unit drop-in written before
+this rule, it exits 2 as well and names the variable: remove it.
 
 ### Security position
 
@@ -220,7 +227,8 @@ devices owned by **the tailnet user who owns the ghostframe node**: the
 user who logged it in, or the user who created the auth key it was
 registered with. That is every device of that user — including any node
 someone else registers with a key that user created, so do not leave a
-reusable key lying around. Every other peer is refused, both by the QUIC listener (before any
+reusable key lying around (ghostframe itself needs none: the server accepts
+no auth key, see [Install](#install)). Every other peer is refused, both by the QUIC listener (before any
 session exists) and by the web server, which answers `403` and never hands
 out the certificate hash. Refusals are logged at INFO, once a minute per
 peer, with the peer's address, login name and the reason:
