@@ -2,7 +2,8 @@
 //! DMA-BUF pixel readback via mmap.
 //!
 //! A persistent read-only mapping of the DMA-BUF fd and recycled output
-//! buffers, shared process-wide, with an optional dirty-rows mode.
+//! buffers, shared process-wide, with an optional dirty-rows mode and a mode
+//! that copies only the rectangles its caller will read.
 
 use std::io;
 use std::ops::{Deref, Range};
@@ -116,11 +117,21 @@ pub(crate) fn release_cached_mapping() {
 /// pool.
 pub struct ReadbackFrame {
     buf: Option<Buf>,
+    copied: usize,
 }
 
 impl ReadbackFrame {
-    fn new(buf: Buf) -> Self {
-        Self { buf: Some(buf) }
+    fn new(buf: Buf, copied: usize) -> Self {
+        Self {
+            buf: Some(buf),
+            copied,
+        }
+    }
+
+    /// Bytes this readback copied out of the dma-buf mapping: the whole frame,
+    /// or only the rows or rectangles asked for.
+    pub(crate) fn copied_bytes(&self) -> usize {
+        self.copied
     }
 }
 
@@ -311,36 +322,90 @@ fn map_ro(fd: RawFd, size: usize, key: MapKey) -> io::Result<Mapping> {
     })
 }
 
-/// Copy `src` (all of it, or only `rows` of `stride`-byte pixel rows when
-/// `row_mode`) into `buf`, bracketed by DMA_BUF_IOCTL_SYNC. No END is issued
-/// if START failed.
-fn copy_synced(fd: RawFd, src: &[u8], buf: &mut Buf, row_mode: Option<(&[Range<u32>], u32, u32)>) {
+/// A rectangle of a frame, in pixels: its columns and its rows, half-open.
+pub(crate) type PixelRect = (Range<u32>, Range<u32>);
+
+/// What a readback copies out of the mapping.
+#[derive(Clone, Copy)]
+enum Wanted<'a> {
+    /// The whole frame.
+    Whole,
+    /// These pixel rows, on top of a buffer that already holds the previous
+    /// frame; the whole frame when no such buffer exists.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "made only by `readback_dmabuf_rows`, which the tests call"
+        )
+    )]
+    Rows(&'a [Range<u32>]),
+    /// These rectangles only. The rest of the buffer is not this frame.
+    Rects(&'a [PixelRect]),
+}
+
+/// Copy `src` (all of it, or only `rows` of `stride`-byte pixel rows, or only
+/// `rects`) into `buf`, bracketed by DMA_BUF_IOCTL_SYNC. No END is issued if
+/// START failed. Returns the bytes copied.
+fn copy_synced(
+    fd: RawFd,
+    src: &[u8],
+    buf: &mut Buf,
+    wanted: Wanted<'_>,
+    height: u32,
+    stride: u32,
+) -> usize {
     let started = dmabuf_sync(fd, false);
-    match row_mode {
-        Some((rows, height, stride)) => {
+    let mut copied = 0;
+    match wanted {
+        Wanted::Rows(rows) => {
             debug_assert_eq!(buf.data.len(), src.len());
             for (a, b) in merge_rows(rows, height) {
                 let (lo, hi) = (a * stride as usize, b * stride as usize);
                 buf.data[lo..hi].copy_from_slice(&src[lo..hi]);
+                copied += hi - lo;
             }
         }
-        None => {
+        Wanted::Rects(rects) => {
+            // Keeps what a recycled buffer of this size holds: bytes outside
+            // the rectangles are an earlier frame's, or zero.
+            buf.data.resize(src.len(), 0);
+            let stride = stride as usize;
+            for (cols, rows) in rects {
+                let lo = (cols.start as usize * BYTES_PER_PIXEL).min(stride);
+                let hi = (cols.end as usize * BYTES_PER_PIXEL).min(stride);
+                if lo >= hi {
+                    continue;
+                }
+                for row in rows.start.min(height)..rows.end.min(height) {
+                    let at = row as usize * stride;
+                    buf.data[at + lo..at + hi].copy_from_slice(&src[at + lo..at + hi]);
+                    copied += hi - lo;
+                }
+            }
+        }
+        Wanted::Whole => {
             // No zero-fill: clear + extend writes each byte once.
             buf.data.clear();
             buf.data.reserve(src.len());
             buf.data.extend_from_slice(src);
+            copied = src.len();
         }
     }
     if started {
         dmabuf_sync(fd, true);
     }
+    copied
 }
+
+/// BGRA / XRGB8888.
+const BYTES_PER_PIXEL: usize = 4;
 
 fn readback_impl(
     fd: RawFd,
     height: u32,
     stride: u32,
-    rows: Option<&[Range<u32>]>,
+    wanted: Wanted<'_>,
 ) -> io::Result<ReadbackFrame> {
     let mut st = lock_state();
     // Bump the sequence before anything can fail: every call, including one
@@ -352,10 +417,13 @@ fn readback_impl(
 
     let (key, size, cacheable) = map_key_and_size(fd, height, stride)?;
     if size == 0 {
-        return Ok(ReadbackFrame::new(Buf {
-            data: Vec::new(),
-            stamp: None,
-        }));
+        return Ok(ReadbackFrame::new(
+            Buf {
+                data: Vec::new(),
+                stamp: None,
+            },
+            0,
+        ));
     }
 
     if !cacheable {
@@ -366,9 +434,15 @@ fn readback_impl(
             data: st.pool.pop().map(|b| b.data).unwrap_or_default(),
             stamp: None,
         };
-        copy_synced(fd, mapping.bytes(), &mut buf, None);
+        // Rows have no previous frame to sit on here: the whole frame.
+        let wanted = if matches!(wanted, Wanted::Rows(_)) {
+            Wanted::Whole
+        } else {
+            wanted
+        };
+        let copied = copy_synced(fd, mapping.bytes(), &mut buf, wanted, height, stride);
         drop(mapping);
-        return Ok(ReadbackFrame::new(buf));
+        return Ok(ReadbackFrame::new(buf, copied));
     }
 
     if st.map.as_ref().map(|m| m.key) != Some(key) {
@@ -380,15 +454,19 @@ fn readback_impl(
 
     // Row mode needs the buffer that is a complete copy as of the
     // immediately preceding call for this very key.
-    let reuse = match rows {
-        Some(_) => st
+    let reuse = match wanted {
+        Wanted::Rows(_) => st
             .pool
             .iter()
             .position(|b| b.stamp == Some((key, prev_seq)))
             .map(|i| st.pool.swap_remove(i)),
-        None => None,
+        Wanted::Whole | Wanted::Rects(_) => None,
     };
-    let row_mode = reuse.is_some();
+    let wanted = if matches!(wanted, Wanted::Rows(_)) && reuse.is_none() {
+        Wanted::Whole
+    } else {
+        wanted
+    };
     let mut buf = reuse.unwrap_or_else(|| Buf {
         data: st.pool.pop().map(|b| b.data).unwrap_or_default(),
         stamp: None,
@@ -396,14 +474,14 @@ fn readback_impl(
     buf.stamp = None;
 
     let src = st.map.as_ref().map(|m| m.bytes()).unwrap_or(&[]);
-    let mode = match (row_mode, rows) {
-        (true, Some(r)) => Some((r, height, stride)),
-        _ => None,
-    };
-    copy_synced(fd, src, &mut buf, mode);
+    let copied = copy_synced(fd, src, &mut buf, wanted, height, stride);
 
-    buf.stamp = Some((key, new_seq));
-    Ok(ReadbackFrame::new(buf))
+    // Rectangles leave the buffer a partial copy: never the base of a later
+    // rows call.
+    if !matches!(wanted, Wanted::Rects(_)) {
+        buf.stamp = Some((key, new_seq));
+    }
+    Ok(ReadbackFrame::new(buf, copied))
 }
 
 /// Read pixels from a DMA-BUF file descriptor via mmap.
@@ -437,7 +515,25 @@ pub fn readback_dmabuf(
 ) -> io::Result<ReadbackFrame> {
     // The private helpers below take the number: they are reached only from
     // here and `readback_dmabuf_rows`, which hold `fd` borrowed for the call.
-    readback_impl(fd.as_raw_fd(), height, stride, None)
+    readback_impl(fd.as_raw_fd(), height, stride, Wanted::Whole)
+}
+
+/// Like [`readback_dmabuf`], but copies only `rects` (clamped to the frame)
+/// out of the dma-buf.
+///
+/// The frame returned is still `stride * height` bytes, so offsets into it
+/// are those of the whole frame, but only the bytes inside `rects` are this
+/// frame's: the rest is whatever the recycled buffer held (an earlier frame,
+/// or zero) and must not be read. For a caller that knows which pixels it
+/// will look at, such as the tile path with its list of changed tiles.
+pub(crate) fn readback_dmabuf_rects(
+    fd: BorrowedFd<'_>,
+    height: u32,
+    stride: u32,
+    rects: &[PixelRect],
+) -> io::Result<ReadbackFrame> {
+    // As in `readback_dmabuf`: `fd` stays borrowed for the whole call.
+    readback_impl(fd.as_raw_fd(), height, stride, Wanted::Rects(rects))
 }
 
 /// Like [`readback_dmabuf`], but copies only `rows` (half-open pixel-row
@@ -469,7 +565,16 @@ pub(crate) fn readback_dmabuf_rows(
     rows: &[Range<u32>],
 ) -> io::Result<ReadbackFrame> {
     // As in `readback_dmabuf`: `fd` stays borrowed for the whole call.
-    readback_impl(fd.as_raw_fd(), height, stride, Some(rows))
+    readback_impl(fd.as_raw_fd(), height, stride, Wanted::Rows(rows))
+}
+
+/// The readback state is process-wide, so tests that read back, here or
+/// through the tile path, must not interleave: the rows mode would see
+/// another test's call as the previous one.
+#[cfg(test)]
+pub(crate) fn serial_for_tests() -> MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -535,11 +640,8 @@ mod tests {
         ));
     }
 
-    /// The readback state is process-wide, so tests that read must not
-    /// interleave.
     fn serial() -> MutexGuard<'static, ()> {
-        static L: Mutex<()> = Mutex::new(());
-        L.lock().unwrap_or_else(|e| e.into_inner())
+        serial_for_tests()
     }
 
     fn cached_key() -> Option<MapKey> {
@@ -942,6 +1044,41 @@ mod tests {
                 let f = readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap();
                 assert!(*f == buf.bytes()[..FRAME], "{name}: stale at frame {n}");
             }
+        });
+    }
+
+    /// Only the rectangles are copied, at the offsets of the whole frame, and
+    /// the partial buffer is never taken for a whole frame by a later rows
+    /// call.
+    #[test]
+    fn rects_copy_only_the_rectangles_asked_for() {
+        let _g = serial();
+        each_buf(FRAME, |name, buf| {
+            buf.fill(pattern(1));
+            drop(readback_dmabuf(buf.fd(), W, H, STRIDE).unwrap());
+            buf.fill(pattern(2));
+            // The second is clamped to the frame on both axes.
+            let rects = [(10..20, 5..7), (W - 3..W + 50, H - 1..H + 5)];
+            let f = readback_dmabuf_rects(buf.fd(), H, STRIDE, &rects).unwrap();
+            assert_eq!(f.len(), FRAME, "{name}: the frame keeps its size");
+            assert_eq!(f.copied_bytes(), 10 * 4 * 2 + 3 * 4, "{name}");
+            let s = STRIDE as usize;
+            for (at, len) in [
+                (5 * s + 40, 40),
+                (6 * s + 40, 40),
+                ((H as usize - 1) * s + (W as usize - 3) * 4, 12),
+            ] {
+                assert!(
+                    f[at..at + len] == buf.bytes()[at..at + len],
+                    "{name}: rectangle bytes at {at}"
+                );
+            }
+            drop(f);
+            // Rows with nothing listed: a whole copy, because the buffer the
+            // rectangles left is not the previous frame.
+            let whole = readback_dmabuf_rows(buf.fd(), W, H, STRIDE, &[]).unwrap();
+            assert_eq!(whole.copied_bytes(), FRAME, "{name}");
+            assert!(*whole == buf.bytes()[..FRAME], "{name}: whole frame");
         });
     }
 
