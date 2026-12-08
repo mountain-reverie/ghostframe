@@ -1058,14 +1058,14 @@ unsafe fn submission_of(
 ///   descriptor that is negative or cannot be duplicated, or the server has
 ///   shut down. `release` is not called.
 ///
-/// A dmabuf frame is not followed by `gf_server_try_submit_unchanged`: the
-/// library keeps no copy of a dmabuf's picture to apply a tick to, so the
-/// tick is dropped and the next one answers `2`. Submit the same dmabuf
-/// again while the screen is still.
-///
 /// Quality refinement of a still picture advances with the submissions, so
 /// an embedder whose screen goes still keeps ticking with
-/// `gf_server_try_submit_unchanged`.
+/// `gf_server_try_submit_unchanged`, after a dmabuf frame as after a pixels
+/// frame. The library applies the ticks to its own copy of the frame, on its
+/// GPU (processing a dmabuf frame makes that copy; it costs the memory of
+/// one frame there until the next frame). The dmabuf is not held for them:
+/// `release` runs when the frame was processed, and the embedder may draw
+/// into the buffer again while it ticks.
 ///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
