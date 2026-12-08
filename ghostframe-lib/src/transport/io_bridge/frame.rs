@@ -2833,6 +2833,9 @@ impl IoBridge {
                 growth_held_max_pct = bwe_snap.stats.growth_held_max_ratio_pct,
                 growth_probe_proofs = bwe_snap.stats.growth_probe_proofs,
                 growth_probe_proved_max_bps = bwe_snap.stats.growth_probe_proved_max_bps,
+                // Times a time given to goog_cc ran backwards and was raised
+                // (#508). Not zero means a bug in the feed.
+                ctl_clock_regressions = bwe_snap.stats.ctl_clock_regressions,
                 // critical/refinement count tile frames only; in H.264 mode
                 // they read ~0 and `bps_h264` carries the rate.
                 bps_critical = bps_crit,
