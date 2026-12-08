@@ -209,7 +209,8 @@ pub struct BweStats {
     /// reads a backwards step as a long negative interval and, in its link
     /// capacity tracker, turns that into a negative rate it then asserts
     /// on (issue #508). Anything above zero is a bug in what feeds the
-    /// driver; the clamp only keeps the session alive.
+    /// driver; the clamp only keeps the session alive. A large raise also
+    /// reads to goog_cc as a long RTT, so a rate cut around it is expected.
     pub ctl_clock_regressions: u64,
 }
 

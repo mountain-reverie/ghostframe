@@ -359,6 +359,10 @@ proved.
 `growth_free` / `growth_held_max_pct` are on the periodic `bwe periodic
 snapshot` line; a zero `growth_held` on a run meant to be limited says the gate
 never engaged. A saturated sender is not gated (the estimate ceiling's case).
+The same line carries `ctl_clock_regressions`, which must read 0: anything
+else means a time handed to goog_cc ran backwards and was raised (#508; a
+backwards step there once made the capacity estimate negative and panicked
+the session).
 
 The rate moves in place: no reopen, no IDR, no GOP (`RatePolicy::step_in_place`).
 `rate_updates`, `rate_applies_up` / `rate_applies_down` count the changes,

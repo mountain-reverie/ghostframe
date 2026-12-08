@@ -505,11 +505,17 @@ impl GoogCcDriver {
     /// makes that weight exceed 1, so `alpha * capacity + (1 - alpha) * acked`
     /// goes negative as soon as the acknowledged rate is the larger, and the
     /// next `DataRate::from_bits_per_sec_float` of it asserts `value >= 0.0`
-    /// and kills the session (#508). Every time we hand over goes through
-    /// here, so the sequence goog_cc sees is non-decreasing whatever the
-    /// caller's clock and the send stamps do. A raise is counted and warned
-    /// about, and says there is a bug upstream of this call: it is not the
-    /// fix for one.
+    /// and kills the session (#508). The feedback, process-interval and
+    /// reseed times go through here, so the times goog_cc stamps its rate
+    /// and capacity updates with are non-decreasing whatever the caller's
+    /// clock and the send stamps do. Send stamps (`on_sent_packet`) and the
+    /// constructor's t = 0 constraints do not: goog_cc only takes
+    /// differences of send times or floors them (the ALR budget, the RTT
+    /// back-off), and the send-time floor on the feedback time keeps every
+    /// RTT it derives non-negative. A raise is counted and warned about, and
+    /// says there is a bug upstream of this call: it is not the fix for one.
+    /// A large raise reads to goog_cc as a long RTT, so it also cuts the
+    /// rate through the RTT back-off: it fails safe.
     fn ctl_time(&mut self, t: Timestamp) -> Timestamp {
         let ms = t.ms();
         match self.last_ctl_ms {
@@ -752,6 +758,9 @@ impl GoogCcDriver {
     /// estimate the application knows better (`TargetRateConstraints`).
     fn reseed(&mut self, now: Instant, now_us: u64, bps: f64) {
         let at = self.to_timestamp(now);
+        // Before any feedback, the initial constraints must be applied first,
+        // or `prime` in the next `update` would overwrite this rate.
+        self.prime(at);
         let at = self.ctl_time(at);
         let rate = (bps as i64).clamp(MIN_BPS, MAX_BPS);
         let upd = self
