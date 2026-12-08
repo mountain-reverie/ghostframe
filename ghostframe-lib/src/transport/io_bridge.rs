@@ -917,6 +917,7 @@ impl IoBridge {
                 in_flight: None,
                 pending_controls: Vec::new(),
                 precomputed_fallback: HashMap::new(),
+                solid_colors: HashMap::new(),
                 deferred_decode_errors: std::collections::BTreeSet::new(),
             },
             fatal: None,
@@ -2504,3 +2505,7 @@ mod write_batched_tests {
 #[cfg(test)]
 #[path = "io_bridge/cdf53_fallback_tests.rs"]
 mod cdf53_fallback_tests;
+
+#[cfg(test)]
+#[path = "io_bridge/solid_color_tests.rs"]
+mod solid_color_tests;

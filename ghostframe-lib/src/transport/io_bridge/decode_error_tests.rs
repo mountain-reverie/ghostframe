@@ -45,6 +45,7 @@ fn finishing_tile(dirty_xy: Vec<(u32, u32)>) -> InFlight {
         meta: tiny_frame_meta(),
         max_dg_size: 1200,
         stage: frame::InFlightStage::FinishingTile {
+            solid_colors: HashMap::new(),
             dirty_xy,
             max_frag: 1000,
             escalation_candidates: Vec::new(),
