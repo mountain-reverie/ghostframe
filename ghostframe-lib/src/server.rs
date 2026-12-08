@@ -60,6 +60,19 @@ impl DmabufFrame {
         self
     }
 
+    /// Run `then` right after the producer's release, on the same thread.
+    /// `false`, and `then` is dropped unrun, for a buffer nobody wants back.
+    pub(crate) fn after_release(&mut self, then: impl FnOnce() + Send + 'static) -> bool {
+        let Some(release) = self.on_release.take() else {
+            return false;
+        };
+        self.on_release = Some(Box::new(move || {
+            release();
+            then();
+        }));
+        true
+    }
+
     /// The GPU refused the import and the frame went through a CPU mapping.
     pub(crate) fn note_cpu_ingest(&self) {
         if let Some(flag) = &self.cpu_ingest {
@@ -542,6 +555,29 @@ mod tests {
         };
         assert_eq!(sub.width, 1920);
         assert_eq!(sub.pixels.len(), 1920 * 1080 * 4);
+    }
+
+    /// `after_release` is how a shutdown learns that a release it waits for
+    /// has run: after the producer's own, once, and only for a buffer whose
+    /// producer asked for it back.
+    #[test]
+    fn after_release_runs_once_behind_the_producers_release() {
+        let fd = || OwnedFd::from(std::fs::File::open("/dev/null").expect("/dev/null"));
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (first, second) = (order.clone(), order.clone());
+        let mut wanted_back =
+            DmabufFrame::new(fd()).on_release(move || first.lock().unwrap().push("release"));
+        assert!(wanted_back.after_release(move || second.lock().unwrap().push("after")));
+        assert!(order.lock().unwrap().is_empty());
+        drop(wanted_back);
+        assert_eq!(*order.lock().unwrap(), ["release", "after"]);
+
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let mut never_written_again = DmabufFrame::new(fd());
+        assert!(!never_written_again.after_release(move || flag.store(true, Ordering::SeqCst)));
+        drop(never_written_again);
+        assert!(!ran.load(Ordering::SeqCst));
     }
 
     // ── try_send_with: the non-blocking frame queue ──────────────────────
