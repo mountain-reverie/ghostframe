@@ -902,7 +902,7 @@ impl GoogCcDriver {
         // consumes `receive_time` only as recv-minus-recv differences, so
         // the client epoch cancels naturally without needing to be floored
         // against anything here.
-        let mut feedback_time = self.to_timestamp(now);
+        let feedback_time = self.to_timestamp(now);
         self.prime(feedback_time);
         // Safe to index: `records` is checked non-empty above.
         let mut send_ms_max = (records[0].server_emit_us / 1_000) as i64;
