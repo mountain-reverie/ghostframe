@@ -188,8 +188,6 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
             .start()
             .await?;
 
-    let server_key =
-        crate::harness::containers::create_preauth_key("headscale", "ghostframe").await?;
     let client_key =
         crate::harness::containers::create_preauth_key("headscale", "ghostframe").await?;
 
@@ -208,7 +206,6 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
     let mut server_image = GenericImage::new("ghostframe/test-server", "latest")
         .with_container_name(&server_container_name)
         .with_network(crate::harness::containers::NETWORK_NAME)
-        .with_env_var("TS_AUTHKEY", &server_key)
         .with_env_var("TS_CONTROL_URL", "http://headscale:8080")
         .with_env_var("RUST_LOG", "ghostframe=trace,debug")
         .with_env_var("TEST_PATTERN", &test_pattern_str)
@@ -277,7 +274,15 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
         }
     }
 
-    let server: ContainerAsync<GenericImage> = server_image.start().await?;
+    // The node registers like a person's: `login` in the container prints a
+    // sign-in URL and the harness approves it on headscale (no auth key).
+    let server: ContainerAsync<GenericImage> =
+        crate::harness::containers::start_server_and_register(
+            server_image.start(),
+            &server_container_name,
+            "ghostframe",
+        )
+        .await?;
 
     // Resolve ghostframe-server's host-visible PID for /proc sampling.
     let server_host_pid = resolve_server_host_pid(&server_container_name).await;

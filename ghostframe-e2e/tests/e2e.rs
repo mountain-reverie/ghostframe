@@ -76,16 +76,16 @@ async fn e2e_quic_ping_pong_over_tailscale() -> Result<()> {
 
     // Both nodes in the same headscale user so MagicDNS resolves short
     // hostnames (e.g. "ghostframe-server") within the same namespace.
-    let server_key = helpers::create_preauth_key("headscale", "ghostframe").await?;
     let client_key = helpers::create_preauth_key("headscale", "ghostframe").await?;
 
     let e2e_cert = helpers::e2e_certs::generate(&["localhost", "127.0.0.1"])?;
 
-    let _server: ContainerAsync<GenericImage> =
+    // The node registers like a person's: `login` in the container prints a
+    // sign-in URL and the harness approves it on headscale (no auth key).
+    let _server: ContainerAsync<GenericImage> = helpers::start_server_and_register(
         GenericImage::new("ghostframe/test-server", "latest")
             .with_container_name("ghostframe-server")
             .with_network(helpers::NETWORK_NAME)
-            .with_env_var("TS_AUTHKEY", &server_key)
             .with_env_var("TS_CONTROL_URL", "http://headscale:8080")
             .with_env_var("RUST_LOG", "ghostframe=trace,debug")
             .with_env_var("GHOSTFRAME_WEB_TLS_CERT_PEM", &e2e_cert.cert_pem)
@@ -95,8 +95,11 @@ async fn e2e_quic_ping_pong_over_tailscale() -> Result<()> {
             .with_env_var("GHOSTFRAME_WEB_ORIGINS", "https://127.0.0.1:*")
             .with_ready_conditions(vec![WaitFor::message_on_stdout("QUIC server ready")])
             .with_startup_timeout(Duration::from_secs(120))
-            .start()
-            .await?;
+            .start(),
+        "ghostframe-server",
+        "ghostframe",
+    )
+    .await?;
 
     // The test tsnet node runs on the host and connects to headscale via the
     // fixed host-mapped port.  DERP relay also uses this same URL.
@@ -405,16 +408,16 @@ async fn e2e_raw_frame_round_trip() -> Result<()> {
             .start()
             .await?;
 
-    let server_key = helpers::create_preauth_key("headscale", "ghostframe").await?;
     let client_key = helpers::create_preauth_key("headscale", "ghostframe").await?;
 
     let e2e_cert = helpers::e2e_certs::generate(&["localhost", "127.0.0.1"])?;
 
-    let _server: ContainerAsync<GenericImage> =
+    // The node registers like a person's: `login` in the container prints a
+    // sign-in URL and the harness approves it on headscale (no auth key).
+    let _server: ContainerAsync<GenericImage> = helpers::start_server_and_register(
         GenericImage::new("ghostframe/test-server", "latest")
             .with_container_name("ghostframe-server")
             .with_network(helpers::NETWORK_NAME)
-            .with_env_var("TS_AUTHKEY", &server_key)
             .with_env_var("TS_CONTROL_URL", "http://headscale:8080")
             .with_env_var("RUST_LOG", "ghostframe=trace,debug")
             .with_env_var("GHOSTFRAME_WEB_TLS_CERT_PEM", &e2e_cert.cert_pem)
@@ -424,8 +427,11 @@ async fn e2e_raw_frame_round_trip() -> Result<()> {
             .with_env_var("GHOSTFRAME_WEB_ORIGINS", "https://127.0.0.1:*")
             .with_ready_conditions(vec![WaitFor::message_on_stdout("QUIC server ready")])
             .with_startup_timeout(Duration::from_secs(120))
-            .start()
-            .await?;
+            .start(),
+        "ghostframe-server",
+        "ghostframe",
+    )
+    .await?;
 
     let client_control_url = format!("http://127.0.0.1:{HEADSCALE_HOST_PORT}");
     let test_node =

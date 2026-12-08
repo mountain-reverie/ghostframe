@@ -78,6 +78,131 @@ pub async fn create_preauth_key(container_name: &str, user: &str) -> Result<Stri
         })
 }
 
+/// Create the headscale user if it does not exist yet (the "already exists"
+/// error is ignored).
+async fn ensure_user(container_name: &str, user: &str) -> Result<()> {
+    let _ = tokio::process::Command::new("docker")
+        .args(["exec", container_name, "headscale", "users", "create", user])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await?;
+    Ok(())
+}
+
+/// The registration id in a headscale sign-in URL
+/// (`http://headscale:8080/register/<id>`), from the first one in `logs`.
+pub fn register_id_in(logs: &str) -> Option<String> {
+    let rest = logs.split("/register/").nth(1)?;
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// Register the server node the way a person does: wait for
+/// `ghostframe-server login` in `server_container` to print its sign-in URL,
+/// then approve that registration id for `user` on headscale (what a person
+/// does by opening the URL and signing in). Headscale 0.29 spells it
+/// `headscale auth register --auth-id <id> --user <user>`; `nodes register`
+/// is deprecated. There is no key anywhere on this path: the server refuses
+/// `TS_AUTHKEY`.
+pub async fn register_server_node(
+    headscale_container: &str,
+    server_container: &str,
+    user: &str,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    ensure_user(headscale_container, user).await?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let id = loop {
+        // The container does not exist until the harness creates it: an
+        // error from `docker logs` is "not yet".
+        if let Ok(out) = tokio::process::Command::new("docker")
+            .args(["logs", server_container])
+            .output()
+            .await
+        {
+            let both = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if let Some(id) = register_id_in(&both) {
+                break id;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(anyhow!(
+                "{server_container} printed no sign-in URL within {timeout:?}"
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+    let out = tokio::process::Command::new("docker")
+        .args([
+            "exec",
+            headscale_container,
+            "headscale",
+            "auth",
+            "register",
+            "--auth-id",
+            &id,
+            "--user",
+            user,
+        ])
+        .output()
+        .await
+        .context("running headscale auth register")?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "headscale auth register failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// Start the server container (`start` resolves when its readiness message
+/// appears) while registering its node interactively under `user`: the
+/// container's `login` blocks until someone approves it, so the two must run
+/// together.
+pub async fn start_server_and_register<T, E>(
+    start: impl std::future::Future<Output = std::result::Result<T, E>>,
+    server_container: &str,
+    user: &str,
+) -> Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let register = register_server_node(
+        "headscale",
+        server_container,
+        user,
+        std::time::Duration::from_secs(120),
+    );
+    // try_join: whichever fails first ends the wait, rather than leaving the
+    // other to run out its timeout.
+    let (started, ()) =
+        tokio::try_join!(async { start.await.map_err(anyhow::Error::from) }, register)?;
+    Ok(started)
+}
+
+#[cfg(test)]
+mod register_tests {
+    use super::register_id_in;
+
+    #[test]
+    fn the_id_is_read_from_the_printed_url() {
+        let logs = "waiting\nTo authorise this node, open:\n\n    http://headscale:8080/register/AbC-12_x\n\nIf your tailnet";
+        assert_eq!(register_id_in(logs).as_deref(), Some("AbC-12_x"));
+        assert_eq!(register_id_in("no url here"), None);
+        assert_eq!(register_id_in("http://h/register/"), None);
+    }
+}
+
 /// A tsnet node running inside the test process. Joins the test headscale
 /// tailnet via ghostbridge so the test can dial the server container directly
 /// over the tailnet.

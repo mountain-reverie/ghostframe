@@ -13,7 +13,9 @@ use anyhow::{Context, Result};
 use testcontainers::core::{IntoContainerPort, Mount, WaitFor};
 use testcontainers::{ContainerAsync, GenericImage, ImageExt, runners::AsyncRunner};
 
-use crate::harness::containers::{NETWORK_NAME, TestNode, create_preauth_key};
+use crate::harness::containers::{
+    NETWORK_NAME, TestNode, create_preauth_key, start_server_and_register,
+};
 use crate::harness::e2e_certs::{E2eCert, generate as generate_cert};
 use crate::harness::transport::start_forwarder_pair;
 use crate::harness::weston::{WestonGuard, spawn_weston_headless};
@@ -162,7 +164,6 @@ pub async fn setup_e2e_server_as(
             .await
             .context("start headscale container")?;
 
-    let server_key = create_preauth_key("headscale", SERVER_HEADSCALE_USER).await?;
     let client_key = create_preauth_key("headscale", client_user).await?;
 
     let e2e_cert = generate_cert(&["localhost", "127.0.0.1"])?;
@@ -171,7 +172,6 @@ pub async fn setup_e2e_server_as(
     let mut server_image = GenericImage::new("ghostframe/test-server", "latest")
         .with_container_name(&server_container_name)
         .with_network(NETWORK_NAME)
-        .with_env_var("TS_AUTHKEY", &server_key)
         .with_env_var("TS_CONTROL_URL", "http://headscale:8080")
         .with_env_var("RUST_LOG", "ghostframe=trace,debug")
         .with_env_var("TEST_PATTERN", spec.test_pattern_args)
@@ -190,12 +190,18 @@ pub async fn setup_e2e_server_as(
     for (k, v) in spec.extra_env {
         server_image = server_image.with_env_var(*k, *v);
     }
-    let server: ContainerAsync<GenericImage> = server_image
-        .with_ready_conditions(vec![WaitFor::message_on_stdout("QUIC server ready")])
-        .with_startup_timeout(Duration::from_secs(120))
-        .start()
-        .await
-        .context("start ghostframe-server container")?;
+    // The node registers like a person's: the container's `login` prints a
+    // sign-in URL and the harness approves it on headscale (no auth key).
+    let server: ContainerAsync<GenericImage> = start_server_and_register(
+        server_image
+            .with_ready_conditions(vec![WaitFor::message_on_stdout("QUIC server ready")])
+            .with_startup_timeout(Duration::from_secs(120))
+            .start(),
+        &server_container_name,
+        SERVER_HEADSCALE_USER,
+    )
+    .await
+    .context("start ghostframe-server container")?;
 
     let client_control_url = format!("http://127.0.0.1:{HEADSCALE_HOST_PORT}");
     let test_node = Arc::new(TestNode::join(client_key, client_control_url).await?);
