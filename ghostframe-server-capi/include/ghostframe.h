@@ -19,7 +19,7 @@
 /**
  * `gf_login` result: `options` is null, `struct_size` is too small, a string
  * is not UTF-8, `hostname` or `state_dir` is null or empty, or `on_url` is
- * NULL while `authkey` is empty. Nothing was touched.
+ * NULL. Nothing was touched.
  */
 #define GF_LOGIN_INVALID_ARGUMENT (0 - 1)
 
@@ -55,12 +55,18 @@
 #define GF_LOGIN_STATE_DIR_UNUSABLE (0 - 5)
 
 /**
- * `gf_login` result: any other failure. The likeliest causes are an
- * invalid, expired or already used auth key, and a failed write of the
- * `.joined` marker (the node is joined; calling again repairs it). The
+ * `gf_login` result: any other failure. The likeliest cause is a failed write
+ * of the `.joined` marker (the node is joined; calling again repairs it). The
  * details went to the log callback or to stderr.
  */
 #define GF_LOGIN_FAILED (0 - 6)
+
+/**
+ * `gf_login` result: `TS_AUTHKEY`, `TS_AUTH_KEY` or `TS_CLIENT_SECRET` is set
+ * (non-empty) in the process environment. Nothing was touched; the log names
+ * the variable. Unset it: ghostframe accepts no auth key.
+ */
+#define GF_LOGIN_KEY_IN_ENVIRONMENT (0 - 7)
 
 /**
  * Bundles a `GhostframeServer` with the tokio `Runtime` that owns its
@@ -150,15 +156,10 @@ typedef struct GfServerOptions {
    */
   uint32_t struct_size;
   /**
-   * The four strings follow the rules of `gf_server_new`: non-null,
+   * The three strings follow the rules of `gf_server_new`: non-null,
    * NUL-terminated.
    */
   const char *hostname;
-  /**
-   * Discouraged (replay; the daemon refuses keys), kept for ABI
-   * compatibility: NULL or empty, and join with `gf_login` instead.
-   */
-  const char *authkey;
   const char *state_dir;
   const char *control_url;
   /**
@@ -338,13 +339,6 @@ typedef struct GfLoginOptions {
    */
   const char *hostname;
   /**
-   * NULL or empty, to sign in interactively through `on_url` (recommended).
-   * A Tailscale auth key is discouraged and kept only for ABI
-   * compatibility: a reusable key can be replayed to register a device
-   * that the access rule admits as the owner's.
-   */
-  const char *authkey;
-  /**
    * The state directory; UTF-8, non-null and non-empty. Created, with its
    * missing parents, with mode 0700 when missing. Use the one
    * `gf_server_new*` will get.
@@ -358,7 +352,7 @@ typedef struct GfLoginOptions {
    */
   const char *control_url;
   /**
-   * Required when `authkey` is empty.
+   * Required: receives the sign-in URL.
    */
   GfLoginUrlCallback on_url;
   /**
@@ -380,10 +374,11 @@ extern "C" {
  * redacted from the logs, so a `state_dir` that holds no joined node could
  * only wait for a sign-in nobody can see; it fails instead (null).
  *
- * Passing an `authkey` is discouraged and kept only for ABI compatibility:
- * a reusable key can be replayed to register a device that the access rule
- * admits as the owner's, and `ghostframe-server` itself refuses keys. Pass
- * NULL or an empty string.
+ * There is no auth key: a reusable key can be replayed to register a device
+ * that the access rule admits as the owner's. When `TS_AUTHKEY`,
+ * `TS_AUTH_KEY` or `TS_CLIENT_SECRET` is set (non-empty) in the process
+ * environment this fails (null) and the log names the variable, as
+ * `ghostframe-server` does.
  *
  * The server has no input injector and no display controller: the client's
  * input and display-mode requests are dropped. Use
@@ -392,10 +387,7 @@ extern "C" {
  * # Safety
  * All string pointers must be valid, NUL-terminated C strings.
  */
-GfServerHandle gf_server_new(const char *hostname,
-                             const char *authkey,
-                             const char *state_dir,
-                             const char *control_url);
+GfServerHandle gf_server_new(const char *hostname, const char *state_dir, const char *control_url);
 
 /**
  * Create and start a new GhostframeServer that hands the client's input and
@@ -709,9 +701,8 @@ void gf_server_destroy(GfServerHandle handle);
  * marker that `ghostframe-server` needs, so one directory serves both.
  * `hostname`, `state_dir` and `control_url` must be UTF-8.
  *
- * Sign in interactively: leave `authkey` NULL or empty and the control
- * server is asked for a sign-in URL. (A non-empty `authkey` authorises the
- * node without a person; that is discouraged, see `GfLoginOptions.authkey`.) When there is one, `on_url` is
+ * The sign-in is interactive; there is no auth key. The control server is
+ * asked for a sign-in URL. When there is one, `on_url` is
  * called exactly once with it, on the calling thread and before `gf_login`
  * returns, and the call then waits until a person has signed in at it. When
  * there is none the node is already authorised and `on_url` is not called.

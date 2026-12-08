@@ -1969,3 +1969,58 @@ mod tests {
         unsafe { std::env::remove_var("GHOSTFRAME_DATAGRAM_SEND_BUFFER_BYTES") };
     }
 }
+
+/// Environment variables through which tsnet would take a credential to join
+/// a tailnet without a person: its two auth-key spellings, and an OAuth client
+/// secret (which tsnet exchanges for an auth key). Owner decision 2026-12-07:
+/// the server, the `ghostframe-server` daemon and the C API alike, joins by
+/// interactive sign-in only, so that a reusable key cannot be replayed to
+/// register a device the access rule would admit as the owner's. There is no
+/// switch to allow one. An empty value carries no key and is ignored, as tsnet
+/// itself ignores it.
+pub const FORBIDDEN_AUTH_ENV: [&str; 3] = ["TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"];
+
+/// The first of [`FORBIDDEN_AUTH_ENV`] that `get` finds non-empty.
+pub fn forbidden_auth_env(get: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    FORBIDDEN_AUTH_ENV
+        .iter()
+        .copied()
+        .find(|k| get(k).is_some_and(|v| !v.is_empty()))
+}
+
+/// [`forbidden_auth_env`] over the process environment. A value that is not
+/// UTF-8 counts (it is read lossily, so it is non-empty): never ignored.
+pub fn forbidden_auth_env_in_process() -> Option<&'static str> {
+    forbidden_auth_env(|k| std::env::var_os(k).map(|v| v.to_string_lossy().into_owned()))
+}
+
+/// The refusal for `var`, for a log or an error. Names the variable, never
+/// its value.
+pub fn auth_key_refusal(var: &str) -> String {
+    format!(
+        "{var} is set in the environment, and ghostframe does not accept auth keys: a node \
+         joins the tailnet by interactive sign-in only. Unset {var} (for a service: remove \
+         it from the unit, its drop-ins and the user manager's environment: environment.d, \
+         `systemctl --user unset-environment {var}`; `systemctl --user show-environment` \
+         lists it) and sign in (`ghostframe-server login`, or `gf_login` from the C API)"
+    )
+}
+
+#[cfg(test)]
+mod auth_env_tests {
+    use super::*;
+
+    #[test]
+    fn a_non_empty_credential_variable_is_found_by_name() {
+        assert_eq!(forbidden_auth_env(|_| None), None);
+        assert_eq!(forbidden_auth_env(|_| Some(String::new())), None);
+        for var in FORBIDDEN_AUTH_ENV {
+            assert_eq!(
+                forbidden_auth_env(|k| (k == var).then(|| "x".into())),
+                Some(var)
+            );
+            let m = auth_key_refusal(var);
+            assert!(m.contains(var) && !m.contains("tskey"), "{m}");
+        }
+    }
+}

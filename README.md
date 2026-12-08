@@ -96,7 +96,8 @@ connect (see [Who can connect](#who-can-connect)).
 The server joins **by interactive sign-in only**. It accepts no pre-auth key:
 with `TS_AUTHKEY`, `TS_AUTH_KEY` or `TS_CLIENT_SECRET` set in its environment,
 `login` and `capture` refuse to start and name the variable (unset it). There
-is no switch to allow one. The reason is replay: a reusable key lets anyone
+is no switch to allow one. The server C API (`gf_server_new*`, `gf_login`) has no key
+parameter either and refuses the same variables (`GF_LOGIN_KEY_IN_ENVIRONMENT`). The reason is replay: a reusable key lets anyone
 who holds it register a device that the access rule then admits as the node's
 owner. To join a machine with no browser, run `ghostframe-server login` there
 and open the URL it prints from any device where you can sign in.

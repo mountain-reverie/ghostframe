@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `gf_login`: the interactive sign-in that puts a joined node into a state
-//! directory, so that `gf_server_new*` can start from it without an auth key.
+//! directory, so that `gf_server_new*` can start from it. There is no auth key: the join is
+//! interactive only.
 //!
 //! The sequence is `ghostframe-server login`'s `join`: the state directory is
 //! created private, the state lock is held for the whole call, and the
@@ -30,7 +31,7 @@ use super::guarded;
 pub const GF_LOGIN_OK: i32 = 0;
 /// `gf_login` result: `options` is null, `struct_size` is too small, a string
 /// is not UTF-8, `hostname` or `state_dir` is null or empty, or `on_url` is
-/// NULL while `authkey` is empty. Nothing was touched.
+/// NULL. Nothing was touched.
 pub const GF_LOGIN_INVALID_ARGUMENT: i32 = 0 - 1;
 /// `gf_login` result: another process holds the state directory, such as
 /// `ghostframe-server` running on it, or another `gf_login`. Retry once it is
@@ -51,11 +52,14 @@ pub const GF_LOGIN_NEEDS_DEVICE_APPROVAL: i32 = 0 - 4;
 /// created or locked, is not a directory, is not owned by the caller, or is
 /// accessible to group or others. A directory made by `gf_login` is private.
 pub const GF_LOGIN_STATE_DIR_UNUSABLE: i32 = 0 - 5;
-/// `gf_login` result: any other failure. The likeliest causes are an
-/// invalid, expired or already used auth key, and a failed write of the
-/// `.joined` marker (the node is joined; calling again repairs it). The
+/// `gf_login` result: any other failure. The likeliest cause is a failed write
+/// of the `.joined` marker (the node is joined; calling again repairs it). The
 /// details went to the log callback or to stderr.
 pub const GF_LOGIN_FAILED: i32 = 0 - 6;
+/// `gf_login` result: `TS_AUTHKEY`, `TS_AUTH_KEY` or `TS_CLIENT_SECRET` is set
+/// (non-empty) in the process environment. Nothing was touched; the log names
+/// the variable. Unset it: ghostframe accepts no auth key.
+pub const GF_LOGIN_KEY_IN_ENVIRONMENT: i32 = 0 - 7;
 
 /// Receives the sign-in URL. `url` is a NUL-terminated string valid only
 /// during the call.
@@ -75,11 +79,6 @@ pub struct GfLoginOptions {
     /// The node name; UTF-8, non-null and non-empty. Use the one
     /// `gf_server_new*` will get.
     pub hostname: *const c_char,
-    /// NULL or empty, to sign in interactively through `on_url` (recommended).
-    /// A Tailscale auth key is discouraged and kept only for ABI
-    /// compatibility: a reusable key can be replayed to register a device
-    /// that the access rule admits as the owner's.
-    pub authkey: *const c_char,
     /// The state directory; UTF-8, non-null and non-empty. Created, with its
     /// missing parents, with mode 0700 when missing. Use the one
     /// `gf_server_new*` will get.
@@ -89,7 +88,7 @@ pub struct GfLoginOptions {
     /// `gf_server_new*` must get the same value, an empty one included, in
     /// the same environment.
     pub control_url: *const c_char,
-    /// Required when `authkey` is empty.
+    /// Required: receives the sign-in URL.
     pub on_url: GfLoginUrlCallback,
     /// Passed back as the first argument of `on_url`.
     pub user_data: *mut c_void,
@@ -110,7 +109,6 @@ type LoginUrlFn = unsafe extern "C" fn(*mut c_void, *const c_char);
 /// `GfLoginOptions`, validated and copied.
 struct LoginRequest {
     hostname: String,
-    authkey: String,
     state_dir: String,
     control_url: String,
     on_url: Option<LoginUrlFn>,
@@ -161,10 +159,9 @@ unsafe fn parse_login_options(options: *const GfLoginOptions) -> Option<LoginReq
     // SAFETY: `struct_size` covers the first version of the struct, so every
     // field lies within the readable bytes. The caller promised the string
     // pointers are null or valid C strings; each is copied before returning.
-    let (hostname, authkey, state_dir, control_url, on_url, user_data) = unsafe {
+    let (hostname, state_dir, control_url, on_url, user_data) = unsafe {
         (
             read_utf8(std::ptr::addr_of!((*options).hostname).read()),
-            read_utf8_or_empty(std::ptr::addr_of!((*options).authkey).read()),
             read_utf8(std::ptr::addr_of!((*options).state_dir).read()),
             read_utf8_or_empty(std::ptr::addr_of!((*options).control_url).read()),
             std::ptr::addr_of!((*options).on_url).read(),
@@ -173,14 +170,12 @@ unsafe fn parse_login_options(options: *const GfLoginOptions) -> Option<LoginReq
     };
     let hostname = hostname.filter(|s| !s.is_empty())?;
     let state_dir = state_dir.filter(|s| !s.is_empty())?;
-    let authkey = authkey?;
     let control_url = control_url?;
-    if authkey.is_empty() && on_url.is_none() {
+    if on_url.is_none() {
         return None;
     }
     Some(LoginRequest {
         hostname,
-        authkey,
         state_dir,
         control_url,
         on_url,
@@ -220,7 +215,8 @@ fn report(what: &str, detail: &dyn std::fmt::Display) {
 fn login_config(req: &LoginRequest) -> GhostbridgeConfig {
     GhostbridgeConfig {
         hostname: req.hostname.clone(),
-        authkey: req.authkey.clone(),
+        // Never a key: the join is interactive only.
+        authkey: String::new(),
         state_dir: req.state_dir.clone(),
         control_url: req.control_url.clone(),
         quiet: false,
@@ -248,6 +244,13 @@ fn login_with<T: Tailnet>(
     connect: impl FnOnce(&GhostbridgeConfig) -> Result<T, GhostbridgeError>,
     on_url: impl FnOnce(&str),
 ) -> i32 {
+    if let Some(var) = ghostframe_lib::config::forbidden_auth_env_in_process() {
+        report(
+            "a join credential is in the environment",
+            &ghostframe_lib::config::auth_key_refusal(var),
+        );
+        return GF_LOGIN_KEY_IN_ENVIRONMENT;
+    }
     let dir = Path::new(&req.state_dir);
     if let Err(e) = ensure_private_dir(dir) {
         report("state directory unusable", &e);
@@ -272,7 +275,7 @@ fn login_with<T: Tailnet>(
             return GF_LOGIN_FAILED;
         }
     };
-    match enroll(&bridge, !req.authkey.is_empty(), |url| {
+    match enroll(&bridge, false, |url| {
         on_url(url);
         Ok::<(), Infallible>(())
     }) {
@@ -303,9 +306,8 @@ fn login_with<T: Tailnet>(
 /// marker that `ghostframe-server` needs, so one directory serves both.
 /// `hostname`, `state_dir` and `control_url` must be UTF-8.
 ///
-/// Sign in interactively: leave `authkey` NULL or empty and the control
-/// server is asked for a sign-in URL. (A non-empty `authkey` authorises the
-/// node without a person; that is discouraged, see `GfLoginOptions.authkey`.) When there is one, `on_url` is
+/// The sign-in is interactive; there is no auth key. The control server is
+/// asked for a sign-in URL. When there is one, `on_url` is
 /// called exactly once with it, on the calling thread and before `gf_login`
 /// returns, and the call then waits until a person has signed in at it. When
 /// there is none the node is already authorised and `on_url` is not called.
@@ -356,7 +358,7 @@ pub unsafe extern "C" fn gf_login(options: *const GfLoginOptions) -> i32 {
         };
         login_with(&req, GhostbridgeHandle::connect, |url| {
             let Some(on_url) = req.on_url else {
-                unreachable!("parse_login_options requires on_url without an auth key");
+                unreachable!("parse_login_options requires on_url");
             };
             // SAFETY: the caller promised `on_url` is callable with
             // `user_data` and a C string.
@@ -385,10 +387,9 @@ mod tests {
         root
     }
 
-    fn request(state_dir: &Path, authkey: &str) -> LoginRequest {
+    fn request(state_dir: &Path) -> LoginRequest {
         LoginRequest {
             hostname: "host".into(),
-            authkey: authkey.into(),
             state_dir: state_dir.to_string_lossy().into_owned(),
             control_url: String::new(),
             on_url: None,
@@ -436,11 +437,11 @@ mod tests {
         config: Option<(String, String, bool, bool, bool)>,
     }
 
-    fn run(dir: &Path, authkey: &str, f: &Fake) -> Run {
+    fn run(dir: &Path, f: &Fake) -> Run {
         let urls = RefCell::new(Vec::new());
         let config = RefCell::new(None);
         let code = login_with(
-            &request(dir, authkey),
+            &request(dir),
             |c: &GhostbridgeConfig| {
                 *config.borrow_mut() = Some((
                     c.hostname.clone(),
@@ -479,35 +480,21 @@ mod tests {
     }
 
     #[test]
-    fn an_auth_key_only_brings_the_node_up() {
-        let dir = scratch("key");
-        let f = fake(&dir);
-        let r = run(&dir, "tskey-x", &f);
-        assert_eq!(r.code, GF_LOGIN_OK);
-        assert_eq!(*f.events.borrow(), ["up"]);
-        assert!(r.urls.is_empty());
-        let (hostname, authkey, quiet, non_interactive, redact) = r.config.unwrap();
-        assert_eq!((hostname.as_str(), authkey.as_str()), ("host", "tskey-x"));
-        // The Go log stays on stderr for the reason of a failed join, and
-        // the sign-in URL stays out of it.
-        assert!(!quiet && !non_interactive && redact);
-        assert!(joined(&dir));
-        assert!(lock_is_free(&dir));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
     fn the_url_reaches_the_callback_once_before_up_with_the_lock_held() {
         let dir = scratch("url");
         let f = Fake {
             url: Some("https://login.example/a/1".into()),
             ..fake(&dir)
         };
-        let r = run(&dir, "", &f);
+        let r = run(&dir, &f);
         assert_eq!(r.code, GF_LOGIN_OK);
         assert_eq!(r.urls, ["https://login.example/a/1"]);
         assert_eq!(*f.events.borrow(), ["login_url", "on_url", "up"]);
         assert!(*f.up_saw_lock_busy.borrow(), "the lock must be held in up");
+        // No key reaches tsnet, and the Go log keeps the URL out.
+        let (hostname, authkey, quiet, non_interactive, redact) = r.config.unwrap();
+        assert_eq!((hostname.as_str(), authkey.as_str()), ("host", ""));
+        assert!(!quiet && !non_interactive && redact);
         assert!(joined(&dir));
         assert!(lock_is_free(&dir));
         std::fs::remove_dir_all(&dir).ok();
@@ -517,7 +504,7 @@ mod tests {
     fn an_already_authorised_node_gets_no_callback() {
         let dir = scratch("already");
         let f = fake(&dir);
-        let r = run(&dir, "", &f);
+        let r = run(&dir, &f);
         assert_eq!(r.code, GF_LOGIN_OK);
         assert!(r.urls.is_empty());
         assert_eq!(*f.events.borrow(), ["login_url"]);
@@ -529,7 +516,7 @@ mod tests {
     #[test]
     fn the_state_dir_is_created_private() {
         let dir = scratch("private").join("a/b");
-        let r = run(&dir, "tskey-x", &fake(&dir));
+        let r = run(&dir, &fake(&dir));
         assert_eq!(r.code, GF_LOGIN_OK);
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode & 0o077, 0, "{mode:o}");
@@ -543,7 +530,7 @@ mod tests {
         ensure_private_dir(&dir).unwrap();
         let held = StateLock::acquire(&dir).unwrap();
         let f = fake(&dir);
-        let r = run(&dir, "tskey-x", &f);
+        let r = run(&dir, &f);
         assert_eq!(r.code, GF_LOGIN_STATE_IN_USE);
         assert!(r.config.is_none(), "connect must not run");
         assert!(!joined(&dir));
@@ -557,7 +544,7 @@ mod tests {
         let dir = scratch("loose");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let r = run(&dir, "tskey-x", &fake(&dir));
+        let r = run(&dir, &fake(&dir));
         assert_eq!(r.code, GF_LOGIN_STATE_DIR_UNUSABLE);
         assert!(r.config.is_none());
         std::fs::remove_dir_all(&dir).ok();
@@ -578,7 +565,7 @@ mod tests {
                 up_rc,
                 ..fake(&dir)
             };
-            let r = run(&dir, "", &f);
+            let r = run(&dir, &f);
             assert_eq!(r.code, want, "{url_rc:?} {up_rc:?}");
             assert!(!joined(&dir));
             assert!(lock_is_free(&dir));
@@ -590,7 +577,7 @@ mod tests {
     fn a_failed_connect_is_a_failure_and_leaves_nothing_joined() {
         let dir = scratch("connect");
         let code = login_with(
-            &request(&dir, "tskey-x"),
+            &request(&dir),
             |_: &GhostbridgeConfig| -> Result<&Fake, _> {
                 Err(GhostbridgeError::Ffi("gbridge_new", -1))
             },
@@ -609,7 +596,7 @@ mod tests {
         let marker = dir.join(ghostframe_lib::state_dir::JOINED_FILE);
         std::fs::create_dir(&marker).unwrap();
         let f = fake(&dir);
-        let r = run(&dir, "tskey-x", &f);
+        let r = run(&dir, &f);
         assert_eq!(r.code, GF_LOGIN_FAILED);
         assert!(marker.is_dir());
         assert!(lock_is_free(&dir));
@@ -645,10 +632,11 @@ mod tests {
     fn a_panic_is_caught_at_the_boundary_and_releases_the_lock() {
         let dir = scratch("panic");
         let f = Fake {
+            url: Some("https://login.example/a".into()),
             panic_in_up: true,
             ..fake(&dir)
         };
-        let code = guarded(GF_LOGIN_FAILED, || run(&dir, "tskey-x", &f).code);
+        let code = guarded(GF_LOGIN_FAILED, || run(&dir, &f).code);
         assert_eq!(code, GF_LOGIN_FAILED);
         assert!(lock_is_free(&dir));
         assert!(!joined(&dir));
@@ -659,14 +647,12 @@ mod tests {
 
     fn options(
         hostname: *const c_char,
-        authkey: *const c_char,
         state_dir: *const c_char,
         on_url: GfLoginUrlCallback,
     ) -> GfLoginOptions {
         GfLoginOptions {
             struct_size: size_of::<GfLoginOptions>() as u32,
             hostname,
-            authkey,
             state_dir,
             control_url: std::ptr::null(),
             on_url,
@@ -693,19 +679,17 @@ mod tests {
         let some: GfLoginUrlCallback = Some(no_url);
         let bad_utf8 = c"\xff".as_ptr();
 
-        let mut small = options(host, c"".as_ptr(), dir_c.as_ptr(), some);
+        let mut small = options(host, dir_c.as_ptr(), some);
         small.struct_size = (GF_LOGIN_OPTIONS_V1_SIZE - 1) as u32;
         let cases = [
             small,
-            options(std::ptr::null(), c"k".as_ptr(), dir_c.as_ptr(), some),
-            options(c"".as_ptr(), c"k".as_ptr(), dir_c.as_ptr(), some),
-            options(host, c"k".as_ptr(), std::ptr::null(), some),
-            options(host, c"k".as_ptr(), c"".as_ptr(), some),
-            options(bad_utf8, c"k".as_ptr(), dir_c.as_ptr(), some),
-            options(host, bad_utf8, dir_c.as_ptr(), some),
-            options(host, c"k".as_ptr(), bad_utf8, some),
-            options(host, std::ptr::null(), dir_c.as_ptr(), none),
-            options(host, c"".as_ptr(), dir_c.as_ptr(), none),
+            options(std::ptr::null(), dir_c.as_ptr(), some),
+            options(c"".as_ptr(), dir_c.as_ptr(), some),
+            options(host, std::ptr::null(), some),
+            options(host, c"".as_ptr(), some),
+            options(bad_utf8, dir_c.as_ptr(), some),
+            options(host, bad_utf8, some),
+            options(host, dir_c.as_ptr(), none),
         ];
         for (i, o) in cases.iter().enumerate() {
             assert_eq!(call(o), GF_LOGIN_INVALID_ARGUMENT, "case {i}");
@@ -722,7 +706,7 @@ mod tests {
         ensure_private_dir(&dir).unwrap();
         let _held = StateLock::acquire(&dir).unwrap();
         let dir_c = CString::new(dir.to_string_lossy().into_owned()).unwrap();
-        let o = options(c"host".as_ptr(), c"tskey-x".as_ptr(), dir_c.as_ptr(), None);
+        let o = options(c"host".as_ptr(), dir_c.as_ptr(), Some(no_url));
         assert_eq!(call(&o), GF_LOGIN_STATE_IN_USE);
         drop(_held);
         std::fs::remove_dir_all(&dir).ok();
@@ -732,7 +716,7 @@ mod tests {
     fn a_larger_struct_than_this_library_knows_is_accepted() {
         let dir = scratch("larger");
         let dir_c = CString::new(dir.to_string_lossy().into_owned()).unwrap();
-        let mut o = options(c"host".as_ptr(), c"".as_ptr(), dir_c.as_ptr(), Some(no_url));
+        let mut o = options(c"host".as_ptr(), dir_c.as_ptr(), Some(no_url));
         o.struct_size += 8;
         // SAFETY: `o` outlives the call and its strings are valid.
         let req = unsafe { parse_login_options(&o) };
