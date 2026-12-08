@@ -212,6 +212,11 @@ var implicitAuthEnv = []string{
 // itself, but this library must not depend on its caller) can never register
 // a node nobody signed in. An explicit key, which only a client may pass, is
 // used as given.
+//
+// Unsetenv races with a concurrent getenv in another thread of the process.
+// That cannot happen in ghostframe-server (it refuses the variable before
+// any thread could matter); a C API embedder that sets these variables while
+// other threads read the environment can hit it, and should not set them.
 func newTsnetServer(hostname, authkey, stateDir string) *tsnet.Server {
 	if authkey == "" {
 		for _, k := range implicitAuthEnv {
@@ -484,7 +489,11 @@ func redactStdlibLog(w io.Writer) { log.SetOutput(redactWriter{w}) }
 // whoever opens the URL first claims the node.
 func redactingLogf(next func(string, ...any)) func(string, ...any) {
 	return func(format string, args ...any) {
-		next("%s", authURLRe.ReplaceAllString(fmt.Sprintf(format, args...), "[sign-in URL redacted]"))
+		line := authURLRe.ReplaceAllString(fmt.Sprintf(format, args...), "[sign-in URL redacted]")
+		// tsnet's own advice is to restart with TS_AUTHKEY set; ghostframe
+		// accepts no auth key.
+		line = strings.ReplaceAll(line, "restart with TS_AUTHKEY set, or go to:", "sign in with `ghostframe-server login`, or go to:")
+		next("%s", line)
 	}
 }
 
