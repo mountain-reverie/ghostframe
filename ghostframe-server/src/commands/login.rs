@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `login` and `logout`: join the tailnet once, interactively or with
-//! `TS_AUTHKEY`, and leave it again.
+//! `login` and `logout`: join the tailnet once, by interactive sign-in only
+//! (never with an auth key), and leave it again.
 //!
 //! Both hold the state-directory lock, so neither can run while the service
 //! (`capture`) is using the same `tailscaled.state`.
@@ -75,7 +75,8 @@ fn bridge_config(
 ) -> GhostbridgeConfig {
     GhostbridgeConfig {
         hostname: hostname.clone().unwrap_or_else(|| cfg.ts_hostname.clone()),
-        authkey: cfg.ts_authkey.clone().unwrap_or_default(),
+        // Never a key: `join` refuses one in the environment first.
+        authkey: String::new(),
         state_dir: dir.to_string_lossy().into_owned(),
         control_url: control_url
             .clone()
@@ -88,8 +89,7 @@ fn bridge_config(
     }
 }
 
-/// Bring the node up, print the sign-in URL (unless `TS_AUTHKEY` makes that
-/// unnecessary) and return once the node is authorised. Then, with the state
+/// Bring the node up, print the sign-in URL and return once the node is authorised. Then, with the state
 /// lock released, enable and start the installed service: `install` leaves
 /// it stopped for a node that had not joined, and nothing else would start
 /// it on a desktop that never activates `graphical-session.target`.
@@ -227,6 +227,7 @@ fn join<T: Tailnet>(
     connect: impl FnOnce(&GhostbridgeConfig) -> Result<T, GhostbridgeError>,
     out: &mut dyn Write,
 ) -> Result<bool, String> {
+    cfg.refuse_auth_key_env()?;
     let dir = cfg.state_dir()?;
     crate::util::ensure_private_dir(&dir)?;
     let _lock = StateLock::acquire(&dir).map_err(|e| e.to_string())?;
@@ -235,10 +236,9 @@ fn join<T: Tailnet>(
     let bridge = connect(&config).map_err(tailnet_err)?;
     let w = |e: std::io::Error| format!("writing output: {e}");
 
-    // With an auth key, `up` returns once the node is Running. Without one,
     // `login_url` returns once control publishes a URL, or `None` once the
     // node is Running (already authorised).
-    let enrolled = enroll(&bridge, !config.authkey.is_empty(), |url| {
+    let enrolled = enroll(&bridge, false, |url| {
         writeln!(
             out,
             "To authorise this node, open:\n\n    {url}\n\n\
@@ -337,8 +337,7 @@ pub(crate) fn logout_with<T: Tailnet>(
     // Nothing to deregister for a node that never got past tsnet's own start.
     let registered = dir.join("tailscaled.state").exists() && !state::never_joined(&dir);
     if registered {
-        let mut config = bridge_config(cfg, &dir, &hostname, &control_url);
-        config.authkey = String::new();
+        let config = bridge_config(cfg, &dir, &hostname, &control_url);
         let bridge = connect(&config).map_err(tailnet_err)?;
         // Log out BEFORE deleting state: the credentials logout needs live
         // there. If it fails, keep the state so the user can retry; deleting
@@ -896,15 +895,42 @@ mod tests {
     }
 
     #[test]
-    fn an_auth_key_never_asks_for_a_url() {
-        let (_r, cfg, dir) = setup(&[("TS_AUTHKEY", "tskey-x")]);
-        let f = fake(&dir);
-        let (r, out, seen) = run_login(&cfg, &f, None, None);
+    fn an_auth_key_in_the_environment_is_refused_before_anything_starts() {
+        for var in ["TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"] {
+            let (_r, cfg, dir) = setup(&[(var, "tskey-secret-x")]);
+            let f = fake(&dir);
+            let (r, out, seen) = run_login(&cfg, &f, None, None);
+            let e = r.unwrap_err();
+            assert!(
+                e.contains(var) && e.contains("ghostframe-server login"),
+                "{e}"
+            );
+            assert!(
+                !e.contains("tskey-secret-x"),
+                "the value must not be echoed: {e}"
+            );
+            assert!(seen.is_none(), "{var}: tsnet must not be started");
+            assert_eq!(f.url_calls.get(), 0);
+            assert!(out.is_empty(), "{out}");
+            assert!(
+                !state::state_dir_seeded(&dir),
+                "{var}: nothing may be marked joined"
+            );
+        }
+    }
+
+    #[test]
+    fn no_auth_key_ever_reaches_tsnet() {
+        // An empty value carries no key and is ignored, as tsnet ignores it.
+        let (_r, cfg, dir) = setup(&[("TS_AUTHKEY", ""), ("TS_AUTH_KEY", "")]);
+        let f = Fake {
+            url: Some("https://login.example/a".into()),
+            ..fake(&dir)
+        };
+        let (r, _out, seen) = run_login(&cfg, &f, None, None);
         r.unwrap();
-        assert_eq!(f.url_calls.get(), 0);
-        assert_eq!(seen.unwrap().authkey, "tskey-x");
-        assert!(out.contains("logged in as"), "{out}");
-        assert!(state::state_dir_seeded(&dir));
+        assert_eq!(f.url_calls.get(), 1, "the sign-in URL path is the only one");
+        assert_eq!(seen.unwrap().authkey, "");
     }
 
     #[test]

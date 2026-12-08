@@ -15,8 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// Run the binary with an environment that cannot reach a real control
-/// server: `TS_CONTROL_URL` points at a closed local port and `TS_AUTHKEY` is
-/// empty, unless a test's own pair overrides them. A wall-clock limit kills a
+/// server: `TS_CONTROL_URL` points at a closed local port, unless a test's own pair overrides them. A wall-clock limit kills a
 /// run that hangs, so a regressed guard fails the test instead of waiting on
 /// the network.
 fn run(args: &[&str], env: &[(&str, &Path)]) -> Output {
@@ -25,7 +24,6 @@ fn run(args: &[&str], env: &[(&str, &Path)]) -> Output {
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("TS_CONTROL_URL", "http://127.0.0.1:1")
-        .env("TS_AUTHKEY", "")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -52,6 +50,14 @@ fn run(args: &[&str], env: &[(&str, &Path)]) -> Output {
 fn private_dir() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    d
+}
+
+/// A state directory a person has signed in to (`login` leaves the marker),
+/// so that `capture` gets past its "not joined" exit.
+fn joined_dir() -> tempfile::TempDir {
+    let d = private_dir();
+    File::create(d.path().join(".joined")).unwrap();
     d
 }
 
@@ -292,13 +298,12 @@ fn unused_display() -> String {
 
 #[test]
 fn capture_against_a_display_nobody_serves_exits_1_so_the_unit_retries() {
-    let state = private_dir();
+    let state = joined_dir();
     let display = unused_display();
     let started = Instant::now();
     let out = run(
         &["capture", "--x11-wait-ms", "500"],
         &[
-            ("TS_AUTHKEY", Path::new("tskey-unused")),
             ("TS_STATE_DIR", state.path()),
             ("DISPLAY", Path::new(&display)),
         ],
@@ -324,13 +329,12 @@ fn capture_against_a_display_nobody_serves_exits_1_so_the_unit_retries() {
 #[test]
 fn capture_on_a_16_bit_root_exits_2_so_the_unit_does_not_restart_loop() {
     let x = Xvfb16::spawn();
-    let state = private_dir();
-    // A non-empty key skips the "not logged in" exit; the backend is
+    let state = joined_dir();
+    // The join marker skips the "not logged in" exit; the backend is
     // connected before anything touches the network.
     let out = run(
         &["capture"],
         &[
-            ("TS_AUTHKEY", Path::new("tskey-unused")),
             ("TS_STATE_DIR", state.path()),
             ("DISPLAY", Path::new(&x.display)),
         ],
@@ -338,6 +342,54 @@ fn capture_on_a_16_bit_root_exits_2_so_the_unit_does_not_restart_loop() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(
         stderr(&out).contains("root depth is 16"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// Owner decision 2026-12-07: no auth key, in either spelling. Both commands
+/// refuse before they touch the state directory, the display or the network,
+/// and the error names the variable (never its value).
+#[test]
+fn login_and_capture_refuse_a_key_in_the_environment() {
+    for cmd in ["login", "capture"] {
+        for var in ["TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"] {
+            let state = joined_dir();
+            let out = run(
+                &[cmd],
+                &[
+                    (var, Path::new("tskey-secret-value")),
+                    ("TS_STATE_DIR", state.path()),
+                    ("HOME", state.path()),
+                ],
+            );
+            let err = stderr(&out);
+            assert!(!out.status.success(), "{cmd} {var}: {err}");
+            if cmd == "capture" {
+                assert_eq!(out.status.code(), Some(2), "{cmd} {var}: {err}");
+            }
+            assert!(
+                err.contains(var) && err.contains("ghostframe-server login"),
+                "{cmd} {var}: {err}"
+            );
+            assert!(!err.contains("tskey-secret-value"), "{cmd} {var}: {err}");
+            assert!(
+                !err.contains("has not joined") && !err.contains("X11 display"),
+                "{cmd} {var}: refused too late: {err}"
+            );
+        }
+    }
+}
+
+/// `capture` on a node nobody has signed in exits 2 (the unit does not restart
+/// on 2) and points at `login`; there is no key to start it with instead.
+#[test]
+fn capture_on_an_unjoined_node_exits_2_and_says_login() {
+    let state = private_dir();
+    let out = run(&["capture"], &[("TS_STATE_DIR", state.path())]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("has not joined") && stderr(&out).contains("ghostframe-server login"),
         "{}",
         stderr(&out)
     );
