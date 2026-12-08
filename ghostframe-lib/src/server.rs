@@ -4,14 +4,85 @@
 //! `GhostframeServer` wraps an `IoBridge` event loop and exposes a
 //! `submit_frame` channel for pushing captured frames into the pipeline.
 
-use std::os::unix::io::OwnedFd;
+use std::os::unix::io::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, watch};
 
 use crate::frame_damage::FrameDamage;
 use crate::frame_pool::FrameBuf;
 use crate::transport::ghostbridge::GhostbridgeConfig;
 use crate::transport::io_bridge::{BridgeError, IoBridge};
+
+// ── DmabufFrame ──────────────────────────────────────────────────────────────
+
+/// The dma-buf of a [`FrameSubmission`]: one linear plane of XRGB8888/BGRA
+/// pixels starting at byte 0, of the submission's `width`, `height` and
+/// `stride`.
+///
+/// The producer must not write the buffer while this value lives. A producer
+/// that wants the buffer back says so with [`on_release`](Self::on_release):
+/// the closure runs exactly once, when the value is dropped, wherever and on
+/// whichever thread the frame ends (processed, dropped unread, or still
+/// queued when the server goes away). The library does not read the buffer
+/// after that.
+pub struct DmabufFrame {
+    fd: OwnedFd,
+    on_release: Option<Box<dyn FnOnce() + Send>>,
+    cpu_ingest: Option<Arc<AtomicBool>>,
+}
+
+impl DmabufFrame {
+    /// A dma-buf the library owns a descriptor of; closed when the frame is
+    /// dropped.
+    pub fn new(fd: OwnedFd) -> Self {
+        Self {
+            fd,
+            on_release: None,
+            cpu_ingest: None,
+        }
+    }
+
+    /// Run `release` when the library is done with the buffer; see the type.
+    #[must_use]
+    pub fn on_release(mut self, release: impl FnOnce() + Send + 'static) -> Self {
+        self.on_release = Some(Box::new(release));
+        self
+    }
+
+    /// Set `flag` if the GPU could not import this buffer and its pixels were
+    /// read through a CPU mapping instead. The picture is the same; a
+    /// producer that can submit CPU pixels as cheaply may then stop sending
+    /// dma-bufs.
+    #[must_use]
+    pub fn report_cpu_ingest(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cpu_ingest = Some(flag);
+        self
+    }
+
+    /// The GPU refused the import and the frame went through a CPU mapping.
+    pub(crate) fn note_cpu_ingest(&self) {
+        if let Some(flag) = &self.cpu_ingest {
+            flag.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl AsFd for DmabufFrame {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
+impl Drop for DmabufFrame {
+    fn drop(&mut self) {
+        // Before `fd` closes: the producer is told while the library still
+        // holds its descriptor, never the other way round.
+        if let Some(release) = self.on_release.take() {
+            release();
+        }
+    }
+}
 
 // ── FrameSubmission ──────────────────────────────────────────────────────────
 
@@ -30,9 +101,10 @@ pub struct FrameSubmission {
     /// Whether `pixels` is a frame or empty because nothing changed;
     /// see [`crate::frame_damage::Content`].
     pub content: crate::frame_damage::Content,
-    /// DMA-BUF file descriptor for zero-copy GPU access.
+    /// DMA-BUF for zero-copy GPU access.
     /// When present, the GPU pipeline uses this directly instead of `pixels`.
-    pub dmabuf_fd: Option<OwnedFd>,
+    /// Dropping the submission releases it; see [`DmabufFrame`].
+    pub dmabuf_fd: Option<DmabufFrame>,
     /// Capture timestamp in microseconds.
     pub timestamp_us: u32,
     /// What changed since the previous submission, if the producer knows.

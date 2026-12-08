@@ -59,7 +59,9 @@ pub use feedback::{FeedbackKind, FeedbackSink, FrameFeedback};
 pub use frame_damage::{Content, FrameDamage, TileBits};
 pub use frame_pool::{FrameBuf, FramePool, FrameStorage, PoolSlot};
 pub use ghostframe_protocol::tile::{MAX_SERVED_DIMENSION, TILE_SIZE};
-pub use server::{FrameSubmission, GhostframeServer, IoExit, ServerShutDown, TrySubmitError};
+pub use server::{
+    DmabufFrame, FrameSubmission, GhostframeServer, IoExit, ServerShutDown, TrySubmitError,
+};
 pub use transport::display::{DisplayController, DisplayError};
 pub use transport::ghostbridge::{
     EnrollError, Enrolled, GhostbridgeConfig, GhostbridgeError, GhostbridgeHandle,
