@@ -120,6 +120,11 @@ pub(super) struct FramePath {
     /// CDF 5/3 fallback tiles the worker already encoded for the frame being
     /// committed; consumed by `commit_cdf53_fallback`.
     pub(super) precomputed_fallback: HashMap<(u32, u32), Cdf53Encoded>,
+    /// The colour of each dirty tile of the frame being committed that the
+    /// GPU's tile analysis found uniform (see [`solid_color`]); read by
+    /// `dispatch_dirty_tiles_via_scheduler` for a frame whose pixels never
+    /// reached the CPU.
+    pub(super) solid_colors: HashMap<(u32, u32), [u8; 4]>,
     /// Tiles a client decode error named while their frame was being
     /// committed; handled once it is. A set, so a flood of the same error is
     /// one entry and the size is bounded by the grid. Cleared with the
@@ -235,6 +240,50 @@ pub(crate) fn apply_gpu_metrics(
     m.edge_density = entry.edge_density_thou as f32 / 1000.0;
 }
 
+/// The colour of a tile the GPU's tile analysis found uniform, as the four
+/// bytes of its first pixel (B, G, R, A): what a Solid tile sends. `None`
+/// when the analysis does not say what that pixel is.
+///
+/// The analysis counts the distinct BGRA values of the tile's pixels inside
+/// the frame, alpha included, and lists them packed as the little-endian
+/// `u32` of those four bytes, so a count of one is the first pixel exactly.
+/// One value escapes it: the shader keeps its colour set XORed with
+/// `0xA5A5A5A5` and reads zero as an empty slot, so a pixel of exactly that
+/// value is counted once per pixel and never listed. A tile made of it alone
+/// has a count of one only when it holds a single pixel (`in_frame_pixels`
+/// is 1: the corner tile of a frame one pixel past a tile boundary on both
+/// axes), and its listed colour is then the `0xFFFFFFFF` the shader pads
+/// with, which is also what a white pixel lists: that one case is `None`.
+pub(crate) fn solid_color(
+    entry: &crate::capture::gpu_pipeline::TileAnalysis,
+    in_frame_pixels: u32,
+) -> Option<[u8; 4]> {
+    if entry.count != 1 || (in_frame_pixels == 1 && entry.colors[0] == u32::MAX) {
+        return None;
+    }
+    Some(entry.colors[0].to_le_bytes())
+}
+
+/// [`solid_color`] of each dirty tile of a `width` x `height` frame that has
+/// one. `analysis` is `Analysed::dirty_analysis`, in the order of `dirty_xy`.
+fn solid_colors_of(
+    dirty_xy: &[(u32, u32)],
+    analysis: &[Option<crate::capture::gpu_pipeline::TileAnalysis>],
+    width: u32,
+    height: u32,
+) -> HashMap<(u32, u32), [u8; 4]> {
+    use crate::tile::TILE_SIZE;
+    dirty_xy
+        .iter()
+        .zip(analysis)
+        .filter_map(|(&(x, y), entry)| {
+            let w = width.saturating_sub(x * TILE_SIZE).min(TILE_SIZE);
+            let h = height.saturating_sub(y * TILE_SIZE).min(TILE_SIZE);
+            Some(((x, y), solid_color(entry.as_ref()?, w * h)?))
+        })
+        .collect()
+}
+
 /// Real-clock lap timer for the per-stage cost trace (`frame.stages`). It
 /// measures what the frame cost the thread, so it must not follow tokio's
 /// possibly paused clock; hence `std::time::Instant`, not `now_std()`.
@@ -339,6 +388,8 @@ pub(super) enum InFlightStage {
     },
     FinishingTile {
         dirty_xy: Vec<(u32, u32)>,
+        /// See `FramePath::solid_colors`.
+        solid_colors: HashMap<(u32, u32), [u8; 4]>,
         max_frag: usize,
         escalation_candidates: Vec<u32>,
         stranded_count: usize,
@@ -1527,6 +1578,12 @@ impl IoBridge {
                     inflight,
                     action,
                     InFlightStage::FinishingTile {
+                        solid_colors: solid_colors_of(
+                            &dirty_xy,
+                            &analysis.dirty_analysis,
+                            meta.width,
+                            meta.height,
+                        ),
                         dirty_xy,
                         max_frag,
                         escalation_candidates,
@@ -1690,6 +1747,7 @@ impl IoBridge {
         };
         let InFlightStage::FinishingTile {
             dirty_xy,
+            solid_colors,
             max_frag,
             escalation_candidates,
             stranded_count,
@@ -1734,6 +1792,7 @@ impl IoBridge {
         // which takes the ones it needs and asks the worker for the rest.
         self.frame_path.precomputed_fallback.clear();
         self.frame_path.precomputed_fallback.extend(cdf53_fallback);
+        self.frame_path.solid_colors = solid_colors;
         self.emit_tile_codec_frame(
             &dirty_xy,
             &inflight.meta,
@@ -1751,6 +1810,7 @@ impl IoBridge {
             max_frag,
         );
         self.frame_path.precomputed_fallback.clear();
+        self.frame_path.solid_colors.clear();
         let emit_us = lap.lap();
         tracing::trace!(
             target: "ghostframe::io_bridge::diag",

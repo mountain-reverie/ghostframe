@@ -31,6 +31,7 @@ fn in_flight_tile() -> InFlight {
         },
         max_dg_size: 1200,
         stage: frame::InFlightStage::FinishingTile {
+            solid_colors: HashMap::new(),
             dirty_xy: vec![(1, 1)],
             max_frag: 1000,
             escalation_candidates: Vec::new(),

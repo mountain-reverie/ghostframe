@@ -685,7 +685,29 @@ impl IoBridge {
             let codec_state = self.tile.metrics_tracker.get(tile_x, tile_y).codec_state;
             let (codec, payload) = match codec_state {
                 CodecState::Solid => {
-                    let solid = grid.first_pixel(pixels, stride, tile_x, tile_y);
+                    // The frame's own pixel where the frame has pixels on the
+                    // CPU; the same four bytes from the GPU's tile analysis
+                    // where it has none (see `solid_color`).
+                    let from_analysis =
+                        self.frame_path.solid_colors.get(&(tile_x, tile_y)).copied();
+                    let solid = if pixels.is_empty() {
+                        from_analysis
+                    } else {
+                        let px = grid.first_pixel(pixels, stride, tile_x, tile_y);
+                        debug_assert!(
+                            from_analysis.is_none_or(|c| c == px),
+                            "tile ({tile_x}, {tile_y}): the analysis says {from_analysis:?}, \
+                             the pixel is {px:?}"
+                        );
+                        Some(px)
+                    };
+                    let Some(solid) = solid else {
+                        tracing::error!(target: LOG_TARGET, tile_x, tile_y,
+                            "solid tile with neither pixels nor a colour from the analysis; \
+                             tile not sent, the baseline is invalidated so it is sent again");
+                        self.ensure_baseline_invalidated();
+                        continue;
+                    };
                     (Codec::Solid, solid.to_vec())
                 }
                 CodecState::PalRle { .. } => {

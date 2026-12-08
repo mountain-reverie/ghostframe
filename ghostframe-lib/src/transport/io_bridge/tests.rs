@@ -1499,6 +1499,7 @@ async fn a_stale_tile_result_is_dropped_and_invalidates_the_baseline() {
     };
     bridge.on_tile_done(
         stale_inflight(frame::InFlightStage::FinishingTile {
+            solid_colors: HashMap::new(),
             dirty_xy: vec![(0, 0)],
             max_frag: 1000,
             escalation_candidates: Vec::new(),
@@ -1529,6 +1530,7 @@ fn empty_tile_out() -> TileOut {
 
 fn tile_inflight() -> InFlight {
     stale_inflight(frame::InFlightStage::FinishingTile {
+        solid_colors: HashMap::new(),
         dirty_xy: vec![(0, 0)],
         max_frag: 1000,
         escalation_candidates: Vec::new(),
@@ -1630,6 +1632,7 @@ async fn a_decode_error_for_a_tile_in_flight_waits_for_the_commit() {
     bridge.tile.metrics_tracker.get_mut(1, 1).codec_state = CodecState::PalRle { palette_id: 5 };
     bridge.tile.palette_table.delivered.insert(5);
     bridge.frame_path.in_flight = Some(stale_inflight(frame::InFlightStage::FinishingTile {
+        solid_colors: HashMap::new(),
         dirty_xy: vec![(1, 1)],
         max_frag: 1000,
         escalation_candidates: Vec::new(),
@@ -6825,6 +6828,7 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
         timings: TileTimings::default(),
     };
     let inflight = stale_inflight(frame::InFlightStage::FinishingTile {
+        solid_colors: HashMap::new(),
         dirty_xy: all.clone(),
         max_frag: 1000,
         escalation_candidates: Vec::new(),

@@ -702,3 +702,116 @@ fn dmabuf_real_backend_frees_the_image_of_a_frame_when_told_and_still_ticks() {
     b.finish_tile(&unchanged(), &request(&[stranded(5)]));
     buffer.destroy(b.processor_mut());
 }
+
+/// The colour the tile analysis gives for a uniform tile of a dma-buf frame
+/// is the tile's first pixel, byte for byte, the fourth byte included
+/// whatever it holds; and it gives one for every uniform tile but the two it
+/// cannot name (`solid_color`). So a Solid tile sends the same four bytes
+/// whether they are read from the pixels or from the analysis.
+///
+/// The frame is 97 x 65: its last column of tiles is one pixel wide, its last
+/// row one pixel high, and the corner tile a single pixel.
+#[test]
+fn dmabuf_real_a_solid_tiles_color_in_the_analysis_is_its_first_pixel() {
+    use super::frame::solid_color;
+    use super::frame_backend::Control;
+    const FW: u32 = 97;
+    const FH: u32 = 65;
+    // Not tight: the bytes between the rows are not pixels.
+    const STRIDE: u32 = FW * 4 + 20;
+    const TCOLS: u32 = 4;
+    const TROWS: u32 = 3;
+    const CORNER: u32 = TCOLS * TROWS - 1;
+    // Tiles that are not uniform: two colours, and one pixel that differs
+    // from the others in its fourth byte only.
+    const TWO_COLORS: u32 = 5;
+    const ALPHA_ONLY: u32 = 6;
+    // Uniform, but of the one value the analysis cannot list.
+    const UNLISTED: u32 = 1;
+    let _gpu = crate::gpu_test_lock::lock();
+    let mut b = backend();
+    let grid = crate::tile::TileGrid::new(FW, FH);
+    let buffer = crate::capture::gpu_pipeline::ProducerBuffer::new(
+        b.processor_mut(),
+        (STRIDE * FH) as usize,
+    );
+    // Every fourth byte differs from tile to tile: 0, 255 and values between.
+    let color_of = |idx: u32| -> [u8; 4] {
+        [
+            (idx * 17 + 1) as u8,
+            (idx * 29 + 3) as u8,
+            (idx * 5 + 7) as u8,
+            [0, 255, 1, 0x80, 0xA5, 0x7F][idx as usize % 6],
+        ]
+    };
+    for (round, corner) in [[0xA5; 4], [0xFF; 4], [0x10, 0x20, 0x30, 0x00]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut bytes = vec![0xEE; (STRIDE * FH) as usize];
+        for y in 0..FH {
+            for x in 0..FW {
+                let idx = (y / 32) * TCOLS + x / 32;
+                let mut px = match idx {
+                    CORNER => corner,
+                    UNLISTED => [0xA5; 4],
+                    _ => color_of(idx),
+                };
+                if idx == TWO_COLORS && (x % 32, y % 32) == (31, 31) {
+                    px[1] ^= 0x80;
+                }
+                if idx == ALPHA_ONLY && (x % 32, y % 32) == (7, 9) {
+                    px[3] ^= 0x01;
+                }
+                let at = (y * STRIDE + x * 4) as usize;
+                bytes[at..at + 4].copy_from_slice(&px);
+            }
+        }
+        buffer.draw(&bytes);
+        b.apply(Control::InvalidateBaseline(0));
+        let frame = real_dmabuf_submission(&buffer, (FW, FH, STRIDE));
+        let analysed = b.analyse(&frame, &[], false).expect("analyse");
+        assert_eq!(
+            b.processor_mut().last_ingest_tier(),
+            Some(crate::capture::gpu_pipeline::IngestTier::DmabufBuffer),
+            "premise: the frame went through the GPU import"
+        );
+        b.finish_discard();
+        assert_eq!(
+            analysed.dirty_tiles.len(),
+            (TCOLS * TROWS) as usize,
+            "premise: every tile is dirty"
+        );
+        let mut named = Vec::new();
+        for (&idx, entry) in analysed.dirty_tiles.iter().zip(&analysed.dirty_analysis) {
+            let (x, y) = (idx % TCOLS, idx / TCOLS);
+            let in_frame = (FW - x * 32).min(32) * (FH - y * 32).min(32);
+            let entry = entry.as_ref().expect("an analysis for a dirty tile");
+            if (round, idx) == (0, CORNER) {
+                assert_eq!(
+                    (entry.count, entry.colors[0], in_frame),
+                    (1, u32::MAX, 1),
+                    "premise: a single pixel of 0xA5A5A5A5 is listed as white"
+                );
+            }
+            let Some(color) = solid_color(entry, in_frame) else {
+                continue;
+            };
+            assert_eq!(
+                color,
+                grid.first_pixel(&bytes, STRIDE, x, y),
+                "round {round} tile {idx}: the analysis against the first pixel"
+            );
+            named.push(idx);
+        }
+        named.sort_unstable();
+        // The corner is named only when it is neither of the two values a
+        // single-pixel tile lists as white.
+        let want: Vec<u32> = (0..TCOLS * TROWS)
+            .filter(|idx| ![TWO_COLORS, ALPHA_ONLY, UNLISTED].contains(idx))
+            .filter(|&idx| idx != CORNER || round == 2)
+            .collect();
+        assert_eq!(named, want, "round {round}: the tiles the analysis names");
+    }
+    buffer.destroy(b.processor_mut());
+}
