@@ -201,6 +201,36 @@ pub(crate) fn dmabuf_sync_read(fd: BorrowedFd<'_>, end: bool) -> bool {
     dmabuf_sync(fd.as_raw_fd(), end)
 }
 
+/// How long a frame waits for its producer to finish drawing; see
+/// [`wait_for_writers`]. A few frames of a 60 Hz producer: past that the
+/// frame is read as it is rather than held back.
+pub(crate) const WRITERS_DONE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait until no producer is still writing the dma-buf, for at most `timeout`.
+///
+/// A producer that draws with GL hands the buffer over right after its swap,
+/// while the GPU may still be rendering into it. A Vulkan import does not wait
+/// for that (it takes no part in implicit synchronisation) and
+/// `DMA_BUF_IOCTL_SYNC` does only with some exporters, so every reader of a
+/// submitted dma-buf waits here first: `poll()` for `POLLIN` on a dma-buf
+/// returns once its exclusive (write) fences have signalled.
+/// <https://docs.kernel.org/driver-api/dma-buf.html#implicit-fence-poll-support>
+///
+/// `false` when the wait timed out or failed; the caller then reads what is
+/// there. A descriptor that is no dma-buf (a memfd) is ready at once.
+pub(crate) fn wait_for_writers(fd: BorrowedFd<'_>, timeout: std::time::Duration) -> bool {
+    let mut pfd = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let timeout_ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `pfd` is one valid `pollfd`, and the count passed is 1; `fd` is
+    // borrowed, so it stays open for the call.
+    let ready = retry_on_eintr(|| unsafe { libc::poll(&mut pfd, 1, timeout_ms) });
+    ready == 1 && (pfd.revents & libc::POLLIN) != 0
+}
+
 /// `(key, size, cacheable)`. A file that reports `st_size == 0` is not
 /// cacheable: some exporters share one inode across distinct buffers, so
 /// `(st_dev, st_ino)` is not a unique identity for them and a cached mapping
@@ -469,6 +499,40 @@ mod tests {
             -1
         });
         assert_eq!((r, calls), (-1, 1));
+    }
+
+    /// The wait is bounded: a descriptor that never becomes readable (the
+    /// read end of an empty pipe stands in for a fence that never signals)
+    /// gives up at the timeout, and one with nothing pending is ready at once.
+    #[test]
+    fn wait_for_writers_is_bounded_and_immediate_when_idle() {
+        use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+        let mut ends = [0; 2];
+        // SAFETY: `ends` has room for the two descriptors `pipe` writes.
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        // SAFETY: `pipe` succeeded, so both are open descriptors owned here.
+        let (rd, wr) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        assert!(!wait_for_writers(
+            rd.as_fd(),
+            std::time::Duration::from_millis(20)
+        ));
+        // SAFETY: one byte from a live one-byte buffer into an open pipe.
+        assert_eq!(unsafe { libc::write(ends[1], [1u8].as_ptr().cast(), 1) }, 1);
+        assert!(wait_for_writers(
+            rd.as_fd(),
+            std::time::Duration::from_secs(60)
+        ));
+        drop(wr);
+
+        // SAFETY: plain libc call; the name is a NUL-terminated literal.
+        let memfd = unsafe { libc::memfd_create(c"gf-wait".as_ptr(), 0) };
+        assert!(memfd >= 0);
+        // SAFETY: `memfd_create` succeeded: an open descriptor owned here.
+        let memfd = unsafe { OwnedFd::from_raw_fd(memfd) };
+        assert!(wait_for_writers(
+            memfd.as_fd(),
+            std::time::Duration::from_secs(60)
+        ));
     }
 
     /// The readback state is process-wide, so tests that read must not

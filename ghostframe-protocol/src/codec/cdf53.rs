@@ -963,6 +963,7 @@ mod tests_passes {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over two minutes under Miri")]
     fn encode_passes_sparse_reconstructs_exactly_when_gaps_are_treated_as_zero() {
         // Reconstruction must be identical to the dense path once the
         // client fills in "known absent" passes with zero bit-planes rather
@@ -1211,6 +1212,7 @@ mod tests_pass_size_bound {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over two minutes under Miri")]
     fn adversarial_patterns_stay_under_the_ceiling() {
         let patterns: Vec<Vec<i16>> = vec![
             vec![0; CDF53_TOTAL_COEFFS],

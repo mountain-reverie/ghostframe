@@ -1438,13 +1438,6 @@ impl GpuFrameProcessor {
     }
 
     /// Which ingest path the most recent `process_frame` took.
-    #[cfg_attr(
-        not(any(test, feature = "browserless-harness")),
-        allow(
-            dead_code,
-            reason = "reached only by the unit tests, `harness_api` and `bench_api`"
-        )
-    )]
     pub fn last_ingest_tier(&self) -> Option<IngestTier> {
         self.last_ingest
     }

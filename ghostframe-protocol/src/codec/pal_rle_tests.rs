@@ -668,6 +668,7 @@ fn indices_raw_payload_layout_thin() {
 
 proptest! {
     #[test]
+    #[cfg_attr(miri, ignore = "over two minutes under Miri")]
     fn proptest_encode_decode_bundled_roundtrip(
         (palette, packed) in arb_palette().prop_flat_map(|p| {
             let count = p.count;

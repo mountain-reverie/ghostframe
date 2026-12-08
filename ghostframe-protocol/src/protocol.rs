@@ -1836,6 +1836,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over two minutes under Miri")]
     fn a_frame_of_exactly_the_most_fragments_is_fragmented() {
         const FRAG: usize = 4;
         let payload = vec![0xA5u8; usize::from(MAX_FRAME_FRAGMENTS) * FRAG];

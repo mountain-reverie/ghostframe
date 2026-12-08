@@ -1047,6 +1047,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over two minutes under Miri")]
     fn batched_slot_pixels_equal_the_vec_pixels() {
         let events = interleaved(vec![
             cdf_events(0, 0, true, 3, 0),
@@ -1082,6 +1083,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over two minutes under Miri")]
     fn running_out_of_slots_mid_batch_falls_back_in_order() {
         let events = interleaved(vec![
             cdf_events(0, 0, true, 3, 0),
@@ -1109,6 +1111,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over two minutes under Miri")]
     fn a_consumer_that_stops_the_batch_gets_no_further_slots() {
         let (mut dec, _) = setup();
         let mut sink = BandSink::new(8);

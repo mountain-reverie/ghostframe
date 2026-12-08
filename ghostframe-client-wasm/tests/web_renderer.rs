@@ -53,7 +53,7 @@ fn solid(frame_seq: u32, tile_x: u8, tile_y: u8, bgra: [u8; 4]) -> Event {
 async fn px(r: &WebRenderer, x: u32, y: u32) -> [u8; 4] {
     let bytes = JsFuture::from(r.read_pixel_rect(x, y, 1, 1).expect("read"))
         .await
-        .expect("map");
+        .unwrap_or_else(|e| panic!("map ({x},{y}): {e:?}"));
     let v = Uint8Array::new(&bytes).to_vec();
     [v[0], v[1], v[2], v[3]]
 }
@@ -707,5 +707,103 @@ async fn the_gradient_golden_agrees_with_the_pixel_readback() {
         true,
         "mismatches: {:?}",
         js_sys::Reflect::get(&report, &"mismatches".into())
+    );
+}
+
+// --- 8K ---------------------------------------------------------------------
+//
+// 7680x4320 is 240 x 135 = 32400 tiles, the web client's upper bound
+// (`web::limits::MAX_TILES`); the old bound was 16383. A full repaint is one
+// RGBA batch of every tile, so the tiles with the highest indexes are the ones
+// a dispatch that stopped short would leave black.
+
+const W8K: u32 = 7680;
+const H8K: u32 = 4320;
+const COLS8K: u32 = W8K / 32;
+const ROWS8K: u32 = H8K / 32;
+
+/// A colour of the tile's own: its index, in RGBA.
+fn index_rgba(i: u32) -> [u8; 4] {
+    [i as u8, (i >> 8) as u8, 0x55, 0xFF]
+}
+
+#[wasm_bindgen_test]
+async fn an_8k_frame_is_accepted_and_every_tile_of_a_full_repaint_is_drawn() {
+    let mut r = new_renderer("auto").await;
+    r.apply(dims(W8K, H8K)).expect("resize");
+    assert_eq!(
+        (r.fb_width(), r.fb_height()),
+        (W8K, H8K),
+        "7680x4320 must be accepted"
+    );
+    for i in 0..COLS8K * ROWS8K {
+        r.apply(Event::TileReady {
+            frame_seq: 5,
+            tile_x: (i % COLS8K) as u8,
+            tile_y: (i / COLS8K) as u8,
+            rgba: index_rgba(i).repeat(32 * 32),
+        })
+        .expect("tile");
+    }
+    let mut tick_no = 0;
+    for n in 1..=50u64 {
+        tick_no = n;
+        let _ = tick(&mut r, n);
+        if !r.has_deferred_work() {
+            break;
+        }
+        sleep(2).await;
+    }
+    tick(&mut r, tick_no + 1);
+    // The first tile, the last, and the ones either side of 16383 (the old bound).
+    for i in [0, 1, 16382, 16383, 16384, 32398, 32399] {
+        let (tx, ty) = (i % COLS8K, i / COLS8K);
+        for (dx, dy) in [(0, 0), (31, 31), (16, 16)] {
+            assert_eq!(
+                px(&r, tx * 32 + dx, ty * 32 + dy).await,
+                index_rgba(i),
+                "tile {i} ({tx},{ty}) +({dx},{dy})"
+            );
+        }
+    }
+}
+
+#[wasm_bindgen_test]
+async fn an_8k_frame_decodes_cdf53_in_its_last_tile_on_whichever_path_it_gets() {
+    let mut r = new_renderer("auto").await;
+    r.apply(dims(W8K, H8K)).expect("resize");
+    assert_eq!((r.fb_width(), r.fb_height()), (W8K, H8K));
+    // The plane store of 32400 tiles is 166 MiB: on an adapter with a 128 MiB
+    // storage binding the grid refuses it and the CPU decoder takes over. Either
+    // way the last tile must come out exact.
+    let (tx, ty) = ((COLS8K - 1) as u8, (ROWS8K - 1) as u8);
+    for (k, p) in passes(3).iter().enumerate() {
+        r.apply(pass_event(p, tx, ty, 1, k == 0)).unwrap();
+    }
+    for n in 1..=200u64 {
+        let _ = tick(&mut r, n);
+        if !r.has_deferred_work() {
+            break;
+        }
+        sleep(2).await;
+    }
+    tick(&mut r, 300);
+    web_sys::console::log_1(&format!("8K CDF 5/3 path: {}", r.cdf53_path()).into());
+    let mut st = Cdf53TileState::new();
+    let mut shown = None;
+    for p in &passes(3) {
+        if let Some(rgba) = st.integrate(0, 0, p) {
+            shown = Some(rgba);
+        }
+    }
+    let shown = shown.expect("the CPU decoder drew the tile");
+    let (x0, y0) = (tx as u32 * 32, ty as u32 * 32);
+    let bytes = JsFuture::from(r.read_pixel_rect(x0, y0, 32, 32).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        Uint8Array::new(&bytes).to_vec(),
+        shown,
+        "the last tile of an 8K frame"
     );
 }

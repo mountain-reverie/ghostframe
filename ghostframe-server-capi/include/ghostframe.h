@@ -182,6 +182,65 @@ typedef struct GfRect {
 } GfRect;
 
 /**
+ * A frame given as a dmabuf instead of pixels; see `GfFrame::dmabuf`. The
+ * embedder reads nothing back and the call copies nothing: the library
+ * imports the buffer on its GPU, on its own threads.
+ *
+ * The buffer is one linear plane of 32-bit pixels in the byte order of
+ * `GfFrame::pixels` (`DRM_FORMAT_XRGB8888` or `ARGB8888`) that starts at
+ * byte 0 of the descriptor, with the frame's `width`, `height` and
+ * `stride`. The descriptor must be at least
+ * `(height - 1) * stride + width * 4` bytes.
+ *
+ * From a `gf_server_try_submit_frame` that returned `0` until `release` is
+ * called, the embedder must not write the buffer (draw into it, or give it
+ * back to a swapchain that will): the library reads it on its own threads
+ * during that time. It waits up to 50 ms for rendering that was still in
+ * flight when the frame was submitted: it polls the descriptor for the
+ * buffer's implicit write fence, so a flush (`glFlush`, or the swap) before
+ * the call is enough and no `glFinish` is needed.
+ *
+ * The same buffer may be submitted again before it was released; each call
+ * that returned `0` gets its own `release`.
+ *
+ * The struct grows as `GfFrame` does: set `struct_size` to
+ * `sizeof(GfDmabuf)`. A smaller value is an error.
+ */
+typedef struct GfDmabuf {
+  /**
+   * `sizeof(GfDmabuf)` of the caller's header.
+   */
+  uint32_t struct_size;
+  /**
+   * The dmabuf. The library duplicates it during the call: the caller
+   * keeps its descriptor and may close it as soon as the call returns.
+   */
+  int32_t fd;
+  /**
+   * Called exactly once for every `gf_server_try_submit_frame` that
+   * returned `0`, when the library will not read the buffer again: the
+   * frame was processed, or dropped, or the server was destroyed. Never
+   * called for a call that returned anything else; the library then keeps
+   * nothing of the frame.
+   *
+   * Runs on any thread: one of the library's or, during
+   * `gf_server_destroy`, the one that called it. Never inside the
+   * `gf_server_try_submit_frame` that queued the frame, but possibly
+   * before that call has returned to its caller. It must return promptly,
+   * must not call back into this library and must not unwind: marshal to
+   * your own event loop. See `gf_server_destroy` for what holds when the
+   * server goes away.
+   *
+   * May be NULL for a buffer the embedder never writes again.
+   */
+  void (*release)(void *user_data);
+  /**
+   * Passed to `release`. It must stay valid until `release` was called.
+   */
+  void *user_data;
+} GfDmabuf;
+
+/**
  * One frame for `gf_server_try_submit_frame`. The struct grows by appending
  * fields, with the rule of `GfServerOptions`: set `struct_size` to
  * `sizeof(GfFrame)` of the header the caller was built against; a newer
@@ -203,7 +262,8 @@ typedef struct GfFrame {
   uint32_t stride;
   /**
    * BGRA pixels, valid for `stride * height` bytes during the call. The
-   * library copies them; they need not outlive it.
+   * library copies them; they need not outlive it. Ignored, and may be
+   * null, when `dmabuf` is set.
    */
   const uint8_t *pixels;
   uint32_t timestamp_us;
@@ -226,6 +286,16 @@ typedef struct GfFrame {
    * are those of the last frame taken.
    */
   uint32_t damage_count;
+  /**
+   * Null: the frame is `pixels`. Otherwise the frame is this dmabuf, of
+   * `width` x `height` pixels at `stride` bytes per row, and `pixels` is
+   * not read. The `GfDmabuf` itself need only be valid during the call.
+   * `damage` is accepted with a dmabuf and not used: the library compares
+   * the whole frame on its GPU.
+   *
+   * Read only when `struct_size` covers it.
+   */
+  const struct GfDmabuf *dmabuf;
 } GfFrame;
 
 /**
@@ -368,6 +438,9 @@ GfServerHandle gf_server_new_with_options(const struct GfServerOptions *options)
  * geometry that is zero, larger than 8128 per edge, has a stride below
  * `width * 4`, or spans 4 GiB or more).
  *
+ * Takes pixels only: a dmabuf (`GfDmabuf`) goes through
+ * `gf_server_try_submit_frame`.
+ *
  * # Safety
  * `handle` must be a valid pointer from `gf_server_new` or
  * `gf_server_new_with_options`, and must not be destroyed
@@ -393,10 +466,26 @@ int32_t gf_server_submit_frame(GfServerHandle handle,
  *   The library keeps nothing and retries nothing, so the client goes on
  *   showing an older frame until a later call returns `0`. Submit the
  *   *latest* pixels again then, not the dropped ones.
+ * - `3`  -- the frame is a dmabuf (`frame->dmabuf`) and the library cannot
+ *   read it on its GPU: the stride is not a multiple of 4, the descriptor
+ *   is smaller than the frame or has no size, or the GPU refused to import
+ *   an earlier dmabuf of this server. Nothing was queued and `release` is
+ *   not called. Submit this frame as pixels, and stop submitting dmabufs
+ *   to this server: the answer will not change. (A server always has a
+ *   GPU: `gf_server_new` fails without one. After a refused import the
+ *   library still shows the dmabuf frames it had taken, reading them
+ *   through a CPU mapping.)
  * - `-1` -- error: a null argument, `frame->struct_size` below the first
  *   version's size, a bad geometry (as for `gf_server_submit_frame`), a
- *   `damage_count` above 65536 (with or without `damage`), or the server
- *   has shut down.
+ *   `damage_count` above 65536 (with or without `damage`), null `pixels`
+ *   without a dmabuf, a `GfDmabuf` with a `struct_size` below its own or a
+ *   descriptor that is negative or cannot be duplicated, or the server has
+ *   shut down. `release` is not called.
+ *
+ * A dmabuf frame is not followed by `gf_server_try_submit_unchanged`: the
+ * library keeps no copy of a dmabuf's picture to apply a tick to, so the
+ * tick is dropped and the next one answers `2`. Submit the same dmabuf
+ * again while the screen is still.
  *
  * Quality refinement of a still picture advances with the submissions, so
  * an embedder whose screen goes still keeps ticking with
@@ -409,7 +498,11 @@ int32_t gf_server_submit_frame(GfServerHandle handle,
  * aligned for `GfFrame` and point to memory readable for
  * `frame->struct_size` bytes, whose `pixels` is valid for `stride * height`
  * bytes and whose `damage`, when not null, for `damage_count` rectangles;
- * none of them may be written by another thread during the call.
+ * none of them may be written by another thread during the call. With a
+ * `dmabuf`, that pointer must be aligned for `GfDmabuf` and readable for
+ * its own `struct_size` bytes, its `fd` must stay open during the call, and
+ * its `release` and `user_data` must be callable from any thread until
+ * `release` was called; `pixels` and `damage` are then not read.
  */
 int32_t gf_server_try_submit_frame(GfServerHandle handle, const struct GfFrame *frame);
 
@@ -580,6 +673,15 @@ int32_t gf_server_wait_for_client(GfServerHandle handle, uint32_t timeout_ms);
  * return, so after this returns no callback is running and none will run.
  * Then calls the input `release_held` callback, if one was given, on the
  * calling thread. Must not be called from a callback.
+ *
+ * Every dmabuf frame the library still holds is given back: `release` (see
+ * `GfDmabuf`) has been called for each frame that was queued or being
+ * processed by the time this returns. The one exception is a frame whose
+ * processing is stuck in a GPU or encoder call: the library waits 1.5 s
+ * for it, then leaves that thread behind, and the `release` of that one
+ * frame runs when the call comes back, after this function returned, or
+ * never. Keep the `user_data` of a `release` valid until it was called,
+ * not until this returns.
  *
  * # Safety
  * `handle` must be a valid pointer from `gf_server_new` or
