@@ -14,7 +14,8 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_void};
 use std::fmt::Write as _;
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::raw::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering};
@@ -28,7 +29,7 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 use ghostframe_lib::{
-    Content, DisplayController, DisplayError, FeedbackKind, FeedbackSink, FrameDamage,
+    Content, DisplayController, DisplayError, DmabufFrame, FeedbackKind, FeedbackSink, FrameDamage,
     FrameSubmission, GhostbridgeConfig, GhostframeServer, InputInjector, TileBits, TrySubmitError,
 };
 
@@ -49,6 +50,10 @@ pub struct FfiHandle {
     input: Option<Arc<dyn InputInjector>>,
     /// Whether an unchanged tick is of use; see `PixelsWanted`.
     pixels_wanted: PixelsWanted,
+    /// Set by the library's frame thread once the GPU refused to import a
+    /// submitted dmabuf: from then on `gf_server_try_submit_frame` answers
+    /// `3` to a dmabuf frame.
+    dmabuf_refused: Arc<AtomicBool>,
 }
 
 /// Whether the library needs pixels before it can use an unchanged tick.
@@ -220,6 +225,7 @@ unsafe fn start_server(
                 _rt: rt,
                 input,
                 pixels_wanted: PixelsWanted::new(),
+                dmabuf_refused: Arc::new(AtomicBool::new(false)),
             }))
         }
         Err(e) => {
@@ -567,6 +573,9 @@ pub unsafe extern "C" fn gf_server_new_with_options(
 /// geometry that is zero, larger than 8128 per edge, has a stride below
 /// `width * 4`, or spans 4 GiB or more).
 ///
+/// Takes pixels only: a dmabuf (`GfDmabuf`) goes through
+/// `gf_server_try_submit_frame`.
+///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
 /// `gf_server_new_with_options`, and must not be destroyed
@@ -633,6 +642,65 @@ pub struct GfRect {
     pub height: u32,
 }
 
+/// A frame given as a dmabuf instead of pixels; see `GfFrame::dmabuf`. The
+/// embedder reads nothing back and the call copies nothing: the library
+/// imports the buffer on its GPU, on its own threads.
+///
+/// The buffer is one linear plane of 32-bit pixels in the byte order of
+/// `GfFrame::pixels` (`DRM_FORMAT_XRGB8888` or `ARGB8888`) that starts at
+/// byte 0 of the descriptor, with the frame's `width`, `height` and
+/// `stride`. The descriptor must be at least
+/// `(height - 1) * stride + width * 4` bytes.
+///
+/// From a `gf_server_try_submit_frame` that returned `0` until `release` is
+/// called, the embedder must not write the buffer (draw into it, or give it
+/// back to a swapchain that will): the library reads it on its own threads
+/// during that time. It waits up to 50 ms for rendering that was still in
+/// flight when the frame was submitted: it polls the descriptor for the
+/// buffer's implicit write fence, so a flush (`glFlush`, or the swap) before
+/// the call is enough and no `glFinish` is needed.
+///
+/// The same buffer may be submitted again before it was released; each call
+/// that returned `0` gets its own `release`.
+///
+/// The struct grows as `GfFrame` does: set `struct_size` to
+/// `sizeof(GfDmabuf)`. A smaller value is an error.
+#[repr(C)]
+pub struct GfDmabuf {
+    /// `sizeof(GfDmabuf)` of the caller's header.
+    pub struct_size: u32,
+    /// The dmabuf. The library duplicates it during the call: the caller
+    /// keeps its descriptor and may close it as soon as the call returns.
+    pub fd: i32,
+    /// Called exactly once for every `gf_server_try_submit_frame` that
+    /// returned `0`, when the library will not read the buffer again: the
+    /// frame was processed, or dropped, or the server was destroyed. Never
+    /// called for a call that returned anything else; the library then keeps
+    /// nothing of the frame.
+    ///
+    /// Runs on any thread: one of the library's or, during
+    /// `gf_server_destroy`, the one that called it. Never inside the
+    /// `gf_server_try_submit_frame` that queued the frame, but possibly
+    /// before that call has returned to its caller. It must return promptly,
+    /// must not call back into this library and must not unwind: marshal to
+    /// your own event loop. See `gf_server_destroy` for what holds when the
+    /// server goes away.
+    ///
+    /// May be NULL for a buffer the embedder never writes again.
+    pub release: Option<unsafe extern "C" fn(user_data: *mut c_void)>,
+    /// Passed to `release`. It must stay valid until `release` was called.
+    pub user_data: *mut c_void,
+}
+
+/// The size of `GfDmabuf` in its first version, and the smallest
+/// `struct_size` accepted. Keep it fixed when a field is appended.
+const GF_DMABUF_V1_SIZE: usize =
+    std::mem::offset_of!(GfDmabuf, user_data) + size_of::<*mut c_void>();
+
+// Appending a field breaks this on purpose: change `==` to `<=` here, and
+// read the new field only when `struct_size` reaches past it.
+const _: () = assert!(GF_DMABUF_V1_SIZE == size_of::<GfDmabuf>());
+
 /// One frame for `gf_server_try_submit_frame`. The struct grows by appending
 /// fields, with the rule of `GfServerOptions`: set `struct_size` to
 /// `sizeof(GfFrame)` of the header the caller was built against; a newer
@@ -649,7 +717,8 @@ pub struct GfFrame {
     /// Bytes per row, at least `width * 4`.
     pub stride: u32,
     /// BGRA pixels, valid for `stride * height` bytes during the call. The
-    /// library copies them; they need not outlive it.
+    /// library copies them; they need not outlive it. Ignored, and may be
+    /// null, when `dmabuf` is set.
     pub pixels: *const u8,
     pub timestamp_us: u32,
     /// What changed since the last frame the library took (a call that
@@ -667,6 +736,14 @@ pub struct GfFrame {
     /// Rectangles at `damage`. `0` with a non-null `damage` says the pixels
     /// are those of the last frame taken.
     pub damage_count: u32,
+    /// Null: the frame is `pixels`. Otherwise the frame is this dmabuf, of
+    /// `width` x `height` pixels at `stride` bytes per row, and `pixels` is
+    /// not read. The `GfDmabuf` itself need only be valid during the call.
+    /// `damage` is accepted with a dmabuf and not used: the library compares
+    /// the whole frame on its GPU.
+    ///
+    /// Read only when `struct_size` covers it.
+    pub dmabuf: *const GfDmabuf,
 }
 
 /// The size of `GfFrame` in its first version: up to and including
@@ -686,6 +763,17 @@ const _: () = assert!(
         <= std::mem::offset_of!(GfFrame, damage)
 );
 
+/// The size of `GfFrame` once it carries `dmabuf`. A second-version caller
+/// passes `sizeof` of its header, which ends where `dmabuf` starts: the
+/// field is not read below this size.
+const GF_FRAME_V3_SIZE: usize =
+    std::mem::offset_of!(GfFrame, dmabuf) + size_of::<*const GfDmabuf>();
+
+const _: () = assert!(
+    GF_FRAME_V2_SIZE.next_multiple_of(align_of::<GfFrame>())
+        <= std::mem::offset_of!(GfFrame, dmabuf)
+);
+
 /// More rectangles than any embedder has reason to send; a larger count is
 /// taken for a corrupt struct.
 const MAX_DAMAGE_RECTS: u32 = 1 << 16;
@@ -701,6 +789,37 @@ struct ParsedFrame {
     len: usize,
     /// The rectangles of a non-null `damage`, and how many.
     damage: Option<(*const GfRect, usize)>,
+    /// The dmabuf of a frame that has one; `pixels` is then not read.
+    dmabuf: Option<ParsedDmabuf>,
+}
+
+/// A `GfDmabuf` that passed validation, read out of the caller's struct.
+struct ParsedDmabuf {
+    /// The caller's descriptor, not negative; borrowed for the call.
+    fd: i32,
+    release: Option<CRelease>,
+}
+
+/// The embedder's `release` and the `user_data` it takes.
+struct CRelease {
+    release: unsafe extern "C" fn(*mut c_void),
+    user_data: *mut c_void,
+}
+
+// SAFETY: the embedder accepts this contract by setting `GfDmabuf::release`:
+// it is called from any of the library's threads, and `user_data` must be
+// usable from them until then. The function pointer is a plain code address;
+// the library never dereferences `user_data` itself.
+unsafe impl Send for CRelease {}
+
+impl CRelease {
+    /// Tell the embedder its buffer is free. Consumes the value: one call.
+    fn call(self) {
+        // SAFETY: the embedder guarantees `release` callable from any thread
+        // with this `user_data` until it was called, and `self` is consumed
+        // here, so this is the one call.
+        unsafe { (self.release)(self.user_data) };
+    }
 }
 
 /// Validate the caller's frame; `None` when unusable. Reads field by field:
@@ -708,7 +827,9 @@ struct ParsedFrame {
 /// reference to the whole struct may exist. Does not read the pixels.
 ///
 /// # Safety
-/// `frame` must be non-null and readable for its own `struct_size` bytes.
+/// `frame` must be non-null and readable for its own `struct_size` bytes,
+/// and its `dmabuf`, when `struct_size` covers it and it is not null, aligned
+/// for `GfDmabuf` and readable for that struct's own `struct_size` bytes.
 unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
     // SAFETY: the caller guarantees `frame` is readable for `struct_size`
     // bytes, and that field is the first of the struct.
@@ -728,7 +849,42 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
             std::ptr::addr_of!((*frame).timestamp_us).read(),
         )
     };
-    if pixels.is_null() {
+    let dmabuf = if usize::try_from(struct_size).is_ok_and(|n| n >= GF_FRAME_V3_SIZE) {
+        // SAFETY: `struct_size` covers the third version, which ends after
+        // `dmabuf`, so the field lies inside the bytes the caller guarantees
+        // readable.
+        unsafe { std::ptr::addr_of!((*frame).dmabuf).read() }
+    } else {
+        std::ptr::null()
+    };
+    let dmabuf = if dmabuf.is_null() {
+        None
+    } else {
+        // SAFETY: the caller guarantees a non-null `dmabuf` readable for its
+        // own `struct_size` bytes, and that field is the first of the struct.
+        let dmabuf_size = unsafe { std::ptr::addr_of!((*dmabuf).struct_size).read() };
+        if usize::try_from(dmabuf_size).map_or(true, |n| n < GF_DMABUF_V1_SIZE) {
+            return None;
+        }
+        // SAFETY: `dmabuf_size` covers the first version, which ends after
+        // `user_data`: every field read here lies inside the bytes the caller
+        // guarantees readable.
+        let (fd, release, user_data) = unsafe {
+            (
+                std::ptr::addr_of!((*dmabuf).fd).read(),
+                std::ptr::addr_of!((*dmabuf).release).read(),
+                std::ptr::addr_of!((*dmabuf).user_data).read(),
+            )
+        };
+        if fd < 0 {
+            return None;
+        }
+        Some(ParsedDmabuf {
+            fd,
+            release: release.map(|release| CRelease { release, user_data }),
+        })
+    };
+    if pixels.is_null() && dmabuf.is_none() {
         return None;
     }
     let (damage, damage_count) =
@@ -756,16 +912,91 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
         timestamp_us,
         len: frame_byte_len(width, height, stride)?,
         damage: (!damage.is_null()).then_some((damage, damage_count as usize)),
+        dmabuf,
     })
+}
+
+/// Why a dmabuf frame was not prepared for the queue.
+#[derive(Debug, PartialEq, Eq)]
+enum DmabufRefusal {
+    /// The descriptor could not be duplicated: an error of the call.
+    Error,
+    /// The library cannot read this buffer on its GPU; the embedder is to
+    /// submit pixels.
+    Unusable,
+}
+
+/// The library's own descriptor of the dmabuf of `f`, checked for what the
+/// GPU import needs: a stride of whole pixels and a descriptor as large as
+/// the frame. Attaches nothing of the embedder's: dropping the result only
+/// closes the duplicate.
+///
+/// # Safety
+/// `dmabuf.fd` must be an open descriptor for the duration of the call.
+unsafe fn duplicate_dmabuf(
+    f: &ParsedFrame,
+    dmabuf: &ParsedDmabuf,
+    refused: &AtomicBool,
+) -> Result<OwnedFd, DmabufRefusal> {
+    if refused.load(AtomicOrdering::Acquire) || !f.stride.is_multiple_of(4) {
+        return Err(DmabufRefusal::Unusable);
+    }
+    // SAFETY: the caller guarantees `dmabuf.fd` open for this call, which
+    // the borrow does not outlive.
+    let fd = unsafe { BorrowedFd::borrow_raw(dmabuf.fd) }
+        .try_clone_to_owned()
+        .map_err(|_| DmabufRefusal::Error)?;
+    // A dmabuf reports its size as the end of the file. The offset is put
+    // back: it is shared with the caller's descriptor.
+    let mut file = std::fs::File::from(fd);
+    let size = file.seek(SeekFrom::End(0));
+    let rewound = file.rewind();
+    let need = u64::from(f.height - 1) * u64::from(f.stride) + u64::from(f.width) * 4;
+    match (size, rewound) {
+        (Ok(size), Ok(())) if size >= need => Ok(OwnedFd::from(file)),
+        _ => Err(DmabufRefusal::Unusable),
+    }
 }
 
 /// The submission a validated frame describes, copying its pixels and
 /// turning its rectangles into tiles.
 ///
+/// For a dmabuf frame, `dmabuf` is the library's descriptor of it and the
+/// flag the frame thread sets when the GPU refuses it; neither `f.pixels`
+/// nor `f.damage` is read. The submission owns the embedder's `release` from
+/// here on, and calls it when dropped.
+///
 /// # Safety
-/// `f.pixels` must be valid for `f.len` bytes, and the rectangles of
-/// `f.damage` for their count.
-unsafe fn submission_of(f: &ParsedFrame) -> FrameSubmission {
+/// Without `dmabuf`, `f.pixels` must be valid for `f.len` bytes, and the
+/// rectangles of `f.damage` for their count.
+unsafe fn submission_of(
+    f: &ParsedFrame,
+    dmabuf: Option<(OwnedFd, &Arc<AtomicBool>)>,
+) -> FrameSubmission {
+    if let Some((fd, refused)) = dmabuf {
+        let release = f.dmabuf.as_ref().and_then(|d| d.release.as_ref());
+        let release = release.map(|r| CRelease {
+            release: r.release,
+            user_data: r.user_data,
+        });
+        let frame = DmabufFrame::new(fd).report_cpu_ingest(refused.clone());
+        // Nothing below can unwind: once `release` is attached, the frame is
+        // queued and the call returns 0.
+        return FrameSubmission {
+            width: f.width,
+            height: f.height,
+            stride: f.stride,
+            pixels: Vec::new().into(),
+            dmabuf_fd: Some(match release {
+                Some(release) => frame.on_release(move || release.call()),
+                None => frame,
+            }),
+            timestamp_us: f.timestamp_us,
+            content: Content::Pixels,
+            damage: FrameDamage::Unknown,
+            capture_done_ns: 0,
+        };
+    }
     let damage = f.damage.map_or(FrameDamage::Unknown, |(rects, count)| {
         let mut hint = TileBits::new(f.width, f.height);
         // A zero count never forms the slice: `rects` may then be any
@@ -811,10 +1042,26 @@ unsafe fn submission_of(f: &ParsedFrame) -> FrameSubmission {
 ///   The library keeps nothing and retries nothing, so the client goes on
 ///   showing an older frame until a later call returns `0`. Submit the
 ///   *latest* pixels again then, not the dropped ones.
+/// - `3`  -- the frame is a dmabuf (`frame->dmabuf`) and the library cannot
+///   read it on its GPU: the stride is not a multiple of 4, the descriptor
+///   is smaller than the frame or has no size, or the GPU refused to import
+///   an earlier dmabuf of this server. Nothing was queued and `release` is
+///   not called. Submit this frame as pixels, and stop submitting dmabufs
+///   to this server: the answer will not change. (A server always has a
+///   GPU: `gf_server_new` fails without one. After a refused import the
+///   library still shows the dmabuf frames it had taken, reading them
+///   through a CPU mapping.)
 /// - `-1` -- error: a null argument, `frame->struct_size` below the first
 ///   version's size, a bad geometry (as for `gf_server_submit_frame`), a
-///   `damage_count` above 65536 (with or without `damage`), or the server
-///   has shut down.
+///   `damage_count` above 65536 (with or without `damage`), null `pixels`
+///   without a dmabuf, a `GfDmabuf` with a `struct_size` below its own or a
+///   descriptor that is negative or cannot be duplicated, or the server has
+///   shut down. `release` is not called.
+///
+/// A dmabuf frame is not followed by `gf_server_try_submit_unchanged`: the
+/// library keeps no copy of a dmabuf's picture to apply a tick to, so the
+/// tick is dropped and the next one answers `2`. Submit the same dmabuf
+/// again while the screen is still.
 ///
 /// Quality refinement of a still picture advances with the submissions, so
 /// an embedder whose screen goes still keeps ticking with
@@ -827,7 +1074,11 @@ unsafe fn submission_of(f: &ParsedFrame) -> FrameSubmission {
 /// aligned for `GfFrame` and point to memory readable for
 /// `frame->struct_size` bytes, whose `pixels` is valid for `stride * height`
 /// bytes and whose `damage`, when not null, for `damage_count` rectangles;
-/// none of them may be written by another thread during the call.
+/// none of them may be written by another thread during the call. With a
+/// `dmabuf`, that pointer must be aligned for `GfDmabuf` and readable for
+/// its own `struct_size` bytes, its `fd` must stay open during the call, and
+/// its `release` and `user_data` must be callable from any thread until
+/// `release` was called; `pixels` and `damage` are then not read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gf_server_try_submit_frame(
     handle: GfServerHandle,
@@ -845,20 +1096,66 @@ pub unsafe extern "C" fn gf_server_try_submit_frame(
     // SAFETY: the caller guarantees `handle` came from `gf_server_new*` and
     // has not been destroyed.
     let ffi = unsafe { &*handle };
-    guarded(-1, || {
-        // SAFETY: `f` came from `parse_frame`, whose pointers the caller
-        // guarantees valid during this call: `pixels` for `stride * height`
-        // bytes and `damage` for `damage_count` rectangles.
-        let queued = ffi.server.try_submit_frame(|| unsafe { submission_of(&f) });
-        match queued {
-            Ok(()) => {
-                ffi.pixels_wanted.pixels_queued(ffi.server.feedback());
-                0
-            }
-            Err(TrySubmitError::Full) => 1,
-            Err(TrySubmitError::Closed) => -1,
-        }
-    })
+    // SAFETY: `f` came from `parse_frame`, whose pointers the caller
+    // guarantees valid during this call: `pixels` for `stride * height`
+    // bytes, `damage` for `damage_count` rectangles, and the descriptor of
+    // `dmabuf` open.
+    let queued = guarded(-1, || unsafe {
+        try_queue(&f, &ffi.dmabuf_refused, &ffi.server)
+    });
+    if queued == 0 {
+        // Guarded apart: the frame is queued and its `release` will run, so
+        // nothing after it may turn the `0` into an error.
+        guarded((), || {
+            ffi.pixels_wanted.pixels_queued(ffi.server.feedback());
+        });
+    }
+    queued
+}
+
+/// Where `gf_server_try_submit_frame` queues: the server, or a queue of the
+/// tests.
+trait FrameQueue {
+    /// [`GhostframeServer::try_submit_frame`].
+    fn try_submit(
+        &self,
+        make_frame: impl FnOnce() -> FrameSubmission,
+    ) -> Result<(), TrySubmitError>;
+}
+
+impl FrameQueue for GhostframeServer {
+    fn try_submit(
+        &self,
+        make_frame: impl FnOnce() -> FrameSubmission,
+    ) -> Result<(), TrySubmitError> {
+        self.try_submit_frame(make_frame)
+    }
+}
+
+/// Queue a validated frame; the return value is
+/// `gf_server_try_submit_frame`'s. The embedder's `release` is attached only
+/// to a frame that has its slot in the queue, so it runs for a `0` and for
+/// nothing else.
+///
+/// # Safety
+/// `f.pixels` must be valid for `f.len` bytes and the rectangles of
+/// `f.damage` for their count, or the descriptor of `f.dmabuf` open.
+unsafe fn try_queue(f: &ParsedFrame, refused: &Arc<AtomicBool>, queue: &impl FrameQueue) -> i32 {
+    let dmabuf = match &f.dmabuf {
+        None => None,
+        // SAFETY: the caller guarantees the descriptor open.
+        Some(dmabuf) => match unsafe { duplicate_dmabuf(f, dmabuf, refused) } {
+            Ok(fd) => Some((fd, refused)),
+            Err(DmabufRefusal::Unusable) => return 3,
+            Err(DmabufRefusal::Error) => return -1,
+        },
+    };
+    // SAFETY: the caller's guarantees are those of `submission_of`.
+    match queue.try_submit(|| unsafe { submission_of(f, dmabuf) }) {
+        Ok(()) => 0,
+        Err(TrySubmitError::Full) => 1,
+        Err(TrySubmitError::Closed) => -1,
+    }
 }
 
 /// The tick of a screen that did not change.
@@ -1517,6 +1814,15 @@ pub unsafe extern "C" fn gf_server_wait_for_client(handle: GfServerHandle, timeo
 /// Then calls the input `release_held` callback, if one was given, on the
 /// calling thread. Must not be called from a callback.
 ///
+/// Every dmabuf frame the library still holds is given back: `release` (see
+/// `GfDmabuf`) has been called for each frame that was queued or being
+/// processed by the time this returns. The one exception is a frame whose
+/// processing is stuck in a GPU or encoder call: the library waits 1.5 s
+/// for it, then leaves that thread behind, and the `release` of that one
+/// frame runs when the call comes back, after this function returned, or
+/// never. Keep the `user_data` of a `release` valid until it was called,
+/// not until this returns.
+///
 /// # Safety
 /// `handle` must be a valid pointer from `gf_server_new` or
 /// `gf_server_new_with_options`, or null. No other call on `handle` may be in
@@ -1642,6 +1948,7 @@ mod tests {
             timestamp_us: 0,
             damage: std::ptr::null(),
             damage_count: 0,
+            dmabuf: std::ptr::null(),
         };
         // SAFETY: each call has a null argument and returns at the null check,
         // before the dangling handle or the frame is read.
@@ -1661,6 +1968,7 @@ mod tests {
             timestamp_us: 9,
             damage: std::ptr::null(),
             damage_count: 0,
+            dmabuf: std::ptr::null(),
         }
     }
 
@@ -1745,7 +2053,7 @@ mod tests {
     /// `frame_of`, sized as a caller built against the second version.
     fn frame_v2_of(px: &[u8; 16], width: u32, height: u32, stride: u32) -> GfFrame {
         GfFrame {
-            struct_size: size_of::<GfFrame>() as u32,
+            struct_size: std::mem::offset_of!(GfFrame, dmabuf) as u32,
             ..frame_of(px, width, height, stride)
         }
     }
@@ -1756,7 +2064,7 @@ mod tests {
         // SAFETY: the tests build `frame` over arrays that outlive it:
         // `pixels` over `stride * height` bytes, `damage` over
         // `damage_count` rectangles.
-        Some(unsafe { submission_of(&f) })
+        Some(unsafe { submission_of(&f, None) })
     }
 
     fn hinted_tiles(damage: &FrameDamage, tiles: usize) -> Option<Vec<usize>> {
@@ -1819,10 +2127,11 @@ mod tests {
             timestamp_us: 0,
             len: 0,
             damage: Some((rects.as_ptr(), rects.len())),
+            dmabuf: None,
         };
         // SAFETY: `len` is zero, for which a dangling non-null pointer is a
         // valid slice, and `rects` holds the two rectangles the count names.
-        let s = unsafe { submission_of(&f) };
+        let s = unsafe { submission_of(&f, None) };
         assert_eq!(hinted_tiles(&s.damage, 6), Some(vec![1, 5]));
     }
 
@@ -1905,6 +2214,340 @@ mod tests {
         assert!(parse(&frame_of(&px, 0, 2, 8)).is_none());
         assert!(parse(&frame_of(&px, 2, 2, 7)).is_none());
         assert!(parse(&frame_of(&px, MAX_FRAME_DIM + 1, 2, u32::MAX)).is_none());
+    }
+
+    // ── dmabuf frames ────────────────────────────────────────────────────
+
+    /// A descriptor of `len` bytes standing in for a dmabuf: nothing here
+    /// reads it.
+    fn memfd(len: usize) -> OwnedFd {
+        use std::os::fd::FromRawFd;
+        // SAFETY: plain libc calls; the name is a NUL-terminated literal, and
+        // the descriptor is owned here once `memfd_create` succeeded.
+        unsafe {
+            let fd = libc::memfd_create(c"gf-capi-dmabuf".as_ptr(), 0);
+            assert!(fd >= 0, "memfd_create");
+            assert_eq!(libc::ftruncate(fd, len as i64), 0);
+            OwnedFd::from_raw_fd(fd)
+        }
+    }
+
+    /// The embedder's `release`: counts its calls in the `AtomicU32` that
+    /// `user_data` points to.
+    unsafe extern "C" fn count_release(user_data: *mut c_void) {
+        // SAFETY: every test passes a pointer to an `AtomicU32` that outlives
+        // the frames it submits.
+        unsafe { &*user_data.cast::<AtomicU32>() }.fetch_add(1, AtomicOrdering::SeqCst);
+    }
+
+    fn dmabuf_of(fd: &OwnedFd, released: &AtomicU32) -> GfDmabuf {
+        use std::os::fd::AsRawFd;
+        GfDmabuf {
+            struct_size: size_of::<GfDmabuf>() as u32,
+            fd: fd.as_raw_fd(),
+            release: Some(count_release),
+            user_data: std::ptr::from_ref(released).cast_mut().cast(),
+        }
+    }
+
+    /// A 2x2 frame that is `dmabuf`, with no pixels.
+    fn dmabuf_frame(dmabuf: &GfDmabuf) -> GfFrame {
+        GfFrame {
+            struct_size: size_of::<GfFrame>() as u32,
+            width: 2,
+            height: 2,
+            stride: 8,
+            pixels: std::ptr::null(),
+            timestamp_us: 9,
+            damage: std::ptr::null(),
+            damage_count: 0,
+            dmabuf,
+        }
+    }
+
+    /// The server's frame queue (two slots), without the server.
+    struct TestQueue(tokio::sync::mpsc::Sender<FrameSubmission>);
+
+    impl FrameQueue for TestQueue {
+        fn try_submit(
+            &self,
+            make_frame: impl FnOnce() -> FrameSubmission,
+        ) -> Result<(), TrySubmitError> {
+            use tokio::sync::mpsc::error::TrySendError;
+            match self.0.try_reserve() {
+                Ok(permit) => {
+                    permit.send(make_frame());
+                    Ok(())
+                }
+                Err(TrySendError::Full(())) => Err(TrySubmitError::Full),
+                Err(TrySendError::Closed(())) => Err(TrySubmitError::Closed),
+            }
+        }
+    }
+
+    fn test_queue() -> (
+        TestQueue,
+        tokio::sync::mpsc::Receiver<FrameSubmission>,
+        Arc<AtomicBool>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        (TestQueue(tx), rx, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// What `gf_server_try_submit_frame` returns for `frame` on `queue`.
+    fn try_submit(frame: &GfFrame, refused: &Arc<AtomicBool>, queue: &TestQueue) -> i32 {
+        let Some(f) = parse(frame) else {
+            return -1;
+        };
+        // SAFETY: the tests build `frame` over pixels and descriptors that
+        // outlive the call.
+        unsafe { try_queue(&f, refused, queue) }
+    }
+
+    fn releases(released: &AtomicU32) -> u32 {
+        released.load(AtomicOrdering::SeqCst)
+    }
+
+    #[test]
+    fn a_dmabuf_frame_needs_no_pixels_and_a_pixels_frame_does() {
+        let (fd, released) = (memfd(16), AtomicU32::new(0));
+        let dmabuf = dmabuf_of(&fd, &released);
+        let f = parse(&dmabuf_frame(&dmabuf)).unwrap();
+        assert!(f.pixels.is_null());
+        assert!(f.dmabuf.is_some());
+
+        let mut no_dmabuf = dmabuf_frame(&dmabuf);
+        no_dmabuf.dmabuf = std::ptr::null();
+        assert!(parse(&no_dmabuf).is_none());
+        // Parsing takes nothing: no release for a frame never queued.
+        assert_eq!(releases(&released), 0);
+    }
+
+    #[test]
+    fn parse_frame_rejects_a_short_or_descriptorless_dmabuf() {
+        let (fd, released) = (memfd(16), AtomicU32::new(0));
+        let mut dmabuf = dmabuf_of(&fd, &released);
+        dmabuf.struct_size -= 1;
+        assert!(parse(&dmabuf_frame(&dmabuf)).is_none());
+        let mut dmabuf = dmabuf_of(&fd, &released);
+        dmabuf.fd = -1;
+        assert!(parse(&dmabuf_frame(&dmabuf)).is_none());
+        // The geometry rules are those of a pixels frame.
+        let dmabuf = dmabuf_of(&fd, &released);
+        let mut frame = dmabuf_frame(&dmabuf);
+        frame.stride = 7;
+        assert!(parse(&frame).is_none());
+        assert_eq!(releases(&released), 0);
+    }
+
+    /// A caller built against the first or second header never set `dmabuf`:
+    /// whatever lies after its struct is not read, and its pixels are queued.
+    #[test]
+    fn an_older_struct_size_is_a_pixels_frame_whatever_follows_it() {
+        let px = [7u8; 16];
+        let (queue, mut rx, refused) = test_queue();
+        for struct_size in [
+            GF_FRAME_V1_SIZE,
+            GF_FRAME_V2_SIZE,
+            std::mem::offset_of!(GfFrame, dmabuf),
+        ] {
+            let frame = GfFrame {
+                struct_size: struct_size as u32,
+                // Not a `GfDmabuf`: reading it would fault.
+                dmabuf: std::ptr::NonNull::dangling().as_ptr(),
+                ..frame_of(&px, 2, 2, 8)
+            };
+            assert_eq!(try_submit(&frame, &refused, &queue), 0);
+            let queued = rx.try_recv().expect("queued");
+            assert!(queued.dmabuf_fd.is_none());
+            assert_eq!(&queued.pixels[..], &px[..]);
+        }
+    }
+
+    #[test]
+    fn a_queued_dmabuf_is_released_once_when_its_frame_is_dropped() {
+        use std::os::fd::AsFd;
+        let (fd, released) = (memfd(16), AtomicU32::new(0));
+        let dmabuf = dmabuf_of(&fd, &released);
+        let (queue, mut rx, refused) = test_queue();
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 0);
+        assert_eq!(releases(&released), 0);
+
+        let queued = rx.try_recv().expect("queued");
+        assert_eq!(
+            (
+                queued.width,
+                queued.height,
+                queued.stride,
+                queued.timestamp_us
+            ),
+            (2, 2, 8, 9)
+        );
+        assert!(queued.pixels.is_empty());
+        assert!(queued.content == Content::Pixels);
+        assert!(matches!(queued.damage, FrameDamage::Unknown));
+        // The library reads its own descriptor: the caller may close its own.
+        let library_fd = queued.dmabuf_fd.as_ref().expect("a dmabuf").as_fd();
+        assert_ne!(
+            std::os::fd::AsRawFd::as_raw_fd(&library_fd),
+            std::os::fd::AsRawFd::as_raw_fd(&fd)
+        );
+        drop(fd);
+        assert_eq!(releases(&released), 0);
+
+        // The library is done with the frame.
+        drop(queued);
+        assert_eq!(releases(&released), 1);
+        drop(rx);
+        drop(queue);
+        assert_eq!(releases(&released), 1);
+    }
+
+    /// The same buffer submitted twice is two frames, with a release each.
+    #[test]
+    fn each_queued_submission_of_a_dmabuf_has_its_own_release() {
+        let (fd, released) = (memfd(16), AtomicU32::new(0));
+        let dmabuf = dmabuf_of(&fd, &released);
+        let (queue, mut rx, refused) = test_queue();
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 0);
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 0);
+        drop(rx.try_recv().expect("first"));
+        assert_eq!(releases(&released), 1);
+        drop(rx.try_recv().expect("second"));
+        assert_eq!(releases(&released), 2);
+    }
+
+    #[test]
+    fn a_dmabuf_without_release_is_queued() {
+        let (fd, released) = (memfd(16), AtomicU32::new(0));
+        let mut dmabuf = dmabuf_of(&fd, &released);
+        dmabuf.release = None;
+        let (queue, mut rx, refused) = test_queue();
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 0);
+        drop(rx.try_recv().expect("queued"));
+        assert_eq!(releases(&released), 0);
+    }
+
+    /// Only a `0` owes a release: a full queue, a server that shut down and
+    /// a bad frame keep nothing, so they must call nothing, ever.
+    #[test]
+    fn a_dmabuf_that_is_not_queued_is_never_released() {
+        let (fd, released) = (memfd(16), AtomicU32::new(0));
+        let dmabuf = dmabuf_of(&fd, &released);
+        let (queue, rx, refused) = test_queue();
+        let px = [0u8; 16];
+        // Two pixels frames fill the queue.
+        assert_eq!(try_submit(&frame_of(&px, 2, 2, 8), &refused, &queue), 0);
+        assert_eq!(try_submit(&frame_of(&px, 2, 2, 8), &refused, &queue), 0);
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 1);
+
+        let mut bad = dmabuf_of(&fd, &released);
+        bad.struct_size = 4;
+        assert_eq!(try_submit(&dmabuf_frame(&bad), &refused, &queue), -1);
+
+        drop(rx);
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), -1);
+        drop(queue);
+        assert_eq!(releases(&released), 0);
+    }
+
+    /// A descriptor that is not open cannot be duplicated: an error, with
+    /// nothing queued.
+    #[test]
+    fn a_dmabuf_whose_descriptor_is_closed_is_an_error() {
+        let released = AtomicU32::new(0);
+        let (queue, mut rx, refused) = test_queue();
+        let fd = memfd(16);
+        let mut dmabuf = dmabuf_of(&fd, &released);
+        // A number no descriptor of this process has.
+        dmabuf.fd = i32::MAX;
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), -1);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(releases(&released), 0);
+    }
+
+    /// `3` tells the embedder to go back to pixels: for a buffer the GPU
+    /// import cannot take, and for every dmabuf once the GPU refused one.
+    /// Before the queue is looked at, so the answer does not depend on it.
+    #[test]
+    fn a_dmabuf_the_gpu_cannot_take_asks_for_pixels_and_is_not_released() {
+        let released = AtomicU32::new(0);
+        let (queue, mut rx, refused) = test_queue();
+
+        // 2x2 at a stride of 12 needs 20 bytes: the last row is not padded.
+        let padded = |dmabuf: &GfDmabuf| GfFrame {
+            stride: 12,
+            ..dmabuf_frame(dmabuf)
+        };
+        let small = memfd(19);
+        let dmabuf = dmabuf_of(&small, &released);
+        assert_eq!(try_submit(&padded(&dmabuf), &refused, &queue), 3);
+        let exact = memfd(20);
+        let dmabuf = dmabuf_of(&exact, &released);
+        assert_eq!(try_submit(&padded(&dmabuf), &refused, &queue), 0);
+        drop(rx.try_recv().expect("queued"));
+        assert_eq!(releases(&released), 1);
+
+        // A stride that is not a whole number of pixels.
+        let fd = memfd(64);
+        let dmabuf = dmabuf_of(&fd, &released);
+        let mut frame = dmabuf_frame(&dmabuf);
+        frame.stride = 10;
+        assert_eq!(try_submit(&frame, &refused, &queue), 3);
+
+        // A descriptor with no size (a socket) is no dmabuf.
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let socket = OwnedFd::from(socket);
+        let dmabuf = dmabuf_of(&socket, &released);
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 3);
+
+        // The frame thread saw the GPU refuse an import.
+        let dmabuf = dmabuf_of(&fd, &released);
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 0);
+        let queued = rx.try_recv().expect("queued");
+        refused.store(true, AtomicOrdering::Release);
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 3);
+        // Pixels still go through.
+        let px = [0u8; 16];
+        assert_eq!(try_submit(&frame_of(&px, 2, 2, 8), &refused, &queue), 0);
+        drop(queued);
+        assert_eq!(releases(&released), 2);
+        assert!(rx.try_recv().expect("the pixels frame").dmabuf_fd.is_none());
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// The offset of a dmabuf is shared with the caller's descriptor: the
+    /// size check leaves it at the start, where a reader expects it.
+    #[test]
+    fn the_size_check_leaves_the_callers_offset_at_the_start() {
+        use std::os::fd::AsRawFd;
+        let (fd, released) = (memfd(16), AtomicU32::new(0));
+        let dmabuf = dmabuf_of(&fd, &released);
+        let (queue, _rx, refused) = test_queue();
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 0);
+        // SAFETY: plain `lseek` on a descriptor this test owns.
+        assert_eq!(unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_CUR) }, 0);
+    }
+
+    /// `gf_server_destroy` with a dmabuf still queued: the queue lives in a
+    /// task of the runtime, as the server's does in its event loop, and
+    /// dropping the runtime drops it and joins the thread that does, so the
+    /// release has run by the time the teardown returns.
+    #[test]
+    fn tear_down_releases_a_dmabuf_that_is_still_queued() {
+        let (fd, released) = (memfd(16), AtomicU32::new(0));
+        let dmabuf = dmabuf_of(&fd, &released);
+        let (queue, rx, refused) = test_queue();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // An event loop that never takes the frame.
+        runtime.spawn(async move {
+            let _rx = rx;
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(try_submit(&dmabuf_frame(&dmabuf), &refused, &queue), 0);
+        assert_eq!(releases(&released), 0);
+        tear_down(queue, runtime, None);
+        assert_eq!(releases(&released), 1);
     }
 
     #[test]

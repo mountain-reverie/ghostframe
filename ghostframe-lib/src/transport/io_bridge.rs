@@ -2342,6 +2342,10 @@ fn parse_listen_port(listen_addr: &str) -> Result<u16, BridgeError> {
 mod tests;
 
 #[cfg(test)]
+#[path = "io_bridge/dmabuf_release_tests.rs"]
+mod dmabuf_release_tests;
+
+#[cfg(test)]
 #[path = "io_bridge/tile_coord_tests.rs"]
 mod tile_coord_tests;
 #[cfg(test)]

@@ -43,7 +43,7 @@ use std::os::fd::AsFd;
 
 use crate::capture::dmabuf::ReadbackFrame;
 use crate::capture::gpu_pipeline::{
-    FrameAnalysis, FramePaletteEntryRaw, GpuError, GpuFrameProcessor, TileAnalysis,
+    FrameAnalysis, FramePaletteEntryRaw, GpuError, GpuFrameProcessor, IngestTier, TileAnalysis,
 };
 use crate::config::H264BackendChoice;
 use crate::encoder::h264::backend::{
@@ -586,9 +586,17 @@ impl FrameBackend for GpuBackend {
             _ if frame.content == crate::frame_damage::Content::Unchanged => self
                 .processor
                 .process_frame_unchanged(frame.width, frame.height),
-            Some(fd) => self
-                .processor
-                .process_frame(fd, frame.width, frame.height, frame.stride),
+            Some(fd) => {
+                let result =
+                    self.processor
+                        .process_frame(fd, frame.width, frame.height, frame.stride);
+                if self.processor.last_ingest_tier() == Some(IngestTier::CpuMmap)
+                    && let Some(dmabuf) = &frame.dmabuf_fd
+                {
+                    dmabuf.note_cpu_ingest();
+                }
+                result
+            }
             None => self.processor.process_frame_from_pixels_damaged(
                 &frame.pixels,
                 frame.width,

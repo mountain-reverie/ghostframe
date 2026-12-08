@@ -27,3 +27,7 @@ tracing-subscriber = { workspace = true }
 
 [build-dependencies]
 cbindgen = { workspace = true }
+
+[dev-dependencies]
+# The tests' stand-in for a dmabuf is a memfd.
+libc = { workspace = true }

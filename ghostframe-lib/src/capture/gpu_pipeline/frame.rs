@@ -416,6 +416,15 @@ impl GpuFrameProcessor {
             // last frame the NV12 buffer and analysis describe.
             self.damage_baseline = false;
 
+            // The producer may still be drawing: neither the import below nor
+            // the CPU-mmap fallback may read the buffer before it is done.
+            if !crate::capture::dmabuf::wait_for_writers(
+                fd,
+                crate::capture::dmabuf::WRITERS_DONE_TIMEOUT,
+            ) {
+                tracing::debug!("dma-buf still being written after the wait; reading it as it is");
+            }
+
             // Import DMA-BUF as VkImage. This is transient: we destroy it at the
             // end of this function. We never reuse it as the SAD `prev_image`
             // because PRIME-exported FBs share physical memory across imports
