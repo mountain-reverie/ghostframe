@@ -17,13 +17,15 @@ export DISPLAY=:99
 # `register_server_node`) reads it from this container's log and approves the
 # registration on headscale. There is no auth key: the server refuses
 # TS_AUTHKEY. `login` refuses root, so it runs as `nobody` on a state
-# directory only that user can write; `capture` below runs as root and reads
-# the same directory.
+# directory only that user can write. `capture` below runs as root and refuses
+# a state directory another uid owns, so the directory is handed back to root
+# once `login` has returned.
 mkdir -p "$TS_STATE_DIR"
 chown nobody:nogroup "$TS_STATE_DIR"
 chmod 700 "$TS_STATE_DIR"
 HOME=/tmp setpriv --reuid=nobody --regid=nogroup --clear-groups \
     /usr/local/bin/ghostframe-server login
+chown -R root:root "$TS_STATE_DIR"
 
 # --x11-sink patterns repaint at up to 60 Hz, and the tests built on them were
 # tuned at 30 fps capture (the old DRM-direct default). Everything else keeps
