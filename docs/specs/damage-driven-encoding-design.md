@@ -3,7 +3,7 @@
 > **Update (#469).** The compare is now exact: a tile is dirty when any R, G or B byte differs from its reference (integer SAD above `DIRTY_ABOVE` = 0), so the `SAD_THRESHOLD` of 64 and the sub-threshold drift discussed below no longer exist. What was a threshold of 64 survives only as `MOTION_SAD`, a magnitude the frame-mode classifier reads: a dirty tile with SAD at most 64 summed levels (a handful of pixels) is *faint*; it is sent and its bytes are demand, but on its own it is not live motion for entering H.264. The text below is the design as written; read "threshold" in it as history.
 
 **Status:** design, not implemented. **Date:** 2026-10-29 · **Base:** master at 173ba45f
-**Context:** [ghostframe-server X11 spec](../superpowers/specs/2026-10-29-ghostframe-server-x11-design.md) §2 (non-goal: "`FrameSubmission::damage_tiles` is ignored by the library today"), [remediation scoreboard](../reviews/remediation-scoreboard.md) (C2 measurement, B2 note).
+**Context:** the 2026-10-29 ghostframe-server X11 design (a working plan, no longer in the tree) §2 (non-goal: "`FrameSubmission::damage_tiles` is ignored by the library today"), [remediation scoreboard](../reviews/remediation-scoreboard.md) (C2 measurement, B2 note).
 
 **Scope caveat.** CPU CDF 5/3 pass encode dominates a busy frame (63 ms at 4K/5 % dirty, measured). This design removes the screen-proportional work and makes idle nearly free; on its own it does **not** reach "well under 15 ms" for a full-screen tile frame. That target needs the pass encode moved or sped up, which is outside this note. Expect the win on idle, typing and mixed sessions, and as throughput headroom elsewhere.
 

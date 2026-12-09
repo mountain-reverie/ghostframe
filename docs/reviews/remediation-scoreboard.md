@@ -241,8 +241,8 @@ Flake: `e2e_palrle_exact_pixels` fails about 1 run in 5 on master (pixel (160,32
 
 After the last wave:
 1. Write the project documentation from the durable parts of the plans and reviews: architecture (capture, GPU pipeline, transport, clients), wire protocol, codecs (PalRLE, CDF 5/3 progressive refinement, H.264, FEC and repair), congestion control and bandwidth estimation.
-2. Repoint every reference to `docs/superpowers/` outside it (35 at last count, in 34 files, mostly code comments) at the new documents.
-3. Delete `docs/superpowers/` and add it to `.gitignore`, so agents' working plans stay local.
+2. Repoint every reference to the agents' working plans at the new documents. Done: code no longer cites them, and the last mentions in `docs/` name the plan by date and subject.
+3. Delete the working-plan directory and add it to `.gitignore`, so agents' working plans stay local. Done, with `ci/check-doc-links.py` added to the gates.
 4. Fold or remove the rest of the campaign's working notes under `docs/` in the same pass.
 
 Related, already enforced: no tracked file outside `docs/` may name a home directory (`ci/check-local-paths.sh`, #175).

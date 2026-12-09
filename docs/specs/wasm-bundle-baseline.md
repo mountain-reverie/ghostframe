@@ -5,7 +5,7 @@
 **Branch:** `feat/wasm-client-crate`
 
 This is a record. It exists so that step 4 of the wasm cutover
-(`docs/superpowers/specs/2026-09-11-wasm-cutover-design.md`, deleting the TS
+(the 2026-09-11 wasm cutover design, a working plan no longer in the tree: deleting the TS
 protocol modules and rewiring `main.ts`) can compare like-for-like instead of
 against nothing. At the time of measurement both the TypeScript protocol
 layer and the `ghostframe-client-wasm` crate are live in the tree, but

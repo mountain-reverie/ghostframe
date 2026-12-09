@@ -7,8 +7,8 @@
 > Historical. `main.ts`'s session loop, `decoder.ts` and `input/wire.ts` have
 > since been replaced by the Rust client in `ghostframe-client-wasm/src/app/`.
 
-This is the review artefact for Phase 4a of
-`docs/superpowers/plans/2026-09-11-wasm-cutover-final.md` (Task 1). It records
+This is the review artefact for Phase 4a (Task 1) of the 2026-09-11 final
+wasm cutover plan (a working plan, no longer in the tree; git history has it). It records
 every protocol function currently inlined in `main.ts`, its disposition once
 `WasmClientCore` takes over, the real `WasmClientCore` boundary signatures
 (verified against the generated `.d.ts`, not assumed), and the ten

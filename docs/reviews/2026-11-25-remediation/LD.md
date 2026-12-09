@@ -785,7 +785,7 @@ comment was dropped: `grep -c SAFETY` before and after must match.
 - **The C ABI.** `crate-type = ["cdylib", "staticlib", "rlib"]`
   (`ghostframe-lib/Cargo.toml:8`). No C, Go or other caller of `gf_server_*`
   exists in the repo. `ghostframe-server` uses `GhostframeServer` from Rust, and
-  `gf_server_new` appears only in old `docs/superpowers/plans`. The header is
+  `gf_server_new` appears only in old working plans. The header is
   kept alive by `build.rs:119` and its diff gate (`Justfile:314`,
   `.github/workflows/ci.yml:229`).
 
@@ -990,8 +990,8 @@ N|M3.x`) gets **131**.
 - Heaviest files: `capture/gpu_pipeline/frame.rs` 51,
   `transport/io_bridge.rs` 36, `gpu_pipeline/mod.rs` 32, `io_bridge/frame.rs`
   28, `transport/scheduler.rs` 18.
-- 18 comments cite `docs/...` paths. All exist today, but `docs/superpowers` is
-  slated for deletion (end-of-waves cleanup).
+- 18 comments cite `docs/...` paths. All exist today, but the agents' working plans
+  are slated for deletion (end-of-waves cleanup).
 - Concrete stale item: the double doc comment on `apply_injected_pcm_refs`
   (`io_bridge/h264_tx.rs:1031-1043`).
 - "no longer" and "Stage N" are often legitimate: "is no longer outstanding",
@@ -1005,7 +1005,7 @@ reviewed by a human:
    history clause only if it explains a non-obvious constraint, rephrased as
    the constraint ("must not X, because Y").
 2. Replace milestone tags (`M3.x`, `Phase N`, `Wave X`, `PR #n`, `(PR-xx)`) with
-   the design doc section or remove them. Never point at `docs/superpowers/*`.
+   the design doc section or remove them. Never point at the agents' working plans.
 3. Keep "Stage N" only where it names a current pipeline stage defined in one
    place (`gpu_pipeline/mod.rs`); otherwise remove it.
 4. Never touch code, `SAFETY:` comments, or log message strings.
