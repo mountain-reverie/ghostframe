@@ -120,7 +120,7 @@ pub(crate) const SCHEDULER_TICK_INTERVAL_US: f64 = 33_333.0;
 /// The floor's only legitimate job is to keep the rate above a single
 /// datagram per tick, so a tile can always make progress even when the
 /// estimate is pessimistic or not yet established. Everything above that
-/// belongs to the estimate. See `docs/specs/blocked-path-redesign.md`.
+/// belongs to the estimate. See `docs/congestion-control.md` §5.
 const SCHEDULER_TICK_BUDGET_FLOOR_DATAGRAMS: usize = 1;
 
 /// Datagram size assumed when no session is connected yet, so the floor is

@@ -10,8 +10,7 @@
 //! failing test in this file (`tests::stream_message_types_are_distinct`).
 //!
 //! Both crates re-export these names so existing paths keep working, and the
-//! web client reads them through the wasm getters in
-//! `ghostframe-client-wasm/src/constants.rs`.
+//! browser client (`ghostframe-client-wasm`) takes them from here too.
 //!
 //! ## What is *not* in this namespace
 //!
@@ -68,9 +67,9 @@ pub const HELLO_CAP_INDICES_RAW: u8 = 0x01;
 pub const HELLO_CAP_SUPPORTS_H264: u8 = 0x02;
 /// HELLO capability bit 2: the client speaks the v2 H.264 feedback -- it sends
 /// reset requests (stream 0x09) and, in later phases, frame acks (datagram
-/// 0x0A). It does not gate whether H.264 is sent: that is
-/// [`HELLO_CAP_SUPPORTS_H264`] alone. Every client reads the 22-byte v2 frame
-/// header; this bit says only that the client also gives feedback.
+/// 0x0A). The server serves H.264 only when both this bit and
+/// [`HELLO_CAP_SUPPORTS_H264`] are set (`session.rs`: `supports_h264 &&
+/// h264_acked_ref`); a client with only the latter is served the tile codec.
 pub const HELLO_CAP_H264_ACKED_REF: u8 = 0x04;
 /// HELLO capability bits that must be zero today; the server ignores them.
 pub const HELLO_CAPS_RESERVED_MASK: u8 = 0xF8;

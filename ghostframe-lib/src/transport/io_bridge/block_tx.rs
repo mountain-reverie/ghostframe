@@ -5,8 +5,9 @@
 //!
 //! The receive side feeds the same table: arrivals, RECOVERED, DECLINED,
 //! REPAIR_REQUEST and the deadline release all end in
-//! [`IoBridge::execute_block_actions`]. A lost source still also retransmits
-//! through the loss path, which is redundant and correct.
+//! [`IoBridge::execute_block_actions`]. A lost source of an open block does
+//! not retransmit through the loss path: `loss_path::detect` suppresses
+//! protected sources (`protected_suppressed`) and the block's outcome decides.
 
 use super::*;
 

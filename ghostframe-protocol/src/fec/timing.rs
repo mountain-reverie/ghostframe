@@ -7,8 +7,10 @@
 //! server both derive their deadlines from the functions below, so there is one
 //! home for the arithmetic and nothing to mirror.
 //!
-//! No `pub const` lives here on purpose: every `pub const` in this crate lands
-//! in the generated C header. The numbers are private; functions are exposed.
+//! No `pub const` lives here on purpose: the numbers are private and functions
+//! are exposed, so a value has one definition. (The generated C header does not
+//! see this crate: `ghostframe-server-capi/cbindgen.toml` sets `parse_deps =
+//! false`, so only that crate's own `src/lib.rs` is exported.)
 
 /// `T_adv` in microseconds by code. Code 0 means "nothing advertised": the span
 /// the client assumed before the code existed.

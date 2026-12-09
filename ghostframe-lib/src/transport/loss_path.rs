@@ -21,9 +21,12 @@ pub(crate) const PROBE_SCAN: usize = 32;
 /// being removed (content gone): 1,024 records at most.
 pub(crate) const PROBE_MAX_ROUNDS: usize = 32;
 
-/// RFC 9002 section 6.1.2: a transmission that left more than
-/// `9/8 x max(srtt, latest_rtt)` before the newest acknowledged departure is
-/// lost. The estimator is the emitter's own (departure-based, application
+/// RFC 9002 section 6.1.2's time threshold, `9/8 x max(srtt, latest_rtt)`. The
+/// ledger's time rule (`TransmissionLedger::detect_losses_at`) declares a
+/// transmission lost when a later departure has been acknowledged and
+/// `departure + threshold + reo <= now` (`reo` the learned reordering window,
+/// zero until a verdict was contradicted); a patient record's threshold is
+/// longer. The estimator is the emitter's own (departure-based, application
 /// acknowledgements), not quinn's: the acknowledgement being waited for is the
 /// application's.
 pub(crate) fn time_threshold(rtt: &RttEstimator) -> Duration {

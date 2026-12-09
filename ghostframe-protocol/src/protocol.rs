@@ -118,9 +118,11 @@ pub struct DatagramHeader {
     /// emitter chooses to begin with) on every fresh session. Within a
     /// session it is monotonic and identifies a **transmission**: every send
     /// gets its own value, retransmissions included. That is what lets an
-    /// acknowledgement say *which send* arrived, which the ACK envelope
-    /// (rev3) relies on and which the server's transmission ledger needs to
-    /// classify each datagram received or lost exactly once.
+    /// acknowledgement say *which send* arrived, which the server's
+    /// transmission ledger needs to classify each datagram received or lost
+    /// exactly once. The ACK itself (ACK v4, 0x08) names a *bundle*
+    /// (`bundle_seq`), not this value; `wire_seq` is the ledger identity of a
+    /// tile or H.264 datagram inside it and the sequence number goog_cc sees.
     ///
     /// Retransmissions used to reuse the original value. Duplicate suppression
     /// does not depend on that: tile assembly is idempotent per
@@ -143,14 +145,13 @@ pub struct DatagramHeader {
     /// end-to-end latency bench metrics.
     ///
     /// **For tile datagrams (`TILE_DATAGRAM_FLAG` set in `frame_seq`):**
-    /// SERVER EMIT TIME in microseconds (wall-clock, u32 wrap window
+    /// SERVER EMIT TIME in microseconds since the emitter's time base
+    /// (`ReliableTileEmitter::time_base`, not the wall clock; u32 wrap window
     /// ≈ 71 min). Stamped at the wire-write site in
     /// `reliable_emitter::ReliableTileEmitter::{submit_one,tick}`. Used by
-    /// the client's per-tier latency tracking AND echoed back to the server
-    /// via the ACK envelope's `arrival_time_ms_lo16` for the GCC
-    /// delay-gradient estimator. Semantics changed in 2026-06-27 — was
-    /// previously frame capture time for tile datagrams too, which was
-    /// useless for inter-datagram timing.
+    /// the client's per-tier latency tracking (`on_datagram_sent_at`). It is
+    /// not echoed: ACK v4's `arrival_time_ms_lo16` is the client's own receive
+    /// clock, and the server pairs it with its own departure stamps.
     pub timestamp_us: u32,
 }
 
@@ -280,7 +281,7 @@ pub struct TileFragmentInputs {
 
 /// Fragments a tile payload into MTU-sized datagrams.
 ///
-/// Each datagram = [DatagramHeader (12 B)][TileHeader (8 B)]\[payload_fragment\].
+/// Each datagram = [DatagramHeader (16 B)][TileHeader (8 B)]\[payload_fragment\].
 /// Empty payload (e.g. Skip codec) → single datagram with no payload bytes.
 ///
 /// # Errors

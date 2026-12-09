@@ -761,8 +761,10 @@ impl IoBridge {
             return;
         }
         let bytes_per_us = (self.rate.model_rate_bytes_per_s() / 1e6) as f32;
-        // The headroom guard reads the estimate itself, not the
-        // probe-inclusive model rate.
+        // The raw estimate itself, not the probe-inclusive model rate. The
+        // frame-mode rules and the headroom guard do not read it directly:
+        // they read `capacity_bps` below (the capacity tracker's validated
+        // rate, equal to this estimate until the first feedback).
         let snap = self.rate.bwe.snapshot();
         let bwe_estimate_bps = snap.bitrate_bps;
         // Capacity is the estimate until the first feedback has been seen.

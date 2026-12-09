@@ -49,8 +49,7 @@ pub struct NetShape {
     /// Link rate in **bits** per second. `netem rate`.
     ///
     /// Bits, not bytes -- unlike `netsim::CapTimeline`, whose `bps` parameter
-    /// is actually bytes per second (see `docs/specs/bwe-googcc-review.md`'s
-    /// measurement traps). Named to match what `tc` accepts so there is no
+    /// is actually bytes per second). Named to match what `tc` accepts so there is no
     /// second unit to get wrong.
     pub rate_bits_per_s: Option<u64>,
     /// Independent per-packet loss, as a percentage. `netem loss`.
