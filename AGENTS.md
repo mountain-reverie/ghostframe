@@ -133,7 +133,7 @@ also turns the harness features on, through ghostframe-lib's dev-dependency on
 itself, and the guard reads normal and build edges only.
 
 **`cargo build` does not rebuild the web client, and the client is embedded at
-compile time.** `ghostbridge/web_server.go` does `//go:embed all:dist`, so the
+compile time.** `ghostbridge/web_dist.go` does `//go:embed all:dist`, so the
 browser client is baked into the daemon binary. Building with
 `cargo build -p ghostframe-server` after a protocol change ships a server that
 no longer speaks the embedded client's protocol. The symptom is not a clear
@@ -217,7 +217,7 @@ That `cumulative emit` line is the most informative single line in the log:
 per-codec emission counts, `loss_path_resends` (retransmissions made by the loss path:
 verdicts and probes; called `rto_fired` before the per-pass timer was removed),
 `nack_received`, `emitter_ack_hits` /
-`ack_misses`, `retransmit_attempts_total`, `cache_pending_entries`, and the
+`emitter_ack_misses`, `retransmit_attempts_total`, `cache_pending_entries`, and the
 latency tiers.
 
 Since FEC v2 rev 6 every server-to-client datagram is a framed **bundle**
@@ -400,8 +400,10 @@ been judged. The browserless harness can mutate it off
 (`InjectedH264::no_probe_raise`) as a control. Measurements are in
 `docs/design/h264-transport.md` section 10.
 
-With `GHOSTFRAME_DAMAGE_MODE=shadow` or `on` the daemon also logs a cumulative
-`damage safety net` line every 5 s (target `ghostframe::server::damage`);
+Damage-driven encoding is on by default (`GHOSTFRAME_DAMAGE_MODE` is `on`;
+`shadow` computes the hints without acting on them, `off` disables the path, and
+an unrecognised value warns and means `off`). Unless it is `off` the daemon also
+logs a cumulative `damage safety net` line every 5 s (target `ghostframe::server::damage`);
 `corrections_unswept` against `dirty_tiles` is the would-have-been miss rate
 (design note section 3.4, "As landed (PR 4)").
 
@@ -447,10 +449,12 @@ only (every H.264 e2e is in `ci/skip-list.txt`), so CI never decodes the
 observed-mode stream in a browser.
 `GHOSTFRAME_LOSS_OVERRIDE=1` turns the off-by-default loss override back on.
 Every field and the variable are explained in
-[docs/design/h264-transport.md](docs/design/h264-transport.md). A zero
-`frame_acks_received` is expected (no client sends the 0x0A frame ack yet); it
-is on the separate `h264 client feedback` line, target
-`ghostframe_lib::transport::io_bridge`, not on `h264 stats`.
+[docs/design/h264-transport.md](docs/design/h264-transport.md). Both clients
+send the 0x0A frame ack (HELLO 0x04), so `frame_acks_received` should move with
+the decoded frames; it is on the separate `h264 client feedback` line, target
+`ghostframe_lib::transport::io_bridge`, not on `h264 stats`. A zero there on an
+H.264 session means the client did not send HELLO 0x04 or the acks never
+arrived.
 
 FEC v2 adaptive is always on; there is no switch (see "Reading FEC v2" below).
 The server groups bundles into blocks
@@ -498,12 +502,14 @@ the painted ticks since the last call. The console line `CDF 5/3 decode on the
 GPU (self-test passed ...)` or `... failed; decoding on the CPU` says which path
 a session took.
 
-The frame mode follows the bandwidth estimate: `mode.decision` reasons
-`bandwidth_short` (the tile codec's first pass stayed above 0.70 x the
-estimate for 500 ms) and `bandwidth_fits` (below 0.40 x for 1 s, with the
-exit repaint drainable in 1 s). Until the estimate has moved since the
-session reset the reason is `estimate_unknown` and the session stays in
-H.264. `first_pass_demand_bps` on the same line is the demand it compared.
+The frame mode follows bandwidth demand against capacity (`capacity_bps`, the
+capacity tracker's rate; equal to the estimate before the first feedback):
+`mode.decision` reasons `bandwidth_short` (the tile codec's first pass stayed
+above 0.70 x capacity for 500 ms) and `bandwidth_fits` (below 0.40 x for 1 s,
+with the exit repaint drainable in 1 s). Until the estimate has moved since the
+session reset the reason is `estimate_unknown` and the mode holds: the first
+session after the daemon starts begins in tiles, every later one begins in H.264
+(`fire_session_reset`), and each stays put until the estimate is known. `first_pass_demand_bps` on the same line is the demand it compared.
 `GHOSTFRAME_MODE_ENTER_SHARE` and `GHOSTFRAME_MODE_EXIT_SHARE` move the two
 shares (values in (0, 1]; the exit must be below the enter, or both are ignored).
 
@@ -563,7 +569,9 @@ Env-gated, off by default:
   order, on target `ghostframe::ackorder`. Replaying an RFC 9002
   packet-threshold rule against that order says whether ordering-based loss
   inference is usable on a path.
-- `GHOSTFRAME_NO_RTO=1` — disables the loss-path and probe-timeout retransmissions only, leaving the
+- `GHOSTFRAME_NO_RTO=1` — **test builds only** (`test` / `test-loss-injection`;
+  a release daemon ignores it, the field does not exist there). Disables the
+  loss-path and probe-timeout retransmissions only, leaving the
   cache and NACK path intact. Useful for attributing a retransmission to its
   mechanism. Since the client tail sweep needs gap evidence, a lost *final*
   pass of a tile has no client-side repair: with the RTO off it stays
@@ -666,7 +674,7 @@ black hole; quinn-proto before 0.11.19 had one on the 2 Mbit/s start-up burst,
 0.11.19 no longer does, so a clean start-up reads 0 here), `adapt_black_holes`
 (those events) and `adapt_losses_excused` (losses a LOSS_REPORT did not charge
 to the path; they stay in the estimator's `total`). On a clean 2 Mbit/s start-up
-`queue_losses + local_losses` equals the report's `lost_pre_fec` and the state
+`adapt_queue_losses + adapt_local_discards` equals the report's `lost_pre_fec` and the state
 stays `clean`; a `lost_pre_fec` with `adapt_losses_excused` 0 is a gap the gate
 did not close. A black hole also moves the departure mirror
 (`DepartureTracker::discard_oversized`), so those datagrams are not read as
@@ -712,9 +720,6 @@ left when the burst falls under 4 or the fill is 0.9 or less, to narrow below
 measured crossings. Zero entries at a low rate is expected: the notch needs
 rates where a frame exceeds one block (the gain was measured at 150 Mbit/s and
 up).
-
-See also `reference_e2e_loss_injection` and `reference_e2e_diagnose` notes for
-the e2e-side injection variables.
 
 ## Known flakes
 
