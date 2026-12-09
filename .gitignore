@@ -56,3 +56,7 @@ Screenshot*.png
 # ../gf-notes-archive/). Anchored to the root so docs/** is unaffected.
 /gf-handoff-*.md
 /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.md
+
+# Agents' working plans, specs and investigations (superpowers skills write
+# here by default). They are notes, not project documentation: keep them local.
+docs/superpowers/

@@ -4,8 +4,8 @@
 **Git rev:** `1da68bb8d22759e720f5cd43fcdea48d045111f4` (branch `feat/bwe-tier-latency`)
 **Parent (master):** `380c9cbcd75a7e58a6e4cc2332ee798c681d86eb`
 
-This is the baseline `docs/superpowers/specs/2026-09-10-bwe-pacing-design.md`'s
-"Baseline first" section calls for. It exists so Stage 2's pacer restructure
+This is the baseline the "Baseline first" section of the 2026-09-10 BWE pacing
+design calls for (a working plan, no longer in the tree; git history has it). It exists so Stage 2's pacer restructure
 has a real pre-pacing number to beat instead of nothing. **No pacer code has
 changed for this measurement** — the emission path is exactly what shipped
 before this branch; only the measurement (`TierLatencyStats` in
@@ -867,8 +867,8 @@ building it.
 **Parent:** `5829ace` (tip of `spec/bwe-stage2`, the "harness fidelity fix"
 entry above)
 
-This is Task 5 of the probe-clusters plan
-(`docs/superpowers/plans/2026-09-12-bwe-probe-clusters.md`): re-run this
+This is Task 5 of the 2026-09-12 probe-clusters plan (a working plan, no
+longer in the tree; git history has it): re-run this
 document's own guard metric after landing probe support, and report the
 probe-window outcome counters from a real scene. Task 4's bench
 (`ghostframe-lib/tests/bwe_bench.rs`) is the correctness gate for probing
@@ -1007,8 +1007,8 @@ measurement does not answer either way.
 
 **Date:** 2026-09-13
 **Git rev:** `4ad48f3` (branch `refactor/unified-emission-path`)
-**Parent:** `798fe42` (pure extraction of `emit_via_scheduler`, Task 1 of
-`docs/superpowers/plans/2026-09-13-unified-emission-path.md`)
+**Parent:** `798fe42` (pure extraction of `emit_via_scheduler`, Task 1 of the
+2026-09-13 unified emission path plan, a working plan no longer in the tree)
 
 This answers Task 3 of that plan: does removing `InjectedFrame.budget_bytes`
 (always `usize::MAX`, i.e. "drain the whole scheduler queue on every

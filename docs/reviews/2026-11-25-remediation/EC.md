@@ -134,8 +134,8 @@ selections as well as `-p ghostframe-server`.
    (25 lines, some naming several `--test`), `.github/workflows/nightly.yml` (nextest),
    `Justfile` (`test-e2e`, `test-e2e-isolated`, `test-e2e-stats`, `e2e-firefox`,
    `test-openh264` already uses `-p`), `tools/web-paint-bench.sh`, `docs/ci.md` (4),
-   `AGENTS.md`, `DEVELOPERS.md`. Leave `docs/superpowers/` alone: those are historical
-   plans. Use
+   `AGENTS.md`, `DEVELOPERS.md`. Leave the agents' working plans alone: they are
+   historical. Use
    `grep -rnE "cargo (test|nextest run)[^|]*--(test|example) " Justfile .github ci tools tests DEVELOPERS.md AGENTS.md docs/ci.md | grep -v -- '-p ghostframe'`
    until it prints nothing.
 6. `codec_report` consumers: `tools/web-paint-bench.sh:32`

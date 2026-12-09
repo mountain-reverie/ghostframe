@@ -358,8 +358,8 @@ shifts interleaving relative to event-draining and injection. The earlier
 The question this document has carried since PR #78 — whether probe
 abandonment matters, and therefore what `drain_for_probe_window_open` is worth
 — now has a measured answer. It took a harness that could model a congested
-link, which is the work in
-`docs/superpowers/specs/2026-09-13-production-like-load-design.md`.
+link, which is the work of the 2026-09-13 production-like load design (a
+working plan, no longer in the tree; git history has it).
 
 ### What changed in the harness
 
