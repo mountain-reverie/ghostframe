@@ -19,8 +19,8 @@ client is the alternative to *that*, not to the server.
 client](#native-client).** It builds a strict subset of the workspace:
 no X session to capture, no GPU driver setup, no Node, no Docker.
 
-For the full design see
-[docs/specs/ghostframe-initial-spec.md](docs/specs/ghostframe-initial-spec.md).
+For the design see [docs/README.md](docs/README.md), which indexes
+[architecture](docs/architecture.md) and the [wire protocol](docs/wire-protocol.md).
 For building, testing, and developer tooling see
 [DEVELOPERS.md](DEVELOPERS.md).
 
@@ -483,7 +483,7 @@ silently drops test binaries that fail to compile and still reports
 ## More
 
 - Build, test, contribute: [DEVELOPERS.md](DEVELOPERS.md)
-- Protocol and architecture: [docs/specs/ghostframe-initial-spec.md](docs/specs/ghostframe-initial-spec.md)
+- Architecture and protocol: [docs/README.md](docs/README.md) ([architecture](docs/architecture.md), [wire protocol](docs/wire-protocol.md))
 
 ## Licence
 

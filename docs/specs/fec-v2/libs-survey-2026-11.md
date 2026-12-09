@@ -1,6 +1,6 @@
 # Packet erasure-code libraries for ghostframe: survey update (2026-11-07)
 
-This updates `docs/specs/fec-v2/fec-v2-design.md` §2.5/§4.2 and `sota-notes.md` §6 (Oct 2026). Metadata comes from the crates.io API and the GitHub API on 2026-11-07, plus the published crate sources (downloaded and grepped, not built, except where noted). **[M]** marks numbers I measured today, using the existing `wasm-size/` method: `wasm32-unknown-unknown`, `opt-level=s`, LTO, stripped, Node 26.11, this host. The probes are in `scratchpad/bench/`. The decode timing includes building the coder and cloning the shards, as the earlier probes did. Node timings are single runs that swing by up to about 2x between runs, so read them as orders of magnitude.
+This updates `docs/specs/fec-v2/fec-v2-design.md` §2.5/§4.2 and `sota-notes.md` §6 (Oct 2026). Metadata comes from the crates.io API and the GitHub API on 2026-11-07, plus the published crate sources (downloaded and grepped, not built, except where noted). **[M]** marks numbers I measured today, using the `wasm-size/` method (crates removed from the tree): `wasm32-unknown-unknown`, `opt-level=s`, LTO, stripped, Node 26.11, this host. The probes are in `scratchpad/bench/`. The decode timing includes building the coder and cloning the shards, as the earlier probes did. Node timings are single runs that swing by up to about 2x between runs, so read them as orders of magnitude.
 
 ## 1. What changed since October
 

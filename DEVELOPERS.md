@@ -48,8 +48,9 @@ Testing:
 | `ghostframe-e2e` | End-to-end test harness driving Chromium against a containerised server over a local headscale tailnet. Also hosts the `codec_report` binary. Not a default workspace member. |
 | `ghostframe-bench` | Codec micro-benchmarks (see `docs/specs/m3-codec-bench-results.md`). |
 
-For the full protocol design, see
-[docs/specs/ghostframe-initial-spec.md](docs/specs/ghostframe-initial-spec.md).
+For the design, start at [docs/README.md](docs/README.md); the protocol is in
+[docs/wire-protocol.md](docs/wire-protocol.md) and the components in
+[docs/architecture.md](docs/architecture.md).
 
 ## Developer prerequisites
 

@@ -18,7 +18,8 @@ expensive to rediscover, and for reading a live session's logs,
 | [ci.md](ci.md) | The CI jobs and how to reproduce them locally |
 | [go-crash-cores.md](go-crash-cores.md) | Collecting a Go crash core from a test binary |
 
-`specs/` holds measured baselines and normative formats (for example
-[specs/fec-v2/fec-v2-rev7.md](specs/fec-v2/fec-v2-rev7.md), the frozen FEC frame
-header). `reviews/` holds dated project reviews; they describe the code as it
-was on their date.
+`specs/` holds measured baselines, a few design notes and the FEC v2 revisions
+(for example [specs/fec-v2/fec-v2-rev7.md](specs/fec-v2/fec-v2-rev7.md), the
+frozen FEC frame header). `reviews/` holds dated project reviews; they describe
+the code as it was on their date, and the remediation plans they once linked to
+are no longer in the tree.

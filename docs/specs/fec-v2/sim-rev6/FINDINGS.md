@@ -16,7 +16,7 @@
 - **ARQ comparison.** It is analytic: RTT + detection (¼ RTT + 5 ms ACK batching). That is 17.5 / 55 / 105 ms beyond the bundle's own arrival at one-way delays of 5 / 20 / 40 ms. FEC's excess delay does not depend on the one-way delay, so the delays were not run separately.
 - **Seeds.** Each cell is one seed of about 60k bundles. Under Gilbert-Elliott loss, residuals move by up to ±40 % between seeds (`seedcheck_out.txt`), so schemes are ranked only where they differ by more than that.
 - **Not modelled:**
-  - CPU cost (that is the codec spike, `../spike-rev6/RESULTS.md`);
+  - CPU cost (that is the codec spike, `spike-rev6/RESULTS.md`, removed from the tree, in git history);
   - extra admission passes triggered by ACKs;
   - time-correlated loss;
   - reordering;

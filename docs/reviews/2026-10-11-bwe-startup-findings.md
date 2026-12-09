@@ -1,6 +1,6 @@
 # Bandwidth estimator: startup and settling findings
 
-**Date:** 2026-10-11 · **Origin:** root-causing a CI failure on PR #124 (aws-lc-rs / hybrid key exchange) · **Status:** recorded, not fixed. Scheduled as WS-D1 in the [remediation plan](2026-10-10-remediation-orchestration-plan.md), after the Wave B refactors.
+**Date:** 2026-10-11 · **Origin:** root-causing a CI failure on PR #124 (aws-lc-rs / hybrid key exchange) · **Status:** recorded, not fixed. Scheduled as WS-D1 in the the 2026-10-10 remediation plan, no longer in the tree, after the Wave B refactors.
 
 The initial bandwidth estimate and where it settles are both far from the link. This was found by accident; it is not a consequence of PR #124, and it exists on master.
 

@@ -16,7 +16,7 @@ Files in this directory:
 | `part1_bound.py`, `part1_bound_out.txt` | upper bound on the retransmissions FEC could avoid, from C3's rows |
 | `fec_sim.py`, `fec_sim_out.txt` | FEC unit/code/interleave simulation with packet-level Gilbert-Elliott loss |
 | `fec_sim_rtt.py`, `fec_sim_rtt_out.txt` | revision 3: reconstruction-first vs timer-driven repair at 20 / 75 ms RTT |
-| `wasm-size/` | throwaway crates: wasm size and speed of `reed-solomon-simd`, `reed-solomon-erasure`, `raptorq`, and a 150-line GF(2^8) Cauchy RS prototype (`gf256/`, with an erasure-pattern test) |
+| `wasm-size/` (removed from the tree, in git history) | throwaway crates: wasm size and speed of `reed-solomon-simd`, `reed-solomon-erasure`, `raptorq`, and a 150-line GF(2^8) Cauchy RS prototype (`gf256/`, with an erasure-pattern test) |
 | `sota-notes.md` | the literature survey notes, with URLs (§1 revised from Kyber's code) |
 | (not committed) `kyber-src/`, `kyber-core/` | read-only shallow clones of Kyber's GitLab projects at the commits listed in §2.1, used only for reading (AGPL; nothing built or run, no code copied) |
 | `data_c3_rows.txt` | C3's raw browserless rows (input to `part1_bound.py`) |
@@ -358,7 +358,7 @@ Side benefits (the first is measured, the rest estimated **[E]**):
 
 ### 4.2 Code choice
 
-Measured in this directory (`wasm-size/`). Wasm is `wasm32-unknown-unknown`, `opt-level=s`, LTO, stripped, run in Node 26 (V8). Native is release on this host. The cost of a trivial probe crate is subtracted. For scale, today's client wasm is 161.6 KB raw / 65.7 KB gzip / 51.7 KB brotli.
+Measured with throwaway crates (`wasm-size/`, removed from the tree, in git history). Wasm is `wasm32-unknown-unknown`, `opt-level=s`, LTO, stripped, run in Node 26 (V8). Native is release on this host. The cost of a trivial probe crate is subtracted. For scale, today's client wasm is 161.6 KB raw / 65.7 KB gzip / 51.7 KB brotli.
 
 | code | wasm Δ (gzip) | wasm decode k=10 r=2 1180 B | wasm decode k=40 r=8 | native encode k=10 r=2 | native encode k=200 r=40 | notes |
 |---|---|---|---|---|---|---|
@@ -370,7 +370,7 @@ Measured in this directory (`wasm-size/`). Wasm is `wasm32-unknown-unknown`, `op
 
 **Recommendation:** an in-house systematic GF(2^8) Cauchy RS in `ghostframe-protocol`, with no new dependency.
 - Rows and columns are normalised so repair 0 is plain XOR. A block with one loss, the common case, then costs today's XOR on both sides, and r = 1 *is* XOR.
-- `wasm-size/gf256/` has the ~150-line prototype and a test that recovers every tested pattern of up to r erasures for (5,1), (10,2), (12,3), (20,4) and (40,8). It is MDS by construction: every square submatrix of a Cauchy matrix is nonsingular, and row or column scaling preserves that.
+- `wasm-size/gf256/` (removed from the tree) had the ~150-line prototype and a test that recovers every tested pattern of up to r erasures for (5,1), (10,2), (12,3), (20,4) and (40,8). It is MDS by construction: every square submatrix of a Cauchy matrix is nonsingular, and row or column scaling preserves that.
 - Before shipping, add a SIMD multiply-accumulate kernel (`pshufb` / `vqtbl1q` / wasm `i8x16.swizzle` nibble tables). Wasm SIMD needs `+simd128` for the whole bundle, which is an owner decision. Until then, encoding at emission time keeps the scalar kernel within budget.
 - H.264 frames above 255 fragments split into blocks of ≤ 64 fragments.
 

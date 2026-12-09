@@ -14,7 +14,7 @@ code, the code is right and this note is stale.
 ## 1. Overview
 
 H.264 is one of two frame modes. The other is the tile codec (Solid, PalRLE,
-CDF 5/3; see `high-level-design.md`). The classifier (`tile/classifier.rs`,
+CDF 5/3; see [codecs.md](../codecs.md)). The classifier (`tile/classifier.rs`,
 `Classifier::decide_core`) picks the mode per frame. Reasons, in priority
 order:
 
@@ -101,7 +101,7 @@ All big-endian.
 | 0..4 | `frame_seq` u32 | bit 31 always 0 (bit 31 set means a tile datagram) |
 | 4..6 | `frag_idx` u16 | `frag_idx >= frag_total` is malformed: the client drops it unacknowledged |
 | 6..8 | `frag_total` u16 | client refuses above `MAX_FRAME_FRAGMENTS` |
-| 8..12 | `wire_seq` u32 | ledger identity; `NO_ACK` (0xFFFFFFFF) is untracked |
+| 8..12 | `wire_seq` u32 | ledger identity; `NO_ACK` (0xFFFFFFFF) is untracked. `fragment_frame_ref` writes `NO_ACK`; the emitter stamps the real value when it submits the fragment |
 | 12..16 | `timestamp_us` u32 | |
 | 16 | `flags` u8 | below |
 | 17 | `slots` u8 | bits 0-1 `mark_lt_idx`, bits 2-3 `target_lt_idx` |
@@ -116,6 +116,7 @@ Flags:
 | 0x04 | `FRAME_FLAG_MARK_LT` | set by acked-reference sessions (anchor candidates; `slots` bits 0-1) |
 | 0x08 | `FRAME_FLAG_TARGET_IS_LT` | set by acked-reference sessions (`slots` bits 2-3 name the slot) |
 | 0x10 | `FRAME_FLAG_PAD` | probe padding (section 5) |
+| 0x20 | `FRAME_FLAG_MARK_TARGET` | the long-term mark in `slots` bits 0-1 applies to the picture this frame predicts from (`ref_frame_seq`), not to this frame; set by the openh264 backend's MMCO 3 marks instead of `FRAME_FLAG_MARK_LT`, never with it |
 
 Every frame names its reference from the manager's plan (`Described`).
 
@@ -125,7 +126,8 @@ Every frame names its reference from the manager's plan (`Described`).
 `max_frame_fragment_payload(max_dg_size)` less `H264_FRAGMENT_RESERVE` (3
 bytes, the old parity header room, kept so the knife-edge population gates
 keep their fragment sizes). Every fragment is a ledger
-transmission with a real `wire_seq`. There is no H.264 XOR parity: it was
+transmission: `fragment_frame_ref` writes `NO_ACK` and the emitter stamps a
+real `wire_seq` when it submits the datagram. There is no H.264 XOR parity: it was
 removed in B7b from the server and later from the protocol and both clients;
 a lost fragment is repaired by a retransmission or, failing that, a recovery
 from the acknowledged anchor. Tile XOR parity is gone too; FEC v2 repair
@@ -138,7 +140,7 @@ from the acknowledged anchor. Tile XOR parity is gone too; FEC v2 repair
 `newest_seq` is the newest frame the client *handled*, decoded or refused, so a
 run of refusals advances the window instead of falling off it. Both clients
 send it (native and web, HELLO 0x04). It covers every handled frame, but is
-only ever queued by `ClientCore::on_timeout`, right behind the 0x06 ack batch
+only ever queued by `ClientCore::on_timeout`, right behind the ACK v4 (0x08) batch
 in the same drain, so both share a QUIC packet; at most one per 4 ms, on the
 client core's own clock. It has no deadline of its own: a frame ack that no
 batch has carried after 100 ms goes out alone (a decoder that answers after
@@ -464,7 +466,7 @@ keeps the 3:2 ratio.
 clients):
 
 - **Acknowledge on receipt.** A source fragment with a real `wire_seq` is
-  acknowledged (0x06 batch) before anything else is decided, whatever then
+  acknowledged (ACK v4 batch) before anything else is decided, whatever then
   becomes of it. Malformed fragments are dropped first and not acknowledged.
 - **Pad drop.** A `FRAME_FLAG_PAD` fragment is acknowledged and then dropped.
 - **Stale drops.** A P fragment at or before the newest delivered frame is
