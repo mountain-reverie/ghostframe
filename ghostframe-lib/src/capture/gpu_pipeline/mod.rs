@@ -2,7 +2,8 @@
 //! GPU-accelerated dirty tile detection via Vulkan compute (SAD shader),
 //! plus BGRA→NV12 conversion via a second compute shader with HOST_VISIBLE output.
 //!
-//! [`GpuFrameProcessor`] imports each frame as a DMA-BUF VkImage, runs:
+//! [`GpuFrameProcessor`] imports each frame (a dma-buf imported as a `VkBuffer` and copied into the
+//! pipeline image on the GPU, or host pixels), then runs:
 //! 1. `tile_sad` compute: per-tile Sum of Absolute Differences for dirty detection.
 //! 2. `bgra_to_nv12` compute: convert the frame to NV12 into a HOST_VISIBLE buffer.
 //!

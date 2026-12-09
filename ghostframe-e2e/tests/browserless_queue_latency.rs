@@ -93,8 +93,8 @@ fn burst_scene(cols: u8, rows: u8, secs: u64) -> BrowserlessScene {
 
 /// The same burst over a capacity-limited path like production's.
 ///
-/// `CapTimeline` is in **bytes** per second despite the parameter name --
-/// see `docs/specs/bwe-googcc-review.md`'s measurement traps. 250_000 B/s
+/// `CapTimeline` is in **bytes** per second despite the parameter name.
+/// 250_000 B/s
 /// = 2 Mbps, the order of magnitude a tailnet/DERP path delivers.
 fn capped_scene(cols: u8, rows: u8, cap_bytes_per_s: u64) -> BrowserlessScene {
     let mut scene = burst_scene(cols, rows, 30);
@@ -212,8 +212,7 @@ async fn a_full_grid_first_frame_clears_without_multi_second_queueing() {
 /// Queueing delay must respond to backlog size and to link capacity.
 ///
 /// This is the signal that the metric tracks something real. It does:
-/// measured at 2 Mbps (250_000 B/s, `CapTimeline` is bytes -- see
-/// `bwe-googcc-review.md`'s measurement traps), `queued_critical_latency_max_us`
+/// measured at 2 Mbps (250_000 B/s, `CapTimeline` is bytes), `queued_critical_latency_max_us`
 /// goes 209,000 at 16x16 to 603,000 at 60x34, and drops to 99,000 when the
 /// cap is raised 4x.
 #[tokio::test(start_paused = true)]

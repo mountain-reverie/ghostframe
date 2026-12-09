@@ -15,7 +15,7 @@ pub(crate) const UNIQUE_COLORS_UNKNOWN: u16 = u16::MAX;
 pub(crate) const EDGE_DENSITY_UNKNOWN: f32 = f32::NAN;
 
 /// Per-tile metrics consumed by the classifier. See
-/// `docs/specs/ghostframe-initial-spec.md` §4.2.
+/// `docs/codecs.md` §2.1.
 ///
 /// Note: `PartialEq` is intentionally partial — two default-initialized
 /// `TileMetrics` values compare unequal because `edge_density` is NaN.

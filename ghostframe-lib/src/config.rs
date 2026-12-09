@@ -53,8 +53,9 @@ pub struct ClassifierConfig {
     /// range or unparsable is ignored with one warning.
     pub motion_gap_ms: Option<u32>,
     /// Overrides the headroom guard's enter threshold (the exit threshold
-    /// keeps its 3:2 ratio to it), in bytes per microsecond of bandwidth
-    /// estimate (`0.25` = 2 Mbit/s). Fed by
+    /// keeps its 3:2 ratio to it), in bytes per microsecond of the
+    /// path capacity (`capacity_bps` from the capacity tracker; `0.25` =
+    /// 2 Mbit/s). Fed by
     /// `GHOSTFRAME_HEADROOM_MIN_BPUS` (alias
     /// `GHOSTFRAME_TEST_HEADROOM_MIN_BPUS`); accepts any value `> 0.0`.
     pub headroom_min_bpus: Option<f32>,

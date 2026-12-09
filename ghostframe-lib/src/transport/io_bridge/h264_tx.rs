@@ -2072,8 +2072,10 @@ mod tests {
         );
     }
 
-    /// The headroom guard's input is the estimator's own estimate, published
-    /// with the path stats (not the probe-inclusive model rate), and the test
+    /// The classifier is given the estimator's own estimate
+    /// (`bwe_estimate_bps`), published with the path stats, not the
+    /// probe-inclusive model rate; it reads it for `estimate_unknown`, while
+    /// the bandwidth rule and the headroom guard read `capacity_bps`. The test
     /// override of the headroom replaces both views.
     #[tokio::test(start_paused = true)]
     async fn the_classifier_is_given_the_bandwidth_estimate() {

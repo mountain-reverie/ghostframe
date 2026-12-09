@@ -83,8 +83,7 @@ fn full_grid_frame(cols: u8, rows: u8) -> FrameScript {
 /// A burst into a capacity-limited link, with a send buffer small enough
 /// that the burst cannot fit in it.
 ///
-/// `CapTimeline` is **bytes** per second despite the parameter name -- see
-/// `docs/specs/bwe-googcc-review.md`'s measurement traps.
+/// `CapTimeline` is **bytes** per second despite the parameter name.
 fn squeezed_scene(cols: u8, rows: u8, send_buffer: Option<usize>) -> BrowserlessScene {
     BrowserlessScene {
         seed: 0x5B10_C4ED,
@@ -328,7 +327,7 @@ async fn work_rejected_by_a_full_send_buffer_still_reaches_the_client() {
     // each other -- measured 184 vs 177 stale, which is inside run-to-run
     // noise for this harness (it is not seed-reproducible). An ordering
     // assertion between two indistinguishable populations is a coin flip,
-    // exactly the failure documented in `bwe-googcc-review.md`.
+    // exactly the failure the goog_cc review recorded (`docs/congestion-control.md`).
     //
     // What is still worth pinning is that neither run is badly stale, which
     // is a real property and does not depend on the two being ordered.
@@ -377,8 +376,8 @@ async fn work_rejected_by_a_full_send_buffer_still_reaches_the_client() {
     // the small buffer has the shallower emitter queue of the two.
     //
     // This is the measurement that retired step B of
-    // docs/specs/blocked-path-redesign.md (scheduler backpressure on
-    // emitter-queue depth): the existing quinn-capacity clamp already bounds
+    // the blocked-path redesign (scheduler backpressure on
+    // emitter-queue depth; see docs/congestion-control.md §5): the existing quinn-capacity clamp already bounds
     // it. 5,000 is ~3x the observed peak and a quarter of the enqueued work,
     // so it catches a migration without being brittle.
     assert!(
@@ -607,7 +606,7 @@ async fn probe_bandwidth_ladder() {
 
 /// The axis that killed a structurally similar design.
 ///
-/// `docs/specs/bwe-googcc-review.md` records a source-rate token bucket
+/// The goog_cc review (folded into `docs/congestion-control.md`) recorded a source-rate token bucket
 /// refilled at goog_cc's `target_rate`: it was a net regression (752,637 ->
 /// 548,602 delivered, against a 600,000 "not serialised" floor) because the
 /// estimate takes 5-7 s to reach capacity. Any budget derived from that same

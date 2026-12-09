@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Per-tile classifier and bandwidth-fit frame-mode decision.
 //!
-//! See `docs/specs/ghostframe-initial-spec.md` §4.2 / §4.3 for the rules, and
-//! `docs/design/h264-transport.md` §6 for the stall and headroom guard.
+//! See `docs/codecs.md` §2 (per-tile rules) and §7 (the frame-mode decision),
+//! and `docs/design/h264-transport.md` §6 for the stall and headroom guard.
 
 use super::first_pass::{DemandWindow, FirstPassKind, FirstPassModel};
 use super::{CodecState, FrameMode, TileMetrics};

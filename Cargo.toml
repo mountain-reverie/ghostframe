@@ -215,7 +215,7 @@ pollster = { version = "1.0.1" }
 
 # goog_cc 0.1.4 — standalone Rust port of libwebrtc's Google Congestion Control
 # (delay-gradient + loss bandwidth estimate; see ghostframe-lib's bwe module).
-# Pinned `=`: the [patch.crates-io] fork below is 0.1.4 plus one commit, so a
+# Pinned `=`: the [patch.crates-io] fork below is 0.1.4 plus two commits, so a
 # newer release must be re-forked, not picked up silently.
 goog_cc = { version = "=0.1.4" }
 
@@ -280,8 +280,9 @@ opt-level = 3
 
 # goog_cc 0.1.4 stamped the start of an application-limited region with the wall
 # clock and compared it with the caller's timestamps (probe_controller), so
-# periodic ALR probing depended on real time. The fork commit stamps it from
-# the send time instead; it is 0.1.4 plus that one change. Drop this patch if
+# periodic ALR probing depended on real time. The first fork commit stamps it from
+# the send time instead; the fork's second commit adds a read-only
+# `loss_based_state()` accessor. It is 0.1.4 plus those two changes. Drop this patch if
 # upstream (kixelated/goog_cc) takes the fix.
 [patch.crates-io]
 goog_cc = { git = "https://github.com/Bluebugs/goog_cc", rev = "14eb7a1097acdb2330630e21b89b143af24f906a" }
