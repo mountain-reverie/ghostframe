@@ -1,5 +1,7 @@
 # Probe clusters cannot fill under frame-quantised emission
 
+> The fix this note describes (`drain_for_probe_window_open`) was later reworked and no longer exists under that name; see [congestion-control.md](../congestion-control.md) section 3 for probing today. The measurements below are unchanged.
+
 **Date:** 2026-09-13
 **Status:** fix implemented (`drain_for_probe_window_open`, `io_bridge.rs`).
 See "Outcome" below.
@@ -397,7 +399,7 @@ is short of. PR #78's decision to keep attribution in unit tests rather than
 claim it from a scene remains the right call.
 
 What *is* short is how often goog_cc asks to probe at a rate the link can
-answer. See `docs/specs/bwe-googcc-review.md` for that, together with two
+answer. See `docs/congestion-control.md` §3 for that (the goog_cc review is folded into it), together with two
 defects found while reviewing our use of the controller — a hardcoded
 `data_in_flight` of zero, and a probe ladder truncated to its top rung — and
 for the slow-start overshoot dynamic that explains the shape of all these

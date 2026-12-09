@@ -4,9 +4,8 @@
 bridge in `ghostbridge/`), reviewed for security, unsafe soundness, design and
 code quality, fit with the Rust ecosystem, and engineering hygiene.
 **Base:** `origin/master` at `e85fb005` (2026-11-23).
-**Remediation:** [plan](2026-11-25-remediation-plan.md) · design sections in
-[2026-11-25-remediation/](2026-11-25-remediation/) · state in the
-[scoreboard](remediation-scoreboard.md#campaign-2026-11-25).
+**Remediation:** the 2026-11-25 remediation plan, its design sections and the
+remediation scoreboard, no longer in the tree (the campaign is done).
 
 ## How the findings were made
 

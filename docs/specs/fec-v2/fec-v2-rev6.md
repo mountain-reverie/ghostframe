@@ -1,7 +1,7 @@
 # FEC v2, revision 6: one erasure code over every server→client datagram
 
 **Date:** 2026-11-07. **Code base:** origin/master `8626c5c1`; line numbers refer to that commit.
-**Status:** design draft, not implemented. It revises [fec-v2-design.md](fec-v2-design.md) (revision 5, 2026-10-26). Anything in revision 5 that this document does not replace still holds. §1 says what carries over and what changes.
+**Status:** implemented (R6-a to R6-e merged); the text below is the design as written, and where it differs from the code, `docs/wire-protocol.md` and `docs/repair.md` win. It revises [fec-v2-design.md](fec-v2-design.md) (revision 5, 2026-10-26). Anything in revision 5 that this document does not replace still holds. §1 says what carries over and what changes.
 
 **How claims are marked** (as in revision 5):
 - **[M]** measured;
@@ -17,7 +17,7 @@ Files added by this revision:
 |---|---|
 | `fec-v2-rev6.md` | this document |
 | `libs-survey-2026-11.md` | the library survey, 2026-11-07 (crates.io, GitHub, wasm probes) |
-| `spike-rev6/` | the codec shootout: correctness, native and wasm speed, wasm size (`RESULTS.md`; rerun with `run.sh`) |
+| `spike-rev6/` | the codec shootout: correctness, native and wasm speed, wasm size (`RESULTS.md`). Removed from the tree; in git history |
 | `sim-rev6/` | emission timing read from the code (`TIMING.md`) and the simulation of block closing and code families (`FINDINGS.md`) |
 
 ---
@@ -177,11 +177,11 @@ Files added by this revision:
 
 ### 3.1 Candidates
 
-The survey (`libs-survey-2026-11.md`) looked at about 20 Rust crates and the main C libraries. Four went to the spike (`spike-rev6/RESULTS.md`).
+The survey (`libs-survey-2026-11.md`) looked at about 20 Rust crates and the main C libraries. Four went to the spike (`spike-rev6/RESULTS.md`, removed from the tree, in git history).
 - **Setup.** Native ran on a Ryzen 5 3600 (Zen 2), where rusty_erasure picked its AVX2 kernel; there is no GFNI on that chip. Wasm ran in Node 26 (V8), not in a browser. Symbols are 1 180 B.
 - **Noise.** Wasm timings vary 1.5–1.8× from run to run, but the ranking held in every run.
 
-| | `rusty_erasure` 0.4.3, our matrix | in-house GF(2^8) Cauchy (`wasm-size/gf256`) | `raptorq` 2.0.1 (Kyber's choice) | `cu-fec` 1.3.0 (RFC 8681 sliding window) |
+| | `rusty_erasure` 0.4.3, our matrix | in-house GF(2^8) Cauchy (`wasm-size/gf256`, removed from the tree) | `raptorq` 2.0.1 (Kyber's choice) | `cu-fec` 1.3.0 (RFC 8681 sliding window) |
 |---|---|---|---|---|
 | licence, maturity | MIT/Apache; an ISA-L port about 10 weeks old, one maintainer | ours | Apache-2.0, mature | new (≈300 downloads) |
 | code | systematic MDS, GF(2^8), k + r ≤ 256 | same | rateless fountain | random linear, not MDS |
@@ -197,7 +197,7 @@ All numbers in this table are **[M]**.
 ### 3.2 Two findings the survey alone would have missed
 
 - **Upstream `Coder::recover` inverts the full k×k matrix even for one loss.** That costs 2.7 µs at k = 10 and 280 µs at k = 200 natively, and it never uses the XOR row.
-  - The spike's `spike-rev6/common/smalldec.rs` (about 70 lines, public API only) solves only the e×e system for the e missing sources. It runs the byte work through rusty's SIMD kernel, and uses `xor_gen` for a single loss.
+  - The spike's `spike-rev6/common/smalldec.rs` (removed from the tree) (about 70 lines, public API only) solves only the e×e system for the e missing sources. It runs the byte work through rusty's SIMD kernel, and uses `xor_gen` for a single loss.
   - The decode rows above use it. **We ship this wrapper and never call `recover` for k ≥ 40.**
 - **"Decode returns the sources" does not detect a broken matrix.** A mutated matrix still round-trips. Only comparing repair bytes with an independent oracle catches it.
   - The in-house `gf256` therefore stays permanently, as a test-only differential oracle with the mutation test.
@@ -379,6 +379,8 @@ Rev 6 therefore separates transport from content for H.264, as rev 5 did for til
 
 ### 6.1 Server → client: every datagram is an FEC frame
 
+> **Superseded by revision 7.** The frame header below was replaced; the frozen layout is in [fec-v2-rev7.md](fec-v2-rev7.md).
+
 **Why a new framing.** No first byte is free on master **[C]**:
 - 0x00–0x7F is the high byte of an H.264 `frame_seq`;
 - bit 31 marks a tile;
@@ -433,7 +435,7 @@ PLAIN    [0] 0x03  [1..5] bundle_seq u32 LE  [5..] records    no block: pong, ev
     - `repair_symbols_received_useful` is dropped, because `repair_used` already counts it.
 
     Nothing shipped with rev 5's layout, so the version stays 1.
-- **The repair-status stream** carries RECOVERED, CONTENT_REJECTED and DECLINED, as in revision 5. Its record types 0x10–0x12 are not used on master's feedback stream, whose types are 0x01, 0x03–0x05 and 0x07–0x09 (`feedback_stream.rs:28-50`).
+- **The repair-status stream** carries RECOVERED, CONTENT_REJECTED and DECLINED, as in revision 5. Its record types 0x10–0x12 are not used on master's feedback stream, whose types are 0x01, 0x03–0x05, 0x07–0x09 and 0x0B (STATS_SUBSCRIBE; `feedback_stream.rs`, full table in `docs/wire-protocol.md` §7).
 - **0x0A is FRAME_ACK** on master (`protocol.rs:844`). Revision 5's REPAIR 0x0A went server→client and is frame kind 0x02 above, so nothing collides.
 - **ACK 0x06 is retired** under the framing. **TILE_NACK 0x05 stays** for tile content in PLAIN frames, the unprotected traffic of rev 5 §4.8.2 step 5. Content in a block uses REPAIR_REQUEST and DECLINED instead.
 

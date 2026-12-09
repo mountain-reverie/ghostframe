@@ -1,6 +1,12 @@
 # Design note: scroll detection and copy ops in the tile pipeline
 
-**Status:** proposal (not scheduled) · **Date:** 2026-10-07 · **Context:** [protocol comparative review](../reviews/2026-10-07-protocol-comparative-review.md) §4.4
+**Status:** proposal (not scheduled; issue #518 tracks it and corrects it) · **Date:** 2026-10-07 · **Context:** [protocol comparative review](../reviews/2026-10-07-protocol-comparative-review.md) §4.4
+
+> **The premise below is wrong.** The classifier does not flip the frame mode on
+> "freq > 15 Hz / mag > 0.3": the frame mode follows bandwidth demand (the tile
+> codec's first pass against the capacity), with H.264 entered on live motion
+> that does not fit. See [codecs.md](../codecs.md) section 7. The copy-op idea
+> itself is unimplemented; issue #518 has the corrected analysis.
 
 ## Problem
 
