@@ -52,7 +52,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-fast
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.51.0
       # Everything this job checks is a recipe in the Justfile, so `just ci-local`
@@ -79,7 +79,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-fast
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.51.0
       # `dmabuf_real_*` need a real dma-buf (udmabuf or a DRM dumb buffer) AND a
@@ -152,7 +152,7 @@ jobs:
           key: shader-tools-${{ hashFiles('ci/install-shader-tools.sh') }}-${{ runner.os }}
       - name: Put the shader compilers on PATH
         run: echo "$GF_SHADER_TOOLS/bin" >> "$GITHUB_PATH"
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.51.0
       - run: just check-shaders
@@ -169,7 +169,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-release
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a  # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960  # v2.90.13
         with:
           tool: just@1.51.0
       # ghostframe-e2e is excluded, so no test feature reaches the daemon built
