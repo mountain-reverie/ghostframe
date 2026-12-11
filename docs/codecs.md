@@ -310,11 +310,9 @@ pixel, B G R A (`encode_solid`, `decode_solid`,
 (`shaders/client/solid.wgsl`, `ghostframe-render/src/pipelines/solid.rs`).
 
 - Eligibility is `unique_colors == 1`. The count includes alpha, so a tile of
-  one RGB value with two alpha values is not Solid. The analysis shader keeps its colour set XORed with `0xA5A5A5A5`, so a
-  pixel of exactly that value is counted but never listed. `solid_color`
-  (`io_bridge/frame.rs`) documents the one case where this leaves a count of
-  one with no colour (a one-pixel corner tile); the tile is then sent as
-  CDF 5/3.
+  one RGB value with two alpha values is not Solid. Every BGRA value is
+  counted and listed: the analysis shader marks an empty hash slot with 0 and
+  records the colour `0x00000000` in a separate flag instead of in a slot.
 - The colour comes from the frame's own first pixel
   (`TileGrid::first_pixel`) when the CPU has pixels, and from the GPU
   analysis when it has none (`solid_colors_of`, `solid_color`,

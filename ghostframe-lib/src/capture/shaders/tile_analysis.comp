@@ -35,11 +35,13 @@ layout(push_constant) uniform PushConstants {
     uint cols;
 };
 
-// XOR mask: lets stored value 0 mean "empty slot" without colliding with
-// real BGRA values. Note: BGRA value 0xA5A5A5A5 maps to stored 0 and is
-// unrepresentable. In production X11 buffers, alpha is always 0xFF, so
-// alpha=0xA5 never occurs.
-const uint MASK = 0xA5A5A5A5u;
+// A slot holds a colour as it is, and 0 marks it empty. The one colour that
+// is 0 (BGRA 0x00000000, which an XRGB buffer with a zero X byte makes
+// common) never enters the table: `zero_seen` records it, it is counted once
+// like a claimed slot, and the writeback lists it. Every BGRA value is
+// therefore representable. A reserved colour must not be traded for another:
+// an XOR mask once made 0xA5A5A5A5 the empty marker, and PalRLE then indexed
+// that colour as a different one (#512).
 
 // Knuth multiplicative hash, truncated to 5 bits → 32 slots.
 uint hash5(uint value) {
@@ -51,6 +53,7 @@ const uint EDGE_GRAD_THRESHOLD = 48u;  // summed-RGB gradient above which a pixe
 shared uint slot_color[32];
 shared uint shared_sort_buf[16];
 shared uint count;
+shared uint zero_seen;
 shared uint overflow_flag;
 shared uint edge_count;
 shared uint pixels_in_bounds;
@@ -83,6 +86,7 @@ void main() {
     }
     if (local_idx == 0u) {
         count = 0u;
+        zero_seen = 0u;
         overflow_flag = 0u;
         edge_count = 0u;
         // Per-tile pixels-in-bounds for the edge_density denominator.
@@ -96,26 +100,36 @@ void main() {
     if (in_bounds) {
         vec4 p = imageLoad(current_frame, ivec2(px, py));
         uint value = pack_bgra(p);
-        uint masked = value ^ MASK;
         uint h = hash5(value);
-        for (uint probe = 0u; probe < 32u; ++probe) {
-            // Early bail-out: another thread saw overflow.
-            if (overflow_flag != 0u) break;
-            uint slot = (h + probe) & 31u;
-            uint prev = atomicCompSwap(slot_color[slot], 0u, masked);
-            if (prev == 0u) {
-                // We claimed the slot.
+        if (value == 0u) {
+            // The read first spares a tile of one colour 1024 atomics on one
+            // word; the compare-and-swap decides who counts it.
+            if (zero_seen == 0u && atomicCompSwap(zero_seen, 0u, 1u) == 0u) {
                 uint new_count = atomicAdd(count, 1u) + 1u;
                 if (new_count >= 17u) {
                     overflow_flag = 1u;
                 }
-                break;
             }
-            if (prev == masked) {
-                // Duplicate of our own value already present — done.
-                break;
+        } else {
+            for (uint probe = 0u; probe < 32u; ++probe) {
+                // Early bail-out: another thread saw overflow.
+                if (overflow_flag != 0u) break;
+                uint slot = (h + probe) & 31u;
+                uint prev = atomicCompSwap(slot_color[slot], 0u, value);
+                if (prev == 0u) {
+                    // We claimed the slot.
+                    uint new_count = atomicAdd(count, 1u) + 1u;
+                    if (new_count >= 17u) {
+                        overflow_flag = 1u;
+                    }
+                    break;
+                }
+                if (prev == value) {
+                    // Duplicate of our own value already present — done.
+                    break;
+                }
+                // Collision with a different value — probe next slot.
             }
-            // Collision with a different value — probe next slot.
         }
     }
     barrier();
@@ -129,12 +143,18 @@ void main() {
         // writeback below — barrier() only guarantees Workgroup-memory
         // visibility, not StorageBuffer.
         count = final_count;
-        // Collect up to 16 un-XOR'd colors into shared_sort_buf; sentinel-pad rest.
+        // Collect up to 16 colours into shared_sort_buf; sentinel-pad the rest.
+        // With no overflow, emitted == count exactly, so the padding is never
+        // read back, even when it equals a real white.
         uint emitted = 0u;
+        if (zero_seen != 0u) {
+            shared_sort_buf[0] = 0u;
+            emitted = 1u;
+        }
         for (uint s = 0u; s < 32u && emitted < 16u; ++s) {
             uint v = slot_color[s];
             if (v != 0u) {
-                shared_sort_buf[emitted] = v ^ MASK;
+                shared_sort_buf[emitted] = v;
                 emitted += 1u;
             }
         }

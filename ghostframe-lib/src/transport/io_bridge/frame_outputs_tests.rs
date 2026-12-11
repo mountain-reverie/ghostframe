@@ -705,9 +705,10 @@ fn dmabuf_real_backend_frees_the_image_of_a_frame_when_told_and_still_ticks() {
 
 /// The colour the tile analysis gives for a uniform tile of a dma-buf frame
 /// is the tile's first pixel, byte for byte, the fourth byte included
-/// whatever it holds; and it gives one for every uniform tile but the two it
-/// cannot name (`solid_color`). So a Solid tile sends the same four bytes
-/// whether they are read from the pixels or from the analysis.
+/// whatever it holds; and it gives one for every uniform tile, of any value
+/// (#512: `0xA5A5A5A5` and `0x00000000` included). So a Solid tile sends the
+/// same four bytes whether they are read from the pixels or from the
+/// analysis.
 ///
 /// The frame is 97 x 65: its last column of tiles is one pixel wide, its last
 /// row one pixel high, and the corner tile a single pixel.
@@ -726,8 +727,8 @@ fn dmabuf_real_a_solid_tiles_color_in_the_analysis_is_its_first_pixel() {
     // from the others in its fourth byte only.
     const TWO_COLORS: u32 = 5;
     const ALPHA_ONLY: u32 = 6;
-    // Uniform, but of the one value the analysis cannot list.
-    const UNLISTED: u32 = 1;
+    // Uniform, of the value the analysis once could not list (#512).
+    const A5: u32 = 1;
     let _gpu = crate::gpu_test_lock::lock();
     let mut b = backend();
     let grid = crate::tile::TileGrid::new(FW, FH);
@@ -744,17 +745,14 @@ fn dmabuf_real_a_solid_tiles_color_in_the_analysis_is_its_first_pixel() {
             [0, 255, 1, 0x80, 0xA5, 0x7F][idx as usize % 6],
         ]
     };
-    for (round, corner) in [[0xA5; 4], [0xFF; 4], [0x10, 0x20, 0x30, 0x00]]
-        .into_iter()
-        .enumerate()
-    {
+    for corner in [[0xA5; 4], [0xFF; 4], [0; 4], [0x10, 0x20, 0x30, 0x00]] {
         let mut bytes = vec![0xEE; (STRIDE * FH) as usize];
         for y in 0..FH {
             for x in 0..FW {
                 let idx = (y / 32) * TCOLS + x / 32;
                 let mut px = match idx {
                     CORNER => corner,
-                    UNLISTED => [0xA5; 4],
+                    A5 => [0xA5; 4],
                     _ => color_of(idx),
                 };
                 if idx == TWO_COLORS && (x % 32, y % 32) == (31, 31) {
@@ -785,33 +783,27 @@ fn dmabuf_real_a_solid_tiles_color_in_the_analysis_is_its_first_pixel() {
         let mut named = Vec::new();
         for (&idx, entry) in analysed.dirty_tiles.iter().zip(&analysed.dirty_analysis) {
             let (x, y) = (idx % TCOLS, idx / TCOLS);
-            let in_frame = (FW - x * 32).min(32) * (FH - y * 32).min(32);
             let entry = entry.as_ref().expect("an analysis for a dirty tile");
-            if (round, idx) == (0, CORNER) {
-                assert_eq!(
-                    (entry.count, entry.colors[0], in_frame),
-                    (1, u32::MAX, 1),
-                    "premise: a single pixel of 0xA5A5A5A5 is listed as white"
-                );
-            }
-            let Some(color) = solid_color(entry, in_frame) else {
+            let Some(color) = solid_color(entry) else {
                 continue;
             };
             assert_eq!(
                 color,
                 grid.first_pixel(&bytes, STRIDE, x, y),
-                "round {round} tile {idx}: the analysis against the first pixel"
+                "corner {corner:?} tile {idx}: the analysis against the first pixel"
             );
             named.push(idx);
         }
         named.sort_unstable();
-        // The corner is named only when it is neither of the two values a
-        // single-pixel tile lists as white.
+        // Every uniform tile is named, the single-pixel corner whatever its
+        // value.
         let want: Vec<u32> = (0..TCOLS * TROWS)
-            .filter(|idx| ![TWO_COLORS, ALPHA_ONLY, UNLISTED].contains(idx))
-            .filter(|&idx| idx != CORNER || round == 2)
+            .filter(|idx| ![TWO_COLORS, ALPHA_ONLY].contains(idx))
             .collect();
-        assert_eq!(named, want, "round {round}: the tiles the analysis names");
+        assert_eq!(
+            named, want,
+            "corner {corner:?}: the tiles the analysis names"
+        );
     }
     buffer.destroy(b.processor_mut());
 }
@@ -1080,15 +1072,17 @@ async fn through_the_loop(bridge: &mut super::IoBridge, frame: FrameSubmission) 
 /// analysis until the loop has committed the frame, whatever the tile states,
 /// and past that only while a tile may still be encoded from it.
 ///
-/// The frame here has no lossy tile: every tile is one colour. One of them
-/// (a single white pixel, the colour the analysis cannot name) has no encoder
-/// left when the frame commits, so the loop asks the worker for it by
-/// coordinate then, after the frame's finish and after the producer has drawn
-/// over its buffer: what is queued for it is the CPU encoding of the frame's
-/// tile, byte for byte. That tile is then in CDF 5/3 refinement, so the image
-/// stays; once its passes are acknowledged the next tick frees the image, the
-/// worker has none to encode from, and the ticks go on. A frame that leaves
-/// no such tile loses its image as soon as it is committed.
+/// Every tile of the frame is one colour but one, a gradient of more than 16
+/// colours, which goes out as CDF 5/3: what is queued for it is the CPU
+/// encoding of the frame's tile, byte for byte. That tile is then in CDF 5/3
+/// refinement, so the image stays, and is the frame's even after the producer
+/// has drawn over its buffer; once its passes are acknowledged the next tick
+/// frees the image, the worker has none to encode from, and the ticks go on. A
+/// frame that leaves no such tile loses its image as soon as it is committed.
+///
+/// (Until #512 the lossy tile was a single white pixel the analysis could not
+/// name, which the loop asked the worker to encode at commit. The analysis now
+/// names every colour, so no uniform tile takes that path.)
 #[cfg(not(feature = "cdf53-diag"))]
 #[tokio::test]
 async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it() {
@@ -1097,22 +1091,26 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
     const FH: u32 = 65;
     const STRIDE: u32 = FW * 4 + 20;
     const TCOLS: u32 = 4;
-    const CORNER: (u32, u32) = (3, 2);
+    // A whole tile, so that it can hold more than 16 colours.
+    const LOSSY: (u32, u32) = (1, 1);
     let grid = crate::tile::TileGrid::new(FW, FH);
     // The buffer is the producer's: made on a device of its own, so that the
     // backend, which moves to the worker thread, owns nothing of it.
     let producer = GpuFrameProcessor::new(256).expect("the producer's Vulkan device");
     let buffer =
         crate::capture::gpu_pipeline::ProducerBuffer::new(&producer, (STRIDE * FH) as usize);
-    let drawn = |corner: [u8; 4]| -> Vec<u8> {
+    // `lossy`: the tile at LOSSY is a gradient; otherwise one colour.
+    let drawn = |lossy: bool| -> Vec<u8> {
         let mut bytes = vec![0xEE; (STRIDE * FH) as usize];
         for y in 0..FH {
             for x in 0..FW {
                 let idx = (y / 32) * TCOLS + x / 32;
-                let px = if (x / 32, y / 32) == CORNER {
-                    corner
-                } else {
+                let px = if (x / 32, y / 32) != LOSSY {
                     [(idx * 17 + 1) as u8, (idx * 29 + 3) as u8, idx as u8, 255]
+                } else if lossy {
+                    [(x * 7) as u8, (y * 5) as u8, (x * y) as u8, 255]
+                } else {
+                    [0x10, 0x20, 0x30, 0x00]
                 };
                 let at = (y * STRIDE + x * 4) as usize;
                 bytes[at..at + 4].copy_from_slice(&px);
@@ -1151,8 +1149,8 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
         bridge.tile.metrics_tracker.get(x, y).codec_state
     };
 
-    // A frame whose corner tile the analysis cannot name the colour of.
-    let bytes = drawn([0xFF; 4]);
+    // A frame with one lossy tile.
+    let bytes = drawn(true);
     buffer.draw(&bytes);
     let mut frame = real_dmabuf_submission(&buffer, (FW, FH, STRIDE));
     frame.timestamp_us = 1_000_000;
@@ -1161,10 +1159,10 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
     buffer.draw(&vec![0x5A; bytes.len()]);
     for idx in 0..TCOLS * 3 {
         let xy = (idx % TCOLS, idx / TCOLS);
-        if xy == CORNER {
+        if xy == LOSSY {
             assert!(
                 matches!(state(&bridge, xy), CodecState::Cdf53 { .. }),
-                "the corner tile went out as CDF 5/3: {:?}",
+                "the gradient tile went out as CDF 5/3: {:?}",
                 state(&bridge, xy)
             );
         } else {
@@ -1173,7 +1171,7 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
     }
     // Its passes, wherever the dispatch left them: sent (the emitter's cache
     // of datagrams, header stripped) or still queued.
-    let (cx, cy) = (CORNER.0 as u8, CORNER.1 as u8);
+    let (cx, cy) = (LOSSY.0 as u8, LOSSY.1 as u8);
     let queued: Vec<(u8, Vec<u8>)> = {
         use crate::transport::reliable_emitter::EmitKey;
         let seq = bridge.frame_path.frame_seq | super::TILE_DATAGRAM_FLAG;
@@ -1198,20 +1196,10 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
         v.sort();
         v
     };
-    let want = Cdf53Encoded::of_tile(&grid.extract_tile(&bytes, STRIDE, CORNER.0, CORNER.1));
+    let want = Cdf53Encoded::of_tile(&grid.extract_tile(&bytes, STRIDE, LOSSY.0, LOSSY.1));
     assert_eq!(
         queued, want.passes,
-        "the tile encoded at commit is the frame's, byte for byte"
-    );
-    assert_eq!(
-        bridge
-            .frame_path
-            .frame_pipeline
-            .as_ref()
-            .unwrap()
-            .encode_requests(),
-        1,
-        "premise: the loop asked the worker for it while committing"
+        "the tile's passes are the frame's, byte for byte"
     );
     // In refinement: it may have to be encoded again, so the image stays.
     assert!(bridge.screen_may_be_read());
@@ -1233,7 +1221,7 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
 
     // The client acknowledges every pass: the next tick sees the tile whole
     // and nothing is left that could read the image.
-    let CodecState::Cdf53 { present_passes, .. } = state(&bridge, CORNER) else {
+    let CodecState::Cdf53 { present_passes, .. } = state(&bridge, LOSSY) else {
         unreachable!("checked above");
     };
     let generation = bridge.tile.scheduler.generation_for(cx, cy);
@@ -1244,7 +1232,7 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
             .record_cdf53_ack(cx, cy, generation, p);
     }
     through_the_loop(&mut bridge, tick(3_000_000)).await;
-    assert_eq!(state(&bridge, CORNER), CodecState::PixelPerfect);
+    assert_eq!(state(&bridge, LOSSY), CodecState::PixelPerfect);
     assert!(!bridge.screen_may_be_read());
     assert!(!bridge.frame_path.screen_kept);
     assert_eq!(bridge.frame_path.screen_releases, 1);
@@ -1260,12 +1248,12 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
     assert_eq!(bridge.frame_path.unchanged_ticks_refused, 0);
 
     // A frame that leaves no tile to encode later: its image goes with its commit.
-    let bytes = drawn([0x10, 0x20, 0x30, 0x00]);
+    let bytes = drawn(false);
     buffer.draw(&bytes);
     let mut frame = real_dmabuf_submission(&buffer, (FW, FH, STRIDE));
     frame.timestamp_us = 9_000_000;
     through_the_loop(&mut bridge, frame).await;
-    assert_eq!(state(&bridge, CORNER), CodecState::Solid);
+    assert_eq!(state(&bridge, LOSSY), CodecState::Solid);
     assert!(!bridge.screen_may_be_read());
     assert!(!bridge.frame_path.screen_kept);
     assert_eq!(bridge.frame_path.screen_releases, 2);
