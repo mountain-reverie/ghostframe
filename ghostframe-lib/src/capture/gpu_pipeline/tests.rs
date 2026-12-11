@@ -500,48 +500,90 @@ fn dmabuf_real_process_frame_tile_analysis_frame_edge_denominator() {
     );
 }
 
+/// Every BGRA value is a colour to the analysis (#512). The shader marks an
+/// empty hash slot with 0 and keeps `0x00000000` out of the table behind a
+/// flag; before that it XORed every colour with `0xA5A5A5A5`, which made that
+/// value the empty marker: counted once per pixel, never listed, and indexed
+/// by PalRLE as whichever palette entry the binary search landed on.
+///
+/// Per value, a 96x32 frame: tile 0 uniform, tile 1 the value mixed with two
+/// others, tile 2 the value as one pixel among two others. Each tile must
+/// list exactly its colours, and every PalRLE index must name its pixel's
+/// colour in the tile's effective (possibly folded) palette.
 #[test]
-fn dmabuf_real_process_frame_tile_analysis_xor_mask_handles_zero_bgra() {
-    // BGRA = 0x00000000 (transparent black) — must round-trip through the
-    // hash set despite raw 0 being the "empty slot" sentinel. The XOR mask
-    // means 0x00000000 is stored as 0xA5A5A5A5 in the slot.
-    let width = 32u32;
-    let height = 32u32;
-    let stride = width * 4;
-    let pixel: [u8; 4] = [0, 0, 0, 0];
-
+fn dmabuf_real_tile_analysis_represents_every_bgra_value() {
+    const W: u32 = 96;
+    const H: u32 = 32;
+    let white = [0xFF; 4];
+    let other = [0x10, 0x20, 0x30, 0xFF];
     let mut processor = GpuFrameProcessor::new(256).expect(NEEDS_GPU);
+    // 0xFF000000 (opaque black) is the control: a value nothing reserves.
+    for value in [0x0000_0000u32, 0xA5A5_A5A5, 0xFF00_0000] {
+        let v = value.to_le_bytes();
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let (lx, ly) = (x % 32, y % 32);
+            match x / 32 {
+                0 => v,
+                1 => [v, white, other][((lx + ly) % 3) as usize],
+                _ if (lx, ly) == (13, 7) => v,
+                _ => [white, other][((lx / 4 + ly / 4) % 2) as usize],
+            }
+        };
+        // A seed unlike every pixel, so the frame under test is all dirty.
+        let seed = udmabuf_solid(W, H, [1, 2, 3, 4]);
+        processor
+            .process_frame(seed.fd(), W, H, W * 4)
+            .expect("seed frame");
+        let d = udmabuf_frame(W, H, W * 4, 0, px);
+        let a = processor
+            .process_frame(d.fd(), W, H, W * 4)
+            .expect("process_frame on a real dma-buf failed");
+        assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
+        let out = processor.outputs(&a).unwrap();
 
-    // First frame: tile_analysis runs. Seed prev_image and
-    // confirm slice is populated.
-    let d1 = udmabuf_solid(width, height, pixel);
-    let first = processor
-        .process_frame(d1.fd(), width, height, stride)
-        .expect("process_frame on a real dma-buf failed");
-    assert_eq!(processor.last_ingest_tier(), Some(IngestTier::DmabufBuffer));
-    assert!(
-        !processor
-            .outputs(&first)
-            .unwrap()
-            .tile_analysis_slice()
-            .is_empty(),
-        "first-frame analysis must be populated"
-    );
-    assert_eq!(first.tile_analysis_len, 1);
+        let mut mixed = vec![value, u32::from_le_bytes(white), u32::from_le_bytes(other)];
+        mixed.sort_unstable();
+        let want: [Vec<u32>; 3] = [vec![value], mixed.clone(), mixed];
+        let ta = out.tile_analysis_slice();
+        assert_eq!(ta.len(), 3);
+        for (tile, want) in want.iter().enumerate() {
+            let e = &ta[tile];
+            assert_eq!(
+                (e.count, &e.colors[..e.count.min(16) as usize]),
+                (want.len() as u32, &want[..]),
+                "value {value:#010x} tile {tile}: count and colours"
+            );
+        }
 
-    // Second frame: same content. Now the analysis pipeline dispatches.
-    let d2 = udmabuf_solid(width, height, pixel);
-    let analysis = processor
-        .process_frame(d2.fd(), width, height, stride)
-        .expect("second process_frame on a real dma-buf failed");
-
-    let entry = &processor.outputs(&analysis).unwrap().tile_analysis_slice()[0];
-    assert_eq!(entry.count, 1, "transparent-black tile → count=1");
-    assert_eq!(
-        entry.colors[0], 0x00000000u32,
-        "BGRA(0,0,0,0) survives mask"
-    );
-    assert_eq!(entry.edge_density_thou, 0);
+        let list = out.palrle_compact_list_slice();
+        assert_eq!(
+            a.palrle_compact_count, 3,
+            "value {value:#010x}: premise: every tile is PalRLE-feasible"
+        );
+        let (pids, pset, folded) = (
+            out.per_tile_frame_palette_id_slice(),
+            out.frame_palette_set_slice(),
+            out.folded_into_slice(),
+        );
+        for c in 0..a.palrle_compact_count as usize {
+            let tile = list[c];
+            let pal = &pset[(folded[pids[c] as usize] & 0xFF) as usize];
+            let idx = out.index_buffer_slice_for(c);
+            for i in 0..1024u32 {
+                let n = (idx[(i / 2) as usize] >> ((i % 2) * 4)) & 0x0F;
+                let (x, y) = (tile * 32 + i % 32, i / 32);
+                assert!(
+                    u32::from(n) < pal.count,
+                    "value {value:#010x} tile {tile} pixel {i}: index {n} past the palette"
+                );
+                assert_eq!(
+                    pal.colors[n as usize].to_le_bytes(),
+                    px(x, y),
+                    "value {value:#010x} tile {tile} pixel {i}: the index names another colour"
+                );
+            }
+        }
+    }
 }
 
 #[test]

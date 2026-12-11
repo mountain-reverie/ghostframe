@@ -247,40 +247,22 @@ pub(crate) fn apply_gpu_metrics(
 /// The analysis counts the distinct BGRA values of the tile's pixels inside
 /// the frame, alpha included, and lists them packed as the little-endian
 /// `u32` of those four bytes, so a count of one is the first pixel exactly.
-/// One value escapes it: the shader keeps its colour set XORed with
-/// `0xA5A5A5A5` and reads zero as an empty slot, so a pixel of exactly that
-/// value is counted once per pixel and never listed. A tile made of it alone
-/// has a count of one only when it holds a single pixel (`in_frame_pixels`
-/// is 1: the corner tile of a frame one pixel past a tile boundary on both
-/// axes), and its listed colour is then the `0xFFFFFFFF` the shader pads
-/// with, which is also what a white pixel lists: that one case is `None`.
-pub(crate) fn solid_color(
-    entry: &crate::capture::gpu_pipeline::TileAnalysis,
-    in_frame_pixels: u32,
-) -> Option<[u8; 4]> {
-    if entry.count != 1 || (in_frame_pixels == 1 && entry.colors[0] == u32::MAX) {
-        return None;
-    }
-    Some(entry.colors[0].to_le_bytes())
+/// Every value is listed, `0x00000000` and `0xA5A5A5A5` included
+/// (`tile_analysis.comp`, #512).
+pub(crate) fn solid_color(entry: &crate::capture::gpu_pipeline::TileAnalysis) -> Option<[u8; 4]> {
+    (entry.count == 1).then(|| entry.colors[0].to_le_bytes())
 }
 
-/// [`solid_color`] of each dirty tile of a `width` x `height` frame that has
-/// one. `analysis` is `Analysed::dirty_analysis`, in the order of `dirty_xy`.
+/// [`solid_color`] of each dirty tile that has one. `analysis` is
+/// `Analysed::dirty_analysis`, in the order of `dirty_xy`.
 fn solid_colors_of(
     dirty_xy: &[(u32, u32)],
     analysis: &[Option<crate::capture::gpu_pipeline::TileAnalysis>],
-    width: u32,
-    height: u32,
 ) -> HashMap<(u32, u32), [u8; 4]> {
-    use crate::tile::TILE_SIZE;
     dirty_xy
         .iter()
         .zip(analysis)
-        .filter_map(|(&(x, y), entry)| {
-            let w = width.saturating_sub(x * TILE_SIZE).min(TILE_SIZE);
-            let h = height.saturating_sub(y * TILE_SIZE).min(TILE_SIZE);
-            Some(((x, y), solid_color(entry.as_ref()?, w * h)?))
-        })
+        .filter_map(|(&xy, entry)| Some((xy, solid_color(entry.as_ref()?)?)))
         .collect()
 }
 
@@ -1580,12 +1562,7 @@ impl IoBridge {
                     inflight,
                     action,
                     InFlightStage::FinishingTile {
-                        solid_colors: solid_colors_of(
-                            &dirty_xy,
-                            &analysis.dirty_analysis,
-                            meta.width,
-                            meta.height,
-                        ),
+                        solid_colors: solid_colors_of(&dirty_xy, &analysis.dirty_analysis),
                         dirty_xy,
                         max_frag,
                         escalation_candidates,

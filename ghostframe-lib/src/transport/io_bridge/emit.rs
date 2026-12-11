@@ -616,8 +616,9 @@ impl IoBridge {
                             CodecState::Cdf53 { .. } => false,
                             // Its colour is the frame's own pixel, or what
                             // the analysis named for a frame with no pixels
-                            // on the CPU; the rare tile with neither (see
-                            // `solid_color`) has no encoder left but this one.
+                            // on the CPU. The analysis names every colour
+                            // (#512), so a tile with neither had no analysis
+                            // entry; it has no encoder left but this one.
                             CodecState::Solid => {
                                 pixels.is_empty()
                                     && !self.frame_path.solid_colors.contains_key(&(x, y))

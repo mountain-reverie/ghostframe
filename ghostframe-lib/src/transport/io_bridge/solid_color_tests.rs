@@ -66,28 +66,21 @@ fn solid_payloads(b: &mut IoBridge, pixels: &[u8], dirty: &[(u32, u32)]) -> Vec<
         .collect()
 }
 
-/// A count of one is the first pixel, as its four bytes in memory order.
-/// Anything else, and the one single-pixel tile whose listed colour is the
-/// shader's padding, says nothing.
+/// A count of one is the first pixel, as its four bytes in memory order,
+/// whatever the value; any other count says nothing.
 #[test]
 fn the_analysis_names_a_uniform_tiles_first_pixel_or_nothing() {
     // B = 0x11, G = 0x22, R = 0x33, A = 0x44.
     assert_eq!(
-        solid_color(&analysis(1, 0x4433_2211), 1024),
+        solid_color(&analysis(1, 0x4433_2211)),
         Some([0x11, 0x22, 0x33, 0x44])
     );
-    assert_eq!(solid_color(&analysis(1, 0), 1024), Some([0; 4]));
-    for count in [0, 2, 16, 17, u32::from(u16::MAX)] {
-        assert_eq!(solid_color(&analysis(count, 0x4433_2211), 1024), None);
+    for value in [0, 0xA5A5_A5A5, u32::MAX] {
+        assert_eq!(solid_color(&analysis(1, value)), Some(value.to_le_bytes()));
     }
-    // White, in a tile of more than one pixel, is white.
-    assert_eq!(solid_color(&analysis(1, u32::MAX), 2), Some([0xFF; 4]));
-    // In a tile of one pixel it is white or a pixel of 0xA5A5A5A5.
-    assert_eq!(solid_color(&analysis(1, u32::MAX), 1), None);
-    assert_eq!(
-        solid_color(&analysis(1, 0x4433_2211), 1),
-        Some([0x11, 0x22, 0x33, 0x44])
-    );
+    for count in [0, 2, 16, 17, u32::from(u16::MAX)] {
+        assert_eq!(solid_color(&analysis(count, 0x4433_2211)), None);
+    }
 }
 
 /// A frame with no pixels on the CPU sends the colour the analysis named.
