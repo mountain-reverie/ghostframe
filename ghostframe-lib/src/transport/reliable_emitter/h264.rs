@@ -439,7 +439,7 @@ mod emitter_tests {
     }
 
     fn stamped(em: &Emission) -> u32 {
-        em.wire_seq()
+        em.record_id()
             .expect("a tracked fragment carries a wire_seq")
     }
 
@@ -464,7 +464,7 @@ mod emitter_tests {
         // What the queue hands the wire carries exactly the reported wire_seq.
         for tx in &sent {
             let em = e.next_emission().expect("queued");
-            assert!(matches!(em, Emission::Source(_, WireClass::H264)));
+            assert!(matches!(em, Emission::Source(_, WireClass::H264, _)));
             assert_eq!(stamped(&em), tx.wire_seq);
         }
         assert_eq!(e.h264.len(), 3);
@@ -666,7 +666,7 @@ mod emitter_tests {
             "named by its own wire_seq"
         );
         let em = e.next_emission().expect("queued");
-        let Emission::Source(bytes, _) = &em;
+        let Emission::Source(bytes, _, _) = &em;
         assert_eq!(
             bytes[16] & FRAME_FLAG_PAD,
             FRAME_FLAG_PAD,

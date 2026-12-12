@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Output queue of datagrams waiting to be handed to the transport.
 
+use super::record_id::RecordId;
 use bytes::Bytes;
 use std::collections::VecDeque;
 
@@ -62,29 +63,25 @@ impl WireClass {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Emission {
-    /// A source datagram and the reason it is on the wire.
-    Source(Bytes, WireClass),
+    /// A source datagram, the reason it is on the wire, and the server-internal
+    /// id of the record it carries (the ledger's and the emitter's name for
+    /// the transmission; it is not in the bytes).
+    Source(Bytes, WireClass, RecordId),
 }
 
 impl Emission {
-    /// The `wire_seq` a source datagram carries (stamped at bytes 8..12 by the
-    /// emitter), which names the transmission in the ledger.
-    pub(crate) fn wire_seq(&self) -> Option<u32> {
+    /// The record id of a source datagram, which names the transmission in the
+    /// ledger. Held beside the bytes, never read back out of them.
+    pub(crate) fn record_id(&self) -> Option<RecordId> {
         match self {
-            Emission::Source(b, _) if b.len() >= 12 => {
-                let ws = u32::from_be_bytes([b[8], b[9], b[10], b[11]]);
-                // `NO_ACK` marks a datagram the ledger does not track (an H.264
-                // fragment sent without a ledger record): it names no transmission.
-                (ws != crate::transport::protocol::NO_ACK).then_some(ws)
-            }
-            Emission::Source(..) => None,
+            Emission::Source(_, _, id) => Some(*id),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn class(&self) -> WireClass {
         match self {
-            Emission::Source(_, c) => *c,
+            Emission::Source(_, c, _) => *c,
         }
     }
 }
@@ -109,7 +106,7 @@ fn is_frame_datagram(bytes: &[u8]) -> bool {
 
 fn frame_len(e: &Emission) -> usize {
     match e {
-        Emission::Source(b, _) if is_frame_datagram(b) => b.len(),
+        Emission::Source(b, ..) if is_frame_datagram(b) => b.len(),
         Emission::Source(..) => 0,
     }
 }
@@ -148,8 +145,8 @@ impl EmissionQueue {
         self.queue.push_front(emission);
     }
 
-    pub(crate) fn push_source(&mut self, bytes: Bytes, class: WireClass) {
-        let e = Emission::Source(bytes, class);
+    pub(crate) fn push_source(&mut self, bytes: Bytes, class: WireClass, id: RecordId) {
+        let e = Emission::Source(bytes, class, id);
         self.frame_bytes += frame_len(&e);
         self.queue.push_back(e);
     }
@@ -169,14 +166,14 @@ impl EmissionQueue {
     }
 
     /// Remove every queued frame datagram whose frame `doomed` names.
-    /// Returns how many were removed and the `wire_seq`s of those that carried
+    /// Returns how many were removed and the record ids of those that carried
     /// one.
     pub(crate) fn purge_frames(&mut self, doomed: impl Fn(u32) -> bool) -> (usize, Vec<u32>) {
         let mut wire_seqs = Vec::new();
         let mut removed = 0usize;
         let mut freed = 0usize;
         self.queue.retain(|e| {
-            let Emission::Source(b, _) = e;
+            let Emission::Source(b, ..) = e;
             if !is_frame_datagram(b) {
                 return true;
             }
@@ -186,7 +183,7 @@ impl EmissionQueue {
             }
             removed += 1;
             freed += b.len();
-            if let Some(ws) = e.wire_seq() {
+            if let Some(ws) = e.record_id() {
                 wire_seqs.push(ws);
             }
             false
@@ -203,10 +200,10 @@ mod tests {
     #[test]
     fn source_only_pops_in_order() {
         let mut q = EmissionQueue::new();
-        q.push_source(Bytes::from_static(&[1]), WireClass::Critical);
-        q.push_source(Bytes::from_static(&[2]), WireClass::Critical);
-        assert!(matches!(q.pop(), Some(Emission::Source(b, _)) if b[0] == 1));
-        assert!(matches!(q.pop(), Some(Emission::Source(b, _)) if b[0] == 2));
+        q.push_source(Bytes::from_static(&[1]), WireClass::Critical, 7);
+        q.push_source(Bytes::from_static(&[2]), WireClass::Critical, 8);
+        assert!(matches!(q.pop(), Some(Emission::Source(b, _, 7)) if b[0] == 1));
+        assert!(matches!(q.pop(), Some(Emission::Source(b, _, 8)) if b[0] == 2));
         assert!(q.pop().is_none());
     }
 }

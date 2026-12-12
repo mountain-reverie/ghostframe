@@ -6,8 +6,8 @@ pub(crate) mod emission_queue;
 pub(crate) mod emitter;
 pub(crate) mod h264;
 pub(crate) mod pto;
+pub(crate) mod record_id;
 pub(crate) mod traits;
-pub(crate) mod wire_seq;
 
 #[cfg(test)]
 mod config_tests;

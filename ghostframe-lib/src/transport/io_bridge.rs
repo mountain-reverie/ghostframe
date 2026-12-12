@@ -833,6 +833,7 @@ impl IoBridge {
                 #[cfg(test)]
                 test: harness::TestHooks {
                     sent_log_for_test: Vec::new(),
+                    sent_ids_for_test: Vec::new(),
                     forced_fifo_depth_for_test: None,
                     forced_datagram_limit_for_test: None,
                     forced_raw_datagram_size_for_test: None,
@@ -840,6 +841,7 @@ impl IoBridge {
                     stats_capture_for_test: None,
                     test_commit_dg_size: None,
                     sent_frames_for_test: Vec::new(),
+                    sent_bundle_records_for_test: Vec::new(),
                     test_wire: None,
                 },
             },

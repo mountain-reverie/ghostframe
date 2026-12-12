@@ -336,7 +336,7 @@ finds it only in old plans). The application starts probe clusters of its own
 (`app_probes`, `h264_start_app_probe`: every interval, 2.5 x the estimate for 65 ms
 under 4 Mbit/s and 2 x for 100 ms otherwise, chained at 2 x while they succeed) and
 fills the probe windows goog_cc asks for with padding when no IDR is due:
-copies of an acknowledged P-frame fragment under new `wire_seq`s
+copies of an acknowledged P-frame fragment in bundles of their own
 (`probe_padding_windows` / `probe_padding_bytes`; the client acknowledges and
 discards them). A jump of the raw estimate is held, and the estimate ceiling is
 held off for a second around padding.

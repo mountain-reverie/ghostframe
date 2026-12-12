@@ -173,7 +173,7 @@ impl IoBridge {
         // its timing is what the estimator came for.
         // [RTO-PROBE] temporary instrumentation: emit -> acknowledgement
         // latency, measured on the same clock the probe timeout uses.
-        self.log_ack_probes(entries, &resolved, now_for_samples);
+        self.log_ack_probes(entries, &ids, &resolved, now_for_samples);
         self.record_ack_bwe_samples(&ids, &resolved, now_for_samples);
         self.wire.reliable_emitter.on_ack(&emit_keys);
         self.apply_h264_acks(&resolved, now_for_samples);
@@ -315,6 +315,7 @@ impl IoBridge {
     fn log_ack_probes(
         &self,
         entries: &[(u32, u32)],
+        ids: &[u32],
         resolved: &[ResolvedAck],
         now_for_samples: std::time::Instant,
     ) {
@@ -322,8 +323,24 @@ impl IoBridge {
             // One line per batch, entries in arrival order. Kept
             // compact: a real session produces thousands. Gated
             // independently of the RTO probe -- these answer different
-            // questions and are enabled separately.
-            let seqs: Vec<String> = entries.iter().map(|(id, _)| id.to_string()).collect();
+            // questions and are enabled separately. Each entry is the
+            // `bundle_seq`, then (in brackets) the server-internal ids of the
+            // records it carried, when the bundle resolved.
+            let records_of: HashMap<u32, String> = ids
+                .iter()
+                .zip(resolved)
+                .map(|(id, (tx, _, _))| {
+                    let ws: Vec<String> = tx.records().map(|(ws, _)| ws.to_string()).collect();
+                    (*id, ws.join("+"))
+                })
+                .collect();
+            let seqs: Vec<String> = entries
+                .iter()
+                .map(|(id, _)| match records_of.get(id) {
+                    Some(r) => format!("{id}[{r}]"),
+                    None => id.to_string(),
+                })
+                .collect();
             tracing::info!(
                 target: "ghostframe::ackorder",
                 "ACKORDER {}",

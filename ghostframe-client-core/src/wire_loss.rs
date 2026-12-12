@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Pre-FEC loss and loss-run measurement from `wire_seq` gaps.
+//! Pre-FEC loss and loss-run measurement from `bundle_seq` gaps.
 //!
-//! Measurement only: nothing here feeds a decision. The server stamps every
-//! tile datagram it sends (sources and retransmissions alike) with the next
-//! `wire_seq`, so a gap in the sequence the client sees is a datagram that
+//! Measurement only: nothing here feeds a decision. The server numbers every
+//! bundle it sends (sources and retransmissions alike) with the next
+//! `bundle_seq`, so a gap in the sequence the client sees is a bundle that
 //! never arrived off the wire. That is loss BEFORE forward error correction,
-//! which the server cannot see (its ledger counts a FEC-rebuilt datagram as
-//! delivered), plus any datagram the sender's own queue refused or dropped.
+//! which the server cannot see (its ledger counts a FEC-rebuilt bundle as
+//! delivered), plus any bundle the sender's own queue refused or dropped.
 //!
 //! A gap is only declared a loss once the stream has moved [`REORDER_WINDOW`]
 //! sequence numbers past it, so reordering is not loss. A datagram that turns
@@ -188,7 +188,7 @@ impl WireLossTracker {
         self.stats.received += 1;
     }
 
-    /// A datagram with this `wire_seq` arrived off the wire.
+    /// A bundle with this `bundle_seq` arrived off the wire.
     pub(crate) fn on_received(&mut self, seq: u32) {
         let Some(newest) = self.newest else {
             self.newest = Some(seq);
@@ -237,7 +237,7 @@ impl WireLossTracker {
         self.stats.reorder_late += 1;
     }
 
-    /// A datagram with this `wire_seq` was rebuilt from parity. Real only if it
+    /// A bundle with this `bundle_seq` was rebuilt from parity. Real only if it
     /// had not arrived (still unmarked, or already settled as lost).
     pub(crate) fn on_rebuilt(&mut self, seq: u32) -> bool {
         let settled = (seq.wrapping_sub(self.settled_next) as i32) < 0;

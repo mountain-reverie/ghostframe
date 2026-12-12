@@ -16,10 +16,10 @@ use thiserror::Error;
 pub const DATAGRAM_HEADER_SIZE: usize = 16;
 pub const TILE_HEADER_SIZE: usize = 8;
 
-/// Sentinel `wire_seq` value meaning "not yet stamped by the emitter".
-/// Used at construction sites (`fragment_tile`)
-/// to make the convention named and greppable. The `ReliableTileEmitter`
-/// overwrites this with a real per-session monotonic value at submit time.
+/// The `wire_seq` bytes of a record. The field no longer carries an identity
+/// (the server names records internally and the client acknowledges
+/// bundles), so every writer puts this value there, and the 4 bytes go when
+/// the layout is cut. Named and greppable until then.
 pub const UNSTAMPED_WIRE_SEQ: u32 = 0;
 
 // ---------------------------------------------------------------------------
@@ -116,33 +116,10 @@ pub struct DatagramHeader {
     pub frame_seq: u32,
     pub frag_idx: u16,
     pub frag_total: u16,
-    /// Transmission id, used by the client to deduplicate retransmits.
-    ///
-    /// Scope: per QUIC session lifetime — restarts at 0 (or any value the
-    /// emitter chooses to begin with) on every fresh session. Within a
-    /// session it is monotonic and identifies a **transmission**: every send
-    /// gets its own value, retransmissions included. That is what lets an
-    /// acknowledgement say *which send* arrived, which the server's
-    /// transmission ledger needs to classify each datagram received or lost
-    /// exactly once. The ACK itself (ACK, 0x01) names a *bundle*
-    /// (`bundle_seq`), not this value; `wire_seq` is the ledger identity of a
-    /// tile or H.264 datagram inside it and the sequence number goog_cc sees.
-    ///
-    /// Retransmissions used to reuse the original value. Duplicate suppression
-    /// does not depend on that: tile assembly is idempotent per
-    /// `(TileKey, frag_idx)`.
-    ///
-    /// Convention: `0` means "not yet stamped". All call sites that build
-    /// a header before the emitter sees it (`fragment_tile`)
-    /// initialize `wire_seq = 0`; the
-    /// `ReliableTileEmitter` overwrites the field at submit time before
-    /// the datagram hits the wire. A `0` observed on the wire therefore
-    /// indicates either a bug in the emitter or a synthetic test datagram.
-    ///
-    /// Wrap behavior: `u32` wrap is benign because the client dedupe
-    /// window is much shorter than 2^32 emissions — by the time
-    /// `wire_seq` wraps, the previous occupant of any given value has
-    /// long left the in-flight set.
+    /// Always `0`, and ignored by every reader. It was the record's
+    /// transmission id; that is now server-internal (the client acknowledges
+    /// `bundle_seq`s, and CONTENT_REJECTED names `(bundle_seq, record_idx)`).
+    /// The 4 bytes stay until the layout is cut.
     pub wire_seq: u32,
     /// **For frame (full-image H.264) datagrams:** capture time of the
     /// originating frame in microseconds, propagated from ghostframe-server. Used for
@@ -487,7 +464,7 @@ pub fn is_tile_datagram(data: &[u8]) -> bool {
 //   [0..4]   frame_seq:     u32 BE (bit 31 always 0: `seq::FRAME_SEQ_MASK`)
 //   [4..6]   frag_idx:      u16 BE
 //   [6..8]   frag_total:    u16 BE
-//   [8..12]  wire_seq:      u32 BE (`NO_ACK` = not tracked by the ledger)
+//   [8..12]  wire_seq:      u32 BE (always 0, ignored)
 //   [12..16] timestamp_us:  u32 BE
 //   [16]     flags:         u8  (FRAME_FLAG_* bits)
 //   [17]     slots:         u8  (bits 0-1 mark_lt_idx, bits 2-3 target_lt_idx)
@@ -496,8 +473,8 @@ pub fn is_tile_datagram(data: &[u8]) -> bool {
 
 pub const FRAME_HEADER_SIZE: usize = 22;
 
-/// `wire_seq` value of a datagram the ledger does not track: the receiver
-/// never acknowledges it and the sender never judges it lost.
+/// Never a `bundle_seq` (the packer skips it). Formerly the `wire_seq` of a
+/// datagram the ledger did not track; nothing writes it into that field now.
 pub const NO_ACK: u32 = 0xFFFF_FFFF;
 
 /// `ref_frame_seq` of a frame that references no earlier frame (an IDR), or
@@ -617,7 +594,7 @@ impl FrameHeader {
 /// Fragments a full-frame H.264 payload into MTU-sized datagrams.
 ///
 /// Each datagram = [FrameHeader (22 B)]\[payload_fragment\]. Every fragment
-/// carries `wire_seq = NO_ACK`. A keyframe is described as an IDR; a delta
+/// carries `wire_seq = 0`. A keyframe is described as an IDR; a delta
 /// frame as a P frame with an unknown reference. Use [`fragment_frame_ref`]
 /// to state the reference.
 /// Empty payload -> single datagram with no payload bytes. Errors as
@@ -713,7 +690,7 @@ fn fragment_frame_masked(
                 // idx < frag_total, which fits a u16.
                 frag_idx: idx as u16,
                 frag_total,
-                wire_seq: NO_ACK,
+                wire_seq: UNSTAMPED_WIRE_SEQ,
                 timestamp_us,
                 flags: info.flags,
                 slots: info.slots,
@@ -1344,12 +1321,12 @@ mod tests {
     }
 
     #[test]
-    fn fragment_frame_stamps_no_ack_and_reference_info() {
+    fn fragment_frame_writes_a_zero_wire_seq_and_reference_info() {
         let dgs = fragment_frame(5, 1, true, &[7u8; 300], 100).unwrap();
         assert_eq!(dgs.len(), 3);
         for dg in &dgs {
             let (fh, _) = decode_frame_datagram(dg).unwrap();
-            assert_eq!(fh.wire_seq, NO_ACK);
+            assert_eq!(fh.wire_seq, 0);
             assert_eq!(fh.flags, FRAME_FLAG_IDR);
             assert_eq!(fh.ref_frame_seq, REF_FRAME_NONE);
         }

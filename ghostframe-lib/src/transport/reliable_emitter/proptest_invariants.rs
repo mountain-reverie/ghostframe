@@ -3,7 +3,7 @@
 
 use super::EmitKey;
 use super::cache::{CacheEntry, RetransmitCache};
-use super::wire_seq::WireSeqAllocator;
+use super::record_id::RecordIdAllocator;
 use bytes::Bytes;
 use proptest::prelude::*;
 use std::time::Instant;
@@ -11,7 +11,7 @@ use std::time::Instant;
 proptest! {
     #[test]
     fn wire_seq_strictly_increasing(steps in 1usize..1000) {
-        let mut a = WireSeqAllocator::new();
+        let mut a = RecordIdAllocator::new();
         let mut prev = None::<u32>;
         for _ in 0..steps {
             let v = a.allocate();

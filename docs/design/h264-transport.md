@@ -101,7 +101,7 @@ All big-endian.
 | 0..4 | `frame_seq` u32 | bit 31 always 0 (bit 31 set means a tile datagram) |
 | 4..6 | `frag_idx` u16 | `frag_idx >= frag_total` is malformed: the client drops it unacknowledged |
 | 6..8 | `frag_total` u16 | client refuses above `MAX_FRAME_FRAGMENTS` |
-| 8..12 | `wire_seq` u32 | ledger identity; `NO_ACK` (0xFFFFFFFF) is untracked. `fragment_frame_ref` writes `NO_ACK`; the emitter stamps the real value when it submits the fragment |
+| 8..12 | `wire_seq` u32 | always 0 and ignored. The fragment's ledger identity is its record id, which the server keeps beside the bytes, and its bundle |
 | 12..16 | `timestamp_us` u32 | |
 | 16 | `flags` u8 | below |
 | 17 | `slots` u8 | bits 0-1 `mark_lt_idx`, bits 2-3 `target_lt_idx` |
@@ -126,8 +126,8 @@ Every frame names its reference from the manager's plan (`Described`).
 `max_frame_fragment_payload(max_dg_size)` less `H264_FRAGMENT_RESERVE` (3
 bytes, the old parity header room, kept so the knife-edge population gates
 keep their fragment sizes). Every fragment is a ledger
-transmission: `fragment_frame_ref` writes `NO_ACK` and the emitter stamps a
-real `wire_seq` when it submits the datagram. There is no H.264 XOR parity: it was
+transmission: the emitter allocates a server-internal record id when it submits
+the datagram (the bytes are not changed). There is no H.264 XOR parity: it was
 removed in B7b from the server and later from the protocol and both clients;
 a lost fragment is repaired by a retransmission or, failing that, a recovery
 from the acknowledged anchor. Tile XOR parity is gone too; FEC v2 repair

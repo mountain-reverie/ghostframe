@@ -12,7 +12,7 @@
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput, frame_plain};
 use ghostframe_protocol::fec::feedback::BundleAckBatch;
 use ghostframe_protocol::fec::repair_status::{StatusReader, StatusRecord};
-use ghostframe_protocol::protocol::{NO_ACK, fragment_frame};
+use ghostframe_protocol::protocol::fragment_frame;
 use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
 
 fn core() -> ClientCore {
@@ -105,7 +105,7 @@ fn a_fragment_marked_no_ack_is_acknowledged_with_its_bundle() {
         .into_iter()
         .enumerate()
     {
-        assert_eq!(u32::from_be_bytes(dg[8..12].try_into().unwrap()), NO_ACK);
+        assert_eq!(u32::from_be_bytes(dg[8..12].try_into().unwrap()), 0);
         c.handle_datagram(&frame_plain(300 + i as u32, &[&dg]), 1_000);
     }
     let (acked, rejected) = sent(&mut c, 10_000);

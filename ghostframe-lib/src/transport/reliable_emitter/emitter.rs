@@ -9,8 +9,8 @@ use crate::transport::reliable_emitter::h264::{
     H264_CACHE_FRAMES, H264Cache, H264Submit, PadEntry, PadRing,
 };
 use crate::transport::reliable_emitter::pto::pto_for_attempt_with;
+use crate::transport::reliable_emitter::record_id::RecordIdAllocator;
 use crate::transport::reliable_emitter::traits::{DatagramSender, SendOutcome};
-use crate::transport::reliable_emitter::wire_seq::WireSeqAllocator;
 use crate::transport::reliable_emitter::{Content, EmitKey};
 use crate::transport::rtt_estimator::RttEstimator;
 use bytes::{Bytes, BytesMut};
@@ -37,7 +37,7 @@ pub struct ReliableTileEmitter {
     pub(crate) h264: H264Cache,
     /// Probe padding in flight (see [`PadRing`]).
     pub(crate) pads: PadRing,
-    pub(crate) alloc: WireSeqAllocator,
+    pub(crate) alloc: RecordIdAllocator,
     pub(crate) queue: EmissionQueue,
     /// Per pass the loss path resent and that is not acknowledged yet: the
     /// first retransmission's `wire_seq`, how many times it was resent and by
@@ -403,7 +403,7 @@ impl ReliableTileEmitter {
             cache: RetransmitCache::new(),
             h264: H264Cache::new(),
             pads: PadRing::default(),
-            alloc: WireSeqAllocator::new(),
+            alloc: RecordIdAllocator::new(),
             queue: EmissionQueue::new(),
             resend_origin: HashMap::new(),
             latest_tile_generation: HashMap::new(),
@@ -545,9 +545,6 @@ impl ReliableTileEmitter {
             Ok(m) => m,
             Err(shared) => BytesMut::from(&shared[..]),
         };
-        if bytes.len() >= 12 {
-            bytes[8..12].copy_from_slice(&wire_seq.to_be_bytes());
-        }
         // Stamp server emit time (clock-relative μs, u32 wrap) into the
         // DatagramHeader.timestamp_us field at [12..16] for tile datagrams
         // (which set TILE_DATAGRAM_FLAG = 0x80 in byte 0). Used by the
@@ -594,18 +591,16 @@ impl ReliableTileEmitter {
         } else {
             WireClass::for_first_send(key.pass_idx)
         };
-        self.queue.push_source(bytes, class);
+        self.queue.push_source(bytes, class, wire_seq);
         self.stats.source_emitted += 1;
     }
 
-    /// Submit one fragment of an H.264 access unit: allocate its `wire_seq`,
-    /// stamp it into the datagram (bytes 8..12 of the frame header, where
-    /// `fragment_frame_ref` left `NO_ACK`), report it for the ledger, keep it
-    /// in the probe cache and queue it. `bytes` is the whole frame datagram.
+    /// Submit one fragment of an H.264 access unit: allocate its record id,
+    /// report it for the ledger, keep it in the probe cache and queue it
+    /// (the datagram's bytes are left as `fragment_frame_ref` wrote them). `bytes` is the whole frame datagram.
     ///
-    /// The queue and the ledger see it exactly as they see a tile pass: a
-    /// real `wire_seq` is never on the wire without a ledger record, because
-    /// the record is made from the transmission reported here.
+    /// The queue and the ledger see it exactly as they see a tile pass: the
+    /// ledger's record is made from the transmission reported here.
     pub fn submit_h264_fragment(&mut self, frag: H264Submit, now: Instant) {
         let H264Submit {
             frame_seq,
@@ -616,15 +611,10 @@ impl ReliableTileEmitter {
             probe,
         } = frag;
         let wire_seq = self.alloc.allocate();
-        let mut buf = match bytes.try_into_mut() {
-            Ok(m) => m,
-            Err(shared) => BytesMut::from(&shared[..]),
-        };
-        debug_assert!(buf.len() >= 12, "a frame datagram has a 22-byte header");
-        if buf.len() >= 12 {
-            buf[8..12].copy_from_slice(&wire_seq.to_be_bytes());
-        }
-        let bytes: Bytes = buf.freeze();
+        debug_assert!(bytes.len() >= 12, "a frame datagram has a 22-byte header");
+        // The record's id is held beside the bytes, not in them: the bytes are
+        // immutable from here on.
+
         self.transmissions.push(EmittedDatagram {
             wire_seq,
             emit_us: self.emit_us64(now),
@@ -650,12 +640,12 @@ impl ReliableTileEmitter {
             },
         );
         self.note_emission_queue_depth();
-        self.queue.push_source(bytes, WireClass::H264);
+        self.queue.push_source(bytes, WireClass::H264, wire_seq);
         self.stats.h264_fragments_submitted += 1;
     }
 
     /// Queue one datagram of probe padding: `template` (a frame datagram the
-    /// client has already acknowledged) again, under a `wire_seq` of its own,
+    /// client has already acknowledged) again, in a bundle of its own (a record id of its own, server-internal),
     /// flagged `FRAME_FLAG_PAD` and tagged for the probe cluster `probe`. The
     /// client acknowledges it on receipt and discards it, so it is measured
     /// and costs the picture nothing.
@@ -668,7 +658,6 @@ impl ReliableTileEmitter {
         let mut buf = BytesMut::from(&template[..]);
         debug_assert!(buf.len() > 16, "a frame datagram has a 22-byte header");
         if buf.len() > 16 {
-            buf[8..12].copy_from_slice(&wire_seq.to_be_bytes());
             // The pad bit: the client acknowledges the datagram and discards
             // it, whatever frame it names.
             buf[16] |= crate::transport::protocol::FRAME_FLAG_PAD;
@@ -690,7 +679,7 @@ impl ReliableTileEmitter {
             },
         );
         self.note_emission_queue_depth();
-        self.queue.push_source(bytes, WireClass::H264);
+        self.queue.push_source(bytes, WireClass::H264, wire_seq);
         self.stats.h264_pad_datagrams += 1;
         len
     }
@@ -726,9 +715,7 @@ impl ReliableTileEmitter {
         // A resend leaves any probe cluster it was tagged for, as a tile does.
         entry.probe = None;
         entry.latest_ws = ws;
-        let mut bytes = entry.datagram.to_vec();
-        bytes[8..12].copy_from_slice(&ws.to_be_bytes());
-        let bytes = Bytes::from(bytes);
+        let bytes = entry.datagram.clone();
         self.transmissions.push(EmittedDatagram {
             wire_seq: ws,
             emit_us,
@@ -739,7 +726,7 @@ impl ReliableTileEmitter {
             },
         });
         let sent = bytes.len() + self.wire_overhead;
-        self.queue.push_source(bytes, WireClass::LossRetransmit);
+        self.queue.push_source(bytes, WireClass::LossRetransmit, ws);
         self.stats.loss_path_resends += 1;
         self.stats.retransmit_attempts_total += 1;
         match cause {
@@ -851,8 +838,7 @@ impl ReliableTileEmitter {
         }
     }
 
-    fn note_loss_path_resend(&mut self, key: EmitKey, first_ws: Option<u32>, by_pto: bool) {
-        let Some(ws) = first_ws else { return };
+    fn note_loss_path_resend(&mut self, key: EmitKey, ws: u32, by_pto: bool) {
         if let Some(e) = self.resend_origin.get_mut(&key) {
             e.fires += 1;
             if e.counted_spurious {
@@ -1057,11 +1043,7 @@ impl ReliableTileEmitter {
             // wants the on-wire moment of *this* transmission, and the stamp
             // being overwritten identifies the one that was lost.
             // Fresh `wire_seq` for the same reason as the RTO path below.
-            let mut ws = 0u32;
-            if bytes.len() >= 12 {
-                ws = self.alloc.allocate();
-                bytes[8..12].copy_from_slice(&ws.to_be_bytes());
-            }
+            let ws = self.alloc.allocate();
             if bytes.len() >= 16 && (bytes[0] & 0x80) != 0 {
                 bytes[12..16].copy_from_slice(&(emit_us_now as u32).to_be_bytes());
             }
@@ -1077,7 +1059,7 @@ impl ReliableTileEmitter {
                 content: Content::Tile(key),
             });
             spent += bytes.len() + self.wire_overhead;
-            self.queue.push_source(bytes, WireClass::NackRepair);
+            self.queue.push_source(bytes, WireClass::NackRepair, ws);
             self.stats.retransmit_attempts_total += 1;
             self.stats.retransmit_by_nack += 1;
             *count += 1;
@@ -1202,13 +1184,7 @@ impl ReliableTileEmitter {
             // about which send it referred to, and that ambiguity is the
             // reason a Karn-style filter had to discard 99% of timing
             // samples on a congested link before being reverted.
-            let mut ws = 0u32;
-            let mut first_ws: Option<u32> = None;
-            if bytes.len() >= 12 {
-                ws = self.alloc.allocate();
-                first_ws = Some(ws);
-                bytes[8..12].copy_from_slice(&ws.to_be_bytes());
-            }
+            let ws = self.alloc.allocate();
             let mut stamped = 0u64;
             if bytes.len() >= 16 && (bytes[0] & 0x80) != 0 {
                 stamped = emit_us_now;
@@ -1231,14 +1207,14 @@ impl ReliableTileEmitter {
                 content: Content::Tile(key),
             });
             spent += bytes.len() + self.wire_overhead;
-            self.queue.push_source(bytes, WireClass::LossRetransmit);
+            self.queue.push_source(bytes, WireClass::LossRetransmit, ws);
             self.stats.loss_path_resends += 1;
             match cause {
                 RetxCause::Loss => self.stats.loss_retransmits += 1,
                 RetxCause::Probe => self.stats.pto_probe_retransmits += 1,
                 RetxCause::Handoff => self.stats.handoff_retransmits += 1,
             }
-            self.note_loss_path_resend(key, first_ws, cause == RetxCause::Probe);
+            self.note_loss_path_resend(key, ws, cause == RetxCause::Probe);
             self.stats.retransmit_attempts_total += 1;
             *count += 1;
         }
@@ -1644,17 +1620,15 @@ impl ReliableTileEmitter {
     )]
     pub fn drain<S: DatagramSender>(&mut self, sender: &mut S, now: Instant) {
         while let Some(emission) = self.next_emission() {
-            let Emission::Source(bytes, _) = &emission;
+            let Emission::Source(bytes, ..) = &emission;
             let outcome = sender.send(bytes);
             // A `DatagramSender` is the wire as far as this method is
             // concerned (a test's collector, the simulator's link), so what it
             // accepted has departed. The bridge does not come through here: it
             // hands the datagram to quinn and starts the timer when quinn's
             // FIFO releases it.
-            let departed_ws = match (&emission, outcome) {
-                (Emission::Source(b, _), SendOutcome::Sent) if b.len() >= 12 => {
-                    Some(u32::from_be_bytes([b[8], b[9], b[10], b[11]]))
-                }
+            let departed_ws = match outcome {
+                SendOutcome::Sent => emission.record_id(),
                 _ => None,
             };
             if !self.settle_emission(emission, outcome) {
@@ -1754,7 +1728,7 @@ mod tests {
         v[0..4].copy_from_slice(&fs.to_be_bytes());
         v[4..6].copy_from_slice(&frag_idx.to_be_bytes());
         v[6..8].copy_from_slice(&1u16.to_be_bytes());
-        // wire_seq at 8..12 left as 0 — emitter will overwrite
+        // 8..12 (the retired wire_seq) left as 0
         v[12..16].copy_from_slice(&0u32.to_be_bytes()); // timestamp
         v[16] = 0;
         v[17] = 0;
@@ -1772,8 +1746,8 @@ mod tests {
         e.request_retransmit(key, ws, RetxCause::Loss)
     }
 
-    /// The stamp is applied in place, so the bytes on the wire must equal what
-    /// the old copy-then-stamp implementation produced, for every length the
+    /// The emit stamp is applied in place, so the bytes on the wire must equal what
+    /// the old copy-then-stamp implementation produced (less the record id, no longer stamped), for every length the
     /// header branches distinguish (<12, 12..16, >=16 with and without the
     /// tile flag), whether the caller's handle is unique or shared.
     #[test]
@@ -1799,10 +1773,8 @@ mod tests {
                 let keep = if shared { Some(source.clone()) } else { None };
                 e.submit_one(key, source, now, None, later);
                 // Reference: the pre-change algorithm.
+                // (Bytes 8..12 are left as given: the record id is not in them.)
                 let mut want = src.clone();
-                if want.len() >= 12 {
-                    want[8..12].copy_from_slice(&0u32.to_be_bytes());
-                }
                 if want.len() >= 16 && (want[0] & 0x80) != 0 {
                     want[12..16].copy_from_slice(&1234u32.to_be_bytes());
                 }
@@ -1845,17 +1817,10 @@ mod tests {
         let src = fake_source(1, 0, 0xAA);
         let keep = src.clone();
         let before = keep.to_vec();
-        // Burn wire_seqs so the stamp would differ from the zeros in `src`.
-        for _ in 0..3 {
-            e.alloc.allocate();
-        }
         e.submit_one(key, src, now, None, now);
         assert_eq!(&keep[..], &before[..]);
         assert_ne!(e.cache.get(&key).unwrap().datagram.as_ptr(), keep.as_ptr());
-        assert_eq!(
-            &e.cache.get(&key).unwrap().datagram[8..12],
-            &3u32.to_be_bytes()
-        );
+        assert_eq!(&e.cache.get(&key).unwrap().datagram[8..12], &[0; 4]);
     }
 
     #[test]
@@ -1865,7 +1830,7 @@ mod tests {
         let key = EmitKey::new(1, 0, 0, 0);
         e.submit_one(key, fake_source(1, 0, 0xAA), now, None, now);
         let cached_ptr = e.cache.get(&key).unwrap().datagram.as_ptr();
-        let Some(Emission::Source(queued, _)) = e.next_emission() else {
+        let Some(Emission::Source(queued, _, _)) = e.next_emission() else {
             panic!("expected the source emission");
         };
         assert_eq!(queued.as_ptr(), cached_ptr, "queue holds its own copy");
@@ -1924,7 +1889,7 @@ mod tests {
     }
 
     #[test]
-    fn a_re_queued_datagram_keeps_its_place_and_its_wire_seq() {
+    fn a_re_queued_datagram_keeps_its_place_and_its_record_id() {
         use crate::transport::reliable_emitter::traits::testing::RejectAfterSender;
 
         let mut e = ReliableTileEmitter::new(Instant::now());
@@ -1944,54 +1909,45 @@ mod tests {
         e.drain(&mut all_reject, now);
         assert!(all_reject.sent.is_empty());
 
-        let mut accept = CollectSender::default();
-        e.drain(&mut accept, now);
-        assert_eq!(accept.sent.len(), 3, "all three survived the refusal");
-
-        // wire_seq lives at bytes [8..12], stamped by `submit_one` before the
-        // send. Re-queueing must not renumber or reorder: the queue is in
+        // The record id travels beside the bytes, so a refusal cannot lose or
+        // renumber it. Re-queueing must not reorder either: the queue is in
         // wire order and a refused emission goes back to the head it came
-        // from. Out-of-order wire_seqs would desynchronise the receiver's
-        // ledger and show up as phantom loss.
-        let seqs: Vec<u32> = accept
-            .sent
-            .iter()
-            .map(|d| u32::from_be_bytes(d[8..12].try_into().unwrap()))
-            .collect();
-        let mut sorted = seqs.clone();
-        sorted.sort_unstable();
+        // from.
+        let mut ids = Vec::new();
+        while let Some(em) = e.next_emission() {
+            ids.push(em.record_id().expect("a source datagram has a record id"));
+        }
         assert_eq!(
-            seqs, sorted,
-            "wire order changed across a refusal: {seqs:?}"
+            ids,
+            vec![0, 1, 2],
+            "wire order or ids changed across a refusal"
         );
     }
 
     #[test]
-    fn submit_one_stamps_wire_seq_into_datagram_bytes() {
+    fn submit_one_numbers_records_beside_the_bytes_not_in_them() {
         let mut e = ReliableTileEmitter::new(Instant::now());
-        let mut sender = CollectSender::default();
         let now = Instant::now();
-        e.submit_one(
-            EmitKey::new(1, 0, 0, 0),
-            fake_source(1, 0, 0),
-            now,
-            None,
-            now,
-        );
-        e.submit_one(
-            EmitKey::new(2, 0, 0, 0),
-            fake_source(2, 0, 0),
-            now,
-            None,
-            now,
-        );
-        e.drain(&mut sender, now);
-        let s0 = &sender.sent[0];
-        let s1 = &sender.sent[1];
-        let ws0 = u32::from_be_bytes(s0[8..12].try_into().unwrap());
-        let ws1 = u32::from_be_bytes(s1[8..12].try_into().unwrap());
-        assert_eq!(ws0, 0);
-        assert_eq!(ws1, 1);
+        for seq in [1, 2] {
+            e.submit_one(
+                EmitKey::new(seq, 0, 0, 0),
+                fake_source(seq, 0, 0),
+                now,
+                None,
+                now,
+            );
+        }
+        let ids: Vec<u32> = e.take_transmissions().iter().map(|t| t.wire_seq).collect();
+        assert_eq!(ids, vec![0, 1]);
+        let mut queued = Vec::new();
+        while let Some(em) = e.next_emission() {
+            let Emission::Source(bytes, _, id) = &em;
+            queued.push((*id, bytes.clone()));
+        }
+        assert_eq!(queued.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
+        for (_, bytes) in &queued {
+            assert_eq!(&bytes[8..12], &[0; 4], "the record's id is not on the wire");
+        }
     }
 
     #[test]
@@ -2232,13 +2188,13 @@ mod tests {
         let key = EmitKey::new(1, 0, 0, 0);
         // First retransmission at wire_seq 2; the original (u32::MAX - 1, i.e.
         // 4 earlier across the wrap) is acknowledged.
-        e.note_loss_path_resend(key, Some(2), false);
+        e.note_loss_path_resend(key, 2, false);
         e.note_ack_origin(key, u32::MAX - 1);
         assert_eq!(
             e.stats.loss_path_resends_spurious, 1,
             "pre-wrap original is older"
         );
-        e.note_loss_path_resend(key, Some(9), false);
+        e.note_loss_path_resend(key, 9, false);
         assert_eq!(e.stats.loss_path_resends_spurious, 2);
     }
 
@@ -2246,7 +2202,7 @@ mod tests {
     fn the_resend_bookkeeping_is_bounded_and_counts_its_resets() {
         let mut e = ReliableTileEmitter::new(Instant::now());
         for i in 0..(RESEND_ORIGIN_CAP as u32 + 5) {
-            e.note_loss_path_resend(EmitKey::new(i, 0, 0, 0), Some(i), false);
+            e.note_loss_path_resend(EmitKey::new(i, 0, 0, 0), i, false);
         }
         assert!(e.resend_origin.len() <= RESEND_ORIGIN_CAP);
         assert_eq!(e.stats.resend_origin_resets, 1);
@@ -2328,13 +2284,13 @@ mod tests {
         let mut hand_over = |e: &mut ReliableTileEmitter, now: Instant| {
             while let Some(em) = e.next_emission() {
                 let class = em.class();
-                let Emission::Source(b, _) = &em;
+                let Emission::Source(b, _, _) = &em;
                 let len = b.len();
                 // A 2-byte framing prefix per datagram, as the WebTransport
                 // layer adds a varint.
                 offered.bill(class, len, 2);
                 handed += (len + 2) as u64;
-                let ws = em.wire_seq();
+                let ws = em.record_id();
                 assert!(e.settle_emission(em, SendOutcome::Sent));
                 // The test's wire takes it at once.
                 if let Some(ws) = ws {
@@ -2492,16 +2448,12 @@ mod tests {
     }
 
     #[test]
-    fn a_retransmission_gets_its_own_wire_seq() {
-        // `wire_seq` has to identify a *transmission*, not a fragment of a
-        // pass. Both retransmit paths used to re-queue the cached bytes with
-        // the original stamp intact, which left an acknowledgement unable to
-        // say which send it referred to — the ambiguity that made a
-        // Karn-style filter necessary, and then untenable.
-        fn wire_seq_of(b: &[u8]) -> u32 {
-            u32::from_be_bytes([b[8], b[9], b[10], b[11]])
-        }
-
+    fn a_retransmission_gets_its_own_record_id() {
+        // A record id has to identify a *transmission*, not a fragment of a
+        // pass: an acknowledgement must be able to say which send it
+        // referred to (the ambiguity that made a Karn-style filter
+        // necessary, and then untenable). The id is not in the bytes, so the
+        // retransmission's bytes are the cached ones.
         let mut e = ReliableTileEmitter::new(Instant::now());
         let mut sender = CollectSender::default();
         let t0 = Instant::now();
@@ -2509,7 +2461,7 @@ mod tests {
         e.submit_one(key, fake_source(1, 0, 0), t0, None, t0);
         e.drain(&mut sender, t0);
         assert_eq!(sender.sent.len(), 1);
-        let first = wire_seq_of(&sender.sent[0]);
+        let first = e.take_transmissions().pop().unwrap().wire_seq;
 
         // Loss-path retransmit.
         let t1 = t0 + Duration::from_millis(1_100);
@@ -2517,10 +2469,10 @@ mod tests {
         e.tick(t1, usize::MAX);
         e.drain(&mut sender, t1);
         assert_eq!(sender.sent.len(), 2);
-        let second = wire_seq_of(&sender.sent[1]);
+        let second = e.take_transmissions().pop().unwrap().wire_seq;
         assert_ne!(
             second, first,
-            "an RTO retransmission must not reuse the original wire_seq"
+            "an RTO retransmission must not reuse the original record id"
         );
 
         // NACK retransmit.
@@ -2529,12 +2481,15 @@ mod tests {
         e.tick(t2, usize::MAX);
         e.drain(&mut sender, t2);
         assert_eq!(sender.sent.len(), 3);
-        let third = wire_seq_of(&sender.sent[2]);
+        let third = e.take_transmissions().pop().unwrap().wire_seq;
         assert_ne!(
             third, second,
-            "a NACK retransmission must not reuse the previous wire_seq"
+            "a NACK retransmission must not reuse the previous record id"
         );
         assert_ne!(third, first);
+        for s in &sender.sent {
+            assert_eq!(&s[8..12], &[0; 4]);
+        }
     }
 
     #[test]
@@ -3028,12 +2983,12 @@ mod tests {
         e.submit_one(EmitKey::new(1, 1, 0, 0), fake_source(2, 0, 0), t0, None, t0);
         assert_eq!(e.emission_queue_len(), 2);
         let first = e.next_emission().unwrap();
-        let Emission::Source(first_bytes, _) = &first;
+        let Emission::Source(first_bytes, _, _) = &first;
         let first_bytes = first_bytes.clone();
         e.hold_emission(first);
         assert_eq!(e.emission_queue_len(), 2);
         assert_eq!(e.stats.send_rejected, 0);
-        let Emission::Source(b, _) = e.next_emission().unwrap();
+        let Emission::Source(b, _, _) = e.next_emission().unwrap();
         assert_eq!(b, first_bytes, "same datagram, same place");
     }
 

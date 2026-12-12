@@ -165,12 +165,12 @@ mod moved_from_vitest {
         out
     }
 
-    /// One H.264 frame datagram: the 22-byte v2 header and `payload`.
+    /// One H.264 frame datagram: the 22-byte v2 header and `payload`. The
+    /// header's `wire_seq` bytes are 0, as the server writes them.
     fn frame_datagram(
         frame_seq: u32,
         frag_idx: u16,
         frag_total: u16,
-        wire_seq: u32,
         idr: bool,
         payload: &[u8],
     ) -> Vec<u8> {
@@ -178,7 +178,7 @@ mod moved_from_vitest {
         v.extend_from_slice(&frame_seq.to_be_bytes());
         v.extend_from_slice(&frag_idx.to_be_bytes());
         v.extend_from_slice(&frag_total.to_be_bytes());
-        v.extend_from_slice(&wire_seq.to_be_bytes());
+        v.extend_from_slice(&0u32.to_be_bytes()); // wire_seq: no longer meaningful, 0
         v.extend_from_slice(&0u32.to_be_bytes()); // timestamp_us
         v.push(u8::from(idr)); // flags
         v.push(0); // slots
@@ -355,27 +355,20 @@ mod moved_from_vitest {
 
     /// Replaces h264_ack.test.ts "are acknowledged by wire_seq, and a NO_ACK
     /// fragment is not". Acknowledgements name the frame (`bundle_seq`) the
-    /// fragment arrived in, so each fragment travels in a bundle whose
-    /// number differs from its wire_seq.
+    /// fragment arrived in.
     #[test]
     fn h264_fragments_are_acknowledged_by_the_bundle_they_arrived_in() {
         let mut core = core_with(true, true);
         drain(&mut core, 0); // the HELLO
         let dg = |bundle, d: Vec<u8>| frame_plain(bundle, &[d.as_slice()]);
-        let mut events = core.handle_datagram(
-            &dg(1041, frame_datagram(7, 0, 2, 41, true, &[1, 2, 3])),
-            1_000,
-        );
-        events.extend(
-            core.handle_datagram(&dg(1042, frame_datagram(7, 1, 2, 42, true, &[4, 5])), 2_000),
-        );
+        let mut events =
+            core.handle_datagram(&dg(1041, frame_datagram(7, 0, 2, true, &[1, 2, 3])), 1_000);
+        events
+            .extend(core.handle_datagram(&dg(1042, frame_datagram(7, 1, 2, true, &[4, 5])), 2_000));
         // Reassembled, so the datagrams were taken, not dropped.
         assert!(events.iter().any(|e| matches!(e, Event::NeedsH264 { .. })));
-        // The bundle numbers differ from the records' wire_seqs (41, 42), so
-        // an ACK that named the record instead of the bundle fails here.
         let acked = acked_bundle_seqs(&mut core, 20_000);
         assert_eq!(acked, vec![1041, 1042]);
-        assert!(!acked.contains(&41) && !acked.contains(&42), "{acked:?}");
     }
 
     /// Replaces h264_ack.test.ts "a fragment older than the window is still
@@ -385,13 +378,11 @@ mod moved_from_vitest {
         let mut core = core_with(true, true);
         drain(&mut core, 0);
         let dg = |bundle, d: Vec<u8>| frame_plain(bundle, &[d.as_slice()]);
-        core.handle_datagram(&dg(1001, frame_datagram(50, 0, 1, 1, false, &[1])), 1_000);
-        let stale =
-            core.handle_datagram(&dg(1002, frame_datagram(10, 0, 1, 2, false, &[1])), 2_000);
+        core.handle_datagram(&dg(1001, frame_datagram(50, 0, 1, false, &[1])), 1_000);
+        let stale = core.handle_datagram(&dg(1002, frame_datagram(10, 0, 1, false, &[1])), 2_000);
         assert!(stale.is_empty());
         let acked = acked_bundle_seqs(&mut core, 20_000);
         assert_eq!(acked, vec![1001, 1002]);
-        assert!(!acked.contains(&1) && !acked.contains(&2), "{acked:?}");
     }
 
     // ---- h264_result.test.ts (core half) ----
@@ -440,7 +431,7 @@ mod moved_from_vitest {
     }
 
     fn frame(seq: u32, idr: bool, reference: u32) -> Vec<u8> {
-        let mut v = frame_datagram(seq, 0, 1, seq, idr, &[7, 7]);
+        let mut v = frame_datagram(seq, 0, 1, idr, &[7, 7]);
         if !idr {
             v[18..22].copy_from_slice(&reference.to_be_bytes());
         }

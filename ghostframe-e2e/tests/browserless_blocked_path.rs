@@ -218,7 +218,7 @@ async fn a_small_send_buffer_does_provoke_rejections() {
 /// visible here: a single loss per drain is well within what the emitter's
 /// RTO recovers in a 30 s scene. That invariant is unit-tested instead, in
 /// `emitter.rs`: `a_rejected_datagram_is_re_queued_not_dropped` and
-/// `a_re_queued_datagram_keeps_its_place_and_its_wire_seq`, both
+/// `a_re_queued_datagram_keeps_its_place_and_its_record_id`, both
 /// mutation-verified.
 ///
 /// So this asserts the two things it can actually discriminate: the screen

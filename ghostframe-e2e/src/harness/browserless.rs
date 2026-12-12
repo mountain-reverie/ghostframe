@@ -2167,7 +2167,7 @@ async fn drive_session(
 /// ends. Measurement only.
 #[derive(Debug, Clone, Default)]
 pub struct ClientProbe {
-    /// Pre-FEC loss, loss-run histogram and FEC recoveries from `wire_seq` gaps.
+    /// Pre-FEC loss, loss-run histogram and FEC recoveries from `bundle_seq` gaps.
     pub wire_loss: ghostframe_client_core::WireLossStats,
     /// The client's FEC block counters at the end of the scene.
     pub blocks: ghostframe_client_core::fec_rx::BlockStats,
