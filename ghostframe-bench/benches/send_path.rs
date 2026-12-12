@@ -141,7 +141,7 @@ fn one_frame(cols: u32, rows: u32, payload_len: usize) -> Stage {
                 frame_seq: seq,
                 tile_x: u16::from(work.tile_x),
                 tile_y: u16::from(work.tile_y),
-                generation: u16::from(work.generation),
+                generation: work.generation,
                 payload: &work.payload,
             }
             .encode(),

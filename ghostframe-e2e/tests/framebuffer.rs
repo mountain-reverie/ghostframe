@@ -198,10 +198,10 @@ fn stale_generation_fires_and_does_not_apply() {
 #[test]
 fn normal_generation_advance_is_not_stale() {
     let mut fb = FrameBuffer::new();
-    for generation in 0u8..=2 {
+    for generation in 0u16..=2 {
         let work = encode_tile(
             &TileSpec::Solid {
-                bgra: [generation, generation, generation, 255],
+                bgra: [generation as u8, generation as u8, generation as u8, 255],
             },
             0,
             0,
@@ -297,7 +297,7 @@ fn a_stale_payload_does_not_corrupt_the_palette_table() {
 }
 
 /// `apply_tile_ready` staleness is on `frame_seq`, a monotonically
-/// increasing `u32` — unlike `apply`'s 4-bit `generation`, a plain `<`
+/// increasing `u32` — unlike `apply`'s wrapping 16-bit `generation`, a plain `<`
 /// comparison is correct here. A scene run cannot force reordering
 /// deterministically, so this is exercised directly against the unit under
 /// test instead of through `run_browserless`.

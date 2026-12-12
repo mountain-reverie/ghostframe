@@ -56,7 +56,7 @@ pub fn resolved_prefix(received: u16, present_passes: Option<u16>) -> usize {
 
 #[derive(Clone, Default)]
 struct TileEntry {
-    generation: u8,
+    generation: u16,
     generation_set: bool,
     /// Decoded 384-byte bit-planes (B,G,R × 128 bytes), one slot per pass.
     /// `None` for a pass that has not arrived, whether or not it is coming:
@@ -221,7 +221,7 @@ impl Cdf53TileState {
     }
 
     /// Forget one tile's planes, for a new generation that reuses the
-    /// 4-bit number the tile holds (which `integrate` cannot tell apart).
+    /// 16-bit number the tile holds (which `integrate` cannot tell apart).
     pub fn forget_tile(&mut self, tile_x: u16, tile_y: u16) {
         self.tiles.remove(&(tile_x, tile_y));
     }

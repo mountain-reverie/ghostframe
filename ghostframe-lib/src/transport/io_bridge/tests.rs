@@ -696,7 +696,7 @@ async fn injected_frame_supersedes_prior_work_for_the_same_tile() {
     let (_tx, rx) = mpsc::channel::<InjectedFrame>(4);
     let mut bridge = IoBridge::new_with_injection_for_test(our_end, server, rx, 4, 4);
 
-    let work_for = |generation: u8, payload: Vec<u8>| TileWork {
+    let work_for = |generation: u16, payload: Vec<u8>| TileWork {
         tile_x: 0,
         tile_y: 0,
         generation,

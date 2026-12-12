@@ -41,7 +41,7 @@ fn bgra(kind: u32, seed: u32) -> Vec<u8> {
     v
 }
 
-fn wire(kind: u32, seed: u32, generation: u8) -> Wire {
+fn wire(kind: u32, seed: u32, generation: u16) -> Wire {
     let coeffs = codec::forward(&bgra(kind, seed));
     let (_, sparse) = codec::encode_passes_sparse(&coeffs);
     Wire {

@@ -1650,7 +1650,7 @@ async fn drive_session(
     // generation is the number of times it has previously appeared in an
     // earlier `FrameScript`, wrapping mod 16 (the wire field is 4 bits) —
     // see `inject_frame`.
-    let mut generations: HashMap<(u8, u8), u8> = HashMap::new();
+    let mut generations: HashMap<(u8, u8), u16> = HashMap::new();
     let mut session_ready = false;
     // Virtual time at which the client first reported `SessionReady`.
     let mut session_ready_at_us: u64 = 0;
@@ -2183,11 +2183,9 @@ pub struct ClientProbe {
 /// Encode and inject one `FrameScript`'s tiles as an `InjectedFrame`.
 ///
 /// `generations` tracks, per tile coordinate, the generation to use next —
-/// incremented (wrapping mod 16, since `generation` is a 4-bit wire field)
-/// every time that specific coordinate is encoded, so a tile re-declared
-/// across up to 16 frames gets a genuinely advancing generation. A scene
-/// that rewrites any single tile coordinate more than 16 times will wrap
-/// and reuse a generation value; no scene in this harness does that today.
+/// advanced (`seq::gen_forward`, the 16-bit wire field's wrap)
+/// every time that specific coordinate is encoded, so a re-declared tile
+/// gets a genuinely advancing generation.
 ///
 /// A tile coordinate outside the scene's fixed `grid_cols`/`grid_rows` is a
 /// scene-authoring bug, not a runtime condition to route around: the grid
@@ -2205,7 +2203,7 @@ async fn inject_frame(
     frame_idx: usize,
     script: &FrameScript,
     cadence_us: u64,
-    generations: &mut HashMap<(u8, u8), u8>,
+    generations: &mut HashMap<(u8, u8), u16>,
     inject_tx: &mpsc::Sender<InjectedFrame>,
     cost: Option<Duration>,
     h264: Option<InjectedH264>,
@@ -2223,9 +2221,9 @@ async fn inject_frame(
             );
         }
 
-        let counter = generations.entry((*tile_x, *tile_y)).or_insert(0u8);
+        let counter = generations.entry((*tile_x, *tile_y)).or_insert(0u16);
         let generation = *counter;
-        *counter = (*counter + 1) % 16;
+        *counter = ghostframe_protocol::seq::gen_forward(*counter);
 
         work.extend(encode_tile(spec, *tile_x, *tile_y, generation));
     }

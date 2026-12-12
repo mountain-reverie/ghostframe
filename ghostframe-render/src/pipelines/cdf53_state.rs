@@ -96,7 +96,7 @@ pub const MAX_WAIT_FLUSHES: u64 = 6;
 struct TileState {
     /// Anything received for the tile since it was last reset.
     live: bool,
-    generation: u8,
+    generation: u16,
     /// Bit `p` set when pass `p` of this generation has arrived.
     received: u16,
     /// Pass 0's `present_passes`.
@@ -189,7 +189,7 @@ pub struct Cdf53Stats {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cdf53TileDebug {
-    pub generation: u8,
+    pub generation: u16,
     /// Bit `p` set when pass `p` of this generation has arrived.
     pub received_mask: u16,
     /// Pass 0's `present_passes`, once it has arrived.
@@ -300,7 +300,7 @@ impl Cdf53GridState {
 
     /// Feed one pass of a tile, as `TileData::Cdf53` carries it. `new_generation`
     /// is the core's word that this pass starts a new generation even if the
-    /// 4-bit number is unchanged.
+    /// 16-bit number is unchanged.
     #[allow(
         clippy::too_many_arguments,
         reason = "mirrors the fields of `TileData::Cdf53`; the caller destructures the event"
@@ -310,7 +310,7 @@ impl Cdf53GridState {
         tile_x: u16,
         tile_y: u16,
         frame_seq: u32,
-        generation: u8,
+        generation: u16,
         new_generation: bool,
         pass_idx: u8,
         present_passes: Option<u16>,
@@ -563,7 +563,7 @@ mod tests {
     }
 
     /// Feed pass `p` with a recognisable plane; pass 0 carries `present`.
-    fn feed(s: &mut Cdf53GridState, tx: u16, p: u8, present: u16, seq: u32, generation: u8) {
+    fn feed(s: &mut Cdf53GridState, tx: u16, p: u8, present: u16, seq: u32, generation: u16) {
         s.pass(
             tx,
             0,
@@ -705,7 +705,7 @@ mod tests {
             feed(&mut s, 0, p, 0x3FFF, 1, 3);
         }
         assert_eq!(s.plan().len(), 1);
-        // Same 4-bit number, but the core says it is new.
+        // Same 16-bit number, but the core says it is new.
         s.pass(0, 0, 9, 3, true, 0, Some(0x3), plane(1));
         s.pass(0, 0, 9, 3, false, 1, None, plane(2));
         let l = s.plan();
@@ -977,7 +977,7 @@ mod tests {
                         x,
                         0,
                         10 + flush,
-                        (flush % 15) as u8,
+                        (flush % 15) as u16,
                         p == 0,
                         p,
                         (p == 0).then_some(0x3FFF),
@@ -1012,7 +1012,7 @@ mod tests {
                     2,
                     0,
                     5 + flush,
-                    (flush % 15) as u8,
+                    (flush % 15) as u16,
                     p == 0,
                     p,
                     (p == 0).then_some(0x3FFF),
@@ -1167,7 +1167,7 @@ mod tests {
     }
 
     /// One generation of a tile: its number, `present_passes`, and the planes.
-    type Wire = (u8, u16, Vec<(u8, Vec<u8>)>);
+    type Wire = (u16, u16, Vec<(u8, Vec<u8>)>);
 
     /// The wire passes of a random tile: `(present_passes, [(pass, plane)])`.
     fn random_wire(rng: &mut u64) -> (u16, Vec<(u8, Vec<u8>)>) {
@@ -1217,13 +1217,13 @@ mod tests {
         let (mut drawn_total, mut solids_seen, mut refused, mut gens_drawn) = (0, 0, 0, 0);
         for round in 0..80 {
             // Two generations of the tile, A then B.
-            let gens: Vec<Wire> = (1..=2u8)
+            let gens: Vec<Wire> = (1..=2u16)
                 .map(|g| {
                     let (present, wire) = random_wire(&mut rng);
                     (g, present, wire)
                 })
                 .collect();
-            let mut script: Vec<(u8, u16, u8, Vec<u8>, bool)> = Vec::new(); // gen, present, pass, plane, first-of-gen
+            let mut script: Vec<(u16, u16, u8, Vec<u8>, bool)> = Vec::new(); // gen, present, pass, plane, first-of-gen
             for (g, present, wire) in &gens {
                 let mut order: Vec<usize> = (0..wire.len()).collect();
                 for i in (1..order.len()).rev() {

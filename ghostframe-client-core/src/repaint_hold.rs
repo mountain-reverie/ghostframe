@@ -12,7 +12,7 @@
 //! intercepts the [`Event`], not a renderer.
 //!
 //! Supersession is keyed on the core's `new_generation` verdict, never on
-//! generation numbers (4 bits, they wrap).
+//! generation numbers (16 bits, they wrap).
 
 use std::collections::{BTreeMap, HashMap};
 

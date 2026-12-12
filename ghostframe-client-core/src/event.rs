@@ -125,7 +125,7 @@ pub enum Event {
         tile_y: u16,
         /// Tile generation, for superseding. Stays on the event rather than
         /// in `TileData`: superseding is codec-independent.
-        generation: u8,
+        generation: u16,
         data: TileData,
     },
     /// A palette slot changed. Only emitted under `TileDelivery::Payload`:

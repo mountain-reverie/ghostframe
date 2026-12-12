@@ -23,10 +23,10 @@
 //! - [`FrameBuffer::apply`] ingests a **raw wire payload** and decodes it
 //!   itself (Solid/PalRle/Cdf53). It exists to build expected tiles from
 //!   `TileSpec`s and to unit-test this module's own decode/swizzle logic
-//!   directly, without a real `ClientNet`. Its staleness is on the 4-bit
-//!   `generation` wire field, which wraps at 16 and has no well-defined
+//!   directly, without a real `ClientNet`. Its staleness is on the
+//!   `generation` wire field, which wraps at 65536 and has no well-defined
 //!   `<` ordering — see the "Staleness policy" section below for the
-//!   bitmask-based scheme this forces.
+//!   serial-arithmetic scheme it uses.
 //! - [`FrameBuffer::apply_tile_ready`] ingests **already-decoded RGBA**,
 //!   as surfaced by a real `ghostframe_client_core`/`ClientNet` session
 //!   (`Event::TileReady`). This is what a browserless scene run
@@ -44,26 +44,19 @@
 //!
 //! ## Staleness policy (this module's decision, not client-core's)
 //!
-//! `generation` is a 4-bit field (0..=15) that wraps, and nothing in this
-//! codebase defines a wrap-aware ordering over it — `cdf53_coverage.rs` and
-//! `Cdf53TileState` both only ever compare generations by equality. So
-//! "older generation" has no well-defined meaning here, and this module
-//! does not invent a `<` comparison for it.
+//! `generation` is a 16-bit field that wraps; its order is RFC 1982 serial
+//! arithmetic (`ghostframe_protocol::seq::gen_is_newer`), the rule the client
+//! core itself uses. Each tile tracks `current: u16` (the generation it is
+//! presently accumulating). On `apply` with generation `g`:
 //!
-//! Instead, each tile tracks `current: u8` (the generation it is presently
-//! accumulating) and `seen: u16` (a bitmask, one bit per generation value,
-//! of every generation the tile has ever held). On `apply` with generation
-//! `g`:
-//!
-//! - New tile: adopt `g` as current, mark it seen, store normally.
+//! - New tile: adopt `g` as current, store normally.
 //! - `g == current`: store normally (this is the common progressive-pass
 //!   case for Cdf53).
-//! - `g != current` and bit `g` is already set in `seen`: `g` is a
-//!   generation this tile has already moved past and come back to — a late
-//!   or reordered datagram. Bump `stale_generation_tiles`, drop the
-//!   payload without applying it, and return `Ok(())`.
-//! - `g != current` and bit `g` is not set: a normal forward advance.
-//!   Adopt `g` as current, mark it seen, store normally.
+//! - `g` newer than `current`: a normal forward advance. Adopt `g` as
+//!   current, store normally.
+//! - Otherwise `g` is older: a late or reordered datagram. Bump
+//!   `stale_generation_tiles`, drop the payload without applying it, and
+//!   return `Ok(())`.
 //!
 //! Note this layers *on top of* `Cdf53TileState::integrate`, which would
 //! happily reset its own accumulator for any `generation` that differs
@@ -82,36 +75,30 @@ use ghostframe_client_core::pal_rle_decode::decode_pal_rle_tile;
 use ghostframe_client_core::palette_shadow::PaletteShadow;
 use ghostframe_protocol::codec::solid::decode_solid;
 use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::seq;
 
 /// Per-tile staleness bookkeeping (see module docs for the policy).
 #[derive(Debug, Clone, Copy)]
 struct GenerationTracker {
-    current: u8,
-    seen: u16,
+    current: u16,
 }
 
 impl GenerationTracker {
-    fn new(g: u8) -> Self {
-        GenerationTracker {
-            current: g,
-            seen: 1u16 << g,
-        }
+    fn new(g: u16) -> Self {
+        GenerationTracker { current: g }
     }
 
     /// Returns `true` if `g` should be applied, `false` if it is stale and
-    /// must be dropped. On a non-stale advance, updates `current`/`seen`.
-    fn accept(&mut self, g: u8) -> bool {
+    /// must be dropped. On a forward advance, updates `current`.
+    fn accept(&mut self, g: u16) -> bool {
         if g == self.current {
             return true;
         }
-        if self.seen & (1u16 << g) != 0 {
-            // Already held this generation before and moved on: late/
-            // reordered datagram, do not adopt it as current.
-            return false;
+        if seq::gen_is_newer(g, self.current) {
+            self.current = g;
+            return true;
         }
-        self.current = g;
-        self.seen |= 1u16 << g;
-        true
+        false
     }
 }
 
@@ -167,7 +154,7 @@ impl FrameBuffer {
         &mut self,
         tile_x: u16,
         tile_y: u16,
-        generation: u8,
+        generation: u16,
         codec: Codec,
         pass_idx: u8,
         payload: &[u8],

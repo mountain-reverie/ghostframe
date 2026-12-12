@@ -55,7 +55,7 @@ pub struct ResolvedTileWork {
             reason = "reached only by the unit tests, `harness_api` and `bench_api`"
         )
     )]
-    pub generation: u8,
+    pub generation: u16,
     #[cfg_attr(
         not(any(test, feature = "bench-api")),
         allow(
@@ -94,8 +94,8 @@ pub struct ResolvedTileWork {
 pub struct TileWork {
     pub tile_x: u8,
     pub tile_y: u8,
-    pub generation: u8, // 4 bits effective
-    pub pass_idx: u8,   // 4 bits effective; 0 for single-pass codecs
+    pub generation: u16,
+    pub pass_idx: u8, // 4 bits effective; 0 for single-pass codecs
     #[cfg_attr(
         not(any(test, feature = "browserless-harness", feature = "bench-api")),
         allow(
@@ -120,7 +120,7 @@ pub struct TileWork {
 impl TileWork {
     /// Test-only constructor that fills timing fields with `Instant::now()`.
     #[cfg(test)]
-    pub fn raw_for_test(tile_x: u8, tile_y: u8, generation: u8, payload: Vec<u8>) -> Self {
+    pub fn raw_for_test(tile_x: u8, tile_y: u8, generation: u16, payload: Vec<u8>) -> Self {
         Self {
             tile_x,
             tile_y,
@@ -292,7 +292,7 @@ pub struct Scheduler {
     /// The generation of a tile that is part of the exit repaint, when it is
     /// (`mark_repaint_generation`). Every bump of the tile drops its entry, so
     /// a generation is marked only if it was started as one.
-    repaint_generation: std::collections::HashMap<(u8, u8), u8>,
+    repaint_generation: std::collections::HashMap<(u8, u8), u16>,
     /// Work items examined by `mark_acked`. Test-only observability: the
     /// index exists so this stays flat as the queue grows — `mark_acked`
     /// is a single slot-index lookup, so this increments at most once per
@@ -484,7 +484,7 @@ impl Scheduler {
         self.slots.label_or_assign(tile_x, tile_y, seq)
     }
 
-    pub fn generation_for(&self, tile_x: u8, tile_y: u8) -> u8 {
+    pub fn generation_for(&self, tile_x: u8, tile_y: u8) -> u16 {
         self.slots.generation(tile_x, tile_y)
     }
 
@@ -607,7 +607,7 @@ impl Scheduler {
     }
 
     #[cfg(test)]
-    pub fn cdf53_passes_acked_for_test(&self, tile_x: u8, tile_y: u8, generation: u8) -> u8 {
+    pub fn cdf53_passes_acked_for_test(&self, tile_x: u8, tile_y: u8, generation: u16) -> u8 {
         self.slots.acked_count(tile_x, tile_y, generation)
     }
 
@@ -647,7 +647,7 @@ impl Scheduler {
             reason = "reached only by the unit tests, `harness_api` and `bench_api`"
         )
     )]
-    pub fn bump_generation(&mut self, tile_x: u8, tile_y: u8) -> u8 {
+    pub fn bump_generation(&mut self, tile_x: u8, tile_y: u8) -> u16 {
         // Any queued work for this tile is now stale; mark Superseded so the
         // next tick drops it. Acked entries don't matter (already done).
         self.supersede_pending_for_tile(tile_x, tile_y);
@@ -661,7 +661,7 @@ impl Scheduler {
     /// the exit repaint: its passes, those enqueued later (a stranded
     /// re-enqueue) included, carry the repaint bit. The next bump of the tile
     /// ends it.
-    pub fn mark_repaint_generation(&mut self, tile_x: u8, tile_y: u8, r#gen: u8) {
+    pub fn mark_repaint_generation(&mut self, tile_x: u8, tile_y: u8, r#gen: u16) {
         self.repaint_generation.insert((tile_x, tile_y), r#gen);
     }
 
@@ -683,7 +683,7 @@ impl Scheduler {
     /// `maybe_adjust_refinement_fraction` heuristic continues to see
     /// successful Cdf53 delivery and can grow the refinement bandwidth
     /// fraction.
-    pub fn record_cdf53_ack(&mut self, tile_x: u8, tile_y: u8, generation: u8, pass_idx: u8) {
+    pub fn record_cdf53_ack(&mut self, tile_x: u8, tile_y: u8, generation: u16, pass_idx: u8) {
         // CDF53_PASS_COUNT is 14; any pass_idx ≥ 16 is corruption (wire
         // bit-flip in the ACK envelope, or an upstream encoder bug). Fail
         // loudly in debug builds; in release the modulo-mask ensures a
@@ -729,7 +729,7 @@ impl Scheduler {
     /// emit time by `drain_refinement_pass_major`, so it does not need this
     /// transition — but scanning that queue too is harmless and keeps the
     /// invariant uniform.
-    pub fn mark_acked(&mut self, tile_x: u8, tile_y: u8, generation: u8, pass_idx: u8) {
+    pub fn mark_acked(&mut self, tile_x: u8, tile_y: u8, generation: u16, pass_idx: u8) {
         let Some(h) = self.slots.handle(tile_x, tile_y, pass_idx) else {
             return;
         };
@@ -771,7 +771,7 @@ impl Scheduler {
         &self,
         tile_x: u8,
         tile_y: u8,
-        generation: u8,
+        generation: u16,
         present_passes: u16,
     ) -> bool {
         self.slots
@@ -781,7 +781,7 @@ impl Scheduler {
     /// Returns the number of **distinct** pass_idxs ACKed for this
     /// (tile, gen). Diagnostic accessor; PixelPerfect transition uses
     /// `tile_fully_acked` instead.
-    pub fn cdf53_passes_acked_count(&self, tile_x: u8, tile_y: u8, generation: u8) -> u8 {
+    pub fn cdf53_passes_acked_count(&self, tile_x: u8, tile_y: u8, generation: u16) -> u8 {
         self.slots.acked_count(tile_x, tile_y, generation)
     }
 
@@ -798,7 +798,7 @@ impl Scheduler {
         &self,
         tile_x: u8,
         tile_y: u8,
-        generation: u8,
+        generation: u16,
         present_passes: u16,
     ) -> u16 {
         self.slots
@@ -819,7 +819,10 @@ impl Scheduler {
             reason = "reached only by the unit tests, `harness_api` and `bench_api`"
         )
     )]
-    pub fn cdf53_unacked_tiles_for_gen(&self, candidates: &[((u8, u8), u8, u16)]) -> Vec<(u8, u8)> {
+    pub fn cdf53_unacked_tiles_for_gen(
+        &self,
+        candidates: &[((u8, u8), u16, u16)],
+    ) -> Vec<(u8, u8)> {
         candidates
             .iter()
             .filter_map(|&((tx, ty), r#gen, present_passes)| {
@@ -859,9 +862,9 @@ impl Scheduler {
     pub(crate) fn pending_refinement_snapshot(
         &self,
         coverage_snapshot: &[crate::transport::fragment_coverage::FragmentCoverage],
-    ) -> Vec<(u8, u8, u8, u8)> {
+    ) -> Vec<(u8, u8, u16, u8)> {
         use std::collections::HashMap;
-        let mut counts: HashMap<(u8, u8, u8), u8> = HashMap::new();
+        let mut counts: HashMap<(u8, u8, u16), u8> = HashMap::new();
         // Source 1: Pending/InFlight entries still in the refinement order.
         for h in self.refinement_order.iter().flatten() {
             if let Some(w) = self.work.get(*h)
@@ -907,7 +910,7 @@ impl Scheduler {
         &mut self,
         tile_x: u8,
         tile_y: u8,
-    ) -> (u8, Vec<ResolvedTileWork>) {
+    ) -> (u16, Vec<ResolvedTileWork>) {
         let mut resolved: Vec<ResolvedTileWork> = Vec::new();
         for p in 0..crate::narrow::u8_sat(PASS_SLOTS) {
             let Some(h) = self.slots.handle(tile_x, tile_y, p) else {
@@ -1385,7 +1388,7 @@ impl Scheduler {
     /// out of the browserless harness. Under `tokio::time::pause()` a wall
     /// clock does not advance, which would silently freeze the retry gate.
     #[cfg(test)]
-    pub fn enqueue_refinement(&mut self, tile_x: u8, tile_y: u8, r#gen: u8, passes: Vec<Vec<u8>>) {
+    pub fn enqueue_refinement(&mut self, tile_x: u8, tile_y: u8, r#gen: u16, passes: Vec<Vec<u8>>) {
         self.enqueue_refinement_at(tile_x, tile_y, r#gen, passes, Instant::now());
     }
 
@@ -1402,7 +1405,7 @@ impl Scheduler {
         &mut self,
         tile_x: u8,
         tile_y: u8,
-        r#gen: u8,
+        r#gen: u16,
         passes: Vec<Vec<u8>>,
         now: Instant,
     ) {
@@ -1453,7 +1456,7 @@ impl Scheduler {
         &mut self,
         tile_x: u8,
         tile_y: u8,
-        r#gen: u8,
+        r#gen: u16,
         pass_mask: u16,
         payloads: Vec<Vec<u8>>,
     ) {
@@ -1477,7 +1480,7 @@ impl Scheduler {
         &mut self,
         tile_x: u8,
         tile_y: u8,
-        r#gen: u8,
+        r#gen: u16,
         pass_mask: u16,
         payloads: Vec<Vec<u8>>,
         now: Instant,
@@ -1543,15 +1546,18 @@ mod tests {
     }
 
     #[test]
-    fn bump_generation_increments_and_wraps_at_16() {
+    fn bump_generation_increments_and_wraps_at_16_bits() {
         let mut s = Scheduler::new(4, 4);
         assert_eq!(s.bump_generation(1, 2), 1);
         assert_eq!(s.bump_generation(1, 2), 2);
         for _ in 0..14 {
             s.bump_generation(1, 2);
         }
-        // Total of 16 bumps from 0 → wraps back to 0.
-        assert_eq!(s.generation_for(1, 2), 0);
+        assert_eq!(s.generation_for(1, 2), 16, "no wrap at 16");
+        for _ in 16..=0xFFFF {
+            s.bump_generation(1, 2);
+        }
+        assert_eq!(s.generation_for(1, 2), 0, "wraps after 65536 bumps");
     }
 
     #[test]
@@ -2403,7 +2409,7 @@ mod tests {
         BumpCollecting { x: u8, y: u8 },
         Supersede { x: u8, y: u8 },
         Tick { budget: u16 },
-        MarkAcked { x: u8, y: u8, r#gen: u8, pass: u8 },
+        MarkAcked { x: u8, y: u8, r#gen: u16, pass: u8 },
         Clear,
         Resize { cols: u8, rows: u8 },
     }
@@ -2419,7 +2425,7 @@ mod tests {
             2 => (any::<u8>(), any::<u8>()).prop_map(|(x, y)| DeficitOp::BumpCollecting { x, y }),
             2 => (any::<u8>(), any::<u8>()).prop_map(|(x, y)| DeficitOp::Supersede { x, y }),
             4 => any::<u16>().prop_map(|budget| DeficitOp::Tick { budget }),
-            3 => (any::<u8>(), any::<u8>(), 0u8..16, 0u8..14).prop_map(|(x, y, r#gen, pass)| DeficitOp::MarkAcked { x, y, r#gen, pass }),
+            3 => (any::<u8>(), any::<u8>(), 0u16..16, 0u8..14).prop_map(|(x, y, r#gen, pass)| DeficitOp::MarkAcked { x, y, r#gen, pass }),
             1 => Just(DeficitOp::Clear),
             1 => (1u8..6, 1u8..6).prop_map(|(cols, rows)| DeficitOp::Resize { cols, rows }),
         ]
@@ -2531,9 +2537,9 @@ mod tests {
         // (2,0, gen=1): no acks → unacked.
         let _ = s.cdf53_passes_acked_count(2, 0, 1);
         let mut out = s.cdf53_unacked_tiles_for_gen(&[
-            ((0u8, 0u8), 1u8, 0x3FFFu16),
-            ((1u8, 0u8), 1u8, 0x3FFFu16),
-            ((2u8, 0u8), 1u8, 0x3FFFu16),
+            ((0u8, 0u8), 1u16, 0x3FFFu16),
+            ((1u8, 0u8), 1u16, 0x3FFFu16),
+            ((2u8, 0u8), 1u16, 0x3FFFu16),
         ]);
         out.sort();
         assert_eq!(out, vec![(0u8, 0u8), (2u8, 0u8)]);
@@ -2622,7 +2628,7 @@ mod tests {
 
     /// Enqueue pass 0 of every tile of a `cols x rows` screen at `gen`, in
     /// row-major order: what a full-screen change hands the scheduler.
-    fn enqueue_whole_screen(s: &mut Scheduler, cols: u8, rows: u8, r#gen: u8) {
+    fn enqueue_whole_screen(s: &mut Scheduler, cols: u8, rows: u8, r#gen: u16) {
         for y in 0..rows {
             for x in 0..cols {
                 s.enqueue_refinement(x, y, r#gen, vec![vec![0u8; 100]]);
@@ -2632,7 +2638,7 @@ mod tests {
 
     /// The same screen walked column by column, as the browserless harness
     /// does: the rotation must not depend on the walk being row-major.
-    fn enqueue_whole_screen_by_column(s: &mut Scheduler, cols: u8, rows: u8, r#gen: u8) {
+    fn enqueue_whole_screen_by_column(s: &mut Scheduler, cols: u8, rows: u8, r#gen: u16) {
         for x in 0..cols {
             for y in 0..rows {
                 s.enqueue_refinement(x, y, r#gen, vec![vec![0u8; 100]]);
@@ -2649,7 +2655,7 @@ mod tests {
         for by_column in [false, true] {
             let mut s = Scheduler::new(8, 8);
             let mut reached = std::collections::HashSet::new();
-            for round in 0..16u8 {
+            for round in 0..16u16 {
                 if by_column {
                     enqueue_whole_screen_by_column(&mut s, 8, 8, round);
                 } else {
@@ -2697,7 +2703,7 @@ mod tests {
     #[test]
     fn rotation_leaves_older_pending_work_ahead_of_the_refilled_run() {
         let mut s = Scheduler::new(8, 8);
-        let row = |s: &mut Scheduler, y: u8, r#gen: u8| {
+        let row = |s: &mut Scheduler, y: u8, r#gen: u16| {
             for x in 0..8u8 {
                 s.enqueue_refinement(x, y, r#gen, vec![vec![0u8; 100]]);
             }
@@ -2752,9 +2758,9 @@ mod tests {
             .map(|w| (w.pass_idx, w.payload.clone(), w.generation, w.total_passes))
             .collect();
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0], (2u8, vec![0xAAu8], 4u8, 14u8));
-        assert_eq!(entries[1], (5u8, vec![0xBBu8], 4u8, 14u8));
-        assert_eq!(entries[2], (9u8, vec![0xCCu8], 4u8, 14u8));
+        assert_eq!(entries[0], (2u8, vec![0xAAu8], 4u16, 14u8));
+        assert_eq!(entries[1], (5u8, vec![0xBBu8], 4u16, 14u8));
+        assert_eq!(entries[2], (9u8, vec![0xCCu8], 4u16, 14u8));
     }
 
     #[test]

@@ -37,7 +37,7 @@ fuzz_target!(|data: &[u8]| {
     // rest is the payload. A short input still exercises the "too short" paths,
     // which is why this does not bail out on len < 3.
     let (generation, pass_idx) = match data {
-        [a, b, ..] => (*a & 0x0F, *b & 0x0F),
+        [a, b, ..] => (u16::from(*a), *b & 0x0F),
         _ => (0, 0),
     };
     let cached_count = data.get(2).copied().unwrap_or(0);

@@ -283,7 +283,7 @@ impl FrameBackend for ScreenBackend {
 #[derive(Debug, PartialEq)]
 struct Snap {
     tiles: Vec<String>,
-    generations: Vec<u8>,
+    generations: Vec<u16>,
     acked: Vec<u8>,
     mode: String,
     queue_len: usize,

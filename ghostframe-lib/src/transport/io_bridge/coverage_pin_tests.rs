@@ -34,7 +34,7 @@ fn bridge() -> IoBridge {
     b
 }
 
-fn work(codec: Codec, generation: u8, pass_idx: u8, payload: Vec<u8>) -> TileWork {
+fn work(codec: Codec, generation: u16, pass_idx: u8, payload: Vec<u8>) -> TileWork {
     TileWork {
         tile_x: TX,
         tile_y: TY,
@@ -94,7 +94,7 @@ fn ack(b: &mut IoBridge, wire_seqs: &[u32]) {
 
 /// Emit one Cdf53 pass for the tile at the tile's next generation. Returns
 /// that generation and the pass's transmissions.
-fn emit_cdf53(b: &mut IoBridge, seq: u32, payload_len: usize) -> (u8, Vec<(u32, EmitKey)>) {
+fn emit_cdf53(b: &mut IoBridge, seq: u32, payload_len: usize) -> (u16, Vec<(u32, EmitKey)>) {
     let r#gen = b.tile.scheduler.bump_generation(TX, TY);
     b.tile.scheduler.enqueue_refinement_subset_at(
         TX,

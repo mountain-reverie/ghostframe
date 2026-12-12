@@ -60,7 +60,7 @@ use crate::transport::protocol::Codec;
 pub(crate) struct FragmentCoverage {
     pub tile_x: u8,
     pub tile_y: u8,
-    pub generation: u8,
+    pub generation: u16,
     /// 0 for non-Cdf53 codecs (sentinel; only meaningful for Cdf53).
     pub pass_idx: u8,
     pub codec: Codec,

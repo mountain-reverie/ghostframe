@@ -964,7 +964,7 @@ impl TileRenderer {
         tile_x: u16,
         tile_y: u16,
         frame_seq: u32,
-        generation: u8,
+        generation: u16,
         new_generation: bool,
         pass_idx: u8,
         present_passes: Option<u16>,

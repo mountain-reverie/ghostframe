@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Ordering of CDF 5/3 generations by the datagram's `frame_seq`, not by the
-//! 4-bit generation.
+//! generation.
 //!
-//! The 4-bit generation wraps at 16 and its "newer" test only separates
-//! generations less than 8 apart. A pass 9..=15 generations late used to read
+//! The generation (16 bits) wraps and its "newer" test only separates
+//! generations less than 2^15 apart. A pass far enough behind used to read
 //! as *newer*: the client rewound the tile to that old generation, then
 //! dropped every pass of the real current one as stale, leaving the
 //! tile on old content. These tests drive `ClientCore::handle_datagram` so
@@ -63,7 +63,7 @@ fn tile_bytes(salt: u32) -> Vec<u8> {
 /// One generation of the tile: its 14 pass payloads, generation and label.
 #[derive(Clone)]
 struct Generation {
-    generation: u8,
+    generation: u16,
     label: u32,
     payloads: Vec<Vec<u8>>,
     /// The passes on the wire. All 14 for `generation`; for
@@ -74,7 +74,7 @@ struct Generation {
     dense: Vec<Vec<u8>>,
 }
 
-fn generation(generation: u8, label: u32, salt: u32) -> Generation {
+fn generation(generation: u16, label: u32, salt: u32) -> Generation {
     Generation {
         generation,
         label,
@@ -87,7 +87,7 @@ fn generation(generation: u8, label: u32, salt: u32) -> Generation {
 /// A flat tile, sent the way the server sends one: only the passes that
 /// carry data, so a tile that held other content has planes at the absent
 /// indices that only a generation reset clears.
-fn sparse_generation(generation: u8, label: u32, level: u8) -> Generation {
+fn sparse_generation(generation: u16, label: u32, level: u8) -> Generation {
     let coefficients = cdf53::forward(&vec![level; 4096]);
     let (_, sent_passes) = cdf53::encode_passes_sparse(&coefficients);
     let mut payloads = vec![Vec::new(); 14];
@@ -121,7 +121,7 @@ fn datagram(g: &Generation, pass: u8, wire_seq: u32) -> Vec<u8> {
 fn raw_datagram(
     tile: (u16, u16),
     codec: Codec,
-    generation: u8,
+    generation: u16,
     label: u32,
     pass: u8,
     payload: &[u8],
@@ -135,7 +135,7 @@ fn raw_datagram(
             frame_seq: label,
             tile_x: tile.0,
             tile_y: tile.1,
-            generation: u16::from(generation),
+            generation,
             payload,
         }
         .encode(),
@@ -238,8 +238,8 @@ impl Rig {
     }
 }
 
-/// A pass `k` generations old, for every `k` the 4-bit compare gets wrong
-/// (9..=15) and for those it gets right, arriving after the current
+/// A pass `k` generations old, for the `k` a 4-bit compare got wrong
+/// (9..=15) and for those it got right, arriving after the current
 /// generation began. The current generation's passes must all still land.
 #[test]
 #[cfg_attr(
@@ -247,7 +247,7 @@ impl Rig {
     ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
 )]
 fn a_late_pass_of_an_old_generation_does_not_replace_the_current_one() {
-    for k in 1u8..=15 {
+    for k in 1u16..=15 {
         let old = generation(0, 10, 3);
         let cur = generation(k, 10 + u32::from(k), 9);
         let mut rig = Rig::new();
@@ -298,7 +298,7 @@ fn a_late_pass_of_an_old_generation_does_not_replace_the_current_one() {
 )]
 fn a_retransmission_of_the_current_generation_is_accepted() {
     let old = generation(3, 10, 3);
-    let cur = generation(14, 40, 9); // 11 ahead: 4-bit compare says "older"
+    let cur = generation(14, 40, 9); // 11 ahead: a 4-bit compare said "older"
     let mut rig = Rig::new();
     for p in 0..14 {
         rig.deliver(&cur, p);
@@ -312,7 +312,7 @@ fn a_retransmission_of_the_current_generation_is_accepted() {
 }
 
 /// A genuine datagram whose payload cannot be a CDF 5/3 pass.
-fn garbage_datagram(generation: u8, label: u32, pass: u8, wire_seq: u32) -> Vec<u8> {
+fn garbage_datagram(generation: u16, label: u32, pass: u8, wire_seq: u32) -> Vec<u8> {
     raw_datagram(
         (TILE_X, TILE_Y),
         Codec::Cdf53,
@@ -410,7 +410,7 @@ fn a_held_label_that_has_aged_out_does_not_reject_the_next_generation() {
 }
 
 // ---------------------------------------------------------------------------
-// The same 4-bit generation with a newer label is new content.
+// The same generation with a newer label is new content.
 // ---------------------------------------------------------------------------
 
 /// A tile returns to CDF 5/3 on the generation number it already holds.
@@ -449,7 +449,7 @@ fn an_aliased_generation_with_a_newer_label_renders_the_new_content_exactly() {
 }
 
 /// CDF 5/3, then ten generations of PalRle/Solid that do not touch the CDF
-/// 5/3 entry, then CDF 5/3 again: 11 generations on, which the 4-bit compare
+/// 5/3 entry, then CDF 5/3 again: 11 generations on, which a 4-bit compare
 /// reads as 5 behind.
 #[test]
 #[cfg_attr(
@@ -461,7 +461,7 @@ fn a_tile_returning_to_cdf53_after_other_codecs_is_accepted() {
     let after = generation(13, 400, 9);
     let mut rig = Rig::new();
     deliver_all(&mut rig, &before, 0..14);
-    for (i, wire_gen) in (3u8..13).enumerate() {
+    for (i, wire_gen) in (3u16..13).enumerate() {
         let ws = 9500 + i as u32;
         let dg = raw_datagram(
             (TILE_X, TILE_Y),
@@ -499,7 +499,7 @@ fn generations_restarting_at_zero_after_a_resize_are_accepted() {
     assert_eq!(last.unwrap(), model_render(&restarted_again));
 }
 
-// Generations in creation order, with random 4-bit values (any relative
+// Generations in creation order, with random values (any relative
 // order, any distance, including repeats of a number: the aliased case),
 // labels that never decrease (and sometimes repeat across close generations:
 // the tie-break), delivered in random order with random late duplicates and
@@ -514,12 +514,12 @@ proptest! {
     #[test]
     #[cfg_attr(miri, ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri")]
     fn newest_generation_always_wins(
-        shuffled in Just((0u8..16).collect::<Vec<u8>>()).prop_shuffle(),
+        shuffled in Just((0u16..16).collect::<Vec<u16>>()).prop_shuffle(),
         count in 2usize..7,
         label_steps in prop::collection::vec(0u32..40, 7),
         // 0: a fresh number, 1: reuse an earlier generation's number
         alias_picks in prop::collection::vec((any::<bool>(), 0usize..7), 7),
-        succ in prop::collection::vec(1u8..4, 7),
+        succ in prop::collection::vec(1u16..4, 7),
         // (generation index, pass) arrivals for the older generations
         older in prop::collection::vec((0usize..6, 0u8..14), 0..30),
         newest_order in Just((0u8..14).collect::<Vec<u8>>()).prop_shuffle(),
@@ -538,7 +538,7 @@ proptest! {
                 if step == 0 {
                     // Same label as the previous generation: they were sent
                     // within one server frame, so a few generations apart.
-                    (prev.generation.wrapping_add(succ[i]) & 0x0F, prev.label)
+                    (prev.generation.wrapping_add(succ[i]), prev.label)
                 } else {
                     let (alias, which) = alias_picks[i];
                     let g = if alias { all[which % i].generation } else { shuffled[i] };
@@ -576,7 +576,7 @@ proptest! {
             if solid_at.contains(&n) {
                 let ws = 50_000 + n as u32;
                 let dg = raw_datagram(
-                    (TILE_X, TILE_Y), Codec::Solid, (n % 16) as u8,
+                    (TILE_X, TILE_Y), Codec::Solid, (n % 16) as u16,
                     all[newest_seen].label, 0, &[1, 2, 3, 255], ws,
                 );
                 rig.deliver_bytes(dg, ws);
@@ -588,7 +588,7 @@ proptest! {
             newest_seen = newest_seen.max(*gi);
             prop_assert_eq!(
                 effect.accepted, expect,
-                "gen index {} (4-bit {}, label {}) pass {}: accepted={} but newest so far is {} (4-bit {}, label {})",
+                "gen index {} (gen {}, label {}) pass {}: accepted={} but newest so far is {} (4-bit {}, label {})",
                 gi, g.generation, g.label, pass, effect.accepted,
                 newest_seen, all[newest_seen].generation, all[newest_seen].label
             );

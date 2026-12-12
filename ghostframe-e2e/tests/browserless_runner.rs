@@ -272,15 +272,12 @@ async fn cdf53_converges_to_lossless_under_10pct_loss() {
 /// would be exactly what a reordering profile should produce, so asserting
 /// it to zero would contradict the very profile this test configures).
 ///
-/// 20 frames, not 10: the per-tile wire `generation` field is 4 bits and
-/// wraps at 16 (see `browserless.rs`'s `inject_frame` doc comment), so
-/// frames 16-19 reuse generations 0-3. What still disambiguates the final
-/// colour is `frame_seq`, a `u32` that keeps monotonically increasing
-/// across the whole scene and is what `FrameBuffer::apply_tile_ready`
-/// actually keys staleness on (see its doc comment) — `generation` wrapping
-/// is irrelevant to that check. Shortening this scene back to 10 frames
-/// would silently delete the only coverage this file has for the
-/// generation-wrap boundary; do not do that.
+/// 20 frames: the final colour is decided by `frame_seq`, a `u32` that keeps
+/// increasing across the whole scene and is what
+/// `FrameBuffer::apply_tile_ready` keys staleness on (see its doc comment).
+/// The scene length is kept from when the 4-bit wire `generation` wrapped
+/// inside it; the wrap is now covered by the unit tests
+/// (`generation_wrap_keeps_newer`), not by this scene.
 #[tokio::test(start_paused = true)]
 async fn superseded_generations_never_render() {
     let scene = BrowserlessScene {

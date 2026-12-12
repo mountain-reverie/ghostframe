@@ -257,7 +257,7 @@ estimate.
 **Tile path.** For each dirty tile the loop allocates a persistent palette for
 a PalRle tile (a 256-slot table, `PaletteTable`, whose entries the client
 caches), builds the payload, and enqueues a `TileWork` in the `Scheduler`
-(`transport/scheduler.rs`). Enqueueing bumps the tile's 4-bit **generation**,
+(`transport/scheduler.rs`). Enqueueing bumps the tile's 16-bit **generation**,
 which supersedes any unfinished work for that tile. Each CDF 5/3 pass is one
 `TileWork` item; a tile pass is always exactly one datagram.
 

@@ -8,7 +8,7 @@ use ghostframe_protocol::seq::{self, FRAME_SEQ_MASK, forward};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CoverageEntry {
-    pub generation: u8,
+    pub generation: u16,
     pub frame_seq: u32,
     pub pass_mask: u16,
     pub nacked_mask: u16,
@@ -74,7 +74,7 @@ pub struct ArrivalOutcome {
     pub nack_passes: Vec<u8>,
     /// The arrival began a new generation of the tile, so anything held for
     /// the old one (the coverage entry, and the CPU integrator's planes,
-    /// which key on the 4-bit generation alone) belongs to different
+    /// which key on the 16-bit generation alone) belongs to different
     /// content. False for a stale arrival and for one that merely adds to
     /// the generation already held.
     pub new_generation: bool,
@@ -85,26 +85,6 @@ pub struct ArrivalOutcome {
     /// the held entry (or, with none held, the entry the arrival would have
     /// created, for its NACK bookkeeping), and is not to be stored.
     pub committed: bool,
-}
-
-/// Is `candidate` a newer 4-bit generation than `current`?
-///
-/// Generations wrap at 16, so this cannot be a plain `>`: after 15 comes 0,
-/// and 0 is newer. A forward distance under 8 is an advance, anything else a
-/// step back.
-///
-/// **This cannot order generations that are far apart, and must not be used
-/// to.** A pass that is 9..=15 generations late has a forward distance of
-/// 9..=15, which this reads as 1..=7 generations *ahead*. A tile that changes
-/// every frame reaches that in 9 frames (150 ms at 60 fps) of queueing or
-/// reordering, and acting on the answer is worse than ignoring the pass: the
-/// entry is rewound to the old generation and every pass of the real current
-/// one is then dropped as stale. Order arrivals with [`arrival_is_stale`],
-/// which uses the datagram's `frame_seq`; this is only its tie-break for two
-/// generations that share a label.
-pub fn generation_is_newer(candidate: u8, current: u8) -> bool {
-    let forward = candidate.wrapping_sub(current) & 0x0F;
-    forward != 0 && forward < 8
 }
 
 /// Is label `a` strictly newer than label `b`? RFC 1982 serial arithmetic on
@@ -188,12 +168,12 @@ pub fn label_expired(held_label: u32, newest_received: Option<u32>) -> bool {
 /// later -- with the `frame_seq` of that generation's *first* datagram, and
 /// parity rebuilds restore the original bytes, label included. So the label
 /// is a per-generation identity that also grows with every generation, and
-/// unlike the 4-bit generation it does not wrap within any realistic session.
+/// unlike the 16-bit generation it does not wrap within any realistic session.
 /// Two datagrams with different labels are therefore different content, even
-/// when their 4-bit generations are equal.
+/// when their 16-bit generations are equal.
 ///
 /// - Different label: the label decides. Newer is a new generation, older is
-///   superseded. This includes an *equal* 4-bit generation: a tile that
+///   superseded. This includes an *equal* 16-bit generation: a tile that
 ///   spends 16 generations in PalRle/Solid (which do not touch the CDF 5/3
 ///   entry) returns on an aliased number, a scheduler resize resets
 ///   generations to 0 while the client keeps its state, and the fallback
@@ -204,11 +184,11 @@ pub fn label_expired(held_label: u32, newest_received: Option<u32>) -> bool {
 /// - Same label, different generation: the server's drain can label two
 ///   generations of a tile with one frame when both are sent within it;
 ///   they are at most a handful of generations apart, which is what the
-///   4-bit comparison can order.
+///   16-bit comparison can order.
 pub fn classify_arrival(
-    held_generation: u8,
+    held_generation: u16,
     held_frame_seq: u32,
-    generation: u8,
+    generation: u16,
     frame_seq: u32,
 ) -> ArrivalOrder {
     let (new, old) = (frame_seq & FRAME_SEQ_MASK, held_frame_seq & FRAME_SEQ_MASK);
@@ -221,7 +201,7 @@ pub fn classify_arrival(
     }
     if generation == held_generation {
         ArrivalOrder::Current
-    } else if generation_is_newer(generation, held_generation) {
+    } else if seq::gen_is_newer(generation, held_generation) {
         ArrivalOrder::NewGeneration
     } else {
         ArrivalOrder::Stale
@@ -231,9 +211,9 @@ pub fn classify_arrival(
 /// Should this arrival be discarded because the tile already holds newer
 /// content? See [`classify_arrival`].
 pub fn arrival_is_stale(
-    held_generation: u8,
+    held_generation: u16,
     held_frame_seq: u32,
-    generation: u8,
+    generation: u16,
     frame_seq: u32,
 ) -> bool {
     classify_arrival(held_generation, held_frame_seq, generation, frame_seq) == ArrivalOrder::Stale
@@ -242,7 +222,7 @@ pub fn arrival_is_stale(
 /// Apply one CDF53 pass arrival to the coverage entry.
 ///
 /// - If `prev` is `None`, or the arrival is a newer generation by
-///   [`classify_arrival`] (a newer label, including one with the same 4-bit
+///   [`classify_arrival`] (a newer label, including one with the same
 ///   generation), a fresh entry is created with `pass_mask = 0`,
 ///   `nacked_mask = 0`.
 /// - If the arrival is stale, it is ignored entirely: the entry is returned
@@ -261,7 +241,7 @@ pub fn arrival_is_stale(
 /// the tile.
 pub fn apply_cdf53_arrival(
     prev: Option<CoverageEntry>,
-    generation: u8,
+    generation: u16,
     pass_idx: u8,
     frame_seq: u32,
     now_us: u64,
