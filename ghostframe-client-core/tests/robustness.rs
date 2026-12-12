@@ -25,11 +25,11 @@ fn test_core() -> ClientCore {
 }
 
 /// A valid CDF53 pass payload whose three channels each RLE-decode to 128
-/// zero bytes: `[u16 BE len=1][0xFF]` per channel.
+/// zero bytes: `[u16 LE len=1][0xFF]` per channel.
 fn valid_cdf53_payload() -> Vec<u8> {
     let mut p = Vec::new();
     for _ in 0..3 {
-        p.extend_from_slice(&[0x00, 0x01, 0xFF]);
+        p.extend_from_slice(&[0x01, 0x00, 0xFF]);
     }
     p
 }

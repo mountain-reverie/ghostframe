@@ -3,9 +3,9 @@
 //!
 //! Parses one CDF53 pass payload into 3 × 128-byte bit-planes (B, G, R
 //! order) ready for GPU upload. Payload layout (wire format):
-//!   `[u16 BE len_B][rle_B][u16 BE len_G][rle_G][u16 BE len_R][rle_R]`
+//!   `[u16 LE len_B][rle_B][u16 LE len_G][rle_G][u16 LE len_R][rle_R]`
 //!
-//! Pass 0's payload additionally carries a 2-byte big-endian
+//! Pass 0's payload additionally carries a 2-byte little-endian
 //! `present_passes` bitmap ahead of the 3-channel block (bit *i* set ⇒ pass
 //! *i* is present on the wire for this tile/generation) -- sparse encoding
 //! skips empty bit-planes, so the client needs to be told which of passes
@@ -50,7 +50,7 @@ fn parse_prefix(payload: &[u8], pass_idx: u8) -> Result<(Option<u16>, usize), De
     if payload.len() < 2 {
         return Err(DecodeErrorCode::Cdf53Truncated);
     }
-    let bitmap = ((payload[0] as u16) << 8) | (payload[1] as u16);
+    let bitmap = u16::from_le_bytes([payload[0], payload[1]]);
     // Bit 0 names pass 0 itself -- the very pass carrying this bitmap.
     // A tile claiming not to include the pass that transmitted the
     // claim is malformed; wire-supplied values are never trusted.
@@ -60,7 +60,7 @@ fn parse_prefix(payload: &[u8], pass_idx: u8) -> Result<(Option<u16>, usize), De
     Ok((Some(bitmap), 2))
 }
 
-/// Walk the three `[u16 BE len][rle]` channel blocks starting at `offset`,
+/// Walk the three `[u16 LE len][rle]` channel blocks starting at `offset`,
 /// calling `each(channel, rle)` for each, in order. Returns the offset past
 /// the third block. The error order is the wire order: a channel's framing is
 /// checked, then its stream, before the next channel's framing.
@@ -73,7 +73,7 @@ fn walk_channels(
         if offset + 2 > payload.len() {
             return Err(DecodeErrorCode::Cdf53Truncated);
         }
-        let len = ((payload[offset] as usize) << 8) | (payload[offset + 1] as usize);
+        let len = usize::from(u16::from_le_bytes([payload[offset], payload[offset + 1]]));
         offset += 2;
         if offset + len > payload.len() {
             return Err(DecodeErrorCode::Cdf53Truncated);
@@ -148,11 +148,10 @@ mod tests {
     use super::*;
 
     fn pass0_payload(present_passes: u16, rle_planes: [&[u8]; 3]) -> Vec<u8> {
-        let mut payload = vec![(present_passes >> 8) as u8, present_passes as u8];
+        let mut payload = present_passes.to_le_bytes().to_vec();
         for rle in rle_planes {
             let len = rle.len() as u16;
-            payload.push((len >> 8) as u8);
-            payload.push(len as u8);
+            payload.extend_from_slice(&len.to_le_bytes());
             payload.extend_from_slice(rle);
         }
         payload
@@ -190,8 +189,7 @@ mod tests {
         let mut payload = Vec::new();
         for rle in [RLE_EMPTY_PLANE, RLE_EMPTY_PLANE, RLE_EMPTY_PLANE] {
             let len = rle.len() as u16;
-            payload.push((len >> 8) as u8);
-            payload.push(len as u8);
+            payload.extend_from_slice(&len.to_le_bytes());
             payload.extend_from_slice(rle);
         }
         let parsed = prevalidate_cdf53(&payload, 0, 7).expect("valid pass payload");
@@ -213,7 +211,7 @@ mod tests {
             if payload.len() < 2 {
                 return Err(DecodeErrorCode::Cdf53Truncated);
             }
-            let bitmap = ((payload[0] as u16) << 8) | (payload[1] as u16);
+            let bitmap = u16::from_le_bytes([payload[0], payload[1]]);
             if bitmap & 1 == 0 {
                 return Err(DecodeErrorCode::Cdf53BadPass);
             }
@@ -225,7 +223,7 @@ mod tests {
             if offset + 2 > payload.len() {
                 return Err(DecodeErrorCode::Cdf53Truncated);
             }
-            let len = ((payload[offset] as usize) << 8) | (payload[offset + 1] as usize);
+            let len = usize::from(u16::from_le_bytes([payload[offset], payload[offset + 1]]));
             offset += 2;
             if offset + len > payload.len() {
                 return Err(DecodeErrorCode::Cdf53Truncated);
@@ -267,7 +265,7 @@ mod tests {
     fn framed(streams: [&[u8]; 3]) -> Vec<u8> {
         let mut v = Vec::new();
         for s in streams {
-            v.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            v.extend_from_slice(&(s.len() as u16).to_le_bytes());
             v.extend_from_slice(s);
         }
         v
@@ -277,7 +275,7 @@ mod tests {
     fn named_edge_cases_agree_with_the_oracle() {
         let z = RLE_EMPTY_PLANE;
         let good = framed([z, z, z]);
-        let mut p0 = vec![0, 1];
+        let mut p0 = vec![1, 0];
         p0.extend_from_slice(&good);
         let mut trailing = good.clone();
         trailing.extend_from_slice(&[1, 2, 3]);
@@ -302,8 +300,8 @@ mod tests {
             (framed([z, z, &[0xFE]]), 2), // 127 bytes
             (framed([z, z, &[]]), 2),     // zero-length channel
             (framed([&[], &[], &[]]), 2),
-            (vec![0, 5, 1, 2], 2),       // length past the end
-            (vec![0, 1, 0xFF, 0, 1], 2), // channel 2 header cut
+            (vec![5, 0, 1, 2], 2),       // length past the end
+            (vec![1, 0, 0xFF, 1, 0], 2), // channel 2 header cut
         ];
         for (p, idx) in cases {
             check_all(&p, idx);
@@ -349,7 +347,7 @@ mod tests {
             ) {
                 let mut p = Vec::new();
                 if idx == 0 || prefix % 2 == 0 {
-                    p.extend_from_slice(&prefix.to_be_bytes());
+                    p.extend_from_slice(&prefix.to_le_bytes());
                 }
                 p.extend_from_slice(&framed([&s[0], &s[1], &s[2]]));
                 p.extend_from_slice(&trailing);

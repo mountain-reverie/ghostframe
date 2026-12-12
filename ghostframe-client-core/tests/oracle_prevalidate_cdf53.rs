@@ -59,7 +59,7 @@ fn rle_decode_matches_fixture_for_all_passes_and_channels() {
         // the 3-channel block; every other pass starts the block at 0.
         let mut offset = if pass == 0 { 2usize } else { 0usize };
         for ch in 0..fixture.channels {
-            let len = ((payload[offset] as usize) << 8) | (payload[offset + 1] as usize);
+            let len = usize::from(u16::from_le_bytes([payload[offset], payload[offset + 1]]));
             offset += 2;
             let rle = &payload[offset..offset + len];
             offset += len;
@@ -90,7 +90,7 @@ fn happy_path_roundtrip_vs_fixture() {
 
 #[test]
 fn rejects_pass_idx_ge_14_with_cdf53_bad_pass() {
-    let r = prevalidate_cdf53(&[0, 1, 0xFF], 0, 14);
+    let r = prevalidate_cdf53(&[1, 0, 0xFF], 0, 14);
     assert_eq!(r, Err(DecodeErrorCode::Cdf53BadPass));
 }
 
@@ -104,6 +104,6 @@ fn rejects_truncated_section_header_with_cdf53_truncated() {
 fn rejects_rle_wrong_byte_count_with_cdf53_rle_length() {
     // pass_idx = 1 (not 0): no present_passes prefix to account for, so
     // this payload is read straight as one channel's [len][rle] block.
-    let r = prevalidate_cdf53(&[0, 1, 0x05], 0, 1);
+    let r = prevalidate_cdf53(&[1, 0, 0x05], 0, 1);
     assert_eq!(r, Err(DecodeErrorCode::Cdf53RleLength));
 }

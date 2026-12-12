@@ -192,12 +192,12 @@ mod moved_from_vitest {
     fn scene() -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         // Pass 0: present_passes = 0b11, then three all-zero sign planes.
-        let pass0 = [0, 0b11, 0, 1, 0xff, 0, 1, 0xff, 0, 1, 0xff];
+        let pass0 = [0b11, 0, 1, 0, 0xff, 1, 0, 0xff, 1, 0, 0xff];
         for t in 0..5u8 {
             let lit = 1 + t * 13;
             let mut payload = [0u8; 12];
             for ch in 0..3 {
-                payload[ch * 4..ch * 4 + 4].copy_from_slice(&[0, 2, lit, 0xfe]);
+                payload[ch * 4..ch * 4 + 4].copy_from_slice(&[2, 0, lit, 0xfe]);
             }
             out.extend(tile(1 + u32::from(t), t, 2, Codec::Cdf53, 0, &pass0, 1200));
             out.extend(tile(
@@ -606,7 +606,7 @@ mod moved_from_vitest {
     fn channels(lits: [u8; 3]) -> Vec<u8> {
         let mut p = vec![0u8; 12];
         for (ch, lit) in lits.iter().enumerate() {
-            p[ch * 4..ch * 4 + 4].copy_from_slice(&[0, 2, *lit, 0xfe]);
+            p[ch * 4..ch * 4 + 4].copy_from_slice(&[2, 0, *lit, 0xfe]);
         }
         p
     }
@@ -670,7 +670,7 @@ mod moved_from_vitest {
         ];
         for (seq, tx, ty, pass, lits) in cases {
             let body = if pass == 0 {
-                [vec![0x00, 0x03], channels(lits)].concat()
+                [vec![0x03, 0x00], channels(lits)].concat()
             } else {
                 channels(lits)
             };

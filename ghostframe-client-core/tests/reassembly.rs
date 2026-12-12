@@ -46,13 +46,13 @@ fn tile_datagrams(
 }
 
 /// A CDF53 pass payload whose three channels each RLE-decode to 128 zero
-/// bytes: `[u16 BE len=1][0xFF]` per channel (0xFF => 128-byte zero run).
+/// bytes: `[u16 LE len=1][0xFF]` per channel (0xFF => 128-byte zero run).
 /// A valid **pass 0** payload: present_passes prefix (bit 0 set, naming
 /// only pass 0 itself) followed by the 3-channel block.
 fn valid_cdf53_payload() -> Vec<u8> {
-    let mut p = vec![0x00, 0x01]; // present_passes = 0x0001
+    let mut p = vec![0x01, 0x00]; // present_passes = 0x0001
     for _ in 0..3 {
-        p.extend_from_slice(&[0x00, 0x01, 0xFF]);
+        p.extend_from_slice(&[0x01, 0x00, 0xFF]);
     }
     p
 }
@@ -206,7 +206,7 @@ fn a_cdf53_pass_is_acked_by_bundle_after_the_batch_deadline_valid_or_not() {
     // prevalidation fails: a Stream decode-error message and a CONTENT_REJECTED
     // status record are emitted. The ACK names the bundle, so it is
     // acknowledged all the same, after the batch deadline.
-    let corrupt = tile_datagrams(2, 4, 5, Codec::Cdf53, 0, &[0x00, 0x01, 0xFF], 1200);
+    let corrupt = tile_datagrams(2, 4, 5, Codec::Cdf53, 0, &[0x01, 0x00, 0xFF], 1200);
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&corrupt[0]), 2_000);
     assert!(
         evs.iter().any(|e| matches!(e, Event::DecodeError { .. })),
@@ -374,10 +374,10 @@ fn payload_core() -> ClientCore {
 fn cdf_pass_record(frame_seq: u32, pass: u8, repaint: bool) -> Vec<u8> {
     let mut payload = Vec::new();
     if pass == 0 {
-        payload.extend_from_slice(&[0x00, 0x07]);
+        payload.extend_from_slice(&[0x07, 0x00]);
     }
     for _ in 0..3 {
-        payload.extend_from_slice(&[0x00, 0x01, 0xFF]);
+        payload.extend_from_slice(&[0x01, 0x00, 0xFF]);
     }
     let dgs = vec![
         TileRecord {

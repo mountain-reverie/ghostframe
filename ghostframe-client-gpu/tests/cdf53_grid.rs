@@ -78,7 +78,7 @@ fn split_payload(pass: u8, payload: &[u8]) -> [Vec<u8>; 3] {
     let mut i = if pass == 0 { 2 } else { 0 };
     let mut out: [Vec<u8>; 3] = Default::default();
     for ch in &mut out {
-        let len = u16::from_be_bytes([payload[i], payload[i + 1]]) as usize;
+        let len = u16::from_le_bytes([payload[i], payload[i + 1]]) as usize;
         *ch = payload[i + 2..i + 2 + len].to_vec();
         i += 2 + len;
     }

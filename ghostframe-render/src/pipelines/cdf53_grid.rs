@@ -698,7 +698,7 @@ pub fn self_test_tiles() -> Vec<SelfTestTile> {
                 let mut at = if p == 0 { 2 } else { 0 };
                 let mut plane = Vec::with_capacity(PLANE_BYTES);
                 for _ in 0..3 {
-                    let len = u16::from_be_bytes([payload[at], payload[at + 1]]) as usize;
+                    let len = u16::from_le_bytes([payload[at], payload[at + 1]]) as usize;
                     plane.extend(codec::rle_decode(&payload[at + 2..at + 2 + len]));
                     at += 2 + len;
                 }

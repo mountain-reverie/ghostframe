@@ -75,7 +75,7 @@ entry for the dirty list, the candidate for escalation, the position in the
 batch for the fallback; a record written for another tile, or never written,
 is refused), the zero word 11, that pass 0 is present, that no bit past the last pass is set,
 that the 14 lengths add up to the record's length, that no absent pass has
-bytes and no present pass is empty, that pass 0 starts with the big-endian
+bytes and no present pass is empty, that pass 0 starts with the little-endian
 `present_passes`, and that each present pass's three channel streams (a
 2-byte length and that many bytes) end exactly at the pass's end. The
 cross-record overlap of two tiles' bytes is not checked (that would cost

@@ -234,7 +234,7 @@ fn a_rejected_pass_gets_the_decode_error_and_no_wire_event() {
     let (idx, good) = passes[0].clone();
     // Pass 0 with bit 0 of the bitmap cleared.
     let mut bad = good.clone();
-    bad[1] &= !1;
+    bad[0] &= !1;
     let (ev, out) = run(
         core(TileDelivery::Payload, true),
         &[datagram(1, 1, idx, &bad)],

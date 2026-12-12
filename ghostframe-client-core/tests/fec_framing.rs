@@ -177,7 +177,7 @@ fn rebuilt_tile_is_delivered_and_recovered_is_reported() {
 fn rejected_cdf53_pass_reports_content_rejected() {
     let good = solid(0, 0);
     // Truncated CDF 5/3 pass: fails prevalidation.
-    let bad = tile(2, 4, 5, Codec::Cdf53, &[0x00, 0x01, 0xFF]);
+    let bad = tile(2, 4, 5, Codec::Cdf53, &[0x01, 0x00, 0xFF]);
     let recs = records(&[&good, &bad]);
     let mut c = core();
     let evs = c.handle_datagram(&source(33, 2, 0, true, &recs).encode(), 1_000);
@@ -256,7 +256,7 @@ fn tile_pass(frame_seq: u32, x: u16, y: u16, pass: u8, payload: &[u8]) -> Vec<u8
 #[test]
 fn rebuilt_bundle_with_a_bad_pass_rejects_before_it_recovers() {
     let good = records(&[&solid(0, 0)]);
-    let bad = records(&[&tile(2, 4, 5, Codec::Cdf53, &[0x00, 0x01, 0xFF])]);
+    let bad = records(&[&tile(2, 4, 5, Codec::Cdf53, &[0x01, 0x00, 0xFF])]);
     let srcs = [source(40, 9, 0, false, &good), source(41, 9, 1, true, &bad)];
     let syms: Vec<Vec<u8>> = srcs.iter().map(|s| s.coded_symbol()).collect();
     let refs: Vec<&[u8]> = syms.iter().map(|s| s.as_slice()).collect();
@@ -343,9 +343,9 @@ fn h264_fragment_dropped_after_the_ack_point_is_not_rejected() {
 #[test]
 fn good_cdf53_pass_under_framing_is_neither_unacked_nor_rejected() {
     // Pass 0: present-passes bitmap with bit 0 set, then three empty planes.
-    let mut p = vec![0x00, 0x41];
+    let mut p = vec![0x41, 0x00];
     for _ in 0..3 {
-        p.extend_from_slice(&[0x00, 0x01, 0xFF]);
+        p.extend_from_slice(&[0x01, 0x00, 0xFF]);
     }
     let t = tile_pass(3, 1, 1, 0, &p);
     let mut c = core();

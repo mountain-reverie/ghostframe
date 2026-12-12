@@ -79,7 +79,7 @@ fn decode_from_scheduler(b: &IoBridge, tx: u8, ty: u8) -> Vec<u8> {
     }
     assert!(!sent.is_empty(), "no Cdf53 pass was sent for ({tx},{ty})");
     // Sparse passes: pass 0 names which of the others are present.
-    let present = u16::from_be_bytes([sent[0].1[0], sent[0].1[1]]);
+    let present = u16::from_le_bytes([sent[0].1[0], sent[0].1[1]]);
     let mut dense: Vec<Vec<u8>> = Vec::new();
     let mut it = sent.into_iter();
     for p in 0..cdf53::CDF53_PASS_COUNT as u8 {
@@ -87,7 +87,7 @@ fn decode_from_scheduler(b: &IoBridge, tx: u8, ty: u8) -> Vec<u8> {
             dense.push(it.next().expect("a present pass was sent").1);
         } else {
             // An absent pass is an all-zero bit-plane: three empty channels.
-            dense.push(vec![0, 1, 0xFF, 0, 1, 0xFF, 0, 1, 0xFF]);
+            dense.push(vec![1, 0, 0xFF, 1, 0, 0xFF, 1, 0, 0xFF]);
         }
     }
     let refs: Vec<&[u8]> = dense.iter().map(|p| p.as_slice()).collect();

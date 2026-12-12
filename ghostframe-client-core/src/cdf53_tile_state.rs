@@ -5,7 +5,7 @@
 //! ## `decode_passes` contract reconciliation
 //!
 //! `codec::cdf53::decode_passes` accepts `&[&[u8]]` of *raw RLE-encoded pass
-//! payloads* (each with the `[u16 BE len][rle]` × 3-channel framing) and
+//! payloads* (each with the `[u16 LE len][rle]` × 3-channel framing) and
 //! internally RLE-decodes them before delegating to
 //! `codec::cdf53::decode_planes` for the sign/magnitude accumulation.
 //! `PrevalidatedCdf53`, however, already stores *decoded* 384-byte
