@@ -537,16 +537,16 @@ fn mixed_batch_flush_and_publish() {
             let (tile_x, tile_y) = at(i, 4);
             evs.push(Event::TilePayload {
                 frame_seq: seq,
-                tile_x: tile_x as u8,
-                tile_y: tile_y as u8,
+                tile_x: tile_x as u16,
+                tile_y: tile_y as u16,
                 generation: 0,
                 data: TileData::Solid([i as u8, seq as u8, 7, 255]),
             });
             let (tile_x, tile_y) = at(i, 10);
             evs.push(Event::TilePayload {
                 frame_seq: seq,
-                tile_x: tile_x as u8,
-                tile_y: tile_y as u8,
+                tile_x: tile_x as u16,
+                tile_y: tile_y as u16,
                 generation: 0,
                 data: TileData::PalRle {
                     palette_id: 1,
@@ -562,8 +562,8 @@ fn mixed_batch_flush_and_publish() {
             for x in (0..60u32).filter(|x| (x + y) % 2 == 0) {
                 evs.push(Event::TileReady {
                     frame_seq: seq,
-                    tile_x: x as u8,
-                    tile_y: y as u8,
+                    tile_x: x as u16,
+                    tile_y: y as u16,
                     rgba: rgba.clone(),
                 });
             }
@@ -572,8 +572,8 @@ fn mixed_batch_flush_and_publish() {
             for x in 0..8u32 {
                 evs.push(Event::TileReady {
                     frame_seq: seq,
-                    tile_x: x as u8,
-                    tile_y: y as u8,
+                    tile_x: x as u16,
+                    tile_y: y as u16,
                     rgba: rgba.clone(),
                 });
             }
