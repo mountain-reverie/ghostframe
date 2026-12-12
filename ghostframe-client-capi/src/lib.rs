@@ -499,79 +499,98 @@ pub unsafe extern "C" fn gf_client_acquire_frame(
             return gf_result::GF_AGAIN;
         };
 
-        let mut planes = [gf_plane {
-            fd: -1,
-            offset: 0,
-            stride: 0,
-        }; 4];
-        let n_planes = pf.planes.len().min(4);
-        for (slot, p) in planes.iter_mut().zip(pf.planes.iter()).take(n_planes) {
-            let (Ok(offset), Ok(stride)) = (u32::try_from(p.offset), u32::try_from(p.stride))
-            else {
-                // Does not fit the ABI; hand the buffer straight back.
-                guard.release_frame(pf.frame_id);
-                return gf_result::GF_ERR_GPU;
-            };
-            *slot = gf_plane {
-                fd: pf.fd,
-                offset,
-                stride,
-            };
-        }
-
-        let damage: Vec<gf_rect> = pf
-            .damage
-            .iter()
-            .map(|r| gf_rect {
-                x: r.x,
-                y: r.y,
-                w: r.w,
-                h: r.h,
-            })
-            .collect();
-        let n_damage = damage.len() as u32;
-
-        // Stash the converted damage in the handle so its allocation
-        // outlives this call, then take the pointer from the stashed copy
-        // (not the pre-insert `Vec`) -- the pointer must point at whatever
-        // memory actually survives past this function returning. Frame ids
-        // are unique for the life of a session, so this never replaces (and
-        // frees) the list of a frame the host still holds.
-        let damage_ptr = {
-            let mut store = handle.damage.lock().unwrap_or_else(|e| e.into_inner());
-            store.insert(pf.frame_id, damage);
-            let stored = store.get(&pf.frame_id).expect("just inserted");
-            if stored.is_empty() {
-                std::ptr::null()
-            } else {
-                stored.as_ptr()
-            }
-        };
-
-        // Built in a zeroed local and copied out up to the size the caller
-        // promised, as in `gf_client_next_event`.
-        let mut local = std::mem::MaybeUninit::<gf_frame>::zeroed();
-        let o = local.as_mut_ptr();
-        // SAFETY: `o` points at the zeroed local; `out` was validated above for
-        // `claimed` bytes.
-        unsafe {
-            std::ptr::addr_of_mut!((*o).frame_id).write(pf.frame_id);
-            std::ptr::addr_of_mut!((*o).buffer_id).write(pf.buffer_id);
-            std::ptr::addr_of_mut!((*o).handle_type).write(gf_handle_type::GF_HANDLE_DMABUF);
-            std::ptr::addr_of_mut!((*o).width).write(pf.width);
-            std::ptr::addr_of_mut!((*o).height).write(pf.height);
-            std::ptr::addr_of_mut!((*o).drm_modifier).write(pf.modifier);
-            std::ptr::addr_of_mut!((*o).drm_format).write(pf.drm_format);
-            std::ptr::addr_of_mut!((*o).n_planes).write(n_planes as u32);
-            std::ptr::addr_of_mut!((*o).planes).write(planes);
-            std::ptr::addr_of_mut!((*o).acquire_fence_fd).write(-1);
-            std::ptr::addr_of_mut!((*o).n_damage).write(n_damage);
-            std::ptr::addr_of_mut!((*o).damage).write(damage_ptr);
-            abi::write_out(out, claimed, &mut local);
-        }
-
-        gf_result::GF_OK
+        emit_frame(handle, &guard, pf, out, claimed)
     })
+}
+
+/// Convert an acquired frame into the caller's `gf_frame` (up to the `claimed`
+/// bytes it promised), stashing its damage list in `handle` until release.
+/// Split out of [`gf_client_acquire_frame`] so a test can hand it a frame the
+/// render thread did not make.
+fn emit_frame(
+    handle: &gf_client,
+    guard: &Client,
+    pf: ghostframe_client_native::PublishedFrame,
+    out: *mut gf_frame,
+    claimed: usize,
+) -> gf_result {
+    let mut planes = [gf_plane {
+        fd: -1,
+        offset: 0,
+        stride: 0,
+    }; 4];
+    let n_planes = pf.planes.len().min(4);
+    for (slot, p) in planes.iter_mut().zip(pf.planes.iter()).take(n_planes) {
+        let (Ok(offset), Ok(stride)) = (u32::try_from(p.offset), u32::try_from(p.stride)) else {
+            // Does not fit the ABI; hand the buffer straight back.
+            guard.release_frame(pf.frame_id);
+            return gf_result::GF_ERR_GPU;
+        };
+        *slot = gf_plane {
+            fd: pf.fd,
+            offset,
+            stride,
+        };
+    }
+
+    let damage: Vec<gf_rect> = pf
+        .damage
+        .iter()
+        .map(|r| gf_rect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+        })
+        .collect();
+    let n_damage = damage.len() as u32;
+
+    // Stash the converted damage in the handle so its allocation
+    // outlives this call, then take the pointer from the stashed copy
+    // (not the pre-insert `Vec`) -- the pointer must point at whatever
+    // memory actually survives past this function returning. Frame ids
+    // are unique for the life of a session, so this never replaces (and
+    // frees) the list of a frame the host still holds.
+    let damage_ptr = {
+        let mut store = handle.damage.lock().unwrap_or_else(|e| e.into_inner());
+        store.insert(pf.frame_id, damage);
+        let stored = store.get(&pf.frame_id).expect("just inserted");
+        if stored.is_empty() {
+            std::ptr::null()
+        } else {
+            stored.as_ptr()
+        }
+    };
+
+    // Built in a zeroed local and copied out up to the size the caller
+    // promised, as in `gf_client_next_event`.
+    let mut local = std::mem::MaybeUninit::<gf_frame>::zeroed();
+    let o = local.as_mut_ptr();
+    // SAFETY: `o` points at the zeroed local; `out` was validated above for
+    // `claimed` bytes.
+    unsafe {
+        std::ptr::addr_of_mut!((*o).frame_id).write(pf.frame_id);
+        std::ptr::addr_of_mut!((*o).buffer_id).write(pf.buffer_id);
+        std::ptr::addr_of_mut!((*o).handle_type).write(gf_handle_type::GF_HANDLE_DMABUF);
+        std::ptr::addr_of_mut!((*o).width).write(pf.width);
+        std::ptr::addr_of_mut!((*o).height).write(pf.height);
+        std::ptr::addr_of_mut!((*o).drm_modifier).write(pf.modifier);
+        std::ptr::addr_of_mut!((*o).drm_format).write(pf.drm_format);
+        std::ptr::addr_of_mut!((*o).n_planes).write(n_planes as u32);
+        std::ptr::addr_of_mut!((*o).planes).write(planes);
+        std::ptr::addr_of_mut!((*o).acquire_fence_fd).write(-1);
+        std::ptr::addr_of_mut!((*o).n_damage).write(n_damage);
+        std::ptr::addr_of_mut!((*o).damage).write(damage_ptr);
+        if let Some(l) = pf.input_latency {
+            std::ptr::addr_of_mut!((*o).has_input_echo).write(true);
+            std::ptr::addr_of_mut!((*o).input_latency_us).write(l.total_us);
+            std::ptr::addr_of_mut!((*o).server_latency_us).write(l.server_us);
+            std::ptr::addr_of_mut!((*o).echo_source).write(l.echo_source);
+        }
+        abi::write_out(out, claimed, &mut local);
+    }
+
+    gf_result::GF_OK
 }
 
 /// Return a frame to the library. Releasing a `frame_id` that was not
@@ -1229,7 +1248,13 @@ mod tests {
         use std::mem::{offset_of, size_of};
         // The C check (ci/c-header-layout.c) pins the same numbers against the
         // generated header; these hold the Rust definitions to them.
-        assert_eq!(size_of::<gf_frame>(), 104);
+        // Revision 1 ended at `damage`; the input-latency fields follow it.
+        assert_eq!(GF_FRAME_SIZE_V1, 104);
+        assert_eq!(size_of::<gf_frame>(), 120);
+        assert_eq!(offset_of!(gf_frame, has_input_echo), 104);
+        assert_eq!(offset_of!(gf_frame, input_latency_us), 108);
+        assert_eq!(offset_of!(gf_frame, server_latency_us), 112);
+        assert_eq!(offset_of!(gf_frame, echo_source), 116);
         assert_eq!(offset_of!(gf_frame, drm_modifier), 24);
         assert_eq!(offset_of!(gf_frame, drm_format), 32);
         assert_eq!(offset_of!(gf_frame, planes), 40);
@@ -1270,5 +1295,129 @@ mod tests {
             (a, b, c)
         );
         assert_eq!(define("GF_ABI_VERSION"), gf_abi_version());
+    }
+    fn published(
+        latency: Option<ghostframe_client_native::InputLatency>,
+    ) -> ghostframe_client_native::PublishedFrame {
+        ghostframe_client_native::PublishedFrame {
+            frame_id: 7,
+            buffer_id: 1,
+            damage: Vec::new(),
+            since_previous: None,
+            width: 64,
+            height: 32,
+            modifier: 0,
+            drm_format: 0x3432_5241,
+            fd: -1,
+            planes: Vec::new(),
+            input_latency: latency,
+        }
+    }
+
+    fn emitted(
+        c: *const gf_client,
+        pf: ghostframe_client_native::PublishedFrame,
+        out: *mut gf_frame,
+        claimed: usize,
+    ) -> gf_result {
+        // SAFETY: `c` is live (the caller destroys it after).
+        let handle = unsafe { &*c };
+        let guard = handle.read().expect("not connecting");
+        emit_frame(handle, &guard, pf, out, claimed)
+    }
+
+    /// The latency of an echoed input reaches the host in the frame that
+    /// presented it, and a frame that answers no input says so.
+    #[test]
+    fn gf_frame_carries_input_latency() {
+        let (h, d, k) = (c"t", c"/tmp/gf-capi-abi", c"");
+        let (r, c) = created(&config(h, d, k));
+        assert_eq!(r, gf_result::GF_OK);
+        let echoed = ghostframe_client_native::InputLatency {
+            total_us: 31_000,
+            server_us: 4_500,
+            echo_source: 1,
+        };
+        // SAFETY: all-zero is a valid gf_frame (the bool is false).
+        let mut fr: gf_frame = unsafe { std::mem::zeroed() };
+        fr.struct_size = size_of::<gf_frame>() as u32;
+        assert_eq!(
+            emitted(c, published(Some(echoed)), &mut fr, size_of::<gf_frame>()),
+            gf_result::GF_OK
+        );
+        assert!(fr.has_input_echo);
+        assert_eq!(
+            (fr.input_latency_us, fr.server_latency_us, fr.echo_source),
+            (31_000, 4_500, 1)
+        );
+
+        // SAFETY: as above.
+        let mut quiet: gf_frame = unsafe { std::mem::zeroed() };
+        quiet.struct_size = size_of::<gf_frame>() as u32;
+        assert_eq!(
+            emitted(c, published(None), &mut quiet, size_of::<gf_frame>()),
+            gf_result::GF_OK
+        );
+        assert!(!quiet.has_input_echo);
+        assert_eq!(
+            (
+                quiet.input_latency_us,
+                quiet.server_latency_us,
+                quiet.echo_source
+            ),
+            (0, 0, 0)
+        );
+        // SAFETY: last call on `c`.
+        unsafe { gf_client_destroy(c) };
+    }
+
+    /// A caller built against the header before the latency fields promised
+    /// `GF_FRAME_SIZE_V1` bytes: it is accepted, and not one byte past it is
+    /// written (a canary sits right behind its struct).
+    #[test]
+    fn a_frame_struct_from_the_older_header_is_not_written_past_its_end() {
+        let (h, d, k) = (c"t", c"/tmp/gf-capi-abi", c"");
+        let (r, c) = created(&config(h, d, k));
+        assert_eq!(r, gf_result::GF_OK);
+        let echoed = ghostframe_client_native::InputLatency {
+            total_us: 1,
+            server_us: 2,
+            echo_source: 1,
+        };
+        // 8-aligned storage with the canary behind the old struct.
+        let mut buf = [0u64; (GF_FRAME_SIZE_V1 + 32) / 8];
+        let base = buf.as_mut_ptr().cast::<u8>();
+        // SAFETY: `buf` is GF_FRAME_SIZE_V1 + 32 bytes.
+        unsafe {
+            std::ptr::write_bytes(base.add(GF_FRAME_SIZE_V1), 0xAA, 32);
+            base.cast::<u32>().write(GF_FRAME_SIZE_V1 as u32);
+        }
+        let out = base.cast::<gf_frame>();
+        // SAFETY: `out` is aligned and the struct_size it claims is in `buf`.
+        let claimed = unsafe { abi::claimed_out_size(out, GF_FRAME_SIZE_V1) }.expect("accepted");
+        assert_eq!(claimed, GF_FRAME_SIZE_V1);
+        assert_eq!(
+            emitted(c, published(Some(echoed)), out, claimed),
+            gf_result::GF_OK
+        );
+        // SAFETY: reading back the bytes of `buf`.
+        let bytes = unsafe { std::slice::from_raw_parts(base, GF_FRAME_SIZE_V1 + 32) };
+        assert_eq!(
+            bytes[GF_FRAME_SIZE_V1..],
+            [0xAA; 32],
+            "the library wrote past the older caller's struct"
+        );
+        assert_eq!(
+            u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as usize,
+            GF_FRAME_SIZE_V1,
+            "struct_size says what was written"
+        );
+        // And through the public call: the older size is a valid claim (no
+        // frame is ready, so GF_AGAIN, not GF_ERR_INVALID).
+        // SAFETY: the older struct is `struct_size` bytes.
+        let r = unsafe { gf_client_acquire_frame(c, out) };
+        assert_eq!(r, gf_result::GF_AGAIN);
+        // SAFETY: last call on `c`.
+        unsafe { gf_client_destroy(c) };
     }
 }

@@ -58,6 +58,7 @@ impl Weigh for CoreEvent {
                     CoreEvent::PaletteUpdated { colors, .. } => colors.len() * 4,
                     CoreEvent::FrameDimensions { .. }
                     | CoreEvent::DecodeError { .. }
+                    | CoreEvent::InputEcho(_)
                     | CoreEvent::Evicted { .. } => 0,
                 },
         )

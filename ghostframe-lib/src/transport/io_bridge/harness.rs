@@ -994,6 +994,7 @@ impl IoBridge {
             // Production queues the frame's FRAME_INFO when it commits a
             // frame with dirty tiles; a heartbeat (nothing enqueued) is not one.
             if enqueued_count > 0 {
+                self.note_capture_start();
                 self.queue_frame_info(inj.seq, inj.timestamp_us);
             }
 

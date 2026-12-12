@@ -1361,6 +1361,76 @@ mod frame_info_wire {
         }
     }
 
+    struct NoopInjector;
+    impl crate::transport::input_inject::InputInjector for NoopInjector {
+        fn pointer_move(&self, _: i16, _: i16) {}
+        fn pointer_button(&self, _: i16, _: i16, _: u8, _: bool) {}
+        fn wheel(&self, _: i16, _: i16) {}
+        fn key(&self, _: u32, _: bool) {}
+    }
+
+    /// A bridge whose live session sent HELLO (with or without
+    /// `CAP_INPUT_ECHO`) and then one stamped keypress.
+    fn bridge_after_input(cap: bool, stamp: u32) -> IoBridge {
+        use crate::transport::client_caps::{ClientCapabilities, HelloMsg};
+        let mut b = framed_bridge();
+        b.host.input_injector = Some(Arc::new(NoopInjector));
+        b.apply_hello(
+            H,
+            HelloMsg {
+                caps: ClientCapabilities {
+                    supports_h264: false,
+                    input_echo: cap,
+                },
+            },
+        );
+        b.dispatch_feedback_bytes(
+            H,
+            &test_input::input_bytes_at(test_input::InputEvent::KeyDown { keysym: 0x61 }, stamp),
+        );
+        b
+    }
+
+    /// Spec 8.2 through the real dispatch and the real tile arm: the INPUT's
+    /// stamp rides the first frame with content, with its stages and the
+    /// heuristic source, and the next frame carries none.
+    #[tokio::test]
+    async fn the_first_changed_frame_after_an_input_echoes_its_stamp_once() {
+        let mut b = bridge_after_input(true, 0xBEEF);
+        commit_one_tile_frame(&mut b, 10, 1000);
+        commit_one_tile_frame(&mut b, 11, 2000);
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        assert_eq!(infos.len(), 2, "{infos:?}");
+        let first = &infos[0].1;
+        assert_eq!(first.frame_seq, 10);
+        assert_eq!(first.input_echo, Some(0xBEEF));
+        assert_eq!(
+            first.echo_source,
+            Some(ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC)
+        );
+        assert!(first.stages.is_some(), "stages travel with the echo");
+        let second = &infos[1].1;
+        assert_eq!(second.frame_seq, 11);
+        assert_eq!(
+            (second.input_echo, second.stages, second.echo_source),
+            (None, None, None),
+            "one input, one echo"
+        );
+    }
+
+    /// Without `CAP_INPUT_ECHO` the INPUT is injected and nothing is echoed.
+    #[tokio::test]
+    async fn no_echo_for_a_client_without_the_cap() {
+        let mut b = bridge_after_input(false, 0xBEEF);
+        commit_one_tile_frame(&mut b, 10, 1000);
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        assert_eq!(infos.len(), 1, "{infos:?}");
+        assert_eq!(infos[0].1.input_echo, None);
+        assert_eq!(infos[0].1.stages, None);
+    }
+
     /// The client numbers records by position in the bundle, FRAME_INFO
     /// included, so a CONTENT_REJECTED for the second tile of
     /// `[FRAME_INFO, A, B]` says `record_idx` 2 and must reach B, not miss.

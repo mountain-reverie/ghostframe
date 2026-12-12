@@ -347,17 +347,38 @@ impl IoBridge {
         SendOutcome::Sent
     }
 
+    /// The frame about to be processed starts its capture-to-FRAME_INFO span
+    /// now (the bridge clock): `stages[0]` ends and `stages[1]` begins here.
+    pub(super) fn note_capture_start(&mut self) {
+        self.frame_path.capture_started_us =
+            crate::narrow::us(now_std().duration_since(self.epoch));
+    }
+
     /// Queue the FRAME_INFO of the frame `seq`, captured at `capture_us` on
     /// the server's clock (u32 microseconds, wrapping). It joins the next
     /// bundle that carries a record, ahead of it: it never makes a bundle of
     /// its own, so an idle screen sends nothing more than it did (spec 5.3).
-    /// Call it only for a frame that has content to send.
+    /// Call it only for a frame that has content to send: it is the frame
+    /// that takes a pending input echo (spec 8.2).
     pub(super) fn queue_frame_info(&mut self, seq: u32, capture_us: u32) {
+        let built_us = crate::narrow::us(now_std().duration_since(self.epoch));
+        // A frame whose start was not noted (a path that skips
+        // `start_analysis`) counts its build as its start: no stage time.
+        let started_us = match self.frame_path.capture_started_us {
+            0 => built_us,
+            t => t.min(built_us),
+        };
+        let echo = self
+            .host
+            .input_echo
+            .take_for_frame(true, true, started_us, built_us);
         let mut rec = Vec::new();
         ghostframe_protocol::frame_info::FrameInfo {
             frame_seq: seq,
             capture_us: Some(capture_us),
-            ..Default::default()
+            input_echo: echo.map(|(stamp, _)| stamp),
+            stages: echo.map(|(_, stages)| stages),
+            echo_source: echo.map(|_| ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC),
         }
         .encode(&mut rec);
         self.wire.packer.hold_info(rec);

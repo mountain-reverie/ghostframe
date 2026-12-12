@@ -48,7 +48,17 @@ const MAX_HELD_CAPTURES: usize = 32;
 
 impl ClientCore {
     /// Keep what FRAME_INFO says about its frame until the frame completes.
-    pub(crate) fn note_frame_info(&mut self, info: &FrameInfo) {
+    pub(crate) fn note_frame_info(&mut self, info: &FrameInfo, events: &mut Vec<Event>) {
+        if let Some(input_echo) = info.input_echo {
+            events.push(Event::InputEcho(crate::echo::FrameEcho {
+                frame_seq: info.frame_seq,
+                input_echo,
+                stages: info.stages.unwrap_or([0, 0]),
+                echo_source: info
+                    .echo_source
+                    .unwrap_or(ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC),
+            }));
+        }
         let Some(capture_us) = info.capture_us else {
             return;
         };

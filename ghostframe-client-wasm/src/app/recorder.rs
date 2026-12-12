@@ -102,6 +102,10 @@ pub struct Recorder {
     pub frame_datagrams: u32,
     pub stats_samples: u32,
     pub stats_frames: u32,
+    /// The newest echoed-input latency (`window.__ghostframeInputLatency`),
+    /// and how many have been measured.
+    pub input_latency: Option<ghostframe_client_core::echo::InputLatency>,
+    pub input_latency_count: u32,
     pub cdf53_dispatch_seen: u32,
     pub cdf53_pushed_to_queue: u32,
     /// The framebuffer size the server last announced (applied).
@@ -172,6 +176,10 @@ impl Recorder {
             HookCall::ServerStream { samples, frames } => {
                 self.stats_samples = samples;
                 self.stats_frames = frames;
+            }
+            HookCall::InputLatency(l) => {
+                self.input_latency = Some(l);
+                self.input_latency_count = self.input_latency_count.wrapping_add(1);
             }
         }
     }
@@ -766,5 +774,29 @@ mod tests {
             (5, 6, 9)
         );
         assert_eq!((r.stats_samples, r.stats_frames), (2, 3));
+    }
+
+    #[test]
+    fn the_newest_input_latency_and_their_count_are_kept() {
+        use ghostframe_client_core::echo::InputLatency;
+        let mut r = Recorder::new(false);
+        let mut out = Vec::new();
+        assert_eq!((r.input_latency, r.input_latency_count), (None, 0));
+        for total_us in [10, 20] {
+            r.apply(
+                HookCall::InputLatency(InputLatency {
+                    total_us,
+                    server_us: 3,
+                    echo_source: 1,
+                }),
+                &mut out,
+            );
+        }
+        assert_eq!(r.input_latency_count, 2);
+        assert_eq!(
+            r.input_latency
+                .map(|l| (l.total_us, l.server_us, l.echo_source)),
+            Some((20, 3, 1))
+        );
     }
 }

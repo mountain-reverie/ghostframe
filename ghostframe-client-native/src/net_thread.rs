@@ -298,7 +298,10 @@ pub(crate) fn host_event_for(core_ev: &ghostframe_client_core::Event) -> Option<
         | Event::NeedsH264 { .. }
         | Event::DecodeError { .. }
         | Event::TilePayload { .. }
-        | Event::PaletteUpdated { .. } => None,
+        | Event::PaletteUpdated { .. }
+        // For the render thread's `EchoTracker`; the host reads the result
+        // from the frame it acquires.
+        | Event::InputEcho(_) => None,
     }
 }
 

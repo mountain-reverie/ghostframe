@@ -23,6 +23,9 @@ pub(crate) struct HostIo {
     /// (see `session.rs`, `release_held_input`). Only events applied to
     /// an injector are noted.
     pub(super) held_input: crate::transport::input_inject::HeldInput,
+    /// The newest injected INPUT stamp, waiting for the first changed frame
+    /// (`input_echo.rs`, spec 8.2).
+    pub(super) input_echo: input_echo::InputEcho,
     /// Production handle for server-side display control (X RandR; see
     /// `transport::display::DisplayController`). `None` until `XrandrDisplay`
     /// is wired in -- the `DISPLAY_MODE_MSG_TYPE` dispatch

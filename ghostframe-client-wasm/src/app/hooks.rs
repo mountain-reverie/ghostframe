@@ -38,6 +38,8 @@ pub enum HookCall {
         samples: u32,
         frames: u32,
     },
+    /// An echoed input's frame was presented: the layers of its latency.
+    InputLatency(ghostframe_client_core::echo::InputLatency),
 }
 
 /// What consumes the client's hook calls: the e2e recorder and the page's

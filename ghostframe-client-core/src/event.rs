@@ -144,6 +144,11 @@ pub enum Event {
         palette_id: u8,
         colors: Vec<[u8; 4]>,
     },
+    /// FRAME_INFO named an input this frame answers (spec 8). Rides ahead of
+    /// the frame's content in the stream; a platform feeds it to an
+    /// [`crate::echo::EchoTracker`] and reads the latency when the content is
+    /// presented.
+    InputEcho(crate::echo::FrameEcho),
     /// The server has dropped this session and said why. Terminal: no
     /// further frames will arrive.
     Evicted {

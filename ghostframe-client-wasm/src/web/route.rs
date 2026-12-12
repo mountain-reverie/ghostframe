@@ -222,6 +222,9 @@ pub fn route<S: TileSink + ?Sized>(events: Vec<Event>, sink: &mut S) -> Vec<Rout
                     tile_y,
                 }));
             }
+            // Latency metadata: the app reads it from the event list before it
+            // is routed (`App::note_echoes`); nothing to draw, nothing for JS.
+            Event::InputEcho(_) => {}
             ev @ (Event::NeedsH264 { .. } | Event::DecodeError { .. } | Event::Evicted { .. }) => {
                 if let Some(w) = WasmEvent::from_event(ev) {
                     out.push(Routed::Passthrough(w));

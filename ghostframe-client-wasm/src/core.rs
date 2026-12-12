@@ -456,11 +456,12 @@ mod moved_from_vitest {
                 _ => None,
             })
             .expect("a HELLO on the stream");
-        assert_eq!(stream, &vec![0x01, 0x01, 0x00, 0x01]);
+        // caps: CAP_H264 0x01 | CAP_INPUT_ECHO 0x10.
+        assert_eq!(stream, &vec![0x01, 0x01, 0x00, 0x11]);
     }
 
     /// The first bytes the server reads on the browser's feedback stream:
-    /// `[kind 0x01][HELLO type 0x01][len 1, u16 LE][caps]`. `app::client`
+    /// `[kind 0x01][HELLO type 0x01][len 1, u16 LE][caps]` (caps 0x11: H.264 and the input echo). `app::client`
     /// writes `FEEDBACK_STREAM_OPEN` first, then the core's Stream outputs.
     #[test]
     fn the_feedback_stream_opens_with_its_kind_then_the_hello() {
@@ -474,7 +475,7 @@ mod moved_from_vitest {
             .expect("the core queued a stream message at construction");
         let mut wire = FEEDBACK_STREAM_OPEN.to_vec();
         wire.extend_from_slice(first);
-        assert_eq!(wire, vec![0x01, 0x01, 0x01, 0x00, 0x01]);
+        assert_eq!(wire, vec![0x01, 0x01, 0x01, 0x00, 0x11]);
         // And the server's reader, fed these bytes after consuming the kind,
         // sees a HELLO, not a message of type 0x01 with len 256.
         let mut r = ghostframe_protocol::feedback_stream::FeedbackStreamReader::new();

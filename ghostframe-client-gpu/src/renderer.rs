@@ -361,6 +361,7 @@ impl Renderer {
             | Event::TilePayload { .. }
             | Event::DecodeError { .. }
             | Event::PaletteUpdated { .. }
+            | Event::InputEcho(_)
             | Event::Evicted { .. }) => {
                 self.tiles.apply_event(&ctx.device, &ctx.queue, ev)?;
                 self.sync_dirty();

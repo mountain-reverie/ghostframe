@@ -18,6 +18,7 @@ pub mod cdf53_coverage;
 pub mod cdf53_prevalidate;
 pub mod cdf53_tile_state;
 pub mod decode_error_batcher;
+pub mod echo;
 mod event;
 pub mod fec_rx;
 mod frame_assembly;
@@ -306,12 +307,13 @@ impl ClientCore {
             stats: ClientStats::new(now_us),
         };
 
-        // The HELLO: CAP_H264 from `supports_h264`. CAP_INPUT_ECHO is not set
-        // yet (the echo lands with the input-latency work).
+        // The HELLO: CAP_H264 from `supports_h264`; CAP_INPUT_ECHO always (the
+        // core turns an echo into an `Event::InputEcho`, and a platform that
+        // does not read it loses nothing).
         core.outbox
             .push_back(PollOutput::Stream(loss_tracker::encode_hello(
                 config.supports_h264,
-                false,
+                true,
             )));
 
         if let Some(display) = config.display {
