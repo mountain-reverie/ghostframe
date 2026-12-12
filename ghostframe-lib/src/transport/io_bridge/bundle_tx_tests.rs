@@ -1241,13 +1241,23 @@ mod frame_info_wire {
     /// A frame of one dirty tile, committed through the production tile arm
     /// (`on_tile_done`) at `seq`, captured at `capture_us` on the server's clock.
     fn commit_one_tile_frame(b: &mut IoBridge, seq: u32, capture_us: u32) {
+        commit_frame(b, seq, capture_us, true, false);
+    }
+
+    /// As above; `pixels_ok == false` is a frame whose pixels failed (it returns
+    /// before sending anything) and `unchanged` an idle tick.
+    fn commit_frame(b: &mut IoBridge, seq: u32, capture_us: u32, pixels_ok: bool, unchanged: bool) {
         b.hooks.test.test_commit_dg_size = Some(1200);
         b.tile.scheduler.resize(4, 4);
         b.tile.metrics_tracker.resize(4, 4);
         // An H.264 tile takes the CDF 5/3 fallback the worker already encoded.
         b.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::H264 { frames_in_h264: 9 };
         let out = TileOut {
-            pixels: Ok(PixelSource::Frame),
+            pixels: if pixels_ok {
+                Ok(PixelSource::Frame)
+            } else {
+                Err("scripted pixel failure".into())
+            },
             palrle: OwnedPalRle::default(),
             cdf53_dirty: Vec::new(),
             cdf53_escalation: Vec::new(),
@@ -1269,7 +1279,7 @@ mod frame_info_wire {
                 stride: W * 4,
                 timestamp_us: capture_us,
                 capture_done_ns: 0,
-                unchanged: false,
+                unchanged,
             },
             max_dg_size: 1200,
             stage: frame::InFlightStage::FinishingTile {
@@ -1416,6 +1426,28 @@ mod frame_info_wire {
             (second.input_echo, second.stages, second.echo_source),
             (None, None, None),
             "one input, one echo"
+        );
+    }
+
+    /// Spec 8.2: a frame that sends nothing (its pixels failed, or an idle
+    /// tick) passes the echo on; the next changed frame carries it. Guards the
+    /// call site, not `InputEcho`: `queue_frame_info` is only reached by a frame
+    /// that has content.
+    #[tokio::test]
+    async fn a_frame_that_sends_nothing_passes_the_echo_on() {
+        let mut b = bridge_after_input(true, 0xBEEF);
+        commit_frame(&mut b, 10, 1000, false, false);
+        commit_frame(&mut b, 11, 1100, true, true);
+        commit_one_tile_frame(&mut b, 12, 1200);
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        let by_seq = |s: u32| infos.iter().find(|(_, i)| i.frame_seq == s).map(|(_, i)| i);
+        assert!(by_seq(10).is_none() && by_seq(11).is_none(), "{infos:?}");
+        assert_eq!(
+            by_seq(12)
+                .expect("the changed frame's FRAME_INFO")
+                .input_echo,
+            Some(0xBEEF)
         );
     }
 

@@ -147,7 +147,9 @@ pub struct gf_frame {
     /// Appended after revision 1 (a caller built against the older header never
     /// sees these four): the input-to-display latency of an echoed input, valid
     /// when `has_input_echo` is set. Set on the first frame that presents
-    /// content of the `frame_seq` the server named as answering an INPUT.
+    /// content of the `frame_seq` the server named as answering an INPUT: for an
+    /// H.264 frame, the publish that shows its decoded picture. If several echoes
+    /// become visible in one frame, the newest is reported.
     ///
     /// `input_latency_us` is the total, on the client's own clock (the INPUT's
     /// stamp to this frame being published); `server_latency_us` is the share

@@ -116,7 +116,7 @@ pub struct PublishedFrame {
     pub fd: i32,
     pub planes: Vec<PlaneLayout>,
     /// The latency of an echoed input whose frame's content this publish is the
-    /// first to show (spec 8.4). Always `None` out of the ring; the render
+    /// first to show (spec 8.4); the newest if several, the earlier ones dropped. Always `None` out of the ring; the render
     /// thread, which knows what it applied, fills it in.
     pub input_latency: Option<ghostframe_client_core::echo::InputLatency>,
 }

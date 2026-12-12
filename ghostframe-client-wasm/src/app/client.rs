@@ -437,7 +437,6 @@ impl App {
         }
     }
 
-    /// A decoder output (see `WebCodec`).
     /// Feed the echo tracker from the events the core just produced: an echo
     /// is held, and tile content marks its frame as applied (H.264 content is
     /// marked when the decoder hands its picture over).
@@ -457,6 +456,7 @@ impl App {
         }
     }
 
+    /// A decoder output (see `WebCodec`).
     pub fn on_decoder_output(&mut self, generation: u32, frame: JsValue) {
         let seq = frame_seq_of(&frame);
         let wanted = self

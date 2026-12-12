@@ -362,9 +362,10 @@ impl IoBridge {
     /// that takes a pending input echo (spec 8.2).
     pub(super) fn queue_frame_info(&mut self, seq: u32, capture_us: u32) {
         let built_us = crate::narrow::us(now_std().duration_since(self.epoch));
-        // A frame whose start was not noted (a path that skips
-        // `start_analysis`) counts its build as its start: no stage time.
-        let started_us = match self.frame_path.capture_started_us {
+        // The start noted for this frame is consumed here, so a FRAME_INFO queued
+        // without one (a test committing a frame directly) counts its build as
+        // its start, with no stage time, instead of reusing an older frame's.
+        let started_us = match std::mem::take(&mut self.frame_path.capture_started_us) {
             0 => built_us,
             t => t.min(built_us),
         };

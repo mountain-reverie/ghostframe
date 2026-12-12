@@ -1402,7 +1402,7 @@ impl IoBridge {
                     if let Some(injector) = self.host.input_injector.as_ref() {
                         apply_input(injector.as_ref(), &msg.event);
                         self.host.held_input.note(&msg.event);
-                        let injected_us = now_std().duration_since(self.epoch).as_micros() as u64;
+                        let injected_us = crate::narrow::us(now_std().duration_since(self.epoch));
                         self.host
                             .input_echo
                             .on_injected(msg.client_time_us, injected_us);
