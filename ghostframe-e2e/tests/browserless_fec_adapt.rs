@@ -2936,7 +2936,16 @@ async fn assert_outage_stays_out(
     outage: u64,
     min_losses: u64,
 ) -> OutSnap {
-    let seed = SWEEP_SEEDS[0];
+    // Seed 0xFB_0002, not the first. FRAME_INFO (13 more bytes in a bundle per
+    // frame) moved the 10 Mbit/s, 50 ms cell on 0xFB_0001: a congested interval
+    // was skipped (`skips` 1, 0 without FRAME_INFO) and the 76-datagram outage
+    // never reached the estimator as an unrepairable run (`runs_unrepairable`
+    // 0, 1 with the emission switched off in a scratch build, with 68 losses).
+    // That is this test's premise (below), not the outcome it tests: FEC stayed
+    // off there too. Over the five seeds and the six cells of
+    // `one_short_outage_does_not_engage_fec` only that one run missed it (the
+    // other 29 read `runs_unrepairable` 1); 0xFB_0002 reads 1 on all six cells.
+    let seed = SWEEP_SEEDS[1];
     let ck = OUTAGE_AT_MS + outage + 3_000;
     let what = format!("{cap} Mbit/s, {rtt_ms} ms, scale {scale}, outage {outage} ms");
     let s = out_run_with(cap, seed, Arm::Adaptive, Some(outage), ck, rtt_ms, scale).await;

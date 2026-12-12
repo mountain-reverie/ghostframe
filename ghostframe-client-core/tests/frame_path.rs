@@ -39,6 +39,8 @@ fn h264_frame_reassembles_to_needs_h264() {
         [
             Event::NeedsH264 {
                 frame_seq: 9,
+                // No FRAME_INFO arrived: the frame number stands in.
+                timestamp_us: 9,
                 is_keyframe: true,
                 ref_frame_seq: 0,
                 flags,

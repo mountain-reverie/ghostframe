@@ -1777,6 +1777,9 @@ impl IoBridge {
             self.ensure_baseline_invalidated();
             return;
         }
+        // The frame has dirty tiles (a frame without them never gets here):
+        // its FRAME_INFO rides with the first record that leaves.
+        self.queue_frame_info(inflight.seq, m.timestamp_us);
         let source = match pixels {
             Ok(src) => src,
             Err(msg) => {

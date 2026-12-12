@@ -30,7 +30,18 @@ pub(super) const SECS: u64 = 10;
 /// (`late_confirm_ignored` 0 on all three), 0x7104 does (also 0x7106, 0x7108 to
 /// 0x710b). 0x7103 is replaced. (Round 1's seed was 0x7105; it was chosen on the
 /// 6-byte-shorter H.264 wire, and fragments are back at their old size.)
-const SCENE10_SEEDS: [u64; 3] = [0x7101, 0x7102, 0x7104];
+///
+/// FRAME_INFO (13 more bytes in a bundle per frame) moved it again: on
+/// 0x7101, 0x7102 and 0x7104 `late_confirm_ignored` read 0, 0 and 2 before it
+/// and 0, 0 and 0 with it ("the scene never produced the race"). With the
+/// emission switched off in a scratch build (not committed) the same three
+/// seeds read 0, 0, 2 again, so it is a premise shift, not a behaviour
+/// change. The race is not rarer by much: over 0x7100 to 0x7117 it appears on
+/// 14 of 24 seeds without FRAME_INFO and 10 of 24 with it (the seeds are
+/// byte-chaotic; no assertion threshold moved). The seeds are now 0x7103,
+/// 0x7105 and 0x710b, which read 1, 1 and 2, with the scene's other
+/// assertions (one IDR, `recoveries >= 1`, `assert_sound`) holding.
+const SCENE10_SEEDS: [u64; 3] = [0x7103, 0x7105, 0x710b];
 
 /// Scene 6C: the never-released hold put 98664 bytes over the link on `SEEDS`
 /// (bound 125000: "the bound does not discriminate"; 0x7101: 26442, 0x7102:

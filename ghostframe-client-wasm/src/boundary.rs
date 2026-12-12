@@ -252,6 +252,10 @@ impl From<Event> for WasmEvent {
             }
             Event::NeedsH264 {
                 frame_seq,
+                // The capture time stays out of the JS boundary: WebCodecs is
+                // fed `frame_seq` as the chunk timestamp, which the decoder
+                // answers are matched by (`app/decoder.rs`).
+                timestamp_us: _,
                 is_keyframe,
                 ref_frame_seq,
                 flags,

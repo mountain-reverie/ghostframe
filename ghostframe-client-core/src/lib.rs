@@ -211,6 +211,10 @@ pub struct ClientCore {
     pub(crate) newest_received_label: Option<u32>,
     /// H.264 frame-level reassembly state (keyed by `frame_seq`).
     pub(crate) frame_assemblies: HashMap<u32, FrameAssembly>,
+    /// FRAME_INFO capture times not yet used, `(frame_seq, capture_us)`, oldest
+    /// first: a bounded memory of metadata that may arrive before, with or
+    /// after the frame it describes (FRAME_INFO).
+    pub(crate) frame_captures: VecDeque<(u32, u32)>,
     /// Newest H.264 `frame_seq` accepted into assembly; `None` until the first
     /// one. The server's counter is process-wide, so the first number of a
     /// session can be anywhere in the 32-bit space and must not be measured
@@ -258,7 +262,9 @@ pub struct ClientCore {
     pub(crate) records_reserved: u64,
     pub(crate) records_unknown: u64,
     /// Records shorter than their kind's header, or naming a codec or pass the
-    /// wire does not define: refused (CONTENT_REJECTED) and counted.
+    /// wire does not define: refused (CONTENT_REJECTED) and counted. A
+    /// FRAME_INFO that cannot be read is counted here too, but only dropped:
+    /// it is metadata, so nothing is rejected.
     pub(crate) records_malformed: u64,
     /// Connection statistics for the stats panel; see [`stats`].
     pub(crate) stats: ClientStats,
@@ -278,6 +284,7 @@ impl ClientCore {
             repaint_hold: repaint_hold::RepaintHold::new(),
             newest_received_label: None,
             frame_assemblies: HashMap::new(),
+            frame_captures: VecDeque::new(),
             latest_full_frame_seq: None,
             h264_gate: H264Gate::new(),
             frame_acks: h264_gate::FrameAckWindow::new(),

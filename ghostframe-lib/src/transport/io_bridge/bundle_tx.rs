@@ -347,6 +347,22 @@ impl IoBridge {
         SendOutcome::Sent
     }
 
+    /// Queue the FRAME_INFO of the frame `seq`, captured at `capture_us` on
+    /// the server's clock (u32 microseconds, wrapping). It joins the next
+    /// bundle that carries a record, ahead of it: it never makes a bundle of
+    /// its own, so an idle screen sends nothing more than it did (spec 5.3).
+    /// Call it only for a frame that has content to send.
+    pub(super) fn queue_frame_info(&mut self, seq: u32, capture_us: u32) {
+        let mut rec = Vec::new();
+        ghostframe_protocol::frame_info::FrameInfo {
+            frame_seq: seq,
+            capture_us: Some(capture_us),
+            ..Default::default()
+        }
+        .encode(&mut rec);
+        self.wire.packer.hold_info(rec);
+    }
+
     /// Test seam: `dg` framed as a lone PLAIN bundle and sent the way a
     /// one-record datagram goes. The live session's goes through its packer
     /// and the ordinary bundle path; any other connection's is framed by a

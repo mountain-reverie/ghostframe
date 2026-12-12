@@ -92,10 +92,17 @@ pub enum Event {
         height: u32,
     },
     /// Complete H.264 access unit — platform decodes (WebCodecs / ffmpeg).
-    /// There is no capture timestamp on the wire: a decoder that needs a
-    /// presentation timestamp uses `frame_seq` (ordering is all it is for).
+    ///
+    /// `timestamp_us` is the frame's capture time on the server's clock
+    /// (FRAME_INFO `capture_us`, u32 microseconds, wrapping about every 71.6
+    /// minutes), or `frame_seq` when the frame's FRAME_INFO has not arrived:
+    /// FRAME_INFO is best effort. It is for measurement and presentation
+    /// pacing, never for ordering or for matching a decoder's output to its
+    /// input: it wraps, it is not strictly increasing, and it can repeat.
+    /// Decoders tag chunks with `frame_seq` for that.
     NeedsH264 {
         frame_seq: u32,
+        timestamp_us: u32,
         is_keyframe: bool,
         /// `frame_seq` this frame predicts from; 0 and meaningless when
         /// `flags` has `FRAME_FLAG_NO_REF` (an IDR, or the sender did not say).
