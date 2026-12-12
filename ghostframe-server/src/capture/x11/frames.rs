@@ -834,6 +834,7 @@ impl X11Frames {
             timestamp_us,
             damage: FrameDamage::Unknown,
             capture_done_ns: monotonic_now_ns(),
+            input_echo: None,
         }
     }
 
@@ -1083,6 +1084,7 @@ impl X11Frames {
             // compares everything.
             damage: self.lib_damage.take().unwrap_or(FrameDamage::Unknown),
             capture_done_ns,
+            input_echo: None,
         };
         // One-shot diagnostic: dump the first frame to the path in
         // `GHOSTFRAME_DUMP_FIRST_FRAME`, to byte-compare against `xwd -root`.

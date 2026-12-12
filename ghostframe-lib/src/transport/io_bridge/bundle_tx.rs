@@ -360,7 +360,12 @@ impl IoBridge {
     /// its own, so an idle screen sends nothing more than it did (spec 5.3).
     /// Call it only for a frame that has content to send: it is the frame
     /// that takes a pending input echo (spec 8.2).
-    pub(super) fn queue_frame_info(&mut self, seq: u32, capture_us: u32) {
+    pub(super) fn queue_frame_info(
+        &mut self,
+        seq: u32,
+        capture_us: u32,
+        embedder_stamp: Option<u32>,
+    ) {
         let built_us = crate::narrow::us(now_std().duration_since(self.epoch));
         // The start noted for this frame is consumed here, so a FRAME_INFO queued
         // without one (a test committing a frame directly) counts its build as
@@ -369,17 +374,28 @@ impl IoBridge {
             0 => built_us,
             t => t.min(built_us),
         };
-        let echo = self
-            .host
-            .input_echo
-            .take_for_frame(true, true, started_us, built_us);
+        // The embedder's named input wins over the heuristic's guess (spec
+        // 8.5); the frame's submission is when its processing began.
+        let named = embedder_stamp.and_then(|stamp| {
+            let s0 = self.host.input_echo.embedder_echo(stamp, started_us)?;
+            let s1 = u32::try_from(built_us.saturating_sub(started_us)).unwrap_or(u32::MAX);
+            Some((stamp, [s0, s1]))
+        });
+        let echo = match named {
+            Some(n) => Some((n, ghostframe_protocol::frame_info::ECHO_SOURCE_EMBEDDER)),
+            None => self
+                .host
+                .input_echo
+                .take_for_frame(true, true, started_us, built_us)
+                .map(|n| (n, ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC)),
+        };
         let mut rec = Vec::new();
         ghostframe_protocol::frame_info::FrameInfo {
             frame_seq: seq,
             capture_us: Some(capture_us),
-            input_echo: echo.map(|(stamp, _)| stamp),
-            stages: echo.map(|(_, stages)| stages),
-            echo_source: echo.map(|_| ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC),
+            input_echo: echo.map(|((stamp, _), _)| stamp),
+            stages: echo.map(|((_, stages), _)| stages),
+            echo_source: echo.map(|(_, source)| source),
         }
         .encode(&mut rec);
         self.wire.packer.hold_info(rec);

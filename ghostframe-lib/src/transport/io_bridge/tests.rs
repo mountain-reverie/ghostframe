@@ -807,6 +807,7 @@ async fn process_frame_produces_no_panic() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
     // No connected sessions, so datagrams go nowhere, but should not panic
     bridge.process_frame(frame);
@@ -838,6 +839,7 @@ async fn a_pooled_frame_in_flight_returns_its_slot_when_the_bridge_stops() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     });
     drop(bridge);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -997,6 +999,7 @@ async fn process_frame_increments_frame_seq() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
 
     bridge.process_frame(make_frame());
@@ -1032,6 +1035,7 @@ async fn process_frame_no_panic_on_empty_pixels_no_dmabuf_no_session() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
     bridge.process_frame(frame);
     assert!(bridge.frame_path.frame_seq > 0, "frame_seq must advance");
@@ -1429,6 +1433,7 @@ fn tiny_frame() -> FrameSubmission {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     }
 }
 
@@ -3102,6 +3107,7 @@ async fn frame_captured_event_format() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 12345,
+        input_echo: None,
     };
     // frame_seq starts at 0; after process_frame it becomes 1.
     bridge.process_frame(frame);
@@ -6804,6 +6810,7 @@ async fn the_tile_arm_commits_the_backends_cdf53_results_and_skips_what_it_skipp
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
     let enc = |p: u16| Cdf53Encoded {
         present_passes: 1,
@@ -6924,6 +6931,7 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
             stride: W * 4,
             timestamp_us: 0,
             capture_done_ns: 0,
+            input_echo: None,
             unchanged: false,
         },
         ..inflight
@@ -7066,6 +7074,7 @@ async fn gpu_backend_pre_encodes_fallback_tiles_exactly_as_the_cpu_transform() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
     backend.analyse(&frame, &[], false).expect("analyse");
     // (3, 2) is the bottom-right edge tile, (3, 0) a right edge tile.
@@ -7870,6 +7879,7 @@ async fn an_h264_frame_drives_the_periodic_transport_logs() {
         stride: 512,
         timestamp_us: 0,
         capture_done_ns: 0,
+        input_echo: None,
         unchanged: false,
     };
     assert_eq!(bridge.telemetry.last_cumulative_emit_log_frame, 0);
@@ -7926,6 +7936,7 @@ async fn a_tile_frame_drives_the_periodic_transport_logs() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
     let results = frame::TileResults {
         palrle: OwnedPalRle::default(),
@@ -8517,6 +8528,7 @@ async fn a_picture_size_no_encoder_codes_is_unavailable_for_that_size_only() {
         stride: w * 4,
         timestamp_us: 0,
         capture_done_ns: 0,
+        input_echo: None,
         unchanged: false,
     };
     // The same size stays off (and a new session does not change that).
@@ -8654,6 +8666,7 @@ fn h264_direct_worker_path_survives_a_loss_bit_exact() {
             content: crate::frame_damage::Content::Pixels,
             damage: crate::frame_damage::FrameDamage::Unknown,
             capture_done_ns: 0,
+            input_echo: None,
         };
         // The rate travels with each plan (`H264Request::rate`).
         let controls = Vec::new();
@@ -10619,7 +10632,7 @@ async fn content_rejected_behind_a_frame_info_reaches_the_frame_repair() {
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(0, 1, 0));
     tokio::time::advance(std::time::Duration::from_millis(33)).await;
     // As the Coded arm does, the FRAME_INFO is queued before the commit.
-    bridge.queue_frame_info(1, 99);
+    bridge.queue_frame_info(1, 99, None);
     plan_commit(&mut bridge, 1).expect("a P");
     bridge.record_emitted_transmissions(now_std());
     let ids = test_ack::bundles_of_h264_frame(&mut bridge, 1);
@@ -10735,6 +10748,7 @@ fn repaint_frame_parts() -> (Analysed, frame::FrameMeta, Cdf53Encoded) {
         stride: 128 * 4,
         timestamp_us: 0,
         capture_done_ns: 0,
+        input_echo: None,
         unchanged: false,
     };
     let coeffs: Vec<i16> = (0..3072i32)

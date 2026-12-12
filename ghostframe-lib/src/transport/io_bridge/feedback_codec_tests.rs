@@ -27,6 +27,7 @@ fn in_flight_tile() -> InFlight {
             stride: 64 * 4,
             timestamp_us: 0,
             capture_done_ns: 0,
+            input_echo: None,
             unchanged: false,
         },
         max_dg_size: 1200,

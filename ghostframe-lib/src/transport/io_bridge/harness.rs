@@ -995,7 +995,7 @@ impl IoBridge {
             // frame with dirty tiles; a heartbeat (nothing enqueued) is not one.
             if enqueued_count > 0 {
                 self.note_capture_start();
-                self.queue_frame_info(inj.seq, inj.timestamp_us);
+                self.queue_frame_info(inj.seq, inj.timestamp_us, None);
             }
 
             // The admission pass -- rate, depth gate, drain -- is shared with

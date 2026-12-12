@@ -238,6 +238,7 @@ async fn scenario(name: &str, w: u32, h: u32, dirty_frac: f64) {
                 content: ghostframe_lib::Content::Pixels,
                 damage: ghostframe_lib::FrameDamage::Unknown,
                 capture_done_ns: 0,
+                input_echo: None,
             });
             next_frame = Instant::now() + frame_period;
         }

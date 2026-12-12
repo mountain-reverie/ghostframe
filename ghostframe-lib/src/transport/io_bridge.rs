@@ -1400,7 +1400,7 @@ impl IoBridge {
                     // reads this line from a trace-level container log.
                     tracing::trace!(?msg, injected, "input event dispatched");
                     if let Some(injector) = self.host.input_injector.as_ref() {
-                        apply_input(injector.as_ref(), &msg.event);
+                        apply_input(injector.as_ref(), &msg.event, msg.client_time_us);
                         self.host.held_input.note(&msg.event);
                         let injected_us = crate::narrow::us(now_std().duration_since(self.epoch));
                         self.host

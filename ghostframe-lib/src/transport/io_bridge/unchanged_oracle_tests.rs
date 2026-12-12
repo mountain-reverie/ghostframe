@@ -469,6 +469,7 @@ async fn run(mode: Mode, to_h264: &[u32]) -> Run {
             timestamp_us: tick * 33_333,
             damage: crate::frame_damage::FrameDamage::Unknown,
             capture_done_ns: 0,
+            input_echo: None,
         };
         unchanged_ticks += u32::from(unchanged);
         bridge.frame_path.frame_seq += 1;

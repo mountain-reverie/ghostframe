@@ -8,6 +8,9 @@
 //! unrelated change inside [`ECHO_EXPIRY_US`]. The latency it yields is
 //! "input to the next picture", which is what the stats line reports.
 
+/// How many injected stamps are remembered for an embedder to name.
+const RECENT_CAP: usize = 64;
+
 /// A pending echo with no changed frame within this long is dropped: the
 /// input had no visible effect.
 pub(crate) const ECHO_EXPIRY_US: u64 = 1_000_000;
@@ -26,6 +29,9 @@ pub(crate) struct InputEcho {
     /// The client set `CAP_INPUT_ECHO` in its HELLO.
     enabled: bool,
     pending: Option<Pending>,
+    /// The newest injections, oldest first: an embedder names a stamp that
+    /// the heuristic may already have replaced with a newer one.
+    recent: std::collections::VecDeque<Pending>,
 }
 
 impl InputEcho {
@@ -34,6 +40,7 @@ impl InputEcho {
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         self.pending = None;
+        self.recent.clear();
     }
 
     /// An INPUT stamped `client_time_us` was injected at `now_us` (bridge
@@ -43,10 +50,39 @@ impl InputEcho {
         if !self.enabled {
             return;
         }
-        self.pending = Some(Pending {
+        let p = Pending {
             client_time_us,
             injected_at_us: now_us,
-        });
+        };
+        self.pending = Some(p);
+        if self.recent.len() == RECENT_CAP {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(p);
+    }
+
+    /// The embedder says the frame it submitted at `submitted_us` (bridge
+    /// clock) shows the effect of the input stamped `stamp` (spec 8.5).
+    /// Returns `stages[0]`, injection to submission, and the echo is that
+    /// stamp's, whatever the heuristic holds. The heuristic is off for this
+    /// input: a pending echo of the same stamp is dropped, so no later frame
+    /// echoes it again; a newer pending input is another input's and stays.
+    ///
+    /// `None` leaves the heuristic alone: no `CAP_INPUT_ECHO`, or a stamp this
+    /// session did not inject (or has forgotten, or already echoed).
+    pub(crate) fn embedder_echo(&mut self, stamp: u32, submitted_us: u64) -> Option<u32> {
+        if !self.enabled {
+            return None;
+        }
+        let at = self
+            .recent
+            .iter()
+            .rposition(|p| p.client_time_us == stamp)?;
+        let p = self.recent.remove(at)?;
+        if self.pending.is_some_and(|q| q.client_time_us == stamp) {
+            self.pending = None;
+        }
+        Some(u32::try_from(submitted_us.saturating_sub(p.injected_at_us)).unwrap_or(u32::MAX))
     }
 
     /// The echo for a frame, if it is due: `(input_echo, stages)`.
@@ -181,5 +217,64 @@ mod tests {
             e.take_for_frame(true, true, 3_000, 3_100),
             Some((2, [1_000, 100]))
         );
+    }
+
+    #[test]
+    fn embedder_echo_gives_the_stage_from_injection_to_submission() {
+        let mut e = armed();
+        e.on_injected(7, 1_000);
+        assert_eq!(e.embedder_echo(7, 1_900), Some(900));
+        assert_eq!(e.embedder_echo(7, 2_000), None, "a stamp is echoed once");
+    }
+
+    #[test]
+    fn embedder_echo_names_an_older_input_and_leaves_the_newer_pending() {
+        let mut e = armed();
+        e.on_injected(1, 1_000);
+        e.on_injected(2, 2_000);
+        assert_eq!(e.embedder_echo(1, 2_500), Some(1_500));
+        assert_eq!(
+            e.take_for_frame(true, true, 3_000, 3_100),
+            Some((2, [1_000, 100])),
+            "the heuristic still owns the newer input"
+        );
+    }
+
+    #[test]
+    fn embedder_echo_of_the_pending_stamp_spends_it() {
+        let mut e = armed();
+        e.on_injected(5, 1_000);
+        assert!(e.embedder_echo(5, 1_500).is_some());
+        assert_eq!(e.take_for_frame(true, true, 2_000, 2_100), None);
+    }
+
+    #[test]
+    fn embedder_echo_ignores_unknown_stamps_and_a_missing_cap() {
+        let mut e = armed();
+        e.on_injected(5, 1_000);
+        assert_eq!(e.embedder_echo(6, 1_500), None);
+        assert!(e.take_for_frame(true, true, 2_000, 2_100).is_some());
+        let mut off = InputEcho::default();
+        off.on_injected(5, 1_000);
+        assert_eq!(off.embedder_echo(5, 1_500), None);
+    }
+
+    #[test]
+    fn dropping_the_cap_forgets_the_remembered_stamps() {
+        let mut e = armed();
+        e.on_injected(5, 1_000);
+        e.set_enabled(false);
+        e.set_enabled(true);
+        assert_eq!(e.embedder_echo(5, 1_500), None);
+    }
+
+    #[test]
+    fn only_the_newest_stamps_are_remembered() {
+        let mut e = armed();
+        for stamp in 0..=RECENT_CAP as u32 {
+            e.on_injected(stamp, 1_000 + u64::from(stamp));
+        }
+        assert_eq!(e.embedder_echo(0, 9_000), None, "the oldest fell out");
+        assert!(e.embedder_echo(1, 9_000).is_some());
     }
 }

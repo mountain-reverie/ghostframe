@@ -130,6 +130,11 @@ pub struct FrameSubmission {
     /// Capture sites that lack a precise read timestamp set this to 0;
     /// the bench filters records with capture_done_ns == 0.
     pub capture_done_ns: u64,
+    /// The `client_time_us` of the INPUT whose effect this frame shows, when
+    /// the producer knows (a C API embedder, spec 8.5). `None` leaves the
+    /// echo to the library's heuristic (8.2). Ignored without
+    /// `CAP_INPUT_ECHO`, and when the stamp is not one this session injected.
+    pub input_echo: Option<u32>,
 }
 
 // ── TrySubmitError ───────────────────────────────────────────────────────────
@@ -552,6 +557,7 @@ mod tests {
             content: crate::frame_damage::Content::Pixels,
             damage: FrameDamage::Unknown,
             capture_done_ns: 0,
+            input_echo: None,
         };
         assert_eq!(sub.width, 1920);
         assert_eq!(sub.pixels.len(), 1920 * 1080 * 4);

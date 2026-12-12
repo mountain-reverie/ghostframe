@@ -142,6 +142,53 @@ typedef struct GfDisplayCallbacks {
 } GfDisplayCallbacks;
 
 /**
+ * `GfInputCallbacks` with the stamp of the INPUT message each event came
+ * from, so the embedder can say which frame shows an event's effect (the
+ * `input_echo` of `GfFrame`). Set through `GfServerOptions::input_stamped`;
+ * when it is set it is used instead of `input`. The same threading rules as
+ * `GfInputCallbacks` apply.
+ *
+ * `input_stamp` is the client's `client_time_us` of the INPUT message, a u32
+ * opaque to the embedder: hand it back, unchanged, in `GfFrame::input_echo`
+ * of the frame that first shows the event's effect. One stamp comes from one
+ * message; a client's clock wraps after about 71 minutes, so a stamp can
+ * repeat, and the library echoes the newest event that carried it.
+ *
+ * The struct grows by appending fields: set `struct_size` to
+ * `sizeof(GfStampedInputCallbacks)` of the header you were built against. A
+ * `struct_size` below the first version's size (the end of `release_held`)
+ * makes `gf_server_new_with_options` fail.
+ */
+typedef struct GfStampedInputCallbacks {
+  /**
+   * `sizeof(GfStampedInputCallbacks)` of the caller's header.
+   */
+  uint32_t struct_size;
+  /**
+   * Passed back as the first argument of every callback. It must stay
+   * valid until `gf_server_destroy` returns.
+   */
+  void *user_data;
+  void (*pointer_move)(void *user_data, int16_t x, int16_t y, uint32_t input_stamp);
+  void (*pointer_button)(void *user_data,
+                         int16_t x,
+                         int16_t y,
+                         uint8_t button,
+                         bool down,
+                         uint32_t input_stamp);
+  /**
+   * `dx` and `dy` are in notches, already clamped by the library.
+   */
+  void (*wheel)(void *user_data, int16_t dx, int16_t dy, uint32_t input_stamp);
+  void (*key)(void *user_data, uint32_t keysym, bool down, uint32_t input_stamp);
+  /**
+   * Optional (may be NULL), as in `GfInputCallbacks`: not an input event,
+   * so it carries no stamp.
+   */
+  void (*release_held)(void *user_data);
+} GfStampedInputCallbacks;
+
+/**
  * Everything `gf_server_new_with_options` takes.
  *
  * The struct grows by appending fields. An embedder sets `struct_size` to
@@ -170,6 +217,12 @@ typedef struct GfServerOptions {
    * NULL: the client's display-mode requests are dropped.
    */
   const struct GfDisplayCallbacks *display;
+  /**
+   * NULL keeps `input`. Otherwise the client's input goes to these
+   * callbacks, each event with its `input_stamp`, and `input` is not read.
+   * Read only when `struct_size` covers it.
+   */
+  const struct GfStampedInputCallbacks *input_stamped;
 } GfServerOptions;
 
 /**
@@ -297,6 +350,22 @@ typedef struct GfFrame {
    * Read only when `struct_size` covers it.
    */
   const struct GfDmabuf *dmabuf;
+  /**
+   * The `input_stamp` (see `GfStampedInputCallbacks`) of the input event
+   * whose effect this frame is the first to show. Echoed to the client
+   * verbatim in this frame's FRAME_INFO, with `echo_source` 1, in place of
+   * the library's own guess for that input; `stages[0]`, the server's
+   * share of the latency, then runs from the event's injection to this
+   * frame's processing. Ignored when the client did not ask for the echo,
+   * or when the stamp is not one the library delivered. Read, with
+   * `has_input_echo`, only when `struct_size` covers both.
+   */
+  uint32_t input_echo;
+  /**
+   * Zero: `input_echo` is not read and the library keeps guessing (the
+   * first changed frame after an input), as before this field existed.
+   */
+  bool has_input_echo;
 } GfFrame;
 
 /**
@@ -405,7 +474,8 @@ GfServerHandle gf_server_new(const char *hostname, const char *state_dir, const 
  * Fails (null) when `options` is null, `struct_size` is too small, a string
  * is null, a required callback is NULL (`pointer_move`, `pointer_button`,
  * `wheel` and `key` when `input` is given; `set_output` and non-zero
- * ceilings when `display` is given), or the server cannot start.
+ * ceilings when `display` is given; the same for `input_stamped` when the
+ * struct covers it, and then `input` is ignored), or the server cannot start.
  *
  * The option structs are copied during the call; they need not outlive it.
  * Each `user_data` must stay valid until `gf_server_destroy` returns.

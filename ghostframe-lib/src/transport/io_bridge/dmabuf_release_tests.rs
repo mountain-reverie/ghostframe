@@ -53,6 +53,7 @@ fn dmabuf_frame() -> (FrameSubmission, Arc<AtomicUsize>) {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
     (frame, released)
 }
@@ -269,6 +270,7 @@ fn dmabuf_real_backend_reports_a_refused_import_as_cpu_ingest() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
     backend.analyse(&frame, &[], false).expect("analyse");
     assert!(cpu_ingest.load(Ordering::SeqCst));
@@ -294,6 +296,7 @@ fn dmabuf_real_backend_reports_nothing_for_a_gpu_import() {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
     backend.analyse(&frame, &[], false).expect("analyse");
     assert!(!cpu_ingest.load(Ordering::SeqCst));

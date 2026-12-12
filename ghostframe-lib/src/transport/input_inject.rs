@@ -18,6 +18,23 @@ pub trait InputInjector: Send + Sync {
     fn wheel(&self, dx: i16, dy: i16);
     fn key(&self, keysym: u32, down: bool);
 
+    /// The stamped forms: the same event with the INPUT message's
+    /// `client_time_us`, which an embedder may name back to echo the frame
+    /// that shows the event's effect (spec 8.5). A backend with no use for
+    /// the stamp keeps these defaults, which drop it.
+    fn pointer_move_stamped(&self, x: i16, y: i16, _stamp: u32) {
+        self.pointer_move(x, y);
+    }
+    fn pointer_button_stamped(&self, x: i16, y: i16, button: u8, down: bool, _stamp: u32) {
+        self.pointer_button(x, y, button, down);
+    }
+    fn wheel_stamped(&self, dx: i16, dy: i16, _stamp: u32) {
+        self.wheel(dx, dy);
+    }
+    fn key_stamped(&self, keysym: u32, down: bool, _stamp: u32) {
+        self.key(keysym, down);
+    }
+
     /// Release every key and button this injector pressed and has not yet
     /// released, and return once the windowing system has processed that (or
     /// a bounded wait has passed). The daemon calls it when it is asked to
@@ -41,18 +58,19 @@ pub(crate) const MAX_WHEEL_NOTCHES_PER_EVENT: i16 = 16;
 /// A wheel event is clamped to `MAX_WHEEL_NOTCHES_PER_EVENT` per axis here,
 /// at the library boundary, so every backend (the XTest worker, a C-API
 /// embedder's callback) is protected without each re-implementing it.
-pub(crate) fn apply_input(injector: &dyn InputInjector, msg: &InputEvent) {
+pub(crate) fn apply_input(injector: &dyn InputInjector, msg: &InputEvent, stamp: u32) {
     match *msg {
-        InputEvent::PointerMove { x, y } => injector.pointer_move(x, y),
+        InputEvent::PointerMove { x, y } => injector.pointer_move_stamped(x, y, stamp),
         InputEvent::PointerButton { x, y, button, down } => {
-            injector.pointer_button(x, y, button, down)
+            injector.pointer_button_stamped(x, y, button, down, stamp)
         }
-        InputEvent::Wheel { dx, dy } => injector.wheel(
+        InputEvent::Wheel { dx, dy } => injector.wheel_stamped(
             dx.clamp(-MAX_WHEEL_NOTCHES_PER_EVENT, MAX_WHEEL_NOTCHES_PER_EVENT),
             dy.clamp(-MAX_WHEEL_NOTCHES_PER_EVENT, MAX_WHEEL_NOTCHES_PER_EVENT),
+            stamp,
         ),
-        InputEvent::KeyDown { keysym } => injector.key(keysym, true),
-        InputEvent::KeyUp { keysym } => injector.key(keysym, false),
+        InputEvent::KeyDown { keysym } => injector.key_stamped(keysym, true, stamp),
+        InputEvent::KeyUp { keysym } => injector.key_stamped(keysym, false, stamp),
     }
 }
 
@@ -217,10 +235,66 @@ mod tests {
         }
     }
 
+    /// Every event is dispatched through the stamped method with its INPUT
+    /// message's stamp; a backend that implements only the unstamped ones
+    /// gets the event through the default.
+    #[test]
+    fn apply_input_passes_the_stamp_to_the_stamped_methods() {
+        #[derive(Default)]
+        struct Stamped(std::sync::Mutex<Vec<(&'static str, u32)>>);
+        impl InputInjector for Stamped {
+            fn pointer_move(&self, _: i16, _: i16) {}
+            fn pointer_button(&self, _: i16, _: i16, _: u8, _: bool) {}
+            fn wheel(&self, _: i16, _: i16) {}
+            fn key(&self, _: u32, _: bool) {}
+            fn pointer_move_stamped(&self, _: i16, _: i16, s: u32) {
+                self.0.lock().unwrap().push(("move", s));
+            }
+            fn pointer_button_stamped(&self, _: i16, _: i16, _: u8, _: bool, s: u32) {
+                self.0.lock().unwrap().push(("button", s));
+            }
+            fn wheel_stamped(&self, _: i16, _: i16, s: u32) {
+                self.0.lock().unwrap().push(("wheel", s));
+            }
+            fn key_stamped(&self, _: u32, _: bool, s: u32) {
+                self.0.lock().unwrap().push(("key", s));
+            }
+        }
+        let st = Stamped::default();
+        apply_input(&st, &InputEvent::PointerMove { x: 1, y: 2 }, 11);
+        apply_input(
+            &st,
+            &InputEvent::PointerButton {
+                x: 1,
+                y: 2,
+                button: 1,
+                down: true,
+            },
+            22,
+        );
+        apply_input(&st, &InputEvent::Wheel { dx: 1, dy: 1 }, 33);
+        apply_input(&st, &InputEvent::KeyDown { keysym: 1 }, 44);
+        apply_input(&st, &InputEvent::KeyUp { keysym: 1 }, 55);
+        assert_eq!(
+            *st.0.lock().unwrap(),
+            [
+                ("move", 11),
+                ("button", 22),
+                ("wheel", 33),
+                ("key", 44),
+                ("key", 55)
+            ]
+        );
+        // The default drops the stamp and calls the unstamped method.
+        let m = MockInjector::new();
+        apply_input(&m, &InputEvent::KeyDown { keysym: 7 }, 99);
+        assert_eq!(m.calls(), vec![MockCall::Key(7, true)]);
+    }
+
     #[test]
     fn apply_pointer_move_calls_pointer_move() {
         let m = MockInjector::new();
-        apply_input(&m, &InputEvent::PointerMove { x: 17, y: 42 });
+        apply_input(&m, &InputEvent::PointerMove { x: 17, y: 42 }, 0);
         assert_eq!(m.calls(), vec![MockCall::PointerMove(17, 42)]);
     }
 
@@ -235,6 +309,7 @@ mod tests {
                 button: 3,
                 down: true,
             },
+            0,
         );
         assert_eq!(m.calls(), vec![MockCall::PointerButton(1, 2, 3, true)]);
     }
@@ -242,7 +317,7 @@ mod tests {
     #[test]
     fn apply_wheel_calls_wheel() {
         let m = MockInjector::new();
-        apply_input(&m, &InputEvent::Wheel { dx: 0, dy: -3 });
+        apply_input(&m, &InputEvent::Wheel { dx: 0, dy: -3 }, 0);
         assert_eq!(m.calls(), vec![MockCall::Wheel(0, -3)]);
     }
 
@@ -255,6 +330,7 @@ mod tests {
                 dx: i16::MIN,
                 dy: i16::MAX,
             },
+            0,
         );
         assert_eq!(
             m.calls(),
@@ -270,7 +346,7 @@ mod tests {
         let mut checked = 0u32;
         for v in i16::MIN..=i16::MAX {
             let m = MockInjector::new();
-            apply_input(&m, &InputEvent::Wheel { dx: v, dy: v });
+            apply_input(&m, &InputEvent::Wheel { dx: v, dy: v }, 0);
             let calls = m.calls();
             let [MockCall::Wheel(dx, dy)] = calls.as_slice() else {
                 panic!("one wheel call for {v}, got {calls:?}");
@@ -290,14 +366,14 @@ mod tests {
     #[test]
     fn apply_key_down_calls_key_with_down_true() {
         let m = MockInjector::new();
-        apply_input(&m, &InputEvent::KeyDown { keysym: 0xff0d });
+        apply_input(&m, &InputEvent::KeyDown { keysym: 0xff0d }, 0);
         assert_eq!(m.calls(), vec![MockCall::Key(0xff0d, true)]);
     }
 
     #[test]
     fn apply_key_up_calls_key_with_down_false() {
         let m = MockInjector::new();
-        apply_input(&m, &InputEvent::KeyUp { keysym: 0xff0d });
+        apply_input(&m, &InputEvent::KeyUp { keysym: 0xff0d }, 0);
         assert_eq!(m.calls(), vec![MockCall::Key(0xff0d, false)]);
     }
 
@@ -390,7 +466,7 @@ mod tests {
                     down: r / 15 % 2 == 0,
                 },
             };
-            apply_input(&m, &msg);
+            apply_input(&m, &msg, 0);
             held.note(&msg);
         }
 

@@ -1247,6 +1247,18 @@ mod frame_info_wire {
     /// As above; `pixels_ok == false` is a frame whose pixels failed (it returns
     /// before sending anything) and `unchanged` an idle tick.
     fn commit_frame(b: &mut IoBridge, seq: u32, capture_us: u32, pixels_ok: bool, unchanged: bool) {
+        commit_frame_naming(b, seq, capture_us, pixels_ok, unchanged, None);
+    }
+
+    /// `commit_frame` for a frame the embedder says shows the input `named`.
+    fn commit_frame_naming(
+        b: &mut IoBridge,
+        seq: u32,
+        capture_us: u32,
+        pixels_ok: bool,
+        unchanged: bool,
+        named: Option<u32>,
+    ) {
         b.hooks.test.test_commit_dg_size = Some(1200);
         b.tile.scheduler.resize(4, 4);
         b.tile.metrics_tracker.resize(4, 4);
@@ -1279,6 +1291,7 @@ mod frame_info_wire {
                 stride: W * 4,
                 timestamp_us: capture_us,
                 capture_done_ns: 0,
+                input_echo: named,
                 unchanged,
             },
             max_dg_size: 1200,
@@ -1332,7 +1345,7 @@ mod frame_info_wire {
             idle.hooks.test.sent_frames_for_test.is_empty(),
             "idle: no bundle"
         );
-        idle.queue_frame_info(1, 10);
+        idle.queue_frame_info(1, 10, None);
         assert!(idle.flush_bundles());
         assert!(
             idle.hooks.test.sent_frames_for_test.is_empty(),
@@ -1451,6 +1464,106 @@ mod frame_info_wire {
         );
     }
 
+    fn inject_more(b: &mut IoBridge, keysym: u32, stamp: u32) {
+        b.dispatch_feedback_bytes(
+            H,
+            &test_input::input_bytes_at(test_input::InputEvent::KeyDown { keysym }, stamp),
+        );
+    }
+
+    /// Spec 8.5: the frame the embedder names carries that stamp with
+    /// `echo_source` 1, even when the heuristic holds a newer input; the newer
+    /// input is another input's and is echoed by the next unnamed frame, with
+    /// `echo_source` 0.
+    #[tokio::test]
+    async fn embedder_echo_names_its_frame() {
+        let mut b = bridge_after_input(true, 0xAAAA);
+        inject_more(&mut b, 0x62, 0xBBBB);
+        commit_frame_naming(&mut b, 10, 1000, true, false, Some(0xAAAA));
+        commit_one_tile_frame(&mut b, 11, 2000);
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        assert_eq!(infos.len(), 2, "{infos:?}");
+        let (named, guessed) = (&infos[0].1, &infos[1].1);
+        assert_eq!(named.input_echo, Some(0xAAAA));
+        assert_eq!(
+            named.echo_source,
+            Some(ghostframe_protocol::frame_info::ECHO_SOURCE_EMBEDDER)
+        );
+        assert!(named.stages.is_some());
+        assert_eq!(guessed.input_echo, Some(0xBBBB));
+        assert_eq!(
+            guessed.echo_source,
+            Some(ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC)
+        );
+    }
+
+    /// Spec 8.5, "the heuristic is off for that input": when the embedder
+    /// names the very input the heuristic holds, the heuristic's pending
+    /// stamp is spent, so the next changed frame does not echo it again.
+    #[tokio::test]
+    async fn an_embedder_echo_spends_the_heuristics_pending_stamp() {
+        let mut b = bridge_after_input(true, 0xBEEF);
+        commit_frame_naming(&mut b, 10, 1000, true, false, Some(0xBEEF));
+        commit_one_tile_frame(&mut b, 11, 2000);
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        assert_eq!(infos.len(), 2, "{infos:?}");
+        assert_eq!(infos[0].1.input_echo, Some(0xBEEF));
+        assert_eq!(
+            infos[0].1.echo_source,
+            Some(ghostframe_protocol::frame_info::ECHO_SOURCE_EMBEDDER)
+        );
+        assert_eq!(
+            (infos[1].1.input_echo, infos[1].1.echo_source),
+            (None, None),
+            "one input, one echo: the heuristic does not take it again"
+        );
+    }
+
+    /// A stamp the session never injected is not an echo: the frame falls
+    /// back to the heuristic, and the pending input is not lost.
+    #[tokio::test]
+    async fn an_unknown_embedder_stamp_keeps_the_heuristic() {
+        let mut b = bridge_after_input(true, 0xBEEF);
+        commit_frame_naming(&mut b, 10, 1000, true, false, Some(0x1234));
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        assert_eq!(infos[0].1.input_echo, Some(0xBEEF));
+        assert_eq!(
+            infos[0].1.echo_source,
+            Some(ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC)
+        );
+    }
+
+    /// Without `CAP_INPUT_ECHO` a named frame echoes nothing either.
+    #[tokio::test]
+    async fn an_embedder_echo_needs_the_cap() {
+        let mut b = bridge_after_input(false, 0xBEEF);
+        commit_frame_naming(&mut b, 10, 1000, true, false, Some(0xBEEF));
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        assert_eq!(
+            (infos[0].1.input_echo, infos[0].1.echo_source),
+            (None, None)
+        );
+    }
+
+    /// A frame that names nothing (what an older `GfFrame`, or a zeroed
+    /// `has_input_echo`, becomes) keeps the heuristic: `echo_source` 0.
+    #[tokio::test]
+    async fn zeroed_frame_keeps_heuristic() {
+        let mut b = bridge_after_input(true, 0xBEEF);
+        commit_frame_naming(&mut b, 10, 1000, true, false, None);
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        assert_eq!(infos[0].1.input_echo, Some(0xBEEF));
+        assert_eq!(
+            infos[0].1.echo_source,
+            Some(ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC)
+        );
+    }
+
     /// Without `CAP_INPUT_ECHO` the INPUT is injected and nothing is echoed.
     #[tokio::test]
     async fn no_echo_for_a_client_without_the_cap() {
@@ -1471,7 +1584,7 @@ mod frame_info_wire {
         use crate::transport::reliable_emitter::Content;
         use ghostframe_protocol::fec::repair_status::StatusRecord;
         let mut b = framed_bridge();
-        b.queue_frame_info(7, 70);
+        b.queue_frame_info(7, 70, None);
         submit_tiles(&mut b, 2);
         send_all(&mut b);
         let frames = b.hooks.test.sent_frames_for_test.clone();
@@ -1516,8 +1629,8 @@ mod frame_info_wire {
     #[tokio::test]
     async fn queued_frame_infos_all_ride_with_the_next_record() {
         let mut b = framed_bridge();
-        b.queue_frame_info(7, 70);
-        b.queue_frame_info(8, 80);
+        b.queue_frame_info(7, 70, None);
+        b.queue_frame_info(8, 80, None);
         submit_tiles(&mut b, 1);
         send_all(&mut b);
         let got: Vec<(u32, Option<u32>)> = frame_infos(&b)
@@ -1534,7 +1647,7 @@ mod frame_info_wire {
     async fn a_full_record_is_not_shortened_for_a_frame_info() {
         let mut b = framed_bridge();
         let limit = ghostframe_lib_packer_limit(RAW - 1);
-        b.queue_frame_info(3, 30);
+        b.queue_frame_info(3, 30, None);
         let now = now_std();
         b.wire.reliable_emitter.submit_one(
             EmitKey::new(100, 1, 2, 0),

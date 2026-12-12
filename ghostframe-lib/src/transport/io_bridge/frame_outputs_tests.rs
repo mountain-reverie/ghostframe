@@ -47,6 +47,7 @@ fn submission(pixels: &[u8]) -> FrameSubmission {
         content: Content::Pixels,
         damage: FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     }
 }
 
@@ -229,6 +230,7 @@ fn unchanged() -> FrameSubmission {
         content: Content::Unchanged,
         damage: FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     }
 }
 
@@ -490,6 +492,7 @@ fn dmabuf_submission(px: &[u8], stride: u32) -> FrameSubmission {
         content: Content::Pixels,
         damage: FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     }
 }
 
@@ -599,6 +602,7 @@ fn real_dmabuf_submission(
         content: Content::Pixels,
         damage: FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     }
 }
 
@@ -1128,6 +1132,7 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
         content: Content::Unchanged,
         damage: FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     };
 
     let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
