@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use ghostframe_client_core::{H264Gate, Verdict};
-use ghostframe_protocol::protocol::{FRAME_FLAG_IDR, REF_FRAME_NONE};
+use ghostframe_protocol::protocol::{FRAME_FLAG_IDR, FRAME_FLAG_NO_REF};
 use proptest::prelude::*;
 
 use super::backend::BackendFeedback;
@@ -363,7 +363,7 @@ impl Run {
                 l.plan,
                 l.sim.header
             );
-            if w.ref_frame_seq != REF_FRAME_NONE {
+            if w.flags & FRAME_FLAG_NO_REF == 0 {
                 // The gate (wire only) admitted it; the header must really
                 // read the picture the wire named.
                 assert!(

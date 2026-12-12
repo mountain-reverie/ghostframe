@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `frame_seq` is a closed 31-bit space (`ghostframe_protocol::seq`): the
+//! `frame_seq` is a closed 32-bit space (`ghostframe_protocol::seq`): the
 //! H.264 reassembly path must order frame numbers across the wrap
-//! `0x7FFF_FFFF -> 0`, and must accept a session whose first number is
+//! `0xFFFF_FFFF -> 0`, and must accept a session whose first number is
 //! anywhere in the space (the server's counter is process-wide).
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event};
@@ -58,10 +58,10 @@ fn run_chain(start: u32, count: usize) -> (Vec<u32>, Vec<u32>) {
 }
 
 #[test]
-fn every_frame_across_the_31_bit_wrap_is_delivered_in_order() {
-    // 0x7FFF_FFFD, 0x7FFF_FFFE, 0x7FFF_FFFF, 0, 1, 2
-    let (fed, delivered) = run_chain(0x7FFF_FFFD, 6);
-    assert_eq!(fed, [0x7FFF_FFFD, 0x7FFF_FFFE, 0x7FFF_FFFF, 0, 1, 2]);
+fn every_frame_across_the_32_bit_wrap_is_delivered_in_order() {
+    // 0xFFFF_FFFD, 0xFFFF_FFFE, 0xFFFF_FFFF, 0, 1, 2
+    let (fed, delivered) = run_chain(0xFFFF_FFFD, 6);
+    assert_eq!(fed, [0xFFFF_FFFD, 0xFFFF_FFFE, 0xFFFF_FFFF, 0, 1, 2]);
     // Delivered is a property of the stream, not a count: every frame fed,
     // none dropped as stale, none repeated, in the order sent.
     assert_eq!(delivered, fed);
@@ -81,7 +81,7 @@ fn a_session_may_start_anywhere_in_the_space() {
 fn a_late_fragment_of_an_idr_before_the_wrap_is_stale_once_its_exemption_ends() {
     let mut core = test_core();
     // An IDR before the wrap with only its first fragment held.
-    let a = fragment_frame_ref(0x7FFF_FFFE, FrameRefInfo::IDR, &[1u8; 20], 10).unwrap();
+    let a = fragment_frame_ref(0xFFFF_FFFE, FrameRefInfo::IDR, &[1u8; 20], 10).unwrap();
     assert_eq!(a.len(), 2);
     assert!(
         core.handle_datagram(&ghostframe_client_core::frame_one(&a[0]), 0)
@@ -89,7 +89,7 @@ fn a_late_fragment_of_an_idr_before_the_wrap_is_stale_once_its_exemption_ends() 
     );
     // The stream moves past the wrap (first fragments only, so the gate has
     // fed nothing and the "already fed" check cannot be what drops A later).
-    for s in [0x7FFF_FFFF, 0, 1, 2, 3] {
+    for s in [0xFFFF_FFFF, 0, 1, 2, 3] {
         let p = fragment_frame_ref(s, FrameRefInfo::predicted(0), &[2u8; 20], 10).unwrap();
         assert!(
             core.handle_datagram(&ghostframe_client_core::frame_one(&p[0]), 0)
@@ -106,12 +106,12 @@ fn a_late_fragment_of_an_idr_before_the_wrap_is_stale_once_its_exemption_ends() 
 #[test]
 fn a_copy_of_a_frame_already_fed_is_not_decoded_again_after_the_wrap() {
     let mut core = test_core();
-    assert_eq!(feed(&mut core, 0x7FFF_FFFF, true, 0), [0x7FFF_FFFF]);
-    assert_eq!(feed(&mut core, 0, false, 0x7FFF_FFFF), [0]);
+    assert_eq!(feed(&mut core, 0xFFFF_FFFF, true, 0), [0xFFFF_FFFF]);
+    assert_eq!(feed(&mut core, 0, false, 0xFFFF_FFFF), [0]);
     // The retransmission that crossed its acknowledgement, and the one
     // before it: both are at or before the newest fed.
-    assert!(feed(&mut core, 0, false, 0x7FFF_FFFF).is_empty());
-    assert!(feed(&mut core, 0x7FFF_FFFF, false, 0x7FFF_FFFE).is_empty());
+    assert!(feed(&mut core, 0, false, 0xFFFF_FFFF).is_empty());
+    assert!(feed(&mut core, 0xFFFF_FFFF, false, 0xFFFF_FFFE).is_empty());
     // And the stream goes on.
     assert_eq!(feed(&mut core, 1, false, 0), [1]);
 }
@@ -120,7 +120,7 @@ fn a_copy_of_a_frame_already_fed_is_not_decoded_again_after_the_wrap() {
 fn the_newest_idr_across_the_wrap_keeps_its_exemption() {
     let mut core = test_core();
     let idr = |seq: u32| fragment_frame_ref(seq, FrameRefInfo::IDR, &[5u8; 20], 10).unwrap();
-    let (a, b) = (idr(0x7FFF_FFFF), idr(1));
+    let (a, b) = (idr(0xFFFF_FFFF), idr(1));
     assert!(a.len() == 2 && b.len() == 2);
     // Two IDRs, each with only its first fragment, on either side of the wrap.
     for dg in [&a[0], &b[0]] {

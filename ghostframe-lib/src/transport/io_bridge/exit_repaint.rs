@@ -10,7 +10,7 @@
 //!
 //! Numbering: every `seq` here is the capture frame sequence, which is also
 //! the manager's `frame_seq` and the number the client's frame ack (0x05)
-//! reports its decoded bits against (31-bit serial arithmetic, `seq_lt`).
+//! reports its decoded bits against (32-bit serial arithmetic, `seq_lt`).
 
 use crate::encoder::h264::tracker::seq_lt;
 

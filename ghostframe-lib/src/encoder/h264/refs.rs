@@ -19,8 +19,8 @@
 use std::time::{Duration, Instant};
 
 use ghostframe_protocol::protocol::{
-    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
-    FRAME_FLAG_TARGET_IS_LT, FrameRefInfo, REF_FRAME_NONE,
+    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NO_REF,
+    FRAME_FLAG_NON_REF, FRAME_FLAG_TARGET_IS_LT, FrameRefInfo,
 };
 
 use super::backend::BackendFeedback;
@@ -173,10 +173,16 @@ impl FramePlan {
             flags |= FRAME_FLAG_TARGET_IS_LT;
             slots |= (slot & 3) << 2;
         }
+        // No named picture (an IDR, or a reference the backend left unsaid):
+        // the flag says so, and the field is 0.
+        let reference = ref_seq.or(self.ref_frame_seq());
+        if reference.is_none() {
+            flags |= FRAME_FLAG_NO_REF;
+        }
         FrameRefInfo {
             flags,
             slots,
-            ref_frame_seq: ref_seq.or(self.ref_frame_seq()).unwrap_or(REF_FRAME_NONE),
+            ref_frame_seq: reference.unwrap_or(0),
         }
     }
 }
@@ -882,7 +888,7 @@ impl RefManager {
     ) {
         self.ack_now = Some(now);
         for i in 0..64u32 {
-            let seq = newest_seq.wrapping_sub(i) & 0x7FFF_FFFF;
+            let seq = newest_seq.wrapping_sub(i);
             if decoded_mask >> i & 1 == 1 {
                 self.frame_decoded(seq);
             } else if refused_mask >> i & 1 == 1 {

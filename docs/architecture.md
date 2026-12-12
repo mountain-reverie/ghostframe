@@ -364,8 +364,8 @@ asks it for what to send (`poll_transmit`), and runs its timers
   SOURCE, REPAIR or PLAIN frame, tracks Reed-Solomon blocks, rebuilds a lost
   bundle from repair symbols, sends an ACK per bundle, a LOSS_REPORT
   and, for a block it cannot finish, a REPAIR_REQUEST or a DECLINED record.
-- **Reassembly** (`reassembly.rs`). Each record is a tile datagram (bit 31 of
-  its first word set) or an H.264 frame fragment. A tile is validated before
+- **Reassembly** (`reassembly.rs`). Each record is a TILE or an H264_FRAGMENT
+  (kind byte). A tile is validated before
   anything is sized from it: one fragment, inside the grid, a plausible
   generation and pass. A record the client refuses is reported to the server as
   CONTENT_REJECTED: the server then re-encodes the tile fresh, makes an H.264 P

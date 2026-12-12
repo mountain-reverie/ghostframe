@@ -829,7 +829,7 @@ impl IoBridge {
         // sequence, as the manager's.
         for i in 0..64u32 {
             if decoded >> i & 1 == 1 {
-                self.note_decoded_for_exit_repaint(newest.wrapping_sub(i) & 0x7FFF_FFFF);
+                self.note_decoded_for_exit_repaint(newest.wrapping_sub(i));
             }
         }
         if !self.h264_refs_live() {
@@ -844,7 +844,7 @@ impl IoBridge {
         let mut newest_new_decoded: Option<u32> = None;
         let mut newest_new_refused: Option<u32> = None;
         for i in 0..64u32 {
-            let seq = newest.wrapping_sub(i) & 0x7FFF_FFFF;
+            let seq = newest.wrapping_sub(i);
             match st.mgr.frame_state(seq) {
                 Some(FrameState::Decoded | FrameState::Dead) | None => {}
                 Some(FrameState::Sent | FrameState::Suspect) => {
@@ -864,9 +864,7 @@ impl IoBridge {
         // their fragments were acknowledged, and an answer is progress.
         for i in 0..64u32 {
             if (decoded | refused) >> i & 1 == 1 {
-                self.h264
-                    .tracker
-                    .resolve(newest.wrapping_sub(i) & 0x7FFF_FFFF);
+                self.h264.tracker.resolve(newest.wrapping_sub(i));
             }
         }
         // Progress is a frame newly decoded, not a decoded bit: the mask is

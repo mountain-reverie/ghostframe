@@ -10,8 +10,8 @@ use ghostframe_client_core::h264_gate::{
     FrameDesc, H264Gate, RESET_REQUEST_MIN_INTERVAL_US, RefuseCause, ResetCause, Verdict,
 };
 use ghostframe_protocol::protocol::{
-    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
-    FRAME_FLAG_TARGET_IS_LT, REF_FRAME_NONE,
+    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NO_REF,
+    FRAME_FLAG_NON_REF, FRAME_FLAG_TARGET_IS_LT,
 };
 use proptest::prelude::*;
 
@@ -25,7 +25,24 @@ fn hdr(seq: u32, flags: u8, slots: u8, reference: u32) -> FrameDesc {
 }
 
 fn idr(seq: u32) -> FrameDesc {
-    hdr(seq, FRAME_FLAG_IDR, 0, REF_FRAME_NONE)
+    hdr(seq, FRAME_FLAG_IDR | FRAME_FLAG_NO_REF, 0, 0)
+}
+
+/// A P frame that names no reference (`FRAME_FLAG_NO_REF`).
+fn st_none(seq: u32) -> FrameDesc {
+    hdr(seq, FRAME_FLAG_NO_REF, 0, 0)
+}
+
+/// `h` with its reference replaced by `r`: `None` is the NO_REF flag and a 0.
+fn with_ref(mut h: FrameDesc, r: Option<u32>) -> FrameDesc {
+    match r {
+        Some(r) => h.ref_frame_seq = r,
+        None => {
+            h.flags |= FRAME_FLAG_NO_REF;
+            h.ref_frame_seq = 0;
+        }
+    }
+    h
 }
 
 /// A healthy P predicting from the short-term frame `reference`.
@@ -351,15 +368,12 @@ fn an_unmarked_stream_is_fed_in_order_and_a_missing_reference_asks_for_an_idr_at
 #[test]
 fn a_p_frame_naming_no_reference_is_fed_until_the_gate_waits_for_an_idr() {
     let mut g = H264Gate::new();
-    assert!(fed(g.on_frame(&st(1, REF_FRAME_NONE), 0)));
-    assert!(fed(g.on_frame(&st(2, REF_FRAME_NONE), 0)));
+    assert!(fed(g.on_frame(&st_none(1), 0)));
+    assert!(fed(g.on_frame(&st_none(2), 0)));
     assert!(!fed(g.on_frame(&st(4, 3), 0)));
-    assert!(
-        !fed(g.on_frame(&st(5, REF_FRAME_NONE), 0)),
-        "waiting for an IDR"
-    );
+    assert!(!fed(g.on_frame(&st_none(5), 0)), "waiting for an IDR");
     assert!(fed(g.on_frame(&idr(6), 0)));
-    assert!(fed(g.on_frame(&st(7, REF_FRAME_NONE), 0)));
+    assert!(fed(g.on_frame(&st_none(7), 0)));
 }
 
 #[test]
@@ -464,19 +478,19 @@ fn an_unreported_frame_goes_out_alone_only_after_the_fallback_delay() {
 }
 
 #[test]
-fn the_window_orders_frames_across_the_31_bit_wrap_as_the_server_reads_it() {
+fn the_window_orders_frames_across_the_32_bit_wrap_as_the_server_reads_it() {
     let mut w = FrameAckWindow::new();
-    w.record(0x7FFF_FFFE, true, 0);
-    w.record(0x7FFF_FFFF, false, 0);
+    w.record(0xFFFF_FFFE, true, 0);
+    w.record(0xFFFF_FFFF, false, 0);
     w.record(1, true, 0); // two on the far side of the wrap
     let ack = w.take_due(0).unwrap();
     assert_eq!(ack.newest_seq, 1);
-    // bit i is newest - i in 31-bit order: 1, 0, 0x7FFF_FFFF, 0x7FFF_FFFE
+    // bit i is newest - i in 32-bit order: 1, 0, 0xFFFF_FFFF, 0xFFFF_FFFE
     assert_eq!(ack.decoded_mask, 0b1001);
     assert_eq!(ack.refused_mask, 0b0100);
-    assert!(ack.is_decoded(0x7FFF_FFFE) && ack.is_refused(0x7FFF_FFFF));
+    assert!(ack.is_decoded(0xFFFF_FFFE) && ack.is_refused(0xFFFF_FFFF));
     // A straggler from before the wrap is older, not newer.
-    w.record(0x7FFF_FFFD, true, 0);
+    w.record(0xFFFF_FFFD, true, 0);
     let ack = w.take_due(1_000_000).unwrap();
     assert_eq!(ack.newest_seq, 1);
     assert_eq!(ack.decoded_mask, 0b11001);
@@ -586,20 +600,26 @@ proptest! {
         for (i, (step, gap, lost)) in steps.into_iter().enumerate() {
             seq += 1 + gap; // tile frames share the sequence space
             let slot_ref = |slot: u8, lt: &[Option<u32>; 2]| {
-                lt.get(usize::from(slot)).copied().flatten().unwrap_or(REF_FRAME_NONE)
+                lt.get(usize::from(slot)).copied().flatten()
             };
             let h = match step {
                 Step::Idr => idr(seq),
                 Step::Healthy { mark } => {
-                    let r = sent_newest.unwrap_or(REF_FRAME_NONE);
-                    match mark {
-                        Some(k) => st_mark(seq, r, k),
-                        None => st(seq, r),
-                    }
+                    let r = sent_newest;
+                    with_ref(
+                        match mark {
+                            Some(k) => st_mark(seq, 0, k),
+                            None => st(seq, 0),
+                        },
+                        r,
+                    )
                 }
-                Step::Recovery { slot } => recovery(seq, slot, slot_ref(slot, &sent_lt)),
+                Step::Recovery { slot } => {
+                    let r = slot_ref(slot, &sent_lt);
+                    with_ref(recovery(seq, slot, 0), r)
+                }
                 Step::Reroot { slot, mark } => {
-                    let mut h = reroot(seq, slot, slot_ref(slot, &sent_lt));
+                    let mut h = with_ref(reroot(seq, slot, 0), slot_ref(slot, &sent_lt));
                     if let Some(k) = mark {
                         h.flags |= FRAME_FLAG_MARK_LT;
                         h.slots |= k;
@@ -625,7 +645,7 @@ proptest! {
                 continue; // never reached the client
             }
             if let Verdict::Feed { .. } = gate.on_frame(&h, i as u64 * 16_000) {
-                if h.flags & FRAME_FLAG_IDR == 0 && h.ref_frame_seq != REF_FRAME_NONE {
+                if h.flags & FRAME_FLAG_IDR == 0 && h.reference().is_some() {
                     // The decoder must hold exactly the picture the header names.
                     if h.flags & FRAME_FLAG_TARGET_IS_LT != 0 {
                         let slot = usize::from((h.slots >> 2) & 3);

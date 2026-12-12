@@ -4,7 +4,7 @@
 //! Per-(tile, generation) CDF53 pass-coverage bookkeeping. Holds the
 //! client's view of which passes have been successfully received and
 //! which have been NACKed.
-use ghostframe_protocol::seq::{self, FRAME_SEQ_MASK, forward};
+use ghostframe_protocol::seq::{self, forward};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CoverageEntry {
@@ -88,7 +88,7 @@ pub struct ArrivalOutcome {
 }
 
 /// Is label `a` strictly newer than label `b`? RFC 1982 serial arithmetic on
-/// the 31-bit `frame_seq`, so a wrap is safe.
+/// the 32-bit `frame_seq`, so a wrap is safe.
 #[inline]
 pub fn frame_seq_is_newer(a: u32, b: u32) -> bool {
     seq::is_newer(a, b)
@@ -114,18 +114,18 @@ pub enum ArrivalOrder {
 /// the group-mates that let it be rebuilt, and a label is the `seq` of a
 /// frame at or before the datagram's own, so it can be ahead of the newest
 /// received label by at most a parity group's worth of frames. 2^12 frames
-/// (about 68 s at 60 fps) is hundreds of times that, yet 2^18 times smaller
-/// than the 2^30 serial half-range a poisoned label needs to be accepted as
+/// (about 68 s at 60 fps) is hundreds of times that, yet 2^19 times smaller
+/// than the 2^31 serial half-range a poisoned label needs to be accepted as
 /// "newer". See [`label_runs_ahead`].
 pub const LABEL_WINDOW: u32 = 1 << 12;
 
 /// A held label this far behind the newest label received is treated as
-/// expired. Serial comparison inverts at 2^30 frames (about 207 days at
+/// expired. Serial comparison inverts at 2^31 frames (about 414 days at
 /// 60 fps); a tile unchanged for that long would otherwise reject its next
-/// generation. Expiring at 2^29 leaves a full 2^29 of margin before the
+/// generation. Expiring at 2^30 leaves a full 2^30 of margin before the
 /// inversion (provided some datagram is received in the interval, which a
 /// live session does), and no live session's current content is that old.
-pub const LABEL_EXPIRY: u32 = 1 << 29;
+pub const LABEL_EXPIRY: u32 = 1 << 30;
 
 /// Is `label` implausibly far ahead of `newest_received`, the newest label
 /// seen on a datagram that came off the wire?
@@ -139,7 +139,7 @@ pub fn label_runs_ahead(label: u32, newest_received: Option<u32>) -> bool {
         None => false,
         Some(newest) => {
             let ahead = forward(label, newest);
-            ahead > LABEL_WINDOW && ahead < (1 << 30)
+            ahead > LABEL_WINDOW && ahead < (1 << 31)
         }
     }
 }
@@ -150,12 +150,12 @@ pub fn label_expired(held_label: u32, newest_received: Option<u32>) -> bool {
     match newest_received {
         None => false,
         Some(newest) => {
-            // Modulo 2^31, "behind by 2^30 or more" is what a serial
+            // Modulo 2^32, "behind by 2^31 or more" is what a serial
             // comparison reads as *ahead*; that is exactly the inversion to
             // catch, so it counts. Only a label ahead of the newest by up to
             // `LABEL_WINDOW` (a rebuilt datagram, legitimately) does not.
             let behind = forward(newest, held_label);
-            behind > LABEL_EXPIRY && behind < (1 << 31) - LABEL_WINDOW
+            behind > LABEL_EXPIRY && forward(held_label, newest) > LABEL_WINDOW
         }
     }
 }
@@ -191,9 +191,8 @@ pub fn classify_arrival(
     generation: u16,
     frame_seq: u32,
 ) -> ArrivalOrder {
-    let (new, old) = (frame_seq & FRAME_SEQ_MASK, held_frame_seq & FRAME_SEQ_MASK);
-    if new != old {
-        return if frame_seq_is_newer(new, old) {
+    if frame_seq != held_frame_seq {
+        return if frame_seq_is_newer(frame_seq, held_frame_seq) {
             ArrivalOrder::NewGeneration
         } else {
             ArrivalOrder::Stale

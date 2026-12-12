@@ -28,9 +28,9 @@
 
 use std::collections::HashMap;
 
-/// True when `a` is strictly newer than `b`: the 31-bit serial arithmetic the
-/// core uses for the wire's `frame_seq` (bit 31 is the tile-datagram flag).
-/// A tile left unpainted for 2^30 frames (about 207 days at 60 fps) would
+/// True when `a` is strictly newer than `b`: the 32-bit serial arithmetic the
+/// core uses for the wire's `frame_seq` (every u32 is a frame number).
+/// A tile left unpainted for 2^31 frames (about 414 days at 60 fps) would
 /// compare wrongly; that is accepted.
 pub(crate) fn seq_newer(a: u32, b: u32) -> bool {
     ghostframe_client_core::cdf53_coverage::frame_seq_is_newer(a, b)
@@ -171,13 +171,13 @@ mod tests {
     #[test]
     fn newest_wins_regardless_of_note_order_and_across_a_wrap() {
         let mut l = SeqLedger::with_grid(256, 256);
-        // The wire's frame_seq is 31 bits: the wrap is 0x7FFF_FFFF -> 0.
-        l.note(0, 0, 0x7FFF_FFFF);
+        // The wire's frame_seq is 32 bits: the wrap is 0xFFFF_FFFF -> 0.
+        l.note(0, 0, 0xFFFF_FFFF);
         l.note(0, 0, 2);
-        l.note(0, 0, 0x7FFF_FFFE);
-        assert!(l.superseded(0, 0, 0x7FFF_FFFF));
+        l.note(0, 0, 0xFFFF_FFFE);
+        assert!(l.superseded(0, 0, 0xFFFF_FFFF));
         assert!(
-            !l.h264_stale(2) && l.h264_stale(0x7FFF_FFFE),
+            !l.h264_stale(2) && l.h264_stale(0xFFFF_FFFE),
             "max_tile follows"
         );
         assert!(!l.superseded(0, 0, 2));
@@ -238,13 +238,13 @@ mod tests {
     #[test]
     fn picture_staleness_follows_the_seq_wrap() {
         let mut l = SeqLedger::with_grid(256, 256);
-        l.note_h264(1); // 1 is newer than 0x7FFF_FFFF: the 31-bit wire counter wrapped
-        assert!(l.h264_stale(0x7FFF_FFFF));
+        l.note_h264(1); // 1 is newer than 0xFFFF_FFFF: the 32-bit wire counter wrapped
+        assert!(l.h264_stale(0xFFFF_FFFF));
         assert!(!l.h264_stale(2));
         let mut l = SeqLedger::with_grid(256, 256);
         l.note(0, 0, 1);
         assert!(
-            l.h264_stale(0x7FFF_FFF0),
+            l.h264_stale(0xFFFF_FFF0),
             "a tile after the wrap makes a pre-wrap picture stale"
         );
     }

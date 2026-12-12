@@ -646,14 +646,15 @@ fn arrival_order_follows_the_label_not_the_four_bit_generation() {
 }
 
 #[test]
-fn labels_compare_across_the_31_bit_wrap() {
+fn labels_compare_across_the_32_bit_wrap() {
     use ghostframe_client_core::cdf53_coverage::{arrival_is_stale, frame_seq_is_newer};
-    assert!(frame_seq_is_newer(0, 0x7FFF_FFFF));
-    assert!(!frame_seq_is_newer(0x7FFF_FFFF, 0));
+    assert!(frame_seq_is_newer(0, 0xFFFF_FFFF));
+    assert!(!frame_seq_is_newer(0xFFFF_FFFF, 0));
     assert!(!frame_seq_is_newer(5, 5));
-    // The flag bit is not part of the label.
-    assert!(arrival_is_stale(1, 0x7FFF_FFF0, 2, 0x7FFF_FFE0));
-    assert!(!arrival_is_stale(1, 0x7FFF_FFF0, 2, 3));
+    // Bit 31 is part of the label: 0x8000_0001 is newer than 0x7FFF_FFFF.
+    assert!(frame_seq_is_newer(0x8000_0001, 0x7FFF_FFFF));
+    assert!(arrival_is_stale(1, 0xFFFF_FFF0, 2, 0xFFFF_FFE0));
+    assert!(!arrival_is_stale(1, 0xFFFF_FFF0, 2, 3));
 }
 
 #[test]
@@ -679,9 +680,9 @@ fn a_label_is_plausible_only_within_the_window_of_the_newest_received() {
     assert!(label_runs_ahead(100 + LABEL_WINDOW + 1, Some(100)));
     // Behind, however far, is not "ahead" (the held-label rule judges it).
     assert!(!label_runs_ahead(5, Some(100)));
-    assert!(!label_runs_ahead(0x7FFF_FFF0, Some(100)));
-    // Across the 31-bit wrap.
-    assert!(!label_runs_ahead(10, Some(0x7FFF_FFF0)));
+    assert!(!label_runs_ahead(0xFFFF_FFF0, Some(100)));
+    // Across the 32-bit wrap.
+    assert!(!label_runs_ahead(10, Some(0xFFFF_FFF0)));
 }
 
 #[test]
@@ -691,7 +692,7 @@ fn a_held_label_expires_before_serial_comparison_inverts() {
     assert!(!label_expired(100, Some(100 + LABEL_EXPIRY)));
     assert!(label_expired(100, Some(100 + LABEL_EXPIRY + 1)));
     // Past the inversion point the held label reads as ahead; still expired.
-    assert!(label_expired(100, Some(100 + (1 << 30) + 5)));
+    assert!(label_expired(100, Some(100 + (1 << 31) + 5)));
     // A label slightly ahead of the newest (a legitimate rebuild) is not.
     assert!(!label_expired(110, Some(100)));
     assert!(!label_expired(100 + LABEL_WINDOW, Some(100)));

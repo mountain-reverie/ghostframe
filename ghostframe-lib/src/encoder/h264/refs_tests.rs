@@ -522,7 +522,7 @@ impl Hand {
     }
 
     fn send(&mut self, step: u32) -> FramePlan {
-        self.seq += 1;
+        self.seq = self.seq.wrapping_add(1);
         let now = self.at(step);
         let plan = self.m.plan_next(self.seq, now).frame();
         let h = plan.slice_header(&params());
@@ -1145,6 +1145,49 @@ fn frame_ack_applies_cumulative_masks_idempotently_and_counts_unknown_once() {
         h.m.frame_ack(newest, decoded, refused, Instant::now());
     }
     assert_eq!(h.m.stats(), before);
+}
+
+/// A frame ack whose window crosses `0xFFFF_FFFF -> 0` names every frame in it:
+/// bit `i` is `newest - i` over the whole `u32`, not over 31 bits.
+#[test]
+fn frame_ack_masks_cover_the_u32_wrap() {
+    let mut h = Hand::new();
+    h.seq = u32::MAX - 3;
+    let seqs: Vec<u32> = (0..6).map(|i| h.send(i).frame_seq).collect();
+    assert_eq!(
+        seqs,
+        [u32::MAX - 2, u32::MAX - 1, u32::MAX, 0, 1, 2],
+        "the premise: the stream crosses the wrap"
+    );
+    // Newest (2) refused, 1 decoded: decoding 1 implies everything before it.
+    h.m.frame_ack(2, 0b10, 0b1, Instant::now());
+    assert_eq!(h.m.frame_state(2), Some(FrameState::Dead));
+    for s in [1, 0, u32::MAX, u32::MAX - 1, u32::MAX - 2] {
+        assert_eq!(
+            h.m.frame_state(s),
+            Some(FrameState::Decoded),
+            "frame {s:#x}"
+        );
+    }
+    // A refused bit names its frame directly (nothing implies it): bit 3 of an
+    // ack whose newest is 2 is 0xFFFF_FFFF, 0x7FFF_FFFF's neighbour above.
+    let mut h = Hand::new();
+    h.seq = u32::MAX - 3;
+    let seqs: Vec<u32> = (0..6).map(|i| h.send(i).frame_seq).collect();
+    h.m.frame_ack(2, 0, 1 << 3, Instant::now());
+    assert_eq!(h.m.frame_state(u32::MAX), Some(FrameState::Dead));
+    assert_eq!(
+        h.m.frame_state(seqs[1]),
+        Some(FrameState::Sent),
+        "only that bit"
+    );
+    // The wire's other direction: a bit names a frame by serial distance.
+    let ack = ghostframe_protocol::protocol::FrameAck {
+        newest_seq: 2,
+        decoded_mask: 0b10,
+        refused_mask: 0b1,
+    };
+    assert!(ack.is_decoded(1) && ack.is_refused(2) && !ack.is_decoded(u32::MAX - 100));
 }
 
 #[test]

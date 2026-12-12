@@ -189,7 +189,7 @@ mod tests {
         Routed::Passthrough(WasmEvent::NeedsH264 {
             frame_seq: 7,
             is_keyframe,
-            ref_frame_seq: 0xFFFF_FFFF,
+            ref_frame_seq: 0,
             flags: 0,
             slots: 0,
             reset_decoder: true,

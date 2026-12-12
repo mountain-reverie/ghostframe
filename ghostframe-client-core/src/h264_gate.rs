@@ -33,7 +33,7 @@
 //! short-term target on the newest reference, so the same rule gives the plain
 //! chain behaviour: a P whose reference never arrived is held back, and so is every
 //! frame chained from it, until an IDR; the server is asked for that IDR
-//! (`GateReset`, paced). A P frame with `REF_FRAME_NONE` names nothing and is
+//! (`GateReset`, paced). A P frame with `NO_REF` names nothing and is
 //! fed unless the gate is already waiting for an IDR.
 //!
 //! The one place the two stream kinds differ is *when* a refusal turns into a
@@ -47,8 +47,8 @@ use std::collections::VecDeque;
 
 use ghostframe_protocol::feedback_stream::ResetReason;
 use ghostframe_protocol::protocol::{
-    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
-    FRAME_FLAG_TARGET_IS_LT, FrameAck, REF_FRAME_NONE,
+    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NO_REF,
+    FRAME_FLAG_NON_REF, FRAME_FLAG_TARGET_IS_LT, FrameAck,
 };
 use ghostframe_protocol::record::H264Fragment;
 use ghostframe_protocol::seq;
@@ -62,10 +62,17 @@ pub struct FrameDesc {
     pub flags: u8,
     /// Long-term slot indices (bits 0-1 mark, bits 2-3 target).
     pub slots: u8,
+    /// Meaningless (0) when `flags` has `FRAME_FLAG_NO_REF`: read it through
+    /// [`FrameDesc::reference`].
     pub ref_frame_seq: u32,
 }
 
 impl FrameDesc {
+    /// The frame this one predicts from; `None` under `FRAME_FLAG_NO_REF`.
+    pub fn reference(&self) -> Option<u32> {
+        (self.flags & FRAME_FLAG_NO_REF == 0).then_some(self.ref_frame_seq)
+    }
+
     /// Whether the IDR flag is set.
     pub fn is_keyframe(&self) -> bool {
         self.flags & FRAME_FLAG_IDR != 0
@@ -111,7 +118,7 @@ const GOOD_CAP: usize = 128;
 /// Long-term slots.
 const LT_SLOTS: usize = 2;
 
-/// Wrap-safe "is `a` newer than `b`" on the 31-bit `frame_seq`.
+/// Wrap-safe "is `a` newer than `b`" on the 32-bit `frame_seq`.
 #[inline]
 pub fn seq_after(a: u32, b: u32) -> bool {
     seq::is_newer(a, b)
@@ -188,7 +195,7 @@ pub struct H264Gate {
     /// The newest frame fed.
     last_fed: Option<u32>,
     /// Waiting for an IDR: a reference was found missing, or the gate was
-    /// reset. Only a `REF_FRAME_NONE` P frame consults it (it names no
+    /// reset. Only a `NO_REF` P frame consults it (it names no
     /// reference to check).
     waiting_for_idr: bool,
     /// The stream has shown acked-reference features.
@@ -294,11 +301,11 @@ impl H264Gate {
             if slot >= LT_SLOTS {
                 return self.refuse(RefuseCause::BadSlot, seq, now_us);
             }
-            h.ref_frame_seq != REF_FRAME_NONE && self.lt[slot] == Some(h.ref_frame_seq)
-        } else if h.ref_frame_seq == REF_FRAME_NONE {
-            !self.waiting_for_idr
+            h.reference().is_some_and(|r| self.lt[slot] == Some(r))
+        } else if let Some(r) = h.reference() {
+            self.good.contains(&r) && self.newest_ref == Some(r)
         } else {
-            self.good.contains(&h.ref_frame_seq) && self.newest_ref == Some(h.ref_frame_seq)
+            !self.waiting_for_idr
         };
         if !held {
             return self.refuse(RefuseCause::NoReference, seq, now_us);
@@ -316,10 +323,10 @@ impl H264Gate {
                 self.lt[mark_slot] = Some(seq);
             }
         }
-        if marks_target && h.ref_frame_seq != REF_FRAME_NONE {
+        if marks_target && let Some(r) = h.reference() {
             // Fed with a short-term target: `held` established that the
             // target is the newest reference this client holds.
-            self.lt[mark_slot] = Some(h.ref_frame_seq);
+            self.lt[mark_slot] = Some(r);
         }
         self.refusing_since_us = None;
         Verdict::Feed {
@@ -430,7 +437,7 @@ impl FrameAckWindow {
     }
 
     /// Record that `seq` was handled at `now_us`: `decoded`, or refused.
-    /// Ordering is 31-bit serial arithmetic, as the server reads it.
+    /// Ordering is 32-bit serial arithmetic, as the server reads it.
     pub fn record(&mut self, seq: u32, decoded: bool, now_us: u64) {
         match self.newest {
             None => {
@@ -443,7 +450,7 @@ impl FrameAckWindow {
                 let forward = seq::forward(seq, newest);
                 if forward == 0 {
                     self.set(0, decoded);
-                } else if forward < (1 << 30) {
+                } else if seq::is_newer(seq, newest) {
                     // Newer: the window slides.
                     if forward >= 64 {
                         self.decoded = 0;

@@ -5,7 +5,7 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event};
 use ghostframe_protocol::protocol::{
-    FRAME_FLAG_IDR, FrameRefInfo, REF_FRAME_NONE, fragment_frame, fragment_frame_ref,
+    FRAME_FLAG_IDR, FRAME_FLAG_NO_REF, FrameRefInfo, fragment_frame, fragment_frame_ref,
 };
 
 fn test_core() -> ClientCore {
@@ -40,13 +40,14 @@ fn h264_frame_reassembles_to_needs_h264() {
             Event::NeedsH264 {
                 frame_seq: 9,
                 is_keyframe: true,
-                ref_frame_seq: REF_FRAME_NONE,
-                flags: FRAME_FLAG_IDR,
+                ref_frame_seq: 0,
+                flags,
                 slots: 0,
                 reset_decoder: true,
                 payload: p,
             },
         ] => {
+            assert_eq!(*flags, FRAME_FLAG_IDR | FRAME_FLAG_NO_REF);
             assert_eq!(p, &payload);
         }
         other => panic!("unexpected events: {other:?}"),

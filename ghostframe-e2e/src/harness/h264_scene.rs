@@ -24,7 +24,7 @@ use ghostframe_lib::harness_api::h264_harness::{
     Decoded, FeedError, PcmDecoder, PcmLogInner, PcmRefCounters, Picture, Strictness, frame_bytes,
     read_lossy,
 };
-use ghostframe_protocol::protocol::REF_FRAME_NONE;
+use ghostframe_protocol::protocol::FRAME_FLAG_NO_REF;
 
 use crate::harness::browserless::{BrowserlessResult, H264Load};
 use crate::netsim::NetProfile;
@@ -50,7 +50,8 @@ pub struct DisplayRecord {
     pub at_us: u64,
     pub frame_seq: u32,
     pub is_keyframe: bool,
-    pub ref_frame_seq: u32,
+    /// `None` when the header said `NO_REF`.
+    pub ref_frame_seq: Option<u32>,
     pub outcome: DisplayOutcome,
 }
 
@@ -114,6 +115,7 @@ impl H264Display {
                 frame_seq,
                 is_keyframe,
                 ref_frame_seq,
+                flags,
                 reset_decoder,
                 payload,
                 ..
@@ -161,7 +163,7 @@ impl H264Display {
                 at_us,
                 frame_seq: *frame_seq,
                 is_keyframe: *is_keyframe,
-                ref_frame_seq: *ref_frame_seq,
+                ref_frame_seq: (*flags & FRAME_FLAG_NO_REF == 0).then_some(*ref_frame_seq),
                 outcome,
             });
         }
@@ -274,7 +276,7 @@ impl H264Run {
                 o.unknown_to_truth += 1;
                 continue;
             };
-            if rec.ref_frame_seq != meant.ref_seq.unwrap_or(REF_FRAME_NONE) {
+            if rec.ref_frame_seq != meant.ref_seq {
                 o.header_ref_mismatches += 1;
             }
             match &rec.outcome {

@@ -10,14 +10,10 @@ use std::time::Instant;
 
 pub(crate) const TRACKER_RING: usize = 256;
 
-/// `frame_seq` is 31 bits on the wire (bit 31 is the tile flag).
-const FRAME_SEQ_MASK: u32 = 0x7FFF_FFFF;
-
-/// Is `a` strictly older than `b`? RFC 1982 serial arithmetic on the 31-bit
+/// Is `a` strictly older than `b`? RFC 1982 serial arithmetic on the 32-bit
 /// `frame_seq`, as the rest of the repo compares it, so a wrap is safe.
 pub(crate) fn seq_lt(a: u32, b: u32) -> bool {
-    let forward = b.wrapping_sub(a) & FRAME_SEQ_MASK;
-    forward != 0 && forward < (1 << 30)
+    ghostframe_protocol::seq::is_newer(b, a)
 }
 
 /// What a frame is for.
@@ -330,8 +326,8 @@ mod tests {
     #[test]
     fn serial_comparison_survives_the_wrap() {
         assert!(seq_lt(1, 2) && !seq_lt(2, 1) && !seq_lt(5, 5));
-        assert!(seq_lt(0x7FFF_FFFE, 1), "1 is newer than 2^31 - 2");
-        assert!(!seq_lt(1, 0x7FFF_FFFE));
+        assert!(seq_lt(0xFFFF_FFFE, 1), "1 is newer than 2^32 - 2");
+        assert!(!seq_lt(1, 0xFFFF_FFFE));
     }
 
     #[test]

@@ -103,10 +103,10 @@ layout is in [../wire-protocol.md](../wire-protocol.md) section 4.2.
 | 1 | `flags` u8 | below |
 | 2 | `slots` u8 | bits 0-1 `mark_lt_idx`, bits 2-3 `target_lt_idx` |
 | 3 | reserved | 0 |
-| 4..8 | `frame_seq` u32 | 31 bits |
+| 4..8 | `frame_seq` u32 | full width; serial arithmetic over 32 bits |
 | 8..10 | `frag_idx` u16 | `frag_idx >= frag_total` is malformed: the client drops it unacknowledged |
 | 10..12 | `frag_total` u16 | client refuses above `MAX_FRAME_FRAGMENTS` |
-| 12..16 | `ref_frame_seq` u32 | frame a P frame predicts from; `REF_FRAME_NONE` for an IDR or unknown |
+| 12..16 | `ref_frame_seq` u32 | frame a P frame predicts from; 0 and ignored when flag `NO_REF` (0x80) is set (an IDR, or an unknown reference) |
 
 There is no `wire_seq` and no `timestamp_us`: a fragment's ledger identity is
 its record id, which the server keeps beside the bytes, and a client that needs
@@ -496,7 +496,7 @@ clients):
   never arrived, and everything chained from it, is held back until an IDR, and
   `GateReset` (0x09) goes out
   at once, paced 2.2 s (the server's own limit is 2 s). A P frame naming no
-  reference (`REF_FRAME_NONE`) is fed unless the gate is already waiting for an
+  reference (flag `NO_REF`) is fed unless the gate is already waiting for an
   IDR. A stream that has shown a non-ref, mark or long-term-target flag is an
   acked-reference stream: its server repairs from an anchor on the refused bit,
   so the gate only asks for an IDR after 2.2 s of refusing with nothing fed.
