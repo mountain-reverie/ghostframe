@@ -598,6 +598,7 @@ impl PageSink {
             submit_count: r.submit_count(),
             fb,
             nack_sent,
+            record_skips: core.record_skip_counts(),
             coverage_line: &coverage_line,
             partial: u64::from(summary.partial),
             gave_up: u64::from(summary.gave_up),

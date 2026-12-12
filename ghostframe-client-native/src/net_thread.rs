@@ -529,6 +529,10 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
 
     let mut reader = FrameReader::new();
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 8];
+    // The records the receiver skipped, logged when the counts move and at
+    // most every `SKIP_LOG_EVERY`, so a stream of them is observable.
+    let mut skips_logged = (0u64, 0u64, 0u64);
+    let mut skips_at = Instant::now();
 
     // No separate check for a thread that failed before this one started: the
     // wake fd is level-triggered and `SessionCtl::fail` signals it after
@@ -579,6 +583,19 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
                 }
                 let now_us = Instant::now().duration_since(base).as_micros() as u64;
                 client_net.on_timeout(now_us);
+                let skips = client_net.record_skip_counts();
+                if skips != skips_logged
+                    && Instant::now().saturating_duration_since(skips_at) >= SKIP_LOG_EVERY
+                {
+                    skips_logged = skips;
+                    skips_at = Instant::now();
+                    tracing::info!(
+                        reserved = skips.0,
+                        unknown = skips.1,
+                        malformed = skips.2,
+                        "net thread: records skipped (reserved kind, unknown kind, malformed)"
+                    );
+                }
             } else if fd == wake_raw {
                 ctl.wake().drain();
                 // Another thread failed: leave, and close the connection.
@@ -634,6 +651,9 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
         arm_timer(timer_fd.as_raw_fd(), client_net.poll_timeout(), base);
     }
 }
+
+/// The shortest gap between two `records skipped` log lines.
+const SKIP_LOG_EVERY: Duration = Duration::from_secs(5);
 
 /// Total time the closing packet may spend waiting for the tsnet socket.
 const CLOSE_FLUSH_BUDGET: Duration = Duration::from_millis(100);

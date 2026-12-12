@@ -943,7 +943,7 @@ mod tests {
     async fn padding_bridge() -> IoBridge {
         let mut b = bridge().await;
         b.h264.rate.step_in_place(now_std(), 2 * MBIT, false);
-        b.h264.pad_template = Some(bytes::Bytes::from(vec![0u8; 1200]));
+        b.h264.pad_template = Some(frame::pad_template_for_test(1200));
         b
     }
 
@@ -1197,7 +1197,7 @@ mod tests {
             min_bytes: 1,
             bytes_sent_before: 0,
         };
-        let template = bytes::Bytes::from(vec![0u8; 1200]);
+        let template = frame::pad_template_for_test(1200);
         for _ in 0..PAD_RING_CAP {
             b.wire.reliable_emitter.submit_h264_pad(&template, tag, t);
         }

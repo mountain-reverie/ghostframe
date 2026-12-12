@@ -204,6 +204,35 @@ fn need(kind: u8, bytes: &[u8], need: usize) -> Result<(), RecordError> {
     Ok(())
 }
 
+/// The codec byte and the payload of a TILE record, read without decoding the
+/// rest; `None` for any other kind or a record shorter than its header. For
+/// the diagnostics and loss predicates that look at a record's bytes.
+pub fn peek_tile(bytes: &[u8]) -> Option<(u8, &[u8])> {
+    if bytes.first() != Some(&RECORD_KIND_TILE) || bytes.len() < TILE_RECORD_HEADER_LEN {
+        return None;
+    }
+    Some((bytes[1], &bytes[TILE_RECORD_HEADER_LEN..]))
+}
+
+/// OR `flags` (`FRAME_FLAG_*`) into the flags byte of an H264_FRAGMENT record
+/// in `buf`. Returns whether `buf` is one; it is left as it was when not.
+pub fn set_fragment_flags(buf: &mut [u8], flags: u8) -> bool {
+    if buf.len() < H264_FRAGMENT_HEADER_LEN || buf[0] != RECORD_KIND_H264_FRAGMENT {
+        return false;
+    }
+    buf[1] |= flags;
+    true
+}
+
+/// The `frame_seq` of an H264_FRAGMENT record; `None` for any other kind or a
+/// record shorter than its header.
+pub fn fragment_frame_seq(bytes: &[u8]) -> Option<u32> {
+    match parse_record(bytes) {
+        Ok(Record::H264Fragment(f)) => Some(f.frame_seq),
+        _ => None,
+    }
+}
+
 /// Parses one record: the bytes after its `len` prefix, starting at the kind
 /// byte. Never panics.
 ///
@@ -593,5 +622,40 @@ mod tests {
             );
             assert_eq!(routed, seen.contains(&kind), "kind {kind:#04x}");
         }
+    }
+
+    #[test]
+    fn peeks_and_flag_setter_follow_the_kind() {
+        let t = TileRecord {
+            codec: Codec::PalRle,
+            repaint: false,
+            pass: 0,
+            frame_seq: 9,
+            tile_x: 1,
+            tile_y: 2,
+            generation: 3,
+            payload: &[7, 8],
+        }
+        .encode();
+        assert_eq!(peek_tile(&t), Some((Codec::PalRle as u8, &[7u8, 8][..])));
+        assert_eq!(fragment_frame_seq(&t), None);
+        let mut tc = t.clone();
+        assert!(!set_fragment_flags(&mut tc, 0x10));
+        assert_eq!(tc, t);
+        let mut h = H264Fragment {
+            flags: 0x01,
+            slots: 0,
+            frame_seq: 0x7FFF_FFFF,
+            frag_idx: 0,
+            frag_total: 1,
+            ref_frame_seq: 0,
+            payload: &[1],
+        }
+        .encode();
+        assert_eq!(peek_tile(&h), None);
+        assert_eq!(fragment_frame_seq(&h), Some(0x7FFF_FFFF));
+        assert!(set_fragment_flags(&mut h, 0x10));
+        assert_eq!(h[1], 0x11);
+        assert_eq!(peek_tile(&h[..3]), None);
     }
 }

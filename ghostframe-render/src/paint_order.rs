@@ -40,10 +40,17 @@ pub(crate) fn seq_newer(a: u32, b: u32) -> bool {
 /// per tile, kept for the life of the picture: it is **not** cleared by a
 /// flush, so a late stateless entry or H.264 picture cannot repaint over a
 /// newer paint from an earlier flush. Cleared when the framebuffer is
-/// resized. One array lookup per tile; the table is allocated by the first
-/// note, so a client that never paints costs nothing.
+/// resized. One lookup per tile; the table is allocated by the first note, so
+/// a client that never paints costs nothing.
+///
+/// Bounded by the framebuffer's tile grid ([`SeqLedger::set_grid`]): a tile
+/// outside it is not painted and not noted, so a hostile stream's `u16`
+/// coordinates cannot grow the table past `cols x rows` entries. Before the
+/// first grid is set (no FRAME_DIMENSIONS yet) every tile is outside it.
 #[derive(Debug, Default)]
 pub(crate) struct SeqLedger {
+    /// `(columns, rows)` of the framebuffer's tile grid.
+    grid: (u32, u32),
     newest: HashMap<(u16, u16), u32>,
     /// Newest `frame_seq` of a tile entry noted anywhere on the screen.
     max_tile: Option<u32>,
@@ -60,8 +67,33 @@ fn newest_of(cur: Option<u32>, seq: u32) -> Option<u32> {
 }
 
 impl SeqLedger {
-    /// Record an entry for `(tx, ty)` from frame `seq`.
+    /// A ledger for a framebuffer whose tile grid is `cols x rows`.
+    pub(crate) fn with_grid(cols: u32, rows: u32) -> Self {
+        Self {
+            grid: (cols, rows),
+            ..Self::default()
+        }
+    }
+
+    /// The framebuffer's grid changed to `cols x rows`: forget the tiles that
+    /// are no longer in it.
+    pub(crate) fn set_grid(&mut self, cols: u32, rows: u32) {
+        self.grid = (cols, rows);
+        self.newest
+            .retain(|&(x, y), _| u32::from(x) < cols && u32::from(y) < rows);
+    }
+
+    /// Whether `(tx, ty)` is a tile of the current grid.
+    pub(crate) fn in_grid(&self, tx: u16, ty: u16) -> bool {
+        u32::from(tx) < self.grid.0 && u32::from(ty) < self.grid.1
+    }
+
+    /// Record an entry for `(tx, ty)` from frame `seq`; a tile outside the
+    /// grid is ignored.
     pub(crate) fn note(&mut self, tx: u16, ty: u16, seq: u32) {
+        if !self.in_grid(tx, ty) {
+            return;
+        }
         let slot = self.newest.entry((tx, ty)).or_insert(seq);
         if seq_newer(seq, *slot) {
             *slot = seq;
@@ -128,7 +160,7 @@ mod tests {
 
     #[test]
     fn older_is_superseded_equal_and_newer_are_not() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note(1, 1, 10);
         assert!(l.superseded(1, 1, 9));
         assert!(!l.superseded(1, 1, 10));
@@ -138,7 +170,7 @@ mod tests {
 
     #[test]
     fn newest_wins_regardless_of_note_order_and_across_a_wrap() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         // The wire's frame_seq is 31 bits: the wrap is 0x7FFF_FFFF -> 0.
         l.note(0, 0, 0x7FFF_FFFF);
         l.note(0, 0, 2);
@@ -153,7 +185,7 @@ mod tests {
 
     #[test]
     fn an_h264_picture_supersedes_older_tiles_and_older_pictures_are_stale() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note(3, 4, 10);
         assert!(l.h264_stale(9), "a tile from a later frame is on screen");
         assert!(!l.h264_stale(10), "equal never supersedes");
@@ -166,7 +198,7 @@ mod tests {
 
     #[test]
     fn a_waiting_cdf53_pass_makes_an_older_picture_stale_but_not_an_older_stateless_tile() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note_pending(301);
         assert!(l.h264_stale(300));
         assert!(!l.superseded(0, 0, 300), "not in any tile's entry");
@@ -174,7 +206,7 @@ mod tests {
 
     #[test]
     fn the_ledger_spans_every_u16_tile() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(65536, 301);
         l.note(65535, 300, 7);
         assert!(l.superseded(65535, 300, 6));
         assert!(!l.superseded(65535, 299, 6));
@@ -183,7 +215,7 @@ mod tests {
 
     #[test]
     fn clear_forgets() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note(0, 0, 5);
         l.note_h264(5);
         l.clear();
@@ -193,7 +225,7 @@ mod tests {
 
     #[test]
     fn older_picture_after_newer_picture_is_stale_and_an_equal_one_is_not() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note_h264(11);
         assert!(
             l.h264_stale(10),
@@ -205,11 +237,11 @@ mod tests {
 
     #[test]
     fn picture_staleness_follows_the_seq_wrap() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note_h264(1); // 1 is newer than 0x7FFF_FFFF: the 31-bit wire counter wrapped
         assert!(l.h264_stale(0x7FFF_FFFF));
         assert!(!l.h264_stale(2));
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note(0, 0, 1);
         assert!(
             l.h264_stale(0x7FFF_FFF0),
@@ -219,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_stateless_entry_equal_to_a_picture_is_kept_and_an_older_one_dropped() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note_h264(11);
         assert!(!l.superseded(5, 5, 11));
         assert!(l.superseded(5, 5, 10));
@@ -227,11 +259,38 @@ mod tests {
 
     #[test]
     fn one_newer_tile_anywhere_makes_every_older_picture_stale() {
-        let mut l = SeqLedger::default();
+        let mut l = SeqLedger::with_grid(256, 256);
         l.note(200, 100, 50);
         for seq in [1, 49] {
             assert!(l.h264_stale(seq), "{seq}");
         }
         assert!(!l.h264_stale(50));
+    }
+
+    #[test]
+    fn a_tile_outside_the_grid_is_not_noted() {
+        // No FRAME_DIMENSIONS yet: the grid is empty, nothing is in it.
+        let mut l = SeqLedger::default();
+        l.note(0, 0, 9);
+        assert_eq!((l.max_tile(), l.newest_for(0, 0)), (None, None));
+        let mut l = SeqLedger::with_grid(4, 3);
+        for (x, y) in [(4, 0), (0, 3), (u16::MAX, u16::MAX)] {
+            l.note(x, y, 9);
+            assert_eq!(l.newest_for(x, y), None, "({x}, {y})");
+        }
+        assert_eq!(l.max_tile(), None, "an outside tile counts for nothing");
+        l.note(3, 2, 9);
+        assert_eq!(l.newest_for(3, 2), Some(9));
+    }
+
+    #[test]
+    fn the_table_never_outgrows_the_grid() {
+        let mut l = SeqLedger::with_grid(8, 8);
+        for x in 0..=u16::MAX {
+            l.note(x, x % 16, u32::from(x));
+        }
+        assert!(l.newest.len() <= 64, "{} entries", l.newest.len());
+        l.set_grid(2, 2);
+        assert!(l.newest.keys().all(|&(x, y)| x < 2 && y < 2));
     }
 }

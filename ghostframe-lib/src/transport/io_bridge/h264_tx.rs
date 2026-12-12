@@ -1082,7 +1082,7 @@ impl IoBridge {
                 idr: au.meta.idr,
                 raised: self.h264.rate.applied().is_some_and(|a| a != req.rate.bps),
             });
-        self.h264_refs_commit(&req.plan, au, &meta, max_dg_size, now);
+        self.h264_refs_commit(&req.plan, au, max_dg_size, now);
     }
 
     /// The `PcmMode::OpenH264` arm of [`apply_injected_pcm_refs`]: the real
@@ -1138,7 +1138,7 @@ impl IoBridge {
                 idr: au.meta.idr,
                 raised: self.h264.rate.applied().is_some_and(|a| a != req.rate.bps),
             });
-        self.h264_refs_commit(&req.plan, au, meta, max_dg_size, now);
+        self.h264_refs_commit(&req.plan, au, max_dg_size, now);
     }
 
     /// Forget the H.264 state of the session that ended: tracker, hold,

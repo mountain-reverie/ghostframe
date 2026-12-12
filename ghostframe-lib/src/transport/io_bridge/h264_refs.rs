@@ -482,8 +482,6 @@ impl IoBridge {
         &mut self,
         plan: &FramePlan,
         au: EncodedAu,
-        // Not read yet: the frame's capture time will ride FRAME_INFO.
-        _meta: &frame::FrameMeta,
         max_dg_size: usize,
         now: Instant,
     ) -> bool {
@@ -618,7 +616,7 @@ impl IoBridge {
                 };
                 self.emit_frame_dimensions(inflight.seq, m.width, m.height);
                 let mut lap = Lap::new(stage_trace_enabled());
-                self.h264_refs_commit(&plan, au, &m, max_dg_size, now);
+                self.h264_refs_commit(&plan, au, max_dg_size, now);
                 let emit_us = lap.lap();
                 tracing::trace!(
                     target: "ghostframe::io_bridge::diag",

@@ -32,6 +32,9 @@ pub struct StatsInputs<'a> {
     pub submit_count: u32,
     pub fb: (u32, u32),
     pub nack_sent: u32,
+    /// `core.record_skip_counts()`: records skipped or refused, as `(reserved,
+    /// unknown, malformed)`. Shown only once one is non-zero.
+    pub record_skips: (u64, u64, u64),
     /// `core.cdf53_coverage_summary()`'s preformatted line and the two counts.
     pub coverage_line: &'a str,
     pub partial: u64,
@@ -101,8 +104,16 @@ impl StatsLine {
 
         // The key excludes `raf` (always changes).
         let key = format!(
-            "drain:{}/{}/{}/{}|fb:{}x{}|fails:{}|nack:{}",
-            d.solid, d.palrle, d.cdf53, d.h264, i.fb.0, i.fb.1, self.cdf53_fails, i.nack_sent
+            "drain:{}/{}/{}/{}|fb:{}x{}|fails:{}|nack:{}|skips:{:?}",
+            d.solid,
+            d.palrle,
+            d.cdf53,
+            d.h264,
+            i.fb.0,
+            i.fb.1,
+            self.cdf53_fails,
+            i.nack_sent,
+            i.record_skips
         );
         if key == self.last_key {
             return None;
@@ -141,6 +152,12 @@ impl StatsLine {
                 .collect();
             lines.push(format!("cdf53-incomplete: {}", tiles.join(" ")));
         }
+        let (reserved, unknown, malformed) = i.record_skips;
+        if reserved + unknown + malformed > 0 {
+            lines.push(format!(
+                "records-skipped: reserved={reserved} unknown={unknown} malformed={malformed}"
+            ));
+        }
         lines.push(format!("nack_sent={}", i.nack_sent));
         Some(lines)
     }
@@ -157,6 +174,7 @@ mod tests {
             submit_count: 3,
             fb: (1920, 1080),
             nack_sent: 0,
+            record_skips: (0, 0, 0),
             coverage_line: "tiles=0",
             partial: 0,
             gave_up: 0,
@@ -209,6 +227,20 @@ mod tests {
         let mut i = inputs(7600.0);
         i.nack_sent = 1;
         assert!(s.on_tick(&i).is_some());
+    }
+
+    #[test]
+    fn skipped_records_show_once_there_are_any_and_are_a_change() {
+        let mut s = StatsLine::new();
+        let lines = s.on_tick(&inputs(2500.0)).expect("a line");
+        assert!(!lines.iter().any(|l| l.starts_with("records-skipped")));
+        let mut i = inputs(5000.0);
+        i.record_skips = (1, 2, 3);
+        let lines = s.on_tick(&i).expect("a skip is a change");
+        assert!(
+            lines.contains(&"records-skipped: reserved=1 unknown=2 malformed=3".to_string()),
+            "{lines:?}"
+        );
     }
 
     #[test]

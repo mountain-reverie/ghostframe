@@ -14,6 +14,28 @@ use ghostframe_lib::harness_api::h264_harness::PcmMode;
 
 pub(super) const SEEDS: [u64; 3] = [0x7101, 0x7102, 0x7103];
 pub(super) const SECS: u64 = 10;
+
+// The seeds below stand in for `SEEDS` in three scenes whose premise the
+// slimmer record headers (2026-12-12) moved. Every record is 6 to 10 bytes
+// shorter on the wire; the sims are byte-chaotic, and padding every TILE record
+// by 10 and every H264_FRAGMENT by 6 (the old wire sizes) brought each of
+// these scenes back on the old seeds, so the change is the wire size and not
+// the behaviour under test. No assertion threshold moved.
+
+/// Scene 4's 45 ms reordering: on 0x7101 no late datagram was judged lost any
+/// more (`verdicts_p_frag` 0, the premise), on 0x7102, 0x7103 and 0x7104 it
+/// was. Was `SEEDS` (0x7101, 0x7102, 0x7103).
+const SCENE4_REORDER45_SEEDS: [u64; 3] = [0x7104, 0x7102, 0x7103];
+
+/// Scene 10: no seed of `SEEDS` produced the race any more
+/// (`late_confirm_ignored` 0 on all three), 0x7105 does. 0x7103 is replaced.
+const SCENE10_SEEDS: [u64; 3] = [0x7101, 0x7102, 0x7105];
+
+/// Scene 6C: the never-released hold put 113216 bytes over the link on `SEEDS`
+/// (bound 125000: "the bound does not discriminate"); on these it puts 143893
+/// (0x7103: 44864, 0x7104: 44328, 0x7108: 54701; shipped 62954 of 125000).
+/// Was `SEEDS` (0x7101: 34208, 0x7102: 34144, 0x7103: 44864).
+const SCENE6C_SEEDS: [u64; 3] = [0x7103, 0x7104, 0x7108];
 /// One-way delay of `link_20ms`, doubled.
 pub(super) const RTT_US: u64 = 40_000;
 /// The loss path's verdict latency on this link (time threshold plus the
@@ -323,7 +345,7 @@ async fn refs_scene_4_reordering_refuses_late_frames_and_never_drifts() {
         assert!(o.correct > 200, "{ctx}");
         assert_rated_reorder(&ctx, seed, 8_000, &r, &o).await;
     }
-    for seed in SEEDS {
+    for seed in SCENE4_REORDER45_SEEDS {
         let (r, o) = run_pattern(seed, SECS, Pattern::Reorder { window_us: 45_000 }).await;
         line("reorder45", seed, &r, &o);
         let ctx = format!("reorder45 {seed:#x}");
@@ -805,7 +827,7 @@ async fn refs_under_random_loss_the_books_balance() {
 #[tokio::test(start_paused = true)]
 async fn refs_scene_10_a_late_decoded_bit_never_confirms_an_overwritten_slot() {
     let mut late_total = 0u64;
-    for seed in SEEDS {
+    for seed in SCENE10_SEEDS {
         let mut c2s = link_20ms();
         c2s.reorder_us = 600_000;
         let base = link_20ms();
@@ -1315,7 +1337,7 @@ async fn refs_scene_6_a_capacity_drop_is_followed_by_the_encoder() {
 #[tokio::test(start_paused = true)]
 async fn refs_scene_6c_a_drop_right_after_a_spike_is_followed_early() {
     let (mut over, mut fixed_over, mut fixed_short) = (0, 0, 0);
-    for seed in SEEDS {
+    for seed in SCENE6C_SEEDS {
         let ctx = format!("scene6c {seed:#x}");
         let (shipped, fixed) = (
             scene6c(seed, None).await,

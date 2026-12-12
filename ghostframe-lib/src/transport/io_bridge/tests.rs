@@ -8767,16 +8767,12 @@ fn au_for(
     }
 }
 
-fn refs_meta() -> frame::FrameMeta {
-    frame::FrameMeta::of(&tiny_frame())
-}
-
 /// Plan frame `seq` and commit what the plan says. `None`: the manager held.
 fn plan_commit(bridge: &mut IoBridge, seq: u32) -> Option<crate::encoder::h264::refs::FramePlan> {
     let now = now_std();
     let req = bridge.h264_refs_plan(seq, (64, 64), now, false)?;
     let au = au_for(&req.plan);
-    assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+    assert!(bridge.h264_refs_commit(&req.plan, au, 1_200, now));
     Some(req.plan)
 }
 
@@ -8874,7 +8870,7 @@ async fn big_idr_after_refusals(bridge: &mut IoBridge) -> Vec<u32> {
     assert_eq!(req.plan.kind, crate::encoder::h264::tracker::PicKind::Idr);
     let mut au = au_for(&req.plan);
     au.payload = vec![0xA5; 40_000];
-    assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+    assert!(bridge.h264_refs_commit(&req.plan, au, 1_200, now));
     let ws: Vec<u32> = bridge
         .hooks
         .test
@@ -8988,7 +8984,7 @@ async fn a_failed_or_inconsistent_encode_is_an_encoder_fault() {
     let mut au = au_for(&req.plan);
     au.meta.idr = true;
     let sent_before = bridge.h264.stats.frames_sent;
-    assert!(!bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+    assert!(!bridge.h264_refs_commit(&req.plan, au, 1_200, now));
     assert_eq!(bridge.h264.stats.frames_sent, sent_before);
     assert_eq!(bridge.h264_refs_report().backend_failures, 1);
     // The next plan is the IDR, for the fault.
@@ -8999,14 +8995,14 @@ async fn a_failed_or_inconsistent_encode_is_an_encoder_fault() {
     // A header that did not parse is the same.
     let mut au = au_for(&req.plan);
     au.meta.header = None;
-    assert!(!bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+    assert!(!bridge.h264_refs_commit(&req.plan, au, 1_200, now));
     assert_eq!(bridge.h264_refs_report().backend_failures, 2);
     // A good IDR counts as the fault it answered.
     let req = bridge
         .h264_refs_plan(3, (64, 64), now, false)
         .expect("an IDR");
     let au = au_for(&req.plan);
-    assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+    assert!(bridge.h264_refs_commit(&req.plan, au, 1_200, now));
     let r = bridge.h264_refs_report();
     assert_eq!((r.idr_encoder_fault, r.idr_session), (1, 1), "{r:?}");
 }
@@ -9300,13 +9296,7 @@ async fn a_backend_that_fails_every_p_frame_is_given_up_on() {
             panic!("held at {seq}");
         };
         if req.plan.kind == crate::encoder::h264::tracker::PicKind::Idr {
-            assert!(bridge.h264_refs_commit(
-                &req.plan,
-                au_for(&req.plan),
-                &refs_meta(),
-                1_200,
-                now
-            ));
+            assert!(bridge.h264_refs_commit(&req.plan, au_for(&req.plan), 1_200, now));
             ack_every_fragment(&mut bridge, seq);
             bridge.dispatch_frame_ack_for_test(frame_ack_datagram(seq, 1, 0));
         } else {
@@ -9339,13 +9329,13 @@ async fn a_backend_that_mismatches_every_p_frame_is_given_up_on() {
         };
         let mut au = au_for(&req.plan);
         if req.plan.kind == crate::encoder::h264::tracker::PicKind::Idr {
-            assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+            assert!(bridge.h264_refs_commit(&req.plan, au, 1_200, now));
             ack_every_fragment(&mut bridge, seq);
             bridge.dispatch_frame_ack_for_test(frame_ack_datagram(seq, 1, 0));
         } else {
             // The stream predicts from a long-term slot the plan never named.
             au.meta.header.as_mut().unwrap().rplm = vec![Rplm::Long(1)];
-            bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now);
+            bridge.h264_refs_commit(&req.plan, au, 1_200, now);
         }
         seq += 1;
     }
@@ -9527,7 +9517,7 @@ async fn refs_session_oversize_idr_fragment_abandons_the_idr_and_sends_it_again(
         .h264_refs_plan(1, (64, 64), now, false)
         .expect("the IDR again, not a hold");
     assert_eq!(req.plan.kind, PicKind::Idr);
-    assert!(bridge.h264_refs_commit(&req.plan, au_for(&req.plan), &refs_meta(), NEW_DG, now));
+    assert!(bridge.h264_refs_commit(&req.plan, au_for(&req.plan), NEW_DG, now));
     let r = bridge.h264_refs_report();
     assert_eq!((r.idr_mtu_shrink, r.idr_reissued), (1, 1), "{r:?}");
     assert_eq!(
@@ -9663,7 +9653,7 @@ async fn a_planned_frame_carries_its_budget_and_the_commit_counts_frames_over_it
     // An IDR of three quarters of its budget is over the P cap, not its own.
     let mut au = au_for(&req.plan);
     au.payload = vec![9; want.idr_max_bytes as usize * 3 / 4];
-    assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+    assert!(bridge.h264_refs_commit(&req.plan, au, 1_200, now));
     assert_eq!(
         bridge.h264.stats.frames_over_cap, 0,
         "{:?}",
@@ -9681,7 +9671,7 @@ async fn a_planned_frame_carries_its_budget_and_the_commit_counts_frames_over_it
         assert_eq!(req.rate, want);
         let mut au = au_for(&req.plan);
         au.payload = vec![9; want.max_frame_bytes as usize * pct / 100];
-        assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+        assert!(bridge.h264_refs_commit(&req.plan, au, 1_200, now));
         assert_eq!(
             bridge.h264.stats.frames_over_cap, over,
             "frame {seq} at {pct}%"
@@ -9705,7 +9695,7 @@ fn raise_bridge() -> (IoBridge, u32) {
         .h264_refs_plan(0, (64, 64), now, true)
         .expect("the IDR");
     let au = au_for(&req.plan);
-    assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now));
+    assert!(bridge.h264_refs_commit(&req.plan, au, 1_200, now));
     ack_every_fragment(&mut bridge, 0);
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(0, 1, 0));
     while bridge.rate.bwe.take_probe_request().is_some() {}
@@ -9727,7 +9717,7 @@ fn plan_p(bridge: &mut IoBridge, seq: u32) -> Box<H264Request> {
 fn commit_p(bridge: &mut IoBridge, req: &H264Request, bytes: usize) {
     let mut au = au_for(&req.plan);
     au.payload = vec![9; bytes];
-    assert!(bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now_std()));
+    assert!(bridge.h264_refs_commit(&req.plan, au, 1_200, now_std()));
 }
 
 /// While a probe window is open a P frame is coded at `RATE_SHARE` of the
@@ -10373,7 +10363,7 @@ async fn the_refs_report_carries_encode_time_percentiles_and_dead_frames() {
         };
         let mut au = au_for(&req.plan);
         au.meta.encode_us = 1_000 + seq * 10;
-        if bridge.h264_refs_commit(&req.plan, au, &refs_meta(), 1_200, now) {
+        if bridge.h264_refs_commit(&req.plan, au, 1_200, now) {
             sent.push(seq);
         }
     }

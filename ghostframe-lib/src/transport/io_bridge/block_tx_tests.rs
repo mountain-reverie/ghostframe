@@ -341,7 +341,7 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
     b.send_counted_framed(&h264(70), WireClass::LossRetransmit, Some(70));
     b.send_counted_framed(&h264(71), WireClass::NackRepair, Some(71));
     assert!(b.flush_bundles());
-    let template = bytes::Bytes::from(vec![7u8; 100]);
+    let template = frame::pad_template_for_test(100);
     let probe = ProbeTag {
         id: 1,
         min_probes: 1,

@@ -399,6 +399,7 @@ impl TileRenderer {
             return Err(GpuError::InvalidDimensions { width, height });
         }
         let fb = Framebuffer::new(device, width, height);
+        let (grid_cols, grid_rows) = tile_grid(fb.width, fb.height);
         let mut solid = SolidPipeline::new(device);
         solid.set_canvas_size(device, queue, width, height);
         Ok(TileRenderer {
@@ -412,7 +413,7 @@ impl TileRenderer {
             pending_solid: Vec::new(),
             pending_palrle: Vec::new(),
             pending_rgba: Vec::new(),
-            batch_seq: SeqLedger::default(),
+            batch_seq: SeqLedger::with_grid(grid_cols, grid_rows),
             upload_staging: UploadStaging::default(),
             dirty_tiles: Vec::new(),
             dirty_all: false,
@@ -647,6 +648,7 @@ impl TileRenderer {
         // drops the tiles outside it; planes of a tile that stays belong to
         // the same picture.
         let (cols, rows) = tile_grid(width, height);
+        self.batch_seq.set_grid(cols, rows);
         self.cdf53_cpu
             .retain_tiles(|x, y| (x as u32) < cols && (y as u32) < rows);
     }
@@ -773,14 +775,15 @@ impl TileRenderer {
         if tile_x >= cols || tile_y >= rows {
             return None;
         }
+        let (x16, y16) = (u16::try_from(tile_x).ok()?, u16::try_from(tile_y).ok()?);
         Some(DebugTile {
             tile_x,
             tile_y,
-            newest_frame_seq: self.batch_seq.newest_for(tile_x as u16, tile_y as u16),
+            newest_frame_seq: self.batch_seq.newest_for(x16, y16),
             cdf53: self
                 .cdf53_gpu
                 .as_ref()
-                .and_then(|g| g.state.debug_tile(tile_x as u16, tile_y as u16)),
+                .and_then(|g| g.state.debug_tile(x16, y16)),
         })
     }
 

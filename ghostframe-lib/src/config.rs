@@ -597,45 +597,46 @@ fn loss_injector_from_lookup(
     }
 
     // Predicate: function pointer that classifies an outbound record, or an
-    // inbound datagram, by its first byte. Selected by the *_LOSS_PREDICATE env var.
+    // inbound datagram. Selected by the *_LOSS_PREDICATE env var. The two
+    // directions carry different things: a TILE record's first byte is its
+    // kind (0x01), and so is the ACK's message type, so the tile predicates
+    // are outbound-only and `ack` is inbound-only (the other direction never
+    // carries what they name, so they drop nothing there).
     fn predicate_all(_: &[u8]) -> bool {
         true
     }
-    // A TILE record's first byte is its kind (0x01).
+    fn predicate_none(_: &[u8]) -> bool {
+        false
+    }
     fn predicate_tile(dg: &[u8]) -> bool {
         dg.first().copied() == Some(ghostframe_protocol::record::RECORD_KIND_TILE)
     }
-    // ACK (0x01), the only ACK the server decodes.
     fn predicate_ack(dg: &[u8]) -> bool {
         dg.first().copied() == Some(ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE)
     }
-    // PalRle tile records: kind TILE, codec byte (offset 1) = PalRle (2),
-    // payload byte 0 has the bundle flag set (0x01).
-    // Wire layout: [kind][codec][flags][pass][frame_seq 4][x 2][y 2][gen 2][payload].
-    // The first payload byte is at TILE_RECORD_HEADER_LEN.
-    const CODEC_BYTE: usize = 1;
-    const PAYLOAD_START: usize = ghostframe_protocol::record::TILE_RECORD_HEADER_LEN;
-    const MIN_BUNDLE_LEN: usize = PAYLOAD_START + 1;
+    // PalRle tile records: kind TILE, codec PalRle, payload byte 0 has the
+    // bundle flag set (0x01).
+    fn palrle_bundle_flag(dg: &[u8]) -> Option<bool> {
+        let (codec, payload) = ghostframe_protocol::record::peek_tile(dg)?;
+        let flags = *payload.first()?;
+        (codec == crate::transport::protocol::Codec::PalRle as u8).then_some(flags & 0x01 != 0)
+    }
     fn predicate_palrle_bundled(dg: &[u8]) -> bool {
-        dg.len() >= MIN_BUNDLE_LEN
-            && dg[0] == ghostframe_protocol::record::RECORD_KIND_TILE
-            && dg[CODEC_BYTE] == (crate::transport::protocol::Codec::PalRle as u8)
-            && (dg[PAYLOAD_START] & 0x01) != 0
+        palrle_bundle_flag(dg) == Some(true)
     }
     // Inverse: PalRle tile datagrams without the bundle flag.
     fn predicate_palrle_thin(dg: &[u8]) -> bool {
-        dg.len() >= MIN_BUNDLE_LEN
-            && dg[0] == ghostframe_protocol::record::RECORD_KIND_TILE
-            && dg[CODEC_BYTE] == (crate::transport::protocol::Codec::PalRle as u8)
-            && (dg[PAYLOAD_START] & 0x01) == 0
+        palrle_bundle_flag(dg) == Some(false)
     }
 
+    let outbound = direction == "OUTBOUND";
     let predicate: crate::transport::loss_injection::DropPredicate = match get(&pred_var).as_deref()
     {
-        Some("tile") => predicate_tile,
-        Some("ack") => predicate_ack,
-        Some("palrle_bundled") => predicate_palrle_bundled,
-        Some("palrle_thin") => predicate_palrle_thin,
+        Some("tile") if outbound => predicate_tile,
+        Some("palrle_bundled") if outbound => predicate_palrle_bundled,
+        Some("palrle_thin") if outbound => predicate_palrle_thin,
+        Some("ack") if !outbound => predicate_ack,
+        Some("tile" | "ack" | "palrle_bundled" | "palrle_thin") => predicate_none,
         _ => predicate_all,
     };
     let seed: u64 = get(&seed_var).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -1526,13 +1527,70 @@ mod tests {
         let mut inj = cfg.outbound_loss.expect("probability > 0 must yield Some");
         // TILE record first byte (kind 0x01) → predicate matches → may drop.
         let tile_dg = [0x01u8, 0, 0, 1];
-        // ACK datagram first byte (0x02) → predicate doesn't match → never drops.
-        let ack_dg = [0x02u8, 0, 0, 0];
-        assert!(!inj.should_drop(&ack_dg), "tile predicate filters ack out");
+        // A FRAME_INFO record (kind 0x03) → predicate doesn't match → never drops.
+        let ack_dg = [0x03u8, 0, 0, 0];
+        assert!(!inj.should_drop(&ack_dg), "tile predicate filters it out");
         // Tile path may or may not drop on a given call; just exercise it.
         let _ = inj.should_drop(&tile_dg);
         // inbound_loss must be untouched by OUTBOUND-only fixture entries.
         assert!(cfg.inbound_loss.is_none());
+    }
+
+    /// A TILE record and an ACK both start with 0x01, so the predicates name a
+    /// direction: an inbound `tile` predicate must not drop the client's ACKs
+    /// (it used to: it matched the same byte `ack` does), and an outbound
+    /// `ack` drops no record.
+    #[test]
+    fn loss_predicates_are_per_direction() {
+        let ack = [
+            ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE,
+            0,
+            0,
+            0,
+        ];
+        let tile = ghostframe_protocol::record::TileRecord {
+            codec: crate::transport::protocol::Codec::PalRle,
+            repaint: false,
+            pass: 0,
+            frame_seq: 1,
+            tile_x: 0,
+            tile_y: 0,
+            generation: 0,
+            payload: &[0x01, 0],
+        }
+        .encode();
+        let injector = |dir: &str, pred: &str| {
+            let d = dir.to_string();
+            loss_injector_from_lookup(dir, &move |k: &str| match k {
+                k if k == format!("GHOSTFRAME_{d}_LOSS_PROBABILITY") => Some("1.0".into()),
+                k if k == format!("GHOSTFRAME_{d}_LOSS_PREDICATE") => Some(pred.into()),
+                _ => None,
+            })
+            .expect("probability 1.0")
+        };
+        // Probability 1.0: a match is always dropped, so a miss is the predicate's.
+        let mut inbound_tile = injector("INBOUND", "tile");
+        assert!(
+            !inbound_tile.should_drop(&ack),
+            "inbound `tile` dropped an ACK"
+        );
+        assert!(!inbound_tile.should_drop(&tile));
+        let mut inbound_ack = injector("INBOUND", "ack");
+        assert!(
+            inbound_ack.should_drop(&ack),
+            "inbound `ack` must drop ACKs"
+        );
+        let mut outbound_tile = injector("OUTBOUND", "tile");
+        assert!(outbound_tile.should_drop(&tile));
+        assert!(!outbound_tile.should_drop(&[0x03, 0, 0, 0]));
+        let mut outbound_ack = injector("OUTBOUND", "ack");
+        assert!(
+            !outbound_ack.should_drop(&tile),
+            "outbound `ack` dropped a TILE record"
+        );
+        assert!(injector("OUTBOUND", "palrle_bundled").should_drop(&tile));
+        assert!(!injector("OUTBOUND", "palrle_thin").should_drop(&tile));
+        assert!(!injector("INBOUND", "palrle_bundled").should_drop(&tile));
     }
 
     #[test]

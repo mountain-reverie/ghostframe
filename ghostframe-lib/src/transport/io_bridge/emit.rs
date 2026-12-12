@@ -890,7 +890,11 @@ impl IoBridge {
                     Codec::Cdf53 | Codec::H264 => None,
                 };
                 if let Some(i) = slot {
-                    fp_obs[i].0 += u64::from(tile_wire_bytes_total);
+                    // The model's priors count the record's `len` prefix, which
+                    // is on the wire, so the observation counts it too.
+                    fp_obs[i].0 += u64::from(tile_wire_bytes_total)
+                        + (datagrams.len() * ghostframe_protocol::fec::frame::FEC_RECORD_LEN_PREFIX)
+                            as u64;
                     if work.pass_idx == 0 {
                         fp_obs[i].1 += 1;
                     }
