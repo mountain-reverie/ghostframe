@@ -672,7 +672,7 @@ have none):
 ## 10. Acked-reference sessions (Phase B, `io_bridge/h264_refs.rs`)
 
 Every H.264 session recovers from loss without an IDR. The client must have
-set `CAP_H264` in HELLO (`h264_acked_ref`; the classifier is told at the HELLO, so a
+set `CAP_H264` in HELLO (the classifier is told at the HELLO, so a
 client without it gets the tile codec), and the encode worker's backend
 executes plans: libva-direct, when the machine has it, else openh264 (the
 subsection "OpenH264 and observed mode" on how it differs). The decision is made

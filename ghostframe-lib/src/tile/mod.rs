@@ -147,7 +147,7 @@ pub(crate) struct TileGrid {
 /// A tile's column and row as the wire carries them.
 ///
 /// Built only from a position inside a [`TileGrid`] (so below
-/// [`MAX_GRID_TILES_PER_AXIS`] on both axes, and below the `0xFE` sentinels),
+/// [`MAX_GRID_TILES_PER_AXIS`] on both axes, so every value fits a `u8`),
 /// by [`TileGrid::coord`], or checked by [`TileCoord::new`] and
 /// [`TileCoord::from_flat`] for an index that came from outside the grid
 /// (the GPU writes some of them). There is no unchecked narrowing to `u8`.

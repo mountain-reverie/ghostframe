@@ -276,7 +276,7 @@ mod tests {
         let mut r = LossReporter::new();
         let blocks = BlockStats::default();
         assert!(r.maybe_report(0, &blocks).is_none());
-        // u32::MAX is never a bundle_seq (NO_ACK); the counter goes 0xFFFF_FFFE -> 0.
+        // u32::MAX is never a bundle_seq (the server's packer skips it); the counter goes 0xFFFF_FFFE -> 0.
         // 0xFFFF_FFFD arrives late, after 1, so the low end moves backwards.
         for s in [u32::MAX - 3, u32::MAX - 1, 0, 1, u32::MAX - 2, 2] {
             r.on_arrival(s);
