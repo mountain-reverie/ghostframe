@@ -22,6 +22,13 @@ pub const FRAME_INFO_FIELD_INPUT_ECHO: u8 = 0x02;
 pub const FRAME_INFO_FIELD_STAGES: u8 = 0x03;
 pub const FRAME_INFO_FIELD_ECHO_SOURCE: u8 = 0x04;
 
+/// `echo_source`: the library's own guess, the first changed frame after the
+/// injection (spec 8.2).
+pub const ECHO_SOURCE_HEURISTIC: u8 = 0;
+/// `echo_source`: the embedder named the frame through the server C API
+/// (spec 8.5).
+pub const ECHO_SOURCE_EMBEDDER: u8 = 1;
+
 /// The FRAME_INFO field namespace: the one registry. Dense from 0x01, 0x00
 /// invalid. A new field is added here and to [`FrameInfo::parse`]; a test
 /// fails if a registered field is not understood, or two share a value.

@@ -5,7 +5,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use ghostframe_client_core::decode_error_batcher::DecodeErrorBatcher;
-use ghostframe_client_core::{ClientCore, PollOutput};
+use ghostframe_client_core::echo::EchoTracker;
+use ghostframe_client_core::{ClientCore, Event, PollOutput};
 use ghostframe_web_ui::CoreBackend;
 use js_sys::{Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
@@ -109,6 +110,8 @@ pub struct App {
     in_tick: bool,
     out_of_tick_us: f64,
     tick_us: Rc<RefCell<Vec<u32>>>,
+    /// Echoed inputs waiting for their frame's content to be presented.
+    echo: EchoTracker,
     calls: Vec<HookCall>,
     me: Weak<RefCell<App>>,
 }
@@ -186,6 +189,7 @@ impl App {
                 in_tick: false,
                 out_of_tick_us: 0.0,
                 tick_us: parts.tick_us,
+                echo: EchoTracker::default(),
                 calls: Vec::new(),
                 me: me.clone(),
             })
@@ -280,6 +284,7 @@ impl App {
             feed_datagrams(&mut self.core.borrow_mut(), c, l, a)
         };
         self.batch.clear();
+        self.note_echoes(&events);
         // The renderer's borrow ends with this statement.
         let routed = route(events, &mut *self.renderer.borrow_mut());
         self.handle_routed(routed);
@@ -433,6 +438,25 @@ impl App {
     }
 
     /// A decoder output (see `WebCodec`).
+    /// Feed the echo tracker from the events the core just produced: an echo
+    /// is held, and tile content marks its frame as applied (H.264 content is
+    /// marked when the decoder hands its picture over).
+    fn note_echoes(&mut self, events: &[Event]) {
+        for ev in events {
+            match ev {
+                Event::InputEcho(e) => self.echo.note(*e),
+                Event::TileReady { frame_seq, .. } | Event::TilePayload { frame_seq, .. } => {
+                    self.echo.content_applied(*frame_seq)
+                }
+                Event::FrameDimensions { .. }
+                | Event::NeedsH264 { .. }
+                | Event::PaletteUpdated { .. }
+                | Event::DecodeError { .. }
+                | Event::Evicted { .. } => {}
+            }
+        }
+    }
+
     pub fn on_decoder_output(&mut self, generation: u32, frame: JsValue) {
         let seq = frame_seq_of(&frame);
         let wanted = self
@@ -440,6 +464,7 @@ impl App {
             .as_mut()
             .is_some_and(|d| d.on_output(generation, seq));
         if wanted {
+            self.echo.content_applied(seq);
             self.renderer.borrow_mut().push_h264(frame, seq);
         } else {
             close_frame(&frame);
@@ -466,6 +491,7 @@ impl App {
         // flush deadlines are internal to `ClientCore::on_timeout`.
         self.flush_datagrams();
         let events = self.core.borrow_mut().on_timeout(now_us());
+        self.note_echoes(&events);
         let routed = route(events, &mut *self.renderer.borrow_mut());
         self.handle_routed(routed);
         self.drain_transmit();
@@ -513,6 +539,10 @@ impl App {
         // Frames actually presented, for the stats panel's painted-fps row.
         if painted > 0 {
             self.core.borrow_mut().record_paints(painted);
+            // The picture the echoed frames' content went into is on screen.
+            for l in self.echo.presented(now_us()) {
+                self.push(HookCall::InputLatency(l));
+            }
         }
         let drained = self.session.take_drained();
         self.push(HookCall::AfterPaint {
@@ -686,6 +716,13 @@ impl HookSink for PageSink {
                 | HookCall::Swallowed { .. }
                 | HookCall::RendererError { .. }
                 | HookCall::ServerStream { .. } => None,
+                HookCall::InputLatency(l) => {
+                    match self.stats.try_borrow_mut() {
+                        Ok(mut stats) => stats.note_latency(*l),
+                        Err(_) => self.conflict(),
+                    }
+                    None
+                }
             };
             if let Some(rec) = &self.recorder {
                 match rec.try_borrow_mut() {

@@ -623,6 +623,7 @@ impl IoBridge {
         }
 
         self.sessions.client_caps = msg.caps;
+        self.host.input_echo.set_enabled(msg.caps.input_echo);
         // Mirror the H.264 capability into the adaptation context so the
         // classifier's hard override sees it on the very next decision —
         // without this push, the classifier would still think the client

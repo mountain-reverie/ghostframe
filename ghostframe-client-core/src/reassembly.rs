@@ -144,6 +144,7 @@ impl ClientCore {
                 Event::TileReady { .. }
                 | Event::FrameDimensions { .. }
                 | Event::PaletteUpdated { .. }
+                | Event::InputEcho(_)
                 | Event::Evicted { .. } => {}
             }
         }
@@ -205,7 +206,7 @@ impl ClientCore {
             // Best-effort metadata: a frame without it, or with one that
             // cannot be read, is drawn all the same.
             Record::FrameInfo { frame_seq, body } => match FrameInfo::parse(frame_seq, body) {
-                Ok(info) => self.note_frame_info(&info),
+                Ok(info) => self.note_frame_info(&info, &mut events),
                 Err(_) => {
                     self.records_malformed = self.records_malformed.saturating_add(1);
                 }

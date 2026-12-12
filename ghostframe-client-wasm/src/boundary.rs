@@ -52,6 +52,14 @@ pub enum WasmEvent {
         #[serde(with = "serde_bytes")]
         payload: Vec<u8>,
     },
+    /// FRAME_INFO's echo of an input (spec 8): stamped, `[input injected to
+    /// capture, capture to FRAME_INFO]`, source.
+    InputEcho {
+        frame_seq: u32,
+        input_echo: u32,
+        stages: [u32; 2],
+        echo_source: u8,
+    },
     DecodeError {
         codec: u8,
         tile_x: u16,
@@ -151,6 +159,7 @@ impl WasmEvent {
             | Event::FrameDimensions { .. }
             | Event::NeedsH264 { .. }
             | Event::DecodeError { .. }
+            | Event::InputEcho(_)
             | Event::Evicted { .. }) => Some(other.into()),
         }
     }
@@ -281,6 +290,12 @@ impl From<Event> for WasmEvent {
                 tile_x,
                 tile_y,
                 code: code as u8,
+            },
+            Event::InputEcho(e) => WasmEvent::InputEcho {
+                frame_seq: e.frame_seq,
+                input_echo: e.input_echo,
+                stages: e.stages,
+                echo_source: e.echo_source,
             },
             Event::Evicted { reason } => WasmEvent::Evicted {
                 reason: reason.to_byte(),

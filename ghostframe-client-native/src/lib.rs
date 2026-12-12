@@ -35,6 +35,7 @@ use std::time::Instant;
 
 pub use ghostframe_client_core::ClientDisplay;
 use ghostframe_client_core::TileDelivery;
+pub use ghostframe_client_core::echo::InputLatency;
 pub use ghostframe_client_gpu::coalesce::Rect;
 pub use ghostframe_client_gpu::config::{DumpConfig, GpuOptions};
 pub use ghostframe_client_gpu::ring::{PublishedFrame, SincePrevious};
@@ -447,6 +448,7 @@ impl Client {
                 self_tx: render_self_tx,
                 frame_interval: frame_clock::DEFAULT_FRAME_INTERVAL,
                 presentation,
+                clock_base: base,
                 gpu,
             })
         })

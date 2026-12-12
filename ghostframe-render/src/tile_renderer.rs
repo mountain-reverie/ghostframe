@@ -610,6 +610,8 @@ impl TileRenderer {
                 }
                 self.palrle.upload_palette(queue, palette_id, &full);
             }
+            // Latency metadata for the embedder; nothing to paint.
+            Event::InputEcho(_) => {}
             Event::Evicted { .. } => {
                 // Terminal: the session is going away and the net thread
                 // separately surfaces this to the host. Nothing left to paint.

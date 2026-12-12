@@ -85,6 +85,23 @@ pub(crate) enum RenderMsg {
     Shutdown,
 }
 
+/// Feed the echo tracker from one core event: a FRAME_INFO's echo is held,
+/// and tile or H.264 content of its `frame_seq` marks it applied (the next
+/// publish presents it). An H.264 frame counts from the moment its access unit
+/// is handed to the decoder, so its decode time is not in the measurement.
+fn track_echo(echoes: &mut ghostframe_client_core::echo::EchoTracker, ev: &CoreEvent) {
+    match ev {
+        CoreEvent::InputEcho(e) => echoes.note(*e),
+        CoreEvent::TileReady { frame_seq, .. }
+        | CoreEvent::TilePayload { frame_seq, .. }
+        | CoreEvent::NeedsH264 { frame_seq, .. } => echoes.content_applied(*frame_seq),
+        CoreEvent::FrameDimensions { .. }
+        | CoreEvent::PaletteUpdated { .. }
+        | CoreEvent::DecodeError { .. }
+        | CoreEvent::Evicted { .. } => {}
+    }
+}
+
 /// Handle a [`RenderMsg::DebugMapFrame`]: look up the exported buffer, map
 /// it, and reply. Never panics on a bad `buffer_id` or an unconstructed
 /// renderer -- errors are reported to the caller instead, since this is a
@@ -654,6 +671,9 @@ pub(crate) struct RenderThreadArgs {
     /// The host's last reported presentation, if it reported one before this
     /// session started; later ones arrive as [`RenderMsg::Presentation`].
     pub presentation: Option<Presentation>,
+    /// The instant the session clock reads zero: the clock INPUT is stamped
+    /// from, which an echoed input's latency is measured against.
+    pub clock_base: std::time::Instant,
     /// The embedder's GPU knobs. This thread reads no environment.
     pub gpu: ghostframe_client_gpu::config::GpuOptions,
 }
@@ -688,6 +708,7 @@ fn run_with_context(
         self_tx,
         frame_interval,
         presentation,
+        clock_base,
         gpu,
     } = args;
     let ctx = match ctx {
@@ -741,6 +762,8 @@ fn run_with_context(
     if let Some(p) = presentation {
         clock.set_presentation(p);
     }
+    // Echoed inputs waiting for their frame's content to reach a publish.
+    let mut echoes = ghostframe_client_core::echo::EchoTracker::default();
     // Events were applied (or a publish was retried) and `flush` + `publish`
     // have not run for them yet because the clock said wait.
     let mut render_due = false;
@@ -809,6 +832,7 @@ fn run_with_context(
                 }
                 RenderMsg::Core(ev) => {
                     tally.record(&ev);
+                    track_echo(&mut echoes, &ev);
                     got_event |= handle_core_event(&env, &mut renderer, &mut cdf53_gpu, ev);
                 }
                 RenderMsg::SlabTile {
@@ -819,6 +843,7 @@ fn run_with_context(
                 } => {
                     tally.tile_ready += 1;
                     tally.tile_slab += 1;
+                    echoes.content_applied(frame_seq);
                     got_event |= handle_slab_tile(
                         &mut renderer,
                         upload_pool.as_ref(),
@@ -881,6 +906,7 @@ fn run_with_context(
                 }
                 Ok(RenderMsg::Core(ev)) => {
                     tally.record(&ev);
+                    track_echo(&mut echoes, &ev);
                     got_event |= handle_core_event(&env, &mut renderer, &mut cdf53_gpu, ev);
                 }
                 Ok(RenderMsg::SlabTile {
@@ -891,6 +917,7 @@ fn run_with_context(
                 }) => {
                     tally.tile_ready += 1;
                     tally.tile_slab += 1;
+                    echoes.content_applied(frame_seq);
                     got_event |= handle_slab_tile(
                         &mut renderer,
                         upload_pool.as_ref(),
@@ -990,8 +1017,18 @@ fn run_with_context(
                     tally.publish_starved += 1;
                 }
                 publish_pending = flush_ok && published_frame.is_none();
-                if let Some(pf) = published_frame {
+                if let Some(mut pf) = published_frame {
                     tally.publishes += 1;
+                    // The first publish after an echoed frame's content was
+                    // applied is when that content reaches the host.
+                    pf.input_latency = echoes
+                        .presented(
+                            std::time::Instant::now()
+                                .saturating_duration_since(clock_base)
+                                .as_micros() as u64,
+                        )
+                        .into_iter()
+                        .next();
                     maybe_dump_export(r, &pf, &mut export_dumps, &dump_cfg);
                     let frame_id = pf.frame_id;
                     *published.lock().unwrap_or_else(|e| e.into_inner()) = Some(pf);
@@ -1102,7 +1139,49 @@ mod tests {
             drm_format: 0,
             fd: -1,
             planes: vec![],
+            input_latency: None,
         }
+    }
+
+    /// An echo is presented by the content of its own frame, whichever kind
+    /// (a tile, an H.264 access unit), and by no other frame's.
+    #[test]
+    fn track_echo_pairs_an_echo_with_its_frames_content() {
+        use ghostframe_client_core::echo::{EchoTracker, FrameEcho};
+        let echo = |frame_seq| {
+            CoreEvent::InputEcho(FrameEcho {
+                frame_seq,
+                input_echo: 100,
+                stages: [10, 20],
+                echo_source: 0,
+            })
+        };
+        let tile = |frame_seq| CoreEvent::TileReady {
+            frame_seq,
+            tile_x: 0,
+            tile_y: 0,
+            rgba: Vec::new(),
+        };
+        let h264 = |frame_seq| CoreEvent::NeedsH264 {
+            frame_seq,
+            timestamp_us: 0,
+            is_keyframe: true,
+            ref_frame_seq: 0,
+            flags: 0,
+            slots: 0,
+            reset_decoder: false,
+            payload: Vec::new(),
+        };
+        let mut t = EchoTracker::default();
+        track_echo(&mut t, &echo(5));
+        track_echo(&mut t, &echo(6));
+        track_echo(&mut t, &tile(4));
+        assert!(t.presented(1_000).is_empty(), "another frame's tile");
+        track_echo(&mut t, &tile(5));
+        track_echo(&mut t, &h264(6));
+        let got = t.presented(1_100);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|l| l.total_us == 1_000 && l.server_us == 30));
     }
 
     /// The slot must not outlive the renderer whose fds its frame names.
@@ -1215,6 +1294,7 @@ mod tests {
                     self_tx,
                     frame_interval: Duration::ZERO,
                     presentation: None,
+                    clock_base: Instant::now(),
                     gpu: Default::default(),
                 })
                 .expect("the render loop ended without a GPU failure")
@@ -1320,6 +1400,7 @@ mod tests {
                     self_tx,
                     frame_interval: interval,
                     presentation: None,
+                    clock_base: Instant::now(),
                     gpu: Default::default(),
                 })
                 .expect("the render loop ended without a GPU failure")
@@ -1654,6 +1735,7 @@ mod tests {
                         self_tx,
                         frame_interval: Duration::ZERO,
                         presentation: None,
+                        clock_base: Instant::now(),
                         gpu: Default::default(),
                     },
                     ctx,
@@ -1793,6 +1875,7 @@ mod tests {
                 self_tx,
                 frame_interval: Duration::ZERO,
                 presentation: None,
+                clock_base: Instant::now(),
                 gpu,
             })
         });

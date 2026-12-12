@@ -24,6 +24,10 @@ use ghostframe_protocol::protocol::{h264_payload_room, tile_payload_room};
 
 /// The frame in flight and the frame worker: sequence numbers, dirty tracking, the pipeline and its cushions.
 pub(super) struct FramePath {
+    /// The bridge clock (microseconds since `epoch`) when the frame in flight
+    /// was handed to the pipeline: the "capture start" of FRAME_INFO's
+    /// `stages` (spec 5.3). Refreshed by every path that queues a FRAME_INFO.
+    pub(super) capture_started_us: u64,
     /// Monotonically increasing frame sequence number (wrapping).
     pub(super) frame_seq: u32,
     /// Per-tile dirty detection.
@@ -1077,6 +1081,7 @@ impl IoBridge {
         pre_us: u64,
     ) {
         let meta = FrameMeta::of(&frame);
+        self.note_capture_start();
         let controls = std::mem::take(&mut self.frame_path.pending_controls);
         let want_diag = self.diagnostics.diagnose_gpu_pipeline;
         let sent = self.frame_path.frame_pipeline.as_ref().is_some_and(|p| {

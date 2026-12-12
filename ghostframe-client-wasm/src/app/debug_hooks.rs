@@ -43,6 +43,7 @@ const STATS_FRAMES: &str = "__ghostframeStatsFrames";
 const CDF53_DISPATCH_SEEN: &str = "__cdf53DispatchSeen";
 const CDF53_PUSHED_TO_QUEUE: &str = "__cdf53PushedToQueue";
 const RENDERER: &str = "__ghostframeRenderer";
+const INPUT_LATENCY: &str = "__ghostframeInputLatency";
 // Functions.
 const HEALTH: &str = "__ghostframeHealth";
 const RENDERER_STATE: &str = "__ghostframeRendererState";
@@ -70,6 +71,7 @@ pub const E2E_GLOBALS: &[&str] = &[
     CDF53_DISPATCH_SEEN,
     CDF53_PUSHED_TO_QUEUE,
     RENDERER,
+    INPUT_LATENCY,
     HEALTH,
     RENDERER_STATE,
     TILE,
@@ -280,6 +282,21 @@ pub fn install(window: &web_sys::Window, h: DebugHandles) -> Logs {
         window,
         CDF53_PUSHED_TO_QUEUE,
         read(CDF53_PUSHED_TO_QUEUE, |r| r.cdf53_pushed_to_queue.into()),
+    );
+    // `null` until an echoed input's frame has been presented, then the newest
+    // `{ totalUs, serverUs, echoSource, count }` (spec 8.4).
+    set_getter(
+        window,
+        INPUT_LATENCY,
+        read(INPUT_LATENCY, |r| match r.input_latency {
+            None => JsValue::NULL,
+            Some(l) => obj(&[
+                ("totalUs", l.total_us.into()),
+                ("serverUs", l.server_us.into()),
+                ("echoSource", l.echo_source.into()),
+                ("count", r.input_latency_count.into()),
+            ]),
+        }),
     );
     let renderer = h.renderer.clone();
     set_getter(window, RENDERER, move || {

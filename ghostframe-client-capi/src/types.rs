@@ -144,6 +144,21 @@ pub struct gf_frame {
     pub acquire_fence_fd: i32,
     pub n_damage: u32,
     pub damage: *const gf_rect,
+    /// Appended after revision 1 (a caller built against the older header never
+    /// sees these four): the input-to-display latency of an echoed input, valid
+    /// when `has_input_echo` is set. Set on the first frame that presents
+    /// content of the `frame_seq` the server named as answering an INPUT.
+    ///
+    /// `input_latency_us` is the total, on the client's own clock (the INPUT's
+    /// stamp to this frame being published); `server_latency_us` is the share
+    /// the server spent (injection to its FRAME_INFO being built; queueing and
+    /// pacing excluded). Network plus client is the difference. `echo_source` is
+    /// 0 when the library guessed (the first changed frame after the injection:
+    /// a heuristic, not proven causality) and 1 when the embedder named the frame.
+    pub has_input_echo: bool,
+    pub input_latency_us: u32,
+    pub server_latency_us: u32,
+    pub echo_source: u8,
 }
 
 /// What the client knows about its own display, so the server can negotiate a
@@ -213,8 +228,15 @@ unsafe impl crate::abi::Pod for gf_client_config {}
 pub(crate) const GF_CLIENT_CONFIG_SIZE_V1: usize = size_of::<gf_client_config>();
 /// Size of revision 1 of [`gf_event`].
 pub(crate) const GF_EVENT_SIZE_V1: usize = size_of::<gf_event>();
-/// Size of revision 1 of [`gf_frame`].
-pub(crate) const GF_FRAME_SIZE_V1: usize = size_of::<gf_frame>();
+/// Size of revision 1 of [`gf_frame`]: where the input-latency fields, appended
+/// after it, begin. Not `size_of::<gf_frame>()`: that grows with every field
+/// appended, and a caller built against an older header would be refused. The
+/// literal pins the layout, so moving a field of revision 1 fails to compile.
+pub(crate) const GF_FRAME_SIZE_V1: usize = std::mem::offset_of!(gf_frame, has_input_echo);
+const _: () = assert!(
+    GF_FRAME_SIZE_V1 == 104,
+    "revision 1 of gf_frame is 104 bytes"
+);
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

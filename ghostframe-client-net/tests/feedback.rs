@@ -151,7 +151,7 @@ fn an_h264_client_advertises_both_h264_hello_bits() {
         .collect();
     assert_eq!(
         &got[..4],
-        &[0x01, 0x01, 0x00, 0x01],
+        &[0x01, 0x01, 0x00, 0x11],
         "HELLO, got {got:02x?}"
     );
 }

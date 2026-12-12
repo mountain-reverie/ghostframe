@@ -315,7 +315,10 @@ impl TileDecoder {
                     data: TileData::Cdf53Wire { .. },
                     ..
                 }
-                | Event::PaletteUpdated { .. } => {}
+                | Event::PaletteUpdated { .. }
+                // Metadata about a later frame: it neither needs the pending
+                // tiles drawn first nor changes them.
+                | Event::InputEcho(_) => {}
                 Event::TileReady { .. }
                 | Event::FrameDimensions { .. }
                 | Event::NeedsH264 { .. }
@@ -450,6 +453,7 @@ impl TileDecoder {
             other @ (Event::TileReady { .. }
             | Event::NeedsH264 { .. }
             | Event::DecodeError { .. }
+            | Event::InputEcho(_)
             | Event::Evicted { .. }) => return emit(sink, BatchStep::Out(Decoded::Event(other))),
         }
         true

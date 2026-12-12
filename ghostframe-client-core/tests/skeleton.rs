@@ -10,10 +10,10 @@ fn new_core_emits_hello_on_stream_then_nothing() {
         },
         0,
     );
-    // HELLO: [0x01, len 1, 0][caps], CAP_H264 = 0x01.
+    // HELLO: [0x01, len 1, 0][caps], CAP_H264 = 0x01 | CAP_INPUT_ECHO = 0x10.
     assert_eq!(
         core.poll_transmit(0),
-        Some(PollOutput::Stream(vec![0x01, 0x01, 0x00, 0x01]))
+        Some(PollOutput::Stream(vec![0x01, 0x01, 0x00, 0x11]))
     );
     assert_eq!(core.poll_transmit(0), None);
 }
@@ -41,12 +41,12 @@ fn hello_advertises_h264_only_when_configured() {
     );
     assert_eq!(
         core.poll_transmit(0),
-        Some(PollOutput::Stream(vec![0x01, 0x01, 0x00, 0x01]))
+        Some(PollOutput::Stream(vec![0x01, 0x01, 0x00, 0x11]))
     );
     let mut core = ClientCore::new(ClientConfig::default(), 0);
     assert_eq!(
         core.poll_transmit(0),
-        Some(PollOutput::Stream(vec![0x01, 0x01, 0x00, 0x00]))
+        Some(PollOutput::Stream(vec![0x01, 0x01, 0x00, 0x10]))
     );
 }
 

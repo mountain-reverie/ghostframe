@@ -65,6 +65,8 @@ use display_mode::{MIN_MODE_HEIGHT, MIN_MODE_WIDTH};
 
 #[path = "io_bridge/inbound_diag.rs"]
 mod inbound_diag;
+#[path = "io_bridge/input_echo.rs"]
+mod input_echo;
 use inbound_diag::InboundDiag;
 #[path = "io_bridge/session.rs"]
 mod session;
@@ -898,6 +900,7 @@ impl IoBridge {
             },
             stats: StatsService::new(),
             frame_path: FramePath {
+                capture_started_us: 0,
                 frame_seq: 0,
                 dirty_tracker: DirtyTracker::new(0, 0),
                 force_dirty_frames: 0,
@@ -970,6 +973,7 @@ impl IoBridge {
             host: HostIo {
                 input_injector: None,
                 held_input: crate::transport::input_inject::HeldInput::default(),
+                input_echo: input_echo::InputEcho::default(),
                 display_controller: None,
                 feedback: None,
                 display_scale_milli: DEFAULT_SCALE_MILLI,
@@ -1398,6 +1402,10 @@ impl IoBridge {
                     if let Some(injector) = self.host.input_injector.as_ref() {
                         apply_input(injector.as_ref(), &msg.event);
                         self.host.held_input.note(&msg.event);
+                        let injected_us = now_std().duration_since(self.epoch).as_micros() as u64;
+                        self.host
+                            .input_echo
+                            .on_injected(msg.client_time_us, injected_us);
                     }
                 }
             }

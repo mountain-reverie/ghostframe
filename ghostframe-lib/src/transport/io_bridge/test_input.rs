@@ -7,10 +7,15 @@ pub(crate) use ghostframe_protocol::feedback_stream::{INPUT_MSG_TYPE, InputEvent
 
 /// The wire form of `event`, with `client_time_us` 0.
 pub(crate) fn input_bytes(event: InputEvent) -> Vec<u8> {
+    input_bytes_at(event, 0)
+}
+
+/// The wire form of `event` stamped `client_time_us`.
+pub(crate) fn input_bytes_at(event: InputEvent, client_time_us: u32) -> Vec<u8> {
     let mut v = Vec::new();
     InputMsg {
         event,
-        client_time_us: 0,
+        client_time_us,
     }
     .encode(&mut v);
     v

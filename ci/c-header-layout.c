@@ -54,7 +54,7 @@ _Static_assert(offsetof(gf_event, frame_id) == 16, "event.frame_id");
 _Static_assert(offsetof(gf_event, message) == 20, "event.message");
 _Static_assert(offsetof(gf_event, disconnect_expected) == 276, "event.disconnect_expected");
 
-_Static_assert(sizeof(gf_frame) == 104, "gf_frame");
+_Static_assert(sizeof(gf_frame) == 120, "gf_frame");
 _Static_assert(offsetof(gf_frame, struct_size) == 0, "frame.struct_size");
 _Static_assert(offsetof(gf_frame, frame_id) == 4, "frame.frame_id");
 _Static_assert(offsetof(gf_frame, buffer_id) == 8, "frame.buffer_id");
@@ -68,5 +68,10 @@ _Static_assert(offsetof(gf_frame, planes) == 40, "frame.planes");
 _Static_assert(offsetof(gf_frame, acquire_fence_fd) == 88, "frame.acquire_fence_fd");
 _Static_assert(offsetof(gf_frame, n_damage) == 92, "frame.n_damage");
 _Static_assert(offsetof(gf_frame, damage) == 96, "frame.damage");
+/* Appended after revision 1, which ended at `damage` (104 bytes). */
+_Static_assert(offsetof(gf_frame, has_input_echo) == 104, "frame.has_input_echo");
+_Static_assert(offsetof(gf_frame, input_latency_us) == 108, "frame.input_latency_us");
+_Static_assert(offsetof(gf_frame, server_latency_us) == 112, "frame.server_latency_us");
+_Static_assert(offsetof(gf_frame, echo_source) == 116, "frame.echo_source");
 
 _Static_assert(GF_ABI_VERSION == 1, "ABI revision 1");

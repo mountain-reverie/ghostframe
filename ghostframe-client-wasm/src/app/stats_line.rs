@@ -5,6 +5,7 @@
 //! side gathers `StatsInputs` and logs what `on_tick` returns.
 
 use ghostframe_client_core::DecodeErrorCode;
+use ghostframe_client_core::echo::InputLatency;
 use ghostframe_protocol::codec::cdf53::CDF53_PASS_COUNT;
 use ghostframe_protocol::protocol::Codec;
 
@@ -53,6 +54,9 @@ pub struct StatsLine {
     last_key: String,
     cdf53_fails: u32,
     cdf53_last: Option<u8>,
+    /// The newest echoed-input latency and how many there have been.
+    latency: Option<InputLatency>,
+    latencies: u32,
 }
 
 fn add(a: u32, b: u32) -> u32 {
@@ -73,6 +77,13 @@ impl StatsLine {
             cdf53: add(self.totals.cdf53, d.cdf53),
             h264: add(self.totals.h264, d.h264),
         };
+    }
+
+    /// An echoed input's frame was presented: remember the layers of its
+    /// latency for the next line.
+    pub fn note_latency(&mut self, l: InputLatency) {
+        self.latency = Some(l);
+        self.latencies = self.latencies.wrapping_add(1);
     }
 
     /// Count the CDF 5/3 prevalidation failures among routed events. Runs in
@@ -104,7 +115,7 @@ impl StatsLine {
 
         // The key excludes `raf` (always changes).
         let key = format!(
-            "drain:{}/{}/{}/{}|fb:{}x{}|fails:{}|nack:{}|skips:{:?}",
+            "drain:{}/{}/{}/{}|fb:{}x{}|fails:{}|nack:{}|skips:{:?}|echoes:{}",
             d.solid,
             d.palrle,
             d.cdf53,
@@ -113,7 +124,8 @@ impl StatsLine {
             i.fb.1,
             self.cdf53_fails,
             i.nack_sent,
-            i.record_skips
+            i.record_skips,
+            self.latencies
         );
         if key == self.last_key {
             return None;
@@ -156,6 +168,21 @@ impl StatsLine {
         if reserved + unknown + malformed > 0 {
             lines.push(format!(
                 "records-skipped: reserved={reserved} unknown={unknown} malformed={malformed}"
+            ));
+        }
+        if let Some(l) = self.latency {
+            // "First changed frame after the input" (spec 8.2) unless the source
+            // says the embedder named the frame.
+            lines.push(format!(
+                "input-latency: total={}us server={}us net+client={}us src={}",
+                l.total_us,
+                l.server_us,
+                l.network_and_client_us(),
+                if l.echo_source == 0 {
+                    "heuristic"
+                } else {
+                    "embedder"
+                },
             ));
         }
         lines.push(format!("nack_sent={}", i.nack_sent));
@@ -213,6 +240,34 @@ mod tests {
         assert_eq!(lines[1], "cdf53-coverage: tiles=0");
         assert_eq!(lines.last().unwrap(), "nack_sent=0");
         assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn an_echoed_input_adds_a_latency_line_and_is_a_change() {
+        let mut s = StatsLine::new();
+        assert!(s.on_tick(&inputs(2500.0)).is_some());
+        // Nothing changed but time: suppressed.
+        assert_eq!(s.on_tick(&inputs(5000.0)), None);
+        s.note_latency(InputLatency {
+            total_us: 31_000,
+            server_us: 4_500,
+            echo_source: 0,
+        });
+        let lines = s
+            .on_tick(&inputs(7600.0))
+            .expect("a measured latency is a change");
+        assert!(
+            lines.contains(
+                &"input-latency: total=31000us server=4500us net+client=26500us src=heuristic"
+                    .to_string()
+            ),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.last().unwrap(),
+            "nack_sent=0",
+            "the latency line comes before the tail"
+        );
     }
 
     #[test]

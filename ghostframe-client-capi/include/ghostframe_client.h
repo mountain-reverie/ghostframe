@@ -335,6 +335,23 @@ typedef struct gf_frame {
   int32_t acquire_fence_fd;
   uint32_t n_damage;
   const struct gf_rect *damage;
+  /**
+   * Appended after revision 1 (a caller built against the older header never
+   * sees these four): the input-to-display latency of an echoed input, valid
+   * when `has_input_echo` is set. Set on the first frame that presents
+   * content of the `frame_seq` the server named as answering an INPUT.
+   *
+   * `input_latency_us` is the total, on the client's own clock (the INPUT's
+   * stamp to this frame being published); `server_latency_us` is the share
+   * the server spent (injection to its FRAME_INFO being built; queueing and
+   * pacing excluded). Network plus client is the difference. `echo_source` is
+   * 0 when the library guessed (the first changed frame after the injection:
+   * a heuristic, not proven causality) and 1 when the embedder named the frame.
+   */
+  bool has_input_echo;
+  uint32_t input_latency_us;
+  uint32_t server_latency_us;
+  uint8_t echo_source;
 } gf_frame;
 
 #ifdef __cplusplus

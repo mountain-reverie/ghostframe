@@ -115,6 +115,10 @@ pub struct PublishedFrame {
     /// this frame is released or the ring is dropped.
     pub fd: i32,
     pub planes: Vec<PlaneLayout>,
+    /// The latency of an echoed input whose frame's content this publish is the
+    /// first to show (spec 8.4). Always `None` out of the ring; the render
+    /// thread, which knows what it applied, fills it in.
+    pub input_latency: Option<ghostframe_client_core::echo::InputLatency>,
 }
 
 /// How a publish copied its damage into the export buffer.
@@ -673,6 +677,7 @@ impl ExportRing {
             drm_format: crate::export::EXPORT_DRM_FORMAT,
             fd: exported.raw_fd(),
             planes: exported.planes.clone(),
+            input_latency: None,
         })
     }
 

@@ -89,6 +89,7 @@ fn kinds(calls: &[HookCall]) -> Vec<&'static str> {
             HookCall::Swallowed { .. } => "Swallowed",
             HookCall::RendererError { .. } => "RendererError",
             HookCall::ServerStream { .. } => "ServerStream",
+            HookCall::InputLatency(_) => "InputLatency",
         })
         .collect()
 }
