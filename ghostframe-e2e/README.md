@@ -52,7 +52,10 @@ below or `NetProfile::loss`.
 
 - `GHOSTFRAME_<DIR>_LOSS_PROBABILITY` - f32 in `[0.0, 1.0]`, default `0.0`
 - `GHOSTFRAME_<DIR>_LOSS_PREDICATE` - `all` / `tile` / `ack` /
-  `palrle_bundled` / `palrle_thin`, default `all`
+  `palrle_bundled` / `palrle_thin`, default `all`. `tile`, `palrle_bundled`
+  and `palrle_thin` are `OUTBOUND` only (they match the server's TILE
+  records); `ack` is `INBOUND` only (the client's ACK). In the other
+  direction they drop nothing
 - `GHOSTFRAME_<DIR>_LOSS_SEED` - u64, default `0`
 
 (Source of truth: `loss_injector_from_lookup` in `ghostframe-lib/src/config.rs`.)

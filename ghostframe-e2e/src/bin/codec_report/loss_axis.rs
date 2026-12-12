@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Loss-axis bench: re-runs one scene at 6 inbound-loss rates
-//! by setting GHOSTFRAME_INBOUND_LOSS_PROBABILITY before each run.
+//! Loss-axis bench: re-runs one scene at 6 outbound-loss rates (the server's datagrams to the client, `tile` predicate)
+//! by setting GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY before each run.
 //! Default scene is the existing mode_switch alternating cycle at a
 //! comfortable bandwidth point — the classifier has clear flips to
 //! make, and the loss axis varies how often loss_override fires vs

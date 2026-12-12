@@ -1152,8 +1152,20 @@ async fn p_b_population_refs_twin_with_a_pessimistic_raise_yield() {
 /// 0.11.19's ACK bundling patched out of quinn-proto. The median
 /// `pre_over_link` is 1.019 against 0.954 with it patched out, and the guard
 /// released on 88 of 96 against 96 of 96.
+///
+/// Re-measured 2026-12-12 after the wire-protocol cleanup (#521), which
+/// shortened the tile and control records (the sim is byte-chaotic, so a
+/// shorter wire moves timelines): row 4 (6 timelines, a 1 ms path, chatter at
+/// once) misses 3 (hits 3 of 6; all six reach the headroom, at 11700 ms against
+/// the 11 s bound), against inside its allowance of 2 at 29b26882 (before the
+/// cleanup). With every record padded back to its old wire size (tile +10 B,
+/// FRAME_DIMENSIONS +19 B, H.264 fragments +6 B at the 9-era boundaries;
+/// scratch, not committed) it misses 2 (hits 4 of 6), so the move is a
+/// byte-count shift, not a behaviour change. Row 4's allowance is 4 (measured
+/// plus 1, as for the pessimistic twin below); the other rows and the bound
+/// are as they were.
 const REFS_TWIN_ALLOWED_MISSES: [(usize, usize); 6] =
-    [(11, 1), (5, 0), (5, 0), (9, 0), (2, 0), (2, 0)];
+    [(11, 1), (5, 0), (5, 0), (9, 0), (4, 0), (2, 0)];
 
 /// The same rows with the raise at the pessimistic yield (0.86, the VCE's
 /// minimum): 12, 6, 5, 2, 0, 1 measured. The raise at that yield finds the

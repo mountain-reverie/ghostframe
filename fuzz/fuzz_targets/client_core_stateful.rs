@@ -187,9 +187,12 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
         Record::Other { kind, body } => {
             // 0x06 to 0x08 are reserved; everything from 0x09 up is unassigned
             // (0x01 to 0x05 are the five kinds the receiver decodes).
-            let kind = match kind % 4 {
+            // `kind` is a byte: 0..=2 give the reserved kinds, the rest map onto
+            // 0x09..=0xFF (247 values). 0x00 is invalid in every namespace
+            // (record.rs), so it is not generated.
+            let kind = match *kind {
                 k @ 0..=2 => 0x06 + k,
-                _ => 0x09 + (kind / 4) % 0xF0,
+                k => 0x09 + (k - 3) % 0xF7,
             };
             let mut r = vec![kind];
             r.extend_from_slice(&body[..body.len().min(64)]);
