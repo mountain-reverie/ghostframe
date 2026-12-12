@@ -444,8 +444,9 @@ delay another's deadlines:
 
   It flushes and publishes at most once per refresh
   (`ghostframe-client-native/src/frame_clock.rs`). A host that reports when
-  its frames reach the screen (`gf_client_presentation_feedback`; the CLI's
-  Wayland backend feeds it from `wp_presentation`) latches that to the
+  its frames reach the screen (`gf_client_presentation_feedback`; the CLI
+  feeds it from `wp_presentation` on Wayland and from Present's
+  `CompleteNotify` on X11, the refresh measured over many vblanks) latches that to the
   display: one flush half a refresh before each predicted presentation, so a
   change that arrives as a burst of datagrams lands in one picture. Without
   reports the clock paces itself and the first change after a quiet spell is
