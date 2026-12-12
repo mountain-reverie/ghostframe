@@ -181,6 +181,11 @@ pub async fn setup_e2e_server_as(
         // port, so its page Origin is https://127.0.0.1:<port>; the CONNECT
         // Origin check admits only the node's own FQDN otherwise.
         .with_env_var("GHOSTFRAME_WEB_ORIGINS", "https://127.0.0.1:*");
+    // `tc netem` on the container's own interface (`net_shape::NetShape`)
+    // needs NET_ADMIN, which a GPU spec gets through `privileged`; granting
+    // the capability alone lets a non-GPU test shape its link too. It reaches
+    // only the container's network namespace.
+    server_image = server_image.with_cap_add("NET_ADMIN");
     if spec.gpu {
         server_image = server_image.with_env_var("XORG_CONF", "/etc/X11/xorg-vkms.conf");
         server_image = server_image.with_mount(Mount::bind_mount("/dev/dri", "/dev/dri"));

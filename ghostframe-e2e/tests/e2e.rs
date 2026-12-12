@@ -1500,6 +1500,62 @@ async fn e2e_codec_transition() -> Result<()> {
     Ok(())
 }
 
+/// The browser's repair-status stream reaches the server with the right
+/// stream-kind byte (0x02).
+///
+/// On a clean link the browser never opens that stream: it carries RECOVERED,
+/// DECLINED and CONTENT_REJECTED, and the adaptive FEC sends no repair until
+/// loss is shown. So this test loses real packets with `tc netem` on the
+/// server's egress (the injected `GHOSTFRAME_OUTBOUND_LOSS_*` drops records
+/// before they are bundled, which FEC never sees), keeps a spinner moving so
+/// blocks keep closing, and waits for the server to have read status records.
+/// A wrong kind byte would show as `unknown_stream_kinds` with no status
+/// record, and be repaired by retransmission otherwise unseen.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_repair_status_stream_reaches_the_server() -> Result<()> {
+    use ghostframe_e2e::harness::net_shape::NetShape;
+
+    let setup = setup_e2e_webgpu("--solid-red --spinner").await?;
+    let container = setup.server.server_container_name.clone();
+    NetShape {
+        delay_us: 5_000,
+        loss_pct: 3.0,
+        ..NetShape::perfect()
+    }
+    .apply(&container)
+    .context("apply lossy netem")?;
+    let qdisc = NetShape::verify(&container).context("read back qdisc")?;
+    assert!(
+        qdisc.contains("netem") && qdisc.contains("loss"),
+        "lossy netem was not applied to {container}; qdisc reads: {qdisc:?}"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let health = loop {
+        let logs = helpers::read_server_logs_stripped(&container);
+        match helpers::inbound_stream_health(&logs) {
+            Ok(h) if h.status_records > 0 => break h,
+            last if std::time::Instant::now() >= deadline => {
+                NetShape::clear(&container).ok();
+                panic!(
+                    "the server read no repair-status record within 60 s of 3 % loss \
+                     (a wrong stream-kind byte, or FEC never engaged): {last:?}"
+                )
+            }
+            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    };
+    NetShape::clear(&container).ok();
+    if let Err(why) = health.assert_clean() {
+        panic!("the server refused a client stream: {why}");
+    }
+    eprintln!(
+        "repair-status stream: {} records read; {}",
+        health.status_records, health.line
+    );
+    Ok(())
+}
+
 /// Verify edge tiles (non-32-aligned resolution) render correctly.
 ///
 /// Uses 700x500 resolution (22 full cols + 1 partial col of 28px wide,
