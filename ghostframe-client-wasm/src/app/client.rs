@@ -878,12 +878,6 @@ async fn run(
     let feedback_writer = match &bidi {
         Some(b) => {
             let w = b.writable().get_writer().map_err(|e| js_message(&e))?;
-            // The stream kind leads the stream, ahead of the HELLO the core
-            // queued. Writes queue in call order, and nothing else holds this
-            // writer yet.
-            // A failed write is logged once, like the stream's other writes.
-            LoggedWriter::new(w.clone(), "feedback stream kind write failed")
-                .write(&crate::core::FEEDBACK_STREAM_OPEN);
             Some(w)
         }
         None => None,
@@ -922,6 +916,14 @@ async fn run(
     });
     let _ = app_cell.set(app.clone());
 
+    // The stream kind leads the feedback stream, ahead of the HELLO the core
+    // queued. It goes through the app's own feedback writer (kept for the
+    // session, so its once-only failure warning can still fire when the write
+    // rejects later), and nothing has been written to that writer yet: writes
+    // queue in call order.
+    if let Some(f) = app.borrow().feedback.as_ref() {
+        f.write(&crate::core::FEEDBACK_STREAM_OPEN);
+    }
     // Flush the HELLO the core queued at construction, before any input
     // listener exists, so no input event can beat it onto the feedback stream.
     app.borrow_mut().drain_transmit();
