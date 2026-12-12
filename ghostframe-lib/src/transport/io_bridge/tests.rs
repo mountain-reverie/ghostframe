@@ -878,6 +878,61 @@ async fn dispatch_feedback_updates_adaptation_context() {
     assert!(!bridge.mode.adaptation_context.suspended);
 }
 
+/// ACK v4 end to end: two bundles that departed 10 ms apart (the ledger's
+/// `depart_us`) and are acknowledged with arrivals 300 ms apart raise the flag.
+#[tokio::test]
+async fn an_ack_v4_with_an_arrival_hole_raises_suspension() {
+    let mut bridge = make_bridge_for_test().await;
+    for (seq, depart_us, _) in [(1u32, 50_000u64, 0u16), (2, 60_000, 0)] {
+        let mut tx = ledger_tx(depart_us, 1_200, seq);
+        tx.depart_us = Some(depart_us);
+        bridge
+            .loss
+            .transmission_ledger
+            .record_departed(seq, now_std(), tx);
+    }
+    let ack = |seq: u32, ms: u16| test_ack::AckEntry {
+        wire_seq: seq,
+        arrival_time_ms_lo16: ms,
+    };
+    bridge.dispatch_ack_v4_datagram(
+        &test_ack::AckBatch {
+            entries: vec![ack(1, 65_500), ack(2, 65_500u16.wrapping_add(310))],
+        }
+        .encode(),
+    );
+    assert!(
+        bridge.mode.adaptation_context.suspended,
+        "310 ms of arrival (across the lo16 wrap) for 10 ms of departure"
+    );
+}
+
+/// A baseline from the previous client's clock must not be judged against the
+/// new client's arrivals.
+#[tokio::test]
+async fn a_session_reset_forgets_the_suspension_baseline() {
+    let mut bridge = make_bridge_for_test().await;
+    let now_us = bridge.bwe_ms(now_std()) * 1000;
+    let unwrapped = bridge.mode.ack_arrival.unwrap_ms_lo16(5_000);
+    bridge.mode.suspension.on_acked_bundle(0, unwrapped, now_us);
+    bridge
+        .mode
+        .suspension
+        .on_acked_bundle(10_000, unwrapped + 310_000, now_us);
+    bridge.refresh_suspension(now_std());
+    assert!(bridge.mode.adaptation_context.suspended, "precondition");
+
+    bridge.fire_session_reset(ConnectionHandle(1));
+    assert!(!bridge.mode.adaptation_context.suspended);
+    // The new client's clock is elsewhere; its first bundles are 10 ms apart.
+    let a = bridge.mode.ack_arrival.unwrap_ms_lo16(30_000);
+    bridge.mode.suspension.on_acked_bundle(1_000_000, a, now_us);
+    let b = bridge.mode.ack_arrival.unwrap_ms_lo16(30_010);
+    bridge.mode.suspension.on_acked_bundle(1_010_000, b, now_us);
+    bridge.refresh_suspension(now_std());
+    assert!(!bridge.mode.adaptation_context.suspended);
+}
+
 /// Suspension comes from ACK arrivals: a 300 ms hole in the arrivals of
 /// bundles that departed 10 ms apart raises the flag, and it lapses after the
 /// hold.

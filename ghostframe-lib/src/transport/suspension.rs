@@ -139,9 +139,12 @@ mod tests {
         // the baseline does not move.
         d.on_acked_bundle(900_000, 1_000 + 500_000, 1_100_000);
         assert!(!d.is_suspended(1_100_000));
-        // The next bundle is judged against the first one, not the overtaken one.
-        d.on_acked_bundle(1_010_000, 1_000 + 10_000, 1_110_000);
-        assert!(!d.is_suspended(1_110_000));
+        // The next bundle is judged against the first one: 400 ms of arrival
+        // for 10 ms of departure is a stall. Against the overtaken baseline
+        // (departed 900 ms, arrived 501 ms) the gaps are 110 ms and -491 ms,
+        // which cannot flag, so only an unmoved baseline flags here.
+        d.on_acked_bundle(1_010_000, 1_000 + 400_000, 1_110_000);
+        assert!(d.is_suspended(1_110_000));
     }
 
     #[test]

@@ -252,11 +252,10 @@ impl IoBridge {
                         // Whatever the FEC mode: the estimator's loss filter reads it too.
                         if let Some(dep_us) = tx.depart_us {
                             let arrival_us = self.mode.ack_arrival.unwrap_ms_lo16(arrival_lo16);
-                            let now_us = self.bwe_ms(now_for_samples) * 1000;
+                            let now_ms = self.bwe_ms(now_for_samples);
                             self.mode
                                 .suspension
-                                .on_acked_bundle(dep_us, arrival_us, now_us);
-                            let now_ms = self.bwe_ms(now_for_samples);
+                                .on_acked_bundle(dep_us, arrival_us, now_ms * 1000);
                             self.loss
                                 .queue_loss
                                 .on_ack(id, arrival_lo16, dep_us / 1000, now_ms);

@@ -381,6 +381,11 @@ impl IoBridge {
         // An error the previous client sent is not the new client's.
         self.frame_path.deferred_decode_errors.clear();
         self.mode.classifier.reset();
+        // The previous client's arrival stamps are on its own clock: a
+        // baseline from them would be judged against the new client's.
+        self.mode.suspension = Default::default();
+        self.mode.ack_arrival = Default::default();
+        self.mode.adaptation_context.suspended = false;
         // The session starts in H.264 with nothing on the client's screen.
         self.mode.exit_repaint.on_session_reset();
         // The previous client's send rate and held run limit are not the new
