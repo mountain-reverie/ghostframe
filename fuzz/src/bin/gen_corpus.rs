@@ -32,7 +32,8 @@ use ghostframe_protocol::feedback_stream::{
 use ghostframe_protocol::protocol::{
     fragment_frame_ref, Codec, FrameAck, FrameRefInfo, TileNackEntry, TileNackEnvelope,
 };
-use ghostframe_protocol::record::{build_frame_dimensions_record, TileRecord};
+use ghostframe_protocol::frame_info::FrameInfo;
+use ghostframe_protocol::record::{build_frame_dimensions_record, parse_record, Record, TileRecord};
 use ghostframe_protocol::stats::{
     MetricDescriptor, MetricGroup, MetricKind, MetricValue, StatsSample, StatsSchema,
     StatsSubscribe,
@@ -84,6 +85,30 @@ fn tile_datagrams() -> Vec<Vec<u8>> {
     .encode()];
     v.extend(fragment_frame_ref(9, FrameRefInfo::IDR, &[0u8; 3000], 1000).unwrap());
     v.push(build_frame_dimensions_record(1, 1920, 1080));
+    // FRAME_INFO (kind 0x03): every field, then one with a grown capture_us and
+    // an unknown field in front of the rest, which a reader must skip.
+    let info = FrameInfo {
+        frame_seq: 7,
+        capture_us: Some(1000),
+        input_echo: Some(500),
+        stages: Some([10, 20]),
+        echo_source: Some(1),
+    };
+    let mut rec = Vec::new();
+    info.encode(&mut rec);
+    match parse_record(&rec) {
+        Ok(Record::FrameInfo { frame_seq, body }) => {
+            assert_eq!(FrameInfo::parse(frame_seq, body), Ok(info))
+        }
+        _ => panic!("the FRAME_INFO seed did not parse"),
+    }
+    v.push(rec);
+    v.push(vec![
+        0x03, 7, 0, 0, 0, // kind, frame_seq
+        0x7F, 2, 0xAA, 0xBB, // unknown field
+        0x01, 6, 1, 0, 0, 0, 0xCC, 0xDD, // capture_us, grown by two bytes
+        0x04, 1, 1, // echo_source
+    ]);
     v
 }
 
