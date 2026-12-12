@@ -41,10 +41,10 @@ sequences. `ci/check-wire-endian.sh` fails the build on `to_be_bytes`,
 `ghostframe-protocol`, `ghostframe-lib/src/transport`, `ghostframe-client-core`,
 `ghostframe-client-wasm`, `ghostframe-client-native` and `ghostframe-client-net`.
 Its allowlist (`ci/wire-endian-allowlist.txt`, one reason per entry) holds the
-process-local framing between Rust and the ghostbridge Go process
+process-local framing between Rust and the in-process Go ghostbridge
 (`io_bridge.rs`, `net_thread.rs`), which is not the client wire, and one test
-helper's hash input. QUIC varints and H.264 bitstream parsing are not in the
-scanned code.
+helper's hash input. The QUIC varint code (`webtransport.rs`) is in the scanned
+files but uses none of the forbidden helpers, so it needs no entry.
 
 **Namespaces.** There are five independent type namespaces, one for each
 channel that carries typed messages, in the direction it carries them. Each has its own registry table in `ghostframe-protocol` and its own

@@ -5,7 +5,7 @@ rules, and acked-reference recovery on the libva-direct and OpenH264 backends
 (section 10). The ffmpeg encoder and the Phase A policy built for it (periodic
 GOP IDR, loss IDR, IDR hold, reopen on a rate change, XOR parity) were removed
 in B7b: every H.264 session is an acked-reference session, and a client that
-sends no HELLO 0x04 is served the tile codec.
+sets no `CAP_H264` bit in its HELLO is served the tile codec.
 
 This is the note to read before touching H.264 code. It names code by file and
 function or constant, not by line. When a constant here disagrees with the
@@ -87,7 +87,7 @@ Encoder backends, the fallback ladder (`io_bridge/frame_backend.rs`,
 
 No encoder has a periodic IDR, and the encoder's rate changes in place with
 each plan. IDRs are the session's, a resolution change, a client decoder
-failure (0x09), an MTU shrink, a same-IDR re-issue, an encoder fault and
+failure (RESET_REQUEST 0x06), an MTU shrink, a same-IDR re-issue, an encoder fault and
 `backend_fallback`.
 
 ## 2. Wire v2 (`ghostframe-protocol`)
@@ -145,7 +145,7 @@ from the acknowledged anchor. Tile XOR parity is gone too; FEC v2 repair
 21 bytes, cumulative over the last 64 frames: bit `i` is frame `newest_seq - i`.
 `newest_seq` is the newest frame the client *handled*, decoded or refused, so a
 run of refusals advances the window instead of falling off it. Both clients
-send it (native and web, HELLO 0x04). It covers every handled frame, but is
+send it (native and web, with `CAP_H264` in HELLO). It covers every handled frame, but is
 only ever queued by `ClientCore::on_timeout`, right behind the ACK (0x01) batch
 in the same drain, so both share a QUIC packet; at most one per 4 ms, on the
 client core's own clock. It has no deadline of its own: a frame ack that no
@@ -161,10 +161,10 @@ reached 0.8 x the new rate against 92 without). `FrameAckWindow` is in
 browserless `H264Report`) and, on an acked-reference session, feeds it to the
 `RefManager` (section 10).
 
-### Reset request, feedback stream 0x09 (client to server)
+### Reset request, RESET_REQUEST 0x06 (client to server)
 
-`[0x09][reason u8][frame_seq u32 LE]`, 6 bytes, on the reliable feedback
-stream (`feedback_stream.rs`, `ResetRequest`).
+`[0x06][len u16 LE = 5][reason u8][frame_seq u32 LE]`, 8 bytes, a TLV message
+on the reliable feedback stream (`feedback_stream.rs`, `ResetRequest`).
 
 | Reason | Value | Sent by |
 |---|---|---|
@@ -183,21 +183,23 @@ the tile codec) until the next HELLO.
 
 ### HELLO capability bits (`feedback_stream.rs`, `client_caps.rs`)
 
-`[0x03][caps]`.
+`[0x01][len u16 LE = 1][caps u8]` (HELLO_MSG_TYPE 0x01, sent first on the
+feedback stream).
 
 | Bit | Name | Meaning |
 |---|---|---|
-| 0x01 | `HELLO_CAP_INDICES_RAW` | PalRLE `indices_raw` payloads |
-| 0x02 | `HELLO_CAP_SUPPORTS_H264` | client can decode and sample H.264. **Gates H.264 together with 0x04.** |
-| 0x04 | `HELLO_CAP_H264_ACKED_REF` | client sends v2 feedback (0x09 resets and 0x05 frame acks). **Required for H.264** (`session.rs::apply_hello`): a client with 0x02 and without 0x04 gets the tile codec |
-| 0xF8 | reserved | server ignores |
+| 0x01 | `CAP_H264` | The client decodes H.264 and sends FRAME_ACK (0x05 datagram) and RESET_REQUEST (0x06). **Required for H.264** (`session.rs::apply_hello`): a client without it gets the tile codec |
+| 0x02 | `CAP_COPY` | reserved |
+| 0x04 | `CAP_TILE_DELTA` | reserved |
+| 0x08 | `CAP_H264_TILE_MASK` | reserved |
+| 0x10 | `CAP_INPUT_ECHO` | the client wants the FRAME_INFO latency echo |
+| 0xE0 | reserved | server ignores |
 
-Both clients set 0x04 with 0x02: the native client whenever it supports H.264,
-the web client always (`ghostframe-client-wasm` passes `h264_acked_ref: true`
-and the browser runs the same gate through wasm). Chrome stays on H.264. The
-server records bit 0x04 (`HELLO received` log line); a session with it, on a
-backend that executes plans, recovers by acked references (section 10).
-Every client reads the 22-byte header regardless.
+Both clients set `CAP_H264` whenever they can decode H.264 (the web client
+runs the same gate through wasm). Chrome stays on H.264. The server records
+the caps (`HELLO received` log line); a session with `CAP_H264`, on a backend
+that executes plans, recovers by acked references (section 10). Every client
+reads the 16-byte fragment header regardless.
 
 ## 3. Server transport
 
@@ -496,7 +498,7 @@ clients):
   thing that does. A stream that sets no flag names a short-term target on the newest
   reference, so the same rule gives the old behaviour: a P whose reference
   never arrived, and everything chained from it, is held back until an IDR, and
-  `GateReset` (0x09) goes out
+  `GateReset` (RESET_REQUEST 0x06) goes out
   at once, paced 2.2 s (the server's own limit is 2 s). A P frame naming no
   reference (flag `NO_REF`) is fed unless the gate is already waiting for an
   IDR. A stream that has shown a non-ref, mark or long-term-target flag is an
@@ -512,7 +514,7 @@ clients):
   output delay answers every frame so and still holds them all, so nothing is
   evicted (the core counts the run, `h264_not_output_stats`, and the native
   renderer warns when older pictures come out instead). `DecodeError` and
-  `NoDecoder` reset the gate and send `DecoderFailure` / `NoDecoder` (0x09).
+  `NoDecoder` reset the gate and send `DecoderFailure` / `NoDecoder` (RESET_REQUEST 0x06).
   All reset requests share one 2.2 s pacing slot, and `NoDecoder` is sent once.
   After an error every result is refused until a frame fed with
   `reset_decoder` (the native renderer also stops decoding until then). The native
@@ -670,7 +672,7 @@ have none):
 ## 10. Acked-reference sessions (Phase B, `io_bridge/h264_refs.rs`)
 
 Every H.264 session recovers from loss without an IDR. The client must have
-sent HELLO 0x04 (`h264_acked_ref`; the classifier is told at the HELLO, so a
+set `CAP_H264` in HELLO (`h264_acked_ref`; the classifier is told at the HELLO, so a
 client without it gets the tile codec), and the encode worker's backend
 executes plans: libva-direct, when the machine has it, else openh264 (the
 subsection "OpenH264 and observed mode" on how it differs). The decision is made
@@ -697,8 +699,8 @@ before the next is made.
 **Feedback** goes to the manager: fragment acknowledgements (`frag_acked`), loss
 verdicts on P fragments (`frame_suspect`: a hypothesis, which the client's
 decoded bit overrides; the queued fragments of that frame are purged and the
-next capture is made whole), the 0x05 frame ack (`frame_ack`), and every 0x09
-reason but `NoDecoder` (`client_reset`, a new epoch that begins with an IDR;
+next capture is made whole), the 0x05 frame ack (`frame_ack`), and every RESET_REQUEST
+(0x06) reason but `NoDecoder` (`client_reset`, a new epoch that begins with an IDR;
 the 2 s limit and the reset-storm stall rule apply). A frame the client
 answered for stops counting as in flight for the stall flag. On these sessions
 progress for the no-progress rule is a frame *newly* decoded, the IDR

@@ -35,6 +35,8 @@ fn bridge() -> IoBridge {
 fn seed(b: &mut IoBridge, n: u32) -> Vec<u32> {
     let now = now_std();
     for i in 0..n {
+        // Header from the protocol encoder; the 6-byte payload is filler, not
+        // a valid Solid payload (nothing here decodes it).
         let frag = TileRecord {
             codec: Codec::Solid,
             repaint: false,

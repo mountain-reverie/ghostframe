@@ -3770,8 +3770,8 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
             let key = EmitKey::new(frame_seq, 1, 2, 0);
             // The emit time now comes from `CacheEntry::last_sent_at`
             // (stamped by `submit_one` below), not from the datagram
-            // bytes; the record is encoded by the protocol crate so it is a
-            // real 20-byte tile record rather than hand-placed filler.
+            // bytes; the header is encoded by the protocol crate and the
+            // 6-byte payload is filler (not a valid Solid payload).
             let frag = TileRecord {
                 codec: Codec::Solid,
                 repaint: false,
@@ -10539,6 +10539,8 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
     test_ack::attach_test_wire(&mut bridge);
     let now = now_std();
     let key = EmitKey::new(100, 1, 2, 0);
+    // Header from the protocol encoder; the 6-byte payload is filler, not a
+    // valid Solid payload (nothing here decodes it).
     let frag = TileRecord {
         codec: Codec::Solid,
         repaint: false,

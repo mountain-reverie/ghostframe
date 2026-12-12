@@ -195,8 +195,10 @@ no `.so` or `.a`.
 because per-crate test runs never touch it. The layouts are
 [docs/wire-protocol.md](docs/wire-protocol.md); every multi-byte integer on the
 wire is little-endian, and `ci/check-wire-endian.sh` (in `just ci-local`) fails
-on a big-endian helper in wire code. Its allowlist is the Rust-to-Go
-ghostbridge framing, which is local and big-endian.
+on a big-endian helper in wire code, on a missing scanned directory, and on a
+stale allowlist entry. Its allowlist is the Rust-to-Go ghostbridge framing
+(local, big-endian), a test that patches that frame, and one test helper's hash
+input.
 
 **A wire change bumps `ghostframe_protocol::WIRE_EPOCH`.** Both clients put it
 in the CONNECT URL (`?gf_epoch=N`) and the server answers 400 to any other, so
