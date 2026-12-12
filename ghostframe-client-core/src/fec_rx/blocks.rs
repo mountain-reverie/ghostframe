@@ -8,7 +8,7 @@ use ghostframe_protocol::fec::feedback::RepairAsk;
 use ghostframe_protocol::fec::frame::{self, Frame, PlainFrame, RepairFrame, SourceFrame};
 use ghostframe_protocol::fec::repair_status::DeclineReason;
 use ghostframe_protocol::fec::timing;
-use ghostframe_protocol::protocol::is_tile_datagram;
+use ghostframe_protocol::record::RECORD_KIND_H264_FRAGMENT;
 
 /// Span assumed while the server advertises nothing; the arithmetic lives in
 /// `ghostframe_protocol::fec::timing`, which the server calls too.
@@ -471,7 +471,8 @@ impl BlockStore {
             b.k = last_k.and_then(|l| u8::try_from(l).ok());
         }
         b.learn_t_adv(f.t_adv);
-        b.h264 |= frame::records(f.records).any(|r| r.is_ok_and(|r| !is_tile_datagram(r)));
+        b.h264 |= frame::records(f.records)
+            .any(|r| r.is_ok_and(|r| r.first() == Some(&RECORD_KIND_H264_FRAGMENT)));
         let sym = SourceFrame {
             last: f.last,
             t_adv: f.t_adv,
@@ -1022,12 +1023,12 @@ mod tests {
 
     /// A record that is a tile datagram (bit 31 of its first u32 set).
     fn tile_rec() -> Vec<u8> {
-        recs(&[&[0x80, 0, 0, 1, 0, 0, 0, 0]])
+        recs(&[&[0x01, 0, 0, 1, 0, 0, 0, 0]])
     }
 
-    /// A record that is not (a frame datagram, so H.264 on this path).
+    /// An H264_FRAGMENT record, so H.264 on this path.
     fn frame_rec() -> Vec<u8> {
-        recs(&[&[0x00, 0, 0, 1, 0, 0, 0, 0]])
+        recs(&[&[0x02, 0, 0, 1, 0, 0, 0, 0]])
     }
 
     /// Codes whose window differs from the unadvertised 43 ms (T = 20 ms advertises code 0).

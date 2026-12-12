@@ -151,7 +151,7 @@ pub struct Cdf53Coverage {
     /// The most-stalled incomplete tiles, capped at
     /// `CDF53_INCOMPLETE_TILES_LIMIT`. Each entry is
     /// `(tile_x, tile_y, received_mask, present_mask, sweep_attempts)`.
-    pub incomplete: Vec<(u8, u8, u16, u16, u8)>,
+    pub incomplete: Vec<(u16, u16, u16, u16, u8)>,
 }
 
 /// Cap on how many incomplete tiles [`Client::cdf53_coverage`] returns, so a

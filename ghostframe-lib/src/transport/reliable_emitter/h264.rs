@@ -32,7 +32,7 @@ pub struct H264Submit {
     pub frame_seq: u32,
     pub frag_idx: u16,
     pub is_idr: bool,
-    /// The whole frame datagram, as `fragment_frame_ref` built it (its id is allocated at submit and kept beside the bytes).
+    /// The whole H264_FRAGMENT record, as `fragment_frame_ref` built it (its id is allocated at submit and kept beside the bytes).
     pub bytes: bytes::Bytes,
     /// When the frame became available (the capture), for `queued_at -> ACK`.
     pub queued_at: std::time::Instant,
@@ -402,12 +402,13 @@ mod tests {
 #[cfg(test)]
 mod emitter_tests {
     use super::*;
-    use crate::transport::protocol::{FRAME_HEADER_SIZE, fragment_frame};
+    use crate::transport::protocol::fragment_frame;
     use crate::transport::reliable_emitter::emission_queue::{Emission, WireClass};
     use crate::transport::reliable_emitter::{
         Content, ReliableTileEmitter, RetxCause, RetxRequest,
     };
     use bytes::Bytes;
+    use ghostframe_protocol::record::H264_FRAGMENT_HEADER_LEN as FRAME_HEADER_SIZE;
     use std::time::{Duration, Instant};
 
     const FRAG: usize = 100;
@@ -415,7 +416,7 @@ mod emitter_tests {
     /// The fragments of one frame of `n` fragments, as `send_h264_frame`
     /// builds them (their `wire_seq` bytes are 0; the id is allocated at submit).
     fn frame(frame_seq: u32, is_idr: bool, n: usize) -> Vec<Bytes> {
-        fragment_frame(frame_seq, 0, is_idr, &vec![0xAB; FRAG * n], FRAG)
+        fragment_frame(frame_seq, is_idr, &vec![0xAB; FRAG * n], FRAG)
             .unwrap()
             .into_iter()
             .map(Bytes::from)
@@ -666,12 +667,17 @@ mod emitter_tests {
         let em = e.next_emission().expect("queued");
         let Emission::Source(bytes, _, _) = &em;
         assert_eq!(
-            bytes[16] & FRAME_FLAG_PAD,
+            bytes[1] & FRAME_FLAG_PAD,
             FRAME_FLAG_PAD,
             "flagged on the wire"
         );
         assert_eq!(record_id_of(&em), ws);
-        assert_eq!(bytes[..8], template[..8], "it still names the old frame");
+        assert_eq!(
+            bytes[2..16],
+            template[2..16],
+            "it still names the old frame, and only the flags byte differs"
+        );
+        assert_eq!(bytes[0], template[0]);
         // The tag waits for the acknowledgement; the bytes count as in flight.
         assert_eq!(e.pads.get(ws).map(|p| p.probe), Some(tag));
         assert_eq!(e.bytes_in_flight(), len);

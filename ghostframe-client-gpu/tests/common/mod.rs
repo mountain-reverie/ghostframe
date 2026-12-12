@@ -13,12 +13,12 @@
 use ghostframe_protocol::codec::cdf53;
 use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 use ghostframe_protocol::codec::solid::encode_solid;
-use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::TileRecord;
 
 const TILE_DIM: usize = 32;
 const TILE_PIXELS: usize = TILE_DIM * TILE_DIM;
 const TILE_BYTES: usize = TILE_PIXELS * 4;
-const MTU_PAYLOAD: usize = 900;
 
 fn tile_datagrams(
     frame_seq: u32,
@@ -29,21 +29,19 @@ fn tile_datagrams(
     pass: u8,
     payload: &[u8],
 ) -> Vec<Vec<u8>> {
-    fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
-            tile_x: x,
-            tile_y: y,
+    vec![
+        TileRecord {
             codec,
-            generation,
-            pass,
-            timestamp_us: 0,
             repaint: false,
-        },
-        payload,
-        MTU_PAYLOAD,
-    )
-    .unwrap()
+            pass,
+            frame_seq,
+            tile_x: u16::from(x),
+            tile_y: u16::from(y),
+            generation: u16::from(generation),
+            payload,
+        }
+        .encode(),
+    ]
 }
 
 /// BGRA pixel buffer for a solid-colour 32x32 tile.
@@ -82,7 +80,7 @@ fn cdf53_bgra(tx: u8, ty: u8) -> Vec<u8> {
 ///
 /// Built with the real protocol encoders (`encode_solid`,
 /// `encode_pal_rle_payload`, `cdf53::forward`/`encode_passes`) and
-/// fragmented with the real `fragment_tile`, mirroring
+/// encoded with the real `TileRecord`, mirroring
 /// `ghostframe-client-core/tests/loopback.rs`'s `encode_tile_datagrams`.
 /// Hand-assembled bytes would prove nothing about the wire format.
 pub(crate) fn mixed_codec_capture() -> Vec<Vec<u8>> {

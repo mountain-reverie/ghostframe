@@ -357,8 +357,8 @@ impl IoBridge {
                         .reliable_emitter
                         .cache
                         .get(&k)
-                        .and_then(|e| e.datagram.get(18).copied())
-                        .map(crate::transport::protocol::codec_bits)
+                        // The TILE record's codec byte.
+                        .and_then(|e| e.datagram.get(1).copied())
                         .unwrap_or(255);
                     eprintln!(
                         "RTOPROBE ack codec={} pass={} latency_us={}",
@@ -632,7 +632,7 @@ impl IoBridge {
                     // this function: `apply_ack_coverage` skips them, and
                     // `apply_h264_acks` releases their probe-cache entries and
                     // feeds the frame tracker.
-                    Codec::Solid | Codec::H264 | Codec::Skip => {}
+                    Codec::Solid | Codec::H264 => {}
                 }
             }
         }

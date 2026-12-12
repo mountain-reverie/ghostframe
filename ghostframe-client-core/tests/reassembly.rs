@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Integration tests for the full datagram reassembly pipeline
 //! (`ClientCore::handle_datagram`). Datagrams are generated with the
-//! server-side `fragment_tile` so the tests exercise the exact wire format
+//! server-side `TileRecord` encoder so the tests exercise the exact wire format
 //! the client sees in production.
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput};
-use ghostframe_protocol::protocol::{
-    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, build_frame_dimensions_datagram, fragment_tile,
-};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::{TileRecord, build_frame_dimensions_record};
 
 fn test_core() -> ClientCore {
     let mut core = ClientCore::new(
@@ -24,28 +23,26 @@ fn test_core() -> ClientCore {
 
 fn tile_datagrams(
     frame_seq: u32,
-    x: u8,
-    y: u8,
+    x: u16,
+    y: u16,
     codec: Codec,
     pass: u8,
     payload: &[u8],
-    mtu_payload: usize,
+    _mtu_payload: usize,
 ) -> Vec<Vec<u8>> {
-    fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+    vec![
+        TileRecord {
+            codec,
+            repaint: false,
+            pass,
+            frame_seq,
             tile_x: x,
             tile_y: y,
-            codec,
             generation: 1,
-            pass,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        payload,
-        mtu_payload,
-    )
-    .unwrap()
+            payload,
+        }
+        .encode(),
+    ]
 }
 
 /// A CDF53 pass payload whose three channels each RLE-decode to 128 zero
@@ -86,33 +83,9 @@ fn solid_tile_roundtrip_single_fragment() {
 }
 
 #[test]
-fn a_tile_split_over_several_datagrams_is_refused() {
+fn frame_dimensions_record_emits_frame_dimensions() {
     let mut core = test_core();
-    // A valid CDF 5/3 pass 0 payload cut into three tiny fragments. A tile is one
-    // datagram now: none of the fragments is stored, and none completes a tile.
-    let payload = valid_cdf53_payload();
-    let dgs = tile_datagrams(5, 1, 2, Codec::Cdf53, 0, &payload, 4);
-    assert_eq!(dgs.len(), 3);
-    for dg in dgs.iter().rev() {
-        assert!(
-            core.handle_datagram(&ghostframe_client_core::frame_one(dg), 100)
-                .is_empty()
-        );
-    }
-    // The same payload as one datagram completes.
-    let one = tile_datagrams(5, 1, 2, Codec::Cdf53, 0, &payload, 1200);
-    assert_eq!(one.len(), 1);
-    assert!(
-        core.handle_datagram(&ghostframe_client_core::frame_one(&one[0]), 101)
-            .iter()
-            .any(|e| matches!(e, Event::TileReady { frame_seq: 5, .. }))
-    );
-}
-
-#[test]
-fn sentinel_emits_frame_dimensions() {
-    let mut core = test_core();
-    let dg = build_frame_dimensions_datagram(7, 0, 1920, 1080);
+    let dg = build_frame_dimensions_record(7, 1920, 1080);
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&dg), 1_000);
     match &evs[..] {
         [
@@ -128,7 +101,7 @@ fn sentinel_emits_frame_dimensions() {
 #[test]
 fn an_eviction_datagram_becomes_an_event() {
     let mut core = test_core();
-    let dg = ghostframe_protocol::eviction::build_eviction_datagram(
+    let dg = ghostframe_protocol::eviction::build_eviction_record(
         ghostframe_protocol::eviction::EvictionReason::DisplacedByNewSession,
     );
 
@@ -149,7 +122,7 @@ fn an_eviction_datagram_becomes_an_event() {
 #[test]
 fn an_eviction_datagram_is_not_rejected_and_leaves_no_assembly_state() {
     let mut core = test_core();
-    let dg = ghostframe_protocol::eviction::build_eviction_datagram(
+    let dg = ghostframe_protocol::eviction::build_eviction_record(
         ghostframe_protocol::eviction::EvictionReason::DisplacedByNewSession,
     );
 
@@ -180,7 +153,7 @@ fn an_eviction_datagram_is_not_rejected_and_leaves_no_assembly_state() {
         "an eviction notice must not be rejected as tile content"
     );
 
-    // And it must not fall through into tile assembly as a Codec::Skip tile
+    // And it must not fall through into tile assembly as a tile of an unknown codec
     // at the eviction sentinel coordinates (254, 254).
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&dg), 2_000);
     assert!(
@@ -301,10 +274,10 @@ fn a_cdf53_pass_is_acked_by_bundle_after_the_batch_deadline_valid_or_not() {
 /// `datagram_counts` must split datagrams the way `handle_datagram` dispatches
 /// them, because five e2e tests decide pass/fail on those two numbers.
 ///
-/// Both tile and frame datagrams are built by the **server's** `fragment_tile`
-/// / `fragment_frame`, so the discriminator under test is the one production
-/// actually sets. Asserting against a hand-written byte with bit 31 flipped
-/// would pass just as happily if the classifier were reading the wrong bit.
+/// Both tile and frame records are built by the protocol crate's own
+/// `TileRecord` / `fragment_frame`, so the discriminator under test is the
+/// record kind production actually writes. Asserting against a hand-written
+/// byte would pass just as happily if the classifier were reading the wrong one.
 #[test]
 fn datagram_counts_split_tile_and_frame_as_the_dispatch_does() {
     use ghostframe_protocol::protocol::fragment_frame;
@@ -316,19 +289,17 @@ fn datagram_counts_split_tile_and_frame_as_the_dispatch_does() {
         "a fresh core has counted nothing"
     );
 
-    // One tile, fragmented small enough to span several datagrams: the
-    // counter is per datagram, not per tile.
+    // Several tile records: the counter is per record datagram.
     //
     // The payload is deliberately not a decodable pass. A datagram counts
     // because it arrived and was classified, not because its tile decoded --
     // otherwise the counts would silently under-report exactly on the lossy
     // and malformed sessions where they matter most. Moving the increment
     // below the decode would fail this.
-    let tile = tile_datagrams(1, 0, 0, Codec::Cdf53, 0, &[0x5Au8; 200], 32);
-    assert!(
-        tile.len() > 1,
-        "tile payload should span multiple datagrams"
-    );
+    let tile: Vec<Vec<u8>> = (0..3)
+        .flat_map(|x| tile_datagrams(1, x, 0, Codec::Cdf53, 0, &[0x5Au8; 200], 32))
+        .collect();
+    assert!(tile.len() > 1, "premise: several tile datagrams");
     for dg in &tile {
         core.handle_datagram(&ghostframe_client_core::frame_one(dg), 0);
     }
@@ -338,7 +309,7 @@ fn datagram_counts_split_tile_and_frame_as_the_dispatch_does() {
         "every tile datagram counts on the tile side, and none on the frame side"
     );
 
-    let frame = fragment_frame(7, 0, true, &[0x41u8; 3000], 1200).unwrap();
+    let frame = fragment_frame(7, true, &[0x41u8; 3000], 1200).unwrap();
     assert!(
         frame.len() > 1,
         "frame payload should span multiple datagrams"
@@ -408,21 +379,19 @@ fn cdf_pass_record(frame_seq: u32, pass: u8, repaint: bool) -> Vec<u8> {
     for _ in 0..3 {
         payload.extend_from_slice(&[0x00, 0x01, 0xFF]);
     }
-    let dgs = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+    let dgs = vec![
+        TileRecord {
+            codec: Codec::Cdf53,
+            repaint,
+            pass,
+            frame_seq,
             tile_x: 2,
             tile_y: 3,
-            codec: Codec::Cdf53,
             generation: 1,
-            pass,
-            timestamp_us: 0,
-            repaint,
-        },
-        &payload,
-        1200,
-    )
-    .unwrap();
+            payload: &payload,
+        }
+        .encode(),
+    ];
     assert_eq!(dgs.len(), 1);
     dgs.into_iter().next().unwrap()
 }
@@ -528,8 +497,7 @@ fn an_unmarked_tile_is_never_held() {
 #[test]
 fn a_frame_size_change_clears_held_tiles() {
     let mut core = payload_core();
-    let dims =
-        |w, h| ghostframe_client_core::frame_one(build_frame_dimensions_datagram(7, 0, w, h));
+    let dims = |w, h| ghostframe_client_core::frame_one(build_frame_dimensions_record(7, w, h));
     core.handle_datagram(&dims(1920, 1080), 500);
     assert!(pass_flags(&core.handle_datagram(&cdf_pass(9, 0, true), 1_000)).is_empty());
     core.handle_datagram(&dims(1280, 720), 1_500);
@@ -561,21 +529,19 @@ fn tile_2_3(codec: Codec, payload: &[u8]) -> Vec<u8> {
 }
 
 fn tile_2_3_at(frame_seq: u32, codec: Codec, payload: &[u8]) -> Vec<u8> {
-    fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+    vec![
+        TileRecord {
+            codec,
+            repaint: false,
+            pass: 0,
+            frame_seq,
             tile_x: 2,
             tile_y: 3,
-            codec,
             generation: 2,
-            pass: 0,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        payload,
-        1200,
-    )
-    .unwrap()
+            payload,
+        }
+        .encode(),
+    ]
     .remove(0)
 }
 

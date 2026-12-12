@@ -189,8 +189,8 @@ enum CopySrc<'a> {
 /// Performs no swizzle: `TileReady::rgba` is already RGBA.
 fn short_tile_rect(
     fb: &Framebuffer,
-    tile_x: u8,
-    tile_y: u8,
+    tile_x: u16,
+    tile_y: u16,
     rgba: &[u8],
 ) -> Option<(u32, u32, u32, u32)> {
     let row_bytes = (TILE_SIZE * 4) as usize;
@@ -207,8 +207,8 @@ fn short_tile_rect(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuDecodeError {
     pub codec: Codec,
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     pub code: DecodeErrorCode,
 }
 
@@ -288,7 +288,7 @@ pub struct DebugState {
 /// The pixel rectangles of `tiles`, as a flush reports them. Tiles outside
 /// the grid are dropped (the wire carries `u8` coordinates, whatever the
 /// framebuffer's size).
-fn damage_rects(all: bool, tiles: &[(u8, u8)], fb_width: u32, fb_height: u32) -> Vec<Rect> {
+fn damage_rects(all: bool, tiles: &[(u16, u16)], fb_width: u32, fb_height: u32) -> Vec<Rect> {
     if all {
         return vec![Rect {
             x: 0,
@@ -337,17 +337,17 @@ pub struct TileRenderer {
     /// Every pending stateless entry carries the `frame_seq` it came from
     /// (first field); `batch_seq` holds the newest per tile. See
     /// [`crate::paint_order`].
-    pending_solid: Vec<(u32, u8, u8, [u8; 4])>,
-    pending_palrle: Vec<(u32, u8, u8, u8, u8, Vec<u8>)>,
+    pending_solid: Vec<(u32, u16, u16, [u8; 4])>,
+    pending_palrle: Vec<(u32, u16, u16, u8, u8, Vec<u8>)>,
     /// `TileReady` tiles awaiting upload, batched by `flush`.
-    pending_rgba: Vec<(u32, u8, u8, RgbaSrc)>,
+    pending_rgba: Vec<(u32, u16, u16, RgbaSrc)>,
     /// Not cleared by a flush: it orders paints across flushes too.
     batch_seq: SeqLedger,
     /// Staging for `TileReady` pixel uploads; see [`UploadStaging`].
     upload_staging: UploadStaging,
 
     /// Tiles marked dirty since the last drain or flush.
-    dirty_tiles: Vec<(u8, u8)>,
+    dirty_tiles: Vec<(u16, u16)>,
     /// Everything is dirty (a resize, [`TileRenderer::mark_all_dirty`], or an
     /// overflowing list).
     dirty_all: bool,
@@ -361,13 +361,13 @@ pub struct TileRenderer {
     /// the readback is a blocking `poll(wait_indefinitely)` per flush.
     collect_decode_errors: bool,
     /// The tiles of the last flush's PalRle batch, to attribute error slots.
-    palrle_tiles: Vec<(u8, u8)>,
+    palrle_tiles: Vec<(u16, u16)>,
     /// The non-blocking errors readback (the browser's path).
     errors_rb: crate::errors_readback::ErrorsReadback,
 }
 /// Add a tile to the dirty list, or fold the list into "all" when it would
 /// overflow [`MAX_DIRTY_LIST`].
-fn push_dirty(list: &mut Vec<(u8, u8)>, all: &mut bool, tile_x: u8, tile_y: u8) {
+fn push_dirty(list: &mut Vec<(u16, u16)>, all: &mut bool, tile_x: u16, tile_y: u16) {
     if *all {
         return;
     }
@@ -726,7 +726,7 @@ impl TileRenderer {
         self.dirty_all = true;
     }
 
-    fn mark_dirty(&mut self, tile_x: u8, tile_y: u8) {
+    fn mark_dirty(&mut self, tile_x: u16, tile_y: u16) {
         push_dirty(&mut self.dirty_tiles, &mut self.dirty_all, tile_x, tile_y);
     }
 
@@ -735,7 +735,7 @@ impl TileRenderer {
     /// `f` was not called. A caller that tracks damage itself (the native
     /// client's export ring) drains after each call that can mark; one that
     /// does not reads [`FlushReport::damage`].
-    pub fn drain_dirty(&mut self, mut f: impl FnMut(u8, u8)) -> bool {
+    pub fn drain_dirty(&mut self, mut f: impl FnMut(u16, u16)) -> bool {
         for (x, y) in self.dirty_tiles.drain(..) {
             f(x, y);
         }
@@ -757,7 +757,7 @@ impl TileRenderer {
     /// Behaves exactly as `TileReady` does for ordering, superseding and
     /// duplicates (the later of two for one tile wins, whichever kind). The
     /// flush hands the slot to its [`SlotSink`].
-    pub fn apply_slot_tile(&mut self, frame_seq: u32, tile_x: u8, tile_y: u8, slot: SlotTile) {
+    pub fn apply_slot_tile(&mut self, frame_seq: u32, tile_x: u16, tile_y: u16, slot: SlotTile) {
         self.batch_seq.note(tile_x, tile_y, frame_seq);
         self.note_stateless(tile_x, tile_y, frame_seq);
         self.pending_rgba
@@ -773,15 +773,14 @@ impl TileRenderer {
         if tile_x >= cols || tile_y >= rows {
             return None;
         }
-        let (x, y) = (u8::try_from(tile_x).ok()?, u8::try_from(tile_y).ok()?);
         Some(DebugTile {
             tile_x,
             tile_y,
-            newest_frame_seq: self.batch_seq.newest_for(x, y),
+            newest_frame_seq: self.batch_seq.newest_for(tile_x as u16, tile_y as u16),
             cdf53: self
                 .cdf53_gpu
                 .as_ref()
-                .and_then(|g| g.state.debug_tile(x, y)),
+                .and_then(|g| g.state.debug_tile(tile_x as u16, tile_y as u16)),
         })
     }
 
@@ -943,7 +942,7 @@ impl TileRenderer {
 
     /// A Solid / PalRle / RGBA tile for the tile was applied: it may
     /// supersede a CDF 5/3 draw still waiting.
-    fn note_stateless(&mut self, tile_x: u8, tile_y: u8, frame_seq: u32) {
+    fn note_stateless(&mut self, tile_x: u16, tile_y: u16, frame_seq: u32) {
         if let Some(g) = self.cdf53_gpu_mut() {
             g.state.stateless(tile_x, tile_y, frame_seq);
         }
@@ -959,8 +958,8 @@ impl TileRenderer {
     )]
     fn apply_cdf53_pass(
         &mut self,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         frame_seq: u32,
         generation: u8,
         new_generation: bool,
@@ -1164,16 +1163,17 @@ impl TileRenderer {
         let mut recorded = self.record_cdf53(device, queue, encoder);
 
         let ledger = &self.batch_seq;
-        let solid: Vec<(u8, u8, [u8; 4])> = std::mem::take(&mut self.pending_solid)
+        let solid: Vec<(u16, u16, [u8; 4])> = std::mem::take(&mut self.pending_solid)
             .into_iter()
             .filter(|&(seq, tx, ty, _)| !ledger.superseded(tx, ty, seq))
             .map(|(_, tx, ty, c)| (tx, ty, c))
             .collect();
-        let palrle_batch: Vec<(u8, u8, u8, u8, Vec<u8>)> = std::mem::take(&mut self.pending_palrle)
-            .into_iter()
-            .filter(|&(seq, tx, ty, ..)| !ledger.superseded(tx, ty, seq))
-            .map(|(_, tx, ty, id, n, idx)| (tx, ty, id, n, idx))
-            .collect();
+        let palrle_batch: Vec<(u16, u16, u8, u8, Vec<u8>)> =
+            std::mem::take(&mut self.pending_palrle)
+                .into_iter()
+                .filter(|&(seq, tx, ty, ..)| !ledger.superseded(tx, ty, seq))
+                .map(|(_, tx, ty, id, n, idx)| (tx, ty, id, n, idx))
+                .collect();
         // Slots of tiles dropped here never reach the GPU; they are still
         // issued, so the sink retires them with the rest of the flush's.
         self.pending_rgba.retain(|(seq, tx, ty, src)| {
@@ -1196,7 +1196,7 @@ impl TileRenderer {
     /// Record error slots as [`GpuDecodeError`]s, bounded like the native path
     /// always was: a hostile stream of bad tiles must not grow the list
     /// without limit between two drains.
-    fn push_decode_errors(&mut self, found: impl IntoIterator<Item = (u8, u8, u32)>) {
+    fn push_decode_errors(&mut self, found: impl IntoIterator<Item = (u16, u16, u32)>) {
         for (tile_x, tile_y, code) in found {
             // A shader error code is a `u32`; the wire enum is `TryFrom<u8>`
             // (`ghostframe-protocol`). `None` for a code the shader does not define.
@@ -1253,7 +1253,7 @@ impl TileRenderer {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let errors = self.palrle.take_errors(device, queue)?;
-                let found: Vec<(u8, u8, u32)> = errors
+                let found: Vec<(u16, u16, u32)> = errors
                     .into_iter()
                     .filter_map(|(i, code)| tiles.get(i as usize).map(|&(x, y)| (x, y, code)))
                     .collect();
@@ -1321,7 +1321,7 @@ impl TileRenderer {
         }
 
         // Short payloads keep the one-copy-each path; see the doc above.
-        let short: Vec<(u8, u8, &[u8])> = pending
+        let short: Vec<(u16, u16, &[u8])> = pending
             .iter()
             .filter_map(|(_, tx, ty, src)| match src {
                 RgbaSrc::Pixels(rgba) if rgba.len() < full_tile_bytes => {
@@ -1512,7 +1512,7 @@ impl TileRenderer {
     }
 }
 
-fn log_decode_error(codec: Codec, tile_x: u8, tile_y: u8, code: DecodeErrorCode) {
+fn log_decode_error(codec: Codec, tile_x: u16, tile_y: u16, code: DecodeErrorCode) {
     tracing::warn!(?codec, tile_x, tile_y, ?code, "tile decode error");
 }
 
@@ -1530,7 +1530,7 @@ mod tests {
         (r, d, q)
     }
 
-    fn solid(seq: u32, x: u8, y: u8) -> Event {
+    fn solid(seq: u32, x: u16, y: u16) -> Event {
         Event::TilePayload {
             frame_seq: seq,
             tile_x: x,
@@ -1540,7 +1540,7 @@ mod tests {
         }
     }
 
-    fn pass(seq: u32, x: u8, y: u8, idx: u8, present: Option<u16>, tag: u8) -> Event {
+    fn pass(seq: u32, x: u16, y: u16, idx: u8, present: Option<u16>, tag: u8) -> Event {
         Event::TilePayload {
             frame_seq: seq,
             tile_x: x,
@@ -1687,7 +1687,7 @@ mod tests {
                 && DecodeErrorCode::ALL.iter().any(|d| *d as u8 == c as u8)),
             "the sweep must include a code that aliases a defined one in its low byte"
         );
-        r.push_decode_errors(codes.map(|c| (c as u8, 0, c)));
+        r.push_decode_errors(codes.map(|c| (c as u16, 0, c)));
         let got: Vec<DecodeErrorCode> = r.take_decode_errors().iter().map(|e| e.code).collect();
         assert!(
             !got.is_empty(),
@@ -1800,7 +1800,7 @@ mod tests {
         assert!(!r.has_deferred_work());
     }
 
-    fn palrle(seq: u32, x: u8, y: u8) -> Event {
+    fn palrle(seq: u32, x: u16, y: u16) -> Event {
         Event::TilePayload {
             frame_seq: seq,
             tile_x: x,
@@ -1815,7 +1815,7 @@ mod tests {
         }
     }
 
-    fn ready(seq: u32, x: u8, y: u8) -> Event {
+    fn ready(seq: u32, x: u16, y: u16) -> Event {
         Event::TileReady {
             tile_x: x,
             tile_y: y,
@@ -1895,7 +1895,7 @@ mod tests {
         let mut list = Vec::new();
         let mut all = false;
         for i in 0..MAX_DIRTY_LIST {
-            push_dirty(&mut list, &mut all, (i % 256) as u8, 0);
+            push_dirty(&mut list, &mut all, (i % 256) as u16, 0);
         }
         assert!(!all);
         assert_eq!(list.len(), MAX_DIRTY_LIST);

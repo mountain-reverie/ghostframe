@@ -38,7 +38,7 @@ fn gpu_decode_matches_cpu_decode_for_solid_palrle_and_cdf53() {
     let capture = common::mixed_codec_capture();
 
     // CPU reference.
-    let mut expected: HashMap<(u8, u8), Vec<u8>> = HashMap::new();
+    let mut expected: HashMap<(u16, u16), Vec<u8>> = HashMap::new();
     for ev in drain(&capture, TileDelivery::Decoded) {
         if let Event::TileReady {
             tile_x,

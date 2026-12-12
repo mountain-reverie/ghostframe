@@ -39,11 +39,11 @@ impl FirstPassKind {
     }
 }
 
-/// Wire bytes of a tile datagram before its payload: the datagram header plus
-/// the tile header. Calibration observes `tile_wire_bytes_total`, which
-/// counts datagram lengths including these.
-const TILE_DATAGRAM_HEADER: usize =
-    crate::transport::protocol::DATAGRAM_HEADER_SIZE + crate::transport::protocol::TILE_HEADER_SIZE;
+/// Wire bytes of a tile before its payload: the record's 2-byte `len` and the
+/// 14-byte TILE header (`docs/codecs.md`: a Solid tile is 20 bytes, 2 + 14 +
+/// 4). Calibration replaces the priors with what tile mode sends.
+const TILE_DATAGRAM_HEADER: usize = ghostframe_protocol::fec::frame::FEC_RECORD_LEN_PREFIX
+    + ghostframe_protocol::record::TILE_RECORD_HEADER_LEN;
 
 /// Starting per-tile sizes (Solid, PalRle, Cdf53), wire bytes. Calibration
 /// replaces them. Measured in an e2e run on 2026-11-07: a CDF 5/3 tile's

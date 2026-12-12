@@ -92,20 +92,25 @@ failure (0x09), an MTU shrink, a same-IDR re-issue, an encoder fault and
 
 ## 2. Wire v2 (`ghostframe-protocol`)
 
-### FrameHeader, 22 bytes (`protocol.rs`)
+### H264_FRAGMENT record header, 16 bytes (`record.rs`)
 
-All big-endian.
+Kind 0x02 inside a SOURCE or PLAIN frame; all little-endian. The full
+layout is in [../wire-protocol.md](../wire-protocol.md) section 4.2.
 
 | Offset | Field | Notes |
 |---|---|---|
-| 0..4 | `frame_seq` u32 | bit 31 always 0 (bit 31 set means a tile datagram) |
-| 4..6 | `frag_idx` u16 | `frag_idx >= frag_total` is malformed: the client drops it unacknowledged |
-| 6..8 | `frag_total` u16 | client refuses above `MAX_FRAME_FRAGMENTS` |
-| 8..12 | `wire_seq` u32 | always 0 and ignored. The fragment's ledger identity is its record id, which the server keeps beside the bytes, and its bundle |
-| 12..16 | `timestamp_us` u32 | |
-| 16 | `flags` u8 | below |
-| 17 | `slots` u8 | bits 0-1 `mark_lt_idx`, bits 2-3 `target_lt_idx` |
-| 18..22 | `ref_frame_seq` u32 | frame a P frame predicts from; `REF_FRAME_NONE` for an IDR or unknown |
+| 0 | kind u8 | `0x02` |
+| 1 | `flags` u8 | below |
+| 2 | `slots` u8 | bits 0-1 `mark_lt_idx`, bits 2-3 `target_lt_idx` |
+| 3 | reserved | 0 |
+| 4..8 | `frame_seq` u32 | 31 bits |
+| 8..10 | `frag_idx` u16 | `frag_idx >= frag_total` is malformed: the client drops it unacknowledged |
+| 10..12 | `frag_total` u16 | client refuses above `MAX_FRAME_FRAGMENTS` |
+| 12..16 | `ref_frame_seq` u32 | frame a P frame predicts from; `REF_FRAME_NONE` for an IDR or unknown |
+
+There is no `wire_seq` and no `timestamp_us`: a fragment's ledger identity is
+its record id, which the server keeps beside the bytes, and a client that needs
+a presentation timestamp uses `frame_seq`.
 
 Flags:
 

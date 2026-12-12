@@ -41,14 +41,12 @@ use crate::transport::ghostbridge::{
 use crate::transport::peer_auth::{
     AccessPolicy, DenialLog, PeerGate, PeerLookup, SessionRechecker, TsnetWhoIs, WhoIsError,
 };
-use crate::transport::protocol::{
-    Codec, FrameRefInfo, MAX_TILE_PAYLOAD, TILE_DATAGRAM_FLAG, TileFragmentInputs,
-    encode_tile_datagram, fragment_frame_ref, max_fragment_payload, max_frame_fragment_payload,
-};
+use crate::transport::protocol::{Codec, FrameRefInfo, MAX_TILE_PAYLOAD, fragment_frame_ref};
 use crate::transport::quic::QuicServer;
 use crate::transport::reliable_emitter::emission_queue::WireClass;
 use crate::transport::webtransport::WebTransportServer;
-use ghostframe_protocol::eviction::{EvictionReason, build_eviction_datagram};
+use ghostframe_protocol::eviction::{EvictionReason, build_eviction_record};
+use ghostframe_protocol::record::TileRecord;
 use std::sync::Arc;
 
 /// Tracing target the moved-out code keeps logging under: the child modules
@@ -584,7 +582,7 @@ struct UniqueColorHistogram {
     bucket_unknown: u32,
 }
 
-/// Frame identity (`seq` / `timestamp_us` / `max_frag`) captured from the
+/// Frame identity (`seq` / `max_frag`) captured from the
 /// most recent `drain_scheduler_into_quinn` call, regardless of which
 /// caller triggered it (per-frame dispatch, an admission pass, or
 /// injected-scene drain). Never cleared: it always holds the last
@@ -592,27 +590,24 @@ struct UniqueColorHistogram {
 /// tags the work it pulls with.
 ///
 /// BWE probe-window bookkeeping (see `open_probe_window_for_burst`)
-/// reuses this: `drain_scheduler_into_quinn` stamps `seq |
-/// TILE_DATAGRAM_FLAG` into every datagram header, and the client keys tile
-/// assembly / ACKs off that value, so a probe drain cannot invent a seq the
-/// client has never seen. See `IoBridge::last_drain_frame_context`.
+/// reuses this: `drain_scheduler_into_quinn` writes the `seq` into every TILE
+/// record, and the client keys tile assembly / NACKs off that value, so a
+/// probe drain cannot invent a seq the client has never seen. See `IoBridge::last_drain_frame_context`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DrainFrameContext {
     seq: u32,
-    timestamp_us: u32,
     max_frag: usize,
 }
 
 /// Per-frame inputs passed into `dispatch_dirty_tiles_via_scheduler`.
 ///
 /// Borrows the BGRA pixel buffer and bundles the layout (`stride`) plus the
-/// transport-level identity (`seq`, `timestamp_us`) so callers don't have to
-/// spread four parallel arguments at every dispatch site.
+/// transport-level identity (`seq`) so callers don't have to
+/// spread parallel arguments at every dispatch site.
 pub(crate) struct TileDispatchFrame<'a> {
     pub pixels: &'a [u8],
     pub stride: u32,
     pub seq: u32,
-    pub timestamp_us: u32,
 }
 
 /// Turn the GPU processor's init result into the production backend, or a

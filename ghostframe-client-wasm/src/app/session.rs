@@ -173,7 +173,7 @@ pub fn nacks_in(datagram: &[u8]) -> u32 {
 mod tests {
     use super::*;
 
-    fn solid(x: u8, y: u8, bytes: Vec<u8>) -> Routed {
+    fn solid(x: u16, y: u16, bytes: Vec<u8>) -> Routed {
         let len = bytes.len();
         Routed::Tile(SlimEvent::TilePayload {
             frame_seq: 1,
@@ -188,7 +188,6 @@ mod tests {
     fn h264(payload: Vec<u8>, is_keyframe: bool) -> Routed {
         Routed::Passthrough(WasmEvent::NeedsH264 {
             frame_seq: 7,
-            timestamp_us: 0,
             is_keyframe,
             ref_frame_seq: 0xFFFF_FFFF,
             flags: 0,

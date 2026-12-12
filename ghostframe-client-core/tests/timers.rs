@@ -4,7 +4,8 @@
 //! debounced coverage-NACK queue.
 
 use ghostframe_client_core::{ClientConfig, ClientCore, PollOutput};
-use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::TileRecord;
 
 fn test_core() -> ClientCore {
     let mut core = ClientCore::new(
@@ -20,28 +21,26 @@ fn test_core() -> ClientCore {
 
 fn tile_datagrams(
     frame_seq: u32,
-    x: u8,
-    y: u8,
+    x: u16,
+    y: u16,
     codec: Codec,
     pass: u8,
     payload: &[u8],
-    mtu_payload: usize,
+    _mtu_payload: usize,
 ) -> Vec<Vec<u8>> {
-    fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+    vec![
+        TileRecord {
+            codec,
+            repaint: false,
+            pass,
+            frame_seq,
             tile_x: x,
             tile_y: y,
-            codec,
             generation: 1,
-            pass,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        payload,
-        mtu_payload,
-    )
-    .unwrap()
+            payload,
+        }
+        .encode(),
+    ]
 }
 
 /// A CDF53 pass payload whose three channels each RLE-decode to 128 zero

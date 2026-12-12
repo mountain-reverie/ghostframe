@@ -26,6 +26,8 @@
 //!
 //! Comparisons are RFC 1982 serial arithmetic, so a `u32` wrap is safe.
 
+use std::collections::HashMap;
+
 /// True when `a` is strictly newer than `b`: the 31-bit serial arithmetic the
 /// core uses for the wire's `frame_seq` (bit 31 is the tile-datagram flag).
 /// A tile left unpainted for 2^30 frames (about 207 days at 60 fps) would
@@ -33,10 +35,6 @@
 pub(crate) fn seq_newer(a: u32, b: u32) -> bool {
     ghostframe_client_core::cdf53_coverage::frame_seq_is_newer(a, b)
 }
-
-/// Tile coordinates are `u8` on the wire, so a flat table of this many entries
-/// holds every tile with no hashing.
-const TABLE: usize = 256 * 256;
 
 /// The newest `frame_seq` painted (or about to be, in the batch being built)
 /// per tile, kept for the life of the picture: it is **not** cleared by a
@@ -46,7 +44,7 @@ const TABLE: usize = 256 * 256;
 /// note, so a client that never paints costs nothing.
 #[derive(Debug, Default)]
 pub(crate) struct SeqLedger {
-    newest: Vec<Option<u32>>,
+    newest: HashMap<(u16, u16), u32>,
     /// Newest `frame_seq` of a tile entry noted anywhere on the screen.
     max_tile: Option<u32>,
     /// Newest H.264 picture blitted. It covers every tile, so it is one value
@@ -63,12 +61,11 @@ fn newest_of(cur: Option<u32>, seq: u32) -> Option<u32> {
 
 impl SeqLedger {
     /// Record an entry for `(tx, ty)` from frame `seq`.
-    pub(crate) fn note(&mut self, tx: u8, ty: u8, seq: u32) {
-        if self.newest.is_empty() {
-            self.newest = vec![None; TABLE];
+    pub(crate) fn note(&mut self, tx: u16, ty: u16, seq: u32) {
+        let slot = self.newest.entry((tx, ty)).or_insert(seq);
+        if seq_newer(seq, *slot) {
+            *slot = seq;
         }
-        let slot = &mut self.newest[ty as usize * 256 + tx as usize];
-        *slot = newest_of(*slot, seq);
         self.max_tile = newest_of(self.max_tile, seq);
     }
 
@@ -86,13 +83,12 @@ impl SeqLedger {
 
     /// Whether a newer entry for the tile (or a newer H.264 picture) exists,
     /// making a stateless entry from `seq` pointless.
-    pub(crate) fn superseded(&self, tx: u8, ty: u8, seq: u32) -> bool {
+    pub(crate) fn superseded(&self, tx: u16, ty: u16, seq: u32) -> bool {
         self.h264.is_some_and(|h| seq_newer(h, seq))
             || self
                 .newest
-                .get(ty as usize * 256 + tx as usize)
+                .get(&(tx, ty))
                 .copied()
-                .flatten()
                 .is_some_and(|newest| seq_newer(newest, seq))
     }
 
@@ -105,11 +101,8 @@ impl SeqLedger {
     }
 
     /// The newest `frame_seq` noted for tile `(tx, ty)`, for diagnostics.
-    pub(crate) fn newest_for(&self, tx: u8, ty: u8) -> Option<u32> {
-        self.newest
-            .get(ty as usize * 256 + tx as usize)
-            .copied()
-            .flatten()
+    pub(crate) fn newest_for(&self, tx: u16, ty: u16) -> Option<u32> {
+        self.newest.get(&(tx, ty)).copied()
     }
 
     /// The newest `frame_seq` of a tile entry noted anywhere, for diagnostics.
@@ -123,7 +116,7 @@ impl SeqLedger {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.newest.fill(None);
+        self.newest.clear();
         self.max_tile = None;
         self.h264 = None;
     }
@@ -180,12 +173,12 @@ mod tests {
     }
 
     #[test]
-    fn the_table_spans_every_u8_tile() {
+    fn the_ledger_spans_every_u16_tile() {
         let mut l = SeqLedger::default();
-        l.note(255, 255, 7);
-        assert!(l.superseded(255, 255, 6));
-        assert!(!l.superseded(255, 254, 6));
-        assert!(!l.superseded(254, 255, 6));
+        l.note(65535, 300, 7);
+        assert!(l.superseded(65535, 300, 6));
+        assert!(!l.superseded(65535, 299, 6));
+        assert!(!l.superseded(65534, 300, 6));
     }
 
     #[test]

@@ -39,11 +39,12 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, TileDelivery};
 use ghostframe_protocol::codec::cdf53;
-use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::TileRecord;
 use proptest::prelude::*;
 
-const TILE_X: u8 = 2;
-const TILE_Y: u8 = 1;
+const TILE_X: u16 = 2;
+const TILE_Y: u16 = 1;
 
 /// One datagram, tagged with what it *is* so a schedule stays readable when
 /// a property shrinks to a minimal failing case.
@@ -88,21 +89,19 @@ fn passes_for(frame_seq: u32, generation: u8, salt: u32) -> (Vec<Dg>, Vec<Vec<u8
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let frags = fragment_tile(
-                &TileFragmentInputs {
-                    frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+            let frags = vec![
+                TileRecord {
+                    codec: Codec::Cdf53,
+                    repaint: false,
+                    pass: i as u8,
+                    frame_seq,
                     tile_x: TILE_X,
                     tile_y: TILE_Y,
-                    codec: Codec::Cdf53,
-                    generation,
-                    pass: i as u8,
-                    timestamp_us: 0,
-                    repaint: false,
-                },
-                p,
-                1200,
-            )
-            .unwrap();
+                    generation: u16::from(generation),
+                    payload: p,
+                }
+                .encode(),
+            ];
             assert_eq!(
                 frags.len(),
                 1,

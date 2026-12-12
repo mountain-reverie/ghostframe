@@ -651,7 +651,7 @@ impl TileSink for SlotAllocator {
         Some(unsafe { TileOut::from_raw(base, stride) })
     }
 
-    fn commit(&mut self, _frame_seq: u32, _tile_x: u8, _tile_y: u8) -> SlotRef {
+    fn commit(&mut self, _frame_seq: u32, _tile_x: u16, _tile_y: u16) -> SlotRef {
         let slab = self.current.expect("commit without a preceding acquire");
         let index = self.cursor;
         self.cursor += 1;

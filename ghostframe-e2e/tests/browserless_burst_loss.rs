@@ -117,7 +117,7 @@ fn content_delivered(r: &BrowserlessResult) -> (usize, usize, usize) {
 /// run. With the content fixed, a higher mean depth in the same time is
 /// faster convergence toward PixelPerfect.
 fn refinement_depth(r: &BrowserlessResult) -> (f64, f64) {
-    let mut per: std::collections::HashMap<(u32, u8, u8), u32> = std::collections::HashMap::new();
+    let mut per: std::collections::HashMap<(u32, u16, u16), u32> = std::collections::HashMap::new();
     for e in &r.events {
         if let ClientNetEvent::Core(ghostframe_client_core::Event::TileReady {
             frame_seq,
@@ -140,7 +140,11 @@ fn refinement_depth(r: &BrowserlessResult) -> (f64, f64) {
 fn tiles_present(r: &BrowserlessResult) -> usize {
     (0..COLS as u8)
         .flat_map(|x| (0..ROWS as u8).map(move |y| (x, y)))
-        .filter(|&(x, y)| r.framebuffer.tile_rgba(x, y).is_some())
+        .filter(|&(x, y)| {
+            r.framebuffer
+                .tile_rgba(u16::from(x), u16::from(y))
+                .is_some()
+        })
         .count()
 }
 

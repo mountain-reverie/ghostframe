@@ -58,14 +58,14 @@ struct PendingTile {
 
 #[derive(Default)]
 struct PendingCdf53 {
-    tiles: HashMap<(u8, u8), PendingTile>,
+    tiles: HashMap<(u16, u16), PendingTile>,
     /// Tiles in the order they became pending, so that flushing them is
     /// deterministic. May name a tile that was flushed since (skipped then),
     /// or twice if it went pending again.
-    order: Vec<(u8, u8)>,
+    order: Vec<(u16, u16)>,
     /// `order` while it is being flushed, kept so neither is freed and
     /// reallocated for every batch.
-    scratch: Vec<(u8, u8)>,
+    scratch: Vec<(u16, u16)>,
     /// Passes accumulated since the hook last got [`BatchStep::Tick`].
     since_tick: usize,
 }
@@ -461,8 +461,8 @@ impl TileDecoder {
         &mut self,
         sink: &mut S,
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         pixels: TilePixels,
         emit: &mut impl FnMut(&mut S, BatchStep<S::Placed>) -> bool,
     ) -> bool {
@@ -497,8 +497,8 @@ impl TileDecoder {
     /// Reconstruct and emit one pending tile, if it is pending. Whether to go on.
     fn flush_tile<S: TileSink>(
         &mut self,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         sink: &mut S,
         emit: &mut impl FnMut(&mut S, BatchStep<S::Placed>) -> bool,
     ) -> bool {
@@ -647,13 +647,13 @@ mod tests {
             Some(TileOut::new(&mut self.buf[at..], Self::STRIDE))
         }
 
-        fn commit(&mut self, _: u32, _: u8, _: u8) -> usize {
+        fn commit(&mut self, _: u32, _: u16, _: u16) -> usize {
             self.next += 1;
             self.next - 1
         }
     }
 
-    fn payload(x: u8, data: TileData) -> Event {
+    fn payload(x: u16, data: TileData) -> Event {
         Event::TilePayload {
             frame_seq: 7,
             tile_x: x,
@@ -699,12 +699,12 @@ mod tests {
             },
         ];
         for (i, data) in cases.into_iter().enumerate() {
-            let want = vec_dec.decode(payload(i as u8, data.clone())).unwrap();
+            let want = vec_dec.decode(payload(i as u16, data.clone())).unwrap();
             let Event::TileReady { rgba: want, .. } = want else {
                 panic!("expected TileReady");
             };
             let got = slot_dec
-                .decode_into(payload(i as u8, data), &mut sink)
+                .decode_into(payload(i as u16, data), &mut sink)
                 .unwrap();
             let Decoded::Placed {
                 frame_seq,
@@ -715,7 +715,7 @@ mod tests {
             else {
                 panic!("expected a placed tile");
             };
-            assert_eq!((frame_seq, tile_x, tile_y, placed), (7, i as u8, 0, i));
+            assert_eq!((frame_seq, tile_x, tile_y, placed), (7, i as u16, 0, i));
             assert_eq!(sink.tile(placed), want, "case {i}");
             // Not all one value, or this would pass for a fill bug too.
             assert!(want.iter().any(|&b| b != want[0]) || i != 1);
@@ -784,7 +784,7 @@ mod tests {
 
     /// The wire passes of a real CDF 5/3 tile as `TilePayload` events, passes
     /// in order, `frame_seq` counting up from `seq0`.
-    fn cdf_events(x: u8, generation: u8, new_generation: bool, seed: u8, seq0: u32) -> Vec<Event> {
+    fn cdf_events(x: u16, generation: u8, new_generation: bool, seed: u8, seq0: u32) -> Vec<Event> {
         let (_, passes) = encode_passes_sparse(&forward(&gradient(seed)));
         passes
             .into_iter()
@@ -852,7 +852,7 @@ mod tests {
     }
 
     /// What a tile output of either kind says: (frame_seq, tile_x, pixels).
-    fn tile_of(ev: &Event) -> Option<(u32, u8, &[u8])> {
+    fn tile_of(ev: &Event) -> Option<(u32, u16, &[u8])> {
         match ev {
             Event::TileReady {
                 frame_seq,
@@ -882,7 +882,7 @@ mod tests {
     }
 
     /// The last picture of each tile, by tile column.
-    fn finals(out: &[Event]) -> std::collections::BTreeMap<u8, Vec<u8>> {
+    fn finals(out: &[Event]) -> std::collections::BTreeMap<u16, Vec<u8>> {
         out.iter()
             .filter_map(tile_of)
             .map(|(_, x, px)| (x, px.to_vec()))
@@ -905,7 +905,7 @@ mod tests {
     fn batched_pictures_end_equal_to_one_at_a_time_for_any_splitting() {
         let events = interleaved(
             (0..4)
-                .map(|x| cdf_events(x, 0, true, 30 * x, 100 * x as u32))
+                .map(|x| cdf_events(x, 0, true, 30 * x as u8, 100 * x as u32))
                 .collect(),
         );
         let want = finals(&one_at_a_time(&events));
@@ -1175,7 +1175,6 @@ mod tests {
         let other = [
             Event::NeedsH264 {
                 frame_seq: 1,
-                timestamp_us: 0,
                 is_keyframe: true,
                 ref_frame_seq: 0,
                 flags: 0,
@@ -1205,7 +1204,7 @@ mod tests {
         let (mut dec, _) = setup();
         let mut sink = BandSink::new(8);
         let mut events = cdf_events(0, 0, true, 3, 0);
-        events.extend((1..4).map(|x| payload(x, TileData::Solid([x, 0, 0, 255]))));
+        events.extend((1..4).map(|x| payload(x, TileData::Solid([x as u8, 0, 0, 255]))));
         dec.decode_batch_into(events, &mut sink, |_, step| {
             !matches!(step, BatchStep::Out(_))
         });
@@ -1215,7 +1214,13 @@ mod tests {
 
     /// `cdf_events` with every pass as the wire variant the core emits in
     /// wire mode, built from the same payloads.
-    fn wire_events(x: u8, generation: u8, new_generation: bool, seed: u8, seq0: u32) -> Vec<Event> {
+    fn wire_events(
+        x: u16,
+        generation: u8,
+        new_generation: bool,
+        seed: u8,
+        seq0: u32,
+    ) -> Vec<Event> {
         let (_, passes) = encode_passes_sparse(&forward(&gradient(seed)));
         passes
             .into_iter()
@@ -1247,11 +1252,11 @@ mod tests {
         ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
     )]
     fn wire_passes_behave_as_plane_passes() {
-        let planes: Vec<Event> = (0..3u8)
-            .flat_map(|x| cdf_events(x, 1, true, 3 + x, 10))
+        let planes: Vec<Event> = (0..3u16)
+            .flat_map(|x| cdf_events(x, 1, true, 3 + x as u8, 10))
             .collect();
-        let wire: Vec<Event> = (0..3u8)
-            .flat_map(|x| wire_events(x, 1, true, 3 + x, 10))
+        let wire: Vec<Event> = (0..3u16)
+            .flat_map(|x| wire_events(x, 1, true, 3 + x as u8, 10))
             .collect();
         assert!(wire.iter().all(|e| matches!(
             e,

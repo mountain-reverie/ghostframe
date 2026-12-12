@@ -3,12 +3,10 @@
 //! order, for the server that produces the numbers and every client that
 //! orders them.
 //!
-//! `frame_seq` is the first word of every frame and tile record. Bit 31 is
-//! [`TILE_DATAGRAM_FLAG`](crate::protocol::TILE_DATAGRAM_FLAG), the
-//! discriminator between the two, so a frame number lives in the low 31 bits
-//! and **wraps** `0x7FFF_FFFF -> 0`. Nothing may let bit 31 of a frame number
-//! set (the receiver would route the record to the tile path) and nothing may
-//! order two numbers with a plain `<` (it inverts at the wrap).
+//! `frame_seq` names the frame in every TILE, H264_FRAGMENT and FRAME_DIMENSIONS
+//! record. It lives in the low 31 bits and **wraps** `0x7FFF_FFFF -> 0`; a
+//! record writes and reads it masked ([`FRAME_SEQ_MASK`]). Nothing may order
+//! two numbers with a plain `<` (it inverts at the wrap).
 //!
 //! Ordering is RFC 1982 serial arithmetic with a half range of 2^30: `a` is
 //! newer than `b` when it is 1 to 2^30 - 1 ahead. Two numbers 2^30 or more
@@ -21,7 +19,7 @@
 
 use core::cmp::Ordering;
 
-/// Mask of the frame number: the low 31 bits (bit 31 is the tile flag).
+/// Mask of the frame number: the low 31 bits.
 pub const FRAME_SEQ_MASK: u32 = 0x7FFF_FFFF;
 
 /// Half of the 31-bit range: the largest forward distance that still reads
@@ -80,7 +78,8 @@ pub fn newer_of(a: u32, b: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::TILE_DATAGRAM_FLAG;
+    /// Bit 31, which is not part of a frame number (Task 7 removes the mask).
+    const TOP_BIT: u32 = 1 << 31;
     use proptest::prelude::*;
 
     #[test]
@@ -90,7 +89,7 @@ mod tests {
         assert_eq!(next(0x7FFF_FFFF), 0, "wraps to 0, not to bit 31");
         // A value that already has bit 31 set is brought back into the space.
         assert_eq!(next(u32::MAX), 0);
-        assert_eq!(next(TILE_DATAGRAM_FLAG), 1);
+        assert_eq!(next(TOP_BIT), 1);
     }
 
     #[test]
@@ -103,7 +102,7 @@ mod tests {
         assert!(is_newer(HALF - 1, 0));
         assert!(!is_newer(HALF, 0));
         // Bit 31 is not part of the number.
-        assert!(is_newer(TILE_DATAGRAM_FLAG | 3, 2));
+        assert!(is_newer(TOP_BIT | 3, 2));
     }
 
     #[test]
@@ -142,8 +141,8 @@ mod tests {
             flag_b in any::<bool>(),
         ) {
             let a_masked = (i64::from(base) + delta).rem_euclid(1i64 << 31) as u32;
-            let a = a_masked | if flag_a { TILE_DATAGRAM_FLAG } else { 0 };
-            let b = base | if flag_b { TILE_DATAGRAM_FLAG } else { 0 };
+            let a = a_masked | if flag_a { TOP_BIT } else { 0 };
+            let b = base | if flag_b { TOP_BIT } else { 0 };
             prop_assert_eq!(is_newer(a, b), delta > 0);
             prop_assert_eq!(is_newer(b, a), delta < 0);
             prop_assert_eq!(cmp(a, b), 0i64.cmp(&-delta));
@@ -156,7 +155,7 @@ mod tests {
 
         #[test]
         fn next_never_sets_the_tile_flag(x in any::<u32>()) {
-            prop_assert_eq!(next(x) & TILE_DATAGRAM_FLAG, 0);
+            prop_assert_eq!(next(x) & TOP_BIT, 0);
             prop_assert_eq!(next(x), ((x & FRAME_SEQ_MASK) + 1) & FRAME_SEQ_MASK);
         }
     }

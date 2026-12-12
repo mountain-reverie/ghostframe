@@ -52,7 +52,7 @@ fn wire(kind: u32, seed: u32, generation: u8) -> Wire {
     }
 }
 
-fn pass_event(w: &Wire, i: usize, tx: u8, ty: u8, seq: u32, new_gen: bool) -> Event {
+fn pass_event(w: &Wire, i: usize, tx: u16, ty: u16, seq: u32, new_gen: bool) -> Event {
     let p = &w.passes[i];
     Event::TilePayload {
         frame_seq: seq,
@@ -68,7 +68,7 @@ fn pass_event(w: &Wire, i: usize, tx: u8, ty: u8, seq: u32, new_gen: bool) -> Ev
     }
 }
 
-fn solid_event(tx: u8, ty: u8, seq: u32, bgra: [u8; 4]) -> Event {
+fn solid_event(tx: u16, ty: u16, seq: u32, bgra: [u8; 4]) -> Event {
     Event::TilePayload {
         frame_seq: seq,
         tile_x: tx,
@@ -200,8 +200,8 @@ fn a_burst_over_the_budget_is_drawn_over_several_flushes_and_loses_nothing() {
     let mut rig = Rig::new(640, 640);
     let ws: Vec<Wire> = (0..4).map(|s| wire(1, s, 1)).collect();
     let mut want = Vec::new();
-    for ty in 0..20u8 {
-        for tx in 0..20u8 {
+    for ty in 0..20u16 {
+        for tx in 0..20u16 {
             let w = &ws[(tx as usize + ty as usize) % 4];
             for i in 0..w.passes.len() {
                 rig.apply(pass_event(w, i, tx, ty, 1, true));
@@ -311,8 +311,8 @@ fn an_h264_frame_cancels_cdf53_draws_still_waiting() {
     // screen: nothing pending may land on top of it, now or later.
     let mut rig = Rig::new(640, 640);
     let w = wire(1, 1, 1);
-    for ty in 0..20u8 {
-        for tx in 0..20u8 {
+    for ty in 0..20u16 {
+        for tx in 0..20u16 {
             for i in 0..w.passes.len() {
                 rig.apply(pass_event(&w, i, tx, ty, 1, true));
             }
@@ -325,8 +325,8 @@ fn an_h264_frame_cancels_cdf53_draws_still_waiting() {
     rig.r.supersede_cdf53(10);
     assert!(!rig.r.has_deferred_work(), "nothing may stay pending");
     // Stand-in for the frame: paint every tile solid, newer than the burst.
-    for ty in 0..20u8 {
-        for tx in 0..20u8 {
+    for ty in 0..20u16 {
+        for tx in 0..20u16 {
             rig.apply(solid_event(tx, ty, 11, [1, 2, 3, 255]));
         }
     }
@@ -361,7 +361,6 @@ fn a_real_h264_frame_is_not_painted_over_by_a_pending_cdf53_burst() {
         for (i, au) in clip.iter().enumerate() {
             rig.apply(Event::NeedsH264 {
                 frame_seq: base + i as u32,
-                timestamp_us: i as u32 * 16_667,
                 is_keyframe: i == 0,
                 ref_frame_seq: u32::MAX,
                 flags: 0,
@@ -381,8 +380,8 @@ fn a_real_h264_frame_is_not_painted_over_by_a_pending_cdf53_burst() {
     // What the burst alone paints, once the grid has drained.
     let burst = |rig: &mut Rig| {
         let w = wire(1, 1, 1);
-        for ty in 0..20u8 {
-            for tx in 0..20u8 {
+        for ty in 0..20u16 {
+            for tx in 0..20u16 {
                 for i in 0..w.passes.len() {
                     rig.apply(pass_event(&w, i, tx, ty, 1, true));
                 }
@@ -503,8 +502,8 @@ fn damaged_tiles(rects: &[ghostframe_client_gpu::coalesce::Rect]) -> HashSet<(u3
 fn a_tile_drawn_by_a_later_flush_reaches_the_published_damage() {
     let mut rig = Rig::new(640, 640);
     let w = wire(1, 1, 1);
-    for ty in 0..20u8 {
-        for tx in 0..20u8 {
+    for ty in 0..20u16 {
+        for tx in 0..20u16 {
             for i in 0..w.passes.len() {
                 rig.apply(pass_event(&w, i, tx, ty, 1, true));
             }

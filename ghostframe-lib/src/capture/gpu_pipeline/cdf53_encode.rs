@@ -45,7 +45,7 @@ impl Cdf53Encoded {
 pub(crate) const RECORD_WORDS: usize = 12;
 
 /// The most payload bytes one tile can take: every pass at its ceiling.
-pub(crate) const MAX_TILE_PAYLOAD: usize = CDF53_PASS_COUNT * MAX_PASS_PAYLOAD;
+pub(crate) const MAX_TILE_PASSES_PAYLOAD: usize = CDF53_PASS_COUNT * MAX_PASS_PAYLOAD;
 
 /// Why a record was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -824,8 +824,8 @@ mod tests {
 
     #[test]
     fn the_staging_area_holds_the_largest_tile() {
-        assert_eq!(MAX_TILE_PAYLOAD, 14 * 776);
-        assert_eq!(MAX_TILE_PAYLOAD % 4, 0);
+        assert_eq!(MAX_TILE_PASSES_PAYLOAD, 14 * 776);
+        assert_eq!(MAX_TILE_PASSES_PAYLOAD % 4, 0);
     }
 
     fn caps(size: u32, ops: bool, ctl: Option<(u32, u32, bool, u32, bool)>) -> SubgroupCaps {

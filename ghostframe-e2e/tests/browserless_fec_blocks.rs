@@ -122,7 +122,11 @@ async fn run_tiles(
     .expect("scene ran");
     let present = tiles
         .iter()
-        .filter(|&&(x, y)| r.framebuffer.tile_rgba(x, y).is_some())
+        .filter(|&&(x, y)| {
+            r.framebuffer
+                .tile_rgba(u16::from(x), u16::from(y))
+                .is_some()
+        })
         .count();
     (r, present, tiles.len())
 }
@@ -131,7 +135,11 @@ fn present(r: &BrowserlessResult) -> usize {
     let (_, tiles) = tile_script();
     tiles
         .iter()
-        .filter(|&&(x, y)| r.framebuffer.tile_rgba(x, y).is_some())
+        .filter(|&&(x, y)| {
+            r.framebuffer
+                .tile_rgba(u16::from(x), u16::from(y))
+                .is_some()
+        })
         .count()
 }
 
@@ -296,7 +304,7 @@ async fn scene_7_declined_blocks_with_an_unknown_k_hand_off_every_unaccounted_so
                     .chunks(4)
                     .flat_map(|c| [c[2], c[1], c[0], c[3]])
                     .collect();
-                r.framebuffer.tile_rgba(x, y) == Some(want.as_slice())
+                r.framebuffer.tile_rgba(u16::from(x), u16::from(y)) == Some(want.as_slice())
             })
             .count();
         println!("FECB s7 {seed:#x}: exact={exact}/{n}");

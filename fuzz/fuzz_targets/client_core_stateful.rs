@@ -20,14 +20,14 @@ use arbitrary::Arbitrary;
 use ghostframe_client_core::{
     ClientConfig, ClientCore, H264Outcome, PollOutput, ResetReason, TileDelivery,
 };
-use ghostframe_protocol::eviction::{build_eviction_datagram, EvictionReason};
+use ghostframe_protocol::eviction::{build_eviction_record, EvictionReason};
 use ghostframe_protocol::fec::codec::encode_repairs;
 use ghostframe_protocol::fec::frame::{push_record, PlainFrame, RepairFrame, SourceFrame};
 use ghostframe_protocol::feedback_stream::CLIENT_STREAM_TYPES;
 use ghostframe_protocol::protocol::{
-    build_frame_dimensions_datagram, classify_inbound, fragment_frame_ref, fragment_tile, Codec,
-    FrameRefInfo, InboundKind, TileFragmentInputs,
+    classify_inbound, fragment_frame_ref, Codec, FrameRefInfo, InboundKind,
 };
+use ghostframe_protocol::record::{build_frame_dimensions_record, TileRecord, MAX_TILE_PASS};
 use ghostframe_protocol::seq::FRAME_SEQ_MASK;
 use libfuzzer_sys::fuzz_target;
 
@@ -122,25 +122,26 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
             pass,
             payload,
         } => {
-            let codec = match codec % 5 {
-                0 => Codec::Skip,
-                1 => Codec::H264,
-                2 => Codec::PalRle,
-                3 => Codec::Solid,
+            // Codec 0 is not a codec any more: the encoder is handed 1..=4.
+            let codec = match codec % 4 {
+                0 => Codec::H264,
+                1 => Codec::PalRle,
+                2 => Codec::Solid,
                 _ => Codec::Cdf53,
             };
-            let inputs = TileFragmentInputs {
-                frame_seq: *frame_seq,
-                tile_x: *tile_x,
-                tile_y: *tile_y,
+            // A payload over MAX_TILE_PAYLOAD is refused by the receiver; the
+            // fuzzer still sends it, capped at what a record can hold here.
+            let record = TileRecord {
                 codec,
-                generation: *generation,
-                pass: *pass,
-                timestamp_us: 0,
                 repaint: false,
+                pass: *pass & MAX_TILE_PASS,
+                frame_seq: *frame_seq & FRAME_SEQ_MASK,
+                tile_x: u16::from(*tile_x),
+                tile_y: u16::from(*tile_y),
+                generation: u16::from(*generation),
+                payload: &payload[..payload.len().min(1024)],
             };
-            // A payload over MAX_TILE_PAYLOAD is refused: no datagrams.
-            fragment_tile(&inputs, &payload[..payload.len().min(1024)], 512).unwrap_or_default()
+            vec![record.encode()]
         }
         Record::FrameRef {
             frame_seq,
@@ -162,7 +163,6 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
             // the server's sequence counter keeps it.
             fragment_frame_ref(
                 *frame_seq & FRAME_SEQ_MASK,
-                0,
                 info,
                 &payload[..payload.len().min(4096)],
                 size,
@@ -173,11 +173,13 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
             frame_seq,
             width,
             height,
-        } => vec![build_frame_dimensions_datagram(
-            *frame_seq, 0, *width, *height,
+        } => vec![build_frame_dimensions_record(
+            *frame_seq & FRAME_SEQ_MASK,
+            u32::from(*width),
+            u32::from(*height),
         )],
         Record::Eviction(b) => {
-            vec![build_eviction_datagram(if *b == 0 {
+            vec![build_eviction_record(if *b == 0 {
                 EvictionReason::DisplacedByNewSession
             } else {
                 EvictionReason::Unknown(*b)

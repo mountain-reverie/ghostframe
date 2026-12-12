@@ -16,9 +16,8 @@ use ghostframe_client_wasm::web::renderer::WebRenderer;
 use ghostframe_client_wasm::web::route::{Routed, SlimEvent};
 use ghostframe_protocol::fec::feedback::{BundleAckBatch, FEC_ACK_MSG_TYPE};
 use ghostframe_protocol::feedback_stream::HELLO_MSG_TYPE;
-use ghostframe_protocol::protocol::{
-    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, build_frame_dimensions_datagram, fragment_tile,
-};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::{TileRecord, build_frame_dimensions_record};
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -130,26 +129,20 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
     assert_eq!(fb.first().and_then(|m| m.first()), Some(&HELLO_MSG_TYPE));
 
     // A 64x64 frame and one solid tile, as the server would send them.
-    let dims = build_frame_dimensions_datagram(1, 0, 64, 64);
-    let mut tile = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: 2 | TILE_DATAGRAM_FLAG,
-            tile_x: 0,
-            tile_y: 0,
-            codec: Codec::Solid,
-            generation: 0,
-            pass: 0,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        &[0, 0, 255, 255],
-        1200,
-    )
-    .unwrap()
-    .remove(0);
-    tile[8..12].copy_from_slice(&4242u32.to_be_bytes());
+    let dims = build_frame_dimensions_record(1, 64, 64);
+    let tile = TileRecord {
+        codec: Codec::Solid,
+        repaint: false,
+        pass: 0,
+        frame_seq: 2,
+        tile_x: 0,
+        tile_y: 0,
+        generation: 0,
+        payload: &[0, 0, 255, 255],
+    }
+    .encode();
     // Every datagram the core accepts is a rev 6 frame; the ACK names the
-    // frame's bundle_seq, not the record's wire_seq.
+    // frame's bundle_seq.
     for (bundle, d) in [(9000, &dims), (9001, &tile)] {
         let framed = ghostframe_client_core::frame_plain(bundle, &[d.as_slice()]);
         app.borrow_mut().on_datagram(
@@ -226,6 +219,4 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
         .map(|e| e.bundle_seq)
         .collect();
     assert!(acked.contains(&9001), "ACKed bundle_seqs: {acked:?}");
-    // The record's wire_seq (4242) is not what an ACK names.
-    assert!(!acked.contains(&4242), "ACKed bundle_seqs: {acked:?}");
 }

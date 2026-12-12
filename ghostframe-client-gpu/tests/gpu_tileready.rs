@@ -29,7 +29,7 @@ fn solid_tile(rgba: [u8; 4]) -> Vec<u8> {
         .collect()
 }
 
-fn tile_ready(tile_x: u8, tile_y: u8, rgba: Vec<u8>) -> Event {
+fn tile_ready(tile_x: u16, tile_y: u16, rgba: Vec<u8>) -> Event {
     Event::TileReady {
         tile_x,
         tile_y,
@@ -137,8 +137,8 @@ fn edge_tiles_are_clamped_not_dropped() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let mut r = renderer(&ctx);
 
-    let last_col = (W / TILE_SIZE - 1) as u8;
-    let last_row = (H.div_ceil(TILE_SIZE) - 1) as u8;
+    let last_col = (W / TILE_SIZE - 1) as u16;
+    let last_row = (H.div_ceil(TILE_SIZE) - 1) as u16;
     let colour = [0x9A, 0xBC, 0xDE, 0xFF];
     r.apply_event(&ctx, tile_ready(last_col, last_row, solid_tile(colour)))
         .expect("gpu ok");
@@ -279,13 +279,13 @@ fn gpu_palrle_failures_surface_as_decode_errors() {
 /// A tile whose every pixel is distinct and says where it came from, so a
 /// pixel landing anywhere but its own place -- another row, another column,
 /// another tile -- reads back wrong.
-fn unique_tile(tile_x: u8, tile_y: u8, salt: u8) -> Vec<u8> {
+fn unique_tile(tile_x: u16, tile_y: u16, salt: u8) -> Vec<u8> {
     let mut v = Vec::with_capacity((TILE_SIZE * TILE_SIZE * 4) as usize);
     for y in 0..TILE_SIZE as u8 {
         for x in 0..TILE_SIZE as u8 {
             v.extend_from_slice(&[
-                x ^ tile_x.wrapping_mul(7),
-                y ^ tile_y.wrapping_mul(13),
+                x ^ (tile_x as u8).wrapping_mul(7),
+                y ^ (tile_y as u8).wrapping_mul(13),
                 salt,
                 0xFF,
             ]);
@@ -304,7 +304,7 @@ fn both_upload_routes_put_every_pixel_where_it_belongs() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let mut r = renderer(&ctx);
     let mut want = vec![0u8; (W * H * 4) as usize];
-    let mut put = |r: &mut Renderer, tx: u8, ty: u8, rgba: Vec<u8>| {
+    let mut put = |r: &mut Renderer, tx: u16, ty: u16, rgba: Vec<u8>| {
         for y in 0..TILE_SIZE {
             for x in 0..TILE_SIZE {
                 let (fx, fy) = (tx as u32 * TILE_SIZE + x, ty as u32 * TILE_SIZE + y);
@@ -327,8 +327,8 @@ fn both_upload_routes_put_every_pixel_where_it_belongs() {
     }
     // Scattered: the pipeline route. Includes the bottom-right corner (24px
     // tall) and a diagonal no two of which touch.
-    let last_col = (W / TILE_SIZE - 1) as u8;
-    let last_row = (H.div_ceil(TILE_SIZE) - 1) as u8;
+    let last_col = (W / TILE_SIZE - 1) as u16;
+    let last_row = (H.div_ceil(TILE_SIZE) - 1) as u16;
     for (tx, ty) in [
         (0, 0),
         (3, 9),
@@ -387,13 +387,13 @@ fn slab_renderer(ctx: &WgpuContext, slabs: usize) -> (Renderer, UploadPool, Slot
     (r, pool, alloc)
 }
 
-fn send_slot(r: &mut Renderer, alloc: &mut SlotAllocator, seq: u32, tx: u8, ty: u8, rgba: &[u8]) {
+fn send_slot(r: &mut Renderer, alloc: &mut SlotAllocator, seq: u32, tx: u16, ty: u16, rgba: &[u8]) {
     let slot = put_slot(alloc, rgba);
     alloc.end_cpu_writes();
     assert!(r.apply_slot_tile(seq, tx, ty, slot), "pool attached");
 }
 
-fn send_vec(ctx: &WgpuContext, r: &mut Renderer, seq: u32, tx: u8, ty: u8, rgba: Vec<u8>) {
+fn send_vec(ctx: &WgpuContext, r: &mut Renderer, seq: u32, tx: u16, ty: u16, rgba: Vec<u8>) {
     r.apply_event(
         ctx,
         Event::TileReady {
@@ -414,7 +414,7 @@ impl Want {
         Want(vec![0u8; (W * H * 4) as usize])
     }
 
-    fn put(&mut self, tx: u8, ty: u8, rgba: &[u8]) {
+    fn put(&mut self, tx: u16, ty: u16, rgba: &[u8]) {
         for y in 0..TILE_SIZE {
             for x in 0..TILE_SIZE {
                 let (fx, fy) = (tx as u32 * TILE_SIZE + x, ty as u32 * TILE_SIZE + y);
@@ -453,15 +453,15 @@ fn slab_route_puts_every_pixel_where_it_belongs() {
     let mut want = Want::new();
 
     // A dense 8x4 block and a scatter, all from slabs.
-    for ty in 2..6u8 {
-        for tx in 20..28u8 {
+    for ty in 2..6u16 {
+        for tx in 20..28u16 {
             let t = unique_tile(tx, ty, 1);
             send_slot(&mut r, &mut alloc, 0, tx, ty, &t);
             want.put(tx, ty, &t);
         }
     }
-    let last_col = (W / TILE_SIZE - 1) as u8;
-    let last_row = (H.div_ceil(TILE_SIZE) - 1) as u8;
+    let last_col = (W / TILE_SIZE - 1) as u16;
+    let last_row = (H.div_ceil(TILE_SIZE) - 1) as u16;
     for (tx, ty) in [
         (0, 0),
         (3, 9),
@@ -475,14 +475,14 @@ fn slab_route_puts_every_pixel_where_it_belongs() {
         want.put(tx, ty, &t);
     }
     // A Vec rectangle (the staged-copy route) and Vec singles beside them.
-    for ty in 2..6u8 {
-        for tx in 30..38u8 {
+    for ty in 2..6u16 {
+        for tx in 30..38u16 {
             let t = unique_tile(tx, ty, 6);
             send_vec(&ctx, &mut r, 0, tx, ty, t.clone());
             want.put(tx, ty, &t);
         }
     }
-    for tx in [10u8, 11] {
+    for tx in [10u16, 11] {
         let t = unique_tile(tx, 2, 5);
         send_vec(&ctx, &mut r, 0, tx, 2, t.clone());
         want.put(tx, 2, &t);
@@ -542,7 +542,7 @@ fn slab_tiles_land_across_a_slab_boundary() {
     let mut want = Want::new();
     let mut slabs_used = std::collections::BTreeSet::new();
     for i in 0..1100u32 {
-        let (tx, ty) = ((i % 60) as u8, (i / 60) as u8);
+        let (tx, ty) = ((i % 60) as u16, (i / 60) as u16);
         let t = unique_tile(tx, ty, 21);
         let slot = put_slot(&mut alloc, &t);
         slabs_used.insert(slot.slab());
@@ -572,7 +572,7 @@ fn a_slab_is_reused_only_after_the_gpu_has_consumed_it() {
     let mut want = Want::new();
     let colour = |i: u32| solid_tile([(i % 251) as u8, 7, 9, 255]);
     for i in 0..SLOTS_PER_SLAB {
-        let (tx, ty) = ((i % 60) as u8, (i / 60) as u8);
+        let (tx, ty) = ((i % 60) as u16, (i / 60) as u16);
         let t = colour(i);
         send_slot(&mut r, &mut alloc, 0, tx, ty, &t);
         want.put(tx, ty, &t);
@@ -612,14 +612,14 @@ fn an_exhausted_pool_falls_back_to_vec_tiles_in_arrival_order() {
     let (mut r, _pool, mut alloc) = slab_renderer(&ctx, 1);
     let mut dec = TileDecoder::new();
     let mut want = Want::new();
-    let payload = |tx: u8, ty: u8, bgra| Event::TilePayload {
+    let payload = |tx: u16, ty: u16, bgra| Event::TilePayload {
         frame_seq: 0,
         tile_x: tx,
         tile_y: ty,
         generation: 0,
         data: TileData::Solid(bgra),
     };
-    let mut apply = |r: &mut Renderer, alloc: &mut SlotAllocator, tx: u8, ty: u8, c: u8| match dec
+    let mut apply = |r: &mut Renderer, alloc: &mut SlotAllocator, tx: u16, ty: u16, c: u8| match dec
         .decode_into(payload(tx, ty, [c, c, c, 255]), alloc)
         .expect("tile")
     {
@@ -640,7 +640,7 @@ fn an_exhausted_pool_falls_back_to_vec_tiles_in_arrival_order() {
     };
     // Spend the slab on tiles that do not collide with the test below.
     for i in 0..SLOTS_PER_SLAB {
-        let (tx, ty) = (20 + (i % 20) as u8, (i / 20) as u8 % 20 + 14);
+        let (tx, ty) = (20 + (i % 20) as u16, (i / 20) as u16 % 20 + 14);
         assert!(
             apply(&mut r, &mut alloc, tx, ty, 9),
             "slot {i} should be a slab tile"
@@ -663,7 +663,14 @@ fn dropping_a_renderer_retires_the_slots_it_held() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let (mut r, pool, mut alloc) = slab_renderer(&ctx, 1);
     for i in 0..10u8 {
-        send_slot(&mut r, &mut alloc, 0, i, 0, &solid_tile([i, 0, 0, 255]));
+        send_slot(
+            &mut r,
+            &mut alloc,
+            0,
+            u16::from(i),
+            0,
+            &solid_tile([i, 0, 0, 255]),
+        );
     }
     assert_eq!(pool.consumed(0), 0);
     drop(r);
@@ -752,7 +759,14 @@ fn a_flush_that_does_not_publish_retires_every_slot_after_the_gpu_is_done() {
     let ctx = WgpuContext::new().expect("wgpu context");
     let (mut r, pool, mut alloc) = slab_renderer(&ctx, 1);
     for i in 0..10u8 {
-        send_slot(&mut r, &mut alloc, 0, i, 1, &solid_tile([i, 9, 9, 255]));
+        send_slot(
+            &mut r,
+            &mut alloc,
+            0,
+            u16::from(i),
+            1,
+            &solid_tile([i, 9, 9, 255]),
+        );
     }
     // Tile (0,1) again, three more times: 4 copies in all, 3 of them losers.
     for salt in 0..3u8 {
@@ -843,7 +857,7 @@ fn the_pool_grows_for_a_bigger_frame_without_disturbing_slots_in_flight() {
     let slots = pool.slots_per_slab();
     assert_eq!(slots, 256);
     for i in 0..2 * slots {
-        let (tx, ty) = ((i % 60) as u8, (i / 60) as u8);
+        let (tx, ty) = ((i % 60) as u16, (i / 60) as u16);
         let t = unique_tile(tx, ty, (i / 256) as u8 + 40);
         send_slot(&mut r, &mut alloc, 0, tx, ty, &t);
         want.put(tx, ty, &t);

@@ -33,8 +33,8 @@ fn builds_paints_and_publishes(w: u32, h: u32) {
     r.apply_event(
         &ctx,
         Event::TileReady {
-            tile_x: tx as u8,
-            tile_y: ty as u8,
+            tile_x: tx as u16,
+            tile_y: ty as u16,
             rgba: solid_tile(red),
             frame_seq: 0,
         },

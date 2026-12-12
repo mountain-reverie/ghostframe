@@ -847,7 +847,7 @@ impl IoBridge {
         const EVICTION_REPEATS: usize = 3;
         self.sessions.session_epoch += 1;
 
-        let datagram = build_eviction_datagram(reason);
+        let datagram = build_eviction_record(reason);
         let mut notices_sent = 0usize;
         // Rev 6 framing: what the live session's packer still holds goes out
         // before the notice, and the notice is a lone PLAIN frame (framed by

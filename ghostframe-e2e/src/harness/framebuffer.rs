@@ -138,7 +138,7 @@ enum Decoded {
 /// from received codec payloads, and reports stale (late/reordered)
 /// generation arrivals. See module docs for the staleness policy.
 pub struct FrameBuffer {
-    tiles: HashMap<(u8, u8), TileEntry>,
+    tiles: HashMap<(u16, u16), TileEntry>,
     palette_shadow: PaletteShadow,
     palettes: Box<[[[u8; 4]; 16]; 256]>,
     cdf53_state: Cdf53TileState,
@@ -165,8 +165,8 @@ impl FrameBuffer {
     /// Apply one received tile payload.
     pub fn apply(
         &mut self,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         generation: u8,
         codec: Codec,
         pass_idx: u8,
@@ -175,7 +175,7 @@ impl FrameBuffer {
         // Out-of-scope codecs: accepted, but never create/update a tile
         // entry. Skip carries no pixel data by definition; H264 decode is not
         // implemented by this harness module (it needs a real decoder).
-        if matches!(codec, Codec::Skip | Codec::H264) {
+        if matches!(codec, Codec::H264) {
             return Ok(());
         }
 
@@ -218,7 +218,7 @@ impl FrameBuffer {
                 &mut self.palettes,
             )?),
             Codec::Cdf53 => Decoded::Cdf53Pass(prevalidate_cdf53(payload, generation, pass_idx)?),
-            Codec::Skip | Codec::H264 => unreachable!("handled above"),
+            Codec::H264 => unreachable!("handled above"),
         };
 
         // `None` from the CDF53 integrator means nothing new to draw yet, as
@@ -261,7 +261,7 @@ impl FrameBuffer {
     /// are left untouched. An equal or greater `frame_seq` always applies
     /// (this covers a tile re-arriving for the same frame, e.g. a later
     /// Cdf53 refinement pass folded into the same `frame_seq`).
-    pub fn apply_tile_ready(&mut self, frame_seq: u32, tile_x: u8, tile_y: u8, rgba: Vec<u8>) {
+    pub fn apply_tile_ready(&mut self, frame_seq: u32, tile_x: u16, tile_y: u16, rgba: Vec<u8>) {
         match self.tiles.get_mut(&(tile_x, tile_y)) {
             None => {
                 self.tiles.insert(
@@ -286,7 +286,7 @@ impl FrameBuffer {
     }
 
     /// The 4096-byte RGBA contents of a tile, if it has received anything.
-    pub fn tile_rgba(&self, tile_x: u8, tile_y: u8) -> Option<&[u8]> {
+    pub fn tile_rgba(&self, tile_x: u16, tile_y: u16) -> Option<&[u8]> {
         self.tiles.get(&(tile_x, tile_y)).map(|e| e.rgba.as_slice())
     }
 
@@ -295,12 +295,12 @@ impl FrameBuffer {
     /// processes (`DefaultHasher::new` has fixed keys).
     pub fn digest(&self) -> u64 {
         use std::hash::Hasher;
-        let mut keys: Vec<&(u8, u8)> = self.tiles.keys().collect();
+        let mut keys: Vec<&(u16, u16)> = self.tiles.keys().collect();
         keys.sort_unstable();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for k in keys {
-            h.write_u8(k.0);
-            h.write_u8(k.1);
+            h.write_u16(k.0);
+            h.write_u16(k.1);
             h.write(&self.tiles[k].rgba);
         }
         h.finish()

@@ -596,42 +596,37 @@ fn loss_injector_from_lookup(
         return None;
     }
 
-    // Predicate: function pointer that classifies an outbound/inbound
-    // datagram by its first byte. Selected by the *_LOSS_PREDICATE env var.
+    // Predicate: function pointer that classifies an outbound record, or an
+    // inbound datagram, by its first byte. Selected by the *_LOSS_PREDICATE env var.
     fn predicate_all(_: &[u8]) -> bool {
         true
     }
-    // Tile datagrams set bit 31 of frame_seq (TILE_DATAGRAM_FLAG = 0x80000000),
-    // which is the high bit of byte [0] in big-endian wire order.
+    // A TILE record's first byte is its kind (0x01).
     fn predicate_tile(dg: &[u8]) -> bool {
-        !dg.is_empty() && (dg[0] & 0x80) != 0
+        dg.first().copied() == Some(ghostframe_protocol::record::RECORD_KIND_TILE)
     }
     // ACK (0x01), the only ACK the server decodes.
     fn predicate_ack(dg: &[u8]) -> bool {
         dg.first().copied() == Some(ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE)
     }
-    // PalRle tile datagrams: tile datagram flag set, codec field = PalRle (2),
-    // payload byte 0 has bundle flag set (0x01).
-    // Wire layout: [DatagramHeader DATAGRAM_HEADER_SIZE][TileHeader TILE_HEADER_SIZE][payload].
-    // TileHeader byte [2] (wire index DATAGRAM_HEADER_SIZE + 2) = repaint << 7 | (codec << 1) | lz4.
-    // First payload byte is at DATAGRAM_HEADER_SIZE + TILE_HEADER_SIZE.
-    const CODEC_BYTE: usize = crate::transport::protocol::DATAGRAM_HEADER_SIZE + 2;
-    const PAYLOAD_START: usize = crate::transport::protocol::DATAGRAM_HEADER_SIZE
-        + crate::transport::protocol::TILE_HEADER_SIZE;
+    // PalRle tile records: kind TILE, codec byte (offset 1) = PalRle (2),
+    // payload byte 0 has the bundle flag set (0x01).
+    // Wire layout: [kind][codec][flags][pass][frame_seq 4][x 2][y 2][gen 2][payload].
+    // The first payload byte is at TILE_RECORD_HEADER_LEN.
+    const CODEC_BYTE: usize = 1;
+    const PAYLOAD_START: usize = ghostframe_protocol::record::TILE_RECORD_HEADER_LEN;
     const MIN_BUNDLE_LEN: usize = PAYLOAD_START + 1;
     fn predicate_palrle_bundled(dg: &[u8]) -> bool {
         dg.len() >= MIN_BUNDLE_LEN
-            && (dg[0] & 0x80) != 0
-            && crate::transport::protocol::codec_bits(dg[CODEC_BYTE])
-                == (crate::transport::protocol::Codec::PalRle as u8)
+            && dg[0] == ghostframe_protocol::record::RECORD_KIND_TILE
+            && dg[CODEC_BYTE] == (crate::transport::protocol::Codec::PalRle as u8)
             && (dg[PAYLOAD_START] & 0x01) != 0
     }
     // Inverse: PalRle tile datagrams without the bundle flag.
     fn predicate_palrle_thin(dg: &[u8]) -> bool {
         dg.len() >= MIN_BUNDLE_LEN
-            && (dg[0] & 0x80) != 0
-            && crate::transport::protocol::codec_bits(dg[CODEC_BYTE])
-                == (crate::transport::protocol::Codec::PalRle as u8)
+            && dg[0] == ghostframe_protocol::record::RECORD_KIND_TILE
+            && dg[CODEC_BYTE] == (crate::transport::protocol::Codec::PalRle as u8)
             && (dg[PAYLOAD_START] & 0x01) == 0
     }
 
@@ -1517,18 +1512,8 @@ mod tests {
     // test; `lock_env()` guards dropped since `from_lookup` never touches
     // process env).
     //
-    // Moving the predicate tests leaves `io_bridge.rs`'s
-    // `DATAGRAM_HEADER_SIZE`/`TILE_HEADER_SIZE` import with no remaining
-    // user at all (that import already went unused in a plain production
-    // build before this move — see the "Critical constraints" note not to
-    // fix the pre-existing warning at `io_bridge.rs:47-48` — and this move
-    // is what generalizes that to every build config). That's an accepted,
-    // known consequence of relocating this logic, not something to route
-    // around by leaving otherwise-misplaced tests behind.
-
-    const CODEC_BYTE_OFFSET: usize = crate::transport::protocol::DATAGRAM_HEADER_SIZE + 2;
-    const PAYLOAD_START_OFFSET: usize = crate::transport::protocol::DATAGRAM_HEADER_SIZE
-        + crate::transport::protocol::TILE_HEADER_SIZE;
+    const CODEC_BYTE_OFFSET: usize = 1;
+    const PAYLOAD_START_OFFSET: usize = ghostframe_protocol::record::TILE_RECORD_HEADER_LEN;
     const PALRLE_MIN_WIRE_LEN: usize = PAYLOAD_START_OFFSET + 1;
 
     #[test]
@@ -1539,8 +1524,8 @@ mod tests {
             ("GHOSTFRAME_OUTBOUND_LOSS_SEED", "42"),
         ]));
         let mut inj = cfg.outbound_loss.expect("probability > 0 must yield Some");
-        // Tile-datagram first byte (high bit set) → predicate matches → may drop.
-        let tile_dg = [0x80u8, 0, 0, 1];
+        // TILE record first byte (kind 0x01) → predicate matches → may drop.
+        let tile_dg = [0x01u8, 0, 0, 1];
         // ACK datagram first byte (0x02) → predicate doesn't match → never drops.
         let ack_dg = [0x02u8, 0, 0, 0];
         assert!(!inj.should_drop(&ack_dg), "tile predicate filters ack out");
@@ -1724,8 +1709,8 @@ mod tests {
     #[test]
     fn transport_config_palrle_bundled_predicate_matches_bundled() {
         let mut wire = vec![0u8; PALRLE_MIN_WIRE_LEN];
-        wire[0] = 0x80; // tile datagram flag
-        wire[CODEC_BYTE_OFFSET] = (crate::transport::protocol::Codec::PalRle as u8) << 1;
+        wire[0] = 0x01; // TILE record kind
+        wire[CODEC_BYTE_OFFSET] = crate::transport::protocol::Codec::PalRle as u8;
         wire[PAYLOAD_START_OFFSET] = 0x01; // bundled
         let mut inj = TransportConfig::from_lookup(lookup(&[
             ("GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY", "1.0"),
@@ -1737,12 +1722,13 @@ mod tests {
         assert!(inj.should_drop(&wire));
     }
 
-    /// The repaint bit (bit 7 of the codec byte) must not hide the codec.
+    /// The repaint flag (bit 0 of the flags byte) must not hide the codec.
     #[test]
     fn transport_config_palrle_bundled_predicate_ignores_the_repaint_bit() {
         let mut wire = vec![0u8; PALRLE_MIN_WIRE_LEN];
-        wire[0] = 0x80;
-        wire[CODEC_BYTE_OFFSET] = 0x80 | ((crate::transport::protocol::Codec::PalRle as u8) << 1);
+        wire[0] = 0x01;
+        wire[CODEC_BYTE_OFFSET] = crate::transport::protocol::Codec::PalRle as u8;
+        wire[2] = ghostframe_protocol::record::TILE_FLAG_REPAINT;
         wire[PAYLOAD_START_OFFSET] = 0x01;
         let mut inj = TransportConfig::from_lookup(lookup(&[
             ("GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY", "1.0"),
@@ -1759,8 +1745,8 @@ mod tests {
     #[test]
     fn transport_config_palrle_bundled_predicate_rejects_thin() {
         let mut wire = vec![0u8; PALRLE_MIN_WIRE_LEN];
-        wire[0] = 0x80;
-        wire[CODEC_BYTE_OFFSET] = (crate::transport::protocol::Codec::PalRle as u8) << 1;
+        wire[0] = 0x01;
+        wire[CODEC_BYTE_OFFSET] = crate::transport::protocol::Codec::PalRle as u8;
         wire[PAYLOAD_START_OFFSET] = 0x00; // thin
         let mut inj = TransportConfig::from_lookup(lookup(&[
             ("GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY", "1.0"),
@@ -1777,8 +1763,8 @@ mod tests {
     #[test]
     fn transport_config_palrle_thin_predicate_matches_thin_only() {
         let mut wire = vec![0u8; PALRLE_MIN_WIRE_LEN];
-        wire[0] = 0x80;
-        wire[CODEC_BYTE_OFFSET] = (crate::transport::protocol::Codec::PalRle as u8) << 1;
+        wire[0] = 0x01;
+        wire[CODEC_BYTE_OFFSET] = crate::transport::protocol::Codec::PalRle as u8;
         wire[PAYLOAD_START_OFFSET] = 0x00;
         let fixture = lookup(&[
             ("GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY", "1.0"),

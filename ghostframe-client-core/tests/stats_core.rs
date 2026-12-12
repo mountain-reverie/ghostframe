@@ -3,7 +3,8 @@
 //! stream, and the local measurements.
 
 use ghostframe_client_core::{ClientConfig, ClientCore, PollOutput, RowView, StatsView};
-use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::TileRecord;
 use ghostframe_protocol::stats::{
     MetricDescriptor, MetricGroup, MetricKind, MetricValue, StatsSample, StatsSchema,
 };
@@ -75,24 +76,18 @@ fn the_server_stream_reaches_the_view() {
     assert_eq!(core.stats().samples_rejected(), 0);
 }
 
-fn solid_datagram(frame_seq: u32, x: u8) -> Vec<u8> {
-    let mut dgs = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
-            tile_x: x,
-            tile_y: 0,
-            codec: Codec::Solid,
-            generation: 1,
-            pass: 0,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        &[0x11, 0x22, 0x33, 0xFF],
-        1200,
-    )
-    .unwrap();
-    assert_eq!(dgs.len(), 1);
-    dgs.remove(0)
+fn solid_datagram(frame_seq: u32, x: u16) -> Vec<u8> {
+    TileRecord {
+        codec: Codec::Solid,
+        repaint: false,
+        pass: 0,
+        frame_seq,
+        tile_x: x,
+        tile_y: 0,
+        generation: 1,
+        payload: &[0x11, 0x22, 0x33, 0xFF],
+    }
+    .encode()
 }
 
 #[test]
@@ -100,7 +95,7 @@ fn local_metrics_are_measured_without_any_subscription() {
     let mut core = test_core();
     core.on_timeout(1_000_000); // baseline
     let mut bytes = 0u64;
-    for x in 0..5u8 {
+    for x in 0..5u16 {
         let dg = ghostframe_client_core::frame_plain(x as u32, &[solid_datagram(1, x).as_slice()]);
         bytes += dg.len() as u64;
         core.handle_datagram(&dg, 1_500_000);

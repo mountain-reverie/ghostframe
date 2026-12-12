@@ -98,10 +98,11 @@ impl Default for EmissionQueue {
     }
 }
 
-/// Whether `bytes` is an H.264 frame datagram rather than a tile datagram: a
-/// tile datagram's first bit is set (`TILE_DATAGRAM_FLAG`), a frame's never is.
+/// Whether `bytes` is an H264_FRAGMENT record rather than a tile record: the
+/// kind byte says so.
 fn is_frame_datagram(bytes: &[u8]) -> bool {
-    bytes.len() >= crate::transport::protocol::FRAME_HEADER_SIZE && bytes[0] & 0x80 == 0
+    use ghostframe_protocol::record::{H264_FRAGMENT_HEADER_LEN, RECORD_KIND_H264_FRAGMENT};
+    bytes.len() >= H264_FRAGMENT_HEADER_LEN && bytes[0] == RECORD_KIND_H264_FRAGMENT
 }
 
 fn frame_len(e: &Emission) -> usize {
@@ -177,7 +178,7 @@ impl EmissionQueue {
             if !is_frame_datagram(b) {
                 return true;
             }
-            let frame_seq = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+            let frame_seq = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) & 0x7FFF_FFFF;
             if !doomed(frame_seq) {
                 return true;
             }

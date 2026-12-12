@@ -578,7 +578,6 @@ mod tests {
         }
         bridge.tile.last_drain_frame_context = Some(DrainFrameContext {
             seq: 7,
-            timestamp_us: 123,
             max_frag: 1200,
         });
     }

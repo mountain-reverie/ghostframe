@@ -11,7 +11,8 @@ use ghostframe_client_core::{
 };
 use ghostframe_protocol::codec::cdf53::{encode_passes_sparse, forward};
 use ghostframe_protocol::fec::repair_status::{StatusReader, StatusRecord};
-use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::TileRecord;
 use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
 
 fn core(delivery: TileDelivery, wire: bool) -> ClientCore {
@@ -29,21 +30,19 @@ fn core(delivery: TileDelivery, wire: bool) -> ClientCore {
 }
 
 fn datagram(frame_seq: u32, generation: u8, pass: u8, payload: &[u8]) -> Vec<u8> {
-    let mut v = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+    let mut v = vec![
+        TileRecord {
+            codec: Codec::Cdf53,
+            repaint: false,
+            pass,
+            frame_seq,
             tile_x: 0,
             tile_y: 0,
-            codec: Codec::Cdf53,
-            generation,
-            pass,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        payload,
-        1200,
-    )
-    .unwrap();
+            generation: u16::from(generation),
+            payload,
+        }
+        .encode(),
+    ];
     assert_eq!(v.len(), 1, "one datagram per pass");
     v.remove(0)
 }
@@ -356,21 +355,19 @@ fn net_side_cost() {
     let dgs: Vec<Vec<u8>> = (0..10_000usize)
         .map(|k| {
             let (idx, p) = &passes[k % n];
-            let mut v = fragment_tile(
-                &TileFragmentInputs {
-                    frame_seq: (k as u32 / 14) | TILE_DATAGRAM_FLAG,
-                    tile_x: (k % 60) as u8,
-                    tile_y: ((k / 60) % 34) as u8,
+            let mut v = vec![
+                TileRecord {
                     codec: Codec::Cdf53,
-                    generation: 1,
-                    pass: *idx,
-                    timestamp_us: 0,
                     repaint: false,
-                },
-                p,
-                1200,
-            )
-            .unwrap();
+                    pass: *idx,
+                    frame_seq: (k as u32 / 14),
+                    tile_x: (k % 60) as u16,
+                    tile_y: ((k / 60) % 34) as u16,
+                    generation: 1,
+                    payload: p,
+                }
+                .encode(),
+            ];
             v.remove(0)
         })
         .collect();

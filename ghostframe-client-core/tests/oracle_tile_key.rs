@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use ghostframe_client_core::TileKey;
 
-fn k(frame_seq: u32, x: u8, y: u8, pass: u8) -> TileKey {
+fn k(frame_seq: u32, x: u16, y: u16, pass: u8) -> TileKey {
     TileKey {
         frame_seq,
         tile_x: x,
@@ -49,7 +49,7 @@ fn two_passes_for_same_tile_in_same_frame_seq_own_separate_buckets() {
     type Bucket = (Vec<Option<Vec<u8>>>, usize);
     let mut map: HashMap<TileKey, Bucket> = HashMap::new();
     let frame_seq = 0x1234;
-    let (tx, ty) = (10u8, 30u8);
+    let (tx, ty) = (10u16, 30u16);
 
     let k0 = k(frame_seq, tx, ty, 0);
     map.insert(k0, (vec![Some(vec![0xAA]), None], 1));

@@ -92,8 +92,8 @@ pub struct AssemblyStats {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PendingNack {
     pub frame_seq: u32,
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     pub pass_idx: u8,
 }
 
@@ -202,7 +202,7 @@ pub struct ClientCore {
     pub(crate) nack_batcher: NackBatcher,
     pub(crate) decode_error_batcher: DecodeErrorBatcher,
     pub(crate) palette_shadow: PaletteShadow,
-    pub(crate) cdf53_coverage: HashMap<(u8, u8), CoverageEntry>,
+    pub(crate) cdf53_coverage: HashMap<(u16, u16), CoverageEntry>,
     /// Marked (repaint) CDF 5/3 generations waiting to be complete.
     pub(crate) repaint_hold: repaint_hold::RepaintHold,
     /// Newest `frame_seq` label on a tile datagram that came off the wire
@@ -234,7 +234,7 @@ pub struct ClientCore {
     /// `nack_batcher` (main.ts `pendingNacks` / `queuePassNack`).
     /// Keyed `(pass_idx, tile_y, tile_x)`, so iteration order IS send order:
     /// pass-major, then by position. See `flush_pending_nacks`.
-    pub(crate) pending_nacks: std::collections::BTreeMap<(u8, u8, u8), PendingNack>,
+    pub(crate) pending_nacks: std::collections::BTreeMap<(u8, u16, u16), PendingNack>,
     pub(crate) pending_nack_deadline_us: Option<u64>,
     /// Next `now_us` at which the tail sweep runs (always armed).
     pub(crate) next_tail_sweep_us: u64,
@@ -244,9 +244,8 @@ pub struct ClientCore {
     pub(crate) decoder: Option<TileDecoder>,
     /// Emit CDF 5/3 passes unexpanded; see [`ClientConfig::cdf53_wire`].
     pub(crate) cdf53_wire: bool,
-    /// Protocol datagrams accepted by `handle_datagram`, split the same way
-    /// its dispatch splits them: tile datagrams (bit 31 of `frame_seq` set)
-    /// and H.264 frame datagrams (bit 31 clear).
+    /// Records accepted by `handle_datagram`, split the same way its dispatch
+    /// splits them: TILE records and H264_FRAGMENT records.
     ///
     /// Counted here rather than in the browser because the browser cannot
     /// classify them without duplicating that dispatch, and a second copy of
@@ -254,6 +253,13 @@ pub struct ClientCore {
     /// are in neither count -- see [`ClientCore::datagram_counts`].
     pub(crate) datagrams_tile: u64,
     pub(crate) datagrams_frame: u64,
+    /// Records skipped by kind: registered but reserved (0x06-0x08), and kinds
+    /// this build does not know. Both draw nothing and reject nothing.
+    pub(crate) records_reserved: u64,
+    pub(crate) records_unknown: u64,
+    /// Records shorter than their kind's header, or naming a codec or pass the
+    /// wire does not define: refused (CONTENT_REJECTED) and counted.
+    pub(crate) records_malformed: u64,
     /// Connection statistics for the stats panel; see [`stats`].
     pub(crate) stats: ClientStats,
 }
@@ -287,6 +293,9 @@ impl ClientCore {
             cdf53_wire: false,
             datagrams_tile: 0,
             datagrams_frame: 0,
+            records_reserved: 0,
+            records_unknown: 0,
+            records_malformed: 0,
             stats: ClientStats::new(now_us),
         };
 
@@ -540,8 +549,8 @@ impl ClientCore {
     pub(crate) fn queue_pass_nack(
         &mut self,
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         pass_idx: u8,
         now_us: u64,
     ) {
@@ -590,11 +599,10 @@ impl ClientCore {
             {
                 continue; // arrived validly during the debounce window.
             }
-            use ghostframe_protocol::protocol::TILE_DATAGRAM_FLAG;
             let entry = NackEntry {
-                frame_seq: p.frame_seq | TILE_DATAGRAM_FLAG,
-                tile_x: u16::from(p.tile_x),
-                tile_y: u16::from(p.tile_y),
+                frame_seq: p.frame_seq,
+                tile_x: p.tile_x,
+                tile_y: p.tile_y,
                 pass_idx: p.pass_idx,
             };
             if let Some(dg) = self.nack_batcher.add(entry, now_us) {
@@ -661,11 +669,23 @@ impl ClientCore {
         (self.datagrams_tile, self.datagrams_frame)
     }
 
+    /// Records the receiver skipped or refused by kind, as `(reserved,
+    /// unknown, malformed)`: a reserved kind (0x06-0x08), a kind this build
+    /// does not know, and a record too short for its kind (or naming an
+    /// undefined codec or pass).
+    pub fn record_skip_counts(&self) -> (u64, u64, u64) {
+        (
+            self.records_reserved,
+            self.records_unknown,
+            self.records_malformed,
+        )
+    }
+
     /// Coordinates of tiles still missing at least one present pass, with
     /// their received and expected masks, capped at `limit` so a fully
     /// stalled screen cannot produce a 2040-entry log line.
-    pub fn cdf53_incomplete_tiles(&self, limit: usize) -> Vec<(u8, u8, u16, u16, u8)> {
-        let mut out: Vec<(u8, u8, u16, u16, u8)> = self
+    pub fn cdf53_incomplete_tiles(&self, limit: usize) -> Vec<(u16, u16, u16, u16, u8)> {
+        let mut out: Vec<(u16, u16, u16, u16, u8)> = self
             .cdf53_coverage
             .iter()
             .filter_map(|((x, y), e)| {
@@ -700,7 +720,7 @@ impl ClientCore {
 
         // No sort: `queue_pass_nack` inserts into a BTreeMap keyed
         // (pass, y, x), which fixes the order the NACKs go out in.
-        let keys: Vec<(u8, u8)> = self.cdf53_coverage.keys().copied().collect();
+        let keys: Vec<(u16, u16)> = self.cdf53_coverage.keys().copied().collect();
         for key in keys {
             let (frame_seq, missing) = {
                 let entry = match self.cdf53_coverage.get(&key) {
@@ -843,7 +863,7 @@ mod nack_order_tests {
     use super::*;
 
     /// Entries of every NACK datagram in the outbox, in send order.
-    fn sent_nacks(core: &mut ClientCore) -> Vec<(u8, u8, u8)> {
+    fn sent_nacks(core: &mut ClientCore) -> Vec<(u8, u16, u16)> {
         let mut out = Vec::new();
         while let Some(o) = core.poll_transmit(0) {
             if let PollOutput::Datagram(d) = o {
@@ -852,7 +872,7 @@ mod nack_order_tests {
                 }
                 for e in d[2..].chunks_exact(ghostframe_protocol::protocol::TILE_NACK_ENTRY_SIZE) {
                     // (pass_idx, tile_y, tile_x); the test tiles fit a byte.
-                    out.push((e[8], e[6], e[4]));
+                    out.push((e[8], e[6].into(), e[4].into()));
                 }
             }
         }
@@ -870,8 +890,8 @@ mod nack_order_tests {
         // 4x3 tiles, 3 passes each, queued in an order that is neither
         // pass-major nor position order.
         let mut all = Vec::new();
-        for y in 0..3u8 {
-            for x in 0..4u8 {
+        for y in 0..3u16 {
+            for x in 0..4u16 {
                 for p in 0..3u8 {
                     all.push((x, y, p));
                 }
@@ -924,7 +944,7 @@ mod stats_tests {
         let mut core = ClientCore::new(ClientConfig::default(), 0);
         while core.poll_transmit(0).is_some() {}
         core.on_timeout(1_000_000); // local baseline
-        for x in 0..3u8 {
+        for x in 0..3u16 {
             core.queue_pass_nack(1, x, 0, 0, 1_100_000);
         }
         core.on_timeout(1_100_000 + NACK_DEBOUNCE_US);

@@ -11,7 +11,8 @@
 
 use super::dmabuf_fixture::{TestDmabuf, udmabuf_frame, udmabuf_solid};
 use super::{GpuFrameProcessor, IngestTier};
-use crate::transport::protocol::{decode_frame_datagram, fragment_frame};
+use crate::transport::protocol::fragment_frame;
+use ghostframe_protocol::record::{Record, parse_record};
 
 const NEEDS_GPU: &str =
     "GpuFrameProcessor::new failed: this test needs a Vulkan GPU and must not skip";
@@ -157,17 +158,19 @@ fn dmabuf_real_gpu_pipeline_end_to_end() {
         .nv12()
         .expect("NV12 data should be lendable");
 
-    // 3. Fragment the NV12 bytes (MTU = 1200, max_fragment_payload = 1200 - 14
+    // 3. Fragment the NV12 bytes (MTU = 1200, max_fragment_payload = 1200 - 16
     //    header bytes) and read the first datagram's header back.
     let nv12 = nv12_view.to_vec();
-    let max_payload = 1200usize.saturating_sub(14);
-    let datagrams = fragment_frame(1, 0, true, &nv12, max_payload).unwrap();
+    let max_payload =
+        1200usize.saturating_sub(ghostframe_protocol::record::H264_FRAGMENT_HEADER_LEN);
+    let datagrams = fragment_frame(1, true, &nv12, max_payload).unwrap();
     assert!(
         !datagrams.is_empty(),
         "fragmentation should produce at least one datagram"
     );
-    let (hdr, _payload) =
-        decode_frame_datagram(&datagrams[0]).expect("first datagram should be decodable");
+    let Ok(Record::H264Fragment(hdr)) = parse_record(&datagrams[0]) else {
+        panic!("first datagram should be a decodable H264_FRAGMENT record");
+    };
     assert_eq!(hdr.frame_seq, 1, "frame_seq should be 1");
     assert!(
         hdr.is_keyframe(),

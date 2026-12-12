@@ -14,12 +14,12 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// One finished readback: `(tile_x, tile_y, code)` for every non-zero slot.
-pub type Found = Vec<(u8, u8, u32)>;
+pub type Found = Vec<(u16, u16, u32)>;
 
 enum State {
     Idle,
     /// A copy was submitted and `map_async` is pending or mapped.
-    InFlight(Vec<(u8, u8)>),
+    InFlight(Vec<(u16, u16)>),
     /// The staging buffer is unmapped again; the result waits for `take`.
     Ready(Result<Found, String>),
 }
@@ -50,7 +50,7 @@ impl ErrorsReadback {
     /// belongs to `tiles[i]`). `false` when a readback is in flight **or its
     /// result has not been taken**: the caller must not copy into the staging
     /// buffer, and the batch's errors go unreported (as they did before).
-    pub fn try_begin(&self, tiles: Vec<(u8, u8)>) -> bool {
+    pub fn try_begin(&self, tiles: Vec<(u16, u16)>) -> bool {
         let mut s = lock(&self.state);
         match *s {
             State::Idle => {

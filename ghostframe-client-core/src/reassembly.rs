@@ -10,10 +10,8 @@
 //! All header decodes are fallible and short-circuit; all indexing goes
 //! through `get`/bounds checks; no `unwrap` touches attacker-controlled data.
 
-use ghostframe_protocol::protocol::{
-    Codec, DATAGRAM_HEADER_SIZE, FRAME_DIMENSIONS_SENTINEL_X, FRAME_DIMENSIONS_SENTINEL_Y,
-    TILE_DATAGRAM_FLAG, TILE_HEADER_SIZE, TileHeader, decode_tile_datagram, is_tile_datagram,
-};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::{Record, RecordError, TileRecord, parse_record};
 
 use crate::cdf53_coverage::apply_cdf53_arrival;
 use crate::cdf53_prevalidate::{prevalidate_cdf53, validate_cdf53};
@@ -44,9 +42,6 @@ impl Cdf53Pass {
     }
 }
 
-/// Minimum bytes that carry a full tile header stack.
-const TILE_MIN: usize = DATAGRAM_HEADER_SIZE + TILE_HEADER_SIZE; // 24
-
 /// How a source tile datagram came to be in hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Provenance {
@@ -60,8 +55,8 @@ impl ClientCore {
     /// Whether tile `(tile_x, tile_y)` lies inside the grid of the last
     /// accepted frame size. With no size yet there is no grid to check
     /// against, so the tile is let through (the coordinate space is still
-    /// bounded: `u8`, minus the two sentinel values).
-    pub(crate) fn tile_in_grid(&self, tile_x: u8, tile_y: u8) -> bool {
+    /// bounded: `u16`).
+    pub(crate) fn tile_in_grid(&self, tile_x: u16, tile_y: u16) -> bool {
         match self.frame_dims {
             Some((w, h)) => {
                 (tile_x as u32) < w.div_ceil(TILE_SIZE) && (tile_y as u32) < h.div_ceil(TILE_SIZE)
@@ -73,7 +68,7 @@ impl ClientCore {
     /// Drop everything keyed to tiles that a new grid no longer contains.
     fn purge_outside_grid(&mut self) {
         let dims = self.frame_dims;
-        let inside = |x: u8, y: u8| match dims {
+        let inside = |x: u16, y: u16| match dims {
             Some((w, h)) => {
                 (x as u32) < w.div_ceil(TILE_SIZE) && (y as u32) < h.div_ceil(TILE_SIZE)
             }
@@ -83,15 +78,10 @@ impl ClientCore {
         self.pending_nacks.retain(|&(_, y, x), _| inside(x, y));
     }
 
-    /// Parse and vet a frame-dimensions payload. Anything outside
+    /// Vet a FRAME_DIMENSIONS record's size. Anything outside
     /// `1..=MAX_FRAME_DIMENSION` per axis is dropped: the value is a network
     /// `u32` that renderers turn into texture allocations.
-    fn accept_frame_dimensions(&mut self, payload: &[u8], events: &mut Vec<Event>) {
-        if payload.len() < 8 {
-            return;
-        }
-        let width = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-        let height = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    fn accept_frame_dimensions(&mut self, width: u32, height: u32, events: &mut Vec<Event>) {
         if !(1..=MAX_FRAME_DIMENSION).contains(&width)
             || !(1..=MAX_FRAME_DIMENSION).contains(&height)
         {
@@ -180,50 +170,55 @@ impl ClientCore {
         events
     }
 
+    /// Dispatch one record (the bytes after its `len`) on its kind byte.
     fn handle_datagram_payloads(&mut self, bytes: &[u8], now_us: u64) -> Vec<Event> {
         let mut events = Vec::new();
-
-        // 1. Empty -> ignore.
-        if bytes.is_empty() {
-            return events;
-        }
-
-        // 2. Shorter than every header below -> ignore.
-        if bytes.len() < 20 {
-            return events;
-        }
-
-        // 3. Not a tile datagram -> H.264 full-frame reassembly path. Its floor
-        //    is the frame header, not the tile stack: the last fragment of an
-        //    access unit can carry 0 or 1 payload bytes (22 or 23 bytes on the
-        //    wire), and dropping it would stall the frame forever.
-        if !is_tile_datagram(bytes) {
-            if bytes.len() < ghostframe_protocol::protocol::FRAME_HEADER_SIZE {
+        let record = match parse_record(bytes) {
+            Ok(r) => r,
+            // A zero-length record names nothing.
+            Err(RecordError::Empty) => return events,
+            Err(_) => {
+                // The bundle is ACKed, so tell the server the record is unusable.
+                self.records_malformed = self.records_malformed.saturating_add(1);
+                self.reject_current_record();
                 return events;
             }
-            // Counted on the branch that classifies it, not alongside it, so
-            // the count cannot disagree with the path taken.
-            self.datagrams_frame = self.datagrams_frame.saturating_add(1);
-            self.handle_frame_datagram(bytes, now_us, &mut events);
-            return events;
+        };
+        match record {
+            Record::Tile(t) => {
+                self.datagrams_tile = self.datagrams_tile.saturating_add(1);
+                self.handle_source_tile(&t, now_us, Provenance::Received, &mut events);
+            }
+            Record::H264Fragment(f) => {
+                // Counted on the branch that classifies it, not alongside it,
+                // so the count cannot disagree with the path taken.
+                self.datagrams_frame = self.datagrams_frame.saturating_add(1);
+                self.handle_frame_fragment(&f, now_us, &mut events);
+            }
+            Record::FrameDimensions {
+                width,
+                height,
+                frame_seq: _,
+            } => self.accept_frame_dimensions(width, height, &mut events),
+            Record::Eviction { reason } => events.push(Event::Evicted { reason }),
+            // Metadata only; read once the latency echo lands.
+            Record::FrameInfo { .. } => {}
+            // A kind this build skips: counted, nothing drawn, nothing
+            // rejected (the sender is newer, not wrong).
+            Record::Reserved { .. } => {
+                self.records_reserved = self.records_reserved.saturating_add(1);
+            }
+            Record::Unknown { .. } => {
+                self.records_unknown = self.records_unknown.saturating_add(1);
+            }
         }
-
-        // Too-short tile (< 24) -> drop.
-        if bytes.len() < TILE_MIN {
-            return events;
-        }
-
-        // 4. Tile datagram.
-        self.datagrams_tile = self.datagrams_tile.saturating_add(1);
-        self.handle_source_tile(bytes, now_us, Provenance::Received, &mut events);
-
         events
     }
 
     /// Core per-source-tile pipeline (`handleSourceTileDatagram`).
     fn handle_source_tile(
         &mut self,
-        bytes: &[u8],
+        t: &TileRecord<'_>,
         now_us: u64,
         provenance: Provenance,
         events: &mut Vec<Event>,
@@ -233,43 +228,13 @@ impl ClientCore {
             Some(c) if c.rebuilt => Provenance::Rebuilt,
             _ => provenance,
         };
-        if bytes.len() < TILE_MIN {
-            self.reject_current_record();
-            return;
-        }
-        let (dh, th, payload) = match decode_tile_datagram(bytes) {
-            Ok(x) => x,
-            Err(_) => {
-                self.reject_current_record();
-                return;
-            }
-        };
-        let frame_seq = dh.frame_seq & !TILE_DATAGRAM_FLAG;
-
-        let is_frame_dims_sentinel =
-            th.tile_x == FRAME_DIMENSIONS_SENTINEL_X && th.tile_y == FRAME_DIMENSIONS_SENTINEL_Y;
-        // Eviction notices use their own sentinel coordinates (0xFE, 0xFE),
-        // distinct from the frame-dimensions sentinel (0xFF, 0xFF) -- see
-        // `ghostframe_protocol::eviction`. Folded into `is_sentinel` so an
-        // eviction notice is neither ACKed as tile content (below) nor
-        // treated as a `Codec::Skip` tile at (254, 254) that falls through
-        // into assembly.
-        let is_eviction_sentinel = th.tile_x == ghostframe_protocol::eviction::EVICTION_SENTINEL_X
-            && th.tile_y == ghostframe_protocol::eviction::EVICTION_SENTINEL_Y;
-        let is_sentinel = is_frame_dims_sentinel || is_eviction_sentinel;
+        let frame_seq = t.frame_seq;
 
         // Validate what the wire claims before it can size anything. These
         // drop before the ACK on purpose: a tile refused here (for example
-        // one from a larger frame whose dimensions datagram has not arrived
+        // one from a larger frame whose dimensions record has not arrived
         // yet) is then retransmitted rather than counted delivered.
-        //
-        // A tile pass is one datagram (no payload exceeds `MAX_TILE_PAYLOAD`),
-        // so a tile claiming any other fragment count, or any index but the
-        // first, is hostile or from a server that no longer exists: refused,
-        // never stored.
-        if !is_sentinel
-            && (dh.frag_total != 1 || dh.frag_idx != 0 || !self.tile_in_grid(th.tile_x, th.tile_y))
-        {
+        if !self.tile_in_grid(t.tile_x, t.tile_y) {
             // The bundle is ACKed, so tell the server the record is unusable.
             self.reject_current_record();
             return;
@@ -280,7 +245,7 @@ impl ClientCore {
         // The newest label the wire has delivered. Only datagrams QUIC
         // authenticated count: a rebuilt one is derived from them and is what
         // this is the yardstick for. See `label_runs_ahead`.
-        if !is_sentinel && provenance == Provenance::Received {
+        if provenance == Provenance::Received {
             let advance = match self.newest_received_label {
                 None => true,
                 Some(newest) => crate::cdf53_coverage::frame_seq_is_newer(frame_seq, newest),
@@ -290,27 +255,7 @@ impl ClientCore {
             }
         }
 
-        // Frame-dimensions sentinel (0xFF, 0xFF) with >= 8-byte payload, and
-        // eviction sentinel (0xFE, 0xFE) with a 1-byte payload. Both are
-        // always single-datagram and handled inline.
-        if is_sentinel {
-            if is_frame_dims_sentinel {
-                self.accept_frame_dimensions(payload, events);
-            } else if is_eviction_sentinel
-                && let Some(reason) = ghostframe_protocol::eviction::parse_eviction(bytes)
-            {
-                events.push(Event::Evicted { reason });
-            }
-            return;
-        }
-
-        // Codec::Skip -> return with no side effects beyond ACK/eviction.
-        // main.ts:1224-1226.
-        if th.codec == Codec::Skip {
-            return;
-        }
-
-        self.deliver_tile(frame_seq, &th, payload, now_us, events);
+        self.deliver_tile(t, now_us, events);
     }
 
     /// Tell the server the record being dispatched is unusable.
@@ -321,16 +266,13 @@ impl ClientCore {
     }
 
     /// Decode one tile pass and hand it up, dispatching by codec.
-    fn deliver_tile(
-        &mut self,
-        frame_seq: u32,
-        th: &TileHeader,
-        payload: &[u8],
-        now_us: u64,
-        events: &mut Vec<Event>,
-    ) {
+    fn deliver_tile(&mut self, th: &TileRecord<'_>, now_us: u64, events: &mut Vec<Event>) {
+        let (frame_seq, payload) = (th.frame_seq, th.payload);
         let tx = th.tile_x;
         let ty = th.tile_y;
+        // The wire field is a u16; it carries the 4-bit generation counter of
+        // today's rule until that is widened.
+        let generation = (th.generation & 0x0F) as u8;
 
         // Every codec stops at its payload here; the pixel decode, if this
         // core does it at all, runs on the result (see `handle_datagram`).
@@ -348,7 +290,7 @@ impl ClientCore {
                     frame_seq,
                     tile_x: tx,
                     tile_y: ty,
-                    generation: th.generation,
+                    generation,
                     data: TileData::Solid(quad),
                 });
             }
@@ -377,7 +319,7 @@ impl ClientCore {
                             frame_seq,
                             tile_x: tx,
                             tile_y: ty,
-                            generation: th.generation,
+                            generation,
                             data: TileData::PalRle {
                                 palette_id: validated.palette_id,
                                 count: validated.count,
@@ -433,7 +375,7 @@ impl ClientCore {
                     && crate::cdf53_coverage::arrival_is_stale(
                         entry.generation,
                         entry.frame_seq,
-                        th.generation,
+                        generation,
                         frame_seq,
                     )
                 {
@@ -449,18 +391,16 @@ impl ClientCore {
                         present_passes: info.present_passes,
                     })
                 } else {
-                    prevalidate_cdf53(payload, th.generation, th.pass).map(|pre| {
-                        Cdf53Pass::Planes {
-                            bit_planes: pre.bit_planes,
-                            present_passes: pre.present_passes,
-                        }
+                    prevalidate_cdf53(payload, generation, th.pass).map(|pre| Cdf53Pass::Planes {
+                        bit_planes: pre.bit_planes,
+                        present_passes: pre.present_passes,
                     })
                 };
                 let ok = result.is_ok();
                 let present_passes = result.as_ref().ok().and_then(Cdf53Pass::present_passes);
                 let outcome = apply_cdf53_arrival(
                     prev,
-                    th.generation,
+                    generation,
                     th.pass,
                     frame_seq,
                     now_us,
@@ -516,7 +456,7 @@ impl ClientCore {
                             frame_seq,
                             tile_x: tx,
                             tile_y: ty,
-                            generation: th.generation,
+                            generation,
                             data,
                         };
                         // A marked (repaint) generation is held until it is
@@ -550,8 +490,8 @@ impl ClientCore {
                     }
                 }
             }
-            // H264 tile codec + Skip: no per-tile RGBA path here.
-            Codec::H264 | Codec::Skip => {}
+            // H264 tile codec: no per-tile RGBA path here.
+            Codec::H264 => {}
         }
     }
 }

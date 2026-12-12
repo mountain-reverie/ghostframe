@@ -224,7 +224,7 @@ impl PalRlePipeline {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         fb: &Framebuffer,
-        tiles: &[(u8, u8, u8, u8, Vec<u8>)],
+        tiles: &[(u16, u16, u8, u8, Vec<u8>)],
     ) {
         crate::submit::submit_now(device, queue, "ghostframe-palrle-decode", |e| {
             self.encode(device, queue, e, fb, tiles)
@@ -247,7 +247,7 @@ impl PalRlePipeline {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         fb: &Framebuffer,
-        tiles: &[(u8, u8, u8, u8, Vec<u8>)],
+        tiles: &[(u16, u16, u8, u8, Vec<u8>)],
     ) -> bool {
         if tiles.is_empty() {
             self.last_batch_size = 0;
@@ -428,7 +428,7 @@ impl PalRlePipeline {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        tiles: Vec<(u8, u8)>,
+        tiles: Vec<(u16, u16)>,
         rb: &crate::errors_readback::ErrorsReadback,
     ) {
         let Some(staging) = self.errors_staging.as_ref() else {

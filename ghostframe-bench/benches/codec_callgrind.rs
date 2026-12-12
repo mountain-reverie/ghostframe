@@ -16,93 +16,69 @@
 
 use gungraun::{library_benchmark, library_benchmark_group, main};
 
-use ghostframe_lib::bench_api::protocol::{
-    Codec, DATAGRAM_HEADER_SIZE, DatagramHeader, FRAME_HEADER_SIZE, FrameHeader, MAX_TILE_PAYLOAD,
-    TILE_HEADER_SIZE, TileFragmentInputs, TileHeader, fragment_frame, fragment_tile,
-    max_fragment_payload,
-};
+use ghostframe_lib::bench_api::protocol::{Codec, MAX_TILE_PAYLOAD, fragment_frame};
+use ghostframe_lib::bench_api::record::{H264Fragment, TileRecord, parse_record};
 
 #[library_benchmark]
-fn datagram_header_encode_decode() {
-    let h = DatagramHeader {
-        frame_seq: 1024,
-        frag_idx: 3,
-        frag_total: 8,
-        wire_seq: 0,
-        timestamp_us: 16_666,
-    };
-    let mut buf = Vec::with_capacity(DATAGRAM_HEADER_SIZE);
-    h.encode(&mut buf);
-    std::hint::black_box(DatagramHeader::decode(&buf).unwrap());
-}
-
-#[library_benchmark]
-fn frame_header_encode_decode() {
-    let h = FrameHeader {
-        frame_seq: 1024,
-        frag_idx: 3,
-        frag_total: 8,
-        wire_seq: u32::MAX,
-        timestamp_us: 16_666,
+fn h264_fragment_record_encode_decode() {
+    let payload = [0u8; 64];
+    let r = H264Fragment {
         flags: 1,
         slots: 0,
+        frame_seq: 1024,
+        frag_idx: 3,
+        frag_total: 8,
         ref_frame_seq: u32::MAX,
+        payload: &payload,
     };
-    let mut buf = Vec::with_capacity(FRAME_HEADER_SIZE);
-    h.encode(&mut buf);
-    std::hint::black_box(FrameHeader::decode(&buf).unwrap());
+    std::hint::black_box(parse_record(&r.encode()).unwrap());
 }
 
 #[library_benchmark]
-fn tile_header_encode_decode() {
-    let h = TileHeader {
+fn tile_record_encode_decode() {
+    let payload = [0u8; 64];
+    let r = TileRecord {
+        codec: Codec::H264,
+        repaint: false,
+        pass: 0,
+        frame_seq: 1024,
         tile_x: 7,
         tile_y: 3,
-        codec: Codec::H264,
-        lz4: false,
         generation: 1,
-        pass: 0,
-        payload_len: 1024,
-        repaint: false,
+        payload: &payload,
     };
-    let mut buf = Vec::with_capacity(TILE_HEADER_SIZE);
-    h.encode(&mut buf);
-    std::hint::black_box(TileHeader::decode(&buf).unwrap());
+    std::hint::black_box(parse_record(&r.encode()).unwrap());
 }
 
 #[library_benchmark]
-fn fragment_tile_max() {
-    // A tile is one datagram: `fragment_tile` refuses more than
-    // MAX_TILE_PAYLOAD (a 4 KiB payload used to be accepted and now panics the
-    // bench), so measure the largest payload it takes.
+fn tile_record_max() {
+    // A tile is one record: the largest payload the protocol takes.
     let payload = vec![0u8; MAX_TILE_PAYLOAD];
-    let max = max_fragment_payload(1200);
-    let inputs = TileFragmentInputs {
+    let r = TileRecord {
+        codec: Codec::H264,
+        repaint: false,
+        pass: 0,
         frame_seq: 0,
         tile_x: 0,
         tile_y: 0,
-        codec: Codec::H264,
         generation: 0,
-        pass: 0,
-        timestamp_us: 0,
-        repaint: false,
+        payload: &payload,
     };
-    std::hint::black_box(fragment_tile(&inputs, &payload, max).unwrap());
+    std::hint::black_box(r.encode());
 }
 
 #[library_benchmark]
 fn fragment_frame_64kb() {
     let payload = vec![0u8; 65536];
-    std::hint::black_box(fragment_frame(0u32, 0u32, false, &payload, 1186).unwrap());
+    std::hint::black_box(fragment_frame(0u32, false, &payload, 1186).unwrap());
 }
 
 library_benchmark_group!(
     name = protocol;
     benchmarks =
-        datagram_header_encode_decode,
-        frame_header_encode_decode,
-        tile_header_encode_decode,
-        fragment_tile_max,
+        h264_fragment_record_encode_decode,
+        tile_record_encode_decode,
+        tile_record_max,
         fragment_frame_64kb,
 );
 

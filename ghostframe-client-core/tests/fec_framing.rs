@@ -6,9 +6,8 @@ use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput};
 use ghostframe_protocol::fec::codec::encode_repairs;
 use ghostframe_protocol::fec::frame::{RepairFrame, SourceFrame, push_record};
 use ghostframe_protocol::fec::repair_status::{StatusReader, StatusRecord};
-use ghostframe_protocol::protocol::{
-    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_frame, fragment_tile,
-};
+use ghostframe_protocol::protocol::{Codec, fragment_frame};
+use ghostframe_protocol::record::{TileRecord, build_frame_dimensions_record};
 use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
 
 fn core() -> ClientCore {
@@ -22,27 +21,25 @@ fn core() -> ClientCore {
     c
 }
 
-fn tile(frame_seq: u32, x: u8, y: u8, codec: Codec, payload: &[u8]) -> Vec<u8> {
-    let mut v = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+fn tile(frame_seq: u32, x: u16, y: u16, codec: Codec, payload: &[u8]) -> Vec<u8> {
+    let mut v = vec![
+        TileRecord {
+            codec,
+            repaint: false,
+            pass: 0,
+            frame_seq,
             tile_x: x,
             tile_y: y,
-            codec,
             generation: 1,
-            pass: 0,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        payload,
-        1200,
-    )
-    .unwrap();
+            payload,
+        }
+        .encode(),
+    ];
     assert_eq!(v.len(), 1);
     v.remove(0)
 }
 
-fn solid(x: u8, y: u8) -> Vec<u8> {
+fn solid(x: u16, y: u16) -> Vec<u8> {
     tile(1, x, y, Codec::Solid, &[0x11, 0x22, 0x33, 0xFF])
 }
 
@@ -152,7 +149,7 @@ fn rebuilt_tile_is_delivered_and_recovered_is_reported() {
     let mut evs = c.handle_datagram(&srcs[0].encode(), 1_000);
     evs.extend(c.handle_datagram(&srcs[2].encode(), 1_001));
     evs.extend(c.handle_datagram(&repair, 1_002));
-    let xs: Vec<u8> = evs
+    let xs: Vec<u16> = evs
         .iter()
         .filter_map(|e| match e {
             Event::TileReady { tile_x, .. } => Some(*tile_x),
@@ -239,22 +236,20 @@ fn ack_types(c: &mut ClientCore, from: u64) -> Vec<u8> {
         .collect()
 }
 
-fn tile_pass(frame_seq: u32, x: u8, y: u8, pass: u8, payload: &[u8]) -> Vec<u8> {
-    let mut v = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
+fn tile_pass(frame_seq: u32, x: u16, y: u16, pass: u8, payload: &[u8]) -> Vec<u8> {
+    let mut v = vec![
+        TileRecord {
+            codec: Codec::Cdf53,
+            repaint: false,
+            pass,
+            frame_seq,
             tile_x: x,
             tile_y: y,
-            codec: Codec::Cdf53,
             generation: 1,
-            pass,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        payload,
-        1200,
-    )
-    .unwrap();
+            payload,
+        }
+        .encode(),
+    ];
     v.remove(0)
 }
 
@@ -289,12 +284,9 @@ fn rebuilt_bundle_with_a_bad_pass_rejects_before_it_recovers() {
 
 #[test]
 fn out_of_grid_tile_in_a_source_is_content_rejected() {
-    let mut dims = Vec::new();
-    dims.extend_from_slice(&64u32.to_be_bytes());
-    dims.extend_from_slice(&64u32.to_be_bytes());
-    let sentinel = tile(1, 0xFF, 0xFF, Codec::Solid, &dims);
+    let dims = build_frame_dimensions_record(1, 64, 64);
     let outside = solid(200, 200);
-    let recs = records(&[&sentinel, &outside]);
+    let recs = records(&[&dims, &outside]);
     let mut c = core();
     let evs = c.handle_datagram(&source(50, 3, 0, true, &recs).encode(), 1_000);
     assert!(only_tiles(&evs).is_empty());
@@ -306,10 +298,9 @@ fn out_of_grid_tile_in_a_source_is_content_rejected() {
 
 #[test]
 fn h264_fragment_under_framing_is_acked_once() {
-    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200)
+    let dg = fragment_frame(4, true, &[7u8; 100], 1200)
         .unwrap()
         .remove(0);
-    dg[8..12].copy_from_slice(&5u32.to_be_bytes()); // a tracked wire_seq
     let mut c = core();
     c.handle_datagram(&source(60, 1, 0, true, &records(&[&dg])).encode(), 1_000);
     let types = ack_types(&mut c, 1_000);
@@ -325,10 +316,10 @@ fn h264_fragment_under_framing_is_acked_once() {
 
 #[test]
 fn h264_fragment_with_bad_index_in_a_source_is_content_rejected() {
-    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200)
+    let mut dg = fragment_frame(4, true, &[7u8; 100], 1200)
         .unwrap()
         .remove(0);
-    dg[4..6].copy_from_slice(&1u16.to_be_bytes()); // frag_idx 1 >= frag_total 1
+    dg[8..10].copy_from_slice(&1u16.to_le_bytes()); // frag_idx 1 >= frag_total 1
     let mut c = core();
     c.handle_datagram(&source(70, 2, 0, true, &records(&[&dg])).encode(), 1_000);
     assert_eq!(
@@ -340,7 +331,7 @@ fn h264_fragment_with_bad_index_in_a_source_is_content_rejected() {
 #[test]
 fn h264_fragment_dropped_after_the_ack_point_is_not_rejected() {
     // A probe pad is acknowledged and then ignored: not a refusal.
-    let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200)
+    let mut dg = fragment_frame(4, true, &[7u8; 100], 1200)
         .unwrap()
         .remove(0);
     dg[16] |= 0x10; // FRAME_FLAG_PAD

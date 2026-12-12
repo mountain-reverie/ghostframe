@@ -49,19 +49,18 @@ fn solid_payloads(b: &mut IoBridge, pixels: &[u8], dirty: &[(u32, u32)]) -> Vec<
             pixels,
             stride: W * 4,
             seq: 1,
-            timestamp_us: 0,
         },
         1200,
         SchedulerEmissionPolicy::GpuClassifierDriven,
         None,
     );
-    b.drain_scheduler_into_quinn(1, 0, 1200, usize::MAX);
+    b.drain_scheduler_into_quinn(1, 1200, usize::MAX);
     dirty
         .iter()
         .map(|&(x, y)| {
-            let key = EmitKey::new(1 | TILE_DATAGRAM_FLAG, x as u8, y as u8, 0);
+            let key = EmitKey::new(1, x as u8, y as u8, 0);
             let e = b.wire.reliable_emitter.cache.get(&key)?;
-            Some(e.datagram[24..].to_vec())
+            Some(e.datagram[14..].to_vec())
         })
         .collect()
 }

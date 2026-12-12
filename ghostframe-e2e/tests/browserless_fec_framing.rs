@@ -315,7 +315,11 @@ async fn a_lossy_scene_with_blocks_on_runs_the_receive_side_and_converges() {
     assert_eq!(i.block_content_lost_h264, 0, "no H.264 here");
     let present = (0..16u8)
         .flat_map(|x| (0..16u8).map(move |y| (x, y)))
-        .filter(|&(x, y)| r.framebuffer.tile_rgba(x, y).is_some())
+        .filter(|&(x, y)| {
+            r.framebuffer
+                .tile_rgba(u16::from(x), u16::from(y))
+                .is_some()
+        })
         .count();
     println!("BLOCKSLOSS tiles_present={present}/256");
     assert!(present > 0, "tiles converged under loss");

@@ -17,15 +17,15 @@ use serde::Serialize;
 pub enum WasmEvent {
     TileReady {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         #[serde(with = "serde_bytes")]
         rgba: Vec<u8>,
     },
     TilePayload {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         generation: u8,
         data: WasmTileData,
     },
@@ -39,7 +39,6 @@ pub enum WasmEvent {
     },
     NeedsH264 {
         frame_seq: u32,
-        timestamp_us: u32,
         is_keyframe: bool,
         /// `frame_seq` this frame predicts from; `0xFFFF_FFFF` for an IDR.
         ref_frame_seq: u32,
@@ -55,8 +54,8 @@ pub enum WasmEvent {
     },
     DecodeError {
         codec: u8,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         /// `DecodeErrorCode` discriminant, 1..=10.
         code: u8,
     },
@@ -253,7 +252,6 @@ impl From<Event> for WasmEvent {
             }
             Event::NeedsH264 {
                 frame_seq,
-                timestamp_us,
                 is_keyframe,
                 ref_frame_seq,
                 flags,
@@ -262,7 +260,6 @@ impl From<Event> for WasmEvent {
                 payload,
             } => WasmEvent::NeedsH264 {
                 frame_seq,
-                timestamp_us,
                 is_keyframe,
                 ref_frame_seq,
                 flags,
@@ -430,8 +427,8 @@ impl From<&ghostframe_client_core::cdf53_coverage::Cdf53CoverageSummary> for Was
 /// One tile that has not reached its full pass set.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WasmCdf53IncompleteTile {
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     pub pass_mask: u16,
     pub present_passes: u16,
     /// `present_passes & !pass_mask` — the passes still owed.
@@ -439,9 +436,9 @@ pub struct WasmCdf53IncompleteTile {
     pub sweep_attempts: u8,
 }
 
-impl From<(u8, u8, u16, u16, u8)> for WasmCdf53IncompleteTile {
+impl From<(u16, u16, u16, u16, u8)> for WasmCdf53IncompleteTile {
     fn from(
-        (tile_x, tile_y, pass_mask, present_passes, sweep_attempts): (u8, u8, u16, u16, u8),
+        (tile_x, tile_y, pass_mask, present_passes, sweep_attempts): (u16, u16, u16, u16, u8),
     ) -> Self {
         Self {
             tile_x,

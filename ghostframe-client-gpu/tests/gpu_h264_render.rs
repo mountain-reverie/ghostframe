@@ -145,7 +145,6 @@ fn a_decoded_frame_lands_in_the_framebuffer() {
                 &ctx,
                 Event::NeedsH264 {
                     frame_seq: i as u32,
-                    timestamp_us: i as u32 * 16_667,
                     is_keyframe: i == 0,
                     ref_frame_seq: u32::MAX,
                     flags: 0,
@@ -193,7 +192,6 @@ fn a_late_frame_is_drawn_by_poll_h264_without_another_access_unit() {
             &ctx,
             Event::NeedsH264 {
                 frame_seq: 0,
-                timestamp_us: 0,
                 is_keyframe: true,
                 ref_frame_seq: u32::MAX,
                 flags: 0,
@@ -302,7 +300,6 @@ fn run_decode_and_publish_timing(paced: bool) {
                 &ctx,
                 Event::NeedsH264 {
                     frame_seq: i as u32,
-                    timestamp_us: i as u32 * 16_667,
                     is_keyframe: i == 0,
                     ref_frame_seq: u32::MAX,
                     flags: 0,
@@ -608,7 +605,6 @@ fn drive_clip(renderer: &mut Renderer, ctx: &WgpuContext, clip: &[Vec<u8>], star
                 ctx,
                 Event::NeedsH264 {
                     frame_seq: seq,
-                    timestamp_us: seq.wrapping_mul(16_667),
                     is_keyframe: i == 0,
                     ref_frame_seq: u32::MAX,
                     flags: 0,

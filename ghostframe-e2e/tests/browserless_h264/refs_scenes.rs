@@ -1697,7 +1697,9 @@ async fn refs_an_exit_with_the_repaint_mark_never_draws_a_tile_worse_than_before
                         tile_y,
                         rgba,
                         ..
-                    }) if (*tile_x, *tile_y) == (x, y) => Some((i, tile_error(rgba, &truth))),
+                    }) if (*tile_x, *tile_y) == (u16::from(x), u16::from(y)) => {
+                        Some((i, tile_error(rgba, &truth)))
+                    }
                     _ => None,
                 })
                 .collect();

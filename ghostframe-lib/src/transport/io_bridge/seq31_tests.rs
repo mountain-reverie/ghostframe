@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `frame_seq` is a closed 31-bit space (`ghostframe_protocol::seq`): the
-//! server's counter wraps `0x7FFF_FFFF -> 0` without ever setting bit 31 (the
-//! receiver would route a frame record with it set to the tile path), and
+//! server's counter wraps `0x7FFF_FFFF -> 0` without ever setting bit 31, and
 //! every ordering the bridge makes of frame numbers survives the wrap.
 //!
 
 use super::h264_tx::H264Tx;
 use super::*;
-use ghostframe_protocol::protocol::TILE_DATAGRAM_FLAG;
 use tokio::net::UnixStream;
+
+/// `frame_seq` stays a 31-bit space for now; bit 31 is never set.
+const TOP_BIT: u32 = 0x8000_0000;
 
 fn pixel_frame() -> FrameSubmission {
     FrameSubmission {
@@ -46,8 +47,8 @@ async fn the_frame_counter_wraps_inside_31_bits() {
     }
     assert_eq!(seen, [0x7FFF_FFFE, 0x7FFF_FFFF, 0, 1, 2]);
     assert!(
-        seen.iter().all(|s| s & TILE_DATAGRAM_FLAG == 0),
-        "no frame number may set the tile flag: {seen:x?}"
+        seen.iter().all(|s| s & TOP_BIT == 0),
+        "no frame number may set bit 31: {seen:x?}"
     );
 }
 
@@ -136,7 +137,8 @@ mod cache {
     use crate::transport::reliable_emitter::cache::CacheEntry;
     use crate::transport::reliable_emitter::h264::{H264Cache, H264Submit};
     use bytes::Bytes;
-    use ghostframe_protocol::protocol::{FRAME_HEADER_SIZE, fragment_frame};
+    use ghostframe_protocol::protocol::fragment_frame;
+    use ghostframe_protocol::record::H264_FRAGMENT_HEADER_LEN as FRAME_HEADER_SIZE;
     use std::time::Instant;
 
     /// `0x7FFF_FFFE, 0x7FFF_FFFF, 0, 1`: two frames either side of the wrap.
@@ -203,7 +205,7 @@ mod cache {
         let t = Instant::now();
         let mut e = ReliableTileEmitter::new(t);
         for f in WINDOW {
-            let dgs = fragment_frame(f, 0, false, &[0u8; FRAG], FRAG).unwrap();
+            let dgs = fragment_frame(f, false, &[0u8; FRAG], FRAG).unwrap();
             assert_eq!(dgs.len(), 1);
             e.submit_h264_fragment(
                 H264Submit {

@@ -143,8 +143,8 @@ impl TileState {
 /// One tile for the GPU: what to upload and how to draw it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ListedTile {
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     /// Row-major index in the grid.
     pub index: u32,
     /// Planes of this generation, bit `p` = pass `p`; only passes below `k`.
@@ -281,7 +281,7 @@ impl Cdf53GridState {
 
     /// The state of a tile that has received anything since it was last
     /// reset, for diagnostics; `None` for one that has not, or is off the grid.
-    pub fn debug_tile(&self, tile_x: u8, tile_y: u8) -> Option<Cdf53TileDebug> {
+    pub fn debug_tile(&self, tile_x: u16, tile_y: u16) -> Option<Cdf53TileDebug> {
         let t = &self.tiles[self.index(tile_x, tile_y)?];
         t.live.then_some(Cdf53TileDebug {
             generation: t.generation,
@@ -293,7 +293,7 @@ impl Cdf53GridState {
         })
     }
 
-    fn index(&self, tile_x: u8, tile_y: u8) -> Option<usize> {
+    fn index(&self, tile_x: u16, tile_y: u16) -> Option<usize> {
         ((tile_x as u32) < self.cols && (tile_y as u32) < self.rows)
             .then(|| tile_y as usize * self.cols as usize + tile_x as usize)
     }
@@ -307,8 +307,8 @@ impl Cdf53GridState {
     )]
     pub fn pass(
         &mut self,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         frame_seq: u32,
         generation: u8,
         new_generation: bool,
@@ -387,7 +387,7 @@ impl Cdf53GridState {
     /// refuse later passes older than it. (A pass of the same generation that is
     /// newer again re-arms the tile and draws its whole prefix, as the CPU
     /// decoder would.)
-    pub fn stateless(&mut self, tile_x: u8, tile_y: u8, frame_seq: u32) {
+    pub fn stateless(&mut self, tile_x: u16, tile_y: u16, frame_seq: u32) {
         let Some(i) = self.index(tile_x, tile_y) else {
             return;
         };
@@ -503,7 +503,7 @@ impl Cdf53GridState {
     }
 
     fn list(&mut self, i: u32, k: u32, now: u64) -> ListedTile {
-        let (tile_x, tile_y) = ((i % self.cols) as u8, (i / self.cols) as u8);
+        let (tile_x, tile_y) = ((i % self.cols) as u16, (i / self.cols) as u16);
         let t = &mut self.tiles[i as usize];
         let prefix_mask = (1u32 << k) - 1;
         let mask = t.received as u32 & prefix_mask;
@@ -563,7 +563,7 @@ mod tests {
     }
 
     /// Feed pass `p` with a recognisable plane; pass 0 carries `present`.
-    fn feed(s: &mut Cdf53GridState, tx: u8, p: u8, present: u16, seq: u32, generation: u8) {
+    fn feed(s: &mut Cdf53GridState, tx: u16, p: u8, present: u16, seq: u32, generation: u8) {
         s.pass(
             tx,
             0,
@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(l[0].mask, 0b11);
     }
 
-    fn complete_tiles(s: &mut Cdf53GridState, n: u8) {
+    fn complete_tiles(s: &mut Cdf53GridState, n: u16) {
         for x in 0..n {
             for p in 0..14 {
                 feed(s, x, p, 0x3FFF, 1, 0);
@@ -971,7 +971,7 @@ mod tests {
         let mut drawn_at = None;
         for flush in 0..40u32 {
             // Fresh complete pictures for tiles 0..=5 every flush.
-            for x in 0..6u8 {
+            for x in 0..6u16 {
                 for p in 0..14 {
                     s.pass(
                         x,
@@ -1114,8 +1114,8 @@ mod tests {
         let mut s = Cdf53GridState::with_budget(5000, 100_000);
         s.resize(60, 34);
         s.set_cost_per_tile_k14(2.0);
-        for y in 0..34u8 {
-            for x in 0..60u8 {
+        for y in 0..34u16 {
+            for x in 0..60u16 {
                 for p in 0..14 {
                     s.pass(
                         x,

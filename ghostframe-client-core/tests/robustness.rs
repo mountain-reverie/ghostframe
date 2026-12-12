@@ -9,7 +9,8 @@
 use proptest::prelude::*;
 
 use ghostframe_client_core::{ClientConfig, ClientCore};
-use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::TileRecord;
 
 fn test_core() -> ClientCore {
     let mut core = ClientCore::new(
@@ -36,21 +37,19 @@ fn valid_cdf53_payload() -> Vec<u8> {
 /// Build a valid, multi-fragment CDF53 tile datagram set (small MTU so we
 /// get more than one fragment to exercise fragmentation edge cases too).
 fn valid_cdf53_datagram() -> Vec<u8> {
-    let dgs = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: 1 | TILE_DATAGRAM_FLAG,
+    let dgs = vec![
+        TileRecord {
+            codec: Codec::Cdf53,
+            repaint: false,
+            pass: 0,
+            frame_seq: 1,
             tile_x: 2,
             tile_y: 3,
-            codec: Codec::Cdf53,
             generation: 1,
-            pass: 0,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        &valid_cdf53_payload(),
-        1200,
-    )
-    .unwrap();
+            payload: &valid_cdf53_payload(),
+        }
+        .encode(),
+    ];
     dgs.into_iter().next().unwrap()
 }
 
@@ -93,8 +92,8 @@ proptest! {
         let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&dg), 0);
         for e in &evs {
             if let ghostframe_client_core::Event::TileReady { rgba, .. } = e {
-                // Flipping a bit inside the TileHeader's packed codec/lz4 byte
-                // (offset 18) can change the decoded codec, so the decoder
+                // Flipping a bit inside the TILE record's codec byte
+                // (offset 1) can change the decoded codec, so the decoder
                 // must hold up under adversarial reinterpretation. The
                 // invariant for every codec: the buffer is a well-formed
                 // whole-pixel RGBA buffer that never exceeds one full 32x32

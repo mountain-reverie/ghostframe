@@ -55,8 +55,8 @@ pub enum SlimTileData {
 pub enum SlimEvent {
     TilePayload {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         generation: u8,
         data: SlimTileData,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,8 +78,8 @@ pub enum SlimEvent {
     /// Cannot happen (the core delivers payloads); reported, never rendered.
     TileReady {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
     },
 }
 
@@ -240,7 +240,7 @@ mod tests {
     #[derive(Default)]
     struct FakeSink {
         seen: Vec<Event>,
-        fail_tile: Option<(u8, u8)>,
+        fail_tile: Option<(u16, u16)>,
         fail_resize: bool,
     }
 
@@ -258,7 +258,7 @@ mod tests {
         }
     }
 
-    fn palrle(frame_seq: u32, tx: u8, ty: u8) -> Event {
+    fn palrle(frame_seq: u32, tx: u16, ty: u16) -> Event {
         Event::TilePayload {
             frame_seq,
             tile_x: tx,
@@ -486,7 +486,6 @@ mod tests {
         let mut sink = FakeSink::default();
         let h264 = Event::NeedsH264 {
             frame_seq: 5,
-            timestamp_us: 1,
             is_keyframe: true,
             ref_frame_seq: 0xFFFF_FFFF,
             flags: 0,
@@ -583,7 +582,6 @@ mod tests {
                 },
                 Event::NeedsH264 {
                     frame_seq: 5,
-                    timestamp_us: 1,
                     is_keyframe: false,
                     ref_frame_seq: 4,
                     flags: 0,

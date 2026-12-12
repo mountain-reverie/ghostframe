@@ -310,7 +310,7 @@ impl IoBridge {
         // frame. A tile pass names no key in its datagram and cannot be.
         let meta = meta.or_else(|| {
             let ws = wire_seq?;
-            let content = Self::content_of_datagram(dg, class)?;
+            let content = Self::content_of_datagram(dg, class, ws)?;
             Some(EmittedDatagram {
                 wire_seq: ws,
                 content,

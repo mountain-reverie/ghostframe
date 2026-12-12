@@ -6,50 +6,46 @@
 
 use ghostframe_client_core::ResetReason;
 use ghostframe_client_core::h264_gate::{
-    ACKED_REF_STUCK_US, FRAME_ACK_FALLBACK_US, FRAME_ACK_MIN_INTERVAL_US, FrameAckWindow, H264Gate,
-    RESET_REQUEST_MIN_INTERVAL_US, RefuseCause, ResetCause, Verdict,
+    ACKED_REF_STUCK_US, FRAME_ACK_FALLBACK_US, FRAME_ACK_MIN_INTERVAL_US, FrameAckWindow,
+    FrameDesc, H264Gate, RESET_REQUEST_MIN_INTERVAL_US, RefuseCause, ResetCause, Verdict,
 };
 use ghostframe_protocol::protocol::{
     FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
-    FRAME_FLAG_TARGET_IS_LT, FrameHeader, REF_FRAME_NONE,
+    FRAME_FLAG_TARGET_IS_LT, REF_FRAME_NONE,
 };
 use proptest::prelude::*;
 
-fn hdr(seq: u32, flags: u8, slots: u8, reference: u32) -> FrameHeader {
-    FrameHeader {
+fn hdr(seq: u32, flags: u8, slots: u8, reference: u32) -> FrameDesc {
+    FrameDesc {
         frame_seq: seq,
-        frag_idx: 0,
-        frag_total: 1,
-        wire_seq: 0,
-        timestamp_us: 0,
         flags,
         slots,
         ref_frame_seq: reference,
     }
 }
 
-fn idr(seq: u32) -> FrameHeader {
+fn idr(seq: u32) -> FrameDesc {
     hdr(seq, FRAME_FLAG_IDR, 0, REF_FRAME_NONE)
 }
 
 /// A healthy P predicting from the short-term frame `reference`.
-fn st(seq: u32, reference: u32) -> FrameHeader {
+fn st(seq: u32, reference: u32) -> FrameDesc {
     hdr(seq, 0, 0, reference)
 }
 
 /// A healthy P that also marks itself into long-term slot `mark`.
-fn st_mark(seq: u32, reference: u32, mark: u8) -> FrameHeader {
+fn st_mark(seq: u32, reference: u32, mark: u8) -> FrameDesc {
     hdr(seq, FRAME_FLAG_MARK_LT, mark, reference)
 }
 
 /// A healthy P whose marking (MMCO 3) makes the frame it predicts from,
 /// `reference`, the long-term picture of slot `mark`.
-fn st_mark_target(seq: u32, reference: u32, mark: u8) -> FrameHeader {
+fn st_mark_target(seq: u32, reference: u32, mark: u8) -> FrameDesc {
     hdr(seq, FRAME_FLAG_MARK_TARGET, mark, reference)
 }
 
 /// A recovery P (non-reference) predicting from long-term `slot`.
-fn recovery(seq: u32, slot: u8, reference: u32) -> FrameHeader {
+fn recovery(seq: u32, slot: u8, reference: u32) -> FrameDesc {
     hdr(
         seq,
         FRAME_FLAG_NON_REF | FRAME_FLAG_TARGET_IS_LT,
@@ -59,7 +55,7 @@ fn recovery(seq: u32, slot: u8, reference: u32) -> FrameHeader {
 }
 
 /// A re-root P: a reference frame predicting from long-term `slot`.
-fn reroot(seq: u32, slot: u8, reference: u32) -> FrameHeader {
+fn reroot(seq: u32, slot: u8, reference: u32) -> FrameDesc {
     hdr(seq, FRAME_FLAG_TARGET_IS_LT, slot << 2, reference)
 }
 

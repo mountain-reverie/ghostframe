@@ -876,7 +876,7 @@ mod tests {
                     .enumerate()
                     .map(|(i, (idx, payload))| CoreEvent::TilePayload {
                         frame_seq: i as u32,
-                        tile_x: x,
+                        tile_x: u16::from(x),
                         tile_y: 0,
                         generation: 0,
                         data: cdf_data(&payload, idx, i == 0, wire),
@@ -891,7 +891,7 @@ mod tests {
     }
 
     /// (tile_x, pixels) of every tile that reached the render channel as a `Vec`.
-    fn vec_tiles(rx: &CountedRx<RenderMsg>) -> Vec<(u8, Vec<u8>)> {
+    fn vec_tiles(rx: &CountedRx<RenderMsg>) -> Vec<(u16, Vec<u8>)> {
         let mut out = Vec::new();
         while let Ok(m) = rx.try_recv() {
             match m {
@@ -911,7 +911,7 @@ mod tests {
     #[test]
     fn with_the_gpu_grid_cdf53_passes_are_forwarded_undecoded_in_order() {
         let events = cdf_burst(4);
-        let want: Vec<(u8, u8)> = events
+        let want: Vec<(u16, u8)> = events
             .iter()
             .map(|ev| match ev {
                 CoreEvent::TilePayload {
@@ -922,7 +922,7 @@ mod tests {
                 _ => unreachable!(),
             })
             .collect();
-        let passes = |rx: &CountedRx<RenderMsg>| -> Vec<(u8, u8)> {
+        let passes = |rx: &CountedRx<RenderMsg>| -> Vec<(u16, u8)> {
             let mut out = Vec::new();
             while let Ok(m) = rx.try_recv() {
                 match m {
@@ -1057,7 +1057,7 @@ mod tests {
         drop(tx);
         run(rx, render_tx, None, false).expect("decode");
         let batched = vec_tiles(&render_rx);
-        let mut xs: Vec<u8> = batched.iter().map(|(x, _)| *x).collect();
+        let mut xs: Vec<u16> = batched.iter().map(|(x, _)| *x).collect();
         xs.sort();
         assert_eq!(xs, vec![0, 1, 2, 3], "exactly one picture per tile");
         for (x, px) in &batched {
@@ -1330,8 +1330,8 @@ mod tests {
                     };
                     events.push(CoreEvent::TilePayload {
                         frame_seq: layer as u32,
-                        tile_x: tx,
-                        tile_y: ty,
+                        tile_x: u16::from(tx),
+                        tile_y: u16::from(ty),
                         generation: 0,
                         data: cdf_data(payload, *idx, layer == 0, wire),
                     });

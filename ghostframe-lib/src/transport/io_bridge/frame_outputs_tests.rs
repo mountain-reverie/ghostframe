@@ -1174,14 +1174,14 @@ async fn dmabuf_real_the_image_of_a_frame_lives_until_the_loop_has_committed_it(
     let (cx, cy) = (LOSSY.0 as u8, LOSSY.1 as u8);
     let queued: Vec<(u8, Vec<u8>)> = {
         use crate::transport::reliable_emitter::EmitKey;
-        let seq = bridge.frame_path.frame_seq | super::TILE_DATAGRAM_FLAG;
+        let seq = bridge.frame_path.frame_seq;
         let sent = (0..crate::encoder::cdf53::CDF53_PASS_COUNT as u8).filter_map(|p| {
             let entry = bridge
                 .wire
                 .reliable_emitter
                 .cache
                 .get(&EmitKey::new(seq, cx, cy, p))?;
-            Some((p, entry.datagram[24..].to_vec()))
+            Some((p, entry.datagram[14..].to_vec()))
         });
         let mut v: Vec<(u8, Vec<u8>)> = bridge
             .tile

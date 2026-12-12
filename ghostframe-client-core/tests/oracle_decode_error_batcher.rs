@@ -60,7 +60,7 @@ fn allows_same_key_after_1000ms_window() {
 fn allows_distinct_keys_inside_window() {
     let mut b = DecodeErrorBatcher::new();
     let mut emitted = 0;
-    for i in 0..10u8 {
+    for i in 0..10u16 {
         if b.report(Codec::PalRle, i, 4, DecodeErrorCode::ThinUncachedPalette, 0)
             .is_some()
         {
@@ -74,7 +74,7 @@ fn allows_distinct_keys_inside_window() {
 fn drops_above_global_cap_of_32() {
     let mut b = DecodeErrorBatcher::new();
     let mut emitted = 0;
-    for i in 0..40u8 {
+    for i in 0..40u16 {
         if b.report(Codec::PalRle, i, 0, DecodeErrorCode::ThinUncachedPalette, 0)
             .is_some()
         {
@@ -88,7 +88,7 @@ fn drops_above_global_cap_of_32() {
 fn replenishes_global_cap_after_1000ms_window() {
     let mut b = DecodeErrorBatcher::new();
     let mut emitted = 0;
-    for i in 0..40u8 {
+    for i in 0..40u16 {
         if b.report(Codec::PalRle, i, 0, DecodeErrorCode::ThinUncachedPalette, 0)
             .is_some()
         {

@@ -16,23 +16,10 @@
 
 //! ## Byte order
 //!
-//! The wire mixes big- and little-endian, by when each message family was
-//! written. The rule for anything new: **little-endian** (the FEC v2
-//! convention); the existing big-endian layouts stay, since changing one would
-//! be a lockstep wire break (and an epoch bump) for no gain.
-//!
-//! | Family | Byte order |
-//! | --- | --- |
-//! | Tile datagram and tile headers (`DatagramHeader`, `TileHeader`), and the frame-dimensions payload | big-endian |
-//! | H.264 frame datagram header (`FrameHeader`, including `ref_frame_seq`) | big-endian |
-//! | Feedback stream: every message (HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO / DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE) | little-endian |
-//! | Datagram feedback: TILE_NACK, FRAME_ACK | little-endian |
-//! | FEC v2: SOURCE / REPAIR / PLAIN frames, ACK, LOSS_REPORT, REPAIR_REQUEST, the repair-status stream | little-endian |
-//! | Stats stream (`stats`) | little-endian |
-//!
-//! Messages made only of single-byte fields (HELLO, STATS_SUBSCRIBE) have no
-//! byte order, and the tile codecs' payloads (Solid, PalRle, CDF 5/3) have layouts
-//! of their own, documented with each codec.
+//! Every multi-byte integer on the wire is **little-endian**: the FEC frames,
+//! the records (`record.rs`), the client datagrams, every stream and the stats
+//! stream. The tile codecs' payloads (Solid, PalRle, CDF 5/3) have layouts of
+//! their own, documented with each codec.
 
 //! ## Wire epoch
 //!
@@ -53,6 +40,7 @@ pub mod eviction;
 pub mod fec;
 pub mod feedback_stream;
 pub mod protocol;
+pub mod record;
 pub mod seq;
 pub mod stats;
 pub mod stream;
@@ -64,9 +52,12 @@ pub mod tile;
 /// feed counters, and a flat enum would give up their exhaustive matches.
 #[derive(Debug, thiserror::Error)]
 pub enum WireError {
-    /// Tile, frame and feedback-stream messages, and fragmentation.
+    /// Codecs, H.264 fragmenting and the client datagrams.
     #[error(transparent)]
     Protocol(#[from] protocol::ProtocolError),
+    /// A server-to-client record (TILE, H264_FRAGMENT, ...).
+    #[error(transparent)]
+    Record(#[from] record::RecordError),
     /// FEC v2 frames (SOURCE / REPAIR / PLAIN).
     #[error(transparent)]
     Frame(#[from] fec::frame::FrameError),
@@ -90,9 +81,9 @@ pub enum WireError {
     PalRle(#[from] codec::pal_rle::PalRleDecodeError),
 }
 
-/// The wire revision this build speaks; see the module docs. 2 adds the tile
-/// header repaint bit (#478).
-pub const WIRE_EPOCH: u16 = 2;
+/// The wire revision this build speaks; see the module docs. 3 is the record
+/// layout of `docs/wire-protocol.md`.
+pub const WIRE_EPOCH: u16 = 3;
 
 /// The CONNECT URL query key that carries the client's [`WIRE_EPOCH`].
 pub const WIRE_EPOCH_QUERY_KEY: &str = "gf_epoch";

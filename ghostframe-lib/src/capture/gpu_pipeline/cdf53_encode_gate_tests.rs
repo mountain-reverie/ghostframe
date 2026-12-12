@@ -303,7 +303,7 @@ fn the_encoder_never_writes_past_its_capacity() {
             continue;
         };
         gpu.cdf53_fallback_out.cap_limit = Some(u32::try_from(limit).expect("small"));
-        let total = gpu.cdf53_fallback_out.slots * MAX_TILE_PAYLOAD;
+        let total = gpu.cdf53_fallback_out.slots * MAX_TILE_PASSES_PAYLOAD;
         // SAFETY: the payload buffer is a persistent coherent mapping of `total` bytes, no
         // frame is in flight, and `gpu` is borrowed exclusively.
         unsafe { std::ptr::write_bytes(gpu.cdf53_fallback_out.payload.ptr, FILL, total) };
