@@ -406,7 +406,7 @@ pub(super) struct H264Tx {
     /// Frames older than this are not in flight as far as the stall flag is
     /// concerned (set when the session leaves H.264 mode).
     /// `None` until the session leaves H.264 mode. A 32-bit serial number: like
-    /// every one, it reads as older once the stream is 2^30 frames past it, so
+    /// every one, it reads as older once the stream is 2^31 frames past it, so
     /// a session that streams that long after leaving H.264 once loses the
     /// floor until the session resets (the same half-range the H.264 gate
     /// assumes).

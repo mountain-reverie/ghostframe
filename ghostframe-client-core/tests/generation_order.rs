@@ -402,8 +402,8 @@ fn the_first_datagram_of_a_session_is_believed_whatever_its_label() {
     assert_eq!(last.unwrap(), model_render(&g));
 }
 
-/// A tile unchanged for so long that its label is more than 2^29 behind the
-/// newest received would, past 2^30, compare as *ahead* and reject its next
+/// A tile unchanged for so long that its label is more than 2^30 behind the
+/// newest received would, past 2^31, compare as *ahead* and reject its next
 /// generation. It expires instead.
 #[test]
 #[cfg_attr(
@@ -412,12 +412,12 @@ fn the_first_datagram_of_a_session_is_believed_whatever_its_label() {
 )]
 fn a_held_label_that_has_aged_out_does_not_reject_the_next_generation() {
     let old = generation(2, 100, 3);
-    let next_label = 100 + (1u32 << 30) + 10;
+    let next_label = 100 + (1u32 << 31) + 10;
     let next = generation(3, next_label, 9);
     let mut rig = Rig::new();
     deliver_all(&mut rig, &old, 0..14);
     // Time passes on other tiles, in steps a serial comparison can follow.
-    for (i, label) in [100 + (1u32 << 29), 100 + (1u32 << 30) + 5]
+    for (i, label) in [100 + (1u32 << 30), 100 + (1u32 << 31) + 5]
         .into_iter()
         .enumerate()
     {

@@ -73,6 +73,8 @@ fn frame_seq_wraps_through_u32_max() {
 
 #[test]
 fn no_ref_flag_means_no_reference() {
+    // Note: keyframes return early in the gate, so the IDR half below holds
+    // with or without NO_REF; the P frame at seq 11 is the real NO_REF check.
     // The wire: an IDR carries the flag and a zero reference.
     let dgs = fragment_frame_ref(7, FrameRefInfo::IDR, &[1u8; 10], 1200).unwrap();
     let Ok(Record::H264Fragment(f)) = parse_record(&dgs[0]) else {

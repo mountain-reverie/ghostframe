@@ -122,6 +122,7 @@ Flags:
 | 0x08 | `FRAME_FLAG_TARGET_IS_LT` | set by acked-reference sessions (`slots` bits 2-3 name the slot) |
 | 0x10 | `FRAME_FLAG_PAD` | probe padding (section 5) |
 | 0x20 | `FRAME_FLAG_MARK_TARGET` | the long-term mark in `slots` bits 0-1 applies to the picture this frame predicts from (`ref_frame_seq`), not to this frame; set by the openh264 backend's MMCO 3 marks instead of `FRAME_FLAG_MARK_LT`, never with it |
+| 0x80 | `FRAME_FLAG_NO_REF` | no reference named: an IDR, or a P frame whose reference the sender does not know; `ref_frame_seq` is 0 and ignored. Replaces the old `REF_FRAME_NONE` value, which a full 32-bit `frame_seq` cannot spare |
 
 Every frame names its reference from the manager's plan (`Described`).
 
