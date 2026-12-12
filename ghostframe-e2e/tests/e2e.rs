@@ -1478,6 +1478,25 @@ async fn e2e_codec_transition() -> Result<()> {
         "Static region should stay unchanged while spinner runs elsewhere"
     );
 
+    // The browser's stream-kind bytes: a feedback or repair-status stream with
+    // the wrong kind byte is repaired by retransmission and passes every pixel
+    // check, so read the server's own count of what it refused. The spinner
+    // sends frames, so the `fec v2 inbound` line (every 60 frames) appears.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let health = loop {
+        let logs = helpers::read_server_logs_stripped(&setup.server.server_container_name);
+        match helpers::inbound_stream_health(&logs) {
+            Ok(h) => break h,
+            Err(why) if std::time::Instant::now() >= deadline => {
+                panic!("no `fec v2 inbound` line to check the stream kinds: {why}")
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    };
+    if let Err(why) = health.assert_clean() {
+        panic!("the server refused a client stream: {why}");
+    }
+
     Ok(())
 }
 

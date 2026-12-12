@@ -190,6 +190,69 @@ pub fn acked_ref_evidence_for(logs: &str, backends: &[&str]) -> Result<AckedRefE
     })
 }
 
+/// The inbound-stream counters of the last `fec v2 inbound` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundStreamHealth {
+    pub line: String,
+    /// Client streams whose stream-kind byte the server did not know.
+    pub unknown_stream_kinds: u64,
+    /// Feedback messages of an unknown type (a repair-status record read as
+    /// feedback would land here).
+    pub unknown_feedback_types: u64,
+    /// Feedback messages whose body did not decode.
+    pub feedback_malformed: u64,
+    /// Feedback streams failed by an over-cap `len`.
+    pub feedback_stream_failed: u64,
+    /// Repair-status streams failed by an over-cap `len`.
+    pub repair_status_malformed: u64,
+}
+
+impl InboundStreamHealth {
+    /// `Err` with the offending counters when the client's stream-kind byte or
+    /// framing was refused anywhere. A mis-ordered kind byte is otherwise
+    /// repaired by retransmission and passes silently.
+    pub fn assert_clean(&self) -> Result<(), String> {
+        let bad = [
+            ("unknown_stream_kinds", self.unknown_stream_kinds),
+            ("unknown_feedback_types", self.unknown_feedback_types),
+            ("feedback_malformed", self.feedback_malformed),
+            ("feedback_stream_failed", self.feedback_stream_failed),
+            ("repair_status_malformed", self.repair_status_malformed),
+        ]
+        .into_iter()
+        .filter(|(_, v)| *v != 0)
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect::<Vec<_>>();
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{}: {}", bad.join(" "), self.line))
+        }
+    }
+}
+
+/// The last `fec v2 inbound` line of the server's log, read for the counters
+/// of [`InboundStreamHealth`]. `Err` when there is no such line yet (the
+/// cadence is every 60 frames sent) or a counter is missing from it, so a
+/// caller cannot mistake an absent measurement for a clean one.
+pub fn inbound_stream_health(logs: &str) -> Result<InboundStreamHealth, String> {
+    let line = logs
+        .lines()
+        .rfind(|l| l.contains("fec v2 inbound (status stream"))
+        .ok_or("no `fec v2 inbound` line yet")?;
+    let get = |name: &str| {
+        log_field_u64(line, name).ok_or_else(|| format!("no {name}= on the line: {line}"))
+    };
+    Ok(InboundStreamHealth {
+        line: line.to_string(),
+        unknown_stream_kinds: get("unknown_stream_kinds")?,
+        unknown_feedback_types: get("unknown_feedback_types")?,
+        feedback_malformed: get("feedback_malformed")?,
+        feedback_stream_failed: get("feedback_stream_failed")?,
+        repair_status_malformed: get("repair_status_malformed")?,
+    })
+}
+
 /// What a run showed about the acked-reference path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AckedRefOutcome {
@@ -336,5 +399,44 @@ mod acked_ref_tests {
         assert!(acked_ref_evidence(&format!("{zero}\n{STATS}")).is_err());
         let given_up = STATS.replace(r#"h264_unavailable="""#, r#"h264_unavailable="process""#);
         assert!(acked_ref_evidence(&format!("{REFS}\n{given_up}")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod inbound_health_tests {
+    use super::inbound_stream_health;
+
+    fn line(kinds: u64, types: u64) -> String {
+        format!(
+            "INFO ghostframe_lib::transport::io_bridge: fec v2 inbound (status stream, repair requests, last loss report; cumulative) frame_seq=60 recovered_rx=3 repair_status_malformed=0 unknown_feedback_types={types} feedback_malformed=0 feedback_stream_failed=0 unknown_stream_kinds={kinds} loss_reports_rx=2"
+        )
+    }
+
+    #[test]
+    fn a_clean_line_passes_and_a_refused_stream_fails() {
+        let h = inbound_stream_health(&line(0, 0)).expect("line");
+        assert_eq!(h.assert_clean(), Ok(()));
+        let h = inbound_stream_health(&line(1, 0)).expect("line");
+        assert!(
+            h.assert_clean()
+                .unwrap_err()
+                .contains("unknown_stream_kinds=1")
+        );
+        let h = inbound_stream_health(&line(0, 2)).expect("line");
+        assert!(
+            h.assert_clean()
+                .unwrap_err()
+                .contains("unknown_feedback_types=2")
+        );
+    }
+
+    #[test]
+    fn no_line_or_a_missing_counter_is_an_error_not_a_clean_run() {
+        assert!(inbound_stream_health("nothing here").is_err());
+        let cut = "fec v2 inbound (status stream, repair requests) frame_seq=60";
+        assert!(inbound_stream_health(cut).is_err());
+        // The last line wins.
+        let logs = format!("{}\n{}", line(1, 0), line(0, 0));
+        assert_eq!(inbound_stream_health(&logs).unwrap().assert_clean(), Ok(()));
     }
 }

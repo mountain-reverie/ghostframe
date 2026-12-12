@@ -36,9 +36,9 @@ pub use browser::{
     run_input_dispatch_smoke,
 };
 pub use cleanup::{
-    AckedRefEvidence, AckedRefOutcome, acked_ref_evidence, acked_ref_evidence_for,
-    acked_ref_outcome, cleanup_stale_xvfb_sockets, read_server_logs_stripped,
-    report_acked_ref_outcome, require_vaapi, wait_for_acked_ref_outcome,
+    AckedRefEvidence, AckedRefOutcome, InboundStreamHealth, acked_ref_evidence,
+    acked_ref_evidence_for, acked_ref_outcome, cleanup_stale_xvfb_sockets, inbound_stream_health,
+    read_server_logs_stripped, report_acked_ref_outcome, require_vaapi, wait_for_acked_ref_outcome,
 };
 pub use containers::{
     NETWORK_NAME, TestNode, create_preauth_key, docker_run_in_container, register_server_node,
