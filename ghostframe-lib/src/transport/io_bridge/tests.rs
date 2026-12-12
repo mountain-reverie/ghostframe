@@ -883,13 +883,21 @@ async fn dispatch_feedback_updates_adaptation_context() {
 #[tokio::test]
 async fn an_ack_v4_with_an_arrival_hole_raises_suspension() {
     let mut bridge = make_bridge_for_test().await;
-    for (seq, depart_us, _) in [(1u32, 50_000u64, 0u16), (2, 60_000, 0)] {
-        let mut tx = ledger_tx(depart_us, 1_200, seq);
-        tx.depart_us = Some(depart_us);
+    // Emitted 300 ms apart, but they left quinn 10 ms apart: feeding
+    // `emit_us` instead of `depart_us` (a 300 ms gap against 310 ms of
+    // arrival) would not flag.
+    for (seq, emit_us, depart_us) in [(1u32, 1_000u64, 50_000u64), (2, 301_000, 60_000)] {
+        let now = now_std();
         bridge
             .loss
             .transmission_ledger
-            .record_departed(seq, now_std(), tx);
+            .record(seq, now, ledger_tx(emit_us, 1_200, seq));
+        assert!(
+            bridge
+                .loss
+                .transmission_ledger
+                .mark_departed(seq, now, depart_us)
+        );
     }
     let ack = |seq: u32, ms: u16| test_ack::AckEntry {
         wire_seq: seq,
