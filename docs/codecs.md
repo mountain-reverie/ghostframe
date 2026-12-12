@@ -702,7 +702,8 @@ client has acknowledged, not by sending an IDR. There is no periodic IDR and
 no GOP. IDRs happen only at the session start, a resolution change, a client
 decoder failure, an MTU shrink, a re-issue of an IDR still in flight, an
 encoder fault and a backend fallback. The client acknowledges decoded frames
-(datagram `0x0A`) and asks for a reset on a decoder failure (feedback `0x09`).
+(FRAME_ACK, [wire-protocol.md](wire-protocol.md) section 5.5) and asks for a
+reset on a decoder failure (RESET_REQUEST, section 6.4).
 The details are in sections 3 and 10 of the transport note.
 
 **Backend ladder.** (`open_backend`, `io_bridge/frame_backend.rs`)
