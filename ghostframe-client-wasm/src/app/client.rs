@@ -57,7 +57,7 @@ fn now_ms() -> f64 {
 }
 
 /// The microsecond clock every `now_us` parameter of the core takes.
-fn now_us() -> u64 {
+pub(crate) fn now_us() -> u64 {
     (now_ms() * 1000.0).round() as u64
 }
 
@@ -828,9 +828,8 @@ async fn run(
                 }
                 Err(e) => log.line(&format!("Transport closed with error: {}", js_message(e))),
             }
-            // The periodic feedback writer is gone: the core emits
-            // ReceiverFeedback from on_timeout, driven by the rAF loop, which
-            // stops on its own when the session tears down.
+            // The rAF loop that drives the core's on_timeout stops on its own
+            // when the session tears down.
             match app_cell.get() {
                 Some(app) => app.borrow_mut().on_session_reset(),
                 // The session ended before the app existed: the renderer is all
@@ -866,7 +865,7 @@ async fn run(
     log.line("Connected!");
     log.status("Connected");
 
-    // The feedback bidi stream: HELLO (one-shot), ReceiverFeedback (periodic),
+    // The feedback bidi stream: HELLO (one-shot),
     // DECODE_ERROR (rate-limited, on demand). Optional: every write site
     // treats its absence as "no feedback path".
     let bidi = match JsFuture::from(transport.create_bidirectional_stream()).await {
@@ -877,7 +876,15 @@ async fn run(
         }
     };
     let feedback_writer = match &bidi {
-        Some(b) => Some(b.writable().get_writer().map_err(|e| js_message(&e))?),
+        Some(b) => {
+            let w = b.writable().get_writer().map_err(|e| js_message(&e))?;
+            // The stream kind leads the stream, ahead of the HELLO the core
+            // queued. Writes queue in call order, and nothing else holds this
+            // writer yet.
+            let kind = [ghostframe_protocol::stream::STREAM_KIND_FEEDBACK];
+            let _ = w.write_with_chunk(&Uint8Array::from(&kind[..]));
+            Some(w)
+        }
         None => None,
     };
     let datagram_writer = transport
@@ -886,13 +893,12 @@ async fn run(
         .get_writer()
         .map_err(|e| js_message(&e))?;
 
-    // `indices_raw_enabled` is unconditionally true (WebGPU is required);
     // `supports_h264` is the renderer's startup probe; `tile_delivery_payload`
     // is unconditionally true: it hands the GPU validated-but-undecoded
     // payloads. Passing false would route tiles down the native Decoded path
     // and hand back RGBA instead, which looks like it works and is wrong.
     let core = Rc::new(RefCell::new(new_client_core(
-        client_config(true, h264_supported, true),
+        client_config(h264_supported, true),
         now_us(),
     )));
     let _ = api_core.set(core.clone());

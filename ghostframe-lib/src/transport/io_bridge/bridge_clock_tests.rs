@@ -14,9 +14,8 @@ use tokio::net::UnixStream;
 fn hello() -> HelloMsg {
     HelloMsg {
         caps: ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: false,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
 }

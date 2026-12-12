@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Browser → server input forwarding: the server's side.
 //!
-//! The wire message ([`InputMsg`], its sub-kinds, `decode`, `required_len`
+//! The wire message ([`InputMsg`] and [`InputEvent`], its sub-kinds, `decode_body`
 //! and `encode`) lives in `ghostframe_protocol::feedback_stream`, shared with
 //! the client. This module keeps what only a
 //! server does with it: the [`InputInjector`] seam, the wheel clamp in
 //! [`apply_input`], and the held-key bookkeeping.
 
-pub(crate) use ghostframe_protocol::feedback_stream::InputMsg;
+pub(crate) use ghostframe_protocol::feedback_stream::InputEvent;
 
 /// Abstract handle the I/O layer uses to inject events into a windowing
 /// system. Production impl lives in `ghostframe-server` (X11 via
@@ -34,25 +34,25 @@ pub trait InputInjector: Send + Sync {
 /// `pub(crate)` on purpose: a wire-facing limit is not part of the public API.
 pub(crate) const MAX_WHEEL_NOTCHES_PER_EVENT: i16 = 16;
 
-/// Routes an `InputMsg` to the matching `InputInjector` trait method.
-/// Kept separate from `InputMsg::decode` so the parser and the
+/// Routes an `InputEvent` to the matching `InputInjector` trait method.
+/// Kept separate from `InputEvent::decode` so the parser and the
 /// dispatcher can be tested independently.
 ///
 /// A wheel event is clamped to `MAX_WHEEL_NOTCHES_PER_EVENT` per axis here,
 /// at the library boundary, so every backend (the XTest worker, a C-API
 /// embedder's callback) is protected without each re-implementing it.
-pub(crate) fn apply_input(injector: &dyn InputInjector, msg: &InputMsg) {
+pub(crate) fn apply_input(injector: &dyn InputInjector, msg: &InputEvent) {
     match *msg {
-        InputMsg::PointerMove { x, y } => injector.pointer_move(x, y),
-        InputMsg::PointerButton { x, y, button, down } => {
+        InputEvent::PointerMove { x, y } => injector.pointer_move(x, y),
+        InputEvent::PointerButton { x, y, button, down } => {
             injector.pointer_button(x, y, button, down)
         }
-        InputMsg::Wheel { dx, dy } => injector.wheel(
+        InputEvent::Wheel { dx, dy } => injector.wheel(
             dx.clamp(-MAX_WHEEL_NOTCHES_PER_EVENT, MAX_WHEEL_NOTCHES_PER_EVENT),
             dy.clamp(-MAX_WHEEL_NOTCHES_PER_EVENT, MAX_WHEEL_NOTCHES_PER_EVENT),
         ),
-        InputMsg::KeyDown { keysym } => injector.key(keysym, true),
-        InputMsg::KeyUp { keysym } => injector.key(keysym, false),
+        InputEvent::KeyDown { keysym } => injector.key(keysym, true),
+        InputEvent::KeyUp { keysym } => injector.key(keysym, false),
     }
 }
 
@@ -90,14 +90,14 @@ impl Default for HeldInput {
 impl HeldInput {
     /// Record what `msg` did to the held state. Call it for each event that
     /// was applied to an injector.
-    pub(crate) fn note(&mut self, msg: &InputMsg) {
+    pub(crate) fn note(&mut self, msg: &InputEvent) {
         match *msg {
-            InputMsg::PointerMove { x, y } => self.last_xy = (x, y),
-            InputMsg::PointerButton { x, y, button, down } => {
+            InputEvent::PointerMove { x, y } => self.last_xy = (x, y),
+            InputEvent::PointerButton { x, y, button, down } => {
                 self.last_xy = (x, y);
                 self.buttons[usize::from(button)] = down;
             }
-            InputMsg::KeyDown { keysym } => {
+            InputEvent::KeyDown { keysym } => {
                 // One entry per physical key: a repeat after Shift was let
                 // go arrives as the other-case twin of the first press.
                 if let Some(other) = other_case(keysym) {
@@ -107,7 +107,7 @@ impl HeldInput {
                     self.keys.insert(keysym);
                 }
             }
-            InputMsg::KeyUp { keysym } => {
+            InputEvent::KeyUp { keysym } => {
                 self.keys.remove(&keysym);
                 // The browser derives keysyms from the typed character, so
                 // Shift+a goes down as `A` and, with Shift let go first, comes
@@ -117,7 +117,7 @@ impl HeldInput {
                     self.keys.remove(&other);
                 }
             }
-            InputMsg::Wheel { .. } => {}
+            InputEvent::Wheel { .. } => {}
         }
     }
 
@@ -177,7 +177,7 @@ mod tests {
     use super::*;
 
     /// Records every trait call as a typed event. Used to verify that
-    /// `apply_input` routes each `InputMsg` variant to the right method
+    /// `apply_input` routes each `InputEvent` variant to the right method
     /// with the right arguments.
     struct MockInjector {
         calls: std::sync::Mutex<Vec<MockCall>>,
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn apply_pointer_move_calls_pointer_move() {
         let m = MockInjector::new();
-        apply_input(&m, &InputMsg::PointerMove { x: 17, y: 42 });
+        apply_input(&m, &InputEvent::PointerMove { x: 17, y: 42 });
         assert_eq!(m.calls(), vec![MockCall::PointerMove(17, 42)]);
     }
 
@@ -229,7 +229,7 @@ mod tests {
         let m = MockInjector::new();
         apply_input(
             &m,
-            &InputMsg::PointerButton {
+            &InputEvent::PointerButton {
                 x: 1,
                 y: 2,
                 button: 3,
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn apply_wheel_calls_wheel() {
         let m = MockInjector::new();
-        apply_input(&m, &InputMsg::Wheel { dx: 0, dy: -3 });
+        apply_input(&m, &InputEvent::Wheel { dx: 0, dy: -3 });
         assert_eq!(m.calls(), vec![MockCall::Wheel(0, -3)]);
     }
 
@@ -251,7 +251,7 @@ mod tests {
         let m = MockInjector::new();
         apply_input(
             &m,
-            &InputMsg::Wheel {
+            &InputEvent::Wheel {
                 dx: i16::MIN,
                 dy: i16::MAX,
             },
@@ -270,7 +270,7 @@ mod tests {
         let mut checked = 0u32;
         for v in i16::MIN..=i16::MAX {
             let m = MockInjector::new();
-            apply_input(&m, &InputMsg::Wheel { dx: v, dy: v });
+            apply_input(&m, &InputEvent::Wheel { dx: v, dy: v });
             let calls = m.calls();
             let [MockCall::Wheel(dx, dy)] = calls.as_slice() else {
                 panic!("one wheel call for {v}, got {calls:?}");
@@ -290,14 +290,14 @@ mod tests {
     #[test]
     fn apply_key_down_calls_key_with_down_true() {
         let m = MockInjector::new();
-        apply_input(&m, &InputMsg::KeyDown { keysym: 0xff0d });
+        apply_input(&m, &InputEvent::KeyDown { keysym: 0xff0d });
         assert_eq!(m.calls(), vec![MockCall::Key(0xff0d, true)]);
     }
 
     #[test]
     fn apply_key_up_calls_key_with_down_false() {
         let m = MockInjector::new();
-        apply_input(&m, &InputMsg::KeyUp { keysym: 0xff0d });
+        apply_input(&m, &InputEvent::KeyUp { keysym: 0xff0d });
         assert_eq!(m.calls(), vec![MockCall::Key(0xff0d, false)]);
     }
 
@@ -377,13 +377,13 @@ mod tests {
         for _ in 0..40 {
             let r = next();
             let msg = match r % 5 {
-                0 | 1 => InputMsg::KeyDown {
+                0 | 1 => InputEvent::KeyDown {
                     keysym: keys[(r / 5) as usize % keys.len()],
                 },
-                2 => InputMsg::KeyUp {
+                2 => InputEvent::KeyUp {
                     keysym: keys[(r / 5) as usize % keys.len()],
                 },
-                _ => InputMsg::PointerButton {
+                _ => InputEvent::PointerButton {
                     x: (next() % 1000) as i16,
                     y: (next() % 1000) as i16,
                     button: 1 + (r / 5 % 3) as u8,
@@ -440,14 +440,14 @@ mod tests {
         let m = MockInjector::new();
         let mut held = HeldInput::default();
         for msg in [
-            InputMsg::PointerButton {
+            InputEvent::PointerButton {
                 x: 5,
                 y: 6,
                 button: 1,
                 down: true,
             },
-            InputMsg::KeyDown { keysym: 0xffe3 },
-            InputMsg::PointerMove { x: 70, y: 80 },
+            InputEvent::KeyDown { keysym: 0xffe3 },
+            InputEvent::PointerMove { x: 70, y: 80 },
         ] {
             held.note(&msg);
         }
@@ -466,18 +466,18 @@ mod tests {
         // Shift+a down as `A`, up as `a`: one key.
         let m = MockInjector::new();
         let mut held = HeldInput::default();
-        held.note(&InputMsg::KeyDown { keysym: 0x41 });
-        held.note(&InputMsg::KeyUp { keysym: 0x61 });
+        held.note(&InputEvent::KeyDown { keysym: 0x41 });
+        held.note(&InputEvent::KeyUp { keysym: 0x61 });
         assert!(held.is_empty());
         assert_eq!(held.release_all(&m), 0);
         assert!(m.calls().is_empty(), "no up for a key that is not down");
         // The same on the digit row: Shift+1 is `!`, released as `1`.
-        held.note(&InputMsg::KeyDown { keysym: 0x21 });
-        held.note(&InputMsg::KeyUp { keysym: 0x31 });
+        held.note(&InputEvent::KeyDown { keysym: 0x21 });
+        held.note(&InputEvent::KeyUp { keysym: 0x31 });
         assert!(held.is_empty());
         // A symbol with no other case is exact.
-        held.note(&InputMsg::KeyDown { keysym: 0x31 });
-        held.note(&InputMsg::KeyUp { keysym: 0x32 });
+        held.note(&InputEvent::KeyDown { keysym: 0x31 });
+        held.note(&InputEvent::KeyUp { keysym: 0x32 });
         assert!(!held.is_empty());
     }
 
@@ -485,7 +485,7 @@ mod tests {
     fn held_input_tracking_is_bounded() {
         let mut held = HeldInput::default();
         for k in 0..(MAX_HELD_KEYS as u32 * 4) {
-            held.note(&InputMsg::KeyDown { keysym: 0x1000 + k });
+            held.note(&InputEvent::KeyDown { keysym: 0x1000 + k });
         }
         let m = MockInjector::new();
         assert_eq!(held.release_all(&m), MAX_HELD_KEYS);

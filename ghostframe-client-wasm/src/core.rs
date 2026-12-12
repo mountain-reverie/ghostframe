@@ -19,18 +19,12 @@ fn to_js<T: serde::Serialize>(value: &T) -> Result<wasm_bindgen::JsValue, wasm_b
 /// validated, undecoded payloads for the GPU (`TileDelivery::Payload`); false
 /// would route tiles down the native Decoded path and hand back RGBA, which
 /// looks like it works and is wrong.
-pub fn client_config(
-    indices_raw_enabled: bool,
-    supports_h264: bool,
-    tile_delivery_payload: bool,
-) -> ClientConfig {
+pub fn client_config(supports_h264: bool, tile_delivery_payload: bool) -> ClientConfig {
     ClientConfig {
-        indices_raw_enabled,
-        supports_h264,
         // The browser runs the same reference gate as the native client and
-        // sends the v2 feedback (HELLO bit 2): frame acks (0x0A) and reset
-        // requests (0x09). H.264 itself is gated by `supports_h264` alone.
-        h264_acked_ref: true,
+        // sends the H.264 feedback: frame acks and reset requests. HELLO
+        // `CAP_H264` covers all of it.
+        supports_h264,
         tile_delivery: if tile_delivery_payload {
             TileDelivery::Payload
         } else {
@@ -126,8 +120,8 @@ mod moved_from_vitest {
         fragment_tile,
     };
 
-    fn core_with(indices_raw: bool, h264: bool, payload: bool) -> ClientCore {
-        new_client_core(client_config(indices_raw, h264, payload), 0)
+    fn core_with(h264: bool, payload: bool) -> ClientCore {
+        new_client_core(client_config(h264, payload), 0)
     }
 
     fn tile(
@@ -227,7 +221,7 @@ mod moved_from_vitest {
     #[test]
     fn a_batch_yields_the_events_of_one_datagram_at_a_time() {
         let dgs = scene();
-        let mut seq = core_with(false, false, false);
+        let mut seq = core_with(false, false);
         let mut expected = Vec::new();
         for (i, d) in dgs.iter().enumerate() {
             expected.extend(seq.handle_datagram(d, 1000 + 3000 * i as u64));
@@ -240,7 +234,7 @@ mod moved_from_vitest {
         );
         let expected: Vec<String> = expected.iter().map(|e| format!("{e:?}")).collect();
 
-        let mut batch = core_with(false, false, false);
+        let mut batch = core_with(false, false);
         let (bytes, lens) = concat(&dgs);
         let arrivals: Vec<f64> = (0..dgs.len()).map(|i| 1000.0 + 3000.0 * i as f64).collect();
         let got = feed_datagrams(&mut batch, &bytes, &lens, &arrivals);
@@ -283,17 +277,17 @@ mod moved_from_vitest {
         let dgs: Vec<Vec<u8>> = scene().into_iter().take(4).collect();
         let (bytes, lens) = concat(&dgs);
         // More length than exists in the last entry: the prefix is processed.
-        let mut core = core_with(false, false, false);
+        let mut core = core_with(false, false);
         let mut lying = lens.clone();
         *lying.last_mut().unwrap() += 1000;
         feed_datagrams(&mut core, &bytes, &lying, &[0.0; 4]);
         assert_eq!(datagram_counts(&core), (dgs.len() as u32 - 1, 0));
         // Fewer arrival stamps than lengths: only the paired prefix.
-        let mut core2 = core_with(false, false, false);
+        let mut core2 = core_with(false, false);
         feed_datagrams(&mut core2, &bytes, &lens, &[0.0; 2]);
         assert_eq!(datagram_counts(&core2), (2, 0));
         // NaN stamps neither wrap nor trap, and the datagrams are still fed.
-        let mut core3 = core_with(false, false, false);
+        let mut core3 = core_with(false, false);
         feed_datagrams(&mut core3, &bytes, &lens, &[f64::NAN; 4]);
         assert_eq!(datagram_counts(&core3), (4, 0));
     }
@@ -304,7 +298,7 @@ mod moved_from_vitest {
     /// reason code".
     #[test]
     fn the_eviction_notice_is_one_evicted_event_with_its_reason() {
-        let mut core = core_with(false, false, false);
+        let mut core = core_with(false, false);
         let dg = build_eviction_datagram(EvictionReason::DisplacedByNewSession);
         let events = core.handle_datagram(&frame_one(dg), 0);
         let evicted: Vec<_> = events
@@ -321,7 +315,7 @@ mod moved_from_vitest {
     /// Replaces eviction.test.ts "does not fire on an ordinary tile datagram".
     #[test]
     fn an_ordinary_tile_never_evicts() {
-        let mut core = core_with(false, false, false);
+        let mut core = core_with(false, false);
         let frags = tile(7, 3, 4, Codec::Solid, 0, &[0; 4], 8);
         assert!(!frags.is_empty());
         for f in frags {
@@ -363,7 +357,7 @@ mod moved_from_vitest {
     /// number differs from its wire_seq.
     #[test]
     fn h264_fragments_are_acknowledged_by_the_bundle_they_arrived_in() {
-        let mut core = core_with(true, true, true);
+        let mut core = core_with(true, true);
         drain(&mut core, 0); // the HELLO
         let dg = |bundle, d: Vec<u8>| frame_plain(bundle, &[d.as_slice()]);
         let mut events = core.handle_datagram(
@@ -386,7 +380,7 @@ mod moved_from_vitest {
     /// acknowledged".
     #[test]
     fn a_fragment_older_than_the_window_is_still_acknowledged() {
-        let mut core = core_with(true, true, true);
+        let mut core = core_with(true, true);
         drain(&mut core, 0);
         let dg = |bundle, d: Vec<u8>| frame_plain(bundle, &[d.as_slice()]);
         core.handle_datagram(&dg(1001, frame_datagram(50, 0, 1, 1, false, &[1])), 1_000);
@@ -432,9 +426,10 @@ mod moved_from_vitest {
                         });
                     }
                 }
-                PollOutput::Stream(b) if b[0] == 0x09 => {
+                PollOutput::Stream(b) if b[0] == 0x06 => {
+                    // RESET_REQUEST: [0x06][len 5][reason][frame_seq u32 LE]
                     d.resets
-                        .push((b[1], u32::from_le_bytes(b[2..6].try_into().unwrap())));
+                        .push((b[3], u32::from_le_bytes(b[4..8].try_into().unwrap())));
                 }
                 PollOutput::Stream(_) | PollOutput::RepairStatus(_) => {}
             }
@@ -452,24 +447,24 @@ mod moved_from_vitest {
 
     /// A browser core with its HELLO drained, returned alongside.
     fn h264_core() -> (ClientCore, Vec<PollOutput>) {
-        let mut core = core_with(true, true, true);
+        let mut core = core_with(true, true);
         let hello = drain(&mut core, 0);
         (core, hello)
     }
 
-    /// Replaces h264_result.test.ts "sets HELLO 0x04 next to 0x02".
+    /// The HELLO of an H.264 browser is `[0x01][len 1][CAP_H264]`: one bit
+    /// covers decoding and the acked-reference feedback, and no echo yet.
     #[test]
-    fn the_hello_sets_0x04_next_to_0x02() {
+    fn the_hello_sets_cap_h264() {
         let (_, hello) = h264_core();
         let stream = hello
             .iter()
             .find_map(|o| match o {
-                PollOutput::Stream(b) if b[0] == 0x03 => Some(b),
+                PollOutput::Stream(b) if b[0] == 0x01 => Some(b),
                 _ => None,
             })
             .expect("a HELLO on the stream");
-        assert_eq!(stream[1] & 0x04, 0x04);
-        assert_eq!(stream[1] & 0x02, 0x02);
+        assert_eq!(stream, &vec![0x01, 0x01, 0x00, 0x01]);
     }
 
     /// Replaces h264_result.test.ts "acks a decoded frame, little-endian, and
@@ -559,18 +554,19 @@ mod moved_from_vitest {
         assert!(!frame_acks(&mut core, 20_000).acks.is_empty());
     }
 
-    /// Replaces reset_request.test.ts "queues a 0x09 decoder-failure request
+    /// Replaces reset_request.test.ts "queues a decoder-failure RESET_REQUEST
     /// on the stream".
     #[test]
-    fn request_reset_queues_a_0x09_decoder_failure() {
+    fn request_reset_queues_a_decoder_failure() {
         let (mut core, _) = h264_core();
         core.request_reset(ResetReason::DecoderFailure, 0x0102_0304);
         let out = core.poll_transmit(0);
         match out {
             Some(PollOutput::Stream(b)) => {
-                assert_eq!(b[0], 0x09);
-                assert_eq!(b[1], 1); // ResetReason::DecoderFailure
-                assert_eq!(&b[2..6], &[4, 3, 2, 1]); // little-endian
+                assert_eq!(b[0], 0x06);
+                assert_eq!(&b[1..3], &[5, 0]); // len 5
+                assert_eq!(b[3], 1); // ResetReason::DecoderFailure
+                assert_eq!(&b[4..8], &[4, 3, 2, 1]); // little-endian
             }
             other => panic!("expected a stream message, got {other:?}"),
         }
@@ -624,7 +620,7 @@ mod moved_from_vitest {
     /// datagram".
     #[test]
     fn a_tile_pass_completes_from_its_single_datagram() {
-        let mut core = core_with(false, false, true);
+        let mut core = core_with(false, true);
         let lits = [0x05, 0x06, 0x07];
         let frags = tile(7, 3, 4, Codec::Cdf53, 9, &channels(lits), 1200);
         assert_eq!(frags.len(), 1);
@@ -638,7 +634,7 @@ mod moved_from_vitest {
     /// refused, whatever order it arrives in".
     #[test]
     fn a_tile_split_over_several_datagrams_is_refused() {
-        let mut core = core_with(false, false, true);
+        let mut core = core_with(false, true);
         let frags = tile(7, 3, 4, Codec::Cdf53, 9, &channels([1, 2, 3]), 8);
         assert_eq!(frags.len(), 2);
         for f in frags.iter().rev() {
@@ -650,7 +646,7 @@ mod moved_from_vitest {
     /// own identity in the event".
     #[test]
     fn passes_frames_and_tiles_keep_their_own_identity_in_the_event() {
-        let mut core = core_with(false, false, true);
+        let mut core = core_with(false, true);
         let cases: [(u32, u8, u8, u8, [u8; 3]); 4] = [
             (0x1234, 10, 30, 0, [0x01, 0x02, 0x03]),
             (0x1234, 10, 30, 1, [0x40, 0x41, 0x42]),
@@ -675,7 +671,7 @@ mod moved_from_vitest {
     /// TypeScript suites could not call).
     #[test]
     fn frame_dimensions_arrive_as_an_event() {
-        let mut core = core_with(false, false, true);
+        let mut core = core_with(false, true);
         let dg = build_frame_dimensions_datagram(1, 0, 640, 480);
         let ev = core.handle_datagram(&frame_one(dg), 0);
         assert!(ev.iter().any(|e| matches!(

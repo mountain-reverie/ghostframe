@@ -96,9 +96,7 @@ fn repair_status_after_drain(
 /// is queued (the queue was cleared by the failure, so nothing else has it).
 fn repair_status_tag_new_stream(queue: &mut VecDeque<Vec<u8>>, tag_owed: &mut bool) {
     if *tag_owed {
-        queue.push_front(vec![
-            ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG,
-        ]);
+        queue.push_front(vec![ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS]);
         *tag_owed = false;
     }
 }
@@ -127,7 +125,7 @@ pub struct ClientNetConfig {
     /// The certificate this client will accept, by SHA-256 of its DER.
     /// More can be allowed with [`ClientNet::with_extra_cert_pins`].
     pub server_cert_sha256: [u8; 32],
-    pub indices_raw_enabled: bool,
+    /// Decodes H.264 and sends its feedback (HELLO `CAP_H264`).
     pub supports_h264: bool,
     /// What this client knows about its own display, if anything. Forwarded
     /// straight to `ClientConfig::display`, which is what makes
@@ -154,7 +152,7 @@ pub struct ClientNet {
     /// difference from quinn's `frame_rx.datagram` is what its 64 KiB receive
     /// buffer dropped.
     datagrams_read: u64,
-    /// `PollOutput::Stream` payloads (Hello, ReceiverFeedback, DecodeError)
+    /// `PollOutput::Stream` payloads (Hello, DecodeError)
     /// drained from `core` before the feedback stream exists to carry them
     /// (i.e. before `SessionReady`, which is when `feedback_stream` is
     /// opened). The Hello queued by `ClientCore::new` is the only payload
@@ -164,7 +162,7 @@ pub struct ClientNet {
     /// carried rather than dropped.
     pending_stream_out: VecDeque<Vec<u8>>,
     /// Bidirectional stream carrying every `PollOutput::Stream` payload
-    /// (Hello, ReceiverFeedback, DecodeError) to the server. Opened once,
+    /// (Hello, DecodeError, ...) to the server, after its stream-kind byte. Opened once,
     /// right after `SessionReady`: the server routes data arriving on any
     /// bidi stream other than the session stream to its feedback queue
     /// (`WebTransportServer::try_decode_connect`,
@@ -178,7 +176,7 @@ pub struct ClientNet {
     repair_status_overflow_warned: bool,
     repair_status_write_warned: bool,
     /// The second client-opened bidi stream, opened on first use. Its first
-    /// byte is `FEC_REPAIR_STATUS_STREAM_TAG`, put there by the core.
+    /// byte is `STREAM_KIND_REPAIR_STATUS`, put there by the core.
     repair_status_stream: Option<StreamId>,
     /// The previous repair-status stream failed: the next one needs the tag
     /// the core only emits once per session.
@@ -292,11 +290,7 @@ impl ClientNet {
     ) -> Result<Self, ClientNetError> {
         let core = ClientCore::new(
             ClientConfig {
-                indices_raw_enabled: config.indices_raw_enabled,
                 supports_h264: config.supports_h264,
-                // This client reads the v2 frame header and sends reset
-                // requests, so it asks for H.264 whenever it can decode it.
-                h264_acked_ref: config.supports_h264,
                 display: config.display,
                 ..Default::default()
             },
@@ -432,7 +426,7 @@ impl ClientNet {
     /// release at its bound (#478) produces tile events there, and they must
     /// be surfaced rather than discarded. `drain_connection_events` at the end
     /// picks up everything either timer queued onto `core`'s outbox (e.g.
-    /// periodic `ReceiverFeedback`) and writes it out over the QUIC
+    /// repair-status records) and writes it out over the QUIC
     /// connection / feedback stream.
     pub fn on_timeout(&mut self, now_us: u64) {
         let now = self.instant(now_us);
@@ -621,7 +615,7 @@ impl ClientNet {
         // here — it made server-side loss invisible to the receiver's
         // `loss_rate`).
         //
-        // `PollOutput::Stream` (Hello, ReceiverFeedback, DecodeError) is
+        // `PollOutput::Stream` (Hello, DecodeError) is
         // held in `pending_stream_out` rather than written immediately: it
         // must still be drained here, because leaving it queued in `core`
         // would block every `Datagram` output behind it in the same
@@ -692,10 +686,15 @@ impl ClientNet {
             // `pending_stream_out` since construction.
             if self.feedback_stream.is_none() {
                 match conn.streams().open(Dir::Bi) {
-                    Some(sid) => self.feedback_stream = Some(sid),
+                    Some(sid) => {
+                        self.feedback_stream = Some(sid);
+                        // The stream kind leads the stream, ahead of the HELLO.
+                        self.pending_stream_out
+                            .push_front(vec![ghostframe_protocol::stream::STREAM_KIND_FEEDBACK]);
+                    }
                     None => tracing::warn!(
                         "stream limit reached opening the feedback stream; \
-                         Hello/ReceiverFeedback/DecodeError will queue until one frees up"
+                         Hello/DecodeError will queue until one frees up"
                     ),
                 }
             }
@@ -858,11 +857,11 @@ impl ClientNet {
     /// bidirectional feedback stream and flush immediately.
     ///
     /// `pending_stream_out` already carries every `PollOutput::Stream`
-    /// `core` produces (Hello, ReceiverFeedback, DecodeError) to the same
+    /// `core` produces (Hello, DecodeError) to the same
     /// stream -- see its doc comment -- and is generic over `Vec<u8>`
     /// rather than typed to `core`'s output, so queuing an
     /// independently-encoded input event onto it needs no new plumbing.
-    /// The server's `INPUT_MSG_TYPE = 0x05` routing
+    /// The server's `INPUT_MSG_TYPE = 0x03` routing
     /// (`ghostframe-lib/src/transport/input_inject.rs`) expects exactly
     /// this stream.
     ///
@@ -1115,7 +1114,7 @@ mod drain_tests {
     /// starts with the tag, ahead of the records queued after the failure.
     #[test]
     fn a_failed_repair_status_stream_is_reopened_with_its_tag() {
-        use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG as TAG;
+        use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS as TAG;
         let mut stream = Some(StreamId::new(quinn_proto::Side::Client, Dir::Bi, 0));
         let mut owed = false;
         let mut q: VecDeque<Vec<u8>> = vec![vec![TAG, 1, 2]].into();

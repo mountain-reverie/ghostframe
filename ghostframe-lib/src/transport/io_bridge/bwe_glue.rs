@@ -481,25 +481,6 @@ impl IoBridge {
         self.rate.bwe.snapshot()
     }
 
-    /// Note FEEDBACK. Its `suspension_detected` is ignored: suspension is
-    /// judged on the server (`refresh_suspension`). Bumps `last_update_seq`
-    /// and pushes the context to the classifier.
-    ///
-    /// `fb`'s loss counts are not read here. They cannot see the loss of a
-    /// tile that fit in one datagram, so `adaptation_context.loss_rate`
-    /// comes from the transmission ledger instead: see `refresh_loss_rate`.
-    pub(super) fn ingest_feedback_for_adaptation(
-        &mut self,
-        fb: crate::transport::feedback::ReceiverFeedback,
-    ) {
-        self.telemetry.note_client_feedback(&fb);
-        self.mode.adaptation_context.last_update_seq =
-            self.mode.adaptation_context.last_update_seq.wrapping_add(1);
-        self.mode
-            .classifier
-            .set_adaptation_context(self.mode.adaptation_context);
-    }
-
     /// Recompute `adaptation_context.suspended` from the detector at `now`
     /// and, when it changed, push the context to the classifier. Called after
     /// ACKs are applied and once per tick, so the 200 ms hold also lapses.

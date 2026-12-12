@@ -183,9 +183,6 @@ stat_line! {
         val quinn_congestion_events: u64 = tp.congestion_events,
         val quinn_queue_bytes: usize = tp.queue_bytes,
         val quinn_queue_bytes_max: usize = tp.max_queue_bytes,
-        // The client's own counts (summed `ReceiverFeedback`).
-        val client_received: u64 = tp.client_received,
-        val client_recovered_fec: u64 = tp.client_recovered,
         // `emitter_` prefix so `e2e_ack_telemetry_no_waste`'s
         // `ack_miss` log-line filter doesn't false-match this
         // structured field — the test counts per-ACK debug
@@ -420,6 +417,7 @@ stat_line! {
         val declined_rx: u64 = this.fec.fec_in.declined_rx,
         val repair_requests_rx: u64 = this.fec.fec_in.repair_requests_rx,
         val repair_status_malformed: u64 = this.fec.fec_in.repair_status_malformed,
+        val repair_status_skipped: u64 = this.fec.fec_in.repair_status_skipped,
         val loss_reports_rx: u64 = this.fec.fec_in.loss_reports_rx,
         val client_lost_pre_fec: u16 = tp.report_lost_pre_fec,
         val client_recovered: u16 = tp.report_recovered,

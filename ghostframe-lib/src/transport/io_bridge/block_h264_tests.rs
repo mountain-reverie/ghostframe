@@ -68,7 +68,7 @@ async fn h264_blocks_bridge(srtt_ms: u64) -> IoBridge {
         r: 2,
     }));
     b.sessions.client_caps.supports_h264 = true;
-    b.sessions.client_caps.h264_acked_ref = true;
+    b.sessions.client_caps.supports_h264 = true;
     for _ in 0..40 {
         b.wire
             .reliable_emitter

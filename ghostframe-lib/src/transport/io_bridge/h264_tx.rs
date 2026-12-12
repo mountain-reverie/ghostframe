@@ -1222,7 +1222,6 @@ mod tests {
     async fn refs_live_bridge() -> IoBridge {
         let mut b = bridge().await;
         b.sessions.client_caps.supports_h264 = true;
-        b.sessions.client_caps.h264_acked_ref = true;
         let _ = b.h264_refs_plan(0, (64, 64), now_std(), false);
         assert!(b.h264_refs_live(), "premise: a manager serves the session");
         b

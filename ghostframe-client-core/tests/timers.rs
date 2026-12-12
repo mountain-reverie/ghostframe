@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Integration tests for timer-driven assembly-timeout NACK scan,
-//! CDF53 tail sweep, periodic ReceiverFeedback emission, and the
+//! CDF53 tail sweep, the absence of any periodic stream message, and the
 //! debounced coverage-NACK queue.
 
 use ghostframe_client_core::{ClientConfig, ClientCore, PollOutput};
@@ -9,7 +9,6 @@ use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInput
 fn test_core() -> ClientCore {
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             supports_h264: true,
             ..Default::default()
         },
@@ -88,36 +87,15 @@ fn drain_stream(core: &mut ClientCore) -> Vec<Vec<u8>> {
     out
 }
 
+/// FEEDBACK is gone: the server judges suspension from ACK arrivals, so the
+/// core sends nothing periodic on the stream, however late the clock comes.
 #[test]
-fn on_timeout_clamps_feedback_burst_after_large_clock_gap() {
-    let mut core = test_core();
-    // Simulate a huge clock gap: on_timeout is next called 10s late, i.e.
-    // 100 missed 100ms feedback intervals.
-    core.on_timeout(10_000_000);
-    let msgs = drain_stream(&mut core);
-    let feedback_msgs: Vec<&Vec<u8>> = msgs.iter().filter(|m| m[0] == 0x01).collect();
-    assert_eq!(
-        feedback_msgs.len(),
-        1,
-        "expected exactly one feedback message, not a burst of missed intervals"
-    );
-    assert_eq!(feedback_msgs[0].len(), 18);
-}
-
-#[test]
-fn feedback_emitted_every_100ms() {
+fn on_timeout_sends_no_periodic_stream_message() {
     let mut core = test_core();
     core.on_timeout(100_000);
-    let msgs = drain_stream(&mut core);
-    assert_eq!(msgs.len(), 1, "expected one feedback message at 100ms");
-    assert_eq!(msgs[0][0], 0x01);
-    assert_eq!(msgs[0].len(), 18);
-
-    core.on_timeout(200_000);
-    let msgs = drain_stream(&mut core);
-    assert_eq!(msgs.len(), 1, "expected one feedback message at 200ms");
-    assert_eq!(msgs[0][0], 0x01);
-    assert_eq!(msgs[0].len(), 18);
+    assert!(drain_stream(&mut core).is_empty(), "nothing at 100 ms");
+    core.on_timeout(10_000_000);
+    assert!(drain_stream(&mut core).is_empty(), "nothing after a gap");
 }
 
 /// Feed `passes` of tile (2, 3), frame 1, all at t=0 (pass 0 carries the

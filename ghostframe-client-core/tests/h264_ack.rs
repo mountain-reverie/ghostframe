@@ -11,15 +11,13 @@
 
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput, frame_plain};
 use ghostframe_protocol::fec::feedback::BundleAckBatch;
-use ghostframe_protocol::fec::repair_status::{
-    FEC_REPAIR_STATUS_STREAM_TAG, StatusReader, StatusRecord,
-};
+use ghostframe_protocol::fec::repair_status::{StatusReader, StatusRecord};
 use ghostframe_protocol::protocol::{NO_ACK, fragment_frame};
+use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
 
 fn core() -> ClientCore {
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             supports_h264: true,
             ..Default::default()
         },
@@ -65,8 +63,8 @@ fn sent(core: &mut ClientCore, now_us: u64) -> (Vec<u32>, Vec<(u32, u8)>) {
     acked.dedup();
     let mut rejected = Vec::new();
     if !status.is_empty() {
-        assert_eq!(status[0], FEC_REPAIR_STATUS_STREAM_TAG);
-        for r in StatusReader::default().push(&status[1..]).unwrap() {
+        assert_eq!(status[0], STREAM_KIND_REPAIR_STATUS);
+        for r in StatusReader::default().push(&status[1..]).unwrap().records {
             if let StatusRecord::ContentRejected(v) = r {
                 rejected.extend(v);
             }

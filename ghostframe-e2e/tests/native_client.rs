@@ -108,7 +108,6 @@ async fn native_client_renders_the_test_pattern_into_an_exported_dmabuf() {
         authkey: String::new(), // unused: the bridge below is already up
         state_dir: state_dir.path().to_path_buf(),
         supports_h264: false,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers: vec![],
         // Diagnostic readback: this test asserts on dmabuf contents.
@@ -298,7 +297,6 @@ async fn native_client_converges_at_production_scale_under_loss() {
         authkey: String::new(), // unused: the bridge below is already up
         state_dir: state_dir.path().to_path_buf(),
         supports_h264: false,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers: vec![],
         // Diagnostic readback: this test asserts on dmabuf contents.

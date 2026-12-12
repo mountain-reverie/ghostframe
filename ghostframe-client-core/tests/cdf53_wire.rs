@@ -10,15 +10,13 @@ use ghostframe_client_core::{
     frame_plain,
 };
 use ghostframe_protocol::codec::cdf53::{encode_passes_sparse, forward};
-use ghostframe_protocol::fec::repair_status::{
-    FEC_REPAIR_STATUS_STREAM_TAG, StatusReader, StatusRecord,
-};
+use ghostframe_protocol::fec::repair_status::{StatusReader, StatusRecord};
 use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
 
 fn core(delivery: TileDelivery, wire: bool) -> ClientCore {
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             supports_h264: true,
             tile_delivery: delivery,
             cdf53_wire: wire,
@@ -258,9 +256,9 @@ fn a_rejected_pass_gets_the_decode_error_and_no_wire_event() {
         })
         .flatten()
         .collect();
-    assert_eq!(status[0], FEC_REPAIR_STATUS_STREAM_TAG);
+    assert_eq!(status[0], STREAM_KIND_REPAIR_STATUS);
     assert_eq!(
-        StatusReader::default().push(&status[1..]).unwrap(),
+        StatusReader::default().push(&status[1..]).unwrap().records,
         vec![StatusRecord::ContentRejected(vec![(0, 0)])],
         "a rejected pass is CONTENT_REJECTED"
     );

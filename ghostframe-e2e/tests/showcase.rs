@@ -152,7 +152,6 @@ async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
         authkey: String::new(), // unused: the bridge below is already up
         state_dir: state_dir.path().to_path_buf(),
         supports_h264: false,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers,
         debug_map_frames: false,
@@ -407,7 +406,6 @@ async fn measure_publish_frame_pacing() {
         authkey: String::new(),
         state_dir: state_dir.path().to_path_buf(),
         supports_h264: false,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers,
         debug_map_frames: false,

@@ -17,7 +17,6 @@ fn quic_handshake_completes_against_the_real_server() {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(&server),
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };
@@ -55,7 +54,6 @@ fn handshake_negotiates_x25519mlkem768_on_both_ends() {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(&server),
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };
@@ -102,7 +100,6 @@ fn client_for(server: &QuicServer) -> (ClientNet, Instant, u64) {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(server),
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };
@@ -328,7 +325,6 @@ fn a_server_that_never_answers_the_connect_times_out_at_the_deadline() {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(&server),
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };
@@ -490,7 +486,6 @@ fn unanswered_connect() -> (ClientNet, QuicServer, Instant, u64) {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(&server),
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };

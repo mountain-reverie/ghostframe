@@ -111,7 +111,6 @@ fn make_client(hostname: &str, state_dir: &std::path::Path) -> Client {
         authkey: String::new(), // unused: the bridge below is already up
         state_dir: state_dir.to_path_buf(),
         supports_h264: false,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers: vec![],
         debug_map_frames: false,

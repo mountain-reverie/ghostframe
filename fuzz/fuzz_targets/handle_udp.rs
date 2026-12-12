@@ -8,7 +8,6 @@ fuzz_target!(|data: &[u8]| {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: [0u8; 32],
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };

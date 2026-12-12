@@ -2713,7 +2713,7 @@ fn out_snap(r: &BrowserlessResult, ck_ms: u64, outage_ms: u64) -> OutSnap {
         repair_bytes,
         dropped: r.s2c_datagrams_dropped,
         lost_pre_fec: t.report_lost_pre_fec_total,
-        recovered: t.client_recovered,
+        recovered: u64::from(t.report_recovered),
         retx: r.retransmit_attempts_total,
         excused: a.losses_excused,
         queue_losses: a.queue_losses,

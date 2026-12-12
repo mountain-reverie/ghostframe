@@ -92,6 +92,8 @@ use block_tx::FecTx;
 mod ack_dispatch;
 #[cfg(test)]
 pub(crate) mod test_ack;
+#[cfg(test)]
+pub(crate) mod test_input;
 
 #[path = "io_bridge/bwe_glue.rs"]
 mod bwe_glue;
@@ -777,6 +779,8 @@ impl IoBridge {
                 decode_errors_received: 0,
                 unknown_input_subkinds: 0,
                 unknown_feedback_types: 0,
+                feedback_stream_failed: 0,
+                unknown_stream_kinds: 0,
                 decode_error_warned_at: None,
                 input_subkind_warned_at: None,
                 feedback_type_warned_at: None,
@@ -1239,25 +1243,25 @@ impl IoBridge {
     /// A quarter-stream-id up to 63 encodes in 1 byte; we budget 2 for safety.
     const WT_VARINT_OVERHEAD: usize = 2;
 
-    /// Parse a concatenated FEEDBACK-stream byte buffer, dispatching by
-    /// message-type byte. Supports:
-    /// - `0x01` FEEDBACK_MSG_TYPE  (18 bytes)  — `ReceiverFeedback`
-    /// - `0x03` HELLO_MSG_TYPE     (2 bytes)   — capability advertisement
-    /// - `0x04` DECODE_ERROR_MSG_TYPE (5 bytes) — per-tile decode failure
-    /// - `0x05` INPUT_MSG_TYPE     (variable) — pointer/wheel/key event
-    /// - `0x0B` STATS_SUBSCRIBE_MSG_TYPE (2 bytes) — start/stop the stats stream
+    /// Parse a concatenated feedback-stream byte buffer (the stream-kind byte
+    /// already consumed by the WebTransport layer), dispatching by
+    /// message-type byte. See [`CLIENT_STREAM_TYPES`]:
+    /// - `0x01` HELLO, `0x02` DECODE_ERROR, `0x03` INPUT, `0x04` DISPLAY_INFO,
+    ///   `0x05` DISPLAY_MODE, `0x06` RESET_REQUEST, `0x07` STATS_SUBSCRIBE.
     ///
-    /// Unknown message types abort parsing of the rest of the buffer
-    /// (we can't safely advance past an unknown variable-length message).
-    /// Future message types must extend this dispatcher.
+    /// Every message is `[type][len u16 LE][body]`. An unknown type, an INPUT
+    /// with an unknown sub-kind and a body that does not decode are skipped by
+    /// `len` and counted; only a `len` over the cap fails the stream, and the
+    /// rest of its bytes are dropped.
+    ///
+    /// [`CLIENT_STREAM_TYPES`]: ghostframe_protocol::feedback_stream::CLIENT_STREAM_TYPES
     pub(crate) fn dispatch_feedback_bytes(&mut self, from: ConnectionHandle, data: &[u8]) {
         use crate::transport::client_caps::HELLO_MSG_TYPE;
         use crate::transport::input_inject::apply_input;
-        use ghostframe_protocol::feedback_stream::{FEEDBACK_TAIL_MAX, FeedbackMsg, Garbage, Next};
+        use ghostframe_protocol::feedback_stream::{FeedbackMsg, Next, STATS_SUBSCRIBE_MSG_TYPE};
 
         // Append the new chunk to the sender's reader. QUIC stream reads can
-        // split a single browser-side write across multiple deliveries
-        // (e.g. an 8-byte PointerButton arriving as 6 + 2 bytes), so the
+        // split a single client-side write across multiple deliveries, so the
         // reader keeps any leftover tail from the previous call.
         //
         // The reader is per sender: bytes from one connection must never
@@ -1293,11 +1297,23 @@ impl IoBridge {
             }
             match reader.next() {
                 Next::NeedMore => break,
-                Next::Garbage(Garbage::UnknownInputSubKind(sub_kind)) => {
-                    self.note_unknown_input_subkind(sub_kind);
+                Next::Failed(e) => {
+                    self.inbound_diag.feedback_stream_failed =
+                        self.inbound_diag.feedback_stream_failed.saturating_add(1);
+                    let total = self.inbound_diag.feedback_stream_failed;
+                    if Self::warn_due(total, &mut self.inbound_diag.feedback_type_warned_at) {
+                        tracing::warn!(
+                            error = %e,
+                            total,
+                            "feedback-stream framing violation; dropping the rest of the stream"
+                        );
+                    }
                     break;
                 }
-                Next::Garbage(Garbage::UnknownType(unknown)) => {
+                Next::Msg(FeedbackMsg::UnknownInputSubKind(sub_kind)) => {
+                    self.note_unknown_input_subkind(sub_kind);
+                }
+                Next::Msg(FeedbackMsg::Unknown(unknown)) => {
                     self.inbound_diag.unknown_feedback_types =
                         self.inbound_diag.unknown_feedback_types.saturating_add(1);
                     let total = self.inbound_diag.unknown_feedback_types;
@@ -1305,35 +1321,30 @@ impl IoBridge {
                         tracing::warn!(
                             msg_type = unknown,
                             total,
-                            "unknown feedback-stream message type; dropping rest of buffer"
+                            "unknown feedback-stream message type; skipped by its length"
                         );
                     } else {
                         tracing::debug!(
                             msg_type = unknown,
                             total,
-                            "unknown feedback-stream message type; dropping rest of buffer"
+                            "unknown feedback-stream message type; skipped by its length"
                         );
                     }
-                    break;
                 }
-                Next::Msg(FeedbackMsg::Feedback(fb)) => {
-                    tracing::debug!(
-                        received = fb.datagrams_received,
-                        recovered_fec = fb.datagrams_recovered_fec,
-                        "receiver feedback"
-                    );
-                    self.ingest_feedback_for_adaptation(fb);
+                Next::Msg(FeedbackMsg::Malformed(ty)) => {
+                    // A known type whose body did not decode. The message is
+                    // skipped by `len` and the next one still parses.
+                    if ty == STATS_SUBSCRIBE_MSG_TYPE {
+                        self.stats.note_malformed_stats_subscribe(from);
+                    } else {
+                        tracing::debug!(msg_type = ty, "malformed feedback-stream body; skipped");
+                    }
                 }
                 Next::Msg(FeedbackMsg::Hello(msg)) => self.apply_hello(from, msg),
                 Next::Msg(FeedbackMsg::DecodeError(msg)) => self.handle_decode_error(msg),
-                Next::Msg(FeedbackMsg::ResetRequest(msg)) => match msg {
-                    Some(msg) => self.handle_reset_request(msg, now_std()),
-                    None => {
-                        // An undefined reason is a protocol violation, but the
-                        // message has a fixed length, so the stream stays in step.
-                        tracing::debug!("reset request with an undefined reason; ignored");
-                    }
-                },
+                Next::Msg(FeedbackMsg::ResetRequest(msg)) => {
+                    self.handle_reset_request(msg, now_std());
+                }
                 Next::Msg(FeedbackMsg::DisplayInfo(msg)) => {
                     // `mm_width`/`mm_height` are advisory-only: logging them here is the ONLY thing
                     // permitted to read them -- no decision below this
@@ -1373,12 +1384,9 @@ impl IoBridge {
                         });
                     }
                 }
-                Next::Msg(FeedbackMsg::StatsSubscribe(msg)) => match msg {
-                    Ok(msg) => self.apply_stats_subscribe(from, msg.on),
-                    // Fixed length: the stream stays in step, so the
-                    // message is skipped and the next one still parses.
-                    Err(_) => self.stats.note_malformed_stats_subscribe(from),
-                },
+                Next::Msg(FeedbackMsg::StatsSubscribe(msg)) => {
+                    self.apply_stats_subscribe(from, msg.on);
+                }
                 Next::Msg(FeedbackMsg::Input(msg)) => {
                     let injected = self.host.input_injector.is_some();
                     // `trace`, not `debug`: `?msg` carries the key codes, and at
@@ -1387,22 +1395,17 @@ impl IoBridge {
                     // reads this line from a trace-level container log.
                     tracing::trace!(?msg, injected, "input event dispatched");
                     if let Some(injector) = self.host.input_injector.as_ref() {
-                        apply_input(injector.as_ref(), &msg);
-                        self.host.held_input.note(&msg);
+                        apply_input(injector.as_ref(), &msg.event);
+                        self.host.held_input.note(&msg.event);
                     }
                 }
             }
         }
 
-        // Retain any unconsumed tail for next call (partial-message case).
-        // The garbage paths leave the reader empty, so a corrupt byte
-        // doesn't wedge the dispatcher.
-        if reader.pending_len() > 0 {
-            debug_assert!(
-                reader.pending_len() < FEEDBACK_TAIL_MAX,
-                "retained feedback tail must be a partial message, not {} bytes",
-                reader.pending_len()
-            );
+        // Retain any unconsumed tail for next call (partial-message case). A
+        // failed reader is kept too: it reads nothing more, so a later push
+        // cannot restart a parse in the middle of a message.
+        if reader.pending_len() > 0 || reader.is_failed() {
             self.sessions.feedback_recv_bufs.insert(from, reader);
         }
     }
@@ -1530,7 +1533,7 @@ impl IoBridge {
             );
         }
 
-        // The tile is a wire-supplied `u8` pair, not a grid coordinate. Check
+        // The tile is a wire-supplied `u16` pair, not a grid coordinate. Check
         // it against the grid before anything indexes with it or defers it,
         // for every error code, so the count means one thing. The grid is
         // empty until the first analysed frame sizes it, so an early error
@@ -1540,7 +1543,13 @@ impl IoBridge {
             self.tile.metrics_tracker.cols(),
             self.tile.metrics_tracker.rows(),
         );
-        if u32::from(msg.tile_x) >= cols || u32::from(msg.tile_y) >= rows {
+        // The server's tile paths index with `u8`; a coordinate that does not
+        // fit one is out of any grid it sizes.
+        let (Ok(tile_x), Ok(tile_y)) = (u8::try_from(msg.tile_x), u8::try_from(msg.tile_y)) else {
+            self.note_decode_error_out_of_grid(msg.tile_x, msg.tile_y);
+            return;
+        };
+        if u32::from(tile_x) >= cols || u32::from(tile_y) >= rows {
             self.note_decode_error_out_of_grid(msg.tile_x, msg.tile_y);
             return;
         }
@@ -1552,7 +1561,7 @@ impl IoBridge {
             // commit: waiting would cancel the passes the commit has just
             // admitted for the tile, and the cancel is what keeps a stale
             // pass from being retransmitted after the fresh one.
-            self.reencode_tile_fresh(msg.tile_x, msg.tile_y);
+            self.reencode_tile_fresh(tile_x, tile_y);
         }
         if code == Some(DecodeErrorCode::ThinUncachedPalette)
             || code == Some(DecodeErrorCode::IndexOob)
@@ -1560,13 +1569,13 @@ impl IoBridge {
             // While the frame carrying this tile is being finished its codec
             // state is tentative (the real palette id is assigned at commit),
             // so wait for the commit to rebundle.
-            if self.tile_is_in_flight(msg.tile_x, msg.tile_y) {
+            if self.tile_is_in_flight(tile_x, tile_y) {
                 self.frame_path
                     .deferred_decode_errors
-                    .insert((msg.tile_x, msg.tile_y));
+                    .insert((tile_x, tile_y));
                 return;
             }
-            self.recover_from_decode_error(msg.tile_x, msg.tile_y);
+            self.recover_from_decode_error(tile_x, tile_y);
         }
     }
 
@@ -1601,7 +1610,7 @@ impl IoBridge {
 
     /// Count a client decode error for a tile outside the metrics grid. Debug
     /// log on the first and every 64th, like the other client-driven drops.
-    fn note_decode_error_out_of_grid(&mut self, tile_x: u8, tile_y: u8) {
+    fn note_decode_error_out_of_grid(&mut self, tile_x: u16, tile_y: u16) {
         self.inbound_diag.decode_errors_out_of_grid = self
             .inbound_diag
             .decode_errors_out_of_grid

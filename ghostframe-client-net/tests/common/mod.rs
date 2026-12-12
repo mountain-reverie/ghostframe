@@ -227,7 +227,6 @@ pub(crate) fn connected_session() -> (ClientNet, QuicServer, WebTransportServer,
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(&server),
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };

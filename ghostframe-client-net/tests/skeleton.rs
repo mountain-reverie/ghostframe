@@ -6,7 +6,6 @@ fn new_client_has_nothing_to_transmit_before_connect() {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: [0u8; 32],
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };

@@ -25,10 +25,9 @@ use ghostframe_protocol::fec::frame::{
     parse, push_record, Frame, PlainFrame, RepairFrame, SourceFrame,
 };
 use ghostframe_protocol::fec::repair_status::{DeclineReason, StatusReader, StatusRecord};
-use ghostframe_protocol::feedback::ReceiverFeedback;
 use ghostframe_protocol::feedback_stream::{
     ClientCapabilities, DecodeErrorMsg, DisplayInfoMsg, DisplayModeMsg, FeedbackMsg,
-    FeedbackStreamReader, HelloMsg, InputMsg, Next, ResetReason, ResetRequest,
+    FeedbackStreamReader, HelloMsg, InputEvent, InputMsg, Next, ResetReason, ResetRequest,
 };
 use ghostframe_protocol::protocol::{
     build_frame_dimensions_datagram, fragment_frame_ref, fragment_tile, Codec, FrameAck,
@@ -195,78 +194,73 @@ fn client_to_server(out: &mut Out) {
     assert!(RepairRequest::decode(&req).is_ok());
     out.seed("server_inbound_datagram", &req);
 
-    // The feedback stream: a steering byte, then messages.
-    let msgs: Vec<FeedbackMsg> = vec![
-        FeedbackMsg::Hello(HelloMsg {
-            caps: ClientCapabilities {
-                indices_raw_enabled: true,
-                supports_h264: true,
-                h264_acked_ref: true,
-            },
-        }),
-        FeedbackMsg::DisplayInfo(DisplayInfoMsg {
-            max_width: 1920,
-            max_height: 1080,
-            scale_milli: 1000,
-            mm_width: 500,
-            mm_height: 300,
-        }),
-        FeedbackMsg::DisplayMode(DisplayModeMsg {
-            width: 1280,
-            height: 720,
-        }),
-        FeedbackMsg::DecodeError(DecodeErrorMsg {
-            codec: 2,
-            tile_x: 4,
-            tile_y: 5,
-            error_code: 3,
-        }),
-        FeedbackMsg::ResetRequest(Some(ResetRequest {
-            reason: ResetReason::GateReset,
-            frame_seq: 77,
-        })),
-        FeedbackMsg::Input(InputMsg::PointerButton {
+    // The feedback stream: a steering byte, then messages (the stream-kind
+    // byte is consumed by the WebTransport layer, so it is not in the seed).
+    let mut stream = Vec::new();
+    HelloMsg {
+        caps: ClientCapabilities {
+            supports_h264: true,
+            input_echo: false,
+        },
+    }
+    .encode(&mut stream);
+    DisplayInfoMsg {
+        max_width: 1920,
+        max_height: 1080,
+        scale_milli: 1000,
+        mm_width: 500,
+        mm_height: 300,
+    }
+    .encode(&mut stream);
+    DisplayModeMsg {
+        width: 1280,
+        height: 720,
+    }
+    .encode(&mut stream);
+    DecodeErrorMsg {
+        codec: 2,
+        tile_x: 4,
+        tile_y: 5,
+        error_code: 3,
+    }
+    .encode(&mut stream);
+    ResetRequest {
+        reason: ResetReason::GateReset,
+        frame_seq: 77,
+    }
+    .encode(&mut stream);
+    for event in [
+        InputEvent::PointerButton {
             x: 10,
             y: -4,
             button: 1,
             down: true,
-        }),
-        FeedbackMsg::Input(InputMsg::KeyDown { keysym: 0xff0d }),
-        FeedbackMsg::StatsSubscribe(Ok(StatsSubscribe { on: true })),
-    ];
-    let mut stream = Vec::new();
-    for m in &msgs {
-        match m {
-            FeedbackMsg::Hello(h) => h.encode(&mut stream),
-            FeedbackMsg::DisplayInfo(d) => d.encode(&mut stream),
-            FeedbackMsg::DisplayMode(d) => d.encode(&mut stream),
-            FeedbackMsg::DecodeError(d) => d.encode(&mut stream),
-            FeedbackMsg::ResetRequest(Some(r)) => r.encode(&mut stream),
-            FeedbackMsg::Input(i) => i.encode(&mut stream),
-            FeedbackMsg::StatsSubscribe(Ok(s)) => stream.extend_from_slice(&s.encode()),
-            _ => unreachable!(),
+        },
+        InputEvent::KeyDown { keysym: 0xff0d },
+    ] {
+        InputMsg {
+            event,
+            client_time_us: 123_456,
         }
+        .encode(&mut stream);
     }
-    let mut fb = Vec::new();
-    ReceiverFeedback {
-        timestamp_ns: 1,
-        datagrams_received: 10,
-        datagrams_recovered_fec: 1,
-        suspension_detected: false,
-    }
-    .encode(&mut fb);
-    stream.extend_from_slice(&fb);
+    StatsSubscribe { on: true }.encode(&mut stream);
     let mut reader = FeedbackStreamReader::new();
     reader.push(&stream);
     let mut read = 0;
-    while let Next::Msg(_) = reader.next() {
+    while let Next::Msg(m) = reader.next() {
+        assert!(
+            !matches!(
+                m,
+                FeedbackMsg::Unknown(_)
+                    | FeedbackMsg::UnknownInputSubKind(_)
+                    | FeedbackMsg::Malformed(_)
+            ),
+            "a seed message is skipped"
+        );
         read += 1;
     }
-    assert_eq!(
-        read,
-        msgs.len() + 1,
-        "the feedback-stream seed no longer reads back"
-    );
+    assert_eq!(read, 8, "the feedback-stream seed no longer reads back");
     for steer in [0u8, 1, 7] {
         let mut seed = vec![steer];
         seed.extend_from_slice(&stream);
@@ -274,7 +268,7 @@ fn client_to_server(out: &mut Out) {
     }
 
     // The repair-status stream.
-    let mut status = vec![ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG];
+    let mut status = vec![ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS];
     for r in [
         StatusRecord::Recovered(vec![1, 2, 3]),
         StatusRecord::ContentRejected(vec![(9, 1)]),
@@ -291,7 +285,11 @@ fn client_to_server(out: &mut Out) {
     // server runs sees the bytes after it.
     let mut check = StatusReader::default();
     assert_eq!(
-        check.push(&status[1..]).expect("status seed reads").len(),
+        check
+            .push(&status[1..])
+            .expect("status seed reads")
+            .records
+            .len(),
         3
     );
     for steer in [0u8, 1, 5] {
@@ -376,5 +374,7 @@ fn stats(out: &mut Out) {
     out.seed("stats_wire", &seed);
     out.seed("stats_wire", &schema_wire);
     out.seed("stats_wire", &sample_wire);
-    out.seed("stats_wire", &StatsSubscribe { on: true }.encode());
+    let mut sub = Vec::new();
+    StatsSubscribe { on: true }.encode(&mut sub);
+    out.seed("stats_wire", &sub);
 }

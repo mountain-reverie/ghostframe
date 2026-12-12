@@ -1,25 +1,39 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Wire encoders for INPUT_MSG_TYPE (0x05).
+// Wire encoders for INPUT_MSG_TYPE (0x03).
 //
-// Layout (big-endian, matching FEEDBACK/HELLO/DECODE_ERROR):
-//   pointer-move    [0x05][0x01][x:i16][y:i16]                    6 bytes
-//   pointer-button  [0x05][0x02][x:i16][y:i16][button:u8][down:u8] 8 bytes
-//   wheel           [0x05][0x03][dx:i16][dy:i16]                  6 bytes
-//   key-down        [0x05][0x04][keysym:u32]                      6 bytes
-//   key-up          [0x05][0x05][keysym:u32]                      6 bytes
+// Layout (little-endian): `[0x03][len u16][sub_kind u8][client_time_us u32][event]`
+//   pointer-move    sub 0x01  [x:i16][y:i16]                     len 9,  12 bytes
+//   pointer-button  sub 0x02  [x:i16][y:i16][button:u8][down:u8] len 11, 14 bytes
+//   wheel           sub 0x03  [dx:i16][dy:i16]                   len 9,  12 bytes
+//   key-down        sub 0x04  [keysym:u32]                       len 9,  12 bytes
+//   key-up          sub 0x05  [keysym:u32]                       len 9,  12 bytes
+//
+// `client_time_us` is the client's monotonic clock when the event was made, in
+// microseconds, truncated to `u32` (it wraps every 71.6 minutes; a reader
+// compares differences). The core is sans-IO, so the caller supplies it.
 //
 // Ported from ghostframe-web-client/src/input/encode.ts and keymap.ts
 
 /// Input event message type. Wire layouts are documented at the top of
 /// this module; every encoder below emits this as byte 0.
 pub use ghostframe_protocol::feedback_stream::INPUT_MSG_TYPE;
-use ghostframe_protocol::feedback_stream::{INPUT_MAX_SIZE, InputMsg};
+use ghostframe_protocol::feedback_stream::{INPUT_MAX_SIZE, InputEvent, InputMsg};
 
-/// Encode `msg` into a fixed array. The wire layout is defined once, in
+/// A monotonic clock reading in microseconds, truncated to the `u32` an INPUT
+/// message carries.
+pub fn client_time_us_from(monotonic_us: u64) -> u32 {
+    monotonic_us as u32
+}
+
+/// Encode `event` into a fixed array. The wire layout is defined once, in
 /// `ghostframe_protocol::feedback_stream::InputMsg`; `N` is that message's
 /// length and the encoders below name it for their return types.
-fn fixed<const N: usize>(msg: InputMsg) -> [u8; N] {
+fn fixed<const N: usize>(event: InputEvent, client_time_us: u32) -> [u8; N] {
     const { assert!(N <= INPUT_MAX_SIZE) };
+    let msg = InputMsg {
+        event,
+        client_time_us,
+    };
     let mut full = [0u8; INPUT_MAX_SIZE];
     let n = msg.encode_into(&mut full);
     // Not a debug_assert: a wrong N in a release build would send zero
@@ -30,29 +44,38 @@ fn fixed<const N: usize>(msg: InputMsg) -> [u8; N] {
     out
 }
 
-/// Encode a pointer-move event: [0x05, 0x01, x:i16 BE, y:i16 BE]
-pub fn encode_pointer_move(x: i16, y: i16) -> [u8; 6] {
-    fixed(InputMsg::PointerMove { x, y })
+/// Encode a pointer-move event (12 bytes).
+pub fn encode_pointer_move(x: i16, y: i16, client_time_us: u32) -> [u8; 12] {
+    fixed(InputEvent::PointerMove { x, y }, client_time_us)
 }
 
-/// Encode a pointer-button event: [0x05, 0x02, x:i16 BE, y:i16 BE, button:u8, down:u8]
-pub fn encode_pointer_button(x: i16, y: i16, button: u8, down: bool) -> [u8; 8] {
-    fixed(InputMsg::PointerButton { x, y, button, down })
+/// Encode a pointer-button event (14 bytes).
+pub fn encode_pointer_button(
+    x: i16,
+    y: i16,
+    button: u8,
+    down: bool,
+    client_time_us: u32,
+) -> [u8; 14] {
+    fixed(
+        InputEvent::PointerButton { x, y, button, down },
+        client_time_us,
+    )
 }
 
-/// Encode a wheel event: [0x05, 0x03, dx:i16 BE, dy:i16 BE]
-pub fn encode_wheel(dx: i16, dy: i16) -> [u8; 6] {
-    fixed(InputMsg::Wheel { dx, dy })
+/// Encode a wheel event (12 bytes).
+pub fn encode_wheel(dx: i16, dy: i16, client_time_us: u32) -> [u8; 12] {
+    fixed(InputEvent::Wheel { dx, dy }, client_time_us)
 }
 
-/// Encode a key-down event: [0x05, 0x04, keysym:u32 BE]
-pub fn encode_key_down(keysym: u32) -> [u8; 6] {
-    fixed(InputMsg::KeyDown { keysym })
+/// Encode a key-down event (12 bytes).
+pub fn encode_key_down(keysym: u32, client_time_us: u32) -> [u8; 12] {
+    fixed(InputEvent::KeyDown { keysym }, client_time_us)
 }
 
-/// Encode a key-up event: [0x05, 0x05, keysym:u32 BE]
-pub fn encode_key_up(keysym: u32) -> [u8; 6] {
-    fixed(InputMsg::KeyUp { keysym })
+/// Encode a key-up event (12 bytes).
+pub fn encode_key_up(keysym: u32, client_time_us: u32) -> [u8; 12] {
+    fixed(InputEvent::KeyUp { keysym }, client_time_us)
 }
 
 // X11 KeySym translation for browser KeyboardEvent.key values.
@@ -152,47 +175,63 @@ pub fn key_to_keysym(key: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
+    const T: u32 = 0x0A0B_0C0D;
+    const TB: [u8; 4] = [0x0D, 0x0C, 0x0B, 0x0A];
+
     #[test]
-    fn test_encode_pointer_move_positive() {
-        let result = encode_pointer_move(400, -2);
-        assert_eq!(result, [0x05, 0x01, 0x01, 0x90, 0xff, 0xfe]);
+    fn test_encode_pointer_move() {
+        let r = encode_pointer_move(400, -2, T);
+        assert_eq!(
+            r,
+            [
+                0x03, 9, 0, 0x01, TB[0], TB[1], TB[2], TB[3], 0x90, 0x01, 0xfe, 0xff
+            ]
+        );
     }
 
     #[test]
-    fn test_input_msg_type_is_0x05() {
-        assert_eq!(INPUT_MSG_TYPE, 0x05);
-    }
-
-    #[test]
-    fn test_encode_pointer_move_negative() {
-        let result = encode_pointer_move(-1, -1);
-        assert_eq!(result, [0x05, 0x01, 0xff, 0xff, 0xff, 0xff]);
+    fn test_input_msg_type_is_0x03() {
+        assert_eq!(INPUT_MSG_TYPE, 0x03);
     }
 
     #[test]
     fn test_encode_pointer_button() {
-        let result = encode_pointer_button(5, 10, 1, true);
-        assert_eq!(result, [0x05, 0x02, 0, 5, 0, 10, 1, 1]);
-        let up = encode_pointer_button(5, 10, 3, false);
-        assert_eq!(up, [0x05, 0x02, 0, 5, 0, 10, 3, 0]);
+        let r = encode_pointer_button(5, 10, 1, true, T);
+        assert_eq!(
+            r,
+            [
+                0x03, 11, 0, 0x02, TB[0], TB[1], TB[2], TB[3], 5, 0, 10, 0, 1, 1
+            ]
+        );
+        let up = encode_pointer_button(5, 10, 3, false, T);
+        assert_eq!(up[12..], [3, 0]);
     }
 
     #[test]
     fn test_encode_wheel() {
-        let result = encode_wheel(0, 1);
-        assert_eq!(result, [0x05, 0x03, 0, 0, 0, 1]);
+        assert_eq!(
+            encode_wheel(0, 1, T),
+            [0x03, 9, 0, 0x03, TB[0], TB[1], TB[2], TB[3], 0, 0, 1, 0]
+        );
     }
 
     #[test]
-    fn test_encode_key_down() {
-        let result = encode_key_down(0xff0d);
-        assert_eq!(result, [0x05, 0x04, 0, 0, 0xff, 0x0d]);
+    fn test_encode_key_down_and_up() {
+        assert_eq!(
+            encode_key_down(0xff0d, T),
+            [
+                0x03, 9, 0, 0x04, TB[0], TB[1], TB[2], TB[3], 0x0d, 0xff, 0, 0
+            ]
+        );
+        assert_eq!(
+            encode_key_up(0x61, T),
+            [0x03, 9, 0, 0x05, TB[0], TB[1], TB[2], TB[3], 0x61, 0, 0, 0]
+        );
     }
 
     #[test]
-    fn test_encode_key_up() {
-        let result = encode_key_up(0x61);
-        assert_eq!(result, [0x05, 0x05, 0, 0, 0, 0x61]);
+    fn client_time_truncates_to_u32() {
+        assert_eq!(client_time_us_from(0x1_0000_0005), 5);
     }
 
     #[test]

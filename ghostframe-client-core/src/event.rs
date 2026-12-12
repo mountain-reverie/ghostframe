@@ -147,10 +147,10 @@ pub enum Event {
 pub enum PollOutput {
     /// Send as a QUIC/WebTransport datagram (ACK batches, NACK envelopes).
     Datagram(Vec<u8>),
-    /// Send on the bidirectional feedback stream (Hello, ReceiverFeedback, DecodeError).
+    /// Send on the bidirectional feedback stream (Hello, DecodeError, ...).
     Stream(Vec<u8>),
     /// Bytes for the second, tagged bidirectional stream (rev 6 repair status:
     /// RECOVERED / CONTENT_REJECTED / DECLINED). The first chunk starts with
-    /// `FEC_REPAIR_STATUS_STREAM_TAG`.
+    /// `STREAM_KIND_REPAIR_STATUS`.
     RepairStatus(Vec<u8>),
 }

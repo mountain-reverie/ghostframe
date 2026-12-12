@@ -6,10 +6,11 @@
 //!
 //! *Client to server* the subscribe is a feedback-stream message
 //! ([`StatsSubscribe`], type [`crate::feedback_stream::STATS_SUBSCRIBE_MSG_TYPE`]).
+//! It is framed like every client stream message, `[type][len u16 LE][body]`.
 //!
 //! *Server to client* the numbers travel on the return half of that same
 //! bidirectional stream, which nothing used before. It has its own one-byte
-//! type namespace ([`SERVER_MSG_STATS_SCHEMA`], [`SERVER_MSG_STATS_SAMPLE`])
+//! type namespace ([`SERVER_STREAM_TYPES`]: [`SERVER_MSG_STATS_SCHEMA`], [`SERVER_MSG_STATS_SAMPLE`])
 //! and explicit framing, `[type u8][len u16 LE][payload]`, because a stream
 //! read can split or join messages. [`ServerFrameReader`] reassembles.
 //!
@@ -33,12 +34,18 @@
 
 use thiserror::Error;
 
-use crate::feedback_stream::{STATS_SUBSCRIBE_MSG_TYPE, STATS_SUBSCRIBE_SIZE};
+use crate::stream::write_tlv;
 
 /// Server-to-client frame type: the metric list.
 pub const SERVER_MSG_STATS_SCHEMA: u8 = 0x01;
 /// Server-to-client frame type: one value per descriptor.
 pub const SERVER_MSG_STATS_SAMPLE: u8 = 0x02;
+/// The server-to-client stream namespace (the return half of the feedback
+/// stream): the one registry. It has no stream-kind byte.
+pub const SERVER_STREAM_TYPES: &[(u8, &str)] = &[
+    (SERVER_MSG_STATS_SCHEMA, "STATS_SCHEMA"),
+    (SERVER_MSG_STATS_SAMPLE, "STATS_SAMPLE"),
+];
 /// Largest payload of one server-to-client frame.
 pub const SERVER_FRAME_MAX_LEN: usize = 16 * 1024;
 /// Most descriptors one schema may carry.
@@ -184,24 +191,23 @@ pub struct StatsSubscribe {
 }
 
 impl StatsSubscribe {
-    /// `[STATS_SUBSCRIBE_MSG_TYPE, on]`.
-    pub fn encode(&self) -> [u8; STATS_SUBSCRIBE_SIZE] {
-        [STATS_SUBSCRIBE_MSG_TYPE, u8::from(self.on)]
+    /// Append `[STATS_SUBSCRIBE_MSG_TYPE][len 1][on]`.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        write_tlv(
+            out,
+            crate::feedback_stream::STATS_SUBSCRIBE_MSG_TYPE,
+            &[u8::from(self.on)],
+        );
     }
 
-    /// Bytes past [`STATS_SUBSCRIBE_SIZE`] belong to the next message and are
-    /// not examined.
-    pub fn decode(data: &[u8]) -> Result<Self, StatsWireError> {
-        if data.len() < STATS_SUBSCRIBE_SIZE {
-            return Err(StatsWireError::Truncated);
-        }
-        if data[0] != STATS_SUBSCRIBE_MSG_TYPE {
-            return Err(StatsWireError::BadMessage);
-        }
-        match data[1] {
-            0 => Ok(Self { on: false }),
-            1 => Ok(Self { on: true }),
-            _ => Err(StatsWireError::BadMessage),
+    /// Decode a body: `[on u8]`, 0 or 1. Bytes past the first are the
+    /// message's own future fields and are ignored.
+    pub fn decode_body(body: &[u8]) -> Result<Self, StatsWireError> {
+        match body.first() {
+            None => Err(StatsWireError::Truncated),
+            Some(0) => Ok(Self { on: false }),
+            Some(1) => Ok(Self { on: true }),
+            Some(_) => Err(StatsWireError::BadMessage),
         }
     }
 }
@@ -490,35 +496,43 @@ mod tests {
     #[test]
     fn subscribe_roundtrip_and_layout() {
         for on in [false, true] {
-            let bytes = StatsSubscribe { on }.encode();
-            assert_eq!(bytes, [0x0B, u8::from(on)]);
-            assert_eq!(StatsSubscribe::decode(&bytes), Ok(StatsSubscribe { on }));
+            let mut bytes = Vec::new();
+            StatsSubscribe { on }.encode(&mut bytes);
+            assert_eq!(bytes, [0x07, 0x01, 0x00, u8::from(on)]);
+            assert_eq!(
+                StatsSubscribe::decode_body(&bytes[3..]),
+                Ok(StatsSubscribe { on })
+            );
         }
     }
 
     #[test]
     fn subscribe_hostile_input() {
-        assert_eq!(StatsSubscribe::decode(&[]), Err(StatsWireError::Truncated));
         assert_eq!(
-            StatsSubscribe::decode(&[0x0B]),
+            StatsSubscribe::decode_body(&[]),
             Err(StatsWireError::Truncated)
         );
         assert_eq!(
-            StatsSubscribe::decode(&[0x0C, 1]),
-            Err(StatsWireError::BadMessage),
-            "a wrong type byte"
-        );
-        assert_eq!(
-            StatsSubscribe::decode(&[0x0B, 2]),
+            StatsSubscribe::decode_body(&[2]),
             Err(StatsWireError::BadMessage),
             "`on` is 0 or 1"
         );
-        // The stream is framed by message type: bytes past the message belong
-        // to the next one and are not examined.
+        // Bytes past the first are the message's own future fields.
         assert_eq!(
-            StatsSubscribe::decode(&[0x0B, 1, 0xFF, 0xFF]),
+            StatsSubscribe::decode_body(&[1, 0xFF, 0xFF]),
             Ok(StatsSubscribe { on: true })
         );
+    }
+
+    #[test]
+    fn server_stream_types_are_registered_and_distinct() {
+        let mut seen = std::collections::HashSet::new();
+        for (v, name) in SERVER_STREAM_TYPES {
+            assert_ne!(*v, 0, "{name}: 0x00 is invalid");
+            assert!(seen.insert(*v), "{name}: {v:#04x} defined twice");
+        }
+        assert!(SERVER_STREAM_TYPES.contains(&(SERVER_MSG_STATS_SCHEMA, "STATS_SCHEMA")));
+        assert!(SERVER_STREAM_TYPES.contains(&(SERVER_MSG_STATS_SAMPLE, "STATS_SAMPLE")));
     }
 
     #[test]
@@ -1055,7 +1069,7 @@ mod proptests {
                 patched[..2].copy_from_slice(&schema.schema_id.to_le_bytes());
             }
             let _ = StatsSample::decode_payload(&patched, &schema);
-            let _ = StatsSubscribe::decode(&bytes);
+            let _ = StatsSubscribe::decode_body(&bytes);
             let mut r = ServerFrameReader::default();
             r.push(&bytes);
             while r.next_frame().is_some() {}

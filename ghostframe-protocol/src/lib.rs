@@ -25,8 +25,7 @@
 //! | --- | --- |
 //! | Tile datagram and tile headers (`DatagramHeader`, `TileHeader`), and the frame-dimensions payload | big-endian |
 //! | H.264 frame datagram header (`FrameHeader`, including `ref_frame_seq`) | big-endian |
-//! | Feedback stream: FEEDBACK (`ReceiverFeedback`), DISPLAY_INFO / DISPLAY_MODE, INPUT | big-endian |
-//! | Feedback stream: RESET_REQUEST (`frame_seq`) | little-endian |
+//! | Feedback stream: every message (HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO / DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE) | little-endian |
 //! | Datagram feedback: TILE_NACK, FRAME_ACK | little-endian |
 //! | FEC v2: SOURCE / REPAIR / PLAIN frames, ACK v4, LOSS_REPORT, REPAIR_REQUEST, the repair-status stream | little-endian |
 //! | Stats stream (`stats`) | little-endian |
@@ -52,11 +51,11 @@ pub mod ack;
 pub mod codec;
 pub mod eviction;
 pub mod fec;
-pub mod feedback;
 pub mod feedback_stream;
 pub mod protocol;
 pub mod seq;
 pub mod stats;
+pub mod stream;
 pub mod tile;
 
 /// Any error the wire layers of this crate can return, for a caller that

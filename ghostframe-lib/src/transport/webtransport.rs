@@ -33,7 +33,7 @@ use web_transport_proto::{ConnectRequest, ConnectResponse, Settings, VarInt};
 
 use crate::transport::log_limit::{WarnLimiter, info_limited, warn_limited};
 use crate::transport::origin::OriginPolicy;
-use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG;
+use ghostframe_protocol::stream::{STREAM_KIND_FEEDBACK, STREAM_KIND_REPAIR_STATUS};
 
 /// VarInt signalling a client-initiated WebTransport bidirectional data stream
 /// (draft-ietf-webtrans-http3). Encodes on the wire as the two bytes `40 41`.
@@ -138,7 +138,7 @@ pub struct WebTransportServer {
     /// `on_stream_opened` (which doesn't yet have data).
     pending_bidi_streams: Vec<StreamId>,
     /// Data received on non-session bidi streams after the session is established.
-    /// Used for ReceiverFeedback messages from the client.
+    /// Used for the client's feedback-stream messages.
     /// `(stream, is_repair_status, bytes)` per read. The flag is decided when
     /// the bytes are queued, so a stream that ends before the queue is drained
     /// does not lose its classification.
@@ -170,16 +170,19 @@ pub struct WebTransportServer {
     /// Written first on the next call, so a frame is never left torn.
     stats_tail: Vec<u8>,
     /// Streams whose first payload byte (after any WebTransport header) was
-    /// the repair-status tag: the FEC v2 rev 6 client-to-server status stream.
-    /// The tag byte is consumed; everything after it is status records.
+    /// the repair-status stream kind: the client-to-server status stream.
+    /// The stream-kind byte is consumed; everything after it is status records.
     repair_status_streams: std::collections::HashSet<StreamId>,
     /// Repair-status streams the peer finished or reset since the last
     /// [`Self::drain_ended_status_streams`]: the bridge frees the reader it
     /// keeps for each, or a client could never reopen one.
     ended_status_streams: Vec<StreamId>,
-    /// Streams whose first payload byte said "ordinary feedback": not looked
-    /// at again.
+    /// Streams whose first payload byte said "feedback": not looked at again.
     feedback_classified: std::collections::HashSet<StreamId>,
+    /// Streams whose stream-kind byte was neither known kind, since the last
+    /// [`Self::take_unknown_stream_kinds`]. Each was abandoned: its bytes are
+    /// read and discarded.
+    unknown_stream_kinds: u64,
 }
 
 /// Why a CONNECT is refused (see `WebTransportServer::connect_refusal`).
@@ -213,6 +216,7 @@ impl WebTransportServer {
             repair_status_streams: std::collections::HashSet::new(),
             ended_status_streams: Vec::new(),
             feedback_classified: std::collections::HashSet::new(),
+            unknown_stream_kinds: 0,
             abandoned_streams: std::collections::HashSet::new(),
             origin_policy: Arc::new(OriginPolicy::default()),
             datagram_bytes_enqueued: 0,
@@ -841,8 +845,8 @@ impl WebTransportServer {
     /// -- which is what makes it directly testable.
     fn route_stream_to_feedback(&mut self, sid: StreamId) {
         // Already have a session — this bidi stream is not a CONNECT
-        // request, so it carries WebTransport stream data (ReceiverFeedback
-        // and friends). Strip the WebTransport stream header before any of
+        // request, so it carries WebTransport stream data (the feedback
+        // stream and friends). Strip the WebTransport stream header before any of
         // it reaches the feedback parser.
         //
         // A client-initiated WT bidi stream opens with two VarInts: the
@@ -857,15 +861,14 @@ impl WebTransportServer {
                 self.pending_bidi_streams.retain(|&s| s != sid);
                 return;
             };
-            // The native client's repair-status stream has no WebTransport
-            // header and opens with the tag byte, 0xF5. Look for it before
-            // any VarInt decode: 0xF5 starts an 8-byte VarInt, and waiting
-            // for those bytes would stall a stream that never sends them.
-            // (No feedback message type, and no WebTransport stream signal,
-            // starts with 0xF5.)
-            if buf.as_slice().first() == Some(&FEC_REPAIR_STATUS_STREAM_TAG) {
-                buf.advance(1);
-                self.repair_status_streams.insert(sid);
+            // The native client's streams have no WebTransport header and open
+            // with their stream-kind byte (0x01 or 0x02, one-byte VarInts that
+            // are not the 0x41 stream signal). Look for it before any VarInt
+            // decode so a stream never waits for bytes it will not send.
+            if matches!(
+                buf.as_slice().first(),
+                Some(&(STREAM_KIND_FEEDBACK | STREAM_KIND_REPAIR_STATUS))
+            ) {
                 self.wt_header_stripped.insert(sid);
                 return self.queue_stream_bytes(sid);
             }
@@ -926,10 +929,11 @@ impl WebTransportServer {
         self.queue_stream_bytes(sid);
     }
 
-    /// Classify the stream if it is not yet (the first payload byte decides:
-    /// the repair-status tag or ordinary feedback), then queue what is
-    /// buffered. A stream with nothing buffered yet (a header-only read) stays
-    /// unclassified: the tag check must see a payload byte, not guess.
+    /// Classify the stream if it is not yet (the first payload byte is its
+    /// stream kind: feedback or repair status; anything else abandons the
+    /// stream and is counted), then queue what is buffered. A stream with
+    /// nothing buffered yet (a header-only read) stays unclassified: the kind
+    /// check must see a payload byte, not guess.
     fn queue_stream_bytes(&mut self, sid: StreamId) {
         self.pending_bidi_streams.retain(|&s| s != sid);
         if !self.repair_status_streams.contains(&sid) && !self.feedback_classified.contains(&sid) {
@@ -938,12 +942,20 @@ impl WebTransportServer {
             };
             match buf.as_slice().first() {
                 None => return,
-                Some(&FEC_REPAIR_STATUS_STREAM_TAG) => {
+                Some(&STREAM_KIND_REPAIR_STATUS) => {
                     buf.advance(1);
                     self.repair_status_streams.insert(sid);
                 }
-                Some(_) => {
+                Some(&STREAM_KIND_FEEDBACK) => {
+                    buf.advance(1);
                     self.feedback_classified.insert(sid);
+                }
+                Some(&kind) => {
+                    tracing::debug!(stream_id = ?sid, kind, "unknown stream kind; closing the stream");
+                    self.unknown_stream_kinds = self.unknown_stream_kinds.saturating_add(1);
+                    self.stream_bufs.remove(&sid);
+                    self.abandoned_streams.insert(sid);
+                    return;
                 }
             }
         }
@@ -957,6 +969,11 @@ impl WebTransportServer {
                 self.feedback_queue.push((sid, status, data));
             }
         }
+    }
+
+    /// Streams abandoned for an unknown stream-kind byte since the last call.
+    pub fn take_unknown_stream_kinds(&mut self) -> u64 {
+        std::mem::take(&mut self.unknown_stream_kinds)
     }
 
     /// Try to decode a WebTransport CONNECT request from the buffered data for `sid`.
@@ -1283,7 +1300,7 @@ mod tests {
         );
         let s = sid(0);
         wt.test_feed_feedback_stream(s, &wt_bidi_header(0));
-        wt.test_feed_feedback_stream(s, &[0x0B, 1]);
+        wt.test_feed_feedback_stream(s, &[STREAM_KIND_FEEDBACK, 0x07, 1, 0, 1]);
         assert!(wt.note_stats_subscribe());
         assert_eq!(wt.stats_stream, Some(s));
         assert!(wt.stats_tail.is_empty());
@@ -1429,8 +1446,10 @@ mod tests {
         // The latent bug, and the reason this is worth fixing rather than
         // silencing: "dropping rest of buffer" would have discarded this
         // payload entirely.
-        let payload = [0x01u8, 0xAA, 0xBB];
+        // The stream-kind byte (0x01, feedback) is consumed after the header.
+        let payload = [0xAAu8, 0xBB];
         let mut wire = wt_bidi_header(0);
+        wire.push(STREAM_KIND_FEEDBACK);
         wire.extend_from_slice(&payload);
         let (_wt, q) = route(&wire);
         assert_eq!(q, vec![payload.to_vec()], "payload must survive the strip");
@@ -1452,8 +1471,9 @@ mod tests {
         );
 
         // Rest of the header plus payload.
-        let payload = [0x01u8, 0x02];
+        let payload = [0x02u8];
         let mut rest = full[1..].to_vec();
+        rest.push(STREAM_KIND_FEEDBACK);
         rest.extend_from_slice(&payload);
         wt.stream_bufs.entry(sid).or_default().extend(&rest);
         wt.route_stream_to_feedback(sid);
@@ -1471,12 +1491,14 @@ mod tests {
         let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let mut wt = WebTransportServer::new();
         wt.connected = true;
-        wt.stream_bufs
-            .entry(sid)
-            .or_default()
-            .extend(&wt_bidi_header(0));
+        let mut first = wt_bidi_header(0);
+        first.push(STREAM_KIND_FEEDBACK);
+        wt.stream_bufs.entry(sid).or_default().extend(&first);
         wt.route_stream_to_feedback(sid);
-        assert!(payloads(&mut wt).is_empty());
+        assert!(
+            payloads(&mut wt).is_empty(),
+            "header and kind only: no payload"
+        );
 
         // Deliberately starts with the header's own bytes. A payload starting
         // with anything else is NOT a test: VarInt::decode would read a
@@ -1496,24 +1518,25 @@ mod tests {
 
     #[test]
     fn header_alone_then_feedback_delivers_the_feedback_whole() {
-        // Chrome may write the header and HELLO as separate reads. The HELLO
-        // bytes (type 0x03) must arrive untouched.
+        // Chrome may write the header and the stream kind plus HELLO as
+        // separate reads. The HELLO bytes (type 0x01) must arrive untouched.
         let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let mut wt = WebTransportServer::new();
         wt.test_feed_feedback_stream(sid, &wt_bidi_header(0));
         assert!(payloads(&mut wt).is_empty());
-        wt.test_feed_feedback_stream(sid, &[0x03, 0x01]);
-        assert_eq!(payloads(&mut wt), vec![vec![0x03, 0x01]]);
+        wt.test_feed_feedback_stream(sid, &[STREAM_KIND_FEEDBACK, 0x01, 0x01, 0x00, 0x01]);
+        assert_eq!(payloads(&mut wt), vec![vec![0x01, 0x01, 0x00, 0x01]]);
     }
 
     #[test]
     fn native_stream_without_a_header_is_delivered_whole() {
-        // The native client opens its stream with HELLO directly. Neither
-        // the first read nor the next may lose a byte.
+        // The native client opens its stream with the stream kind and HELLO.
+        // The kind is consumed; neither the first read nor the next may lose
+        // another byte.
         let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let mut wt = WebTransportServer::new();
-        wt.test_feed_feedback_stream(sid, &[0x03, 0x01]);
-        assert_eq!(payloads(&mut wt), vec![vec![0x03, 0x01]]);
+        wt.test_feed_feedback_stream(sid, &[STREAM_KIND_FEEDBACK, 0x01, 0x01, 0x00, 0x01]);
+        assert_eq!(payloads(&mut wt), vec![vec![0x01, 0x01, 0x00, 0x01]]);
         wt.test_feed_feedback_stream(sid, &[0x01, 0x02, 0x03]);
         assert_eq!(payloads(&mut wt), vec![vec![0x01, 0x02, 0x03]]);
     }
@@ -1527,11 +1550,15 @@ mod tests {
         let mut wt = WebTransportServer::new();
         wt.test_feed_feedback_stream(a, &wt_bidi_header(0));
         let mut wire_b = wt_bidi_header(0);
-        wire_b.extend_from_slice(&[0x03, 0x01]);
+        wire_b.extend_from_slice(&[STREAM_KIND_FEEDBACK, 0x03, 0x01]);
         wt.test_feed_feedback_stream(b, &wire_b);
         assert_eq!(payloads(&mut wt), vec![vec![0x03, 0x01]]);
+        // A's first payload byte is its kind; then its bytes are the header's
+        // own, which must not be stripped again.
         let again = wt_bidi_header(0);
-        wt.test_feed_feedback_stream(a, &again);
+        let mut a_wire = vec![STREAM_KIND_FEEDBACK];
+        a_wire.extend_from_slice(&again);
+        wt.test_feed_feedback_stream(a, &a_wire);
         assert_eq!(payloads(&mut wt), vec![again]);
     }
 
@@ -1547,14 +1574,19 @@ mod tests {
 
     #[test]
     fn native_hello_with_a_high_caps_byte_is_not_held_for_a_session_id() {
-        // `03 <caps>`: the caps byte must never be read as a session-id
-        // varint. 0x40 / 0x80 would announce 1 / 3 more bytes that never
-        // come, stalling the native session.
+        // `01 | 01 01 00 <caps>`: the stream kind, then HELLO. No byte after
+        // the kind may be read as a session-id varint: 0x40 / 0x80 would
+        // announce 1 / 3 more bytes that never come, stalling the native
+        // session.
         for caps in [0x01u8, 0x3F, 0x40, 0x80, 0xC0] {
             let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
             let mut wt = WebTransportServer::new();
-            wt.test_feed_feedback_stream(sid, &[0x03, caps]);
-            assert_eq!(payloads(&mut wt), vec![vec![0x03, caps]], "caps={caps:#x}");
+            wt.test_feed_feedback_stream(sid, &[STREAM_KIND_FEEDBACK, 0x01, 0x01, 0x00, caps]);
+            assert_eq!(
+                payloads(&mut wt),
+                vec![vec![0x01, 0x01, 0x00, caps]],
+                "caps={caps:#x}"
+            );
         }
     }
 
@@ -1568,28 +1600,33 @@ mod tests {
             .collect();
         cases.push(vec![0x80, 0x00, 0x00, 0x41, 0x00]);
         for header in cases {
-            let payload = [0x03u8, 0x40];
+            let payload = [STREAM_KIND_FEEDBACK, 0x40];
             let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
             let mut wt = WebTransportServer::new();
             for b in header.iter().chain(payload.iter()) {
                 wt.test_feed_feedback_stream(sid, &[*b]);
             }
             let got: Vec<u8> = payloads(&mut wt).concat();
-            assert_eq!(got, payload, "header {header:02x?}");
+            assert_eq!(got, [0x40], "header {header:02x?}: the kind is consumed");
         }
     }
 
     #[test]
-    fn a_non_webtransport_bidi_stream_passes_through_unstripped() {
-        // Guards the direction that would be worse than the bug: silently
-        // eating bytes from a stream whose framing we do not recognise.
+    fn a_stream_with_neither_header_nor_known_kind_is_closed_and_counted() {
+        // Guards the direction that would be worse than the bug: feeding
+        // bytes from a stream whose framing we do not recognise to the
+        // feedback parser. An unknown first byte is an unknown stream kind:
+        // the stream is abandoned (its bytes discarded) and counted.
         let mut wire = BytesMut::new();
-        VarInt::from_u64(0x21).unwrap().encode(&mut wire); // not 0x41
+        VarInt::from_u64(0x21).unwrap().encode(&mut wire); // not 0x41, not a kind
         VarInt::from_u64(0).unwrap().encode(&mut wire);
         wire.extend_from_slice(&[0x01, 0x02]);
-        let expected = wire.to_vec();
-        let (_wt, q) = route(&expected);
-        assert_eq!(q, vec![expected], "unknown framing must not be consumed");
+        let (mut wt, q) = route(&wire);
+        assert!(q.is_empty(), "nothing reaches the feedback queue");
+        assert_eq!(wt.take_unknown_stream_kinds(), 1);
+        assert_eq!(wt.take_unknown_stream_kinds(), 0, "taken");
+        let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
+        assert!(wt.abandoned_streams.contains(&sid));
     }
 
     // ── VarInt quarter-stream-id encoding ────────────────────────────────────
@@ -1717,80 +1754,69 @@ mod tests {
         }
     }
 
-    // ── repair-status stream tagging ─────────────────────────────────────────
+    // ── stream kinds ─────────────────────────────────────────────────────────
 
     fn routed(wt: &mut WebTransportServer) -> Vec<(StreamId, bool, Vec<u8>)> {
         wt.drain_feedback_routed()
     }
 
     #[test]
-    fn a_native_status_stream_starting_with_the_tag_is_marked_and_the_tag_consumed() {
-        // No WebTransport header: the first byte is 0xF5, which a VarInt
-        // decode would read as an 8-byte integer and wait for seven more.
+    fn a_native_status_stream_starting_with_its_kind_is_marked_and_the_kind_consumed() {
+        // No WebTransport header: the first byte is the kind, 0x02, a one-byte
+        // VarInt that is not the 0x41 stream signal.
         let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let mut wt = WebTransportServer::new();
-        wt.test_feed_feedback_stream(sid, &[FEC_REPAIR_STATUS_STREAM_TAG]);
-        assert!(routed(&mut wt).is_empty(), "the tag alone is no payload");
-        wt.test_feed_feedback_stream(sid, &[0x10, 0x04, 0x00, 1, 0, 0, 0]);
+        wt.test_feed_feedback_stream(sid, &[STREAM_KIND_REPAIR_STATUS]);
+        assert!(routed(&mut wt).is_empty(), "the kind alone is no payload");
+        wt.test_feed_feedback_stream(sid, &[0x01, 0x04, 0x00, 1, 0, 0, 0]);
         assert_eq!(
             routed(&mut wt),
-            vec![(sid, true, vec![0x10, 0x04, 0x00, 1, 0, 0, 0])],
-            "records arrive flagged, without the tag, after a tag-only read"
+            vec![(sid, true, vec![0x01, 0x04, 0x00, 1, 0, 0, 0])],
+            "records arrive flagged, without the kind, after a kind-only read"
         );
         // Later reads stay status.
-        wt.test_feed_feedback_stream(sid, &[0x11]);
-        assert_eq!(routed(&mut wt), vec![(sid, true, vec![0x11])]);
+        wt.test_feed_feedback_stream(sid, &[0x02]);
+        assert_eq!(routed(&mut wt), vec![(sid, true, vec![0x02])]);
     }
 
     #[test]
-    fn a_tag_and_records_in_one_native_read_are_split_correctly() {
+    fn a_kind_and_records_in_one_native_read_are_split_correctly() {
         let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let mut wt = WebTransportServer::new();
-        wt.test_feed_feedback_stream(sid, &[0xF5, 0x10, 0x04, 0x00, 9, 0, 0, 0]);
+        wt.test_feed_feedback_stream(sid, &[0x02, 0x01, 0x04, 0x00, 9, 0, 0, 0]);
         assert_eq!(
             routed(&mut wt),
-            vec![(sid, true, vec![0x10, 0x04, 0x00, 9, 0, 0, 0])]
+            vec![(sid, true, vec![0x01, 0x04, 0x00, 9, 0, 0, 0])]
         );
     }
 
     #[test]
-    fn a_short_native_status_stream_is_not_held_for_an_eight_byte_varint() {
-        // 0xF5 as a VarInt prefix announces 8 bytes. A stream that has sent
-        // fewer than 8 (the tag and the first bytes of a record) must still be
-        // delivered, not buffered until eight arrive.
-        let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
-        let mut wt = WebTransportServer::new();
-        wt.test_feed_feedback_stream(sid, &[0xF5, 0x12, 0x05]);
-        assert_eq!(routed(&mut wt), vec![(sid, true, vec![0x12, 0x05])]);
-    }
-
-    #[test]
-    fn a_wt_header_then_the_tag_in_separate_reads_is_classified_on_the_tag() {
+    fn a_wt_header_then_the_kind_in_separate_reads_is_classified_on_the_kind() {
         // Header alone: no payload byte yet, so the stream is not decided (the
-        // tag check must wait for one), then the tag, then a record.
+        // kind check must wait for one), then the kind, then a record.
         let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let mut wt = WebTransportServer::new();
         wt.test_feed_feedback_stream(sid, &wt_bidi_header(0));
         assert!(routed(&mut wt).is_empty());
         assert!(!wt.repair_status_streams.contains(&sid));
         assert!(!wt.feedback_classified.contains(&sid), "still undecided");
-        wt.test_feed_feedback_stream(sid, &[0xF5]);
+        wt.test_feed_feedback_stream(sid, &[STREAM_KIND_REPAIR_STATUS]);
         assert!(routed(&mut wt).is_empty());
         assert!(wt.repair_status_streams.contains(&sid));
-        wt.test_feed_feedback_stream(sid, &[0x12, 0x05, 0x00]);
-        assert_eq!(routed(&mut wt), vec![(sid, true, vec![0x12, 0x05, 0x00])]);
+        wt.test_feed_feedback_stream(sid, &[0x03, 0x05, 0x00]);
+        assert_eq!(routed(&mut wt), vec![(sid, true, vec![0x03, 0x05, 0x00])]);
     }
 
     #[test]
-    fn a_wt_header_with_the_tag_and_record_in_one_read() {
+    fn a_wt_header_with_the_kind_and_record_in_one_read() {
         let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let mut wt = WebTransportServer::new();
         let mut wire = wt_bidi_header(0);
-        wire.extend_from_slice(&[0xF5, 0x11, 0x05, 0x00, 1, 0, 0, 0, 2]);
+        wire.extend_from_slice(&[0x02, 0x02, 0x05, 0x00, 1, 0, 0, 0, 2]);
         wt.test_feed_feedback_stream(sid, &wire);
         assert_eq!(
             routed(&mut wt),
-            vec![(sid, true, vec![0x11, 0x05, 0x00, 1, 0, 0, 0, 2])]
+            vec![(sid, true, vec![0x02, 0x05, 0x00, 1, 0, 0, 0, 2])]
         );
     }
 
@@ -1799,18 +1825,18 @@ mod tests {
         let status = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let fb = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 2);
         let mut wt = WebTransportServer::new();
-        wt.test_feed_feedback_stream(status, &[0xF5, 0x10, 0x04, 0x00, 1, 0, 0, 0]);
+        wt.test_feed_feedback_stream(status, &[0x02, 0x01, 0x04, 0x00, 1, 0, 0, 0]);
         let mut wire = wt_bidi_header(0);
-        wire.extend_from_slice(&[0x03, 0x01]);
+        wire.extend_from_slice(&[STREAM_KIND_FEEDBACK, 0x01, 0x01, 0x00, 0x01]);
         wt.test_feed_feedback_stream(fb, &wire);
-        wt.test_feed_feedback_stream(fb, &[0x05, 0x01]);
+        wt.test_feed_feedback_stream(fb, &[0x03, 0x01]);
         let got = routed(&mut wt);
         assert_eq!(
             got,
             vec![
-                (status, true, vec![0x10, 0x04, 0x00, 1, 0, 0, 0]),
+                (status, true, vec![0x01, 0x04, 0x00, 1, 0, 0, 0]),
+                (fb, false, vec![0x01, 0x01, 0x00, 0x01]),
                 (fb, false, vec![0x03, 0x01]),
-                (fb, false, vec![0x05, 0x01]),
             ]
         );
         // The plain drain still hands everything over, flags dropped.
@@ -1822,7 +1848,7 @@ mod tests {
     fn an_ended_status_stream_leaves_no_record_and_queued_bytes_keep_their_flag() {
         let sid = StreamId::new(quinn_proto::Side::Client, Dir::Bi, 1);
         let mut wt = WebTransportServer::new();
-        wt.test_feed_feedback_stream(sid, &[0xF5, 0x10, 0x04, 0x00, 1, 0, 0, 0]);
+        wt.test_feed_feedback_stream(sid, &[0x02, 0x01, 0x04, 0x00, 1, 0, 0, 0]);
         assert!(wt.repair_status_streams.contains(&sid), "premise");
         wt.stream_ended(sid);
         assert!(wt.repair_status_streams.is_empty());

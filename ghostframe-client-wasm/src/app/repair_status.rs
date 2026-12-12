@@ -2,7 +2,7 @@
 //! The repair-status stream's life cycle (FEC v2 rev 6), as plain state.
 //!
 //! The core emits `PollOutput::RepairStatus` chunks; the first one it ever
-//! emits starts with `FEC_REPAIR_STATUS_STREAM_TAG`, which tells the server
+//! emits starts with `STREAM_KIND_REPAIR_STATUS`, which tells the server
 //! what this client-opened stream is. The stream is opened lazily, on the
 //! first chunk, so a session with nothing to say never opens it. When the
 //! open or a write fails the stream is dropped, the next chunk opens a fresh
@@ -11,7 +11,7 @@
 //!
 //! This type decides; `streams::RepairStatusStream` does the browser calls.
 
-use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG;
+use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
 
 /// Most bytes the pipe holds (queued while opening, or handed to the stream
 /// and not yet settled) before new chunks are refused. The same value as
@@ -100,7 +100,7 @@ impl RepairStatusPipe {
         };
         let mut chunks = queue;
         if self.tag_owed {
-            chunks.insert(0, vec![FEC_REPAIR_STATUS_STREAM_TAG]);
+            chunks.insert(0, vec![STREAM_KIND_REPAIR_STATUS]);
             self.queued += 1;
             self.tag_owed = false;
         }
@@ -145,7 +145,7 @@ impl RepairStatusPipe {
 mod tests {
     use super::*;
 
-    const TAG: u8 = FEC_REPAIR_STATUS_STREAM_TAG;
+    const TAG: u8 = STREAM_KIND_REPAIR_STATUS;
 
     fn chunk(b: u8) -> Vec<u8> {
         vec![b]

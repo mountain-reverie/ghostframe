@@ -872,7 +872,6 @@ unsafe fn config_from_c(cfg: &gf_client_config) -> Result<Config, gf_result> {
         authkey,
         state_dir: state_dir.into(),
         supports_h264: cfg.supports_h264 != 0,
-        indices_raw: cfg.indices_raw != 0,
         n_export_buffers: cfg.n_export_buffers,
         preferred_modifiers,
         // The C ABI never exposes debug_map_frame, so a C consumer has
@@ -1091,7 +1090,7 @@ mod tests {
         assert_eq!(got.hostname, "host-1");
         assert_eq!(got.authkey, "tskey");
         assert_eq!(got.control_url.as_deref(), Some("http://127.0.0.1:18080"));
-        assert!(got.supports_h264 && got.indices_raw);
+        assert!(got.supports_h264);
         assert_eq!(got.n_export_buffers, 5);
         assert_eq!(got.preferred_modifiers, vec![7, 9]);
         let disp = got.display.expect("a display");

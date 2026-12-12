@@ -109,7 +109,7 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
 
     let now_us = (now_ms() * 1000.0).round() as u64;
     let core = Rc::new(RefCell::new(new_client_core(
-        client_config(true, false, true),
+        client_config(true, true),
         now_us,
     )));
     let app = App::new(AppParts {

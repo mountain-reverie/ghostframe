@@ -514,9 +514,7 @@ fn mixed_batch_flush_and_publish() {
     // CDF 5/3 passes come from the shared capture (tiles in the top rows).
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: false,
             supports_h264: false,
-            h264_acked_ref: false,
             tile_delivery: TileDelivery::Payload,
             cdf53_wire: false,
             display: None,

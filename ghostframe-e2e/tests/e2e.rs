@@ -3546,9 +3546,9 @@ async fn e2e_ack_loss() -> Result<()> {
 /// Three assertions land in one test:
 ///   1. The client sends HELLO immediately after `transport.ready` — verified
 ///      by "HELLO received" tracing line in server logs.
-///   2. The server's `dispatch_feedback_bytes` → `apply_hello` path updates
-///      per-bridge `caps.indices_raw_enabled` — verified by "indices_raw=true"
-///      in server logs.
+///   2. The server's `dispatch_feedback_bytes` → `apply_hello` path applies
+///      the capabilities — verified by "supports_h264=" in server logs. (The
+///      indices-raw capability is gone: the server always emits it.)
 ///   3. At least one PalRle wire payload received by the client has flags
 ///      bit 1 set (indices_raw, 0x02) — verified by reading back
 ///      `window.__ghostframeRecordedFlags` from the client.
@@ -3602,8 +3602,8 @@ async fn e2e_indices_raw_handshake() -> Result<()> {
         "expected 'HELLO received' tracing line in server logs; got:\n{logs}"
     );
     assert!(
-        logs.contains("indices_raw=true"),
-        "expected 'indices_raw=true' in server logs (caps payload); got:\n{logs}"
+        logs.contains("supports_h264="),
+        "expected the HELLO capabilities in server logs; got:\n{logs}"
     );
 
     // Assertion 3: at least one PalRle wire payload had the

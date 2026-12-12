@@ -136,7 +136,6 @@ async fn a_frame_in_the_backend_does_not_hold_the_event_loop() {
         ClientNetConfig {
             server_name: "localhost".into(),
             server_cert_sha256: hash,
-            indices_raw_enabled: true,
             supports_h264: false,
             display: None,
         },

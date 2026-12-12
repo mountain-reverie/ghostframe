@@ -7,8 +7,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ghostframe_client_core::input::{
-    encode_key_down, encode_key_up, encode_pointer_button, encode_pointer_move, encode_wheel,
-    key_to_keysym,
+    client_time_us_from, encode_key_down, encode_key_up, encode_pointer_button,
+    encode_pointer_move, encode_wheel, key_to_keysym,
 };
 use wasm_bindgen::convert::FromWasmAbi;
 use wasm_bindgen::prelude::*;
@@ -16,11 +16,18 @@ use web_sys::{
     AddEventListenerOptions, HtmlCanvasElement, KeyboardEvent, PointerEvent, WheelEvent,
 };
 
+use crate::app::client::now_us;
 use crate::app::input_map::{
     CanvasRect, POINTER_LEFT, canvas_to_fb, dom_button_to_x11, wheel_ticks,
 };
 use crate::app::streams::LoggedWriter;
 use crate::web::renderer::WebRenderer;
+
+/// The client clock now, as an INPUT message's `client_time_us`: the same
+/// monotonic clock the core runs on, truncated to `u32`.
+fn stamp() -> u32 {
+    client_time_us_from(now_us())
+}
 
 /// Registers `f` for `ty` on the canvas. The closure is forgotten: every
 /// listener here lives as long as the page, which is as long as the canvas.
@@ -98,7 +105,7 @@ pub fn attach_input(
         Rc::new(Closure::<dyn FnMut()>::new(move || {
             queued.set(false);
             if let Some((x, y)) = pending.take() {
-                send.write(&encode_pointer_move(x, y));
+                send.write(&encode_pointer_move(x, y, stamp()));
             }
         }))
     };
@@ -125,7 +132,7 @@ pub fn attach_input(
                 return;
             };
             let (x, y) = to_fb(&e);
-            send.write(&encode_pointer_button(x, y, btn, true));
+            send.write(&encode_pointer_button(x, y, btn, true, stamp()));
             e.prevent_default();
         });
     }
@@ -137,7 +144,7 @@ pub fn attach_input(
                 return;
             };
             let (x, y) = to_fb(&e);
-            send.write(&encode_pointer_button(x, y, btn, false));
+            send.write(&encode_pointer_button(x, y, btn, false, stamp()));
             e.prevent_default();
         });
     }
@@ -147,7 +154,11 @@ pub fn attach_input(
         // browser UI.
         let send = send.clone();
         listen(canvas, "pointerleave", None, move |_: PointerEvent| {
-            send.write(&encode_pointer_move(POINTER_LEFT.0, POINTER_LEFT.1));
+            send.write(&encode_pointer_move(
+                POINTER_LEFT.0,
+                POINTER_LEFT.1,
+                stamp(),
+            ));
         });
     }
 
@@ -156,7 +167,7 @@ pub fn attach_input(
         let send = send.clone();
         listen(canvas, "wheel", Some(false), move |e: WheelEvent| {
             if let Some((dx, dy)) = wheel_ticks(e.delta_x(), e.delta_y()) {
-                send.write(&encode_wheel(dx, dy));
+                send.write(&encode_wheel(dx, dy, stamp()));
             }
             e.prevent_default();
         });
@@ -166,7 +177,7 @@ pub fn attach_input(
         let send = send.clone();
         listen(canvas, "keydown", None, move |e: KeyboardEvent| {
             if let Some(sym) = key_to_keysym(&e.key()) {
-                send.write(&encode_key_down(sym));
+                send.write(&encode_key_down(sym, stamp()));
                 e.prevent_default();
             }
         });
@@ -174,7 +185,7 @@ pub fn attach_input(
 
     listen(canvas, "keyup", None, move |e: KeyboardEvent| {
         if let Some(sym) = key_to_keysym(&e.key()) {
-            send.write(&encode_key_up(sym));
+            send.write(&encode_key_up(sym, stamp()));
             e.prevent_default();
         }
     });

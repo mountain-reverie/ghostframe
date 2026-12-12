@@ -927,11 +927,15 @@ impl FrameAck {
 // Inbound classification
 // ---------------------------------------------------------------------------
 
+/// The byte that once led a FEEDBACK datagram. FEEDBACK is gone; the classifier
+/// still names the byte until the datagram namespace is rebuilt.
+const LEGACY_HELLO_DATAGRAM_TYPE: u8 = 0x01;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboundKind {
     Empty,
     Unknown,
-    Hello,         // FEEDBACK_MSG_TYPE (0x01)
+    Hello,         // LEGACY_HELLO_DATAGRAM_TYPE (0x01); deleted with the datagram cleanup
     AckBatchV1,    // superseded ACK revisions (0x02..=0x04 and 0x06): dropped
     TileNack,      // TILE_NACK_ENVELOPE (0x05)
     FrameAck,      // FRAME_ACK_ENVELOPE (0x0A)
@@ -959,7 +963,7 @@ pub enum InboundKind {
 const INBOUND_DISCRIMINATORS: &[(&str, u8, InboundKind)] = &[
     (
         "feedback/hello",
-        crate::feedback::FEEDBACK_MSG_TYPE,
+        LEGACY_HELLO_DATAGRAM_TYPE,
         InboundKind::Hello,
     ),
     ("tile nack", TILE_NACK_ENVELOPE, InboundKind::TileNack),
@@ -986,7 +990,7 @@ pub fn classify_inbound(data: &[u8]) -> InboundKind {
         return InboundKind::Empty;
     };
     match first {
-        crate::feedback::FEEDBACK_MSG_TYPE => InboundKind::Hello,
+        LEGACY_HELLO_DATAGRAM_TYPE => InboundKind::Hello,
         // Superseded ACK envelope revisions, named only so an old client shows
         // up as an old client rather than as `Unknown`. 0x04 was the rev2
         // tile-pass format; 0x06 the per-transmission batch, replaced by ACK

@@ -317,8 +317,6 @@ fn full_digest(r: &BrowserlessResult) -> Vec<(&'static str, u64)> {
             "instr_summary_hash",
             hash_of(&format!("{:?}", r.transport.instr)),
         ),
-        ("transport_client_received", r.transport.client_received),
-        ("transport_client_recovered", r.transport.client_recovered),
         ("client_lost_pre_fec", r.client_wire_loss.lost_pre_fec),
         ("events_hash", hash_of(&format!("{:?}", r.events))),
         // The injector's own schedule (frames and heartbeats, virtual instants).

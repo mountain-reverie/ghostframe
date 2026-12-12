@@ -15,9 +15,8 @@ use tokio::net::UnixStream;
 fn hello() -> HelloMsg {
     HelloMsg {
         caps: ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: false,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
 }
@@ -187,7 +186,10 @@ async fn a_refused_start_displaces_nobody_and_releases_nothing() {
     bridge.host.input_injector = Some(rec.clone() as Arc<dyn InputInjector>);
     bridge.apply_hello(a, hello());
     // The incumbent holds Control.
-    bridge.dispatch_feedback_bytes(a, &[0x05, 0x04, 0x00, 0x00, 0xff, 0xe3]);
+    bridge.dispatch_feedback_bytes(
+        a,
+        &test_input::input_bytes(test_input::InputEvent::KeyDown { keysym: 0xffe3 }),
+    );
     assert_eq!(*rec.0.lock().unwrap(), vec![(0xffe3, true)], "premise");
 
     // The bucket is empty, but the takeover interval has not been touched:

@@ -8,7 +8,7 @@
 //! - the stranded-tile re-enqueue helpers (`stranded_reenqueue`,
 //!   `detect_stranded_cdf53_tiles`);
 //! - the PalRle phases (`allocate_palettes`, `encode_palrle_payloads`,
-//!   `encode_palrle_payloads_with_caps`) and `PalRleTileWorkPrep`;
+//!   `encode_palrle_payloads_injecting`) and `PalRleTileWorkPrep`;
 //! - the one-shot frame-dump path (`take_dump_frame_path`), the GPU metric
 //!   write-back (`populate_gpu_metrics`), the compact-list count clamp
 //!   (`clamp_gpu_tile_count`) and the `frame.last_send` clock
@@ -2396,7 +2396,6 @@ impl IoBridge {
         let palette_alloc_us = lap.lap();
 
         // encode step — rayon parallel encode.
-        let caps = self.sessions.client_caps;
         #[cfg(any(test, feature = "test-loss-injection"))]
         let inject = self.hooks.loss.oob_inject_at;
         #[cfg(not(any(test, feature = "test-loss-injection")))]
@@ -2409,7 +2408,7 @@ impl IoBridge {
         let inject_will_fire = inject
             .map(|xy| preps.iter().any(|p| p.tile_xy == xy))
             .unwrap_or(false);
-        let mut palrle_payloads = IoBridge::encode_palrle_payloads_with_caps(&preps, &caps, inject);
+        let mut palrle_payloads = IoBridge::encode_palrle_payloads_injecting(&preps, inject);
         let palrle_encode_us = lap.lap();
         let (payload_copy_ns, fallback_encode_ns) =
             (timings.payload_copy_ns, timings.fallback_encode_ns);
@@ -3057,25 +3056,18 @@ impl IoBridge {
     /// encode step: rayon-parallel per-tile encode of PalRle payloads.
     /// Returns a HashMap keyed by (tile_x, tile_y) for send step lookup.
     ///
-    /// Equivalent to `encode_palrle_payloads_with_caps` with a default
-    /// (no-capabilities) client.
-    // A thin wrapper for the tests that exercise the no-caps path; production
-    // calls `encode_palrle_payloads_with_caps` directly.
+    /// Thin payloads are emitted as `indices_raw` (flags bit 1) instead of
+    /// nibble-RLE: every client decodes both forms (the decoder is shared), so
+    /// there is no capability bit. Bundled payloads always use the bundled
+    /// format.
     #[cfg(test)]
     pub(crate) fn encode_palrle_payloads(
         preps: &[PalRleTileWorkPrep],
     ) -> HashMap<(u32, u32), Vec<u8>> {
-        Self::encode_palrle_payloads_with_caps(
-            preps,
-            &crate::transport::client_caps::ClientCapabilities::default(),
-            None,
-        )
+        Self::encode_palrle_payloads_injecting(preps, None)
     }
 
-    /// encode step with explicit client capabilities. When
-    /// `caps.indices_raw_enabled == true`, thin payloads are emitted as
-    /// `indices_raw` (flags bit 1) instead of nibble-RLE. Bundled payloads
-    /// always use the bundled format regardless of caps.
+    /// The encode step with the test injection hook (production passes `None`).
     ///
     /// `inject_at` is an optional cfg-gated test hook: when the tile at the
     /// matching `(tile_x, tile_y)` is encoded, its payload is replaced with a
@@ -3085,16 +3077,15 @@ impl IoBridge {
     /// `error_code = 5 (ERR_INDEX_OOB)`; the GPU shader's own check for the
     /// same condition is behind it and never sees this payload. The wire
     /// format is documented in `ghostframe-protocol`'s `codec/pal_rle.rs`.
-    pub(crate) fn encode_palrle_payloads_with_caps(
+    pub(crate) fn encode_palrle_payloads_injecting(
         preps: &[PalRleTileWorkPrep],
-        caps: &crate::transport::client_caps::ClientCapabilities,
         inject_at: Option<(u32, u32)>,
     ) -> HashMap<(u32, u32), Vec<u8>> {
         use rayon::prelude::*;
         preps
             .par_iter()
             .map(|p| {
-                let mut payload = if !p.bundled && caps.indices_raw_enabled {
+                let mut payload = if !p.bundled {
                     tracing::info!(
                         target: "palrle.wire",
                         palette_id = p.palette_id,

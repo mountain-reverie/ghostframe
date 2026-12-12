@@ -76,17 +76,17 @@ impl StatsTap {
         if !self.sent_on && due(self.plan.subscribe_at, vt_us) {
             self.sent_on = true;
             self.probe.subscribes_sent += 1;
-            client.send_input(StatsSubscribe { on: true }.encode().to_vec(), vt_us);
+            client.send_input(stats_subscribe(true), vt_us);
         }
         if self.sent_on && !self.sent_again && due(self.plan.resubscribe_at, vt_us) {
             self.sent_again = true;
             self.probe.subscribes_sent += 1;
-            client.send_input(StatsSubscribe { on: true }.encode().to_vec(), vt_us);
+            client.send_input(stats_subscribe(true), vt_us);
         }
         if self.sent_on && !self.sent_off && due(self.plan.unsubscribe_at, vt_us) {
             self.sent_off = true;
             self.probe.unsubscribes_sent += 1;
-            client.send_input(StatsSubscribe { on: false }.encode().to_vec(), vt_us);
+            client.send_input(stats_subscribe(false), vt_us);
         }
 
         let bytes = client.read_feedback_return(vt_us);
@@ -124,4 +124,11 @@ impl StatsTap {
     pub fn finish(self) -> StatsProbe {
         self.probe
     }
+}
+
+/// The wire form of a STATS_SUBSCRIBE message.
+fn stats_subscribe(on: bool) -> Vec<u8> {
+    let mut v = Vec::new();
+    StatsSubscribe { on }.encode(&mut v);
+    v
 }

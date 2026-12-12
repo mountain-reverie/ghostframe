@@ -103,7 +103,6 @@ pub fn quic_handshake(
         ClientNetConfig {
             server_name: host.to_string(),
             server_cert_sha256: cert_sha256,
-            indices_raw_enabled: false,
             supports_h264: false,
             display: None,
         },

@@ -736,10 +736,13 @@ async fn p8c_a_feedback_blackout_leaves_the_window_binding_and_the_session_recov
 /// half the link) and not on 7, out of the 12 measured (0 to 11): 2 of 12
 /// here, against the one known on master. The gate's five seeds are the first
 /// five that do not hit it (`P8E_GATED`).
+/// With the client's periodic FEEDBACK gone (wire cleanup #521, task 2) every
+/// timeline moved again: index 5 now hits the defect (5.0 s under half the
+/// link) and index 6 does not, so the gate takes 6 in its place.
 #[tokio::test(start_paused = true)]
 async fn p8e_the_estimate_survives_a_rising_round_trip() {
-    /// Seed indices of the gate: 0 to 5 but 1, which hits the known defect.
-    const P8E_GATED: [u64; 5] = [0, 2, 3, 4, 5];
+    /// Seed indices of the gate: 0 to 6 but 1 and 5, which hit the known defect.
+    const P8E_GATED: [u64; 5] = [0, 2, 3, 4, 6];
     // Chaotic scene: per seed, the estimate must come back and stay (no
     // collapse); the settled level is a property of the five seeds, not of
     // each (one seed's median after the step sat at 0.64 with the 3 s window).

@@ -17,6 +17,12 @@ pub(super) struct InboundDiag {
     pub(super) unknown_input_subkinds: u64,
     /// Feedback messages of an unknown type (lifetime count; rate-limited warn).
     pub(super) unknown_feedback_types: u64,
+    /// Feedback streams failed by a `len` over the cap (lifetime count; shares
+    /// the type warn's rate limit).
+    pub(super) feedback_stream_failed: u64,
+    /// Client-opened streams whose stream-kind byte this build does not know
+    /// (lifetime count); each was closed.
+    pub(super) unknown_stream_kinds: u64,
     /// When each of the three counters above last warned (see `warn_due`).
     /// These four `*_warned_at` stamps are on the real clock (`log_limit`'s
     /// limiter is wall-clock by design); every other `Instant` of the bridge is

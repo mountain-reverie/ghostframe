@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use ghostframe_client_wasm::app::streams::RepairStatusStream;
-use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG as TAG;
+use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS as TAG;
 use js_sys::{Array, Function, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;

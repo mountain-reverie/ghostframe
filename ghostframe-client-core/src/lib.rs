@@ -49,7 +49,6 @@ use std::collections::{HashMap, VecDeque};
 
 use decode_error_batcher::DecodeErrorBatcher;
 use frame_assembly::FrameAssembly;
-use loss_tracker::LossTracker;
 use nack_batcher::{NackBatcher, NackEntry};
 use palette_shadow::PaletteShadow;
 
@@ -70,9 +69,6 @@ const MAX_TAIL_SWEEP_ATTEMPTS: u8 = 6;
 
 /// Tail-sweep scan cadence (main.ts:808, `TAIL_SWEEP_INTERVAL_MS`).
 const TAIL_SWEEP_INTERVAL_US: u64 = 500_000;
-
-/// Periodic ReceiverFeedback cadence (main.ts:391-401, 100ms setInterval).
-const FEEDBACK_INTERVAL_US: u64 = 100_000;
 
 /// Largest frame dimension (either axis, in pixels) the core will pass on.
 ///
@@ -121,15 +117,11 @@ pub enum TileDelivery {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClientConfig {
-    pub indices_raw_enabled: bool,
+    /// The client decodes H.264 and sends the H.264 feedback (frame acks and
+    /// reset requests): advertised as HELLO `CAP_H264` (0x01). One bit covers
+    /// both: the server serves a client without it the tile codec. Defaults to
+    /// `false`.
     pub supports_h264: bool,
-    /// The client sends the v2 H.264 feedback (reset requests and frame
-    /// acks): advertised as HELLO bit 2 (0x04). **Required for H.264**
-    /// together with `supports_h264`: the server serves a client without it
-    /// the tile codec, so an embedder that sets only `supports_h264: true`
-    /// silently gets no H.264. Defaults to `false`; the web client and the
-    /// native client (when it supports H.264) set it.
-    pub h264_acked_ref: bool,
     /// See [`TileDelivery`]. Defaults to `Decoded`.
     pub tile_delivery: TileDelivery,
     /// In `Payload` mode, emit CDF 5/3 passes as `TileData::Cdf53Wire`
@@ -209,7 +201,6 @@ pub struct ClientCore {
     pub(crate) frame_dims: Option<(u32, u32)>,
     pub(crate) nack_batcher: NackBatcher,
     pub(crate) decode_error_batcher: DecodeErrorBatcher,
-    pub(crate) loss_tracker: LossTracker,
     pub(crate) palette_shadow: PaletteShadow,
     pub(crate) cdf53_coverage: HashMap<(u8, u8), CoverageEntry>,
     /// Marked (repaint) CDF 5/3 generations waiting to be complete.
@@ -247,8 +238,6 @@ pub struct ClientCore {
     pub(crate) pending_nack_deadline_us: Option<u64>,
     /// Next `now_us` at which the tail sweep runs (always armed).
     pub(crate) next_tail_sweep_us: u64,
-    /// Next `now_us` at which periodic feedback is emitted (always armed).
-    pub(crate) next_feedback_us: u64,
     /// The pixel decode for [`TileDelivery::Decoded`], applied to the
     /// payload events every tile produces; `None` in `Payload` mode. See
     /// [`TileDecoder`].
@@ -278,7 +267,6 @@ impl ClientCore {
             frame_dims: None,
             nack_batcher: NackBatcher::new(),
             decode_error_batcher: DecodeErrorBatcher::new(),
-            loss_tracker: LossTracker::new(),
             palette_shadow: PaletteShadow::new(),
             cdf53_coverage: HashMap::new(),
             repaint_hold: repaint_hold::RepaintHold::new(),
@@ -287,7 +275,7 @@ impl ClientCore {
             latest_full_frame_seq: None,
             h264_gate: H264Gate::new(),
             frame_acks: h264_gate::FrameAckWindow::new(),
-            send_frame_acks: config.h264_acked_ref,
+            send_frame_acks: config.supports_h264,
             decoder_broken: false,
             decoder_epoch_start: None,
             h264_not_output_total: 0,
@@ -295,7 +283,6 @@ impl ClientCore {
             pending_nacks: std::collections::BTreeMap::new(),
             pending_nack_deadline_us: None,
             next_tail_sweep_us: now_us + TAIL_SWEEP_INTERVAL_US,
-            next_feedback_us: now_us + FEEDBACK_INTERVAL_US,
             decoder: None,
             cdf53_wire: false,
             datagrams_tile: 0,
@@ -303,14 +290,12 @@ impl ClientCore {
             stats: ClientStats::new(now_us),
         };
 
-        // Construct the Hello message [0x03, caps]
-        // bit0 = indices_raw_enabled, bit1 = supports_h264,
-        // bit2 = h264_acked_ref
+        // The HELLO: CAP_H264 from `supports_h264`. CAP_INPUT_ECHO is not set
+        // yet (the echo lands with the input-latency work).
         core.outbox
             .push_back(PollOutput::Stream(loss_tracker::encode_hello(
-                config.indices_raw_enabled,
                 config.supports_h264,
-                config.h264_acked_ref,
+                false,
             )));
 
         if let Some(display) = config.display {
@@ -361,7 +346,7 @@ impl ClientCore {
             )));
     }
 
-    /// Ask the server for a fresh IDR (feedback stream 0x09). `frame_seq` is
+    /// Ask the server for a fresh IDR (feedback stream type 0x06). `frame_seq` is
     /// the frame the client was handling when it gave up. The server
     /// rate-limits these, so repeating one is harmless but wasteful.
     pub fn request_reset(&mut self, reason: ResetReason, frame_seq: u32) {
@@ -463,11 +448,9 @@ impl ClientCore {
     /// samples. Queued like any other feedback-stream message; the server
     /// answers every request with a fresh schema.
     pub fn set_stats_subscribed(&mut self, on: bool) {
-        self.outbox.push_back(PollOutput::Stream(
-            ghostframe_protocol::stats::StatsSubscribe { on }
-                .encode()
-                .to_vec(),
-        ));
+        let mut msg = Vec::new();
+        ghostframe_protocol::stats::StatsSubscribe { on }.encode(&mut msg);
+        self.outbox.push_back(PollOutput::Stream(msg));
     }
 
     /// Feed bytes read from the feedback stream's return half, in whatever
@@ -503,12 +486,11 @@ impl ClientCore {
     /// Earliest deadline (µs) at which `on_timeout` must be called.
     ///
     /// = min(FEC receiver (ACK v4 flush, blocks, report), nack batcher, coverage-NACK debounce, next
-    /// tail sweep, next feedback emit, next local stats sample). The
-    /// tail sweep and feedback deadlines are always armed (mirroring
-    /// main.ts's always-running rAF loop / 100ms `setInterval`), so this
-    /// is never `None` once the core has been constructed.
+    /// tail sweep, next local stats sample). The tail sweep deadline is always
+    /// armed (mirroring main.ts's always-running rAF loop), so this is never
+    /// `None` once the core has been constructed.
     pub fn poll_timeout(&self) -> Option<u64> {
-        let mut deadline = self.next_tail_sweep_us.min(self.next_feedback_us);
+        let mut deadline = self.next_tail_sweep_us;
         if let Some(n) = self.nack_batcher.poll_timeout() {
             deadline = deadline.min(n);
         }
@@ -830,11 +812,6 @@ impl ClientCore {
         if now_us >= self.stats.next_local_sample_us() {
             self.stats.sample_local(now_us, self.fec.wire_loss_stats());
         }
-        if now_us >= self.next_feedback_us {
-            let msg = self.loss_tracker.encode_feedback(now_us);
-            self.outbox.push_back(PollOutput::Stream(msg));
-            self.next_feedback_us = now_us + FEEDBACK_INTERVAL_US;
-        }
         // Repaint holds that reached their bound are drawn as they stand.
         // These are payload events like `handle_datagram`'s, so they take the
         // same path: counted, then pixel-decoded if this core decodes.
@@ -858,13 +835,6 @@ impl ClientCore {
         while let Some(b) = self.fec.take_status_bytes() {
             self.outbox.push_back(PollOutput::RepairStatus(b));
         }
-    }
-
-    /// Encode + queue-worthy `ReceiverFeedback` (used by the host to send
-    /// periodic feedback). Returns the 18-byte wire message and resets the
-    /// loss counters.
-    pub fn encode_feedback(&mut self, now_us: u64) -> Vec<u8> {
-        self.loss_tracker.encode_feedback(now_us)
     }
 }
 

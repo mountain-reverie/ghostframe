@@ -82,8 +82,8 @@ fn decode_error(i: u16) -> DecodeErrorMsg {
     // palette state.
     DecodeErrorMsg {
         codec: 2,
-        tile_x: (i % 200) as u8,
-        tile_y: (i / 200) as u8,
+        tile_x: i % 200,
+        tile_y: i / 200,
         error_code: DecodeErrorCode::IndexOob as u8,
     }
 }
@@ -140,8 +140,9 @@ async fn a_stock_deploy_sees_one_decode_error_line_in_64() {
     assert_eq!(seen, 4, "a flood is four lines in a stock journal");
 }
 
-fn input_unknown_subkind() -> [u8; 2] {
-    [0x05, 0xee]
+fn input_unknown_subkind() -> [u8; 4] {
+    // INPUT (0x03), len 1, sub-kind 0xee.
+    [0x03, 0x01, 0x00, 0xee]
 }
 
 #[tokio::test]
@@ -183,7 +184,7 @@ async fn unknown_feedback_types_are_rate_limited() {
 
     let lines = captured("trace", || {
         for _ in 0..200 {
-            b.dispatch_feedback_bytes(h, &[0xee, 0x00]);
+            b.dispatch_feedback_bytes(h, &[0xee, 0x00, 0x00]);
         }
     });
 

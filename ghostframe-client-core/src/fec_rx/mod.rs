@@ -18,9 +18,8 @@ use std::collections::VecDeque;
 use ghostframe_protocol::fec::feedback::{
     BundleAck, FEC_MAX_REPAIR_REQUEST_ENTRIES, RepairAsk, RepairRequest,
 };
-use ghostframe_protocol::fec::repair_status::{
-    FEC_REPAIR_STATUS_STREAM_TAG, FEC_STATUS_MAX_RECORD_BODY, StatusRecord,
-};
+use ghostframe_protocol::fec::repair_status::{FEC_STATUS_MAX_RECORD_BODY, StatusRecord};
+use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
 
 /// RECOVERED ids per record: 4 bytes each, body at most 1020.
 const MAX_RECOVERED_PER_RECORD: usize = FEC_STATUS_MAX_RECORD_BODY / 4;
@@ -158,7 +157,7 @@ impl FecRx {
     }
 
     /// Bytes for the repair-status stream. The first `Some` starts with
-    /// `FEC_REPAIR_STATUS_STREAM_TAG`.
+    /// `STREAM_KIND_REPAIR_STATUS`.
     pub fn take_status_bytes(&mut self) -> Option<Vec<u8>> {
         if self.status.is_empty() {
             return None;
@@ -200,7 +199,7 @@ impl FecRx {
         // in the first `take_status_bytes` that returns Some.
         if !self.tag_sent {
             self.tag_sent = true;
-            self.status.push(FEC_REPAIR_STATUS_STREAM_TAG);
+            self.status.push(STREAM_KIND_REPAIR_STATUS);
         }
         rec.encode(&mut self.status);
     }
@@ -318,8 +317,8 @@ mod tests {
         assert!(acked.iter().all(|s| ![1002, 1005, 1009].contains(s)));
 
         let bytes = f.take_status_bytes().expect("status bytes");
-        assert_eq!(bytes[0], FEC_REPAIR_STATUS_STREAM_TAG);
-        let recs = StatusReader::default().push(&bytes[1..]).unwrap();
+        assert_eq!(bytes[0], STREAM_KIND_REPAIR_STATUS);
+        let recs = StatusReader::default().push(&bytes[1..]).unwrap().records;
         assert_eq!(recs, vec![StatusRecord::Recovered(vec![1002, 1005, 1009])]);
         assert!(f.take_status_bytes().is_none());
 
@@ -327,7 +326,7 @@ mod tests {
         f.content_rejected(1000, 0);
         let bytes = f.take_status_bytes().unwrap();
         assert_eq!(
-            StatusReader::default().push(&bytes).unwrap(),
+            StatusReader::default().push(&bytes).unwrap().records,
             vec![StatusRecord::ContentRejected(vec![(1000, 0)])]
         );
     }
@@ -365,8 +364,8 @@ mod tests {
                 .all(|d| RepairRequest::decode(d).is_err())
         );
         let bytes = f.take_status_bytes().expect("declined");
-        assert_eq!(bytes[0], FEC_REPAIR_STATUS_STREAM_TAG);
-        let recs = StatusReader::default().push(&bytes[1..]).unwrap();
+        assert_eq!(bytes[0], STREAM_KIND_REPAIR_STATUS);
+        let recs = StatusReader::default().push(&bytes[1..]).unwrap().records;
         match &recs[..] {
             [
                 StatusRecord::Declined {
