@@ -147,7 +147,7 @@ fn a_decoded_frame_lands_in_the_framebuffer() {
                     frame_seq: i as u32,
                     is_keyframe: i == 0,
                     ref_frame_seq: 0,
-                    flags: 0,
+                    flags: 0x80 | u8::from(i == 0), // NO_REF | IDR on the first
                     slots: 0,
                     reset_decoder: i == 0,
                     payload: au.clone(),
@@ -194,7 +194,7 @@ fn a_late_frame_is_drawn_by_poll_h264_without_another_access_unit() {
                 frame_seq: 0,
                 is_keyframe: true,
                 ref_frame_seq: 0,
-                flags: 0,
+                flags: 0x81, // IDR | NO_REF
                 slots: 0,
                 reset_decoder: true,
                 payload: clip[0].clone(),
@@ -302,7 +302,7 @@ fn run_decode_and_publish_timing(paced: bool) {
                     frame_seq: i as u32,
                     is_keyframe: i == 0,
                     ref_frame_seq: 0,
-                    flags: 0,
+                    flags: 0x80 | u8::from(i == 0), // NO_REF | IDR on the first
                     slots: 0,
                     reset_decoder: i == 0,
                     payload: au.clone(),
@@ -607,7 +607,7 @@ fn drive_clip(renderer: &mut Renderer, ctx: &WgpuContext, clip: &[Vec<u8>], star
                     frame_seq: seq,
                     is_keyframe: i == 0,
                     ref_frame_seq: 0,
-                    flags: 0,
+                    flags: 0x80 | u8::from(i == 0), // NO_REF | IDR on the first
                     slots: 0,
                     reset_decoder: i == 0,
                     payload: au.clone(),

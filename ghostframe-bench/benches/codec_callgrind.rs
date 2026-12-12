@@ -23,7 +23,7 @@ use ghostframe_lib::bench_api::record::{H264Fragment, TileRecord, parse_record};
 fn h264_fragment_record_encode_decode() {
     let payload = [0u8; 64];
     let r = H264Fragment {
-        flags: 1,
+        flags: 0x81, // IDR | NO_REF
         slots: 0,
         frame_seq: 1024,
         frag_idx: 3,

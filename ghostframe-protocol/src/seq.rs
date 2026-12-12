@@ -152,7 +152,7 @@ mod tests {
         assert!(!older_than_window(0, 1, 2));
         assert!(!older_than_window(1, 1, 2));
         assert!(!older_than_window(2, 1, 2), "ahead of latest");
-        // A first-seen number far above 2^30 is not "older" than a 0.
+        // A first-seen number far above 2^30 (but inside the half range) is not "older" than a 0.
         assert!(!older_than_window(0x5000_0000, 0x5000_0001, 2));
     }
 

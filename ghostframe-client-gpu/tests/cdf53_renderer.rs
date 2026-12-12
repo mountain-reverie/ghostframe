@@ -363,7 +363,7 @@ fn a_real_h264_frame_is_not_painted_over_by_a_pending_cdf53_burst() {
                 frame_seq: base + i as u32,
                 is_keyframe: i == 0,
                 ref_frame_seq: 0,
-                flags: 0,
+                flags: 0x80 | u8::from(i == 0), // NO_REF | IDR on the first
                 slots: 0,
                 reset_decoder: i == 0,
                 payload: au.clone(),
