@@ -3,7 +3,7 @@
 //!
 //! The server echoes the `client_time_us` of an INPUT it injected on the first
 //! changed frame after it, in that frame's FRAME_INFO (`input_echo`, with the
-//! server's own `stages`). The core turns that into an [`Event::InputEcho`]. The
+//! server's own `stages`). The core turns that into an [`crate::event::Event::InputEcho`]. The
 //! platform, which alone knows when a frame's content reaches the screen, feeds
 //! it to an [`EchoTracker`] and asks, at each presentation, what the latency was.
 //! Nothing here reads a clock: the platform passes its own `now_us`, on the same
@@ -69,7 +69,7 @@ pub struct EchoTracker {
 }
 
 impl EchoTracker {
-    /// An [`Event::InputEcho`] arrived. Attribution is best effort: normally it
+    /// An [`crate::event::Event::InputEcho`] arrived. Attribution is best effort: normally it
     /// precedes its frame's content; FRAME_INFO is not retransmitted, so one that
     /// arrives after the content was presented is simply not measured, and an
     /// echo whose content never comes (a lost frame, or a session that ended)
