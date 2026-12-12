@@ -651,8 +651,11 @@ A client opens one bidirectional stream. Its first byte is the stream kind
 sequence of `[type u8][len u16][body]` (section 1, Framing), the types from
 `CLIENT_STREAM_TYPES` (`ghostframe-protocol/src/feedback_stream.rs`).
 A stream read can split a write, so the reader keeps the unread tail until the
-rest of a message arrives; a `len` over 1020 fails the stream. An unknown type,
-and a body that does not decode, are skipped by `len` and counted.
+rest of a message arrives; a `len` over 1020 fails the stream
+(`feedback_stream_failed`). An unknown type is skipped by `len` and counted
+(`unknown_feedback_types`); so is a body that does not decode
+(`feedback_malformed`). A stream whose first byte is not a known stream kind is
+closed and counted (`unknown_stream_kinds`).
 
 | Type | Const | Body | Message |
 | --- | --- | --- | --- |
@@ -777,10 +780,10 @@ bytes that would fail the same check (for an H.264 fragment it makes the frame
 suspect, as a loss verdict does).
 
 An unknown type, and a body that does not decode (a bad length, a malformed
-DECLINED), are skipped by `len` and counted (`*_malformed`, which must read
-zero). Only a `len` over the cap fails the reader (`StatusReader`); the server
-then counts the stream as malformed and ignores its later bytes, and a client
-that sees a stream fail must open a new one.
+DECLINED), are skipped by `len` and counted (`repair_status_skipped`, which
+must read zero). Only a `len` over the cap fails the reader (`StatusReader`);
+the server then counts the stream in `repair_status_malformed` and ignores its
+later bytes, and a client that sees a stream fail must open a new one.
 
 ## 8. The stats stream
 
@@ -902,8 +905,8 @@ everything else.
    | --- | --- |
    | `fec_frame` | `fec::frame` parse, the record walk (FRAME_INFO and the reserved kinds included), `source_from_symbol`; encode/parse round trip |
    | `server_inbound_datagram` | every client-to-server datagram: `classify_inbound` and the decoder it names |
-   | `feedback_stream` | the feedback stream's TLV framing |
-   | `repair_status_stream` | `StatusReader`'s TLV framing |
+   | `feedback_stream` | the stream-kind byte (`StreamKind::from_u8`) and the feedback stream's TLV framing |
+   | `repair_status_stream` | the stream-kind byte and `StatusReader`'s TLV framing |
    | `stats_wire` | the stats codecs |
    | `decode_tile_payload` | the tile payload decoders |
    | `handle_udp` | an unconnected `ClientNet` fed UDP packets (it stops in QUIC header parsing, so it covers little) |

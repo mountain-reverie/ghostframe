@@ -438,8 +438,8 @@ When the first window ends without the block complete, `on_timeout`:
    gives the block up and sends **DECLINED**.
 
 Three records travel on the **repair-status stream**, a reliable
-client-opened bidirectional stream whose first byte is
-`FEC_REPAIR_STATUS_STREAM_TAG` (`0xF5`), each `[type u8][len u16][body]` with
+client-opened bidirectional stream whose first byte is the stream kind
+`STREAM_KIND_REPAIR_STATUS` (`0x02`), each `[type u8][len u16][body]` with
 `len <= 1020` (`ghostframe-protocol/src/fec/repair_status.rs`). The server counts a malformed
 stream in `repair_status_malformed` and ignores the rest of its bytes. They are sent once; quinn or the browser retransmits them.
 

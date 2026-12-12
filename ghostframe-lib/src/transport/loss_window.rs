@@ -2,8 +2,9 @@
 //! The loss rate the classifier's `loss_override` acts on, measured by the
 //! sender.
 //!
-//! It does not come from the client's `ReceiverFeedback`: that lost-datagram
-//! count covers fragments missing from a tile the client saw *part* of. A tile
+//! It does not come from a client-side lost-datagram count (the removed FEEDBACK
+//! message carried one): that count covers fragments missing from a tile the
+//! client saw *part* of. A tile
 //! that fits in one datagram has no part to see: when it is lost the client
 //! never learns it existed. (Measured: at 15% injected loss, a screen of
 //! single-datagram tiles reported `lost = 0` and the override never fired.)

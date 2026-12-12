@@ -781,12 +781,14 @@ impl IoBridge {
                 unknown_feedback_types: 0,
                 feedback_stream_failed: 0,
                 unknown_stream_kinds: 0,
+                feedback_malformed: 0,
                 decode_error_warned_at: None,
                 input_subkind_warned_at: None,
                 feedback_type_warned_at: None,
                 ack_decode_warns: Default::default(),
                 status_malformed_warns: Default::default(),
                 no_decoder_warns: Default::default(),
+                unknown_stream_kind_warns: Default::default(),
             },
             loop_state: LoopState {
                 header: [0u8; 8],
@@ -1334,6 +1336,8 @@ impl IoBridge {
                 Next::Msg(FeedbackMsg::Malformed(ty)) => {
                     // A known type whose body did not decode. The message is
                     // skipped by `len` and the next one still parses.
+                    self.inbound_diag.feedback_malformed =
+                        self.inbound_diag.feedback_malformed.saturating_add(1);
                     if ty == STATS_SUBSCRIBE_MSG_TYPE {
                         self.stats.note_malformed_stats_subscribe(from);
                     } else {
@@ -1597,13 +1601,13 @@ impl IoBridge {
             tracing::warn!(
                 sub_kind,
                 total,
-                "unknown INPUT sub-kind; clearing feedback buf"
+                "unknown INPUT sub-kind; skipped by its length"
             );
         } else {
             tracing::debug!(
                 sub_kind,
                 total,
-                "unknown INPUT sub-kind; clearing feedback buf"
+                "unknown INPUT sub-kind; skipped by its length"
             );
         }
     }

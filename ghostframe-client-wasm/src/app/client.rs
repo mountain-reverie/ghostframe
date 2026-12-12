@@ -881,8 +881,9 @@ async fn run(
             // The stream kind leads the stream, ahead of the HELLO the core
             // queued. Writes queue in call order, and nothing else holds this
             // writer yet.
-            let kind = [ghostframe_protocol::stream::STREAM_KIND_FEEDBACK];
-            let _ = w.write_with_chunk(&Uint8Array::from(&kind[..]));
+            // A failed write is logged once, like the stream's other writes.
+            LoggedWriter::new(w.clone(), "feedback stream kind write failed")
+                .write(&crate::core::FEEDBACK_STREAM_OPEN);
             Some(w)
         }
         None => None,

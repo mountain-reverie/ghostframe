@@ -23,6 +23,9 @@ pub(super) struct InboundDiag {
     /// Client-opened streams whose stream-kind byte this build does not know
     /// (lifetime count); each was closed.
     pub(super) unknown_stream_kinds: u64,
+    /// Feedback messages of a known type whose body did not decode (lifetime
+    /// count; debug log, the stream stays in step).
+    pub(super) feedback_malformed: u64,
     /// When each of the three counters above last warned (see `warn_due`).
     /// These four `*_warned_at` stamps are on the real clock (`log_limit`'s
     /// limiter is wall-clock by design); every other `Instant` of the bridge is
@@ -35,4 +38,5 @@ pub(super) struct InboundDiag {
     pub(super) ack_decode_warns: crate::transport::log_limit::WarnLimiter,
     pub(super) status_malformed_warns: crate::transport::log_limit::WarnLimiter,
     pub(super) no_decoder_warns: crate::transport::log_limit::WarnLimiter,
+    pub(super) unknown_stream_kind_warns: crate::transport::log_limit::WarnLimiter,
 }

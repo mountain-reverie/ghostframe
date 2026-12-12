@@ -194,8 +194,7 @@ fn client_to_server(out: &mut Out) {
     assert!(RepairRequest::decode(&req).is_ok());
     out.seed("server_inbound_datagram", &req);
 
-    // The feedback stream: a steering byte, then messages (the stream-kind
-    // byte is consumed by the WebTransport layer, so it is not in the seed).
+    // The feedback stream: a steering byte, the stream-kind byte, then messages.
     let mut stream = Vec::new();
     HelloMsg {
         caps: ClientCapabilities {
@@ -262,7 +261,8 @@ fn client_to_server(out: &mut Out) {
     }
     assert_eq!(read, 8, "the feedback-stream seed no longer reads back");
     for steer in [0u8, 1, 7] {
-        let mut seed = vec![steer];
+        // The stream is led by its kind byte, as on the wire.
+        let mut seed = vec![steer, ghostframe_protocol::stream::STREAM_KIND_FEEDBACK];
         seed.extend_from_slice(&stream);
         out.seed("feedback_stream", &seed);
     }
@@ -294,7 +294,7 @@ fn client_to_server(out: &mut Out) {
     );
     for steer in [0u8, 1, 5] {
         let mut seed = vec![steer];
-        seed.extend_from_slice(&status[1..]);
+        seed.extend_from_slice(&status);
         out.seed("repair_status_stream", &seed);
     }
 }

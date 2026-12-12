@@ -737,12 +737,16 @@ async fn p8c_a_feedback_blackout_leaves_the_window_binding_and_the_session_recov
 /// here, against the one known on master. The gate's five seeds are the first
 /// five that do not hit it (`P8E_GATED`).
 /// With the client's periodic FEEDBACK gone (wire cleanup #521, task 2) every
-/// timeline moved again: index 5 now hits the defect (5.0 s under half the
-/// link) and index 6 does not, so the gate takes 6 in its place.
+/// timeline moved again. Measured over the 12 indices (0 to 11), time under
+/// half the link after the restore: index 5 5.0 s and index 11 3.5 s (the
+/// defect: 2 of 12, as before); indices 3 and 9 100 ms (inside the bound); the
+/// other eight 0 ms. The gate's five seeds are indices 0 to 4, the first five
+/// that do not hit it. A worsening (a third seed in 12, or one of the gated
+/// five regressing) fails the gate or shows in that count.
 #[tokio::test(start_paused = true)]
 async fn p8e_the_estimate_survives_a_rising_round_trip() {
-    /// Seed indices of the gate: 0 to 6 but 1 and 5, which hit the known defect.
-    const P8E_GATED: [u64; 5] = [0, 2, 3, 4, 6];
+    /// Seed indices of the gate: the first five that do not hit the known defect.
+    const P8E_GATED: [u64; 5] = [0, 1, 2, 3, 4];
     // Chaotic scene: per seed, the estimate must come back and stay (no
     // collapse); the settled level is a property of the five seeds, not of
     // each (one seed's median after the step sat at 0.64 with the 3 s window).
