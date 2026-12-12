@@ -1024,6 +1024,7 @@ fn run_with_context(
                     listed = st.listed,
                     deferred = st.deferred,
                     throttled = st.throttled,
+                    held_fresh = st.held_fresh,
                     skipped_no_magnitude = st.skipped_no_magnitude,
                     skipped_same_k = st.skipped_same_k,
                     skipped_no_pass0 = st.skipped_no_pass0,

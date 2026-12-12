@@ -593,6 +593,12 @@ and a coefficient set could look worse after more data.
   tiles; complete tiles go first, then the oldest, and a tile that has
   waited `MAX_WAIT_FLUSHES` (6) flushes goes ahead of all. A tile that drew
   a partial prefix last flush waits one flush before drawing again.
+  The first flush that finds a new generation at a partial prefix draws
+  nothing and leaves the old picture on screen (`held_fresh`); the next flush
+  draws whatever prefix has arrived. A tile's passes leave the server as one
+  burst when the link has room, and a flush landing inside it would otherwise
+  show one coarse frame before the exact one (a blinking cursor flickered at
+  every blink). A generation complete when first seen is not held.
 - **Self-test.** Before the grid is trusted on a device, `self_test`
   (`cdf53_grid.rs`) draws two known tiles complete and then one of them at
   prefix 11, reads the framebuffer back and compares it with
