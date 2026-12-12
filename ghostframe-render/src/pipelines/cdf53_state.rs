@@ -820,14 +820,14 @@ mod tests {
         }
         assert_eq!(s.plan()[0].k, 14, "complete on first sight: not held");
         s.take_stats();
-        for blink in 1..=4u8 {
+        for blink in 1..=4u16 {
             let seq = 1 + blink as u32;
             for p in 0..3 {
-                feed(&mut s, 0, p, 0x3FFF, seq, blink % 16);
+                feed(&mut s, 0, p, 0x3FFF, seq, blink);
             }
             held(&mut s);
             for p in 3..14 {
-                feed(&mut s, 0, p, 0x3FFF, seq, blink % 16);
+                feed(&mut s, 0, p, 0x3FFF, seq, blink);
             }
             let l = s.plan();
             assert_eq!(l.len(), 1, "blink {blink}");
