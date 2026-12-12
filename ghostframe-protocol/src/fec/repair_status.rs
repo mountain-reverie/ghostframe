@@ -106,6 +106,16 @@ pub enum StatusError {
     Framing(#[from] TlvError),
 }
 
+/// A failed [`StatusReader::push`]: the error, and the records that decoded
+/// in the same call before it (a RECOVERED among them is still a fact the
+/// caller must act on). The batch is empty on a call after the reader failed.
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+#[error("{error}")]
+pub struct StatusFailure {
+    pub error: StatusError,
+    pub batch: StatusBatch,
+}
+
 /// Why one record's body did not decode (the record is skipped).
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 enum BodyError {
@@ -198,11 +208,15 @@ impl StatusReader {
     /// and counted in [`StatusBatch::malformed`].
     ///
     /// A `len` over the cap fails the reader for good: every later call
-    /// returns the same error. Records decoded earlier in the failing call are
-    /// discarded; the caller must close the stream.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<StatusBatch, StatusError> {
+    /// returns the same error. Records decoded earlier in the failing call come
+    /// back in [`StatusFailure::batch`] for the caller to act on; the caller
+    /// must then close the stream.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<StatusBatch, StatusFailure> {
         if let Some(e) = &self.failed {
-            return Err(e.clone());
+            return Err(StatusFailure {
+                error: e.clone(),
+                batch: StatusBatch::default(),
+            });
         }
         self.tlv.push(bytes);
         let mut batch = StatusBatch::default();
@@ -221,7 +235,7 @@ impl StatusReader {
                 Err(e) => {
                     let e = StatusError::from(e);
                     self.failed = Some(e.clone());
-                    return Err(e);
+                    return Err(StatusFailure { error: e, batch });
                 }
             }
         }
@@ -274,6 +288,22 @@ mod tests {
                 "{name} has no record"
             );
         }
+    }
+
+    #[test]
+    fn records_before_an_over_cap_len_come_back_with_the_error() {
+        // A RECOVERED, then a header whose len is over the cap.
+        let mut bytes = enc(&StatusRecord::Recovered(vec![7]));
+        bytes.extend_from_slice(&[0x01, 0x00, 0x04]); // len 1024
+        let mut rd = StatusReader::default();
+        let Err(f) = rd.push(&bytes) else {
+            panic!("an over-cap len must fail the stream");
+        };
+        assert_eq!(f.batch.records, vec![StatusRecord::Recovered(vec![7])]);
+        // Sticky afterwards, with nothing left to deliver.
+        let again = rd.push(&[]).unwrap_err();
+        assert_eq!(again.error, f.error);
+        assert!(again.batch.records.is_empty());
     }
 
     #[test]
@@ -364,7 +394,7 @@ mod tests {
         let mut rd = StatusReader::default();
         let e = rd.push(&[0x01, 0x00, 0x04]).unwrap_err(); // len 1024
         assert!(matches!(
-            e,
+            e.error,
             StatusError::Framing(TlvError::OverCap { len: 1024, .. })
         ));
         let mut ok = Vec::new();
