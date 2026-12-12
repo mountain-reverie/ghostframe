@@ -816,7 +816,7 @@ impl ClientNet {
 
     /// The first `limit` tiles still missing at least one present pass, most
     /// stalled first. See `ClientCore::cdf53_incomplete_tiles`.
-    pub fn cdf53_incomplete_tiles(&self, limit: usize) -> Vec<(u8, u8, u16, u16, u8)> {
+    pub fn cdf53_incomplete_tiles(&self, limit: usize) -> Vec<(u16, u16, u16, u16, u8)> {
         self.core.cdf53_incomplete_tiles(limit)
     }
 

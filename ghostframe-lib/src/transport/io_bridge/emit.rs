@@ -38,7 +38,7 @@ pub(super) struct TileTx {
     /// call, from any caller. Never cleared once set — it exists purely
     /// so the probe-window-open drain
     /// (see `open_probe_window_for_burst`) has a valid `seq` /
-    /// `timestamp_us` / `max_frag` to tag its datagrams with. `None` until
+    /// `max_frag` to tag its records with. `None` until
     /// the bridge's first drain; a probe window that opens before then
     /// (e.g. racing session start) has nothing valid to stamp and skips
     /// the immediate drain rather than fabricate a seq — see that
@@ -257,30 +257,33 @@ impl IoBridge {
     ) -> Option<crate::transport::reliable_emitter::Content> {
         use crate::transport::reliable_emitter::emission_queue::Emission;
         let Emission::Source(bytes, class, _) = emission;
-        Self::content_of_datagram(bytes, *class)
+        Self::content_of_datagram(bytes, *class, emission.record_id())
     }
 
     /// [`Self::content_of_untracked`] for a datagram already in hand.
     pub(super) fn content_of_datagram(
         bytes: &[u8],
         class: WireClass,
+        record_id: u32,
     ) -> Option<crate::transport::reliable_emitter::Content> {
-        use crate::transport::protocol::{FRAME_FLAG_PAD, FRAME_HEADER_SIZE, FrameHeader};
+        use crate::transport::protocol::FRAME_FLAG_PAD;
         use crate::transport::reliable_emitter::Content;
-        // A tile datagram sets the top bit of its first byte.
-        if bytes.len() < FRAME_HEADER_SIZE
-            || bytes[0] & 0x80 != 0
-            || !matches!(class, WireClass::H264 | WireClass::LossRetransmit)
-        {
+        use ghostframe_protocol::record::{Record, parse_record};
+        if !matches!(class, WireClass::H264 | WireClass::LossRetransmit) {
             return None;
         }
-        let h = FrameHeader::decode(bytes).ok()?;
-        if h.flags & FRAME_FLAG_PAD != 0 {
-            return Some(Content::Pad(h.wire_seq));
+        // An H264_FRAGMENT record says what it is; anything else is not named
+        // by its bytes (a tile pass carries no key a ledger could use here).
+        let Ok(Record::H264Fragment(f)) = parse_record(bytes) else {
+            return None;
+        };
+        if f.flags & FRAME_FLAG_PAD != 0 {
+            // The pad's identity is its record id, which the bytes do not hold.
+            return Some(Content::Pad(record_id));
         }
         Some(Content::H264Frag {
-            frame_seq: h.frame_seq,
-            frag_idx: h.frag_idx,
+            frame_seq: f.frame_seq,
+            frag_idx: f.frag_idx,
         })
     }
 
@@ -410,13 +413,7 @@ impl IoBridge {
     /// whenever dimensions change, retransmitting `FRAME_DIMENSIONS_RETRANSMITS`
     /// additional times to absorb datagram loss. Called by both
     /// `process_frame_cpu` and `process_frame_gpu`.
-    pub(super) fn emit_frame_dimensions(
-        &mut self,
-        seq: u32,
-        timestamp_us: u32,
-        width: u32,
-        height: u32,
-    ) {
+    pub(super) fn emit_frame_dimensions(&mut self, seq: u32, width: u32, height: u32) {
         let dims_changed = self.sessions.last_emitted_dimensions != Some((width, height));
         if dims_changed {
             self.sessions.dimensions_retransmits_left = FRAME_DIMENSIONS_RETRANSMITS;
@@ -431,12 +428,7 @@ impl IoBridge {
             // would starve for as long as the link stays saturated while
             // tiles were admitted regardless. It is soft-charged to the
             // bucket (`note_bundle_enqueued`), so the classes that can wait pay.
-            let dg = crate::transport::protocol::build_frame_dimensions_datagram(
-                seq,
-                timestamp_us,
-                width,
-                height,
-            );
+            let dg = ghostframe_protocol::record::build_frame_dimensions_record(seq, width, height);
             self.send_to_all_sessions(&dg, WireClass::Control);
             self.sessions.dimensions_retransmits_left -= 1;
         }
@@ -579,7 +571,6 @@ impl IoBridge {
             pixels,
             stride,
             seq,
-            timestamp_us,
         } = frame;
         // Grid sync — keep scheduler in lockstep with the dirty-detection grid.
         if self.tile.scheduler.cols() != grid.cols || self.tile.scheduler.rows() != grid.rows {
@@ -784,11 +775,9 @@ impl IoBridge {
         let (stats, _drained_bytes, _drained_count) = match policy {
             #[cfg(test)]
             SchedulerEmissionPolicy::TestCdf53All => {
-                self.drain_scheduler_into_quinn(seq, timestamp_us, max_frag, usize::MAX)
+                self.drain_scheduler_into_quinn(seq, max_frag, usize::MAX)
             }
-            SchedulerEmissionPolicy::GpuClassifierDriven => {
-                self.emit_via_scheduler(seq, timestamp_us, max_frag)
-            }
+            SchedulerEmissionPolicy::GpuClassifierDriven => self.emit_via_scheduler(seq, max_frag),
         };
 
         stats
@@ -803,14 +792,13 @@ impl IoBridge {
     /// the same pull-from-scheduler / fragment / record-coverage / send
     /// loop, the only difference being the budget they pass in.
     ///
-    /// `seq` / `timestamp_us` tag the outbound fragments with the
+    /// `seq` tags the outbound records with the
     /// *current* logical frame's identity; refinement work queued under
     /// an earlier frame still gets tagged with the current `seq` (which
     /// is what the client expects from a continuous stream).
     pub(super) fn drain_scheduler_into_quinn(
         &mut self,
         seq: u32,
-        timestamp_us: u32,
         max_frag: usize,
         budget_bytes: usize,
     ) -> (FrameSendStats, usize, usize) {
@@ -818,11 +806,7 @@ impl IoBridge {
         // the budget/queue-dependent logic below, so a later probe-window
         // open always has the most recent valid `seq` to reuse — see
         // `DrainFrameContext` and `open_probe_window_for_burst`.
-        self.tile.last_drain_frame_context = Some(DrainFrameContext {
-            seq,
-            timestamp_us,
-            max_frag,
-        });
+        self.tile.last_drain_frame_context = Some(DrainFrameContext { seq, max_frag });
         let now = now_std();
         // The emitter owns recovery for whatever it still has cached; the
         // scheduler re-sends only what the emitter has let go of. See
@@ -860,15 +844,13 @@ impl IoBridge {
             }
             // The identity this tile's generation was first sent under, not
             // this frame's: see `SlotMap::label_or_assign`.
-            let frame_seq_with_flag =
-                self.tile
-                    .scheduler
-                    .frame_label(work.tile_x, work.tile_y, seq)
-                    | TILE_DATAGRAM_FLAG;
-            // A tile pass is one datagram: no payload exceeds `MAX_TILE_PAYLOAD`
+            let frame_seq = self
+                .tile
+                .scheduler
+                .frame_label(work.tile_x, work.tile_y, seq);
+            // A tile pass is one record: no payload exceeds `MAX_TILE_PAYLOAD`
             // and frame dispatch refuses a path too small for that, so this
-            // check is a backstop for a caller that skipped it. It also bounds
-            // `encode_tile_datagram`, which refuses more than `MAX_TILE_PAYLOAD`.
+            // check is a backstop for a caller that skipped it.
             let max_frag = max_frag.min(MAX_TILE_PAYLOAD);
             if work.payload.len() > max_frag {
                 tracing::error!(
@@ -881,21 +863,21 @@ impl IoBridge {
                 );
                 continue;
             }
-            let datagrams = vec![encode_tile_datagram(
-                &TileFragmentInputs {
-                    frame_seq: frame_seq_with_flag,
-                    tile_x: work.tile_x,
-                    tile_y: work.tile_y,
+            let datagrams = vec![
+                TileRecord {
                     codec: work.codec,
-                    generation: work.generation,
-                    pass: work.pass_idx,
-                    timestamp_us,
                     repaint: work.repaint,
-                },
-                &work.payload,
-            )];
+                    pass: work.pass_idx,
+                    frame_seq,
+                    tile_x: u16::from(work.tile_x),
+                    tile_y: u16::from(work.tile_y),
+                    generation: u16::from(work.generation),
+                    payload: &work.payload,
+                }
+                .encode(),
+            ];
             let tile_wire_bytes_total =
-                self.record_tile_emission(&work, frame_seq_with_flag, &datagrams, &mut stats);
+                self.record_tile_emission(&work, frame_seq, &datagrams, &mut stats);
             total_wire_bytes_sent =
                 total_wire_bytes_sent.saturating_add(tile_wire_bytes_total as usize);
             if !is_retry {
@@ -905,7 +887,7 @@ impl IoBridge {
                     Codec::Cdf53 if matches!(pass_tier(work.pass_idx), PassTier::Critical) => {
                         Some(2)
                     }
-                    Codec::Cdf53 | Codec::H264 | Codec::Skip => None,
+                    Codec::Cdf53 | Codec::H264 => None,
                 };
                 if let Some(i) = slot {
                     fp_obs[i].0 += u64::from(tile_wire_bytes_total);
@@ -924,17 +906,16 @@ impl IoBridge {
             self.count_emitted_datagrams(&work, n_dg, tile_wire_bytes_total);
             // Hand every fragment to the reliable emitter under the
             // same EmitKey (the per-tile-pass identity used by ACK/NACK).
-            // Use `frame_seq_with_flag` (= seq | TILE_DATAGRAM_FLAG) so
-            // the cache key matches the wire frame_seq embedded in the
-            // datagram header — that's what the client echoes back in
-            // every ACK/NACK entry, and what `fragment_coverage` already
-            // uses one line up.  Indexing the cache by raw `seq` made
+            // Use the label itself, so the cache key matches the `frame_seq`
+            // in the TILE record: that is what the client names in every
+            // NACK entry, and what `fragment_coverage` already uses one line
+            // up.  Indexing the cache by raw `seq` made
             // every ACK lookup miss, so every entry sat in the cache
             // until RTO fired MAX_RETRANSMITS times and the entry
             // retired, which presents as PixelPerfect-never-fires on
             // an otherwise idle gradient.
             let key = crate::transport::reliable_emitter::EmitKey::new(
-                frame_seq_with_flag,
+                frame_seq,
                 work.tile_x,
                 work.tile_y,
                 work.pass_idx,
@@ -957,7 +938,7 @@ impl IoBridge {
     fn record_tile_emission(
         &mut self,
         work: &crate::transport::scheduler::TileWork,
-        frame_seq_with_flag: u32,
+        frame_seq: u32,
         datagrams: &[Vec<u8>],
         stats: &mut FrameSendStats,
     ) -> u32 {
@@ -999,7 +980,7 @@ impl IoBridge {
                     // emission whether or not it carries the palette.
                     palette_held: palette_id.is_some(),
                 }];
-            let key = (frame_seq_with_flag, work.tile_x, work.tile_y, work.pass_idx);
+            let key = (frame_seq, work.tile_x, work.tile_y, work.pass_idx);
             self.tile.fragment_coverage.record(key, coverage);
             if work.pass_idx == 0 {
                 stats.tile_count = stats.tile_count.saturating_add(1);
@@ -1018,7 +999,7 @@ impl IoBridge {
                     // whole-frame path, Skip emits no datagram. Listed so
                     // a new codec cannot go uncounted without someone
                     // deciding that it should.
-                    Codec::H264 | Codec::Skip => {}
+                    Codec::H264 => {}
                 }
             }
             let tile_wire_bytes: u32 = datagrams
@@ -1084,7 +1065,7 @@ impl IoBridge {
             }
             // Same reasoning as the histogram in `record_tile_emission`: no per-codec
             // datagram counter for these, stated rather than defaulted.
-            Codec::H264 | Codec::Skip => {}
+            Codec::H264 => {}
         }
     }
 

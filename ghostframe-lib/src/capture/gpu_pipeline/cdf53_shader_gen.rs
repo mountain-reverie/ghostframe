@@ -100,22 +100,22 @@ fn regenerate() {
 /// shader's `shared` arrays. If any of them moves, this fails and says which.
 #[test]
 fn shader_constants_match_the_host() {
-    use super::cdf53_encode::{MAX_TILE_PAYLOAD, RECORD_WORDS};
+    use super::cdf53_encode::{MAX_TILE_PASSES_PAYLOAD, RECORD_WORDS};
     let src = std::fs::read_to_string(shader_path()).expect("read cdf53_encode.comp");
     assert!(
         src.contains(&format!(
             "const uint STAGE_WORDS = {}u;",
-            MAX_TILE_PAYLOAD / 4
+            MAX_TILE_PASSES_PAYLOAD / 4
         )),
-        "STAGE_WORDS must be MAX_TILE_PAYLOAD / 4 = {}",
-        MAX_TILE_PAYLOAD / 4
+        "STAGE_WORDS must be MAX_TILE_PASSES_PAYLOAD / 4 = {}",
+        MAX_TILE_PASSES_PAYLOAD / 4
     );
     assert!(src.contains(&format!("const uint RECORD_WORDS = {RECORD_WORDS}u;")));
     // `ROW` itself is pinned by `generated_lifting_matches_the_checked_in_shader`.
     // The staging area is zeroed through the tile array `A`, so it must fit in it.
     const {
         assert!(
-            MAX_TILE_PAYLOAD / 4 <= 3 * 32 * 33,
+            MAX_TILE_PASSES_PAYLOAD / 4 <= 3 * 32 * 33,
             "STAGE_WORDS must not exceed A's 3 * CHS words"
         );
     }

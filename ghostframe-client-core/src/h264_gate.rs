@@ -47,10 +47,41 @@ use std::collections::VecDeque;
 
 use ghostframe_protocol::feedback_stream::ResetReason;
 use ghostframe_protocol::protocol::{
-    FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF, FRAME_FLAG_TARGET_IS_LT,
-    FrameAck, FrameHeader, REF_FRAME_NONE,
+    FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
+    FRAME_FLAG_TARGET_IS_LT, FrameAck, REF_FRAME_NONE,
 };
+use ghostframe_protocol::record::H264Fragment;
 use ghostframe_protocol::seq;
+
+/// What the gate reads of a frame: the description every fragment of it
+/// carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameDesc {
+    pub frame_seq: u32,
+    /// `FRAME_FLAG_*` bits.
+    pub flags: u8,
+    /// Long-term slot indices (bits 0-1 mark, bits 2-3 target).
+    pub slots: u8,
+    pub ref_frame_seq: u32,
+}
+
+impl FrameDesc {
+    /// Whether the IDR flag is set.
+    pub fn is_keyframe(&self) -> bool {
+        self.flags & FRAME_FLAG_IDR != 0
+    }
+}
+
+impl From<&H264Fragment<'_>> for FrameDesc {
+    fn from(f: &H264Fragment<'_>) -> Self {
+        FrameDesc {
+            frame_seq: f.frame_seq,
+            flags: f.flags,
+            slots: f.slots,
+            ref_frame_seq: f.ref_frame_seq,
+        }
+    }
+}
 
 /// Reset requests of one reason are at least this far apart: the server honours
 /// one per 2 s, so a retry sent exactly one window later could land inside it.
@@ -214,7 +245,7 @@ impl H264Gate {
     }
 
     /// Decide one completed access unit. Updates the gate on `Feed`.
-    pub fn on_frame(&mut self, h: &FrameHeader, now_us: u64) -> Verdict {
+    pub fn on_frame(&mut self, h: &FrameDesc, now_us: u64) -> Verdict {
         let seq = h.frame_seq;
         if h.flags
             & (FRAME_FLAG_NON_REF

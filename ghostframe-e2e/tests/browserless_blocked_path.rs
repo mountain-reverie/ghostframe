@@ -114,7 +114,11 @@ fn squeezed_scene(cols: u8, rows: u8, send_buffer: Option<usize>) -> Browserless
 fn tiles_rendered(r: &BrowserlessResult, cols: u8, rows: u8) -> usize {
     (0..cols)
         .flat_map(|x| (0..rows).map(move |y| (x, y)))
-        .filter(|(x, y)| r.framebuffer.tile_rgba(*x, *y).is_some())
+        .filter(|(x, y)| {
+            r.framebuffer
+                .tile_rgba(u16::from(*x), u16::from(*y))
+                .is_some()
+        })
         .count()
 }
 

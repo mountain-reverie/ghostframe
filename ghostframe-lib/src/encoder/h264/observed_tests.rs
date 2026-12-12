@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use ghostframe_client_core::{H264Gate, Verdict};
-use ghostframe_protocol::protocol::{FRAME_FLAG_IDR, FrameHeader, REF_FRAME_NONE};
+use ghostframe_protocol::protocol::{FRAME_FLAG_IDR, REF_FRAME_NONE};
 use proptest::prelude::*;
 
 use super::backend::BackendFeedback;
@@ -338,12 +338,8 @@ impl Run {
         let l = &self.log[i];
         let w = l.plan.wire_info(None);
         let verdict = self.gate.on_frame(
-            &FrameHeader {
+            &ghostframe_client_core::h264_gate::FrameDesc {
                 frame_seq: l.seq,
-                frag_idx: 0,
-                frag_total: 1,
-                wire_seq: 0,
-                timestamp_us: 0,
                 flags: w.flags,
                 slots: w.slots,
                 ref_frame_seq: w.ref_frame_seq,

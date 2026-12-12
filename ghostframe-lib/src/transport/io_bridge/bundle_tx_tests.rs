@@ -33,12 +33,27 @@ fn framed_bridge() -> IoBridge {
 }
 
 /// Queue `n` tile passes in the emitter, as a frame of tiles would.
+/// A well-formed TILE record of `len` bytes for tile (0, 0), made distinct by `i`.
+fn tile_bytes(len: usize, i: u32) -> Vec<u8> {
+    let mut payload = vec![0u8; len - ghostframe_protocol::record::TILE_RECORD_HEADER_LEN];
+    payload[..4].copy_from_slice(&i.to_le_bytes());
+    TileRecord {
+        codec: Codec::Solid,
+        repaint: false,
+        pass: 0,
+        frame_seq: i,
+        tile_x: 0,
+        tile_y: 0,
+        generation: 0,
+        payload: &payload,
+    }
+    .encode()
+}
+
 fn submit_tiles(b: &mut IoBridge, n: u32) {
     let now = now_std();
     for i in 0..n {
-        let mut dg = vec![0u8; TILE_LEN];
-        dg[0] = 0x80; // a tile datagram
-        dg[16..20].copy_from_slice(&i.to_be_bytes());
+        let dg = tile_bytes(TILE_LEN, i);
         b.wire.reliable_emitter.submit_one(
             EmitKey::new(100 + i, 1, 2, 0),
             dg.into(),
@@ -222,7 +237,7 @@ async fn offered_bytes_equal_what_quinn_accepted_under_framing() {
         .reliable_emitter
         .submit_h264_pad(&template, probe, now);
     send_all(&mut b);
-    b.emit_frame_dimensions(1, 0, 160, 96);
+    b.emit_frame_dimensions(1, 160, 96);
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     b.flush_bundles();
 
@@ -260,8 +275,8 @@ async fn frame_dimensions_and_a_lone_datagram_leave_as_lone_plain_frames() {
     // The two tiles are still in the open bundle.
     assert!(b.hooks.test.sent_frames_for_test.is_empty());
 
-    b.emit_frame_dimensions(7, 0, 160, 96);
-    let dims = crate::transport::protocol::build_frame_dimensions_datagram(7, 0, 160, 96);
+    b.emit_frame_dimensions(7, 160, 96);
+    let dims = ghostframe_protocol::record::build_frame_dimensions_record(7, 160, 96);
     let frames = b.hooks.test.sent_frames_for_test.clone();
     assert_eq!(
         frames.len(),
@@ -380,15 +395,21 @@ async fn a_lost_bundle_requests_a_retransmit_of_every_tile_in_it() {
     assert_eq!(b.wire.reliable_emitter.stats.loss_retransmits, 3);
 }
 
-/// Every record byte at the old `wire_seq` offset (8..12) of every frame sent.
-fn wire_seq_bytes(b: &IoBridge) -> Vec<[u8; 4]> {
-    b.hooks
+/// Whether every record of every frame sent is a well-formed record as built:
+/// no id was written over any of its bytes (there is no field for one).
+fn records_are_as_built(b: &IoBridge) -> bool {
+    let mut n = 0;
+    let ok = b
+        .hooks
         .test
         .sent_frames_for_test
         .iter()
         .flat_map(|f| frame_records(f))
-        .map(|r| r[8..12].try_into().unwrap())
-        .collect()
+        .all(|r| {
+            n += 1;
+            ghostframe_protocol::record::parse_record(&r).is_ok()
+        });
+    ok && n > 0
 }
 
 #[tokio::test]
@@ -422,8 +443,10 @@ async fn retransmitted_record_resolves_without_wire_seq() {
     }
     assert_eq!(b.loss.transmission_ledger.record_for(seqs[0], 3), None);
     assert_eq!(b.loss.transmission_ledger.record_for(9_999, 0), None);
-    let all_zero = |b: &IoBridge| wire_seq_bytes(b).iter().all(|w| *w == [0; 4]);
-    assert!(all_zero(&b), "a first send carries no record id");
+    assert!(
+        records_are_as_built(&b),
+        "a first send is the records as built"
+    );
 
     // Bundle 0 is overtaken by K_PKT others and judged lost.
     for s in &seqs {
@@ -448,7 +471,10 @@ async fn retransmitted_record_resolves_without_wire_seq() {
     let resent_ids: Vec<u32> = resent.iter().flat_map(|(_, ids)| ids.clone()).collect();
     assert_eq!(resent_ids.len(), 3);
     assert!(resent_ids.iter().all(|id| !first_ids.contains(id)));
-    assert!(all_zero(&b), "a retransmission carries no record id either");
+    assert!(
+        records_are_as_built(&b),
+        "a retransmission is the records as built too"
+    );
 
     // The ORIGINAL bundle is now rebuilt by FEC (RECOVERED): its tombstone
     // names the same tiles as the retransmission, through other record ids.
@@ -526,7 +552,7 @@ async fn a_recovered_bundle_releases_its_records_without_an_ack() {
     send_all(&mut b);
     let seq = frame_seq(&b.hooks.test.sent_frames_for_test[0]);
     assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 3);
-    assert!(wire_seq_bytes(&b).iter().all(|w| *w == [0; 4]));
+    assert!(records_are_as_built(&b));
 
     b.on_recovered(&[seq]);
 
@@ -643,8 +669,7 @@ async fn record_limit_sizes_the_drain_and_the_frame_path() {
     assert_eq!(b.inner_limit(RAW - 1), limit);
     // A record just over the limit is retired, not packed.
     let now = now_std();
-    let mut dg = vec![0u8; limit + 1];
-    dg[0] = 0x80;
+    let dg = tile_bytes(limit + 1, 0);
     b.wire
         .reliable_emitter
         .submit_one(EmitKey::new(1, 0, 0, 0), dg.into(), now, None, now);
@@ -789,20 +814,18 @@ async fn a_standing_refusal_is_counted_once_and_stops_the_drain_before_the_next_
 /// sent as a content-less control frame.
 #[tokio::test]
 async fn a_record_without_parked_meta_is_ledgered_from_its_header() {
-    use ghostframe_protocol::protocol::FrameHeader;
+    use ghostframe_protocol::record::H264Fragment;
     let mut b = framed_bridge();
-    let mut dg = Vec::new();
-    FrameHeader {
+    let mut dg = H264Fragment {
+        flags: 0,
+        slots: 0,
         frame_seq: 5,
         frag_idx: 2,
         frag_total: 4,
-        wire_seq: 77,
-        timestamp_us: 0,
-        flags: 0,
-        slots: 0,
         ref_frame_seq: 0,
+        payload: &[],
     }
-    .encode(&mut dg);
+    .encode();
     dg.resize(120, 0);
     assert!(b.wire.emitted_meta.is_empty(), "premise: no parked meta");
 
@@ -833,7 +856,7 @@ async fn a_record_without_parked_meta_is_ledgered_from_its_header() {
 async fn an_acknowledged_lone_control_bundle_is_a_bwe_sample() {
     use crate::transport::io_bridge::bwe_glue::PassTier;
     let mut b = framed_bridge();
-    b.emit_frame_dimensions(1, 0, 160, 96);
+    b.emit_frame_dimensions(1, 160, 96);
     b.flush_bundles();
     let id = frame_seq(&b.hooks.test.sent_frames_for_test[0]);
     assert!(
@@ -992,17 +1015,17 @@ async fn a_lost_repair_bundle_retransmits_nothing() {
 }
 
 const GOLDEN_FRAMES: usize = 12;
-/// Re-recorded when the record id left the wire (bytes 8..12 of every record
-/// are 0). Checked against the old value by putting the stamp back: with it the
-/// scene digests to the old `0x7ca8_58bd_97c7_010f`, so nothing else moved.
-const GOLDEN_DIGEST: u64 = 0xd9fd_99f7_774e_4c3e;
+/// Re-recorded when the records got explicit kinds and the 14-byte TILE header
+/// (the 24-byte datagram header, its stamp and its wall-clock are gone). The
+/// three scenes below digest to this one value, with FEC off and with the
+/// adaptive controller, which is the property the digest exists to pin.
+const GOLDEN_DIGEST: u64 = 0x08e5_84be_69cd_be5d;
 
 /// FNV-1a over every sent frame, length-prefixed. The digest was recorded at
 /// the earlier tip, when a PLAIN frame began with kind byte 0x03; rev 7 writes
 /// 0xc0, which is folded back to 0x03 so the digest still proves that nothing
-/// but that byte changed. Bytes 12..16 of a record
-/// are the datagram header's wall-clock `timestamp_us`; they are zeroed so the
-/// digest does not depend on when the test ran.
+/// but that byte changed. Nothing in a record depends on the wall clock any
+/// more, so every byte is digested.
 fn frames_digest(frames: &[Vec<u8>]) -> (usize, u64) {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
@@ -1013,20 +1036,6 @@ fn frames_digest(frames: &[Vec<u8>]) -> (usize, u64) {
     };
     for f in frames {
         let mut f = f.clone();
-        if let Frame::Plain(p) = parse(&f).expect("a frame") {
-            let base = f.as_ptr() as usize;
-            let spans: Vec<(usize, usize)> = records(p.records)
-                .map(|r| {
-                    let r = r.unwrap();
-                    (r.as_ptr() as usize - base, r.len())
-                })
-                .collect();
-            for (off, len) in spans {
-                if len >= 16 {
-                    f[off + 12..off + 16].fill(0);
-                }
-            }
-        }
         if f[0] == 0xc0 {
             f[0] = 0x03; // rev 7 PLAIN kind byte -> its value
         }
@@ -1067,7 +1076,7 @@ async fn fec_off_sent_frames_match_the_r6c_golden() {
         .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 4);
     send_all(&mut b);
-    b.emit_frame_dimensions(3, 0, 160, 96);
+    b.emit_frame_dimensions(3, 160, 96);
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
@@ -1096,7 +1105,7 @@ async fn the_run_limit_counts_only_protected_source_bundles() {
         .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 4);
     send_all(&mut b);
-    b.emit_frame_dimensions(3, 0, 160, 96);
+    b.emit_frame_dimensions(3, 160, 96);
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
@@ -1131,7 +1140,7 @@ async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
         .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 4);
     send_all(&mut b);
-    b.emit_frame_dimensions(3, 0, 160, 96);
+    b.emit_frame_dimensions(3, 160, 96);
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
@@ -1180,11 +1189,31 @@ async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
         .submit_h264_pad(&template, probe, now);
     submit_tiles(&mut b, 4);
     send_all(&mut b);
-    b.emit_frame_dimensions(3, 0, 160, 96);
+    b.emit_frame_dimensions(3, 160, 96);
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     submit_tiles(&mut b, 7);
     send_all(&mut b);
     let (n, digest) = frames_digest(&b.hooks.test.sent_frames_for_test);
     println!("GOLDEN frames={n} digest={digest:#018x}");
     assert_eq!((n, digest), (GOLDEN_FRAMES, GOLDEN_DIGEST));
+}
+
+/// Per-record payload capacity is what it was before the slimmer headers:
+/// the bytes the headers saved went into the reserves, not into payload.
+#[test]
+fn record_payload_capacity_unchanged() {
+    // A path datagram of 1200 bytes less the 2 of WebTransport framing.
+    let limit = ghostframe_lib_packer_limit(1200 - 2);
+    assert_eq!(limit, 1181);
+    assert_eq!(frame::tile_fragment_payload(limit), 1157);
+    // 1156 before the H264_FRAGMENT header shrank; the 3 bytes less are the
+    // reserve's re-tune, which the `browserless_h264` gates needed.
+    assert_eq!(frame::h264_fragment_payload(limit), 1153);
+    // The largest record of either kind fits what the packer accepts.
+    let tile_max =
+        ghostframe_protocol::record::TILE_RECORD_HEADER_LEN + frame::tile_fragment_payload(limit);
+    let h264_max =
+        ghostframe_protocol::record::H264_FRAGMENT_HEADER_LEN + frame::h264_fragment_payload(limit);
+    assert!(tile_max <= limit, "{tile_max} > {limit}");
+    assert!(h264_max <= limit, "{h264_max} > {limit}");
 }

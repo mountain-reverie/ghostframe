@@ -37,7 +37,7 @@ pub struct StatsInputs<'a> {
     pub partial: u64,
     pub gave_up: u64,
     /// The worst incomplete tiles (only read when `partial` or `gave_up`).
-    pub incomplete: &'a [(u8, u8, u16, u32)], // (tile_x, tile_y, missing, sweep_attempts)
+    pub incomplete: &'a [(u16, u16, u16, u32)], // (tile_x, tile_y, missing, sweep_attempts)
 }
 
 /// The ~2 s page-log summary. `on_tick` returns the lines to log, or `None`
@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn incomplete_tiles_are_listed_with_their_missing_mask() {
         let mut s = StatsLine::new();
-        let tiles = [(3u8, 4u8, 0b101u16, 2u32), (0, 1, 1, 0)];
+        let tiles = [(3u16, 4u16, 0b101u16, 2u32), (0, 1, 1, 0)];
         let mut i = inputs(2500.0);
         i.partial = 2;
         i.incomplete = &tiles;

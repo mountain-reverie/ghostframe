@@ -30,9 +30,9 @@ use ghostframe_protocol::feedback_stream::{
     FeedbackStreamReader, HelloMsg, InputEvent, InputMsg, Next, ResetReason, ResetRequest,
 };
 use ghostframe_protocol::protocol::{
-    build_frame_dimensions_datagram, fragment_frame_ref, fragment_tile, Codec, FrameAck,
-    FrameRefInfo, TileFragmentInputs, TileNackEntry, TileNackEnvelope,
+    fragment_frame_ref, Codec, FrameAck, FrameRefInfo, TileNackEntry, TileNackEnvelope,
 };
+use ghostframe_protocol::record::{build_frame_dimensions_record, TileRecord};
 use ghostframe_protocol::stats::{
     MetricDescriptor, MetricGroup, MetricKind, MetricValue, StatsSample, StatsSchema,
     StatsSubscribe,
@@ -71,19 +71,19 @@ fn main() {
 }
 
 fn tile_datagrams() -> Vec<Vec<u8>> {
-    let inputs = TileFragmentInputs {
+    let mut v = vec![TileRecord {
+        codec: Codec::Solid,
+        repaint: false,
+        pass: 0,
         frame_seq: 7,
         tile_x: 3,
         tile_y: 2,
-        codec: Codec::Solid,
         generation: 1,
-        pass: 0,
-        timestamp_us: 100,
-        repaint: false,
-    };
-    let mut v = fragment_tile(&inputs, &[1, 2, 3, 4], 512).unwrap();
-    v.extend(fragment_frame_ref(9, 200, FrameRefInfo::IDR, &[0u8; 3000], 1000).unwrap());
-    v.push(build_frame_dimensions_datagram(1, 0, 1920, 1080));
+        payload: &[1, 2, 3, 4],
+    }
+    .encode()];
+    v.extend(fragment_frame_ref(9, FrameRefInfo::IDR, &[0u8; 3000], 1000).unwrap());
+    v.push(build_frame_dimensions_record(1, 1920, 1080));
     v
 }
 

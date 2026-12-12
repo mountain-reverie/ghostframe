@@ -44,7 +44,7 @@ fn capture_events() -> Vec<Event> {
     events
 }
 
-fn tile_ready(frame_seq: u32, tx: u8, ty: u8, rgba: [u8; 4]) -> Event {
+fn tile_ready(frame_seq: u32, tx: u16, ty: u16, rgba: [u8; 4]) -> Event {
     Event::TileReady {
         frame_seq,
         tile_x: tx,
@@ -87,8 +87,8 @@ fn every_codec_batch() -> Vec<Event> {
     // Two isolated tiles (the dispatch route) and an 8x4 block (the copy).
     evs.push(tile_ready(9, 20, 20, [1, 2, 3, 255]));
     evs.push(tile_ready(9, 30, 25, [4, 5, 6, 255]));
-    for ty in 10..14u8 {
-        for tx in 10..18u8 {
+    for ty in 10..14u16 {
+        for tx in 10..18u16 {
             evs.push(tile_ready(9, tx, ty, [7, 8, 9, 255]));
         }
     }
@@ -171,8 +171,8 @@ fn a_large_tile_ready_rectangle_is_still_painted_after_solid() {
     )
     .expect("gpu ok");
     let green = [0x00, 0xFF, 0x00, 0xFF];
-    for ty in 10..14u8 {
-        for tx in 10..18u8 {
+    for ty in 10..14u16 {
+        for tx in 10..18u16 {
             r.apply_event(&ctx, tile_ready(4, tx, ty, green))
                 .expect("gpu ok");
         }

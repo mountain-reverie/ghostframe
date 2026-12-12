@@ -75,7 +75,7 @@ fn record_transmissions(b: &mut IoBridge) -> Vec<(u32, EmitKey)> {
 /// Drain whatever the scheduler holds as frame `seq`; return the
 /// transmissions it produced.
 fn drain(b: &mut IoBridge, seq: u32, max_frag: usize) -> Vec<(u32, EmitKey)> {
-    b.drain_scheduler_into_quinn(seq, 0, max_frag, usize::MAX);
+    b.drain_scheduler_into_quinn(seq, max_frag, usize::MAX);
     record_transmissions(b)
 }
 
@@ -148,7 +148,6 @@ fn dirty_the_tile(b: &mut IoBridge, seq: u32) {
             pixels: &pixels,
             stride: 128 * 4,
             seq,
-            timestamp_us: 0,
         },
         1200,
         SchedulerEmissionPolicy::TestCdf53All,

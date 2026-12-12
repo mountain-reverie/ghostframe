@@ -83,7 +83,7 @@ impl TileEntry {
 
 /// Per-(tile_x, tile_y) CDF53 progressive-pass accumulator.
 pub struct Cdf53TileState {
-    tiles: HashMap<(u8, u8), TileEntry>,
+    tiles: HashMap<(u16, u16), TileEntry>,
 }
 
 impl Cdf53TileState {
@@ -94,7 +94,7 @@ impl Cdf53TileState {
     }
 
     /// Forget tiles for which `keep(x, y)` is false.
-    pub fn retain_tiles(&mut self, keep: impl Fn(u8, u8) -> bool) {
+    pub fn retain_tiles(&mut self, keep: impl Fn(u16, u16) -> bool) {
         self.tiles.retain(|&(x, y), _| keep(x, y));
     }
 
@@ -132,8 +132,8 @@ impl Cdf53TileState {
     ///   picture unchanged; uploading it again only costs a tile upload.
     pub fn integrate(
         &mut self,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         entry: &PrevalidatedCdf53,
     ) -> Option<Vec<u8>> {
         let bgr = self.integrate_bgr(tile_x, tile_y, entry)?;
@@ -151,8 +151,8 @@ impl Cdf53TileState {
     /// behind can accumulate several passes of a tile and reconstruct once.
     pub fn integrate_bgr(
         &mut self,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         entry: &PrevalidatedCdf53,
     ) -> Option<Vec<u8>> {
         if !self.accumulate(tile_x, tile_y, entry) {
@@ -168,7 +168,7 @@ impl Cdf53TileState {
     /// [`Self::reconstruct`] may have a picture to give. A `true` is not a
     /// promise (the black-flash rule can still decline), a `false` is: the
     /// picture on screen is already this one.
-    pub fn accumulate(&mut self, tile_x: u8, tile_y: u8, entry: &PrevalidatedCdf53) -> bool {
+    pub fn accumulate(&mut self, tile_x: u16, tile_y: u16, entry: &PrevalidatedCdf53) -> bool {
         let tile = self.tiles.entry((tile_x, tile_y)).or_default();
 
         if !tile.generation_set || tile.generation != entry.generation {
@@ -200,7 +200,7 @@ impl Cdf53TileState {
     /// [`Self::accumulate`] has stored so far, under the rules in
     /// [`Self::integrate`]'s doc comment. `None` when the prefix has not grown
     /// since the last picture, or carries no magnitude bits yet.
-    pub fn reconstruct(&mut self, tile_x: u8, tile_y: u8) -> Option<Vec<u8>> {
+    pub fn reconstruct(&mut self, tile_x: u16, tile_y: u16) -> Option<Vec<u8>> {
         let tile = self.tiles.get_mut(&(tile_x, tile_y))?;
         let prefix_len = tile.prefix_len();
         if tile.drawn_prefix == Some(prefix_len) {
@@ -222,7 +222,7 @@ impl Cdf53TileState {
 
     /// Forget one tile's planes, for a new generation that reuses the
     /// 4-bit number the tile holds (which `integrate` cannot tell apart).
-    pub fn forget_tile(&mut self, tile_x: u8, tile_y: u8) {
+    pub fn forget_tile(&mut self, tile_x: u16, tile_y: u16) {
         self.tiles.remove(&(tile_x, tile_y));
     }
 

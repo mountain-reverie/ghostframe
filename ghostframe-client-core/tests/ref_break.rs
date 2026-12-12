@@ -27,7 +27,7 @@ fn send(c: &mut ClientCore, seq: u32, idr: bool, reference: u32, now_us: u64) ->
         FrameRefInfo::predicted(reference)
     };
     let mut delivered = false;
-    for dg in fragment_frame_ref(seq, 0, info, &[seq as u8; 600], 1200).unwrap() {
+    for dg in fragment_frame_ref(seq, info, &[seq as u8; 600], 1200).unwrap() {
         delivered |= c
             .handle_datagram(&ghostframe_client_core::frame_one(&dg), now_us)
             .iter()

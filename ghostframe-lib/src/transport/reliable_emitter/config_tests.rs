@@ -19,11 +19,18 @@ fn emitter(backoff_max: Duration, diag: &DiagnosticsConfig) -> ReliableTileEmitt
 }
 
 fn tile_datagram(seq: u32) -> Bytes {
-    let mut v = vec![0u8; 25];
-    v[0..4].copy_from_slice(&(0x8000_0000 | seq).to_be_bytes());
-    v[6..8].copy_from_slice(&1u16.to_be_bytes());
-    v[20..24].copy_from_slice(&1u32.to_be_bytes());
-    Bytes::from(v)
+    ghostframe_protocol::record::TileRecord {
+        codec: ghostframe_protocol::protocol::Codec::Solid,
+        repaint: false,
+        pass: 0,
+        frame_seq: seq,
+        tile_x: 0,
+        tile_y: 0,
+        generation: 0,
+        payload: &[0u8; 11],
+    }
+    .encode()
+    .into()
 }
 
 /// A 100 ms sample gives a 305 ms PTO; at five doublings that is 9.76 s, so

@@ -61,8 +61,8 @@ pub(crate) enum RenderMsg {
     /// its place among tiles, dimensions and H.264 frames.
     SlabTile {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         slot: SlotRef,
     },
     Release(u32),
@@ -264,8 +264,8 @@ fn handle_slab_tile(
     renderer: &mut Option<Renderer>,
     pool: Option<&UploadPool>,
     frame_seq: u32,
-    tile_x: u8,
-    tile_y: u8,
+    tile_x: u16,
+    tile_y: u16,
     slot: SlotRef,
 ) -> bool {
     let taken = renderer
@@ -1164,7 +1164,7 @@ mod tests {
         assert_eq!(pool.consumed(0), 1);
     }
 
-    fn tile(x: u8) -> RenderMsg {
+    fn tile(x: u16) -> RenderMsg {
         RenderMsg::Core(CoreEvent::TileReady {
             frame_seq: 0,
             tile_x: x,
@@ -1236,7 +1236,7 @@ mod tests {
         let publishes = 6;
         let mut seen = 0;
         for i in 0..publishes {
-            tx.send(tile((i % 4) as u8)).unwrap();
+            tx.send(tile((i % 4) as u16)).unwrap();
             if next_frame_ready(&queue, Duration::from_secs(10)).is_none() {
                 break;
             }

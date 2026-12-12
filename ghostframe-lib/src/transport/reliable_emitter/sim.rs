@@ -60,31 +60,34 @@ impl DatagramSender for LossSender {
 }
 
 fn fake_source(seq: u32) -> Bytes {
-    let mut v = vec![0u8; 25];
-    let fs = 0x8000_0000 | seq;
-    v[0..4].copy_from_slice(&fs.to_be_bytes());
-    v[4..6].copy_from_slice(&0u16.to_be_bytes());
-    v[6..8].copy_from_slice(&1u16.to_be_bytes());
-    v[12..16].copy_from_slice(&0u32.to_be_bytes());
-    Bytes::from(v)
+    ghostframe_protocol::record::TileRecord {
+        codec: ghostframe_protocol::protocol::Codec::Solid,
+        repaint: false,
+        pass: 0,
+        frame_seq: seq,
+        tile_x: 0,
+        tile_y: 0,
+        generation: 0,
+        payload: &[0u8; 11],
+    }
+    .encode()
+    .into()
 }
 
-/// Decode the EmitKey from a tile datagram's header bytes. Returns None
-/// for a datagram that is not a tile pass.
+/// Decode the EmitKey from a tile record's bytes. Returns None for a record
+/// that is not a tile pass.
 fn key_from_datagram(dg: &[u8]) -> Option<EmitKey> {
-    if dg.len() < 20 {
+    let Ok(ghostframe_protocol::record::Record::Tile(t)) =
+        ghostframe_protocol::record::parse_record(dg)
+    else {
         return None;
-    }
-    let fs = u32::from_be_bytes(dg[0..4].try_into().ok()?);
-    // Tile datagrams carry the TILE_DATAGRAM_FLAG (bit 31).
-    if fs & 0x8000_0000 == 0 {
-        return None;
-    }
-    let frame_seq = fs & 0x7FFF_FFFF;
-    let tile_x = dg[16];
-    let tile_y = dg[17];
-    let pass_idx = dg[19] & 0x0F;
-    Some(EmitKey::new(frame_seq, tile_x, tile_y, pass_idx))
+    };
+    Some(EmitKey::new(
+        t.frame_seq,
+        t.tile_x as u8,
+        t.tile_y as u8,
+        t.pass,
+    ))
 }
 
 struct Sim {

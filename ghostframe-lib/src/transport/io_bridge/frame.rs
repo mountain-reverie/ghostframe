@@ -20,6 +20,7 @@
 #![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
 use super::*;
+use ghostframe_protocol::protocol::{h264_payload_room, tile_payload_room};
 
 /// The frame in flight and the frame worker: sequence numbers, dirty tracking, the pipeline and its cushions.
 pub(super) struct FramePath {
@@ -149,13 +150,36 @@ pub(super) struct Mode {
     pub(super) exit_repaint: exit_repaint::ExitRepaint,
 }
 
-/// Bytes every H.264 fragment is cut short of the datagram limit. It was the
-/// room for the XOR parity's group header; the parity is gone, but the number
-/// stays because the population gates in `browserless_h264` are knife-edge
-/// to fragment sizes (dropping these 3 bytes flipped four of them at once,
-/// with no change in the scenes). Remove it on its own, with those gates
-/// re-measured.
-pub(super) const H264_FRAGMENT_RESERVE: usize = 3;
+/// Bytes every H.264 fragment's payload is cut short of its record's room: 12.
+///
+/// 3 of them were the room for the XOR parity's group header; the parity is
+/// gone, but they stay because the population gates in `browserless_h264` are
+/// knife-edge to fragment sizes (dropping them flipped four of them at once,
+/// with no change in the scenes). 6 are what the H264_FRAGMENT header saved
+/// over the old frame header (22 bytes, now 16). The last 3 are the re-tune:
+/// with 9, scenes 4, 6C, 10 and the capacity step-up of `browserless_h264`
+/// moved (the sim is deterministic and chaotic in fragment sizes: of the
+/// reserves 0 to 12 only 12 held all four, measured 2026-12-12), so the
+/// reserve was moved and no gate was. Spending any of it is its own change,
+/// with those gates re-measured.
+pub(super) const H264_FRAGMENT_RESERVE: usize = 3 + 6 + 3;
+
+/// Bytes every tile payload is cut short of its record's room: 10, what the
+/// TILE header saved over the old datagram and tile headers (24 bytes, now 14).
+/// A record carries the payload it carried; the saving is not spent.
+pub(super) const TILE_PAYLOAD_RESERVE: usize = 10;
+
+/// The longest tile payload a record of at most `record_limit` bytes (the
+/// packer's `record_limit`) carries.
+pub(super) fn tile_fragment_payload(record_limit: usize) -> usize {
+    tile_payload_room(record_limit).saturating_sub(TILE_PAYLOAD_RESERVE)
+}
+
+/// The longest H.264 payload a fragment record of at most `record_limit` bytes
+/// carries.
+pub(super) fn h264_fragment_payload(record_limit: usize) -> usize {
+    h264_payload_room(record_limit).saturating_sub(H264_FRAGMENT_RESERVE)
+}
 
 /// Which encode step path started a Cdf53 generation; selects the bump
 /// counter and the `source` field of the `cdf53.emit` log line.
@@ -583,7 +607,7 @@ impl IoBridge {
         // connects the content appears "unchanged" so nothing is ever sent.
         let max_frag = {
             let min_size = self.live_max_datagram_size_raw().map(|sz| {
-                max_fragment_payload(self.inner_limit(sz.saturating_sub(Self::WT_VARINT_OVERHEAD)))
+                tile_fragment_payload(self.inner_limit(sz.saturating_sub(Self::WT_VARINT_OVERHEAD)))
             });
             match min_size {
                 Some(0) | None => {
@@ -598,7 +622,7 @@ impl IoBridge {
         // Emit frame-dimensions datagram on first frame, on dimension change,
         // and N more times after any change to absorb datagram loss.
         if emit_dimensions {
-            self.emit_frame_dimensions(seq, frame.timestamp_us, frame.width, frame.height);
+            self.emit_frame_dimensions(seq, frame.width, frame.height);
         }
 
         // During QUIC slow-start after a new session connects, datagrams may
@@ -670,7 +694,6 @@ impl IoBridge {
                 pixels: &frame.pixels,
                 stride: frame.stride,
                 seq,
-                timestamp_us: frame.timestamp_us,
             },
             max_frag,
             SchedulerEmissionPolicy::TestCdf53All,
@@ -1533,7 +1556,7 @@ impl IoBridge {
                 self.finish_h264_arm(inflight, dirty_xy.is_empty(), trace);
             }
             FrameMode::TileCodec => {
-                let max_frag = max_fragment_payload(max_dg_size);
+                let max_frag = tile_fragment_payload(max_dg_size);
                 if max_frag < MAX_TILE_PAYLOAD {
                     // A tile pass is one datagram, so the path has to carry the
                     // largest tile payload. QUIC's floor does (1136 bytes of
@@ -1547,7 +1570,7 @@ impl IoBridge {
                         "path datagram size is below the tile payload ceiling; tile frame dropped"
                     );
                     self.ensure_baseline_invalidated();
-                    self.emit_frame_dimensions(seq, meta.timestamp_us, meta.width, meta.height);
+                    self.emit_frame_dimensions(seq, meta.width, meta.height);
                     self.send_finish(
                         inflight,
                         FinishAction::Discard,
@@ -1672,7 +1695,7 @@ impl IoBridge {
         if no_dirty_tiles {
             // Nothing will be committed for this frame, so its dimensions go
             // out now.
-            self.emit_frame_dimensions(seq, m.timestamp_us, m.width, m.height);
+            self.emit_frame_dimensions(seq, m.width, m.height);
             self.send_finish(
                 inflight,
                 FinishAction::Discard,
@@ -1699,7 +1722,7 @@ impl IoBridge {
             }
             None => {
                 self.ensure_baseline_invalidated();
-                self.emit_frame_dimensions(seq, m.timestamp_us, m.width, m.height);
+                self.emit_frame_dimensions(seq, m.width, m.height);
                 self.send_finish(
                     inflight,
                     FinishAction::Discard,
@@ -1746,10 +1769,10 @@ impl IoBridge {
         } = out;
         // The frame's dimensions go out with the frame (see `on_h264_planned_done`).
         let m = inflight.meta;
-        self.emit_frame_dimensions(inflight.seq, m.timestamp_us, m.width, m.height);
+        self.emit_frame_dimensions(inflight.seq, m.width, m.height);
         // The path MTU can shrink while the worker runs; fragment for the
         // smaller of the two.
-        let max_frag = max_frag.min(max_fragment_payload(max_dg_size));
+        let max_frag = max_frag.min(tile_fragment_payload(max_dg_size));
         if max_frag == 0 {
             self.ensure_baseline_invalidated();
             return;
@@ -2209,23 +2232,21 @@ impl IoBridge {
     pub(super) fn send_h264_frame(
         &mut self,
         encoded: H264Out,
-        frame: &FrameMeta,
         seq: u32,
         max_dg_size: usize,
         described: Described,
     ) -> u16 {
         let now = now_std();
         // Fragment and send. `fragment_frame` chunks the payload at the
-        // per-fragment payload limit (datagram size minus the frame
-        // header), not the raw datagram size, otherwise the on-wire
-        // datagram (header + chunk) overshoots the MTU and WebTransport
+        // per-fragment payload limit (record limit minus the fragment
+        // header and the reserve), not the raw datagram size, otherwise the
+        // record (header + chunk) overshoots the MTU and WebTransport
         // returns TooLarge, dropping every H.264 datagram silently.
         let datagrams = match fragment_frame_ref(
             seq,
-            frame.timestamp_us,
             described.info,
             &encoded.payload,
-            max_frame_fragment_payload(max_dg_size).saturating_sub(H264_FRAGMENT_RESERVE),
+            h264_fragment_payload(max_dg_size),
         ) {
             Ok(datagrams) => datagrams,
             Err(e) => {
@@ -2515,7 +2536,6 @@ impl IoBridge {
                 pixels,
                 stride: frame.stride,
                 seq,
-                timestamp_us: frame.timestamp_us,
             },
             max_frag,
             SchedulerEmissionPolicy::GpuClassifierDriven,

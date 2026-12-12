@@ -482,7 +482,8 @@ impl IoBridge {
         &mut self,
         plan: &FramePlan,
         au: EncodedAu,
-        meta: &frame::FrameMeta,
+        // Not read yet: the frame's capture time will ride FRAME_INFO.
+        _meta: &frame::FrameMeta,
         max_dg_size: usize,
         now: Instant,
     ) -> bool {
@@ -550,7 +551,6 @@ impl IoBridge {
                 payload: au.payload,
                 is_keyframe: au.meta.idr,
             },
-            meta,
             seq,
             max_dg_size,
             described,
@@ -616,7 +616,7 @@ impl IoBridge {
                     self.h264_refs_frame_lost(&plan, &au, now);
                     return;
                 };
-                self.emit_frame_dimensions(inflight.seq, m.timestamp_us, m.width, m.height);
+                self.emit_frame_dimensions(inflight.seq, m.width, m.height);
                 let mut lap = Lap::new(stage_trace_enabled());
                 self.h264_refs_commit(&plan, au, &m, max_dg_size, now);
                 let emit_us = lap.lap();
@@ -633,15 +633,15 @@ impl IoBridge {
                 // encoded; the classifier takes the stream to the tile codec
                 // from the next frame on, which repaints the screen.
                 self.h264_declare_unavailable(process_wide, (m.width, m.height), &why);
-                self.emit_frame_dimensions(inflight.seq, m.timestamp_us, m.width, m.height);
+                self.emit_frame_dimensions(inflight.seq, m.width, m.height);
             }
             H264Reply::Nothing => {
                 self.ensure_baseline_invalidated();
-                self.emit_frame_dimensions(inflight.seq, m.timestamp_us, m.width, m.height);
+                self.emit_frame_dimensions(inflight.seq, m.width, m.height);
             }
             H264Reply::Failed => {
                 self.h264_refs_encoder_failed();
-                self.emit_frame_dimensions(inflight.seq, m.timestamp_us, m.width, m.height);
+                self.emit_frame_dimensions(inflight.seq, m.width, m.height);
             }
         }
     }

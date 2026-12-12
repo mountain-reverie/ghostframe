@@ -92,11 +92,11 @@ fn sources(b: &IoBridge) -> Vec<SourceView> {
                 s.block_id,
                 records(s.records)
                     .map(|r| r.unwrap())
-                    .filter(|r| r.len() >= 22 && r[0] & 0x80 == 0)
+                    .filter(|r| r.len() >= 16 && r[0] == 0x02)
                     .map(|r| {
                         (
-                            u32::from_be_bytes(r[0..4].try_into().unwrap()),
-                            u16::from_be_bytes(r[4..6].try_into().unwrap()),
+                            u32::from_le_bytes(r[4..8].try_into().unwrap()),
+                            u16::from_le_bytes(r[8..10].try_into().unwrap()),
                         )
                     })
                     .collect(),

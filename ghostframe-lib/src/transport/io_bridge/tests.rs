@@ -1321,7 +1321,6 @@ async fn the_cdf53_fallback_encodes_its_tiles_through_the_backend_in_one_call() 
             pixels: &pixels,
             stride: 128 * 4,
             seq: 1,
-            timestamp_us: 0,
         },
         1200,
         SchedulerEmissionPolicy::GpuClassifierDriven,
@@ -1347,7 +1346,6 @@ fn fallback_dispatch(bridge: &mut IoBridge, dirty: &[(u32, u32)]) {
             pixels: &pixels,
             stride: 128 * 4,
             seq: 1,
-            timestamp_us: 0,
         },
         1200,
         SchedulerEmissionPolicy::GpuClassifierDriven,
@@ -2177,7 +2175,6 @@ async fn dispatch_via_scheduler_cpu_policy_enqueues_cdf53_tiles() {
             pixels: &pixels,
             stride: 64 * 4,
             seq: 1,
-            timestamp_us: 0,
         },
         /* max_frag */ 1200,
         SchedulerEmissionPolicy::TestCdf53All,
@@ -2311,7 +2308,6 @@ async fn dispatch_via_scheduler_gpu_policy_emits_solid_for_solid_state() {
             pixels: &pixels,
             stride: 64 * 4,
             seq: 1,
-            timestamp_us: 0,
         },
         1200,
         SchedulerEmissionPolicy::GpuClassifierDriven,
@@ -3200,7 +3196,6 @@ async fn frame_last_send_event_format() {
             pixels: &pixels,
             stride: 32 * 4,
             seq,
-            timestamp_us: 0,
         },
         // A realistic max_frag: 1200 byte payload limit.
         1200,
@@ -4034,7 +4029,6 @@ async fn injected_frame_dimensions_derive_from_the_fixed_grid() {
     let rows = bridge.tile.scheduler.rows();
     bridge.emit_frame_dimensions(
         1,
-        0,
         cols * crate::tile::TILE_SIZE,
         rows * crate::tile::TILE_SIZE,
     );
@@ -4061,7 +4055,7 @@ async fn frame_dimensions_are_sent_while_the_depth_gate_is_saturated() {
     bridge.hooks.test.forced_fifo_depth_for_test = Some(2_500); // at the bound: the gate refuses
     assert_eq!(bridge.live_fifo_depth(), Some(2_500));
 
-    bridge.emit_frame_dimensions(1, 0, 160, 96);
+    bridge.emit_frame_dimensions(1, 160, 96);
 
     assert!(
         !bridge.hooks.test.sent_log_for_test.is_empty(),
@@ -4125,7 +4119,6 @@ async fn an_admission_pass_drains_stranded_injected_work() {
 
     bridge.tile.last_drain_frame_context = Some(DrainFrameContext {
         seq: 7,
-        timestamp_us: 123,
         max_frag: 1200,
     });
     bridge.pump_admission();
@@ -4259,7 +4252,7 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
         now_std(),
     );
 
-    let (_, _, first) = bridge.drain_scheduler_into_quinn(1, 0, 1200, usize::MAX);
+    let (_, _, first) = bridge.drain_scheduler_into_quinn(1, 1200, usize::MAX);
     assert_eq!(first, 1, "the tile goes out once");
     assert!(
         bridge.wire.reliable_emitter.holds_pass(2, 1, 0),
@@ -4269,7 +4262,7 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
     // Far past the retry deadline, never acknowledged. The emitter's
     // RTO is responsible for this tile now.
     tokio::time::advance(std::time::Duration::from_secs(5)).await;
-    let (_, _, again) = bridge.drain_scheduler_into_quinn(2, 0, 1200, usize::MAX);
+    let (_, _, again) = bridge.drain_scheduler_into_quinn(2, 1200, usize::MAX);
     assert_eq!(
         again, 0,
         "the scheduler re-emitted a tile the emitter is still holding: \
@@ -4279,7 +4272,7 @@ async fn a_priority_tile_the_emitter_still_holds_is_not_re_emitted_by_the_schedu
     // The cache loses it without an acknowledgement -- what a
     // `ConnectionLost` wipe does. Nothing else will ever resend it.
     bridge.wire.reliable_emitter.clear_cache();
-    let (_, _, recovered) = bridge.drain_scheduler_into_quinn(3, 0, 1200, usize::MAX);
+    let (_, _, recovered) = bridge.drain_scheduler_into_quinn(3, 1200, usize::MAX);
     assert_eq!(recovered, 1, "the fallback must bring the tile back");
     assert!(bridge.wire.reliable_emitter.holds_pass(2, 1, 0));
 }
@@ -5097,7 +5090,6 @@ async fn full_screen_change_costs_in_proportion_to_the_screen() {
                     pixels: &pixels,
                     stride: w * 4,
                     seq,
-                    timestamp_us: seq * 33_333,
                 },
                 1200,
                 SchedulerEmissionPolicy::GpuClassifierDriven,
@@ -7862,7 +7854,7 @@ fn p_described() -> frame::Described {
 #[tokio::test]
 async fn an_h264_frame_drives_the_periodic_transport_logs() {
     let (mut bridge, _peer, _log) = recording_bridge();
-    let meta = frame::FrameMeta {
+    let _meta = frame::FrameMeta {
         width: 128,
         height: 128,
         stride: 512,
@@ -7878,7 +7870,6 @@ async fn an_h264_frame_drives_the_periodic_transport_logs() {
             payload: vec![7; 64],
             is_keyframe: true,
         },
-        &meta,
         CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES - 1,
         1200,
         idr_described(),
@@ -7890,7 +7881,6 @@ async fn an_h264_frame_drives_the_periodic_transport_logs() {
             payload: vec![7; 64],
             is_keyframe: false,
         },
-        &meta,
         CUMULATIVE_EMIT_LOG_INTERVAL_FRAMES,
         1200,
         p_described(),
@@ -8196,15 +8186,15 @@ fn sent_frame_headers(bridge: &IoBridge) -> Vec<(u32, u16, u16, u8, u8, u32)> {
         .test
         .sent_log_for_test
         .iter()
-        .filter(|d| d.len() >= 22 && d[0] & 0x80 == 0)
+        .filter(|d| d.len() >= 16 && d[0] == 0x02)
         .map(|d| {
             (
-                u32::from_be_bytes(d[0..4].try_into().unwrap()),
-                u16::from_be_bytes(d[4..6].try_into().unwrap()),
-                u16::from_be_bytes(d[6..8].try_into().unwrap()),
-                d[16],
-                d[17],
-                u32::from_be_bytes(d[18..22].try_into().unwrap()),
+                u32::from_le_bytes(d[4..8].try_into().unwrap()),
+                u16::from_le_bytes(d[8..10].try_into().unwrap()),
+                u16::from_le_bytes(d[10..12].try_into().unwrap()),
+                d[1],
+                d[2],
+                u32::from_le_bytes(d[12..16].try_into().unwrap()),
             )
         })
         .collect()
@@ -8891,8 +8881,8 @@ async fn big_idr_after_refusals(bridge: &mut IoBridge) -> Vec<u32> {
         .sent_log_for_test
         .iter()
         .zip(&bridge.hooks.test.sent_ids_for_test)
-        .filter(|(d, _)| d.len() >= 22 && d[0] & 0x80 == 0)
-        .filter(|(d, _)| u32::from_be_bytes(d[0..4].try_into().unwrap()) == 2)
+        .filter(|(d, _)| d.len() >= 16 && d[0] == 0x02)
+        .filter(|(d, _)| u32::from_le_bytes(d[4..8].try_into().unwrap()) == 2)
         .filter_map(|(_, id)| *id)
         .collect();
     bridge.record_emitted_transmissions(now_std());
@@ -9958,9 +9948,8 @@ async fn the_raise_opens_no_window_after_a_cut_behind_a_backlog_or_on_a_reorderi
         match case {
             "cut" => b.h264.last_cut_at = Some(now_std()),
             "backlog" => {
-                let dgs =
-                    crate::transport::protocol::fragment_frame(99, 0, false, &[1u8; 800], 1200)
-                        .unwrap();
+                let dgs = crate::transport::protocol::fragment_frame(99, false, &[1u8; 800], 1200)
+                    .unwrap();
                 b.wire.reliable_emitter.submit_h264_fragment(
                     crate::transport::reliable_emitter::h264::H264Submit {
                         frame_seq: 99,
@@ -10705,10 +10694,7 @@ fn repaint_frame_parts() -> (Analysed, frame::FrameMeta, Cdf53Encoded) {
 /// Classify one frame (taking the repaint mark, as the worker's `Analysed`
 /// arm does), commit tile (0, 0)'s passes and hand every queued datagram to
 /// the wire log. Returns the tile datagrams of that frame.
-fn classify_commit_and_drain(
-    bridge: &mut IoBridge,
-    seq: u32,
-) -> Vec<(crate::transport::protocol::TileHeader, u8)> {
+fn classify_commit_and_drain(bridge: &mut IoBridge, seq: u32) -> Vec<(SentTile, u8)> {
     let (analysed, meta, enc) = repaint_frame_parts();
     bridge.classify_dirty_tiles(&analysed, &meta, 4, 4, seq);
     let before = bridge.hooks.test.sent_log_for_test.len();
@@ -10734,20 +10720,33 @@ fn classify_commit_and_drain(
         seq,
         1200,
     );
-    bridge.drain_scheduler_into_quinn(seq, 0, 1200, usize::MAX);
+    bridge.drain_scheduler_into_quinn(seq, 1200, usize::MAX);
     tile_headers_since(bridge, before)
 }
 
 /// `(header, pass)` of every tile datagram logged after index `from`.
-fn tile_headers_since(
-    bridge: &IoBridge,
-    from: usize,
-) -> Vec<(crate::transport::protocol::TileHeader, u8)> {
+fn tile_headers_since(bridge: &IoBridge, from: usize) -> Vec<(SentTile, u8)> {
     bridge.hooks.test.sent_log_for_test[from..]
         .iter()
-        .filter_map(|d| crate::transport::protocol::decode_tile_datagram(d).ok())
-        .map(|(_, th, _)| (th, th.pass))
+        .filter_map(|d| match ghostframe_protocol::record::parse_record(d) {
+            Ok(ghostframe_protocol::record::Record::Tile(t)) => Some((
+                SentTile {
+                    repaint: t.repaint,
+                    pass: t.pass,
+                },
+                t.pass,
+            )),
+            _ => None,
+        })
         .collect()
+}
+
+/// What the repaint tests read of a tile record they logged.
+#[derive(Debug, Clone, Copy)]
+struct SentTile {
+    repaint: bool,
+    #[allow(dead_code, reason = "kept for the failure message")]
+    pass: u8,
 }
 
 fn repaint_test_bridge() -> (IoBridge, UnixStream) {
@@ -10890,7 +10889,7 @@ async fn a_stranded_reenqueue_of_a_marked_generation_keeps_the_bit() {
     let queued = bridge.tile.scheduler.refinement_peek_for_test();
     assert!(!queued.is_empty(), "premise: passes were re-enqueued");
     assert!(queued.iter().all(|w| w.repaint), "{queued:?}");
-    bridge.drain_scheduler_into_quinn(1, 0, 1200, usize::MAX);
+    bridge.drain_scheduler_into_quinn(1, 1200, usize::MAX);
     let resent = tile_headers_since(&bridge, before);
     assert!(!resent.is_empty() && resent.iter().all(|(th, _)| th.repaint));
 

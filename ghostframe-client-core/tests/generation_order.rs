@@ -19,11 +19,12 @@ use ghostframe_client_core::{
 };
 use ghostframe_protocol::codec::cdf53;
 use ghostframe_protocol::fec::feedback::BundleAckBatch;
-use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::TileRecord;
 use proptest::prelude::*;
 
-const TILE_X: u8 = 2;
-const TILE_Y: u8 = 1;
+const TILE_X: u16 = 2;
+const TILE_Y: u16 = 1;
 
 fn core() -> ClientCore {
     let mut c = ClientCore::new(
@@ -118,7 +119,7 @@ fn datagram(g: &Generation, pass: u8, wire_seq: u32) -> Vec<u8> {
 }
 
 fn raw_datagram(
-    tile: (u8, u8),
+    tile: (u16, u16),
     codec: Codec,
     generation: u8,
     label: u32,
@@ -126,25 +127,22 @@ fn raw_datagram(
     payload: &[u8],
     wire_seq: u32,
 ) -> Vec<u8> {
-    let frags = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: label | TILE_DATAGRAM_FLAG,
+    let frags = vec![
+        TileRecord {
+            codec,
+            repaint: false,
+            pass,
+            frame_seq: label,
             tile_x: tile.0,
             tile_y: tile.1,
-            codec,
-            generation,
-            pass,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        payload,
-        1200,
-    )
-    .unwrap();
+            generation: u16::from(generation),
+            payload,
+        }
+        .encode(),
+    ];
     assert_eq!(frags.len(), 1, "one datagram per pass");
-    let mut bytes = frags.into_iter().next().unwrap();
-    bytes[8..12].copy_from_slice(&wire_seq.to_be_bytes());
-    bytes
+    let _ = wire_seq; // the record id is server-internal and no longer on the wire
+    frags.into_iter().next().unwrap()
 }
 
 fn model_render(g: &Generation) -> Vec<u8> {

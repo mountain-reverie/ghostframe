@@ -24,7 +24,7 @@ fn test_core() -> ClientCore {
 fn h264_frame_reassembles_to_needs_h264() {
     let mut core = test_core();
     let payload: Vec<u8> = (0..3000u32).map(|i| (i % 256) as u8).collect();
-    let dgs = fragment_frame(9, 12_345, true, &payload, 1200).unwrap();
+    let dgs = fragment_frame(9, true, &payload, 1200).unwrap();
     assert!(dgs.len() > 1, "payload should span multiple fragments");
 
     // Deliver out of order except the last one.
@@ -39,7 +39,6 @@ fn h264_frame_reassembles_to_needs_h264() {
         [
             Event::NeedsH264 {
                 frame_seq: 9,
-                timestamp_us: 12_345,
                 is_keyframe: true,
                 ref_frame_seq: REF_FRAME_NONE,
                 flags: FRAME_FLAG_IDR,
@@ -60,14 +59,14 @@ fn a_malformed_fragment_index_is_dropped_not_counted() {
     // Frame datagrams need only the 22-byte FrameHeader (the 24-byte floor is
     // for tiles); these fragments are 22B + 12B payload each.
     let payload: Vec<u8> = (0..24u8).collect();
-    let dgs = fragment_frame(3, 0, false, &payload, 12).unwrap();
+    let dgs = fragment_frame(3, false, &payload, 12).unwrap();
     assert_eq!(dgs.len(), 2); // 24 bytes / 12-byte fragments -> 2 frags
 
     // Synthesize a fragment with frag_idx >= frag_total for this frame: reuse
     // the header bytes but bump frag_idx up to frag_total.
     let mut bad = dgs[0].clone();
-    bad[4] = 0x00;
-    bad[5] = 0x02; // frag_idx = 2 == frag_total (2) -> malformed, must be skipped
+    bad[8] = 0x02;
+    bad[9] = 0x00; // frag_idx = 2 == frag_total (2) -> malformed, must be skipped
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&bad), 0);
     assert!(
         evs.is_empty(),
@@ -97,7 +96,7 @@ fn h264_stale_frame_dropped_after_eviction_window() {
     // Frame 1: incomplete (only fragment 0 of 2). 20-byte payload / 10-byte
     // fragments -> each datagram is 22 + 10 = 32 bytes.
     let payload1: Vec<u8> = (0..20u8).collect();
-    let f1 = fragment_frame(1, 0, false, &payload1, 10).unwrap();
+    let f1 = fragment_frame(1, false, &payload1, 10).unwrap();
     assert_eq!(f1.len(), 2);
     assert!(
         core.handle_datagram(&ghostframe_client_core::frame_one(&f1[0]), 0)
@@ -106,7 +105,7 @@ fn h264_stale_frame_dropped_after_eviction_window() {
 
     // Frames 2, 3, 4 (single-fragment each) advance latest_full_frame_seq.
     for seq in 2..=4u32 {
-        let d = fragment_frame(seq, 0, false, &[9u8; 10], 100).unwrap();
+        let d = fragment_frame(seq, false, &[9u8; 10], 100).unwrap();
         assert_eq!(d.len(), 1);
         let _ = core.handle_datagram(&ghostframe_client_core::frame_one(&d[0]), 0);
     }
@@ -144,10 +143,10 @@ fn h264_v2_reference_info_reaches_the_event() {
     };
     // The reference (frame 41) was delivered: a P frame whose reference never
     // was is held back (`ref_break.rs`).
-    for dg in fragment_frame(41, 0, true, &[1u8; 10], 1000).unwrap() {
+    for dg in fragment_frame(41, true, &[1u8; 10], 1000).unwrap() {
         core.handle_datagram(&ghostframe_client_core::frame_one(&dg), 0);
     }
-    let dgs = fragment_frame_ref(42, 7, info, &payload, 1000).unwrap();
+    let dgs = fragment_frame_ref(42, info, &payload, 1000).unwrap();
     assert_eq!(dgs.len(), 3);
     let mut evs = Vec::new();
     for dg in &dgs {
@@ -178,12 +177,12 @@ fn h264_final_fragment_with_zero_or_one_payload_bytes_completes_the_frame() {
     for tail in [0usize, 1] {
         let mut core = test_core();
         let payload: Vec<u8> = (0..(100 + tail) as u32).map(|i| i as u8).collect();
-        let dgs = fragment_frame(11, 0, false, &payload, 100).unwrap();
+        let dgs = fragment_frame(11, false, &payload, 100).unwrap();
         assert_eq!(dgs.len(), if tail == 0 { 1 } else { 2 });
         if tail == 1 {
             assert_eq!(
                 dgs[1].len(),
-                ghostframe_protocol::protocol::FRAME_HEADER_SIZE + 1
+                ghostframe_protocol::record::H264_FRAGMENT_HEADER_LEN + 1
             );
             assert!(dgs[1].len() < 24, "premise: below the tile floor");
         }
@@ -208,10 +207,10 @@ fn h264_final_fragment_with_zero_or_one_payload_bytes_completes_the_frame() {
 fn h264_empty_access_unit_single_fragment_is_delivered() {
     // fragment_frame of an empty payload yields one 22-byte datagram.
     let mut core = test_core();
-    let dgs = fragment_frame(12, 0, true, &[], 100).unwrap();
+    let dgs = fragment_frame(12, true, &[], 100).unwrap();
     assert_eq!(
         dgs[0].len(),
-        ghostframe_protocol::protocol::FRAME_HEADER_SIZE
+        ghostframe_protocol::record::H264_FRAGMENT_HEADER_LEN
     );
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&dgs[0]), 0);
     assert!(

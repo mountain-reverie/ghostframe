@@ -55,7 +55,6 @@ fn dispatch(
             pixels,
             stride: W * 4,
             seq: 1,
-            timestamp_us: 0,
         },
         1200,
         SchedulerEmissionPolicy::GpuClassifierDriven,
@@ -63,7 +62,7 @@ fn dispatch(
     );
     // The dispatch's own budget lets only the first passes out; flush the
     // rest under the same frame sequence so every pass is in the cache.
-    b.drain_scheduler_into_quinn(1, 0, 1200, usize::MAX);
+    b.drain_scheduler_into_quinn(1, 1200, usize::MAX);
 }
 
 /// Rebuild the tile from the Cdf53 passes the emitter sent for it (cached by
@@ -73,9 +72,9 @@ fn decode_from_scheduler(b: &IoBridge, tx: u8, ty: u8) -> Vec<u8> {
     use crate::transport::reliable_emitter::EmitKey;
     let mut sent: Vec<(u8, Vec<u8>)> = Vec::new();
     for p in 0..cdf53::CDF53_PASS_COUNT as u8 {
-        let key = EmitKey::new(1 | TILE_DATAGRAM_FLAG, tx, ty, p);
+        let key = EmitKey::new(1, tx, ty, p);
         if let Some(e) = b.wire.reliable_emitter.cache.get(&key) {
-            sent.push((p, e.datagram[24..].to_vec()));
+            sent.push((p, e.datagram[14..].to_vec()));
         }
     }
     assert!(!sent.is_empty(), "no Cdf53 pass was sent for ({tx},{ty})");
@@ -303,7 +302,7 @@ async fn a_frame_left_on_the_gpu_commits_its_fallback_tiles_by_coordinate() {
             "tile ({tx},{ty}) must decode to the held frame exactly"
         );
     }
-    let solid = crate::transport::reliable_emitter::EmitKey::new(1 | TILE_DATAGRAM_FLAG, 1, 0, 0);
+    let solid = crate::transport::reliable_emitter::EmitKey::new(1, 1, 0, 0);
     let sent = b.wire.reliable_emitter.cache.get(&solid).expect("sent");
-    assert_eq!(sent.datagram[24..], [4, 3, 2, 1]);
+    assert_eq!(sent.datagram[14..], [4, 3, 2, 1]);
 }

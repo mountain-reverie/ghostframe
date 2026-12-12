@@ -103,7 +103,7 @@ pub trait TileSink {
     fn acquire(&mut self) -> Option<TileOut<'_>>;
 
     /// The slot last returned by `acquire` now holds the pixels of this tile.
-    fn commit(&mut self, frame_seq: u32, tile_x: u8, tile_y: u8) -> Self::Placed;
+    fn commit(&mut self, frame_seq: u32, tile_x: u16, tile_y: u16) -> Self::Placed;
 }
 
 /// A sink with no slots: every tile goes to a `Vec`.
@@ -116,7 +116,7 @@ impl TileSink for NoSlots {
         None
     }
 
-    fn commit(&mut self, _: u32, _: u8, _: u8) -> Self::Placed {
+    fn commit(&mut self, _: u32, _: u16, _: u16) -> Self::Placed {
         unreachable!("NoSlots never hands out a slot to commit")
     }
 }
@@ -129,8 +129,8 @@ pub enum Decoded<P> {
     /// A tile whose pixels were written into a slot the sink handed out.
     Placed {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         placed: P,
     },
 }

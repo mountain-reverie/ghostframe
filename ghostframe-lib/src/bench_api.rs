@@ -13,4 +13,5 @@ pub use crate::transport::reliable_emitter::{EmitKey, ReliableTileEmitter};
 pub use crate::transport::scheduler::{Scheduler, TileWork, WorkState};
 pub use ghostframe_protocol::codec::{cdf53, pal_rle, solid};
 pub use ghostframe_protocol::protocol;
+pub use ghostframe_protocol::record;
 pub use ghostframe_protocol::tile::{BPP, TILE_SIZE};

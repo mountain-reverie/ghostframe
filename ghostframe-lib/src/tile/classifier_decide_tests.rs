@@ -1885,7 +1885,7 @@ fn motion_classifier() -> Classifier {
 #[test]
 fn a_fade_followed_by_still_ticks_does_not_enter() {
     let mut c = motion_classifier();
-    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(38), 35, 16_667, 0, 45);
+    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(39), 35, 16_667, 0, 45);
     assert_eq!(mode, FrameMode::TileCodec, "{reasons:?}");
     assert!(!reasons.contains(&"bandwidth_short"), "{reasons:?}");
 }
@@ -1895,7 +1895,7 @@ fn a_fade_followed_by_still_ticks_does_not_enter() {
 #[test]
 fn sustained_motion_above_the_line_still_enters() {
     let mut c = motion_classifier();
-    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(38), 75, 16_667, 0, 0);
+    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(39), 75, 16_667, 0, 0);
     assert_eq!(mode, FrameMode::H264, "{reasons:?}");
     assert!(reasons.contains(&"bandwidth_short"), "{reasons:?}");
 }
@@ -1917,7 +1917,7 @@ fn motion_slower_than_the_capture_rate_still_enters() {
 fn the_fade_enters_when_the_motion_gap_rule_is_off() {
     let mut c = motion_classifier();
     c.set_motion_gap_us(u64::MAX);
-    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(38), 35, 16_667, 0, 45);
+    let (mode, reasons) = drive_motion(&mut c, &cdf53_states(39), 35, 16_667, 0, 45);
     assert_eq!(mode, FrameMode::H264, "{reasons:?}");
     assert!(reasons.contains(&"bandwidth_short"), "{reasons:?}");
 }

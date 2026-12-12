@@ -17,7 +17,7 @@ const INSTANCE_STRIDE: u64 = 12;
 /// color_packed: u32`, little-endian. The colour is the wire's BGRA bytes
 /// unchanged: the shader's `unpack4x8unorm` reads them as a little-endian u32
 /// whose LSB-first byte order is exactly BGRA, then swizzles to RGBA.
-pub(crate) fn pack_instances(tiles: &[(u8, u8, [u8; 4])]) -> Vec<u8> {
+pub(crate) fn pack_instances(tiles: &[(u16, u16, [u8; 4])]) -> Vec<u8> {
     let mut data = Vec::with_capacity(tiles.len() * INSTANCE_STRIDE as usize);
     for (tile_x, tile_y, bgra) in tiles {
         data.extend_from_slice(&(*tile_x as u32).to_le_bytes());
@@ -146,7 +146,7 @@ impl SolidPipeline {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         fb: &Framebuffer,
-        tiles: &[(u8, u8, [u8; 4])],
+        tiles: &[(u16, u16, [u8; 4])],
     ) {
         crate::submit::submit_now(device, queue, "ghostframe-solid-draw", |e| {
             self.encode(device, queue, e, fb, tiles)
@@ -173,7 +173,7 @@ impl SolidPipeline {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         fb: &Framebuffer,
-        tiles: &[(u8, u8, [u8; 4])],
+        tiles: &[(u16, u16, [u8; 4])],
     ) -> bool {
         if tiles.is_empty() {
             return false;

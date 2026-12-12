@@ -39,7 +39,7 @@ fn dims(w: u32, h: u32) -> Event {
     }
 }
 
-fn solid(frame_seq: u32, tile_x: u8, tile_y: u8, bgra: [u8; 4]) -> Event {
+fn solid(frame_seq: u32, tile_x: u16, tile_y: u16, bgra: [u8; 4]) -> Event {
     Event::TilePayload {
         frame_seq,
         tile_x,
@@ -102,25 +102,20 @@ async fn a_refused_frame_size_leaves_the_renderer_unchanged() {
 #[wasm_bindgen_test]
 async fn datagrams_reach_the_renderer_without_their_bytes_reaching_js() {
     use ghostframe_client_wasm::core::{client_config, feed_datagrams, new_client_core};
-    use ghostframe_protocol::protocol::{
-        Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile,
-    };
+    use ghostframe_protocol::protocol::Codec;
+    use ghostframe_protocol::record::TileRecord;
 
-    let datagrams = fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: 5 | TILE_DATAGRAM_FLAG,
-            tile_x: 1,
-            tile_y: 1,
-            codec: Codec::Solid,
-            generation: 1,
-            pass: 0,
-            timestamp_us: 0,
-            repaint: false,
-        },
-        &RED, // a Solid payload is one BGRA quad
-        1200,
-    )
-    .unwrap();
+    let datagrams = [TileRecord {
+        codec: Codec::Solid,
+        repaint: false,
+        pass: 0,
+        frame_seq: 5,
+        tile_x: 1,
+        tile_y: 1,
+        generation: 1,
+        payload: &RED,
+    }
+    .encode()];
     let mut core = new_client_core(client_config(true, true), 0);
     let mut r = new_renderer("auto").await;
     r.apply(dims(64, 64)).unwrap();
@@ -319,7 +314,7 @@ async fn an_idle_tick_does_not_touch_the_gpu_and_an_event_wakes_it() {
     assert_eq!(r.submit_count(), before.0 + 1);
 }
 
-fn bad_palrle(frame_seq: u32, x: u8, y: u8) -> Event {
+fn bad_palrle(frame_seq: u32, x: u16, y: u16) -> Event {
     // Two palette colours, indices 15: out of range, which the shader reports.
     Event::TilePayload {
         frame_seq,
@@ -441,7 +436,7 @@ fn passes(seed: u32) -> Vec<PrevalidatedCdf53> {
         .collect()
 }
 
-fn pass_event(p: &PrevalidatedCdf53, x: u8, y: u8, seq: u32, first: bool) -> Event {
+fn pass_event(p: &PrevalidatedCdf53, x: u16, y: u16, seq: u32, first: bool) -> Event {
     Event::TilePayload {
         frame_seq: seq,
         tile_x: x,
@@ -459,7 +454,7 @@ fn pass_event(p: &PrevalidatedCdf53, x: u8, y: u8, seq: u32, first: bool) -> Eve
 async fn paint_cdf53(mode: &str) -> (WebRenderer, Vec<u8>) {
     let mut r = new_renderer(mode).await;
     r.apply(dims(64, 64)).unwrap();
-    for (i, (x, y)) in [(0u8, 0u8), (1, 1)].into_iter().enumerate() {
+    for (i, (x, y)) in [(0u16, 0u16), (1, 1)].into_iter().enumerate() {
         for (k, p) in passes(i as u32 + 1).iter().enumerate() {
             r.apply(pass_event(p, x, y, 1, k == 0)).unwrap();
         }
@@ -739,8 +734,8 @@ async fn an_8k_frame_is_accepted_and_every_tile_of_a_full_repaint_is_drawn() {
     for i in 0..COLS8K * ROWS8K {
         r.apply(Event::TileReady {
             frame_seq: 5,
-            tile_x: (i % COLS8K) as u8,
-            tile_y: (i / COLS8K) as u8,
+            tile_x: (i % COLS8K) as u16,
+            tile_y: (i / COLS8K) as u16,
             rgba: index_rgba(i).repeat(32 * 32),
         })
         .expect("tile");
@@ -776,7 +771,7 @@ async fn an_8k_frame_decodes_cdf53_in_its_last_tile_on_whichever_path_it_gets() 
     // The plane store of 32400 tiles is 166 MiB: on an adapter with a 128 MiB
     // storage binding the grid refuses it and the CPU decoder takes over. Either
     // way the last tile must come out exact.
-    let (tx, ty) = ((COLS8K - 1) as u8, (ROWS8K - 1) as u8);
+    let (tx, ty) = ((COLS8K - 1) as u16, (ROWS8K - 1) as u16);
     for (k, p) in passes(3).iter().enumerate() {
         r.apply(pass_event(p, tx, ty, 1, k == 0)).unwrap();
     }

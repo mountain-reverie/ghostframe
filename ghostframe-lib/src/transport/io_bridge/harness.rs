@@ -987,7 +987,6 @@ impl IoBridge {
             // (`tile::mod.rs`'s `TileGrid::try_new`).
             self.emit_frame_dimensions(
                 inj.seq,
-                inj.timestamp_us,
                 cols * crate::tile::TILE_SIZE,
                 rows * crate::tile::TILE_SIZE,
             );
@@ -995,7 +994,7 @@ impl IoBridge {
             // The admission pass -- rate, depth gate, drain -- is shared with
             // `dispatch_dirty_tiles_via_scheduler` via `emit_via_scheduler`.
             // See its doc comment.
-            self.emit_via_scheduler(inj.seq, inj.timestamp_us, max_frag);
+            self.emit_via_scheduler(inj.seq, max_frag);
         }
         // Mirror the frame path's post-dispatch sweep of stuck entries.
         self.sweep_stuck_entries();

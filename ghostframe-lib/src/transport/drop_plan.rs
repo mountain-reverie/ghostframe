@@ -10,38 +10,30 @@
 //! ## Why this lives here, not at the QUIC layer
 //!
 //! Not in the browserless harness's `rule()`, which operates on raw UDP
-//! payloads, i.e. QUIC packets. That is the wrong layer: application tile datagrams travel
-//! *inside* QUIC DATAGRAM frames, encrypted, so `is_tile_datagram` and the
-//! tile-coordinate offsets below are meaningless once QUIC has touched the
-//! bytes. Measured on a scene that genuinely delivers a tile
+//! payloads, i.e. QUIC packets. That is the wrong layer: application records
+//! travel *inside* QUIC DATAGRAM frames, encrypted, so reading a record kind
+//! and tile coordinates is meaningless once QUIC has touched the bytes.
+//! Measured on a scene that genuinely delivers a tile
 //! (`a_single_solid_tile_arrives_on_a_perfect_link`): 20 server-to-client
-//! packets, and `is_tile_datagram` returned true exactly once — on packet
-//! #1, the QUIC Initial (long-header, `byte0=0xc3`), because bit 7 of byte 0
-//! is the unprotected long-header form bit. Every packet that could
-//! actually carry a tile is short-header, where that bit is always 0. So a
-//! rule wired in at that layer could never drop a tile, and a rule whose
-//! coordinates happened to match the Initial's bytes 16/17 would eat the
-//! handshake instead — while still reporting that it fired, fabricating the
-//! "this drop is real" signal by destroying the connection.
+//! packets, and a "tile" test on the first byte's top bit was true exactly
+//! once -- on packet #1, the QUIC Initial (long-header, `byte0=0xc3`), because
+//! bit 7 of byte 0 is the unprotected long-header form bit. A rule wired in at
+//! that layer could never drop a tile, and a rule whose coordinates happened to
+//! match the Initial's bytes would eat the handshake instead -- while still
+//! reporting that it fired, fabricating the "this drop is real" signal by
+//! destroying the connection.
 //!
 //! `IoBridge::send_to_all_sessions` is the plaintext seam instead: it takes
-//! the application datagram *before* QUIC encrypts it, and already hosts
+//! the application record *before* it is framed and QUIC encrypts it, and already hosts
 //! the equivalent `outbound_loss` hook for probabilistic loss. This plan is
 //! consulted there, immediately after that hook.
 //!
-//! Wire constants are imported rather than re-declared, for the reason
-//! `pump.rs` (in `ghostframe-e2e`) gives: the production framing helpers are
-//! `pub` specifically so nothing consulting them can drift from what
-//! actually goes on the wire.
+//! Records are read with `parse_record` rather than by offsets, for the reason
+//! `pump.rs` (in `ghostframe-e2e`) gives: the production parser is `pub`
+//! specifically so nothing consulting it can drift from what actually goes on
+//! the wire.
 
-use crate::transport::protocol::{DATAGRAM_HEADER_SIZE, FRAME_HEADER_SIZE, is_tile_datagram};
-
-/// Tile coordinates are the first two bytes of `TileHeader`, which follows
-/// the fixed-size `DatagramHeader`.
-const TILE_X_OFFSET: usize = DATAGRAM_HEADER_SIZE;
-const TILE_Y_OFFSET: usize = DATAGRAM_HEADER_SIZE + 1;
-/// Shortest payload whose byte at `TILE_Y_OFFSET` exists.
-const MIN_TILE_LEN: usize = TILE_Y_OFFSET + 1;
+use ghostframe_protocol::record::{Record, parse_record};
 
 /// Drop the given occurrences of datagrams carrying this tile.
 ///
@@ -49,15 +41,12 @@ const MIN_TILE_LEN: usize = TILE_Y_OFFSET + 1;
 /// `vec![0]` drops the first and lets every later one through, which is the
 /// "last write lost, then static" case.
 ///
-/// Note that `(255, 255)` is not a tile: it is the frame-dimensions sentinel
-/// (`FRAME_DIMENSIONS_SENTINEL_X`/`_Y`), and `(254, 254)` is not a tile
-/// either: it is the eviction-notice sentinel (`EVICTION_SENTINEL_X`/`_Y`
-/// in `ghostframe-protocol/src/eviction.rs`), so a rule naming either would
-/// drop control traffic rather than picture content.
+/// Only TILE records match: FRAME_DIMENSIONS and EVICTION are records of their
+/// own, so no tile coordinate can name control traffic.
 #[derive(Debug, Clone)]
 pub struct DropRule {
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     pub occurrences: Vec<u32>,
 }
 
@@ -208,16 +197,14 @@ impl DropPlan {
     }
 
     /// The frame-fragment half of [`Self::should_drop`].
-    fn should_drop_frame(&mut self, payload: &[u8]) -> bool {
-        if self.frame_rules.is_empty()
-            || payload.len() < FRAME_HEADER_SIZE
-            || payload[0] & 0x80 != 0
-        {
+    fn should_drop_frame(&mut self, record: Option<&Record<'_>>) -> bool {
+        let Some(Record::H264Fragment(f)) = record else {
+            return false;
+        };
+        if self.frame_rules.is_empty() {
             return false;
         }
-        let frame_seq = u32::from_be_bytes(payload[0..4].try_into().unwrap());
-        let frag_idx = u16::from_be_bytes(payload[4..6].try_into().unwrap());
-        let frag_total = u16::from_be_bytes(payload[6..8].try_into().unwrap());
+        let (frame_seq, frag_idx, frag_total) = (f.frame_seq, f.frag_idx, f.frag_total);
         if frag_idx >= frag_total {
             return false; // parity
         }
@@ -259,25 +246,23 @@ impl DropPlan {
         &self.dropped
     }
 
-    /// True if this datagram should be dropped. Advances the per-rule
+    /// True if this record should be dropped. Advances the per-rule
     /// occurrence counter for whichever rule matched.
     pub fn should_drop(&mut self, payload: &[u8]) -> bool {
-        if self.should_drop_frame(payload) {
+        // Anything that is not a well-formed record (an ACK batch, a short
+        // buffer) names nothing: never dropped, however long it is.
+        let record = parse_record(payload).ok();
+        if self.should_drop_frame(record.as_ref()) {
             return true;
         }
+        let Some(Record::Tile(t)) = record else {
+            return false;
+        };
         if self.rules.is_empty() {
             return false;
         }
-        // Both guards are load-bearing and independent: a non-tile datagram
-        // can be longer than MIN_TILE_LEN and carry arbitrary bytes at the
-        // coordinate offsets. An ACK batch is exactly that.
-        if payload.len() < MIN_TILE_LEN || !is_tile_datagram(payload) {
-            return false;
-        }
-        let tx = payload[TILE_X_OFFSET];
-        let ty = payload[TILE_Y_OFFSET];
         for (i, rule) in self.rules.iter().enumerate() {
-            if rule.tile_x == tx && rule.tile_y == ty {
+            if rule.tile_x == t.tile_x && rule.tile_y == t.tile_y {
                 let n = self.seen[i];
                 self.seen[i] = n.saturating_add(1);
                 let drop = rule.occurrences.contains(&n);
@@ -295,14 +280,21 @@ impl DropPlan {
 mod tests {
     use super::*;
 
-    /// Build a minimal tile datagram: flag bit in byte 0, tile_x at 16,
-    /// tile_y at 17. Everything else is zero — `DropPlan` reads nothing else.
-    fn tile_datagram(tile_x: u8, tile_y: u8) -> Vec<u8> {
-        let mut v = vec![0u8; 20];
-        v[0] = 0x80;
-        v[TILE_X_OFFSET] = tile_x;
-        v[TILE_Y_OFFSET] = tile_y;
-        v
+    /// A minimal TILE record at `(tile_x, tile_y)`.
+    fn tile_datagram(tile_x: u16, tile_y: u16) -> Vec<u8> {
+        use ghostframe_protocol::protocol::Codec;
+        use ghostframe_protocol::record::TileRecord;
+        TileRecord {
+            codec: Codec::Solid,
+            repaint: false,
+            pass: 0,
+            frame_seq: 1,
+            tile_x,
+            tile_y,
+            generation: 0,
+            payload: &[0; 4],
+        }
+        .encode()
     }
 
     #[test]
@@ -333,13 +325,12 @@ mod tests {
         assert!(plan.should_drop(&tile_datagram(2, 3)));
     }
 
-    /// The tile-flag guard, isolated from the length guard.
-    ///
-    /// An ACK batch (`FEC_ACK_MSG_TYPE` = 0x01) runs well
-    /// past byte 17, and whatever entry bytes land there are arbitrary — they
-    /// can equal any tile coordinate. Without the flag check a plan would
-    /// silently eat acknowledgements, corrupting the very feedback path these
-    /// scenes measure, while still looking like a successful tile drop.
+    /// The kind guard: an ACK batch (`FEC_ACK_MSG_TYPE` = 0x01, which is also
+    /// TILE's kind byte) runs well past the coordinate bytes, and whatever entry
+    /// bytes land there are arbitrary -- they can equal any tile coordinate.
+    /// Without the codec and length checks a plan would silently eat
+    /// acknowledgements, corrupting the very feedback path these scenes
+    /// measure, while still looking like a successful tile drop.
     #[test]
     fn a_non_tile_datagram_is_never_dropped_however_long_it_is() {
         let mut plan = DropPlan::new(vec![DropRule {
@@ -347,14 +338,19 @@ mod tests {
             tile_y: 0,
             occurrences: vec![0],
         }]);
+        // An ACK-shaped buffer: first byte 0x01, the coordinate bytes equal to
+        // the rule's, codec byte 0 (not a codec: no tile record parses).
         let mut ack = vec![0u8; 32];
         ack[0] = 0x01;
-        ack[TILE_X_OFFSET] = 6;
-        ack[TILE_Y_OFFSET] = 0;
+        ack[8] = 6;
         assert!(
             !plan.should_drop(&ack),
             "a non-tile datagram must never drop"
         );
+        // A record of another kind with the same bytes.
+        let mut other = tile_datagram(6, 0);
+        other[0] = 0x02;
+        assert!(!plan.should_drop(&other));
         assert_eq!(plan.drops(), &[0]);
         assert!(
             plan.should_drop(&tile_datagram(6, 0)),
@@ -369,27 +365,21 @@ mod tests {
             tile_y: 0,
             occurrences: vec![0],
         }]);
-        assert!(!plan.should_drop(&[0x80u8, 0, 0]));
+        assert!(!plan.should_drop(&[0x01u8, 3, 0]));
+        let whole = tile_datagram(0, 0);
+        assert!(!plan.should_drop(&whole[..whole.len() - 5]), "header cut");
+        assert!(plan.should_drop(&whole));
     }
 
-    /// Pins the exact length boundary: an off-by-one here would index out of
-    /// bounds on a 17-byte datagram.
+    /// Coordinates above 254 name tiles too (they were sentinels once).
     #[test]
-    fn reads_coordinates_at_the_exact_length_boundary() {
+    fn coordinates_past_254_are_tiles() {
         let mut plan = DropPlan::new(vec![DropRule {
-            tile_x: 9,
-            tile_y: 9,
+            tile_x: 300,
+            tile_y: 255,
             occurrences: vec![0],
         }]);
-        let mut dg = vec![0u8; MIN_TILE_LEN];
-        dg[0] = 0x80;
-        dg[TILE_X_OFFSET] = 9;
-        dg[TILE_Y_OFFSET] = 9;
-        assert!(plan.should_drop(&dg), "18 bytes carries both coordinates");
-        assert!(
-            !plan.should_drop(&dg[..MIN_TILE_LEN - 1]),
-            "one byte shorter must be ignored, not indexed"
-        );
+        assert!(plan.should_drop(&tile_datagram(300, 255)));
     }
 
     /// The whole `occurrences` list is honoured, not just its first entry.
@@ -407,11 +397,16 @@ mod tests {
     }
 
     fn frame_datagram(frame_seq: u32, frag_idx: u16, frag_total: u16) -> Vec<u8> {
-        let mut v = vec![0u8; FRAME_HEADER_SIZE + 4];
-        v[0..4].copy_from_slice(&frame_seq.to_be_bytes());
-        v[4..6].copy_from_slice(&frag_idx.to_be_bytes());
-        v[6..8].copy_from_slice(&frag_total.to_be_bytes());
-        v
+        ghostframe_protocol::record::H264Fragment {
+            flags: 0,
+            slots: 0,
+            frame_seq,
+            frag_idx,
+            frag_total,
+            ref_frame_seq: 0,
+            payload: &[0; 4],
+        }
+        .encode()
     }
 
     #[test]
@@ -463,7 +458,7 @@ mod tests {
             occurrences: vec![0],
         }]);
         assert!(!plan.should_drop(&tile_datagram(0, 0)));
-        assert!(!plan.should_drop(&[0u8; FRAME_HEADER_SIZE - 1]));
+        assert!(!plan.should_drop(&frame_datagram(0, 0, 1)[..15]));
         assert_eq!(plan.frame_drops(), &[0]);
     }
 

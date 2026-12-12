@@ -33,7 +33,7 @@ pub use ghostframe_protocol::feedback_stream::DECODE_ERROR_SIZE;
 
 pub struct DecodeErrorBatcher {
     /// (codec, tile_x, tile_y) -> last-emit timestamp (µs).
-    per_key: HashMap<(u8, u8, u8), u64>,
+    per_key: HashMap<(u8, u16, u16), u64>,
     /// Sliding window of emission timestamps (µs).
     recent_emits: VecDeque<u64>,
 }
@@ -51,8 +51,8 @@ impl DecodeErrorBatcher {
     pub fn report(
         &mut self,
         codec: Codec,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         code: DecodeErrorCode,
         now_us: u64,
     ) -> Option<Vec<u8>> {
@@ -83,8 +83,8 @@ impl DecodeErrorBatcher {
         let mut buf = Vec::with_capacity(DECODE_ERROR_SIZE);
         DecodeErrorMsg {
             codec: codec_byte,
-            tile_x: u16::from(tile_x),
-            tile_y: u16::from(tile_y),
+            tile_x,
+            tile_y,
             error_code: code as u8,
         }
         .encode(&mut buf);

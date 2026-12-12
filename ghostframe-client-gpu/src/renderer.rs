@@ -486,8 +486,8 @@ impl Renderer {
     pub fn apply_slot_tile(
         &mut self,
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         slot: SlotRef,
     ) -> bool {
         let Some(pool) = &self.slots.pool else {

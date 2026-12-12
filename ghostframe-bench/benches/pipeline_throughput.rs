@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Throughput of CPU-only pipeline primitives that run on every frame:
 //!  * `DirtyTracker::update` (tile diff)
-//!  * `protocol::fragment_tile` and `fragment_frame` (MTU split)
+//!  * `TileRecord::encode` and `fragment_frame` (MTU split)
 //!
 //! These have no GPU dependency, so they run on every CI machine.
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
 
-use ghostframe_lib::bench_api::protocol::{
-    Codec, TileFragmentInputs, fragment_frame, fragment_tile, max_fragment_payload,
-};
+use ghostframe_lib::bench_api::protocol::{Codec, fragment_frame};
+use ghostframe_lib::bench_api::record::TileRecord;
 use ghostframe_lib::bench_api::{BPP, DirtyTracker, TILE_SIZE};
 
 const FRAME_SIZES: &[(u32, u32)] = &[
@@ -55,26 +54,25 @@ fn bench_dirty_tracker(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_fragment_tile(c: &mut Criterion) {
-    let mut group = c.benchmark_group("fragment_tile");
+fn bench_tile_record(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tile_record");
     let payload_sizes = [256usize, 1024, 4096, 16384];
     for &n in &payload_sizes {
         let payload = vec![0u8; n];
         group.throughput(Throughput::Bytes(n as u64));
         group.bench_with_input(BenchmarkId::from_parameter(n), &payload, |b, p| {
-            let max_payload = max_fragment_payload(1200);
-            let inputs = TileFragmentInputs {
+            let record = TileRecord {
+                codec: Codec::H264,
+                repaint: false,
+                pass: 0,
                 frame_seq: 0,
                 tile_x: 0,
                 tile_y: 0,
-                codec: Codec::H264,
                 generation: 0,
-                pass: 0,
-                timestamp_us: 0,
-                repaint: false,
+                payload: p,
             };
             b.iter(|| {
-                black_box(fragment_tile(&inputs, p, max_payload).unwrap());
+                black_box(record.encode());
             });
         });
     }
@@ -89,7 +87,7 @@ fn bench_fragment_frame(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(n as u64));
         group.bench_with_input(BenchmarkId::from_parameter(n), &payload, |b, p| {
             b.iter(|| {
-                black_box(fragment_frame(0u32, 0u32, false, p, 1186).unwrap());
+                black_box(fragment_frame(0u32, false, p, 1186).unwrap());
             });
         });
     }
@@ -99,7 +97,7 @@ fn bench_fragment_frame(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_dirty_tracker,
-    bench_fragment_tile,
+    bench_tile_record,
     bench_fragment_frame
 );
 criterion_main!(benches);

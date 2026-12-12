@@ -28,8 +28,8 @@ const GPU_TALLY_CHARS: usize = 80;
 #[serde(rename_all = "camelCase")]
 pub struct TileRecord {
     pub seq: u32,
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     pub codec: u8,
     pub payload_len: usize,
     pub fb_width: u32,
@@ -74,8 +74,8 @@ pub struct PaletteWrite {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TilePush {
     pub seq: i64,
-    pub tx: u8,
-    pub ty: u8,
+    pub tx: u16,
+    pub ty: u16,
     pub codec: u8,
     pub c0: String,
     pub ts: f64,
@@ -355,7 +355,7 @@ mod tests {
     use super::*;
     use ghostframe_client_core::DecodeErrorCode;
 
-    fn tile(seq: u32, x: u8, y: u8, data: SlimTileData) -> Routed {
+    fn tile(seq: u32, x: u16, y: u16, data: SlimTileData) -> Routed {
         Routed::Tile(SlimEvent::TilePayload {
             frame_seq: seq,
             tile_x: x,

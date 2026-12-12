@@ -120,12 +120,11 @@ mod moved_from_vitest {
     use super::*;
     use ghostframe_client_core::H264Outcome;
     use ghostframe_client_core::{Event, PollOutput, ResetReason, frame_one, frame_plain};
-    use ghostframe_protocol::eviction::{EvictionReason, build_eviction_datagram};
+    use ghostframe_protocol::eviction::{EvictionReason, build_eviction_record};
     use ghostframe_protocol::fec::feedback::BundleAckBatch;
-    use ghostframe_protocol::protocol::{
-        Codec, NO_ACK, TILE_DATAGRAM_FLAG, TileFragmentInputs, build_frame_dimensions_datagram,
-        fragment_tile,
-    };
+    use ghostframe_protocol::protocol::{Codec, REF_FRAME_NONE};
+    use ghostframe_protocol::record::H264Fragment;
+    use ghostframe_protocol::record::{TileRecord, build_frame_dimensions_record};
 
     fn core_with(h264: bool, payload: bool) -> ClientCore {
         new_client_core(client_config(h264, payload), 0)
@@ -138,23 +137,21 @@ mod moved_from_vitest {
         codec: Codec,
         pass: u8,
         payload: &[u8],
-        max_fragment: usize,
+        _max_fragment: usize,
     ) -> Vec<Vec<u8>> {
-        fragment_tile(
-            &TileFragmentInputs {
-                frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
-                tile_x,
-                tile_y,
+        vec![
+            TileRecord {
                 codec,
-                generation: 1,
-                pass,
-                timestamp_us: 0,
                 repaint: false,
-            },
-            payload,
-            max_fragment,
-        )
-        .unwrap()
+                pass,
+                frame_seq,
+                tile_x: u16::from(tile_x),
+                tile_y: u16::from(tile_y),
+                generation: 1,
+                payload,
+            }
+            .encode(),
+        ]
     }
 
     fn drain(core: &mut ClientCore, now_us: u64) -> Vec<PollOutput> {
@@ -165,8 +162,7 @@ mod moved_from_vitest {
         out
     }
 
-    /// One H.264 frame datagram: the 22-byte v2 header and `payload`. The
-    /// header's `wire_seq` bytes are 0, as the server writes them.
+    /// One H.264 frame datagram: an H264_FRAGMENT record carrying `payload`.
     fn frame_datagram(
         frame_seq: u32,
         frag_idx: u16,
@@ -174,17 +170,16 @@ mod moved_from_vitest {
         idr: bool,
         payload: &[u8],
     ) -> Vec<u8> {
-        let mut v = Vec::new();
-        v.extend_from_slice(&frame_seq.to_be_bytes());
-        v.extend_from_slice(&frag_idx.to_be_bytes());
-        v.extend_from_slice(&frag_total.to_be_bytes());
-        v.extend_from_slice(&0u32.to_be_bytes()); // wire_seq: no longer meaningful, 0
-        v.extend_from_slice(&0u32.to_be_bytes()); // timestamp_us
-        v.push(u8::from(idr)); // flags
-        v.push(0); // slots
-        v.extend_from_slice(&(if idr { NO_ACK } else { 0 }).to_be_bytes()); // ref_frame_seq
-        v.extend_from_slice(payload);
-        v
+        H264Fragment {
+            flags: u8::from(idr),
+            slots: 0,
+            frame_seq,
+            frag_idx,
+            frag_total,
+            ref_frame_seq: if idr { REF_FRAME_NONE } else { 0 },
+            payload,
+        }
+        .encode()
     }
 
     // ---- datagram_batch.test.ts ----
@@ -301,7 +296,7 @@ mod moved_from_vitest {
     #[test]
     fn the_eviction_notice_is_one_evicted_event_with_its_reason() {
         let mut core = core_with(false, false);
-        let dg = build_eviction_datagram(EvictionReason::DisplacedByNewSession);
+        let dg = build_eviction_record(EvictionReason::DisplacedByNewSession);
         let events = core.handle_datagram(&frame_one(dg), 0);
         let evicted: Vec<_> = events
             .iter()
@@ -433,7 +428,7 @@ mod moved_from_vitest {
     fn frame(seq: u32, idr: bool, reference: u32) -> Vec<u8> {
         let mut v = frame_datagram(seq, 0, 1, idr, &[7, 7]);
         if !idr {
-            v[18..22].copy_from_slice(&reference.to_be_bytes());
+            v[12..16].copy_from_slice(&reference.to_le_bytes());
         }
         v
     }
@@ -622,7 +617,7 @@ mod moved_from_vitest {
 
     /// `(frame_seq, tile_x, tile_y, pass_idx, bit_planes)` of each completed
     /// tile in the events.
-    fn payload_events(core: &mut ClientCore, dg: &[u8]) -> Vec<(u32, u8, u8, u8, Vec<u8>)> {
+    fn payload_events(core: &mut ClientCore, dg: &[u8]) -> Vec<(u32, u16, u16, u8, Vec<u8>)> {
         core.handle_datagram(&frame_one(dg), 0)
             .into_iter()
             .filter_map(|e| match e {
@@ -657,18 +652,6 @@ mod moved_from_vitest {
         );
     }
 
-    /// Replaces tile_assembly.test.ts "a tile split over several datagrams is
-    /// refused, whatever order it arrives in".
-    #[test]
-    fn a_tile_split_over_several_datagrams_is_refused() {
-        let mut core = core_with(false, true);
-        let frags = tile(7, 3, 4, Codec::Cdf53, 9, &channels([1, 2, 3]), 8);
-        assert_eq!(frags.len(), 2);
-        for f in frags.iter().rev() {
-            assert!(payload_events(&mut core, f).is_empty());
-        }
-    }
-
     /// Replaces tile_assembly.test.ts "passes, frames and tiles keep their
     /// own identity in the event".
     #[test]
@@ -689,7 +672,7 @@ mod moved_from_vitest {
             let frags = tile(seq, tx, ty, Codec::Cdf53, pass, &body, 1200);
             assert_eq!(
                 payload_events(&mut core, &frags[0]),
-                vec![(seq, tx, ty, pass, planes(lits))]
+                vec![(seq, u16::from(tx), u16::from(ty), pass, planes(lits))]
             );
         }
     }
@@ -699,7 +682,7 @@ mod moved_from_vitest {
     #[test]
     fn frame_dimensions_arrive_as_an_event() {
         let mut core = core_with(false, true);
-        let dg = build_frame_dimensions_datagram(1, 0, 640, 480);
+        let dg = build_frame_dimensions_record(1, 640, 480);
         let ev = core.handle_datagram(&frame_one(dg), 0);
         assert!(ev.iter().any(|e| matches!(
             e,

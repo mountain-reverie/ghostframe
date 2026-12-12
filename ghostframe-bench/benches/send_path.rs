@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Server send-path dispatch cost: scheduler tick -> fragment_tile ->
+//! Server send-path dispatch cost: scheduler tick -> TileRecord::encode ->
 //! `submit_batch` (stamp, retransmit cache, RTO, FEC) -> `drain` into a sender
 //! that does what `WebTransport::send_datagram` does to each datagram.
 //!
@@ -26,7 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
-use ghostframe_lib::bench_api::protocol::{Codec, TileFragmentInputs, fragment_tile};
+use ghostframe_lib::bench_api::protocol::Codec;
+use ghostframe_lib::bench_api::record::TileRecord;
 use ghostframe_lib::bench_api::{DatagramSender, SendOutcome};
 use ghostframe_lib::bench_api::{EmitKey, ReliableTileEmitter};
 use ghostframe_lib::bench_api::{Scheduler, TileWork, WorkState};
@@ -81,8 +82,6 @@ impl DatagramSender for WtLikeSender {
     }
 }
 
-const MAX_FRAG: usize = 1150;
-
 struct Stage {
     tick: Duration,
     fragment: Duration,
@@ -134,21 +133,19 @@ fn one_frame(cols: u32, rows: u32, payload_len: usize) -> Stage {
     let seq = 7u32 | 0x8000_0000;
     let mut items = Vec::with_capacity(drained.len());
     for work in drained {
-        let dgs = fragment_tile(
-            &TileFragmentInputs {
-                frame_seq: seq,
-                tile_x: work.tile_x,
-                tile_y: work.tile_y,
+        let dgs = vec![
+            TileRecord {
                 codec: work.codec,
-                generation: work.generation,
-                pass: work.pass_idx,
-                timestamp_us: 0,
                 repaint: false,
-            },
-            &work.payload,
-            MAX_FRAG,
-        )
-        .unwrap();
+                pass: work.pass_idx,
+                frame_seq: seq,
+                tile_x: u16::from(work.tile_x),
+                tile_y: u16::from(work.tile_y),
+                generation: u16::from(work.generation),
+                payload: &work.payload,
+            }
+            .encode(),
+        ];
         let key = EmitKey::new(seq, work.tile_x, work.tile_y, work.pass_idx);
         for dg in dgs {
             items.push((key, Bytes::from(dg), work.queued_at, None));

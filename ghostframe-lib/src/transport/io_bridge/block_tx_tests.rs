@@ -28,12 +28,27 @@ fn blocks_bridge(k_max: u8, t_ms: u8, r: u8) -> IoBridge {
     b
 }
 
+/// A well-formed TILE record of `len` bytes for tile (0, 0), made distinct by `i`.
+fn tile_bytes(len: usize, i: u32) -> Vec<u8> {
+    let mut payload = vec![0u8; len - ghostframe_protocol::record::TILE_RECORD_HEADER_LEN];
+    payload[..4].copy_from_slice(&i.to_le_bytes());
+    TileRecord {
+        codec: Codec::Solid,
+        repaint: false,
+        pass: 0,
+        frame_seq: i,
+        tile_x: 0,
+        tile_y: 0,
+        generation: 0,
+        payload: &payload,
+    }
+    .encode()
+}
+
 fn submit_tiles(b: &mut IoBridge, n: u32, probe: Option<ProbeTag>) {
     let now = now_std();
     for i in 0..n {
-        let mut dg = vec![0u8; TILE_LEN];
-        dg[0] = 0x80;
-        dg[16..20].copy_from_slice(&i.to_be_bytes());
+        let dg = tile_bytes(TILE_LEN, i);
         b.wire.reliable_emitter.submit_one(
             EmitKey::new(100 + i, 1, 2, 0),
             dg.into(),
@@ -307,21 +322,19 @@ async fn adaptive_mode_repairs_are_offered_to_the_estimator() {
 
 #[tokio::test]
 async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone_source() {
-    use ghostframe_protocol::protocol::FrameHeader;
+    use ghostframe_protocol::record::H264Fragment;
     let mut b = blocks_bridge(64, 5, 1);
     let h264 = |ws: u32| {
-        let mut dg = Vec::new();
-        FrameHeader {
+        let mut dg = H264Fragment {
+            flags: 0,
+            slots: 0,
             frame_seq: 5,
             frag_idx: ws as u16,
             frag_total: 4,
-            wire_seq: ws,
-            timestamp_us: 0,
-            flags: 0,
-            slots: 0,
             ref_frame_seq: 0,
+            payload: &[],
         }
-        .encode(&mut dg);
+        .encode();
         dg.resize(120, 0);
         dg
     };
@@ -339,7 +352,7 @@ async fn retransmissions_pads_and_control_are_plain_and_a_probe_record_is_a_lone
         .reliable_emitter
         .submit_h264_pad(&template, probe, now_std());
     b.drain_reliable_emitter(now_std());
-    b.emit_frame_dimensions(3, 0, 160, 96);
+    b.emit_frame_dimensions(3, 160, 96);
     b.send_lone_datagram_for_test(H, &[0x05, 1, 2, 3]);
     assert!(b.flush_bundles());
     assert!(
@@ -773,9 +786,7 @@ async fn an_mtu_close_with_no_repairs_hands_off_at_once() {
 fn submit_tiles_at(b: &mut IoBridge, x: u8, n: u32) {
     let now = now_std();
     for i in 0..n {
-        let mut dg = vec![0u8; TILE_LEN];
-        dg[0] = 0x80;
-        dg[16..20].copy_from_slice(&i.to_be_bytes());
+        let dg = tile_bytes(TILE_LEN, i);
         b.wire.reliable_emitter.submit_one(
             EmitKey::new(500 + i, x, 7, 0),
             dg.into(),

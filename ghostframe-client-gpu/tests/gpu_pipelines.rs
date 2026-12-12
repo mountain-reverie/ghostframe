@@ -31,7 +31,7 @@ fn solid_tile_fills_exactly_its_32x32_region_and_swizzles_bgra_to_rgba() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(1u8, 1u8, [0x10, 0x20, 0x30, 0xFF])],
+        &[(1u16, 1u16, [0x10, 0x20, 0x30, 0xFF])],
     );
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
@@ -70,7 +70,7 @@ fn solid_draw_preserves_previously_written_tiles() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(1u8, 1u8, [0x10, 0x20, 0x30, 0xFF])],
+        &[(1u16, 1u16, [0x10, 0x20, 0x30, 0xFF])],
     );
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
@@ -101,8 +101,8 @@ fn multiple_solid_tiles_draw_in_one_pass() {
         &ctx.queue,
         &fb,
         &[
-            (0u8, 0u8, [0x01, 0x02, 0x03, 0xFF]),
-            (1u8, 1u8, [0x04, 0x05, 0x06, 0xFF]),
+            (0u16, 0u16, [0x01, 0x02, 0x03, 0xFF]),
+            (1u16, 1u16, [0x04, 0x05, 0x06, 0xFF]),
         ],
     );
     ctx.device
@@ -149,7 +149,7 @@ fn palrle_decodes_low_nibble_first_against_the_palette() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(0u8, 0u8, 3u8, 2u8, indices)],
+        &[(0u16, 0u16, 3u8, 2u8, indices)],
     );
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
@@ -186,7 +186,7 @@ fn palrle_covers_the_whole_tile_including_the_far_corner() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(0u8, 0u8, 0u8, 1u8, vec![0x00u8; 512])],
+        &[(0u16, 0u16, 0u8, 1u8, vec![0x00u8; 512])],
     );
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
@@ -217,7 +217,7 @@ fn palrle_writes_the_correct_tile_offset() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(1u8, 1u8, 0u8, 1u8, vec![0x00u8; 512])],
+        &[(1u16, 1u16, 0u8, 1u8, vec![0x00u8; 512])],
     );
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
@@ -253,7 +253,7 @@ fn palrle_reports_an_out_of_range_index() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(0u8, 0u8, 0u8, 1u8, vec![0x77u8; 512])],
+        &[(0u16, 0u16, 0u8, 1u8, vec![0x77u8; 512])],
     );
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
@@ -280,7 +280,7 @@ fn palrle_errors_do_not_leak_between_decodes() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(0u8, 0u8, 0u8, 1u8, vec![0x77u8; 512])],
+        &[(0u16, 0u16, 0u8, 1u8, vec![0x77u8; 512])],
     );
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
@@ -297,7 +297,7 @@ fn palrle_errors_do_not_leak_between_decodes() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(0u8, 0u8, 0u8, 1u8, vec![0x00u8; 512])],
+        &[(0u16, 0u16, 0u8, 1u8, vec![0x00u8; 512])],
     );
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
@@ -321,7 +321,7 @@ fn palrle_take_errors_after_device_loss_is_an_error_not_a_panic() {
         &ctx.device,
         &ctx.queue,
         &fb,
-        &[(0u8, 0u8, 0u8, 1u8, vec![0x00u8; 512])],
+        &[(0u16, 0u16, 0u8, 1u8, vec![0x00u8; 512])],
     );
     ctx.device.destroy();
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -397,10 +397,16 @@ fn palrle_frame(ctx: &WgpuContext, max_tiles: Option<usize>) -> (Vec<u8>, Vec<(u
     }
     // Tile 11 names palette entry 7 of a one-entry palette: an error, which
     // the readback must report at the batch's index 11, not at its chunk's.
-    let tiles: Vec<(u8, u8, u8, u8, Vec<u8>)> = (0..16usize)
+    let tiles: Vec<(u16, u16, u8, u8, Vec<u8>)> = (0..16usize)
         .map(|i| {
             let fill = if i == 11 { 0x77 } else { 0x00 };
-            ((i % 4) as u8, (i / 4) as u8, i as u8, 1u8, vec![fill; 512])
+            (
+                (i % 4) as u16,
+                (i / 4) as u16,
+                i as u8,
+                1u8,
+                vec![fill; 512],
+            )
         })
         .collect();
     pipe.decode(&ctx.device, &ctx.queue, &fb, &tiles);

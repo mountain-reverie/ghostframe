@@ -12,7 +12,9 @@ use smallvec::SmallVec;
 
 use super::blocks::{BlockBuilder, BlockSpan, ClosedBlock, SourceKind};
 use crate::config::FecBlockParams;
-use crate::transport::protocol::NO_ACK;
+/// Never a `bundle_seq`: the allocator skips it, so `u32::MAX` stays free for a
+/// receiver that needs a value no bundle carries.
+const NO_BUNDLE_SEQ: u32 = u32::MAX;
 use crate::transport::reliable_emitter::Content;
 use crate::transport::reliable_emitter::emission_queue::WireClass;
 
@@ -122,7 +124,7 @@ impl Packer {
     }
 
     pub(crate) fn alloc_seq(&mut self) -> u32 {
-        if self.next_seq == NO_ACK {
+        if self.next_seq == NO_BUNDLE_SEQ {
             self.next_seq = 0;
         }
         let v = self.next_seq;
@@ -481,12 +483,12 @@ mod tests {
     #[test]
     fn bundle_seq_skips_no_ack_and_reset_restarts() {
         let mut p = Packer::new();
-        p.next_seq = NO_ACK - 1;
+        p.next_seq = NO_BUNDLE_SEQ - 1;
         let a = p.lone(&rec(4, 1), 100, 0);
         let b = p.lone(&rec(4, 1), 100, 0);
         let c = p.lone(&rec(4, 1), 100, 0);
-        assert_eq!(a[0].bundle_seq, NO_ACK - 1);
-        assert_eq!(b[0].bundle_seq, 0, "NO_ACK skipped");
+        assert_eq!(a[0].bundle_seq, NO_BUNDLE_SEQ - 1);
+        assert_eq!(b[0].bundle_seq, 0, "NO_BUNDLE_SEQ skipped");
         assert_eq!(c[0].bundle_seq, 1);
         p.push(&rec(4, 1), meta(0, 0, false), 100, 0);
         p.reset();

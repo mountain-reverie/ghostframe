@@ -58,9 +58,9 @@ pub(crate) fn bundles_of_h264_frame(b: &mut IoBridge, frame_seq: u32) -> Vec<u32
             Ok(Frame::Plain(p)) => records(p.records)
                 .any(|r| {
                     let r = r.expect("a record");
-                    r.len() >= 22
-                        && r[0] & 0x80 == 0
-                        && u32::from_be_bytes(r[0..4].try_into().unwrap()) == frame_seq
+                    r.len() >= 16
+                        && r[0] == 0x02
+                        && u32::from_le_bytes(r[4..8].try_into().unwrap()) == frame_seq
                 })
                 .then_some(p.bundle_seq),
             _ => None,

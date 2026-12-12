@@ -478,7 +478,8 @@ fn the_log_line_reports_every_field_and_omits_empty_histogram_buckets() {
 
 use ghostframe_client_core::{ClientConfig, ClientCore, TileDelivery};
 use ghostframe_protocol::codec::cdf53;
-use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_tile};
+use ghostframe_protocol::protocol::Codec;
+use ghostframe_protocol::record::TileRecord;
 
 /// Drive a real `ClientCore` with a partial sparse pass set and check the
 /// diagnostic names the right tile with the right missing mask.
@@ -488,8 +489,8 @@ use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInput
 #[test]
 #[cfg_attr(miri, ignore = "over two minutes under Miri")]
 fn incomplete_tiles_names_the_tile_and_the_passes_it_is_owed() {
-    const TX: u8 = 4;
-    const TY: u8 = 6;
+    const TX: u16 = 4;
+    const TY: u16 = 6;
 
     let mut core = ClientCore::new(
         ClientConfig {
@@ -513,22 +514,18 @@ fn incomplete_tiles_names_the_tile_and_the_passes_it_is_owed() {
         if *pass_idx == last_idx {
             continue;
         }
-        for dg in fragment_tile(
-            &TileFragmentInputs {
-                frame_seq: 1 | TILE_DATAGRAM_FLAG,
+        {
+            let dg = TileRecord {
+                codec: Codec::Cdf53,
+                repaint: false,
+                pass: *pass_idx,
+                frame_seq: 1,
                 tile_x: TX,
                 tile_y: TY,
-                codec: Codec::Cdf53,
                 generation: 1,
-                pass: *pass_idx,
-                timestamp_us: 0,
-                repaint: false,
-            },
-            payload,
-            1200,
-        )
-        .unwrap()
-        {
+                payload,
+            }
+            .encode();
             core.handle_datagram(&ghostframe_client_core::frame_one(&dg), i as u64 * 1000);
         }
     }
@@ -578,22 +575,18 @@ fn incomplete_tiles_is_empty_when_every_present_pass_arrived() {
     let bgra: Vec<u8> = (0..4096).map(|i| ((i * 11) % 251) as u8).collect();
     let (_present, passes) = cdf53::encode_passes_sparse(&cdf53::forward(&bgra));
     for (i, (pass_idx, payload)) in passes.iter().enumerate() {
-        for dg in fragment_tile(
-            &TileFragmentInputs {
-                frame_seq: 1 | TILE_DATAGRAM_FLAG,
+        {
+            let dg = TileRecord {
+                codec: Codec::Cdf53,
+                repaint: false,
+                pass: *pass_idx,
+                frame_seq: 1,
                 tile_x: 0,
                 tile_y: 0,
-                codec: Codec::Cdf53,
                 generation: 1,
-                pass: *pass_idx,
-                timestamp_us: 0,
-                repaint: false,
-            },
-            payload,
-            1200,
-        )
-        .unwrap()
-        {
+                payload,
+            }
+            .encode();
             core.handle_datagram(&ghostframe_client_core::frame_one(&dg), i as u64 * 1000);
         }
     }

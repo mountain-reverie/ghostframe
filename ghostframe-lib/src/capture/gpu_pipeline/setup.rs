@@ -15,8 +15,8 @@ use super::super::pipeline_builder::{
     alloc_host_readback_buffer_mapped,
 };
 use super::cdf53_encode::{
-    Cdf53Encoder, MAX_TILE_PAYLOAD, RECORD_WORDS, SHARED_BYTES_WG, SizeControl, SubgroupCaps,
-    SubgroupPlan, device_can_run_encode, plan_subgroups,
+    Cdf53Encoder, MAX_TILE_PASSES_PAYLOAD, RECORD_WORDS, SHARED_BYTES_WG, SizeControl,
+    SubgroupCaps, SubgroupPlan, device_can_run_encode, plan_subgroups,
 };
 use super::*;
 
@@ -1950,7 +1950,7 @@ impl Cdf53Out {
                 alloc_host_readback_buffer_mapped::<u8>(
                     device,
                     mem_props,
-                    (slots * MAX_TILE_PAYLOAD) as vk::DeviceSize,
+                    (slots * MAX_TILE_PASSES_PAYLOAD) as vk::DeviceSize,
                     vk::BufferUsageFlags::STORAGE_BUFFER,
                     &format!("{label} payload buffer"),
                 )?;

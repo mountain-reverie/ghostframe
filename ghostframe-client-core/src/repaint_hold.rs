@@ -2,7 +2,7 @@
 //! The repaint hold (issue #478, spec section 3.3).
 //!
 //! When the server leaves H.264 it repaints every tile, and marks every
-//! datagram of those tile generations (`TileHeader::repaint`). A marked CDF
+//! datagram of those tile generations (the TILE record's repaint flag). A marked CDF
 //! 5/3 generation is held here until all its passes have arrived, then
 //! released whole, so the first draw of the tile is lossless and the H.264
 //! picture is never overdrawn by a coarse, progressively refining one.
@@ -88,7 +88,7 @@ fn set_new_generation(ev: &mut Event, value: bool) {
 /// Holds marked CDF 5/3 generations, per tile.
 #[derive(Default)]
 pub(crate) struct RepaintHold {
-    holds: HashMap<(u8, u8), Hold>,
+    holds: HashMap<(u16, u16), Hold>,
     stats: RepaintHoldStats,
 }
 
@@ -105,7 +105,7 @@ impl RepaintHold {
     #[allow(clippy::too_many_arguments, reason = "the brief fixes this signature")]
     pub(crate) fn offer(
         &mut self,
-        tile: (u8, u8),
+        tile: (u16, u16),
         repaint: bool,
         new_generation: bool,
         pass_idx: u8,
@@ -167,7 +167,7 @@ impl RepaintHold {
     /// Solid or PalRle content for `tile`, sent in frame `frame_seq`, arrived:
     /// it replaces whatever is held, unless the hold is from a newer frame (a
     /// datagram that overtook the repaint, or was delayed behind it, is stale).
-    pub(crate) fn supersede(&mut self, tile: (u8, u8), frame_seq: u32) {
+    pub(crate) fn supersede(&mut self, tile: (u16, u16), frame_seq: u32) {
         if let Some(hold) = self.holds.get(&tile) {
             if frame_seq_is_newer(hold.frame_seq, frame_seq) {
                 return;
@@ -192,7 +192,7 @@ impl RepaintHold {
 
     /// Release every hold whose bound has passed, as it stands.
     pub(crate) fn on_timeout(&mut self, now_us: u64) -> Vec<Event> {
-        let mut due: Vec<(u8, u8)> = self
+        let mut due: Vec<(u16, u16)> = self
             .holds
             .iter()
             .filter(|(_, h)| now_us >= h.last_us.saturating_add(REPAINT_HOLD_MAX_US))
@@ -224,7 +224,7 @@ impl RepaintHold {
 mod tests {
     use super::*;
 
-    fn pass_ev(tile: (u8, u8), pass: u8, present: Option<u16>, new_generation: bool) -> Event {
+    fn pass_ev(tile: (u16, u16), pass: u8, present: Option<u16>, new_generation: bool) -> Event {
         Event::TilePayload {
             frame_seq: 1,
             tile_x: tile.0,

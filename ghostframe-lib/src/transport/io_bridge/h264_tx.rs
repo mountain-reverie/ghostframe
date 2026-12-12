@@ -963,7 +963,7 @@ impl IoBridge {
         self.note_injected_h264_mode();
         // The classifier is not in this scripted path; the flag still is.
         self.update_h264_stall(now);
-        self.emit_frame_dimensions(seq, timestamp_us, h.width, h.height);
+        self.emit_frame_dimensions(seq, h.width, h.height);
         self.apply_injected_pcm_refs(seq, timestamp_us, h, max_dg_size, now);
     }
 
@@ -1262,7 +1262,6 @@ mod tests {
                 payload: vec![seq as u8; PAYLOAD],
                 is_keyframe: idr,
             },
-            &meta(),
             seq,
             DG,
             described,
@@ -1275,13 +1274,13 @@ mod tests {
         let log = &b.hooks.test.sent_log_for_test;
         let ids = &b.hooks.test.sent_ids_for_test;
         (from..log.len())
-            .filter(|&i| log[i].len() >= 22 && log[i][0] & 0x80 == 0)
+            .filter(|&i| log[i].len() >= 16 && log[i][0] == 0x02)
             .filter_map(|i| {
                 let (d, ws) = (&log[i], ids[i]?);
                 Some((
                     ws,
-                    u32::from_be_bytes(d[0..4].try_into().unwrap()),
-                    u16::from_be_bytes(d[4..6].try_into().unwrap()),
+                    u32::from_le_bytes(d[4..8].try_into().unwrap()),
+                    u16::from_le_bytes(d[8..10].try_into().unwrap()),
                 ))
             })
             .collect()

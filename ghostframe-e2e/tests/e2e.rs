@@ -700,7 +700,7 @@ async fn e2e_solid_color_body<B: helpers::BrowserSession>(browser: &mut B) -> Re
 ///
 /// This test also exercises the Scheduler-routed tile-codec
 /// emission path — every dirty tile flows through
-/// `Scheduler::enqueue → tick → fragment_tile`.
+/// `Scheduler::enqueue → tick → TileRecord::encode`.
 ///
 /// GPU `tile_analysis.comp` populates real `unique_colors`
 /// from live content on the GPU path, so the classifier's Solid rule
@@ -908,7 +908,7 @@ async fn e2e_h264_ssim_golden() -> Result<()> {
 /// Server retransmission survives 5% outbound datagram loss.
 ///
 /// Sets `GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY=0.05` and predicate `tile`,
-/// so 5% of tile datagrams (those with TILE_DATAGRAM_FLAG set) are dropped
+/// so 5% of tile datagrams (the TILE records) are dropped
 /// at the server's `send_to_all_sessions` boundary. Frame/H.264 datagrams
 /// are untouched. The Scheduler's 2×RTT retry must compensate.
 ///
@@ -3800,7 +3800,7 @@ async fn e2e_cdf53_gradient_emission() -> Result<()> {
         .count();
     let non_cdf53_tile_count = codec_list
         .iter()
-        .filter(|&&c| c != Codec::Cdf53 as u8 && c != Codec::Skip as u8)
+        .filter(|&&c| c != Codec::Cdf53 as u8)
         .count();
     assert!(
         cdf53_count > 0,

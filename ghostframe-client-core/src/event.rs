@@ -4,8 +4,8 @@ use ghostframe_protocol::protocol::Codec;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TileKey {
     pub frame_seq: u32,
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     pub pass_idx: u8,
 }
 
@@ -83,8 +83,8 @@ pub enum Event {
     /// `Codec::Solid`/`PalRle`/`Cdf53` this is always 4096 bytes (32*32*4).
     TileReady {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         rgba: Vec<u8>,
     },
     FrameDimensions {
@@ -92,9 +92,10 @@ pub enum Event {
         height: u32,
     },
     /// Complete H.264 access unit — platform decodes (WebCodecs / ffmpeg).
+    /// There is no capture timestamp on the wire: a decoder that needs a
+    /// presentation timestamp uses `frame_seq` (ordering is all it is for).
     NeedsH264 {
         frame_seq: u32,
-        timestamp_us: u32,
         is_keyframe: bool,
         /// `frame_seq` this frame predicts from; `REF_FRAME_NONE`
         /// (`0xFFFF_FFFF`) for an IDR or when the sender did not say.
@@ -111,8 +112,8 @@ pub enum Event {
     },
     DecodeError {
         codec: Codec,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         code: DecodeErrorCode,
     },
     /// A reassembled, parity-recovered, prevalidated, generation-checked tile
@@ -120,8 +121,8 @@ pub enum Event {
     /// `TileDelivery::Payload` is configured, so a GPU decoder can take it.
     TilePayload {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         /// Tile generation, for superseding. Stays on the event rather than
         /// in `TileData`: superseding is codec-independent.
         generation: u8,

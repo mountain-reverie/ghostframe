@@ -4,7 +4,7 @@
 //! Port of the frame-level datagram branch in `main.ts` (~1326-1399): a
 //! separate reassembly track from the per-tile pipeline, keyed by
 //! `frame_seq` alone (there is exactly one in-flight H.264 access unit
-//! per `frame_seq`). Uses `FrameHeader` (22 bytes, v2) instead of `TileHeader`.
+//! per `frame_seq`). Fed with H264_FRAGMENT records.
 //!
 //! Safety: nothing here may panic on malformed/truncated/hostile input;
 //! every ordering of sequence numbers is 31-bit serial arithmetic
@@ -13,11 +13,12 @@
 //! pipeline, so it cannot grow unboundedly under a flood of distinct
 //! `frame_seq` values.
 
-use ghostframe_protocol::protocol::{FRAME_FLAG_PAD, FrameHeader, decode_frame_datagram};
+use ghostframe_protocol::protocol::FRAME_FLAG_PAD;
+use ghostframe_protocol::record::H264Fragment;
 use ghostframe_protocol::seq;
 
 use crate::event::Event;
-use crate::h264_gate::{RefuseCause, Verdict};
+use crate::h264_gate::{FrameDesc, RefuseCause, Verdict};
 use crate::{ClientCore, MAX_FRAME_FRAGMENTS, MAX_H264_ACCESS_UNIT_BYTES};
 
 /// How long an IDR assembly is exempt from the `latest - 2` window. The server
@@ -31,7 +32,7 @@ pub(crate) const IDR_EXEMPT_US: u64 = 2_000_000;
 
 /// One in-progress full-frame (H.264 access unit) assembly.
 pub(crate) struct FrameAssembly {
-    pub header: FrameHeader,
+    pub header: FrameDesc,
     /// When the first fragment arrived (`now_us`), for the IDR window exemption.
     pub created_us: u64,
     pub fragments: Vec<Option<Vec<u8>>>,
@@ -41,26 +42,22 @@ pub(crate) struct FrameAssembly {
 }
 
 impl ClientCore {
-    /// Feed one non-tile datagram through the H.264 frame-reassembly path
-    /// (`main.ts` ~1326-1399). Malformed datagrams are dropped silently.
-    pub(crate) fn handle_frame_datagram(
+    /// Feed one H264_FRAGMENT record through the H.264 frame-reassembly path
+    /// (`main.ts` ~1326-1399). Malformed fragments are dropped silently.
+    pub(crate) fn handle_frame_fragment(
         &mut self,
-        bytes: &[u8],
+        frag: &H264Fragment<'_>,
         now_us: u64,
         events: &mut Vec<Event>,
     ) {
-        let (fh, payload) = match decode_frame_datagram(bytes) {
-            Ok(x) => x,
-            Err(_) => {
-                self.reject_current_record();
-                return;
-            }
-        };
+        let payload = frag.payload;
+        let fh = FrameDesc::from(frag);
+        let (frag_idx, frag_total) = (frag.frag_idx, frag.frag_total);
 
         // The bundle carrying a fragment is acknowledged on arrival
         // (`FecRx`), whatever becomes of the fragment. Anything the wire format
         // cannot express as a fragment is refused (CONTENT_REJECTED).
-        if fh.frag_idx >= fh.frag_total || fh.frag_total > MAX_FRAME_FRAGMENTS {
+        if frag_idx >= frag_total || frag_total > MAX_FRAME_FRAGMENTS {
             self.reject_current_record();
             return;
         }
@@ -103,12 +100,12 @@ impl ClientCore {
 
         // A frag_total of 0 is malformed (no valid fragment index can ever
         // satisfy frag_idx < frag_total); drop defensively.
-        if fh.frag_total == 0 {
+        if frag_total == 0 {
             return;
         }
         // `frag_total` is an attacker-chosen u16 and sizes a Vec on first
         // sight; refuse claims no real access unit makes.
-        if fh.frag_total > MAX_FRAME_FRAGMENTS {
+        if frag_total > MAX_FRAME_FRAGMENTS {
             return;
         }
 
@@ -117,7 +114,7 @@ impl ClientCore {
             .or_insert_with(|| FrameAssembly {
                 header: fh,
                 created_us: now_us,
-                fragments: vec![None; fh.frag_total as usize],
+                fragments: vec![None; usize::from(frag_total)],
                 received: 0,
                 bytes: 0,
             });
@@ -130,7 +127,7 @@ impl ClientCore {
             return;
         };
 
-        let fi = fh.frag_idx as usize;
+        let fi = usize::from(frag_idx);
         if fi < asm.fragments.len() && asm.fragments[fi].is_none() {
             // Bound the access unit itself, not only its fragment count: each
             // fragment can carry a full datagram. An oversize unit is
@@ -175,7 +172,7 @@ impl ClientCore {
     /// Whether a fragment older than the window may still be taken: it belongs
     /// to the newest IDR, which either has an assembly inside its exemption
     /// already, or is newer than any IDR assembly held and may start one.
-    fn idr_fragment_is_exempt(&self, fh: &FrameHeader, now_us: u64) -> bool {
+    fn idr_fragment_is_exempt(&self, fh: &FrameDesc, now_us: u64) -> bool {
         if !fh.is_keyframe() {
             return false;
         }
@@ -233,7 +230,6 @@ impl ClientCore {
             }
             events.push(Event::NeedsH264 {
                 frame_seq: asm.header.frame_seq,
-                timestamp_us: asm.header.timestamp_us,
                 is_keyframe: asm.header.is_keyframe(),
                 ref_frame_seq: asm.header.ref_frame_seq,
                 flags: asm.header.flags,
@@ -272,20 +268,14 @@ mod tests {
         } else {
             FrameRefInfo::predicted(seq::forward(seq, 1))
         };
-        let dgs = fragment_frame_ref(seq, 0, info, &[3u8; 20], 10).unwrap();
+        let dgs = fragment_frame_ref(seq, info, &[3u8; 20], 10).unwrap();
         assert_eq!(dgs.len(), 2);
         dgs
     }
 
     fn whole(core: &mut ClientCore, seq: u32) {
-        let dgs = fragment_frame_ref(
-            seq,
-            0,
-            FrameRefInfo::predicted(seq::forward(seq, 1)),
-            &[1],
-            10,
-        )
-        .unwrap();
+        let dgs = fragment_frame_ref(seq, FrameRefInfo::predicted(seq::forward(seq, 1)), &[1], 10)
+            .unwrap();
         core.handle_datagram(&frame_one(&dgs[0]), 0);
     }
 

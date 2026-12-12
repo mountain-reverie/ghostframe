@@ -3,7 +3,7 @@
 //!
 //! These tests exercise the full round trip with no network involved:
 //! build tile pixel data, encode it with the real `ghostframe_protocol`
-//! codecs, fragment it with the real `fragment_tile` emitter helper, feed
+//! codecs, fragment it with the real `TileRecord` encoder, feed
 //! the resulting datagrams into `ClientCore::handle_datagram`, and assert
 //! byte-exact pixel reconstruction.
 
@@ -13,9 +13,8 @@ use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput};
 use ghostframe_protocol::codec::cdf53;
 use ghostframe_protocol::codec::pal_rle::{PaletteEntry, encode_pal_rle_payload};
 use ghostframe_protocol::codec::solid::encode_solid;
-use ghostframe_protocol::protocol::{
-    Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, TileNackEnvelope, fragment_tile,
-};
+use ghostframe_protocol::protocol::{Codec, TileNackEnvelope};
+use ghostframe_protocol::record::{Record, TileRecord, parse_record};
 
 const TILE_DIM: usize = 32;
 const TILE_PIXELS: usize = TILE_DIM * TILE_DIM;
@@ -46,23 +45,21 @@ fn tile_datagrams(
     generation: u8,
     pass: u8,
     payload: &[u8],
-    mtu_payload: usize,
+    _mtu_payload: usize,
 ) -> Vec<Vec<u8>> {
-    fragment_tile(
-        &TileFragmentInputs {
-            frame_seq: frame_seq | TILE_DATAGRAM_FLAG,
-            tile_x: x,
-            tile_y: y,
+    vec![
+        TileRecord {
             codec,
-            generation,
-            pass,
-            timestamp_us: 0,
             repaint: false,
-        },
-        payload,
-        mtu_payload,
-    )
-    .unwrap()
+            pass,
+            frame_seq,
+            tile_x: u16::from(x),
+            tile_y: u16::from(y),
+            generation: u16::from(generation),
+            payload,
+        }
+        .encode(),
+    ]
 }
 
 /// One tile's role in the synthetic test frame.
@@ -286,7 +283,7 @@ fn all_tiles() -> Vec<(u8, u8)> {
 
 /// Composite a HashMap of per-tile RGBA buffers into a full-frame RGBA
 /// buffer, in raster order.
-fn composite_frame(tiles: &HashMap<(u8, u8), Vec<u8>>) -> Vec<u8> {
+fn composite_frame(tiles: &HashMap<(u16, u16), Vec<u8>>) -> Vec<u8> {
     let mut frame = vec![0u8; FRAME_W * FRAME_H * 4];
     for (&(tx, ty), rgba) in tiles {
         for y in 0..TILE_DIM {
@@ -305,7 +302,10 @@ fn composite_frame(tiles: &HashMap<(u8, u8), Vec<u8>>) -> Vec<u8> {
 fn expected_frame() -> Vec<u8> {
     let mut tiles = HashMap::new();
     for (tx, ty) in all_tiles() {
-        tiles.insert((tx, ty), expected_rgba(tile_kind_for(tx, ty), tx, ty));
+        tiles.insert(
+            (u16::from(tx), u16::from(ty)),
+            expected_rgba(tile_kind_for(tx, ty), tx, ty),
+        );
     }
     composite_frame(&tiles)
 }
@@ -329,7 +329,7 @@ fn solid_palrle_cdf53_full_frame_converges_pixel_exact() {
         }
     }
 
-    let mut last_ready: HashMap<(u8, u8), Vec<u8>> = HashMap::new();
+    let mut last_ready: HashMap<(u16, u16), Vec<u8>> = HashMap::new();
     for (t, dg) in all_datagrams.iter().enumerate() {
         let evs = core.handle_datagram(&ghostframe_client_core::frame_one(dg), t as u64);
         for e in evs {
@@ -353,7 +353,7 @@ fn solid_palrle_cdf53_full_frame_converges_pixel_exact() {
     for (tx, ty) in all_tiles() {
         let expected = expected_rgba(tile_kind_for(tx, ty), tx, ty);
         let got = last_ready
-            .get(&(tx, ty))
+            .get(&(u16::from(tx), u16::from(ty)))
             .unwrap_or_else(|| panic!("missing TileReady for ({tx},{ty})"));
         assert_eq!(
             got,
@@ -400,20 +400,15 @@ fn loss_with_nack_replay_converges() {
 
     // Index every fragment by (frame_seq, tile_x, tile_y, pass_idx, frag_idx)
     // for NACK-driven replay lookups.
-    let mut by_key: HashMap<(u32, u8, u8, u8, u16), Vec<u8>> = HashMap::new();
+    let mut by_key: HashMap<(u32, u16, u16, u8), Vec<u8>> = HashMap::new();
     for dg in &all_datagrams {
-        let frame_seq_raw = u32::from_be_bytes([dg[0], dg[1], dg[2], dg[3]]) & !TILE_DATAGRAM_FLAG;
-        let frag_idx = u16::from_be_bytes([dg[4], dg[5]]);
-        let tile_x = dg[16];
-        let tile_y = dg[17];
-        let pass_idx = dg[19] & 0x0F;
-        by_key.insert(
-            (frame_seq_raw, tile_x, tile_y, pass_idx, frag_idx),
-            dg.clone(),
-        );
+        let Ok(Record::Tile(t)) = parse_record(dg) else {
+            panic!("the helper builds tile records");
+        };
+        by_key.insert((t.frame_seq, t.tile_x, t.tile_y, t.pass), dg.clone());
     }
 
-    let mut last_ready: HashMap<(u8, u8), Vec<u8>> = HashMap::new();
+    let mut last_ready: HashMap<(u16, u16), Vec<u8>> = HashMap::new();
     let mut t = 0u64;
     // Deliver with every 3rd datagram dropped (deterministic: index % 3 == 2).
     for (i, dg) in all_datagrams.iter().enumerate() {
@@ -439,7 +434,7 @@ fn loss_with_nack_replay_converges() {
     // Drive timers forward until NACKs are emitted (assembly-timeout scan /
     // coverage tail sweep), collecting TileNackEnvelope datagrams from
     // poll_transmit.
-    let mut nack_entries: Vec<(u32, u8, u8, u8)> = Vec::new();
+    let mut nack_entries: Vec<(u32, u16, u16, u8)> = Vec::new();
     for _ in 0..50 {
         if let Some(deadline) = core.poll_timeout() {
             t = t.max(deadline);
@@ -451,12 +446,7 @@ fn loss_with_nack_replay_converges() {
                 && let Ok(env) = TileNackEnvelope::decode(&bytes)
             {
                 for e in env.entries {
-                    nack_entries.push((
-                        e.frame_seq & !TILE_DATAGRAM_FLAG,
-                        e.tile_x as u8,
-                        e.tile_y as u8,
-                        e.pass_idx,
-                    ));
+                    nack_entries.push((e.frame_seq, e.tile_x, e.tile_y, e.pass_idx));
                 }
             }
         }
@@ -469,8 +459,7 @@ fn loss_with_nack_replay_converges() {
     // fragment set by their wire coordinates).
     let mut replayed = 0usize;
     for (fs, tx, ty, pass_idx) in &nack_entries {
-        // A pass is one datagram: fragment 0 of 1.
-        if let Some(dg) = by_key.get(&(*fs, *tx, *ty, *pass_idx, 0u16)) {
+        if let Some(dg) = by_key.get(&(*fs, *tx, *ty, *pass_idx)) {
             let evs = core.handle_datagram(&ghostframe_client_core::frame_one(dg), t);
             for e in evs {
                 if let Event::TileReady {
@@ -517,7 +506,7 @@ fn loss_with_nack_replay_converges() {
     for (tx, ty) in all_tiles() {
         let expected = expected_rgba(tile_kind_for(tx, ty), tx, ty);
         let got = last_ready
-            .get(&(tx, ty))
+            .get(&(u16::from(tx), u16::from(ty)))
             .unwrap_or_else(|| panic!("missing TileReady for ({tx},{ty}) after replay"));
         assert_eq!(
             got, &expected,
@@ -576,7 +565,7 @@ fn duplicated_and_reordered_delivery_is_idempotent() {
 
     // Baseline: in-order, single delivery.
     let mut baseline_core = test_core();
-    let mut baseline_ready: HashMap<(u8, u8), Vec<u8>> = HashMap::new();
+    let mut baseline_ready: HashMap<(u16, u16), Vec<u8>> = HashMap::new();
     for (i, dg) in baseline_datagrams.iter().enumerate() {
         let evs = baseline_core.handle_datagram(&ghostframe_client_core::frame_one(dg), i as u64);
         for e in evs {
@@ -605,7 +594,7 @@ fn duplicated_and_reordered_delivery_is_idempotent() {
     rng.shuffle(&mut delivery);
 
     let mut core = test_core();
-    let mut ready: HashMap<(u8, u8), Vec<u8>> = HashMap::new();
+    let mut ready: HashMap<(u16, u16), Vec<u8>> = HashMap::new();
     let mut ready_count = 0usize;
     for (i, dg) in delivery.iter().enumerate() {
         let evs = core.handle_datagram(&ghostframe_client_core::frame_one(dg), i as u64);
@@ -632,7 +621,7 @@ fn duplicated_and_reordered_delivery_is_idempotent() {
     // No spurious extra tiles beyond what was expected.
     for key in ready.keys() {
         assert!(
-            coords.contains(key),
+            coords.contains(&(key.0 as u8, key.1 as u8)),
             "unexpected extra tile {key:?} produced, seed = {SEED:#018x}"
         );
     }
@@ -647,9 +636,9 @@ fn duplicated_and_reordered_delivery_is_idempotent() {
     );
 
     for &(tx, ty) in &coords {
-        let expected = baseline_ready.get(&(tx, ty)).unwrap();
+        let expected = baseline_ready.get(&(u16::from(tx), u16::from(ty))).unwrap();
         let got = ready
-            .get(&(tx, ty))
+            .get(&(u16::from(tx), u16::from(ty)))
             .unwrap_or_else(|| panic!("missing TileReady for ({tx},{ty}), seed = {SEED:#018x}"));
         assert_eq!(
             got, expected,

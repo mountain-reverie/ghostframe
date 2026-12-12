@@ -75,7 +75,7 @@ const UNIQUE_COLORS_UNKNOWN_SENTINEL: u32 = u16::MAX as u32;
 
 /// Idle-escalation cap: maximum number of idle-escalation candidates the
 /// io_bridge will dispatch in a single frame. Bounds GPU memory for the
-/// escalation and fallback `Cdf53Out` payload buffers (K × `MAX_TILE_PAYLOAD`).
+/// escalation and fallback `Cdf53Out` payload buffers (K × `MAX_TILE_PASSES_PAYLOAD`).
 pub(crate) const MAX_ESCALATION_PER_FRAME: usize = 512;
 
 /// The most tiles one frame may have, which sizes the processor's buffers
@@ -87,7 +87,7 @@ pub(crate) const MAX_ESCALATION_PER_FRAME: usize = 512;
 pub(crate) const MAX_FRAME_TILES: u32 = 16_384;
 
 // The encode shader's `cap_bytes` is a `u32`: the dirty payload buffer must fit it.
-const _: () = assert!(MAX_FRAME_TILES as usize * MAX_TILE_PAYLOAD <= u32::MAX as usize);
+const _: () = assert!(MAX_FRAME_TILES as usize * MAX_TILE_PASSES_PAYLOAD <= u32::MAX as usize);
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -270,9 +270,9 @@ impl OutputCaps {
             folded_into: PALETTE_HASH_SLOTS,
             index_bytes: (tiles * PER_TILE_INDEX_BYTES as usize).max(PER_TILE_INDEX_BYTES as usize),
             cdf53_compact_list: tiles,
-            cdf53_payload: dirty_slots * MAX_TILE_PAYLOAD,
+            cdf53_payload: dirty_slots * MAX_TILE_PASSES_PAYLOAD,
             cdf53_records: dirty_slots * RECORD_WORDS,
-            escalation_payload: MAX_ESCALATION_PER_FRAME * MAX_TILE_PAYLOAD,
+            escalation_payload: MAX_ESCALATION_PER_FRAME * MAX_TILE_PASSES_PAYLOAD,
             escalation_records: MAX_ESCALATION_PER_FRAME * RECORD_WORDS,
             #[cfg(feature = "cdf53-diag")]
             cdf53_coefficients: dirty_slots * crate::encoder::cdf53::CDF53_TOTAL_COEFFS,
@@ -883,7 +883,7 @@ pub(super) struct Cdf53Out {
     pub(super) records: HostBuffer<u32>,
     pub(super) used: HostBuffer<u32>,
     /// List slots the records buffer holds; the payload buffer holds
-    /// `slots * MAX_TILE_PAYLOAD` bytes.
+    /// `slots * MAX_TILE_PASSES_PAYLOAD` bytes.
     pub(super) slots: usize,
     /// Test builds: a smaller payload capacity to hand the shader (a capacity
     /// overflow on demand). `None` after `alloc`.
@@ -894,7 +894,7 @@ pub(super) struct Cdf53Out {
 impl Cdf53Out {
     /// The payload capacity the shader is told, in bytes.
     pub(super) fn cap_bytes(&self) -> u32 {
-        let cap = u32::try_from(self.slots * MAX_TILE_PAYLOAD).unwrap_or(u32::MAX);
+        let cap = u32::try_from(self.slots * MAX_TILE_PASSES_PAYLOAD).unwrap_or(u32::MAX);
         #[cfg(test)]
         let cap = self.cap_limit.map_or(cap, |l| l.min(cap));
         cap
@@ -931,7 +931,10 @@ impl Cdf53Out {
         // integers (every bit pattern is valid), and `decode_slot` never reads past what the
         // shader reports as used.
         unsafe {
-            let payload = mapped(self.payload.ptr as *const u8, self.slots * MAX_TILE_PAYLOAD);
+            let payload = mapped(
+                self.payload.ptr as *const u8,
+                self.slots * MAX_TILE_PASSES_PAYLOAD,
+            );
             let records = mapped(self.records.ptr as *const u32, self.slots * RECORD_WORDS);
             let used = *self.used.ptr;
             (0..n.min(self.slots))
@@ -1785,7 +1788,7 @@ thread_local! {
 
 pub use cdf53_encode::Cdf53Encoded;
 use cdf53_encode::{
-    Cdf53Encoder, MAX_TILE_PAYLOAD, RECORD_WORDS, RecordError, decode_slot, self_test_tiles,
+    Cdf53Encoder, MAX_TILE_PASSES_PAYLOAD, RECORD_WORDS, RecordError, decode_slot, self_test_tiles,
 };
 
 #[cfg(test)]

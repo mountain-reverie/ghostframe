@@ -492,8 +492,8 @@ impl App {
         for q in decode_errors.chunks_exact(4) {
             let (Ok(codec), Ok(x), Ok(y), Ok(code)) = (
                 u8::try_from(q[0]),
-                u8::try_from(q[1]),
-                u8::try_from(q[2]),
+                u16::try_from(q[1]),
+                u16::try_from(q[2]),
                 u8::try_from(q[3]),
             ) else {
                 continue;
@@ -584,7 +584,7 @@ impl PageSink {
         let fb = (r.fb_width(), r.fb_height());
         let summary = core.cdf53_coverage_summary();
         let coverage_line = summary.to_log_line();
-        let incomplete: Vec<(u8, u8, u16, u32)> = if summary.partial > 0 || summary.gave_up > 0 {
+        let incomplete: Vec<(u16, u16, u16, u32)> = if summary.partial > 0 || summary.gave_up > 0 {
             core.cdf53_incomplete_tiles(8)
                 .into_iter()
                 .map(|(x, y, mask, present, sweeps)| (x, y, present & !mask, u32::from(sweeps)))

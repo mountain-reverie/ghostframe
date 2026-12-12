@@ -132,11 +132,9 @@ const SCHEDULER_TICK_BUDGET_FLOOR_FALLBACK_BYTES: usize = 1_200;
 /// datagram it could not yet afford and hold it, with its timer running.
 const MIN_PULL_BYTES: usize = 300;
 
-/// The fixed part of a tile datagram's wire size beyond its payload: the
-/// datagram header and the tile header. The WebTransport framing is added on
-/// top, per session.
-const TILE_DATAGRAM_HEADERS: usize =
-    crate::transport::protocol::DATAGRAM_HEADER_SIZE + crate::transport::protocol::TILE_HEADER_SIZE;
+/// The fixed part of a tile record's wire size beyond its payload: the TILE
+/// header. The WebTransport framing is added on top, per session.
+const TILE_DATAGRAM_HEADERS: usize = ghostframe_protocol::record::TILE_RECORD_HEADER_LEN;
 
 /// Most passes one `pump_admission` call makes before it stops. Each pass
 /// admits up to `D_target` and the bucket holds a few passes' worth, so this
@@ -425,7 +423,6 @@ impl IoBridge {
                             Some(ctx) => {
                                 let (stats, bytes, count) = self.drain_scheduler_into_quinn(
                                     ctx.seq,
-                                    ctx.timestamp_us,
                                     ctx.max_frag,
                                     remaining,
                                 );
@@ -664,7 +661,6 @@ impl IoBridge {
     pub(super) fn emit_via_scheduler(
         &mut self,
         seq: u32,
-        timestamp_us: u32,
         max_frag: usize,
     ) -> (FrameSendStats, usize, usize) {
         self.open_probe_window_for_burst(now_std());
@@ -676,11 +672,7 @@ impl IoBridge {
             .set_retry_after(self.priority_retry_after());
         // Later passes, with no frame of their own, tag the work they pull
         // with this one's identity.
-        self.tile.last_drain_frame_context = Some(DrainFrameContext {
-            seq,
-            timestamp_us,
-            max_frag,
-        });
+        self.tile.last_drain_frame_context = Some(DrainFrameContext { seq, max_frag });
         let out = self.pump_admission();
         (out.stats, out.scheduler_bytes, out.scheduler_count)
     }

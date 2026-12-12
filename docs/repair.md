@@ -29,7 +29,7 @@ The full field list of each log line is in [../AGENTS.md](../AGENTS.md).
 
 ## 1. Identities: record, bundle, transmission
 
-Three identifiers exist, and the code uses the word `wire_seq` for two of them. The record id is server-internal: it is not in the record's bytes (the header's 4 `wire_seq` bytes are written as 0 and ignored, and go with the layout cut).
+Three identifiers exist, and the code uses the word `wire_seq` for two of them. The record id is server-internal: it is not in the record's bytes (no record header carries it).
 
 | Name | What it names | Allocated by |
 |---|---|---|

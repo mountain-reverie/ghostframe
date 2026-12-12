@@ -449,7 +449,7 @@ async fn every_cdf53_pass_eventually_lands() {
     let expected = expected_rgba(&gradient_tile());
     for x in 0..4u8 {
         for y in 0..4u8 {
-            let px = result.framebuffer.tile_rgba(x, y);
+            let px = result.framebuffer.tile_rgba(u16::from(x), u16::from(y));
             assert_eq!(
                 px,
                 Some(expected.as_slice()),
@@ -1242,7 +1242,7 @@ async fn a_static_region_still_refines_while_a_busy_one_saturates() {
     let mut starved = Vec::new();
     for x in STATIC_FROM..COLS {
         for y in 0..ROWS {
-            if r.framebuffer.tile_rgba(x, y) != Some(want.as_slice()) {
+            if r.framebuffer.tile_rgba(u16::from(x), u16::from(y)) != Some(want.as_slice()) {
                 starved.push((x, y));
             }
         }
@@ -1678,7 +1678,7 @@ async fn the_client_gives_up_on_a_pass_it_can_never_get() {
 /// correct when the content changed -- those passes describe a stale
 /// picture. But the client's completeness criterion is
 /// `FULL_PASS_MASK = (1 << 14) - 1`: it waits for all 14 passes and has no
-/// way to learn that fewer are coming, because `TileHeader` carries `pass`
+/// way to learn that fewer are coming, because the TILE record carries `pass`
 /// but not `total_passes`. A tile whose refinement was superseded therefore
 /// never completes on the client, however long it waits.
 ///
@@ -1732,7 +1732,7 @@ async fn refinement_completes_when_a_second_frame_supersedes_the_first() {
     let mut wrong = Vec::new();
     for x in 0..4u8 {
         for y in 0..4u8 {
-            if r.framebuffer.tile_rgba(x, y) != Some(expected.as_slice()) {
+            if r.framebuffer.tile_rgba(u16::from(x), u16::from(y)) != Some(expected.as_slice()) {
                 wrong.push((x, y));
             }
         }
@@ -1748,7 +1748,7 @@ async fn refinement_completes_when_a_second_frame_supersedes_the_first() {
         wrong.is_empty(),
         "{} of 16 tiles never converged to the second frame's content: {:?}. \
          The first frame's refinement was superseded mid-flight, and the \
-         client waits for all 14 passes because TileHeader carries `pass` but \
+         client waits for all 14 passes because the TILE record carries `pass` but \
          not `total_passes` -- it cannot learn that fewer are coming.",
         wrong.len(),
         wrong
