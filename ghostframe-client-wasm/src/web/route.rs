@@ -486,6 +486,7 @@ mod tests {
         let mut sink = FakeSink::default();
         let h264 = Event::NeedsH264 {
             frame_seq: 5,
+            timestamp_us: 5,
             is_keyframe: true,
             ref_frame_seq: 0,
             flags: 0,
@@ -582,6 +583,7 @@ mod tests {
                 },
                 Event::NeedsH264 {
                     frame_seq: 5,
+                    timestamp_us: 5,
                     is_keyframe: false,
                     ref_frame_seq: 4,
                     flags: 0,

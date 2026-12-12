@@ -615,6 +615,7 @@ impl IoBridge {
                     return;
                 };
                 self.emit_frame_dimensions(inflight.seq, m.width, m.height);
+                self.queue_frame_info(inflight.seq, m.timestamp_us);
                 let mut lap = Lap::new(stage_trace_enabled());
                 self.h264_refs_commit(&plan, au, max_dg_size, now);
                 let emit_us = lap.lap();

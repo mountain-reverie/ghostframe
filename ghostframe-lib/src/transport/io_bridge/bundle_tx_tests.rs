@@ -1224,3 +1224,177 @@ fn record_sizes_unchanged() {
     assert!(tile_max <= limit, "{tile_max} > {limit}");
     assert!(h264_max <= limit, "{h264_max} > {limit}");
 }
+
+// ---- FRAME_INFO: one per frame, never a bundle of its own ----
+
+mod frame_info_wire {
+    use super::*;
+    use crate::tile::CodecState;
+    use ghostframe_protocol::frame_info::FrameInfo;
+    use ghostframe_protocol::record::{Record, parse_record};
+    use std::collections::HashMap;
+
+    const W: u32 = 128;
+
+    /// A frame of one dirty tile, committed through the production tile arm
+    /// (`on_tile_done`) at `seq`, captured at `capture_us` on the server's clock.
+    fn commit_one_tile_frame(b: &mut IoBridge, seq: u32, capture_us: u32) {
+        b.hooks.test.test_commit_dg_size = Some(1200);
+        b.tile.scheduler.resize(4, 4);
+        b.tile.metrics_tracker.resize(4, 4);
+        // An H.264 tile takes the CDF 5/3 fallback the worker already encoded.
+        b.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::H264 { frames_in_h264: 9 };
+        let out = TileOut {
+            pixels: Ok(PixelSource::Frame),
+            palrle: OwnedPalRle::default(),
+            cdf53_dirty: Vec::new(),
+            cdf53_escalation: Vec::new(),
+            cdf53_fallback: vec![(
+                (0, 0),
+                Cdf53Encoded {
+                    present_passes: 1,
+                    passes: vec![(0, vec![7u8; 8])],
+                },
+            )],
+            timings: TileTimings::default(),
+        };
+        let inflight = InFlight {
+            seq,
+            epoch: b.sessions.session_epoch,
+            meta: frame::FrameMeta {
+                width: W,
+                height: W,
+                stride: W * 4,
+                timestamp_us: capture_us,
+                capture_done_ns: 0,
+                unchanged: false,
+            },
+            max_dg_size: 1200,
+            stage: frame::InFlightStage::FinishingTile {
+                solid_colors: HashMap::new(),
+                dirty_xy: vec![(0, 0)],
+                max_frag: 1000,
+                escalation_candidates: Vec::new(),
+                stranded_count: 0,
+                frame_palette_set_count: 0,
+                trace: Default::default(),
+            },
+        };
+        b.on_tile_done(inflight, out, vec![0x40; (W * W * 4) as usize].into(), 0);
+    }
+
+    /// Every record of every frame sent, with the index of its frame.
+    fn sent_records(b: &IoBridge) -> Vec<(usize, Vec<u8>)> {
+        b.hooks
+            .test
+            .sent_frames_for_test
+            .iter()
+            .enumerate()
+            .flat_map(|(i, f)| frame_records(f).into_iter().map(move |r| (i, r)))
+            .collect()
+    }
+
+    fn frame_infos(b: &IoBridge) -> Vec<(usize, FrameInfo)> {
+        sent_records(b)
+            .into_iter()
+            .filter_map(|(i, r)| match parse_record(&r) {
+                Ok(Record::FrameInfo { frame_seq, body }) => Some((
+                    i,
+                    FrameInfo::parse(frame_seq, body).expect("a readable FRAME_INFO"),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Review Focus 4, server side: an idle screen sends nothing, and a frame
+    /// with content sends one FRAME_INFO in the bundle that carries its tile.
+    #[tokio::test]
+    async fn frame_info_never_makes_its_own_bundle() {
+        // An idle tick: no frame has content, so nothing is queued and nothing
+        // is sent. A FRAME_INFO queued with no content behind it is not sent
+        // either: it waits for a record to ride with.
+        let mut idle = framed_bridge();
+        assert!(idle.flush_bundles());
+        assert!(
+            idle.hooks.test.sent_frames_for_test.is_empty(),
+            "idle: no bundle"
+        );
+        idle.queue_frame_info(1, 10);
+        assert!(idle.flush_bundles());
+        assert!(
+            idle.hooks.test.sent_frames_for_test.is_empty(),
+            "a FRAME_INFO with nothing to ride with makes no bundle"
+        );
+
+        // A frame with one dirty tile: exactly one FRAME_INFO, in the same
+        // bundle as the tile.
+        let mut b = framed_bridge();
+        commit_one_tile_frame(&mut b, 42, 4242);
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        assert_eq!(infos.len(), 1, "one FRAME_INFO: {infos:?}");
+        let (frame_idx, info) = &infos[0];
+        assert_eq!(info.frame_seq, 42);
+        assert_eq!(info.capture_us, Some(4242));
+        assert_eq!(info.input_echo, None, "the echo is a later change's");
+        let tiles_in_that_bundle = sent_records(&b)
+            .iter()
+            .filter(|(i, r)| {
+                i == frame_idx && r[0] == ghostframe_protocol::record::RECORD_KIND_TILE
+            })
+            .count();
+        assert!(tiles_in_that_bundle >= 1, "it rides with the frame's tile");
+        for (i, _) in sent_records(&b) {
+            let kinds: Vec<u8> = sent_records(&b)
+                .iter()
+                .filter(|(j, _)| *j == i)
+                .map(|(_, r)| r[0])
+                .collect();
+            assert_ne!(
+                kinds,
+                vec![ghostframe_protocol::record::RECORD_KIND_FRAME_INFO],
+                "bundle {i} is a FRAME_INFO and nothing else"
+            );
+        }
+    }
+
+    /// A newer frame's FRAME_INFO does not wait for, or displace without a
+    /// trace, an older one still queued: both ride, in order.
+    #[tokio::test]
+    async fn queued_frame_infos_all_ride_with_the_next_record() {
+        let mut b = framed_bridge();
+        b.queue_frame_info(7, 70);
+        b.queue_frame_info(8, 80);
+        submit_tiles(&mut b, 1);
+        send_all(&mut b);
+        let got: Vec<(u32, Option<u32>)> = frame_infos(&b)
+            .iter()
+            .map(|(_, i)| (i.frame_seq, i.capture_us))
+            .collect();
+        assert_eq!(got, [(7, Some(70)), (8, Some(80))]);
+        assert_eq!(b.hooks.test.sent_frames_for_test.len(), 1, "one bundle");
+    }
+
+    /// A FRAME_INFO that does not fit beside a full record never forces a
+    /// bundle of its own, and never shortens the record: it waits.
+    #[tokio::test]
+    async fn a_full_record_is_not_shortened_for_a_frame_info() {
+        let mut b = framed_bridge();
+        let limit = ghostframe_lib_packer_limit(RAW - 1);
+        b.queue_frame_info(3, 30);
+        let now = now_std();
+        b.wire.reliable_emitter.submit_one(
+            EmitKey::new(100, 1, 2, 0),
+            tile_bytes(limit, 0).into(),
+            now,
+            None,
+            now,
+        );
+        send_all(&mut b);
+        let frames = &b.hooks.test.sent_frames_for_test;
+        assert_eq!(frames.len(), 1, "only the full tile's bundle");
+        assert_eq!(frame_records(&frames[0]), vec![tile_bytes(limit, 0)]);
+        assert!(frame_infos(&b).is_empty(), "it waited");
+    }
+}

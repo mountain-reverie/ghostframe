@@ -13,6 +13,7 @@
 //! pipeline, so it cannot grow unboundedly under a flood of distinct
 //! `frame_seq` values.
 
+use ghostframe_protocol::frame_info::FrameInfo;
 use ghostframe_protocol::protocol::FRAME_FLAG_PAD;
 use ghostframe_protocol::record::H264Fragment;
 use ghostframe_protocol::seq;
@@ -41,7 +42,22 @@ pub(crate) struct FrameAssembly {
     pub bytes: usize,
 }
 
+/// FRAME_INFO capture times held for frames that have not completed. Frames
+/// that never reach the decoder (tile frames, lost ones) push the oldest out.
+const MAX_HELD_CAPTURES: usize = 32;
+
 impl ClientCore {
+    /// Keep what FRAME_INFO says about its frame until the frame completes.
+    pub(crate) fn note_frame_info(&mut self, info: &FrameInfo) {
+        let Some(capture_us) = info.capture_us else {
+            return;
+        };
+        if self.frame_captures.len() >= MAX_HELD_CAPTURES {
+            self.frame_captures.pop_front();
+        }
+        self.frame_captures.push_back((info.frame_seq, capture_us));
+    }
+
     /// Feed one H264_FRAGMENT record through the H.264 frame-reassembly path
     /// (`main.ts` ~1326-1399). Malformed fragments are dropped silently.
     pub(crate) fn handle_frame_fragment(
@@ -224,12 +240,21 @@ impl ClientCore {
                 self.decoder_broken = false;
             }
             self.after_gate();
+            // The capture time if FRAME_INFO got here first; otherwise the
+            // frame number, which is what a presentation timestamp is for.
+            let timestamp_us = self
+                .frame_captures
+                .iter()
+                .position(|&(s, _)| s == frame_seq)
+                .and_then(|i| self.frame_captures.remove(i))
+                .map_or(frame_seq, |(_, t)| t);
             let mut out = Vec::new();
             for b in asm.fragments.iter().flatten() {
                 out.extend_from_slice(b);
             }
             events.push(Event::NeedsH264 {
                 frame_seq: asm.header.frame_seq,
+                timestamp_us,
                 is_keyframe: asm.header.is_keyframe(),
                 ref_frame_seq: asm.header.ref_frame_seq,
                 flags: asm.header.flags,

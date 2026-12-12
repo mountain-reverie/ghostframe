@@ -76,7 +76,16 @@ pub(crate) struct Packer {
     blocks: Option<FecBlockParams>,
     builder: BlockBuilder,
     closed: SmallVec<[ClosedBlock; 1]>,
+    /// FRAME_INFO records (record bytes, no `len` prefix) waiting to ride in a
+    /// bundle with a real record: best-effort metadata has no ledger identity,
+    /// is never retransmitted, and never makes a bundle of its own.
+    infos: std::collections::VecDeque<Vec<u8>>,
 }
+
+/// FRAME_INFO records held for a bundle. Records that never ride (a record of
+/// the next frame did not leave room) fall off the front: metadata is lost,
+/// never anything else.
+const MAX_HELD_INFOS: usize = 4;
 
 impl Packer {
     pub(crate) fn new() -> Self {
@@ -87,6 +96,15 @@ impl Packer {
     /// (session start); an open block is kept and closes by the usual rules.
     pub(crate) fn set_blocks(&mut self, params: Option<FecBlockParams>) {
         self.blocks = params;
+    }
+
+    /// Holds a FRAME_INFO record until a bundle with a real record has room
+    /// for it beside that record (see [`Self::push`]). Never seals anything.
+    pub(crate) fn hold_info(&mut self, rec: Vec<u8>) {
+        if self.infos.len() >= MAX_HELD_INFOS {
+            self.infos.pop_front();
+        }
+        self.infos.push_back(rec);
     }
 
     /// Bytes of the open bundle's records (its frame header not counted).
@@ -244,6 +262,15 @@ impl Packer {
         let need = FEC_RECORD_LEN_PREFIX + rec.len();
         if !self.records.is_empty() && overhead + self.body.len() + need > max_dg {
             out.extend(self.seal(false, now_us));
+        }
+        // Held FRAME_INFOs ride ahead of the record, as many as fit beside it:
+        // one that does not fit waits, so a full record keeps its size.
+        while let Some(info) = self.infos.front() {
+            if overhead + self.body.len() + FEC_RECORD_LEN_PREFIX + info.len() + need > max_dg {
+                break;
+            }
+            push_record(&mut self.body, info);
+            self.infos.pop_front();
         }
         push_record(&mut self.body, rec);
         self.records.push(meta);

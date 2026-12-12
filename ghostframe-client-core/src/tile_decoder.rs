@@ -1181,6 +1181,7 @@ mod tests {
         let other = [
             Event::NeedsH264 {
                 frame_seq: 1,
+                timestamp_us: 1,
                 is_keyframe: true,
                 ref_frame_seq: 0,
                 flags: 0,

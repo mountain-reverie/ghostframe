@@ -991,6 +991,12 @@ impl IoBridge {
                 rows * crate::tile::TILE_SIZE,
             );
 
+            // Production queues the frame's FRAME_INFO when it commits a
+            // frame with dirty tiles; a heartbeat (nothing enqueued) is not one.
+            if enqueued_count > 0 {
+                self.queue_frame_info(inj.seq, inj.timestamp_us);
+            }
+
             // The admission pass -- rate, depth gate, drain -- is shared with
             // `dispatch_dirty_tiles_via_scheduler` via `emit_via_scheduler`.
             // See its doc comment.

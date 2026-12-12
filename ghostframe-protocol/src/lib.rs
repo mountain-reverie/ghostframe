@@ -39,6 +39,7 @@ pub mod codec;
 pub mod eviction;
 pub mod fec;
 pub mod feedback_stream;
+pub mod frame_info;
 pub mod protocol;
 pub mod record;
 pub mod seq;

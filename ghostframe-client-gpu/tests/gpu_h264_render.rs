@@ -145,6 +145,7 @@ fn a_decoded_frame_lands_in_the_framebuffer() {
                 &ctx,
                 Event::NeedsH264 {
                     frame_seq: i as u32,
+                    timestamp_us: i as u32,
                     is_keyframe: i == 0,
                     ref_frame_seq: 0,
                     flags: 0x80 | u8::from(i == 0), // NO_REF | IDR on the first
@@ -192,6 +193,7 @@ fn a_late_frame_is_drawn_by_poll_h264_without_another_access_unit() {
             &ctx,
             Event::NeedsH264 {
                 frame_seq: 0,
+                timestamp_us: 0,
                 is_keyframe: true,
                 ref_frame_seq: 0,
                 flags: 0x81, // IDR | NO_REF
@@ -300,6 +302,7 @@ fn run_decode_and_publish_timing(paced: bool) {
                 &ctx,
                 Event::NeedsH264 {
                     frame_seq: i as u32,
+                    timestamp_us: i as u32,
                     is_keyframe: i == 0,
                     ref_frame_seq: 0,
                     flags: 0x80 | u8::from(i == 0), // NO_REF | IDR on the first
@@ -605,6 +608,7 @@ fn drive_clip(renderer: &mut Renderer, ctx: &WgpuContext, clip: &[Vec<u8>], star
                 ctx,
                 Event::NeedsH264 {
                     frame_seq: seq,
+                    timestamp_us: seq,
                     is_keyframe: i == 0,
                     ref_frame_seq: 0,
                     flags: 0x80 | u8::from(i == 0), // NO_REF | IDR on the first

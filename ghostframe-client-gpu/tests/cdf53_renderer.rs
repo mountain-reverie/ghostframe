@@ -361,6 +361,7 @@ fn a_real_h264_frame_is_not_painted_over_by_a_pending_cdf53_burst() {
         for (i, au) in clip.iter().enumerate() {
             rig.apply(Event::NeedsH264 {
                 frame_seq: base + i as u32,
+                timestamp_us: base + i as u32,
                 is_keyframe: i == 0,
                 ref_frame_seq: 0,
                 flags: 0x80 | u8::from(i == 0), // NO_REF | IDR on the first

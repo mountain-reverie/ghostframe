@@ -14,7 +14,7 @@
 //! | --- | --- | --- |
 //! | 0x01 | TILE | 14 ([`TILE_RECORD_HEADER_LEN`]), then the payload |
 //! | 0x02 | H264_FRAGMENT | 16 ([`H264_FRAGMENT_HEADER_LEN`]), then the payload |
-//! | 0x03 | FRAME_INFO | 5, then a TLV list (parsed by a later change) |
+//! | 0x03 | FRAME_INFO | 5, then a TLV list (typed by [`crate::frame_info::FrameInfo`]) |
 //! | 0x04 | FRAME_DIMENSIONS | 13 |
 //! | 0x05 | EVICTION | 2 |
 //! | 0x06-0x08 | reserved (TILE_DELTA, COPY, H264_TILE_MASK) | none: skipped |
@@ -171,8 +171,8 @@ impl H264Fragment<'_> {
 pub enum Record<'a> {
     Tile(TileRecord<'a>),
     H264Fragment(H264Fragment<'a>),
-    /// Kind 0x03. `body` is the TLV list after `frame_seq`, raw; the typed
-    /// parse arrives with the latency echo.
+    /// Kind 0x03. `body` is the TLV list after `frame_seq`, raw; read it with
+    /// [`crate::frame_info::FrameInfo::parse`].
     FrameInfo {
         frame_seq: u32,
         body: &'a [u8],

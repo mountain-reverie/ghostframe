@@ -10,6 +10,7 @@
 //! All header decodes are fallible and short-circuit; all indexing goes
 //! through `get`/bounds checks; no `unwrap` touches attacker-controlled data.
 
+use ghostframe_protocol::frame_info::FrameInfo;
 use ghostframe_protocol::protocol::Codec;
 use ghostframe_protocol::record::{Record, RecordError, TileRecord, parse_record};
 
@@ -201,8 +202,14 @@ impl ClientCore {
                 frame_seq: _,
             } => self.accept_frame_dimensions(width, height, &mut events),
             Record::Eviction { reason } => events.push(Event::Evicted { reason }),
-            // Metadata only; read once the latency echo lands.
-            Record::FrameInfo { .. } => {}
+            // Best-effort metadata: a frame without it, or with one that
+            // cannot be read, is drawn all the same.
+            Record::FrameInfo { frame_seq, body } => match FrameInfo::parse(frame_seq, body) {
+                Ok(info) => self.note_frame_info(&info),
+                Err(_) => {
+                    self.records_malformed = self.records_malformed.saturating_add(1);
+                }
+            },
             // A kind this build skips: counted, nothing drawn, nothing
             // rejected (the sender is newer, not wrong).
             Record::Reserved { .. } => {

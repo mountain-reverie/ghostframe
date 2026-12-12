@@ -964,6 +964,8 @@ impl IoBridge {
         // The classifier is not in this scripted path; the flag still is.
         self.update_h264_stall(now);
         self.emit_frame_dimensions(seq, h.width, h.height);
+        // As production does for a coded frame (`on_h264_planned_done`).
+        self.queue_frame_info(seq, timestamp_us);
         self.apply_injected_pcm_refs(seq, timestamp_us, h, max_dg_size, now);
     }
 

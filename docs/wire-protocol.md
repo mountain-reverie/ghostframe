@@ -451,9 +451,31 @@ rows) before it departs, so time spent after that in the server's queues and
 pacer cannot be written into it. It counts on the "network + client" side of the
 split (section 9).
 
-The registry is `FRAME_INFO_FIELDS` (same distinct-and-registered test). A
-reader walks the list with `TlvReader` (`ghostframe-protocol/src/tlv.rs`), which
-also serves the stream framing's skip rule.
+The registry is `FRAME_INFO_FIELDS` (same distinct-and-registered test); the
+typed record is `FrameInfo` (`ghostframe-protocol/src/frame_info.rs`:
+`encode`, and `parse(frame_seq, body)` over the TLV list of a
+`Record::FrameInfo`). A known field of the wrong length makes the whole record
+unreadable (the client drops it and counts it as malformed, without rejecting
+anything); a repeated field keeps its last value.
+
+**Server placement.** The server holds the encoded record in its packer and
+puts it into the next bundle that carries a record of any frame, ahead of that
+record, when it fits beside it. It never seals a bundle for it and never
+shortens a record for it: a FRAME_INFO that does not fit (a full H.264 fragment)
+waits for a later bundle, and at most 4 wait (the oldest is dropped). It is 13
+bytes on the wire with `capture_us` alone (2 for the record's `len`, 5 of
+header, 6 for the field). Because it can ride a later bundle than the frame's
+first, a client holds the capture times it has read, by `frame_seq`, until the
+frame completes, and uses `frame_seq` for a frame whose FRAME_INFO has not
+arrived.
+
+**Presentation timestamps.** `NeedsH264.timestamp_us` is `capture_us` when the
+frame's FRAME_INFO has arrived, else `frame_seq`. It is not the decoder's chunk
+timestamp: WebCodecs (`ghostframe-client-wasm/src/app/decoder.rs`) and the
+native decoder (`ghostframe-client-gpu`, `h264_pending.rs`) tag each chunk with
+`frame_seq` and match the decoder's output to its input by that tag, which has
+to be unique and is why `capture_us` (u32 microseconds, wrapping every 71.6
+minutes, absent for a lost FRAME_INFO) cannot be it.
 
 ### 4.4 FRAME_DIMENSIONS, kind 0x04
 
