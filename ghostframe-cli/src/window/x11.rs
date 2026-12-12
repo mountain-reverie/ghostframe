@@ -452,6 +452,91 @@ fn init_xkb_state(conn: &XCBConnection) -> Result<(xkb::State, i32), WindowError
     ))
 }
 
+/// Turns `PresentCompleteNotify` into what
+/// `Client::presentation_feedback` takes: a presentation time on
+/// `CLOCK_MONOTONIC` and the output's refresh, which latch the library's
+/// frame clock to the display.
+///
+/// The event's `ust` is the vblank the frame went out on, in microseconds of
+/// the server's clock: `CLOCK_MONOTONIC` in Xorg and Xwayland (a server built
+/// without it falls back to the wall clock, which is refused below). Present
+/// reports no refresh, so it is measured: the time since a reference
+/// completion over the vblanks since it. The long baseline matters. One
+/// vblank of a timer-driven CRTC (Xvfb, a headless Xorg) jitters by half a
+/// millisecond, and the library extrapolates the refresh across a quiet
+/// screen, so a 3 % error would put the latch a frame off within a second.
+/// The reference restarts when the latest vblank-to-vblank rate disagrees
+/// with the long one by more than [`REFRESH_RESTART_PCT`] (a mode change, the
+/// window moved to another output) or the counter goes back. A skipped
+/// present was never shown and says nothing.
+#[derive(Debug, Default)]
+struct PresentTiming {
+    /// `(ust, msc)` the refresh is measured from.
+    origin: Option<(u64, u64)>,
+    /// `(ust, msc)` of the last completion that was shown.
+    last: Option<(u64, u64)>,
+}
+
+/// See [`PresentTiming`]: a short-span rate further than this from the long
+/// one restarts the measurement. Well above one vblank's timer jitter (about
+/// 3 % on Xvfb), well below any change of mode (60 to 50 Hz is 20 %).
+const REFRESH_RESTART_PCT: u64 = 10;
+
+impl PresentTiming {
+    /// `mono_now_us` is `CLOCK_MONOTONIC` read now, in microseconds. Returns
+    /// `(presented_ns, refresh_ns)` once two shown completions are known.
+    fn on_complete(
+        &mut self,
+        ust: u64,
+        msc: u64,
+        skipped: bool,
+        mono_now_us: u64,
+    ) -> Option<(u64, u32)> {
+        if skipped || ust == 0 {
+            return None;
+        }
+        // Not on CLOCK_MONOTONIC: a wall-clock `ust` is decades away.
+        if ust.abs_diff(mono_now_us) > 10_000_000 {
+            *self = Self::default();
+            return None;
+        }
+        let rate = |(u0, m0): (u64, u64)| -> Option<u64> {
+            (msc > m0 && ust > u0).then(|| (ust - u0) * 1000 / (msc - m0))
+        };
+        let Some(last) = self.last.replace((ust, msc)) else {
+            self.origin = Some((ust, msc));
+            return None;
+        };
+        // A counter that went back or stood still (another CRTC, two
+        // completions on one vblank) measures nothing: start again here.
+        let Some(short) = rate(last) else {
+            self.origin = Some((ust, msc));
+            return None;
+        };
+        let long = self.origin.and_then(rate).unwrap_or(short);
+        let refresh_ns = if long.abs_diff(short) * 100 > long * REFRESH_RESTART_PCT {
+            self.origin = Some(last);
+            short
+        } else {
+            long
+        };
+        Some((ust.checked_mul(1000)?, u32::try_from(refresh_ns).ok()?))
+    }
+}
+
+/// `CLOCK_MONOTONIC` now, in microseconds.
+fn monotonic_now_us() -> Option<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid, writable timespec for the duration of the call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return None;
+    }
+    Some(u64::try_from(ts.tv_sec).ok()? * 1_000_000 + u64::try_from(ts.tv_nsec).ok()? / 1000)
+}
+
 /// The X11 [`Backend`]: x11rb + DRI3 + Present. See the module doc for the
 /// load-bearing decisions.
 pub struct X11Backend {
@@ -489,6 +574,11 @@ pub struct X11Backend {
     present_sent: HashMap<u32, std::time::Instant>,
     /// Frames the server has finished with, drained by `take_idle_frames`.
     idle_frames: Vec<u32>,
+    /// The display's timing, from `PresentCompleteNotify`.
+    present_timing: PresentTiming,
+    /// The newest shown frame not yet handed to the library, drained by
+    /// `take_presentation`: (`CLOCK_MONOTONIC` ns, refresh ns).
+    latest_presentation: Option<(u64, u32)>,
     /// Tracked from this window's own key events, so it misses every key
     /// released while another window had focus; re-read from the server on
     /// `FocusIn` (see `poll_events`).
@@ -722,6 +812,8 @@ impl X11Backend {
             presented: HashMap::new(),
             present_sent: HashMap::new(),
             idle_frames: Vec::new(),
+            present_timing: PresentTiming::default(),
+            latest_presentation: None,
             xkb_state,
             xkb_device_id,
             events: Vec::new(),
@@ -880,6 +972,10 @@ impl Backend for X11Backend {
         std::mem::take(&mut self.idle_frames)
     }
 
+    fn take_presentation(&mut self) -> Option<(u64, u32)> {
+        self.latest_presentation.take()
+    }
+
     fn present(
         &mut self,
         frame: &PublishedFrame,
@@ -1010,8 +1106,14 @@ impl Backend for X11Backend {
                 Event::PresentCompleteNotify(ev) => {
                     // Before the timing lookup: that map is diagnostic and is
                     // cleared when it grows, which must not strand the chain.
-                    self.chain
-                        .on_complete(ev.serial, ev.mode == present::CompleteMode::SKIP);
+                    let skipped = ev.mode == present::CompleteMode::SKIP;
+                    self.chain.on_complete(ev.serial, skipped);
+                    if let Some(timing) = monotonic_now_us().and_then(|now| {
+                        self.present_timing
+                            .on_complete(ev.ust, ev.msc, skipped, now)
+                    }) {
+                        self.latest_presentation = Some(timing);
+                    }
                     if let Some(sent) = self.present_sent.remove(&ev.serial) {
                         let complete_us = std::time::Instant::now()
                             .saturating_duration_since(sent)
@@ -1196,6 +1298,96 @@ impl Backend for X11Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 60 Hz on CLOCK_MONOTONIC, an hour after boot.
+    const NOW_US: u64 = 3_600_000_000;
+    const R60_US: u64 = 16_667;
+
+    #[test]
+    fn present_timing_needs_two_shown_completions_then_reports_the_refresh() {
+        let mut t = PresentTiming::default();
+        assert_eq!(
+            t.on_complete(NOW_US, 1000, false, NOW_US),
+            None,
+            "one is no rate"
+        );
+        let ust = NOW_US + 3 * R60_US;
+        assert_eq!(
+            t.on_complete(ust, 1003, false, ust),
+            Some((ust * 1000, 16_667_000))
+        );
+        // A long idle gap measures the same rate.
+        let later = ust + 600 * R60_US;
+        assert_eq!(
+            t.on_complete(later, 1603, false, later),
+            Some((later * 1000, 16_667_000))
+        );
+    }
+
+    /// A timer-driven CRTC (Xvfb measured: 16.15 to 17.15 ms a vblank, a
+    /// 16.67 ms mean) must not hand the library one vblank's jitter: over a
+    /// long baseline the refresh converges on the mean.
+    #[test]
+    fn present_timing_averages_vblank_jitter_out() {
+        let mut t = PresentTiming::default();
+        let mut out = None;
+        for i in 0..120u64 {
+            // Alternately on time and 500 us late, around 60 Hz.
+            let ust = NOW_US + i * R60_US + if i % 2 == 0 { 0 } else { 500 };
+            out = t.on_complete(ust, 5000 + i, false, ust);
+        }
+        let (_, refresh) = out.expect("measured");
+        assert!(
+            refresh.abs_diff(16_667_000) < 20_000,
+            "{refresh} ns after 120 vblanks"
+        );
+    }
+
+    /// A change of mode restarts the measurement at once instead of being
+    /// averaged into the old rate.
+    #[test]
+    fn present_timing_follows_a_mode_change() {
+        let mut t = PresentTiming::default();
+        let mut ust = NOW_US;
+        for i in 0..60u64 {
+            ust = NOW_US + i * R60_US;
+            t.on_complete(ust, i, false, ust);
+        }
+        // Now 50 Hz.
+        let next = ust + 20_000;
+        let (_, refresh) = t.on_complete(next, 60, false, next).expect("measured");
+        assert_eq!(refresh, 20_000_000);
+        let after = next + 20_000;
+        let (_, refresh) = t.on_complete(after, 61, false, after).expect("measured");
+        assert_eq!(refresh, 20_000_000);
+    }
+
+    #[test]
+    fn present_timing_ignores_what_was_not_shown_or_not_on_the_monotonic_clock() {
+        let mut t = PresentTiming::default();
+        t.on_complete(NOW_US, 1000, false, NOW_US);
+        // A skipped present was never on screen.
+        assert_eq!(t.on_complete(NOW_US + R60_US, 1001, true, NOW_US), None);
+        // Same vblank, or the counter went back (another CRTC): no measure...
+        assert_eq!(t.on_complete(NOW_US + R60_US, 1000, false, NOW_US), None);
+        assert_eq!(t.on_complete(NOW_US + 2 * R60_US, 10, false, NOW_US), None);
+        // ...and the next one measures from there.
+        assert_eq!(
+            t.on_complete(NOW_US + 3 * R60_US, 11, false, NOW_US),
+            Some(((NOW_US + 3 * R60_US) * 1000, 16_667_000))
+        );
+        // A wall-clock ust (a server without CLOCK_MONOTONIC) is refused, and
+        // so is the next completion measured against it.
+        let wall_us = 1_765_000_000_000_000;
+        assert_eq!(t.on_complete(wall_us, 12, false, NOW_US), None);
+        assert_eq!(t.on_complete(NOW_US + 4 * R60_US, 13, false, NOW_US), None);
+        assert!(
+            t.on_complete(NOW_US + 5 * R60_US, 14, false, NOW_US)
+                .is_some()
+        );
+        // No ust at all.
+        assert_eq!(t.on_complete(0, 15, false, NOW_US), None);
+    }
 
     fn px(x: u32, y: u32, w: u32, h: u32) -> Rect {
         Rect { x, y, w, h }
