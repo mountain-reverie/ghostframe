@@ -452,6 +452,8 @@ stat_line! {
         val repair_encode_failed: u64 = bt.encode_failed,
         val blocks_open: usize = this.fec.block_table.open_blocks(),
         val block_evicted: u64 = this.fec.block_table.stats().block_evicted,
+        val frame_info_dropped: u64 = this.wire.packer.infos_dropped(),
+        val frame_info_rode_late: u64 = this.wire.packer.infos_rode_late(),
         val blocks_closed_declined: u64 = bt.closed_declined,
         val closed_declined: u64 = this.fec.block_table.stats().closed_declined,
         val closed_declined_late: u64 = this.fec.block_table.stats().closed_declined_late,

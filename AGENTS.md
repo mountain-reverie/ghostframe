@@ -478,7 +478,11 @@ that close at `k_max` symbols, at `t_ms`, on Empty or on an MTU shrink, and
 sends REPAIR frames at close. The `fec v2 blocks` line (cumulative, same
 cadence) carries `blocks_closed_kmax` / `_time` / `_empty` / `_mtu`,
 `repairs_sent`, `repair_bytes`, `block_deferral_timeout` and `block_alarms`;
-the deferral timeout and the alarms must read 0. `h264 stats` carries
+the deferral timeout and the alarms must read 0. The same line carries `frame_info_dropped` (FRAME_INFOs that fell off
+the packer's hold of 4 unsent) and `frame_info_rode_late` (those that rode
+after a record had gone out without them): the input echo is spent when the
+FRAME_INFO is queued, so a dropped one is a lost latency sample, and large or
+probe-tagged frames are over-represented in both. `h264 stats` carries
 `verdicts_parked_by_fec`: H.264 loss verdicts on sources of an open block,
 which wait for the block's content outcome instead of reaching the manager.
 A lost fragment that is then recovered no longer shows as a suspect frame.
