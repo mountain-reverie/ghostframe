@@ -104,7 +104,7 @@ layout is in [../wire-protocol.md](../wire-protocol.md) section 4.2.
 | 2 | `slots` u8 | bits 0-1 `mark_lt_idx`, bits 2-3 `target_lt_idx` |
 | 3 | reserved | 0 |
 | 4..8 | `frame_seq` u32 | full width; serial arithmetic over 32 bits |
-| 8..10 | `frag_idx` u16 | `frag_idx >= frag_total` is malformed: the client drops it unacknowledged |
+| 8..10 | `frag_idx` u16 | `frag_idx >= frag_total` is malformed: the client drops it and reports CONTENT_REJECTED (its bundle is acknowledged) |
 | 10..12 | `frag_total` u16 | client refuses above `MAX_FRAME_FRAGMENTS` |
 | 12..16 | `ref_frame_seq` u32 | frame a P frame predicts from; 0 and ignored when flag `NO_REF` (0x80) is set (an IDR, or an unknown reference) |
 
@@ -361,8 +361,8 @@ after a drop right behind a spike (scene 6c), 95 % of frames within 20 ms of the
 2 x probe and the slowest 29 to 67 ms later.
 
 **Padding** (`h264_probe_pad`). The cluster is filled with copies of an
-already acknowledged P-frame fragment (at least 600 bytes) under new
-`wire_seq`s, flagged `FRAME_FLAG_PAD`. The client acknowledges them on receipt
+already acknowledged P-frame fragment (at least 600 bytes) in bundles of their
+own, with new record ids, flagged `FRAME_FLAG_PAD`. The client acknowledges their bundles on receipt
 (that is the measurement) and drops them without touching any assembly
 (section 7). They are never resent. Limits: 1.2 x the cluster's `min_bytes`;
 at most 384 KiB per window and 0.3 s of the estimate; stop when the pad ring is
@@ -471,10 +471,11 @@ keeps the 3:2 ratio.
 `ghostframe-client-core/src/frame_assembly.rs` (shared by the native and wasm
 clients):
 
-- **Acknowledge on receipt.** A source fragment with a real `wire_seq` is
-  acknowledged (ACK batch) before anything else is decided, whatever then
-  becomes of it. Malformed fragments are dropped first and not acknowledged.
-- **Pad drop.** A `FRAME_FLAG_PAD` fragment is acknowledged and then dropped.
+- **Acknowledge on receipt.** The bundle carrying a fragment is acknowledged
+  (ACK names `bundle_seq`) before anything else is decided, whatever then
+  becomes of the fragment. A malformed fragment is dropped and reported
+  CONTENT_REJECTED.
+- **Pad drop.** A `FRAME_FLAG_PAD` fragment is acknowledged (with its bundle) and then dropped.
 - **Stale drops.** A P fragment at or before the newest delivered frame is
   dropped. An IDR that completes at or before the newest delivered frame is
   dropped.
@@ -521,8 +522,8 @@ clients):
   until the next key chunk, answering each as `NotOutput`, and rebuilds the
   decoder at it. An IDR to a healthy decoder is just another key chunk.
 - **Repaint hold** (`ghostframe-client-core/src/repaint_hold.rs`). The exit
-  repaint's tile generations carry the repaint bit (bit 7 of byte 2 of the
-  tile header, `protocol::codec_bits`; `WIRE_EPOCH` 2). The core holds a marked
+  repaint's tile generations carry the repaint flag (bit 0 of the TILE
+  record's `flags` byte, `TILE_FLAG_REPAINT`). The core holds a marked
   CDF 5/3 generation until it is complete, then draws it exact, so the
   lossless tiles replace the H.264 picture without a patchwork; a hold is
   bounded at `REPAINT_HOLD_MAX_US` (5 s), and a newer generation supersedes

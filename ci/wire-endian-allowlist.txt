@@ -1,0 +1,18 @@
+# Lines the big-endian guard (ci/check-wire-endian.sh) lets through.
+# Format: <path>:<substring of the offending line>   (the path is
+# repo-relative; the substring survives line moves). Every wire integer the
+# peer sees is little-endian; each entry here says why it is not one.
+#
+# The ghostbridge IPC frame: [total_len u32][payload_len u32][...] between the
+# Rust process and the in-process Go tsnet bridge (ghostframe-tsnet
+# encode_frame). It is a local pipe, never sent to a peer, and Go's
+# encoding/binary side of it is big-endian.
+ghostframe-lib/src/transport/io_bridge.rs:u32::from_be_bytes(header[0..4]
+ghostframe-lib/src/transport/io_bridge.rs:u32::from_be_bytes(header[4..8]
+ghostframe-client-native/src/net_thread.rs:u32::from_be_bytes(avail[0..4]
+ghostframe-client-native/src/net_thread.rs:u32::from_be_bytes(avail[4..8]
+# Test: patches the IPC frame's payload_len field to an invalid value.
+ghostframe-client-native/src/net_thread.rs:frame[4..8].copy_from_slice(&too_long.to_be_bytes())
+# Test helper: a local FNV hash input (length prefix of each frame). Not wire
+# bytes; changing it would re-record GOLDEN_DIGEST for no benefit.
+ghostframe-lib/src/transport/io_bridge/bundle_tx_tests.rs:eat(&(f.len() as u32).to_be_bytes())

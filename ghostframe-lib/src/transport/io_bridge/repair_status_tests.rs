@@ -35,8 +35,17 @@ fn bridge() -> IoBridge {
 fn seed(b: &mut IoBridge, n: u32) -> Vec<u32> {
     let now = now_std();
     for i in 0..n {
-        let mut frag = vec![0u8; 20];
-        frag[12..16].copy_from_slice(&1_000_000u32.to_be_bytes());
+        let frag = TileRecord {
+            codec: Codec::Solid,
+            repaint: false,
+            pass: 0,
+            frame_seq: 100 + i,
+            tile_x: 1,
+            tile_y: 2,
+            generation: 0,
+            payload: &[0u8; 6],
+        }
+        .encode();
         b.wire.reliable_emitter.submit_one(
             EmitKey::new(100 + i, 1, 2, 0),
             bytes::Bytes::from(frag),

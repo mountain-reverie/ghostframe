@@ -187,6 +187,8 @@ ci-client: build-client
     just fmt-check
     @echo "=== env reads only in config.rs ==="
     ci/check-env-reads.sh
+    @echo "=== no big-endian helpers in wire code ==="
+    ci/check-wire-endian.sh
     @echo "=== test-only features named nowhere they could unify into a build ==="
     ci/check-test-features.sh
     @echo "=== no home-directory paths in tracked files ==="
@@ -389,6 +391,7 @@ ci-clippy:
     just check-gles
     just check-gstreamer
     ci/check-env-reads.sh
+    ci/check-wire-endian.sh
     ci/check-test-features.sh
     ci/check-local-paths.sh
     ci/check-doc-links.py

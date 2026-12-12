@@ -3,12 +3,11 @@
 This is the reference for every byte that crosses the network between a
 ghostframe server and a client: the WebTransport session, the datagrams in
 both directions, the streams, and the rules for changing any of it. It
-describes the format the code is being brought to (issue #521); where code and
-this document disagree, one of them is a bug. Each table names the module and
-the const or function it comes from, so that you can check a layout against
-it. Names that do not exist in the code yet (registries, constants, types) are
-written as the design fixes them. All of
-the layouts live in `ghostframe-protocol` unless a row says otherwise. The FEC
+describes the format the code speaks (`WIRE_EPOCH` 3, the cut-over of issue
+#521); where code and this document disagree, one of them is a bug. Each table
+names the module and the const or function it comes from, so that you can check
+a layout against it. All of the layouts live in `ghostframe-protocol` unless a
+row says otherwise. The FEC
 frame header is specified in
 [specs/fec-v2/fec-v2-rev7.md](specs/fec-v2/fec-v2-rev7.md); this document
 summarises it.
@@ -38,15 +37,17 @@ per-channel lengths; see [codecs.md](codecs.md)).
 
 Single-byte fields have no byte order. Colour payloads (Solid's BGRA) are byte
 sequences. `ci/check-wire-endian.sh` fails the build on `to_be_bytes`,
-`from_be_bytes`, `BigEndian`, `be_u16` / `be_u32` and similar in
-`ghostframe-protocol`, `ghostframe-lib/src/transport`, `ghostframe-client-core`
-and `ghostframe-client-wasm`, with a narrow allowlist file for formats that are
-not ours: QUIC varints, H.264 bitstream parsing, HTTP/3 capsules, and the
-process-local framing of the ghostbridge-to-Rust socket (`io_bridge.rs`),
-which is not the client wire.
+`from_be_bytes`, `BigEndian`, `read_u16::<BE`, `be_u16` / `be_u32` in
+`ghostframe-protocol`, `ghostframe-lib/src/transport`, `ghostframe-client-core`,
+`ghostframe-client-wasm`, `ghostframe-client-native` and `ghostframe-client-net`.
+Its allowlist (`ci/wire-endian-allowlist.txt`, one reason per entry) holds the
+process-local framing between Rust and the ghostbridge Go process
+(`io_bridge.rs`, `net_thread.rs`), which is not the client wire, and one test
+helper's hash input. QUIC varints and H.264 bitstream parsing are not in the
+scanned code.
 
-**Namespaces.** There are five independent type namespaces, one per (channel,
-direction). Each has its own registry table in `ghostframe-protocol` and its own
+**Namespaces.** There are five independent type namespaces, one for each
+channel that carries typed messages, in the direction it carries them. Each has its own registry table in `ghostframe-protocol` and its own
 distinct-and-registered test (every routed value is registered, no two collide):
 
 | Namespace | Registry | Section |
@@ -347,7 +348,7 @@ One pass of one tile. Always exactly one record.
 | --- | --- | --- |
 | 0 | 1 | kind `0x01` |
 | 1 | 1 | `codec`: a `Codec` value; 0 is invalid |
-| 2 | 1 | `flags`: bit 0 `repaint`; bits 1-7 reserved, 0 |
+| 2 | 1 | `flags`: bit 0 `repaint`; bits 1-7 reserved, 0 (a reader ignores them) |
 | 3 | 1 | `pass`, 0 to 15 |
 | 4 | 4 | `frame_seq` |
 | 8 | 2 | `tile_x` |
@@ -379,8 +380,10 @@ the palette protocol are in [codecs.md](codecs.md).
   server starts new content for that tile. New work supersedes unfinished work
   of an older generation. A client drops a pass whose generation is older than
   the one it holds (serial order), so a late pass cannot corrupt a newer image.
-- `pass` is the index of a progressive pass, 0 to 15. Solid and PalRle send a
-  single pass 0. CDF 5/3 has `CDF53_PASS_COUNT` (14) passes: a sign plane and
+- `pass` is the index of a progressive pass, 0 to 15 (`MAX_TILE_PASS`). A
+  record naming 16 to 255 is `BadPass`: the client drops it, counts it as
+  malformed and reports CONTENT_REJECTED for it, so the server re-encodes the
+  tile; no pass is applied. Solid and PalRle send a single pass 0. CDF 5/3 has `CDF53_PASS_COUNT` (14) passes: a sign plane and
   13 magnitude planes; all 14 together are lossless.
 - `repaint` (flags bit 0, #478) marks a tile re-sent to restore content the
   client already had (the repaint after leaving H.264), not a change of it. The
@@ -423,7 +426,7 @@ decoder uses `frame_seq` (ordering is all it is used for there).
 | 0x08 | `FRAME_FLAG_TARGET_IS_LT` | This frame predicts from a long-term reference; `slots` bits 2-3 name the slot. |
 | 0x10 | `FRAME_FLAG_PAD` | Probe padding: a copy of a fragment the client already acknowledged, sent to fill a bandwidth probe. The client acknowledges it and discards it without touching frame assembly. |
 | 0x20 | `FRAME_FLAG_MARK_TARGET` | The long-term mark in `slots` bits 0-1 applies to the picture this frame predicts from (`ref_frame_seq`), not to this frame. Set instead of `MARK_LT`, never with it; a client refuses a frame that has both. |
-| 0x40 | (reserved, #523) | "Masked": the frame's changed-tile mask travels in H264_TILE_MASK records (4.8); the frame must not be presented until the mask is complete. Not implemented: a sender leaves it clear and a client that sees it treats it as unknown. |
+| 0x40 | (reserved, #523) | "Masked": the frame's changed-tile mask travels in H264_TILE_MASK records (4.8); the frame must not be presented until the mask is complete. Not implemented: a sender leaves it clear. This build's client does not read the bit (its reference gate looks only at the flags above), so a frame that carries it is assembled and presented as if it were clear; it is not refused. |
 | 0x80 | `FRAME_FLAG_NO_REF` | "No reference / unknown reference": the frame is an IDR or its reference is not known. `ref_frame_seq` is 0 and ignored. With a full 32-bit `frame_seq` no value of it can serve as a sentinel, so this bit replaces `REF_FRAME_NONE`. |
 
 The reference model and the recovery protocol are in `design/h264-transport.md`.
@@ -677,7 +680,10 @@ rest of a message arrives; a `len` over 1020 fails the stream
 (`feedback_stream_failed`). An unknown type is skipped by `len` and counted
 (`unknown_feedback_types`); so is a body that does not decode
 (`feedback_malformed`). A stream whose first byte is not a known stream kind is
-closed and counted (`unknown_stream_kinds`). The four feedback counters are on the `fec v2 inbound` log line.
+closed and counted (`unknown_stream_kinds`). The three feedback counters
+(`unknown_feedback_types`, `feedback_malformed`, `feedback_stream_failed`) and
+`unknown_stream_kinds`, which belongs to stream-kind dispatch, are on the
+`fec v2 inbound` log line.
 
 | Type | Const | Body | Message |
 | --- | --- | --- | --- |
@@ -910,10 +916,11 @@ everything else.
    carries the epoch and is embedded in the daemon, so `just build-release` is
    required, not `cargo build -p ghostframe-server`; then
    `just containers-build` for the e2e image.
-4. **Update the four crates that consume the wire:** `ghostframe-protocol`,
+4. **Update the crates that consume the wire:** `ghostframe-protocol`,
    `ghostframe-lib` (server), `ghostframe-client-core` (client) and
-   `ghostframe-client-wasm` (the JS boundary), and the native client. The wasm
-   one is the easy one to miss, because a per-crate test run never touches it.
+   `ghostframe-client-wasm` (the JS boundary), and the native client crates. The
+   wasm one is the easy one to miss, because a per-crate test run never touches
+   it.
 5. **Regenerate generated headers if the C API changed.** The protocol crate's
    constants do not reach a C header. `ghostframe-server-capi/include/ghostframe.h`
    and `ghostframe-client-capi/include/ghostframe_client.h` are checked in and

@@ -60,8 +60,8 @@ production, no legacy wire paths).
 
 **Channel.** Client to server, the subscribe travels on the existing feedback
 bidirectional stream, in the namespace of `ghostframe-protocol/src/feedback_stream.rs`
-(`STATS_SUBSCRIBE_MSG_TYPE = 0x0B`; 0x0A is avoided because it is the frame-ack
-datagram envelope). Server to client there is **no reliable channel today**:
+(`STATS_SUBSCRIBE_MSG_TYPE = 0x07`, the last of the dense `CLIENT_STREAM_TYPES`;
+datagram types are a separate namespace, so there is nothing to avoid). Server to client there is **no reliable channel today**:
 the client never reads the feedback stream's return half and the server never
 writes to it. This design opens it: the server writes on the return half of the
 same feedback stream, and the client reads it. It gets its own one-byte type
@@ -71,7 +71,7 @@ reassembles frames across reads; an unknown type is skipped by its length; a
 `len` over the limit closes nothing but drops the reader state and counts an
 error.
 
-- **`STATS_SUBSCRIBE`** (client to server): `[0x0B, on]`, `on` = `1` or `0`.
+- **`STATS_SUBSCRIBE`** (client to server): `[0x07, len 1, on]`, `on` = `1` or `0`.
 - **`STATS_SCHEMA`** (server to client): sent in answer to every `on`, even a
   repeated one. Contents:
   - `schema_id` (u16, incremented on each schema the session sends);
