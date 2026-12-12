@@ -764,7 +764,7 @@ mod fixture {
     use super::*;
     use std::path::PathBuf;
 
-    /// Regenerate `ghostframe-e2e/tests/fixtures/cdf53_fixture.json` from
+    /// Regenerate `ghostframe-e2e/src/harness/fixtures/cdf53_fixture.json` from
     /// a deterministic seed. Cross-language ground truth — read by the
     /// WGSL e2e correctness tests. Gated `#[ignore]` so a normal `cargo test` doesn't rewrite
     /// the committed file; run explicitly via:
@@ -864,7 +864,7 @@ mod fixture {
         let path: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("workspace root")
-            .join("ghostframe-e2e/tests/fixtures/cdf53_fixture.json");
+            .join("ghostframe-e2e/src/harness/fixtures/cdf53_fixture.json");
         std::fs::create_dir_all(path.parent().unwrap()).expect("create fixtures dir");
         std::fs::write(&path, json).expect("write fixture");
         eprintln!("wrote fixture: {}", path.display());
@@ -967,9 +967,12 @@ mod tests_passes {
         let sparse_all: Vec<&[u8]> = sparse.iter().map(|(_, p)| p.as_slice()).collect();
         for (i, payload) in all.iter().chain(sparse_all.iter()).enumerate() {
             let is_pass0 = i == 0 || i == all.len();
+            let msg = format!("payload {i} framing is not little-endian");
             let mut at = if is_pass0 { 2 } else { 0 };
             for _ in 0..CDF53_CHANNELS {
-                let n = usize::from(u16::from_le_bytes([payload[at], payload[at + 1]]));
+                let n = usize::from(u16::from_le_bytes(
+                    payload.get(at..at + 2).expect(&msg).try_into().expect(&msg),
+                ));
                 at += 2 + n;
             }
             assert_eq!(
