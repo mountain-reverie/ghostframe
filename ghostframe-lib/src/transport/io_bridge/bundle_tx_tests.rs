@@ -1199,15 +1199,23 @@ async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
     assert_eq!((n, digest), (GOLDEN_FRAMES, GOLDEN_DIGEST));
 }
 
-/// Per-record payload capacity is what it was before the slimmer headers:
-/// the bytes the headers saved went into the reserves, not into payload.
+/// Sizes are what they were before the slimmer headers: the record limit, the
+/// tile payload (tile datagrams are not full, so the payload is held) and the
+/// H.264 record (fragments and pads fill the datagram, so the record is held,
+/// and the 6 bytes the header saved are payload: 1162 against 1156).
 #[test]
-fn record_payload_capacity_unchanged() {
+fn record_sizes_unchanged() {
     // A path datagram of 1200 bytes less the 2 of WebTransport framing.
     let limit = ghostframe_lib_packer_limit(1200 - 2);
     assert_eq!(limit, 1181);
     assert_eq!(frame::tile_fragment_payload(limit), 1157);
-    assert_eq!(frame::h264_fragment_payload(limit), 1156);
+    assert_eq!(frame::h264_fragment_payload(limit), 1162);
+    // The H.264 record is the 1178 bytes the old 22-byte header and 1156
+    // payload made.
+    assert_eq!(
+        ghostframe_protocol::record::H264_FRAGMENT_HEADER_LEN + frame::h264_fragment_payload(limit),
+        1178
+    );
     // The largest record of either kind fits what the packer accepts.
     let tile_max =
         ghostframe_protocol::record::TILE_RECORD_HEADER_LEN + frame::tile_fragment_payload(limit);

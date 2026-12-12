@@ -15,21 +15,22 @@ use ghostframe_lib::harness_api::h264_harness::PcmMode;
 pub(super) const SEEDS: [u64; 3] = [0x7101, 0x7102, 0x7103];
 pub(super) const SECS: u64 = 10;
 
-// The seeds below stand in for `SEEDS` in three scenes whose premise the
+// The seeds below stand in for `SEEDS` in two scenes whose premise the
 // slimmer record headers (2026-12-12) moved. Every record is 6 to 10 bytes
 // shorter on the wire; the sims are byte-chaotic, and padding every TILE record
 // by 10 and every H264_FRAGMENT by 6 (the old wire sizes) brought each of
 // these scenes back on the old seeds, so the change is the wire size and not
-// the behaviour under test. No assertion threshold moved.
-
-/// Scene 4's 45 ms reordering: on 0x7101 no late datagram was judged lost any
-/// more (`verdicts_p_frag` 0, the premise), on 0x7102, 0x7103 and 0x7104 it
-/// was. Was `SEEDS` (0x7101, 0x7102, 0x7103).
-const SCENE4_REORDER45_SEEDS: [u64; 3] = [0x7104, 0x7102, 0x7103];
+// the behaviour under test. H.264 fragments are back at their old size (the
+// reserve is 3, round 3), and scene 4 passes on its old seeds again; these
+// two still do not (scene 10: no race on any of `SEEDS`; scene 6C: 98664 B
+// over the link against the bound of 125000), so they keep their re-seed. No
+// assertion threshold moved.
 
 /// Scene 10: no seed of `SEEDS` produced the race any more
-/// (`late_confirm_ignored` 0 on all three), 0x7105 does. 0x7103 is replaced.
-const SCENE10_SEEDS: [u64; 3] = [0x7101, 0x7102, 0x7105];
+/// (`late_confirm_ignored` 0 on all three), 0x7104 does (also 0x7106, 0x7108 to
+/// 0x710b). 0x7103 is replaced. (Round 2's seed was 0x7105; it was chosen on the
+/// 6-byte-shorter H.264 wire, and fragments are back at their old size.)
+const SCENE10_SEEDS: [u64; 3] = [0x7101, 0x7102, 0x7104];
 
 /// Scene 6C: the never-released hold put 113216 bytes over the link on `SEEDS`
 /// (bound 125000: "the bound does not discriminate"); on these it puts 143893
@@ -345,7 +346,7 @@ async fn refs_scene_4_reordering_refuses_late_frames_and_never_drifts() {
         assert!(o.correct > 200, "{ctx}");
         assert_rated_reorder(&ctx, seed, 8_000, &r, &o).await;
     }
-    for seed in SCENE4_REORDER45_SEEDS {
+    for seed in SEEDS {
         let (r, o) = run_pattern(seed, SECS, Pattern::Reorder { window_us: 45_000 }).await;
         line("reorder45", seed, &r, &o);
         let ctx = format!("reorder45 {seed:#x}");
