@@ -769,7 +769,7 @@ mod fixture {
     /// WGSL e2e correctness tests. Gated `#[ignore]` so a normal `cargo test` doesn't rewrite
     /// the committed file; run explicitly via:
     ///
-    ///   cargo test -p ghostframe-lib fixture::write_reference_fixture \
+    ///   cargo test -p ghostframe-protocol fixture::write_reference_fixture \
     ///     -- --ignored --nocapture
     #[test]
     #[ignore = "fixture writer — run explicitly when the codec changes"]

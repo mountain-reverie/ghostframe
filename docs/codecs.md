@@ -161,19 +161,21 @@ and its "not implemented" status as shipped.
 
 Every tile payload on the wire carries a generation and a pass
 (the TILE record, `ghostframe-protocol/src/record.rs`; the layout is in
-[wire-protocol.md](wire-protocol.md)): the generation is a u16, the pass four
-bits (0 to 15).
+[wire-protocol.md](wire-protocol.md)): the generation is a u16, the pass a u8
+byte whose valid values are 0 to 15 (`MAX_TILE_PASS`). A record naming a pass of
+16 to 255 is `BadPass`: the client drops it, counts it as malformed and answers
+CONTENT_REJECTED, and no pass is applied.
 
 - The **generation** names one version of a tile's content. The server bumps
   it each time it sends a tile (`Scheduler::bump_generation_collecting`, `transport/scheduler.rs`; the
   u16 counter wraps modulo 65536 and is compared with serial arithmetic). The bump supersedes
   queued and in-flight work for the tile, and clears the tile's ACK state.
-- The **pass** orders the datagrams of one generation. Solid and PalRle send
+- The **pass** orders the records of one generation. Solid and PalRle send
   pass 0 only. CDF 5/3 sends passes 0 to 13.
-- A tile is one datagram per pass (`MAX_TILE_PAYLOAD`,
+- A tile is one record per pass (`MAX_TILE_PAYLOAD`,
   `ghostframe-protocol/src/protocol.rs`: the larger of a CDF 5/3 pass, 776
-  bytes, and a worst-case bundled PalRle tile, 1091 bytes). A tile datagram is
-  never fragmented.
+  bytes, and a worst-case bundled PalRle tile, 1091 bytes). A record is never
+  split across datagrams.
 - The client orders arrivals by the 32-bit `frame_seq` label of the record
   and uses the generation only as a tie-break for equal labels
   (`classify_arrival`, `ghostframe-client-core/src/cdf53_coverage.rs`).
@@ -184,7 +186,7 @@ bits (0 to 15).
 | Value | Codec | Used for |
 |---|---|---|
 | 0 | invalid | never sent; an all-zero buffer is not a tile |
-| 1 | `H264` | full-frame H.264 fragments (frame header, not tile header) |
+| 1 | `H264` | defined but never sent in a TILE record: H.264 travels as H264_FRAGMENT records (kind 0x02, their own header) |
 | 2 | `PalRle` | tiles of 2 to 16 colours |
 | 3 | `Solid` | tiles of one colour |
 | 4 | unassigned | decodes as `UnknownCodec` |
@@ -695,8 +697,9 @@ description and the note to read before touching H.264 code.
 
 **What it is.** The GPU converts every frame to NV12
 (`bgra_to_nv12.comp`). In H.264 mode an encoder worker encodes the NV12
-buffer as one access unit per frame. Each fragment carries a 16-byte H264_FRAGMENT header
-and is cut into fragments sent as datagrams. A
+buffer as one access unit per frame. The access unit is cut into fragments, each one
+H264_FRAGMENT record with a 16-byte header, carried in the same FEC frames as
+tiles. A
 frame with no dirty tile is not encoded. H.264 mode is only used for clients
 that sent the `CAP_H264` HELLO bit (it decodes H.264 and sends the
 acked-reference feedback); a client without it (the Firefox WebGPU path) always gets tiles.

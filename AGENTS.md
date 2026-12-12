@@ -192,7 +192,11 @@ no `.so` or `.a`.
 **Four crates consume the wire format**: `ghostframe-protocol`,
 `ghostframe-lib` (server), `ghostframe-client-core` (client) and
 `ghostframe-client-wasm` (the JS boundary). The wasm one is easy to miss
-because per-crate test runs never touch it.
+because per-crate test runs never touch it. The layouts are
+[docs/wire-protocol.md](docs/wire-protocol.md); every multi-byte integer on the
+wire is little-endian, and `ci/check-wire-endian.sh` (in `just ci-local`) fails
+on a big-endian helper in wire code. Its allowlist is the Rust-to-Go
+ghostbridge framing, which is local and big-endian.
 
 **A wire change bumps `ghostframe_protocol::WIRE_EPOCH`.** Both clients put it
 in the CONNECT URL (`?gf_epoch=N`) and the server answers 400 to any other, so
@@ -247,8 +251,16 @@ The `fec v2 inbound` line (same cadence) is the client's feedback:
 `content_rejected_unknown` (CONTENT_REJECTED; unknown = no record held; handled
 as a tile re-encode or an H.264 frame repair), `declined_rx` (DECLINED),
 `repair_requests_rx`, `loss_reports_rx` and `client_recovered`. The first three
-arrive on the repair-status stream (stream kind 0x02), not as datagrams. A
-`*_malformed` count above zero is a client or framing bug. The goog_cc
+arrive on the repair-status stream (stream kind 0x02), not as datagrams.
+`repair_status_skipped` (an unknown type or an undecodable body on that stream),
+`unknown_feedback_types`, `feedback_malformed`, `feedback_stream_failed` (a
+`len` over the cap), `unknown_stream_kinds` (a client-opened stream whose kind
+byte is unknown; it is closed) and `nack_entries_out_of_grid` (TILE_NACK entries
+naming a tile the server cannot have sent) count what the framing skipped or
+refused. Anything but 0 in `*_malformed`, `repair_status_skipped`,
+`feedback_stream_failed` or `unknown_stream_kinds` is a client or framing bug;
+`unknown_feedback_types` above 0 is a newer client. The layouts are in
+[docs/wire-protocol.md](docs/wire-protocol.md). The goog_cc
 acknowledged-rate window is 300 ms of acknowledgements, not a packet count
 (`acked_rate_window`).
 
@@ -305,10 +317,11 @@ repaired rather than current), `reentry_bytes`, and `encode_us_p50` / `_p99`
 (the encode call). Percentiles read 0 until 32 samples. Every field is listed in
 `docs/design/h264-transport.md` section 8.
 
-Every H.264 session is an **acked-reference ("refs") session** (HELLO 0x04; a
-client without it is served the tile codec): the `RefManager` plans each frame
+Every H.264 session is an **acked-reference ("refs") session** (HELLO
+`CAP_H264`, bit 0x01 of its caps byte; a client without it is served the tile
+codec): the `RefManager` plans each frame
 and recovers from loss from an acknowledged anchor, not an IDR. The only IDRs
-are the session's, a resolution change, a client decoder failure (0x09), an MTU
+are the session's, a resolution change, a client decoder failure (RESET_REQUEST 0x06, reason `DecoderFailure`), an MTU
 shrink, a re-issue of an IDR still in flight, an encoder fault and
 `backend_fallback` (`idr_session`, `idr_client_reset`, `idr_mtu_shrink`,
 `idr_encoder_fault`, ... on `h264 stats`). The fallback ladder is libva-direct,
@@ -449,10 +462,10 @@ observed-mode stream in a browser.
 `GHOSTFRAME_LOSS_OVERRIDE=1` turns the off-by-default loss override back on.
 Every field and the variable are explained in
 [docs/design/h264-transport.md](docs/design/h264-transport.md). Both clients
-send the 0x05 frame ack (HELLO 0x04), so `frame_acks_received` should move with
+send the FRAME_ACK datagram (type 0x05; HELLO `CAP_H264`), so `frame_acks_received` should move with
 the decoded frames; it is on the separate `h264 client feedback` line, target
 `ghostframe_lib::transport::io_bridge`, not on `h264 stats`. A zero there on an
-H.264 session means the client did not send HELLO 0x04 or the acks never
+H.264 session means the client did not set `CAP_H264` in HELLO or the acks never
 arrived.
 
 FEC v2 adaptive is always on; there is no switch (see "Reading FEC v2" below).
@@ -530,8 +543,9 @@ The `H264→TileCodec handoff` line carries `repaint=none|marked|unmarked`
 screen. The `h264 refs` line counts `exits_no_repaint`, `exits_marked`,
 `exits_unmarked` and `exits_late_marked` (a decode acked after a none/unmarked
 exit owes one marked repaint). The handoff queues `InvalidateBaseline(0)`, one
-all-dirty frame. Its tiles carry the repaint bit (bit 7 of tile header byte 2,
-`protocol::codec_bits`; `WIRE_EPOCH` 2) and the client core holds a marked
+all-dirty frame. Its tiles carry the repaint flag (bit 0 of the TILE record's `flags` byte,
+offset 2; `TILE_FLAG_REPAINT` in `ghostframe-protocol/src/record.rs`; the
+change that put it there is `WIRE_EPOCH` 3) and the client core holds a marked
 CDF 5/3 generation until complete (5 s bound, `repaint_holds`,
 `repaint_released_complete`, `repaint_hold_timeouts`, `repaint_hold_superseded`
 on the `cdf53-coverage` line).

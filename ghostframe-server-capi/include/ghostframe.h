@@ -157,9 +157,11 @@ typedef struct GfDisplayCallbacks {
  * The embedder owns the echo of every input it receives through this
  * struct: the library's own guess (the first changed frame after an input)
  * is off for them, so an embedder that never sets `GfFrame::has_input_echo`
- * gets no echo for these inputs. The releases the library makes itself
- * (`release_held`, keys it lets go of when a session ends) carry no event and
- * are never echoed.
+ * gets no echo for these inputs. The releases the library makes itself (a
+ * key or button it lets go of when a session ends) reach the stamped `key` and `pointer_button` callbacks with
+ * `input_stamp` 0: they carry no client event, so they are not echoed, and
+ * the embedder should not treat 0 as a stamp to hand back. `release_held` is
+ * the separate whole-set release.
  *
  * The struct grows by appending fields: set `struct_size` to
  * `sizeof(GfStampedInputCallbacks)` of the header you were built against. A

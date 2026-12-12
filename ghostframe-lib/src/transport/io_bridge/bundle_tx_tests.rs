@@ -1510,7 +1510,9 @@ mod frame_info_wire {
         commit_one_tile_frame(&mut b, 9, 900); // a cursor blink
         std::thread::sleep(std::time::Duration::from_millis(10));
         b.note_capture_start();
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        // Long against the 20 ms before it, so a loaded machine that stretches
+        // the earlier sleeps still leaves `s0 < s1`.
+        std::thread::sleep(std::time::Duration::from_millis(150));
         commit_frame_naming(&mut b, 10, 1000, true, false, Some(0xAAAA));
         commit_one_tile_frame(&mut b, 11, 2000);
         send_all(&mut b);
@@ -1535,11 +1537,12 @@ mod frame_info_wire {
             Some(ghostframe_protocol::frame_info::ECHO_SOURCE_EMBEDDER)
         );
         let [s0, s1] = named.stages.expect("stages travel with the echo");
+        assert!(s0 >= 20_000, "injection to processing start: {s0}");
+        assert!(s1 >= 150_000, "processing start to built: {s1}");
         assert!(
-            (20_000..60_000).contains(&s0),
-            "injection to processing start: {s0}"
+            s0 < s1,
+            "the 20 ms before capture < the 150 ms after: {s0} {s1}"
         );
-        assert!(s1 >= 40_000, "processing start to built: {s1}");
         assert_eq!(by_seq(11).input_echo, None, "one input, one echo");
     }
 
