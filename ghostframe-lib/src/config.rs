@@ -580,7 +580,10 @@ impl TransportConfig {
 /// env var isn't set. Recognized env vars (`<DIR>` is `OUTBOUND`/`INBOUND`):
 /// - `GHOSTFRAME_<DIR>_LOSS_PROBABILITY` — f32 in `[0.0, 1.0]`, default `0.0`
 /// - `GHOSTFRAME_<DIR>_LOSS_PREDICATE` — one of `all` / `tile` / `ack` /
-///   `palrle_bundled` / `palrle_thin`, default `all`.
+///   `palrle_bundled` / `palrle_thin`, default `all`. `tile`, `palrle_bundled`
+///   and `palrle_thin` match the server's TILE records, so they act on
+///   `OUTBOUND` only; `ack` matches the client's ACK, so it acts on `INBOUND`
+///   only. In the other direction each drops nothing.
 /// - `GHOSTFRAME_<DIR>_LOSS_SEED` — u64, default `0`.
 #[cfg(any(test, feature = "test-loss-injection"))]
 fn loss_injector_from_lookup(

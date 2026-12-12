@@ -183,9 +183,19 @@ async fn the_production_send_buffer_never_rejects_a_datagram() {
 /// deleted the only coverage of step A's re-queue path, so the overdrive is
 /// now an explicit condition of the test rather than an accident of the
 /// default.
+///
+/// # The grid (2026-12-12)
+///
+/// The grid is 10 x 10, not the 8 x 8 of the control above. The slimmer tile
+/// records (wire-protocol cleanup #521, 10 bytes shorter) made the 8 x 8 burst
+/// 73553 bytes, which a 64 KiB buffer plus the link's drain no longer
+/// overran (`send_errs=0`); with every tile record padded back to its old wire
+/// size the test passed on 8 x 8, so it was the burst's byte count and not the
+/// Blocked path that moved. 9 x 9 rejects 1 datagram (91360 bytes delivered),
+/// 10 x 10 rejects 8 (111190 bytes). The assertion is unchanged.
 #[tokio::test(start_paused = true)]
 async fn a_small_send_buffer_does_provoke_rejections() {
-    let mut scene = squeezed_scene(8, 8, Some(64 * 1024));
+    let mut scene = squeezed_scene(10, 10, Some(64 * 1024));
     scene.tick_budget_floor_bytes = Some(256 * 1024);
     let r = run_browserless(scene).await.expect("scene ran");
     report("squeezed_64kib", &r);

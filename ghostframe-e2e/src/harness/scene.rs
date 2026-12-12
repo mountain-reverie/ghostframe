@@ -200,7 +200,7 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
     let e2e_cert = crate::harness::e2e_certs::generate(&["localhost", "127.0.0.1"])?;
 
     // Forward bench-set env vars into the container so
-    // GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP + GHOSTFRAME_INBOUND_LOSS_*
+    // GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP + GHOSTFRAME_OUTBOUND_LOSS_*
     // actually reach ghostframe-server. Without this, the env vars stay on
     // the bench process and the container sees defaults.
     let mut server_image = GenericImage::new("ghostframe/test-server", "latest")
@@ -239,9 +239,9 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
     // identically ("near-identical mode_switch counts").
     for var in [
         "GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP",
-        "GHOSTFRAME_INBOUND_LOSS_PROBABILITY",
-        "GHOSTFRAME_INBOUND_LOSS_SEED",
-        "GHOSTFRAME_INBOUND_LOSS_PREDICATE",
+        "GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY",
+        "GHOSTFRAME_OUTBOUND_LOSS_SEED",
+        "GHOSTFRAME_OUTBOUND_LOSS_PREDICATE",
         // Classifier env-var overrides — bench sweep modes set these per
         // swept value; without forwarding they'd silently never reach
         // ghostframe-server and every swept value would behave identically.

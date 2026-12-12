@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bandwidth-axis bench: re-runs each scene at 4 bandwidth caps
 //! by setting `GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP` and
-//! `GHOSTFRAME_INBOUND_LOSS_PROBABILITY` before each scene and clearing
+//! `GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY` before each scene and clearing
 //! them after. Realistic operating points spanning the override
 //! thresholds so the headroom_guard + loss_override paths
 //! actually fire under bench traffic.
@@ -9,8 +9,8 @@
 pub(crate) struct BandwidthPoint {
     pub label: &'static str,
     pub bytes_per_sec: u64,
-    /// Inbound loss probability passed to the test-server container via
-    /// GHOSTFRAME_INBOUND_LOSS_PROBABILITY. Picked to mirror realistic
+    /// Outbound (server to client) tile loss probability passed to the test-server container via
+    /// GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY. Picked to mirror realistic
     /// link conditions at each bandwidth point.
     pub loss_probability: f32,
 }

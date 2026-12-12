@@ -28,14 +28,23 @@ pub(super) const SECS: u64 = 10;
 
 /// Scene 10: no seed of `SEEDS` produced the race any more
 /// (`late_confirm_ignored` 0 on all three), 0x7104 does (also 0x7106, 0x7108 to
-/// 0x710b). 0x7103 is replaced. (Round 2's seed was 0x7105; it was chosen on the
+/// 0x710b). 0x7103 is replaced. (Round 1's seed was 0x7105; it was chosen on the
 /// 6-byte-shorter H.264 wire, and fragments are back at their old size.)
 const SCENE10_SEEDS: [u64; 3] = [0x7101, 0x7102, 0x7104];
 
-/// Scene 6C: the never-released hold put 113216 bytes over the link on `SEEDS`
-/// (bound 125000: "the bound does not discriminate"); on these it puts 143893
-/// (0x7103: 44864, 0x7104: 44328, 0x7108: 54701; shipped 62954 of 125000).
-/// Was `SEEDS` (0x7101: 34208, 0x7102: 34144, 0x7103: 44864).
+/// Scene 6C: the never-released hold put 98664 bytes over the link on `SEEDS`
+/// (bound 125000: "the bound does not discriminate"; 0x7101: 26442, 0x7102:
+/// 26322, 0x7103: 45900; shipped 8774 B); on these it puts 144819 (0x7103:
+/// 45900, 0x7104: 60669, 0x7108: 38250; shipped 41717 of 125000). Measured
+/// 2026-12-12 at the head with H.264 fragments at their old size (round 4).
+///
+/// The scene's timing follows the spike itself: the drop is placed 600 ms
+/// after the first estimate over 3 Mbit/s, found by a first run. Checked after
+/// the re-seed (round 4): the spike lands at 6729 ms (0x7102: 6722 ms) on every
+/// seed, the drop at 7300 ms, 571 to 578 ms after it, inside the 2 s hold, and
+/// the premise (`rate_applies_up >= 1`, `spike_at < drop_at`) holds on all of
+/// them. The comment on the scene that said the spike lands at 7.4 s predated
+/// the faster probe ladder; no window needed re-timing.
 const SCENE6C_SEEDS: [u64; 3] = [0x7103, 0x7104, 0x7108];
 /// One-way delay of `link_20ms`, doubled.
 pub(super) const RTT_US: u64 = 40_000;
@@ -1319,9 +1328,10 @@ async fn refs_scene_6_a_capacity_drop_is_followed_by_the_encoder() {
 /// 2026-11-06): 42 KB over the link in the 3 s after the drop, a latency near
 /// 700 ms and 116 of the 150 frames of the 5 s shown, against nothing over,
 /// about 270 ms and 142 for the earlier policy (scene 6 A and B do not see it: A drops
-/// from a settled 6 Mbit/s and B falls 1.5 s after its rise). The twin's spike lands at 7.4 s on every
-/// seed (the first estimate over 3 Mbit/s after the rise), so the drop is
-/// placed 600 ms after it, found by a first run without a drop.
+/// from a settled 6 Mbit/s and B falls 1.5 s after its rise). The twin's spike lands at about 6.73 s on every
+/// seed (measured 2026-12-12; the first estimate over 3 Mbit/s after the rise), so the drop is
+/// placed 600 ms after it (rounded down to 100 ms: 7.3 s), found by a first run
+/// without a drop.
 ///
 /// Asserted over three seeds, from the encoder's own access units and the
 /// client's display: the bytes coded over the link's rate in the 3 s after the
@@ -1472,9 +1482,9 @@ async fn scene6c(seed: u64, spike_tune: Option<(u64, bool)>) -> Scene6c {
 #[ignore = "measurement"]
 async fn scene6c_timeline() {
     for (seed, drop_at) in [
-        (0x7101u64, 7_500_000u64),
-        (0x7102, 7_400_000),
-        (0x7103, 7_500_000),
+        (0x7103u64, 7_300_000u64),
+        (0x7104, 7_300_000),
+        (0x7108, 7_300_000),
     ] {
         let points = vec![(0, 250_000), (6_000_000, 750_000), (drop_at, 250_000)];
         let run = DropRun::new(seed, &points, 20, |_| {}).await;

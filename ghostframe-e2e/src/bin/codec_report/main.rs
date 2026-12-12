@@ -210,11 +210,11 @@ async fn main() -> anyhow::Result<()> {
                     loss_axis::DEFAULT_BANDWIDTH_BYTES_PER_SEC.to_string(),
                 );
                 set_env(
-                    "GHOSTFRAME_INBOUND_LOSS_PROBABILITY",
+                    "GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY",
                     point.probability.to_string(),
                 );
-                set_env("GHOSTFRAME_INBOUND_LOSS_SEED", "42");
-                set_env("GHOSTFRAME_INBOUND_LOSS_PREDICATE", "tile");
+                set_env("GHOSTFRAME_OUTBOUND_LOSS_SEED", "42");
+                set_env("GHOSTFRAME_OUTBOUND_LOSS_PREDICATE", "tile");
             }
             let labeled_name = format!("{}/{}", point.label, loss_axis::DEFAULT_SCENE_NAME);
             let spec = SceneSpec {
@@ -239,9 +239,9 @@ async fn main() -> anyhow::Result<()> {
             // runtime keeps its own copy of the environment (see `process_env`).
             unsafe {
                 unset_env("GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP");
-                unset_env("GHOSTFRAME_INBOUND_LOSS_PROBABILITY");
-                unset_env("GHOSTFRAME_INBOUND_LOSS_SEED");
-                unset_env("GHOSTFRAME_INBOUND_LOSS_PREDICATE");
+                unset_env("GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY");
+                unset_env("GHOSTFRAME_OUTBOUND_LOSS_SEED");
+                unset_env("GHOSTFRAME_OUTBOUND_LOSS_PREDICATE");
             }
         }
         // SAFETY: codec_report is the only thing running in its process, and it sets the scene's variables on its own task, between
@@ -272,11 +272,11 @@ async fn main() -> anyhow::Result<()> {
                 // runtime keeps its own copy of the environment (see `process_env`).
                 unsafe {
                     set_env(
-                        "GHOSTFRAME_INBOUND_LOSS_PROBABILITY",
+                        "GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY",
                         point.loss_probability.to_string(),
                     );
-                    set_env("GHOSTFRAME_INBOUND_LOSS_SEED", "42");
-                    set_env("GHOSTFRAME_INBOUND_LOSS_PREDICATE", "tile");
+                    set_env("GHOSTFRAME_OUTBOUND_LOSS_SEED", "42");
+                    set_env("GHOSTFRAME_OUTBOUND_LOSS_PREDICATE", "tile");
                 }
             }
             for spec in &scenes {
@@ -299,9 +299,9 @@ async fn main() -> anyhow::Result<()> {
             // runtime keeps its own copy of the environment (see `process_env`).
             unsafe {
                 unset_env("GHOSTFRAME_OUTBOUND_BANDWIDTH_CAP");
-                unset_env("GHOSTFRAME_INBOUND_LOSS_PROBABILITY");
-                unset_env("GHOSTFRAME_INBOUND_LOSS_SEED");
-                unset_env("GHOSTFRAME_INBOUND_LOSS_PREDICATE");
+                unset_env("GHOSTFRAME_OUTBOUND_LOSS_PROBABILITY");
+                unset_env("GHOSTFRAME_OUTBOUND_LOSS_SEED");
+                unset_env("GHOSTFRAME_OUTBOUND_LOSS_PREDICATE");
             }
         }
     } else {

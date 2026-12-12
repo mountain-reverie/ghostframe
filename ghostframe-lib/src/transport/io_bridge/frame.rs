@@ -157,8 +157,9 @@ pub(super) struct Mode {
 /// datagram, so what is held for H.264 is the record (datagram) size, not the
 /// payload (spec section 9). The H264_FRAGMENT header is 6 bytes shorter than
 /// the old frame header (16 against 22), and those 6 bytes go to the payload
-/// (1162 against 1156), so every fragment and every pad is as long on the wire
-/// as it was. Holding the payload instead left every pad 6 bytes short of the
+/// (1162 against 1156), so every full fragment and every pad is as long on the
+/// wire as it was (a tail fragment is not: its boundary moved). Holding the
+/// payload instead left every pad 6 bytes short of the
 /// datagram, and a 1-byte change of the pad size moved the capacity step-up's
 /// pre-step estimate by about 20 % (round 3 fix report, 2026-12-12).
 pub(super) const H264_FRAGMENT_RESERVE: usize = 3;
