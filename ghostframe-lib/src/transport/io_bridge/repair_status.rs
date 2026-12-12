@@ -216,8 +216,14 @@ impl IoBridge {
                     self.handle_status_record(r);
                 }
             }
-            Err(e) => {
+            Err(f) => {
                 st.failed = true;
+                // What decoded before the bad `len` is still true.
+                self.fec.fec_in.repair_status_skipped += f.batch.malformed;
+                for r in f.batch.records {
+                    self.handle_status_record(r);
+                }
+                let e = f.error;
                 self.fec.fec_in.repair_status_malformed += 1;
                 crate::transport::log_limit::warn_limited!(
                     self.inbound_diag.status_malformed_warns,
