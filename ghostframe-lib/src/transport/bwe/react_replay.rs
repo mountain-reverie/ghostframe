@@ -109,7 +109,7 @@ fn run(k: f64, idle_us: u64, restart_gain: f64) -> Outcome {
                 batch.push(AckArrival {
                     wire_seq: 0,
                     server_emit_us: f.emit_us,
-                    client_arrival_ms_lo16: ((f.arrive_us / 1_000) & 0xFFFF) as u16,
+                    client_arrival_us: f.arrive_us as u32,
                     size_bytes: MTU as u32,
                     probe: None,
                 });

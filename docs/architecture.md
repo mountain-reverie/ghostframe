@@ -123,7 +123,7 @@ enforces them.
     v                                                             |
  ClientCore: FecRx unbundle/rebuild -> reassembly -> validate     |
     |   tile payloads | H.264 access units                        |
-    |   ACK v4, NACK, LOSS_REPORT, REPAIR_REQUEST, FRAME_ACK, ----+
+    |   ACK, NACK, LOSS_REPORT, REPAIR_REQUEST, FRAME_ACK, ----+
     |   HELLO, reset, display mode, input   (back to the server)
     v
  TileDecoder / WebCodecs / ffmpeg   ->   ghostframe-render TileRenderer
@@ -288,7 +288,7 @@ access unit into fragments. `docs/design/h264-transport.md` is the detail.
   Until loss has been shown the adaptive controller keeps every bundle PLAIN.
   See [repair.md](repair.md).
 - **Ledger and loss path.** Each bundle is a ledger transmission that the
-  client's ACK v4 resolves; verdicts (by packet, by time, by probe timeout)
+  client's ACK resolves; verdicts (by packet, by time, by probe timeout)
   drive retransmission and feed the congestion controller.
 
 ### 3.6 Transport inside the process
@@ -362,7 +362,7 @@ asks it for what to send (`poll_transmit`), and runs its timers
 
 - **Unbundling and FEC receive** (`fec_rx/`). `FecRx` parses each datagram as a
   SOURCE, REPAIR or PLAIN frame, tracks Reed-Solomon blocks, rebuilds a lost
-  bundle from repair symbols, sends an ACK v4 per bundle, a LOSS_REPORT
+  bundle from repair symbols, sends an ACK per bundle, a LOSS_REPORT
   and, for a block it cannot finish, a REPAIR_REQUEST or a DECLINED record.
 - **Reassembly** (`reassembly.rs`). Each record is a tile datagram (bit 31 of
   its first word set) or an H.264 frame fragment. A tile is validated before

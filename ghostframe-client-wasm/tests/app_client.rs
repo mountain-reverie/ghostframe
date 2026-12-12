@@ -14,7 +14,7 @@ use ghostframe_client_wasm::app::page::PageFlags;
 use ghostframe_client_wasm::core::{client_config, new_client_core};
 use ghostframe_client_wasm::web::renderer::WebRenderer;
 use ghostframe_client_wasm::web::route::{Routed, SlimEvent};
-use ghostframe_protocol::fec::feedback::{BundleAckBatch, FEC_ACK_V4_MSG_TYPE};
+use ghostframe_protocol::fec::feedback::{BundleAckBatch, FEC_ACK_MSG_TYPE};
 use ghostframe_protocol::feedback_stream::HELLO_MSG_TYPE;
 use ghostframe_protocol::protocol::{
     Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, build_frame_dimensions_datagram, fragment_tile,
@@ -217,7 +217,7 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
     sleep(0).await;
     let acked: Vec<u32> = recorded("__dg")
         .iter()
-        .filter(|d| d.first() == Some(&FEC_ACK_V4_MSG_TYPE))
+        .filter(|d| d.first() == Some(&FEC_ACK_MSG_TYPE))
         .flat_map(|d| {
             BundleAckBatch::decode(d)
                 .expect("a well-formed ACK batch")

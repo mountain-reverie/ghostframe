@@ -300,7 +300,7 @@ mod tests {
             .map(|i| crate::transport::bwe::AckArrival {
                 wire_seq: 0,
                 server_emit_us: u64::from(i) * 1_000,
-                client_arrival_ms_lo16: (i + 15) as u16,
+                client_arrival_us: (i + 15) * 1_000,
                 size_bytes: 1_200,
                 probe: None,
             })

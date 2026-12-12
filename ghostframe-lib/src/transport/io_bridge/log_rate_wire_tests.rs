@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The warns a live client can still trigger at wire speed after the first
-//! four (`log_rate_tests`): an ACK v4 datagram that does not decode, and a
+//! four (`log_rate_tests`): an ACK datagram that does not decode, and a
 //! reset request saying the client has no H.264 decoder. Each warns on the
 //! first occurrence and every 64th and logs the same line at debug otherwise.
 //!
@@ -29,13 +29,13 @@ fn totals(lines: &[Line], message: &str, level: &str) -> Vec<u64> {
 #[tokio::test]
 async fn an_ack_that_does_not_decode_is_warned_about_rarely_and_always_logged() {
     let (mut b, _peer) = bridge();
-    // A truncated ACK v4 (type byte and a count, no entries): it reaches the
+    // A truncated ACK (type byte and a count, no entries): it reaches the
     // decoder and fails there.
-    let bad = [ghostframe_protocol::fec::feedback::FEC_ACK_V4_MSG_TYPE, 3];
+    let bad = [ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE, 3];
 
     let lines = captured("ghostframe::cdf53=debug", || {
         for _ in 0..200 {
-            b.dispatch_ack_v4_datagram(&bad);
+            b.dispatch_ack_datagram(&bad);
         }
     });
 
@@ -44,12 +44,12 @@ async fn an_ack_that_does_not_decode_is_warned_about_rarely_and_always_logged() 
         "the line keeps its target at both levels"
     );
     assert_eq!(
-        totals(&lines, "ack_v4_decode_failed", "WARN"),
+        totals(&lines, "ack_decode_failed", "WARN"),
         [1, 64, 128, 192],
         "warn on the first and every 64th"
     );
     assert_eq!(
-        totals(&lines, "ack_v4_decode_failed", "DEBUG").len(),
+        totals(&lines, "ack_decode_failed", "DEBUG").len(),
         196,
         "the rest are at debug, with the same message"
     );

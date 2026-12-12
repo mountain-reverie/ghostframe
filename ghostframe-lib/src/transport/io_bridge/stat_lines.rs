@@ -386,7 +386,7 @@ stat_line! {
 stat_line! {
     /// The `h264 client feedback` event: frame acks and reset requests.
     ///
-    /// H.264 wire v2 client feedback (frame acks 0x0A, reset requests
+    /// H.264 wire v2 client feedback (frame acks 0x05, reset requests
     /// 0x09), a separate event at the same cadence.
     H264FeedbackLine, target: LOG_TARGET,
     "h264 client feedback (frame acks and reset requests; cumulative)",

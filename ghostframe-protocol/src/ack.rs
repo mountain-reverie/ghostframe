@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! ACK batching constants shared by the client's ACK v4 batcher.
-//!
-//! The per-transmission ACK batch of earlier revisions (message type 0x06,
-//! entries naming a `wire_seq`) is gone: with the rev 6 framing the client
-//! acknowledges bundles (`crate::fec::feedback::BundleAckBatch`, 0x08), and
-//! the server classifies a leading 0x06 as a superseded revision
-//! (`crate::protocol::InboundKind::AckBatchV1`) and drops it.
+//! ACK batching constants shared by the client's ACK batcher. The ACK itself
+//! (`crate::fec::feedback::BundleAckBatch`, type 0x01) names bundles; there is
+//! one revision of it.
 
 /// Maximum number of *fresh* entries the client packs into one batch
 /// before flushing.

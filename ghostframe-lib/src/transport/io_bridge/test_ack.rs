@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Unit-test shorthand for an ACK v4 batch.
+//! Unit-test shorthand for an ACK batch.
 //!
 //! The ledger is keyed by a transmission id: a `bundle_seq` in production, and
 //! whatever the test recorded it under in a unit test that records
 //! transmissions by hand. `AckEntry::wire_seq` names that key, and
-//! [`AckBatch::encode`] writes the batch as ACK v4 (0x08), the only ACK the
+//! [`AckBatch::encode`] writes the batch as ACK (0x01), the only ACK the
 //! server decodes.
 
 use super::{ConnectionHandle, IoBridge, now_std};
@@ -102,7 +102,7 @@ pub(crate) fn depart_records(b: &mut IoBridge, wire_seqs: &[u32]) {
     depart_bundles(b, &ids);
 }
 
-/// Acknowledge (ACK v4) the bundles `ids`.
+/// Acknowledge (ACK) the bundles `ids`.
 pub(crate) fn ack_bundles(b: &mut IoBridge, ids: &[u32]) {
     for chunk in ids.chunks(64) {
         let batch = AckBatch {
@@ -110,15 +110,15 @@ pub(crate) fn ack_bundles(b: &mut IoBridge, ids: &[u32]) {
                 .iter()
                 .map(|id| AckEntry {
                     wire_seq: *id,
-                    arrival_time_ms_lo16: 0,
+                    arrival_us: 0,
                 })
                 .collect(),
         };
-        b.dispatch_ack_v4_datagram(&batch.encode());
+        b.dispatch_ack_datagram(&batch.encode());
     }
 }
 
-/// Acknowledge (ACK v4) the bundles that carried the records `wire_seqs`.
+/// Acknowledge (ACK) the bundles that carried the records `wire_seqs`.
 pub(crate) fn ack_records(b: &mut IoBridge, wire_seqs: &[u32]) {
     let mut ids: Vec<u32> = wire_seqs
         .iter()
@@ -133,7 +133,7 @@ pub(crate) fn ack_records(b: &mut IoBridge, wire_seqs: &[u32]) {
 pub(crate) struct AckEntry {
     /// The ledger key of the acknowledged transmission.
     pub wire_seq: u32,
-    pub arrival_time_ms_lo16: u16,
+    pub arrival_us: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -149,7 +149,7 @@ impl AckBatch {
                 .iter()
                 .map(|e| BundleAck {
                     bundle_seq: e.wire_seq,
-                    arrival_time_ms_lo16: e.arrival_time_ms_lo16,
+                    arrival_us: e.arrival_us,
                 })
                 .collect(),
         }

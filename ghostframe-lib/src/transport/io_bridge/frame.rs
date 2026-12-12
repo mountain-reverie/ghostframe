@@ -145,8 +145,6 @@ pub(super) struct Mode {
     /// Suspension judged from ACK arrivals; `adaptation_context.suspended`
     /// follows it (`refresh_suspension`).
     pub(super) suspension: crate::transport::suspension::SuspensionDetector,
-    /// Widens ACK v4's 16-bit ms arrival stamp for the detector.
-    pub(super) ack_arrival: crate::transport::suspension::ArrivalUnwrap,
     /// Whether leaving H.264 needs a repaint, and of what kind.
     pub(super) exit_repaint: exit_repaint::ExitRepaint,
 }

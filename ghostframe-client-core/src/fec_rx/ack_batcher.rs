@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! ACK v4 batcher: flush at 64 fresh entries or 5 ms after the first queued
+//! ACK batcher: flush at 64 fresh entries or 5 ms after the first queued
 //! one, last 8 fresh entries appended as overlap; entries name `bundle_seq` and
-//! the batch is a `BundleAckBatch` (0x08).
+//! the batch is a `BundleAckBatch` (0x01).
 
 use std::collections::VecDeque;
 
@@ -16,15 +16,15 @@ pub(super) const FLUSH_INTERVAL_US: u64 = 5_000;
 /// `ACK_OVERLAP_COUNT`).
 pub(crate) const MAX_RECENT: usize = ACK_OVERLAP_COUNT * 4;
 
-pub struct AckV4Batcher {
+pub struct AckBatcher {
     entries: Vec<BundleAck>,
     recent: VecDeque<BundleAck>,
     deadline_us: Option<u64>,
 }
 
-impl AckV4Batcher {
+impl AckBatcher {
     pub fn new() -> Self {
-        AckV4Batcher {
+        AckBatcher {
             entries: Vec::new(),
             recent: VecDeque::new(),
             deadline_us: None,
@@ -80,7 +80,7 @@ impl AckV4Batcher {
     }
 }
 
-impl Default for AckV4Batcher {
+impl Default for AckBatcher {
     fn default() -> Self {
         Self::new()
     }
@@ -93,13 +93,13 @@ mod tests {
     fn ack(n: u32) -> BundleAck {
         BundleAck {
             bundle_seq: n,
-            arrival_time_ms_lo16: n as u16,
+            arrival_us: n,
         }
     }
 
     #[test]
     fn sixty_four_adds_flush_once_with_sixty_four_entries() {
-        let mut b = AckV4Batcher::new();
+        let mut b = AckBatcher::new();
         for i in 0..63 {
             assert!(b.add(ack(i), 0).is_none());
         }
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn the_deadline_flushes_a_partial_batch() {
-        let mut b = AckV4Batcher::new();
+        let mut b = AckBatcher::new();
         assert!(b.add(ack(1), 1_000).is_none());
         assert!(b.add(ack(2), 2_000).is_none());
         assert_eq!(b.poll_timeout(), Some(1_000 + FLUSH_INTERVAL_US));
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn the_second_batch_carries_eight_overlap_entries_from_the_first() {
-        let mut b = AckV4Batcher::new();
+        let mut b = AckBatcher::new();
         for i in 0..64 {
             b.add(ack(i), 0);
         }
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn overlap_is_capped_at_eight_after_twenty_single_entry_flushes() {
-        let mut b = AckV4Batcher::new();
+        let mut b = AckBatcher::new();
         for i in 0..20u32 {
             b.add(ack(i), 0);
             b.flush();
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn the_first_batch_has_no_overlap_and_an_empty_flush_sends_nothing() {
-        let mut b = AckV4Batcher::new();
+        let mut b = AckBatcher::new();
         assert!(b.flush().is_none());
         b.add(ack(42), 0);
         let batch = BundleAckBatch::decode(&b.flush().unwrap()).unwrap();

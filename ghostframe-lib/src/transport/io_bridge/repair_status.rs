@@ -122,7 +122,7 @@ impl IoBridge {
         }
     }
 
-    /// A LOSS_REPORT (0x07): keep the last one's key fields for the log line
+    /// A LOSS_REPORT (0x02): keep the last one's key fields for the log line
     /// and, in adaptive mode, hand it to the controller, which may change the
     /// live block parameters at once (`adapt_step`).
     pub(crate) fn dispatch_loss_report_datagram(&mut self, dg: &[u8]) {
@@ -170,7 +170,7 @@ impl IoBridge {
         }
     }
 
-    /// A REPAIR_REQUEST (0x0B): counted, and each entry served from its
+    /// A REPAIR_REQUEST (0x03): counted, and each entry served from its
     /// block (fresh rows, capped at `r + 4`).
     pub(crate) fn dispatch_repair_request_datagram(&mut self, dg: &[u8]) {
         match RepairRequest::decode(dg) {
@@ -311,7 +311,7 @@ impl IoBridge {
         for &id in ids {
             self.fec.fec_in.recovered_rx += 1;
             match self.loss.transmission_ledger.peek(id) {
-                Some(tx) => found.push((tx.clone(), 0u16, false)),
+                Some(tx) => found.push((tx.clone(), 0u32, false)),
                 None => self.fec.fec_in.recovered_unknown += 1,
             }
         }

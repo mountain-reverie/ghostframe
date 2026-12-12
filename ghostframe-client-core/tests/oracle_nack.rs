@@ -2,25 +2,25 @@
 use ghostframe_client_core::nack_batcher::{NackBatcher, NackEntry};
 
 #[test]
-fn encodes_7_byte_entries_with_0x05_envelope() {
+fn encodes_9_byte_entries_with_0x04_envelope() {
     let mut b = NackBatcher::new();
     b.add(
         NackEntry {
             frame_seq: 0x01020304,
-            tile_x: 5,
-            tile_y: 6,
+            tile_x: 0x0105,
+            tile_y: 0x0206,
             pass_idx: 7,
         },
         0,
     );
     let d = b.flush().unwrap();
-    assert_eq!(d[0], 0x05);
+    assert_eq!(d[0], 0x04);
     assert_eq!(d[1], 1);
     assert_eq!(&d[2..6], &[0x04, 0x03, 0x02, 0x01]); // LE
-    assert_eq!(d[6], 5);
-    assert_eq!(d[7], 6);
-    assert_eq!(d[8], 7);
-    assert_eq!(d.len(), 2 + 7);
+    assert_eq!(&d[6..8], &[0x05, 0x01]); // tile_x u16 LE
+    assert_eq!(&d[8..10], &[0x06, 0x02]); // tile_y u16 LE
+    assert_eq!(d[10], 7);
+    assert_eq!(d.len(), 2 + 9);
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn flushes_at_max_entries_without_timer() {
     }
     let d = sent.expect("64th add flushes");
     assert_eq!(d[1], 64);
-    assert_eq!(d.len(), 2 + 64 * 7);
+    assert_eq!(d.len(), 2 + 64 * 9);
 }
 
 #[test]

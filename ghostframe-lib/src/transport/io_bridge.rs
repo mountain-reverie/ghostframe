@@ -848,7 +848,6 @@ impl IoBridge {
                 frame_mode: crate::tile::FrameMode::TileCodec,
                 adaptation_context: crate::tile::classifier::AdaptationContext::default(),
                 suspension: Default::default(),
-                ack_arrival: Default::default(),
                 exit_repaint: exit_repaint::ExitRepaint::new(),
             },
             epoch: now_std(),
@@ -2066,7 +2065,7 @@ impl IoBridge {
             // round trip, not a one-way delay — deliberately: pacing
             // reduces queueing delay for critical passes, and
             // this round trip is what surfaces that. Do NOT substitute
-            // `client_arrival_ms_lo16` here — it's on the client's clock
+            // `client_arrival_us` here — it's on the client's clock
             // with an unknown epoch, which is exactly what
             // `implausible_rtt_samples` exists to detect.
             for s in self.rate.bwe_samples_buffer.drain(..) {

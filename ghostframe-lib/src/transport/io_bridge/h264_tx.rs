@@ -264,7 +264,7 @@ pub struct H264Report {
     pub acks_blacked_out: u64,
     /// The `h264_stalled` flag as of the last evaluation.
     pub stalled: bool,
-    /// Frame acks (datagram 0x0A) that parsed, and ones that did not. Nothing
+    /// Frame acks (datagram 0x05) that parsed, and ones that did not. Nothing
     /// consumes them yet; a scene asserts the client's datagram reaches the
     /// server intact.
     pub frame_acks_received: u64,
@@ -378,7 +378,7 @@ impl FrameTracker {
         }
     }
 
-    /// The client answered for the frame (0x0A).
+    /// The client answered for the frame (0x05).
     pub(super) fn resolve(&mut self, frame_seq: u32) {
         if let Some(f) = self.get_mut(frame_seq) {
             f.resolved = true;
@@ -465,7 +465,7 @@ pub(super) struct H264Tx {
     pub(super) refused_since_decode: bool,
     /// The newest frame the client has been counted as decoding. A refusal
     /// only raises `refused_since_decode` when it is newer than this, so a
-    /// cumulative 0x0A that reports old refusals together with a newer decode
+    /// cumulative 0x05 that reports old refusals together with a newer decode
     /// (or a late one with only the old refusals) leaves the flag alone.
     pub(super) newest_decoded: Option<u32>,
     /// Harness mutation: the probe raise is off (`InjectedH264::no_probe_raise`).
@@ -487,7 +487,7 @@ pub(super) struct H264Tx {
     /// The log the scenes read (`docs/design/h264-transport.md` section 10).
     #[cfg(feature = "browserless-harness")]
     pub(super) pcm_log: crate::encoder::h264_harness::PcmLog,
-    /// Well-formed H.264 frame acks (datagram 0x0A) received. Counted and
+    /// Well-formed H.264 frame acks (datagram 0x05) received. Counted and
     /// otherwise ignored until the H.264 ledger consumes them.
     pub(super) frame_acks_received: u64,
     /// Frame-ack datagrams that failed to decode.
@@ -606,7 +606,7 @@ impl IoBridge {
     /// cache entries and tell the tracker.
     pub(super) fn apply_h264_acks(
         &mut self,
-        resolved: &[(Transmission, u16, bool)],
+        resolved: &[(Transmission, u32, bool)],
         now: std::time::Instant,
     ) {
         let items: Vec<(Content, Option<bool>)> = resolved
@@ -661,7 +661,7 @@ impl IoBridge {
             self.wire.reliable_emitter.on_h264_ack(frame_seq, frag_idx);
             // An IDR draining on a slow link is progress.
             // A P frame's fragment acknowledged is progress too, until the client
-            // has refused something since it last decoded: a 0x0A blackout with
+            // has refused something since it last decoded: a 0x05 blackout with
             // the transport acks flowing is not a stall.
             if self.h264_refs_live()
                 && (self.wire.reliable_emitter.h264.is_idr(frame_seq) == Some(true)
@@ -798,7 +798,7 @@ impl IoBridge {
     /// Raised by any of: (a) unresolved frames beyond
     /// [`stall_inflight_bound`]; (b) a frame sent after the last progress, and
     /// [`STALL_NO_PROGRESS`] since (progress is the decode clock:
-    /// a frame newly decoded per the 0x0A frame ack, an IDR fragment
+    /// a frame newly decoded per the 0x05 frame ack, an IDR fragment
     /// acknowledged, or a P fragment acknowledged unless the client has refused
     /// a frame since its last decode); (c) [`STALL_RESET_COUNT`] honoured client reset
     /// requests within [`STALL_RESET_WINDOW`] (see
@@ -991,7 +991,7 @@ impl IoBridge {
     /// plan and commit (`h264_refs`) around a PCM encoder or the real openh264
     /// library run inline, in place of the encode worker. The stepped harness
     /// cannot run a worker thread; everything else, the manager, the wire
-    /// header, the send path, the ledger feedback and the client's own 0x0A
+    /// header, the send path, the ledger feedback and the client's own 0x05
     /// and 0x09, is production's.
     fn apply_injected_pcm_refs(
         &mut self,

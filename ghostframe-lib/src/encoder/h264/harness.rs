@@ -10,7 +10,7 @@
 //!   frame, the backend writes the plan with the real slice-header writer, and
 //!   the bridge feeds the manager what the transport sees (fragment
 //!   acknowledgements, loss verdicts) and what the client reports (its own
-//!   0x0A datagrams and 0x09 reset requests), exactly as it does for the
+//!   0x05 datagrams and 0x09 reset requests), exactly as it does for the
 //!   libva-direct backend. Only the thread hop to the encode worker is
 //!   missing: the stepped harness cannot run one.
 //!

@@ -273,7 +273,7 @@ A record shorter than its kind's fixed header is malformed and dropped
 (counted); a record of an unknown kind is skipped (counted).
 
 `bundle_seq` is the identity of a frame in the transmission ledger and in the
-client's ACK v4. A *bundle* is the set of records in one SOURCE or PLAIN frame.
+client's ACK. A *bundle* is the set of records in one SOURCE or PLAIN frame.
 A bundle's records must fit `max_datagram - FEC_RECORDS_HEADROOM`
 (`FEC_REPAIR_HEADER_LEN + FEC_SYMBOL_OVERHEAD`, 15 bytes), so that the repair
 frame for a block of full bundles still fits one datagram.

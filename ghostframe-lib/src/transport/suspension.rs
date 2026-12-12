@@ -6,7 +6,7 @@
 //! of the comparison already are: the bundle's real departure time
 //! (`DepartureTracker`, not the ledger's seal time, so a bundle held in
 //! `pending_bundles` is not read as a network stall) and the client's arrival
-//! stamp for it from ACK v4.
+//! `arrival_us` for it from ACK.
 //!
 //! A stall is an arrival gap between two consecutive acknowledged bundles that
 //! exceeds their departure gap by more than [`SUSPENSION_GAP_US`]: the network
@@ -18,7 +18,7 @@
 //!
 //! Every acknowledged bundle counts (tile, H.264, padding), not only tiles:
 //! the departure-gap comparison is what keeps the rule robust to a quiet
-//! sender, in any mode. ACK v4 never acknowledges a bundle rebuilt from FEC
+//! sender, in any mode. ACK never acknowledges a bundle rebuilt from FEC
 //! parity, so there is no rebuilt-bundle exclusion to make. A bundle that
 //! departed before the baseline was overtaken by newer traffic and says
 //! nothing about the path.
@@ -76,25 +76,6 @@ impl SuspensionDetector {
     pub(crate) fn is_suspended(&self, now_us: u64) -> bool {
         self.last_detected_us
             .is_some_and(|t| now_us.saturating_sub(t) <= SUSPENSION_HOLD_US)
-    }
-}
-
-/// Turns ACK v4's 16-bit millisecond arrival stamp into a u32 microsecond one
-/// that wraps at 2^32, not at 65.536 s. Each stamp is read as a signed step
-/// (within +-32 s) from the previous one. Goes away when the wire field is
-/// widened to u32 us.
-#[derive(Debug, Default)]
-pub(crate) struct ArrivalUnwrap {
-    last: Option<(u16, u32)>,
-}
-
-impl ArrivalUnwrap {
-    pub(crate) fn unwrap_ms_lo16(&mut self, lo16: u16) -> u32 {
-        let (prev_lo16, prev_us) = self.last.unwrap_or((lo16, 0));
-        let step_ms = i32::from(lo16.wrapping_sub(prev_lo16) as i16);
-        let us = prev_us.wrapping_add_signed(step_ms.wrapping_mul(1000));
-        self.last = Some((lo16, us));
-        us
     }
 }
 
@@ -157,15 +138,5 @@ mod tests {
         // And a real stall across the wrap still flags.
         d.on_acked_bundle(20_000, 5_000 + 10_000 + 300_000, 20_000);
         assert!(d.is_suspended(20_000));
-    }
-
-    #[test]
-    fn lo16_ms_stamp_wraps_as_a_small_step() {
-        let mut u = ArrivalUnwrap::default();
-        let a = u.unwrap_ms_lo16(65_530);
-        let b = u.unwrap_ms_lo16(4); // 10 ms later, across the 65.536 s wrap
-        assert_eq!(b.wrapping_sub(a), 10_000);
-        let c = u.unwrap_ms_lo16(2); // an entry listed out of order
-        assert_eq!(c.wrapping_sub(b) as i32, -2_000);
     }
 }

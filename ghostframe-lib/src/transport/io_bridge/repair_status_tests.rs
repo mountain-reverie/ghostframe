@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! ACK v4 (0x08), LOSS_REPORT (0x07), REPAIR_REQUEST (0x0B) and the
+//! ACK (0x01), LOSS_REPORT (0x02), REPAIR_REQUEST (0x03) and the
 //! repair-status stream on the server.
 //!
 //! The tests seed outstanding transmissions through the real emitter and the
@@ -74,7 +74,7 @@ struct Effects {
     ledger_tombstones: usize,
     ledger_unknown_acks: u64,
     ledger_acked_after_lost: u64,
-    bwe_samples: Vec<(u32, u16, bool)>,
+    bwe_samples: Vec<(u32, u32, bool)>,
     srtt_samples: u64,
     pending_losses: usize,
 }
@@ -92,14 +92,14 @@ fn effects(b: &IoBridge) -> Effects {
             .rate
             .bwe_samples_buffer
             .iter()
-            .map(|s| (s.size_bytes, s.client_arrival_ms_lo16, s.probe.is_some()))
+            .map(|s| (s.size_bytes, s.client_arrival_us, s.probe.is_some()))
             .collect(),
         srtt_samples: b.wire.reliable_emitter.rtt.samples(),
         pending_losses: b.loss.pending_losses.len(),
     }
 }
 
-/// One scenario, acknowledged by ACK v4: five passes, one of them already
+/// One scenario, acknowledged by ACK: five passes, one of them already
 /// declared lost (so its acknowledgement is a late one), and an id nobody
 /// recorded.
 fn run_ack() -> Effects {
@@ -112,14 +112,14 @@ fn run_ack() -> Effects {
         "premise: a late ack"
     );
     let ids = [ws[0], ws[2], ws[4], 0x00AB_CDEF];
-    let stamps = [1_500u16, 1_510, 1_520, 1_530];
+    let stamps = [1_500_000u32, 1_510_000, 1_520_000, 1_530_000];
     let dg = BundleAckBatch {
         entries: ids
             .iter()
             .zip(stamps)
-            .map(|(&bundle_seq, arrival_time_ms_lo16)| BundleAck {
+            .map(|(&bundle_seq, arrival_us)| BundleAck {
                 bundle_seq,
-                arrival_time_ms_lo16,
+                arrival_us,
             })
             .collect(),
     }
@@ -131,7 +131,7 @@ fn run_ack() -> Effects {
 /// The scenario moves every consumer (live, late and unknown entries), so the
 /// effects are not an untouched structure.
 #[tokio::test]
-async fn an_ack_v4_batch_moves_every_ack_consumer() {
+async fn an_ack_batch_moves_every_ack_consumer() {
     let v4 = run_ack();
     assert_eq!(v4.ack_hit, 3, "{v4:?}");
     assert_eq!(v4.ledger_records, 2, "{v4:?}");
@@ -146,13 +146,13 @@ async fn an_ack_v4_batch_moves_every_ack_consumer() {
 }
 
 #[tokio::test]
-async fn an_ack_v4_datagram_is_routed_not_counted_unroutable() {
+async fn an_ack_datagram_is_routed_not_counted_unroutable() {
     let mut b = bridge();
     let ws = seed(&mut b, 1);
     let dg = BundleAckBatch {
         entries: vec![BundleAck {
             bundle_seq: ws[0],
-            arrival_time_ms_lo16: 7,
+            arrival_us: 7_000,
         }],
     }
     .encode();
@@ -162,13 +162,13 @@ async fn an_ack_v4_datagram_is_routed_not_counted_unroutable() {
 }
 
 #[tokio::test]
-async fn a_blackout_swallows_an_ack_v4_datagram_and_a_malformed_one_does_nothing() {
+async fn a_blackout_swallows_an_ack_datagram_and_a_malformed_one_does_nothing() {
     let mut b = bridge();
     let ws = seed(&mut b, 1);
     let dg = BundleAckBatch {
         entries: vec![BundleAck {
             bundle_seq: ws[0],
-            arrival_time_ms_lo16: 7,
+            arrival_us: 7_000,
         }],
     }
     .encode();
@@ -193,28 +193,28 @@ async fn a_blackout_swallows_an_ack_v4_datagram_and_a_malformed_one_does_nothing
 }
 
 #[tokio::test]
-async fn the_inbound_loss_injector_applies_to_ack_v4() {
+async fn the_inbound_loss_injector_applies_to_ack() {
     // `inbound_loss` is the hook an e2e uses to drop acknowledgements.
     let mut b = bridge();
     let ws = seed(&mut b, 1);
     b.hooks.loss.inbound_loss = Some(crate::transport::loss_injection::LossInjector::new(
         1.0,
-        |d| d.first() == Some(&0x08),
+        |d| d.first() == Some(&0x01),
         1,
     ));
     let dg = BundleAckBatch {
         entries: vec![BundleAck {
             bundle_seq: ws[0],
-            arrival_time_ms_lo16: 7,
+            arrival_us: 7_000,
         }],
     }
     .encode();
     b.dispatch_inbound_datagram(H, &dg);
     assert_eq!(b.wire.reliable_emitter.stats.ack_hit, 0);
-    // Control: an injector that matches only 0x06 lets the 0x08 through.
+    // Control: an injector that matches only a LOSS_REPORT (0x02) lets the ACK through.
     b.hooks.loss.inbound_loss = Some(crate::transport::loss_injection::LossInjector::new(
         1.0,
-        |d| d.first() == Some(&0x06),
+        |d| d.first() == Some(&0x02),
         1,
     ));
     b.dispatch_inbound_datagram(H, &dg);
@@ -273,7 +273,7 @@ async fn recovered_does_not_touch_the_loss_window() {
             .iter()
             .map(|&bundle_seq| BundleAck {
                 bundle_seq,
-                arrival_time_ms_lo16: 1,
+                arrival_us: 1_000,
             })
             .collect(),
     }
@@ -322,7 +322,7 @@ async fn content_rejected_after_the_ack_is_found_in_the_recent_ring() {
     let dg = BundleAckBatch {
         entries: vec![BundleAck {
             bundle_seq: ws[0],
-            arrival_time_ms_lo16: 1,
+            arrival_us: 1_000,
         }],
     }
     .encode();

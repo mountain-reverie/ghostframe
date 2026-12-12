@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Frame acks (datagram 0x0A) out of `ClientCore`: what the gate refuses and
+//! Frame acks (datagram 0x05) out of `ClientCore`: what the gate refuses and
 //! what the decoder reports reach the wire as the cumulative masks, riding the
 //! ack batch (never a packet of their own), on the caller's clock (no
 //! wall-clock reads: `now_us` only).
@@ -48,7 +48,7 @@ fn drain(c: &mut ClientCore) -> Vec<(u8, Option<FrameAck>)> {
     let mut out = Vec::new();
     while let Some(o) = c.poll_transmit(0) {
         if let PollOutput::Datagram(d) = o {
-            out.push((d[0], (d[0] == 0x0a).then(|| FrameAck::decode(&d).unwrap())));
+            out.push((d[0], (d[0] == 0x05).then(|| FrameAck::decode(&d).unwrap())));
         }
     }
     out
@@ -81,7 +81,7 @@ fn a_frame_ack_leaves_right_behind_the_ack_batch_and_never_before_it() {
     let out = drain(&mut c);
     assert_eq!(
         out.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
-        vec![0x08, 0x0a],
+        vec![0x01, 0x05],
         "the batch, then the frame ack in the same drain"
     );
     let a = out[1].1.unwrap();
@@ -231,7 +231,7 @@ fn a_copy_of_a_frame_already_fed_is_not_a_refusal() {
     assert!(!send(&mut c, 1, true, 0, 1_000));
     c.on_timeout(1_000 + FRAME_ACK_FALLBACK_US);
     assert!(
-        drain(&mut c).iter().all(|(b, _)| *b != 0x0a),
+        drain(&mut c).iter().all(|(b, _)| *b != 0x05),
         "no refused bit"
     );
     let t = 1_000 + FRAME_ACK_FALLBACK_US;

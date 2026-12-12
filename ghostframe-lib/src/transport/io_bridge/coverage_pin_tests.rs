@@ -85,11 +85,11 @@ fn ack(b: &mut IoBridge, wire_seqs: &[u32]) {
             .iter()
             .map(|&wire_seq| AckEntry {
                 wire_seq,
-                arrival_time_ms_lo16: 0,
+                arrival_us: 0,
             })
             .collect(),
     };
-    b.dispatch_ack_v4_datagram(&batch.encode());
+    b.dispatch_ack_datagram(&batch.encode());
 }
 
 /// Emit one Cdf53 pass for the tile at the tile's next generation. Returns

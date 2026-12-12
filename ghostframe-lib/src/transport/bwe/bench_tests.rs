@@ -47,7 +47,7 @@ fn run(steps: u32, capacity_bps: impl Fn(u32) -> u64) -> Vec<u64> {
             batch.push(AckArrival {
                 wire_seq: 0,
                 server_emit_us: send_us,
-                client_arrival_ms_lo16: (arrival_ms & 0xFFFF) as u16,
+                client_arrival_us: (arrival_ms * 1_000) as u32,
                 size_bytes: PKT_BYTES,
                 probe: None,
             });
@@ -136,7 +136,7 @@ fn request_a_real_probe(seed_bps: u64) -> (BweWrapper, Instant, ProbeRequest) {
     let seed_batch = vec![AckArrival {
         wire_seq: 0,
         server_emit_us: 0,
-        client_arrival_ms_lo16: 15,
+        client_arrival_us: 15_000,
         size_bytes: PKT_BYTES,
         probe: None,
     }];
@@ -172,7 +172,7 @@ fn tagged_probe_packet(
     AckArrival {
         wire_seq: 0,
         server_emit_us: send_us,
-        client_arrival_ms_lo16: (arrival_ms & 0xFFFF) as u16,
+        client_arrival_us: (arrival_ms * 1_000) as u32,
         size_bytes: pkt_bytes,
         probe: Some(ProbeTag {
             id: req.id,
@@ -440,7 +440,7 @@ fn untagged_traffic_tracks_normally_around_a_pending_probe() {
                 AckArrival {
                     wire_seq: 0,
                     server_emit_us: emit_us,
-                    client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                    client_arrival_us: (emit_us + 15_000) as u32,
                     size_bytes: PKT_BYTES,
                     probe: None,
                 }

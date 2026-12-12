@@ -17,8 +17,8 @@ pub const NACK_BATCH_MAX: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NackEntry {
     pub frame_seq: u32,
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     pub pass_idx: u8,
 }
 

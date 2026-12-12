@@ -48,7 +48,7 @@ fn acked(core: &mut ClientCore, now_us: u64) -> Vec<u32> {
     let mut out = Vec::new();
     while let Some(o) = core.poll_transmit(now_us) {
         if let PollOutput::Datagram(d) = o
-            && d.first() == Some(&0x08)
+            && d.first() == Some(&0x01)
         {
             out.extend(
                 BundleAckBatch::decode(&d)

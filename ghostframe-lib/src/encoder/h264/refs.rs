@@ -871,7 +871,7 @@ impl RefManager {
         }
     }
 
-    /// The 0x0A frame ack: bit `i` of each mask is frame `newest_seq - i`.
+    /// The 0x05 frame ack: bit `i` of each mask is frame `newest_seq - i`.
     /// Cumulative, so repeats are expected and harmless.
     pub(crate) fn frame_ack(
         &mut self,

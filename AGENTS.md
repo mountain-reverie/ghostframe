@@ -237,9 +237,8 @@ logged), and each record is retransmitted on its own.
 `admit_short_bundle_shared_risk` counts short bundles (`len + 64 < max_dg`)
 quinn accepted behind another short one with its FIFO non-empty: pairs that can
 share a QUIC packet and so one loss. It is observability only. The client's ACK
-is ACK v4 (0x08), one entry per `bundle_seq`; the 0x06 ACK is gone and a
-datagram of an older revision is dropped as superseded
-(`ack_datagram_superseded_revision`). In H.264 mode `tx_recorded`,
+is the ACK (0x01), one entry per `bundle_seq`; there is one revision, and a
+datagram of an older one is an unknown type, counted as unroutable. In H.264 mode `tx_recorded`,
 `tx_acked_live`, `tx_judged_lost` and `tx_forgotten` still count H.264 fragment
 records, not bundles, so the identity holds as before.
 

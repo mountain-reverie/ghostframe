@@ -35,7 +35,7 @@ pub(crate) enum PicKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameState {
     Sent,
-    /// The client reported it decoded (0x0A). Overrides `Suspect`.
+    /// The client reported it decoded (0x05). Overrides `Suspect`.
     Decoded,
     /// A ledger verdict or the decode deadline: a hypothesis.
     Suspect,

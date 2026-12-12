@@ -19,7 +19,7 @@
 //!
 //! Each acknowledged bundle gives `q = OWD - min OWD over the last 10 s`
 //! (OWD from the bundle's departure stamp and the client's
-//! `arrival_time_ms_lo16`; the clock offset is unknown but constant, which a
+//! `arrival_us`; the clock offset is unknown but constant, which a
 //! windowed minimum removes). A bundle the ledger judges lost is a **queue
 //! loss** when the nearest acknowledged bundle before it (by `bundle_seq`) had
 //! `q >= max(Q_FLOOR, F x q_max)`, `q_max` the largest `q` of the last 10 s: it
@@ -218,7 +218,7 @@ impl Timed {
 /// See the module comment.
 #[derive(Debug, Default)]
 pub(crate) struct QueueLossClassifier {
-    reference: Option<u16>,
+    reference: Option<u32>,
     /// Sliding minimum of OWD: `(time, owd)`, owd increasing.
     base: VecDeque<(u64, i32)>,
     /// Sliding maximum of `q`: `(time, q)`, q decreasing.
@@ -264,19 +264,14 @@ impl QueueLossClassifier {
         Q_FLOOR_MS.max((Q_FRACTION * f64::from(q_max)) as i32)
     }
 
-    /// A live acknowledgement of `seq`, which left at `depart_ms` (the ledger's
-    /// departure stamp) and reached the client at `arrival_ms_lo16`. Returns
-    /// its `q`.
-    pub(crate) fn on_ack(
-        &mut self,
-        seq: u32,
-        arrival_ms_lo16: u16,
-        depart_ms: u64,
-        now_ms: u64,
-    ) -> i32 {
-        let owd_lo16 = arrival_ms_lo16.wrapping_sub((depart_ms & 0xFFFF) as u16);
-        let r = *self.reference.get_or_insert(owd_lo16);
-        let owd = i32::from(owd_lo16.wrapping_sub(r) as i16);
+    /// A live acknowledgement of `seq`, which left at `depart_us` (the ledger's
+    /// departure stamp) and reached the client at `arrival_us` (the client's
+    /// clock, u32 microseconds, wrapping). Returns its `q`. The delay is kept
+    /// in ms from here on, floored.
+    pub(crate) fn on_ack(&mut self, seq: u32, arrival_us: u32, depart_us: u64, now_ms: u64) -> i32 {
+        let owd_wrapped = arrival_us.wrapping_sub(depart_us as u32);
+        let r = *self.reference.get_or_insert(owd_wrapped);
+        let owd = (owd_wrapped.wrapping_sub(r) as i32).div_euclid(1_000);
         let mut q = self.push_owd(owd, now_ms);
         if q > Q_SANE_MS {
             // A clock step or drift, not a queue: forget the window and
@@ -474,7 +469,7 @@ mod tests {
     /// `t` (departure stamped at `t - 20 - q`, arrival at `t`).
     fn ack(c: &mut QueueLossClassifier, seq: u32, q: i32, t: u64) -> i32 {
         let dep = t - 20 - q as u64;
-        c.on_ack(seq, (t & 0xFFFF) as u16, dep, t)
+        c.on_ack(seq, (t * 1_000) as u32, dep * 1_000, t)
     }
 
     #[test]
@@ -697,7 +692,12 @@ mod tests {
         let mut c = QueueLossClassifier::default();
         ack(&mut c, 0, 0, 1_000);
         // The client's clock steps 6 s: the next OWD reads 6 s over the base.
-        let q = c.on_ack(1, ((1_100 + 6_000u64) & 0xFFFF) as u16, 1_100 - 20, 1_100);
+        let q = c.on_ack(
+            1,
+            ((1_100 + 6_000u64) * 1_000) as u32,
+            (1_100 - 20) * 1_000,
+            1_100,
+        );
         assert_eq!(q, 0, "not a 6 s queue");
         assert_eq!(c.stats().clock_resets, 1);
         assert_eq!(c.threshold_ms(), Q_FLOOR_MS, "the peak did not take it");

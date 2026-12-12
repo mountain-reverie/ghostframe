@@ -3,7 +3,7 @@
 //!
 //! A unit bridge has no quinn connection, so the sends go to
 //! `IoBridge::test_wire`, which accepts or refuses whole frames; everything
-//! upstream of it (emitter, drain, packer, ledger, billing, ACK v4) is the
+//! upstream of it (emitter, drain, packer, ledger, billing, ACK) is the
 //! production code.
 
 use super::*;
@@ -67,13 +67,13 @@ fn wire_seq_of(record: &[u8]) -> u32 {
     u32::from_be_bytes(record[8..12].try_into().unwrap())
 }
 
-fn ack_v4(b: &mut IoBridge, ids: &[u32]) {
+fn ack_batch(b: &mut IoBridge, ids: &[u32]) {
     let dg = BundleAckBatch {
         entries: ids
             .iter()
             .map(|&bundle_seq| BundleAck {
                 bundle_seq,
-                arrival_time_ms_lo16: 1_000,
+                arrival_us: 1_000_000,
             })
             .collect(),
     }
@@ -125,7 +125,7 @@ async fn a_frame_of_tiles_leaves_as_fewer_larger_plain_bundles() {
 }
 
 #[tokio::test]
-async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_every_tile() {
+async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_releases_every_tile() {
     let mut b = framed_bridge();
     submit_tiles(&mut b, 10);
     send_all(&mut b);
@@ -159,7 +159,7 @@ async fn the_ledger_holds_one_transmission_per_bundle_and_an_ack_v4_releases_eve
     for s in &seqs {
         b.stamp_departure(*s, now_std());
     }
-    ack_v4(&mut b, &seqs);
+    ack_batch(&mut b, &seqs);
 
     assert_eq!(
         b.wire.reliable_emitter.pending_cache_entries(),
@@ -357,7 +357,7 @@ async fn a_lost_bundle_requests_a_retransmit_of_every_tile_in_it() {
         b.stamp_departure(*s, now_std());
     }
     // Bundles 1..=4 arrive; bundle 0 is overtaken by K_PKT of them.
-    ack_v4(&mut b, &seqs[1..]);
+    ack_batch(&mut b, &seqs[1..]);
     assert_eq!(b.telemetry.instr.loss_retx_requested, 0);
 
     b.expire_transmissions(now_std());
@@ -449,7 +449,7 @@ async fn a_record_dropped_by_the_plan_is_a_lost_transmission_and_is_retransmitte
     // Everything after it is acknowledged: the packet threshold fires.
     let later: Vec<u32> = seqs.iter().copied().filter(|s| *s > dropped).collect();
     assert!(later.len() >= 3, "premise: enough later bundles {later:?}");
-    ack_v4(&mut b, &later);
+    ack_batch(&mut b, &later);
     b.expire_transmissions(now_std());
     assert!(
         b.telemetry.instr.loss_retx_requested >= 1,
@@ -686,7 +686,7 @@ async fn an_acknowledged_lone_control_bundle_is_a_bwe_sample() {
         "premise: no record"
     );
     b.stamp_departure(id, now_std());
-    ack_v4(&mut b, &[id]);
+    ack_batch(&mut b, &[id]);
 
     assert_eq!(b.rate.bwe_samples_buffer.len(), 1);
     let s = &b.rate.bwe_samples_buffer[0];
@@ -784,7 +784,7 @@ async fn a_repair_bundle_is_one_recordless_transmission_billed_as_repair() {
     );
 
     b.stamp_departure(seq, now_std());
-    ack_v4(&mut b, &[seq]);
+    ack_batch(&mut b, &[seq]);
     assert_eq!(b.rate.bwe_samples_buffer.len(), 1, "one BWE sample");
     assert_eq!(b.rate.bwe_samples_buffer[0].size_bytes as usize, len);
 }
@@ -810,7 +810,7 @@ async fn a_lost_repair_bundle_retransmits_nothing() {
         b.stamp_departure(*s, now_std());
     }
     // The tiles after it arrive; the repair is overtaken by K_PKT of them.
-    ack_v4(&mut b, &tile_seqs);
+    ack_batch(&mut b, &tile_seqs);
     let before = b.wire.reliable_emitter.emission_queue_len();
 
     b.expire_transmissions(now_std());
