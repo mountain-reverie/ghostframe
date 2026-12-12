@@ -153,6 +153,7 @@ pub(super) fn run_script(sc: Script) -> Run {
                     records: smallvec::smallvec![(em.wire_seq, em.content)],
                     depart_us: None,
                     dep_idx: None,
+                    info_at: Default::default(),
                 },
             );
             ledger.mark_departed(em.wire_seq, now, t.as_micros() as u64);
@@ -421,6 +422,7 @@ mod tests {
                         records: smallvec::smallvec![(em.wire_seq, em.content)],
                         depart_us: None,
                         dep_idx: None,
+                        info_at: Default::default(),
                     },
                 );
                 ledger.mark_departed(em.wire_seq, t0, 0);

@@ -1108,6 +1108,7 @@ mod tests {
             records: smallvec::smallvec![(5, crate::transport::reliable_emitter::Content::Pad(5))],
             depart_us: None,
             dep_idx: None,
+            info_at: Default::default(),
         };
         b.apply_h264_acks(&[(pad_tx.clone(), 0, false)], now);
         assert!(b.h264.last_ack_progress.is_none(), "a pad is no progress");
@@ -1224,6 +1225,7 @@ mod tests {
             )],
             depart_us: None,
             dep_idx: None,
+            info_at: Default::default(),
         };
         b.note_h264_verdicts(&[(oldest, lost_tx)], t);
         assert!(

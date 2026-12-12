@@ -56,6 +56,7 @@ fn seed(b: &mut IoBridge, n: u32) -> Vec<u32> {
                 records: smallvec::smallvec![(e.wire_seq, e.content)],
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
         out.push(e.wire_seq);

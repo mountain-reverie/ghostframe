@@ -65,6 +65,7 @@ fn record_transmissions(b: &mut IoBridge) -> Vec<(u32, EmitKey)> {
                 records: smallvec::smallvec![(e.wire_seq, e.content)],
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
         out.push((e.wire_seq, e.content.tile().expect("a tile pass")));

@@ -57,6 +57,10 @@ pub(crate) struct SealedBundle {
     pub bundle_seq: u32,
     pub bytes: Vec<u8>,
     pub records: SmallVec<[RecordMeta; 4]>,
+    /// Positions in the bundle of FRAME_INFO records, which have no
+    /// [`RecordMeta`]: the client numbers records by position, every kind
+    /// counted.
+    pub info_at: SmallVec<[u8; 2]>,
     /// Earliest emit time among `records` (0 when it has none).
     pub emit_us: u64,
     pub kind: BundleKind,
@@ -70,6 +74,8 @@ pub(crate) struct Packer {
     /// `{len, bytes}` records of the open bundle, without the frame header.
     body: Vec<u8>,
     records: SmallVec<[RecordMeta; 4]>,
+    /// Positions of the FRAME_INFO records in the open bundle.
+    info_at: SmallVec<[u8; 2]>,
     /// The open bundle will be a SOURCE (all its records are protected).
     open_protect: bool,
     /// `None`: every bundle is PLAIN.
@@ -80,6 +86,9 @@ pub(crate) struct Packer {
     /// bundle with a real record: best-effort metadata has no ledger identity,
     /// is never retransmitted, and never makes a bundle of its own.
     infos: std::collections::VecDeque<Vec<u8>>,
+    /// Every FRAME_INFO ever held (tests).
+    #[cfg(test)]
+    infos_held_total: u64,
 }
 
 /// FRAME_INFO records held for a bundle. Records that never ride (a record of
@@ -101,10 +110,20 @@ impl Packer {
     /// Holds a FRAME_INFO record until a bundle with a real record has room
     /// for it beside that record (see [`Self::push`]). Never seals anything.
     pub(crate) fn hold_info(&mut self, rec: Vec<u8>) {
+        #[cfg(test)]
+        {
+            self.infos_held_total += 1;
+        }
         if self.infos.len() >= MAX_HELD_INFOS {
             self.infos.pop_front();
         }
         self.infos.push_back(rec);
+    }
+
+    /// FRAME_INFO records ever held.
+    #[cfg(test)]
+    pub(crate) fn infos_held_total(&self) -> u64 {
+        self.infos_held_total
     }
 
     /// Bytes of the open bundle's records (its frame header not counted).
@@ -159,13 +178,15 @@ impl Packer {
         let body = std::mem::take(&mut self.body);
         let records = std::mem::take(&mut self.records);
         let protect = std::mem::take(&mut self.open_protect);
-        Some(self.finish(body, records, protect, closing, now_us))
+        let info_at = std::mem::take(&mut self.info_at);
+        Some(self.finish(body, records, info_at, protect, closing, now_us))
     }
 
     fn finish(
         &mut self,
         body: Vec<u8>,
         records: SmallVec<[RecordMeta; 4]>,
+        info_at: SmallVec<[u8; 2]>,
         protect: bool,
         closing: bool,
         now_us: u64,
@@ -216,6 +237,7 @@ impl Packer {
             bundle_seq,
             bytes,
             records,
+            info_at,
             emit_us,
             kind,
             block,
@@ -247,7 +269,14 @@ impl Packer {
             out.extend(self.seal(false, now_us));
             let mut body = Vec::with_capacity(rec.len() + FEC_RECORD_LEN_PREFIX);
             push_record(&mut body, rec);
-            out.push(self.finish(body, SmallVec::from_elem(meta, 1), protect, false, now_us));
+            out.push(self.finish(
+                body,
+                SmallVec::from_elem(meta, 1),
+                SmallVec::new(),
+                protect,
+                false,
+                now_us,
+            ));
             return out;
         }
         // One kind per bundle.
@@ -269,6 +298,9 @@ impl Packer {
             if overhead + self.body.len() + FEC_RECORD_LEN_PREFIX + info.len() + need > max_dg {
                 break;
             }
+            // Its position, as the client counts it: records before it.
+            self.info_at
+                .push((self.records.len() + self.info_at.len()) as u8);
             push_record(&mut self.body, info);
             self.infos.pop_front();
         }
@@ -352,7 +384,7 @@ impl Packer {
         out.extend(self.seal(false, now_us));
         let mut body = Vec::with_capacity(rec.len() + FEC_RECORD_LEN_PREFIX);
         push_record(&mut body, rec);
-        out.push(self.finish(body, SmallVec::new(), false, false, now_us));
+        out.push(self.finish(body, SmallVec::new(), SmallVec::new(), false, false, now_us));
         out
     }
 

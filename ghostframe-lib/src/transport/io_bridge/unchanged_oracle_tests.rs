@@ -377,6 +377,8 @@ struct Run {
     pixel_perfect_tiles: usize,
     escalated: usize,
     forwarded: Vec<(usize, u32, u64)>,
+    /// After each tick: how many FRAME_INFOs the bridge has queued so far.
+    infos_queued: Vec<u64>,
 }
 
 /// Every escalation forward read what the screen showed at that tick, not
@@ -426,6 +428,7 @@ async fn run(mode: Mode, to_h264: &[u32]) -> Run {
     let mut screen_may_be_read = Vec::new();
     let mut carried_pixels = Vec::new();
     let mut unchanged_ticks = 0;
+    let mut infos_queued = Vec::new();
     for tick in 0..TICKS {
         // A few tiles go back to the full-frame encoder mid-run, so the
         // idle-escalation counters have something to count. A tile only
@@ -509,6 +512,7 @@ async fn run(mode: Mode, to_h264: &[u32]) -> Run {
         }
         snaps.push(snapshot(&bridge, &seen.lock().unwrap(), tick as usize));
         screen_may_be_read.push(bridge.screen_may_be_read());
+        infos_queued.push(bridge.wire.packer.infos_held_total());
     }
     // One more call, so the stand-in has seen what the last tick left it.
     if let Some(p) = bridge.frame_path.frame_pipeline.take() {
@@ -536,6 +540,7 @@ async fn run(mode: Mode, to_h264: &[u32]) -> Run {
     let forwarded = seen.lock().unwrap().forwarded.clone();
     let image_at_analyse = seen.lock().unwrap().image_at_analyse.clone();
     Run {
+        infos_queued,
         forwarded,
         snaps,
         screen_may_be_read,
@@ -695,4 +700,43 @@ async fn the_image_of_a_frame_is_kept_only_while_a_tile_may_be_encoded_from_it()
     assert!(kept.screen_held_frames >= held_ticks);
     // The runs that model no image are not told to free one.
     assert_eq!(full.screen_releases + full.screen_held_frames, 0);
+}
+
+/// Review Focus 4, through the real tick path: an unchanged tick, even one that
+/// encodes an idle-escalation refinement, is not a new frame and queues no
+/// FRAME_INFO; a tick that changed the screen queues exactly one.
+#[tokio::test]
+async fn an_unchanged_tick_queues_no_frame_info() {
+    let damage = run(Mode::Damage, &IDLE_TO_H264).await;
+    let queued =
+        |t: usize| damage.infos_queued[t] - t.checked_sub(1).map_or(0, |p| damage.infos_queued[p]);
+    let mut unchanged_with_work = 0;
+    let mut changed_ticks = 0;
+    for t in 0..TICKS as usize {
+        if damage.carried_pixels[t] {
+            // A frame that changed something: one FRAME_INFO, or none when
+            // its tiles all fell to a refused frame (never more than one).
+            assert!(queued(t) <= 1, "tick {t}: {} FRAME_INFOs", queued(t));
+            changed_ticks += queued(t);
+        } else {
+            assert_eq!(
+                queued(t),
+                0,
+                "tick {t}: an unchanged tick queued a FRAME_INFO"
+            );
+            // Premise: some unchanged ticks do reach the tile arm's finish
+            // (they forward an escalation tile): the guard is exercised.
+            if damage.forwarded.iter().any(|f| f.0 == t + 1) {
+                unchanged_with_work += 1;
+            }
+        }
+    }
+    assert!(
+        changed_ticks > 0,
+        "premise: changed ticks queue FRAME_INFOs"
+    );
+    assert!(
+        unchanged_with_work > 0,
+        "premise: an unchanged tick reached the tile arm with work to encode"
+    );
 }

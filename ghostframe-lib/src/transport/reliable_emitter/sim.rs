@@ -136,6 +136,7 @@ impl Sim {
                     records: smallvec::smallvec![(em.wire_seq, em.content)],
                     depart_us: None,
                     dep_idx: None,
+                    info_at: Default::default(),
                 },
             );
             self.ledger.mark_departed(em.wire_seq, self.t, 0);

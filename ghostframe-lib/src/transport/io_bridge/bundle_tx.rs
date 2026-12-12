@@ -451,6 +451,7 @@ impl IoBridge {
                 records: b.records.iter().map(|r| (r.wire_seq, r.content)).collect(),
                 depart_us: None,
                 dep_idx: None,
+                info_at: b.info_at.clone(),
             },
         );
     }
