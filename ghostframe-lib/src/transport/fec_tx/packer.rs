@@ -85,7 +85,14 @@ pub(crate) struct Packer {
     /// FRAME_INFO records (record bytes, no `len` prefix) waiting to ride in a
     /// bundle with a real record: best-effort metadata has no ledger identity,
     /// is never retransmitted, and never makes a bundle of its own.
-    infos: std::collections::VecDeque<Vec<u8>>,
+    /// Each with whether a record has already gone out without it (it did not
+    /// fit beside that record).
+    infos: std::collections::VecDeque<(Vec<u8>, bool)>,
+    /// FRAME_INFOs dropped from the hold, never sent (it was full).
+    infos_dropped: u64,
+    /// FRAME_INFOs that rode a bundle only after a record had gone out
+    /// without them.
+    infos_rode_late: u64,
     /// Every FRAME_INFO ever held (tests).
     #[cfg(test)]
     infos_held_total: u64,
@@ -116,8 +123,21 @@ impl Packer {
         }
         if self.infos.len() >= MAX_HELD_INFOS {
             self.infos.pop_front();
+            self.infos_dropped += 1;
         }
-        self.infos.push_back(rec);
+        self.infos.push_back((rec, false));
+    }
+
+    /// FRAME_INFOs dropped from the hold unsent (`frame_info_dropped` on the
+    /// `fec v2 blocks` line).
+    pub(crate) fn infos_dropped(&self) -> u64 {
+        self.infos_dropped
+    }
+
+    /// FRAME_INFOs that rode after a record had gone out without them
+    /// (`frame_info_rode_late`).
+    pub(crate) fn infos_rode_late(&self) -> u64 {
+        self.infos_rode_late
     }
 
     /// FRAME_INFO records ever held.
@@ -294,15 +314,22 @@ impl Packer {
         }
         // Held FRAME_INFOs ride ahead of the record, as many as fit beside it:
         // one that does not fit waits, so a full record keeps its size.
-        while let Some(info) = self.infos.front() {
+        while let Some((info, passed_over)) = self.infos.front() {
             if overhead + self.body.len() + FEC_RECORD_LEN_PREFIX + info.len() + need > max_dg {
                 break;
+            }
+            if *passed_over {
+                self.infos_rode_late += 1;
             }
             // Its position, as the client counts it: records before it.
             self.info_at
                 .push((self.records.len() + self.info_at.len()) as u8);
             push_record(&mut self.body, info);
             self.infos.pop_front();
+        }
+        // What is still held was passed over by this record.
+        for (_, passed_over) in &mut self.infos {
+            *passed_over = true;
         }
         push_record(&mut self.body, rec);
         self.records.push(meta);
@@ -435,6 +462,30 @@ mod tests {
 
     fn rec(n: usize, tag: u8) -> Vec<u8> {
         vec![tag; n]
+    }
+
+    #[test]
+    fn held_frame_infos_are_counted_dropped_and_late() {
+        let max_dg = 100;
+        let mut p = Packer::new();
+        // A record that leaves no room for the info behind it.
+        let full = rec(Packer::record_limit(max_dg), 1);
+        p.hold_info(rec(30, 0x03));
+        p.push(&full, meta(1, 0, false), max_dg, 0);
+        assert_eq!((p.infos_dropped(), p.infos_rode_late()), (0, 0), "waited");
+        assert_eq!(p.infos.len(), 1, "held, not ridden");
+        // A small record has room: the held info rides, late.
+        p.push(&rec(40, 2), meta(2, 0, false), max_dg, 0);
+        assert_eq!((p.infos_dropped(), p.infos_rode_late()), (0, 1));
+        // On time: held, then the very next record carries it.
+        p.hold_info(rec(30, 0x03));
+        p.push(&rec(40, 3), meta(3, 0, false), max_dg, 0);
+        assert_eq!(p.infos_rode_late(), 1, "not late");
+        // Overflow of the hold drops the oldest.
+        for _ in 0..MAX_HELD_INFOS + 2 {
+            p.hold_info(rec(30, 0x03));
+        }
+        assert_eq!(p.infos_dropped(), 2);
     }
 
     #[test]

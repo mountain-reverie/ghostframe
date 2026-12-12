@@ -436,11 +436,13 @@ The reference model and the recovery protocol are in `design/h264-transport.md`.
 `[kind 0x03][frame_seq u32][fields...]`: from offset 5, a TLV list
 `[field u8][len u8][value]`, to the end of the record.
 
-Sent once per frame that has content to send, in the frame's first bundle; it
-never makes a bundle of its own, so an idle screen sends nothing. Best effort:
+Sent once per frame that has content to send, in the first bundle with room
+for it (usually the frame's first; see Server placement); it never makes a
+bundle of its own, so an idle screen sends nothing. Best effort:
 never retransmitted, never acknowledged as content, and a client that never
 receives it loses only metadata. An unknown field is skipped by its `len`. A
-field's value may grow only by appending (section 10).
+field's value may grow only by appending (section 10): a receiver reads the
+field's known prefix and skips the rest of its `len`.
 
 | Field | Name | Value | Sent when |
 | --- | --- | --- | --- |
@@ -457,20 +459,29 @@ split (section 9).
 The registry is `FRAME_INFO_FIELDS` (same distinct-and-registered test); the
 typed record is `FrameInfo` (`ghostframe-protocol/src/frame_info.rs`:
 `encode`, and `parse(frame_seq, body)` over the TLV list of a
-`Record::FrameInfo`). A known field of the wrong length makes the whole record
-unreadable (the client drops it and counts it as malformed, without rejecting
-anything); a repeated field keeps its last value.
+`Record::FrameInfo`). A known field shorter than its registered width makes the
+whole record unreadable (the client drops it and counts it as malformed,
+without rejecting anything); a longer one is read for its known prefix; a repeated field keeps its last value.
 
 **Server placement.** The server holds the encoded record in its packer and
 puts it into the next bundle that carries a record of any frame, ahead of that
 record, when it fits beside it. It never seals a bundle for it and never
 shortens a record for it: a FRAME_INFO that does not fit (a full H.264 fragment)
-waits for a later bundle, and at most 4 wait (the oldest is dropped). It is 13
+waits for a later bundle, and at most 4 wait (the oldest is dropped; counted by
+`frame_info_dropped`, and those that rode after a record had gone out without
+them by `frame_info_rode_late`, both on the `fec v2 blocks` line). It is 13
 bytes on the wire with `capture_us` alone (2 for the record's `len`, 5 of
 header, 6 for the field). Because it can ride a later bundle than the frame's
 first, a client holds the capture times it has read, by `frame_seq`, until the
 frame completes, and uses `frame_seq` for a frame whose FRAME_INFO has not
 arrived.
+
+The placement is biased. A probe-tagged record goes out alone, and a full H.264
+fragment leaves no room, so the FRAME_INFOs of frames sent that way wait or are
+dropped more often than the others; the input echo is taken from the client's
+INPUT when the FRAME_INFO is queued, so an echo on a dropped FRAME_INFO is
+spent and never reaches the client. Latency echoes therefore under-sample
+frames that are large or probe-tagged.
 
 **Presentation timestamps.** `NeedsH264.timestamp_us` is `capture_us` when the
 frame's FRAME_INFO has arrived, else `frame_seq`. It is not the decoder's chunk
@@ -886,9 +897,12 @@ Purpose: let the client split input latency into layers.
 everything else.
 
 - A fixed-layout body (a datagram LOSS_REPORT or FRAME_ACK, a stream message
-  body, a record's fixed header) may grow only by appending fields; a receiver
-  reads the fields it knows and ignores trailing bytes inside `len` (or, for a
-  datagram, the datagram).
+  body) may grow only by appending fields; a receiver reads the fields it knows
+  and ignores trailing bytes inside `len` (or, for a datagram, the datagram). A
+  record's fixed header cannot grow where its payload runs to the end of the
+  record (TILE, H264_FRAGMENT): there a new field is a new record kind or a
+  `WIRE_EPOCH` bump. A record with a TLV body (FRAME_INFO) grows by new fields,
+  and by appending to a field's value.
 - A new record kind, stream message type, FRAME_INFO field, inbound datagram
   type or capability bit needs no epoch change.
 - Anything else (a field moved, resized or reinterpreted, a value reused, a
