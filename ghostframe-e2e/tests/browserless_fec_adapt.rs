@@ -2908,7 +2908,17 @@ async fn one_short_outage_does_not_engage_fec() {
         (100, 10, 0.045),
         (100, 5, 0.045),
     ] {
-        assert_outage_stays_out(cap, rtt_ms, scale, 300, 20).await;
+        // Seed 0xFB_0002, not the first (the other two callers keep 0xFB_0001).
+        // FRAME_INFO (13 more bytes in a bundle per
+        // frame) moved the 10 Mbit/s, 50 ms cell on 0xFB_0001: a congested interval
+        // was skipped (`skips` 1, 0 without FRAME_INFO) and the 76-datagram outage
+        // never reached the estimator as an unrepairable run (`runs_unrepairable`
+        // 0, 1 with the emission switched off in a scratch build, with 68 losses).
+        // That is this test's premise (below), not the outcome it tests: FEC stayed
+        // off there too. Over the five seeds and the six cells of
+        // `one_short_outage_does_not_engage_fec` only that one run missed it (the
+        // other 29 read `runs_unrepairable` 1); 0xFB_0002 reads 1 on all six cells.
+        assert_outage_stays_out(cap, rtt_ms, scale, 300, 20, SWEEP_SEEDS[1]).await;
     }
 }
 
@@ -2921,7 +2931,7 @@ async fn one_short_outage_does_not_engage_fec() {
 #[tokio::test(start_paused = true)]
 async fn a_21_to_23_datagram_outage_at_an_application_limited_stream_does_not_engage_fec() {
     for (rtt_ms, outage) in [(10u64, 10u64), (5, 40)] {
-        let s = assert_outage_stays_out(100, rtt_ms, 0.045, outage, 13).await;
+        let s = assert_outage_stays_out(100, rtt_ms, 0.045, outage, 13, SWEEP_SEEDS[0]).await;
         assert!(
             s.run_limit <= 12,
             "rtt {rtt_ms}: the limit follows what is sent, not bursts: {s:?}"
@@ -2935,17 +2945,8 @@ async fn assert_outage_stays_out(
     scale: f64,
     outage: u64,
     min_losses: u64,
+    seed: u64,
 ) -> OutSnap {
-    // Seed 0xFB_0002, not the first. FRAME_INFO (13 more bytes in a bundle per
-    // frame) moved the 10 Mbit/s, 50 ms cell on 0xFB_0001: a congested interval
-    // was skipped (`skips` 1, 0 without FRAME_INFO) and the 76-datagram outage
-    // never reached the estimator as an unrepairable run (`runs_unrepairable`
-    // 0, 1 with the emission switched off in a scratch build, with 68 losses).
-    // That is this test's premise (below), not the outcome it tests: FEC stayed
-    // off there too. Over the five seeds and the six cells of
-    // `one_short_outage_does_not_engage_fec` only that one run missed it (the
-    // other 29 read `runs_unrepairable` 1); 0xFB_0002 reads 1 on all six cells.
-    let seed = SWEEP_SEEDS[1];
     let ck = OUTAGE_AT_MS + outage + 3_000;
     let what = format!("{cap} Mbit/s, {rtt_ms} ms, scale {scale}, outage {outage} ms");
     let s = out_run_with(cap, seed, Arm::Adaptive, Some(outage), ck, rtt_ms, scale).await;
@@ -2977,7 +2978,7 @@ async fn assert_outage_stays_out(
 /// stream's rate and make the outage's run look repairable.
 #[tokio::test(start_paused = true)]
 async fn a_three_second_outage_of_an_application_limited_stream_does_not_engage_fec() {
-    let s = assert_outage_stays_out(100, 10, 0.045, 3_000, 13).await;
+    let s = assert_outage_stays_out(100, 10, 0.045, 3_000, 13, SWEEP_SEEDS[0]).await;
     // The stream sends 4.5 Mbit/s: its limit is 12 to 14 (12 on quinn-proto
     // 0.11.14, 14 on 0.11.19, whose pacing and ACK bundling move the burst
     // after the outage by a datagram or two), against 64 for the widest block

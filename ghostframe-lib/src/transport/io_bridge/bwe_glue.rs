@@ -726,6 +726,7 @@ impl IoBridge {
                 records: smallvec::smallvec![(wire_seq, key.into())],
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
     }

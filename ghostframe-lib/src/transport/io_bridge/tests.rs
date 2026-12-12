@@ -2062,6 +2062,7 @@ async fn ack_routes_through_emitter_dropping_cache() {
                 records: smallvec::smallvec![(e.wire_seq, e.content)],
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
     }
@@ -2110,6 +2111,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
                 )],
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
         if !wire_seq.is_multiple_of(5) {
@@ -3789,6 +3791,7 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
                     records: smallvec::smallvec![(e.wire_seq, e.content)],
                     depart_us: None,
                     dep_idx: None,
+                    info_at: Default::default(),
                 },
             );
             entries.push(AckEntry {
@@ -5346,6 +5349,7 @@ fn seed_unacked_entry(
                 records: smallvec::smallvec![(e.wire_seq, e.content)],
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
     }
@@ -5979,6 +5983,7 @@ fn ledger_tx(
         )],
         depart_us: None,
         dep_idx: None,
+        info_at: Default::default(),
     }
 }
 
@@ -6415,6 +6420,7 @@ fn control_bundle(len: usize) -> crate::transport::fec_tx::packer::SealedBundle 
         bundle_seq: 0,
         bytes: vec![0; len],
         records: Default::default(),
+        info_at: Default::default(),
         emit_us: 0,
         kind: crate::transport::fec_tx::packer::BundleKind::Plain,
         block: None,
@@ -6494,6 +6500,7 @@ async fn bwe_sample_send_time_is_not_the_wrapped_emit_clock() {
             records: smallvec::smallvec![(sent[0].wire_seq, sent[0].content)],
             depart_us: None,
             dep_idx: None,
+            info_at: Default::default(),
         },
     );
     let batch = AckBatch {
@@ -6549,6 +6556,7 @@ async fn pending_loss_send_time_is_not_the_wrapped_emit_clock() {
                 records: smallvec::smallvec![(e.wire_seq, e.content)],
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
     }
@@ -6594,6 +6602,7 @@ async fn pre_wrap_sample_send_time_equals_the_emitted_stamp() {
             records: smallvec::smallvec![(e.wire_seq, e.content)],
             depart_us: None,
             dep_idx: None,
+            info_at: Default::default(),
         },
     );
     let batch = AckBatch {
@@ -7666,6 +7675,7 @@ async fn the_probe_timeout_is_a_wake_deadline() {
                 records: smallvec::smallvec![(e.wire_seq, e.content)],
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
         bridge.wire.reliable_emitter.on_departed(e.wire_seq, now);
@@ -9972,6 +9982,7 @@ async fn the_raise_opens_no_window_after_a_cut_behind_a_backlog_or_on_a_reorderi
                     )],
                     depart_us: None,
                     dep_idx: None,
+                    info_at: Default::default(),
                 };
                 b.note_h264_verdicts(&[(5, tx)], now_std());
                 assert_eq!(b.h264.stats.pads_lost, 1);
@@ -10523,6 +10534,7 @@ async fn content_rejected_after_the_ack_re_encodes_the_tile() {
             records: smallvec::smallvec![(e.wire_seq, e.content)],
             depart_us: None,
             dep_idx: None,
+            info_at: Default::default(),
         },
     );
     test_ack::ack_bundles(&mut bridge, &[e.wire_seq]);
@@ -10575,6 +10587,63 @@ async fn content_rejected_after_the_ack_makes_a_p_frame_suspect() {
     // A repeat is idempotent.
     bridge.handle_status_record(StatusRecord::ContentRejected(vec![(id, idx)]));
     assert_eq!(state(&bridge), Some(FrameState::Suspect));
+}
+
+/// The position, as the client counts it (every record kind), of the first
+/// record of `kind` in the frame sent as bundle `id`, read from the bytes on
+/// the wire.
+fn wire_position_of(bridge: &IoBridge, id: u32, kind: u8) -> u8 {
+    use ghostframe_protocol::fec::frame::{Frame, parse, records};
+    for f in &bridge.hooks.test.sent_frames_for_test {
+        if let Ok(Frame::Plain(p)) = parse(f)
+            && p.bundle_seq == id
+        {
+            return records(p.records)
+                .position(|r| r.expect("a record")[0] == kind)
+                .expect("a record of that kind") as u8;
+        }
+    }
+    panic!("bundle {id} was not sent");
+}
+
+/// FRAME_INFO takes a position in its bundle, so a CONTENT_REJECTED for the P
+/// frame behind it (`record_idx` 1 by the client's count) must still reach the
+/// frame's repair.
+#[tokio::test(start_paused = true)]
+async fn content_rejected_behind_a_frame_info_reaches_the_frame_repair() {
+    use crate::encoder::h264::tracker::FrameState;
+    use ghostframe_protocol::fec::repair_status::StatusRecord;
+    let mut bridge = acked_refs_bridge();
+    plan_commit(&mut bridge, 0).expect("the IDR");
+    ack_every_fragment(&mut bridge, 0);
+    bridge.dispatch_frame_ack_for_test(frame_ack_datagram(0, 1, 0));
+    tokio::time::advance(std::time::Duration::from_millis(33)).await;
+    // As the Coded arm does, the FRAME_INFO is queued before the commit.
+    bridge.queue_frame_info(1, 99);
+    plan_commit(&mut bridge, 1).expect("a P");
+    bridge.record_emitted_transmissions(now_std());
+    let ids = test_ack::bundles_of_h264_frame(&mut bridge, 1);
+    let id = ids[0];
+    let idx = wire_position_of(&bridge, id, 0x02);
+    assert_eq!(
+        idx, 1,
+        "premise: the FRAME_INFO is at 0, the P fragment at 1"
+    );
+    test_ack::depart_bundles(&mut bridge, &ids);
+    test_ack::ack_bundles(&mut bridge, &ids);
+    let state = |b: &IoBridge| b.h264.refs.as_ref().unwrap().mgr.frame_state(1);
+    assert_eq!(state(&bridge), Some(FrameState::Sent), "premise: acked");
+
+    // The ring is where the bundle is now (the ACK resolved the ledger).
+    bridge.handle_status_record(StatusRecord::ContentRejected(vec![(id, idx)]));
+
+    assert_eq!(state(&bridge), Some(FrameState::Suspect));
+    assert_eq!(bridge.fec.fec_in.content_rejected_h264, 1);
+    assert_eq!(bridge.fec.fec_in.content_rejected_unknown, 0);
+    // A reject naming the FRAME_INFO itself repairs nothing and is unknown.
+    bridge.handle_status_record(StatusRecord::ContentRejected(vec![(id, 0)]));
+    assert_eq!(bridge.fec.fec_in.content_rejected_h264, 1);
+    assert_eq!(bridge.fec.fec_in.content_rejected_unknown, 1);
 }
 
 #[tokio::test(start_paused = true)]

@@ -626,6 +626,7 @@ impl IoBridge {
                 job.k,
             );
             let sealed = SealedBundle {
+                info_at: Default::default(),
                 bundle_seq,
                 bytes,
                 records: Default::default(),

@@ -690,6 +690,7 @@ fn sized_bundle(len: usize) -> crate::transport::fec_tx::packer::SealedBundle {
         bundle_seq: 0,
         bytes: vec![0; len],
         records: Default::default(),
+        info_at: Default::default(),
         emit_us: 0,
         kind: crate::transport::fec_tx::packer::BundleKind::Plain,
         block: None,
@@ -902,6 +903,7 @@ fn repair_bundle(
         bundle_seq,
         bytes,
         records: Default::default(),
+        info_at: Default::default(),
         emit_us: 0,
         kind: crate::transport::fec_tx::packer::BundleKind::Repair,
         block: None,
@@ -1357,6 +1359,54 @@ mod frame_info_wire {
                 "bundle {i} is a FRAME_INFO and nothing else"
             );
         }
+    }
+
+    /// The client numbers records by position in the bundle, FRAME_INFO
+    /// included, so a CONTENT_REJECTED for the second tile of
+    /// `[FRAME_INFO, A, B]` says `record_idx` 2 and must reach B, not miss.
+    #[tokio::test]
+    async fn content_rejected_behind_a_frame_info_names_the_right_tile() {
+        use crate::transport::reliable_emitter::Content;
+        use ghostframe_protocol::fec::repair_status::StatusRecord;
+        let mut b = framed_bridge();
+        b.queue_frame_info(7, 70);
+        submit_tiles(&mut b, 2);
+        send_all(&mut b);
+        let frames = b.hooks.test.sent_frames_for_test.clone();
+        assert_eq!(frames.len(), 1, "premise: one bundle");
+        let kinds: Vec<u8> = frame_records(&frames[0]).iter().map(|r| r[0]).collect();
+        assert_eq!(kinds, [0x03, 0x01, 0x01], "premise: [FRAME_INFO, A, B]");
+        let id = frame_seq(&frames[0]);
+        let key = |i: u32| Content::Tile(EmitKey::new(100 + i, 1, 2, 0));
+        let at = |b: &IoBridge, idx| {
+            b.loss
+                .transmission_ledger
+                .record_for(id, idx)
+                .map(|(_, c)| c)
+        };
+        assert_eq!(at(&b, 0), None, "the FRAME_INFO is not content");
+        assert_eq!(at(&b, 1), Some(key(0)));
+        assert_eq!(at(&b, 2), Some(key(1)), "B, not past the end");
+        assert_eq!(at(&b, 3), None);
+
+        b.handle_status_record(StatusRecord::ContentRejected(vec![(id, 2)]));
+        assert_eq!(b.fec.fec_in.content_rejected_tile, 1);
+        assert_eq!(b.fec.fec_in.content_rejected_unknown, 0);
+        // The FRAME_INFO's own position re-encodes nothing.
+        b.handle_status_record(StatusRecord::ContentRejected(vec![(id, 0)]));
+        assert_eq!(b.fec.fec_in.content_rejected_tile, 1);
+        assert_eq!(b.fec.fec_in.content_rejected_unknown, 1);
+
+        // After the ACK the recent-bundle ring answers the same way.
+        ack_batch(&mut b, &[id]);
+        assert!(b.loss.transmission_ledger.peek(id).is_none(), "premise");
+        b.handle_status_record(StatusRecord::ContentRejected(vec![(id, 2)]));
+        assert_eq!(b.fec.fec_in.content_rejected_tile, 2);
+        assert_eq!(
+            b.wire.recent_bundles.record_at(id, 2).map(|r| r.1),
+            Some(key(1))
+        );
+        assert_eq!(b.wire.recent_bundles.record_at(id, 0), None);
     }
 
     /// A newer frame's FRAME_INFO does not wait for, or displace without a

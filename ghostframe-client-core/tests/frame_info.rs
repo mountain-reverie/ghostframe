@@ -150,13 +150,13 @@ fn held_capture_times_are_bounded() {
     let mut c = core();
     c.handle_datagram(&frame_one(info_record(50, Some(999))), 0);
     for s in 100..132u32 {
-        c.handle_datagram(&frame_one(info_record(s, Some(s))), 0);
+        c.handle_datagram(&frame_one(info_record(s, Some(s + 1_000_000))), 0);
     }
     assert_eq!(
         needs(&c.handle_datagram(&frame_one(&idr(50, 100)[0]), 0)),
         [(50, 50)]
     );
-    // The newest are still there.
+    // The newest are still there (a capture time that is not the frame number).
     assert_eq!(
         needs(&c.handle_datagram(
             &frame_one(
@@ -164,6 +164,6 @@ fn held_capture_times_are_bounded() {
             ),
             1
         )),
-        [(131, 131)]
+        [(131, 1_000_131)]
     );
 }

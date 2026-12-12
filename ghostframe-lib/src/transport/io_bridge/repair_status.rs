@@ -268,12 +268,7 @@ impl IoBridge {
             .loss
             .transmission_ledger
             .record_for(id, idx)
-            .or_else(|| {
-                self.wire
-                    .recent_bundles
-                    .get(id)
-                    .and_then(|r| r.get(usize::from(idx)).copied())
-            });
+            .or_else(|| self.wire.recent_bundles.record_at(id, idx));
         let Some((_, content)) = record else {
             self.fec.fec_in.content_rejected_unknown += 1;
             return;

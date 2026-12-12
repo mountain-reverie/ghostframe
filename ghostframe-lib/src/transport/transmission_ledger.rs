@@ -51,6 +51,11 @@ pub struct Transmission {
     /// cannot say which of two such datagrams went first; this can, and loss
     /// detection counts in it.
     pub dep_idx: Option<u64>,
+    /// Positions in the bundle of the records that are not ledger content
+    /// (FRAME_INFO): `records` holds only the real ones, but the client numbers
+    /// a CONTENT_REJECTED `record_idx` by position in the bundle, every kind
+    /// counted. [`Self::record_at`] maps one to the other.
+    pub info_at: SmallVec<[u8; 2]>,
 }
 
 impl Transmission {
@@ -69,7 +74,15 @@ impl Transmission {
             records: smallvec![(wire_seq, content)],
             depart_us,
             dep_idx,
+            info_at: SmallVec::new(),
         }
+    }
+
+    /// The `(record wire_seq, content)` at bundle position `idx`, the way the
+    /// client counts: a FRAME_INFO takes a position but is not in `records`,
+    /// so a position naming one is `None` and those after it shift down.
+    pub fn record_at(&self, idx: u8) -> Option<(u32, Content)> {
+        record_at(&self.records, &self.info_at, idx)
     }
 
     /// The `(record wire_seq, content)` pairs this transmission carried.
@@ -81,6 +94,20 @@ impl Transmission {
     pub fn any_content(&self, pred: impl Fn(&Content) -> bool) -> bool {
         self.records.iter().any(|(_, c)| pred(c))
     }
+}
+
+/// [`Transmission::record_at`] over the two lists, for a holder of only the
+/// records (the recent-bundle ring).
+pub(crate) fn record_at(
+    records: &[(u32, Content)],
+    info_at: &[u8],
+    idx: u8,
+) -> Option<(u32, Content)> {
+    if info_at.contains(&idx) {
+        return None;
+    }
+    let before = info_at.iter().filter(|&&p| p < idx).count();
+    records.get(usize::from(idx).checked_sub(before)?).copied()
 }
 
 /// What a datagram lost in a probe burst carried.
@@ -979,9 +1006,7 @@ impl TransmissionLedger {
     /// [`Self::peek`] does, without resolving anything. `None` when the bundle
     /// is gone from the ledger or has no such record.
     pub fn record_for(&self, bundle_seq: u32, record_idx: u8) -> Option<(RecordId, Content)> {
-        self.peek(bundle_seq)
-            .and_then(|t| t.records.get(usize::from(record_idx)))
-            .copied()
+        self.peek(bundle_seq).and_then(|t| t.record_at(record_idx))
     }
 
     /// Classify a transmission as received. Returns `None` if it is not
@@ -1537,6 +1562,7 @@ mod tests {
             records: smallvec![(n, Content::Tile(EmitKey::new(n, 0, 0, 0)))],
             depart_us: None,
             dep_idx: None,
+            info_at: Default::default(),
         }
     }
 

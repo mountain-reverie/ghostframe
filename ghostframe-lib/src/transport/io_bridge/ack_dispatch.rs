@@ -27,18 +27,25 @@ type ResolvedAck = (Transmission, u32, bool);
 /// arrives after the ACK (plan decision 9).
 const RECENT_BUNDLES: usize = 4096;
 
+/// One remembered bundle: its ledger records and where its FRAME_INFOs sat.
+type RecentBundle = (SmallVec<[(u32, Content); 4]>, SmallVec<[u8; 2]>);
+
 /// The last [`RECENT_BUNDLES`] bundles that left the ledger (acknowledged,
 /// acknowledged late, or declared lost), `id -> records`, oldest evicted first.
 /// CONTENT_REJECTED looks here once the ledger has dropped the bundle.
 #[derive(Debug, Default)]
 pub(super) struct RecentBundles {
-    map: HashMap<u32, SmallVec<[(u32, Content); 4]>>,
+    map: HashMap<u32, RecentBundle>,
     order: std::collections::VecDeque<u32>,
 }
 
 impl RecentBundles {
     pub(super) fn remember(&mut self, id: u32, tx: &Transmission) {
-        if self.map.insert(id, tx.records.clone()).is_none() {
+        if self
+            .map
+            .insert(id, (tx.records.clone(), tx.info_at.clone()))
+            .is_none()
+        {
             self.order.push_back(id);
         }
         while self.map.len() > RECENT_BUNDLES {
@@ -51,8 +58,15 @@ impl RecentBundles {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn get(&self, id: u32) -> Option<&SmallVec<[(u32, Content); 4]>> {
-        self.map.get(&id)
+        self.map.get(&id).map(|(r, _)| r)
+    }
+
+    /// The record at bundle position `idx` (FRAME_INFO positions count).
+    pub(super) fn record_at(&self, id: u32, idx: u8) -> Option<(u32, Content)> {
+        let (records, info_at) = self.map.get(&id)?;
+        crate::transport::transmission_ledger::record_at(records, info_at, idx)
     }
 
     pub(super) fn clear(&mut self) {

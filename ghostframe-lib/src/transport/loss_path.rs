@@ -251,6 +251,7 @@ mod tests {
                         records: smallvec::smallvec![(em.wire_seq, key.into())],
                         depart_us: None,
                         dep_idx: None,
+                        info_at: Default::default(),
                     },
                 );
                 l.mark_departed(em.wire_seq, t0, 0);
@@ -347,6 +348,7 @@ mod deferred_tests {
                     records: smallvec::smallvec![(em.wire_seq, em.content)],
                     depart_us: None,
                     dep_idx: None,
+                    info_at: Default::default(),
                 },
             );
             l.mark_departed(em.wire_seq, at, 0);
@@ -584,6 +586,7 @@ mod h264_tests {
                     records: smallvec::smallvec![(em.wire_seq, em.content)],
                     depart_us: None,
                     dep_idx: None,
+                    info_at: Default::default(),
                 },
             );
             l.mark_departed(em.wire_seq, t0, 0);
@@ -702,6 +705,7 @@ mod h264_tests {
                 records,
                 depart_us: None,
                 dep_idx: None,
+                info_at: Default::default(),
             },
         );
         let due = e.pto_deadline().expect("armed");

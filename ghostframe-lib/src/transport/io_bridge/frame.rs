@@ -1777,9 +1777,6 @@ impl IoBridge {
             self.ensure_baseline_invalidated();
             return;
         }
-        // The frame has dirty tiles (a frame without them never gets here):
-        // its FRAME_INFO rides with the first record that leaves.
-        self.queue_frame_info(inflight.seq, m.timestamp_us);
         let source = match pixels {
             Ok(src) => src,
             Err(msg) => {
@@ -1795,6 +1792,13 @@ impl IoBridge {
             // the worker for the tiles it needs encoded.
             PixelSource::Gpu => &[],
         };
+        // A frame that changed something has content: its FRAME_INFO rides
+        // with the first record that leaves. An unchanged tick (idle
+        // escalation, refinement) is not a new frame, and queues none. Not
+        // before the early returns above: a frame dropped there sends nothing.
+        if !m.unchanged && !dirty_xy.is_empty() {
+            self.queue_frame_info(inflight.seq, m.timestamp_us);
+        }
         let mut lap = Lap::new(stage_trace_enabled());
         // Hand the worker's pre-encoded fallback tiles to the dispatch below,
         // which takes the ones it needs and asks the worker for the rest.
