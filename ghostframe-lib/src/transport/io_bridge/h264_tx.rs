@@ -1372,6 +1372,61 @@ mod tests {
         );
     }
 
+    /// A fragment resent under a new record id (a new bundle) is one more
+    /// ledger transmission, and the identity holds with it: while the resend
+    /// is outstanding, and once its bundle's ACK has retired it.
+    #[tokio::test(start_paused = true)]
+    async fn a_resent_fragment_is_one_more_transmission_and_the_identity_holds() {
+        let mut b = bridge().await;
+        send(&mut b, 1, true);
+        let first = tracked_sent(&b, 0);
+        assert!(first.len() >= 2, "premise: several fragments");
+        depart(&mut b, &first);
+        b.record_emitted_transmissions(now_std());
+        let identity = |b: &IoBridge| {
+            let s = b.h264.stats;
+            assert_eq!(
+                s.tx_recorded,
+                s.tx_acked_live + s.tx_judged_lost + s.tx_forgotten + h264_outstanding(b) as u64,
+                "{s:?}"
+            );
+            s
+        };
+        let before = identity(&b);
+        assert_eq!(before.tx_recorded, first.len() as u64);
+
+        // Fragment 0 is asked for again, as a loss verdict would.
+        let (ws0, frame, frag) = first[0];
+        let req = b.wire.reliable_emitter.request_retransmit(
+            Content::H264Frag {
+                frame_seq: frame,
+                frag_idx: frag,
+            },
+            ws0,
+            crate::transport::reliable_emitter::RetxCause::Loss,
+        );
+        let _ = req;
+        let mut n = 0;
+        b.wire
+            .reliable_emitter
+            .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
+        assert_eq!(n, 1, "premise: the fragment was resent");
+        let mark = b.hooks.test.sent_log_for_test.len();
+        b.pump_admission();
+        let resent = tracked_sent(&b, mark);
+        assert_eq!(resent.len(), 1);
+        assert_ne!(resent[0].0, ws0, "the resend has a record id of its own");
+        b.record_emitted_transmissions(now_std());
+        depart(&mut b, &resent);
+        let mid = identity(&b);
+        assert_eq!(mid.tx_recorded, before.tx_recorded + 1, "one more");
+
+        ack(&mut b, &[resent[0].0]);
+        let after = identity(&b);
+        assert_eq!(after.tx_acked_live, mid.tx_acked_live + 1);
+        assert_eq!(after.tx_recorded, mid.tx_recorded);
+    }
+
     /// An IDR fragment is repaired by the loss path, not by a new IDR. A
     /// verdict on a fragment another transmission already delivered is
     /// spurious and does nothing.

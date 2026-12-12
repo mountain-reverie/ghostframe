@@ -72,9 +72,9 @@ pub(crate) enum Emission {
 impl Emission {
     /// The record id of a source datagram, which names the transmission in the
     /// ledger. Held beside the bytes, never read back out of them.
-    pub(crate) fn record_id(&self) -> Option<RecordId> {
+    pub(crate) fn record_id(&self) -> RecordId {
         match self {
-            Emission::Source(_, _, id) => Some(*id),
+            Emission::Source(_, _, id) => *id,
         }
     }
 
@@ -183,9 +183,7 @@ impl EmissionQueue {
             }
             removed += 1;
             freed += b.len();
-            if let Some(ws) = e.record_id() {
-                wire_seqs.push(ws);
-            }
+            wire_seqs.push(e.record_id());
             false
         });
         self.frame_bytes -= freed;

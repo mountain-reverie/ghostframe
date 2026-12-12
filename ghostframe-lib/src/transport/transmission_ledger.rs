@@ -973,22 +973,15 @@ impl TransmissionLedger {
             .or_else(|| self.tombstones.get(&wire_seq).map(|t| &t.tx))
     }
 
-    /// The server-internal id of record `record_idx` of bundle `bundle_seq`:
-    /// how an ACK entry or a CONTENT_REJECTED `(bundle_seq, record_idx)` is
+    /// The server-internal id and content of record `record_idx` of bundle
+    /// `bundle_seq`: how an ACK entry or a CONTENT_REJECTED `(bundle_seq, record_idx)` is
     /// mapped back to the record the emitter named it by. Read as
     /// [`Self::peek`] does, without resolving anything. `None` when the bundle
     /// is gone from the ledger or has no such record.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the mapping the unit tests pin; consumers read `records`"
-        )
-    )]
-    pub fn record_for(&self, bundle_seq: u32, record_idx: u8) -> Option<RecordId> {
+    pub fn record_for(&self, bundle_seq: u32, record_idx: u8) -> Option<(RecordId, Content)> {
         self.peek(bundle_seq)
             .and_then(|t| t.records.get(usize::from(record_idx)))
-            .map(|&(id, _)| id)
+            .copied()
     }
 
     /// Classify a transmission as received. Returns `None` if it is not

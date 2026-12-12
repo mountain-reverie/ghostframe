@@ -566,8 +566,11 @@ Env-gated, off by default:
   it). Use it to rule the non-blocking publish in or out when frames look torn.
   `GHOSTFRAME_NO_FENCE_DEVICE=1` (Vulkan) opens the device without
   `VK_KHR_external_semaphore_fd`, which also makes publishes block.
-- `GHOSTFRAME_ACK_ORDER_PROBE=1` — every acknowledged `wire_seq` in arrival
-  order, on target `ghostframe::ackorder`. Replaying an RFC 9002
+- `GHOSTFRAME_ACK_ORDER_PROBE=1` — every acknowledged `bundle_seq` in arrival
+  order, on target `ghostframe::ackorder`, one `ACKORDER` line per ACK batch.
+  An entry that resolved reads `bundle_seq[id+id+...]`, the server-internal
+  record ids of the records it carried (they are not on the wire); one that did
+  not (already resolved, or unknown) is the bare `bundle_seq`. Replaying an RFC 9002
   packet-threshold rule against that order says whether ordering-based loss
   inference is usable on a path.
 - `GHOSTFRAME_NO_RTO=1` — **test builds only** (`test` / `test-loss-injection`;
