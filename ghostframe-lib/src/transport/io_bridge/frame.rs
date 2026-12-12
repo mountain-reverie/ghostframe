@@ -342,6 +342,8 @@ pub(crate) struct FrameMeta {
     pub stride: u32,
     pub timestamp_us: u32,
     pub capture_done_ns: u64,
+    /// The embedder's named input for this frame ([`FrameSubmission::input_echo`]).
+    pub input_echo: Option<u32>,
     /// The submission was [`crate::Content::Unchanged`].
     pub unchanged: bool,
 }
@@ -354,6 +356,7 @@ impl FrameMeta {
             stride: f.stride,
             timestamp_us: f.timestamp_us,
             capture_done_ns: f.capture_done_ns,
+            input_echo: f.input_echo,
             unchanged: f.content == crate::frame_damage::Content::Unchanged,
         }
     }
@@ -1802,7 +1805,7 @@ impl IoBridge {
         // escalation, refinement) is not a new frame, and queues none. Not
         // before the early returns above: a frame dropped there sends nothing.
         if !m.unchanged && !dirty_xy.is_empty() {
-            self.queue_frame_info(inflight.seq, m.timestamp_us);
+            self.queue_frame_info(inflight.seq, m.timestamp_us, m.input_echo);
         }
         let mut lap = Lap::new(stage_trace_enabled());
         // Hand the worker's pre-encoded fallback tiles to the dispatch below,

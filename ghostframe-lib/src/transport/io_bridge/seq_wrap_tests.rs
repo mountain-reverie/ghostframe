@@ -18,6 +18,7 @@ fn pixel_frame() -> FrameSubmission {
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     }
 }
 

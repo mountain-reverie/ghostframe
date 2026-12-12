@@ -966,7 +966,7 @@ impl IoBridge {
         self.emit_frame_dimensions(seq, h.width, h.height);
         // As production does for a coded frame (`on_h264_planned_done`).
         self.note_capture_start();
-        self.queue_frame_info(seq, timestamp_us);
+        self.queue_frame_info(seq, timestamp_us, None);
         self.apply_injected_pcm_refs(seq, timestamp_us, h, max_dg_size, now);
     }
 
@@ -1016,6 +1016,7 @@ impl IoBridge {
             stride: h.width * 4,
             timestamp_us,
             capture_done_ns: 0,
+            input_echo: None,
             unchanged: false,
         };
         self.h264.backend_kind = if matches!(
@@ -1246,6 +1247,7 @@ mod tests {
             stride: 256,
             timestamp_us: 0,
             capture_done_ns: 0,
+            input_echo: None,
             unchanged: false,
         }
     }

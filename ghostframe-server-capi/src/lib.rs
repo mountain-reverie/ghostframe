@@ -273,6 +273,61 @@ pub struct GfInputCallbacks {
     pub release_held: Option<unsafe extern "C" fn(user_data: *mut c_void)>,
 }
 
+/// `GfInputCallbacks` with the stamp of the INPUT message each event came
+/// from, so the embedder can say which frame shows an event's effect (the
+/// `input_echo` of `GfFrame`). Set through `GfServerOptions::input_stamped`;
+/// when it is set it is used instead of `input`. The same threading rules as
+/// `GfInputCallbacks` apply.
+///
+/// `input_stamp` is the client's `client_time_us` of the INPUT message, a u32
+/// opaque to the embedder: hand it back, unchanged, in `GfFrame::input_echo`
+/// of the frame that first shows the event's effect. One stamp comes from one
+/// message; a client's clock wraps after about 71 minutes, so a stamp can
+/// repeat, and the library echoes the newest event that carried it.
+///
+/// The struct grows by appending fields: set `struct_size` to
+/// `sizeof(GfStampedInputCallbacks)` of the header you were built against. A
+/// `struct_size` below the first version's size (the end of `release_held`)
+/// makes `gf_server_new_with_options` fail.
+#[repr(C)]
+pub struct GfStampedInputCallbacks {
+    /// `sizeof(GfStampedInputCallbacks)` of the caller's header.
+    pub struct_size: u32,
+    /// Passed back as the first argument of every callback. It must stay
+    /// valid until `gf_server_destroy` returns.
+    pub user_data: *mut c_void,
+    pub pointer_move:
+        Option<unsafe extern "C" fn(user_data: *mut c_void, x: i16, y: i16, input_stamp: u32)>,
+    pub pointer_button: Option<
+        unsafe extern "C" fn(
+            user_data: *mut c_void,
+            x: i16,
+            y: i16,
+            button: u8,
+            down: bool,
+            input_stamp: u32,
+        ),
+    >,
+    /// `dx` and `dy` are in notches, already clamped by the library.
+    pub wheel:
+        Option<unsafe extern "C" fn(user_data: *mut c_void, dx: i16, dy: i16, input_stamp: u32)>,
+    pub key: Option<
+        unsafe extern "C" fn(user_data: *mut c_void, keysym: u32, down: bool, input_stamp: u32),
+    >,
+    /// Optional (may be NULL), as in `GfInputCallbacks`: not an input event,
+    /// so it carries no stamp.
+    pub release_held: Option<unsafe extern "C" fn(user_data: *mut c_void)>,
+}
+
+/// The size of `GfStampedInputCallbacks` in its first version: up to and
+/// including `release_held`. Keep it fixed when a field is appended.
+const GF_STAMPED_INPUT_V1_SIZE: usize = std::mem::offset_of!(GfStampedInputCallbacks, release_held)
+    + size_of::<Option<unsafe extern "C" fn(*mut c_void)>>();
+
+// Appending a field breaks this on purpose: change `==` to `<=` here, and
+// read the new field only when `struct_size` reaches past it.
+const _: () = assert!(GF_STAMPED_INPUT_V1_SIZE == size_of::<GfStampedInputCallbacks>());
+
 /// The display-mode requests of the connected client, delivered to the
 /// embedder. The same threading rules as `GfInputCallbacks` apply.
 #[repr(C)]
@@ -317,6 +372,10 @@ pub struct GfServerOptions {
     pub input: *const GfInputCallbacks,
     /// NULL: the client's display-mode requests are dropped.
     pub display: *const GfDisplayCallbacks,
+    /// NULL keeps `input`. Otherwise the client's input goes to these
+    /// callbacks, each event with its `input_stamp`, and `input` is not read.
+    /// Read only when `struct_size` covers it.
+    pub input_stamped: *const GfStampedInputCallbacks,
 }
 
 /// The size of `GfServerOptions` in its first version: up to and including
@@ -326,9 +385,17 @@ pub struct GfServerOptions {
 const GF_SERVER_OPTIONS_V1_SIZE: usize =
     std::mem::offset_of!(GfServerOptions, display) + size_of::<*const GfDisplayCallbacks>();
 
-// Appending a field breaks this on purpose: change `==` to `<=` here, and
-// read the new field only when `struct_size` reaches past it.
-const _: () = assert!(GF_SERVER_OPTIONS_V1_SIZE == size_of::<GfServerOptions>());
+// A first-version caller passes `sizeof` of its header, which ends where
+// `input_stamped` starts; neither it nor anything after is read below
+// `GF_SERVER_OPTIONS_V2_SIZE`.
+const _: () = assert!(
+    GF_SERVER_OPTIONS_V1_SIZE.next_multiple_of(align_of::<GfServerOptions>())
+        <= std::mem::offset_of!(GfServerOptions, input_stamped)
+);
+
+/// The size of `GfServerOptions` once it carries `input_stamped`.
+const GF_SERVER_OPTIONS_V2_SIZE: usize = std::mem::offset_of!(GfServerOptions, input_stamped)
+    + size_of::<*const GfStampedInputCallbacks>();
 
 /// An `InputInjector` that calls the embedder's C callbacks.
 struct CInputInjector {
@@ -394,6 +461,97 @@ impl InputInjector for CInputInjector {
             // SAFETY: see `pointer_move`; `release_held` is the one optional
             // callback and is only called here when the embedder supplied it,
             // before `gf_server_destroy` returns (`tear_down`).
+            unsafe { release_held(self.user_data) }
+        }
+    }
+}
+
+/// An `InputInjector` that calls the embedder's stamped C callbacks. The
+/// library only calls the stamped methods; the unstamped ones pass stamp 0.
+struct CStampedInputInjector {
+    user_data: *mut c_void,
+    pointer_move: unsafe extern "C" fn(*mut c_void, i16, i16, u32),
+    pointer_button: unsafe extern "C" fn(*mut c_void, i16, i16, u8, bool, u32),
+    wheel: unsafe extern "C" fn(*mut c_void, i16, i16, u32),
+    key: unsafe extern "C" fn(*mut c_void, u32, bool, u32),
+    release_held: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+
+// SAFETY: as for `CInputInjector`: passing the callbacks is the embedder's
+// promise that they are callable from any library thread, concurrently, with
+// `user_data` usable until `gf_server_destroy` returns.
+unsafe impl Send for CStampedInputInjector {}
+// SAFETY: as for `Send` above; the struct has no interior mutability.
+unsafe impl Sync for CStampedInputInjector {}
+
+impl CStampedInputInjector {
+    /// Read the callbacks field by field, or `None` when a required one is
+    /// NULL or `struct_size` is below the first version's. The caller's
+    /// struct may end before this library's does, so no reference to the
+    /// whole struct is formed.
+    ///
+    /// # Safety
+    /// `c` must be non-null, aligned, and readable for its own `struct_size`
+    /// bytes.
+    unsafe fn from_c(c: *const GfStampedInputCallbacks) -> Option<Self> {
+        // SAFETY: `struct_size` is the first field; the caller guarantees `c`
+        // readable for the bytes it names.
+        let n = unsafe { std::ptr::addr_of!((*c).struct_size).read() };
+        if usize::try_from(n).map_or(true, |n| n < GF_STAMPED_INPUT_V1_SIZE) {
+            return None;
+        }
+        // SAFETY: `struct_size` covers the first version, which ends after
+        // `release_held`: every field read here is inside the readable bytes.
+        unsafe {
+            Some(Self {
+                user_data: std::ptr::addr_of!((*c).user_data).read(),
+                pointer_move: std::ptr::addr_of!((*c).pointer_move).read()?,
+                pointer_button: std::ptr::addr_of!((*c).pointer_button).read()?,
+                wheel: std::ptr::addr_of!((*c).wheel).read()?,
+                key: std::ptr::addr_of!((*c).key).read()?,
+                release_held: std::ptr::addr_of!((*c).release_held).read(),
+            })
+        }
+    }
+}
+
+impl InputInjector for CStampedInputInjector {
+    fn pointer_move(&self, x: i16, y: i16) {
+        self.pointer_move_stamped(x, y, 0);
+    }
+    fn pointer_button(&self, x: i16, y: i16, button: u8, down: bool) {
+        self.pointer_button_stamped(x, y, button, down, 0);
+    }
+    fn wheel(&self, dx: i16, dy: i16) {
+        self.wheel_stamped(dx, dy, 0);
+    }
+    fn key(&self, keysym: u32, down: bool) {
+        self.key_stamped(keysym, down, 0);
+    }
+
+    fn pointer_move_stamped(&self, x: i16, y: i16, stamp: u32) {
+        // SAFETY: see the `Send`/`Sync` contract above: a non-NULL callback
+        // the embedder supplied, with `user_data` usable until
+        // `gf_server_destroy` returns.
+        unsafe { (self.pointer_move)(self.user_data, x, y, stamp) }
+    }
+    fn pointer_button_stamped(&self, x: i16, y: i16, button: u8, down: bool, stamp: u32) {
+        // SAFETY: see `pointer_move_stamped`.
+        unsafe { (self.pointer_button)(self.user_data, x, y, button, down, stamp) }
+    }
+    fn wheel_stamped(&self, dx: i16, dy: i16, stamp: u32) {
+        // SAFETY: see `pointer_move_stamped`.
+        unsafe { (self.wheel)(self.user_data, dx, dy, stamp) }
+    }
+    fn key_stamped(&self, keysym: u32, down: bool, stamp: u32) {
+        // SAFETY: see `pointer_move_stamped`.
+        unsafe { (self.key)(self.user_data, keysym, down, stamp) }
+    }
+
+    fn release_held(&self) {
+        if let Some(release_held) = self.release_held {
+            // SAFETY: see `pointer_move_stamped`; called once, from
+            // `gf_server_destroy`'s thread, after the callbacks stopped.
             unsafe { release_held(self.user_data) }
         }
     }
@@ -485,9 +643,27 @@ unsafe fn parse_options(options: *const GfServerOptions) -> Option<ParsedOptions
     // caller meanwhile, follow from the C pointer type and from "copied during
     // the call"; the doc does not spell them out). `from_c` copies it, so the
     // reference does not outlive this statement.
-    let input = match unsafe { std::ptr::addr_of!((*options).input).read().as_ref() } {
-        None => None,
-        Some(c) => Some(Arc::new(CInputInjector::from_c(c)?) as Arc<dyn InputInjector>),
+    // The stamped callbacks, when this struct covers `input_stamped` and the
+    // field is set, replace `input`, which is then not even validated.
+    let stamped = if usize::try_from(struct_size).is_ok_and(|n| n >= GF_SERVER_OPTIONS_V2_SIZE) {
+        // SAFETY: `struct_size` covers the second version, which ends after
+        // `input_stamped`, so the field lies inside the readable bytes.
+        unsafe { std::ptr::addr_of!((*options).input_stamped).read() }
+    } else {
+        std::ptr::null()
+    };
+    let input = if stamped.is_null() {
+        // SAFETY: as for `display` below: the first-version bytes were checked,
+        // and the caller promised the callback struct pointer null or valid.
+        match unsafe { std::ptr::addr_of!((*options).input).read().as_ref() } {
+            None => None,
+            Some(c) => Some(Arc::new(CInputInjector::from_c(c)?) as Arc<dyn InputInjector>),
+        }
+    } else {
+        // SAFETY: the caller promised a non-null `input_stamped` is aligned
+        // and readable for its own `struct_size` bytes; `from_c` checks that
+        // size before reading the callbacks.
+        Some(Arc::new(unsafe { CStampedInputInjector::from_c(stamped) }?) as Arc<dyn InputInjector>)
     };
     // SAFETY: as for `input` above.
     let display = match unsafe { std::ptr::addr_of!((*options).display).read().as_ref() } {
@@ -523,7 +699,8 @@ unsafe fn parse_options(options: *const GfServerOptions) -> Option<ParsedOptions
 /// Fails (null) when `options` is null, `struct_size` is too small, a string
 /// is null, a required callback is NULL (`pointer_move`, `pointer_button`,
 /// `wheel` and `key` when `input` is given; `set_output` and non-zero
-/// ceilings when `display` is given), or the server cannot start.
+/// ceilings when `display` is given; the same for `input_stamped` when the
+/// struct covers it, and then `input` is ignored), or the server cannot start.
 ///
 /// The option structs are copied during the call; they need not outlive it.
 /// Each `user_data` must stay valid until `gf_server_destroy` returns.
@@ -621,6 +798,7 @@ pub unsafe extern "C" fn gf_server_submit_frame(
             content: Content::Pixels,
             damage: FrameDamage::Unknown,
             capture_done_ns: 0,
+            input_echo: None,
         };
 
         // Use the stored runtime to drive the async send.
@@ -745,6 +923,18 @@ pub struct GfFrame {
     ///
     /// Read only when `struct_size` covers it.
     pub dmabuf: *const GfDmabuf,
+    /// The `input_stamp` (see `GfStampedInputCallbacks`) of the input event
+    /// whose effect this frame is the first to show. Echoed to the client
+    /// verbatim in this frame's FRAME_INFO, with `echo_source` 1, in place of
+    /// the library's own guess for that input; `stages[0]`, the server's
+    /// share of the latency, then runs from the event's injection to this
+    /// frame's processing. Ignored when the client did not ask for the echo,
+    /// or when the stamp is not one the library delivered. Read, with
+    /// `has_input_echo`, only when `struct_size` covers both.
+    pub input_echo: u32,
+    /// Zero: `input_echo` is not read and the library keeps guessing (the
+    /// first changed frame after an input), as before this field existed.
+    pub has_input_echo: bool,
 }
 
 /// The size of `GfFrame` in its first version: up to and including
@@ -775,6 +965,16 @@ const _: () = assert!(
         <= std::mem::offset_of!(GfFrame, dmabuf)
 );
 
+/// The size of `GfFrame` once it carries `input_echo` and `has_input_echo`.
+/// A third-version caller passes `sizeof` of its header, which ends where
+/// `input_echo` starts: neither field is read below this size.
+const GF_FRAME_V4_SIZE: usize = std::mem::offset_of!(GfFrame, has_input_echo) + size_of::<bool>();
+
+const _: () = assert!(
+    GF_FRAME_V3_SIZE.next_multiple_of(align_of::<GfFrame>())
+        <= std::mem::offset_of!(GfFrame, input_echo)
+);
+
 /// More rectangles than any embedder has reason to send; a larger count is
 /// taken for a corrupt struct.
 const MAX_DAMAGE_RECTS: u32 = 1 << 16;
@@ -792,6 +992,8 @@ struct ParsedFrame {
     damage: Option<(*const GfRect, usize)>,
     /// The dmabuf of a frame that has one; `pixels` is then not read.
     dmabuf: Option<ParsedDmabuf>,
+    /// The input the embedder says this frame shows.
+    input_echo: Option<u32>,
 }
 
 /// A `GfDmabuf` that passed validation, read out of the caller's struct.
@@ -905,6 +1107,21 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
     if damage_count > MAX_DAMAGE_RECTS {
         return None;
     }
+    let input_echo = if usize::try_from(struct_size).is_ok_and(|n| n >= GF_FRAME_V4_SIZE) {
+        // SAFETY: `struct_size` covers the fourth version, which ends after
+        // `has_input_echo`, so both fields lie inside the bytes the caller
+        // guarantees readable. The bool is read as a byte: a C `bool` is 0 or
+        // 1, but a nonzero byte from a careless caller must not be a
+        // `bool` with an invalid representation.
+        unsafe {
+            let has = std::ptr::addr_of!((*frame).has_input_echo)
+                .cast::<u8>()
+                .read();
+            (has != 0).then(|| std::ptr::addr_of!((*frame).input_echo).read())
+        }
+    } else {
+        None
+    };
     Some(ParsedFrame {
         width,
         height,
@@ -914,6 +1131,7 @@ unsafe fn parse_frame(frame: *const GfFrame) -> Option<ParsedFrame> {
         len: frame_byte_len(width, height, stride)?,
         damage: (!damage.is_null()).then_some((damage, damage_count as usize)),
         dmabuf,
+        input_echo,
     })
 }
 
@@ -996,6 +1214,7 @@ unsafe fn submission_of(
             content: Content::Pixels,
             damage: FrameDamage::Unknown,
             capture_done_ns: 0,
+            input_echo: f.input_echo,
         };
     }
     let damage = f.damage.map_or(FrameDamage::Unknown, |(rects, count)| {
@@ -1030,6 +1249,7 @@ unsafe fn submission_of(
         content: Content::Pixels,
         damage,
         capture_done_ns: 0,
+        input_echo: f.input_echo,
     }
 }
 
@@ -1174,6 +1394,7 @@ fn unchanged_tick(width: u32, height: u32, timestamp_us: u32) -> FrameSubmission
         content: Content::Unchanged,
         damage: FrameDamage::Unknown,
         capture_done_ns: 0,
+        input_echo: None,
     }
 }
 
@@ -1956,6 +2177,8 @@ mod tests {
             damage: std::ptr::null(),
             damage_count: 0,
             dmabuf: std::ptr::null(),
+            input_echo: 0,
+            has_input_echo: false,
         };
         // SAFETY: each call has a null argument and returns at the null check,
         // before the dangling handle or the frame is read.
@@ -1976,6 +2199,8 @@ mod tests {
             damage: std::ptr::null(),
             damage_count: 0,
             dmabuf: std::ptr::null(),
+            input_echo: 0,
+            has_input_echo: false,
         }
     }
 
@@ -2135,6 +2360,7 @@ mod tests {
             len: 0,
             damage: Some((rects.as_ptr(), rects.len())),
             dmabuf: None,
+            input_echo: None,
         };
         // SAFETY: `len` is zero, for which a dangling non-null pointer is a
         // valid slice, and `rects` holds the two rectangles the count names.
@@ -2269,6 +2495,8 @@ mod tests {
             damage: std::ptr::null(),
             damage_count: 0,
             dmabuf,
+            input_echo: 0,
+            has_input_echo: false,
         }
     }
 
@@ -2764,6 +2992,7 @@ mod tests {
             control_url: s,
             input,
             display,
+            input_stamped: std::ptr::null(),
         }
     }
 
@@ -2827,6 +3056,196 @@ mod tests {
         o.struct_size = 0;
         // SAFETY: as above.
         assert!(unsafe { parse_options(&o) }.is_none());
+    }
+
+    unsafe extern "C" fn rec_stamped_move(u: *mut c_void, x: i16, y: i16, stamp: u32) {
+        Recorded::push(u, format!("move {x} {y} stamp {stamp}"));
+    }
+    unsafe extern "C" fn rec_stamped_button(
+        u: *mut c_void,
+        x: i16,
+        y: i16,
+        b: u8,
+        down: bool,
+        stamp: u32,
+    ) {
+        Recorded::push(u, format!("button {x} {y} {b} {down} stamp {stamp}"));
+    }
+    unsafe extern "C" fn rec_stamped_wheel(u: *mut c_void, dx: i16, dy: i16, stamp: u32) {
+        Recorded::push(u, format!("wheel {dx} {dy} stamp {stamp}"));
+    }
+    unsafe extern "C" fn rec_stamped_key(u: *mut c_void, keysym: u32, down: bool, stamp: u32) {
+        Recorded::push(u, format!("key {keysym:#x} {down} stamp {stamp}"));
+    }
+
+    fn stamped_callbacks(rec: &Recorded) -> GfStampedInputCallbacks {
+        GfStampedInputCallbacks {
+            struct_size: GF_STAMPED_INPUT_V1_SIZE as u32,
+            user_data: rec as *const Recorded as *mut c_void,
+            pointer_move: Some(rec_stamped_move),
+            pointer_button: Some(rec_stamped_button),
+            wheel: Some(rec_stamped_wheel),
+            key: Some(rec_stamped_key),
+            release_held: Some(rec_release_held),
+        }
+    }
+
+    /// Each event reaches the embedder with the stamp it was called with.
+    #[test]
+    fn stamped_callbacks_deliver_the_stamp() {
+        let rec = Recorded::default();
+        let cb = stamped_callbacks(&rec);
+        // SAFETY: `cb` is a whole live struct with a valid size and callbacks.
+        let injector = unsafe { CStampedInputInjector::from_c(&cb) }.unwrap();
+        injector.pointer_move_stamped(-3, 7, 11);
+        injector.pointer_button_stamped(10, 20, 3, true, 22);
+        injector.wheel_stamped(-2, 5, 33);
+        injector.key_stamped(0xff0d, false, 44);
+        injector.release_held();
+        assert_eq!(
+            rec.calls(),
+            [
+                "move -3 7 stamp 11",
+                "button 10 20 3 true stamp 22",
+                "wheel -2 5 stamp 33",
+                "key 0xff0d false stamp 44",
+                "release_held",
+            ]
+        );
+    }
+
+    #[test]
+    fn stamped_callbacks_need_every_required_callback_and_their_size() {
+        let rec = Recorded::default();
+        let mut c = stamped_callbacks(&rec);
+        c.key = None;
+        // SAFETY: `c` is a whole live struct, so readable for its `struct_size`.
+        assert!(unsafe { CStampedInputInjector::from_c(&c) }.is_none());
+        let mut c = stamped_callbacks(&rec);
+        c.struct_size = (GF_STAMPED_INPUT_V1_SIZE - 1) as u32;
+        // SAFETY: as above; a short size is refused before any other field is read.
+        assert!(unsafe { CStampedInputInjector::from_c(&c) }.is_none());
+        let mut c = stamped_callbacks(&rec);
+        c.release_held = None;
+        // SAFETY: as above.
+        assert!(unsafe { CStampedInputInjector::from_c(&c) }.is_some());
+    }
+
+    /// `input_stamped` replaces `input` when both are set.
+    #[test]
+    fn stamped_callbacks_replace_the_unstamped_ones_in_the_options() {
+        let rec = Recorded::default();
+        let (plain, stamped) = (input_callbacks(&rec), stamped_callbacks(&rec));
+        let mut o = options(&plain, std::ptr::null());
+        o.input_stamped = &stamped;
+        o.struct_size = GF_SERVER_OPTIONS_V2_SIZE as u32;
+        // SAFETY: `o` is a whole live struct; its callback pointers point at
+        // the live locals above.
+        let parsed = unsafe { parse_options(&o) }.unwrap();
+        parsed
+            .input
+            .as_ref()
+            .unwrap()
+            .pointer_move_stamped(1, 2, 99);
+        assert_eq!(rec.calls(), ["move 1 2 stamp 99"]);
+    }
+
+    /// A caller built against the first `GfServerOptions` passes its own
+    /// `sizeof`, which ends where `input_stamped` starts: whatever sits there
+    /// is not read, so it keeps its unstamped callbacks.
+    #[test]
+    fn an_older_options_size_does_not_read_input_stamped() {
+        let rec = Recorded::default();
+        let plain = input_callbacks(&rec);
+        let mut o = options(&plain, std::ptr::null());
+        // Not a `GfStampedInputCallbacks`: reading it would fault.
+        o.input_stamped = std::ptr::NonNull::dangling().as_ptr();
+        for struct_size in [
+            GF_SERVER_OPTIONS_V1_SIZE,
+            GF_SERVER_OPTIONS_V1_SIZE.next_multiple_of(align_of::<GfServerOptions>()),
+        ] {
+            o.struct_size = struct_size as u32;
+            // SAFETY: `o` is a whole live struct, larger than `struct_size`.
+            let parsed = unsafe { parse_options(&o) }.unwrap();
+            parsed.input.as_ref().unwrap().pointer_move(1, 2);
+            assert_eq!(rec.calls().pop().as_deref(), Some("move 1 2"));
+        }
+    }
+
+    /// The first-version size is a number, not `sizeof`: appending a field
+    /// must not raise the minimum a caller has to pass.
+    #[test]
+    fn the_minimum_sizes_do_not_follow_sizeof() {
+        assert_eq!(GF_SERVER_OPTIONS_V1_SIZE, 48);
+        assert_eq!(GF_SERVER_OPTIONS_V2_SIZE, 56);
+        assert!(GF_SERVER_OPTIONS_V2_SIZE <= size_of::<GfServerOptions>());
+        assert_eq!(GF_FRAME_V1_SIZE, 28);
+        assert_eq!(
+            GF_FRAME_V4_SIZE,
+            std::mem::offset_of!(GfFrame, has_input_echo) + 1
+        );
+        assert!(GF_FRAME_V4_SIZE <= size_of::<GfFrame>());
+    }
+
+    /// `frame_of`, with the embedder naming `stamp`.
+    fn frame_naming(px: &[u8; 16], stamp: u32) -> GfFrame {
+        GfFrame {
+            struct_size: size_of::<GfFrame>() as u32,
+            input_echo: stamp,
+            has_input_echo: true,
+            ..frame_of(px, 2, 2, 8)
+        }
+    }
+
+    #[test]
+    fn a_frame_names_its_input() {
+        let px = [7u8; 16];
+        let s = submission(&frame_naming(&px, 0xBEEF)).unwrap();
+        assert_eq!(s.input_echo, Some(0xBEEF));
+        // Zero is a stamp like any other.
+        assert_eq!(
+            submission(&frame_naming(&px, 0)).unwrap().input_echo,
+            Some(0)
+        );
+        // Without the flag the stamp is not read.
+        let mut f = frame_naming(&px, 0xBEEF);
+        f.has_input_echo = false;
+        assert_eq!(submission(&f).unwrap().input_echo, None);
+    }
+
+    /// A caller built against the third header ends before the two fields;
+    /// what sits after its struct says "echo this" and must be ignored.
+    #[test]
+    fn an_older_frame_size_does_not_read_the_echo_fields() {
+        let px = [7u8; 16];
+        for struct_size in [
+            GF_FRAME_V1_SIZE,
+            GF_FRAME_V2_SIZE,
+            GF_FRAME_V3_SIZE,
+            GF_FRAME_V3_SIZE.next_multiple_of(align_of::<GfFrame>()),
+            std::mem::offset_of!(GfFrame, input_echo),
+            std::mem::offset_of!(GfFrame, has_input_echo),
+        ] {
+            let mut f = frame_naming(&px, 0xBEEF);
+            f.struct_size = struct_size as u32;
+            assert_eq!(
+                submission(&f).unwrap().input_echo,
+                None,
+                "struct_size {struct_size}"
+            );
+        }
+        let mut f = frame_naming(&px, 0xBEEF);
+        f.struct_size = GF_FRAME_V4_SIZE as u32;
+        assert_eq!(submission(&f).unwrap().input_echo, Some(0xBEEF));
+    }
+
+    /// The same, through the queue `gf_server_try_submit_frame` uses.
+    #[test]
+    fn the_queued_frame_carries_the_named_input() {
+        let px = [7u8; 16];
+        let (queue, mut rx, refused) = test_queue();
+        assert_eq!(try_submit(&frame_naming(&px, 77), &refused, &queue), 0);
+        assert_eq!(rx.try_recv().expect("queued").input_echo, Some(77));
     }
 
     /// Records the order of drops and `release_held` calls.

@@ -39,6 +39,7 @@ fn a_join_credential_in_the_environment_is_refused_by_every_entry_point() {
             control_url: ctl,
             input: std::ptr::null(),
             display: std::ptr::null(),
+            input_stamped: std::ptr::null(),
         };
         // SAFETY: `o` is a complete struct with valid strings.
         let h = unsafe { gf_server_new_with_options(&o) };
