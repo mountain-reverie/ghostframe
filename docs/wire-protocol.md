@@ -2,11 +2,14 @@
 
 This is the reference for every byte that crosses the network between a
 ghostframe server and a client: the WebTransport session, the datagrams in
-both directions, the three kinds of stream, and the rules for changing any of
-it. The code is the authority; each table names the file and the const or
-function it comes from, so that you can check a layout against it. All of the
-layouts live in `ghostframe-protocol` unless a row says otherwise. The FEC
-frame header is specified normatively in
+both directions, the streams, and the rules for changing any of it. It
+describes the format the code is being brought to (issue #521); where code and
+this document disagree, one of them is a bug. Each table names the module and
+the const or function it comes from, so that you can check a layout against
+it. Names that do not exist in the code yet (registries, constants, types) are
+written as the design fixes them. All of
+the layouts live in `ghostframe-protocol` unless a row says otherwise. The FEC
+frame header is specified in
 [specs/fec-v2/fec-v2-rev7.md](specs/fec-v2/fec-v2-rev7.md); this document
 summarises it.
 
@@ -15,56 +18,109 @@ Contents:
 1. [Conventions](#1-conventions)
 2. [The session and `WIRE_EPOCH`](#2-the-session-and-wire_epoch)
 3. [Server to client: FEC frames](#3-server-to-client-fec-frames)
-4. [Records: tile datagrams](#4-records-tile-datagrams)
-5. [Records: H.264 frame fragments](#5-records-h264-frame-fragments)
-6. [Client to server: datagrams](#6-client-to-server-datagrams)
-7. [The feedback stream](#7-the-feedback-stream)
-8. [The repair-status stream](#8-the-repair-status-stream)
-9. [The stats stream](#9-the-stats-stream)
+4. [Records](#4-records)
+5. [Client to server: datagrams](#5-client-to-server-datagrams)
+6. [The feedback stream](#6-the-feedback-stream)
+7. [The repair-status stream](#7-the-repair-status-stream)
+8. [The stats stream](#8-the-stats-stream)
+9. [Input-to-display latency echo](#9-input-to-display-latency-echo)
 10. [Changing the wire](#10-changing-the-wire)
 
 ## 1. Conventions
 
-**Byte order.** The wire mixes big-endian and little-endian by when each
-message family was written. The rule for anything new is little-endian. The
-table is from the crate docs in `ghostframe-protocol/src/lib.rs`.
+**Byte order.** Every multi-byte integer on the wire is little-endian,
+including the framing inside tile payloads (CDF 5/3 `present_passes` and
+per-channel lengths; see [codecs.md](codecs.md)).
 
 | Family | Byte order |
 | --- | --- |
-| Tile datagram and tile headers (`DatagramHeader`, `TileHeader`), frame-dimensions payload | big-endian |
-| H.264 frame header (`FrameHeader`, including `ref_frame_seq`) | big-endian |
-| Feedback stream: FEEDBACK, DISPLAY_INFO, DISPLAY_MODE, INPUT | big-endian |
-| Feedback stream: RESET_REQUEST | little-endian |
-| Datagram feedback: TILE_NACK, FRAME_ACK | little-endian |
-| FEC frames, ACK v4, LOSS_REPORT, REPAIR_REQUEST, repair-status stream | little-endian |
-| Stats stream | little-endian |
+| Everything: FEC frames, records, client datagrams, every stream, tile payload framing, the stats stream | little-endian |
 
-Messages of single-byte fields only (HELLO, DECODE_ERROR, STATS_SUBSCRIBE)
-have no byte order. The tile payloads (Solid, PalRle, CDF 5/3) have layouts of
-their own, described in [codecs.md](codecs.md).
+Single-byte fields have no byte order. Colour payloads (Solid's BGRA) are byte
+sequences. `ci/check-wire-endian.sh` fails the build on `to_be_bytes`,
+`from_be_bytes`, `BigEndian`, `be_u16` / `be_u32` and similar in
+`ghostframe-protocol`, `ghostframe-lib/src/transport`, `ghostframe-client-core`
+and `ghostframe-client-wasm`, with a narrow allowlist file for formats that are
+not ours: QUIC varints, H.264 bitstream parsing, HTTP/3 capsules, and the
+process-local framing of the ghostbridge-to-Rust socket (`io_bridge.rs`),
+which is not the client wire.
+
+**Namespaces.** There are four independent type namespaces, one per (channel,
+direction). Each has one registry table in `ghostframe-protocol`, and a test
+that every routed value is registered and no two collide:
+
+| Namespace | Registry | Section |
+| --- | --- | --- |
+| Server-to-client datagram record kinds | `RECORD_KINDS` | 4 |
+| Client-to-server datagram types | `INBOUND_DATAGRAM_TYPES` | 5 |
+| Client-to-server stream message types | `CLIENT_STREAM_TYPES` (one table per stream kind: the feedback stream and the repair-status stream each count from 0x01) | 6, 7 |
+| Server-to-client stream message types | `SERVER_STREAM_TYPES` | 8 |
+
+Values are dense from 0x01 within each; nothing skips a value to dodge another
+namespace. 0x00 is invalid in every namespace, so an all-zero buffer is never a
+message. A byte is never routed through another namespace's dispatcher: each
+dispatcher sees only its own channel.
+
+**Framing.** One rule per channel kind:
+
+- **Records inside a frame:** `[len u16][kind u8][kind-specific fields][payload]`.
+  `len` counts from `kind` to the end of the record. A receiver skips a record
+  of an unknown kind (counted) and the walk continues, so adding a kind never
+  breaks an older reader.
+- **Streams:** one byte, the **stream kind**, opens a client-opened stream
+  (0x01 feedback, 0x02 repair status; `STREAM_KIND_FEEDBACK`,
+  `STREAM_KIND_REPAIR_STATUS`). After it comes a sequence of
+  `[type u8][len u16][body]`. An unknown type is skipped by its length
+  (counted), never a stream failure. A malformed body of a known type is
+  skipped by its length too. Only a framing violation, a `len` over the
+  stream's cap, fails the stream. Caps: 1020 bytes on client-to-server streams,
+  16 KiB (`SERVER_FRAME_MAX_LEN`) on the server's stats stream.
+- **Datagrams from the client** have no `len`: the first byte is the type and
+  each type has its own length rule (section 5).
+
+**Identities.**
+
+| Identity | Width | On the wire | Purpose |
+| --- | --- | --- | --- |
+| `bundle_seq` | u32 | FEC frame header | Transmission identity: ACK, LOSS_REPORT, repair status, the client's pre-FEC loss count. |
+| `frame_seq` | u32, full width | tile, H.264 fragment, FRAME_INFO, FRAME_DIMENSIONS, TILE_NACK, FRAME_ACK, RESET_REQUEST | The content label of one capture. Serial arithmetic over 32 bits (`ghostframe-protocol/src/seq.rs`: `forward`, `is_newer`, `cmp`). Every value is a valid frame number; there is no flag bit and no sentinel. |
+| `generation` | u16 | tile (and the reserved delta and copy records) | Per-tile content version. Serial arithmetic over 16 bits. Wide enough that a record can name a base generation the client must hold without wrap aliasing. |
+
+A receiver must not start counting from 0: the server's `frame_seq` counter is
+process-wide, so the first number of a session can be anywhere. There is no
+per-record transmission id on the wire. The server maps `(bundle_seq,
+record_idx)` to its own record identity.
+
+**Clocks.** One unit on the wire: **u32 microseconds**, wrapping (about 71.6
+minutes), compared with serial arithmetic. Two clocks, never mixed in one field:
+
+| Field | Clock | Purpose |
+| --- | --- | --- |
+| ACK entry `arrival_us` | client monotonic | delay-gradient estimation; suspension detection (section 5.7) |
+| INPUT `client_time_us` | client monotonic | latency echo (section 9) |
+| FRAME_INFO `input_echo` | client monotonic, echoed verbatim | latency echo |
+| FRAME_INFO `capture_us` | server monotonic | the capture time of the frame |
+| FRAME_INFO `stages` | durations, microseconds | latency layers |
+| Stats sample `timestamp_us` | server, u64 microseconds | stream-only, not a hot path |
+
+Tile and H.264 records carry no timestamp.
 
 **Tile geometry.** A tile is 32x32 pixels (`ghostframe_protocol::tile::TILE_SIZE`),
-4 bytes per pixel. A tile's column and row are one byte each. `0xFE` and `0xFF`
-are reserved for control messages (section 4.4), so a grid has at most 254
-tiles per axis: `MAX_GRID_TILES_PER_AXIS`, which gives
-`MAX_SERVED_DIMENSION`, 8128 px.
-
-**Sequence numbers.** `frame_seq` is a 31-bit number that wraps from
-`0x7FFF_FFFF` to 0 and is compared with serial arithmetic
-(`ghostframe-protocol/src/seq.rs`: `FRAME_SEQ_MASK`, `forward`, `is_newer`,
-`cmp`). Bit 31 is not part of the number: in a tile datagram it is the tile
-flag. A receiver must not start from "0"; the server's counter is process-wide,
-so the first number of a session can be anywhere.
+4 bytes per pixel. A tile's column and row are u16 in the record, so the wire
+puts no limit of its own on the grid. The client accepts a picture of
+`1..=MAX_FRAME_DIMENSION` (8192, `ghostframe-client-core`) pixels per axis. The
+server captures and serves at most `MAX_SERVED_DIMENSION` (8128 px), a
+capture, display-mode and C API limit that is not a wire limit.
 
 **Channels.**
 
 | Channel | Direction | Carries |
 | --- | --- | --- |
-| WebTransport datagrams | server to client | FEC frames (section 3) holding tile and H.264 records |
-| WebTransport datagrams | client to server | ACK v4, LOSS_REPORT, REPAIR_REQUEST, TILE_NACK, FRAME_ACK (section 6) |
-| Feedback stream (a client-opened bidirectional stream) | client to server | FEEDBACK, HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO, DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE (section 7) |
-| The same stream, return half | server to client | stats frames (section 9) |
-| Repair-status stream (a second client-opened bidirectional stream) | client to server | RECOVERED, CONTENT_REJECTED, DECLINED (section 8) |
+| WebTransport datagrams | server to client | FEC frames (section 3) holding records (section 4) |
+| WebTransport datagrams | client to server | ACK, LOSS_REPORT, REPAIR_REQUEST, TILE_NACK, FRAME_ACK (section 5) |
+| Feedback stream (a client-opened bidirectional stream, stream kind 0x01) | client to server | HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO, DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE (section 6) |
+| The same stream, return half | server to client | stats messages (section 8); no stream-kind byte |
+| Repair-status stream (a second client-opened bidirectional stream, stream kind 0x02) | client to server | RECOVERED, CONTENT_REJECTED, DECLINED (section 7) |
 
 The server opens no streams of its own except the HTTP/3 control stream.
 
@@ -86,8 +142,8 @@ URL carries the wire epoch as a query parameter:
 | Part | Value | Source |
 | --- | --- | --- |
 | Query key | `gf_epoch` | `WIRE_EPOCH_QUERY_KEY` |
-| Query value | the client's `WIRE_EPOCH`, a decimal `u16` | `ghostframe_protocol::WIRE_EPOCH` (2 today) |
-| Query as a string | `gf_epoch=2` | `ghostframe_protocol::epoch_query()` |
+| Query value | the client's `WIRE_EPOCH`, a decimal `u16` | `ghostframe_protocol::WIRE_EPOCH` |
+| Query as a string | `gf_epoch=<N>` | `ghostframe_protocol::epoch_query()` |
 | Browser URL | `https://<host>/?gf_epoch=<N>` | `ghostframe-client-wasm/src/app/bootstrap.rs` |
 | Native URL | `https://<host>/.well-known/webtransport?gf_epoch=<N>` | `ghostframe-client-net/src/handshake.rs` |
 
@@ -113,9 +169,12 @@ A refused session ends with a log line on the server, not with a NACK storm.
 - It identifies the revision of the wire a build speaks. Both clients and the
   server compile it from `ghostframe-protocol`; there is no negotiation. The
   match must be exact.
-- It changes on every change to the wire: a message layout, a type byte,
-  framing, or a protocol constant that both sides read. A change to
-  server-only behaviour does not touch it.
+- It changes on a **breaking** change to the wire: a field moved, resized or
+  reinterpreted, a type or kind value reused, framing changed, or a protocol
+  constant that both sides read changed. Growth that older readers skip (a new
+  record kind, stream message type, FRAME_INFO field or capability bit, or a
+  field appended to a fixed-layout body, section 10) does not touch it. A
+  change to server-only behaviour does not touch it either.
 - The web bundle is embedded in the server binary, so a stale cached bundle
   in a browser is the case it exists for: the user hard-reloads the tab.
 
@@ -142,14 +201,15 @@ browser.
 **HELLO gate.** Until a connection has sent HELLO and become the live session,
 the server drops every datagram from it and every feedback-stream message but
 HELLO. At the first message that is not HELLO from such a sender, everything
-buffered from that stream is discarded (`dispatch_feedback_bytes`).
+buffered from that stream is discarded.
+
 
 ## 3. Server to client: FEC frames
 
 Every server-to-client datagram is exactly one **frame**
 (`ghostframe-protocol/src/fec/frame.rs`). There is no unframed path. A frame
 is a SOURCE, REPAIR or PLAIN frame, told apart by bits 7-6 of its first byte.
-The header is revision 7 and is frozen. All integers are little-endian.
+The header is revision 7. All integers are little-endian.
 
 ### 3.1 Byte 0
 
@@ -160,11 +220,9 @@ The header is revision 7 and is frozen. All integers are little-endian.
 | PLAIN | `11` (`FEC_FRAME_PLAIN`, 0xC0) | reserved, 0 | reserved, 0 | reserved, 0 |
 
 Kind `00` is reserved and rejected (`UnknownKind`); it is the escape for any
-later format. Scheme 0 is Reed-Solomon over GF(2^8) with a Cauchy matrix
+later frame format. Scheme 0 is Reed-Solomon over GF(2^8) with a Cauchy matrix
 (`FEC_SCHEME_RS_CAUCHY`); any other scheme is `UnknownScheme`. A PLAIN frame
-with any of bits 5-0 set is `PlainReservedBits`. A peer of revision 6 sent
-kind bytes 0x01 to 0x03, which all fall in kind `00`, so its frames are
-rejected, never misread.
+with any of bits 5-0 set is `PlainReservedBits`.
 
 ### 3.2 Layouts
 
@@ -206,14 +264,12 @@ A REPAIR frame is valid when `k >= 1` and `k + repair_idx <= 255`
 ### 3.3 Records
 
 The bytes after a SOURCE or PLAIN header are a sequence of records, each
-`[len u16][len bytes]` (`push_record`, `records`, `FEC_RECORD_LEN_PREFIX` 2).
-A record that runs past the end of the frame is `RecordOverrun` and ends the
-walk. A record is a **tile datagram** (section 4) or an **H.264 frame
-fragment** (section 5): the receiver tells them apart by bit 31 of the first
-big-endian word, which is the tile flag (`is_tile_datagram`). A client ignores a
-record shorter than 20 bytes, an H.264 record shorter than 22 bytes
-(`FRAME_HEADER_SIZE`), and drops a tile record shorter than 24 bytes
-(`DATAGRAM_HEADER_SIZE + TILE_HEADER_SIZE`) (`reassembly.rs`).
+`[len u16][kind u8]...` where `len` counts from `kind` to the end of the record
+(`push_record`, `records`, `FEC_RECORD_LEN_PREFIX` 2). A record that runs past
+the end of the frame is `RecordOverrun` and ends the walk. The receiver
+dispatches on the `kind` byte (section 4), not on any bit of a sequence number.
+A record shorter than its kind's fixed header is malformed and dropped
+(counted); a record of an unknown kind is skipped (counted).
 
 `bundle_seq` is the identity of a frame in the transmission ledger and in the
 client's ACK v4. A *bundle* is the set of records in one SOURCE or PLAIN frame.
@@ -258,49 +314,59 @@ square root of 2 per step, rounded up (4, 5.657, 8, 11.314, 16, 22.627, 32,
 waits 43 ms (the 33 ms span plus the 10 ms allowance, `request_round_us`). An H.264
 block is declined without a request when the hint exceeds 66 ms.
 
-## 4. Records: tile datagrams
 
-A tile datagram is one record. It is one pass of one tile, and it is always
-exactly one datagram.
+## 4. Records
 
-```
-[DatagramHeader: 16 bytes][TileHeader: 8 bytes][payload]
-```
+Every record is `[len u16][kind u8]...`, little-endian. The offsets below are
+from the start of the record **after `len`**, so the kind byte is offset 0, and
+sizes include it. A record is not split across datagrams, and a tile or
+fragment is always one record.
 
-### 4.1 `DatagramHeader`, 16 bytes (`DATAGRAM_HEADER_SIZE`, big-endian)
+| Kind | Name | Status |
+| --- | --- | --- |
+| 0x01 | TILE | defined (4.1) |
+| 0x02 | H264_FRAGMENT | defined (4.2) |
+| 0x03 | FRAME_INFO | defined (4.3) |
+| 0x04 | FRAME_DIMENSIONS | defined (4.4) |
+| 0x05 | EVICTION | defined (4.5) |
+| 0x06 | TILE_DELTA | reserved, not implemented (4.6) |
+| 0x07 | COPY | reserved, not implemented (4.7) |
+| 0x08 | H264_TILE_MASK | reserved, not implemented (4.8) |
 
-| Offset | Size | Field | Notes |
-| --- | --- | --- | --- |
-| 0 | 4 | `frame_seq` | Bit 31 is set (`TILE_DATAGRAM_FLAG`); the low 31 bits are the capture's sequence number, a label for the content. |
-| 4 | 2 | `frag_idx` | Always 0 for a tile. |
-| 6 | 2 | `frag_total` | Always 1 for a tile. A client treats any other value as hostile and refuses the record. |
-| 8 | 4 | `wire_seq` | Transmission id of the record, from the emitter, monotonic in a session, new for every send including retransmissions. `UNSTAMPED_WIRE_SEQ` (0) is only a construction-time placeholder. |
-| 12 | 4 | `timestamp_us` | Server emit time in microseconds since the emitter's time base, truncated to 32 bits (it wraps in about 71 minutes). In the frame-dimensions tile it is the capture time; in the eviction notice it is 0. |
+The registry is `RECORD_KINDS` (`ghostframe-protocol/src/record.rs`). A
+**reserved** kind is registered, decodes as `Reserved(kind)` and is skipped
+(counted) like an unknown one; a server does not send it. Each has a fuzz case
+so that implementing it later only fills in a body.
 
-### 4.2 `TileHeader`, 8 bytes (`TILE_HEADER_SIZE`, big-endian)
+### 4.1 TILE, kind 0x01, 14-byte header
+
+One pass of one tile. Always exactly one record.
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 1 | `tile_x` |
-| 1 | 1 | `tile_y` |
-| 2 | 1 | `repaint` (bit 7) \| `codec` (bits 6-1) \| `lz4` (bit 0) |
-| 3 | 1 | `generation` (high 4 bits) \| `pass` (low 4 bits) |
-| 4 | 4 | `payload_len` u32 |
+| 0 | 1 | kind `0x01` |
+| 1 | 1 | `codec`: a `Codec` value; 0 is invalid |
+| 2 | 1 | `flags`: bit 0 `repaint`; bits 1-7 reserved, 0 |
+| 3 | 1 | `pass`, 0 to 15 |
+| 4 | 4 | `frame_seq` |
+| 8 | 2 | `tile_x` |
+| 10 | 2 | `tile_y` |
+| 12 | 2 | `generation` |
+| 14 | ... | payload, to the end of the record |
 
-`codec_bits(byte2)` is `(byte2 & 0x7F) >> 1`; every reader of raw header bytes
-goes through it. `lz4` is always 0 on the wire today. The payload follows the
-header.
+There is no payload length (the record `len` gives it), no fragment index or
+count, no `lz4` bit and no per-record timestamp or transmission id.
 
 **Codec values** (`Codec`, `Codec::from_u8`):
 
 | Value | Codec | Tile payload |
 | --- | --- | --- |
-| 0 | `Skip` | none; the client does nothing with it (it is the codec of the control tiles) |
-| 1 | `H264` | defined, not sent as a tile; H.264 travels as frame fragments (section 5) |
-| 2 | `PalRle` | `[flags u8][palette_id u8]`, then, if flags bit 0 (bundled) is set, a palette block, then nibble-packed run-length data. Flags bit 1 selects the `indices_raw` form, which a client advertises in HELLO. At most `MAX_PAL_RLE_PAYLOAD` (1091) bytes. |
+| 0 | invalid | an all-zero buffer is never a tile; decodes as `UnknownCodec` |
+| 1 | `H264` | defined, not sent as a tile; H.264 travels as fragments (4.2) |
+| 2 | `PalRle` | `[flags u8][palette_id u8]`, then, if flags bit 0 (bundled) is set, a palette block, then nibble-packed run-length data. Flags bit 1 selects the `indices_raw` form; every client decodes it. At most `MAX_PAL_RLE_PAYLOAD` (1091) bytes. |
 | 3 | `Solid` | exactly 4 bytes, the BGRA colour of the whole tile (`SolidDecodeError::WrongSize` otherwise) |
 | 4 | none | unassigned; decodes as `UnknownCodec` |
-| 5 | `Cdf53` | one progressive pass of the wavelet codec. At most `MAX_PASS_PAYLOAD` (776) bytes; pass 0 starts with a `present_passes` u16. |
+| 5 | `Cdf53` | one progressive pass of the wavelet codec. At most `MAX_PASS_PAYLOAD` (776) bytes; pass 0 starts with a `present_passes` u16 LE. |
 
 Any other value is `UnknownCodec`. The largest tile payload is
 `MAX_TILE_PAYLOAD`, the larger of the two limits above. The payload layouts and
@@ -308,69 +374,45 @@ the palette protocol are in [codecs.md](codecs.md).
 
 **Generation and pass.**
 
-- `generation` is a 4-bit counter per tile, incremented (wrapping at 16) each
-  time the server starts new content for that tile. New work supersedes
-  unfinished work of an older generation. A client drops a pass whose
-  generation is older than the one it holds, so a late pass cannot corrupt a
-  newer image.
+- `generation` is a u16 counter per tile, incremented (wrapping) each time the
+  server starts new content for that tile. New work supersedes unfinished work
+  of an older generation. A client drops a pass whose generation is older than
+  the one it holds (serial order), so a late pass cannot corrupt a newer image.
 - `pass` is the index of a progressive pass, 0 to 15. Solid and PalRle send a
   single pass 0. CDF 5/3 has `CDF53_PASS_COUNT` (14) passes: a sign plane and
   13 magnitude planes; all 14 together are lossless.
-- `repaint` (bit 7 of byte 2, `WIRE_EPOCH` 2, #478) marks a tile re-sent to
-  restore content the client already had (the repaint after leaving H.264),
-  not a change of it. The client holds a repainted CDF 5/3 generation until it
-  is complete before it shows it.
+- `repaint` (flags bit 0, #478) marks a tile re-sent to restore content the
+  client already had (the repaint after leaving H.264), not a change of it. The
+  client holds a repainted CDF 5/3 generation until it is complete before it
+  shows it.
 
-### 4.3 Loss and NACK identity
+**Loss and NACK identity.** A client names a tile pass by `(frame_seq, tile_x,
+tile_y, pass)` in a TILE_NACK (section 5.4). The unit the transport
+acknowledges is the bundle (`bundle_seq`), not the record.
 
-A client names a tile pass by `(frame_seq, tile_x, tile_y, pass)` in a TILE_NACK
-(section 6.5). The unit the transport acknowledges is the bundle
-(`bundle_seq`), not the record; `wire_seq` identifies a record for the client's
-loss statistics and for the server's retransmission bookkeeping.
+### 4.2 H264_FRAGMENT, kind 0x02, 16-byte header
 
-### 4.4 Control tiles
-
-A tile datagram whose `(tile_x, tile_y)` is a sentinel is not a tile. The
-receiver routes on the sentinel without a new datagram type. Both use codec
-`Skip`, generation 0 and pass 0.
-
-| Sentinel | Meaning | Payload | Source |
-| --- | --- | --- | --- |
-| `(0xFF, 0xFF)` | Frame dimensions | 8 bytes: `width u32`, `height u32`, big-endian | `FRAME_DIMENSIONS_SENTINEL_X/_Y`, `build_frame_dimensions_datagram` |
-| `(0xFE, 0xFE)` | Eviction notice | 1 byte: the reason; 1 is `DisplacedByNewSession`, any other value is carried as unknown | `EVICTION_SENTINEL_X/_Y`, `eviction.rs` |
-
-The server sends the frame dimensions on a change and repeats them for the next
-10 frames, and again at the start of a session. `ClientCore` accepts a size only
-within `1..=MAX_FRAME_DIMENSION` (8192, in `ghostframe-client-core`). The eviction notice is best-effort: the server
-sends it three times and then closes the connection with code 0x6701; a client
-that never sees it still sees the close. A new control message takes another
-sentinel pair; each one lowers the largest grid by one tile (see
-`protocol.rs`, the sentinel registry).
-
-## 5. Records: H.264 frame fragments
-
-An H.264 access unit is cut into fragments, each one record. A fragment is
-distinguished from a tile datagram by bit 31 of its first word being 0
-(`frame_seq` is a 31-bit number and `fragment_frame_ref` writes it masked with `FRAME_SEQ_MASK`).
-
-### 5.1 `FrameHeader`, 22 bytes (`FRAME_HEADER_SIZE`, big-endian)
+An H.264 access unit is cut into fragments, each one record.
 
 | Offset | Size | Field | Notes |
 | --- | --- | --- | --- |
-| 0 | 4 | `frame_seq` | Bit 31 always 0. |
-| 4 | 2 | `frag_idx` | `frag_idx >= frag_total` is malformed; the client drops it. |
-| 6 | 2 | `frag_total` | At most `MAX_FRAME_FRAGMENTS` (16384); the client refuses more. |
-| 8 | 4 | `wire_seq` | Ledger identity of the record. `NO_ACK` (0xFFFF_FFFF) is a fragment the ledger does not track. |
-| 12 | 4 | `timestamp_us` | Capture time of the frame, microseconds. |
-| 16 | 1 | `flags` | Below. |
-| 17 | 1 | `slots` | Bits 0-1 `mark_lt_idx`, bits 2-3 `target_lt_idx`; the long-term reference slot. Only slots 0 and 1 exist (`LT_SLOTS`); a client refuses a larger index (`RefuseCause::BadSlot`). |
-| 18 | 4 | `ref_frame_seq` | The frame this one predicts from. `REF_FRAME_NONE` (0xFFFF_FFFF) for an IDR or an unknown reference. |
+| 0 | 1 | kind `0x02` | |
+| 1 | 1 | `flags` | Below. |
+| 2 | 1 | `slots` | Bits 0-1 `mark_lt_idx`, bits 2-3 `target_lt_idx`; the long-term reference slot. Only slots 0 and 1 exist (`LT_SLOTS`); a client refuses a larger index (`RefuseCause::BadSlot`). |
+| 3 | 1 | reserved, 0 | |
+| 4 | 4 | `frame_seq` | |
+| 8 | 2 | `frag_idx` | `frag_idx >= frag_total` is malformed; the client drops it. |
+| 10 | 2 | `frag_total` | At most `MAX_FRAME_FRAGMENTS` (16384); the client refuses more. |
+| 12 | 4 | `ref_frame_seq` | The frame this one predicts from. Ignored, and 0, when `NO_REF` is set. |
+| 16 | ... | payload | A slice of the access unit. |
 
-The payload is a slice of the access unit. An access unit is at most
-`MAX_H264_ACCESS_UNIT_BYTES` (16 MiB). The last fragment may carry 0 or 1
-payload bytes, so the shortest valid record is the 22-byte header.
+The access unit is at most `MAX_H264_ACCESS_UNIT_BYTES` (16 MiB). The last
+fragment may carry 0 or 1 payload bytes, so the shortest valid record is the
+16-byte header. A fragment carries no timestamp: the capture time is in
+FRAME_INFO (4.3), and a client that needs a presentation timestamp for its
+decoder uses `frame_seq` (ordering is all it is used for there).
 
-### 5.2 Frame flags
+**Frame flags:**
 
 | Bit | Const | Meaning |
 | --- | --- | --- |
@@ -380,200 +422,275 @@ payload bytes, so the shortest valid record is the 22-byte header.
 | 0x08 | `FRAME_FLAG_TARGET_IS_LT` | This frame predicts from a long-term reference; `slots` bits 2-3 name the slot. |
 | 0x10 | `FRAME_FLAG_PAD` | Probe padding: a copy of a fragment the client already acknowledged, sent to fill a bandwidth probe. The client acknowledges it and discards it without touching frame assembly. |
 | 0x20 | `FRAME_FLAG_MARK_TARGET` | The long-term mark in `slots` bits 0-1 applies to the picture this frame predicts from (`ref_frame_seq`), not to this frame. Set instead of `MARK_LT`, never with it; a client refuses a frame that has both. |
+| 0x40 | (reserved, #523) | "Masked": the frame's changed-tile mask travels in H264_TILE_MASK records (4.8); the frame must not be presented until the mask is complete. Not implemented: a sender leaves it clear and a client that sees it treats it as unknown. |
+| 0x80 | `FRAME_FLAG_NO_REF` | "No reference / unknown reference": the frame is an IDR or its reference is not known. `ref_frame_seq` is 0 and ignored. With a full 32-bit `frame_seq` no value of it can serve as a sentinel, so this bit replaces `REF_FRAME_NONE`. |
 
-A client reads the 22-byte header whatever its HELLO says. The reference model
-and the recovery protocol are in `design/h264-transport.md`.
+The reference model and the recovery protocol are in `design/h264-transport.md`.
 
-## 6. Client to server: datagrams
+### 4.3 FRAME_INFO, kind 0x03
 
-`classify_inbound` (`ghostframe-protocol/src/protocol.rs`) routes a
-client-to-server datagram on its first byte. The server calls it after the HELLO
-gate.
+`[kind 0x03][frame_seq u32][fields...]`: from offset 5, a TLV list
+`[field u8][len u8][value]`, to the end of the record.
 
-| First byte | `InboundKind` | Message | Section |
+Sent once per frame that has content to send, in the frame's first bundle; it
+never makes a bundle of its own, so an idle screen sends nothing. Best effort:
+never retransmitted, never acknowledged as content, and a client that never
+receives it loses only metadata. An unknown field is skipped by its `len`. A
+field's value may grow only by appending (section 10).
+
+| Field | Name | Value | Sent when |
 | --- | --- | --- | --- |
-| `0x01` | `Hello` | The feedback-stream FEEDBACK type byte. Not a datagram message: counted as unroutable. | 7 |
-| `0x02`-`0x04`, `0x06` | `AckBatchV1` | Superseded ACK revisions. Counted and dropped. | 6.6 |
-| `0x05` | `TileNack` | TILE_NACK | 6.5 |
-| `0x07` | `LossReport` | LOSS_REPORT | 6.2 |
-| `0x08` | `AckBatchV4` | ACK v4 | 6.1 |
-| `0x0A` | `FrameAck` | FRAME_ACK | 6.4 |
-| `0x0B` | `RepairRequest` | REPAIR_REQUEST | 6.3 |
-| `0x10`-`0x7F` | `FrameFragment` | Not a client message. Counted as unroutable. | |
-| `0x80`-`0xFF` | `TileFragment` | Not a client message. Counted as unroutable. | |
-| anything else, and empty | `Unknown`, `Empty` | Counted as unroutable. | |
+| 0x01 | `capture_us` | u32, server clock | every FRAME_INFO |
+| 0x02 | `input_echo` | u32: the `client_time_us` of the newest INPUT injected before this capture | the latency echo (section 9) |
+| 0x03 | `stages` | u32 x 2, microseconds: input injected to capture start; capture start to this FRAME_INFO record being built (encode and packing) | with `input_echo` |
+| 0x04 | `echo_source` | u8: 0 the library's heuristic, 1 the embedder named the frame (9.5) | with `input_echo` |
 
-Inbound type bytes share a namespace with the feedback stream's but are routed
-by a different dispatcher; never route a byte of one channel through the other's
-(for example `0x05` is TILE_NACK here and INPUT on the stream). A new inbound
-type is registered in `INBOUND_DISCRIMINATORS` in the same file, and two tests
-fail if a type is routed without being registered or collides with another.
+The bundle carrying FRAME_INFO is sealed (and may be part of a block's repair
+rows) before it departs, so time spent after that in the server's queues and
+pacer cannot be written into it. It counts on the "network + client" side of the
+split (section 9).
 
-### 6.1 ACK v4, `FEC_ACK_V4_MSG_TYPE` 0x08 (`fec/feedback.rs`)
+The registry is `FRAME_INFO_FIELDS` (same distinct-and-registered test). A
+reader walks the list with `TlvReader` (`ghostframe-protocol/src/tlv.rs`), which
+also serves the stream framing's skip rule.
+
+### 4.4 FRAME_DIMENSIONS, kind 0x04
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 1 | `0x08` |
-| 1 | 1 | `count`, 1 to `FEC_MAX_ACK_V4_ENTRIES` (72) |
-| 2 | 6 x count | entries |
+| 0 | 1 | kind `0x04` |
+| 1 | 4 | `frame_seq` |
+| 5 | 4 | `width` u32 |
+| 9 | 4 | `height` u32 |
 
-Entry (`BundleAck`): `bundle_seq u32`, `arrival_time_ms_lo16 u16` (the low 16
-bits of the client's arrival time in milliseconds, used by the server's
-delay-gradient estimator). There is one entry per bundle. The datagram must be
-exactly `2 + 6 * count` bytes; trailing bytes are `TrailingBytes`. A client
-repeats recent entries (`ACK_OVERLAP_COUNT` 8 in `ack.rs`; at most
-`MAX_FRESH_ENTRIES_PER_BATCH` 64 fresh ones) so that one lost ACK costs
-nothing.
+13 bytes. The server sends it on a change, repeats it for the next 10 frames,
+and sends it at the start of a session. `ClientCore` accepts a size only within
+`1..=MAX_FRAME_DIMENSION` (8192).
 
-### 6.2 LOSS_REPORT, `FEC_LOSS_REPORT_MSG_TYPE` 0x07
-
-64 bytes (`FEC_LOSS_REPORT_LEN`), version 1. A decoder accepts any datagram of
-at least 64 bytes and ignores trailing bytes of a later version.
+### 4.5 EVICTION, kind 0x05
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 1 | `0x07` |
-| 1 | 1 | version, 1 |
-| 2 | 2 | `interval_ms` |
-| 4 | 4 | `first_bundle_seq` |
-| 8 | 4 | `last_bundle_seq` |
-| 12 | 2 | `received` |
-| 14 | 2 | `lost_pre_fec` |
-| 16 | 2 | `recovered` |
-| 18 | 2 | `residual_lost` |
-| 20 | 2 | `repair_rx` |
-| 22 | 2 | `repair_used` |
-| 24 | 2 | `repair_wasted` |
-| 26 | 16 | `loss_run_hist`: 8 x u16 |
-| 42 | 2 | `reorder_max` |
-| 44 | 2 | `recovery_p95_ms` |
-| 46 | 2 | `rx_buffer_drops` |
-| 48 | 2 | `recovery_allowance_ms` |
-| 50 | 2 | `inter_arrival_us` |
-| 52 | 2 | `blocks_unrecoverable` |
-| 54 | 2 | `repair_requests_sent` |
-| 56 | 2 | `repair_late` |
-| 58 | 2 | `repair_skipped_deadline` |
-| 60 | 2 | `src_lost_pre_fec` |
-| 62 | 2 | `h264_frames_lost` |
+| 0 | 1 | kind `0x05` |
+| 1 | 1 | `reason`: 1 is `DisplacedByNewSession`; any other value is carried as unknown |
 
-All fields after byte 1 are u16 except the two sequence numbers. The server
-uses the report to tell loss from congestion and to size repair
-([repair.md](repair.md), [congestion-control.md](congestion-control.md)).
+2 bytes. Best effort: the server sends it three times and then closes the
+connection with code 0x6701; a client that never sees it still sees the close.
 
-### 6.3 REPAIR_REQUEST, `FEC_REPAIR_REQUEST_MSG_TYPE` 0x0B
+### 4.6 TILE_DELTA, kind 0x06 (reserved, not implemented)
 
-| Offset | Size | Field |
-| --- | --- | --- |
-| 0 | 1 | `0x0B` |
-| 1 | 1 | version, 1 |
-| 2 | 1 | `count`, 1 to `FEC_MAX_REPAIR_REQUEST_ENTRIES` (16) |
-| 3 | 5 x count | entries |
+Intent: a small change to a tile the client already holds exactly. The header
+is TILE's plus `base_generation u16`. The fixed rule: the client applies it
+only if the tile is at `base_generation` and complete (every pass held), and
+the result is `generation`; otherwise it refuses with CONTENT_REJECTED and the
+server re-encodes the tile fresh (the existing recovery). The payload format
+(for example a sparse rectangle patch or a PalRle of changed pixels) is the
+follow-up's to design. Fixed here: the kind, the base-generation rule and
+`CAP_TILE_DELTA`. Nothing sends or applies it today.
 
-Entry (`RepairAsk`): `block_id u16`, `have u8` (symbols the client holds),
-`missing u8` (rows it asks for), `first_new_idx u8` (the first repair row it
-has not seen). The datagram must be exactly `3 + 5 * count` bytes.
+### 4.7 COPY, kind 0x07 (reserved, not implemented)
 
-### 6.4 FRAME_ACK, `FRAME_ACK_ENVELOPE` 0x0A
+Intent: the conditional copy of #518 (scroll). Sketch, which #518 owns:
+`[copy_id u32][frame_seq u32][src rect x, y, w, h u16 x 4][dx i16][dy i16][source
+generations...]`. The fixed rule: applied once per `copy_id`, only if every
+source tile is at the named generation and complete; otherwise CONTENT_REJECTED.
+Fixed here: the kind, `CAP_COPY` and that rule, which the u16 generation makes
+safe. Nothing sends or applies it today.
 
-21 bytes (`FRAME_ACK_SIZE`), no trailing bytes allowed.
+### 4.8 H264_TILE_MASK, kind 0x08 (reserved, not implemented)
 
-| Offset | Size | Field |
-| --- | --- | --- |
-| 0 | 1 | `0x0A` |
-| 1 | 4 | `newest_seq` u32: the newest frame the client handled, decoded or refused |
-| 5 | 8 | `decoded_mask` u64: bit `i` is frame `newest_seq - i` decoded |
-| 13 | 8 | `refused_mask` u64: bit `i` is frame `newest_seq - i` refused |
+Intent: #523. A bitmap of the tiles an H.264 frame changed, for a `frame_seq`,
+possibly split across records (`[frame_seq u32][first_tile u32][bitmap...]`). An
+H.264 frame whose fragments carry flag 0x40 ("masked") must not be presented
+until its mask is complete; mask records travel in the ledger like fragments.
+It is a record of its own, not a FRAME_INFO field, because losing it must hold
+the picture, not silently overwrite refined tiles. Fixed here: the kind, flag
+0x40, `CAP_H264_TILE_MASK`. Nothing sends or applies it today.
 
-Cumulative over the last 64 frames (in 31-bit serial order), so a lost
-acknowledgement costs nothing. A client sends it only if it set
-`HELLO_CAP_H264_ACKED_REF`.
+## 5. Client to server: datagrams
 
-### 6.5 TILE_NACK, `TILE_NACK_ENVELOPE` 0x05
+The first byte of a client-to-server datagram is its type, from
+`INBOUND_DATAGRAM_TYPES` (`ghostframe-protocol/src/protocol.rs`).
+`classify_inbound` routes on it; the server calls it after the HELLO gate.
 
-| Offset | Size | Field |
-| --- | --- | --- |
-| 0 | 1 | `0x05` |
-| 1 | 1 | `count`, at most `TILE_NACK_MAX_ENTRIES` (64) |
-| 2 | 7 x count | entries (`TILE_NACK_ENTRY_SIZE` 7) |
+| Type | `InboundKind` | Message | Section |
+| --- | --- | --- | --- |
+| 0x01 | `Ack` | ACK | 5.1 |
+| 0x02 | `LossReport` | LOSS_REPORT | 5.2 |
+| 0x03 | `RepairRequest` | REPAIR_REQUEST | 5.3 |
+| 0x04 | `TileNack` | TILE_NACK | 5.4 |
+| 0x05 | `FrameAck` | FRAME_ACK | 5.5 |
+| anything else, and empty | `Unknown`, `Empty` | counted as unroutable | |
 
-Entry: `frame_seq u32`, `tile_x u8`, `tile_y u8`, `pass_idx u8`. A tile pass is one
-datagram, so an entry names a pass and no fragment. H.264 frames are never
-NACKed: they recover through FEC, retransmission and the reference protocol.
+Datagrams have no `len`. Messages that are fixed-layout (LOSS_REPORT,
+FRAME_ACK) may grow by appending fields: a decoder reads the fields it knows
+and ignores trailing bytes. List messages (ACK, REPAIR_REQUEST, TILE_NACK) are
+exact-length (`TrailingBytes` otherwise); a change to an entry layout is a new
+type value, not an append. A new type is registered in
+`INBOUND_DATAGRAM_TYPES`, and two tests fail if a type is routed without being
+registered or collides with another.
 
-### 6.6 Superseded messages
-
-`0x02`-`0x04` and `0x06` were earlier ACK revisions. A datagram that leads with
-one is classified `AckBatchV1`, counted (`ack_datagram_superseded_revision`) and
-dropped; it has no decoder. An old client is thereby told apart from garbage.
-The 0x06 ACK named a transmission by `wire_seq`; ACK v4 names a bundle.
-
-## 7. The feedback stream
-
-A client opens one bidirectional stream and writes feedback messages to it. A
-message is a one-byte type and a fixed-size body, except INPUT, whose first two
-bytes give its length. There is no length prefix or delimiter: the type byte
-says how many bytes follow. The types are one namespace
-(`ghostframe-protocol/src/feedback_stream.rs`); a collision is a failing test.
-
-| Type | Const | Size | Direction | Message |
-| --- | --- | --- | --- | --- |
-| `0x01` | `FEEDBACK_MSG_TYPE` | 18 | client to server | FEEDBACK |
-| `0x03` | `HELLO_MSG_TYPE` | 2 | client to server | HELLO |
-| `0x04` | `DECODE_ERROR_MSG_TYPE` | 5 | client to server | DECODE_ERROR |
-| `0x05` | `INPUT_MSG_TYPE` | 6 or 8 | client to server | INPUT |
-| `0x07` | `DISPLAY_INFO_MSG_TYPE` | 11 | client to server | DISPLAY_INFO |
-| `0x08` | `DISPLAY_MODE_MSG_TYPE` | 5 | client to server | DISPLAY_MODE |
-| `0x09` | `RESET_REQUEST_MSG_TYPE` | 6 | client to server | RESET_REQUEST |
-| `0x0B` | `STATS_SUBSCRIBE_MSG_TYPE` | 2 | client to server | STATS_SUBSCRIBE |
-
-`0x02` and `0x06` are unassigned; `0x0A` is skipped because it is the FRAME_ACK
-datagram. No type is 0x80 or above, so a feedback stream never begins with the
-repair-status tag (section 8).
-
-**Framing** (`FeedbackStreamReader`). A stream read can split a write, so the
-reader keeps the unread tail, at most `FEEDBACK_TAIL_MAX` (64) bytes, until the
-rest arrives. A first byte that is no type, or an INPUT message with an unknown
-sub-kind, poisons the stream: the reader cannot find the next message, so it
-drops everything unread (`Garbage`). A message with a bad value but a known
-length (a RESET_REQUEST with an undefined reason, a STATS_SUBSCRIBE whose `on`
-is neither 0 nor 1) is skipped and the stream stays in step.
-
-### 7.1 FEEDBACK 0x01 (`ReceiverFeedback`, big-endian, 18 bytes)
+### 5.1 ACK, type 0x01 (`fec/feedback.rs`)
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | `0x01` |
-| 1 | 8 | `timestamp_ns` u64 |
-| 9 | 4 | `datagrams_received` u32 |
-| 13 | 4 | `datagrams_recovered_fec` u32 |
-| 17 | 1 | flags; bit 0 `suspension_detected` |
+| 1 | 1 | `count`, 1 to `FEC_MAX_ACK_V4_ENTRIES` (72) |
+| 2 | 8 x count | entries |
 
-The client sends it about every 100 ms.
+Entry (`BundleAck`, 8 bytes): `bundle_seq u32`, `arrival_us u32` (the client's
+monotonic arrival time of the bundle, microseconds, wrapping; used by the
+server's delay-gradient estimator and by suspension detection, 5.7). One entry
+per bundle. The datagram is exactly `2 + 8 * count` bytes (at most 578). A
+client repeats recent entries (`ACK_OVERLAP_COUNT` 8 in `ack.rs`; at most
+`MAX_FRESH_ENTRIES_PER_BATCH` 64 fresh ones) so that one lost ACK costs
+nothing. An ACK acknowledges only bundles that came off the wire, never rebuilt
+ones.
 
-### 7.2 HELLO 0x03
+### 5.2 LOSS_REPORT, type 0x02
+
+63 bytes (`FEC_LOSS_REPORT_LEN`). A decoder accepts any datagram of at least 63
+bytes and ignores trailing bytes. There is no version byte.
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | `0x02` |
+| 1 | 2 | `interval_ms` |
+| 3 | 4 | `first_bundle_seq` |
+| 7 | 4 | `last_bundle_seq` |
+| 11 | 2 | `received` |
+| 13 | 2 | `lost_pre_fec` |
+| 15 | 2 | `recovered` |
+| 17 | 2 | `residual_lost` |
+| 19 | 2 | `repair_rx` |
+| 21 | 2 | `repair_used` |
+| 23 | 2 | `repair_wasted` |
+| 25 | 16 | `loss_run_hist`: 8 x u16 |
+| 41 | 2 | `reorder_max` |
+| 43 | 2 | `recovery_p95_ms` |
+| 45 | 2 | `rx_buffer_drops` |
+| 47 | 2 | `recovery_allowance_ms` |
+| 49 | 2 | `inter_arrival_us` |
+| 51 | 2 | `blocks_unrecoverable` |
+| 53 | 2 | `repair_requests_sent` |
+| 55 | 2 | `repair_late` |
+| 57 | 2 | `repair_skipped_deadline` |
+| 59 | 2 | `src_lost_pre_fec` |
+| 61 | 2 | `h264_frames_lost` |
+
+All fields after byte 0 are u16 except the two sequence numbers. The server uses
+the report to tell loss from congestion and to size repair
+([repair.md](repair.md), [congestion-control.md](congestion-control.md)). (If
+server-side suspension detection, 5.7, proves too weak, a `suspension` flag byte
+is appended at offset 63; until then there is none.)
+
+### 5.3 REPAIR_REQUEST, type 0x03
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | `0x03` |
-| 1 | 1 | capability bits |
+| 1 | 1 | `count`, 1 to `FEC_MAX_REPAIR_REQUEST_ENTRIES` (16) |
+| 2 | 5 x count | entries |
+
+Entry (`RepairAsk`): `block_id u16`, `have u8` (symbols the client holds),
+`missing u8` (rows it asks for), `first_new_idx u8` (the first repair row it has
+not seen). The datagram is exactly `2 + 5 * count` bytes.
+
+### 5.4 TILE_NACK, type 0x04
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | `0x04` |
+| 1 | 1 | `count`, at most `TILE_NACK_MAX_ENTRIES` (64) |
+| 2 | 9 x count | entries (`TILE_NACK_ENTRY_SIZE` 9) |
+
+Entry: `frame_seq u32`, `tile_x u16`, `tile_y u16`, `pass u8`. A tile pass is one
+record, so an entry names a pass and no fragment. The datagram is exactly `2 + 9
+* count` bytes. H.264 frames are never NACKed: they recover through FEC,
+retransmission and the reference protocol.
+
+### 5.5 FRAME_ACK, type 0x05
+
+21 bytes (`FRAME_ACK_SIZE`); trailing bytes are ignored (fixed layout).
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | `0x05` |
+| 1 | 4 | `newest_seq` u32: the newest frame the client handled, decoded or refused |
+| 5 | 8 | `decoded_mask` u64: bit `i` is frame `newest_seq - i` decoded |
+| 13 | 8 | `refused_mask` u64: bit `i` is frame `newest_seq - i` refused |
+
+Cumulative over the last 64 frames (in 32-bit serial order), so a lost
+acknowledgement costs nothing. A client sends it only if it set `CAP_H264`.
+
+### 5.6 Messages that are gone
+
+A first byte that is not in the table above is `Unknown`, counted and dropped:
+there are no superseded ACK revisions, no `Hello` kind on this channel and no
+fragment kinds. There is no per-datagram transmission id for a client to
+echo: ACK names bundles, and CONTENT_REJECTED (section 7) names `(bundle_seq,
+record_idx)`.
+
+### 5.7 Suspension is computed on the server
+
+There is no suspension flag from the client. The server detects it from what it
+has: the real departure time of each bundle (the departure tracker, not the
+ledger's seal time, so a bundle held in `pending_bundles` is not read as a
+network stall) and each acknowledged bundle's `arrival_us`. Between two
+consecutive acknowledged bundles, an arrival gap that exceeds the send gap by
+more than `SUSPENSION_GAP_US` is a suspension. Every acknowledged bundle counts
+(tile, H.264 or padding). The flag stays raised for 200 ms after the last
+detection. An idle screen (a long quiet sender) does not flag, because the send
+gap grows with the arrival gap.
+
+## 6. The feedback stream
+
+A client opens one bidirectional stream. Its first byte is the stream kind
+`STREAM_KIND_FEEDBACK` (0x01); the server consumes it. What follows is a
+sequence of `[type u8][len u16][body]` (section 1, Framing), the types from
+`CLIENT_STREAM_TYPES` (feedback table; `ghostframe-protocol/src/feedback_stream.rs`).
+A stream read can split a write, so the reader keeps the unread tail until the
+rest of a message arrives; a `len` over 1020 fails the stream. An unknown type,
+and a body that does not decode, are skipped by `len` and counted.
+
+| Type | Const | Body | Message |
+| --- | --- | --- | --- |
+| 0x01 | `HELLO_MSG_TYPE` | `caps u8` (len 1) | HELLO |
+| 0x02 | `DECODE_ERROR_MSG_TYPE` | `codec u8, tile_x u16, tile_y u16, error_code u8` (len 6) | DECODE_ERROR |
+| 0x03 | `INPUT_MSG_TYPE` | `sub_kind u8, client_time_us u32, event body` (len 9 to 11) | INPUT |
+| 0x04 | `DISPLAY_INFO_MSG_TYPE` | see 6.5 (len 10) | DISPLAY_INFO |
+| 0x05 | `DISPLAY_MODE_MSG_TYPE` | `w u16, h u16` (len 4) | DISPLAY_MODE |
+| 0x06 | `RESET_REQUEST_MSG_TYPE` | `reason u8, frame_seq u32` (len 5) | RESET_REQUEST |
+| 0x07 | `STATS_SUBSCRIBE_MSG_TYPE` | `on u8` (len 1) | STATS_SUBSCRIBE |
+
+A message with a bad value but a known `len` (a RESET_REQUEST with an undefined
+reason, a STATS_SUBSCRIBE whose `on` is neither 0 nor 1) is skipped and the
+stream stays in step. There is no FEEDBACK message.
+
+### 6.1 HELLO, type 0x01
+
+`[0x01][len 1][caps u8]`. One bit per behaviour:
 
 | Bit | Const | Meaning |
 | --- | --- | --- |
-| 0x01 | `HELLO_CAP_INDICES_RAW` | The client decodes PalRle payloads with flags bit 1 (`indices_raw`). |
-| 0x02 | `HELLO_CAP_SUPPORTS_H264` | The client can decode H.264 and sample the result. Firefox WebGPU cannot and sends it clear. |
-| 0x04 | `HELLO_CAP_H264_ACKED_REF` | The client sends the v2 H.264 feedback: RESET_REQUEST and FRAME_ACK. |
-| 0xF8 | `HELLO_CAPS_RESERVED_MASK` | Reserved. A sender sets them to 0; the server ignores them. |
+| 0x01 | `CAP_H264` | The client decodes H.264 and sends FRAME_ACK and RESET_REQUEST. Neither alone selects anything. Firefox WebGPU cannot decode and sends it clear. |
+| 0x02 | `CAP_COPY` | Reserved for #518 (4.7). |
+| 0x04 | `CAP_TILE_DELTA` | Reserved for delta tiles (4.6). |
+| 0x08 | `CAP_H264_TILE_MASK` | Reserved for #523 (4.8). |
+| 0x10 | `CAP_INPUT_ECHO` | The client wants FRAME_INFO `input_echo`, `stages` and `echo_source` (section 9). |
+| 0xE0 | `HELLO_CAPS_RESERVED_MASK` | Reserved. A sender sets them to 0; the server ignores them. |
 
-The server serves H.264 only to a client that set both 0x02 and 0x04; a client
-with 0x02 alone is served tiles. HELLO is one-shot and is what makes a
-connection the live session (section 2).
+The server serves H.264 only to a client that set `CAP_H264`; without it the
+client is served tiles. There is no capability bit for PalRle `indices_raw`:
+the decoder is shared (`ghostframe-client-core`) and accepts both forms, so the
+server may always emit it. (If the native client turns out not to decode the raw
+form, the bit returns as 0x20, `HELLO_CAP_INDICES_RAW`.) HELLO is one-shot and
+is what makes a connection the live session (section 2).
 
-### 7.3 DECODE_ERROR 0x04
+### 6.2 DECODE_ERROR, type 0x02
 
-`[0x04][codec u8][tile_x u8][tile_y u8][error_code u8]`. `codec` is a `Codec`
-value. `error_code` stays a raw byte so that the server logs a code a newer
-client invented. `DecodeErrorCode`:
+`codec` is a `Codec` value; `error_code` stays a raw byte so that the server
+logs a code a newer client invented. `DecodeErrorCode`:
 
 | Code | Name | Meaning |
 | --- | --- | --- |
@@ -588,38 +705,28 @@ client invented. `DecodeErrorCode`:
 | 9 | `Cdf53Truncated` | A CDF 5/3 pass payload is truncated. |
 | 10 | `Cdf53RleLength` | A CDF 5/3 run-length block disagrees with its declared length. |
 
-### 7.4 INPUT 0x05 (big-endian)
+### 6.3 INPUT, type 0x03
 
-`[0x05][sub_kind u8][body]`. There is no length field: the sub-kind byte
-(byte 1) sets the size (`InputMsg::required_len`). Key events carry X11 keysyms, not scan codes.
+`[0x03][len u16][sub_kind u8][client_time_us u32][event body]`. The size comes
+from `len`, not from the sub-kind. `client_time_us` is the client's monotonic
+clock (section 1, Clocks). Key events carry X11 keysyms, not scan codes. An
+unknown `sub_kind` is skipped by `len` and does not poison the stream.
 
-| Sub-kind | Event | Body | Size |
+| Sub-kind | Event | Event body | `len` |
 | --- | --- | --- | --- |
-| `0x01` | pointer move | `x i16`, `y i16` | 6 |
-| `0x02` | pointer button | `x i16`, `y i16`, `button u8`, `down u8` (non-zero is down) | 8 |
-| `0x03` | wheel | `dx i16`, `dy i16`, in notches (one detent is 1; positive `dy` scrolls down, positive `dx` right) | 6 |
-| `0x04` | key down | `keysym u32` | 6 |
-| `0x05` | key up | `keysym u32` | 6 |
+| 0x01 | pointer move | `x i16`, `y i16` | 9 |
+| 0x02 | pointer button | `x i16`, `y i16`, `button u8`, `down u8` (non-zero is down) | 11 |
+| 0x03 | wheel | `dx i16`, `dy i16`, in notches (one detent is 1; positive `dy` scrolls down, positive `dx` right) | 9 |
+| 0x04 | key down | `keysym u32` | 9 |
+| 0x05 | key up | `keysym u32` | 9 |
 
-`INPUT_MAX_SIZE` is 8. Pointer coordinates are in the framebuffer's pixels. The
+The longest INPUT body is 11 bytes. Pointer coordinates are in the framebuffer's pixels. The
 server clamps a wheel value before it injects it.
 
-### 7.5 DISPLAY_INFO 0x07 and DISPLAY_MODE 0x08 (big-endian)
+### 6.4 RESET_REQUEST, type 0x06
 
-| Message | Layout | Size |
-| --- | --- | --- |
-| DISPLAY_INFO | `[0x07][max_w u16][max_h u16][scale_milli u16][mm_w u16][mm_h u16]` | 11 |
-| DISPLAY_MODE | `[0x08][w u16][h u16]` | 5 |
-
-`scale_milli` is the scale in thousandths (1000 is 1.0) and is authoritative;
-the millimetre fields are advisory and no decision reads them. The server
-answers a DISPLAY_MODE with no reply message: it clamps and applies it, and
-reports the size it set in a frame-dimensions control tile (section 4.4).
-
-### 7.6 RESET_REQUEST 0x09 (little-endian)
-
-`[0x09][reason u8][frame_seq u32 LE]`, 6 bytes. `frame_seq` is the frame the
-client was handling when it gave up. `ResetReason`:
+`[0x06][len 5][reason u8][frame_seq u32]`. `frame_seq` is the frame the client
+was handling when it gave up. `ResetReason`:
 
 | Value | Name | Sent when |
 | --- | --- | --- |
@@ -628,59 +735,67 @@ client was handling when it gave up. `ResetReason`:
 | 3 | `NoDecoder` | No decoder could be opened. The server stops offering H.264 for the session. |
 | 4 | `GateReset` | The reference gate found no decodable reference. |
 
-### 7.7 STATS_SUBSCRIBE 0x0B
+### 6.5 DISPLAY_INFO 0x04, DISPLAY_MODE 0x05, STATS_SUBSCRIBE 0x07
 
-`[0x0B][on u8]`, 2 bytes, `on` 1 or 0. Only the live session may switch the
-stats stream on.
+| Message | Body | `len` |
+| --- | --- | --- |
+| DISPLAY_INFO | `max_w u16, max_h u16, scale_milli u16, mm_w u16, mm_h u16` | 10 |
+| DISPLAY_MODE | `w u16, h u16` | 4 |
+| STATS_SUBSCRIBE | `on u8`, 1 or 0 | 1 |
 
-## 8. The repair-status stream
+`scale_milli` is the scale in thousandths (1000 is 1.0) and is authoritative;
+the millimetre fields are advisory and no decision reads them. The server
+answers a DISPLAY_MODE with no reply message: it clamps and applies it, and
+reports the size it set in a FRAME_DIMENSIONS record (4.4). Only the live
+session may switch the stats stream on.
+
+## 7. The repair-status stream
 
 A client opens a second bidirectional stream for the receive-side repair
-outcomes that must arrive reliably. Its **first byte** is
-`FEC_REPAIR_STATUS_STREAM_TAG` (0xF5), which the server consumes to tell the
-stream from a feedback stream. A client may open more than one; the server reads
-at most 8 per connection. Everything after the tag is a sequence of records
-(`fec/repair_status.rs`):
-
-```
-[type u8][len u16 LE][body, len bytes]       len <= FEC_STATUS_MAX_RECORD_BODY (1020)
-```
+outcomes that must arrive reliably. Its first byte is the stream kind
+`STREAM_KIND_REPAIR_STATUS` (0x02). It stays a separate stream so that a burst
+of input never queues repair outcomes behind it. A client may open more than
+one; the server reads at most 8 per connection. After the stream kind comes a
+sequence of `[type u8][len u16][body]`, `len <= FEC_STATUS_MAX_RECORD_BODY`
+(1020), the types from `CLIENT_STREAM_TYPES` (repair-status table;
+`fec/repair_status.rs`):
 
 | Type | Const | Body |
 | --- | --- | --- |
-| `0x10` | `FEC_STATUS_RECOVERED` | `len` is a non-zero multiple of 4: a list of `bundle_seq u32` the client rebuilt from repair symbols. |
-| `0x11` | `FEC_STATUS_CONTENT_REJECTED` | `len` is a non-zero multiple of 5: a list of `(bundle_seq u32, record_idx u8)`: the client received the bundle and refused that record's content. |
-| `0x12` | `FEC_STATUS_DECLINED` | `[block_id u16][reason u8][k u8][missing bitmap]`, the bitmap `ceil(k/8)` bytes, one bit per source (bit `i` of byte `i/8`), no bit set at or past `k`; `len` is 5 to 36, `k` is non-zero. |
+| 0x01 | `FEC_STATUS_RECOVERED` | `len` is a non-zero multiple of 4: a list of `bundle_seq u32` the client rebuilt from repair symbols. |
+| 0x02 | `FEC_STATUS_CONTENT_REJECTED` | `len` is a non-zero multiple of 5: a list of `(bundle_seq u32, record_idx u8)`: the client received the bundle and refused that record's content. |
+| 0x03 | `FEC_STATUS_DECLINED` | `[block_id u16][reason u8][k u8][missing bitmap]`, the bitmap `ceil(k/8)` bytes, one bit per source (bit `i` of byte `i/8`), no bit set at or past `k`; `len` is 5 to 36, `k` is non-zero. |
 
 `DeclineReason`: 1 `Pruned`, 2 `Evicted`, 3 `InvalidSymbol`, 4 `LengthBound`,
 5 `HeaderMismatch`. A DECLINED record means the client gave up on the block.
 
 A RECOVERED record releases content on the server but acknowledges nothing: it
-yields no RTT or bandwidth sample, which only an ACK v4 does. A CONTENT_REJECTED
-record makes the server re-encode the tile fresh instead of resending cached bytes that would fail the same check (for an H.264 fragment it makes the frame suspect, as a loss verdict does).
+yields no RTT or bandwidth sample, which only an ACK does. A CONTENT_REJECTED
+record makes the server re-encode the tile fresh instead of resending cached
+bytes that would fail the same check (for an H.264 fragment it makes the frame
+suspect, as a loss verdict does).
 
-Any violation (an unknown type, a bad length, a malformed DECLINED) is a
-protocol error. The reader is failed for good (`StatusReader`), and the server
-counts the stream as malformed and ignores its later bytes. A client that sees
-a stream fail must open a new one.
+An unknown type, and a body that does not decode (a bad length, a malformed
+DECLINED), are skipped by `len` and counted (`*_malformed`, which must read
+zero). Only a `len` over the cap fails the reader (`StatusReader`); the server
+then counts the stream as malformed and ignores its later bytes, and a client
+that sees a stream fail must open a new one.
 
-## 9. The stats stream
+## 8. The stats stream
 
 The numbers for the stats panel travel on the **return half of the feedback
 stream**, after a client sends STATS_SUBSCRIBE with `on` 1
-(`ghostframe-protocol/src/stats.rs`). There is no capability bit and no
-compatibility path: the web client is embedded in the server, so both always
-ship together. The server's side uses its own type namespace and explicit
-framing, because a stream read can split or join messages:
-
-```
-[type u8][len u16 LE][payload]          len <= SERVER_FRAME_MAX_LEN (16 KiB)
-```
+(`ghostframe-protocol/src/stats.rs`). The return half has no stream-kind byte.
+There is no capability bit and no compatibility path: the web client is
+embedded in the server, so both always ship together. The messages are
+`[type u8][len u16 LE][payload]`, `len <= SERVER_FRAME_MAX_LEN` (16 KiB), with
+the types from `SERVER_STREAM_TYPES`; a client skips an unknown type by its
+`len`.
 
 | Type | Const | Payload |
 | --- | --- | --- |
-| `0x01` | `SERVER_MSG_STATS_SCHEMA` | the metric list |
-| `0x02` | `SERVER_MSG_STATS_SAMPLE` | one value per descriptor |
+| 0x01 | `SERVER_MSG_STATS_SCHEMA` | the metric list |
+| 0x02 | `SERVER_MSG_STATS_SAMPLE` | one value per descriptor |
 
 ```
 STATS_SCHEMA   schema_id u16 | server_version (u16 len + utf8) | host_name (u16 len + utf8)
@@ -698,46 +813,95 @@ trailing section. A sample whose `schema_id` or count differs from the schema it
 is read against is rejected. Every string and count is bounded and checked on
 decode; decoding never panics.
 
+## 9. Input-to-display latency echo
+
+Purpose: let the client split input latency into layers.
+
+1. The client stamps every INPUT with `client_time_us`, its monotonic clock.
+2. The server keeps the newest stamp it has injected, with the injection time.
+   With `CAP_INPUT_ECHO`, the **first captured frame with non-empty damage that
+   is actually sent** after an injection carries `input_echo` (that stamp),
+   `stages` and `echo_source` in its FRAME_INFO, once; the pending echo is then
+   cleared. A frame dropped before encoding (for example `frames_skipped_hold`)
+   passes the echo on to the next one. A pending echo with no damaged frame
+   within 1 s is dropped: the input had no visible effect. This is "first
+   changed frame after", not proven causality.
+3. The client, when it first presents any content of that `frame_seq` (the first
+   tile drawn, or the H.264 picture shown), computes `total = now - input_echo`
+   on its own clock. No clock synchronisation is needed.
+4. Layers: `server = sum(stages)` (server queueing and pacing are excluded,
+   4.3), and `network + client = total - server`. The client exposes them on its
+   stats line and to the e2e harness.
+5. **Precise echo through the server C API.** An embedder (a compositor, a
+   toolkit) knows which frame shows an input's effect; the heuristic only
+   guesses. The embedder receives each input event's `input_stamp` (u32, the
+   client's `client_time_us`, opaque to it), through a new appended, optional
+   field of `GfServerOptions` (null keeps the unstamped callbacks).
+   `GfFrame` gains appended fields `input_echo` (u32) and `has_input_echo`
+   (bool; zero keeps the heuristic). When set, the library echoes that stamp on
+   that frame verbatim with `echo_source` 1 and the heuristic is off for that
+   input; `stages[0]` then runs from injection to the frame's submission. The
+   X11 daemon path keeps the heuristic (`echo_source` 0).
+6. **Exposed through the client C API.** `gf_frame` (`ghostframe-client-capi`)
+   gains appended fields `has_input_echo`, `input_latency_us` (total, client
+   clock), `server_latency_us` (`sum(stages)`) and `echo_source`, valid on the
+   first frame that presents content of the echoing `frame_seq`. The wasm
+   client shows the same on its stats line and to the e2e harness.
+
 ## 10. Changing the wire
 
+**Versioning.** `WIRE_EPOCH` for breaking changes, append-only growth for
+everything else.
+
+- A fixed-layout body (a datagram LOSS_REPORT or FRAME_ACK, a stream message
+  body, a record's fixed header) may grow only by appending fields; a receiver
+  reads the fields it knows and ignores trailing bytes inside `len` (or, for a
+  datagram, the datagram).
+- A new record kind, stream message type, FRAME_INFO field, inbound datagram
+  type or capability bit needs no epoch change.
+- Anything else (a field moved, resized or reinterpreted, a value reused, a
+  protocol constant both sides read) bumps `WIRE_EPOCH`
+  (`ghostframe-protocol/src/lib.rs`). A new frame format goes under FEC kind
+  `00`, which receivers reject today.
+- There are no version bytes inside messages.
+
+**Steps.**
+
 1. **Edit `ghostframe-protocol`.** A layout, a type byte or a protocol constant
-   lives here, with one encoder and one decoder for both sides. Keep the byte
-   order rule: new little-endian. Listing variants instead of `_ =>` arms is a
-   lint (`clippy::wildcard_enum_match_arm`) so that a new variant is a compile
-   error at every site that must decide about it.
-2. **Bump `WIRE_EPOCH`** (`ghostframe-protocol/src/lib.rs`) for any change to a
-   message layout, type byte, framing or protocol constant that both sides
-   read. Do not reuse or reinterpret a bit of the frozen FEC header (kinds `01`
-   to `11`); a new frame format goes under kind `00`, which receivers reject
-   today.
-3. **Update the four crates that consume the wire:** `ghostframe-protocol`,
+   lives here, with one encoder and one decoder for both sides; no wire
+   encoding or parsing happens outside it. Everything is little-endian
+   (`ci/check-wire-endian.sh`, in `just ci-local` and CI). Listing variants
+   instead of `_ =>` arms is a lint (`clippy::wildcard_enum_match_arm`) so that
+   a new variant is a compile error at every site that must decide about it.
+2. **Register the value** in its namespace: `RECORD_KINDS`,
+   `INBOUND_DATAGRAM_TYPES`, `CLIENT_STREAM_TYPES`, `SERVER_STREAM_TYPES`, or
+   `FRAME_INFO_FIELDS`. The distinct-and-registered tests fail on a routed
+   value that is not registered or that collides, and a test checks that an
+   unknown kind, type, INPUT sub-kind and FRAME_INFO field are each skipped and
+   the next message still decodes.
+3. **Bump `WIRE_EPOCH` if the change is breaking** (above). The web bundle
+   carries the epoch and is embedded in the daemon, so `just build-release` is
+   required, not `cargo build -p ghostframe-server`; then
+   `just containers-build` for the e2e image.
+4. **Update the four crates that consume the wire:** `ghostframe-protocol`,
    `ghostframe-lib` (server), `ghostframe-client-core` (client) and
-   `ghostframe-client-wasm` (the JS boundary). The wasm one is the easy one to
-   miss, because a per-crate test run never touches it. The browser bundle
-   carries the epoch and is embedded in the daemon, so
-   `just build-release` is required, not `cargo build -p ghostframe-server`;
-   then `just containers-build` for the e2e image.
-4. **Register a new inbound datagram type** in `INBOUND_DISCRIMINATORS`
-   (`protocol.rs`), and a new feedback-stream type in
-   `FEEDBACK_STREAM_MSG_TYPES` and in `FeedbackStreamReader::next`. The test
-   `stream_message_types_are_distinct` only checks the registered stream types
-   for duplicates; the classifier tests fail on an inbound datagram type that is
-   routed without being registered, or that collides.
+   `ghostframe-client-wasm` (the JS boundary), and the native client. The wasm
+   one is the easy one to miss, because a per-crate test run never touches it.
 5. **Regenerate generated headers if the C API changed.** The protocol crate's
    constants do not reach a C header. `ghostframe-server-capi/include/ghostframe.h`
-   is checked in and diffed by `just ci-local`.
-6. **Pin the bytes.** Golden tests assert the exact bytes of the frame headers
-   (`fec/frame.rs`) and the feedback layouts (`fec/feedback.rs`); add one for a
-   new layout.
+   and `ghostframe-client-capi/include/ghostframe_client.h` are checked in and
+   diffed by `just ci-local`; fields are appended under the `struct_size` rules.
+6. **Pin the bytes.** A golden byte test per message and record kind (including
+   each reserved kind's "skipped, counted" behaviour); add one for a new layout.
 7. **Extend the fuzz targets.** `fuzz/fuzz_targets/` holds cargo-fuzz targets
    outside the workspace, none of which links the AGPL library:
 
    | Target | Covers |
    | --- | --- |
-   | `fec_frame` | `fec::frame` parse, `records`, `source_from_symbol`; encode/parse round trip |
+   | `fec_frame` | `fec::frame` parse, the record walk (FRAME_INFO and the reserved kinds included), `source_from_symbol`; encode/parse round trip |
    | `server_inbound_datagram` | every client-to-server datagram: `classify_inbound` and the decoder it names |
-   | `feedback_stream` | `FeedbackStreamReader` over the feedback stream |
-   | `repair_status_stream` | `StatusReader` |
+   | `feedback_stream` | the feedback stream's TLV framing |
+   | `repair_status_stream` | `StatusReader`'s TLV framing |
    | `stats_wire` | the stats codecs |
    | `decode_tile_payload` | the tile payload decoders |
    | `handle_udp` | an unconnected `ClientNet` fed UDP packets (it stops in QUIC header parsing, so it covers little) |
