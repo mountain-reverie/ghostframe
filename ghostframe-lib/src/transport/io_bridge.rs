@@ -781,6 +781,7 @@ impl IoBridge {
                 unknown_feedback_types: 0,
                 feedback_stream_failed: 0,
                 unknown_stream_kinds: 0,
+                nack_entries_out_of_grid: 0,
                 feedback_malformed: 0,
                 decode_error_warned_at: None,
                 input_subkind_warned_at: None,

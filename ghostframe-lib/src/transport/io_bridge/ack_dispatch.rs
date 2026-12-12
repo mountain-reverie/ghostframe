@@ -641,19 +641,23 @@ impl IoBridge {
         let Ok(env) = TileNackEnvelope::decode(data) else {
             return;
         };
-        let entries: Vec<crate::transport::reliable_emitter::EmitKey> = env
-            .entries
-            .into_iter()
-            .filter_map(|e| {
-                // A tile coordinate over 255 names no tile this server sent.
-                Some(crate::transport::reliable_emitter::EmitKey::new(
+        let mut entries: Vec<crate::transport::reliable_emitter::EmitKey> =
+            Vec::with_capacity(env.entries.len());
+        for e in env.entries {
+            // A tile coordinate over 255 names no tile this server sent.
+            match (u8::try_from(e.tile_x), u8::try_from(e.tile_y)) {
+                (Ok(x), Ok(y)) => entries.push(crate::transport::reliable_emitter::EmitKey::new(
                     e.frame_seq,
-                    u8::try_from(e.tile_x).ok()?,
-                    u8::try_from(e.tile_y).ok()?,
+                    x,
+                    y,
                     e.pass_idx,
-                ))
-            })
-            .collect();
+                )),
+                _ => {
+                    self.inbound_diag.nack_entries_out_of_grid =
+                        self.inbound_diag.nack_entries_out_of_grid.saturating_add(1);
+                }
+            }
+        }
         // Split the misses by whether the pass is still waiting in the
         // scheduler (not yet sent: the client asked early) or is simply not
         // owed any more (acknowledged, superseded, retired).

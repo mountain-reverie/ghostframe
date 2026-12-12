@@ -889,8 +889,9 @@ async fn an_ack_with_an_arrival_hole_raises_suspension() {
 }
 
 /// The arrival the client stamped reaches the estimator's input untouched, in
-/// microseconds: two acks 2500 us apart are 2500 us apart there, and the
-/// controller sees them 2.5 ms apart (`bwe::googcc`, `ack_arrival_is_microseconds`).
+/// microseconds: two acks 2500 us apart are 2500 us apart in the sample buffer.
+/// goog_cc then sees it floored to whole milliseconds, at `receive_timestamp`
+/// (`bwe::googcc`, `ack_arrival_is_microseconds_on_the_wire_and_floored_ms_at_the_controller`).
 #[tokio::test]
 async fn ack_arrival_is_microseconds_at_the_estimator_input() {
     let mut bridge = make_bridge_for_test().await;
@@ -1990,6 +1991,43 @@ async fn tile_nack_routes_to_emitter() {
     let mut buf = Vec::new();
     nack_env.encode(&mut buf);
     bridge.dispatch_tile_nack_datagram(&buf);
+    assert_eq!(bridge.wire.reliable_emitter.stats.nack_hit, 1);
+}
+
+/// A TILE_NACK entry whose coordinate does not fit a tile (over 255) is
+/// counted and dropped; the valid entry next to it is still served.
+#[tokio::test(flavor = "multi_thread")]
+async fn tile_nack_entries_over_the_grid_are_counted_and_dropped() {
+    let (our_end, _peer) = UnixStream::pair().expect("pair");
+    let server = QuicServer::new().expect("server");
+    let (_tx, rx) = mpsc::channel(1);
+    let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
+    let key = crate::transport::reliable_emitter::EmitKey::new(1, 0, 0, 0);
+    bridge.wire.reliable_emitter.submit_one(
+        key,
+        bytes::Bytes::from(vec![0u8; 25]),
+        std::time::Instant::now(),
+        None,
+        std::time::Instant::now(),
+    );
+    let entry = |x: u16, y: u16| crate::transport::protocol::TileNackEntry {
+        frame_seq: 1,
+        tile_x: x,
+        tile_y: y,
+        pass_idx: 0,
+    };
+    let mut buf = Vec::new();
+    crate::transport::protocol::TileNackEnvelope {
+        entries: vec![
+            entry(256, 0),
+            entry(0, 0x0100),
+            entry(0xFFFF, 0xFFFF),
+            entry(0, 0),
+        ],
+    }
+    .encode(&mut buf);
+    bridge.dispatch_tile_nack_datagram(&buf);
+    assert_eq!(bridge.inbound_diag.nack_entries_out_of_grid, 3);
     assert_eq!(bridge.wire.reliable_emitter.stats.nack_hit, 1);
 }
 

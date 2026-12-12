@@ -49,7 +49,7 @@ pub(crate) enum NetCommand {
     /// `Client::cdf53_coverage`.
     Cdf53Coverage(std::sync::mpsc::Sender<crate::Cdf53Coverage>),
     /// What the decoder did with an H.264 access unit the core handed out:
-    /// feeds the reference gate and the frame ack (datagram 0x0A), and on a
+    /// feeds the reference gate and the frame ack (datagram 0x05), and on a
     /// decode error the IDR request (feedback stream 0x09).
     H264Result {
         frame_seq: u32,

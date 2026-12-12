@@ -447,7 +447,7 @@ fn loss_with_nack_replay_converges() {
         }
         while let Some(out) = core.poll_transmit(t) {
             if let PollOutput::Datagram(bytes) = out
-                && bytes.first() == Some(&0x04)
+                && bytes.first() == Some(&ghostframe_protocol::protocol::TILE_NACK_ENVELOPE)
                 && let Ok(env) = TileNackEnvelope::decode(&bytes)
             {
                 for e in env.entries {

@@ -23,6 +23,9 @@ pub(super) struct InboundDiag {
     /// Client-opened streams whose stream-kind byte this build does not know
     /// (lifetime count); each was closed.
     pub(super) unknown_stream_kinds: u64,
+    /// TILE_NACK entries dropped because a coordinate does not fit a tile the
+    /// server can have sent (over 255).
+    pub(super) nack_entries_out_of_grid: u64,
     /// Feedback messages of a known type whose body did not decode (lifetime
     /// count; debug log, the stream stays in step).
     pub(super) feedback_malformed: u64,

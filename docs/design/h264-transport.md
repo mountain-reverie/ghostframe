@@ -133,9 +133,9 @@ a lost fragment is repaired by a retransmission or, failing that, a recovery
 from the acknowledged anchor. Tile XOR parity is gone too; FEC v2 repair
 (adaptive, always on) is the only parity.
 
-### Frame ack, datagram 0x0A (client to server)
+### Frame ack, datagram 0x05 (client to server)
 
-`FrameAck`: `[0x0A][newest_seq u32 LE][decoded_mask u64 LE][refused_mask u64 LE]`,
+`FrameAck`: `[0x05][newest_seq u32 LE][decoded_mask u64 LE][refused_mask u64 LE]`,
 21 bytes, cumulative over the last 64 frames: bit `i` is frame `newest_seq - i`.
 `newest_seq` is the newest frame the client *handled*, decoded or refused, so a
 run of refusals advances the window instead of falling off it. Both clients
@@ -183,7 +183,7 @@ the tile codec) until the next HELLO.
 |---|---|---|
 | 0x01 | `HELLO_CAP_INDICES_RAW` | PalRLE `indices_raw` payloads |
 | 0x02 | `HELLO_CAP_SUPPORTS_H264` | client can decode and sample H.264. **Gates H.264 together with 0x04.** |
-| 0x04 | `HELLO_CAP_H264_ACKED_REF` | client sends v2 feedback (0x09 resets and 0x0A frame acks). **Required for H.264** (`session.rs::apply_hello`): a client with 0x02 and without 0x04 gets the tile codec |
+| 0x04 | `HELLO_CAP_H264_ACKED_REF` | client sends v2 feedback (0x09 resets and 0x05 frame acks). **Required for H.264** (`session.rs::apply_hello`): a client with 0x02 and without 0x04 gets the tile codec |
 | 0xF8 | reserved | server ignores |
 
 Both clients set 0x04 with 0x02: the native client whenever it supports H.264,
@@ -436,9 +436,9 @@ Raised by any of:
   `max(32, ceil(2 x srtt / 33.3 ms) + 8)` (`stall_inflight_bound`);
 - **(b) no progress:** a frame was sent after the client last made progress,
   and 500 ms (`STALL_NO_PROGRESS`) have passed since. Progress is the decode
-  clock: a frame newly decoded (0x0A), an IDR fragment acknowledged (a large IDR
+  clock: a frame newly decoded (0x05), an IDR fragment acknowledged (a large IDR
   on a slow link drains a fragment at a time), or a P fragment acknowledged
-  unless the client has refused a frame since its last decode (a 0x0A blackout
+  unless the client has refused a frame since its last decode (a 0x05 blackout
   with the transport acks flowing is not a stall; a client that only refuses
   is);
 - **(c) reset storm:** 3 honoured `DecoderFailure` resets within 10 s raise
@@ -690,7 +690,7 @@ before the next is made.
 **Feedback** goes to the manager: fragment acknowledgements (`frag_acked`), loss
 verdicts on P fragments (`frame_suspect`: a hypothesis, which the client's
 decoded bit overrides; the queued fragments of that frame are purged and the
-next capture is made whole), the 0x0A frame ack (`frame_ack`), and every 0x09
+next capture is made whole), the 0x05 frame ack (`frame_ack`), and every 0x09
 reason but `NoDecoder` (`client_reset`, a new epoch that begins with an IDR;
 the 2 s limit and the reset-storm stall rule apply). A frame the client
 answered for stops counting as in flight for the stall flag. On these sessions
@@ -698,7 +698,7 @@ progress for the no-progress rule is a frame *newly* decoded, the IDR
 draining, or a P fragment acknowledged while the client has not refused
 anything since its last decode. A decoded *bit* is not progress: the mask is
 cumulative, so a client that refuses everything after its IDR still shows one
-for 64 frames; and a 0x0A blackout with the transport acks flowing is not a
+for 64 frames; and a 0x05 blackout with the transport acks flowing is not a
 stall. Frames sent for 500 ms since the last progress raise `h264_stalled`. The
 clock starts with the first frame sent that nothing has decoded yet and is
 cleared when the stream leaves H.264 (`abandon_h264_inflight`), so a stall that
@@ -1001,7 +1001,7 @@ so `header_ref_mismatches` and `refs_to_undisplayed` are not oracles for
 correctness here. The freeze bounds are absolute (two recoveries and the
 freeze allowance: 573 ms; at most 700 ms frozen in all), not scaled by how much
 was lost, so a slower recovery cannot raise them. Scenes: clean, iid 1 and 5 %
-loss, bursts, lost 0x0A frame feedback, reordering, tile re-entry, a lost IDR,
+loss, bursts, lost 0x05 frame feedback, reordering, tile re-entry, a lost IDR,
 a capacity drop (3 to 0.8 Mbit/s, with a steady load of new texture so the
 library's rate control is what holds it: the stream must stay within 1.2 x the
 share of the estimate in every second, and at least 0.6 x on average), a heavy

@@ -15,7 +15,7 @@
 //! decoded with libavcodec (lenient, so wrong pictures show instead of
 //! failing), and what the decoder did goes back through
 //! `ClientNet::h264_result`, exactly as the native renderer's does. The frame
-//! ack the server hears is the client's own 0x0A datagram, not a model of it.
+//! ack the server hears is the client's own 0x05 datagram, not a model of it.
 //! "A wrong picture displayed" is how drift shows.
 
 use ghostframe_client_core::{Event as CoreEvent, H264Outcome as CoreOutcome};
@@ -400,7 +400,7 @@ pub enum Pattern {
     /// per datagram, loss while in the bad state.
     Burst { enter: f64, exit: f64, loss: f64 },
     /// Loss on the acknowledgement path only (client -> server): the 0x06
-    /// batches and the 0x0A frame acks alike.
+    /// batches and the 0x05 frame acks alike.
     AckLoss(f64),
     /// Datagrams reordered within `window_us` on the frame path.
     Reorder { window_us: u64 },

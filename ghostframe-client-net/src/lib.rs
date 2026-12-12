@@ -937,7 +937,7 @@ impl ClientNet {
     }
 
     /// Report what the decoder did with an H.264 access unit; see
-    /// `ClientCore::h264_result`. The frame ack (0x0A) and any IDR request
+    /// `ClientCore::h264_result`. The frame ack (0x05) and any IDR request
     /// it implies go out now.
     pub fn h264_result(
         &mut self,

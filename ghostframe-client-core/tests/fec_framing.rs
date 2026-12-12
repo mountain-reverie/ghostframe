@@ -104,7 +104,7 @@ fn framed_tiles_are_delivered_and_ack_only() {
         outs.extend(drain(&mut framed, now));
         if outs
             .iter()
-            .any(|o| matches!(o, PollOutput::Datagram(d) if d[0] == 0x01))
+            .any(|o| matches!(o, PollOutput::Datagram(d) if d[0] == ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE))
         {
             break;
         }
@@ -117,7 +117,10 @@ fn framed_tiles_are_delivered_and_ack_only() {
         })
         .collect();
     assert_eq!(
-        types.iter().filter(|&&t| t == 0x01).count(),
+        types
+            .iter()
+            .filter(|&&t| t == ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE)
+            .count(),
         1,
         "exactly one ACK: {types:?}"
     );
@@ -223,7 +226,7 @@ fn ack_types(c: &mut ClientCore, from: u64) -> Vec<u8> {
         outs.extend(drain(c, now));
         if outs
             .iter()
-            .any(|o| matches!(o, PollOutput::Datagram(d) if d[0] == 0x01))
+            .any(|o| matches!(o, PollOutput::Datagram(d) if d[0] == ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE))
         {
             break;
         }
@@ -302,7 +305,7 @@ fn out_of_grid_tile_in_a_source_is_content_rejected() {
 }
 
 #[test]
-fn h264_fragment_under_framing_is_acked_once_in_v4_only() {
+fn h264_fragment_under_framing_is_acked_once() {
     let mut dg = fragment_frame(4, 0, true, &[7u8; 100], 1200)
         .unwrap()
         .remove(0);
@@ -310,7 +313,14 @@ fn h264_fragment_under_framing_is_acked_once_in_v4_only() {
     let mut c = core();
     c.handle_datagram(&source(60, 1, 0, true, &records(&[&dg])).encode(), 1_000);
     let types = ack_types(&mut c, 1_000);
-    assert_eq!(types.iter().filter(|&&t| t == 0x01).count(), 1, "{types:?}");
+    assert_eq!(
+        types
+            .iter()
+            .filter(|&&t| t == ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE)
+            .count(),
+        1,
+        "{types:?}"
+    );
 }
 
 #[test]
@@ -340,7 +350,7 @@ fn h264_fragment_dropped_after_the_ack_point_is_not_rejected() {
 }
 
 #[test]
-fn good_cdf53_pass_under_framing_is_neither_v3_acked_nor_rejected() {
+fn good_cdf53_pass_under_framing_is_neither_unacked_nor_rejected() {
     // Pass 0: present-passes bitmap with bit 0 set, then three empty planes.
     let mut p = vec![0x00, 0x41];
     for _ in 0..3 {
@@ -352,7 +362,10 @@ fn good_cdf53_pass_under_framing_is_neither_v3_acked_nor_rejected() {
     assert!(!evs.iter().any(|e| matches!(e, Event::DecodeError { .. })));
     assert!(status_records(&mut c, 1_000).is_empty());
     let types = ack_types(&mut c, 1_000);
-    assert!(types.contains(&0x01), "{types:?}");
+    assert!(
+        types.contains(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE),
+        "{types:?}"
+    );
 }
 
 #[test]

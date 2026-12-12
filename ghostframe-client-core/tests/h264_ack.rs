@@ -48,13 +48,17 @@ fn sent(core: &mut ClientCore, now_us: u64) -> (Vec<u32>, Vec<(u32, u8)>) {
     let mut status = Vec::new();
     while let Some(o) = core.poll_transmit(now_us) {
         match o {
-            PollOutput::Datagram(d) if d.first() == Some(&0x01) => acked.extend(
-                BundleAckBatch::decode(&d)
-                    .unwrap()
-                    .entries
-                    .iter()
-                    .map(|e| e.bundle_seq),
-            ),
+            PollOutput::Datagram(d)
+                if d.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE) =>
+            {
+                acked.extend(
+                    BundleAckBatch::decode(&d)
+                        .unwrap()
+                        .entries
+                        .iter()
+                        .map(|e| e.bundle_seq),
+                )
+            }
             PollOutput::RepairStatus(b) => status.extend(b),
             _ => {}
         }

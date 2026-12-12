@@ -97,7 +97,7 @@ acknowledgement (`io_bridge.rs`). Each acknowledged transmission becomes an
 |---|---|
 | sequence number | the transmission's `bundle_seq`, unwrapped past the `u32` wrap (`SeqUnwrap`) |
 | send time | the transmission's `depart_us` (when it left quinn's FIFO), in the emitter's clock, full width. Not `emit_us`: the delay signal should measure the path, not the host's queue. |
-| receive time | `arrival_us` from the ACK, the client's monotonic clock in microseconds modulo 2^32, unwrapped by `UsTimeline` (serial arithmetic; right while ACKs come less than about 35 minutes apart); handed to goog_cc in microseconds |
+| receive time | `arrival_us` from the ACK, the client's monotonic clock in microseconds modulo 2^32, unwrapped by `UsTimeline` (serial arithmetic; right while ACKs come less than about 35 minutes apart); floored to whole milliseconds at the goog_cc boundary (`receive_timestamp`); the wire keeps the microseconds |
 | size | wire bytes of the transmission (payload, headers, bundle frame; no UDP/IP framing) |
 | probe tag | the `ProbeTag` of the first record, from the cache that holds it ([3](#3-probing)) |
 

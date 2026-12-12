@@ -187,7 +187,11 @@ fn sent(core: &mut ClientCore) -> (bool, bool) {
     let (mut acked, mut rejected) = (false, false);
     while let Some(out) = core.poll_transmit(10_000_000) {
         match out {
-            PollOutput::Datagram(d) if d.first() == Some(&0x01) => acked = true,
+            PollOutput::Datagram(d)
+                if d.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE) =>
+            {
+                acked = true
+            }
             PollOutput::RepairStatus(_) => rejected = true,
             _ => {}
         }
