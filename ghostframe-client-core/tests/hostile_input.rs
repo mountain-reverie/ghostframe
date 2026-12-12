@@ -141,13 +141,13 @@ fn the_largest_cdf53_pass_is_one_datagram_and_completes() {
     // MAX_PASS_PAYLOAD (776 bytes): every plane byte is 0xFF, so each costs the
     // 2-byte escape; pass 0 also carries the 2-byte present_passes prefix.
     let mut core = test_core();
-    let mut payload = vec![0x00, 0x01];
+    let mut payload = vec![0x01, 0x00];
     for _ in 0..3 {
         let mut plane = Vec::new();
         for _ in 0..128 {
             plane.extend_from_slice(&[0x7F, 0xFF]);
         }
-        payload.extend_from_slice(&(plane.len() as u16).to_be_bytes());
+        payload.extend_from_slice(&(plane.len() as u16).to_le_bytes());
         payload.extend_from_slice(&plane);
     }
     assert_eq!(

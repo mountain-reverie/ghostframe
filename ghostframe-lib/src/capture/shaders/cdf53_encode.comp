@@ -703,8 +703,8 @@ void main() {
     barrier();
 
     // ---- Layout of the tile's payload, and its space in the buffer.
-    //   [present_passes u16 BE] then, per present pass in order, per channel:
-    //   [RLE length u16 BE][RLE bytes]
+    //   [present_passes u16 LE] then, per present pass in order, per channel:
+    //   [RLE length u16 LE][RLE bytes]
     if (l == 0u) {
         uint off = 2u;
         for (uint q = 0u; q < 42u; q++) {
@@ -720,8 +720,8 @@ void main() {
 
     // ---- Emit: every present stream's length and tokens into A.
     if (l == 0u) {
-        put_byte(0u, present >> 8);
-        put_byte(1u, present & 255u);
+        put_byte(0u, present & 255u);
+        put_byte(1u, present >> 8);
     }
     [[unroll]] for (uint p = 0u; p < 14u; p++) {
         uint q = p * 3u + ch;
@@ -729,8 +729,8 @@ void main() {
         stream_scan(q, line, cost, excl, total, next_nz);
         if (((present >> p) & 1u) != 0u) {
             if (line == 0u) {
-                put_byte(soff[q], total >> 8);
-                put_byte(soff[q] + 1u, total & 255u);
+                put_byte(soff[q], total & 255u);
+                put_byte(soff[q] + 1u, total >> 8);
             }
             uint word = P[q * 32u + line];
             bool p0z = (line != 0u) && ((P[q * 32u + line - 1u] >> 24) == 0u);

@@ -331,10 +331,10 @@ fn col_inverse(buf: &mut [i32], n: usize) {
 ///
 /// Each pass payload is the concatenation of 3 channels' RLE-encoded
 /// bit-planes in BGR order:
-///   [u16 BE len_B] [len_B bytes RLE bit-plane B]
-///   [u16 BE len_G] [len_G bytes RLE bit-plane G]
-///   [u16 BE len_R] [len_R bytes RLE bit-plane R]
-/// Pass 0's payload additionally carries a 2-byte big-endian
+///   [u16 LE len_B] [len_B bytes RLE bit-plane B]
+///   [u16 LE len_G] [len_G bytes RLE bit-plane G]
+///   [u16 LE len_R] [len_R bytes RLE bit-plane R]
+/// Pass 0's payload additionally carries a 2-byte little-endian
 /// `present_passes` prefix ahead of the 3-channel block, fixed at `0x3FFF`
 /// (all 14 passes) since this function never omits one -- every pass-0
 /// payload on the wire carries this prefix, dense or sparse, so decoders
@@ -349,8 +349,7 @@ pub fn encode_passes(coefficients: &[i16]) -> Vec<Vec<u8>> {
         let mut payload = Vec::new();
         if pass_idx == 0 {
             let present_passes: u16 = (1u16 << CDF53_PASS_COUNT) - 1;
-            payload.push((present_passes >> 8) as u8);
-            payload.push(present_passes as u8);
+            payload.extend_from_slice(&present_passes.to_le_bytes());
         }
         for ch in 0..CDF53_CHANNELS {
             let channel_offset = ch * CDF53_COEFFS_PER_CHANNEL;
@@ -358,8 +357,7 @@ pub fn encode_passes(coefficients: &[i16]) -> Vec<Vec<u8>> {
             let bit_plane = extract_bit_plane(channel, pass_idx);
             let rle = rle_encode(&bit_plane);
             let len = rle.len() as u16;
-            payload.push((len >> 8) as u8);
-            payload.push(len as u8);
+            payload.extend_from_slice(&len.to_le_bytes());
             payload.extend_from_slice(&rle);
         }
         passes.push(payload);
@@ -387,7 +385,7 @@ pub fn encode_passes(coefficients: &[i16]) -> Vec<Vec<u8>> {
 /// a tile that never mentions which of passes 1..13 to expect could not
 /// otherwise distinguish "not sent because empty" from "lost in transit".
 ///
-/// Pass 0's payload is a 2-byte big-endian `present_passes` prefix followed
+/// Pass 0's payload is a 2-byte little-endian `present_passes` prefix followed
 /// by the ordinary 3-channel length-prefixed block (see `encode_passes`).
 /// Passes 1..13, when present, are encoded exactly as `encode_passes` would.
 pub fn encode_passes_sparse(coefficients: &[i16]) -> (u16, Vec<(u8, Vec<u8>)>) {
@@ -420,14 +418,12 @@ pub fn encode_passes_sparse(coefficients: &[i16]) -> (u16, Vec<(u8, Vec<u8>)>) {
         }
         let mut payload = Vec::new();
         if pass_idx == 0 {
-            payload.push((present_passes >> 8) as u8);
-            payload.push(present_passes as u8);
+            payload.extend_from_slice(&present_passes.to_le_bytes());
         }
         for plane in &planes {
             let rle = rle_encode(plane);
             let len = rle.len() as u16;
-            payload.push((len >> 8) as u8);
-            payload.push(len as u8);
+            payload.extend_from_slice(&len.to_le_bytes());
             payload.extend_from_slice(&rle);
         }
         passes.push((pass_idx as u8, payload));
@@ -612,7 +608,7 @@ pub fn decode_passes(passes: &[&[u8]]) -> Vec<i16> {
     let mut decoded_planes: Vec<Vec<u8>> = Vec::with_capacity(passes.len());
     for (pass_idx, payload) in passes.iter().enumerate() {
         let mut plane = vec![0u8; CDF53_CHANNELS * (CDF53_COEFFS_PER_CHANNEL / 8)];
-        // Pass 0's payload carries a 2-byte big-endian `present_passes`
+        // Pass 0's payload carries a 2-byte little-endian `present_passes`
         // bitmap ahead of the 3-channel block (see `encode_passes` /
         // `encode_passes_sparse`); skip it here since this function only
         // reassembles coefficients and has no use for the bitmap itself.
@@ -628,7 +624,7 @@ pub fn decode_passes(passes: &[&[u8]]) -> Vec<i16> {
             if offset + 2 > payload.len() {
                 return zeroed();
             } // malformed; bail
-            let len = ((payload[offset] as u16) << 8) | (payload[offset + 1] as u16);
+            let len = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
             offset += 2;
             if offset + len as usize > payload.len() {
                 return zeroed();
@@ -952,13 +948,46 @@ mod tests_passes {
     }
 
     #[test]
+    fn cdf53_framing_is_little_endian() {
+        // A tile whose every pass is present: the bitmap is 0x3FFF, so its
+        // first two bytes are [0xFF, 0x3F] little-endian ([0x3F, 0xFF] big).
+        let original = tests::make_test_tile(0xABCD_EF01);
+        let coefficients = forward(&original);
+        let dense = encode_passes(&coefficients);
+        assert_eq!(dense[0][..2], [0xFF, 0x3F]);
+        // Every channel length is a little-endian u16 that exactly tiles the
+        // payload: walking the framing with `from_le_bytes` must end at the
+        // last byte of every pass, dense and sparse.
+        let (present, sparse) = encode_passes_sparse(&coefficients);
+        assert_eq!(
+            sparse.iter().find(|(p, _)| *p == 0).unwrap().1[..2],
+            present.to_le_bytes()
+        );
+        let all: Vec<&[u8]> = dense.iter().map(|p| p.as_slice()).collect();
+        let sparse_all: Vec<&[u8]> = sparse.iter().map(|(_, p)| p.as_slice()).collect();
+        for (i, payload) in all.iter().chain(sparse_all.iter()).enumerate() {
+            let is_pass0 = i == 0 || i == all.len();
+            let mut at = if is_pass0 { 2 } else { 0 };
+            for _ in 0..CDF53_CHANNELS {
+                let n = usize::from(u16::from_le_bytes([payload[at], payload[at + 1]]));
+                at += 2 + n;
+            }
+            assert_eq!(
+                at,
+                payload.len(),
+                "payload {i} framing is not little-endian"
+            );
+        }
+    }
+
+    #[test]
     fn encode_passes_sparse_pass0_prefix_carries_the_bitmap() {
         let original = tests::make_test_tile(0xABCD_EF01);
         let coefficients = forward(&original);
         let (present, sparse) = encode_passes_sparse(&coefficients);
         let pass0 = &sparse.iter().find(|(p, _)| *p == 0).unwrap().1;
         assert!(pass0.len() >= 2);
-        let parsed = ((pass0[0] as u16) << 8) | pass0[1] as u16;
+        let parsed = u16::from_le_bytes([pass0[0], pass0[1]]);
         assert_eq!(parsed, present);
     }
 
@@ -986,7 +1015,7 @@ mod tests_passes {
                 let mut plane = vec![0u8; 384];
                 let mut offset = 0;
                 for ch in 0..CDF53_CHANNELS {
-                    let len = ((raw[offset] as usize) << 8) | raw[offset + 1] as usize;
+                    let len = usize::from(u16::from_le_bytes([raw[offset], raw[offset + 1]]));
                     offset += 2;
                     let decoded = rle_decode(&raw[offset..offset + len]);
                     offset += len;

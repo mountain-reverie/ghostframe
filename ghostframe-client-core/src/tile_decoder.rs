@@ -1319,7 +1319,7 @@ mod tests {
                 generation: 0,
                 data: TileData::Cdf53Wire {
                     pass_idx: 1,
-                    streams: vec![0, 1, 0xFE, 0, 1, 0xFF], // short, then cut
+                    streams: vec![1, 0, 0xFE, 1, 0, 0xFF], // short, then cut
                     present_passes: None,
                     new_generation: true,
                 },

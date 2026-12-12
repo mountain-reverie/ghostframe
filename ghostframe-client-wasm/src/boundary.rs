@@ -332,7 +332,7 @@ mod tests {
         };
         let mut good = Vec::new();
         for _ in 0..3 {
-            good.extend_from_slice(&[0, 1, 0xFF]);
+            good.extend_from_slice(&[1, 0, 0xFF]);
         }
         match WasmEvent::from_event(wire(good)) {
             Some(WasmEvent::TilePayload {

@@ -44,22 +44,22 @@ fn tile_datagrams(
 }
 
 /// A CDF53 pass payload whose three channels each RLE-decode to 128 zero
-/// bytes: `[u16 BE len=1][0xFF]` per channel (0xFF => 128-byte zero run).
+/// bytes: `[u16 LE len=1][0xFF]` per channel (0xFF => 128-byte zero run).
 /// Valid for passes 1..13, which carry no present_passes prefix.
 fn valid_cdf53_payload() -> Vec<u8> {
     let mut p = Vec::new();
     for _ in 0..3 {
-        p.extend_from_slice(&[0x00, 0x01, 0xFF]);
+        p.extend_from_slice(&[0x01, 0x00, 0xFF]);
     }
     p
 }
 
 /// Same content as `valid_cdf53_payload`, but for pass 0: prefixed with a
-/// 2-byte big-endian `present_passes` bitmap. The tail-sweep/debounce tests
+/// 2-byte little-endian `present_passes` bitmap. The tail-sweep/debounce tests
 /// in this file want the tile to claim all 14 passes so the "missing"
 /// count they assert on (13 = passes 1..13) stays meaningful.
 fn valid_cdf53_pass0_payload() -> Vec<u8> {
-    let mut p = vec![0x3F, 0xFF]; // present_passes = 0x3FFF (all 14 passes).
+    let mut p = vec![0xFF, 0x3F]; // present_passes = 0x3FFF (all 14 passes).
     p.extend_from_slice(&valid_cdf53_payload());
     p
 }

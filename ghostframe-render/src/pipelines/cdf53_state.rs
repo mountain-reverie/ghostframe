@@ -1193,7 +1193,7 @@ mod tests {
                 let mut off = if p == 0 { 2 } else { 0 };
                 let mut plane = Vec::new();
                 for _ in 0..3 {
-                    let len = u16::from_be_bytes([payload[off], payload[off + 1]]) as usize;
+                    let len = u16::from_le_bytes([payload[off], payload[off + 1]]) as usize;
                     plane.extend(codec::rle_decode(&payload[off + 2..off + 2 + len]));
                     off += 2 + len;
                 }

@@ -68,7 +68,7 @@ pub enum TileData {
     /// sees it. Never produced by default.
     Cdf53Wire {
         pass_idx: u8,
-        /// The three `[u16 BE len][rle]` channel blocks, B, G, R: pass 0's
+        /// The three `[u16 LE len][rle]` channel blocks, B, G, R: pass 0's
         /// bitmap prefix and any trailing bytes are cut. Each expands to
         /// exactly 128 bytes, which validation checked.
         streams: Vec<u8>,

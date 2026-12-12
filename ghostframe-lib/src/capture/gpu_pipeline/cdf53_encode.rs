@@ -22,7 +22,7 @@ use crate::encoder::cdf53::{self, CDF53_PASS_COUNT, MAX_PASS_PAYLOAD};
 
 /// One CDF 5/3 tile's passes, encoded: what `cdf53::encode_passes_sparse`
 /// returns. `passes` is sorted by pass index; pass 0 is always present and its
-/// payload starts with the 2-byte big-endian `present_passes`.
+/// payload starts with the 2-byte little-endian `present_passes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cdf53Encoded {
     pub present_passes: u16,
@@ -80,7 +80,7 @@ pub(crate) enum RecordError {
     /// A pass marked present has no bytes.
     #[error("a pass that is present has no bytes")]
     PresentPassEmpty,
-    /// Pass 0 does not start with the big-endian `present_passes`.
+    /// Pass 0 does not start with the little-endian `present_passes`.
     #[error("pass 0 does not start with present_passes")]
     PrefixMismatch,
     /// A pass's three channel streams do not add up to its length.
@@ -166,7 +166,7 @@ pub(crate) fn decode_record(
             return Err(RecordError::PresentPassEmpty);
         }
         let bytes = &payload[at..at + l];
-        if p == 0 && bytes.get(..2) != Some(&present.to_be_bytes()[..]) {
+        if p == 0 && bytes.get(..2) != Some(&present.to_le_bytes()[..]) {
             return Err(RecordError::PrefixMismatch);
         }
         if !streams_fit(bytes, p == 0) {
@@ -183,7 +183,7 @@ pub(crate) fn decode_record(
 
 /// Whether `pass` is laid out as `encode_passes_sparse` writes it: the 2-byte
 /// `present_passes` prefix when `has_prefix` (pass 0), then three channel
-/// streams, each a 2-byte big-endian length and that many bytes, ending exactly
+/// streams, each a 2-byte little-endian length and that many bytes, ending exactly
 /// at the end of the pass.
 fn streams_fit(pass: &[u8], has_prefix: bool) -> bool {
     let mut at = if has_prefix { 2usize } else { 0 };
@@ -191,7 +191,7 @@ fn streams_fit(pass: &[u8], has_prefix: bool) -> bool {
         let Some(head) = pass.get(at..).and_then(|r| r.get(..2)) else {
             return false;
         };
-        let n = usize::from(u16::from_be_bytes([head[0], head[1]]));
+        let n = usize::from(u16::from_le_bytes([head[0], head[1]]));
         match at.checked_add(2).and_then(|a| a.checked_add(n)) {
             Some(end) if end <= pass.len() => at = end,
             _ => return false,
@@ -441,12 +441,12 @@ mod tests {
         let body = |n: usize| {
             let mut v = Vec::new();
             for c in 0..3u8 {
-                v.extend_from_slice(&[0, n as u8]);
+                v.extend_from_slice(&[n as u8, 0]);
                 v.extend(std::iter::repeat_n(c + 1, n));
             }
             v
         };
-        let mut p0 = vec![0, 0b1011];
+        let mut p0 = vec![0b1011, 0];
         p0.extend(body(2));
         Cdf53Encoded {
             present_passes: 0b1011,
@@ -576,23 +576,23 @@ mod tests {
         let enc = sample();
         let (mut rec, mut payload) = pack(&enc, 0);
         rec[2] |= 1 << 2; // pass 2 marked present, still zero bytes
-        payload[1] |= 1 << 2; // and in pass 0's own prefix, which is checked first
+        payload[0] |= 1 << 2; // and in pass 0's own prefix, which is checked first
         assert_eq!(decode(&rec, &payload), Err(RecordError::PresentPassEmpty));
     }
 
     #[test]
     fn a_pass_whose_streams_disagree_with_its_length_is_refused() {
         // Pass 0: prefix, then streams at payload[2..], [2+2+2..], ... in sample().
-        // First stream's length byte is payload[3] (prefix 2 bytes + high byte).
+        // First stream's length low byte is payload[2] (after the 2-byte prefix).
         let (rec, payload) = pack(&sample(), 0);
         let mut bad = payload.clone();
-        bad[3] += 1; // pass 0, stream 0 claims one byte more
+        bad[2] += 1; // pass 0, stream 0 claims one byte more
         assert_eq!(decode(&rec, &bad), Err(RecordError::StreamLengths));
         // A later pass: pass 1 starts after pass 0's bytes; its first
-        // stream's length low byte is at pass1_start + 1.
+        // stream's length low byte is at pass1_start.
         let p0 = sample().passes[0].1.len();
         let mut bad = payload.clone();
-        bad[p0 + 1] += 1;
+        bad[p0] += 1;
         assert_eq!(decode(&rec, &bad), Err(RecordError::StreamLengths));
         // A pass truncated to one byte (the record's lengths follow).
         let enc = sample();
@@ -649,7 +649,7 @@ mod tests {
                     }
                     for _ in 0..3 {
                         let n = (next() % 6) as usize;
-                        payload[at..at + 2].copy_from_slice(&(n as u16).to_be_bytes());
+                        payload[at..at + 2].copy_from_slice(&(n as u16).to_le_bytes());
                         at += 2 + n;
                     }
                     *l = (at - start) as u32;
@@ -663,7 +663,7 @@ mod tests {
                 }
                 rec[10] = tile;
                 rec[11] = 0;
-                payload[off..off + 2].copy_from_slice(&(present as u16).to_be_bytes());
+                payload[off..off + 2].copy_from_slice(&(present as u16).to_le_bytes());
             }
             let used = (next() % 1100) as usize;
             // Half the unstructured records are decoded for the tile they name,
@@ -694,7 +694,7 @@ mod tests {
         let enc = Cdf53Encoded::of_tile(&tile);
         assert_eq!(enc.present_passes & 1, 1);
         assert_eq!(enc.passes[0].0, 0);
-        assert_eq!(enc.passes[0].1[..2], enc.present_passes.to_be_bytes());
+        assert_eq!(enc.passes[0].1[..2], enc.present_passes.to_le_bytes());
         assert!(enc.passes.windows(2).all(|w| w[0].0 < w[1].0));
         assert_eq!(enc.passes.len(), enc.present_passes.count_ones() as usize);
     }
@@ -706,7 +706,7 @@ mod tests {
         for (p, bytes) in &enc.passes {
             let mut at = if *p == 0 { 2 } else { 0 };
             for _ in 0..3 {
-                let n = usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]));
+                let n = usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
                 out.push((*p, cdf53::rle_decode(&bytes[at + 2..at + 2 + n])));
                 at += 2 + n;
             }
