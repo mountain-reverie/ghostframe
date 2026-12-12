@@ -995,6 +995,61 @@ fn log_input_forwarded(input: InputToSend) -> InputToSend {
     input
 }
 
+/// Frames a deferring backend has been handed and not yet reported idle.
+///
+/// The watchdog matters more than it looks: the export ring has three
+/// buffers, so a backend that loses one idle report freezes the window after
+/// exactly three frames with no error anywhere. Rather than trust the
+/// contract, a frame held too long is released anyway and the lapse logged.
+///
+/// "Too long" is counted from when a frame was *superseded*, not from when it
+/// was presented, and the newest frame is never overdue. A display server may
+/// keep reading the buffer on screen until a newer one replaces it: a Wayland
+/// compositor does exactly that (`wl_buffer.release` comes after the next
+/// commit), so on a static screen the newest frame is held indefinitely, and
+/// is supposed to be. Releasing it there would hand the ring the buffer being
+/// displayed, the race the deferral exists to remove. The ring still has its
+/// other buffers while it waits.
+#[derive(Debug, Default)]
+struct InFlightFrames {
+    /// Older frames, by when a newer one superseded them.
+    superseded: std::collections::HashMap<u32, Instant>,
+    /// The most recently presented frame still held.
+    newest: Option<u32>,
+}
+
+impl InFlightFrames {
+    fn presented(&mut self, frame_id: u32, now: Instant) {
+        if let Some(prev) = self.newest.replace(frame_id) {
+            self.superseded.insert(prev, now);
+        }
+    }
+
+    /// The backend reported `frame_id` idle. `true` if it was held here (a
+    /// frame the watchdog already released is not released twice).
+    fn idle(&mut self, frame_id: u32) -> bool {
+        if self.newest == Some(frame_id) {
+            self.newest = None;
+            return true;
+        }
+        self.superseded.remove(&frame_id).is_some()
+    }
+
+    /// Remove and return every superseded frame held longer than `watchdog`.
+    fn take_overdue(&mut self, now: Instant, watchdog: Duration) -> Vec<u32> {
+        let overdue: Vec<u32> = self
+            .superseded
+            .iter()
+            .filter(|(_, at)| now.saturating_duration_since(**at) > watchdog)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &overdue {
+            self.superseded.remove(id);
+        }
+        overdue
+    }
+}
+
 /// Drive the render/event loop until the user quits, the window is closed,
 /// `should_quit` says to stop, or the connection drops. See the
 /// module-level pseudocode for the shape this mirrors.
@@ -1044,15 +1099,9 @@ pub fn run_window_loop(
     // nothing has been presented yet either.
     let mut placement = Placement::centre(0, 0, out_w, out_h);
 
-    // Frames presented but not yet reported idle by the backend, with when
-    // they were presented. Only populated when the backend defers release.
-    //
-    // The watchdog below matters more than it looks: the export ring has three
-    // buffers, so a backend that loses one idle report freezes the window after
-    // exactly three frames with no error anywhere. Rather than trust the
-    // contract, a frame held too long is released anyway and the lapse logged.
-    let mut in_flight_frames: std::collections::HashMap<u32, Instant> =
-        std::collections::HashMap::new();
+    // Frames presented but not yet reported idle by the backend. Only
+    // populated when the backend defers release; see `InFlightFrames`.
+    let mut in_flight_frames = InFlightFrames::default();
     // Generous: it bounds a bug, it does not pace anything. Too short and it
     // reintroduces the very race the deferral exists to remove.
     const IDLE_WATCHDOG: Duration = Duration::from_millis(500);
@@ -1136,7 +1185,7 @@ pub fn run_window_loop(
                         if !presented || !backend.defers_buffer_release() {
                             client.release_frame(frame.frame_id);
                         } else {
-                            in_flight_frames.insert(frame.frame_id, Instant::now());
+                            in_flight_frames.presented(frame.frame_id, Instant::now());
                         }
                         present_result
                             .map_err(|e| CommandError::Message(format!("presenting frame: {e}")))?;
@@ -1173,25 +1222,15 @@ pub fn run_window_loop(
 
         if backend.defers_buffer_release() {
             for frame_id in backend.take_idle_frames() {
-                if in_flight_frames.remove(&frame_id).is_some() {
+                if in_flight_frames.idle(frame_id) {
                     client.release_frame(frame_id);
                 }
             }
 
-            let now = Instant::now();
-
-            let overdue: Vec<u32> = in_flight_frames
-                .iter()
-                .filter(|(_, at)| now.saturating_duration_since(**at) > IDLE_WATCHDOG)
-                .map(|(id, _)| *id)
-                .collect();
-
-            for frame_id in overdue {
-                in_flight_frames.remove(&frame_id);
-
+            for frame_id in in_flight_frames.take_overdue(Instant::now(), IDLE_WATCHDOG) {
                 tracing::warn!(
                     frame_id,
-                    "no PresentIdleNotify within the watchdog; releasing anyway -- the window would otherwise freeze after three frames"
+                    "the display server never reported this frame idle within the watchdog; releasing anyway -- the window would otherwise freeze after three frames"
                 );
 
                 client.release_frame(frame_id);
@@ -1252,10 +1291,41 @@ pub fn run_window_loop(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectInputs, GpuOptions, LoginSettings, connect_config, encode_ppm, gpu_options,
-        h264_allowed, open_state_dir, state_dir_from, write_file_atomically,
+        ConnectInputs, GpuOptions, InFlightFrames, LoginSettings, connect_config, encode_ppm,
+        gpu_options, h264_allowed, open_state_dir, state_dir_from, write_file_atomically,
     };
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    const WD: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn the_frame_on_screen_is_never_overdue() {
+        let t0 = Instant::now();
+        let mut f = InFlightFrames::default();
+        f.presented(1, t0);
+        assert!(f.take_overdue(t0 + Duration::from_secs(60), WD).is_empty());
+        assert!(f.idle(1));
+        assert!(!f.idle(1), "reported once");
+    }
+
+    #[test]
+    fn a_superseded_frame_is_timed_from_when_it_was_replaced() {
+        let t0 = Instant::now();
+        let mut f = InFlightFrames::default();
+        f.presented(1, t0);
+        // Shown for 10 s, then replaced: not overdue at once.
+        let t1 = t0 + Duration::from_secs(10);
+        f.presented(2, t1);
+        assert!(
+            f.take_overdue(t1 + Duration::from_millis(100), WD)
+                .is_empty()
+        );
+        assert_eq!(f.take_overdue(t1 + Duration::from_millis(600), WD), vec![1]);
+        assert!(!f.idle(1), "the watchdog already released it");
+        assert!(f.take_overdue(t1 + Duration::from_secs(60), WD).is_empty());
+        assert!(f.idle(2));
+    }
 
     fn scratch(label: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("gf-cli-{label}-{}", std::process::id()));
@@ -1542,12 +1612,12 @@ mod tests {
         // while `first` is held, and the child keeps the lock's open file
         // description until it execs: the lock is free again within
         // microseconds, not at the instant of the drop. Retry briefly.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match open_state_dir(&dir, false) {
                 Ok(_) => break,
-                Err(e) if std::time::Instant::now() >= deadline => panic!("free again: {e}"),
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(e) if Instant::now() >= deadline => panic!("free again: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
             }
         }
         std::fs::remove_dir_all(&dir).ok();

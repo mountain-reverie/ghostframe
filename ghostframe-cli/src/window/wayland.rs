@@ -102,6 +102,50 @@ struct CachedBuffer {
     modifier: u64,
 }
 
+/// Which frame each `wl_buffer` holds for the compositor, so a frame is handed
+/// back to the export ring only on that buffer's `wl_buffer.release`.
+///
+/// Handing it back when `present` returns (as this backend once did) let the
+/// ring pick the buffer the compositor was still showing for the next publish:
+/// the blit could tear the picture, and the same `wl_buffer` was attached to
+/// commit after commit (#529).
+#[derive(Debug, Default)]
+struct ReleaseTracker {
+    /// `buffer_id` -> the frame attached in it, not yet released.
+    held: HashMap<u32, u32>,
+    /// Frames to hand back, drained by `take_idle_frames`.
+    idle: Vec<u32>,
+}
+
+impl ReleaseTracker {
+    fn attached(&mut self, buffer_id: u32, frame_id: u32) {
+        // Attached again before its release. The ring does not republish into
+        // a buffer it has not been given back, so this is a frame the loop's
+        // watchdog already released; one `release` will cover both attaches,
+        // and handing the old id back again is ignored by the loop.
+        if let Some(prev) = self.held.insert(buffer_id, frame_id) {
+            self.idle.push(prev);
+        }
+    }
+
+    /// The compositor released `buffer_id`, or its `wl_buffer` was destroyed
+    /// (no release will come for it then).
+    fn released(&mut self, buffer_id: u32) {
+        if let Some(frame_id) = self.held.remove(&buffer_id) {
+            self.idle.push(frame_id);
+        }
+    }
+
+    /// A frame that was never attached, so nothing holds it.
+    fn not_attached(&mut self, frame_id: u32) {
+        self.idle.push(frame_id);
+    }
+
+    fn take_idle(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.idle)
+    }
+}
+
 /// evdev button codes (from `linux/input-event-codes.h`, re-exported as
 /// constants by SCTK's `seat::pointer` module) to the X11-style button
 /// numbers the ghostframe wire uses: 1 = left, 2 = middle, 3 = right.
@@ -187,6 +231,10 @@ struct AppData {
     /// sent (see [`notches`]).
     wheel: WheelAccum,
     buffers: HashMap<u32, CachedBuffer>,
+    /// Which frames the compositor still holds; see [`ReleaseTracker`].
+    releases: ReleaseTracker,
+    /// Whether any buffer has been committed to the surface yet.
+    has_content: bool,
     feedback: Option<DmabufFeedback>,
     /// `wp_presentation`, when the compositor offers it: every present asks
     /// for feedback, and the library's frame clock latches to it.
@@ -231,6 +279,7 @@ impl AppData {
         // explicitly rather than leaking the compositor-side object.
         if let Some(stale) = stale {
             stale.wl_buffer.destroy();
+            self.releases.released(frame.buffer_id);
         }
         Ok(out)
     }
@@ -292,6 +341,8 @@ impl WaylandBackend {
             events: Vec::new(),
             wheel: WheelAccum::default(),
             buffers: HashMap::new(),
+            releases: ReleaseTracker::default(),
+            has_content: false,
             feedback: None,
             presentation,
             presentation_clock: None,
@@ -366,6 +417,15 @@ impl Backend for WaylandBackend {
         frame: &PublishedFrame,
         _placement: &Placement,
     ) -> Result<(), WindowError> {
+        // No damage means this buffer holds what the surface already shows:
+        // `frame.damage` is relative to the buffer's own last contents, which
+        // is never newer than the frame on screen. A commit would change
+        // nothing, and the compositor would rightly answer its presentation
+        // feedback `discarded` (#529). Hand the frame straight back instead.
+        if frame.damage.is_empty() && self.state.has_content {
+            self.state.releases.not_attached(frame.frame_id);
+            return Ok(());
+        }
         let buffer = self.state.buffer_for(frame, &self.qh)?;
         let surface = self.state.window.wl_surface();
         surface.attach(Some(&buffer), 0, 0);
@@ -377,6 +437,10 @@ impl Backend for WaylandBackend {
             p.feedback(surface, &self.qh, ());
         }
         surface.commit();
+        self.state
+            .releases
+            .attached(frame.buffer_id, frame.frame_id);
+        self.state.has_content = true;
         self.conn
             .flush()
             .map_err(|e| WindowError::Wayland(format!("flush after present: {e}")))?;
@@ -432,6 +496,16 @@ impl Backend for WaylandBackend {
 
     fn take_presentation(&mut self) -> Option<(u64, u32)> {
         self.state.presented.take()
+    }
+
+    /// The compositor reads a dmabuf until it says otherwise
+    /// (`wl_buffer.release`), usually after the next commit replaced it.
+    fn defers_buffer_release(&self) -> bool {
+        true
+    }
+
+    fn take_idle_frames(&mut self) -> Vec<u32> {
+        self.state.releases.take_idle()
     }
 }
 
@@ -905,11 +979,15 @@ impl DmabufHandler for AppData {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _buffer: &wl_buffer::WlBuffer,
+        buffer: &wl_buffer::WlBuffer,
     ) {
-        // A release just means the compositor is done reading this buffer
-        // for the commit that used it; the cache in `AppData::buffers`
-        // keeps it alive for reuse regardless.
+        // The compositor is done reading this buffer: the frame in it can go
+        // back to the export ring. The cache in `AppData::buffers` keeps the
+        // `wl_buffer` alive for reuse regardless. A release for a buffer no
+        // longer cached (destroyed by a resize) was already accounted for.
+        if let Some((&buffer_id, _)) = self.buffers.iter().find(|(_, c)| &c.wl_buffer == buffer) {
+            self.releases.released(buffer_id);
+        }
     }
 }
 
@@ -970,6 +1048,39 @@ delegate_dispatch2!(AppData);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_goes_back_only_when_its_buffer_is_released() {
+        let mut r = ReleaseTracker::default();
+        r.attached(0, 10);
+        r.attached(1, 11);
+        assert!(r.take_idle().is_empty(), "still held by the compositor");
+        r.released(0);
+        assert_eq!(r.take_idle(), vec![10]);
+        assert!(r.take_idle().is_empty(), "reported once");
+        r.released(0);
+        assert!(r.take_idle().is_empty(), "a second release has no frame");
+        r.released(1);
+        assert_eq!(r.take_idle(), vec![11]);
+    }
+
+    #[test]
+    fn a_frame_never_attached_goes_back_at_once() {
+        let mut r = ReleaseTracker::default();
+        r.attached(0, 10);
+        r.not_attached(11);
+        assert_eq!(r.take_idle(), vec![11]);
+    }
+
+    #[test]
+    fn a_buffer_attached_again_hands_back_the_older_frame() {
+        let mut r = ReleaseTracker::default();
+        r.attached(0, 10);
+        r.attached(0, 12);
+        assert_eq!(r.take_idle(), vec![10]);
+        r.released(0);
+        assert_eq!(r.take_idle(), vec![12]);
+    }
 
     #[test]
     fn a_presentation_time_on_another_clock_is_rebased_onto_monotonic() {
