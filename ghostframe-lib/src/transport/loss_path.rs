@@ -217,11 +217,19 @@ mod tests {
     use bytes::Bytes;
 
     fn pass(i: u32) -> Bytes {
-        let mut v = vec![0u8; 25];
-        v[0..4].copy_from_slice(&(0x8000_0000 | i).to_be_bytes());
-        v[6..8].copy_from_slice(&1u16.to_be_bytes());
-        v[20..24].copy_from_slice(&1u32.to_be_bytes());
-        Bytes::from(v)
+        Bytes::from(
+            ghostframe_protocol::record::TileRecord {
+                codec: crate::transport::protocol::Codec::PalRle,
+                repaint: false,
+                pass: 0,
+                frame_seq: i,
+                tile_x: 0,
+                tile_y: 0,
+                generation: 1,
+                payload: &[0u8; 11],
+            }
+            .encode(),
+        )
     }
 
     /// `n` passes sent and departed at `t0`, in the emitter and the ledger.
@@ -312,10 +320,19 @@ mod deferred_tests {
     use bytes::Bytes;
 
     fn pass(i: u32) -> Bytes {
-        let mut v = vec![0u8; 25];
-        v[0..4].copy_from_slice(&(0x8000_0000u32 | i).to_be_bytes());
-        v[6..8].copy_from_slice(&1u16.to_be_bytes());
-        Bytes::from(v)
+        Bytes::from(
+            ghostframe_protocol::record::TileRecord {
+                codec: crate::transport::protocol::Codec::PalRle,
+                repaint: false,
+                pass: 0,
+                frame_seq: i,
+                tile_x: 0,
+                tile_y: 0,
+                generation: 1,
+                payload: &[0u8; 11],
+            }
+            .encode(),
+        )
     }
 
     /// Put what the emitter sent on the books, departed at `at`.
@@ -721,9 +738,18 @@ mod h264_tests {
     }
 
     fn pass(i: u32) -> Bytes {
-        let mut v = vec![0u8; 25];
-        v[0..4].copy_from_slice(&(0x8000_0000 | i).to_be_bytes());
-        v[6..8].copy_from_slice(&1u16.to_be_bytes());
-        Bytes::from(v)
+        Bytes::from(
+            ghostframe_protocol::record::TileRecord {
+                codec: crate::transport::protocol::Codec::PalRle,
+                repaint: false,
+                pass: 0,
+                frame_seq: i,
+                tile_x: 0,
+                tile_y: 0,
+                generation: 1,
+                payload: &[0u8; 11],
+            }
+            .encode(),
+        )
     }
 }

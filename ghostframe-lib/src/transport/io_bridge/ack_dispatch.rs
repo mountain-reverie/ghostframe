@@ -358,7 +358,8 @@ impl IoBridge {
                         .cache
                         .get(&k)
                         // The TILE record's codec byte.
-                        .and_then(|e| e.datagram.get(1).copied())
+                        .and_then(|e| ghostframe_protocol::record::peek_tile(&e.datagram))
+                        .map(|(c, _)| c)
                         .unwrap_or(255);
                     eprintln!(
                         "RTOPROBE ack codec={} pass={} latency_us={}",

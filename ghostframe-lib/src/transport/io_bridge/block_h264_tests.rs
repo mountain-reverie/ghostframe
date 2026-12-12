@@ -14,17 +14,6 @@ use tokio::net::UnixStream;
 const H: ConnectionHandle = ConnectionHandle(3);
 const RAW: usize = 1000;
 
-fn meta() -> frame::FrameMeta {
-    frame::FrameMeta {
-        width: 64,
-        height: 64,
-        stride: 256,
-        timestamp_us: 0,
-        capture_done_ns: 0,
-        unchanged: false,
-    }
-}
-
 /// Plans frame `seq` with the manager and commits what the plan says (an
 /// access unit of `len` bytes); returns the frame_seq.
 fn send(b: &mut IoBridge, seq: u32, len: usize) -> u32 {
@@ -44,7 +33,7 @@ fn send(b: &mut IoBridge, seq: u32, len: usize) -> u32 {
             encode_us: 0,
         },
     };
-    assert!(b.h264_refs_commit(&plan, au, &meta(), RAW - 100, now_std()));
+    assert!(b.h264_refs_commit(&plan, au, RAW - 100, now_std()));
     b.pump_admission();
     b.close_block_on_empty();
     b.service_pending_repairs();

@@ -101,8 +101,7 @@ impl Default for EmissionQueue {
 /// Whether `bytes` is an H264_FRAGMENT record rather than a tile record: the
 /// kind byte says so.
 fn is_frame_datagram(bytes: &[u8]) -> bool {
-    use ghostframe_protocol::record::{H264_FRAGMENT_HEADER_LEN, RECORD_KIND_H264_FRAGMENT};
-    bytes.len() >= H264_FRAGMENT_HEADER_LEN && bytes[0] == RECORD_KIND_H264_FRAGMENT
+    ghostframe_protocol::record::fragment_frame_seq(bytes).is_some()
 }
 
 fn frame_len(e: &Emission) -> usize {
@@ -175,10 +174,9 @@ impl EmissionQueue {
         let mut freed = 0usize;
         self.queue.retain(|e| {
             let Emission::Source(b, ..) = e;
-            if !is_frame_datagram(b) {
+            let Some(frame_seq) = ghostframe_protocol::record::fragment_frame_seq(b) else {
                 return true;
-            }
-            let frame_seq = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) & 0x7FFF_FFFF;
+            };
             if !doomed(frame_seq) {
                 return true;
             }

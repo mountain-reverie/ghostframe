@@ -150,19 +150,17 @@ pub(super) struct Mode {
     pub(super) exit_repaint: exit_repaint::ExitRepaint,
 }
 
-/// Bytes every H.264 fragment's payload is cut short of its record's room: 12.
+/// Bytes every H.264 fragment's payload is cut short of its record's room: 9.
 ///
 /// 3 of them were the room for the XOR parity's group header; the parity is
-/// gone, but they stay because the population gates in `browserless_h264` are
-/// knife-edge to fragment sizes (dropping them flipped four of them at once,
-/// with no change in the scenes). 6 are what the H264_FRAGMENT header saved
-/// over the old frame header (22 bytes, now 16). The last 3 are the re-tune:
-/// with 9, scenes 4, 6C, 10 and the capacity step-up of `browserless_h264`
-/// moved (the sim is deterministic and chaotic in fragment sizes: of the
-/// reserves 0 to 12 only 12 held all four, measured 2026-12-12), so the
-/// reserve was moved and no gate was. Spending any of it is its own change,
-/// with those gates re-measured.
-pub(super) const H264_FRAGMENT_RESERVE: usize = 3 + 6 + 3;
+/// gone, but they stay so the payload does not change. 6 are what the
+/// H264_FRAGMENT header saved over the old frame header (22 bytes, now 16),
+/// so a fragment carries the 1156 bytes it carried. The wire is still shorter
+/// by those 6 bytes, and the `browserless_h264` sims are byte-chaotic: scenes
+/// 4, 6C, 10 and the capacity step-up moved on that alone (padding every
+/// record back to its old wire size restores them; see the fix report of
+/// 2026-12-12 and the notes in those scenes).
+pub(super) const H264_FRAGMENT_RESERVE: usize = 3 + 6;
 
 /// Bytes every tile payload is cut short of its record's room: 10, what the
 /// TILE header saved over the old datagram and tile headers (24 bytes, now 14).
@@ -3149,4 +3147,23 @@ impl IoBridge {
             })
             .collect()
     }
+}
+
+/// An H264_FRAGMENT record of `len` bytes, for tests that need a probe-padding
+/// template (the emitter sets the pad bit through the record's kind).
+#[cfg(test)]
+pub(crate) fn pad_template_for_test(len: usize) -> bytes::Bytes {
+    use ghostframe_protocol::record::{H264_FRAGMENT_HEADER_LEN, H264Fragment};
+    bytes::Bytes::from(
+        H264Fragment {
+            flags: 0,
+            slots: 0,
+            frame_seq: 1,
+            frag_idx: 0,
+            frag_total: 1,
+            ref_frame_seq: 0,
+            payload: &vec![7u8; len.saturating_sub(H264_FRAGMENT_HEADER_LEN)],
+        }
+        .encode(),
+    )
 }

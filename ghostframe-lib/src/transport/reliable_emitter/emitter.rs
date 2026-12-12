@@ -638,15 +638,13 @@ impl ReliableTileEmitter {
     pub fn submit_h264_pad(&mut self, template: &Bytes, probe: ProbeTag, now: Instant) -> usize {
         let wire_seq = self.alloc.allocate();
         let mut buf = BytesMut::from(&template[..]);
-        debug_assert!(
-            buf.len() >= H264_FRAGMENT_HEADER_LEN,
-            "an H.264 fragment record has a 16-byte header"
+        // The pad bit: the client acknowledges the record and discards it,
+        // whatever frame it names.
+        let is_fragment = ghostframe_protocol::record::set_fragment_flags(
+            &mut buf,
+            crate::transport::protocol::FRAME_FLAG_PAD,
         );
-        if buf.len() >= H264_FRAGMENT_HEADER_LEN {
-            // The pad bit (the flags byte, offset 1): the client acknowledges
-            // the record and discards it, whatever frame it names.
-            buf[1] |= crate::transport::protocol::FRAME_FLAG_PAD;
-        }
+        debug_assert!(is_fragment, "a pad template is an H264_FRAGMENT record");
         let bytes: Bytes = buf.freeze();
         let len = bytes.len();
         self.transmissions.push(EmittedDatagram {
@@ -1093,7 +1091,8 @@ impl ReliableTileEmitter {
             // [RTO-PROBE] temporary instrumentation.
             if self.rto_probe {
                 // The TILE record's codec byte.
-                let probe_codec = entry.datagram.get(1).copied().unwrap_or(255);
+                let probe_codec =
+                    ghostframe_protocol::record::peek_tile(&entry.datagram).map_or(255, |(c, _)| c);
                 eprintln!(
                     "RTOPROBE retx cause={:?} codec={} pass={} age_since_first_us={} age_since_last_us={} attempts={}",
                     cause,
@@ -1660,10 +1659,10 @@ fn datagram_fp(f: &[u8]) -> (u32, u8, u8, u8) {
         h = h.wrapping_mul(0x0100_0193);
     }
     // The TILE record's codec is its second byte.
-    let codec_byte = f.get(1).copied().unwrap_or(0xFF);
-    // PalRle payload starts at [14]: [14]=flags, [15]=palette_id.
-    let flags_byte = f.get(14).copied().unwrap_or(0xFF);
-    let pid_byte = f.get(15).copied().unwrap_or(0xFF);
+    // PalRle payload: [0]=flags, [1]=palette_id.
+    let (codec_byte, payload) = ghostframe_protocol::record::peek_tile(f).unwrap_or((0xFF, &[]));
+    let flags_byte = payload.first().copied().unwrap_or(0xFF);
+    let pid_byte = payload.get(1).copied().unwrap_or(0xFF);
     (h, codec_byte, pid_byte, flags_byte)
 }
 

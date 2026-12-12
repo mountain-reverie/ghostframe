@@ -791,6 +791,12 @@ impl ClientNet {
         self.core.wire_loss_stats()
     }
 
+    /// `ClientCore::record_skip_counts`: records skipped or refused, as
+    /// `(reserved, unknown, malformed)`. Measurement only.
+    pub fn record_skip_counts(&self) -> (u64, u64, u64) {
+        self.core.record_skip_counts()
+    }
+
     /// `ClientCore::block_stats`. Measurement only.
     pub fn block_stats(&self) -> ghostframe_client_core::fec_rx::BlockStats {
         self.core.block_stats()

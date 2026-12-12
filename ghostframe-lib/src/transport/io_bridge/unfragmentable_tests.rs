@@ -11,17 +11,6 @@ const H: ConnectionHandle = ConnectionHandle(3);
 /// The datagram size a frame is fragmented for.
 const DG: usize = 900;
 
-fn meta() -> frame::FrameMeta {
-    frame::FrameMeta {
-        width: 64,
-        height: 64,
-        stride: 256,
-        timestamp_us: 0,
-        capture_done_ns: 0,
-        unchanged: false,
-    }
-}
-
 async fn bridge() -> IoBridge {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
@@ -55,7 +44,7 @@ fn commit(b: &mut IoBridge, seq: u32, len: usize) -> (bool, crate::encoder::h264
             encode_us: 0,
         },
     };
-    (b.h264_refs_commit(&plan, au, &meta(), DG, now_std()), plan)
+    (b.h264_refs_commit(&plan, au, DG, now_std()), plan)
 }
 
 /// Bytes that need one fragment more than the protocol allows at `DG`.

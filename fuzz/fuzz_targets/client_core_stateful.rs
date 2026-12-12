@@ -42,10 +42,10 @@ const MAX_FRAME_ASSEMBLIES: usize = 4;
 enum Record {
     Tile {
         frame_seq: u32,
-        tile_x: u8,
-        tile_y: u8,
+        tile_x: u16,
+        tile_y: u16,
         codec: u8,
-        generation: u8,
+        generation: u16,
         pass: u8,
         payload: Vec<u8>,
     },
@@ -63,6 +63,12 @@ enum Record {
         height: u32,
     },
     Eviction(u8),
+    /// A record of a kind the receiver does not decode: reserved (0x06 to
+    /// 0x08) or unassigned. It is skipped by its length and counted.
+    Other {
+        kind: u8,
+        body: Vec<u8>,
+    },
 }
 
 #[derive(Arbitrary, Debug)]
@@ -136,9 +142,9 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
                 repaint: false,
                 pass: *pass & MAX_TILE_PASS,
                 frame_seq: *frame_seq & FRAME_SEQ_MASK,
-                tile_x: u16::from(*tile_x),
-                tile_y: u16::from(*tile_y),
-                generation: u16::from(*generation),
+                tile_x: *tile_x,
+                tile_y: *tile_y,
+                generation: *generation,
                 payload: &payload[..payload.len().min(1024)],
             };
             vec![record.encode()]
@@ -175,9 +181,20 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
             height,
         } => vec![build_frame_dimensions_record(
             *frame_seq & FRAME_SEQ_MASK,
-            u32::from(*width),
-            u32::from(*height),
+            *width,
+            *height,
         )],
+        Record::Other { kind, body } => {
+            // 0x06 to 0x08 are reserved; everything from 0x09 up is unassigned
+            // (0x01 to 0x05 are the five kinds the receiver decodes).
+            let kind = match kind % 4 {
+                k @ 0..=2 => 0x06 + k,
+                _ => 0x09 + (kind / 4) % 0xF0,
+            };
+            let mut r = vec![kind];
+            r.extend_from_slice(&body[..body.len().min(64)]);
+            vec![r]
+        }
         Record::Eviction(b) => {
             vec![build_eviction_record(if *b == 0 {
                 EvictionReason::DisplacedByNewSession

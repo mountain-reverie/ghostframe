@@ -115,6 +115,13 @@ fn unknown_and_reserved_record_kinds_are_skipped_counted_and_draw_nothing() {
         (3, 1, 0),
         "3 reserved, 1 unknown, 0 malformed"
     );
+    // Skipped is not refused: the bundles are ACKed, and no CONTENT_REJECTED
+    // asks the server to send the record again.
+    assert_eq!(
+        sent(&mut core),
+        (true, false),
+        "reserved and unknown kinds are ACKed and never CONTENT_REJECTED"
+    );
     // A skipped record does not hide the tile that follows it in the bundle.
     let unknown = vec![0x7Eu8, 9, 9, 9];
     let tile = solid_dg(5, 0, 0);
@@ -122,6 +129,11 @@ fn unknown_and_reserved_record_kinds_are_skipped_counted_and_draw_nothing() {
     let evs = core.handle_datagram(&bundle, 0);
     assert_eq!(tile_ready_count(&evs), 1, "the tile after the unknown kind");
     assert_eq!(core.record_skip_counts(), (3, 2, 0));
+    assert_eq!(
+        sent(&mut core),
+        (true, false),
+        "no rejection after the tile"
+    );
 }
 
 #[test]

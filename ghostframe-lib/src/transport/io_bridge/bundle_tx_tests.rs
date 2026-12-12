@@ -195,7 +195,7 @@ async fn a_probe_pad_is_alone_in_its_bundle() {
     let mut b = framed_bridge();
     submit_tiles(&mut b, 2);
     let now = now_std();
-    let template = bytes::Bytes::from(vec![0u8; 100]);
+    let template = frame::pad_template_for_test(100);
     let probe = ProbeTag {
         id: 1,
         min_probes: 1,
@@ -226,7 +226,7 @@ async fn offered_bytes_equal_what_quinn_accepted_under_framing() {
     let mut b = framed_bridge();
     submit_tiles(&mut b, 10);
     let now = now_std();
-    let template = bytes::Bytes::from(vec![0u8; 100]);
+    let template = frame::pad_template_for_test(100);
     let probe = ProbeTag {
         id: 1,
         min_probes: 1,
@@ -730,7 +730,7 @@ async fn short_bundles_back_to_back_in_a_busy_fifo_are_counted() {
 async fn a_sealed_bundle_refused_as_too_large_gives_its_tiles_and_pad_back() {
     let mut b = framed_bridge();
     submit_tiles(&mut b, 2);
-    let template = bytes::Bytes::from(vec![0u8; 100]);
+    let template = frame::pad_template_for_test(100);
     let probe = ProbeTag {
         id: 1,
         min_probes: 1,
@@ -1016,10 +1016,11 @@ async fn a_lost_repair_bundle_retransmits_nothing() {
 
 const GOLDEN_FRAMES: usize = 12;
 /// Re-recorded when the records got explicit kinds and the 14-byte TILE header
-/// (the 24-byte datagram header, its stamp and its wall-clock are gone). The
+/// (the 24-byte datagram header, its stamp and its wall-clock are gone), and
+/// again when the probe-padding fixture became a real H264_FRAGMENT record. The
 /// three scenes below digest to this one value, with FEC off and with the
 /// adaptive controller, which is the property the digest exists to pin.
-const GOLDEN_DIGEST: u64 = 0x08e5_84be_69cd_be5d;
+const GOLDEN_DIGEST: u64 = 0xfdf6_987d_52c6_8c13;
 
 /// FNV-1a over every sent frame, length-prefixed. The digest was recorded at
 /// the earlier tip, when a PLAIN frame began with kind byte 0x03; rev 7 writes
@@ -1064,7 +1065,7 @@ async fn fec_off_sent_frames_match_the_r6c_golden() {
     b.set_fec_mode_for_test(crate::config::FecMode::Off);
     submit_tiles(&mut b, 10);
     let now = now_std();
-    let template = bytes::Bytes::from(vec![7u8; 100]);
+    let template = frame::pad_template_for_test(100);
     let probe = ProbeTag {
         id: 1,
         min_probes: 1,
@@ -1093,7 +1094,7 @@ async fn the_run_limit_counts_only_protected_source_bundles() {
     b.set_fec_mode_for_test(crate::config::FecMode::Adaptive);
     submit_tiles(&mut b, 10);
     let now = now_std();
-    let template = bytes::Bytes::from(vec![7u8; 100]);
+    let template = frame::pad_template_for_test(100);
     let probe = ProbeTag {
         id: 1,
         min_probes: 1,
@@ -1128,7 +1129,7 @@ async fn adaptive_with_no_live_params_matches_the_r6c_golden() {
     assert!(b.fec.fec_machinery() && b.fec.fec_live.is_none(), "premise");
     submit_tiles(&mut b, 10);
     let now = now_std();
-    let template = bytes::Bytes::from(vec![7u8; 100]);
+    let template = frame::pad_template_for_test(100);
     let probe = ProbeTag {
         id: 1,
         min_probes: 1,
@@ -1177,7 +1178,7 @@ async fn adaptive_after_clean_loss_reports_matches_the_r6c_golden() {
     assert!(b.fec.fec_live.is_none());
     submit_tiles(&mut b, 10);
     let now = now_std();
-    let template = bytes::Bytes::from(vec![7u8; 100]);
+    let template = frame::pad_template_for_test(100);
     let probe = ProbeTag {
         id: 1,
         min_probes: 1,
@@ -1206,9 +1207,7 @@ fn record_payload_capacity_unchanged() {
     let limit = ghostframe_lib_packer_limit(1200 - 2);
     assert_eq!(limit, 1181);
     assert_eq!(frame::tile_fragment_payload(limit), 1157);
-    // 1156 before the H264_FRAGMENT header shrank; the 3 bytes less are the
-    // reserve's re-tune, which the `browserless_h264` gates needed.
-    assert_eq!(frame::h264_fragment_payload(limit), 1153);
+    assert_eq!(frame::h264_fragment_payload(limit), 1156);
     // The largest record of either kind fits what the packer accepts.
     let tile_max =
         ghostframe_protocol::record::TILE_RECORD_HEADER_LEN + frame::tile_fragment_payload(limit);
