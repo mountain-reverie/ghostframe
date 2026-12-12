@@ -465,7 +465,13 @@ impl IoBridge {
     /// nobody to send to, or too large to ever send).
     fn send_one_bundle(&mut self, b: &SealedBundle) -> bool {
         #[cfg(test)]
-        self.hooks.test.sent_frames_for_test.push(b.bytes.clone());
+        {
+            self.hooks.test.sent_frames_for_test.push(b.bytes.clone());
+            self.hooks
+                .test
+                .sent_bundle_records_for_test
+                .push((b.bundle_seq, b.records.iter().map(|r| r.wire_seq).collect()));
+        }
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some(cap) = self.hooks.loss.outbound_bandwidth_cap.as_mut()
             && !cap.try_consume(b.bytes.len(), now_std())

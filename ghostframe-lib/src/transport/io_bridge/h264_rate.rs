@@ -706,7 +706,7 @@ impl IoBridge {
     /// is the burst and nothing is done here. Otherwise a window is opened now
     /// (goog_cc's own request first, else the application's, see
     /// [`Self::h264_start_app_probe`]) and filled with copies of an already
-    /// acknowledged P-frame fragment under new `wire_seq`s, flagged as padding:
+    /// acknowledged P-frame fragment in new bundles, flagged as padding:
     /// the client acknowledges them on receipt and discards them, so they are
     /// measured and cost the picture nothing. They are billed as probe, never
     /// counted as frame data, never retransmitted, bounded by the cluster

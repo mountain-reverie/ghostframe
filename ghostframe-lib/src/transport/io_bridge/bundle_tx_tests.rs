@@ -63,10 +63,6 @@ fn frame_seq(f: &[u8]) -> u32 {
     }
 }
 
-fn wire_seq_of(record: &[u8]) -> u32 {
-    u32::from_be_bytes(record[8..12].try_into().unwrap())
-}
-
 fn ack_batch(b: &mut IoBridge, ids: &[u32]) {
     let dg = BundleAckBatch {
         entries: ids
@@ -99,20 +95,25 @@ async fn a_frame_of_tiles_leaves_as_fewer_larger_plain_bundles() {
     );
     let frames = &b.hooks.test.sent_frames_for_test;
     assert_eq!(frames.len(), 4, "3 + 3 + 3 + 1");
-    let mut seen: Vec<u32> = Vec::new();
     for f in frames {
         assert!(f.len() < RAW, "a frame fits the datagram limit");
         for r in frame_records(f) {
             assert_eq!(r.len(), TILE_LEN);
-            seen.push(wire_seq_of(&r));
         }
     }
+    let mut seen: Vec<u32> = b
+        .hooks
+        .test
+        .sent_bundle_records_for_test
+        .iter()
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
     let mut want: Vec<u32> = b
         .hooks
         .test
-        .sent_log_for_test
+        .sent_ids_for_test
         .iter()
-        .map(|d| wire_seq_of(d))
+        .map(|id| id.expect("a record id"))
         .collect();
     want.sort_unstable();
     seen.sort_unstable();
@@ -311,6 +312,7 @@ async fn a_blocked_send_loses_no_record() {
 
     b.hooks.test.test_wire.as_mut().unwrap().blocked = false;
     b.hooks.test.sent_frames_for_test.clear();
+    b.hooks.test.sent_bundle_records_for_test.clear();
     // The retry goes first, then the rest of the queue.
     send_all(&mut b);
     b.drain_reliable_emitter(now_std());
@@ -319,10 +321,9 @@ async fn a_blocked_send_loses_no_record() {
     let mut seen: Vec<u32> = b
         .hooks
         .test
-        .sent_frames_for_test
+        .sent_bundle_records_for_test
         .iter()
-        .flat_map(|f| frame_records(f))
-        .map(|r| wire_seq_of(&r))
+        .flat_map(|(_, ids)| ids.iter().copied())
         .collect();
     seen.sort_unstable();
     let before = seen.len();
@@ -377,6 +378,110 @@ async fn a_lost_bundle_requests_a_retransmit_of_every_tile_in_it() {
         .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
     assert_eq!(n, 3);
     assert_eq!(b.wire.reliable_emitter.stats.loss_retransmits, 3);
+}
+
+/// Every record byte at the old `wire_seq` offset (8..12) of every frame sent.
+fn wire_seq_bytes(b: &IoBridge) -> Vec<[u8; 4]> {
+    b.hooks
+        .test
+        .sent_frames_for_test
+        .iter()
+        .flat_map(|f| frame_records(f))
+        .map(|r| r[8..12].try_into().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn retransmitted_record_resolves_without_wire_seq() {
+    let mut b = framed_bridge();
+    // A millisecond ago, so an acknowledgement at once is a real interval to
+    // the rate sampler (it divides by whole microseconds).
+    let left = now_std() - std::time::Duration::from_millis(1);
+    submit_tiles(&mut b, 15);
+    send_all(&mut b);
+    let seqs: Vec<u32> = b
+        .hooks
+        .test
+        .sent_frames_for_test
+        .iter()
+        .map(|f| frame_seq(f))
+        .collect();
+    assert_eq!(seqs.len(), 5);
+    // The record ids are the server's own: the ledger maps `(bundle_seq,
+    // record_idx)` to them, and they are not in the bytes.
+    let first_ids = b.hooks.test.sent_bundle_records_for_test[0].1.clone();
+    assert_eq!(first_ids.len(), 3);
+    for (idx, id) in first_ids.iter().enumerate() {
+        assert_eq!(
+            b.loss.transmission_ledger.record_for(seqs[0], idx as u8),
+            Some(*id)
+        );
+    }
+    assert_eq!(b.loss.transmission_ledger.record_for(seqs[0], 3), None);
+    assert_eq!(b.loss.transmission_ledger.record_for(9_999, 0), None);
+    let all_zero = |b: &IoBridge| wire_seq_bytes(b).iter().all(|w| *w == [0; 4]);
+    assert!(all_zero(&b), "a first send carries no record id");
+
+    // Bundle 0 is overtaken by K_PKT others and judged lost.
+    for s in &seqs {
+        b.stamp_departure(*s, left);
+    }
+    ack_batch(&mut b, &seqs[1..]);
+    b.expire_transmissions(now_std());
+    assert_eq!(b.telemetry.instr.losses_declared, 1);
+    assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 3);
+    let sent_before = b.hooks.test.sent_frames_for_test.len();
+    let mut n = 0;
+    b.wire
+        .reliable_emitter
+        .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
+    assert_eq!(n, 3);
+    send_all(&mut b);
+
+    // The retransmissions travel in a new bundle, under fresh record ids, and
+    // their bytes are the cached ones: nothing was patched into them.
+    let resent: Vec<(u32, Vec<u32>)> =
+        b.hooks.test.sent_bundle_records_for_test[sent_before..].to_vec();
+    let resent_ids: Vec<u32> = resent.iter().flat_map(|(_, ids)| ids.clone()).collect();
+    assert_eq!(resent_ids.len(), 3);
+    assert!(resent_ids.iter().all(|id| !first_ids.contains(id)));
+    assert!(all_zero(&b), "a retransmission carries no record id either");
+
+    // The new bundle's ACK retires the cache entries, once.
+    let hits = b.wire.reliable_emitter.stats.ack_hit;
+    let new_seqs: Vec<u32> = resent.iter().map(|(s, _)| *s).collect();
+    for s in &new_seqs {
+        b.stamp_departure(*s, left);
+    }
+    ack_batch(&mut b, &new_seqs);
+    assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 0);
+    assert_eq!(b.wire.reliable_emitter.stats.ack_hit, hits + 3);
+    ack_batch(&mut b, &new_seqs);
+    assert_eq!(
+        b.wire.reliable_emitter.stats.ack_hit,
+        hits + 3,
+        "a second ACK of the same bundle retires nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_recovered_bundle_releases_its_records_without_an_ack() {
+    let mut b = framed_bridge();
+    submit_tiles(&mut b, 3);
+    send_all(&mut b);
+    let seq = frame_seq(&b.hooks.test.sent_frames_for_test[0]);
+    assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 3);
+    assert!(wire_seq_bytes(&b).iter().all(|w| *w == [0; 4]));
+
+    b.on_recovered(&[seq]);
+
+    assert_eq!(
+        b.wire.reliable_emitter.pending_cache_entries(),
+        0,
+        "RECOVERED releases the tiles by the bundle's records"
+    );
+    assert_eq!(b.fec.fec_in.recovered_rx, 1);
+    assert_eq!(b.fec.fec_in.recovered_unknown, 0);
 }
 
 #[tokio::test]
@@ -832,7 +937,10 @@ async fn a_lost_repair_bundle_retransmits_nothing() {
 }
 
 const GOLDEN_FRAMES: usize = 12;
-const GOLDEN_DIGEST: u64 = 0x7ca8_58bd_97c7_010f;
+/// Re-recorded when the record id left the wire (bytes 8..12 of every record
+/// are 0). Checked against the old value by putting the stamp back: with it the
+/// scene digests to the old `0x7ca8_58bd_97c7_010f`, so nothing else moved.
+const GOLDEN_DIGEST: u64 = 0xd9fd_99f7_774e_4c3e;
 
 /// FNV-1a over every sent frame, length-prefixed. The digest was recorded at
 /// the earlier tip, when a PLAIN frame began with kind byte 0x03; rev 7 writes

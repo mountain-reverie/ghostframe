@@ -11,7 +11,7 @@ use ghostframe_client_core::h264_gate::{
 };
 use ghostframe_protocol::protocol::{
     FRAME_FLAG_IDR, FRAME_FLAG_MARK_LT, FRAME_FLAG_MARK_TARGET, FRAME_FLAG_NON_REF,
-    FRAME_FLAG_TARGET_IS_LT, FrameHeader, NO_ACK, REF_FRAME_NONE,
+    FRAME_FLAG_TARGET_IS_LT, FrameHeader, REF_FRAME_NONE,
 };
 use proptest::prelude::*;
 
@@ -20,7 +20,7 @@ fn hdr(seq: u32, flags: u8, slots: u8, reference: u32) -> FrameHeader {
         frame_seq: seq,
         frag_idx: 0,
         frag_total: 1,
-        wire_seq: NO_ACK,
+        wire_seq: 0,
         timestamp_us: 0,
         flags,
         slots,

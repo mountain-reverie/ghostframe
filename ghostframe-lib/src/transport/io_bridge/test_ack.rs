@@ -39,17 +39,9 @@ fn bundle_of(b: &mut IoBridge, ws: u32) -> Option<u32> {
     b.flush_bundles();
     b.hooks
         .test
-        .sent_frames_for_test
+        .sent_bundle_records_for_test
         .iter()
-        .find_map(|f| match parse(f) {
-            Ok(Frame::Plain(p)) => records(p.records)
-                .any(|r| {
-                    let r = r.expect("a record");
-                    u32::from_be_bytes(r[8..12].try_into().unwrap()) == ws
-                })
-                .then_some(p.bundle_seq),
-            _ => None,
-        })
+        .find_map(|(seq, ids)| ids.contains(&ws).then_some(*seq))
 }
 
 /// The `bundle_seq`s of the sent frames that carried a fragment of the H.264

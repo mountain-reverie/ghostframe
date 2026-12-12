@@ -1209,7 +1209,6 @@ mod tests {
 
     // ---- the bridge-level policy -------------------------------------------
 
-    use crate::transport::protocol::NO_ACK;
     use crate::transport::reliable_emitter::Content;
     use std::time::Duration;
 
@@ -1273,18 +1272,17 @@ mod tests {
     /// `(wire_seq, frame_seq, frag_idx)` of every tracked frame datagram sent
     /// since `from` in the bridge's send log.
     fn tracked_sent(b: &IoBridge, from: usize) -> Vec<(u32, u32, u16)> {
-        b.hooks.test.sent_log_for_test[from..]
-            .iter()
-            .filter(|d| d.len() >= 22 && d[0] & 0x80 == 0)
-            .filter_map(|d| {
-                let ws = u32::from_be_bytes(d[8..12].try_into().unwrap());
-                (ws != NO_ACK).then(|| {
-                    (
-                        ws,
-                        u32::from_be_bytes(d[0..4].try_into().unwrap()),
-                        u16::from_be_bytes(d[4..6].try_into().unwrap()),
-                    )
-                })
+        let log = &b.hooks.test.sent_log_for_test;
+        let ids = &b.hooks.test.sent_ids_for_test;
+        (from..log.len())
+            .filter(|&i| log[i].len() >= 22 && log[i][0] & 0x80 == 0)
+            .filter_map(|i| {
+                let (d, ws) = (&log[i], ids[i]?);
+                Some((
+                    ws,
+                    u32::from_be_bytes(d[0..4].try_into().unwrap()),
+                    u16::from_be_bytes(d[4..6].try_into().unwrap()),
+                ))
             })
             .collect()
     }

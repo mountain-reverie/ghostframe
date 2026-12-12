@@ -24,6 +24,9 @@ pub(crate) struct TestHooks {
     /// Unit tests only: every datagram handed to `send_counted`, in order,
     /// whether or not a session was there to take it.
     pub(crate) sent_log_for_test: Vec<Vec<u8>>,
+    /// Unit tests only: the record id (server-internal, not in the bytes) of
+    /// each entry of `sent_log_for_test`, at the same index.
+    pub(crate) sent_ids_for_test: Vec<Option<u32>>,
     /// Unit tests only: what `live_fifo_depth` reports, so a test can stand
     /// the gate saturated without a handshaked connection.
     pub(crate) forced_fifo_depth_for_test: Option<usize>,
@@ -46,6 +49,9 @@ pub(crate) struct TestHooks {
     pub(super) test_commit_dg_size: Option<usize>,
     /// Unit tests only: every bundle handed to quinn (or the test wire).
     pub(crate) sent_frames_for_test: Vec<Vec<u8>>,
+    /// Unit tests only: `(bundle_seq, record ids)` of each entry of
+    /// `sent_frames_for_test`, at the same index.
+    pub(crate) sent_bundle_records_for_test: Vec<(u32, Vec<u32>)>,
     /// Unit tests only: stands in for the quinn connection when framing is on
     /// and a unit bridge has none: `blocked` refuses every bundle, `cum` is
     /// the accepted byte counter (frame plus one byte of framing each).

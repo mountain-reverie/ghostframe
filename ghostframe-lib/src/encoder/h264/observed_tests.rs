@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use ghostframe_client_core::{H264Gate, Verdict};
-use ghostframe_protocol::protocol::{FRAME_FLAG_IDR, FrameHeader, NO_ACK, REF_FRAME_NONE};
+use ghostframe_protocol::protocol::{FRAME_FLAG_IDR, FrameHeader, REF_FRAME_NONE};
 use proptest::prelude::*;
 
 use super::backend::BackendFeedback;
@@ -342,7 +342,7 @@ impl Run {
                 frame_seq: l.seq,
                 frag_idx: 0,
                 frag_total: 1,
-                wire_seq: NO_ACK,
+                wire_seq: 0,
                 timestamp_us: 0,
                 flags: w.flags,
                 slots: w.slots,

@@ -29,12 +29,12 @@ The full field list of each log line is in [../AGENTS.md](../AGENTS.md).
 
 ## 1. Identities: record, bundle, transmission
 
-Three identifiers exist, and the code uses the word `wire_seq` for two of them.
+Three identifiers exist, and the code uses the word `wire_seq` for two of them. The record id is server-internal: it is not in the record's bytes (the header's 4 `wire_seq` bytes are written as 0 and ignored, and go with the layout cut).
 
 | Name | What it names | Allocated by |
 |---|---|---|
-| record | One inner datagram: a tile pass, an H.264 fragment, a probe pad. | `WireSeqAllocator` (`reliable_emitter/wire_seq.rs`), one per *transmission of content* |
-| record `wire_seq` | The record's id. A retransmission of the same content is a new record with a new `wire_seq`. Never `NO_ACK` (`0xFFFF_FFFF`); the counter skips it. | the emitter |
+| record | One inner datagram: a tile pass, an H.264 fragment, a probe pad. | `RecordIdAllocator` (`reliable_emitter/record_id.rs`), one per *transmission of content* |
+| record id (`RecordId`; `wire_seq` in the code) | The record's id. A retransmission of the same content is a new record with a new id. Held beside the bytes (the emission queue, the parked meta, the ledger's `records`), never in them. An ACK entry or CONTENT_REJECTED `(bundle_seq, record_idx)` maps back to it through the ledger (`TransmissionLedger::record_for`). | the emitter |
 | bundle / `bundle_seq` | One framed datagram on the wire (SOURCE, REPAIR or PLAIN frame, see [section 4](#4-fec-v2)) holding one or more records. | `Packer` (`fec_tx/packer.rs`) |
 
 The ledger, the loss detector, the ACK and the bandwidth estimator all work on
@@ -223,8 +223,8 @@ they are served while ACKs flow, which the single connection timer is not.
 Queued retransmissions leave under the admission bucket in this order
 (`AdmitClass::PRIORITY`): NACK repair, then loss retransmission
 (`tick_nacks_budgeted`, `tick_loss_budgeted`), then first sends. Each
-retransmission is re-stamped and gets a fresh record `wire_seq`, so the ledger
-can tell which transmission an ACK refers to.
+retransmission gets a fresh record id (and a new emit stamp), and travels in a
+new bundle, so the ledger can tell which transmission an ACK refers to.
 
 ### 3.2 The probe timeout
 

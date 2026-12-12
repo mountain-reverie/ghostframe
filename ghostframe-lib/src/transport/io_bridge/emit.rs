@@ -80,7 +80,7 @@ impl IoBridge {
             return repairs;
         }
         while let Some(emission) = self.wire.reliable_emitter.next_emission() {
-            let Emission::Source(bytes, class) = &emission;
+            let Emission::Source(bytes, class, _) = &emission;
             let (bytes, class) = (bytes.clone(), *class);
             if fit_limit.is_some_and(|limit| bytes.len() > limit) {
                 self.retire_oversize(&emission, now);
@@ -130,7 +130,7 @@ impl IoBridge {
                     }
                 }
             }
-            let outcome = self.send_counted(&bytes, class, emission.wire_seq());
+            let outcome = self.send_counted(&bytes, class, emission.record_id());
             if matches!(
                 outcome,
                 crate::transport::reliable_emitter::traits::SendOutcome::Rejected
@@ -187,7 +187,7 @@ impl IoBridge {
         // forget any of it.
         self.record_emitted_transmissions(now);
         let tx = emission
-            .wire_seq()
+            .record_id()
             .and_then(|ws| self.take_undeparted_record(ws));
         let tracked = tx.is_some();
         // A record evicted by the ledger's cap (or never made) does not make
@@ -258,7 +258,7 @@ impl IoBridge {
         emission: &crate::transport::reliable_emitter::emission_queue::Emission,
     ) -> Option<crate::transport::reliable_emitter::Content> {
         use crate::transport::reliable_emitter::emission_queue::Emission;
-        let Emission::Source(bytes, class) = emission;
+        let Emission::Source(bytes, class, _) = emission;
         Self::content_of_datagram(bytes, *class)
     }
 
@@ -379,7 +379,10 @@ impl IoBridge {
         wire_seq: Option<u32>,
     ) -> crate::transport::reliable_emitter::traits::SendOutcome {
         #[cfg(test)]
-        self.hooks.test.sent_log_for_test.push(dg.to_vec());
+        {
+            self.hooks.test.sent_log_for_test.push(dg.to_vec());
+            self.hooks.test.sent_ids_for_test.push(wire_seq);
+        }
         // The bandwidth cap models the link, so it runs on sealed bundles
         // (`bundle_tx`); the two hooks below model content loss and stay per
         // record, before packing.
@@ -837,7 +840,7 @@ impl IoBridge {
         let mut stats = FrameSendStats::default();
         let mut total_wire_bytes_sent: usize = 0;
         // Build per-fragment (EmitKey, Bytes) items for the reliable
-        // emitter. The emitter stamps wire_seq into bytes[8..12], caches
+        // emitter. The emitter allocates the record id, caches
         // for retransmit.
         // The actual wire write happens in `drain_reliable_emitter(now)`
         // below.

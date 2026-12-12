@@ -8890,10 +8890,10 @@ async fn big_idr_after_refusals(bridge: &mut IoBridge) -> Vec<u32> {
         .test
         .sent_log_for_test
         .iter()
-        .filter(|d| d.len() >= 22 && d[0] & 0x80 == 0)
-        .filter(|d| u32::from_be_bytes(d[0..4].try_into().unwrap()) == 2)
-        .map(|d| u32::from_be_bytes(d[8..12].try_into().unwrap()))
-        .filter(|w| *w != crate::transport::protocol::NO_ACK)
+        .zip(&bridge.hooks.test.sent_ids_for_test)
+        .filter(|(d, _)| d.len() >= 22 && d[0] & 0x80 == 0)
+        .filter(|(d, _)| u32::from_be_bytes(d[0..4].try_into().unwrap()) == 2)
+        .filter_map(|(_, id)| *id)
         .collect();
     bridge.record_emitted_transmissions(now_std());
     for w in &ws {

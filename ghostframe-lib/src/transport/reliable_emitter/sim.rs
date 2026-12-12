@@ -31,21 +31,30 @@ impl DetRng {
     }
 }
 
+/// What got through: `(ordinal of the send, bytes)`.
+type Delivered = Rc<RefCell<Vec<(usize, Vec<u8>)>>>;
+
 /// Sender that drops each datagram with probability `p`.
 struct LossSender {
-    delivered: Rc<RefCell<Vec<Vec<u8>>>>,
+    /// `(ordinal of the send, bytes)` of what got through. The ordinal is the
+    /// position among all sends and names the record: the bytes carry no id,
+    /// the emitter reports the ids in the order it queues them.
+    delivered: Delivered,
+    sent: usize,
     rng: DetRng,
     p: f64,
 }
 impl DatagramSender for LossSender {
     fn send(&mut self, dg: &[u8]) -> SendOutcome {
+        let ordinal = self.sent;
+        self.sent += 1;
         if self.rng.bool(self.p) {
             // Simulated wire loss consumes the datagram. `Rejected` is
             // transport backpressure and would be re-queued; a lost packet
             // must not be.
             return SendOutcome::Sent;
         }
-        self.delivered.borrow_mut().push(dg.to_vec());
+        self.delivered.borrow_mut().push((ordinal, dg.to_vec()));
         SendOutcome::Sent
     }
 }
@@ -81,7 +90,9 @@ fn key_from_datagram(dg: &[u8]) -> Option<EmitKey> {
 struct Sim {
     emitter: ReliableTileEmitter,
     ledger: crate::transport::transmission_ledger::TransmissionLedger,
-    delivered: Rc<RefCell<Vec<Vec<u8>>>>,
+    delivered: Delivered,
+    /// Record ids in the order the emitter queued (and so sent) them.
+    record_ids: Vec<u32>,
     sender: LossSender,
     t: Instant,
 }
@@ -99,10 +110,12 @@ impl Sim {
             ledger: crate::transport::transmission_ledger::TransmissionLedger::new(16_384),
             sender: LossSender {
                 delivered: delivered.clone(),
+                sent: 0,
                 rng: DetRng::new(seed),
                 p: loss_p,
             },
             delivered,
+            record_ids: Vec::new(),
             t,
         }
     }
@@ -110,6 +123,7 @@ impl Sim {
     fn book_departures(&mut self) {
         use crate::transport::transmission_ledger::Transmission;
         for em in self.emitter.take_transmissions() {
+            self.record_ids.push(em.wire_seq);
             self.ledger.record(
                 em.wire_seq,
                 self.t,
@@ -132,13 +146,13 @@ impl Sim {
         use crate::transport::transmission_ledger::Resolution;
         self.book_departures();
         let mut delivered = self.delivered.borrow_mut();
-        let dgs: Vec<Vec<u8>> = std::mem::take(&mut *delivered);
+        let dgs: Vec<(usize, Vec<u8>)> = std::mem::take(&mut *delivered);
         drop(delivered);
-        for dg in dgs {
+        for (ordinal, dg) in dgs {
             if key_from_datagram(&dg).is_none() || dg.len() < 12 {
                 continue;
             }
-            let ws = u32::from_be_bytes(dg[8..12].try_into().unwrap());
+            let ws = self.record_ids[ordinal];
             match self.ledger.resolve(ws) {
                 Some(Resolution::Live(tx)) | Some(Resolution::Late { tx, .. }) => {
                     for (record_ws, c) in tx.records() {

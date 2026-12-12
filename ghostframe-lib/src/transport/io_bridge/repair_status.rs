@@ -305,7 +305,7 @@ impl IoBridge {
     /// The consumers run are the content-release ones: `on_ack`, the H.264
     /// content side ([`Self::release_h264_content`], without the transmission
     /// outcome counters) and `apply_ack_coverage`.
-    fn on_recovered(&mut self, ids: &[u32]) {
+    pub(super) fn on_recovered(&mut self, ids: &[u32]) {
         let now = now_std();
         let mut found = Vec::new();
         for &id in ids {
