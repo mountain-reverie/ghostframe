@@ -86,16 +86,32 @@ pub(crate) enum RenderMsg {
 }
 
 /// Feed the echo tracker from one core event: a FRAME_INFO's echo is held,
-/// and tile or H.264 content of its `frame_seq` marks it applied (the next
-/// publish presents it). An H.264 frame counts from the moment its access unit
-/// is handed to the decoder, so its decode time is not in the measurement.
+/// and tile content of its `frame_seq` marks it applied (the next publish
+/// presents it).
+/// An H.264 picture the renderer reports decoded is drawn into the surface the
+/// next publish shows: mark its frame's echo applied.
+fn track_h264_results(
+    echoes: &mut ghostframe_client_core::echo::EchoTracker,
+    results: &[(u32, ghostframe_client_core::H264Outcome)],
+) {
+    for (frame_seq, outcome) in results {
+        if *outcome == ghostframe_client_core::H264Outcome::Decoded {
+            echoes.content_applied(*frame_seq);
+        }
+    }
+}
+
 fn track_echo(echoes: &mut ghostframe_client_core::echo::EchoTracker, ev: &CoreEvent) {
     match ev {
         CoreEvent::InputEcho(e) => echoes.note(*e),
-        CoreEvent::TileReady { frame_seq, .. }
-        | CoreEvent::TilePayload { frame_seq, .. }
-        | CoreEvent::NeedsH264 { frame_seq, .. } => echoes.content_applied(*frame_seq),
-        CoreEvent::FrameDimensions { .. }
+        CoreEvent::TileReady { frame_seq, .. } | CoreEvent::TilePayload { frame_seq, .. } => {
+            echoes.content_applied(*frame_seq)
+        }
+        // H.264 content counts when the picture is decoded (`track_h264_results`),
+        // not when the access unit is handed over: that publish still shows the
+        // previous picture.
+        CoreEvent::NeedsH264 { .. }
+        | CoreEvent::FrameDimensions { .. }
         | CoreEvent::PaletteUpdated { .. }
         | CoreEvent::DecodeError { .. }
         | CoreEvent::Evicted { .. } => {}
@@ -945,7 +961,9 @@ fn run_with_context(
         // to the core: the gate, the frame ack, and (after a decode error)
         // the IDR request all hang off it.
         if let Some(r) = renderer.as_mut() {
-            for (frame_seq, outcome) in r.take_h264_results() {
+            let results = r.take_h264_results();
+            track_h264_results(&mut echoes, &results);
+            for (frame_seq, outcome) in results {
                 result_sink(frame_seq, outcome);
             }
         }
@@ -1019,6 +1037,8 @@ fn run_with_context(
                 publish_pending = flush_ok && published_frame.is_none();
                 if let Some(mut pf) = published_frame {
                     tally.publishes += 1;
+                    // The newest echo whose content this publish is the first to show
+                    // (an earlier one on the same publish is dropped).
                     // The first publish after an echoed frame's content was
                     // applied is when that content reaches the host.
                     pf.input_latency = echoes
@@ -1028,7 +1048,7 @@ fn run_with_context(
                                 .as_micros() as u64,
                         )
                         .into_iter()
-                        .next();
+                        .next_back();
                     maybe_dump_export(r, &pf, &mut export_dumps, &dump_cfg);
                     let frame_id = pf.frame_id;
                     *published.lock().unwrap_or_else(|e| e.into_inner()) = Some(pf);
@@ -1178,9 +1198,17 @@ mod tests {
         track_echo(&mut t, &tile(4));
         assert!(t.presented(1_000).is_empty(), "another frame's tile");
         track_echo(&mut t, &tile(5));
+        // Handing the access unit to the decoder shows no new picture: nothing yet.
         track_echo(&mut t, &h264(6));
+        let got = t.presented(1_050);
+        assert_eq!(got.len(), 1, "only the tile frame: {got:?}");
+        // The renderer reports frame 6's picture decoded (a NotOutput does not count).
+        use ghostframe_client_core::H264Outcome;
+        track_h264_results(&mut t, &[(6, H264Outcome::NotOutput)]);
+        assert!(t.presented(1_080).is_empty());
+        track_h264_results(&mut t, &[(6, H264Outcome::Decoded)]);
         let got = t.presented(1_100);
-        assert_eq!(got.len(), 2);
+        assert_eq!(got.len(), 1);
         assert!(got.iter().all(|l| l.total_us == 1_000 && l.server_us == 30));
     }
 

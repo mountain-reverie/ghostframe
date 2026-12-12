@@ -69,9 +69,12 @@ pub struct EchoTracker {
 }
 
 impl EchoTracker {
-    /// An [`Event::InputEcho`] arrived (normally ahead of its frame's content;
-    /// FRAME_INFO is best effort, so one that arrives after the content was
-    /// presented is simply not measured).
+    /// An [`Event::InputEcho`] arrived. Attribution is best effort: normally it
+    /// precedes its frame's content; FRAME_INFO is not retransmitted, so one that
+    /// arrives after the content was presented is simply not measured, and an
+    /// echo whose content never comes (a lost frame, or a session that ended)
+    /// stays held until 16 newer ones push it out, so it must not be read as a
+    /// measurement of a later session.
     pub fn note(&mut self, echo: FrameEcho) {
         if self.held.len() >= MAX_HELD_ECHOES {
             self.held.pop_front();
