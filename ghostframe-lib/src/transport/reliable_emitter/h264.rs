@@ -129,7 +129,7 @@ impl H264Cache {
     /// Forget every frame older than `frame_seq`: an IDR at `frame_seq`
     /// supersedes them. Returns the fragments dropped.
     ///
-    /// "Older" is 31-bit serial order, not the map's `u32` order: the key
+    /// "Older" is 32-bit serial order, not the map's `u32` order: the key
     /// space wraps, so a frame just past the wrap sorts first in the map and
     /// is the newest. The map holds at most `H264_CACHE_FRAMES` frames
     /// (`trim_to`), so the scan is cheap.

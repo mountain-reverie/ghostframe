@@ -133,10 +133,6 @@ pub fn h264_payload_room(max_record_len: usize) -> usize {
 // H.264 frame flags and reference description
 // ---------------------------------------------------------------------------
 
-/// `ref_frame_seq` of a frame that references no earlier frame (an IDR), or
-/// whose reference the sender does not know.
-pub const REF_FRAME_NONE: u32 = 0xFFFF_FFFF;
-
 /// Frame flag bit 0: the frame is an IDR (self-contained).
 pub const FRAME_FLAG_IDR: u8 = 0x01;
 /// Frame flag bit 1: nothing may reference this frame.
@@ -159,6 +155,11 @@ pub const FRAME_FLAG_PAD: u8 = 0x10;
 /// non-reference or predicts from a long-term picture: neither can carry such
 /// a marking.
 pub const FRAME_FLAG_MARK_TARGET: u8 = 0x20;
+/// Frame flag bit 7: the frame names no reference, or the sender does not know
+/// it (an IDR, or a P frame whose reference is unknown). `ref_frame_seq` is
+/// written 0 and ignored. Every `u32` is a valid frame number, so no value of
+/// `ref_frame_seq` can mean "none".
+pub const FRAME_FLAG_NO_REF: u8 = 0x80;
 
 /// The per-frame reference description carried by every fragment of a frame.
 ///
@@ -177,14 +178,22 @@ pub struct FrameRefInfo {
 }
 
 impl FrameRefInfo {
-    /// An IDR: no reference.
+    /// An IDR: no reference (`FRAME_FLAG_NO_REF`, `ref_frame_seq` 0).
     pub const IDR: FrameRefInfo = FrameRefInfo {
-        flags: FRAME_FLAG_IDR,
+        flags: FRAME_FLAG_IDR | FRAME_FLAG_NO_REF,
         slots: 0,
-        ref_frame_seq: REF_FRAME_NONE,
+        ref_frame_seq: 0,
     };
 
-    /// A P frame predicting from `ref_frame_seq` (`REF_FRAME_NONE` if unknown).
+    /// A P frame whose reference the sender does not know
+    /// (`FRAME_FLAG_NO_REF`, `ref_frame_seq` 0).
+    pub const UNKNOWN: FrameRefInfo = FrameRefInfo {
+        flags: FRAME_FLAG_NO_REF,
+        slots: 0,
+        ref_frame_seq: 0,
+    };
+
+    /// A P frame predicting from frame `ref_frame_seq`, any `u32`.
     pub fn predicted(ref_frame_seq: u32) -> Self {
         FrameRefInfo {
             flags: 0,
@@ -214,15 +223,14 @@ pub fn fragment_frame(
     let info = if is_keyframe {
         FrameRefInfo::IDR
     } else {
-        FrameRefInfo::predicted(REF_FRAME_NONE)
+        FrameRefInfo::UNKNOWN
     };
     fragment_frame_ref(frame_seq, info, payload, max_fragment_payload)
 }
 
 /// As [`fragment_frame`], with the frame's reference description given.
 ///
-/// `frame_seq` is a 31-bit number ([`crate::seq`]); the record carries it
-/// masked to 31 bits.
+/// `frame_seq` is a full `u32` ([`crate::seq`]).
 ///
 /// # Errors
 /// [`ProtocolError::TooManyFragments`] when the payload needs more than
@@ -236,7 +244,6 @@ pub fn fragment_frame_ref(
     payload: &[u8],
     max_fragment_payload: usize,
 ) -> Result<Vec<Vec<u8>>, ProtocolError> {
-    let frame_seq = frame_seq & crate::seq::FRAME_SEQ_MASK;
     assert!(
         max_fragment_payload > 0,
         "max_fragment_payload must be > 0; got 0 (datagram size too small to fit headers)"
@@ -454,7 +461,7 @@ impl FrameAck {
     }
 
     fn bit(&self, mask: u64, seq: u32) -> bool {
-        // 31-bit serial order, as frame_seq is everywhere else.
+        // Serial order, as frame_seq is everywhere else.
         let back = crate::seq::forward(self.newest_seq, seq);
         back < 64 && (mask >> back) & 1 == 1
     }
@@ -564,25 +571,52 @@ mod tests {
             assert_eq!(f.frag_idx, i as u16);
             assert_eq!(f.frag_total, 5);
             assert_eq!(f.flags & FRAME_FLAG_IDR, 0);
-            assert_eq!(f.ref_frame_seq, REF_FRAME_NONE);
+            assert_ne!(
+                f.flags & FRAME_FLAG_NO_REF,
+                0,
+                "an unknown reference is a flag"
+            );
+            assert_eq!((f.ref_frame_seq, f.reference()), (0, None));
             reassembled.extend_from_slice(f.payload);
         }
         assert_eq!(reassembled, payload);
     }
 
-    /// The producer of frame numbers is 31-bit, and so is what it writes.
+    /// A frame number is a full `u32`: nothing masks it on the way out.
     #[test]
-    fn fragment_frame_writes_a_31_bit_frame_seq() {
+    fn fragment_frame_writes_a_full_width_frame_seq() {
         for seq in [0, 1, 0x7FFF_FFFF, 0x8000_0000, 0x8000_0001, u32::MAX] {
             let records = fragment_frame_ref(seq, FrameRefInfo::IDR, &[7u8; 50], 20).unwrap();
             assert!(records.len() > 1, "the case must cover every fragment");
             for r in &records {
-                assert_eq!(
-                    parse_fragment(r).frame_seq,
-                    seq & crate::seq::FRAME_SEQ_MASK
-                );
+                assert_eq!(parse_fragment(r).frame_seq, seq);
             }
         }
+    }
+
+    /// `NO_REF` is a flag, so 0 and `0xFFFF_FFFF` are references like any
+    /// other, and under the flag the field is written 0 whatever it held.
+    #[test]
+    fn no_ref_is_a_flag_not_a_value() {
+        for r in [0, 1, 0x7FFF_FFFF, u32::MAX] {
+            let d = fragment_frame_ref(5, FrameRefInfo::predicted(r), &[1], 20).unwrap();
+            let f = parse_fragment(&d[0]);
+            assert_eq!((f.ref_frame_seq, f.reference()), (r, Some(r)));
+        }
+        let junk = FrameRefInfo {
+            flags: FRAME_FLAG_NO_REF,
+            slots: 0,
+            ref_frame_seq: 0xDEAD_BEEF,
+        };
+        let d = fragment_frame_ref(5, junk, &[1], 20).unwrap();
+        let f = parse_fragment(&d[0]);
+        assert_eq!((f.ref_frame_seq, f.reference()), (0, None));
+        assert_eq!(&d[0][12..16], &[0; 4], "written 0");
+        // A hostile sender that sets NO_REF over a non-zero field is ignored.
+        let mut raw = fragment_frame_ref(5, FrameRefInfo::predicted(9), &[1], 20).unwrap();
+        raw[0][1] |= FRAME_FLAG_NO_REF;
+        assert_eq!(parse_fragment(&raw[0]).reference(), None);
+        assert_eq!(parse_fragment(&raw[0]).ref_frame_seq, 0);
     }
 
     #[test]
@@ -807,7 +841,7 @@ mod tests {
     // ── Checked fragment counts ───────────────────────────────────
 
     fn frame_info() -> FrameRefInfo {
-        FrameRefInfo::predicted(REF_FRAME_NONE)
+        FrameRefInfo::UNKNOWN
     }
 
     #[test]

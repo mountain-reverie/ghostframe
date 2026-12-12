@@ -122,7 +122,7 @@ mod moved_from_vitest {
     use ghostframe_client_core::{Event, PollOutput, ResetReason, frame_one, frame_plain};
     use ghostframe_protocol::eviction::{EvictionReason, build_eviction_record};
     use ghostframe_protocol::fec::feedback::BundleAckBatch;
-    use ghostframe_protocol::protocol::{Codec, REF_FRAME_NONE};
+    use ghostframe_protocol::protocol::{Codec, FRAME_FLAG_IDR, FRAME_FLAG_NO_REF};
     use ghostframe_protocol::record::H264Fragment;
     use ghostframe_protocol::record::{TileRecord, build_frame_dimensions_record};
 
@@ -171,12 +171,16 @@ mod moved_from_vitest {
         payload: &[u8],
     ) -> Vec<u8> {
         H264Fragment {
-            flags: u8::from(idr),
+            flags: if idr {
+                FRAME_FLAG_IDR | FRAME_FLAG_NO_REF
+            } else {
+                0
+            },
             slots: 0,
             frame_seq,
             frag_idx,
             frag_total,
-            ref_frame_seq: if idr { REF_FRAME_NONE } else { 0 },
+            ref_frame_seq: 0,
             payload,
         }
         .encode()

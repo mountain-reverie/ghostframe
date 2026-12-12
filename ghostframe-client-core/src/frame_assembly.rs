@@ -7,7 +7,7 @@
 //! per `frame_seq`). Fed with H264_FRAGMENT records.
 //!
 //! Safety: nothing here may panic on malformed/truncated/hostile input;
-//! every ordering of sequence numbers is 31-bit serial arithmetic
+//! every ordering of sequence numbers is 32-bit serial arithmetic
 //! (`ghostframe_protocol::seq`), never a plain `<`; the assembly map is
 //! bounded by the same `latest - 2` eviction window used by the tile
 //! pipeline, so it cannot grow unboundedly under a flood of distinct
@@ -243,7 +243,7 @@ impl ClientCore {
 
 #[cfg(test)]
 mod tests {
-    //! The assembly map's bound is `latest - 2`, in 31-bit serial order: what
+    //! The assembly map's bound is `latest - 2`, in 32-bit serial order: what
     //! is held across the wrap (what no event can show).
 
     use crate::{ClientConfig, ClientCore, frame_one};
@@ -282,15 +282,15 @@ mod tests {
     #[test]
     fn an_incomplete_frame_before_the_wrap_is_evicted_once_the_stream_is_past_it() {
         let mut c = core();
-        let a = two_fragments(0x7FFF_FFFE, false);
+        let a = two_fragments(0xFFFF_FFFE, false);
         c.handle_datagram(&frame_one(&a[0]), 0);
-        assert!(c.frame_assemblies.contains_key(&0x7FFF_FFFE), "premise");
-        // 0x7FFF_FFFF, 0, 1: A is 3 behind the newest.
-        for s in [0x7FFF_FFFF, 0, 1] {
+        assert!(c.frame_assemblies.contains_key(&0xFFFF_FFFE), "premise");
+        // 0xFFFF_FFFF, 0, 1: A is 3 behind the newest.
+        for s in [0xFFFF_FFFF, 0, 1] {
             whole(&mut c, s);
         }
         assert!(
-            !c.frame_assemblies.contains_key(&0x7FFF_FFFE),
+            !c.frame_assemblies.contains_key(&0xFFFF_FFFE),
             "held: {:x?}",
             c.frame_assemblies.keys().collect::<Vec<_>>()
         );
@@ -300,11 +300,11 @@ mod tests {
     fn a_late_idr_newer_than_the_held_one_is_exempt_across_the_wrap() {
         let mut c = core();
         // An older IDR holds an assembly (inside its exemption).
-        let held = two_fragments(0x7FFF_FFF0, true);
+        let held = two_fragments(0xFFFF_FFF0, true);
         c.handle_datagram(&frame_one(&held[0]), 0);
         // The stream is now past the wrap...
         whole(&mut c, 5);
-        assert!(c.frame_assemblies.contains_key(&0x7FFF_FFF0), "premise");
+        assert!(c.frame_assemblies.contains_key(&0xFFFF_FFF0), "premise");
         // ...and an IDR from before it, still newer than the held one though
         // the smaller number, starts late: outside the window, but it is the
         // newest IDR, so it is taken.
@@ -315,8 +315,8 @@ mod tests {
             "the newest IDR is exempt from the window"
         );
         // Not exempt if it were older than the held one.
-        let older = two_fragments(0x7FFF_FFE0, true);
+        let older = two_fragments(0xFFFF_FFE0, true);
         c.handle_datagram(&frame_one(&older[0]), 0);
-        assert!(!c.frame_assemblies.contains_key(&0x7FFF_FFE0));
+        assert!(!c.frame_assemblies.contains_key(&0xFFFF_FFE0));
     }
 }

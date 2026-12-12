@@ -487,7 +487,7 @@ mod tests {
         let h264 = Event::NeedsH264 {
             frame_seq: 5,
             is_keyframe: true,
-            ref_frame_seq: 0xFFFF_FFFF,
+            ref_frame_seq: 0,
             flags: 0,
             slots: 0,
             reset_decoder: true,

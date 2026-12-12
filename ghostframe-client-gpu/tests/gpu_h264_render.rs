@@ -146,7 +146,7 @@ fn a_decoded_frame_lands_in_the_framebuffer() {
                 Event::NeedsH264 {
                     frame_seq: i as u32,
                     is_keyframe: i == 0,
-                    ref_frame_seq: u32::MAX,
+                    ref_frame_seq: 0,
                     flags: 0,
                     slots: 0,
                     reset_decoder: i == 0,
@@ -193,7 +193,7 @@ fn a_late_frame_is_drawn_by_poll_h264_without_another_access_unit() {
             Event::NeedsH264 {
                 frame_seq: 0,
                 is_keyframe: true,
-                ref_frame_seq: u32::MAX,
+                ref_frame_seq: 0,
                 flags: 0,
                 slots: 0,
                 reset_decoder: true,
@@ -301,7 +301,7 @@ fn run_decode_and_publish_timing(paced: bool) {
                 Event::NeedsH264 {
                     frame_seq: i as u32,
                     is_keyframe: i == 0,
-                    ref_frame_seq: u32::MAX,
+                    ref_frame_seq: 0,
                     flags: 0,
                     slots: 0,
                     reset_decoder: i == 0,
@@ -606,7 +606,7 @@ fn drive_clip(renderer: &mut Renderer, ctx: &WgpuContext, clip: &[Vec<u8>], star
                 Event::NeedsH264 {
                     frame_seq: seq,
                     is_keyframe: i == 0,
-                    ref_frame_seq: u32::MAX,
+                    ref_frame_seq: 0,
                     flags: 0,
                     slots: 0,
                     reset_decoder: i == 0,

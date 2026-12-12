@@ -335,7 +335,7 @@ impl FrameTracker {
     /// The frames the stall flag counts as in flight: sent, not fully
     /// acknowledged, not judged lost, at or after `floor` (older ones are
     /// superseded by an IDR or abandoned with H.264 mode). A scan of the ring,
-    /// once per frame decision, not per datagram. `floor` is a 31-bit serial
+    /// once per frame decision, not per datagram. `floor` is a 32-bit serial
     /// number (`None`: every frame counts), so it is only ever ordered with
     /// [`seq::is_newer`]; the process-wide counter can be anywhere in the
     /// space when a session starts.
@@ -405,7 +405,7 @@ pub(super) struct H264Tx {
     pub(super) stats: H264Stats,
     /// Frames older than this are not in flight as far as the stall flag is
     /// concerned (set when the session leaves H.264 mode).
-    /// `None` until the session leaves H.264 mode. A 31-bit serial number: like
+    /// `None` until the session leaves H.264 mode. A 32-bit serial number: like
     /// every one, it reads as older once the stream is 2^30 frames past it, so
     /// a session that streams that long after leaving H.264 once loses the
     /// floor until the session resets (the same half-range the H.264 gate
@@ -507,7 +507,7 @@ pub(super) struct H264Tx {
 
 impl H264Tx {
     /// The oldest frame the stall flag counts as in flight: the newer of the
-    /// newest IDR sent and the point H.264 mode was left, in 31-bit serial
+    /// newest IDR sent and the point H.264 mode was left, in 32-bit serial
     /// order. `None` while neither is set (every frame counts).
     pub(super) fn in_flight_floor(&self) -> Option<u32> {
         match (self.ignore_before, self.last_idr_seq) {

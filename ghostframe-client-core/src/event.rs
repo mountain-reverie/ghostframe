@@ -97,10 +97,10 @@ pub enum Event {
     NeedsH264 {
         frame_seq: u32,
         is_keyframe: bool,
-        /// `frame_seq` this frame predicts from; `REF_FRAME_NONE`
-        /// (`0xFFFF_FFFF`) for an IDR or when the sender did not say.
+        /// `frame_seq` this frame predicts from; 0 and meaningless when
+        /// `flags` has `FRAME_FLAG_NO_REF` (an IDR, or the sender did not say).
         ref_frame_seq: u32,
-        /// `FRAME_FLAG_*` bits of the v2 frame header.
+        /// `FRAME_FLAG_*` bits of the frame header.
         flags: u8,
         /// Long-term slot indices (bits 0-1 mark, bits 2-3 target).
         slots: u8,

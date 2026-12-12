@@ -21,7 +21,6 @@
 
 use crate::eviction::EvictionReason;
 use crate::protocol::Codec;
-use crate::seq::FRAME_SEQ_MASK;
 
 pub const RECORD_KIND_TILE: u8 = 0x01;
 pub const RECORD_KIND_H264_FRAGMENT: u8 = 0x02;
@@ -107,7 +106,7 @@ impl TileRecord<'_> {
         v.push(self.codec as u8);
         v.push(if self.repaint { TILE_FLAG_REPAINT } else { 0 });
         v.push(self.pass);
-        v.extend_from_slice(&(self.frame_seq & FRAME_SEQ_MASK).to_le_bytes());
+        v.extend_from_slice(&self.frame_seq.to_le_bytes());
         v.extend_from_slice(&self.tile_x.to_le_bytes());
         v.extend_from_slice(&self.tile_y.to_le_bytes());
         v.extend_from_slice(&self.generation.to_le_bytes());
@@ -126,6 +125,8 @@ pub struct H264Fragment<'a> {
     pub frame_seq: u32,
     pub frag_idx: u16,
     pub frag_total: u16,
+    /// The frame this one predicts from. `0` and meaningless when
+    /// `FRAME_FLAG_NO_REF` is set: read it through [`Self::reference`].
     pub ref_frame_seq: u32,
     pub payload: &'a [u8],
 }
@@ -138,12 +139,25 @@ impl H264Fragment<'_> {
         v.push(self.flags);
         v.push(self.slots);
         v.push(0);
-        v.extend_from_slice(&(self.frame_seq & FRAME_SEQ_MASK).to_le_bytes());
+        v.extend_from_slice(&self.frame_seq.to_le_bytes());
         v.extend_from_slice(&self.frag_idx.to_le_bytes());
         v.extend_from_slice(&self.frag_total.to_le_bytes());
-        v.extend_from_slice(&self.ref_frame_seq.to_le_bytes());
+        // NO_REF says the field is ignored: it is always written 0.
+        let reference = if self.reference().is_some() {
+            self.ref_frame_seq
+        } else {
+            0
+        };
+        v.extend_from_slice(&reference.to_le_bytes());
         v.extend_from_slice(self.payload);
         v
+    }
+
+    /// The frame this one predicts from; `None` when `FRAME_FLAG_NO_REF` is
+    /// set (an IDR, or a reference the sender does not know). 0 and
+    /// `0xFFFF_FFFF` are frame numbers like any other.
+    pub fn reference(&self) -> Option<u32> {
+        (self.flags & crate::protocol::FRAME_FLAG_NO_REF == 0).then_some(self.ref_frame_seq)
     }
 
     /// Whether the IDR flag is set.
@@ -258,7 +272,7 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record<'_>, RecordError> {
                 codec,
                 repaint: bytes[2] & TILE_FLAG_REPAINT != 0,
                 pass,
-                frame_seq: u32_at(bytes, 4) & FRAME_SEQ_MASK,
+                frame_seq: u32_at(bytes, 4),
                 tile_x: u16_at(bytes, 8),
                 tile_y: u16_at(bytes, 10),
                 generation: u16_at(bytes, 12),
@@ -267,27 +281,33 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record<'_>, RecordError> {
         }
         RECORD_KIND_H264_FRAGMENT => {
             need(kind, bytes, H264_FRAGMENT_HEADER_LEN)?;
+            let flags = bytes[1];
             Ok(Record::H264Fragment(H264Fragment {
-                flags: bytes[1],
+                flags,
                 slots: bytes[2],
-                frame_seq: u32_at(bytes, 4) & FRAME_SEQ_MASK,
+                frame_seq: u32_at(bytes, 4),
                 frag_idx: u16_at(bytes, 8),
                 frag_total: u16_at(bytes, 10),
-                ref_frame_seq: u32_at(bytes, 12),
+                // Ignored under NO_REF: normalised to 0 so nothing can read it.
+                ref_frame_seq: if flags & crate::protocol::FRAME_FLAG_NO_REF != 0 {
+                    0
+                } else {
+                    u32_at(bytes, 12)
+                },
                 payload: &bytes[H264_FRAGMENT_HEADER_LEN..],
             }))
         }
         RECORD_KIND_FRAME_INFO => {
             need(kind, bytes, FRAME_INFO_HEADER_LEN)?;
             Ok(Record::FrameInfo {
-                frame_seq: u32_at(bytes, 1) & FRAME_SEQ_MASK,
+                frame_seq: u32_at(bytes, 1),
                 body: &bytes[FRAME_INFO_HEADER_LEN..],
             })
         }
         RECORD_KIND_FRAME_DIMENSIONS => {
             need(kind, bytes, FRAME_DIMENSIONS_RECORD_LEN)?;
             Ok(Record::FrameDimensions {
-                frame_seq: u32_at(bytes, 1) & FRAME_SEQ_MASK,
+                frame_seq: u32_at(bytes, 1),
                 width: u32_at(bytes, 5),
                 height: u32_at(bytes, 9),
             })
@@ -315,7 +335,7 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record<'_>, RecordError> {
 pub fn build_frame_dimensions_record(frame_seq: u32, width: u32, height: u32) -> Vec<u8> {
     let mut v = Vec::with_capacity(FRAME_DIMENSIONS_RECORD_LEN);
     v.push(RECORD_KIND_FRAME_DIMENSIONS);
-    v.extend_from_slice(&(frame_seq & FRAME_SEQ_MASK).to_le_bytes());
+    v.extend_from_slice(&frame_seq.to_le_bytes());
     v.extend_from_slice(&width.to_le_bytes());
     v.extend_from_slice(&height.to_le_bytes());
     v
@@ -579,25 +599,31 @@ mod tests {
     }
 
     #[test]
-    fn frame_seq_is_masked_to_31_bits_both_ways() {
-        let t = TileRecord {
-            codec: Codec::Solid,
-            repaint: false,
-            pass: 0,
-            frame_seq: 0x8000_0007,
-            tile_x: 0,
-            tile_y: 0,
-            generation: 0,
-            payload: &[0; 4],
-        };
-        let b = t.encode();
-        assert_eq!(&b[4..8], &7u32.to_le_bytes());
-        let mut hostile = b.clone();
-        hostile[7] = 0xFF;
-        match parse_record(&hostile).unwrap() {
-            Record::Tile(p) => assert_eq!(p.frame_seq & 0x8000_0000, 0),
-            other => panic!("{other:?}"),
+    fn frame_seq_is_full_width_both_ways() {
+        for seq in [0x8000_0007u32, u32::MAX, 0x7FFF_FFFF] {
+            let t = TileRecord {
+                codec: Codec::Solid,
+                repaint: false,
+                pass: 0,
+                frame_seq: seq,
+                tile_x: 0,
+                tile_y: 0,
+                generation: 0,
+                payload: &[0; 4],
+            };
+            let b = t.encode();
+            assert_eq!(&b[4..8], &seq.to_le_bytes(), "written whole");
+            assert_eq!(parse_record(&b), Ok(Record::Tile(t)), "read whole");
         }
+        let d = build_frame_dimensions_record(u32::MAX, 1, 2);
+        assert_eq!(
+            parse_record(&d),
+            Ok(Record::FrameDimensions {
+                frame_seq: u32::MAX,
+                width: 1,
+                height: 2
+            })
+        );
     }
 
     #[test]

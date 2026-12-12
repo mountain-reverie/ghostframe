@@ -28,7 +28,7 @@ fn h264_fragment_record_encode_decode() {
         frame_seq: 1024,
         frag_idx: 3,
         frag_total: 8,
-        ref_frame_seq: u32::MAX,
+        ref_frame_seq: 0,
         payload: &payload,
     };
     std::hint::black_box(parse_record(&r.encode()).unwrap());

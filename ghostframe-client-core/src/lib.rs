@@ -213,7 +213,7 @@ pub struct ClientCore {
     pub(crate) frame_assemblies: HashMap<u32, FrameAssembly>,
     /// Newest H.264 `frame_seq` accepted into assembly; `None` until the first
     /// one. The server's counter is process-wide, so the first number of a
-    /// session can be anywhere in the 31-bit space and must not be measured
+    /// session can be anywhere in the 32-bit space and must not be measured
     /// against a 0 (see `ghostframe_protocol::seq`).
     pub(crate) latest_full_frame_seq: Option<u32>,
     /// Decides which completed access units reach the decoder.

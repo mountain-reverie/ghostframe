@@ -1021,7 +1021,7 @@ mod tests {
         dg
     }
 
-    /// A record that is a tile datagram (bit 31 of its first u32 set).
+    /// A TILE record (kind 0x01).
     fn tile_rec() -> Vec<u8> {
         recs(&[&[0x01, 0, 0, 1, 0, 0, 0, 0]])
     }

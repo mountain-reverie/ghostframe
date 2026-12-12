@@ -8235,7 +8235,8 @@ async fn an_acked_reference_session_sends_the_plans_idr_and_holds_the_p_frames()
         assert_eq!(seq, 1);
         assert!(idx < total, "no parity datagram: {h:?}");
         assert_eq!(flags & ghostframe_protocol::protocol::FRAME_FLAG_IDR, 1);
-        assert_eq!(rf, ghostframe_protocol::protocol::REF_FRAME_NONE);
+        assert_ne!(flags & ghostframe_protocol::protocol::FRAME_FLAG_NO_REF, 0);
+        assert_eq!(rf, 0, "NO_REF: the field is written 0");
     }
     assert_eq!(bridge.h264.stats.idr_by_cause[IdrCause::Session.index()], 1);
     // The IDR is not delivered: the manager holds the P frame.
@@ -10118,7 +10119,8 @@ async fn an_unsolicited_idr_is_counted_once_and_holds_the_p_frames_until_acked()
     assert!(!sent.is_empty(), "the frame went out");
     for &(_, _, _, flags, _, rf) in &sent {
         assert_eq!(flags & ghostframe_protocol::protocol::FRAME_FLAG_IDR, 1);
-        assert_eq!(rf, ghostframe_protocol::protocol::REF_FRAME_NONE);
+        assert_ne!(flags & ghostframe_protocol::protocol::FRAME_FLAG_NO_REF, 0);
+        assert_eq!(rf, 0, "NO_REF: the field is written 0");
     }
     assert_eq!(bridge.h264.stats.frames_idr, 2);
     // Held: the IDR is not acknowledged yet.
