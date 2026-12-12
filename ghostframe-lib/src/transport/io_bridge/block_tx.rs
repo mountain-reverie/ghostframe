@@ -493,7 +493,7 @@ impl IoBridge {
     }
 
     /// ACK arrivals for the blocks (every entry, live or late).
-    pub(super) fn blocks_on_arrivals(&mut self, entries: &[(u32, u16)]) {
+    pub(super) fn blocks_on_arrivals(&mut self, entries: &[(u32, u32)]) {
         if !self.fec.fec_machinery() {
             return;
         }

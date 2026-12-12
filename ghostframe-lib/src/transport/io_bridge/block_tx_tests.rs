@@ -387,7 +387,7 @@ fn ack_ids(b: &mut IoBridge, ids: &[u32]) {
             .iter()
             .map(|&bundle_seq| BundleAck {
                 bundle_seq,
-                arrival_time_ms_lo16: 1_000,
+                arrival_us: 1_000_000,
             })
             .collect(),
     }

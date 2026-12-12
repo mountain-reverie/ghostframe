@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 /// One resolved ACK entry: the transmission (which carries its records' content),
 /// the client arrival stamp, and whether it was already reported lost (so no
 /// timing sample).
-type ResolvedAck = (Transmission, u16, bool);
+type ResolvedAck = (Transmission, u32, bool);
 
 /// How many resolved or lost bundles stay findable for a CONTENT_REJECTED that
 /// arrives after the ACK (plan decision 9).
@@ -67,7 +67,7 @@ impl RecentBundles {
 }
 
 impl IoBridge {
-    /// The test hooks every ACK datagram (0x08, and a superseded 0x06) passes first: the
+    /// The test hooks every ACK datagram (0x01) passes first: the
     /// inbound loss injector and the ACK blackout. True when the datagram is
     /// swallowed (or empty).
     fn ack_datagram_filtered(&mut self, data: &[u8]) -> bool {
@@ -83,7 +83,7 @@ impl IoBridge {
         #[cfg(any(test, feature = "test-loss-injection"))]
         if let Some((from, until)) = self.hooks.loss.ack_blackout {
             let now = now_std();
-            if data[0] == ghostframe_protocol::fec::feedback::FEC_ACK_V4_MSG_TYPE
+            if data[0] == ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE
                 && now >= from
                 && now < until
             {
@@ -94,18 +94,18 @@ impl IoBridge {
         false
     }
 
-    /// Handle an ACK v4 datagram (0x08): the entries name bundles
+    /// Handle an ACK datagram (0x01): the entries name bundles
     /// (`bundle_seq`) and go through [`Self::apply_ack_entries`].
-    pub(crate) fn dispatch_ack_v4_datagram(&mut self, data: &[u8]) {
+    pub(crate) fn dispatch_ack_datagram(&mut self, data: &[u8]) {
         if self.ack_datagram_filtered(data) {
             return;
         }
         match ghostframe_protocol::fec::feedback::BundleAckBatch::decode(data) {
             Ok(batch) => {
-                let entries: Vec<(u32, u16)> = batch
+                let entries: Vec<(u32, u32)> = batch
                     .entries
                     .iter()
-                    .map(|e| (e.bundle_seq, e.arrival_time_ms_lo16))
+                    .map(|e| (e.bundle_seq, e.arrival_us))
                     .collect();
                 tracing::trace!(
                     target: "ghostframe::cdf53",
@@ -120,16 +120,16 @@ impl IoBridge {
                     target: "ghostframe::cdf53",
                     len = data.len(),
                     error = %e,
-                    "ack_v4_decode_failed"
+                    "ack_decode_failed"
                 );
             }
         }
     }
 
     /// Apply acknowledged transmissions, `(transmission id, client arrival
-    /// stamp lo16)` each, to every consumer: the ledger, the BWE sample buffer,
+    /// stamp, u32 us)` each, to every consumer: the ledger, the BWE sample buffer,
     /// the emitter's caches, the H.264 tracker and fragment coverage.
-    fn apply_ack_entries(&mut self, entries: &[(u32, u16)]) {
+    fn apply_ack_entries(&mut self, entries: &[(u32, u32)]) {
         // Route every ACKed key into the reliable-tile emitter as
         // well — it owns the retransmit cache and needs to drop the
         // matching CacheEntry so nothing sends the pass again. This runs
@@ -181,29 +181,11 @@ impl IoBridge {
         self.refresh_suspension(now_for_samples);
     }
 
-    /// A superseded ACK revision (0x02..=0x04, 0x06): the per-transmission
-    /// batch of the unframed protocol. There is no decoder for it any more.
-    /// It passes the test hooks like any ACK datagram, is counted as
-    /// unroutable and dropped.
-    fn dispatch_superseded_ack_datagram(&mut self, data: &[u8]) {
-        if self.ack_datagram_filtered(data) {
-            return;
-        }
-        tracing::debug!(
-            target: "ghostframe::cdf53",
-            first_byte = data[0],
-            len = data.len(),
-            "ack_datagram_superseded_revision"
-        );
-        self.sessions.unroutable_inbound_datagrams =
-            self.sessions.unroutable_inbound_datagrams.saturating_add(1);
-    }
-
     /// Resolve each ACK entry against the transmission ledger, updating the
     /// loss window. Entries that resolve to nothing are dropped.
     fn resolve_ack_entries(
         &mut self,
-        entries: &[(u32, u16)],
+        entries: &[(u32, u32)],
         now_for_samples: std::time::Instant,
     ) -> (Vec<u32>, Vec<ResolvedAck>) {
         let min_rtt = self
@@ -214,7 +196,7 @@ impl IoBridge {
             .unwrap_or(std::time::Duration::ZERO);
         let (ids, resolved): (Vec<u32>, Vec<ResolvedAck>) = entries
             .iter()
-            .filter_map(|&(id, arrival_lo16)| {
+            .filter_map(|&(id, arrival_us_wire)| {
                 use crate::transport::transmission_ledger::Resolution;
                 // Read before `resolve_at` removes the record or tombstone.
                 let rate = self.loss.transmission_ledger.rate_mark(id);
@@ -251,16 +233,17 @@ impl IoBridge {
                         self.wire.recent_bundles.remember(id, &tx);
                         // Whatever the FEC mode: the estimator's loss filter reads it too.
                         if let Some(dep_us) = tx.depart_us {
-                            let arrival_us = self.mode.ack_arrival.unwrap_ms_lo16(arrival_lo16);
                             let now_ms = self.bwe_ms(now_for_samples);
-                            self.mode
-                                .suspension
-                                .on_acked_bundle(dep_us, arrival_us, now_ms * 1000);
+                            self.mode.suspension.on_acked_bundle(
+                                dep_us,
+                                arrival_us_wire,
+                                now_ms * 1000,
+                            );
                             self.loss
                                 .queue_loss
-                                .on_ack(id, arrival_lo16, dep_us / 1000, now_ms);
+                                .on_ack(id, arrival_us_wire, dep_us, now_ms);
                         }
-                        Some((id, (tx, arrival_lo16, false)))
+                        Some((id, (tx, arrival_us_wire, false)))
                     }
                     Some(Resolution::Late { tx }) => {
                         self.wire.reliable_emitter.note_ack(now_for_samples);
@@ -311,7 +294,7 @@ impl IoBridge {
                                     .wrapping_sub(tx.emit_us as u32)
                             );
                         }
-                        Some((id, (tx, arrival_lo16, true)))
+                        Some((id, (tx, arrival_us_wire, true)))
                     }
                     None => None,
                 };
@@ -331,7 +314,7 @@ impl IoBridge {
     /// Env-gated ACK instrumentation (ACKORDER and RTOPROBE).
     fn log_ack_probes(
         &self,
-        entries: &[(u32, u16)],
+        entries: &[(u32, u32)],
         resolved: &[ResolvedAck],
         now_for_samples: std::time::Instant,
     ) {
@@ -423,7 +406,7 @@ impl IoBridge {
         resolved: &[ResolvedAck],
         now_for_samples: std::time::Instant,
     ) {
-        for (&id, (tx, arrival_lo16, late)) in ids.iter().zip(resolved.iter()) {
+        for (&id, (tx, arrival_us_wire, late)) in ids.iter().zip(resolved.iter()) {
             if *late {
                 // Declared lost when it expired: either already reported to
                 // the estimator (feeding its timing now would report the same
@@ -517,7 +500,7 @@ impl IoBridge {
                 tier,
                 server_emit_us,
                 depart_us: tx.depart_us.unwrap_or(server_emit_us),
-                client_arrival_ms_lo16: *arrival_lo16,
+                client_arrival_us: *arrival_us_wire,
                 size_bytes: tx.wire_bytes as u32,
                 probe,
                 received_at: now_for_samples,
@@ -638,7 +621,7 @@ impl IoBridge {
         }
     }
 
-    /// Route an inbound TILE_NACK envelope (discriminator `0x05`) into the
+    /// Route an inbound TILE_NACK envelope (type `0x04`) into the
     /// reliable-tile emitter's `on_nack`. The wire-level NACK entry carries
     /// `(frame_seq, tile_x, tile_y, pass_idx)`, which is the `EmitKey` of the
     /// cached datagram for one tile-pass (a pass is exactly one datagram). Malformed envelopes are silently dropped
@@ -661,13 +644,14 @@ impl IoBridge {
         let entries: Vec<crate::transport::reliable_emitter::EmitKey> = env
             .entries
             .into_iter()
-            .map(|e| {
-                crate::transport::reliable_emitter::EmitKey::new(
+            .filter_map(|e| {
+                // A tile coordinate over 255 names no tile this server sent.
+                Some(crate::transport::reliable_emitter::EmitKey::new(
                     e.frame_seq,
-                    e.tile_x,
-                    e.tile_y,
+                    u8::try_from(e.tile_x).ok()?,
+                    u8::try_from(e.tile_y).ok()?,
                     e.pass_idx,
-                )
+                ))
             })
             .collect();
         // Split the misses by whether the pass is still waiting in the
@@ -706,7 +690,7 @@ impl IoBridge {
         self.dispatch_frame_ack_datagram(&dg);
     }
 
-    /// Handle an H.264 frame acknowledgement (datagram 0x0A). An
+    /// Handle an H.264 frame acknowledgement (datagram 0x05). An
     /// acked-reference session feeds it to the `RefManager`; every session
     /// counts it. A malformed one is dropped.
     fn dispatch_frame_ack_datagram(&mut self, dg: &[u8]) {
@@ -760,9 +744,8 @@ impl IoBridge {
             return;
         }
         // Route by discriminator. TileNack (`TILE_NACK_ENVELOPE`) routes into
-        // the reliable-tile emitter; ACK v4 goes to `dispatch_ack_v4_datagram`.
-        // Other kinds (Hello, frame/tile fragments) are not dispatched on the
-        // inbound server path.
+        // the reliable-tile emitter; ACK goes to `dispatch_ack_datagram`.
+        // An unregistered first byte is counted as unroutable.
         //
         // The kinds are listed rather than caught by `_ =>`: a catch-all
         // once fed every non-NACK kind into the ACK parser and hid a stale
@@ -772,15 +755,13 @@ impl IoBridge {
         match crate::transport::protocol::classify_inbound(dg) {
             K::TileNack => self.dispatch_tile_nack_datagram(dg),
             K::FrameAck => self.dispatch_frame_ack_datagram(dg),
-            // Superseded ACK revisions (0x02..=0x04, 0x06) have no decoder.
-            K::AckBatchV1 => self.dispatch_superseded_ack_datagram(dg),
             // FEC v2 rev 6 client feedback (docs/specs/fec-v2/fec-v2-rev6.md
-            // §6.2): ACK v4 resolves bundles;
+            // §6.2): ACK resolves bundles;
             // the report and the repair request are in `repair_status`.
-            K::AckBatchV4 => self.dispatch_ack_v4_datagram(dg),
+            K::Ack => self.dispatch_ack_datagram(dg),
             K::LossReport => self.dispatch_loss_report_datagram(dg),
             K::RepairRequest => self.dispatch_repair_request_datagram(dg),
-            K::Empty | K::Unknown | K::Hello | K::FrameFragment | K::TileFragment => {
+            K::Empty | K::Unknown => {
                 self.sessions.unroutable_inbound_datagrams =
                     self.sessions.unroutable_inbound_datagrams.saturating_add(1);
             }

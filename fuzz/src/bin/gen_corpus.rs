@@ -159,11 +159,11 @@ fn client_to_server(out: &mut Out) {
         entries: vec![
             BundleAck {
                 bundle_seq: 1,
-                arrival_time_ms_lo16: 20,
+                arrival_us: 20_000,
             },
             BundleAck {
                 bundle_seq: 2,
-                arrival_time_ms_lo16: 21,
+                arrival_us: 21_000,
             },
         ],
     }

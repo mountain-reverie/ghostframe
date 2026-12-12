@@ -46,8 +46,9 @@ pub(crate) struct AckArrival {
     /// went out rather than when it first did. Full width: the datagram
     /// header's `u32` stamp wraps every 71.6 minutes, this does not.
     pub server_emit_us: u64,
-    /// Low 16 bits of the client's arrival time in ms.
-    pub client_arrival_ms_lo16: u16,
+    /// The client's arrival time of the bundle, on its monotonic clock,
+    /// microseconds truncated to 32 bits (the ACK's `arrival_us`).
+    pub client_arrival_us: u32,
     /// Wire size of the acknowledged datagram in bytes, summed over its
     /// fragments. GoogCC derives delivery rate from bytes; without this the
     /// controller sees arrivals but no volume and cannot form an estimate.
@@ -395,7 +396,7 @@ mod tests {
                 AckArrival {
                     wire_seq: 0,
                     server_emit_us: emit_us,
-                    client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                    client_arrival_us: (emit_us + 15_000) as u32,
                     size_bytes: 1200,
                     probe: None,
                 }
@@ -420,14 +421,14 @@ mod tests {
             AckArrival {
                 wire_seq: 0,
                 server_emit_us: 100,
-                client_arrival_ms_lo16: 110,
+                client_arrival_us: 110_000,
                 size_bytes: 1200,
                 probe: None,
             },
             AckArrival {
                 wire_seq: 0,
                 server_emit_us: 120,
-                client_arrival_ms_lo16: 135,
+                client_arrival_us: 135_000,
                 size_bytes: 1200,
                 probe: None,
             },
@@ -476,7 +477,7 @@ mod tests {
         let a = AckArrival {
             wire_seq: 0,
             server_emit_us: 10,
-            client_arrival_ms_lo16: 25,
+            client_arrival_us: 25_000,
             size_bytes: 1200,
             probe: None,
         };
@@ -492,7 +493,7 @@ mod tests {
         let a = AckArrival {
             wire_seq: 0,
             server_emit_us: 5_000_000,
-            client_arrival_ms_lo16: 25,
+            client_arrival_us: 25_000,
             size_bytes: 1200,
             probe: None,
         };
@@ -517,7 +518,7 @@ mod tests {
                     AckArrival {
                         wire_seq: 0,
                         server_emit_us: emit_us,
-                        client_arrival_ms_lo16: (arrival_ms & 0xFFFF) as u16,
+                        client_arrival_us: (arrival_ms * 1_000) as u32,
                         size_bytes: 1200,
                         probe: None,
                     }
@@ -556,7 +557,7 @@ mod tests {
                     AckArrival {
                         wire_seq: 0,
                         server_emit_us: emit_us,
-                        client_arrival_ms_lo16: (arrival_ms & 0xFFFF) as u16,
+                        client_arrival_us: (arrival_ms * 1_000) as u32,
                         size_bytes: 1200,
                         probe: None,
                     }

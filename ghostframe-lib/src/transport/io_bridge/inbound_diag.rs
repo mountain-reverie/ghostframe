@@ -35,7 +35,7 @@ pub(super) struct InboundDiag {
     pub(super) input_subkind_warned_at: Option<std::time::Instant>,
     pub(super) feedback_type_warned_at: Option<std::time::Instant>,
     /// Rate limiters (count and last warn, shared by the lines they guard):
-    /// ACK v4 datagrams that failed to decode, malformed repair-status
+    /// ACK datagrams that failed to decode, malformed repair-status
     /// streams, reset requests saying the client has no H.264 decoder, and
     /// client streams with an unknown stream-kind byte.
     pub(super) ack_decode_warns: crate::transport::log_limit::WarnLimiter,

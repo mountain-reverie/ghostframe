@@ -81,7 +81,7 @@ fn only_tiles(evs: &[Event]) -> Vec<&Event> {
 }
 
 #[test]
-fn framed_tiles_are_delivered_and_ack_v4_only() {
+fn framed_tiles_are_delivered_and_ack_only() {
     // A solid tile and a second solid tile at another position.
     let a = solid(3, 4);
     let b = solid(5, 6);
@@ -104,7 +104,7 @@ fn framed_tiles_are_delivered_and_ack_v4_only() {
         outs.extend(drain(&mut framed, now));
         if outs
             .iter()
-            .any(|o| matches!(o, PollOutput::Datagram(d) if d[0] == 0x08))
+            .any(|o| matches!(o, PollOutput::Datagram(d) if d[0] == 0x01))
         {
             break;
         }
@@ -116,14 +116,10 @@ fn framed_tiles_are_delivered_and_ack_v4_only() {
             _ => None,
         })
         .collect();
-    assert!(
-        !types.contains(&0x06),
-        "no v3 ACK batch under framing: {types:?}"
-    );
     assert_eq!(
-        types.iter().filter(|&&t| t == 0x08).count(),
+        types.iter().filter(|&&t| t == 0x01).count(),
         1,
-        "exactly one ACK v4: {types:?}"
+        "exactly one ACK: {types:?}"
     );
 }
 
@@ -227,7 +223,7 @@ fn ack_types(c: &mut ClientCore, from: u64) -> Vec<u8> {
         outs.extend(drain(c, now));
         if outs
             .iter()
-            .any(|o| matches!(o, PollOutput::Datagram(d) if d[0] == 0x08))
+            .any(|o| matches!(o, PollOutput::Datagram(d) if d[0] == 0x01))
         {
             break;
         }
@@ -314,8 +310,7 @@ fn h264_fragment_under_framing_is_acked_once_in_v4_only() {
     let mut c = core();
     c.handle_datagram(&source(60, 1, 0, true, &records(&[&dg])).encode(), 1_000);
     let types = ack_types(&mut c, 1_000);
-    assert!(!types.contains(&0x06), "{types:?}");
-    assert_eq!(types.iter().filter(|&&t| t == 0x08).count(), 1, "{types:?}");
+    assert_eq!(types.iter().filter(|&&t| t == 0x01).count(), 1, "{types:?}");
 }
 
 #[test]
@@ -357,8 +352,7 @@ fn good_cdf53_pass_under_framing_is_neither_v3_acked_nor_rejected() {
     assert!(!evs.iter().any(|e| matches!(e, Event::DecodeError { .. })));
     assert!(status_records(&mut c, 1_000).is_empty());
     let types = ack_types(&mut c, 1_000);
-    assert!(!types.contains(&0x06), "{types:?}");
-    assert!(types.contains(&0x08), "{types:?}");
+    assert!(types.contains(&0x01), "{types:?}");
 }
 
 #[test]

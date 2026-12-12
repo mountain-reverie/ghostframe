@@ -849,10 +849,10 @@ async fn a_pooled_frame_in_flight_returns_its_slot_when_the_bridge_stops() {
     .expect("the bridge stopped and the slot was never returned");
 }
 
-/// ACK v4 end to end: two bundles that departed 10 ms apart (the ledger's
+/// ACK end to end: two bundles that departed 10 ms apart (the ledger's
 /// `depart_us`) and are acknowledged with arrivals 300 ms apart raise the flag.
 #[tokio::test]
-async fn an_ack_v4_with_an_arrival_hole_raises_suspension() {
+async fn an_ack_with_an_arrival_hole_raises_suspension() {
     let mut bridge = make_bridge_for_test().await;
     // Emitted 300 ms apart, but they left quinn 10 ms apart: feeding
     // `emit_us` instead of `depart_us` (a 300 ms gap against 310 ms of
@@ -870,20 +870,60 @@ async fn an_ack_v4_with_an_arrival_hole_raises_suspension() {
                 .mark_departed(seq, now, depart_us)
         );
     }
-    let ack = |seq: u32, ms: u16| test_ack::AckEntry {
+    let ack = |seq: u32, us: u32| test_ack::AckEntry {
         wire_seq: seq,
-        arrival_time_ms_lo16: ms,
+        arrival_us: us,
     };
-    bridge.dispatch_ack_v4_datagram(
+    // Arrivals straddle the u32 microsecond wrap, 310 ms apart.
+    let first = u32::MAX - 150_000;
+    bridge.dispatch_ack_datagram(
         &test_ack::AckBatch {
-            entries: vec![ack(1, 65_500), ack(2, 65_500u16.wrapping_add(310))],
+            entries: vec![ack(1, first), ack(2, first.wrapping_add(310_000))],
         }
         .encode(),
     );
     assert!(
         bridge.mode.adaptation_context.suspended,
-        "310 ms of arrival (across the lo16 wrap) for 10 ms of departure"
+        "310 ms of arrival (across the u32 wrap) for 10 ms of departure"
     );
+}
+
+/// The arrival the client stamped reaches the estimator's input untouched, in
+/// microseconds: two acks 2500 us apart are 2500 us apart there, and the
+/// controller sees them 2.5 ms apart (`bwe::googcc`, `ack_arrival_is_microseconds`).
+#[tokio::test]
+async fn ack_arrival_is_microseconds_at_the_estimator_input() {
+    let mut bridge = make_bridge_for_test().await;
+    for (seq, emit_us) in [(1u32, 1_000u64), (2, 2_000)] {
+        let now = now_std();
+        bridge
+            .loss
+            .transmission_ledger
+            .record(seq, now, ledger_tx(emit_us, 1_200, seq));
+        assert!(
+            bridge
+                .loss
+                .transmission_ledger
+                .mark_departed(seq, now, emit_us + 500)
+        );
+    }
+    let ack = |seq: u32, us: u32| test_ack::AckEntry {
+        wire_seq: seq,
+        arrival_us: us,
+    };
+    bridge.dispatch_ack_datagram(
+        &test_ack::AckBatch {
+            entries: vec![ack(1, 7_000_000), ack(2, 7_002_500)],
+        }
+        .encode(),
+    );
+    let arrivals: Vec<u32> = bridge
+        .rate
+        .bwe_samples_buffer
+        .iter()
+        .map(|s| s.client_arrival_us)
+        .collect();
+    assert_eq!(arrivals, vec![7_000_000, 7_002_500]);
 }
 
 /// A baseline from the previous client's clock must not be judged against the
@@ -892,7 +932,7 @@ async fn an_ack_v4_with_an_arrival_hole_raises_suspension() {
 async fn a_session_reset_forgets_the_suspension_baseline() {
     let mut bridge = make_bridge_for_test().await;
     let now_us = bridge.bwe_ms(now_std()) * 1000;
-    let unwrapped = bridge.mode.ack_arrival.unwrap_ms_lo16(5_000);
+    let unwrapped = 5_000_000u32;
     bridge.mode.suspension.on_acked_bundle(0, unwrapped, now_us);
     bridge
         .mode
@@ -904,9 +944,9 @@ async fn a_session_reset_forgets_the_suspension_baseline() {
     bridge.fire_session_reset(ConnectionHandle(1));
     assert!(!bridge.mode.adaptation_context.suspended);
     // The new client's clock is elsewhere; its first bundles are 10 ms apart.
-    let a = bridge.mode.ack_arrival.unwrap_ms_lo16(30_000);
+    let a = 30_000_000u32;
     bridge.mode.suspension.on_acked_bundle(1_000_000, a, now_us);
-    let b = bridge.mode.ack_arrival.unwrap_ms_lo16(30_010);
+    let b = 30_010_000u32;
     bridge.mode.suspension.on_acked_bundle(1_010_000, b, now_us);
     bridge.refresh_suspension(now_std());
     assert!(!bridge.mode.adaptation_context.suspended);
@@ -1826,10 +1866,10 @@ async fn dispatch_ack_datagram_cdf53_increments_counter() {
     let batch = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: 1000,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
 
     assert_eq!(
         bridge.tile.scheduler.cdf53_passes_acked_for_test(7, 9, 1),
@@ -1851,38 +1891,39 @@ async fn dispatch_ack_datagram_missing_coverage_is_noop() {
     let batch = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: 1001,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
     // Should not panic, should not modify any state.
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     assert_eq!(
         bridge.tile.scheduler.cdf53_passes_acked_for_test(0, 0, 0),
         0,
     );
 }
 
-/// `dispatch_ack_v4_datagram` ignores datagrams that are not ACK v4 (it only
-/// decodes 0x08) without panicking or resolving anything.
+/// `dispatch_ack_datagram` ignores datagrams that are not ACK (it only
+/// decodes 0x01) without panicking or resolving anything.
 #[tokio::test(flavor = "multi_thread")]
-async fn dispatch_ack_v4_datagram_ignores_other_msg_types() {
+async fn dispatch_ack_datagram_ignores_other_msg_types() {
     let (our_end, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("server");
     let (_tx, rx) = mpsc::channel(1);
     let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    bridge.dispatch_ack_v4_datagram(&[0xFF, 0, 0, 0, 0, 0]);
-    bridge.dispatch_ack_v4_datagram(&[0x01, 1, 0, 0]); // OLD FEEDBACK type; not us
-    bridge.dispatch_ack_v4_datagram(&[]);
+    bridge.dispatch_ack_datagram(&[0xFF, 0, 0, 0, 0, 0]);
+    bridge.dispatch_ack_datagram(&[0x02, 1, 0, 0]); // LOSS_REPORT type; not us
+    bridge.dispatch_ack_datagram(&[]);
     // No panic; nothing to assert beyond reaching this line.
 }
 
-/// The per-transmission ACK batch of the unframed protocol (0x06) and the
-/// older revisions (0x02..=0x04) are superseded: the server has no decoder for
-/// them, so one naming a live transmission resolves nothing. It is counted as
-/// unroutable and dropped; the same entry as ACK v4 resolves it (control).
+/// The first bytes of the former ACK (0x08, 0x06) and of the other retired
+/// client datagrams (0x0A, 0x0B) are no longer registered: the server has no
+/// decoder for them, so one naming a live transmission resolves nothing. It is
+/// counted as unroutable and dropped; the same entry as ACK resolves it
+/// (control).
 #[tokio::test(start_paused = true)]
-async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
-    for old in [0x02u8, 0x03, 0x04, 0x06] {
+async fn former_ack_revisions_resolve_nothing_and_are_counted() {
+    for old in [0x06u8, 0x08, 0x0A, 0x0B] {
         let mut bridge = make_bridge_for_test().await;
         test_ack::attach_test_wire(&mut bridge);
         let live = test_ack::LIVE;
@@ -1890,8 +1931,9 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
             .loss
             .transmission_ledger
             .record_departed(7, now_std(), ledger_tx(1_000, 1_200, 7));
-        // [type, count 1, id 7 (LE), arrival 0 (LE)]: the 0x06 layout.
-        let stale = [old, 1, 7, 0, 0, 0, 0, 0];
+        // [type, count 1, id 7 (LE), arrival 0 (LE)]: the current layout under
+        // a retired type.
+        let stale = [old, 1, 7, 0, 0, 0, 0, 0, 0, 0];
         bridge.dispatch_inbound_datagram(live, &stale);
         assert_eq!(
             bridge.sessions.unroutable_inbound_datagrams, 1,
@@ -1903,26 +1945,22 @@ async fn a_superseded_ack_revision_resolves_nothing_and_is_counted() {
             "0x{old:02x} resolved"
         );
 
-        // Control: the same entry as ACK v4 releases it.
-        let v4 = test_ack::AckBatch {
+        // Control: the same entry as ACK releases it.
+        let ack = test_ack::AckBatch {
             entries: vec![test_ack::AckEntry {
                 wire_seq: 7,
-                arrival_time_ms_lo16: 0,
+                arrival_us: 0,
             }],
         }
         .encode();
-        assert_eq!(v4[0], 0x08);
-        bridge.dispatch_inbound_datagram(live, &v4);
+        assert_eq!(ack[0], 0x01);
+        bridge.dispatch_inbound_datagram(live, &ack);
         assert_eq!(bridge.sessions.unroutable_inbound_datagrams, 1);
-        assert_eq!(
-            bridge.loss.transmission_ledger.len(),
-            0,
-            "ACK v4 resolves it"
-        );
+        assert_eq!(bridge.loss.transmission_ledger.len(), 0, "ACK resolves it");
     }
 }
 
-/// An inbound TILE_NACK (0x05) envelope routes each entry into
+/// An inbound TILE_NACK (0x04) envelope routes each entry into
 /// `reliable_emitter.on_nack`, registering a hit when the cache holds
 /// the matching EmitKey.
 #[tokio::test(flavor = "multi_thread")]
@@ -1994,10 +2032,10 @@ async fn ack_routes_through_emitter_dropping_cache() {
     let ack_env = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: emitted[0].wire_seq,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&ack_env.encode());
+    bridge.dispatch_ack_datagram(&ack_env.encode());
     assert_eq!(bridge.wire.reliable_emitter.stats.ack_hit, 1);
     assert!(bridge.wire.reliable_emitter.cache.get(&key).is_none());
 }
@@ -2041,7 +2079,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
         if !wire_seq.is_multiple_of(5) {
             acked.push(test_ack::AckEntry {
                 wire_seq,
-                arrival_time_ms_lo16: 0,
+                arrival_us: 0,
             });
         }
         tokio::time::advance(std::time::Duration::from_millis(1)).await;
@@ -2050,7 +2088,7 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
         let env = test_ack::AckBatch {
             entries: batch.to_vec(),
         };
-        bridge.dispatch_ack_v4_datagram(&env.encode());
+        bridge.dispatch_ack_datagram(&env.encode());
     }
     // Acknowledgements alone say nothing about loss.
     assert_eq!(bridge.mode.adaptation_context.loss_rate, 0.0);
@@ -2066,10 +2104,10 @@ async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {
     let late = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: 395,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&late.encode());
+    bridge.dispatch_ack_datagram(&late.encode());
 
     tokio::time::advance(crate::transport::loss_window::SETTLE).await;
     bridge.expire_transmissions(now_std());
@@ -2404,10 +2442,10 @@ async fn ack_for_a_thin_palrle_tile_leaves_the_carry_count_alone() {
     let batch = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: 2001,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
 
     assert_eq!(
         bridge.tile.palette_table.in_flight_carrying[9], 1,
@@ -2665,10 +2703,10 @@ async fn ack_for_palrle_tile_sets_delivered_and_decrements_in_flight() {
     let batch = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: 1003,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
 
     assert!(bridge.tile.palette_table.delivered.contains(7));
     assert_eq!(bridge.tile.palette_table.in_flight_carrying[7], 0);
@@ -2717,10 +2755,10 @@ async fn ack_for_palrle_tile_releases_ref_count() {
     let batch = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: 1004,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
 
     assert_eq!(
         bridge.tile.palette_table.ref_count[5], 0,
@@ -3233,7 +3271,7 @@ async fn the_first_probe_ladder_is_never_capped_whatever_the_handshake_cost() {
             .map(|i| crate::transport::bwe::AckArrival {
                 wire_seq: 0,
                 server_emit_us: i as u64 * 1_000,
-                client_arrival_ms_lo16: (i + 15) as u16,
+                client_arrival_us: (i + 15) * 1_000,
                 size_bytes: 1_200,
                 probe: None,
             })
@@ -3722,12 +3760,12 @@ async fn bwe_estimate_advances_through_bridge_production_wiring() {
             );
             entries.push(AckEntry {
                 wire_seq: e.wire_seq,
-                arrival_time_ms_lo16: 1_500,
+                arrival_us: 1_500_000,
             });
         }
         let batch = AckBatch { entries };
         // Real production entry point for inbound ACK_BATCH datagrams.
-        bridge.dispatch_ack_v4_datagram(&batch.encode());
+        bridge.dispatch_ack_datagram(&batch.encode());
 
         peer.write_all(&BOGUS_FRAME)
             .await
@@ -5291,7 +5329,7 @@ async fn gate_ack_datagram_only_from_the_live_session() {
     let dg = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     }
     .encode();
@@ -5769,7 +5807,7 @@ async fn ack_batch_received_is_a_trace_event() {
     let batch = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: 1,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
     let wire = batch.encode();
@@ -5782,7 +5820,7 @@ async fn ack_batch_received_is_a_trace_event() {
             .with_max_level(max)
             .with_writer(sink.clone())
             .finish();
-        tracing::subscriber::with_default(sub, || bridge.dispatch_ack_v4_datagram(&wire));
+        tracing::subscriber::with_default(sub, || bridge.dispatch_ack_datagram(&wire));
 
         String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
     };
@@ -5939,10 +5977,10 @@ async fn a_late_ack_retracts_the_pending_loss_it_contradicts() {
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 41,
-            arrival_time_ms_lo16: 7,
+            arrival_us: 7_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     bridge.retract_late_acked_losses();
 
     let left: Vec<u32> = bridge
@@ -5978,10 +6016,10 @@ async fn a_late_ack_withdraws_its_own_loss_among_identical_twins() {
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 11,
-            arrival_time_ms_lo16: 1,
+            arrival_us: 1_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     bridge.retract_late_acked_losses();
     let left: Vec<u32> = bridge
         .loss
@@ -6013,10 +6051,10 @@ async fn a_late_ack_for_an_already_flushed_loss_is_a_no_op() {
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 1,
-            arrival_time_ms_lo16: 1,
+            arrival_us: 1_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     bridge.retract_late_acked_losses();
     assert_eq!(bridge.loss.pending_losses.len(), 1);
     assert_eq!(bridge.loss.pending_losses_retracted, 0);
@@ -6055,10 +6093,10 @@ async fn post_turn_withdraws_the_loss_of_a_late_acked_transmission() {
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 41,
-            arrival_time_ms_lo16: 7,
+            arrival_us: 7_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     bridge.post_turn().await.expect("post_turn");
 
     let left: Vec<u32> = bridge
@@ -6083,7 +6121,7 @@ async fn a_late_ack_after_the_flush_is_counted_apart_from_one_before_it() {
         AckBatch {
             entries: vec![AckEntry {
                 wire_seq: ws,
-                arrival_time_ms_lo16: 7,
+                arrival_us: 7_000,
             }],
         }
         .encode()
@@ -6117,13 +6155,13 @@ async fn a_late_ack_after_the_flush_is_counted_apart_from_one_before_it() {
         .loss
         .transmission_ledger
         .record_departed(43, now_std(), ledger_tx(43_000, 1_200, 43));
-    bridge.dispatch_ack_v4_datagram(&ack(43));
+    bridge.dispatch_ack_datagram(&ack(43));
     bridge.post_turn().await.expect("post_turn");
     assert!(bridge.loss.pending_losses.is_empty(), "flushed to goog_cc");
     assert_eq!(bridge.telemetry.instr.losses_flushed, 2);
 
     // Now the first "lost" transmission turns out to have arrived.
-    bridge.dispatch_ack_v4_datagram(&ack(41));
+    bridge.dispatch_ack_datagram(&ack(41));
     bridge.post_turn().await.expect("post_turn");
     let s = bridge.instrument_summary();
     assert_eq!(
@@ -6154,10 +6192,10 @@ async fn a_late_ack_withdraws_a_loss_still_awaiting_its_report() {
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 10,
-            arrival_time_ms_lo16: 1,
+            arrival_us: 1_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     assert_eq!(
         bridge.loss.loss_confirm.held_len(),
         1,
@@ -6212,11 +6250,11 @@ async fn only_a_loss_the_client_confirmed_reaches_goog_cc() {
         let ack = AckBatch {
             entries: vec![AckEntry {
                 wire_seq: 40,
-                arrival_time_ms_lo16: 7,
+                arrival_us: 7_000,
             }],
         }
         .encode();
-        bridge.dispatch_ack_v4_datagram(&ack);
+        bridge.dispatch_ack_datagram(&ack);
     };
     // A report with no gaps: the client has all ten. Nothing is confirmed.
     bridge.dispatch_loss_report_datagram(&loss_report(35, 0));
@@ -6321,11 +6359,11 @@ async fn a_probe_burst_withholds_padding_and_the_window_but_not_the_drain() {
     let ack = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 70,
-            arrival_time_ms_lo16: 7,
+            arrival_us: 7_000,
         }],
     }
     .encode();
-    bridge.dispatch_ack_v4_datagram(&ack);
+    bridge.dispatch_ack_datagram(&ack);
     bridge.post_turn().await.expect("post_turn");
     assert_eq!(
         bridge.telemetry.instr.losses_probe_burst, 3,
@@ -6431,10 +6469,10 @@ async fn bwe_sample_send_time_is_not_the_wrapped_emit_clock() {
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: sent[0].wire_seq,
-            arrival_time_ms_lo16: 1,
+            arrival_us: 1_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
 
     assert_eq!(bridge.rate.bwe_samples_buffer.len(), 1);
     let s = &bridge.rate.bwe_samples_buffer[0];
@@ -6531,10 +6569,10 @@ async fn pre_wrap_sample_send_time_equals_the_emitted_stamp() {
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: e.wire_seq,
-            arrival_time_ms_lo16: 1,
+            arrival_us: 1_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     assert_eq!(bridge.rate.bwe_samples_buffer[0].server_emit_us, 1_234_000);
 }
 
@@ -6662,10 +6700,10 @@ async fn acking_a_superseded_bundled_emission_does_not_release_its_palette_twice
     let batch = test_ack::AckBatch {
         entries: vec![test_ack::AckEntry {
             wire_seq: 2001,
-            arrival_time_ms_lo16: 0,
+            arrival_us: 0,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
 
     assert_eq!(
         bridge.tile.palette_table.in_flight_carrying[9], 1,
@@ -7228,10 +7266,10 @@ async fn an_acknowledged_transmission_reaches_the_estimator_at_its_departure_tim
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 7,
-            arrival_time_ms_lo16: 3,
+            arrival_us: 3_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     assert_eq!(bridge.rate.bwe_samples_buffer.len(), 1);
     let s = &bridge.rate.bwe_samples_buffer[0];
     assert_eq!(s.depart_us, 9_000, "the estimator's send time");
@@ -7278,7 +7316,7 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
             entries: wss
                 .map(|ws| AckEntry {
                     wire_seq: ws,
-                    arrival_time_ms_lo16: 3,
+                    arrival_us: 3_000,
                 })
                 .collect(),
         }
@@ -7288,7 +7326,7 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
     // 4 is acknowledged ahead of 1..=3, which makes them holes; the time rule
     // (zero threshold) declares them lost. Their bytes leave the tally and
     // they are never sampled.
-    bridge.dispatch_ack_v4_datagram(&ack(4..=4));
+    bridge.dispatch_ack_datagram(&ack(4..=4));
     let lost = bridge.loss.transmission_ledger.detect_losses_at(
         now + std::time::Duration::from_secs(60),
         std::time::Duration::ZERO,
@@ -7315,7 +7353,7 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
         4_800
     );
 
-    bridge.dispatch_ack_v4_datagram(&ack(11..=13));
+    bridge.dispatch_ack_datagram(&ack(11..=13));
     let st = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!(st.acked, 4);
     assert_eq!(st.samples, 2, "one sample per acknowledgement batch");
@@ -7326,7 +7364,7 @@ async fn departures_are_marked_and_an_ack_batch_makes_one_rate_sample() {
     );
 
     // A duplicate of the same batch resolves to nothing and samples nothing.
-    bridge.dispatch_ack_v4_datagram(&ack(11..=13));
+    bridge.dispatch_ack_datagram(&ack(11..=13));
     assert_eq!(bridge.loss.delivery_sampler.stats(now_std()).samples, 2);
 }
 
@@ -7350,12 +7388,12 @@ async fn a_late_ack_of_a_declared_lost_transmission_is_still_sampled() {
         AckBatch {
             entries: vec![AckEntry {
                 wire_seq: ws,
-                arrival_time_ms_lo16: 3,
+                arrival_us: 3_000,
             }],
         }
         .encode()
     };
-    bridge.dispatch_ack_v4_datagram(&ack(3));
+    bridge.dispatch_ack_datagram(&ack(3));
     let lost = bridge.loss.transmission_ledger.detect_losses_at(
         now + std::time::Duration::from_secs(60),
         std::time::Duration::ZERO,
@@ -7364,7 +7402,7 @@ async fn a_late_ack_of_a_declared_lost_transmission_is_still_sampled() {
     let before = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!((before.acked, before.samples), (1, 1));
 
-    bridge.dispatch_ack_v4_datagram(&ack(2));
+    bridge.dispatch_ack_datagram(&ack(2));
     let after = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!(after.acked, 2, "the late ack was folded in");
     assert_eq!(after.samples, 2, "and made a sample");
@@ -7399,12 +7437,12 @@ async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
         AckBatch {
             entries: vec![AckEntry {
                 wire_seq: ws,
-                arrival_time_ms_lo16: 3,
+                arrival_us: 3_000,
             }],
         }
         .encode()
     };
-    bridge.dispatch_ack_v4_datagram(&ack(1));
+    bridge.dispatch_ack_datagram(&ack(1));
     let before = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!(before.marked, 3);
     assert_eq!(before.samples, 1, "premise: the old sampler had state");
@@ -7418,7 +7456,7 @@ async fn a_session_change_replaces_the_delivery_sampler_and_drops_old_marks() {
     // (the same call resets both), so their acknowledgement is unknown and is
     // not sampled against the new sampler.
     assert_eq!(bridge.loss.transmission_ledger.departed(2), None);
-    bridge.dispatch_ack_v4_datagram(&ack(2));
+    bridge.dispatch_ack_datagram(&ack(2));
     let st = bridge.loss.delivery_sampler.stats(now_std());
     assert_eq!((st.acked, st.samples), (0, 0));
 }
@@ -7537,10 +7575,10 @@ async fn a_spurious_verdict_is_retracted_and_its_round_trip_is_not_a_sample() {
     let batch = AckBatch {
         entries: vec![AckEntry {
             wire_seq: 7,
-            arrival_time_ms_lo16: 1,
+            arrival_us: 1_000,
         }],
     };
-    bridge.dispatch_ack_v4_datagram(&batch.encode());
+    bridge.dispatch_ack_datagram(&batch.encode());
     bridge.retract_late_acked_losses();
 
     assert!(
@@ -7877,7 +7915,7 @@ async fn a_tile_frame_drives_the_periodic_transport_logs() {
 }
 
 // ---------------------------------------------------------------------------
-// H.264 wire v2: reset requests (0x09) and frame acks (0x0A)
+// H.264 wire v2: reset requests (0x09) and frame acks (0x05)
 // ---------------------------------------------------------------------------
 
 fn reset_request_bytes(
@@ -8035,13 +8073,14 @@ async fn frame_acks_are_counted_and_ignored() {
     bridge.dispatch_inbound_datagram(ConnectionHandle(0), &dg);
     assert_eq!(bridge.h264.frame_acks_received, 1);
 
-    // Truncated and over-long acks are malformed, not routed elsewhere.
+    // A truncated ack is malformed, not routed elsewhere. One with appended
+    // bytes is a later build's longer message: its known fields are read.
     bridge.dispatch_inbound_datagram(ConnectionHandle(0), &dg[..FRAME_ACK_SIZE - 1]);
     let mut long = dg.clone();
-    long.push(0);
+    long.extend_from_slice(&[0xEE; 4]);
     bridge.dispatch_inbound_datagram(ConnectionHandle(0), &long);
-    assert_eq!(bridge.h264.frame_acks_received, 1);
-    assert_eq!(bridge.h264.frame_acks_malformed, 2);
+    assert_eq!(bridge.h264.frame_acks_received, 2);
+    assert_eq!(bridge.h264.frame_acks_malformed, 1);
     assert_eq!(bridge.sessions.unroutable_inbound_datagrams, 0);
 }
 
@@ -8134,7 +8173,7 @@ fn sent_frame_headers(bridge: &IoBridge) -> Vec<(u32, u16, u16, u8, u8, u32)> {
 }
 
 /// Every bundle that carried a fragment of `frame_seq` leaves quinn's FIFO and
-/// is acknowledged (ACK v4): the client received the frame.
+/// is acknowledged (ACK): the client received the frame.
 fn ack_every_fragment(bridge: &mut IoBridge, frame_seq: u32) {
     use crate::transport::io_bridge::test_ack::{
         ack_bundles, bundles_of_h264_frame, depart_bundles,
@@ -9181,7 +9220,7 @@ async fn a_healthy_switch_to_tiles_with_the_last_frame_undecoded_does_not_stall(
     }
 }
 
-/// The frame feedback (0x0A) goes silent for 800 ms while the transport acks
+/// The frame feedback (0x05) goes silent for 800 ms while the transport acks
 /// flow: the stream is served, so it is not a stall. Once the client is seen
 /// refusing, the same silence of progress is.
 #[tokio::test(start_paused = true)]
@@ -9292,8 +9331,8 @@ async fn a_backend_that_mismatches_every_p_frame_is_given_up_on() {
     );
 }
 
-/// A cumulative 0x0A that reports old refusals together with a newer decode
-/// (the 0x0A that carried the refusals was lost) leaves the refusal flag clear
+/// A cumulative 0x05 that reports old refusals together with a newer decode
+/// (the 0x05 that carried the refusals was lost) leaves the refusal flag clear
 /// and P-fragment acks still count as progress.
 #[tokio::test(start_paused = true)]
 async fn old_refusals_reported_with_a_newer_decode_do_not_raise_the_refusal_flag() {
@@ -9314,7 +9353,7 @@ async fn old_refusals_reported_with_a_newer_decode_do_not_raise_the_refusal_flag
     // A late ack with only the old refusals changes nothing either.
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(3, 1 << 3, 0b111));
     assert!(!bridge.h264.refused_since_decode);
-    // P-ack progress still counts: a 500 ms 0x0A blackout with the transport
+    // P-ack progress still counts: a 500 ms 0x05 blackout with the transport
     // acks flowing is not a stall.
     let step = std::time::Duration::from_millis(33);
     let mut seq = 5;
@@ -10016,7 +10055,7 @@ async fn observed_bridge(
 }
 
 /// The frame was decoded by the client: its fragments are acknowledged and the
-/// 0x0A frame ack names it.
+/// 0x05 frame ack names it.
 fn client_decoded(bridge: &mut IoBridge, seq: u32) {
     ack_every_fragment(bridge, seq);
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(seq, 1, 0));
@@ -10343,7 +10382,7 @@ async fn the_estimate_is_unknown_until_a_sample_follows_the_session_reset() {
         .map(|i| crate::transport::bwe::AckArrival {
             wire_seq: 0,
             server_emit_us: i as u64 * 1_000,
-            client_arrival_ms_lo16: (i + 15) as u16,
+            client_arrival_us: (i + 15) * 1_000,
             size_bytes: 1_200,
             probe: None,
         })
@@ -10420,7 +10459,7 @@ async fn a_routine_baseline_invalidation_marks_one_frame_not_a_grace() {
 }
 
 // ---------------------------------------------------------------------------
-// CONTENT_REJECTED after the bundle's ACK v4 (spec 4.9.3: handled without the
+// CONTENT_REJECTED after the bundle's ACK (spec 4.9.3: handled without the
 // cache entry, in either order)
 // ---------------------------------------------------------------------------
 

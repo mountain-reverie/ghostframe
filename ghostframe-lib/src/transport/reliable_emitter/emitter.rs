@@ -1406,7 +1406,7 @@ impl ReliableTileEmitter {
     /// Deliberately *not* UNIX-epoch-based: clock skew between server and
     /// client is irrelevant here — the BWE consumer (`io_bridge.rs`'s OWD
     /// computation) only looks at deltas between packets in the same
-    /// batch, computed as `arrival_lo16.wrapping_sub(emit_lo16)` on the
+    /// batch, computed as `arrival_us.wrapping_sub(emit_us)` on the
     /// client's own independently-stamped arrival clock. So the stamp only
     /// needs to advance consistently with whatever clock `now` comes from
     /// — `now_std()` (tokio's clock, paused-aware) in production, a bare

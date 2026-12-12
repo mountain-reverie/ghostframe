@@ -168,7 +168,7 @@ const LATENCY_BUCKET_BOUNDS_MS: [u64; 7] = [5, 10, 20, 50, 100, 200, 500];
 /// `run()` from `received_at - server_emit_us` — both timestamps are on
 /// the server's own monotonic clock, so this is an emit-to-ACK-receipt
 /// round trip, not a one-way delay. See that call site's comment for why
-/// `client_arrival_ms_lo16` (the client-clock field) is not used here.
+/// `client_arrival_us` (the client-clock field) is not used here.
 ///
 /// Cumulative since bridge construction, mirroring `bytes_emitted_critical`
 /// / `bytes_emitted_refinement` — never reset, so the periodic log's values
@@ -271,9 +271,9 @@ pub(super) struct BweSample {
     /// the transmission was never stamped (a test, or an acknowledgement that
     /// beat the poll).
     pub(super) depart_us: u64,
-    /// Low 16 bits of the client's receive time in ms, echoed back via
-    /// the ACK envelope's `arrival_time_ms_lo16`.
-    pub(super) client_arrival_ms_lo16: u16,
+    /// The client's receive time, microseconds on its monotonic clock
+    /// truncated to 32 bits, echoed back in the ACK's `arrival_us`.
+    pub(super) client_arrival_us: u32,
     /// Wire size of this datagram in bytes, summed over its fragments.
     pub(super) size_bytes: u32,
     /// Probe cluster this pass was tagged with at emit time, read off
@@ -296,7 +296,7 @@ impl BweSample {
         crate::transport::bwe::AckArrival {
             wire_seq: self.wire_seq,
             server_emit_us: self.depart_us,
-            client_arrival_ms_lo16: self.client_arrival_ms_lo16,
+            client_arrival_us: self.client_arrival_us,
             size_bytes: self.size_bytes,
             probe: self.probe,
         }

@@ -180,14 +180,14 @@ fn the_largest_cdf53_pass_is_one_datagram_and_completes() {
 }
 
 /// What the core queued after `handle_datagram` calls: `(acked, rejected)`,
-/// whether an ACK v4 datagram went out for the bundles and whether a
+/// whether an ACK datagram went out for the bundles and whether a
 /// CONTENT_REJECTED was queued for a record in them.
 fn sent(core: &mut ClientCore) -> (bool, bool) {
     core.on_timeout(10_000_000);
     let (mut acked, mut rejected) = (false, false);
     while let Some(out) = core.poll_transmit(10_000_000) {
         match out {
-            PollOutput::Datagram(d) if d.first() == Some(&0x08) => acked = true,
+            PollOutput::Datagram(d) if d.first() == Some(&0x01) => acked = true,
             PollOutput::RepairStatus(_) => rejected = true,
             _ => {}
         }

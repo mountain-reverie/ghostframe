@@ -140,7 +140,7 @@ from the acknowledged anchor. Tile XOR parity is gone too; FEC v2 repair
 `newest_seq` is the newest frame the client *handled*, decoded or refused, so a
 run of refusals advances the window instead of falling off it. Both clients
 send it (native and web, HELLO 0x04). It covers every handled frame, but is
-only ever queued by `ClientCore::on_timeout`, right behind the ACK v4 (0x08) batch
+only ever queued by `ClientCore::on_timeout`, right behind the ACK (0x01) batch
 in the same drain, so both share a QUIC packet; at most one per 4 ms, on the
 client core's own clock. It has no deadline of its own: a frame ack that no
 batch has carried after 100 ms goes out alone (a decoder that answers after
@@ -466,7 +466,7 @@ keeps the 3:2 ratio.
 clients):
 
 - **Acknowledge on receipt.** A source fragment with a real `wire_seq` is
-  acknowledged (ACK v4 batch) before anything else is decided, whatever then
+  acknowledged (ACK batch) before anything else is decided, whatever then
   becomes of it. Malformed fragments are dropped first and not acknowledged.
 - **Pad drop.** A `FRAME_FLAG_PAD` fragment is acknowledged and then dropped.
 - **Stale drops.** A P fragment at or before the newest delivered frame is

@@ -4,7 +4,7 @@
 //!
 //! The server records every bundle it sends in its transmission ledger under
 //! its `bundle_seq` and judges it lost unless the client acknowledges that
-//! `bundle_seq` (ACK v4). These tests pin what the client owes: one
+//! `bundle_seq` (ACK). These tests pin what the client owes: one
 //! acknowledgement per received bundle, whatever its records hold (a record it
 //! cannot use is reported CONTENT_REJECTED instead); and that a late IDR still
 //! completes.
@@ -40,7 +40,7 @@ fn stamp(mut dg: Vec<u8>, ws: u32) -> Vec<u8> {
 }
 
 /// What the core sent once the batch timer has run: the bundle_seqs
-/// acknowledged (ACK v4) and the CONTENT_REJECTED `(bundle_seq, record_idx)`
+/// acknowledged (ACK) and the CONTENT_REJECTED `(bundle_seq, record_idx)`
 /// pairs.
 fn sent(core: &mut ClientCore, now_us: u64) -> (Vec<u32>, Vec<(u32, u8)>) {
     core.on_timeout(now_us);
@@ -48,7 +48,7 @@ fn sent(core: &mut ClientCore, now_us: u64) -> (Vec<u32>, Vec<(u32, u8)>) {
     let mut status = Vec::new();
     while let Some(o) = core.poll_transmit(now_us) {
         match o {
-            PollOutput::Datagram(d) if d.first() == Some(&0x08) => acked.extend(
+            PollOutput::Datagram(d) if d.first() == Some(&0x01) => acked.extend(
                 BundleAckBatch::decode(&d)
                     .unwrap()
                     .entries

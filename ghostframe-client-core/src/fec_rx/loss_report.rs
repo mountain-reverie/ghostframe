@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Periodic LOSS_REPORT (0x07): pre-FEC loss from `bundle_seq` gaps (the
+//! Periodic LOSS_REPORT (0x02): pre-FEC loss from `bundle_seq` gaps (the
 //! existing `WireLossTracker`) plus `BlockStats` deltas.
 //!
 //! Fields the client cannot measure yet are 0: `inter_arrival_us`,

@@ -132,11 +132,11 @@ fn nacked_entries_until(core: &mut ClientCore, end_us: u64) -> Vec<(u32, u8)> {
     let mut t = 1_500_000;
     while t <= end_us {
         core.on_timeout(t);
-        for d in drain_datagrams(core).into_iter().filter(|d| d[0] == 0x05) {
+        for d in drain_datagrams(core).into_iter().filter(|d| d[0] == 0x04) {
             for i in 0..d[1] as usize {
-                let e = 2 + 7 * i;
+                let e = 2 + 9 * i;
                 let fs = u32::from_le_bytes([d[e], d[e + 1], d[e + 2], d[e + 3]]);
-                out.push((fs, d[e + 6]));
+                out.push((fs, d[e + 8]));
             }
         }
         t += 50_000;
@@ -232,7 +232,7 @@ fn coverage_nack_debounce_suppresses_pass_that_arrives_in_window() {
     core.handle_datagram(&ghostframe_client_core::frame_one(&dgs2[0]), 1_000);
     // No NACK datagram before the debounce window closes.
     assert!(
-        drain_datagrams(&mut core).into_iter().all(|d| d[0] != 0x05),
+        drain_datagrams(&mut core).into_iter().all(|d| d[0] != 0x04),
         "no NACK before debounce window"
     );
 
@@ -246,7 +246,7 @@ fn coverage_nack_debounce_suppresses_pass_that_arrives_in_window() {
     // against live coverage and suppressed since it arrived.
     core.on_timeout(60_000);
     assert!(
-        drain_datagrams(&mut core).into_iter().all(|d| d[0] != 0x05),
+        drain_datagrams(&mut core).into_iter().all(|d| d[0] != 0x04),
         "pass 1 arrived within debounce window; NACK must be suppressed"
     );
 }
@@ -271,7 +271,7 @@ fn coverage_nack_debounce_sends_pass_that_never_arrives() {
     core.on_timeout(60_000);
     let nacks: Vec<Vec<u8>> = drain_datagrams(&mut core)
         .into_iter()
-        .filter(|d| d[0] == 0x05)
+        .filter(|d| d[0] == 0x04)
         .collect();
     assert!(
         !nacks.is_empty(),

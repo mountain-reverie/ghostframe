@@ -106,14 +106,14 @@ pub(crate) struct LossHooks {
     pub(crate) outbound_loss: Option<crate::transport::loss_injection::LossInjector>,
     /// Cfg-gated inbound-datagram loss injector for e2e tests.
     pub(crate) inbound_loss: Option<crate::transport::loss_injection::LossInjector>,
-    /// Harness: acknowledgement datagrams (0x06) arriving between these two
+    /// Harness: acknowledgement datagrams (0x01) arriving between these two
     /// instants are dropped before they are read, as if the client-to-server
     /// path lost every one: the acknowledgement stall the probe timeout has to
     /// survive. Other datagrams (frame acks, pings) and streams are untouched.
     pub(crate) ack_blackout: Option<(std::time::Instant, std::time::Instant)>,
     /// Acknowledgement datagrams the blackout dropped.
     pub(crate) acks_blacked_out: u64,
-    /// Harness: frame acks (0x0A) are dropped with this injector's probability
+    /// Harness: frame acks (0x05) are dropped with this injector's probability
     /// between the two instants, and the number dropped.
     pub(crate) frame_ack_loss: Option<(
         crate::transport::loss_injection::LossInjector,
@@ -597,7 +597,7 @@ impl IoBridge {
         self.hooks.loss.ack_blackout = Some((from, until));
     }
 
-    /// Drop frame acks (0x0A) with probability `p` between `from` and `until`
+    /// Drop frame acks (0x05) with probability `p` between `from` and `until`
     /// (seeded, deterministic): the loss of the feedback alone, with every
     /// frame datagram and transport ack intact.
     #[cfg(any(test, feature = "test-loss-injection"))]

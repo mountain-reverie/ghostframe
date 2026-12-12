@@ -384,7 +384,6 @@ impl IoBridge {
         // The previous client's arrival stamps are on its own clock: a
         // baseline from them would be judged against the new client's.
         self.mode.suspension = Default::default();
-        self.mode.ack_arrival = Default::default();
         self.mode.adaptation_context.suspended = false;
         // The session starts in H.264 with nothing on the client's screen.
         self.mode.exit_repaint.on_session_reset();

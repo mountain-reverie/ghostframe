@@ -8,18 +8,25 @@
 //! an encoder exists, `decode(encode(decode(x)))` is `decode(x)`.
 
 use ghostframe_protocol::fec::feedback::{
-    BundleAckBatch, LossReport, RepairRequest, FEC_ACK_V4_MSG_TYPE, FEC_LOSS_REPORT_MSG_TYPE,
+    BundleAckBatch, LossReport, RepairRequest, FEC_ACK_MSG_TYPE, FEC_LOSS_REPORT_MSG_TYPE,
     FEC_REPAIR_REQUEST_MSG_TYPE,
 };
 use ghostframe_protocol::protocol::{
     classify_inbound, FrameAck, InboundKind, TileNackEnvelope, FRAME_ACK_ENVELOPE,
-    TILE_NACK_ENVELOPE,
+    INBOUND_DATAGRAM_TYPES, TILE_NACK_ENVELOPE,
 };
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let kind = classify_inbound(data);
     let first = data.first().copied();
+
+    // The classifier and the registry agree on every first byte: a byte is
+    // routed exactly when it is registered.
+    if let Some(b) = first {
+        let registered = INBOUND_DATAGRAM_TYPES.iter().any(|(v, _)| *v == b);
+        assert_eq!(registered, kind != InboundKind::Unknown);
+    }
 
     // A decoder never accepts a datagram that leads with another message's
     // discriminator.
@@ -38,8 +45,8 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(FrameAck::decode(&wire), Ok(ack));
     }
     if let Ok(batch) = BundleAckBatch::decode(data) {
-        assert_eq!(first, Some(FEC_ACK_V4_MSG_TYPE));
-        assert_eq!(kind, InboundKind::AckBatchV4);
+        assert_eq!(first, Some(FEC_ACK_MSG_TYPE));
+        assert_eq!(kind, InboundKind::Ack);
         assert_eq!(BundleAckBatch::decode(&batch.encode()), Ok(batch));
     }
     if let Ok(report) = LossReport::decode(data) {

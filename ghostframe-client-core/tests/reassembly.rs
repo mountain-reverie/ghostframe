@@ -155,7 +155,7 @@ fn an_eviction_datagram_is_not_rejected_and_leaves_no_assembly_state() {
 
     let _ = core.handle_datagram(&ghostframe_client_core::frame_plain(0, &[&dg]), 1_000);
 
-    // The bundle that carried it arrived, so it is acknowledged (ACK v4);
+    // The bundle that carried it arrived, so it is acknowledged (ACK);
     // the notice itself is a valid record: it must not be reported
     // CONTENT_REJECTED, as it would be if it were mistaken for broken tile
     // content.
@@ -166,7 +166,7 @@ fn an_eviction_datagram_is_not_rejected_and_leaves_no_assembly_state() {
     while let Some(out) = core.poll_transmit(2_000) {
         match out {
             PollOutput::Datagram(b)
-                if b.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_V4_MSG_TYPE) =>
+                if b.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE) =>
             {
                 saw_ack = true
             }
@@ -217,11 +217,11 @@ fn cdf53_ack_deferred_until_prevalidation() {
         .poll_transmit(deadline)
         .expect("ACK datagram after deadline");
     match ack {
-        // The bundle's ACK v4 batch rides the Datagram channel as 0x08;
+        // The bundle's ACK batch rides the Datagram channel as 0x01;
         // decode-error messages ride the Stream channel.
         PollOutput::Datagram(buf) => assert_eq!(
             buf[0],
-            ghostframe_protocol::fec::feedback::FEC_ACK_V4_MSG_TYPE,
+            ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE,
             "expected AckBatch datagram"
         ),
         other => panic!("expected ACK datagram, got {other:?}"),
@@ -246,27 +246,32 @@ fn cdf53_ack_deferred_until_prevalidation() {
         match out {
             PollOutput::Stream(b) if b.first() == Some(&0x02) => saw_stream_error = true,
             PollOutput::Datagram(b)
-                if b.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_V4_MSG_TYPE) =>
+                if b.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE) =>
             {
                 saw_ack = true
             }
             _ => {}
         }
     }
-    // Flush any pending batcher deadlines and re-check for a stray ACK
-    // datagram (a NACK is 0x05, which is fine and not an ACK).
+    // The ACK names bundles, not tile content (rev 6): the bundle that carried
+    // the corrupt pass did arrive, so once the batcher's deadline fires it is
+    // acknowledged; the corruption is reported by the decode error above.
+    // (This used to look for datagram type 0x04, a superseded ACK revision's
+    // type that nothing sent, so the check never ran.)
+    assert!(!saw_ack, "no ACK flushes before the batcher deadline");
+    saw_ack = false;
     if let Some(t) = core.poll_timeout() {
         let _ = core.on_timeout(t);
         while let Some(out) = core.poll_transmit(t) {
             if let PollOutput::Datagram(b) = out
-                && b.first() == Some(&0x04)
+                && b.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE)
             {
                 saw_ack = true;
             }
         }
     }
     assert!(saw_stream_error, "expected decode-error stream message");
-    assert!(!saw_ack, "corrupt cdf53 must not produce an ACK");
+    assert!(saw_ack, "the bundle that arrived is acknowledged");
 }
 
 // ── datagram_counts: the e2e gates' measurement ──────────────────────────────
@@ -404,12 +409,12 @@ fn cdf_pass(frame_seq: u32, pass: u8, repaint: bool) -> Vec<u8> {
     ghostframe_client_core::frame_one(cdf_pass_record(frame_seq, pass, repaint))
 }
 
-/// The bundle_seqs named by every ACK v4 batch queued by `now_us`.
+/// The bundle_seqs named by every ACK batch queued by `now_us`.
 fn acked_bundle_seqs(core: &mut ClientCore, now_us: u64) -> Vec<u32> {
     core.on_timeout(now_us);
     let mut seqs = Vec::new();
     for b in drain_datagrams(core) {
-        if b[0] == 0x08 {
+        if b[0] == 0x01 {
             seqs.extend(
                 ghostframe_protocol::fec::feedback::BundleAckBatch::decode(&b)
                     .unwrap()

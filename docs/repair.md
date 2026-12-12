@@ -48,20 +48,20 @@ the ledger, `BweSample`, `AckArrival` and the loss path call that key
 `(frame_seq, tile_x, tile_y, pass_idx)`. `Content` is what a record carries:
 `Tile(EmitKey)`, `H264Frag { frame_seq, frag_idx }` or `Pad(wire_seq)`.
 
-The client acknowledges bundles with **ACK v4** (`0x08`,
+The client acknowledges bundles with the **ACK** (`0x01`,
 `ghostframe-protocol/src/fec/feedback.rs`): a batch of up to
-`FEC_MAX_ACK_V4_ENTRIES` (72) entries of 6 bytes, each `bundle_seq` (u32) plus
-`arrival_time_ms_lo16`, the low 16 bits of the client's millisecond clock at
-arrival. The client (`ghostframe-client-core/src/fec_rx/ack_v4.rs`,
-`AckV4Batcher`) flushes at 64 fresh entries
+`FEC_MAX_ACK_ENTRIES` (72) entries of 8 bytes, each `bundle_seq` (u32) plus
+`arrival_us`, the client's monotonic clock at arrival in microseconds, wrapping
+at 32 bits. The client (`ghostframe-client-core/src/fec_rx/ack_batcher.rs`,
+`AckBatcher`) flushes at 64 fresh entries
 (`MAX_FRESH_ENTRIES_PER_BATCH`) or 5 ms after the first queued entry
 (`FLUSH_INTERVAL_US`), and appends the last `ACK_OVERLAP_COUNT` (8) fresh
 entries of earlier batches so a lost ACK datagram is usually covered by the
 next. An ACK names every arriving bundle: SOURCE, REPAIR and PLAIN alike. A
 source the client *rebuilt* from repair symbols is never acknowledged as an
-arrival. An older ACK revision (`0x02`-`0x04`, `0x06`) has no decoder; the
-server counts it as unroutable (`unroutable_inbound_datagrams`; the debug log message is
-`ack_datagram_superseded_revision`).
+arrival. There is one ACK; a first byte that is not a registered datagram type
+(an old client's ACK revision, say) is counted as unroutable
+(`unroutable_inbound_datagrams`).
 
 ## 2. The transmission ledger
 
@@ -612,7 +612,7 @@ the stream made, not the path. `QueueLossClassifier`
 for the sender's own overflow.
 
 - For each acknowledged bundle it computes `q = OWD - min OWD` over the last
-  10 s from the departure stamp and `arrival_time_ms_lo16` (the clock offset
+  10 s from the departure stamp and `arrival_us` (the clock offset
   is constant, so the windowed minimum removes it). `q` above `Q_SANE_MS`
   (5 s) restarts the base.
 - A bundle the ledger judges lost is a **queue loss** (`LossClass::Queue`) when

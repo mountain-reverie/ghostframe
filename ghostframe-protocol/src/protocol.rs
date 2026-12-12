@@ -40,6 +40,10 @@ pub enum ProtocolError {
     #[error("invalid length field: count would exceed the protocol maximum")]
     InvalidLength,
 
+    /// A list message (an exact-length datagram) with bytes after its last entry.
+    #[error("{0} trailing bytes")]
+    TrailingBytes(usize),
+
     /// A byte that names an enum value this build does not define
     /// (`field` says which enum).
     #[error("undefined value {value} for {field}")]
@@ -120,7 +124,7 @@ pub struct DatagramHeader {
     /// gets its own value, retransmissions included. That is what lets an
     /// acknowledgement say *which send* arrived, which the server's
     /// transmission ledger needs to classify each datagram received or lost
-    /// exactly once. The ACK itself (ACK v4, 0x08) names a *bundle*
+    /// exactly once. The ACK itself (ACK, 0x01) names a *bundle*
     /// (`bundle_seq`), not this value; `wire_seq` is the ledger identity of a
     /// tile or H.264 datagram inside it and the sequence number goog_cc sees.
     ///
@@ -150,7 +154,7 @@ pub struct DatagramHeader {
     /// ≈ 71 min). Stamped at the wire-write site in
     /// `reliable_emitter::ReliableTileEmitter::{submit_one,tick}`. Used by
     /// the client's per-tier latency tracking (`on_datagram_sent_at`). It is
-    /// not echoed: ACK v4's `arrival_time_ms_lo16` is the client's own receive
+    /// not echoed: ACK's `arrival_us` is the client's own receive
     /// clock, and the server pairs it with its own departure stamps.
     pub timestamp_us: u32,
 }
@@ -744,29 +748,27 @@ pub fn max_frame_fragment_payload(max_datagram_size: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// TILE_NACK envelope (0x05)
+// TILE_NACK (0x04, client -> server datagram)
 //
 // Wire format:
-//   [0]       discriminator: u8  (= TILE_NACK_ENVELOPE = 0x05)
-//   [1]       count:         u8  (number of entries, ≤ TILE_NACK_MAX_ENTRIES)
-//   [2..]     count × NackEntry, each 7 bytes:
-//             [0..4] frame_seq u32 LE | [4] tile_x | [5] tile_y |
-//             [6] pass_idx
+//   [0]       type:  u8  (= TILE_NACK_ENVELOPE = 0x04)
+//   [1]       count: u8  (number of entries, <= TILE_NACK_MAX_ENTRIES)
+//   [2..]     count x entry, each 9 bytes:
+//             [0..4] frame_seq u32 | [4..6] tile_x u16 | [6..8] tile_y u16 |
+//             [8] pass
+//   Little-endian. The datagram is exactly 2 + 9 * count bytes.
 //
 // A tile pass is exactly one datagram, so an entry names a pass and there is
 // no fragment to select. (H.264 frames still fragment, but they are never
 // NACKed: they travel under their own frame header and recover through FEC.)
-//
-// `frame_seq` is LE on the wire to match the ACK envelope's existing
-// convention.
 // ---------------------------------------------------------------------------
 
 /// Envelope discriminator byte for the per-pass NACK datagram
 /// (client → server).
-pub const TILE_NACK_ENVELOPE: u8 = 0x05;
+pub const TILE_NACK_ENVELOPE: u8 = 0x04;
 
 /// Size on the wire of a single NACK entry.
-pub const TILE_NACK_ENTRY_SIZE: usize = 7;
+pub const TILE_NACK_ENTRY_SIZE: usize = 9;
 
 /// Maximum number of NACK entries per datagram. Mirrors the ACK envelope's
 /// cap so a NackBatcher can use the same chunking pattern.
@@ -774,13 +776,12 @@ pub const TILE_NACK_MAX_ENTRIES: usize = 64;
 
 /// One missing tile pass reported by the client.
 ///
-/// `frame_seq` is encoded LE on the wire to match the ACK envelope's
-/// existing convention.
+/// Integers are little-endian on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileNackEntry {
     pub frame_seq: u32,
-    pub tile_x: u8,
-    pub tile_y: u8,
+    pub tile_x: u16,
+    pub tile_y: u16,
     pub pass_idx: u8,
 }
 
@@ -810,8 +811,8 @@ impl TileNackEnvelope {
         buf.push(entries.len() as u8);
         for e in entries {
             buf.extend_from_slice(&e.frame_seq.to_le_bytes());
-            buf.push(e.tile_x);
-            buf.push(e.tile_y);
+            buf.extend_from_slice(&e.tile_x.to_le_bytes());
+            buf.extend_from_slice(&e.tile_y.to_le_bytes());
             buf.push(e.pass_idx);
         }
     }
@@ -837,14 +838,17 @@ impl TileNackEnvelope {
                 got: data.len(),
             });
         }
+        if data.len() > expected {
+            return Err(ProtocolError::TrailingBytes(data.len() - expected));
+        }
         let mut entries = Vec::with_capacity(count);
         for i in 0..count {
             let off = 2 + i * TILE_NACK_ENTRY_SIZE;
             entries.push(TileNackEntry {
                 frame_seq: u32::from_le_bytes(data[off..off + 4].try_into().unwrap()),
-                tile_x: data[off + 4],
-                tile_y: data[off + 5],
-                pass_idx: data[off + 6],
+                tile_x: u16::from_le_bytes([data[off + 4], data[off + 5]]),
+                tile_y: u16::from_le_bytes([data[off + 6], data[off + 7]]),
+                pass_idx: data[off + 8],
             });
         }
         Ok(Self { entries })
@@ -852,8 +856,8 @@ impl TileNackEnvelope {
 }
 
 // ---------------------------------------------------------------------------
-// FRAME_ACK (0x0A, client -> server datagram)
-//   [0]      discriminator:  u8  (= FRAME_ACK_ENVELOPE = 0x0A)
+// FRAME_ACK (0x05, client -> server datagram)
+//   [0]      type:           u8  (= FRAME_ACK_ENVELOPE = 0x05)
 //   [1..5]   newest_seq:     u32 LE  newest *handled* frame (decoded or refused)
 //   [5..13]  decoded_mask:   u64 LE  bit i = frame `newest_seq - i` was decoded
 //   [13..21] refused_mask:   u64 LE  bit i = frame `newest_seq - i` was refused
@@ -862,7 +866,7 @@ impl TileNackEnvelope {
 // ---------------------------------------------------------------------------
 
 /// Datagram discriminator of the H.264 frame acknowledgement.
-pub const FRAME_ACK_ENVELOPE: u8 = 0x0A;
+pub const FRAME_ACK_ENVELOPE: u8 = 0x05;
 
 /// Encoded length of a [`FrameAck`].
 pub const FRAME_ACK_SIZE: usize = 1 + 4 + 8 + 8;
@@ -883,9 +887,8 @@ impl FrameAck {
         buf.extend_from_slice(&self.refused_mask.to_le_bytes());
     }
 
-    /// Decodes exactly one ack. Trailing bytes are rejected: the message has
-    /// a fixed length, so extra bytes mean the sender is not speaking this
-    /// format.
+    /// Decodes one ack. The layout is fixed, so a later build may append
+    /// fields: bytes after the known 21 are ignored.
     pub fn decode(data: &[u8]) -> Result<Self, ProtocolError> {
         if data.len() < FRAME_ACK_SIZE {
             return Err(ProtocolError::TooShort {
@@ -895,9 +898,6 @@ impl FrameAck {
         }
         if data[0] != FRAME_ACK_ENVELOPE {
             return Err(ProtocolError::UnknownEnvelope(data[0]));
-        }
-        if data.len() != FRAME_ACK_SIZE {
-            return Err(ProtocolError::InvalidLength);
         }
         Ok(FrameAck {
             newest_seq: u32::from_le_bytes(data[1..5].try_into().unwrap()),
@@ -927,84 +927,52 @@ impl FrameAck {
 // Inbound classification
 // ---------------------------------------------------------------------------
 
-/// The byte the datagram classifier still maps to `InboundKind::Hello`, until
-/// the datagram namespace is rebuilt. No datagram carries it: HELLO is a
-/// feedback-stream message (type 0x01) and the FEEDBACK datagram is gone.
-const LEGACY_HELLO_DATAGRAM_TYPE: u8 = 0x01;
+/// The client -> server datagram namespace: the one registry. Values are dense
+/// from 0x01; 0x00 is invalid. A new type is added here and to
+/// [`classify_inbound`]; two tests fail if a type is routed without being
+/// registered, or two share a value.
+pub const INBOUND_DATAGRAM_TYPES: &[(u8, &str)] = &[
+    (crate::fec::feedback::FEC_ACK_MSG_TYPE, "ACK"),
+    (
+        crate::fec::feedback::FEC_LOSS_REPORT_MSG_TYPE,
+        "LOSS_REPORT",
+    ),
+    (
+        crate::fec::feedback::FEC_REPAIR_REQUEST_MSG_TYPE,
+        "REPAIR_REQUEST",
+    ),
+    (TILE_NACK_ENVELOPE, "TILE_NACK"),
+    (FRAME_ACK_ENVELOPE, "FRAME_ACK"),
+];
 
+/// Where a client -> server datagram goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboundKind {
     Empty,
+    /// A first byte not in [`INBOUND_DATAGRAM_TYPES`]: counted and dropped.
     Unknown,
-    Hello,         // LEGACY_HELLO_DATAGRAM_TYPE (0x01); deleted with the datagram cleanup
-    AckBatchV1,    // superseded ACK revisions (0x02..=0x04 and 0x06): dropped
-    TileNack,      // TILE_NACK_ENVELOPE (0x05)
-    FrameAck,      // FRAME_ACK_ENVELOPE (0x0A)
-    LossReport,    // fec::feedback::FEC_LOSS_REPORT_MSG_TYPE (0x07)
-    AckBatchV4,    // fec::feedback::FEC_ACK_V4_MSG_TYPE (0x08)
-    RepairRequest, // fec::feedback::FEC_REPAIR_REQUEST_MSG_TYPE (0x0B)
-    FrameFragment, // first byte 0x10..=0x7F
-    TileFragment,  // first byte 0x80..=0xFF (TILE_DATAGRAM_FLAG bit set)
+    Ack,
+    LossReport,
+    RepairRequest,
+    TileNack,
+    FrameAck,
 }
 
-/// Every discriminator that can lead the first byte of a **client -> server**
-/// datagram, paired with the kind `classify_inbound` must return for it.
-///
-/// This is the single place to register an inbound message type. Two tests
-/// hold it to that: one checks no two entries share a value, and the other
-/// walks every envelope byte and fails if `classify_inbound` routes one that
-/// is missing here. The second direction is the load-bearing one — it means
-/// a new type cannot be wired into the classifier without being registered,
-/// and therefore cannot collide with an existing type unnoticed.
-///
-/// Superseded revisions (0x02..=0x04 and 0x06) are deliberately absent: they
-/// classify as `AckBatchV1`, which the tests treat as "not routed anywhere
-/// that matters" — the server counts and drops them.
-#[cfg(test)]
-const INBOUND_DISCRIMINATORS: &[(&str, u8, InboundKind)] = &[
-    (
-        "feedback/hello",
-        LEGACY_HELLO_DATAGRAM_TYPE,
-        InboundKind::Hello,
-    ),
-    ("tile nack", TILE_NACK_ENVELOPE, InboundKind::TileNack),
-    ("frame ack", FRAME_ACK_ENVELOPE, InboundKind::FrameAck),
-    (
-        "loss report",
-        crate::fec::feedback::FEC_LOSS_REPORT_MSG_TYPE,
-        InboundKind::LossReport,
-    ),
-    (
-        "ack batch v4",
-        crate::fec::feedback::FEC_ACK_V4_MSG_TYPE,
-        InboundKind::AckBatchV4,
-    ),
-    (
-        "repair request",
-        crate::fec::feedback::FEC_REPAIR_REQUEST_MSG_TYPE,
-        InboundKind::RepairRequest,
-    ),
-];
-
+/// Routes a client -> server datagram by its first byte.
 pub fn classify_inbound(data: &[u8]) -> InboundKind {
+    use crate::fec::feedback::{
+        FEC_ACK_MSG_TYPE, FEC_LOSS_REPORT_MSG_TYPE, FEC_REPAIR_REQUEST_MSG_TYPE,
+    };
     let Some(&first) = data.first() else {
         return InboundKind::Empty;
     };
     match first {
-        LEGACY_HELLO_DATAGRAM_TYPE => InboundKind::Hello,
-        // Superseded ACK envelope revisions, named only so an old client shows
-        // up as an old client rather than as `Unknown`. 0x04 was the rev2
-        // tile-pass format; 0x06 the per-transmission batch, replaced by ACK
-        // v4 (0x08, per bundle) when the rev 6 framing became unconditional.
-        0x02..=0x04 | 0x06 => InboundKind::AckBatchV1,
+        FEC_ACK_MSG_TYPE => InboundKind::Ack,
+        FEC_LOSS_REPORT_MSG_TYPE => InboundKind::LossReport,
+        FEC_REPAIR_REQUEST_MSG_TYPE => InboundKind::RepairRequest,
         TILE_NACK_ENVELOPE => InboundKind::TileNack,
         FRAME_ACK_ENVELOPE => InboundKind::FrameAck,
-        crate::fec::feedback::FEC_LOSS_REPORT_MSG_TYPE => InboundKind::LossReport,
-        crate::fec::feedback::FEC_ACK_V4_MSG_TYPE => InboundKind::AckBatchV4,
-        crate::fec::feedback::FEC_REPAIR_REQUEST_MSG_TYPE => InboundKind::RepairRequest,
-        b if b < 0x10 => InboundKind::Unknown,
-        b if b < 0x80 => InboundKind::FrameFragment,
-        _ => InboundKind::TileFragment,
+        _ => InboundKind::Unknown,
     }
 }
 
@@ -1402,7 +1370,7 @@ mod tests {
         let mut buf = Vec::new();
         ack.encode(&mut buf);
         assert_eq!(buf.len(), FRAME_ACK_SIZE);
-        assert_eq!(buf[0], 0x0A);
+        assert_eq!(buf[0], 0x05);
         assert_eq!(&buf[1..5], &[4, 3, 2, 1], "little-endian");
         assert_eq!(&buf[5..7], &[0x18, 0x17]);
         assert_eq!(FrameAck::decode(&buf), Ok(ack));
@@ -1421,10 +1389,11 @@ mod tests {
         for len in 0..FRAME_ACK_SIZE {
             assert!(FrameAck::decode(&good[..len]).is_err(), "len {len}");
         }
-        // Trailing bytes are rejected.
+        // Trailing bytes are ignored: a fixed layout grows by appending.
         let mut long = good.clone();
-        long.push(0);
-        assert_eq!(FrameAck::decode(&long), Err(ProtocolError::InvalidLength));
+        long.extend_from_slice(&[0xEE; 4]);
+        assert_eq!(FrameAck::decode(&long), FrameAck::decode(&good));
+        assert!(FrameAck::decode(&long).is_ok());
         // Wrong discriminator.
         let mut wrong = good.clone();
         wrong[0] = TILE_NACK_ENVELOPE;
@@ -1449,25 +1418,52 @@ mod tests {
     }
 
     #[test]
-    fn frame_ack_classifies_and_is_not_a_frame_fragment() {
-        assert_eq!(classify_inbound(&[0x0A]), InboundKind::FrameAck);
-        assert_ne!(
-            FRAME_ACK_ENVELOPE,
-            crate::fec::feedback::FEC_ACK_V4_MSG_TYPE
-        );
-        assert_ne!(FRAME_ACK_ENVELOPE, TILE_NACK_ENVELOPE);
+    fn frame_ack_classifies() {
+        assert_eq!(classify_inbound(&[0x05]), InboundKind::FrameAck);
     }
 
     #[test]
-    fn fec_v2_feedback_discriminators_classify() {
-        assert_eq!(classify_inbound(&[0x07]), InboundKind::LossReport);
-        assert_eq!(classify_inbound(&[0x08]), InboundKind::AckBatchV4);
-        assert_eq!(classify_inbound(&[0x0B]), InboundKind::RepairRequest);
-        assert_eq!(
-            classify_inbound(&[0x09]),
-            InboundKind::Unknown,
-            "0x09 stays free"
-        );
+    fn fec_feedback_types_classify() {
+        assert_eq!(classify_inbound(&[0x01]), InboundKind::Ack);
+        assert_eq!(classify_inbound(&[0x02]), InboundKind::LossReport);
+        assert_eq!(classify_inbound(&[0x03]), InboundKind::RepairRequest);
+        assert_eq!(classify_inbound(&[0x04]), InboundKind::TileNack);
+    }
+
+    #[test]
+    fn former_ack_revisions_are_unknown() {
+        for b in [0x06u8, 0x08] {
+            assert_eq!(classify_inbound(&[b, 1, 0, 0, 0, 0]), InboundKind::Unknown);
+        }
+    }
+
+    #[test]
+    fn inbound_types_are_registered_and_distinct() {
+        let mut seen = std::collections::HashSet::new();
+        for (v, name) in INBOUND_DATAGRAM_TYPES {
+            assert_ne!(*v, 0, "{name}: 0x00 is invalid in every namespace");
+            assert!(seen.insert(*v), "{name}: type {v:#04x} defined twice");
+            assert_ne!(
+                classify_inbound(&[*v]),
+                InboundKind::Unknown,
+                "{name} ({v:#04x}) is registered but not routed"
+            );
+        }
+        for i in 1..=INBOUND_DATAGRAM_TYPES.len() as u8 {
+            assert!(seen.contains(&i), "type {i:#04x} skipped: not dense");
+        }
+        // The other direction: nothing is routed that is not registered.
+        for byte in 0x00u8..=0xFF {
+            match classify_inbound(&[byte]) {
+                InboundKind::Unknown | InboundKind::Empty => {}
+                kind => assert!(
+                    seen.contains(&byte),
+                    "classify_inbound routes {byte:#04x} to {kind:?}, but it is not in \
+                     INBOUND_DATAGRAM_TYPES"
+                ),
+            }
+        }
+        assert_eq!(classify_inbound(&[]), InboundKind::Empty);
     }
 
     /// The producer of frame numbers is 31-bit, and so is what it writes:
@@ -1690,9 +1686,9 @@ mod tests {
         assert_eq!(buf[1], 2);
         // Pinned, not derived: the entry is frame_seq(4) + tile_x + tile_y +
         // pass_idx, and a pass is one datagram so there is no fragment byte.
-        assert_eq!(TILE_NACK_ENTRY_SIZE, 7);
-        assert_eq!(buf.len(), 2 + 2 * 7);
-        assert_eq!(&buf[2..9], &[100, 0, 0, 0, 5, 7, 3]);
+        assert_eq!(TILE_NACK_ENTRY_SIZE, 9);
+        assert_eq!(buf.len(), 2 + 2 * 9);
+        assert_eq!(&buf[2..11], &[100, 0, 0, 0, 5, 0, 7, 0, 3]);
         // A buffer one byte short of its declared count is refused.
         assert!(TileNackEnvelope::decode(&buf[..buf.len() - 1]).is_err());
         let parsed = TileNackEnvelope::decode(&buf).expect("decode");
@@ -1718,90 +1714,48 @@ mod tests {
     }
 
     #[test]
-    fn classify_envelope_routes_by_first_byte() {
-        // Tile fragment: bit 31 of frame_seq set
-        let mut tile_dg = vec![0u8; DATAGRAM_HEADER_SIZE + TILE_HEADER_SIZE];
-        tile_dg[0] = 0x80; // TILE_DATAGRAM_FLAG high byte
-        assert_eq!(classify_inbound(&tile_dg), InboundKind::TileFragment);
+    fn tile_nack_golden_with_wide_coordinates() {
+        let env = TileNackEnvelope {
+            entries: vec![TileNackEntry {
+                frame_seq: 0x0403_0201,
+                tile_x: 0x0605,
+                tile_y: 0x0807,
+                pass_idx: 9,
+            }],
+        };
+        let mut buf = Vec::new();
+        env.encode(&mut buf);
+        assert_eq!(buf, vec![0x04, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(TileNackEnvelope::decode(&buf), Ok(env));
+    }
 
-        // Frame fragment: bit 31 clear
-        let mut frame_dg = vec![0u8; FRAME_HEADER_SIZE];
-        frame_dg[0] = 0x10;
-        assert_eq!(classify_inbound(&frame_dg), InboundKind::FrameFragment);
+    #[test]
+    fn list_datagrams_reject_trailing_bytes() {
+        let mut buf = Vec::new();
+        TileNackEnvelope {
+            entries: vec![TileNackEntry {
+                frame_seq: 1,
+                tile_x: 2,
+                tile_y: 3,
+                pass_idx: 4,
+            }],
+        }
+        .encode(&mut buf);
+        buf.push(0);
+        assert_eq!(
+            TileNackEnvelope::decode(&buf),
+            Err(ProtocolError::TrailingBytes(1))
+        );
+    }
 
-        // Envelopes
-        assert_eq!(classify_inbound(&[0x03]), InboundKind::AckBatchV1);
-        // 0x04 is the superseded rev2 ACK format: inbound it means an old client.
-        assert_eq!(classify_inbound(&[0x04]), InboundKind::AckBatchV1);
-        assert_eq!(
-            classify_inbound(&[0x06]),
-            InboundKind::AckBatchV1,
-            "the per-transmission ACK of the unframed protocol is superseded"
-        );
-        assert_eq!(
-            classify_inbound(&[crate::fec::feedback::FEC_ACK_V4_MSG_TYPE]),
-            InboundKind::AckBatchV4,
-            "the current ACK revision routes to the ACK v4 handler"
-        );
-        assert_eq!(
-            classify_inbound(&[TILE_NACK_ENVELOPE]),
-            InboundKind::TileNack
-        );
-        assert_eq!(classify_inbound(&[0x09]), InboundKind::Unknown);
+    #[test]
+    fn classify_routes_by_first_byte() {
         assert_eq!(classify_inbound(&[]), InboundKind::Empty);
-    }
-
-    #[test]
-    fn ack_v4_is_not_misrouted_to_another_handler() {
-        assert_ne!(
-            classify_inbound(&[crate::fec::feedback::FEC_ACK_V4_MSG_TYPE]),
-            InboundKind::TileNack
-        );
-    }
-
-    #[test]
-    fn inbound_message_discriminators_do_not_collide() {
-        // A collision does not fail loudly -- it silently routes one message
-        // type into another's handler, which drops it.
-        for (i, (name_a, a, _)) in INBOUND_DISCRIMINATORS.iter().enumerate() {
-            for (name_b, b, _) in &INBOUND_DISCRIMINATORS[i + 1..] {
-                assert_ne!(a, b, "{name_a} and {name_b} share discriminator 0x{a:02x}");
-            }
-            assert_eq!(
-                classify_inbound(&[*a]),
-                INBOUND_DISCRIMINATORS[i].2,
-                "{name_a} (0x{a:02x}) does not classify as its registered kind"
-            );
-        }
-    }
-
-    #[test]
-    fn every_routed_envelope_byte_is_registered() {
-        // The direction that actually protects us. The collision test above
-        // can only compare types someone remembered to list; this one walks
-        // the whole envelope range and fails if `classify_inbound` routes a
-        // byte that is not registered. A new message type therefore cannot
-        // be wired into the classifier without landing in
-        // `INBOUND_DISCRIMINATORS`, where the collision check will see it.
-        //
-        // Verified against the real gap: adding a second constant with an
-        // existing value passed all 110 tests before this existed.
-        for byte in 0x00u8..0x10 {
-            let kind = classify_inbound(&[byte]);
-            match kind {
-                // Not routed to a handler of its own.
-                InboundKind::Unknown | InboundKind::AckBatchV1 => continue,
-                _ => {}
-            }
-            assert!(
-                INBOUND_DISCRIMINATORS
-                    .iter()
-                    .any(|(_, v, k)| *v == byte && *k == kind),
-                "classify_inbound routes 0x{byte:02x} to {kind:?}, but it is not in \
-                 INBOUND_DISCRIMINATORS -- register it there so the collision check \
-                 covers it"
-            );
-        }
+        assert_eq!(classify_inbound(&[0x00]), InboundKind::Unknown);
+        assert_eq!(classify_inbound(&[0x06]), InboundKind::Unknown);
+        // A frame or tile datagram is not a client datagram.
+        assert_eq!(classify_inbound(&[0x10]), InboundKind::Unknown);
+        assert_eq!(classify_inbound(&[0x80]), InboundKind::Unknown);
     }
 
     /// A tile is one datagram on any QUIC path: the largest tile payload fits

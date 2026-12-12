@@ -60,7 +60,7 @@ pub(super) struct Script {
     pub(super) reentry_at: Vec<usize>,
     /// Frame sequence increment per step (tile frames share the counter).
     pub(super) seq_stride: u32,
-    /// Acks are cumulative 0x0A masks instead of one event per frame.
+    /// Acks are cumulative 0x05 masks instead of one event per frame.
     pub(super) cumulative: bool,
     pub(super) strip_rplm: bool,
     pub(super) strip_mmco1: bool,

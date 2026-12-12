@@ -27,7 +27,7 @@
 //! | H.264 frame datagram header (`FrameHeader`, including `ref_frame_seq`) | big-endian |
 //! | Feedback stream: every message (HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO / DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE) | little-endian |
 //! | Datagram feedback: TILE_NACK, FRAME_ACK | little-endian |
-//! | FEC v2: SOURCE / REPAIR / PLAIN frames, ACK v4, LOSS_REPORT, REPAIR_REQUEST, the repair-status stream | little-endian |
+//! | FEC v2: SOURCE / REPAIR / PLAIN frames, ACK, LOSS_REPORT, REPAIR_REQUEST, the repair-status stream | little-endian |
 //! | Stats stream (`stats`) | little-endian |
 //!
 //! Messages made only of single-byte fields (HELLO, STATS_SUBSCRIBE) have no
@@ -73,7 +73,7 @@ pub enum WireError {
     /// The Reed-Solomon codec.
     #[error(transparent)]
     Fec(#[from] fec::codec::FecError),
-    /// Client feedback datagrams (ACK v4, LOSS_REPORT, REPAIR_REQUEST).
+    /// Client feedback datagrams (ACK, LOSS_REPORT, REPAIR_REQUEST).
     #[error(transparent)]
     Feedback(#[from] fec::feedback::FeedbackError),
     /// The repair-status stream.

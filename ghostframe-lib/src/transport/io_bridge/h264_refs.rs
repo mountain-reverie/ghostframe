@@ -24,7 +24,7 @@
 //!
 //! * fragment acknowledgements (`apply_h264_acks`) and loss verdicts
 //!   (`note_h264_verdict_in`), from the ledger;
-//! * the client's frame ack, 0x0A (`dispatch_frame_ack_datagram`);
+//! * the client's frame ack, 0x05 (`dispatch_frame_ack_datagram`);
 //! * the client's reset request, 0x09 (`handle_reset_request`);
 //! * a session change, a resolution change and the return from the tile codec.
 //!
@@ -823,7 +823,7 @@ impl IoBridge {
         self.publish_refs_counters();
     }
 
-    /// The client's frame ack (0x0A) on an acked-reference session.
+    /// The client's frame ack (0x05) on an acked-reference session.
     pub(super) fn h264_refs_frame_ack(&mut self, newest: u32, decoded: u64, refused: u64) {
         let now = now_std();
         // Before the liveness test: a decode acknowledged after the exit still

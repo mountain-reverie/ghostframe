@@ -256,22 +256,17 @@ mod moved_from_vitest {
         assert_eq!(a, b);
     }
 
-    /// Every ack entry (bundle_seq, arrival_time_ms_lo16) the core has queued
+    /// Every ack entry (bundle_seq, arrival_us) the core has queued
     /// by t = 1 s.
-    fn drain_acks(core: &mut ClientCore) -> Vec<(u32, u16)> {
+    fn drain_acks(core: &mut ClientCore) -> Vec<(u32, u32)> {
         core.on_timeout(1_000_000);
         let mut v = Vec::new();
         for o in drain(core, 1_000_000) {
             if let PollOutput::Datagram(b) = o
-                && b[0] == 0x08
+                && b[0] == 0x01
             {
                 let batch = BundleAckBatch::decode(&b).unwrap();
-                v.extend(
-                    batch
-                        .entries
-                        .iter()
-                        .map(|e| (e.bundle_seq, e.arrival_time_ms_lo16)),
-                );
+                v.extend(batch.entries.iter().map(|e| (e.bundle_seq, e.arrival_us)));
             }
         }
         v
@@ -343,7 +338,7 @@ mod moved_from_vitest {
         let mut seqs = Vec::new();
         for o in drain(core, now_us) {
             if let PollOutput::Datagram(b) = o
-                && b[0] == 0x08
+                && b[0] == 0x01
             {
                 seqs.extend(
                     BundleAckBatch::decode(&b)
@@ -425,7 +420,7 @@ mod moved_from_vitest {
             match o {
                 PollOutput::Datagram(b) => {
                     d.order.push(b[0]);
-                    if b[0] == 0x0a {
+                    if b[0] == 0x05 {
                         d.acks.push(FrameAck {
                             newest: u32::from_le_bytes(b[1..5].try_into().unwrap()),
                             decoded: u64::from_le_bytes(b[5..13].try_into().unwrap()),
@@ -518,10 +513,10 @@ mod moved_from_vitest {
         assert!(frame_acks(&mut core, 1_000).acks.is_empty()); // fed, not yet decoded
         core.h264_result(1, H264Outcome::Decoded, 2_000);
         // The ack rides the ack batch: nothing due before it, then the batch
-        // (0x08) and the frame ack (0x0A) in one drain.
+        // (0x01) and the frame ack (0x05) in one drain.
         assert!(frame_acks(&mut core, 2_000).order.is_empty());
         let first = frame_acks(&mut core, 6_000);
-        assert_eq!(first.order, vec![0x08, 0x0a]);
+        assert_eq!(first.order, vec![0x01, 0x05]);
         assert_eq!(
             first.acks,
             vec![FrameAck {

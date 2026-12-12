@@ -8,9 +8,9 @@
 mod blocks;
 pub use blocks::*;
 
-mod ack_v4;
+mod ack_batcher;
 mod loss_report;
-pub use ack_v4::AckV4Batcher;
+pub use ack_batcher::AckBatcher;
 pub use loss_report::{LOSS_REPORT_COUNT_TRIGGER, LOSS_REPORT_INTERVAL_US, LossReporter};
 
 use std::collections::VecDeque;
@@ -33,12 +33,12 @@ pub struct RxBatch {
     pub rebuilt: Vec<u32>,
 }
 
-/// The one object `ClientCore` holds for the rev 6 framing: block store, ACK v4
+/// The one object `ClientCore` holds for the rev 6 framing: block store, ACK
 /// batcher, loss reporter, and the two output queues (datagrams, and bytes for
 /// the repair-status stream).
 pub struct FecRx {
     blocks: BlockStore,
-    acks: AckV4Batcher,
+    acks: AckBatcher,
     loss: LossReporter,
     datagrams: VecDeque<Vec<u8>>,
     status: Vec<u8>,
@@ -52,7 +52,7 @@ impl FecRx {
     pub fn new() -> Self {
         FecRx {
             blocks: BlockStore::new(),
-            acks: AckV4Batcher::new(),
+            acks: AckBatcher::new(),
             loss: LossReporter::new(),
             datagrams: VecDeque::new(),
             status: Vec::new(),
@@ -73,7 +73,7 @@ impl FecRx {
             self.started = true;
             let ack = BundleAck {
                 bundle_seq: seq,
-                arrival_time_ms_lo16: (now_us / 1000) as u16,
+                arrival_us: now_us as u32,
             };
             if let Some(d) = self.acks.add(ack, now_us) {
                 self.datagrams.push_back(d);
@@ -103,7 +103,7 @@ impl FecRx {
         )]));
     }
 
-    /// Fire the due deadlines. True when an ACK v4 batch was flushed by it.
+    /// Fire the due deadlines. True when an ACK batch was flushed by it.
     pub fn on_timeout(&mut self, now_us: u64) -> bool {
         let mut ack_flushed = false;
         if let Some(d) = self.acks.on_timeout(now_us) {
@@ -151,7 +151,7 @@ impl FecRx {
             .min()
     }
 
-    /// ACK v4, LOSS_REPORT and REPAIR_REQUEST datagrams, in queue order.
+    /// ACK, LOSS_REPORT and REPAIR_REQUEST datagrams, in queue order.
     pub fn take_datagram(&mut self) -> Option<Vec<u8>> {
         self.datagrams.pop_front()
     }

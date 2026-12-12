@@ -447,14 +447,14 @@ fn loss_with_nack_replay_converges() {
         }
         while let Some(out) = core.poll_transmit(t) {
             if let PollOutput::Datagram(bytes) = out
-                && bytes.first() == Some(&0x05)
+                && bytes.first() == Some(&0x04)
                 && let Ok(env) = TileNackEnvelope::decode(&bytes)
             {
                 for e in env.entries {
                     nack_entries.push((
                         e.frame_seq & !TILE_DATAGRAM_FLAG,
-                        e.tile_x,
-                        e.tile_y,
+                        e.tile_x as u8,
+                        e.tile_y as u8,
                         e.pass_idx,
                     ));
                 }

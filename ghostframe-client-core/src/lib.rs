@@ -220,7 +220,7 @@ pub struct ClientCore {
     pub(crate) h264_gate: H264Gate,
     /// Outcome of the newest handled H.264 frames, reported in frame acks.
     pub(crate) frame_acks: h264_gate::FrameAckWindow,
-    /// Whether frame acks (0x0A) are sent: the client said so in HELLO.
+    /// Whether frame acks (0x05) are sent: the client said so in HELLO.
     pub(crate) send_frame_acks: bool,
     /// The decoder failed (or does not exist) and no frame has been fed with
     /// `reset_decoder` since: everything it reports is untrustworthy.
@@ -359,7 +359,7 @@ impl ClientCore {
     /// Report what the decoder did with a frame a `NeedsH264` event handed it:
     /// decoded means a picture with the frame's pts came out of
     /// the call that consumed it. The frame joins the ack window; the frame ack
-    /// (datagram 0x0A) leaves with the next ack batch (see [`Self::on_timeout`]).
+    /// (datagram 0x05) leaves with the next ack batch (see [`Self::on_timeout`]).
     ///
     /// `NotOutput` is reported refused but evicts nothing: the decoder still
     /// holds the frame. A decode error resets the gate and asks the server for
@@ -485,7 +485,7 @@ impl ClientCore {
 
     /// Earliest deadline (µs) at which `on_timeout` must be called.
     ///
-    /// = min(FEC receiver (ACK v4 flush, blocks, report), nack batcher, coverage-NACK debounce, next
+    /// = min(FEC receiver (ACK flush, blocks, report), nack batcher, coverage-NACK debounce, next
     /// tail sweep, next local stats sample). The tail sweep deadline is always
     /// armed (mirroring main.ts's always-running rAF loop), so this is never
     /// `None` once the core has been constructed.
@@ -593,8 +593,8 @@ impl ClientCore {
             use ghostframe_protocol::protocol::TILE_DATAGRAM_FLAG;
             let entry = NackEntry {
                 frame_seq: p.frame_seq | TILE_DATAGRAM_FLAG,
-                tile_x: p.tile_x,
-                tile_y: p.tile_y,
+                tile_x: u16::from(p.tile_x),
+                tile_y: u16::from(p.tile_y),
                 pass_idx: p.pass_idx,
             };
             if let Some(dg) = self.nack_batcher.add(entry, now_us) {
@@ -785,7 +785,7 @@ impl ClientCore {
     /// deadlines may be due in a single call. Returns the render events of repaint holds that
     /// reached their bound (otherwise `handle_datagram` is the source of `Event`s).
     pub fn on_timeout(&mut self, now_us: u64) -> Vec<Event> {
-        // `FecRx` flushes the ACK v4 batch (and the reports and repair
+        // `FecRx` flushes the ACK batch (and the reports and repair
         // requests) first: a frame ack goes out right behind a batch that left
         // now, sharing its packet, and on its own once overdue.
         let ack_flushed = self.fec.on_timeout(now_us);
@@ -826,7 +826,7 @@ impl ClientCore {
         }
     }
 
-    /// Move what `FecRx` queued (ACK v4, reports, repair requests, repair-status
+    /// Move what `FecRx` queued (ACK, reports, repair requests, repair-status
     /// bytes) into the outbox.
     pub(crate) fn drain_fec(&mut self) {
         while let Some(d) = self.fec.take_datagram() {
@@ -847,12 +847,12 @@ mod nack_order_tests {
         let mut out = Vec::new();
         while let Some(o) = core.poll_transmit(0) {
             if let PollOutput::Datagram(d) = o {
-                if d.first() != Some(&0x05) {
+                if d.first() != Some(&0x04) {
                     continue;
                 }
                 for e in d[2..].chunks_exact(ghostframe_protocol::protocol::TILE_NACK_ENTRY_SIZE) {
-                    // (pass_idx, tile_y, tile_x)
-                    out.push((e[6], e[5], e[4]));
+                    // (pass_idx, tile_y, tile_x); the test tiles fit a byte.
+                    out.push((e[8], e[6], e[4]));
                 }
             }
         }

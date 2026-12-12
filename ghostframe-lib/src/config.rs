@@ -606,9 +606,9 @@ fn loss_injector_from_lookup(
     fn predicate_tile(dg: &[u8]) -> bool {
         !dg.is_empty() && (dg[0] & 0x80) != 0
     }
-    // ACK v4 (0x08), the only ACK the server decodes.
+    // ACK (0x01), the only ACK the server decodes.
     fn predicate_ack(dg: &[u8]) -> bool {
-        dg.first().copied() == Some(ghostframe_protocol::fec::feedback::FEC_ACK_V4_MSG_TYPE)
+        dg.first().copied() == Some(ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE)
     }
     // PalRle tile datagrams: tile datagram flag set, codec field = PalRle (2),
     // payload byte 0 has bundle flag set (0x01).

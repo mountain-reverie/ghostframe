@@ -61,7 +61,7 @@
 use super::ceiling::{CeilingReading, EstimateCeiling, SATURATION};
 use super::growth_gate::{GateOutcome, GrowthGate, Saturation};
 use super::probe_meter::ProbeMeter;
-use super::timeline::Lo16Timeline;
+use super::timeline::UsTimeline;
 use super::{AckArrival, BweSnapshot};
 use goog_cc::experiments::FieldTrials;
 use goog_cc::network_control::{NetworkControllerConfig, NetworkControllerInterface};
@@ -252,7 +252,7 @@ pub(crate) struct GoogCcDriver {
     /// Only the arrival series needs unwrapping: it crosses the wire as 16
     /// bits of the client's clock. `server_emit_us` is already monotonic
     /// server-side microseconds and is used directly.
-    arrival_time: Lo16Timeline,
+    arrival_time: UsTimeline,
     /// Unwraps transmission ids into goog_cc's packet sequence numbers.
     seq: SeqUnwrap,
     base: Instant,
@@ -470,7 +470,7 @@ impl GoogCcDriver {
         });
         Self {
             ctl: SendCtl(ctl),
-            arrival_time: Lo16Timeline::default(),
+            arrival_time: UsTimeline::default(),
             base: now,
             estimate_bps: initial_bps,
             gate: GrowthGate::default(),
@@ -896,11 +896,12 @@ impl GoogCcDriver {
         //
         // Deliberately `send_ms` only — NOT `recv_ms`. `send_ms` is derived
         // from `server_emit_us`, measured from the server's `bwe_epoch`.
-        // `recv_ms` is derived from `client_arrival_ms_lo16`, which in the
-        // browser is `performance.now() & 0xFFFF` — a page-navigation epoch
-        // wrapping every 65.5s — passed through `Lo16Timeline`, which
+        // `recv_ms` is derived from `client_arrival_us`, which in the
+        // browser is `performance.now()` in microseconds truncated to 32
+        // bits — a page-navigation epoch wrapping every 71.6 minutes — passed
+        // through `UsTimeline`, which
         // anchors on whatever it first sees. The offset between the two
-        // epochs is arbitrary in [0, 65.5s) and `max()` across them is
+        // epochs is arbitrary in [0, 71.6 min) and `max()` across them is
         // meaningless: when the client series runs ahead, flooring on it
         // drags `feedback_time` into the client's epoch while `send_time`
         // stays in the server's, so goog_cc computes `feedback_rtt` as the
@@ -920,7 +921,8 @@ impl GoogCcDriver {
         let mut probe_acks = Vec::new();
         for r in records {
             let send_ms = (r.server_emit_us / 1_000) as i64;
-            let recv_ms = self.arrival_time.unwrap_ms(r.client_arrival_ms_lo16) as i64;
+            let recv_us = self.arrival_time.unwrap_us(r.client_arrival_us) as i64;
+            let recv_ms = recv_us / 1_000;
             if let Some(tag) = r.probe {
                 probe_acks.push((
                     tag,
@@ -948,7 +950,7 @@ impl GoogCcDriver {
             self.ctl.0.on_sent_packet(sent);
             packet_feedbacks.push(PacketResult {
                 sent_packet: sent,
-                receive_time: Timestamp::from_millis(recv_ms),
+                receive_time: receive_timestamp(recv_us),
                 ..Default::default()
             });
         }
@@ -1233,6 +1235,19 @@ impl GoogCcDriver {
     }
 }
 
+/// A client arrival time, in microseconds on the unwrapped arrival timeline, as
+/// the controller's receive time. The controller's timeline is in whole
+/// milliseconds, floored, as it was when the wire carried a millisecond stamp:
+/// handing it microseconds raises the delay estimate the replay in
+/// `react_replay` holds before an idle (20.4 to 27.3 Mbit/s at k=10), builds a
+/// longer queue and moves T_react from 465 to 775 ms, over its bound. Feeding
+/// the microseconds through is `Timestamp::from_micros(recv_us)`; it is a
+/// retuning of the estimator, not a unit conversion, and is left to a decision
+/// of its own.
+fn receive_timestamp(recv_us: i64) -> Timestamp {
+    Timestamp::from_millis(recv_us.div_euclid(1_000))
+}
+
 /// Build the `PacedPacketInfo` a `SentPacket` should carry for this
 /// `AckArrival`'s probe tag. A free function (not a method)
 /// so the mapping is directly unit-testable without going through the
@@ -1267,9 +1282,26 @@ fn pacing_info_for(
 
 #[cfg(test)]
 mod tests {
-    use super::GoogCcDriver;
+    use super::{GoogCcDriver, receive_timestamp};
     use crate::transport::bwe::AckArrival;
     use std::time::{Duration, Instant};
+
+    /// The wire carries microseconds; the controller's timeline is milliseconds,
+    /// floored, and the conversion is here and nowhere else (see
+    /// `receive_timestamp`). Two acks 2500 us apart land 2 or 3 ms apart
+    /// according to where they fall in the millisecond, never farther.
+    #[test]
+    fn ack_arrival_is_microseconds_on_the_wire_and_floored_ms_at_the_controller() {
+        let mut tl = crate::transport::bwe::timeline::UsTimeline::default();
+        let a = tl.unwrap_us(7_000_000) as i64;
+        let b = tl.unwrap_us(7_002_500) as i64;
+        assert_eq!(b - a, 2_500, "the timeline keeps the microseconds");
+        assert_eq!((receive_timestamp(b) - receive_timestamp(a)).ms(), 2);
+        assert_eq!(
+            (receive_timestamp(7_003_100) - receive_timestamp(7_000_600)).ms(),
+            3
+        );
+    }
 
     /// Feeding a steadily-delivered stream must move the estimate off its
     /// starting rate. Asserting only `> 0` would pass on a driver that never
@@ -1288,7 +1320,7 @@ mod tests {
                         wire_seq: 0,
                         server_emit_us: emit_us,
                         // 15 ms one-way delay, constant.
-                        client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                        client_arrival_us: (emit_us + 15_000) as u32,
                         size_bytes: 1200,
                         probe: None,
                     }
@@ -1340,7 +1372,7 @@ mod tests {
                     batch.push(AckArrival {
                         wire_seq,
                         server_emit_us: emit_us,
-                        client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                        client_arrival_us: (emit_us + 15_000) as u32,
                         size_bytes: 1200,
                         probe: None,
                     });
@@ -1435,7 +1467,7 @@ mod tests {
                     AckArrival {
                         wire_seq: 0,
                         server_emit_us: emit_us,
-                        client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                        client_arrival_us: (emit_us + 15_000) as u32,
                         size_bytes: 1200,
                         probe: None,
                     }
@@ -1468,7 +1500,7 @@ mod tests {
                         AckArrival {
                             wire_seq: 0,
                             server_emit_us: emit_us,
-                            client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                            client_arrival_us: (emit_us + 15_000) as u32,
                             size_bytes: 1200,
                             probe: None,
                         }
@@ -1502,7 +1534,7 @@ mod tests {
                     AckArrival {
                         wire_seq: 0,
                         server_emit_us: emit_us,
-                        client_arrival_ms_lo16: ((emit_us / 1_000 + rtt_ms / 2) & 0xFFFF) as u16,
+                        client_arrival_us: (emit_us + rtt_ms * 500) as u32,
                         size_bytes: 960,
                         probe: None,
                     }
@@ -1745,7 +1777,7 @@ mod tests {
                         AckArrival {
                             wire_seq: 0,
                             server_emit_us: emit_us,
-                            client_arrival_ms_lo16: (arrival_ms & 0xFFFF) as u16,
+                            client_arrival_us: (arrival_ms * 1_000) as u32,
                             size_bytes: 1200,
                             probe: None,
                         }
@@ -1823,7 +1855,7 @@ mod tests {
                 AckArrival {
                     wire_seq: 0,
                     server_emit_us: emit_us,
-                    client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                    client_arrival_us: (emit_us + 15_000) as u32,
                     size_bytes: 1200,
                     probe: None,
                 }
@@ -1921,7 +1953,7 @@ mod tests {
         let records = vec![AckArrival {
             wire_seq: 0,
             server_emit_us: 0,
-            client_arrival_ms_lo16: 15,
+            client_arrival_us: 15_000,
             size_bytes: 1200,
             probe: Some(tag),
         }];
@@ -1982,7 +2014,7 @@ mod tests {
                     AckArrival {
                         wire_seq: 0,
                         server_emit_us: emit_us,
-                        client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                        client_arrival_us: (emit_us + 15_000) as u32,
                         size_bytes: 1200,
                         probe,
                     }
@@ -2048,7 +2080,7 @@ mod tests {
             .map(|i| AckArrival {
                 wire_seq: 0,
                 server_emit_us: 1_000 * i as u64,
-                client_arrival_ms_lo16: (15 + i) as u16,
+                client_arrival_us: (15 + i) * 1_000,
                 size_bytes: 1200,
                 probe: Some(tag),
             })
@@ -2069,7 +2101,7 @@ mod tests {
             .map(|i| AckArrival {
                 wire_seq: i as u32,
                 server_emit_us: emit_us + i * 1_700,
-                client_arrival_ms_lo16: ((client_ms + i / 16) & 0xFFFF) as u16,
+                client_arrival_us: ((client_ms + i / 16) * 1_000) as u32,
                 size_bytes: 1200,
                 probe: None,
             })
@@ -2149,7 +2181,7 @@ mod tests {
             let rec = AckArrival {
                 wire_seq: 0,
                 server_emit_us: emit_us,
-                client_arrival_ms_lo16: ((emit_us / 1_000 + 15) & 0xFFFF) as u16,
+                client_arrival_us: (emit_us + 15_000) as u32,
                 size_bytes: 1200,
                 probe: None,
             };

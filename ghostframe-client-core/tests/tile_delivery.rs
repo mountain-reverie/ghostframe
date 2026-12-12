@@ -62,7 +62,7 @@ fn drive_one_tile(delivery: TileDelivery, codec: Codec, payload: &[u8]) -> Vec<E
 /// The Cdf53 deferred ACK is a `PollOutput`, not an `Event`, so a test that
 /// only inspects events cannot see whether it fired.
 ///
-/// A single ACK entry does not flush the ACK v4 batcher immediately — it only
+/// A single ACK entry does not flush the ACK batcher immediately — it only
 /// flushes at `MAX_FRESH_ENTRIES_PER_BATCH` entries or 5ms after the first
 /// queued entry (`FLUSH_INTERVAL_US`), same as every other codec's
 /// on-receipt ACK. So this advances time past that debounce window with
