@@ -285,6 +285,13 @@ pub struct GfInputCallbacks {
 /// message; a client's clock wraps after about 71 minutes, so a stamp can
 /// repeat, and the library echoes the newest event that carried it.
 ///
+/// The embedder owns the echo of every input it receives through this
+/// struct: the library's own guess (the first changed frame after an input)
+/// is off for them, so an embedder that never sets `GfFrame::has_input_echo`
+/// gets no echo for these inputs. The releases the library makes itself
+/// (`release_held`, keys it lets go of when a session ends) carry no event and
+/// are never echoed.
+///
 /// The struct grows by appending fields: set `struct_size` to
 /// `sizeof(GfStampedInputCallbacks)` of the header you were built against. A
 /// `struct_size` below the first version's size (the end of `release_held`)
@@ -516,6 +523,10 @@ impl CStampedInputInjector {
 }
 
 impl InputInjector for CStampedInputInjector {
+    fn names_inputs(&self) -> bool {
+        true
+    }
+
     fn pointer_move(&self, x: i16, y: i16) {
         self.pointer_move_stamped(x, y, 0);
     }
@@ -3158,8 +3169,11 @@ mod tests {
         let rec = Recorded::default();
         let plain = input_callbacks(&rec);
         let mut o = options(&plain, std::ptr::null());
-        // Not a `GfStampedInputCallbacks`: reading it would fault.
-        o.input_stamped = std::ptr::NonNull::dangling().as_ptr();
+        // A valid stamped struct with its own recorder: reading it would
+        // route the event there, which the assertions below catch.
+        let stamped_rec = Recorded::default();
+        let stamped = stamped_callbacks(&stamped_rec);
+        o.input_stamped = &stamped;
         for struct_size in [
             GF_SERVER_OPTIONS_V1_SIZE,
             GF_SERVER_OPTIONS_V1_SIZE.next_multiple_of(align_of::<GfServerOptions>()),
@@ -3169,6 +3183,10 @@ mod tests {
             let parsed = unsafe { parse_options(&o) }.unwrap();
             parsed.input.as_ref().unwrap().pointer_move(1, 2);
             assert_eq!(rec.calls().pop().as_deref(), Some("move 1 2"));
+            assert!(
+                stamped_rec.calls().is_empty(),
+                "the stamped struct was read"
+            );
         }
     }
 

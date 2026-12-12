@@ -18,6 +18,13 @@ pub trait InputInjector: Send + Sync {
     fn wheel(&self, dx: i16, dy: i16);
     fn key(&self, keysym: u32, down: bool);
 
+    /// Whether this backend receives each event's stamp and names the frame
+    /// that shows it (spec 8.5). The library then does not guess an echo for
+    /// the inputs it delivers.
+    fn names_inputs(&self) -> bool {
+        false
+    }
+
     /// The stamped forms: the same event with the INPUT message's
     /// `client_time_us`, which an embedder may name back to echo the frame
     /// that shows the event's effect (spec 8.5). A backend with no use for

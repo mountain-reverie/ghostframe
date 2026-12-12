@@ -1405,6 +1405,9 @@ impl IoBridge {
                         let injected_us = crate::narrow::us(now_std().duration_since(self.epoch));
                         self.host
                             .input_echo
+                            .set_embedder_names(injector.names_inputs());
+                        self.host
+                            .input_echo
                             .on_injected(msg.client_time_us, injected_us);
                     }
                 }
