@@ -27,16 +27,16 @@ use crate::transport::reliable_emitter::record_id::RecordId;
 /// What was sent, and what it was sent for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transmission {
-    /// Clock-relative microseconds, the same value stamped into the datagram
-    /// header — so the estimator sees the epoch its other inputs use.
+    /// Clock-relative microseconds at which the bundle was built (nothing of it
+    /// is on the wire), on the epoch the estimator's other inputs use.
     pub emit_us: u64,
     pub wire_bytes: usize,
     /// What this transmission carried, one `(record wire_seq, content)` per
     /// inner datagram: a tile pass or an H.264 fragment each. The consumers
     /// that think in tile passes read [`Content::tile`]. The record's
     /// `wire_seq` is what the emitter's caches (`latest_ws`, `judged_ws`)
-    /// know it by; the ledger key is the transmission's own id (today equal
-    /// to its only record's `wire_seq`).
+    /// know it by; the ledger key is the transmission's own id, the bundle's
+    /// `bundle_seq`.
     pub records: SmallVec<[(u32, Content); 4]>,
     /// The emitter-clock microseconds (the clock `emit_us` is on) at which
     /// this transmission left quinn's FIFO for the wire. `None` while it is
