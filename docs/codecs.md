@@ -159,7 +159,7 @@ and its "not implemented" status as shipped.
 
 ### 1.6 Generations and passes
 
-Every tile payload on the wire carries a generation and a pass, four bits
+Every tile payload on the wire carries a generation and a pass
 (the TILE record, `ghostframe-protocol/src/record.rs`; the layout is in
 [wire-protocol.md](wire-protocol.md)): the generation is a u16, the pass four
 bits (0 to 15).

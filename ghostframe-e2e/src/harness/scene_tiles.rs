@@ -44,7 +44,7 @@ pub enum TileSpec {
 /// `std::time::Instant::now()` — later netsim tasks run under
 /// `#[tokio::test(start_paused = true)]`, and a wall-clock `Instant`
 /// compared against a virtual one silently saturates to zero.
-pub fn encode_tile(spec: &TileSpec, tile_x: u8, tile_y: u8, generation: u8) -> Vec<TileWork> {
+pub fn encode_tile(spec: &TileSpec, tile_x: u8, tile_y: u8, generation: u16) -> Vec<TileWork> {
     match spec {
         TileSpec::Solid { bgra } => {
             let payload = encode_solid(bgra).to_vec();
@@ -119,7 +119,7 @@ pub fn encode_tile(spec: &TileSpec, tile_x: u8, tile_y: u8, generation: u8) -> V
 fn work_item(
     tile_x: u8,
     tile_y: u8,
-    generation: u8,
+    generation: u16,
     pass_idx: u8,
     total_passes: u8,
     codec: Codec,

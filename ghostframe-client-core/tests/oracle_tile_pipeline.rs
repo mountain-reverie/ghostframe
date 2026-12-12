@@ -50,7 +50,7 @@ const TILE_Y: u16 = 1;
 /// a property shrinks to a minimal failing case.
 #[derive(Debug, Clone)]
 struct Dg {
-    generation: u8,
+    generation: u16,
     pass_idx: u8,
     bytes: Vec<u8>,
 }
@@ -82,7 +82,7 @@ fn tile_bytes(salt: u32) -> Vec<u8> {
 /// Cdf53 pass payloads measured 9-216 bytes, well inside one datagram at
 /// this MTU, so each pass is exactly one `Dg` and a schedule is a
 /// permutation of datagrams rather than of fragments.
-fn passes_for(frame_seq: u32, generation: u8, salt: u32) -> (Vec<Dg>, Vec<Vec<u8>>) {
+fn passes_for(frame_seq: u32, generation: u16, salt: u32) -> (Vec<Dg>, Vec<Vec<u8>>) {
     let coeffs = cdf53::forward(&tile_bytes(salt));
     let payloads = cdf53::encode_passes(&coeffs);
     let dgs = payloads
@@ -97,7 +97,7 @@ fn passes_for(frame_seq: u32, generation: u8, salt: u32) -> (Vec<Dg>, Vec<Vec<u8
                     frame_seq,
                     tile_x: TILE_X,
                     tile_y: TILE_Y,
-                    generation: u16::from(generation),
+                    generation,
                     payload: p,
                 }
                 .encode(),
@@ -122,13 +122,13 @@ fn passes_for(frame_seq: u32, generation: u8, salt: u32) -> (Vec<Dg>, Vec<Vec<u8
 /// The reference. Order-independent by construction: it takes the set of
 /// datagrams, keeps the newest generation, and decodes that generation's
 /// passes in index order.
-fn model_render(schedule: &[Dg], payloads_by_gen: &[(u8, &Vec<Vec<u8>>)]) -> Vec<u8> {
+fn model_render(schedule: &[Dg], payloads_by_gen: &[(u16, &Vec<Vec<u8>>)]) -> Vec<u8> {
     let newest = schedule
         .iter()
         .map(|d| d.generation)
         .max_by(|a, b| {
-            // 4-bit wrapping comparison, same rule the client uses.
-            if ghostframe_client_core::cdf53_coverage::generation_is_newer(*a, *b) {
+            // 16-bit wrapping comparison, same rule the client uses.
+            if ghostframe_protocol::seq::gen_is_newer(*a, *b) {
                 std::cmp::Ordering::Greater
             } else if a == b {
                 std::cmp::Ordering::Equal
@@ -311,7 +311,7 @@ use ghostframe_client_core::cdf53_coverage::{CoverageEntry, apply_cdf53_arrival}
 
 /// Fold a schedule of `(generation, pass_idx)` arrivals into a final entry,
 /// collecting every NACK raised along the way.
-fn fold_arrivals(arrivals: &[(u8, u8)]) -> (Option<CoverageEntry>, Vec<(u8, u8)>) {
+fn fold_arrivals(arrivals: &[(u16, u8)]) -> (Option<CoverageEntry>, Vec<(u16, u8)>) {
     let mut entry: Option<CoverageEntry> = None;
     let mut nacks = Vec::new();
     for (i, (generation, pass_idx)) in arrivals.iter().enumerate() {
@@ -348,7 +348,7 @@ proptest! {
         insert_at in 1usize..15,
     ) {
         // Generation 3 supersedes generation 1.
-        let clean: Vec<(u8, u8)> = current.iter().map(|p| (3u8, *p)).collect();
+        let clean: Vec<(u16, u8)> = current.iter().map(|p| (3u16, *p)).collect();
 
         // At least one generation-3 arrival must precede the intrusion.
         // With `insert_at = 0` the older generation arrives first, which
@@ -360,7 +360,7 @@ proptest! {
         // property of arrival *order*, not of the generation number.
         let at = insert_at.min(clean.len()).max(1);
         let mut noisy = clean[..at].to_vec();
-        noisy.extend(stale.iter().map(|p| (1u8, *p)));
+        noisy.extend(stale.iter().map(|p| (1u16, *p)));
         noisy.extend(clean[at..].iter().cloned());
 
         let (clean_entry, clean_nacks) = fold_arrivals(&clean);
@@ -380,7 +380,7 @@ proptest! {
         passes in prop::collection::vec(0u8..14, 1..15),
         dupes in prop::collection::vec(0usize..14, 0..6),
     ) {
-        let clean: Vec<(u8, u8)> = passes.iter().map(|p| (3u8, *p)).collect();
+        let clean: Vec<(u16, u8)> = passes.iter().map(|p| (3u16, *p)).collect();
         let mut noisy = clean.clone();
         for d in &dupes {
             noisy.push(clean[*d % clean.len()]);

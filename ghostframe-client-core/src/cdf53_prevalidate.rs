@@ -17,7 +17,7 @@ use ghostframe_protocol::codec::cdf53::{rle_decode_into, rle_expanded_len};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrevalidatedCdf53 {
-    pub generation: u8,
+    pub generation: u16,
     pub pass_idx: u8,
     /// 384 = 3 channels × 128 bytes, packed in B, G, R order.
     pub bit_planes: Vec<u8>,
@@ -120,7 +120,7 @@ pub fn decode_cdf53_wire(streams: &[u8], planes: &mut [u8; 384]) -> Result<(), D
 
 pub fn prevalidate_cdf53(
     payload: &[u8],
-    generation: u8,
+    generation: u16,
     pass_idx: u8,
 ) -> Result<PrevalidatedCdf53, DecodeErrorCode> {
     let (present_passes, start) = parse_prefix(payload, pass_idx)?;

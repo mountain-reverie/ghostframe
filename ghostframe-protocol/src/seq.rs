@@ -70,6 +70,20 @@ pub const fn older_than_window(s: u32, latest: u32, window: u32) -> bool {
     is_newer(latest, s) && forward(latest, s) > window
 }
 
+/// The generation after `g`, in the 16-bit space (`0xFFFF` -> 0).
+pub const fn gen_forward(g: u16) -> u16 {
+    g.wrapping_add(1)
+}
+
+/// Is generation `a` strictly newer than `b`? RFC 1982 serial arithmetic on
+/// 16 bits: `a` is 1 to 2^15 - 1 ahead of `b`, so `0x0000` follows `0xFFFF`.
+/// A generation 2^15 or more apart reads the other way round; the label
+/// (`frame_seq`) orders anything that far apart.
+pub const fn gen_is_newer(a: u16, b: u16) -> bool {
+    let f = a.wrapping_sub(b);
+    f != 0 && f < 0x8000
+}
+
 /// The serially newer of `a` and `b` (`a` when equal).
 pub fn newer_of(a: u32, b: u32) -> u32 {
     if is_newer(b, a) { b } else { a }
@@ -81,6 +95,21 @@ mod tests {
     /// Bit 31, which is not part of a frame number (Task 7 removes the mask).
     const TOP_BIT: u32 = 1 << 31;
     use proptest::prelude::*;
+
+    #[test]
+    fn gen_serial_arithmetic_wraps_at_16_bits() {
+        assert_eq!(gen_forward(0), 1);
+        assert_eq!(gen_forward(0xFFFF), 0);
+        assert!(gen_is_newer(1, 0));
+        assert!(gen_is_newer(0, 0xFFFF));
+        assert!(gen_is_newer(2, 0xFFFF));
+        assert!(!gen_is_newer(0xFFFF, 0));
+        assert!(!gen_is_newer(0xFFFE, 0));
+        assert!(!gen_is_newer(7, 7));
+        assert!(gen_is_newer(0x7FFF, 0));
+        assert!(!gen_is_newer(0x8000, 0));
+        assert!(gen_is_newer(17, 0), "17 ahead is newer, not aliased to 1");
+    }
 
     #[test]
     fn next_wraps_at_the_31_bit_boundary() {

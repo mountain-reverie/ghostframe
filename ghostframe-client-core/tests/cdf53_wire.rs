@@ -29,7 +29,7 @@ fn core(delivery: TileDelivery, wire: bool) -> ClientCore {
     core
 }
 
-fn datagram(frame_seq: u32, generation: u8, pass: u8, payload: &[u8]) -> Vec<u8> {
+fn datagram(frame_seq: u32, generation: u16, pass: u8, payload: &[u8]) -> Vec<u8> {
     let mut v = vec![
         TileRecord {
             codec: Codec::Cdf53,
@@ -38,7 +38,7 @@ fn datagram(frame_seq: u32, generation: u8, pass: u8, payload: &[u8]) -> Vec<u8>
             frame_seq,
             tile_x: 0,
             tile_y: 0,
-            generation: u16::from(generation),
+            generation,
             payload,
         }
         .encode(),

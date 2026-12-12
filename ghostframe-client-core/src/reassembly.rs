@@ -270,9 +270,7 @@ impl ClientCore {
         let (frame_seq, payload) = (th.frame_seq, th.payload);
         let tx = th.tile_x;
         let ty = th.tile_y;
-        // The wire field is a u16; it carries the 4-bit generation counter of
-        // today's rule until that is widened.
-        let generation = (th.generation & 0x0F) as u8;
+        let generation = th.generation;
 
         // Every codec stops at its payload here; the pixel decode, if this
         // core does it at all, runs on the result (see `handle_datagram`).
@@ -429,7 +427,7 @@ impl ClientCore {
                         // shaders/client/cdf53_reconstruct.wgsl) does it.
                         //
                         // `new_generation`: the pixel decode keys its
-                        // accumulation on the 4-bit generation alone, so it
+                        // accumulation on the 16-bit generation alone, so it
                         // cannot see a new generation that reuses the number.
                         let new_generation = outcome.new_generation;
                         let data = match pre {

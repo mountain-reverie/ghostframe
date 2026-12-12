@@ -28,12 +28,9 @@ use crate::transport::scheduler::Handle;
 /// Cdf53 emits 14 progressive passes; single-pass codecs use index 0.
 pub(crate) const PASS_SLOTS: usize = 14;
 
-/// Generations are 4 bits on the wire.
-const GENERATION_MASK: u8 = 0x0F;
-
 #[derive(Debug, Clone)]
 pub(crate) struct TileSlot {
-    pub current_gen: u8,
+    pub current_gen: u16,
     /// The frame identity every datagram of this generation is stamped with:
     /// that of the first one sent. `None` until then, and again after the
     /// generation is superseded. See [`SlotMap::label_or_assign`].
@@ -91,16 +88,16 @@ impl SlotMap {
         self.slots.get_mut(i)
     }
 
-    pub(crate) fn generation(&self, tile_x: u8, tile_y: u8) -> u8 {
+    pub(crate) fn generation(&self, tile_x: u8, tile_y: u8) -> u16 {
         self.slot(tile_x, tile_y).map_or(0, |s| s.current_gen)
     }
 
     /// Advance the generation and clear all delivery state for the tile.
     /// Returns the new generation.
-    pub(crate) fn bump_generation(&mut self, tile_x: u8, tile_y: u8) -> u8 {
+    pub(crate) fn bump_generation(&mut self, tile_x: u8, tile_y: u8) -> u16 {
         match self.slot_mut(tile_x, tile_y) {
             Some(s) => {
-                s.current_gen = (s.current_gen.wrapping_add(1)) & GENERATION_MASK;
+                s.current_gen = ghostframe_protocol::seq::gen_forward(s.current_gen);
                 s.label = None;
                 s.acked_mask = 0;
                 s.current_gen
@@ -151,7 +148,7 @@ impl SlotMap {
     /// Record an acknowledgement. An ack naming a generation other than the
     /// tile's current one is silently ignored: it describes content that has
     /// already been superseded.
-    pub(crate) fn record_ack(&mut self, tile_x: u8, tile_y: u8, generation: u8, pass_idx: u8) {
+    pub(crate) fn record_ack(&mut self, tile_x: u8, tile_y: u8, generation: u16, pass_idx: u8) {
         debug_assert!(pass_idx < 16, "pass_idx {pass_idx} out of bitmap range");
         if let Some(s) = self.slot_mut(tile_x, tile_y)
             && s.current_gen == generation
@@ -160,14 +157,14 @@ impl SlotMap {
         }
     }
 
-    pub(crate) fn acked_mask(&self, tile_x: u8, tile_y: u8, generation: u8) -> u16 {
+    pub(crate) fn acked_mask(&self, tile_x: u8, tile_y: u8, generation: u16) -> u16 {
         match self.slot(tile_x, tile_y) {
             Some(s) if s.current_gen == generation => s.acked_mask,
             _ => 0,
         }
     }
 
-    pub(crate) fn acked_count(&self, tile_x: u8, tile_y: u8, generation: u8) -> u8 {
+    pub(crate) fn acked_count(&self, tile_x: u8, tile_y: u8, generation: u16) -> u8 {
         u8::try_from(self.acked_mask(tile_x, tile_y, generation).count_ones()).unwrap_or(u8::MAX)
     }
 
@@ -179,7 +176,7 @@ impl SlotMap {
         &self,
         tile_x: u8,
         tile_y: u8,
-        generation: u8,
+        generation: u16,
         present_mask: u16,
     ) -> bool {
         (self.acked_mask(tile_x, tile_y, generation) & present_mask) == present_mask
@@ -189,7 +186,7 @@ impl SlotMap {
         &self,
         tile_x: u8,
         tile_y: u8,
-        generation: u8,
+        generation: u16,
         present_mask: u16,
     ) -> u16 {
         present_mask & !self.acked_mask(tile_x, tile_y, generation)
@@ -281,13 +278,35 @@ mod tests {
     }
 
     #[test]
-    fn bump_advances_the_generation_and_wraps_at_four_bits() {
+    fn bump_advances_the_generation_and_wraps_at_sixteen_bits() {
         let mut map = SlotMap::new(1, 1);
         assert_eq!(map.generation(0, 0), 0);
-        for expected in 1..=15u8 {
+        for expected in 1..=0xFFFFu16 {
             assert_eq!(map.bump_generation(0, 0), expected);
         }
-        assert_eq!(map.bump_generation(0, 0), 0, "4-bit generation wraps");
+        assert_eq!(map.bump_generation(0, 0), 0, "16-bit generation wraps");
+    }
+
+    #[test]
+    fn generation_survives_more_than_16_bumps() {
+        // An ack for the 1st generation, arriving after the tile was bumped
+        // n more times, must not land on the current one. With a 4-bit
+        // counter n = 16 made them equal.
+        for n in 1..=40usize {
+            let mut map = SlotMap::new(1, 1);
+            let first = map.bump_generation(0, 0);
+            for _ in 0..n {
+                map.bump_generation(0, 0);
+            }
+            map.record_ack(0, 0, first, 3);
+            let current = map.generation(0, 0);
+            assert_ne!(current, first, "{n} bumps aliased the generation");
+            assert_eq!(
+                map.acked_mask(0, 0, current),
+                0,
+                "stale ack counted after {n} bumps"
+            );
+        }
     }
 
     #[test]

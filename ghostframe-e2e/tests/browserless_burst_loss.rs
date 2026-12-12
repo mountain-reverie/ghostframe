@@ -585,7 +585,7 @@ async fn iid_versus_burst_loss_at_equal_average_rate() {
     // earlier generation of a tile stayed cached and RTO re-sent it for up to
     // 30 s. The client drops a stale-generation pass without acknowledging
     // it, so those retransmits were never settled, and at an age of 8-9
-    // generations the client's 4-bit compare reads them as newer and
+    // generations the client's (then 4-bit) compare read them as newer and
     // poisons the tile. Measured with the cancel missing: iid
     // `stale_generation_tiles` 800-1400, RTO fires ~9,000; with it, 0 and ~350.
     for (n, r) in [("clean", &clean), ("iid", &iid), ("burst", &burst)] {

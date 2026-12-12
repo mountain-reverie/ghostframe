@@ -1926,9 +1926,9 @@ mod tests {
     }
 
     /// `fake_source` with a generation stamped into the tile header.
-    fn fake_source_gen(seq: u32, generation: u8) -> Bytes {
+    fn fake_source_gen(seq: u32, generation: u16) -> Bytes {
         let mut v = fake_source(seq, 0, 0).to_vec();
-        v[12..14].copy_from_slice(&u16::from(generation).to_le_bytes());
+        v[12..14].copy_from_slice(&generation.to_le_bytes());
         Bytes::from(v)
     }
 

@@ -53,7 +53,7 @@ struct PendingTile {
     /// labelled with, as the one-at-a-time decode would label it.
     frame_seq: u32,
     /// Generation of those passes, to notice a switch that would discard them.
-    generation: u8,
+    generation: u16,
 }
 
 #[derive(Default)]
@@ -376,7 +376,7 @@ impl TileDecoder {
                         new_generation,
                     } => {
                         if new_generation {
-                            // The integrator keys on the 4-bit generation
+                            // The integrator keys on the 16-bit generation
                             // alone, so it cannot see a new generation that
                             // reuses the number; the core can, and says so.
                             self.cdf53.forget_tile(tile_x, tile_y);
@@ -784,7 +784,13 @@ mod tests {
 
     /// The wire passes of a real CDF 5/3 tile as `TilePayload` events, passes
     /// in order, `frame_seq` counting up from `seq0`.
-    fn cdf_events(x: u16, generation: u8, new_generation: bool, seed: u8, seq0: u32) -> Vec<Event> {
+    fn cdf_events(
+        x: u16,
+        generation: u16,
+        new_generation: bool,
+        seed: u8,
+        seq0: u32,
+    ) -> Vec<Event> {
         let (_, passes) = encode_passes_sparse(&forward(&gradient(seed)));
         passes
             .into_iter()
@@ -1216,7 +1222,7 @@ mod tests {
     /// wire mode, built from the same payloads.
     fn wire_events(
         x: u16,
-        generation: u8,
+        generation: u16,
         new_generation: bool,
         seed: u8,
         seq0: u32,

@@ -311,19 +311,37 @@ fn present_passes_resets_to_none_on_a_new_generation() {
     );
 }
 
-/// Generations are 4 bits and wrap at 16, so "newer" cannot be a plain `>`.
+/// Generations are 16 bits and wrap at 65536, so "newer" cannot be a plain
+/// `>`. Two arrivals that share a label are ordered by generation alone.
 #[test]
-fn generation_ordering_handles_the_four_bit_wrap() {
-    use ghostframe_client_core::cdf53_coverage::generation_is_newer;
-    assert!(generation_is_newer(1, 0));
-    assert!(generation_is_newer(0, 15), "0 follows 15");
-    assert!(generation_is_newer(2, 15), "and 2 is newer still");
-    assert!(
-        !generation_is_newer(15, 0),
-        "15 is stale once 0 has arrived"
+fn generation_wrap_keeps_newer() {
+    let label = 7;
+    let held = apply_cdf53_arrival(None, 0xFFFF, 0, label, 0, true, Some(0x0001)).entry;
+    let wrapped = apply_cdf53_arrival(Some(held), 0x0000, 0, label, 10, true, Some(0x0001));
+    assert!(wrapped.new_generation, "0x0000 follows 0xFFFF: accepted");
+    assert_eq!(wrapped.entry.generation, 0x0000);
+    let stale = apply_cdf53_arrival(Some(wrapped.entry), 0xFFFE, 1, label, 20, true, None);
+    assert!(!stale.new_generation, "0xFFFE after 0x0000 is stale");
+    assert_eq!(
+        stale.entry.generation, 0x0000,
+        "a stale pass leaves the held generation alone"
     );
-    assert!(!generation_is_newer(0, 1));
-    assert!(!generation_is_newer(3, 3), "equal is not newer");
+    assert!(!stale.committed);
+}
+
+/// A tile that moved 40 generations on is not mistaken for a generation 16
+/// back that aliased under the old 4-bit counter.
+#[test]
+fn generation_survives_more_than_16_bumps() {
+    let label = 7;
+    for ahead in 1..=40u16 {
+        let held = apply_cdf53_arrival(None, 100 + ahead, 0, label, 0, true, Some(1)).entry;
+        let old = apply_cdf53_arrival(Some(held), 100, 1, label, 10, true, None);
+        assert!(
+            !old.new_generation && old.entry.generation == 100 + ahead,
+            "a pass {ahead} generations late was accepted"
+        );
+    }
 }
 
 /// Gap detection must respect the tile's own pass set.
@@ -618,11 +636,11 @@ fn arrival_order_follows_the_label_not_the_four_bit_generation() {
     assert!(!arrival_is_stale(9, 50, 0, 60));
     // The same generation with the same label is more of the same content.
     assert!(!arrival_is_stale(4, 50, 4, 50));
-    // The same 4-bit generation with a different label is different content:
+    // The same generation with a different label is different content:
     // newer is a new generation (see `classify_arrival`), older is stale.
     assert!(!arrival_is_stale(4, 50, 4, 60));
     assert!(arrival_is_stale(4, 50, 4, 10));
-    // Same label, different generation: the 4-bit compare decides.
+    // Same label, different generation: the generation compare decides.
     assert!(!arrival_is_stale(4, 50, 5, 50));
     assert!(arrival_is_stale(5, 50, 4, 50));
 }

@@ -57,7 +57,7 @@ pub enum SlimEvent {
         frame_seq: u32,
         tile_x: u16,
         tile_y: u16,
-        generation: u8,
+        generation: u16,
         data: SlimTileData,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
