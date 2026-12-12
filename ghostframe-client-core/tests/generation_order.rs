@@ -238,6 +238,26 @@ impl Rig {
     }
 }
 
+/// The wrap through the real datagram path (`handle_datagram`), same label:
+/// 0x0000 follows 0xFFFF and renders; a later 0xFFFE is stale.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "CDF 5/3 reconstruction of whole tiles takes over two minutes under Miri"
+)]
+fn generation_wrap_keeps_newer_through_the_datagram_path() {
+    let before = generation(0xFFFF, 100, 3);
+    let after = generation(0x0000, 100, 9);
+    let behind = generation(0xFFFE, 100, 11);
+    let mut rig = Rig::new();
+    deliver_all(&mut rig, &before, 0..14);
+    let last = deliver_all(&mut rig, &after, 0..14);
+    assert_eq!(last.unwrap(), model_render(&after), "0x0000 renders");
+    let (e, acked) = rig.deliver(&behind, 0);
+    assert!(!e.accepted, "0xFFFE after 0x0000 must not be accepted");
+    assert!(acked, "but its bundle arrived");
+}
+
 /// A pass `k` generations old, for the `k` a 4-bit compare got wrong
 /// (9..=15) and for those it got right, arriving after the current
 /// generation began. The current generation's passes must all still land.
@@ -588,7 +608,7 @@ proptest! {
             newest_seen = newest_seen.max(*gi);
             prop_assert_eq!(
                 effect.accepted, expect,
-                "gen index {} (gen {}, label {}) pass {}: accepted={} but newest so far is {} (4-bit {}, label {})",
+                "gen index {} (gen {}, label {}) pass {}: accepted={} but newest so far is {} (gen {}, label {})",
                 gi, g.generation, g.label, pass, effect.accepted,
                 newest_seen, all[newest_seen].generation, all[newest_seen].label
             );

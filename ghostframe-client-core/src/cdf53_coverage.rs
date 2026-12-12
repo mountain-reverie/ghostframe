@@ -174,7 +174,7 @@ pub fn label_expired(held_label: u32, newest_received: Option<u32>) -> bool {
 ///
 /// - Different label: the label decides. Newer is a new generation, older is
 ///   superseded. This includes an *equal* 16-bit generation: a tile that
-///   spends 16 generations in PalRle/Solid (which do not touch the CDF 5/3
+///   spends 65536 generations in PalRle/Solid (which do not touch the CDF 5/3
 ///   entry) returns on an aliased number, a scheduler resize resets
 ///   generations to 0 while the client keeps its state, and the fallback
 ///   path bumps twice per change. Merging those into the held generation

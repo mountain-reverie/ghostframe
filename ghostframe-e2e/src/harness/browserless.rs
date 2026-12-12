@@ -1648,8 +1648,8 @@ async fn drive_session(
 
     // Per-tile generation counters for injected frames: a coordinate's
     // generation is the number of times it has previously appeared in an
-    // earlier `FrameScript`, wrapping mod 16 (the wire field is 4 bits) —
-    // see `inject_frame`.
+    // earlier `FrameScript`, advanced with `seq::gen_forward` (the
+    // wire field is 16 bits) — see `inject_frame`.
     let mut generations: HashMap<(u8, u8), u16> = HashMap::new();
     let mut session_ready = false;
     // Virtual time at which the client first reported `SessionReady`.
