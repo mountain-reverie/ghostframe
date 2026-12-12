@@ -178,6 +178,7 @@ impl IoBridge {
         self.wire.reliable_emitter.on_ack(&emit_keys);
         self.apply_h264_acks(&resolved, now_for_samples);
         self.apply_ack_coverage(&resolved);
+        self.refresh_suspension(now_for_samples);
     }
 
     /// A superseded ACK revision (0x02..=0x04, 0x06): the per-transmission
@@ -250,6 +251,11 @@ impl IoBridge {
                         self.wire.recent_bundles.remember(id, &tx);
                         // Whatever the FEC mode: the estimator's loss filter reads it too.
                         if let Some(dep_us) = tx.depart_us {
+                            let arrival_us = self.mode.ack_arrival.unwrap_ms_lo16(arrival_lo16);
+                            let now_us = self.bwe_ms(now_for_samples) * 1000;
+                            self.mode
+                                .suspension
+                                .on_acked_bundle(dep_us, arrival_us, now_us);
                             let now_ms = self.bwe_ms(now_for_samples);
                             self.loss
                                 .queue_loss

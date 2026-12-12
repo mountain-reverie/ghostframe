@@ -491,7 +491,7 @@ pub struct IoBridge {
     pub(crate) hooks: harness::HarnessHooks,
     /// State carried between turns of the event loop; see [`LoopState`].
     loop_state: LoopState,
-    /// The frame-mode decision: the classifier, the last mode, the adaptation context and the suspension flags (`frame.rs`).
+    /// The frame-mode decision: the classifier, the last mode, the adaptation context and the suspension detector (`frame.rs`).
     mode: Mode,
     /// Reference instant (sourced from `now_std()`, so it tracks tokio's
     /// clock) that `decide_frame_mode_at`'s `now_us` is measured from. The
@@ -841,7 +841,8 @@ impl IoBridge {
                 classifier: crate::tile::Classifier::new(lib_config.classifier),
                 frame_mode: crate::tile::FrameMode::TileCodec,
                 adaptation_context: crate::tile::classifier::AdaptationContext::default(),
-                recent_suspension_flags: [false, false],
+                suspension: Default::default(),
+                ack_arrival: Default::default(),
                 exit_repaint: exit_repaint::ExitRepaint::new(),
             },
             epoch: now_std(),

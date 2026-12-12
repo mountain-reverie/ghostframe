@@ -132,7 +132,7 @@ pub(super) struct FramePath {
     pub(super) deferred_decode_errors: std::collections::BTreeSet<(u8, u8)>,
 }
 
-/// The frame-mode decision: the classifier, the last mode, the adaptation context and the suspension flags.
+/// The frame-mode decision: the classifier, the last mode, the adaptation context and the suspension detector.
 pub(super) struct Mode {
     /// Cost-aware frame-mode + per-tile classifier.
     pub(super) classifier: crate::tile::Classifier,
@@ -142,9 +142,11 @@ pub(super) struct Mode {
     /// after every `dispatch_feedback_bytes` or `sample_quic_path_stats`.
     /// The classifier's policy reads the fields other than `bytes_per_us`.
     pub(super) adaptation_context: crate::tile::classifier::AdaptationContext,
-    /// Last two windows' `suspension_detected` flag, OR'd into
-    /// `adaptation_context.suspended` to debounce single-window flaps.
-    pub(super) recent_suspension_flags: [bool; 2],
+    /// Suspension judged from ACK arrivals; `adaptation_context.suspended`
+    /// follows it (`refresh_suspension`).
+    pub(super) suspension: crate::transport::suspension::SuspensionDetector,
+    /// Widens ACK v4's 16-bit ms arrival stamp for the detector.
+    pub(super) ack_arrival: crate::transport::suspension::ArrivalUnwrap,
     /// Whether leaving H.264 needs a repaint, and of what kind.
     pub(super) exit_repaint: exit_repaint::ExitRepaint,
 }
