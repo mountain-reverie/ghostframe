@@ -9,7 +9,7 @@
 //! pure cost: it is what turned a still screen into a 20 s stall.
 //!
 //! Numbering: every `seq` here is the capture frame sequence, which is also
-//! the manager's `frame_seq` and the number the client's frame ack (0x0A)
+//! the manager's `frame_seq` and the number the client's frame ack (0x05)
 //! reports its decoded bits against (31-bit serial arithmetic, `seq_lt`).
 
 use crate::encoder::h264::tracker::seq_lt;

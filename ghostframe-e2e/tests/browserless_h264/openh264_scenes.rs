@@ -373,7 +373,7 @@ async fn openh264_scene_2_burst_loss_recovers_with_one_idr() {
     }
 }
 
-/// Scene 3: the frame feedback (0x0A) alone is lost, for 1.5 s. Every frame
+/// Scene 3: the frame feedback (0x05) alone is lost, for 1.5 s. Every frame
 /// arrives, nothing needs repair, but the manager hears nothing: its
 /// candidates age out and it recovers from the last anchor it confirmed,
 /// without corruption and without an IDR; the returning decoded bits override

@@ -536,7 +536,7 @@ registered or collides with another.
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | `0x01` |
-| 1 | 1 | `count`, 1 to `FEC_MAX_ACK_V4_ENTRIES` (72) |
+| 1 | 1 | `count`, 1 to `FEC_MAX_ACK_ENTRIES` (72) |
 | 2 | 8 x count | entries |
 
 Entry (`BundleAck`, 8 bytes): `bundle_seq u32`, `arrival_us u32` (the client's

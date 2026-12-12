@@ -48,7 +48,11 @@ fn drain(c: &mut ClientCore) -> Vec<(u8, Option<FrameAck>)> {
     let mut out = Vec::new();
     while let Some(o) = c.poll_transmit(0) {
         if let PollOutput::Datagram(d) = o {
-            out.push((d[0], (d[0] == 0x05).then(|| FrameAck::decode(&d).unwrap())));
+            out.push((
+                d[0],
+                (d[0] == ghostframe_protocol::protocol::FRAME_ACK_ENVELOPE)
+                    .then(|| FrameAck::decode(&d).unwrap()),
+            ));
         }
     }
     out
@@ -81,7 +85,10 @@ fn a_frame_ack_leaves_right_behind_the_ack_batch_and_never_before_it() {
     let out = drain(&mut c);
     assert_eq!(
         out.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
-        vec![0x01, 0x05],
+        vec![
+            ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE,
+            ghostframe_protocol::protocol::FRAME_ACK_ENVELOPE
+        ],
         "the batch, then the frame ack in the same drain"
     );
     let a = out[1].1.unwrap();
@@ -231,7 +238,9 @@ fn a_copy_of_a_frame_already_fed_is_not_a_refusal() {
     assert!(!send(&mut c, 1, true, 0, 1_000));
     c.on_timeout(1_000 + FRAME_ACK_FALLBACK_US);
     assert!(
-        drain(&mut c).iter().all(|(b, _)| *b != 0x05),
+        drain(&mut c)
+            .iter()
+            .all(|(b, _)| *b != ghostframe_protocol::protocol::FRAME_ACK_ENVELOPE),
         "no refused bit"
     );
     let t = 1_000 + FRAME_ACK_FALLBACK_US;

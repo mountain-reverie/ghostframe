@@ -329,7 +329,7 @@ pub struct RunOptions {
     /// acknowledgement stall of the scene 8 run. Nothing else on the
     /// client-to-server path is touched (frame acks, feedback, QUIC itself).
     pub ack_blackout: Option<(Duration, Duration)>,
-    /// Drop frame acks (0x0A) with this probability between the two offsets:
+    /// Drop frame acks (0x05) with this probability between the two offsets:
     /// the loss of the frame feedback alone.
     pub frame_ack_loss: Option<(f64, Duration, Duration)>,
     /// Send a two-byte input message on the feedback stream this long after
@@ -1891,7 +1891,7 @@ async fn drive_session(
         for ev in &new_events {
             // A scene without pictures has no decoder: a perfect one stands
             // in, as the product's would be (no delay, never fails), so the
-            // client core's frame ack (0x0A) is exercised end to end in every
+            // client core's frame ack (0x05) is exercised end to end in every
             // H.264 scene.
             if h264_display.is_none()
                 && let ClientNetEvent::Core(CoreEvent::NeedsH264 { frame_seq, .. }) = ev

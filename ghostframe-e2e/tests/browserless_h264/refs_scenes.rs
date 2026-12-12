@@ -3,7 +3,7 @@
 //!
 //! The stream is planned by production's `RefManager` path: the manager, the
 //! wire header the manager planned, the send path, the ledger feedback and the
-//! client's own 0x0A and 0x09 are all production's; the PCM backend stands in
+//! client's own 0x05 and 0x09 are all production's; the PCM backend stands in
 //! for the encoder (`encoder::h264_harness`). Every scene runs three seeds,
 //! states its premise (the loss fired, the reorder happened, the manager
 //! recovered) before the effect, and asserts properties (bounded, no wrong
@@ -260,7 +260,7 @@ async fn refs_scene_2_burst_loss_recovers_from_the_anchor_with_one_idr() {
     }
 }
 
-/// Scene 3: the frame feedback (0x0A) alone is lost, for 1.5 s. Every frame
+/// Scene 3: the frame feedback (0x05) alone is lost, for 1.5 s. Every frame
 /// arrives, so nothing needs repair, but the manager hears nothing: the
 /// candidates it marked age out (decode deadline) and it recovers from the last
 /// anchor it confirmed, without corruption and without an IDR. When the feedback
@@ -521,7 +521,7 @@ async fn refs_scene_7_a_lost_idr_is_resent_and_p_frames_wait_for_it() {
 }
 
 /// Scene 8: an acknowledgement stall. The per-datagram acks (0x06) stop for
-/// 0.8 s while nothing is lost, and the frame feedback (0x0A) is late by 0.9 s
+/// 0.8 s while nothing is lost, and the frame feedback (0x05) is late by 0.9 s
 /// (it resumes just after the stall ends). The loss path judges
 /// silent datagrams lost before the client's word about them arrives; those
 /// verdicts are hypotheses, and the decoded bits that follow override them: one

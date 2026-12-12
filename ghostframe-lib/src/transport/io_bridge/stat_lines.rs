@@ -424,6 +424,7 @@ stat_line! {
         val feedback_malformed: u64 = this.inbound_diag.feedback_malformed,
         val feedback_stream_failed: u64 = this.inbound_diag.feedback_stream_failed,
         val unknown_stream_kinds: u64 = this.inbound_diag.unknown_stream_kinds,
+        val nack_entries_out_of_grid: u64 = this.inbound_diag.nack_entries_out_of_grid,
         val loss_reports_rx: u64 = this.fec.fec_in.loss_reports_rx,
         val client_lost_pre_fec: u16 = tp.report_lost_pre_fec,
         val client_recovered: u16 = tp.report_recovered,

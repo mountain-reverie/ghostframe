@@ -451,7 +451,7 @@ observed-mode stream in a browser.
 `GHOSTFRAME_LOSS_OVERRIDE=1` turns the off-by-default loss override back on.
 Every field and the variable are explained in
 [docs/design/h264-transport.md](docs/design/h264-transport.md). Both clients
-send the 0x0A frame ack (HELLO 0x04), so `frame_acks_received` should move with
+send the 0x05 frame ack (HELLO 0x04), so `frame_acks_received` should move with
 the decoded frames; it is on the separate `h264 client feedback` line, target
 `ghostframe_lib::transport::io_bridge`, not on `h264 stats`. A zero there on an
 H.264 session means the client did not send HELLO 0x04 or the acks never

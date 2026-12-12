@@ -263,7 +263,7 @@ mod moved_from_vitest {
         let mut v = Vec::new();
         for o in drain(core, 1_000_000) {
             if let PollOutput::Datagram(b) = o
-                && b[0] == 0x01
+                && b[0] == ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE
             {
                 let batch = BundleAckBatch::decode(&b).unwrap();
                 v.extend(batch.entries.iter().map(|e| (e.bundle_seq, e.arrival_us)));
@@ -338,7 +338,7 @@ mod moved_from_vitest {
         let mut seqs = Vec::new();
         for o in drain(core, now_us) {
             if let PollOutput::Datagram(b) = o
-                && b[0] == 0x01
+                && b[0] == ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE
             {
                 seqs.extend(
                     BundleAckBatch::decode(&b)
@@ -420,7 +420,7 @@ mod moved_from_vitest {
             match o {
                 PollOutput::Datagram(b) => {
                     d.order.push(b[0]);
-                    if b[0] == 0x05 {
+                    if b[0] == ghostframe_protocol::protocol::FRAME_ACK_ENVELOPE {
                         d.acks.push(FrameAck {
                             newest: u32::from_le_bytes(b[1..5].try_into().unwrap()),
                             decoded: u64::from_le_bytes(b[5..13].try_into().unwrap()),
@@ -516,7 +516,13 @@ mod moved_from_vitest {
         // (0x01) and the frame ack (0x05) in one drain.
         assert!(frame_acks(&mut core, 2_000).order.is_empty());
         let first = frame_acks(&mut core, 6_000);
-        assert_eq!(first.order, vec![0x01, 0x05]);
+        assert_eq!(
+            first.order,
+            vec![
+                ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE,
+                ghostframe_protocol::protocol::FRAME_ACK_ENVELOPE
+            ]
+        );
         assert_eq!(
             first.acks,
             vec![FrameAck {

@@ -21,6 +21,16 @@ const PKT_BYTES: u32 = 1200;
 /// Run `steps` 20 ms ticks against `capacity_bps(step)`, returning the
 /// estimate after each tick.
 fn run(steps: u32, capacity_bps: impl Fn(u32) -> u64) -> Vec<u64> {
+    run_with_arrival_offset(steps, 0, capacity_bps)
+}
+
+/// As [`run`], with `offset_us` added (wrapping) to every client arrival stamp,
+/// so a series can start just below the u32 microsecond wrap.
+fn run_with_arrival_offset(
+    steps: u32,
+    offset_us: u32,
+    capacity_bps: impl Fn(u32) -> u64,
+) -> Vec<u64> {
     let t0 = Instant::now();
     let mut w = BweWrapper::new(1_000_000, t0);
     let mut out = Vec::with_capacity(steps as usize);
@@ -47,7 +57,7 @@ fn run(steps: u32, capacity_bps: impl Fn(u32) -> u64) -> Vec<u64> {
             batch.push(AckArrival {
                 wire_seq: 0,
                 server_emit_us: send_us,
-                client_arrival_us: (arrival_ms * 1_000) as u32,
+                client_arrival_us: ((arrival_ms * 1_000) as u32).wrapping_add(offset_us),
                 size_bytes: PKT_BYTES,
                 probe: None,
             });
@@ -90,14 +100,27 @@ fn estimate_backs_off_after_a_step_down() {
 
 #[test]
 fn estimate_survives_a_timestamp_wrap() {
-    // The client arrival series is 16-bit ms and wraps every 65_536 ms;
-    // 4000 ticks x 20 ms crosses that boundary more than once. Without
-    // unwrapping, each wrap poisons the delay gradient.
-    let series = run(4_000, |_| 3_000_000);
-    let final_bps = *series.last().unwrap();
+    // The client arrival series is u32 microseconds and wraps every 71.6 min.
+    // The series starts 30 s below the wrap, so the 80 s run (4000 ticks x
+    // 20 ms) crosses it at tick 1500. Capacity drops just after the wrap
+    // (tick 1520): the estimate must still hold before it and fall after it.
+    // This is the end-to-end smoke of a wrapping series. goog_cc absorbs a
+    // single backward sample, so this run does not fail without `unwrap_us`
+    // (checked: identical series); the wrap itself is pinned at the driver by
+    // `a_probe_cluster_straddling_the_u32_wrap_proves_the_same_rate` in
+    // googcc.rs.
+    let series = run_with_arrival_offset(4_000, u32::MAX - 30_000_000, |step| {
+        if step < 1_520 { 3_000_000 } else { 600_000 }
+    });
+    let before = series[1_519];
+    let after = *series.last().unwrap();
     assert!(
-        final_bps > 1_000_000,
-        "estimate {final_bps} collapsed across a timestamp wrap"
+        before > 2_000_000,
+        "estimate {before} did not hold across the wrap"
+    );
+    assert!(
+        after < before / 2,
+        "estimate did not fall after capacity dropped past the wrap: {before} -> {after}"
     );
 }
 

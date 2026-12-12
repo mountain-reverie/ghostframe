@@ -249,8 +249,8 @@ impl SeqUnwrap {
 
 pub(crate) struct GoogCcDriver {
     ctl: SendCtl,
-    /// Only the arrival series needs unwrapping: it crosses the wire as 16
-    /// bits of the client's clock. `server_emit_us` is already monotonic
+    /// Only the arrival series needs unwrapping: it crosses the wire as 32
+    /// bits of the client's microsecond clock. `server_emit_us` is already monotonic
     /// server-side microseconds and is used directly.
     arrival_time: UsTimeline,
     /// Unwraps transmission ids into goog_cc's packet sequence numbers.
@@ -2091,6 +2091,40 @@ mod tests {
         assert_eq!(st.growth_probe_proofs, 1, "{st:?}");
         assert_eq!(st.growth_probe_proved_max_bps, 9_600_000);
         assert_eq!(d.gate.proved_max_bps(40_000), Some(9_600_000));
+    }
+
+    /// The client's arrival stamp is a u32 of microseconds and wraps every
+    /// 71.6 minutes. A probe cluster whose arrivals straddle the wrap proves
+    /// the rate it would prove anywhere else: the driver unwraps the series
+    /// before it reads receive order and spacing.
+    #[test]
+    fn a_probe_cluster_straddling_the_u32_wrap_proves_the_same_rate() {
+        use crate::transport::reliable_emitter::cache::ProbeTag;
+        let proved = |first_arrival_us: u32| {
+            let t0 = Instant::now();
+            let mut d = GoogCcDriver::new(1_000_000, t0);
+            let tag = ProbeTag {
+                id: 9,
+                min_probes: 10,
+                min_bytes: 10_000,
+                bytes_sent_before: 0,
+            };
+            let batch: Vec<AckArrival> = (0..12u32)
+                .map(|i| AckArrival {
+                    wire_seq: 0,
+                    server_emit_us: 1_000 * i as u64,
+                    client_arrival_us: first_arrival_us.wrapping_add(i * 1_000),
+                    size_bytes: 1200,
+                    probe: Some(tag),
+                })
+                .collect();
+            d.update(&batch, &[], t0 + Duration::from_millis(40), 14_400);
+            d.snapshot().stats.growth_probe_proved_max_bps
+        };
+        let plain = proved(15_000);
+        assert_eq!(plain, 9_600_000, "premise: the unwrapped cluster is proved");
+        // The wrap falls after the sixth acknowledgement.
+        assert_eq!(proved(u32::MAX - 5_500), plain);
     }
 
     /// A batch of `n` acknowledgements for packets sent from `emit_us` on,

@@ -1370,9 +1370,15 @@ mod tests {
         let mut buf = Vec::new();
         ack.encode(&mut buf);
         assert_eq!(buf.len(), FRAME_ACK_SIZE);
-        assert_eq!(buf[0], 0x05);
-        assert_eq!(&buf[1..5], &[4, 3, 2, 1], "little-endian");
-        assert_eq!(&buf[5..7], &[0x18, 0x17]);
+        assert_eq!(
+            buf,
+            vec![
+                0x05, // type
+                0x04, 0x03, 0x02, 0x01, // newest_seq
+                0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // decoded_mask
+                0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21, // refused_mask
+            ]
+        );
         assert_eq!(FrameAck::decode(&buf), Ok(ack));
     }
 

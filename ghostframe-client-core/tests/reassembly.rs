@@ -190,7 +190,7 @@ fn an_eviction_datagram_is_not_rejected_and_leaves_no_assembly_state() {
 }
 
 #[test]
-fn cdf53_ack_deferred_until_prevalidation() {
+fn a_cdf53_pass_is_acked_by_bundle_after_the_batch_deadline_valid_or_not() {
     let mut core = test_core();
 
     // Valid CDF53 pass: prevalidation succeeds -> TileReady + deferred ACK.
@@ -209,7 +209,7 @@ fn cdf53_ack_deferred_until_prevalidation() {
         "no ACK should flush before the batcher deadline"
     );
 
-    // Drive the ACK batcher deadline; the flushed ACK batch datagram (0x03)
+    // Drive the ACK batcher deadline; the flushed ACK batch datagram (0x01)
     // now appears.
     let deadline = core.poll_timeout().expect("ack batcher deadline pending");
     let _ = core.on_timeout(deadline);
@@ -230,8 +230,9 @@ fn cdf53_ack_deferred_until_prevalidation() {
     while core.poll_transmit(deadline).is_some() {}
 
     // Corrupt CDF53 pass (truncated: only one channel present) ->
-    // prevalidation fails: a Stream decode-error message is emitted and NO
-    // ACK entry is queued for it.
+    // prevalidation fails: a Stream decode-error message and a CONTENT_REJECTED
+    // status record are emitted. The ACK names the bundle, so it is
+    // acknowledged all the same, after the batch deadline.
     let corrupt = tile_datagrams(2, 4, 5, Codec::Cdf53, 0, &[0x00, 0x01, 0xFF], 1200);
     let evs = core.handle_datagram(&ghostframe_client_core::frame_one(&corrupt[0]), 2_000);
     assert!(
@@ -242,8 +243,10 @@ fn cdf53_ack_deferred_until_prevalidation() {
     // The decode-error Stream message [0x02, 6, 0, codec, x, y, code] is queued.
     let mut saw_stream_error = false;
     let mut saw_ack = false;
+    let mut status: Vec<u8> = Vec::new();
     while let Some(out) = core.poll_transmit(2_000) {
         match out {
+            PollOutput::RepairStatus(b) => status.extend(b),
             PollOutput::Stream(b) if b.first() == Some(&0x02) => saw_stream_error = true,
             PollOutput::Datagram(b)
                 if b.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE) =>
@@ -263,15 +266,34 @@ fn cdf53_ack_deferred_until_prevalidation() {
     if let Some(t) = core.poll_timeout() {
         let _ = core.on_timeout(t);
         while let Some(out) = core.poll_transmit(t) {
-            if let PollOutput::Datagram(b) = out
-                && b.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE)
-            {
-                saw_ack = true;
+            match out {
+                PollOutput::Datagram(b)
+                    if b.first() == Some(&ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE) =>
+                {
+                    saw_ack = true
+                }
+                PollOutput::RepairStatus(b) => status.extend(b),
+                _ => {}
             }
         }
     }
     assert!(saw_stream_error, "expected decode-error stream message");
     assert!(saw_ack, "the bundle that arrived is acknowledged");
+    assert_eq!(
+        status[0],
+        ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS
+    );
+    let records = ghostframe_protocol::fec::repair_status::StatusReader::default()
+        .push(&status[1..])
+        .unwrap()
+        .records;
+    assert!(
+        records.iter().any(|r| matches!(
+            r,
+            ghostframe_protocol::fec::repair_status::StatusRecord::ContentRejected(_)
+        )),
+        "the corrupt record is CONTENT_REJECTED: {records:?}"
+    );
 }
 
 // ── datagram_counts: the e2e gates' measurement ──────────────────────────────
@@ -414,7 +436,7 @@ fn acked_bundle_seqs(core: &mut ClientCore, now_us: u64) -> Vec<u32> {
     core.on_timeout(now_us);
     let mut seqs = Vec::new();
     for b in drain_datagrams(core) {
-        if b[0] == 0x01 {
+        if b[0] == ghostframe_protocol::fec::feedback::FEC_ACK_MSG_TYPE {
             seqs.extend(
                 ghostframe_protocol::fec::feedback::BundleAckBatch::decode(&b)
                     .unwrap()
