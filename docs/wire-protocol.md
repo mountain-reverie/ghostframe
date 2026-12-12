@@ -45,15 +45,16 @@ not ours: QUIC varints, H.264 bitstream parsing, HTTP/3 capsules, and the
 process-local framing of the ghostbridge-to-Rust socket (`io_bridge.rs`),
 which is not the client wire.
 
-**Namespaces.** There are four independent type namespaces, one per (channel,
-direction). Each has one registry table in `ghostframe-protocol`, and a test
-that every routed value is registered and no two collide:
+**Namespaces.** There are five independent type namespaces, one per (channel,
+direction). Each has its own registry table in `ghostframe-protocol` and its own
+distinct-and-registered test (every routed value is registered, no two collide):
 
 | Namespace | Registry | Section |
 | --- | --- | --- |
 | Server-to-client datagram record kinds | `RECORD_KINDS` | 4 |
 | Client-to-server datagram types | `INBOUND_DATAGRAM_TYPES` | 5 |
-| Client-to-server stream message types | `CLIENT_STREAM_TYPES` (one table per stream kind: the feedback stream and the repair-status stream each count from 0x01) | 6, 7 |
+| Client-to-server feedback-stream message types | `CLIENT_STREAM_TYPES` | 6 |
+| Client-to-server repair-status stream message types | `REPAIR_STATUS_TYPES` | 7 |
 | Server-to-client stream message types | `SERVER_STREAM_TYPES` | 8 |
 
 Values are dense from 0x01 within each; nothing skips a value to dodge another
@@ -648,7 +649,7 @@ gap grows with the arrival gap.
 A client opens one bidirectional stream. Its first byte is the stream kind
 `STREAM_KIND_FEEDBACK` (0x01); the server consumes it. What follows is a
 sequence of `[type u8][len u16][body]` (section 1, Framing), the types from
-`CLIENT_STREAM_TYPES` (feedback table; `ghostframe-protocol/src/feedback_stream.rs`).
+`CLIENT_STREAM_TYPES` (`ghostframe-protocol/src/feedback_stream.rs`).
 A stream read can split a write, so the reader keeps the unread tail until the
 rest of a message arrives; a `len` over 1020 fails the stream. An unknown type,
 and a body that does not decode, are skipped by `len` and counted.
@@ -757,8 +758,8 @@ outcomes that must arrive reliably. Its first byte is the stream kind
 of input never queues repair outcomes behind it. A client may open more than
 one; the server reads at most 8 per connection. After the stream kind comes a
 sequence of `[type u8][len u16][body]`, `len <= FEC_STATUS_MAX_RECORD_BODY`
-(1020), the types from `CLIENT_STREAM_TYPES` (repair-status table;
-`fec/repair_status.rs`):
+(1020), the types from `REPAIR_STATUS_TYPES`
+(`fec/repair_status.rs`):
 
 | Type | Const | Body |
 | --- | --- | --- |
@@ -874,7 +875,8 @@ everything else.
    instead of `_ =>` arms is a lint (`clippy::wildcard_enum_match_arm`) so that
    a new variant is a compile error at every site that must decide about it.
 2. **Register the value** in its namespace: `RECORD_KINDS`,
-   `INBOUND_DATAGRAM_TYPES`, `CLIENT_STREAM_TYPES`, `SERVER_STREAM_TYPES`, or
+   `INBOUND_DATAGRAM_TYPES`, `CLIENT_STREAM_TYPES`, `REPAIR_STATUS_TYPES`,
+   `SERVER_STREAM_TYPES`, or
    `FRAME_INFO_FIELDS`. The distinct-and-registered tests fail on a routed
    value that is not registered or that collides, and a test checks that an
    unknown kind, type, INPUT sub-kind and FRAME_INFO field are each skipped and
