@@ -3,10 +3,12 @@
 
 //! The client -> server feedback stream's framing loop, which is what
 //! `IoBridge::dispatch_feedback_bytes` runs on every read of the stream
-//! (`FeedbackStreamReader`, behind the stream-kind byte the WebTransport layer
-//! consumes).
+//! (`FeedbackStreamReader`), behind the stream-kind byte the WebTransport layer
+//! consumes with `StreamKind::from_u8`.
 //!
-//! The first input byte steers a chunking; the rest is the stream. What comes
+//! The first input byte steers a chunking; the rest is the stream, whose first
+//! byte is the kind. Any kind but `Feedback` yields no messages (the server
+//! closes such a stream; a repair-status stream is another target's). What comes
 //! out must not depend on the chunking: the same messages, then either the
 //! same unread partial message or the same reason for giving up. A partial
 //! message is all that is ever held back, and a stream that was failed
@@ -20,7 +22,7 @@ use ghostframe_protocol::feedback_stream::{
     InputMsg, Next, ResetRequest,
 };
 use ghostframe_protocol::stats::StatsSubscribe;
-use ghostframe_protocol::stream::{CLIENT_STREAM_CAP, TLV_HEADER_LEN};
+use ghostframe_protocol::stream::{StreamKind, CLIENT_STREAM_CAP, TLV_HEADER_LEN};
 use libfuzzer_sys::fuzz_target;
 
 /// Feed `chunks` to a reader the way the server's loop does. Returns the
@@ -29,7 +31,20 @@ fn run<'a>(chunks: impl Iterator<Item = &'a [u8]>) -> (Vec<FeedbackMsg>, bool, u
     let mut reader = FeedbackStreamReader::new();
     let mut out = Vec::new();
     let mut failed = false;
-    for chunk in chunks {
+    // `None` until the first byte is seen; then whether it named a feedback
+    // stream.
+    let mut kind: Option<bool> = None;
+    for mut chunk in chunks {
+        if kind.is_none() {
+            let Some((&first, rest)) = chunk.split_first() else {
+                continue;
+            };
+            kind = Some(StreamKind::from_u8(first) == Some(StreamKind::Feedback));
+            chunk = rest;
+        }
+        if kind != Some(true) {
+            continue;
+        }
         reader.push(chunk);
         loop {
             match reader.next() {
@@ -39,7 +54,8 @@ fn run<'a>(chunks: impl Iterator<Item = &'a [u8]>) -> (Vec<FeedbackMsg>, bool, u
                 }
                 Next::NeedMore => {
                     assert!(
-                        reader.pending_len() < TLV_HEADER_LEN + usize::from(CLIENT_STREAM_CAP) || failed,
+                        reader.pending_len() < TLV_HEADER_LEN + usize::from(CLIENT_STREAM_CAP)
+                            || failed,
                         "retained {} bytes after NeedMore",
                         reader.pending_len()
                     );

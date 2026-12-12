@@ -375,8 +375,9 @@ asks it for what to send (`poll_transmit`), and runs its timers
   the client holds), generation handling, and the repaint hold that waits for
   a whole repainted generation before showing it.
 - **Feedback.** `nack_batcher` and the tail sweep ask for missing CDF 5/3
-  passes; `decode_error_batcher` reports tiles that failed to decode;
-  `ReceiverFeedback` goes out every 100 ms.
+  passes; `decode_error_batcher` reports tiles that failed to decode. The
+  client sends nothing periodic on the feedback stream: the server judges path
+  suspension from ACK arrivals.
 - **H.264.** `frame_assembly` reassembles access units. `H264Gate` decides
   which completed frames reach the decoder from the reference each carries, and
   `FrameAckWindow` builds the FRAME_ACK. Both clients send it (the web client

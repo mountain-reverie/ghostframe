@@ -87,12 +87,16 @@ impl IoBridge {
                 .inbound_diag
                 .unknown_stream_kinds
                 .saturating_add(unknown_kinds);
-            tracing::warn!(
-                target: LOG_TARGET,
-                unknown_kinds,
-                total = self.inbound_diag.unknown_stream_kinds,
-                "client stream with an unknown stream-kind byte; closed"
-            );
+            // One limiter hit per closed stream, so a client that opens bad
+            // streams at wire speed is one warn in 64, like every other
+            // client-triggered line.
+            for _ in 0..unknown_kinds {
+                crate::transport::log_limit::warn_limited!(
+                    self.inbound_diag.unknown_stream_kind_warns,
+                    target: LOG_TARGET,
+                    "client stream with an unknown stream-kind byte; closed"
+                );
+            }
         }
         // Read after the bytes were taken: what a stream said before it ended
         // is still in `feedback_data`, and is dispatched before its reader goes.

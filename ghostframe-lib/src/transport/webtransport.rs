@@ -33,6 +33,8 @@ use web_transport_proto::{ConnectRequest, ConnectResponse, Settings, VarInt};
 
 use crate::transport::log_limit::{WarnLimiter, info_limited, warn_limited};
 use crate::transport::origin::OriginPolicy;
+use ghostframe_protocol::stream::StreamKind;
+#[cfg(test)]
 use ghostframe_protocol::stream::{STREAM_KIND_FEEDBACK, STREAM_KIND_REPAIR_STATUS};
 
 /// VarInt signalling a client-initiated WebTransport bidirectional data stream
@@ -865,10 +867,11 @@ impl WebTransportServer {
             // with their stream-kind byte (0x01 or 0x02, one-byte VarInts that
             // are not the 0x41 stream signal). Look for it before any VarInt
             // decode so a stream never waits for bytes it will not send.
-            if matches!(
-                buf.as_slice().first(),
-                Some(&(STREAM_KIND_FEEDBACK | STREAM_KIND_REPAIR_STATUS))
-            ) {
+            if buf
+                .as_slice()
+                .first()
+                .is_some_and(|&b| StreamKind::from_u8(b).is_some())
+            {
                 self.wt_header_stripped.insert(sid);
                 return self.queue_stream_bytes(sid);
             }
@@ -940,18 +943,20 @@ impl WebTransportServer {
             let Some(buf) = self.stream_bufs.get_mut(&sid) else {
                 return;
             };
-            match buf.as_slice().first() {
-                None => return,
-                Some(&STREAM_KIND_REPAIR_STATUS) => {
+            let Some(&first) = buf.as_slice().first() else {
+                return;
+            };
+            match StreamKind::from_u8(first) {
+                Some(StreamKind::RepairStatus) => {
                     buf.advance(1);
                     self.repair_status_streams.insert(sid);
                 }
-                Some(&STREAM_KIND_FEEDBACK) => {
+                Some(StreamKind::Feedback) => {
                     buf.advance(1);
                     self.feedback_classified.insert(sid);
                 }
-                Some(&kind) => {
-                    tracing::debug!(stream_id = ?sid, kind, "unknown stream kind; closing the stream");
+                None => {
+                    tracing::debug!(stream_id = ?sid, kind = first, "unknown stream kind; closing the stream");
                     self.unknown_stream_kinds = self.unknown_stream_kinds.saturating_add(1);
                     self.stream_bufs.remove(&sid);
                     self.abandoned_streams.insert(sid);

@@ -2004,7 +2004,7 @@ async fn ack_routes_through_emitter_dropping_cache() {
 
 /// `loss_override` reads `adaptation_context.loss_rate`. Every tile here
 /// is one datagram, so a lost one leaves the client nothing to notice
-/// and its `ReceiverFeedback` would report zero loss; the rate has to
+/// and a client-side count would report zero loss; the rate has to
 /// come from what the server sent and never heard back about.
 #[tokio::test(start_paused = true)]
 async fn the_classifiers_loss_rate_is_the_ledgers_verdict() {

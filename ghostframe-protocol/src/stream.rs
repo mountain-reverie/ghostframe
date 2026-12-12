@@ -18,6 +18,35 @@ pub const STREAM_KIND_FEEDBACK: u8 = 0x01;
 /// First byte of the repair-status stream.
 pub const STREAM_KIND_REPAIR_STATUS: u8 = 0x02;
 
+/// What a client-opened stream carries, named by its first byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamKind {
+    /// HELLO, INPUT, DECODE_ERROR, ... ([`crate::feedback_stream`]).
+    Feedback,
+    /// RECOVERED, CONTENT_REJECTED, DECLINED ([`crate::fec::repair_status`]).
+    RepairStatus,
+}
+
+impl StreamKind {
+    /// The kind a first byte names, `None` for a byte this build does not
+    /// know (the stream is then closed and counted, never parsed).
+    pub fn from_u8(b: u8) -> Option<Self> {
+        match b {
+            STREAM_KIND_FEEDBACK => Some(Self::Feedback),
+            STREAM_KIND_REPAIR_STATUS => Some(Self::RepairStatus),
+            _ => None,
+        }
+    }
+
+    /// The byte that opens a stream of this kind.
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Feedback => STREAM_KIND_FEEDBACK,
+            Self::RepairStatus => STREAM_KIND_REPAIR_STATUS,
+        }
+    }
+}
+
 /// Largest `len` on a client-to-server stream.
 pub const CLIENT_STREAM_CAP: u16 = 1020;
 
@@ -141,6 +170,19 @@ impl TlvReader {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stream_kind_names_exactly_the_two_registered_bytes() {
+        for b in 0..=u8::MAX {
+            match StreamKind::from_u8(b) {
+                Some(k) => assert_eq!(k.as_u8(), b),
+                None => assert!(b != STREAM_KIND_FEEDBACK && b != STREAM_KIND_REPAIR_STATUS),
+            }
+        }
+        assert_eq!(StreamKind::from_u8(0x01), Some(StreamKind::Feedback));
+        assert_eq!(StreamKind::from_u8(0x02), Some(StreamKind::RepairStatus));
+        assert_eq!(StreamKind::from_u8(0xF5), None);
+    }
+
     use super::*;
     use proptest::prelude::*;
 

@@ -4,18 +4,34 @@
 //! The repair-status stream (FEC v2 rev 6: RECOVERED, CONTENT_REJECTED,
 //! DECLINED), read by the server with `StatusReader`.
 //!
-//! The first input byte steers a chunking. The records that come out must not
+//! The first input byte steers a chunking; the rest is the stream, whose first
+//! byte is the kind (`StreamKind::from_u8`): any kind but `RepairStatus` yields
+//! no records, as the server closes such a stream. The records that come out must not
 //! depend on it, and an error is sticky: once `push` has failed, every later
 //! `push` fails too.
 
 use ghostframe_protocol::fec::repair_status::{StatusReader, StatusRecord};
+use ghostframe_protocol::stream::StreamKind;
 use libfuzzer_sys::fuzz_target;
 
 fn run<'a>(chunks: impl Iterator<Item = &'a [u8]>) -> (Vec<StatusRecord>, bool) {
     let mut reader = StatusReader::default();
     let mut out = Vec::new();
     let mut failed = false;
-    for chunk in chunks {
+    // `None` until the first byte is seen; then whether it named a
+    // repair-status stream.
+    let mut kind: Option<bool> = None;
+    for mut chunk in chunks {
+        if kind.is_none() {
+            let Some((&first, rest)) = chunk.split_first() else {
+                continue;
+            };
+            kind = Some(StreamKind::from_u8(first) == Some(StreamKind::RepairStatus));
+            chunk = rest;
+        }
+        if kind != Some(true) {
+            continue;
+        }
         match reader.push(chunk) {
             Ok(records) => {
                 assert!(!failed, "a push succeeded after an error");

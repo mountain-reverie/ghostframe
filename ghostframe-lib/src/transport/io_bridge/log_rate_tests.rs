@@ -204,6 +204,64 @@ async fn unknown_feedback_types_are_rate_limited() {
     assert_eq!(warns, [1, 64, 128, 192]);
 }
 
+#[tokio::test]
+async fn unknown_stream_kinds_are_rate_limited() {
+    use quinn_proto::{Dir, Side, StreamId};
+    let (mut b, _peer) = bridge();
+    let h = ConnectionHandle(0);
+    b.sessions
+        .wt_sessions
+        .insert(h, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(h);
+
+    // A client that opens a bad stream, finishes it and opens the next, with
+    // the bridge draining after each one: one drain per stream, as in a flood
+    // that the run loop sees one iteration at a time.
+    let lines = captured("trace", || {
+        for i in 0..200u64 {
+            let sid = StreamId::new(Side::Client, Dir::Bi, i);
+            b.sessions
+                .wt_sessions
+                .get_mut(&h)
+                .unwrap()
+                .test_feed_feedback_stream(sid, &[0x7B, 0x01]);
+            b.dispatch_drained_feedback();
+        }
+    });
+
+    assert_eq!(b.inbound_diag.unknown_stream_kinds, 200, "premise: counted");
+    let ours: Vec<&Line> = lines
+        .iter()
+        .filter(|l| {
+            l.message
+                .starts_with("client stream with an unknown stream-kind")
+        })
+        .collect();
+    assert_eq!(ours.len(), 200, "premise: every one reached the arm");
+    let warns: Vec<u64> = ours
+        .iter()
+        .filter(|l| l.level == "WARN")
+        .map(|l| l.total.unwrap())
+        .collect();
+    assert_eq!(warns, [1, 64, 128, 192]);
+}
+
+#[tokio::test]
+async fn a_malformed_feedback_body_is_counted() {
+    let (mut b, _peer) = bridge();
+    let h = ConnectionHandle(0);
+    b.sessions
+        .wt_sessions
+        .insert(h, WebTransportServer::default());
+    b.sessions.last_hello_from = Some(h);
+    // RESET_REQUEST (0x06) with an undefined reason byte, then a good HELLO
+    // behind it: the stream stays in step.
+    b.dispatch_feedback_bytes(h, &[0x06, 0x05, 0x00, 0xEE, 0, 0, 0, 0]);
+    assert_eq!(b.inbound_diag.feedback_malformed, 1);
+    b.dispatch_feedback_bytes(h, &[0x06, 0x01, 0x00, 0x01]);
+    assert_eq!(b.inbound_diag.feedback_malformed, 2, "a short body too");
+}
+
 #[test]
 fn a_sporadic_warn_after_a_quiet_spell_is_not_swallowed() {
     let mut at = None;

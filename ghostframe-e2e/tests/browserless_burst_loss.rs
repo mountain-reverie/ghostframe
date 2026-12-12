@@ -1899,6 +1899,9 @@ async fn p5_seed_0x22_converges_once_the_churn_stops() {
 async fn p5_a_burst_longer_than_the_pto_is_recovered_from() {
     const PROBE_REPAIRED_RUNS_MIN: usize = 2;
     const RATIO_SEEDS: u64 = 12;
+    /// 9 of the 12 seeds were lossy when measured; one fewer is the floor, so
+    /// a worsening shows instead of being skipped away.
+    const LOSSY_RUNS_MIN: usize = 8;
     let ge = GilbertElliott::from_rate_and_burst_us(0.30, 1_500_000.0, 1.0).expect("feasible");
     let mut probe_repaired_runs = 0usize;
     let mut lossy_runs = 0usize;
@@ -1926,7 +1929,10 @@ async fn p5_a_burst_longer_than_the_pto_is_recovered_from() {
         // A 30 % chain in bursts of 1.5 s can leave a 5 s run untouched
         // (which seeds those are follows what the server sent and when, so it
         // moves with the protocol). Such a run proves nothing, so it is
-        // counted against the premise below instead of failing here.
+        // counted against the premise below instead of failing here. Measured
+        // after the client's periodic FEEDBACK went (wire cleanup #521, task
+        // 2): 9 of the 12 seeds are lossy (the other three: indices 4, 6 and
+        // 10), and the probe repaired something in 2 (indices 0 and 11).
         if r.s2c_datagrams_dropped == 0 {
             continue;
         }
@@ -1950,8 +1956,8 @@ async fn p5_a_burst_longer_than_the_pto_is_recovered_from() {
         );
     }
     assert!(
-        lossy_runs * 2 >= RATIO_SEEDS as usize,
-        "premise: only {lossy_runs} of {RATIO_SEEDS} runs saw any loss"
+        lossy_runs >= LOSSY_RUNS_MIN,
+        "premise: only {lossy_runs} of {RATIO_SEEDS} runs saw any loss (9 measured)"
     );
     assert!(
         probe_repaired_runs >= PROBE_REPAIRED_RUNS_MIN,

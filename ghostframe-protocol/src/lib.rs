@@ -30,8 +30,8 @@
 //! | FEC v2: SOURCE / REPAIR / PLAIN frames, ACK v4, LOSS_REPORT, REPAIR_REQUEST, the repair-status stream | little-endian |
 //! | Stats stream (`stats`) | little-endian |
 //!
-//! Messages made only of single-byte fields (HELLO, DECODE_ERROR,
-//! STATS_SUBSCRIBE) have no byte order, and the tile codecs' payloads (Solid, PalRle, CDF 5/3) have layouts
+//! Messages made only of single-byte fields (HELLO, STATS_SUBSCRIBE) have no
+//! byte order, and the tile codecs' payloads (Solid, PalRle, CDF 5/3) have layouts
 //! of their own, documented with each codec.
 
 //! ## Wire epoch

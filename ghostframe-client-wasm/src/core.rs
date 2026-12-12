@@ -35,6 +35,13 @@ pub fn client_config(supports_h264: bool, tile_delivery_payload: bool) -> Client
     }
 }
 
+/// The byte that opens the browser's feedback stream, written ahead of the
+/// HELLO the core queued. It equals the HELLO's type byte (0x01), so a missing
+/// or misplaced kind byte reads on the server as HELLO with len 256 and stalls
+/// the session without a count: `the_feedback_stream_opens_with_its_kind_then_the_hello`
+/// pins the order.
+pub const FEEDBACK_STREAM_OPEN: [u8; 1] = [ghostframe_protocol::stream::STREAM_KIND_FEEDBACK];
+
 /// A core for the browser, with this build's version for the stats panel.
 pub fn new_client_core(config: ClientConfig, now_us: u64) -> ClientCore {
     let mut core = ClientCore::new(config, now_us);
@@ -465,6 +472,34 @@ mod moved_from_vitest {
             })
             .expect("a HELLO on the stream");
         assert_eq!(stream, &vec![0x01, 0x01, 0x00, 0x01]);
+    }
+
+    /// The first bytes the server reads on the browser's feedback stream:
+    /// `[kind 0x01][HELLO type 0x01][len 1, u16 LE][caps]`. `app::client`
+    /// writes `FEEDBACK_STREAM_OPEN` first, then the core's Stream outputs.
+    #[test]
+    fn the_feedback_stream_opens_with_its_kind_then_the_hello() {
+        let (_, hello) = h264_core();
+        let first = hello
+            .iter()
+            .find_map(|o| match o {
+                PollOutput::Stream(b) => Some(b),
+                _ => None,
+            })
+            .expect("the core queued a stream message at construction");
+        let mut wire = FEEDBACK_STREAM_OPEN.to_vec();
+        wire.extend_from_slice(first);
+        assert_eq!(wire, vec![0x01, 0x01, 0x01, 0x00, 0x01]);
+        // And the server's reader, fed these bytes after consuming the kind,
+        // sees a HELLO, not a message of type 0x01 with len 256.
+        let mut r = ghostframe_protocol::feedback_stream::FeedbackStreamReader::new();
+        r.push(&wire[1..]);
+        assert!(matches!(
+            r.next(),
+            ghostframe_protocol::feedback_stream::Next::Msg(
+                ghostframe_protocol::feedback_stream::FeedbackMsg::Hello(_)
+            )
+        ));
     }
 
     /// Replaces h264_result.test.ts "acks a decoded frame, little-endian, and

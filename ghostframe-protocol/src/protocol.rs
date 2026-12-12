@@ -927,8 +927,9 @@ impl FrameAck {
 // Inbound classification
 // ---------------------------------------------------------------------------
 
-/// The byte that once led a FEEDBACK datagram. FEEDBACK is gone; the classifier
-/// still names the byte until the datagram namespace is rebuilt.
+/// The byte the datagram classifier still maps to `InboundKind::Hello`, until
+/// the datagram namespace is rebuilt. No datagram carries it: HELLO is a
+/// feedback-stream message (type 0x01) and the FEEDBACK datagram is gone.
 const LEGACY_HELLO_DATAGRAM_TYPE: u8 = 0x01;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
