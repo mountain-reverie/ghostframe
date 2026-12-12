@@ -1216,7 +1216,6 @@ async fn run_inner(
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256,
-        indices_raw_enabled: true,
         supports_h264: matches!(scene.load, SceneLoad::H264(_)),
         display: None,
     };
@@ -1453,6 +1452,10 @@ async fn run_inner(
         emitter_stats,
     })
 }
+
+/// How long after `SessionReady` the scene's first frame is injected, once the
+/// server has a live (HELLO'd) session.
+const HELLO_GRACE_US: u64 = 50_000;
 
 /// Drive the client<->server session to `SessionReady` and then, if the
 /// scene declares any `frames`, inject them in order at `cadence_us`
@@ -1954,7 +1957,6 @@ async fn drive_session(
         // only gates whether that instant has been reached in a state where
         // injection can succeed: the scene's timing does not depend on how
         // many turns the HELLO took.
-        const HELLO_GRACE_US: u64 = 50_000;
         if session_ready
             && next_inject_at_us.is_none()
             && now_us(base) >= session_ready_at_us + HELLO_GRACE_US
@@ -2089,6 +2091,15 @@ async fn drive_session(
             // frame list runs out.
             if let Some(due_at) = next_inject_at_us {
                 wake_at = wake_at.min(base + Duration::from_micros(due_at));
+            } else if now_us(base) < session_ready_at_us + HELLO_GRACE_US {
+                // Injection is not scheduled until a turn at or after
+                // `SessionReady + HELLO_GRACE_US` sees the HELLO'd session,
+                // so that instant must wake the loop itself. It used to be
+                // woken by the client's periodic FEEDBACK timer, which is gone.
+                // (Past it, the HELLO still in flight is what the loop waits
+                // for, and it wakes on the packet.)
+                wake_at =
+                    wake_at.min(base + Duration::from_micros(session_ready_at_us + HELLO_GRACE_US));
             }
         }
         if let Some(bridge) = bridge.as_deref_mut() {

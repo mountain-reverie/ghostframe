@@ -547,7 +547,6 @@ pub fn connect_config(dir: PathBuf, settings: LoginSettings, inputs: ConnectInpu
         authkey: String::new(),
         state_dir: dir,
         supports_h264: inputs.supports_h264,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers: inputs.preferred_modifiers,
         debug_map_frames: inputs.map_frames,

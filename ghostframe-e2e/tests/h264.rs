@@ -141,7 +141,6 @@ async fn h264_frames_from_the_server_render_into_the_dmabuf() {
         authkey: String::new(), // unused: the bridge below is already up
         state_dir: state_dir.path().to_path_buf(),
         supports_h264: true,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers: vec![],
         // Diagnostic readback: this test asserts on dmabuf contents.

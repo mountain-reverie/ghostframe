@@ -889,7 +889,6 @@ mod tests {
         let cfg = ghostframe_client_net::ClientNetConfig {
             server_name: "localhost".into(),
             server_cert_sha256: [0; 32],
-            indices_raw_enabled: false,
             supports_h264: false,
             display: None,
         };

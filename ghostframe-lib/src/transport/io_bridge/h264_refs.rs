@@ -365,10 +365,10 @@ fn reset_reason(r: ghostframe_protocol::feedback_stream::ResetReason) -> ResetRe
 
 impl IoBridge {
     /// Whether H.264 frames are planned by the `RefManager`: the client sends
-    /// the v2 feedback, acked references are not switched off, and the backend
+    /// the H.264 feedback (`CAP_H264`), acked references are not switched off, and the backend
     /// has not turned out unable to execute plans.
     pub(super) fn h264_refs_active(&self) -> bool {
-        self.sessions.client_caps.h264_acked_ref
+        self.sessions.client_caps.supports_h264
             && self.h264.availability == H264Availability::Available
     }
 

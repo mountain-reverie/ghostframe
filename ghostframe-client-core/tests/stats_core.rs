@@ -30,11 +30,11 @@ fn subscribe_and_unsubscribe_are_queued_on_the_feedback_stream() {
     core.set_stats_subscribed(false);
     assert_eq!(
         core.poll_transmit(0),
-        Some(PollOutput::Stream(vec![0x0B, 1]))
+        Some(PollOutput::Stream(vec![0x07, 1, 0, 1]))
     );
     assert_eq!(
         core.poll_transmit(0),
-        Some(PollOutput::Stream(vec![0x0B, 0]))
+        Some(PollOutput::Stream(vec![0x07, 1, 0, 0]))
     );
     assert_eq!(core.poll_transmit(0), None);
 }

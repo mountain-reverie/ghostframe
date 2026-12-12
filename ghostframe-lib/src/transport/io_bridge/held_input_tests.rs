@@ -51,21 +51,23 @@ impl InputInjector for Recorder {
 fn hello() -> HelloMsg {
     HelloMsg {
         caps: ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: false,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
 }
 
 fn key_down(keysym: u32) -> Vec<u8> {
-    let mut v = vec![0x05, 0x04];
-    v.extend_from_slice(&keysym.to_be_bytes());
-    v
+    test_input::input_bytes(test_input::InputEvent::KeyDown { keysym })
 }
 
 fn button(button: u8, down: bool) -> Vec<u8> {
-    vec![0x05, 0x02, 0x00, 0x0a, 0x00, 0x14, button, u8::from(down)]
+    test_input::input_bytes(test_input::InputEvent::PointerButton {
+        x: 10,
+        y: 20,
+        button,
+        down,
+    })
 }
 
 async fn bridge_with(handles: &[ConnectionHandle]) -> (IoBridge, Arc<Recorder>) {

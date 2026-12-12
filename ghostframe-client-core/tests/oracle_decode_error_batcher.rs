@@ -111,7 +111,7 @@ fn replenishes_global_cap_after_1000ms_window() {
 }
 
 #[test]
-fn decode_error_is_five_bytes() {
+fn decode_error_is_nine_bytes() {
     let mut b = DecodeErrorBatcher::new();
     let m = b
         .report(
@@ -122,5 +122,5 @@ fn decode_error_is_five_bytes() {
             0,
         )
         .unwrap();
-    assert_eq!(m, vec![0x04, 2, 7, 13, 3]);
+    assert_eq!(m, vec![0x02, 6, 0, 2, 7, 0, 13, 0, 3]);
 }

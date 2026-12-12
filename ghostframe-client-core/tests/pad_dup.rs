@@ -9,7 +9,6 @@ use ghostframe_protocol::protocol::{FRAME_FLAG_PAD, fragment_frame};
 fn core() -> ClientCore {
     let mut c = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             supports_h264: true,
             ..Default::default()
         },

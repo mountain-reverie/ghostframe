@@ -451,9 +451,9 @@ mod tests {
             b.stats.stats_sessions.is_empty(),
             "no state before a subscribe"
         );
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
-        b.dispatch_feedback_bytes(h, &[0x0B, 0]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 0]);
         assert!(
             b.stats
                 .stats_sessions
@@ -469,7 +469,7 @@ mod tests {
         b.sessions
             .wt_sessions
             .insert(stranger, WebTransportServer::default());
-        b.dispatch_feedback_bytes(stranger, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(stranger, &[0x07, 1, 0, 1]);
         assert!(
             b.stats.stats_sessions.is_empty(),
             "only the live session may switch the stream on: the existing HELLO gate"
@@ -481,10 +481,10 @@ mod tests {
         let (mut b, h) = bridge().await;
         // `on` = 7 is malformed; the message is fixed-length, so the valid
         // subscribe behind it in the same read must still be applied.
-        b.dispatch_feedback_bytes(h, &[0x0B, 7, 0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 7, 0x07, 1, 0, 1]);
         assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
         assert_eq!(b.stats.stats_counters.subscribes_malformed, 1);
-        b.dispatch_feedback_bytes(h, &[0x0B, 9]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 9]);
         assert_eq!(b.stats.stats_counters.subscribes_malformed, 2);
         assert!(
             b.stats
@@ -498,12 +498,12 @@ mod tests {
     #[tokio::test]
     async fn a_subscribe_split_across_reads_is_applied_when_whole() {
         let (mut b, h) = bridge().await;
-        b.dispatch_feedback_bytes(h, &[0x0B]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1]);
         assert!(
             b.stats.stats_sessions.is_empty(),
             "half a message does nothing"
         );
-        b.dispatch_feedback_bytes(h, &[1]);
+        b.dispatch_feedback_bytes(h, &[0, 1]);
         assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
     }
 
@@ -512,7 +512,7 @@ mod tests {
         // quinn reuses connection handles: a stale subscription would leak
         // into whichever connection gets this handle next.
         let (mut b, h) = bridge().await;
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         assert!(b.stats.stats_sessions.contains_key(&h));
         b.forget_session(h);
         assert!(
@@ -593,7 +593,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscribe_is_answered_with_a_schema_and_a_first_sample_in_one_turn() {
         let (mut b, h) = bridge().await;
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         b.service_stats(now_std());
         let frames = captured(&mut b);
         assert_eq!(frames.len(), 2, "schema then sample: {frames:?}");
@@ -611,7 +611,7 @@ mod tests {
     #[tokio::test]
     async fn samples_follow_once_a_second_and_never_faster() {
         let (mut b, h) = bridge().await;
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         let t0 = now_std();
         b.service_stats(t0);
         let _ = captured(&mut b);
@@ -633,11 +633,11 @@ mod tests {
     #[tokio::test]
     async fn an_unsubscribe_stops_everything() {
         let (mut b, h) = bridge().await;
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         let t0 = now_std();
         b.service_stats(t0);
         let _ = captured(&mut b);
-        b.dispatch_feedback_bytes(h, &[0x0B, 0]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 0]);
         for s in 1..=5 {
             b.service_stats(t0 + std::time::Duration::from_secs(s));
         }
@@ -650,12 +650,12 @@ mod tests {
     #[tokio::test]
     async fn a_repeated_subscribe_resends_the_schema_with_a_new_id() {
         let (mut b, h) = bridge().await;
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         let t0 = now_std();
         b.service_stats(t0);
         let first = decode_schema(&captured(&mut b)[0]);
 
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         b.service_stats(t0 + std::time::Duration::from_millis(10));
         let frames = captured(&mut b);
         assert_eq!(frames.len(), 2, "schema and a sample at once: {frames:?}");
@@ -673,7 +673,7 @@ mod tests {
     #[tokio::test]
     async fn a_forgotten_handle_that_quinn_reuses_gets_no_stats() {
         let (mut b, h) = bridge().await;
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         b.forget_session(h);
         // The same handle, a different connection, which never subscribed.
         b.sessions
@@ -702,7 +702,7 @@ mod tests {
         b.sessions.session_started_at =
             std::time::Instant::now().checked_sub(std::time::Duration::from_secs(5));
         b.mode.frame_mode = crate::tile::FrameMode::TileCodec;
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         b.service_stats(now_std());
         let frames = captured(&mut b);
         let schema = decode_schema(&frames[0]);
@@ -742,7 +742,7 @@ mod tests {
             b.next_wake_deadline().is_none(),
             "premise: nothing else is pending"
         );
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         let t0 = now_std();
         b.service_stats(t0);
         let due = b
@@ -755,7 +755,7 @@ mod tests {
                 && due <= t0 + STATS_INTERVAL + std::time::Duration::from_millis(50),
             "{due:?}"
         );
-        b.dispatch_feedback_bytes(h, &[0x0B, 0]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 0]);
         assert!(
             b.next_wake_deadline().is_none(),
             "an unsubscribed session needs none"
@@ -765,7 +765,7 @@ mod tests {
     #[tokio::test]
     async fn a_dropped_frame_is_logged_once_per_subscription() {
         let (mut b, h) = bridge().await;
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         assert!(!b.stats.stats_sessions[&h].drop_logged);
         assert!(
             b.stats.note_stats_drop(h, "stream blocked"),
@@ -777,7 +777,7 @@ mod tests {
         );
         assert!(b.stats.stats_sessions[&h].drop_logged);
         // A reopened panel is a new subscription and may log again.
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         assert!(b.stats.note_stats_drop(h, "stream blocked"));
     }
 
@@ -797,7 +797,7 @@ mod tests {
                 ..StatsSession::default()
             },
         );
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         b.service_stats(now_std());
         let raw = b
             .hooks
@@ -860,7 +860,7 @@ mod tests {
             .expect("open");
         pair.client
             .send_stream(sid)
-            .write(&[0x0B, 1])
+            .write(&[0x01, 0x07, 1, 0, 1])
             .expect("subscribe");
         step_with_bridge(&mut b, &mut pair, Duration::from_millis(2));
         let accepted = b
@@ -875,8 +875,8 @@ mod tests {
             .wt_sessions
             .get_mut(&h)
             .unwrap()
-            .test_feed_feedback_stream(sid, &[0x0B, 1]);
-        b.dispatch_feedback_bytes(h, &[0x0B, 1]);
+            .test_feed_feedback_stream(sid, &[0x01, 0x07, 1, 0, 1]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 1]);
         assert!(b.stats.stats_sessions.get(&h).is_some_and(|s| s.subscribed));
 
         // The client does not read: write frames until the window is full.
@@ -901,7 +901,7 @@ mod tests {
         assert!(owed > 0, "premise: a partial write left a tail");
 
         // The panel switches off: nothing is due, no frame will be written.
-        b.dispatch_feedback_bytes(h, &[0x0B, 0]);
+        b.dispatch_feedback_bytes(h, &[0x07, 1, 0, 0]);
         assert!(
             b.stats
                 .stats_sessions

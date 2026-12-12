@@ -20,7 +20,6 @@ use ghostframe_protocol::protocol::{
 fn test_core() -> ClientCore {
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             supports_h264: true,
             ..Default::default()
         },
@@ -485,7 +484,7 @@ fn a_pal_rle_index_past_the_palette_count_is_reported_and_not_delivered() {
     );
     assert_eq!(tile_payload_count(&evs), 0, "{:?}", kinds(&evs));
 
-    // The server is told, on the feedback stream: [0x04, codec, x, y, code].
+    // The server is told, on the feedback stream: [0x02, 6, 0, codec, x u16, y u16, code].
     let mut streams = Vec::new();
     while let Some(out) = core.poll_transmit(0) {
         if let PollOutput::Stream(m) = out {
@@ -494,7 +493,7 @@ fn a_pal_rle_index_past_the_palette_count_is_reported_and_not_delivered() {
     }
     assert_eq!(
         streams,
-        vec![vec![0x04, Codec::PalRle as u8, 3, 2, 5]],
+        vec![vec![0x02, 6, 0, Codec::PalRle as u8, 3, 0, 2, 0, 5]],
         "one DECODE_ERROR(IndexOob) for tile (3,2)"
     );
 }
@@ -510,7 +509,6 @@ fn a_rejected_bundled_pal_rle_tile_leaves_its_palette_unpopulated() {
     // there; `Decoded` delivery folds the palette into the decoder.
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             tile_delivery: ghostframe_client_core::TileDelivery::Payload,
             ..Default::default()
         },

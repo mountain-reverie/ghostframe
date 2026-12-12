@@ -29,9 +29,7 @@ fn renderer(ctx: &WgpuContext) -> Renderer {
 fn capture_events() -> Vec<Event> {
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: false,
             supports_h264: false,
-            h264_acked_ref: false,
             tile_delivery: TileDelivery::Payload,
             cdf53_wire: false,
             display: None,

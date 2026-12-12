@@ -12,9 +12,8 @@ use crate::transport::reliable_emitter::{Content, EmitKey};
 use ghostframe_protocol::fec::feedback::{
     BundleAck, BundleAckBatch, LossReport, RepairAsk, RepairRequest,
 };
-use ghostframe_protocol::fec::repair_status::{
-    DeclineReason, FEC_REPAIR_STATUS_STREAM_TAG, StatusRecord,
-};
+use ghostframe_protocol::fec::repair_status::{DeclineReason, StatusRecord};
+use ghostframe_protocol::stream::{STREAM_KIND_FEEDBACK, STREAM_KIND_REPAIR_STATUS};
 use quinn_proto::{Dir, Side, StreamId};
 use tokio::net::UnixStream;
 
@@ -458,7 +457,7 @@ async fn a_status_stream_split_across_reads_is_parsed_and_a_feedback_stream_next
     let ws = seed(&mut b, 2);
     let status = StreamId::new(Side::Client, Dir::Bi, 1);
     let fb = StreamId::new(Side::Client, Dir::Bi, 2);
-    let mut wire = vec![FEC_REPAIR_STATUS_STREAM_TAG];
+    let mut wire = vec![STREAM_KIND_REPAIR_STATUS];
     wire.extend(status_bytes(&[
         StatusRecord::ContentRejected(vec![(ws[0], 0)]),
         StatusRecord::Recovered(vec![ws[1]]),
@@ -476,13 +475,14 @@ async fn a_status_stream_split_across_reads_is_parsed_and_a_feedback_stream_next
     let mut hello = Vec::new();
     crate::transport::client_caps::HelloMsg {
         caps: crate::transport::client_caps::ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: false,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
     .encode(&mut hello);
-    feed(&mut b, fb, &hello);
+    let mut fb_wire = vec![STREAM_KIND_FEEDBACK];
+    fb_wire.extend(hello);
+    feed(&mut b, fb, &fb_wire);
     assert_eq!(
         b.sessions.last_hello_from,
         Some(H),
@@ -494,12 +494,12 @@ async fn a_status_stream_split_across_reads_is_parsed_and_a_feedback_stream_next
 }
 
 #[tokio::test]
-async fn a_malformed_status_stream_is_warned_once_counted_and_then_ignored() {
+async fn an_over_cap_status_stream_is_warned_once_counted_and_then_ignored() {
     let mut b = bridge();
     let ws = seed(&mut b, 1);
     let sid = StreamId::new(Side::Client, Dir::Bi, 1);
-    // Unknown record type 0x7E.
-    feed(&mut b, sid, &[0xF5, 0x7E, 0x04, 0x00, 1, 2, 3, 4]);
+    // Stream kind, then a RECOVERED header announcing len 1021 (cap 1020).
+    feed(&mut b, sid, &[STREAM_KIND_REPAIR_STATUS, 0x01, 0xFD, 0x03]);
     assert_eq!(b.fec.fec_in.repair_status_malformed, 1);
     // A valid record afterwards on the same stream is ignored, and the stream
     // is not counted again.
@@ -510,10 +510,49 @@ async fn a_malformed_status_stream_is_warned_once_counted_and_then_ignored() {
     assert_eq!(b.fec.fec_in.repair_status_malformed, 1);
     // Another stream of the same session still works.
     let other = StreamId::new(Side::Client, Dir::Bi, 5);
-    let mut wire = vec![0xF5];
+    let mut wire = vec![STREAM_KIND_REPAIR_STATUS];
     wire.extend(good);
     feed(&mut b, other, &wire);
     assert_eq!(b.fec.fec_in.content_rejected_rx, 1);
+}
+
+#[tokio::test]
+async fn an_unknown_status_record_is_skipped_counted_and_the_stream_goes_on() {
+    let mut b = bridge();
+    let ws = seed(&mut b, 1);
+    let sid = StreamId::new(Side::Client, Dir::Bi, 1);
+    // Unknown record type 0x7E (len 4), then a valid CONTENT_REJECTED.
+    let mut wire = vec![STREAM_KIND_REPAIR_STATUS, 0x7E, 0x04, 0x00, 1, 2, 3, 4];
+    wire.extend(status_bytes(&[StatusRecord::ContentRejected(vec![(
+        ws[0], 0,
+    )])]));
+    feed(&mut b, sid, &wire);
+    assert_eq!(b.fec.fec_in.repair_status_skipped, 1);
+    assert_eq!(
+        b.fec.fec_in.repair_status_malformed, 0,
+        "the stream is fine"
+    );
+    assert_eq!(
+        b.fec.fec_in.content_rejected_rx, 1,
+        "the next record landed"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_with_an_unknown_stream_kind_is_closed_and_counted() {
+    let mut b = bridge();
+    let sid = StreamId::new(Side::Client, Dir::Bi, 1);
+    feed(&mut b, sid, &[0x7B, 0x01, 0x04, 0x00, 0, 0, 0, 0]);
+    assert_eq!(b.inbound_diag.unknown_stream_kinds, 1);
+    assert!(b.sessions.status_streams.is_empty());
+    // Its later bytes are discarded, not parsed as a fresh stream.
+    feed(&mut b, sid, &[0x01, 0x01, 0x00, 0x01]);
+    assert_eq!(b.inbound_diag.unknown_stream_kinds, 1);
+    assert_eq!(b.last_hello_from(), Some(H));
+    assert!(
+        !b.current_client_caps().supports_h264,
+        "no HELLO took effect"
+    );
 }
 
 #[tokio::test]
@@ -521,7 +560,7 @@ async fn status_records_from_a_session_that_is_not_live_are_dropped_and_forget_c
     let mut b = bridge();
     let ws = seed(&mut b, 1);
     let sid = StreamId::new(Side::Client, Dir::Bi, 1);
-    let mut wire = vec![0xF5];
+    let mut wire = vec![STREAM_KIND_REPAIR_STATUS];
     wire.extend(status_bytes(&[StatusRecord::ContentRejected(vec![(
         ws[0], 0,
     )])]));
@@ -551,7 +590,7 @@ async fn a_finished_status_stream_frees_its_slot_so_the_client_can_reopen_one() 
     let mut b = bridge();
     let ws = seed(&mut b, 1);
     let stream = |i| StreamId::new(Side::Client, Dir::Bi, i);
-    let mut tagged = vec![FEC_REPAIR_STATUS_STREAM_TAG];
+    let mut tagged = vec![STREAM_KIND_REPAIR_STATUS];
     tagged.extend(status_bytes(&[StatusRecord::Recovered(vec![ws[0]])]));
     for i in 0..8 {
         feed(&mut b, stream(i), &tagged);
@@ -561,7 +600,7 @@ async fn a_finished_status_stream_frees_its_slot_so_the_client_can_reopen_one() 
         8,
         "premise: the per-handle cap is full"
     );
-    let mut late = vec![FEC_REPAIR_STATUS_STREAM_TAG];
+    let mut late = vec![STREAM_KIND_REPAIR_STATUS];
     late.extend(status_bytes(&[StatusRecord::ContentRejected(vec![(
         ws[0], 0,
     )])]));

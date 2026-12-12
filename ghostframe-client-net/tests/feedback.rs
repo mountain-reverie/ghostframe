@@ -17,8 +17,8 @@ fn hello_reaches_the_server_on_the_feedback_stream() {
 
     let feedback = wt.drain_feedback();
     assert!(
-        feedback.iter().any(|(_, m)| m.first() == Some(&0x03)),
-        "server must receive the Hello message (type 0x03), got {feedback:?}"
+        feedback.iter().any(|(_, m)| m.first() == Some(&0x01)),
+        "server must receive the Hello message (type 0x01), got {feedback:?}"
     );
 }
 
@@ -42,7 +42,6 @@ fn input_sent_before_the_session_is_ready_does_not_precede_the_hello() {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(&server),
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };
@@ -53,7 +52,10 @@ fn input_sent_before_the_session_is_ready_does_not_precede_the_hello() {
         .connect(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 443), now_us)
         .expect("connect");
     // A pointer move, as the CLI encodes it, before any handshake step.
-    client.send_input(vec![0x05, 0x01, 0x00, 0x10, 0x00, 0x20], now_us);
+    client.send_input(
+        ghostframe_client_core::input::encode_pointer_move(0x10, 0x20, 0).to_vec(),
+        now_us,
+    );
 
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 128);
     assert!(wt.is_connected(), "server must accept the CONNECT");
@@ -65,7 +67,7 @@ fn input_sent_before_the_session_is_ready_does_not_precede_the_hello() {
         .collect();
     assert_eq!(
         first.first(),
-        Some(&0x03),
+        Some(&0x01),
         "the first byte on the feedback stream must be the Hello's type, got {first:02x?}"
     );
 }
@@ -78,7 +80,7 @@ fn input_sent_after_the_session_is_ready_reaches_the_server() {
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
     let _ = wt.drain_feedback();
 
-    let motion = vec![0x05, 0x01, 0x00, 0x10, 0x00, 0x20];
+    let motion = ghostframe_client_core::input::encode_pointer_move(0x10, 0x20, 7).to_vec();
     client.send_input(motion.clone(), now_us);
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
 
@@ -110,15 +112,14 @@ fn a_reset_request_reaches_the_server_on_the_feedback_stream() {
         .into_iter()
         .flat_map(|(_, d)| d)
         .collect();
-    let want = [0x09, 0x01, 0x04, 0x03, 0x02, 0x01];
+    let want = [0x06, 0x05, 0x00, 0x01, 0x04, 0x03, 0x02, 0x01];
     assert!(
         got.windows(want.len()).any(|w| w == want),
         "reset request must reach the server, got {got:02x?}"
     );
 }
 
-/// A client that asks for H.264 also advertises the v2 feedback: Hello caps
-/// 0x02 | 0x04 (and 0x01 for indices_raw).
+/// A client that asks for H.264 sets CAP_H264 (0x01) in its HELLO.
 #[test]
 fn an_h264_client_advertises_both_h264_hello_bits() {
     use common::{admitting_server, pinned_hash};
@@ -132,7 +133,6 @@ fn an_h264_client_advertises_both_h264_hello_bits() {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(&server),
-        indices_raw_enabled: true,
         supports_h264: true,
         display: None,
     };
@@ -149,7 +149,11 @@ fn an_h264_client_advertises_both_h264_hello_bits() {
         .into_iter()
         .flat_map(|(_, d)| d)
         .collect();
-    assert_eq!(&got[..2], &[0x03, 0x07], "Hello caps, got {got:02x?}");
+    assert_eq!(
+        &got[..4],
+        &[0x01, 0x01, 0x00, 0x01],
+        "HELLO, got {got:02x?}"
+    );
 }
 
 use ghostframe_lib::StatsWrite;
@@ -349,7 +353,7 @@ fn a_held_tail_is_flushed_without_another_frame() {
 /// A block rebuilt from repair makes the core emit a
 /// RECOVERED status record. It must reach the server on a *second*
 /// client-opened bidi stream (not the feedback stream), whose first byte is
-/// `FEC_REPAIR_STATUS_STREAM_TAG`. Driven through the real path: framed
+/// `STREAM_KIND_REPAIR_STATUS`. Driven through the real path: framed
 /// datagrams from the server side, one source withheld.
 #[test]
 fn recovered_status_reaches_the_server_on_a_second_tagged_stream() {
@@ -358,17 +362,16 @@ fn recovered_status_reaches_the_server_on_a_second_tagged_stream() {
     use ghostframe_lib::WebTransportServer;
     use ghostframe_protocol::fec::codec::encode_repairs;
     use ghostframe_protocol::fec::frame::{RepairFrame, SourceFrame, push_record};
-    use ghostframe_protocol::fec::repair_status::FEC_REPAIR_STATUS_STREAM_TAG;
+    use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
     use std::net::{Ipv6Addr, SocketAddr};
     use std::time::Instant;
 
-    assert_eq!(FEC_REPAIR_STATUS_STREAM_TAG, 0xF5);
+    assert_eq!(STREAM_KIND_REPAIR_STATUS, 0x02);
     let mut server = admitting_server();
     let mut wt = WebTransportServer::new();
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pinned_hash(&server),
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };
@@ -429,12 +432,12 @@ fn recovered_status_reaches_the_server_on_a_second_tagged_stream() {
     }
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 64);
 
-    // The server consumes the 0xF5 tag and marks the stream: what it queues
-    // is the status records themselves, first a RECOVERED (type 0x10).
+    // The server consumes the stream-kind byte (0x02) and marks the stream: what it queues
+    // is the status records themselves, first a RECOVERED (type 0x01).
     let got = wt.drain_feedback_routed();
     assert!(
         got.iter()
-            .any(|(_, status, d)| *status && d.first() == Some(&0x10)),
+            .any(|(_, status, d)| *status && d.first() == Some(&0x01)),
         "a RECOVERED record on a tagged second stream must reach the server as status bytes, got {got:02x?}"
     );
 }

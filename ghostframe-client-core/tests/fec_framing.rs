@@ -5,17 +5,15 @@
 use ghostframe_client_core::{ClientConfig, ClientCore, Event, PollOutput};
 use ghostframe_protocol::fec::codec::encode_repairs;
 use ghostframe_protocol::fec::frame::{RepairFrame, SourceFrame, push_record};
-use ghostframe_protocol::fec::repair_status::{
-    FEC_REPAIR_STATUS_STREAM_TAG, StatusReader, StatusRecord,
-};
+use ghostframe_protocol::fec::repair_status::{StatusReader, StatusRecord};
 use ghostframe_protocol::protocol::{
     Codec, TILE_DATAGRAM_FLAG, TileFragmentInputs, fragment_frame, fragment_tile,
 };
+use ghostframe_protocol::stream::STREAM_KIND_REPAIR_STATUS;
 
 fn core() -> ClientCore {
     let mut c = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             ..Default::default()
         },
         0,
@@ -174,8 +172,8 @@ fn rebuilt_tile_is_delivered_and_recovered_is_reported() {
         })
         .flatten()
         .collect();
-    assert_eq!(status[0], FEC_REPAIR_STATUS_STREAM_TAG);
-    let recs = StatusReader::default().push(&status[1..]).unwrap();
+    assert_eq!(status[0], STREAM_KIND_REPAIR_STATUS);
+    let recs = StatusReader::default().push(&status[1..]).unwrap().records;
     assert_eq!(recs, vec![StatusRecord::Recovered(vec![21])]);
 }
 
@@ -196,8 +194,8 @@ fn rejected_cdf53_pass_reports_content_rejected() {
         })
         .flatten()
         .collect();
-    assert_eq!(status[0], FEC_REPAIR_STATUS_STREAM_TAG);
-    let got = StatusReader::default().push(&status[1..]).unwrap();
+    assert_eq!(status[0], STREAM_KIND_REPAIR_STATUS);
+    let got = StatusReader::default().push(&status[1..]).unwrap().records;
     assert_eq!(got, vec![StatusRecord::ContentRejected(vec![(33, 1)])]);
 }
 
@@ -214,8 +212,8 @@ fn status_records(c: &mut ClientCore, now: u64) -> Vec<StatusRecord> {
     if status.is_empty() {
         return Vec::new();
     }
-    assert_eq!(status[0], FEC_REPAIR_STATUS_STREAM_TAG);
-    StatusReader::default().push(&status[1..]).unwrap()
+    assert_eq!(status[0], STREAM_KIND_REPAIR_STATUS);
+    StatusReader::default().push(&status[1..]).unwrap().records
 }
 
 /// Datagram type bytes after letting the ACK batcher fire.

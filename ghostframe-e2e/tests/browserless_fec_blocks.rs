@@ -401,7 +401,20 @@ async fn scene_2_h264_iid_loss_the_manager_hears_less() {
         parked_total += on.h264.stats.verdicts_parked_by_fec;
     }
     // The mechanism ran: ledger verdicts on protected fragments were parked
-    // (an `on_verdict` that always passes leaves this 0).
+    // (an `on_verdict` that always passes leaves this 0). A parked verdict
+    // is rare here (a verdict usually lands after its block closed: 0 or 1
+    // a seed), and which datagrams the injector drops follows what the
+    // server sent and when, so a change to the protocol moves it. When the
+    // three seeds saw none, look at more seeds before calling the mechanism
+    // dead; scene 5 counts the same over eight.
+    for seed in EXTRA_SEEDS {
+        if parked_total > 0 {
+            break;
+        }
+        let base = link(50_000, 0.0);
+        let (on, _) = run_h264(seed, 10, base, Pattern::Iid(0.05), knob(64, 5, 2)).await;
+        parked_total += on.h264.stats.verdicts_parked_by_fec;
+    }
     assert!(parked_total > 0, "no verdict was ever parked");
 }
 

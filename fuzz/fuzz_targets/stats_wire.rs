@@ -10,7 +10,7 @@ use ghostframe_protocol::stats::{ServerFrameReader, StatsSample, StatsSchema, St
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let _ = StatsSubscribe::decode(data);
+    let _ = StatsSubscribe::decode_body(data);
 
     // The reader must make progress on any input and never hold more than a
     // frame's worth.

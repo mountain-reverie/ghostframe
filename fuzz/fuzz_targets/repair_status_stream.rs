@@ -19,7 +19,7 @@ fn run<'a>(chunks: impl Iterator<Item = &'a [u8]>) -> (Vec<StatusRecord>, bool) 
         match reader.push(chunk) {
             Ok(records) => {
                 assert!(!failed, "a push succeeded after an error");
-                out.extend(records);
+                out.extend(records.records);
             }
             Err(_) => failed = true,
         }

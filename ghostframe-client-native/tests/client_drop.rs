@@ -11,7 +11,6 @@ fn client_drop_without_connect_is_clean() {
         authkey: String::new(),
         state_dir: std::env::temp_dir().join("gf-native-test"),
         supports_h264: false,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers: vec![],
         debug_map_frames: false,

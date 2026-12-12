@@ -30,7 +30,6 @@ fn connects(server: &mut QuicServer, pins: Vec<[u8; 32]>) -> bool {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: pins[0],
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };
@@ -85,7 +84,6 @@ fn extra_pins_reach_the_verifier_set() {
     let cfg = ClientNetConfig {
         server_name: "localhost".into(),
         server_cert_sha256: [1; 32],
-        indices_raw_enabled: true,
         supports_h264: false,
         display: None,
     };

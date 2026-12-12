@@ -82,9 +82,8 @@ async fn a_no_decoder_reset_is_warned_about_rarely_and_always_logged() {
 fn hello() -> crate::transport::client_caps::HelloMsg {
     crate::transport::client_caps::HelloMsg {
         caps: crate::transport::client_caps::ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: false,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
 }

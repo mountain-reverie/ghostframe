@@ -184,7 +184,9 @@ pub struct gf_client_config {
     /// VA-API gets `false` there and a working session on the tile codecs, not
     /// a failure.
     pub supports_h264: u8,
-    /// Nonzero: deliver palette indices raw.
+    /// Ignored. Reserved: it once selected raw palette indices, which every
+    /// client now decodes (HELLO has no capability bit for it). The field stays
+    /// so the struct's layout does not change.
     pub indices_raw: u8,
     /// `0` means "use the library's default" (currently 3).
     pub n_export_buffers: u32,

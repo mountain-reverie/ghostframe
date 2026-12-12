@@ -7,9 +7,7 @@ use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInput
 fn core_with(delivery: TileDelivery) -> ClientCore {
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             supports_h264: true,
-            h264_acked_ref: false,
             tile_delivery: delivery,
             cdf53_wire: false,
             display: None,
@@ -107,7 +105,6 @@ fn cdf53_pass0_payload() -> Vec<u8> {
 #[test]
 fn tile_delivery_defaults_to_decoded() {
     let cfg = ClientConfig {
-        indices_raw_enabled: true,
         supports_h264: false,
         ..Default::default()
     };

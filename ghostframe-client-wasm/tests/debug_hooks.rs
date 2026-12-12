@@ -43,10 +43,7 @@ async fn setup() -> (Logs, Rc<RefCell<Recorder>>) {
     let renderer = WebRenderer::create(canvas, "auto".into())
         .await
         .unwrap_or_else(|e| panic!("WebRenderer::create: {e:?}"));
-    let core = Rc::new(RefCell::new(new_client_core(
-        client_config(true, false, true),
-        0,
-    )));
+    let core = Rc::new(RefCell::new(new_client_core(client_config(true, true), 0)));
     let cell = Rc::new(OnceCell::new());
     let _ = cell.set(core);
     let recorder = Rc::new(RefCell::new(Recorder::new(true)));

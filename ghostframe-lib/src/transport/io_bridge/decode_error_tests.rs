@@ -21,8 +21,8 @@ fn bridge() -> (IoBridge, UnixStream) {
 fn thin_uncached(x: u8, y: u8) -> DecodeErrorMsg {
     DecodeErrorMsg {
         codec: 2,
-        tile_x: x,
-        tile_y: y,
+        tile_x: u16::from(x),
+        tile_y: u16::from(y),
         error_code: DecodeErrorCode::ThinUncachedPalette as u8,
     }
 }
@@ -70,8 +70,8 @@ async fn decode_error_before_the_first_frame_is_dropped_not_a_panic() {
     );
     bridge.tile.palette_table.delivered.insert(PALETTE);
 
-    // The wire form: type 0x04, codec, tile_x, tile_y, error code 3.
-    bridge.dispatch_feedback_bytes(h, &[0x04, 2, 0, 0, 3]);
+    // The wire form: type 0x02, len 6, codec, tile_x u16, tile_y u16, error code 3.
+    bridge.dispatch_feedback_bytes(h, &[0x02, 6, 0, 2, 0, 0, 0, 0, 0, 3]);
 
     assert_eq!(bridge.inbound_diag.decode_errors_out_of_grid, 1);
     assert!(
@@ -268,8 +268,8 @@ async fn a_deferred_error_replayed_into_a_smaller_grid_acts_on_nothing() {
 fn index_oob(x: u8, y: u8) -> DecodeErrorMsg {
     DecodeErrorMsg {
         codec: 2,
-        tile_x: x,
-        tile_y: y,
+        tile_x: u16::from(x),
+        tile_y: u16::from(y),
         error_code: DecodeErrorCode::IndexOob as u8,
     }
 }

@@ -97,8 +97,6 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.wire.reliable_emitter.stats.stuck_entries_retired);
     set!(b.wire.reliable_emitter.stats.h264_idr_resends);
     set!(b.wire.reliable_emitter.stats.h264_probe_resends);
-    set!(b.telemetry.transport_probe.client_received);
-    set!(b.telemetry.transport_probe.client_recovered);
     set!(b.telemetry.transport_probe.congestion_events);
     set!(b.telemetry.transport_probe.cwnd);
     set!(b.telemetry.transport_probe.lost_packets);
@@ -186,6 +184,7 @@ fn set_distinct_counters(b: &mut IoBridge) -> Vec<u64> {
     set!(b.fec.fec_in.declined_rx);
     set!(b.fec.fec_in.repair_requests_rx);
     set!(b.fec.fec_in.repair_status_malformed);
+    set!(b.fec.fec_in.repair_status_skipped);
     set!(b.fec.fec_in.loss_reports_rx);
     set!(b.loss.transmission_ledger.stats_mut().unknown_acks);
     set!(b.loss.transmission_ledger.stats_mut().capacity_evictions);
@@ -446,7 +445,7 @@ async fn the_golden_covers_every_event_and_reads_back_every_set_value() {
 /// from derived state (`cache_entries`, `k_pkt`). A refactor that stops
 /// reading a source drops this number; one that starts reading another raises
 /// it; either way the golden changes too, and this says which kind it was.
-const SET_VALUES_ON_A_LINE: usize = 208;
+const SET_VALUES_ON_A_LINE: usize = 207;
 
 /// The rate limit and the accumulator resets: one call logs, a second inside
 /// the interval does not, and the next interval logs the bump counts and the

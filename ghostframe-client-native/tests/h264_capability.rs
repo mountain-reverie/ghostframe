@@ -10,7 +10,6 @@ fn config(supports_h264: bool) -> Config {
         authkey: String::new(),
         state_dir: std::env::temp_dir().join("ghostframe-cap-test"),
         supports_h264,
-        indices_raw: false,
         n_export_buffers: 3,
         preferred_modifiers: vec![],
         debug_map_frames: false,

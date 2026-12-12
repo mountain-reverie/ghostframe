@@ -7,7 +7,6 @@ pub(crate) mod delivery_rate;
 pub(crate) mod delivery_sampler;
 pub(crate) mod departure;
 pub(crate) mod display;
-pub(crate) use ghostframe_protocol::feedback;
 pub(crate) mod fragment_coverage;
 pub(crate) mod input_inject;
 pub(crate) mod instruments;

@@ -7,8 +7,8 @@ use ghostframe_client_core::input::{
 };
 
 #[test]
-fn test_input_msg_type_is_0x05() {
-    assert_eq!(INPUT_MSG_TYPE, 0x05);
+fn test_input_msg_type_is_0x03() {
+    assert_eq!(INPUT_MSG_TYPE, 0x03);
 }
 
 // ============================================================================
@@ -246,44 +246,58 @@ fn test_key_to_keysym_space_named() {
 // encodeInput* tests
 // ============================================================================
 
+/// The client clock stamped on every message below, and its four wire bytes
+/// (little-endian).
+const T: u32 = 0x0403_0201;
+const T0: u8 = 0x01;
+const T1: u8 = 0x02;
+const T2: u8 = 0x03;
+const T3: u8 = 0x04;
+
 #[test]
 fn test_encode_pointer_move_basic() {
-    let buf = encode_pointer_move(400, -2);
-    assert_eq!(buf, [0x05, 0x01, 0x01, 0x90, 0xff, 0xfe]);
+    let buf = encode_pointer_move(400, -2, T);
+    assert_eq!(
+        buf,
+        [0x03, 9, 0, 0x01, T0, T1, T2, T3, 0x90, 0x01, 0xfe, 0xff]
+    );
 }
 
 #[test]
 fn test_encode_pointer_button_down_true() {
-    let buf = encode_pointer_button(5, 10, 1, true);
-    assert_eq!(buf, [0x05, 0x02, 0, 5, 0, 10, 1, 1]);
+    let buf = encode_pointer_button(5, 10, 1, true, T);
+    assert_eq!(buf, [0x03, 11, 0, 0x02, T0, T1, T2, T3, 5, 0, 10, 0, 1, 1]);
 }
 
 #[test]
 fn test_encode_pointer_button_down_false() {
-    let buf = encode_pointer_button(5, 10, 3, false);
-    assert_eq!(buf, [0x05, 0x02, 0, 5, 0, 10, 3, 0]);
+    let buf = encode_pointer_button(5, 10, 3, false, T);
+    assert_eq!(buf, [0x03, 11, 0, 0x02, T0, T1, T2, T3, 5, 0, 10, 0, 3, 0]);
 }
 
 #[test]
 fn test_encode_wheel_basic() {
-    let buf = encode_wheel(0, 1);
-    assert_eq!(buf, [0x05, 0x03, 0, 0, 0, 1]);
+    let buf = encode_wheel(0, 1, T);
+    assert_eq!(buf, [0x03, 9, 0, 0x03, T0, T1, T2, T3, 0, 0, 1, 0]);
 }
 
 #[test]
 fn test_encode_key_down_basic() {
-    let buf = encode_key_down(0xff0d);
-    assert_eq!(buf, [0x05, 0x04, 0, 0, 0xff, 0x0d]);
+    let buf = encode_key_down(0xff0d, T);
+    assert_eq!(buf, [0x03, 9, 0, 0x04, T0, T1, T2, T3, 0x0d, 0xff, 0, 0]);
 }
 
 #[test]
 fn test_encode_key_up_basic() {
-    let buf = encode_key_up(0x61);
-    assert_eq!(buf, [0x05, 0x05, 0, 0, 0, 0x61]);
+    let buf = encode_key_up(0x61, T);
+    assert_eq!(buf, [0x03, 9, 0, 0x05, T0, T1, T2, T3, 0x61, 0, 0, 0]);
 }
 
 #[test]
 fn test_encode_pointer_move_negative_both() {
-    let buf = encode_pointer_move(-1, -1);
-    assert_eq!(buf, [0x05, 0x01, 0xff, 0xff, 0xff, 0xff]);
+    let buf = encode_pointer_move(-1, -1, T);
+    assert_eq!(
+        buf,
+        [0x03, 9, 0, 0x01, T0, T1, T2, T3, 0xff, 0xff, 0xff, 0xff]
+    );
 }

@@ -92,7 +92,6 @@ pub struct Config {
     /// if this machine can do it. [`Client::supports_h264`] is the answer,
     /// ANDing this with a VA-API probe run once in [`Client::new`].
     pub supports_h264: bool,
-    pub indices_raw: bool,
     /// The export ring's buffer count. `0` means "use the render thread's
     /// default" (currently 3) -- see `render_thread::DEFAULT_EXPORT_BUFFER_COUNT`.
     /// A nonzero value is passed straight to `Renderer::new`, which rejects
@@ -209,6 +208,10 @@ pub struct Client {
     /// The host's last reported presentation, kept across sessions so a
     /// render thread started by a later `connect` begins latched.
     presentation: Mutex<Option<frame_clock::Presentation>>,
+    /// The instant this session's clock reads zero (`connect` resets it): the
+    /// monotonic clock INPUT's `client_time_us` is stamped from, the same one
+    /// the net thread runs the core on.
+    session_base: Mutex<Instant>,
 }
 
 impl Client {
@@ -259,6 +262,7 @@ impl Client {
             published: Arc::new(Mutex::new(None)),
             effective_h264,
             presentation: Mutex::new(None),
+            session_base: Mutex::new(Instant::now()),
         })
     }
 
@@ -371,10 +375,13 @@ impl Client {
         let (gpu_ready_tx, gpu_ready_rx) = mpsc::channel();
 
         let base = Instant::now();
+        *self
+            .session_base
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = base;
         let net_config = ClientNetConfig {
             server_name: host.to_string(),
             server_cert_sha256: cert_hash,
-            indices_raw_enabled: self.config.indices_raw,
             supports_h264: self.effective_h264,
             display: self.config.display,
         };
@@ -734,20 +741,38 @@ impl Client {
         self.send_net_command(NetCommand::RequestDisplayMode { width, height });
     }
 
+    /// The session clock's reading now, in microseconds truncated to the `u32`
+    /// an INPUT message carries (`client_time_us`).
+    fn input_time_us(&self) -> u32 {
+        let base = *self
+            .session_base
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ghostframe_client_core::input::client_time_us_from(
+            Instant::now().saturating_duration_since(base).as_micros() as u64,
+        )
+    }
+
     pub fn push_key(&self, keysym: u32, down: bool) {
-        self.send_input(input::encode_key(keysym, down))
+        self.send_input(input::encode_key(keysym, down, self.input_time_us()))
     }
 
     pub fn push_pointer_motion(&self, x: i16, y: i16) {
-        self.send_input(input::encode_motion(x, y))
+        self.send_input(input::encode_motion(x, y, self.input_time_us()))
     }
 
     pub fn push_pointer_button(&self, x: i16, y: i16, button: u8, down: bool) {
-        self.send_input(input::encode_button(x, y, button, down))
+        self.send_input(input::encode_button(
+            x,
+            y,
+            button,
+            down,
+            self.input_time_us(),
+        ))
     }
 
     pub fn push_wheel(&self, dx: i16, dy: i16) {
-        self.send_input(input::encode_wheel(dx, dy));
+        self.send_input(input::encode_wheel(dx, dy, self.input_time_us()));
     }
 }
 
@@ -810,7 +835,6 @@ mod delivery_tests {
             ClientNetConfig {
                 server_name: "test".into(),
                 server_cert_sha256: [0; 32],
-                indices_raw_enabled: false,
                 supports_h264: false,
                 display: None,
             },

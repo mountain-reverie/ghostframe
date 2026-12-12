@@ -248,7 +248,7 @@ The `fec v2 inbound` line (same cadence) is the client's feedback:
 `content_rejected_unknown` (CONTENT_REJECTED; unknown = no record held; handled
 as a tile re-encode or an H.264 frame repair), `declined_rx` (DECLINED),
 `repair_requests_rx`, `loss_reports_rx` and `client_recovered`. The first three
-arrive on the repair-status stream (tag 0xF5), not as datagrams. A
+arrive on the repair-status stream (stream kind 0x02), not as datagrams. A
 `*_malformed` count above zero is a client or framing bug. The goog_cc
 acknowledged-rate window is 300 ms of acknowledgements, not a packet count
 (`acked_rate_window`).

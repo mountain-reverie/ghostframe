@@ -18,9 +18,7 @@ mod common;
 fn drain(datagrams: &[Vec<u8>], delivery: TileDelivery) -> Vec<Event> {
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: false,
             supports_h264: false,
-            h264_acked_ref: false,
             tile_delivery: delivery,
             cdf53_wire: false,
             display: None,

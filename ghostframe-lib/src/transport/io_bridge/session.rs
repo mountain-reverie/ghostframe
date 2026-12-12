@@ -628,10 +628,10 @@ impl IoBridge {
         // classifier's hard override sees it on the very next decision —
         // without this push, the classifier would still think the client
         // supports H.264 until the next path-stats / feedback ingest.
-        // A client without the v2 feedback (HELLO 0x04) cannot be served: the
-        // only H.264 path recovers by acked references, so it gets tiles.
-        self.mode.adaptation_context.supports_h264 =
-            msg.caps.supports_h264 && msg.caps.h264_acked_ref;
+        // `CAP_H264` covers decoding and the acked-reference feedback (FRAME_ACK,
+        // RESET_REQUEST): the only H.264 path recovers by acked references, so
+        // a client without it gets tiles.
+        self.mode.adaptation_context.supports_h264 = msg.caps.supports_h264;
         self.mode.adaptation_context.last_update_seq =
             self.mode.adaptation_context.last_update_seq.wrapping_add(1);
         self.mode
@@ -640,9 +640,8 @@ impl IoBridge {
         tracing::info!(
             target: LOG_TARGET,
             ?from,
-            indices_raw = msg.caps.indices_raw_enabled,
             supports_h264 = msg.caps.supports_h264,
-            h264_acked_ref = msg.caps.h264_acked_ref,
+            input_echo = msg.caps.input_echo,
             "HELLO received, client capabilities updated"
         );
     }

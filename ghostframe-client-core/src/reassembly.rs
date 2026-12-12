@@ -164,13 +164,7 @@ impl ClientCore {
         let batch = self.fec.on_datagram(bytes, now_us);
         let (records, rebuilt) = (batch.records, batch.rebuilt);
         let mut events = Vec::new();
-        // One FEC recovery per rebuilt bundle, not per record.
-        let mut counted: Vec<u32> = Vec::new();
         for rec in records {
-            if rec.rebuilt && !counted.contains(&rec.bundle_seq) {
-                counted.push(rec.bundle_seq);
-                self.loss_tracker.on_fec_recovery();
-            }
             self.current_record = Some(crate::RecordCtx {
                 bundle_seq: rec.bundle_seq,
                 record_idx: rec.record_idx,
@@ -263,20 +257,6 @@ impl ClientCore {
         let is_eviction_sentinel = th.tile_x == ghostframe_protocol::eviction::EVICTION_SENTINEL_X
             && th.tile_y == ghostframe_protocol::eviction::EVICTION_SENTINEL_Y;
         let is_sentinel = is_frame_dims_sentinel || is_eviction_sentinel;
-
-        // Sentinels are sent around the emitter and carry the capture
-        // clock in `timestamp_us`, not the emit stamp tile datagrams do, so
-        // their spacing means nothing next to a tile datagram's.
-        //
-        // A datagram rebuilt by FEC carries a real emit stamp but has no
-        // arrival to set against it: `now_us` is when the repair turned up,
-        // which can be a whole quiet spell after it was sent.
-        if is_sentinel || provenance == Provenance::Rebuilt {
-            self.loss_tracker.on_datagram(now_us);
-        } else {
-            self.loss_tracker
-                .on_datagram_sent_at(now_us, dh.timestamp_us);
-        }
 
         // Validate what the wire claims before it can size anything. These
         // drop before the ACK on purpose: a tile refused here (for example

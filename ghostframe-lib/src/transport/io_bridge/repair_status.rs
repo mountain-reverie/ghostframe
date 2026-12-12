@@ -36,8 +36,11 @@ pub(super) struct FecInboundStats {
     pub(super) declined_rx: u64,
     pub(super) repair_requests_rx: u64,
     pub(super) repair_requests_malformed: u64,
-    /// Streams whose bytes failed to parse (one count per stream).
+    /// Streams failed by a `len` over the cap (one count per stream).
     pub(super) repair_status_malformed: u64,
+    /// Records skipped by their `len`: an unknown type, or a body that did not
+    /// decode.
+    pub(super) repair_status_skipped: u64,
     pub(super) loss_reports_rx: u64,
     pub(super) loss_reports_malformed: u64,
 }
@@ -73,6 +76,24 @@ impl IoBridge {
                     .map(move |(sid, status, d)| (handle, sid, status, d))
             })
             .collect();
+        let unknown_kinds: u64 = self
+            .sessions
+            .wt_sessions
+            .values_mut()
+            .map(|wt| wt.take_unknown_stream_kinds())
+            .sum();
+        if unknown_kinds > 0 {
+            self.inbound_diag.unknown_stream_kinds = self
+                .inbound_diag
+                .unknown_stream_kinds
+                .saturating_add(unknown_kinds);
+            tracing::warn!(
+                target: LOG_TARGET,
+                unknown_kinds,
+                total = self.inbound_diag.unknown_stream_kinds,
+                "client stream with an unknown stream-kind byte; closed"
+            );
+        }
         // Read after the bytes were taken: what a stream said before it ended
         // is still in `feedback_data`, and is dispatched before its reader goes.
         let ended: Vec<(ConnectionHandle, StreamId)> = self
@@ -185,8 +206,9 @@ impl IoBridge {
             return;
         }
         match st.reader.push(data) {
-            Ok(records) => {
-                for r in records {
+            Ok(batch) => {
+                self.fec.fec_in.repair_status_skipped += batch.malformed;
+                for r in batch.records {
                     self.handle_status_record(r);
                 }
             }

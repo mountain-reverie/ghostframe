@@ -13,8 +13,8 @@
 //! Checked after every operation: `poll_timeout` is `Some` and not in the
 //! past of the last timeout the core was run to, frame assemblies stay within
 //! the window the core documents, every datagram it queues classifies to a
-//! known inbound kind, and every stream message starts with a feedback-stream
-//! type byte.
+//! known inbound kind, and every stream message is a TLV of a registered
+//! feedback-stream type.
 
 use arbitrary::Arbitrary;
 use ghostframe_client_core::{
@@ -23,7 +23,7 @@ use ghostframe_client_core::{
 use ghostframe_protocol::eviction::{build_eviction_datagram, EvictionReason};
 use ghostframe_protocol::fec::codec::encode_repairs;
 use ghostframe_protocol::fec::frame::{push_record, PlainFrame, RepairFrame, SourceFrame};
-use ghostframe_protocol::feedback_stream::FEEDBACK_STREAM_MSG_TYPES;
+use ghostframe_protocol::feedback_stream::CLIENT_STREAM_TYPES;
 use ghostframe_protocol::protocol::{
     build_frame_dimensions_datagram, classify_inbound, fragment_frame_ref, fragment_tile, Codec,
     FrameRefInfo, InboundKind, TileFragmentInputs,
@@ -104,9 +104,7 @@ enum Op {
 
 #[derive(Arbitrary, Debug)]
 struct Input {
-    indices_raw_enabled: bool,
     supports_h264: bool,
-    h264_acked_ref: bool,
     payload_delivery: bool,
     cdf53_wire: bool,
     ops: Vec<Op>,
@@ -230,12 +228,19 @@ fn check_outputs(core: &mut ClientCore, now_us: u64) {
                 );
             }
             PollOutput::Stream(s) => {
-                assert!(
-                    s.first()
-                        .is_some_and(|b| FEEDBACK_STREAM_MSG_TYPES.contains(b)),
-                    "stream output starts with {:?}",
-                    s.first()
-                );
+                // A run of TLV messages, each of a registered type, that
+                // ends exactly at the end of the output.
+                let mut rest: &[u8] = &s;
+                while !rest.is_empty() {
+                    assert!(
+                        rest.len() >= 3 && CLIENT_STREAM_TYPES.iter().any(|(t, _)| *t == rest[0]),
+                        "stream output holds {:?}",
+                        rest.first()
+                    );
+                    let len = usize::from(u16::from_le_bytes([rest[1], rest[2]]));
+                    assert!(rest.len() >= 3 + len, "a message cut short");
+                    rest = &rest[3 + len..];
+                }
             }
             PollOutput::RepairStatus(_) => {}
         }
@@ -247,9 +252,7 @@ fuzz_target!(|input: Input| {
     let mut floor_us: u64 = 0;
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: input.indices_raw_enabled,
             supports_h264: input.supports_h264,
-            h264_acked_ref: input.h264_acked_ref,
             tile_delivery: if input.payload_delivery {
                 TileDelivery::Payload
             } else {

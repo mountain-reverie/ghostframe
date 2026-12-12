@@ -14,7 +14,6 @@ use ghostframe_protocol::protocol::{Codec, TILE_DATAGRAM_FLAG, TileFragmentInput
 fn test_core() -> ClientCore {
     let mut core = ClientCore::new(
         ClientConfig {
-            indices_raw_enabled: true,
             supports_h264: true,
             ..Default::default()
         },

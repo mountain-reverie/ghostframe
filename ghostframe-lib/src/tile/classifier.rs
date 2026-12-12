@@ -9,7 +9,7 @@ use super::{CodecState, FrameMode, TileMetrics};
 
 /// Live signal vector consumed by `Classifier::decide_frame_mode`.
 ///
-/// Populated by `IoBridge` from `ReceiverFeedback` + QUIC `path_stats` +
+/// Populated by `IoBridge` from the suspension judge + QUIC `path_stats` +
 /// `ClientCapabilities` (the last from HELLO). Network fields default to
 /// "no information" (zeros / `false`); `supports_h264` defaults to `true`
 /// because (a) most tests construct `AdaptationContext` directly and don't
@@ -30,7 +30,7 @@ pub struct AdaptationContext {
     /// Datagram loss rate measured at the sender, from the transmission
     /// ledger.
     pub loss_rate: f32,
-    /// Last `ReceiverFeedback`'s suspension flag, OR'd across the last 2
+    /// The server's suspension judgement, OR'd across the last 2
     /// windows to debounce single-window flaps.
     pub suspended: bool,
     /// Monotonic counter incremented on each `set_adaptation_context` call.

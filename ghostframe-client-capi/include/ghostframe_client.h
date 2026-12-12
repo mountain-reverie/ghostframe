@@ -176,7 +176,9 @@ typedef struct gf_client_config {
    */
   uint8_t supports_h264;
   /**
-   * Nonzero: deliver palette indices raw.
+   * Ignored. Reserved: it once selected raw palette indices, which every
+   * client now decodes (HELLO has no capability bit for it). The field stays
+   * so the struct's layout does not change.
    */
   uint8_t indices_raw;
   /**

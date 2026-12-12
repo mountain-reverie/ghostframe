@@ -3,6 +3,8 @@ use super::*;
 use std::sync::Arc;
 use tokio::net::UnixStream;
 
+use super::test_input::{INPUT_MSG_TYPE, InputEvent, InputMsg, input_bytes, mv};
+
 /// Test-only helper: construct an IoBridge with a fresh UnixStream pair
 /// and QuicServer. Discards the peer end of the stream pair (caller
 /// doesn't need to interact with it).
@@ -261,54 +263,51 @@ async fn caps_default_to_disabled_until_hello() {
     let bridge = make_bridge_for_test().await;
     // Before any HELLO, current_client_caps() returns the default.
     assert_eq!(bridge.current_client_caps(), ClientCapabilities::default());
-    assert!(!bridge.current_client_caps().indices_raw_enabled);
+    assert!(!bridge.current_client_caps().supports_h264);
 }
 
 #[tokio::test]
-async fn apply_hello_enables_indices_raw() {
+async fn apply_hello_records_the_caps() {
     use crate::transport::client_caps::{ClientCapabilities, HelloMsg};
     let mut bridge = make_bridge_for_test().await;
     attach_session(&mut bridge, ConnectionHandle(0));
     let msg = HelloMsg {
         caps: ClientCapabilities {
-            indices_raw_enabled: true,
-            supports_h264: false,
-            h264_acked_ref: false,
+            supports_h264: true,
+            input_echo: true,
         },
     };
     bridge.apply_hello(ConnectionHandle(0), msg);
-    assert!(bridge.current_client_caps().indices_raw_enabled);
+    assert_eq!(bridge.current_client_caps(), msg.caps);
 }
 
 #[tokio::test]
-async fn h264_is_enabled_by_hello_bits_1_and_2_together() {
-    // H.264 needs a decoder (bit 1) and the v2 feedback (bit 2), because the
-    // only H.264 path recovers by acked references: a client with a decoder
-    // and no feedback is served the tile codec; so is one with feedback and
-    // no decoder.
+async fn h264_is_enabled_by_the_one_hello_cap() {
+    // `CAP_H264` covers decoding and the acked-reference feedback: the only
+    // H.264 path recovers by acked references, so one bit selects it. The
+    // echo cap says nothing about codecs.
     use crate::transport::client_caps::{ClientCapabilities, HelloMsg};
     let mut bridge = make_bridge_for_test().await;
     attach_session(&mut bridge, ConnectionHandle(0));
-    for (supports_h264, h264_acked_ref, expect) in [
-        (true, false, false),
-        (false, true, false),
+    for (supports_h264, input_echo, expect) in [
+        (true, false, true),
         (true, true, true),
+        (false, true, false),
         (false, false, false),
     ] {
         bridge.apply_hello(
             ConnectionHandle(0),
             HelloMsg {
                 caps: ClientCapabilities {
-                    indices_raw_enabled: false,
                     supports_h264,
-                    h264_acked_ref,
+                    input_echo,
                 },
             },
         );
         assert_eq!(
             bridge.mode.classifier.adaptation_context().supports_h264,
             expect,
-            "bit1={supports_h264} bit2={h264_acked_ref}"
+            "h264={supports_h264} echo={input_echo}"
         );
     }
 }
@@ -328,9 +327,8 @@ async fn apply_hello_propagates_h264_capability_to_classifier() {
         ConnectionHandle(0),
         HelloMsg {
             caps: ClientCapabilities {
-                indices_raw_enabled: false,
                 supports_h264: false,
-                h264_acked_ref: false,
+                input_echo: false,
             },
         },
     );
@@ -341,9 +339,8 @@ async fn apply_hello_propagates_h264_capability_to_classifier() {
         ConnectionHandle(0),
         HelloMsg {
             caps: ClientCapabilities {
-                indices_raw_enabled: false,
                 supports_h264: true,
-                h264_acked_ref: true,
+                input_echo: false,
             },
         },
     );
@@ -360,9 +357,8 @@ async fn dispatch_feedback_bytes_knows_which_session_sent_it() {
     let mut buf = Vec::new();
     crate::transport::client_caps::HelloMsg {
         caps: crate::transport::client_caps::ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: true,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
     .encode(&mut buf);
@@ -389,14 +385,18 @@ async fn hello_coalesced_with_the_webtransport_header_makes_the_session_live() {
     let mut hello = Vec::new();
     crate::transport::client_caps::HelloMsg {
         caps: crate::transport::client_caps::ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: true,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
     .encode(&mut hello);
     // varint(0x41) = 40 41, then varint(session id 0).
-    let mut wire = vec![0x40, 0x41, 0x00];
+    let mut wire = vec![
+        0x40,
+        0x41,
+        0x00,
+        ghostframe_protocol::stream::STREAM_KIND_FEEDBACK,
+    ];
     wire.extend_from_slice(&hello);
 
     let sid = StreamId::new(Side::Client, Dir::Bi, 1);
@@ -419,9 +419,8 @@ async fn forget_session_clears_last_hello_from_for_that_handle() {
     let mut buf = Vec::new();
     crate::transport::client_caps::HelloMsg {
         caps: crate::transport::client_caps::ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: true,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
     .encode(&mut buf);
@@ -447,9 +446,8 @@ async fn forget_session_leaves_a_different_sessions_attribution_intact() {
     let mut buf = Vec::new();
     crate::transport::client_caps::HelloMsg {
         caps: crate::transport::client_caps::ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264: true,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
     .encode(&mut buf);
@@ -468,14 +466,12 @@ async fn forget_session_leaves_a_different_sessions_attribution_intact() {
 }
 
 /// Test-only helper: a `HelloMsg` advertising the given H.264 support,
-/// with `indices_raw_enabled` fixed at `false` since none of the
-/// eviction tests care about that bit.
+/// with the echo cap clear since none of the eviction tests care about it.
 fn hello(supports_h264: bool) -> crate::transport::client_caps::HelloMsg {
     crate::transport::client_caps::HelloMsg {
         caps: crate::transport::client_caps::ClientCapabilities {
-            indices_raw_enabled: false,
             supports_h264,
-            h264_acked_ref: false,
+            input_echo: false,
         },
     }
 }
@@ -851,31 +847,6 @@ async fn a_pooled_frame_in_flight_returns_its_slot_when_the_bridge_stops() {
     })
     .await
     .expect("the bridge stopped and the slot was never returned");
-}
-
-#[tokio::test]
-async fn dispatch_feedback_updates_adaptation_context() {
-    let (our_end, _peer) = UnixStream::pair().expect("pair");
-    let server = QuicServer::new().expect("server");
-    let (_tx, rx) = mpsc::channel(1);
-    let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
-    make_live(&mut bridge, ConnectionHandle(0));
-    let initial_seq = bridge.mode.adaptation_context.last_update_seq;
-    let fb = crate::transport::feedback::ReceiverFeedback {
-        timestamp_ns: 1_000_000,
-        datagrams_received: 800,
-        datagrams_recovered_fec: 0,
-        suspension_detected: true,
-    };
-    let mut buf = Vec::new();
-    fb.encode(&mut buf);
-    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &buf);
-    assert!(bridge.mode.adaptation_context.last_update_seq > initial_seq);
-    // The feedback's own loss counts are deliberately not the source of
-    // `loss_rate`: see `the_classifiers_loss_rate_is_the_ledgers_verdict`.
-    assert_eq!(bridge.mode.adaptation_context.loss_rate, 0.0);
-    // FEEDBACK's `suspension_detected` is ignored: the server judges it.
-    assert!(!bridge.mode.adaptation_context.suspended);
 }
 
 /// ACK v4 end to end: two bundles that departed 10 ms apart (the ledger's
@@ -2777,7 +2748,7 @@ async fn ack_for_palrle_tile_releases_ref_count() {
 // patch around by keeping tests here artificially.
 
 #[test]
-fn encode_palrle_emits_indices_raw_when_caps_enabled_and_thin() {
+fn encode_palrle_emits_indices_raw_when_thin() {
     use crate::encoder::pal_rle::PaletteEntry;
     let prep = PalRleTileWorkPrep {
         tile_xy: (0, 0),
@@ -2789,12 +2760,7 @@ fn encode_palrle_emits_indices_raw_when_caps_enabled_and_thin() {
         palette_id: 9,
         bundled: false, // thin path
     };
-    let caps = crate::transport::client_caps::ClientCapabilities {
-        indices_raw_enabled: true,
-        supports_h264: false,
-        h264_acked_ref: false,
-    };
-    let map = IoBridge::encode_palrle_payloads_with_caps(&[prep], &caps, None);
+    let map = IoBridge::encode_palrle_payloads(&[prep]);
     let payload = &map[&(0, 0)];
     assert_eq!(payload[0], 0x02, "indices_raw flag (bit 1)");
     assert_eq!(payload[1], 9, "palette_id");
@@ -2802,35 +2768,7 @@ fn encode_palrle_emits_indices_raw_when_caps_enabled_and_thin() {
 }
 
 #[test]
-fn encode_palrle_emits_thin_rle_when_caps_disabled() {
-    use crate::encoder::pal_rle::PaletteEntry;
-    let prep = PalRleTileWorkPrep {
-        tile_xy: (5, 7),
-        indices: [0x00; 512], // all-same index → max-compressible RLE
-        palette: PaletteEntry {
-            count: 1,
-            colors: [[0xFF, 0, 0, 0xFF]; 16],
-        },
-        palette_id: 3,
-        bundled: false, // thin path
-    };
-    let caps = crate::transport::client_caps::ClientCapabilities {
-        indices_raw_enabled: false,
-        supports_h264: false,
-        h264_acked_ref: false,
-    };
-    let map = IoBridge::encode_palrle_payloads_with_caps(&[prep], &caps, None);
-    let payload = &map[&(5, 7)];
-    assert_eq!(payload[0], 0x00, "thin flag (bit 0 clear, bit 1 clear)");
-    assert_eq!(payload[1], 3, "palette_id");
-    assert!(
-        payload.len() < 514,
-        "RLE compresses single-index tile far below 514"
-    );
-}
-
-#[test]
-fn encode_palrle_emits_bundled_when_bundled_regardless_of_caps() {
+fn encode_palrle_emits_bundled_when_bundled() {
     use crate::encoder::pal_rle::PaletteEntry;
     let prep = PalRleTileWorkPrep {
         tile_xy: (1, 1),
@@ -2842,23 +2780,17 @@ fn encode_palrle_emits_bundled_when_bundled_regardless_of_caps() {
         palette_id: 12,
         bundled: true,
     };
-    let caps = crate::transport::client_caps::ClientCapabilities {
-        indices_raw_enabled: true,
-        supports_h264: false,
-        h264_acked_ref: false,
-    };
-    let map = IoBridge::encode_palrle_payloads_with_caps(&[prep], &caps, None);
+    let map = IoBridge::encode_palrle_payloads(&[prep]);
     let payload = &map[&(1, 1)];
     assert_eq!(payload[0], 0x01, "bundled flag (bit 0 set)");
     // indices_raw promotion only applies to thin path; bundled passes through unchanged.
 }
 
 #[tokio::test]
-async fn feedback_stream_parses_hello_then_feedback_then_decode_error() {
+async fn feedback_stream_parses_hello_then_decode_error() {
     use crate::encoder::pal_rle::PaletteEntry;
     use crate::transport::client_caps::{ClientCapabilities, HelloMsg};
     use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
-    use crate::transport::feedback::ReceiverFeedback;
 
     let mut bridge = make_bridge_for_test().await;
     attach_session(&mut bridge, ConnectionHandle(0));
@@ -2877,19 +2809,12 @@ async fn feedback_stream_parses_hello_then_feedback_then_decode_error() {
     bridge.tile.metrics_tracker.get_mut(3, 4).codec_state =
         crate::tile::CodecState::PalRle { palette_id: 7 };
 
-    // Concatenated stream: HELLO (2 B) + FEEDBACK (18 B) + DECODE_ERROR (5 B) = 25 bytes
+    // Concatenated stream: HELLO (4 B) + DECODE_ERROR (9 B) = 13 bytes
     let hello = HelloMsg {
         caps: ClientCapabilities {
-            indices_raw_enabled: true,
-            supports_h264: false,
-            h264_acked_ref: false,
+            supports_h264: true,
+            input_echo: false,
         },
-    };
-    let fb = ReceiverFeedback {
-        timestamp_ns: 0,
-        datagrams_received: 0,
-        datagrams_recovered_fec: 0,
-        suspension_detected: false,
     };
     let err = DecodeErrorMsg {
         codec: 2,
@@ -2900,15 +2825,14 @@ async fn feedback_stream_parses_hello_then_feedback_then_decode_error() {
 
     let mut buf = Vec::new();
     hello.encode(&mut buf);
-    fb.encode(&mut buf);
     err.encode(&mut buf);
-    assert_eq!(buf.len(), 2 + 18 + 5);
+    assert_eq!(buf.len(), 4 + 9);
 
     bridge.dispatch_feedback_bytes(ConnectionHandle(0), &buf);
 
     // HELLO applied:
     assert!(
-        bridge.current_client_caps().indices_raw_enabled,
+        bridge.current_client_caps().supports_h264,
         "HELLO message must apply caps"
     );
 
@@ -3428,20 +3352,18 @@ async fn dispatch_feedback_bytes_routes_input_to_injector() {
     make_live(&mut bridge, ConnectionHandle(0));
     bridge.host.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
-    // pointer-move (0x05 0x01 x=100 y=200) — 100 = 0x0064, 200 = 0x00c8
-    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0x05, 0x01, 0x00, 0x64, 0x00, 0xc8]);
+    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &mv(100, 200));
 
     assert_eq!(injector.moves.lock().unwrap().clone(), vec![(100, 200)]);
 }
 
 #[tokio::test]
-async fn dispatch_feedback_bytes_sizes_every_input_kind_and_clears_on_unknown() {
-    // The dispatcher pre-sizes an INPUT message with `required_len` before it
-    // has the whole thing. Every known sub-kind, delivered as exactly
-    // `required_len` bytes, must reach the injector once; an unknown sub-kind
-    // must discard the buffer (so the garbage tail is not replayed) without
-    // injecting, and the next well-formed message must still go through.
-    use crate::transport::input_inject::{InputInjector, InputMsg};
+async fn dispatch_feedback_bytes_injects_every_input_kind_and_skips_an_unknown_one() {
+    // Every known sub-kind, delivered as one message, must reach the injector
+    // once. An unknown sub-kind is skipped by its `len`: nothing is injected
+    // for it, and the well-formed message after it in the same read still goes
+    // through (the stream is not poisoned).
+    use crate::transport::input_inject::InputInjector;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3469,38 +3391,42 @@ async fn dispatch_feedback_bytes_sizes_every_input_kind_and_clears_on_unknown() 
     make_live(&mut bridge, ConnectionHandle(0));
     bridge.host.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
-    for sub_kind in 1u8..=5 {
-        let n = InputMsg::required_len(sub_kind).expect("known sub-kind");
-        let mut msg = vec![0u8; n];
-        msg[0] = 0x05;
-        msg[1] = sub_kind;
+    for event in [
+        InputEvent::PointerMove { x: 1, y: 2 },
+        InputEvent::PointerButton {
+            x: 1,
+            y: 2,
+            button: 1,
+            down: true,
+        },
+        InputEvent::Wheel { dx: 0, dy: 1 },
+        InputEvent::KeyDown { keysym: 0x61 },
+        InputEvent::KeyUp { keysym: 0x61 },
+    ] {
         let before = injector.calls.load(Ordering::SeqCst);
-        bridge.dispatch_feedback_bytes(ConnectionHandle(0), &msg);
+        bridge.dispatch_feedback_bytes(ConnectionHandle(0), &input_bytes(event));
         assert_eq!(
             injector.calls.load(Ordering::SeqCst),
             before + 1,
-            "sub-kind {sub_kind:#04x} sized at {n} bytes must inject exactly once"
+            "{event:?} must inject exactly once"
         );
     }
 
-    // Unknown sub-kind followed by a valid pointer-move in the same read:
-    // the whole tail is discarded, nothing is injected.
+    // Unknown sub-kind 0x7f (len 9) followed by a valid pointer-move in the
+    // same read: the unknown one injects nothing, the move still goes through.
     let before = injector.calls.load(Ordering::SeqCst);
-    bridge.dispatch_feedback_bytes(
-        ConnectionHandle(0),
-        &[0x05, 0x7f, 0x05, 0x01, 0x00, 0x64, 0x00, 0xc8],
-    );
-    assert_eq!(injector.calls.load(Ordering::SeqCst), before);
-    // And nothing is left behind to corrupt the next message.
-    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0x05, 0x01, 0x00, 0x64, 0x00, 0xc8]);
+    let mut wire = vec![INPUT_MSG_TYPE, 9, 0, 0x7f, 0, 0, 0, 0, 1, 2, 3, 4];
+    wire.extend(mv(100, 200));
+    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &wire);
     assert_eq!(injector.calls.load(Ordering::SeqCst), before + 1);
+    assert_eq!(bridge.inbound_diag.unknown_input_subkinds, 1);
 }
 
 #[tokio::test]
 async fn dispatch_feedback_bytes_silently_skips_input_when_no_injector() {
     // input_injector is None on the test bridge — must not panic.
     let mut bridge = make_bridge_for_test().await;
-    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0x05, 0x01, 0x00, 0x64, 0x00, 0xc8]);
+    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &mv(100, 200));
 }
 
 #[tokio::test]
@@ -3530,15 +3456,21 @@ async fn dispatch_feedback_bytes_reassembles_split_input_message() {
     make_live(&mut bridge, ConnectionHandle(0));
     bridge.host.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
-    // PointerButton x=100 y=200 button=1 down=true → 8 bytes total:
-    //   [0x05, 0x02, 0x00, 0x64, 0x00, 0xc8, 0x01, 0x01]
-    // Deliver as 6 + 2 — the exact split observed on the wire.
-    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0x05, 0x02, 0x00, 0x64, 0x00, 0xc8]);
+    // PointerButton x=100 y=200 button=1 down=true: 14 bytes on the wire.
+    // Deliver as 12 + 2, a split inside the body.
+    let wire = input_bytes(InputEvent::PointerButton {
+        x: 100,
+        y: 200,
+        button: 1,
+        down: true,
+    });
+    assert_eq!(wire.len(), 14);
+    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &wire[..12]);
     assert!(
         injector.buttons.lock().unwrap().is_empty(),
         "first half must not dispatch — message is incomplete"
     );
-    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0x01, 0x01]);
+    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &wire[12..]);
     assert_eq!(
         injector.buttons.lock().unwrap().clone(),
         vec![(100, 200, 1, true)]
@@ -3546,9 +3478,9 @@ async fn dispatch_feedback_bytes_reassembles_split_input_message() {
 }
 
 #[tokio::test]
-async fn dispatch_feedback_bytes_clears_buf_on_unknown_msg_type() {
-    // A truly unknown msg_type must drop the rest of the buffer; a
-    // valid PointerMove after that must dispatch normally.
+async fn dispatch_feedback_bytes_skips_an_unknown_msg_type_by_its_len() {
+    // A truly unknown msg_type is skipped by its `len`: the PointerMove behind
+    // it in the same read dispatches, and one in a later read does too.
     use crate::transport::input_inject::InputInjector;
     use std::sync::{Arc, Mutex};
 
@@ -3571,9 +3503,15 @@ async fn dispatch_feedback_bytes_clears_buf_on_unknown_msg_type() {
     make_live(&mut bridge, ConnectionHandle(0));
     bridge.host.input_injector = Some(injector.clone() as Arc<dyn InputInjector>);
 
-    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0xff, 0xaa, 0xbb]);
-    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &[0x05, 0x01, 0x00, 0x0a, 0x00, 0x14]);
-    assert_eq!(injector.moves.lock().unwrap().clone(), vec![(10, 20)]);
+    let mut wire = vec![0xff, 2, 0, 0xaa, 0xbb];
+    wire.extend(mv(5, 6));
+    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &wire);
+    assert_eq!(bridge.inbound_diag.unknown_feedback_types, 1);
+    bridge.dispatch_feedback_bytes(ConnectionHandle(0), &mv(10, 20));
+    assert_eq!(
+        injector.moves.lock().unwrap().clone(),
+        vec![(5, 6), (10, 20)]
+    );
 }
 
 #[test]
@@ -5131,36 +5069,6 @@ async fn live_and_other() -> (IoBridge, ConnectionHandle, ConnectionHandle) {
 }
 
 #[tokio::test]
-async fn gate_feedback_only_from_the_live_session() {
-    let (mut bridge, live, other) = live_and_other().await;
-    let fb = crate::transport::feedback::ReceiverFeedback {
-        timestamp_ns: 1,
-        datagrams_received: 10,
-        datagrams_recovered_fec: 0,
-        suspension_detected: true,
-    };
-    let mut buf = Vec::new();
-    fb.encode(&mut buf);
-
-    let seq0 = bridge.mode.adaptation_context.last_update_seq;
-    bridge.dispatch_feedback_bytes(other, &buf);
-    assert_eq!(
-        bridge.mode.adaptation_context.last_update_seq, seq0,
-        "non-live feedback ignored"
-    );
-
-    bridge.dispatch_feedback_bytes(live, &buf);
-    assert!(
-        bridge.mode.adaptation_context.last_update_seq > seq0,
-        "live feedback honoured"
-    );
-    assert!(
-        !bridge.mode.adaptation_context.suspended,
-        "FEEDBACK's suspension flag is not acted on"
-    );
-}
-
-#[tokio::test]
 async fn gate_decode_error_only_from_the_live_session() {
     use crate::transport::decode_error::{DecodeErrorCode, DecodeErrorMsg};
     let (mut bridge, live, other) = live_and_other().await;
@@ -5245,7 +5153,7 @@ async fn gate_input_only_from_the_live_session() {
     let rec = Arc::new(MoveRecorder::default());
     bridge.host.input_injector =
         Some(rec.clone() as Arc<dyn crate::transport::input_inject::InputInjector>);
-    let mv = [0x05, 0x01, 0x00, 0x64, 0x00, 0xc8];
+    let mv = mv(100, 200);
     bridge.dispatch_feedback_bytes(other, &mv);
     assert!(
         rec.moves.lock().unwrap().is_empty(),
@@ -5285,7 +5193,12 @@ async fn gate_non_live_first_byte_non_hello_discards_the_buffer() {
         Some(rec.clone() as Arc<dyn crate::transport::input_inject::InputInjector>);
     // A full INPUT followed by a HELLO: the HELLO must NOT be reached,
     // the whole buffer goes.
-    let mut buf = vec![0x05, 0x01, 0x00, 0x64, 0x00, 0xc8];
+    let mut buf = Vec::new();
+    InputMsg {
+        event: InputEvent::PointerMove { x: 100, y: 200 },
+        client_time_us: 0,
+    }
+    .encode(&mut buf);
     hello(false).encode(&mut buf);
     bridge.dispatch_feedback_bytes(other, &buf);
     assert!(rec.moves.lock().unwrap().is_empty());
@@ -5297,7 +5210,7 @@ async fn gate_non_live_first_byte_non_hello_discards_the_buffer() {
     );
 
     // A lone partial non-HELLO header is discarded too, not retained.
-    bridge.dispatch_feedback_bytes(other, &[crate::transport::feedback::FEEDBACK_MSG_TYPE]);
+    bridge.dispatch_feedback_bytes(other, &[INPUT_MSG_TYPE]);
     assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&other));
     assert_eq!(bridge.sessions.non_live_feedback_drops, 2);
 
@@ -5316,16 +5229,17 @@ async fn feedback_buffers_are_per_handle() {
         Some(rec.clone() as Arc<dyn crate::transport::input_inject::InputInjector>);
     let mut h = Vec::new();
     hello(true).encode(&mut h);
-    assert_eq!(h.len(), 2);
+    assert_eq!(h.len(), 4);
 
     // live: first half of a pointer move.
-    bridge.dispatch_feedback_bytes(live, &[0x05, 0x01, 0x00]);
+    let m = mv(100, 200);
+    bridge.dispatch_feedback_bytes(live, &m[..5]);
     // other: first byte of a HELLO, interleaved.
     bridge.dispatch_feedback_bytes(other, &h[..1]);
     assert_eq!(bridge.sessions.feedback_recv_bufs.len(), 2);
     // live finishes its message; with one shared buffer this would have
     // parsed other's HELLO byte as part of the move.
-    bridge.dispatch_feedback_bytes(live, &[0x64, 0x00, 0xc8]);
+    bridge.dispatch_feedback_bytes(live, &m[5..]);
     assert_eq!(rec.moves.lock().unwrap().clone(), vec![(100, 200)]);
     // other finishes its HELLO.
     bridge.dispatch_feedback_bytes(other, &h[1..]);
@@ -5333,7 +5247,7 @@ async fn feedback_buffers_are_per_handle() {
     assert!(bridge.current_client_caps().supports_h264);
 
     // forget_session drops the handle's buffer.
-    bridge.dispatch_feedback_bytes(other, &[0x05, 0x01]);
+    bridge.dispatch_feedback_bytes(other, &m[..2]);
     assert!(bridge.sessions.feedback_recv_bufs.contains_key(&other));
     bridge.forget_session(other);
     assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&other));
@@ -5708,7 +5622,7 @@ async fn a_reused_handle_after_reap_is_not_live() {
     let h = ConnectionHandle(41);
     let mut bridge = test_bridge_with_sessions(&[h]).await;
     bridge.apply_hello(h, hello(false));
-    bridge.dispatch_feedback_bytes(h, &[0x05, 0x01]);
+    bridge.dispatch_feedback_bytes(h, &mv(1, 2)[..2]);
     assert!(bridge.is_live(h));
 
     // Reaped by handle_timeout (no ConnectionLost): same cleanup.
@@ -5723,7 +5637,7 @@ async fn a_reused_handle_after_reap_is_not_live() {
     let rec = Arc::new(MoveRecorder::default());
     bridge.host.input_injector =
         Some(rec.clone() as Arc<dyn crate::transport::input_inject::InputInjector>);
-    bridge.dispatch_feedback_bytes(h, &[0x05, 0x01, 0x00, 0x64, 0x00, 0xc8]);
+    bridge.dispatch_feedback_bytes(h, &mv(100, 200));
     assert!(rec.moves.lock().unwrap().is_empty());
 }
 
@@ -5734,7 +5648,7 @@ async fn establishing_over_a_stale_live_entry_clears_it() {
     let h = ConnectionHandle(42);
     let mut bridge = test_bridge_with_sessions(&[h]).await;
     bridge.apply_hello(h, hello(false));
-    bridge.dispatch_feedback_bytes(h, &[0x05, 0x01]);
+    bridge.dispatch_feedback_bytes(h, &mv(1, 2)[..2]);
     bridge.on_connection_established(h);
     assert!(!bridge.is_live(h));
     assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&h));
@@ -8017,7 +7931,7 @@ async fn a_decoder_failure_reset_request_starts_one_plan_epoch_per_two_seconds()
     // Past the window the next one acts again. Drive the handler with a
     // synthetic clock rather than sleeping.
     let t0 = bridge.h264.last_reset_request_idr_at.expect("recorded");
-    let req = ghostframe_protocol::feedback_stream::ResetRequest::decode(&msg).unwrap();
+    let req = ghostframe_protocol::feedback_stream::ResetRequest::decode_body(&msg[3..]).unwrap();
     bridge.handle_reset_request(req, t0 + std::time::Duration::from_millis(1999));
     assert_eq!(
         bridge.h264.reset_requests_honoured, 1,
@@ -8072,10 +7986,10 @@ async fn reset_requests_survive_stream_splits_and_neighbours() {
     let mut bridge = live_refs_bridge().await;
 
     // Split across two stream reads, with an undefined-reason message and a
-    // real one behind it in the same buffer: the fixed length keeps the
-    // stream in step, so the later message still lands.
+    // real one behind it in the same buffer: the `len` keeps the stream in
+    // step, so the later message still lands.
     let mut bad = reset_request_bytes(ResetReason::DecoderFailure, 5);
-    bad[1] = 0xEE;
+    bad[3] = 0xEE;
     let good = reset_request_bytes(ResetReason::DecoderFailure, 6);
     let mut all = bad.clone();
     all.extend_from_slice(&good);
@@ -8178,7 +8092,7 @@ async fn refs_bridge(
     test_ack::attach_test_wire(&mut bridge);
     bridge.hooks.test.test_commit_dg_size = Some(1_200);
     bridge.sessions.client_caps.supports_h264 = true;
-    bridge.sessions.client_caps.h264_acked_ref = true;
+    bridge.sessions.client_caps.supports_h264 = true;
     (bridge, log, peer)
 }
 
@@ -8564,7 +8478,7 @@ async fn a_failing_backend_restarts_with_an_idr_and_is_given_up_on_after_three()
 #[tokio::test]
 async fn a_client_without_the_v2_feedback_is_not_served_h264() {
     let (mut bridge, log, _peer) = refs_bridge(PlannedMode::Coded).await;
-    bridge.sessions.client_caps.h264_acked_ref = false;
+    bridge.sessions.client_caps.supports_h264 = false;
     refs_frame(&mut bridge, 1).await;
     assert!(!log_has(&log, "finish_h264_planned"));
     assert!(log_has(&log, "finish_discard"));
@@ -8804,7 +8718,7 @@ fn acked_refs_bridge() -> IoBridge {
     test_ack::attach_test_wire(&mut bridge);
     bridge.hooks.test.test_commit_dg_size = Some(1_200);
     bridge.sessions.client_caps.supports_h264 = true;
-    bridge.sessions.client_caps.h264_acked_ref = true;
+    bridge.sessions.client_caps.supports_h264 = true;
     bridge
 }
 
@@ -8820,7 +8734,7 @@ async fn a_later_client_without_the_v2_feedback_is_not_served_by_the_old_manager
     bridge.fire_session_reset(ConnectionHandle(0));
     assert!(bridge.h264.refs.is_none(), "the session's manager is gone");
     // The new client is HELLO'd without 0x04.
-    bridge.sessions.client_caps.h264_acked_ref = false;
+    bridge.sessions.client_caps.supports_h264 = false;
     assert!(!bridge.h264_refs_live());
     assert!(!bridge.h264_refs_report().active);
     bridge.handle_reset_request(
@@ -10097,7 +10011,7 @@ async fn observed_bridge(
     test_ack::attach_test_wire(&mut bridge);
     bridge.hooks.test.test_commit_dg_size = Some(1_200);
     bridge.sessions.client_caps.supports_h264 = true;
-    bridge.sessions.client_caps.h264_acked_ref = true;
+    bridge.sessions.client_caps.supports_h264 = true;
     (bridge, log, script_h, sim, peer)
 }
 

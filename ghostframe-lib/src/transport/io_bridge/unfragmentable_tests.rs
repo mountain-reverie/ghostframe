@@ -32,7 +32,7 @@ async fn bridge() -> IoBridge {
     b.sessions.last_hello_from = Some(H);
     b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
     b.sessions.client_caps.supports_h264 = true;
-    b.sessions.client_caps.h264_acked_ref = true;
+    b.sessions.client_caps.supports_h264 = true;
     b
 }
 

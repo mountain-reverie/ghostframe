@@ -11,7 +11,7 @@
 //! Everything is read on the loop side (`sample_all_path_stats` already holds
 //! the live connection); the frame worker never touches it.
 
-use super::{IoBridge, RateCtl, Telemetry};
+use super::{IoBridge, RateCtl};
 use crate::transport::departure::fifo_bytes;
 use crate::transport::instruments::{
     AdmissionCounters, BudgetBinding, EcnObservation, FifoSeries, InstrumentSummary, OfferedBytes,
@@ -97,10 +97,6 @@ pub struct TransportProbe {
     pub max_queue_bytes: usize,
     /// Number of readings taken; zero means nothing below was ever measured.
     pub samples: u64,
-    /// Sums of the client's `ReceiverFeedback` (cumulative). `client_recovered`
-    /// is the datagrams it rebuilt from FEC parity.
-    pub client_received: u64,
-    pub client_recovered: u64,
     /// LOSS_REPORTs (0x07) received, and the key fields of the last one:
     /// datagrams lost before repair, rebuilt by FEC, and lost after it.
     pub loss_reports: u64,
@@ -631,18 +627,6 @@ impl IoBridge {
             bwe: self.rate.bwe.snapshot().stats,
             delivery: self.loss.delivery_sampler.stats(super::now_std()),
         }
-    }
-}
-
-impl Telemetry {
-    /// Add one `ReceiverFeedback` to the client-side totals.
-    pub(super) fn note_client_feedback(
-        &mut self,
-        fb: &crate::transport::feedback::ReceiverFeedback,
-    ) {
-        let p = &mut self.transport_probe;
-        p.client_received += u64::from(fb.datagrams_received);
-        p.client_recovered += u64::from(fb.datagrams_recovered_fec);
     }
 }
 

@@ -165,7 +165,6 @@ async fn scenario(name: &str, w: u32, h: u32, dirty_frac: f64) {
         ClientNetConfig {
             server_name: "localhost".into(),
             server_cert_sha256: hash,
-            indices_raw_enabled: true,
             supports_h264: false,
             display: None,
         },
