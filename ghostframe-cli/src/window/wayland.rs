@@ -49,6 +49,9 @@ use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::presentation_time::client::{
+    wp_presentation, wp_presentation_feedback,
+};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym};
 use smithay_client_toolkit::seat::pointer::{
@@ -67,7 +70,7 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{
     wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
 };
-use wayland_client::{Connection, EventQueue, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 
 use ghostframe_client_native::PublishedFrame;
 
@@ -185,6 +188,14 @@ struct AppData {
     wheel: WheelAccum,
     buffers: HashMap<u32, CachedBuffer>,
     feedback: Option<DmabufFeedback>,
+    /// `wp_presentation`, when the compositor offers it: every present asks
+    /// for feedback, and the library's frame clock latches to it.
+    presentation: Option<wp_presentation::WpPresentation>,
+    /// The clock the compositor's presentation times are on (`clock_id`).
+    presentation_clock: Option<u32>,
+    /// The newest presented frame not yet handed to the library:
+    /// (`CLOCK_MONOTONIC` nanoseconds, refresh nanoseconds).
+    presented: Option<(u64, u32)>,
 }
 
 impl AppData {
@@ -253,6 +264,11 @@ impl WaylandBackend {
             ));
         }
 
+        // Optional: without it the library paces itself, as before.
+        let presentation = globals
+            .bind::<wp_presentation::WpPresentation, _, _>(&qh, 1..=2, ())
+            .ok();
+
         let surface = compositor.create_surface(&qh);
         let window = xdg_shell.create_window(surface, WindowDecorations::ServerDefault, &qh);
         window.set_title(title);
@@ -277,6 +293,9 @@ impl WaylandBackend {
             wheel: WheelAccum::default(),
             buffers: HashMap::new(),
             feedback: None,
+            presentation,
+            presentation_clock: None,
+            presented: None,
         };
 
         // Block until the compositor's initial configure: only then do we
@@ -353,6 +372,10 @@ impl Backend for WaylandBackend {
         for rect in &frame.damage {
             surface.damage_buffer(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32);
         }
+        if let Some(p) = &self.state.presentation {
+            // One-shot: the object dies with its `presented`/`discarded`.
+            p.feedback(surface, &self.qh, ());
+        }
         surface.commit();
         self.conn
             .flush()
@@ -405,6 +428,96 @@ impl Backend for WaylandBackend {
 
     fn event_fd(&self) -> RawFd {
         self.conn.as_fd().as_raw_fd()
+    }
+
+    fn take_presentation(&mut self) -> Option<(u64, u32)> {
+        self.state.presented.take()
+    }
+}
+
+impl Dispatch<wp_presentation::WpPresentation, ()> for AppData {
+    fn event(
+        state: &mut Self,
+        _proxy: &wp_presentation::WpPresentation,
+        event: wp_presentation::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            state.presentation_clock = Some(clk_id);
+        }
+    }
+}
+
+impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, ()> for AppData {
+    fn event(
+        state: &mut Self,
+        _proxy: &wp_presentation_feedback::WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        // `discarded` (the frame was never shown) and `sync_output` say
+        // nothing about the display's phase.
+        let wp_presentation_feedback::Event::Presented {
+            tv_sec_hi,
+            tv_sec_lo,
+            tv_nsec,
+            refresh,
+            ..
+        } = event
+        else {
+            return;
+        };
+        let Some(clock) = state.presentation_clock else {
+            return;
+        };
+        let secs = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+        let Some(ns) = secs
+            .checked_mul(1_000_000_000)
+            .and_then(|n| n.checked_add(u64::from(tv_nsec)))
+        else {
+            return;
+        };
+        if let Some(mono) = to_monotonic(clock, ns) {
+            state.presented = Some((mono, refresh));
+        }
+    }
+}
+
+/// A time on the compositor's presentation clock, as `CLOCK_MONOTONIC`
+/// nanoseconds: the clock the library takes. Most compositors already use
+/// it; another clock is rebased through a reading of both.
+fn to_monotonic(clock: u32, ns: u64) -> Option<u64> {
+    let monotonic = libc::CLOCK_MONOTONIC as u32;
+    if clock == monotonic {
+        return Some(ns);
+    }
+    let read = |id: libc::clockid_t| {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, writable timespec for the call; an unknown
+        // clock id is reported as an error, not undefined behaviour.
+        (unsafe { libc::clock_gettime(id, &mut ts) } == 0)
+            .then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
+    };
+    rebase(
+        ns,
+        read(clock as libc::clockid_t)?,
+        read(libc::CLOCK_MONOTONIC)?,
+    )
+}
+
+/// `ns` on a clock that reads `src_now` when `CLOCK_MONOTONIC` reads `mono_now`.
+fn rebase(ns: u64, src_now: u64, mono_now: u64) -> Option<u64> {
+    if ns <= src_now {
+        mono_now.checked_sub(src_now - ns)
+    } else {
+        mono_now.checked_add(ns - src_now)
     }
 }
 
@@ -857,6 +970,15 @@ delegate_dispatch2!(AppData);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_presentation_time_on_another_clock_is_rebased_onto_monotonic() {
+        assert_eq!(rebase(900, 1_000, 50_000), Some(49_900));
+        assert_eq!(rebase(1_100, 1_000, 50_000), Some(50_100));
+        assert_eq!(rebase(0, 1_000, 10), None, "before the monotonic epoch");
+        // CLOCK_MONOTONIC itself passes through untouched.
+        assert_eq!(to_monotonic(libc::CLOCK_MONOTONIC as u32, 123), Some(123));
+    }
 
     #[test]
     fn left_and_right_are_not_transposed() {

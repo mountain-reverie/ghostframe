@@ -33,7 +33,7 @@ use ghostframe_client_gpu::wgpu_ctx::WgpuContext;
 use crate::DebugFrameBytes;
 use crate::backlog::{CountedRx, CountedTx};
 use crate::event::{ClientEvent, EventQueue};
-use crate::frame_clock::{FrameClock, Pace};
+use crate::frame_clock::{FrameClock, Pace, Presentation};
 use crate::supervise::ThreadFailure;
 
 /// Default export-ring buffer count used when [`crate::Config::n_export_buffers`]
@@ -79,6 +79,9 @@ pub(crate) enum RenderMsg {
     /// Mark the whole surface dirty and publish: the host lost what it was
     /// showing and a quiet remote screen would never resend it.
     Redraw,
+    /// The host showed a frame: latch the frame clock to the display (see
+    /// [`crate::frame_clock`]).
+    Presentation(Presentation),
     Shutdown,
 }
 
@@ -648,6 +651,9 @@ pub(crate) struct RenderThreadArgs {
     /// A `Sender` into `rx`, for the H.264 decoder's notify.
     pub self_tx: CountedTx<RenderMsg>,
     pub frame_interval: std::time::Duration,
+    /// The host's last reported presentation, if it reported one before this
+    /// session started; later ones arrive as [`RenderMsg::Presentation`].
+    pub presentation: Option<Presentation>,
     /// The embedder's GPU knobs. This thread reads no environment.
     pub gpu: ghostframe_client_gpu::config::GpuOptions,
 }
@@ -681,6 +687,7 @@ fn run_with_context(
         result_sink,
         self_tx,
         frame_interval,
+        presentation,
         gpu,
     } = args;
     let ctx = match ctx {
@@ -731,6 +738,9 @@ fn run_with_context(
     // so the next `Release` must trigger the publish that was skipped.
     let mut publish_pending = false;
     let mut clock = FrameClock::new(frame_interval);
+    if let Some(p) = presentation {
+        clock.set_presentation(p);
+    }
     // Events were applied (or a publish was retried) and `flush` + `publish`
     // have not run for them yet because the clock said wait.
     let mut render_due = false;
@@ -827,6 +837,7 @@ fn run_with_context(
                 RenderMsg::Redraw => {
                     got_event |= redraw(&mut renderer);
                 }
+                RenderMsg::Presentation(p) => clock.set_presentation(p),
             }
         }
 
@@ -898,6 +909,7 @@ fn run_with_context(
                 Ok(RenderMsg::Redraw) => {
                     got_event |= redraw(&mut renderer);
                 }
+                Ok(RenderMsg::Presentation(p)) => clock.set_presentation(p),
                 Err(_) => break,
             }
         }
@@ -920,7 +932,7 @@ fn run_with_context(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_some();
-            match clock.decide(pace_now, unacquired) {
+            match clock.decide(pace_now, unacquired, woke_for) {
                 Pace::Now => {
                     clock.attempted(pace_now, woke_for);
                     render_due = false;
@@ -985,12 +997,13 @@ fn run_with_context(
                     *published.lock().unwrap_or_else(|e| e.into_inner()) = Some(pf);
                     queue.push(ClientEvent::FrameReady { frame_id });
                 }
-                // CDF 5/3 tiles the GPU budget (or the refinement throttle)
-                // held back are drawn by a later flush; nothing else may
-                // arrive to ask for one, so ask for it here, one interval on.
+                // CDF 5/3 tiles the GPU budget (or the refinement throttle,
+                // or the hold on a new generation) held back are drawn by a
+                // later flush; nothing else may arrive to ask for one, so ask
+                // for it here: at the next latch, or one interval on.
                 if r.has_deferred_work() {
                     render_due = true;
-                    wake_at = Some(std::time::Instant::now() + frame_interval);
+                    wake_at = Some(clock.next_deadline(std::time::Instant::now()));
                 }
             }
         }
@@ -1201,6 +1214,7 @@ mod tests {
                     result_sink: Box::new(|_, _| {}),
                     self_tx,
                     frame_interval: Duration::ZERO,
+                    presentation: None,
                     gpu: Default::default(),
                 })
                 .expect("the render loop ended without a GPU failure")
@@ -1305,6 +1319,7 @@ mod tests {
                     result_sink: Box::new(|_, _| {}),
                     self_tx,
                     frame_interval: interval,
+                    presentation: None,
                     gpu: Default::default(),
                 })
                 .expect("the render loop ended without a GPU failure")
@@ -1316,6 +1331,41 @@ mod tests {
             return None;
         }
         Some((tx, queue, published, handle))
+    }
+
+    /// Latched to the display, the first event after a quiet spell no longer
+    /// publishes at once: it waits for the next latch, so the rest of a burst
+    /// can land in the same picture. Only a lower bound is asserted (the
+    /// publish may run late under load, never early).
+    #[test]
+    fn a_latched_render_thread_publishes_at_the_latch_not_on_the_first_event() {
+        let Some((tx, queue, published, handle)) =
+            spawn_paced_render_thread(3, crate::frame_clock::DEFAULT_FRAME_INTERVAL)
+        else {
+            return;
+        };
+        let t0 = Instant::now();
+        // A 200 ms refresh whose latches (100 ms before each presentation)
+        // fall on t0 + 0, 200, 400 ms ...: the next one after now is t0 + 200.
+        tx.send(RenderMsg::Presentation(Presentation {
+            presented: t0 + Duration::from_millis(500),
+            refresh: Duration::from_millis(200),
+        }))
+        .unwrap();
+        tx.send(RenderMsg::Core(CoreEvent::FrameDimensions {
+            width: 128,
+            height: 128,
+        }))
+        .unwrap();
+        next_frame_ready(&queue, Duration::from_secs(10)).expect("published at the latch");
+        let waited = Instant::now().saturating_duration_since(t0);
+        published.lock().unwrap().take();
+        tx.send(RenderMsg::Shutdown).unwrap();
+        handle.join().unwrap();
+        assert!(
+            waited >= Duration::from_millis(199),
+            "published {waited:?} after the event, before the latch at 200 ms"
+        );
     }
 
     fn pixels(rects: &[ghostframe_client_gpu::coalesce::Rect]) -> u64 {
@@ -1603,6 +1653,7 @@ mod tests {
                         result_sink: Box::new(|_, _| {}),
                         self_tx,
                         frame_interval: Duration::ZERO,
+                        presentation: None,
                         gpu: Default::default(),
                     },
                     ctx,
@@ -1741,6 +1792,7 @@ mod tests {
                 result_sink: Box::new(|_, _| {}),
                 self_tx,
                 frame_interval: Duration::ZERO,
+                presentation: None,
                 gpu,
             })
         });

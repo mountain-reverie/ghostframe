@@ -616,6 +616,48 @@ pub unsafe extern "C" fn gf_client_release_frame(c: *const gf_client, frame_id: 
     });
 }
 
+/// Report that a frame the host showed reached the screen at
+/// `presented_ns`, a `CLOCK_MONOTONIC` time in nanoseconds, on an output that
+/// refreshes every `refresh_ns` nanoseconds.
+///
+/// This is what Wayland's `wp_presentation_feedback.presented` event carries
+/// when the compositor's `wp_presentation.clock_id` is `CLOCK_MONOTONIC`
+/// (convert other clocks first), or a compositor's own vblank time. From the
+/// first report on, the library publishes at most once per refresh, half a
+/// refresh before each predicted presentation, rather than as soon as the
+/// first update after a quiet spell arrives: an update that comes as a burst
+/// of datagrams then lands in one picture. Report every presented frame if
+/// you can; one report is enough to start, and the library keeps the phase
+/// while nothing is presented.
+///
+/// Callable before `gf_client_connect`; the timing carries over to later
+/// sessions. Returns `GF_ERR_INVALID` (and changes nothing) for a refresh
+/// outside 2 to 200 ms -- `0`, the protocol's "unknown", included -- or a time
+/// more than a second ahead of the clock, and `GF_ERR_STATE` while
+/// `gf_client_connect` or `gf_client_disconnect` is running.
+///
+/// # Safety
+/// `c` must be null or a valid, live `gf_client` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gf_client_presentation_feedback(
+    c: *const gf_client,
+    presented_ns: u64,
+    refresh_ns: u32,
+) -> gf_result {
+    guard(gf_result::GF_ERR_INVALID, move || {
+        if c.is_null() {
+            return gf_result::GF_ERR_INVALID;
+        }
+        // SAFETY: non-null; validity is the caller's contract.
+        let handle = unsafe { &*c };
+        match handle.read() {
+            Some(g) if g.presentation_feedback(presented_ns, refresh_ns) => gf_result::GF_OK,
+            Some(_) => gf_result::GF_ERR_INVALID,
+            None => gf_result::GF_ERR_STATE,
+        }
+    })
+}
+
 /// Run `f` against the shared client, mapping "handle busy" and "not
 /// connected" to `GF_ERR_STATE`.
 fn with_connected_client(c: *const gf_client, f: impl FnOnce(&Client)) -> gf_result {

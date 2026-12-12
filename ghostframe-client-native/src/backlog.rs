@@ -76,6 +76,7 @@ impl Weigh for RenderMsg {
             | RenderMsg::DebugMapFrame(..)
             | RenderMsg::H264FramesReady
             | RenderMsg::Redraw
+            | RenderMsg::Presentation(_)
             | RenderMsg::Shutdown => None,
         }
     }

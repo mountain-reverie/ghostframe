@@ -442,6 +442,15 @@ delay another's deadlines:
   of its bounding box, or with `GHOSTFRAME_NO_COMPUTE_EXPORT`. H.264 comes from
   `ghostframe-client-h264` (VA-API through FFmpeg, or GStreamer).
 
+  It flushes and publishes at most once per refresh
+  (`ghostframe-client-native/src/frame_clock.rs`). A host that reports when
+  its frames reach the screen (`gf_client_presentation_feedback`; the CLI's
+  Wayland backend feeds it from `wp_presentation`) latches that to the
+  display: one flush half a refresh before each predicted presentation, so a
+  change that arrives as a burst of datagrams lands in one picture. Without
+  reports the clock paces itself and the first change after a quiet spell is
+  drawn at once.
+
 The client fetches `/config.json` to pin the server certificate
 (`bootstrap.rs`) and sends no `Origin`. `ghostframe-client-capi` wraps all of
 this in a C ABI (`gf_client_*`, `struct_size` on the config, event and frame structs, no panic crosses

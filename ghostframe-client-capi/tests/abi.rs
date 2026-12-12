@@ -212,6 +212,44 @@ fn input_and_display_mode_before_connect_report_state_error() {
     }
 }
 
+/// Presentation feedback is accepted before connect (it carries over), and
+/// values that are not a display's are refused.
+#[test]
+fn presentation_feedback_before_connect_is_accepted_and_bad_values_refused() {
+    let c = make_client();
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid, writable timespec. `c` is a live handle from
+    // `make_client`, destroyed once at the end; the null handle is the case
+    // under test and is checked first.
+    unsafe {
+        assert_eq!(libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts), 0);
+        let now_ns = ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
+        let refresh = 16_666_667;
+        assert_eq!(
+            gf_client_presentation_feedback(c, now_ns - 5_000_000, refresh),
+            gf_result::GF_OK
+        );
+        assert_eq!(
+            gf_client_presentation_feedback(c, now_ns, 0),
+            gf_result::GF_ERR_INVALID,
+            "0 is wp_presentation's unknown refresh"
+        );
+        assert_eq!(
+            gf_client_presentation_feedback(c, now_ns + 10_000_000_000, refresh),
+            gf_result::GF_ERR_INVALID,
+            "ten seconds ahead"
+        );
+        assert_eq!(
+            gf_client_presentation_feedback(std::ptr::null(), now_ns, refresh),
+            gf_result::GF_ERR_INVALID
+        );
+        gf_client_destroy(c);
+    }
+}
+
 #[test]
 fn release_of_a_frame_never_acquired_is_inert() {
     let c = make_client();
