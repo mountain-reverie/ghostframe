@@ -170,6 +170,10 @@ impl TlvReader {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    use proptest::prelude::*;
+
     #[test]
     fn stream_kind_names_exactly_the_two_registered_bytes() {
         for b in 0..=u8::MAX {
@@ -182,9 +186,6 @@ mod tests {
         assert_eq!(StreamKind::from_u8(0x02), Some(StreamKind::RepairStatus));
         assert_eq!(StreamKind::from_u8(0xF5), None);
     }
-
-    use super::*;
-    use proptest::prelude::*;
 
     fn drain(r: &mut TlvReader) -> Vec<(u8, Vec<u8>)> {
         let mut out = Vec::new();

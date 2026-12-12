@@ -401,7 +401,9 @@ stat_line! {
 }
 
 stat_line! {
-    /// The `fec v2 inbound` event: the client's repair-status, REPAIR_REQUEST and LOSS_REPORT counts.
+    /// The `fec v2 inbound` event: the client's repair-status, REPAIR_REQUEST and LOSS_REPORT counts,
+    /// and what the stream framing skipped or refused (unknown feedback types,
+    /// malformed bodies, failed feedback streams, unknown stream kinds).
     ///
     /// FEC v2 rev 6 inbound feedback (repair-status stream, REPAIR_REQUEST,
     /// LOSS_REPORT). A separate event at the `cumulative emit` cadence: that
@@ -418,6 +420,10 @@ stat_line! {
         val repair_requests_rx: u64 = this.fec.fec_in.repair_requests_rx,
         val repair_status_malformed: u64 = this.fec.fec_in.repair_status_malformed,
         val repair_status_skipped: u64 = this.fec.fec_in.repair_status_skipped,
+        val unknown_feedback_types: u64 = this.inbound_diag.unknown_feedback_types,
+        val feedback_malformed: u64 = this.inbound_diag.feedback_malformed,
+        val feedback_stream_failed: u64 = this.inbound_diag.feedback_stream_failed,
+        val unknown_stream_kinds: u64 = this.inbound_diag.unknown_stream_kinds,
         val loss_reports_rx: u64 = this.fec.fec_in.loss_reports_rx,
         val client_lost_pre_fec: u16 = tp.report_lost_pre_fec,
         val client_recovered: u16 = tp.report_recovered,

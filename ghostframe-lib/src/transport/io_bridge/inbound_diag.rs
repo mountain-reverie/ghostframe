@@ -26,15 +26,18 @@ pub(super) struct InboundDiag {
     /// Feedback messages of a known type whose body did not decode (lifetime
     /// count; debug log, the stream stays in step).
     pub(super) feedback_malformed: u64,
-    /// When each of the three counters above last warned (see `warn_due`).
-    /// These four `*_warned_at` stamps are on the real clock (`log_limit`'s
+    /// When each of the decode-error, INPUT sub-kind and feedback-type warns
+    /// last fired (see `warn_due`). These three `*_warned_at` stamps are on the
+    /// real clock (`log_limit`'s
     /// limiter is wall-clock by design); every other `Instant` of the bridge is
     /// `now_std()`. Nothing compares the two.
     pub(super) decode_error_warned_at: Option<std::time::Instant>,
     pub(super) input_subkind_warned_at: Option<std::time::Instant>,
     pub(super) feedback_type_warned_at: Option<std::time::Instant>,
-    /// ACK v4 datagrams that failed to decode, and reset requests saying the
-    /// client has no H.264 decoder (lifetime counts; rate-limited warns).
+    /// Rate limiters (count and last warn, shared by the lines they guard):
+    /// ACK v4 datagrams that failed to decode, malformed repair-status
+    /// streams, reset requests saying the client has no H.264 decoder, and
+    /// client streams with an unknown stream-kind byte.
     pub(super) ack_decode_warns: crate::transport::log_limit::WarnLimiter,
     pub(super) status_malformed_warns: crate::transport::log_limit::WarnLimiter,
     pub(super) no_decoder_warns: crate::transport::log_limit::WarnLimiter,

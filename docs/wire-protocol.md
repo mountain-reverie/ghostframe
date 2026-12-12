@@ -655,7 +655,7 @@ rest of a message arrives; a `len` over 1020 fails the stream
 (`feedback_stream_failed`). An unknown type is skipped by `len` and counted
 (`unknown_feedback_types`); so is a body that does not decode
 (`feedback_malformed`). A stream whose first byte is not a known stream kind is
-closed and counted (`unknown_stream_kinds`).
+closed and counted (`unknown_stream_kinds`). The four feedback counters are on the `fec v2 inbound` log line.
 
 | Type | Const | Body | Message |
 | --- | --- | --- | --- |
