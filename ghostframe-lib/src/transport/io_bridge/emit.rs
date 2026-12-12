@@ -130,7 +130,7 @@ impl IoBridge {
                     }
                 }
             }
-            let outcome = self.send_counted(&bytes, class, emission.record_id());
+            let outcome = self.send_counted(&bytes, class, Some(emission.record_id()));
             if matches!(
                 outcome,
                 crate::transport::reliable_emitter::traits::SendOutcome::Rejected
@@ -186,9 +186,7 @@ impl IoBridge {
         // The ledger must hold what the emitter has reported before it can
         // forget any of it.
         self.record_emitted_transmissions(now);
-        let tx = emission
-            .record_id()
-            .and_then(|ws| self.take_undeparted_record(ws));
+        let tx = self.take_undeparted_record(emission.record_id());
         let tracked = tx.is_some();
         // A record evicted by the ledger's cap (or never made) does not make
         // the datagram anonymous: its header says what it is.

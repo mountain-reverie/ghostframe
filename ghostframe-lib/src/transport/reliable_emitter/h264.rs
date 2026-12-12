@@ -32,7 +32,7 @@ pub struct H264Submit {
     pub frame_seq: u32,
     pub frag_idx: u16,
     pub is_idr: bool,
-    /// The whole frame datagram, `wire_seq` still `NO_ACK`.
+    /// The whole frame datagram, as `fragment_frame_ref` built it (its id is allocated at submit and kept beside the bytes).
     pub bytes: bytes::Bytes,
     /// When the frame became available (the capture), for `queued_at -> ACK`.
     pub queued_at: std::time::Instant,
@@ -402,7 +402,7 @@ mod tests {
 #[cfg(test)]
 mod emitter_tests {
     use super::*;
-    use crate::transport::protocol::{FRAME_HEADER_SIZE, NO_ACK, fragment_frame};
+    use crate::transport::protocol::{FRAME_HEADER_SIZE, fragment_frame};
     use crate::transport::reliable_emitter::emission_queue::{Emission, WireClass};
     use crate::transport::reliable_emitter::{
         Content, ReliableTileEmitter, RetxCause, RetxRequest,
@@ -413,7 +413,7 @@ mod emitter_tests {
     const FRAG: usize = 100;
 
     /// The fragments of one frame of `n` fragments, as `send_h264_frame`
-    /// builds them (every one `NO_ACK` until the emitter stamps it).
+    /// builds them (their `wire_seq` bytes are 0; the id is allocated at submit).
     fn frame(frame_seq: u32, is_idr: bool, n: usize) -> Vec<Bytes> {
         fragment_frame(frame_seq, 0, is_idr, &vec![0xAB; FRAG * n], FRAG)
             .unwrap()
@@ -438,13 +438,12 @@ mod emitter_tests {
         }
     }
 
-    fn stamped(em: &Emission) -> u32 {
+    fn record_id_of(em: &Emission) -> u32 {
         em.record_id()
-            .expect("a tracked fragment carries a wire_seq")
     }
 
     #[test]
-    fn a_fragment_gets_a_wire_seq_a_transmission_report_and_a_cache_entry() {
+    fn a_fragment_gets_a_record_id_a_transmission_report_and_a_cache_entry() {
         let t = Instant::now();
         let mut e = ReliableTileEmitter::new(t);
         submit(&mut e, 7, true, 3, t);
@@ -458,14 +457,13 @@ mod emitter_tests {
                     frag_idx: i as u16
                 }
             );
-            assert_ne!(tx.wire_seq, NO_ACK);
             assert_eq!(tx.wire_bytes, FRAME_HEADER_SIZE + FRAG);
         }
-        // What the queue hands the wire carries exactly the reported wire_seq.
+        // What the queue hands the wire carries exactly the reported record id.
         for tx in &sent {
             let em = e.next_emission().expect("queued");
             assert!(matches!(em, Emission::Source(_, WireClass::H264, _)));
-            assert_eq!(stamped(&em), tx.wire_seq);
+            assert_eq!(record_id_of(&em), tx.wire_seq);
         }
         assert_eq!(e.h264.len(), 3);
         assert_eq!(e.bytes_in_flight(), 3 * (FRAME_HEADER_SIZE + FRAG));
@@ -569,7 +567,7 @@ mod emitter_tests {
         submit(&mut e, 2, false, 2, t);
         // One datagram has already left the queue (frame 1, fragment 0).
         let first = e.next_emission().expect("queued");
-        let first_ws = stamped(&first);
+        let first_ws = record_id_of(&first);
         let all = e.take_transmissions();
         let queued_before = e.queued_h264_bytes();
         assert_eq!(queued_before, 3 * (FRAME_HEADER_SIZE + FRAG));
@@ -672,7 +670,7 @@ mod emitter_tests {
             FRAME_FLAG_PAD,
             "flagged on the wire"
         );
-        assert_eq!(stamped(&em), ws);
+        assert_eq!(record_id_of(&em), ws);
         assert_eq!(bytes[..8], template[..8], "it still names the old frame");
         // The tag waits for the acknowledgement; the bytes count as in flight.
         assert_eq!(e.pads.get(ws).map(|p| p.probe), Some(tag));

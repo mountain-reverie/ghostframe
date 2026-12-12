@@ -1627,10 +1627,7 @@ impl ReliableTileEmitter {
             // accepted has departed. The bridge does not come through here: it
             // hands the datagram to quinn and starts the timer when quinn's
             // FIFO releases it.
-            let departed_ws = match outcome {
-                SendOutcome::Sent => emission.record_id(),
-                _ => None,
-            };
+            let departed_ws = matches!(outcome, SendOutcome::Sent).then(|| emission.record_id());
             if !self.settle_emission(emission, outcome) {
                 return;
             }
@@ -1915,7 +1912,7 @@ mod tests {
         // from.
         let mut ids = Vec::new();
         while let Some(em) = e.next_emission() {
-            ids.push(em.record_id().expect("a source datagram has a record id"));
+            ids.push(em.record_id());
         }
         assert_eq!(
             ids,
@@ -2293,9 +2290,7 @@ mod tests {
                 let ws = em.record_id();
                 assert!(e.settle_emission(em, SendOutcome::Sent));
                 // The test's wire takes it at once.
-                if let Some(ws) = ws {
-                    e.on_departed(ws, now);
-                }
+                e.on_departed(ws, now);
             }
         };
 

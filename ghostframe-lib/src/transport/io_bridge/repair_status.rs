@@ -267,15 +267,13 @@ impl IoBridge {
         let record = self
             .loss
             .transmission_ledger
-            .peek(id)
-            .map(|t| t.records.get(usize::from(idx)).copied())
+            .record_for(id, idx)
             .or_else(|| {
                 self.wire
                     .recent_bundles
                     .get(id)
-                    .map(|r| r.get(usize::from(idx)).copied())
-            })
-            .flatten();
+                    .and_then(|r| r.get(usize::from(idx)).copied())
+            });
         let Some((_, content)) = record else {
             self.fec.fec_in.content_rejected_unknown += 1;
             return;

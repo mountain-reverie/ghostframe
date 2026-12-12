@@ -413,7 +413,10 @@ async fn retransmitted_record_resolves_without_wire_seq() {
     assert_eq!(first_ids.len(), 3);
     for (idx, id) in first_ids.iter().enumerate() {
         assert_eq!(
-            b.loss.transmission_ledger.record_for(seqs[0], idx as u8),
+            b.loss
+                .transmission_ledger
+                .record_for(seqs[0], idx as u8)
+                .map(|r| r.0),
             Some(*id)
         );
     }
@@ -447,9 +450,61 @@ async fn retransmitted_record_resolves_without_wire_seq() {
     assert!(resent_ids.iter().all(|id| !first_ids.contains(id)));
     assert!(all_zero(&b), "a retransmission carries no record id either");
 
-    // The new bundle's ACK retires the cache entries, once.
+    // The ORIGINAL bundle is now rebuilt by FEC (RECOVERED): its tombstone
+    // names the same tiles as the retransmission, through other record ids.
+    // That releases the cache entries, once.
     let hits = b.wire.reliable_emitter.stats.ack_hit;
+    let misses = b.wire.reliable_emitter.stats.ack_miss;
+    b.on_recovered(&[seqs[0]]);
+    assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 0);
+    assert_eq!(b.wire.reliable_emitter.stats.ack_hit, hits + 3);
+
+    // Then the retransmission's ACK finds nothing left to release: it is not
+    // counted as a second release.
     let new_seqs: Vec<u32> = resent.iter().map(|(s, _)| *s).collect();
+    for s in &new_seqs {
+        b.stamp_departure(*s, left);
+    }
+    ack_batch(&mut b, &new_seqs);
+    assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 0);
+    assert_eq!(
+        b.wire.reliable_emitter.stats.ack_hit,
+        hits + 3,
+        "the cache is released once, by RECOVERED, never again by the ACK"
+    );
+    assert_eq!(b.wire.reliable_emitter.stats.ack_miss, misses + 3);
+}
+
+#[tokio::test]
+async fn a_retransmitted_record_is_released_once_by_its_bundles_ack() {
+    let mut b = framed_bridge();
+    let left = now_std() - std::time::Duration::from_millis(1);
+    submit_tiles(&mut b, 15);
+    send_all(&mut b);
+    let seqs: Vec<u32> = b
+        .hooks
+        .test
+        .sent_frames_for_test
+        .iter()
+        .map(|f| frame_seq(f))
+        .collect();
+    for s in &seqs {
+        b.stamp_departure(*s, left);
+    }
+    ack_batch(&mut b, &seqs[1..]);
+    b.expire_transmissions(now_std());
+    let sent_before = b.hooks.test.sent_frames_for_test.len();
+    let mut n = 0;
+    b.wire
+        .reliable_emitter
+        .tick_loss_budgeted(now_std(), usize::MAX, usize::MAX, &mut n);
+    send_all(&mut b);
+    let new_seqs: Vec<u32> = b.hooks.test.sent_bundle_records_for_test[sent_before..]
+        .iter()
+        .map(|(s, _)| *s)
+        .collect();
+    assert_eq!(b.wire.reliable_emitter.pending_cache_entries(), 3);
+    let hits = b.wire.reliable_emitter.stats.ack_hit;
     for s in &new_seqs {
         b.stamp_departure(*s, left);
     }

@@ -34,7 +34,7 @@ Three identifiers exist, and the code uses the word `wire_seq` for two of them. 
 | Name | What it names | Allocated by |
 |---|---|---|
 | record | One inner datagram: a tile pass, an H.264 fragment, a probe pad. | `RecordIdAllocator` (`reliable_emitter/record_id.rs`), one per *transmission of content* |
-| record id (`RecordId`; `wire_seq` in the code) | The record's id. A retransmission of the same content is a new record with a new id. Held beside the bytes (the emission queue, the parked meta, the ledger's `records`), never in them. An ACK entry or CONTENT_REJECTED `(bundle_seq, record_idx)` maps back to it through the ledger (`TransmissionLedger::record_for`). | the emitter |
+| record id (`RecordId`; `wire_seq` in the code) | The record's id. A retransmission of the same content is a new record with a new id. Held beside the bytes (the emission queue, the parked meta, the ledger's `records`), never in them. An ACK entry or CONTENT_REJECTED `(bundle_seq, record_idx)` maps back to it through the ledger (`TransmissionLedger::record_for`, which also returns the record's content; CONTENT_REJECTED falls back to the recent-bundle ring). | the emitter |
 | bundle / `bundle_seq` | One framed datagram on the wire (SOURCE, REPAIR or PLAIN frame, see [section 4](#4-fec-v2)) holding one or more records. | `Packer` (`fec_tx/packer.rs`) |
 
 The ledger, the loss detector, the ACK and the bandwidth estimator all work on
