@@ -594,16 +594,16 @@ fn an_h264_picture_older_than_a_tile_on_screen_is_not_drawn_and_a_newer_one_is()
 }
 
 #[test]
-fn h264_pictures_and_tiles_are_ordered_across_the_31_bit_wrap() {
+fn h264_pictures_and_tiles_are_ordered_across_the_u32_wrap() {
     let mut rig = Rig::new(32, 32);
-    rig.apply(solid_event(0, 0, 0x7FFF_FFFF, [10, 20, 30, 255]));
+    rig.apply(solid_event(0, 0, 0xFFFF_FFFF, [10, 20, 30, 255]));
     rig.flush();
-    assert!(rig.r.debug_accept_h264_picture(0x7FFF_FFFF));
+    assert!(rig.r.debug_accept_h264_picture(0xFFFF_FFFF));
     assert!(
         rig.r.debug_accept_h264_picture(0),
         "a post-wrap picture is newer"
     );
-    assert!(!rig.r.debug_accept_h264_picture(0x7FFF_FFFE));
+    assert!(!rig.r.debug_accept_h264_picture(0xFFFF_FFFE));
     // A post-wrap tile paints over the pre-wrap one, and is not dropped.
     rig.apply(solid_event(0, 0, 1, [1, 2, 3, 255]));
     rig.flush();

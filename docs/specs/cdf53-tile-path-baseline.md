@@ -57,6 +57,8 @@ slots in order, fallback sorted by tile coordinate; tile coordinates,
 GPU-encode branch mean byte-identical wire payloads. idle and typing share one
 digest because they output no CDF 5/3 tile at all (see Findings).
 
+The recorded digests predate the little-endian CDF 5/3 framing (#521), so they no longer reproduce.
+
 ## Reproduce
 
 ```
