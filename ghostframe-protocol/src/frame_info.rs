@@ -90,7 +90,7 @@ impl FrameInfo {
 
     /// Reads the TLV `body` of the record whose `frame_seq` is given
     /// (`Record::FrameInfo { frame_seq, body }`). Unknown fields are skipped
-    /// by their `len`; a known field of the wrong length is an error, and a
+    /// by their `len`; a known field shorter than its registered width is an error, a longer one (a later revision appended to it) is read for its known prefix and the rest skipped, and a
     /// field repeated keeps its last value.
     pub fn parse(frame_seq: u32, body: &[u8]) -> Result<FrameInfo, FrameInfoError> {
         let mut info = FrameInfo {
@@ -108,7 +108,7 @@ impl FrameInfo {
             }
             let (value, next) = tail.split_at(len_us);
             let want = |want: u8| {
-                if *len == want {
+                if *len >= want {
                     Ok(())
                 } else {
                     Err(FrameInfoError::BadFieldLength {
@@ -228,6 +228,35 @@ mod tests {
                 ..FrameInfo::default()
             })
         );
+    }
+
+    #[test]
+    fn a_grown_known_field_reads_its_prefix_and_the_next_field_still_parses() {
+        // capture_us grown by two appended bytes, then echo_source.
+        let body = [
+            0x01, 6, 1, 0, 0, 0, 0xAA, 0xBB, // capture_us, 2 bytes grown
+            0x03, 10, 0x11, 0, 0, 0, 0x22, 0, 0, 0, 9, 9, // stages grown
+            0x04, 1, 1, // echo_source
+        ];
+        let info = FrameInfo::parse(5, &body).unwrap();
+        assert_eq!(info.capture_us, Some(1));
+        assert_eq!(info.stages, Some([0x11, 0x22]));
+        assert_eq!(info.echo_source, Some(1));
+    }
+
+    #[test]
+    fn a_short_known_field_is_an_error() {
+        for (field, len) in [(1u8, 3u8), (2, 3), (3, 7), (4, 0)] {
+            let mut body = vec![field, len];
+            body.extend(std::iter::repeat_n(0u8, usize::from(len)));
+            assert!(
+                matches!(
+                    FrameInfo::parse(1, &body),
+                    Err(FrameInfoError::BadFieldLength { .. })
+                ),
+                "field {field:#04x} of {len} bytes"
+            );
+        }
     }
 
     #[test]

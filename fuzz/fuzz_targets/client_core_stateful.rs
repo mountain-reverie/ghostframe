@@ -62,6 +62,12 @@ enum Record {
         height: u32,
     },
     Eviction(u8),
+    /// FRAME_INFO (kind 0x03) with arbitrary TLV fields: known ids at the
+    /// wrong or a grown length, unknown ids, a repeated id.
+    FrameInfo {
+        frame_seq: u32,
+        fields: Vec<(u8, Vec<u8>)>,
+    },
     /// A record of a kind the receiver does not decode: reserved (0x06 to
     /// 0x08) or unassigned. It is skipped by its length and counted.
     Other {
@@ -191,6 +197,17 @@ fn encode_record(r: &Record) -> Vec<Vec<u8>> {
             };
             let mut r = vec![kind];
             r.extend_from_slice(&body[..body.len().min(64)]);
+            vec![r]
+        }
+        Record::FrameInfo { frame_seq, fields } => {
+            let mut r = vec![0x03];
+            r.extend_from_slice(&frame_seq.to_le_bytes());
+            for (id, value) in fields.iter().take(8) {
+                let value = &value[..value.len().min(16)];
+                r.push(*id);
+                r.push(value.len() as u8);
+                r.extend_from_slice(value);
+            }
             vec![r]
         }
         Record::Eviction(b) => {
