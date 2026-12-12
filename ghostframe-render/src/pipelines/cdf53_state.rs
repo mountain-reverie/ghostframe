@@ -26,6 +26,17 @@
 //!   nears panfrost's ~500 ms job watchdog); the rest stay pending, are listed
 //!   by a later flush at whatever prefix they have reached by then, and nothing
 //!   is lost. Complete tiles go first, then the oldest.
+//! - **A new generation is held for one flush.** The first flush that finds a
+//!   new generation at a partial prefix does not draw it; the picture already
+//!   on screen stays, and the next flush draws whatever prefix has arrived by
+//!   then. The server sends a tile's passes in one burst when the link has
+//!   room for them, and a flush that lands inside that burst would otherwise
+//!   show a coarse picture for one frame and the exact one the next: a
+//!   blinking cursor flickers through a smudge at every blink. With flushes
+//!   paced at the display's refresh, the hold is one refresh, which is what a
+//!   burst needs to land; a tile whose passes really are spread over many
+//!   frames (a short link) is drawn progressively from the second flush on.
+//!   A tile that is complete when first seen is not held.
 //! - **Throttled refinement.** A tile that was drawn at a partial prefix last
 //!   flush and is still receiving passes waits one flush rather than being
 //!   redrawn at every pass: at most one partial draw per tile per two flushes.
@@ -108,6 +119,9 @@ struct TileState {
     pending_flush: u64,
     /// The flush that last drew this tile at a partial prefix.
     partial_drawn_at: Option<u64>,
+    /// This generation has not been seen by a flush yet (see the module doc,
+    /// "A new generation is held for one flush").
+    fresh: bool,
     /// Planes that arrived and have not been uploaded.
     planes: [Option<Vec<u8>>; 14],
 }
@@ -120,6 +134,7 @@ impl TileState {
         self.drawn_k = None;
         self.pending = false;
         self.partial_drawn_at = None;
+        self.fresh = true;
         self.planes = Default::default();
         // `queued` is the list's business, not the tile's.
     }
@@ -153,6 +168,8 @@ pub struct Cdf53Stats {
     pub deferred: u64,
     /// Tile-flushes a partial tile waited out its throttle.
     pub throttled: u64,
+    /// Flushes that held a new generation at a partial prefix for one flush.
+    pub held_fresh: u64,
     /// Pending tiles with no magnitude plane yet.
     pub skipped_no_magnitude: u64,
     /// Pending tiles whose prefix is the one already drawn.
@@ -443,6 +460,13 @@ impl Cdf53GridState {
                 self.stats.skipped_no_magnitude += 1;
                 continue;
             }
+            // Whatever happens below, this flush has seen the generation.
+            let fresh = std::mem::take(&mut t.fresh);
+            if k < 14 && fresh {
+                self.stats.held_fresh += 1;
+                carry.push(i);
+                continue;
+            }
             if k < 14 && t.partial_drawn_at.is_some_and(|f| f + 1 == now) {
                 self.stats.throttled += 1;
                 carry.push(i);
@@ -552,6 +576,13 @@ mod tests {
         );
     }
 
+    /// The flush that first sees a new generation at a partial prefix: it
+    /// draws nothing and keeps the tile pending.
+    fn held(s: &mut Cdf53GridState) {
+        assert!(s.plan().is_empty(), "a new partial generation is held");
+        assert!(s.has_pending(), "held, not dropped");
+    }
+
     fn grid() -> Cdf53GridState {
         let mut s = Cdf53GridState::new();
         s.resize(8, 4);
@@ -607,6 +638,7 @@ mod tests {
         s.pass(0, 0, 1, 0, false, 0, Some(0x3FFF), plane(7));
         s.pass(0, 0, 1, 0, false, 0, Some(0x3FFF), plane(9));
         feed(&mut s, 0, 1, 0x3FFF, 1, 0);
+        held(&mut s);
         let l = s.plan();
         assert_eq!(l[0].planes.len(), 2);
         assert_eq!(l[0].planes[0], (0, plane(9)));
@@ -618,6 +650,7 @@ mod tests {
         for p in 0..5 {
             feed(&mut s, 0, p, 0x3FFF, 1, 0);
         }
+        held(&mut s);
         let l = s.plan();
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].k, 5);
@@ -641,6 +674,7 @@ mod tests {
         let mut s = grid();
         feed(&mut s, 0, 0, 0x3FFF, 1, 0);
         feed(&mut s, 0, 1, 0x3FFF, 1, 0);
+        held(&mut s);
         assert_eq!(s.plan().len(), 1); // k = 2
         feed(&mut s, 0, 5, 0x3FFF, 1, 0); // gap at 2..4
         assert!(s.plan().is_empty());
@@ -764,6 +798,7 @@ mod tests {
         let mut s = grid();
         feed(&mut s, 0, 0, 0x3FFF, 1, 0);
         feed(&mut s, 0, 1, 0x3FFF, 1, 0);
+        held(&mut s);
         assert_eq!(s.plan().len(), 1); // k = 2
         feed(&mut s, 0, 2, 0x3FFF, 1, 0);
         assert!(s.plan().is_empty(), "drawn last flush, still receiving");
@@ -773,11 +808,72 @@ mod tests {
         assert!(s.take_stats().throttled >= 1);
     }
 
+    /// The blinking cursor: a tile on screen at its exact picture changes, and
+    /// its new generation arrives as one burst that a flush lands inside. The
+    /// flush that sees it half-arrived draws nothing (the old picture stays);
+    /// the next one draws it complete. No coarse picture is ever listed.
+    #[test]
+    fn a_new_generation_caught_mid_burst_is_drawn_once_complete() {
+        let mut s = grid();
+        for p in 0..14 {
+            feed(&mut s, 0, p, 0x3FFF, 1, 0);
+        }
+        assert_eq!(s.plan()[0].k, 14, "complete on first sight: not held");
+        s.take_stats();
+        for blink in 1..=4u8 {
+            let seq = 1 + blink as u32;
+            for p in 0..3 {
+                feed(&mut s, 0, p, 0x3FFF, seq, blink % 16);
+            }
+            held(&mut s);
+            for p in 3..14 {
+                feed(&mut s, 0, p, 0x3FFF, seq, blink % 16);
+            }
+            let l = s.plan();
+            assert_eq!(l.len(), 1, "blink {blink}");
+            assert_eq!((l[0].k, l[0].frame_seq), (14, seq), "blink {blink}");
+        }
+        let st = s.take_stats();
+        assert_eq!((st.held_fresh, st.listed), (4, 4), "{st:?}");
+        assert!(!s.has_pending());
+    }
+
+    /// A generation whose passes are spread over many flushes (a short link)
+    /// is held once, then refines progressively as before.
+    #[test]
+    fn a_slow_generation_is_held_once_then_drawn_progressively() {
+        let mut s = grid();
+        for p in 0..3 {
+            feed(&mut s, 0, p, 0x3FFF, 1, 0);
+        }
+        held(&mut s);
+        let l = s.plan();
+        assert_eq!(l[0].k, 3, "nothing new arrived: the held prefix is drawn");
+        feed(&mut s, 0, 3, 0x3FFF, 1, 0);
+        assert!(s.plan().is_empty(), "the refinement throttle, as before");
+        assert_eq!(s.plan()[0].k, 4);
+        assert_eq!(s.take_stats().held_fresh, 1, "held once per generation");
+    }
+
+    /// The hold belongs to the generation: a tile seen by a flush with only
+    /// its signs (nothing to draw) is still held when its magnitudes come.
+    #[test]
+    fn a_sign_only_flush_does_not_use_up_the_hold() {
+        let mut s = grid();
+        feed(&mut s, 0, 0, 0x3FFF, 1, 0);
+        assert!(s.plan().is_empty());
+        assert_eq!(s.take_stats().skipped_no_magnitude, 1);
+        feed(&mut s, 0, 1, 0x3FFF, 1, 0);
+        held(&mut s);
+        assert_eq!(s.plan()[0].k, 2);
+    }
+
     #[test]
     fn a_complete_tile_is_never_throttled() {
         let mut s = grid();
         feed(&mut s, 0, 0, 0x3FFF, 1, 0);
         feed(&mut s, 0, 1, 0x3FFF, 1, 0);
+        held(&mut s);
         assert_eq!(s.plan().len(), 1);
         for p in 2..14 {
             feed(&mut s, 0, p, 0x3FFF, 1, 0);
@@ -820,6 +916,7 @@ mod tests {
         feed(&mut s, 0, 0, 0x3FFF, 1, 0);
         feed(&mut s, 0, 1, 0x3FFF, 1, 0);
         s.resize(8, 4);
+        held(&mut s);
         assert_eq!(s.plan().len(), 1);
         feed(&mut s, 0, 2, 0x3FFF, 1, 0);
         s.resize(9, 4);
