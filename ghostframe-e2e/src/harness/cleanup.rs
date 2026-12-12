@@ -205,6 +205,12 @@ pub struct InboundStreamHealth {
     pub feedback_stream_failed: u64,
     /// Repair-status streams failed by an over-cap `len`.
     pub repair_status_malformed: u64,
+    /// Repair-status records of an unknown type or with an undecodable body.
+    pub repair_status_skipped: u64,
+    /// Records the server took from the repair-status stream: RECOVERED,
+    /// DECLINED and CONTENT_REJECTED. Above 0 only once the client opened that
+    /// stream and the server read it.
+    pub status_records: u64,
 }
 
 impl InboundStreamHealth {
@@ -218,6 +224,7 @@ impl InboundStreamHealth {
             ("feedback_malformed", self.feedback_malformed),
             ("feedback_stream_failed", self.feedback_stream_failed),
             ("repair_status_malformed", self.repair_status_malformed),
+            ("repair_status_skipped", self.repair_status_skipped),
         ]
         .into_iter()
         .filter(|(_, v)| *v != 0)
@@ -250,6 +257,8 @@ pub fn inbound_stream_health(logs: &str) -> Result<InboundStreamHealth, String> 
         feedback_malformed: get("feedback_malformed")?,
         feedback_stream_failed: get("feedback_stream_failed")?,
         repair_status_malformed: get("repair_status_malformed")?,
+        repair_status_skipped: get("repair_status_skipped")?,
+        status_records: get("recovered_rx")? + get("declined_rx")? + get("content_rejected_rx")?,
     })
 }
 
@@ -408,7 +417,7 @@ mod inbound_health_tests {
 
     fn line(kinds: u64, types: u64) -> String {
         format!(
-            "INFO ghostframe_lib::transport::io_bridge: fec v2 inbound (status stream, repair requests, last loss report; cumulative) frame_seq=60 recovered_rx=3 repair_status_malformed=0 unknown_feedback_types={types} feedback_malformed=0 feedback_stream_failed=0 unknown_stream_kinds={kinds} loss_reports_rx=2"
+            "INFO ghostframe_lib::transport::io_bridge: fec v2 inbound (status stream, repair requests, last loss report; cumulative) frame_seq=60 content_rejected_rx=1 recovered_rx=3 declined_rx=2 repair_status_malformed=0 repair_status_skipped=0 unknown_feedback_types={types} feedback_malformed=0 feedback_stream_failed=0 unknown_stream_kinds={kinds} loss_reports_rx=2"
         )
     }
 
@@ -416,6 +425,17 @@ mod inbound_health_tests {
     fn a_clean_line_passes_and_a_refused_stream_fails() {
         let h = inbound_stream_health(&line(0, 0)).expect("line");
         assert_eq!(h.assert_clean(), Ok(()));
+        assert_eq!(
+            h.status_records, 6,
+            "RECOVERED + DECLINED + CONTENT_REJECTED"
+        );
+        let skipped = line(0, 0).replace("repair_status_skipped=0", "repair_status_skipped=4");
+        let h = inbound_stream_health(&skipped).expect("line");
+        assert!(
+            h.assert_clean()
+                .unwrap_err()
+                .contains("repair_status_skipped=4")
+        );
         let h = inbound_stream_health(&line(1, 0)).expect("line");
         assert!(
             h.assert_clean()
