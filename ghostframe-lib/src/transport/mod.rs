@@ -32,6 +32,7 @@ pub(crate) mod reliable_emitter;
 pub(crate) mod rtt_estimator;
 pub(crate) mod scheduler;
 pub(crate) mod stats_table;
+pub(crate) mod suspension;
 pub(crate) mod transmission_ledger;
 pub(crate) mod webtransport;
 

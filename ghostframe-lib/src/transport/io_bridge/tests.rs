@@ -874,7 +874,32 @@ async fn dispatch_feedback_updates_adaptation_context() {
     // The feedback's own loss counts are deliberately not the source of
     // `loss_rate`: see `the_classifiers_loss_rate_is_the_ledgers_verdict`.
     assert_eq!(bridge.mode.adaptation_context.loss_rate, 0.0);
+    // FEEDBACK's `suspension_detected` is ignored: the server judges it.
+    assert!(!bridge.mode.adaptation_context.suspended);
+}
+
+/// Suspension comes from ACK arrivals: a 300 ms hole in the arrivals of
+/// bundles that departed 10 ms apart raises the flag, and it lapses after the
+/// hold.
+#[tokio::test]
+async fn suspension_is_judged_from_ack_arrivals() {
+    use crate::transport::suspension::SUSPENSION_HOLD_US;
+    let (our_end, _peer) = UnixStream::pair().expect("pair");
+    let server = QuicServer::new().expect("server");
+    let (_tx, rx) = mpsc::channel(1);
+    let mut bridge = IoBridge::new_with_frames_for_test(our_end, server, rx);
+    let t0 = now_std();
+    let now_us = bridge.bwe_ms(t0) * 1000;
+    bridge.mode.suspension.on_acked_bundle(0, 0, now_us);
+    bridge
+        .mode
+        .suspension
+        .on_acked_bundle(10_000, 310_000, now_us);
+    bridge.refresh_suspension(t0);
     assert!(bridge.mode.adaptation_context.suspended);
+    let later = t0 + std::time::Duration::from_micros(SUSPENSION_HOLD_US + 1_000);
+    bridge.refresh_suspension(later);
+    assert!(!bridge.mode.adaptation_context.suspended);
 }
 
 #[tokio::test]
@@ -5056,17 +5081,19 @@ async fn gate_feedback_only_from_the_live_session() {
 
     let seq0 = bridge.mode.adaptation_context.last_update_seq;
     bridge.dispatch_feedback_bytes(other, &buf);
-    assert_eq!(bridge.mode.adaptation_context.last_update_seq, seq0);
-    assert!(
-        !bridge.mode.adaptation_context.suspended,
+    assert_eq!(
+        bridge.mode.adaptation_context.last_update_seq, seq0,
         "non-live feedback ignored"
     );
 
     bridge.dispatch_feedback_bytes(live, &buf);
-    assert!(bridge.mode.adaptation_context.last_update_seq > seq0);
     assert!(
-        bridge.mode.adaptation_context.suspended,
+        bridge.mode.adaptation_context.last_update_seq > seq0,
         "live feedback honoured"
+    );
+    assert!(
+        !bridge.mode.adaptation_context.suspended,
+        "FEEDBACK's suspension flag is not acted on"
     );
 }
 

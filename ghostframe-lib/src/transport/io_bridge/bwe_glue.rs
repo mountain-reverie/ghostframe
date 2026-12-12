@@ -10,8 +10,7 @@
 //! - path-stats sampling (`sample_all_path_stats`,
 //!   `apply_path_stats_snapshot`), which writes `adaptation_context`
 //!   (`bytes_per_us`, `smoothed_rtt_us`);
-//! - receiver-feedback suspension debounce (`ingest_feedback_for_adaptation`,
-//!   `recent_suspension_flags`);
+//! - the suspension flag (`refresh_suspension`, fed from ACK arrivals);
 //! - the probe window lifecycle (`open_probe_window_for_burst`,
 //!   `poll_probe_window`, `close_probe_window`, `active_probe`,
 //!   `ActiveProbe`);
@@ -482,10 +481,9 @@ impl IoBridge {
         self.rate.bwe.snapshot()
     }
 
-    /// Update the suspension debounce from `fb`, recompute
-    /// `adaptation_context.suspended`, then push the new context to the
-    /// classifier. Called from `dispatch_feedback_bytes`. Bumps
-    /// `last_update_seq`.
+    /// Note FEEDBACK. Its `suspension_detected` is ignored: suspension is
+    /// judged on the server (`refresh_suspension`). Bumps `last_update_seq`
+    /// and pushes the context to the classifier.
     ///
     /// `fb`'s loss counts are not read here. They cannot see the loss of a
     /// tile that fit in one datagram, so `adaptation_context.loss_rate`
@@ -495,15 +493,26 @@ impl IoBridge {
         fb: crate::transport::feedback::ReceiverFeedback,
     ) {
         self.telemetry.note_client_feedback(&fb);
-        let suspended = fb.suspension_detected;
-        self.mode.recent_suspension_flags = [self.mode.recent_suspension_flags[1], suspended];
-        self.mode.adaptation_context.suspended =
-            self.mode.recent_suspension_flags[0] || self.mode.recent_suspension_flags[1];
         self.mode.adaptation_context.last_update_seq =
             self.mode.adaptation_context.last_update_seq.wrapping_add(1);
         self.mode
             .classifier
             .set_adaptation_context(self.mode.adaptation_context);
+    }
+
+    /// Recompute `adaptation_context.suspended` from the detector at `now`
+    /// and, when it changed, push the context to the classifier. Called after
+    /// ACKs are applied and once per tick, so the 200 ms hold also lapses.
+    pub(super) fn refresh_suspension(&mut self, now: std::time::Instant) {
+        let suspended = self.mode.suspension.is_suspended(self.bwe_ms(now) * 1000);
+        if self.mode.adaptation_context.suspended != suspended {
+            self.mode.adaptation_context.suspended = suspended;
+            self.mode.adaptation_context.last_update_seq =
+                self.mode.adaptation_context.last_update_seq.wrapping_add(1);
+            self.mode
+                .classifier
+                .set_adaptation_context(self.mode.adaptation_context);
+        }
     }
 
     /// Withdraw the pending loss of every transmission that has since been
@@ -826,6 +835,7 @@ impl IoBridge {
         if let Some(rtt_us) = rtt_us {
             self.apply_path_stats_snapshot(rtt_us);
         }
+        self.refresh_suspension(now_std());
         self.rate.model_note_persistent_congestion();
         self.update_transport_probe();
     }
