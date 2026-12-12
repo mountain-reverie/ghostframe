@@ -37,13 +37,12 @@ Contents:
 | Pixel | 4 bytes, BGRA | `BPP` |
 | Tile | 4096 bytes | `TILE_BYTES` |
 | Grid | `ceil(width/32)` columns, `ceil(height/32)` rows | `TileGrid::try_new`, `ghostframe-lib/src/tile/mod.rs` |
-| Most tiles per axis | 254 | `MAX_GRID_TILES_PER_AXIS` |
-| Widest picture | 8128 px | `MAX_SERVED_DIMENSION` |
+| Widest picture served | 8128 px | `MAX_SERVED_DIMENSION` (a capture and display-mode limit, not a wire limit) |
+| Widest picture the client accepts | 8192 px | `MAX_FRAME_DIMENSION`, `ghostframe-client-core` |
 | Most tiles per frame | 16384 | `MAX_FRAME_TILES`, `ghostframe-lib/src/capture/gpu_pipeline/mod.rs` |
 
-The wire carries a tile's column and row as one byte each. Values `0xFE` and
-`0xFF` mark messages that are not a tile, so a picture needing more than 254
-tiles on an axis is refused (`GridTooLarge`). `MAX_FRAME_TILES` sizes the GPU
+The wire carries a tile's column and row as u16 each, so it puts no limit on
+the grid; the limits are the two picture sizes above. `MAX_FRAME_TILES` sizes the GPU
 buffers: one 4K screen is 8160 tiles and two side by side 16320.
 
 An edge tile covers fewer than 32 x 32 pixels when the picture size is not a
@@ -161,13 +160,13 @@ and its "not implemented" status as shipped.
 ### 1.6 Generations and passes
 
 Every tile payload on the wire carries a generation and a pass, four bits
-each (`TileHeader`, `ghostframe-protocol/src/protocol.rs`; the layout is in
-[wire-protocol.md](wire-protocol.md)).
+(the TILE record, `ghostframe-protocol/src/record.rs`; the layout is in
+[wire-protocol.md](wire-protocol.md)): the generation is a u16, the pass four
+bits (0 to 15).
 
 - The **generation** names one version of a tile's content. The server bumps
   it each time it sends a tile (`Scheduler::bump_generation_collecting`, `transport/scheduler.rs`; the
-  4-bit counter is `SlotMap::bump_generation` with `GENERATION_MASK` 0x0F in
-  `transport/scheduler/slots.rs`, so it wraps modulo 16). The bump supersedes
+  u16 counter wraps modulo 65536 and is compared with serial arithmetic). The bump supersedes
   queued and in-flight work for the tile, and clears the tile's ACK state.
 - The **pass** orders the datagrams of one generation. Solid and PalRle send
   pass 0 only. CDF 5/3 sends passes 0 to 13.
@@ -175,26 +174,24 @@ each (`TileHeader`, `ghostframe-protocol/src/protocol.rs`; the layout is in
   `ghostframe-protocol/src/protocol.rs`: the larger of a CDF 5/3 pass, 776
   bytes, and a worst-case bundled PalRle tile, 1091 bytes). A tile datagram is
   never fragmented.
-- Four bits cannot order content that is 9 to 15 generations apart. The
-  client therefore orders arrivals by the 31-bit `frame_seq` label of the
-  datagram and uses the generation only as a tie-break for equal labels
+- The client orders arrivals by the 32-bit `frame_seq` label of the record
+  and uses the generation only as a tie-break for equal labels
   (`classify_arrival`, `ghostframe-client-core/src/cdf53_coverage.rs`).
   Content the tile already superseded is ignored.
-- The value of the codec field of a tile header (bits 6-1 of byte 2;
-  `Codec`, `protocol.rs`):
+- The value of the codec field of a tile record (byte 1; `Codec`,
+  `protocol.rs`):
 
 | Value | Codec | Used for |
 |---|---|---|
-| 0 | `Skip` | not sent |
+| 0 | invalid | never sent; an all-zero buffer is not a tile |
 | 1 | `H264` | full-frame H.264 fragments (frame header, not tile header) |
 | 2 | `PalRle` | tiles of 2 to 16 colours |
 | 3 | `Solid` | tiles of one colour |
 | 4 | unassigned | decodes as `UnknownCodec` |
 | 5 | `Cdf53` | everything else, lossless once all passes land |
 
-Bit 7 of byte 2 (`repaint`) marks a tile of the repaint that follows an H.264
-stretch (section 7.5). Bit 0 (`lz4`) is defined in the header; no encoder in
-the tree sets it (unverified beyond a search of the non-test code).
+Bit 0 of the tile record's `flags` byte (`repaint`) marks a tile of the repaint
+that follows an H.264 stretch (section 7.5). There is no `lz4` bit.
 
 ## 2. Per-tile classification
 
@@ -322,8 +319,8 @@ pixel, B G R A (`encode_solid`, `decode_solid`,
   and is never refined. The scheduler re-sends an item that stays in flight
   past `retry_after` and that the reliable emitter does not already hold; see
   [repair.md](repair.md).
-- Priors for first-pass cost: 28 wire bytes (`PRIOR_BYTES`,
-  `tile/first_pass.rs`: the 16-byte datagram header, the 8-byte tile header
+- Priors for first-pass cost: 20 wire bytes (`PRIOR_BYTES`,
+  `tile/first_pass.rs`: the 2-byte record length, the 14-byte tile header
   and 4 payload bytes). Calibration replaces them.
 
 ## 4. PalRle
@@ -378,7 +375,7 @@ First byte is the flags byte, second the palette id. Three forms
 |---|---|---|---|
 | Bundled | `0x01` | `[0x01][id][count][count x 4 BGRA][RLE]` | the client has not acknowledged this slot's current bytes |
 | Thin | `0x00` | `[0x00][id][RLE]` | the client has acknowledged them |
-| Indices raw | `0x02` | `[0x02][id][512 B packed indices]` | thin, and the client sent HELLO bit `HELLO_CAP_INDICES_RAW` |
+| Indices raw | `0x02` | `[0x02][id][512 B packed indices]` | thin; every client decodes it (no HELLO bit) |
 
 RLE bytes are `(index << 4) | (run - 1)`: a run is 1 to 16 pixels of one
 index, over the 1024 pixels row-major (`encode_pal_rle_indices`). The runs
@@ -463,10 +460,10 @@ Each pass is a bit-plane over all 3072 coefficients, 128 bytes per channel
 before coding. The wire payload of a pass (`encode_passes_sparse`):
 
 ```text
-[2 B big-endian present_passes]      pass 0 only
-[u16 BE len_B][len_B bytes RLE]      blue plane
-[u16 BE len_G][len_G bytes RLE]      green plane
-[u16 BE len_R][len_R bytes RLE]      red plane
+[present_passes u16 LE]              pass 0 only
+[len_B u16 LE][len_B bytes RLE]      blue plane
+[len_G u16 LE][len_G bytes RLE]      green plane
+[len_R u16 LE][len_R bytes RLE]      red plane
 ```
 
 The plane is run-length coded with tokens: `0x00` to `0x7E` is a literal
@@ -692,12 +689,11 @@ description and the note to read before touching H.264 code.
 
 **What it is.** The GPU converts every frame to NV12
 (`bgra_to_nv12.comp`). In H.264 mode an encoder worker encodes the NV12
-buffer as one access unit per frame. Each frame carries a 22-byte frame header
-(`FRAME_HEADER_SIZE`) and is cut into fragments sent as datagrams. A
+buffer as one access unit per frame. Each fragment carries a 16-byte H264_FRAGMENT header
+and is cut into fragments sent as datagrams. A
 frame with no dirty tile is not encoded. H.264 mode is only used for clients
-that sent HELLO bits for H.264 support and for acked-reference feedback
-(`HELLO_CAP_SUPPORTS_H264` and `HELLO_CAP_H264_ACKED_REF`); a client without
-them (the Firefox WebGPU path) always gets tiles.
+that sent the `CAP_H264` HELLO bit (it decodes H.264 and sends the
+acked-reference feedback); a client without it (the Firefox WebGPU path) always gets tiles.
 
 **Acked-reference sessions.** Every H.264 session is an acked-reference
 session. The `RefManager` (`ghostframe-lib/src/encoder/h264/refs.rs`) plans
