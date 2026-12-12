@@ -1198,7 +1198,13 @@ pub fn run_window_loop(
             }
         }
 
-        for ev in backend.poll_events()? {
+        let window_events = backend.poll_events()?;
+        // Read after the dispatch inside `poll_events`, which is what
+        // delivers the compositor's feedback.
+        if let Some((presented_ns, refresh_ns)) = backend.take_presentation() {
+            client.presentation_feedback(presented_ns, refresh_ns);
+        }
+        for ev in window_events {
             if let WindowEvent::Resized { width, height } = ev {
                 out_w = width;
                 out_h = height;

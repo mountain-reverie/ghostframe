@@ -459,6 +459,34 @@ gf_result gf_client_acquire_frame(const struct gf_client *c, struct gf_frame *ou
 void gf_client_release_frame(const struct gf_client *c, uint32_t frame_id);
 
 /**
+ * Report that a frame the host showed reached the screen at
+ * `presented_ns`, a `CLOCK_MONOTONIC` time in nanoseconds, on an output that
+ * refreshes every `refresh_ns` nanoseconds.
+ *
+ * This is what Wayland's `wp_presentation_feedback.presented` event carries
+ * when the compositor's `wp_presentation.clock_id` is `CLOCK_MONOTONIC`
+ * (convert other clocks first), or a compositor's own vblank time. From the
+ * first report on, the library publishes at most once per refresh, half a
+ * refresh before each predicted presentation, rather than as soon as the
+ * first update after a quiet spell arrives: an update that comes as a burst
+ * of datagrams then lands in one picture. Report every presented frame if
+ * you can; one report is enough to start, and the library keeps the phase
+ * while nothing is presented.
+ *
+ * Callable before `gf_client_connect`; the timing carries over to later
+ * sessions. Returns `GF_ERR_INVALID` (and changes nothing) for a refresh
+ * outside 2 to 200 ms -- `0`, the protocol's "unknown", included -- or a time
+ * more than a second ahead of the clock, and `GF_ERR_STATE` while
+ * `gf_client_connect` or `gf_client_disconnect` is running.
+ *
+ * # Safety
+ * `c` must be null or a valid, live `gf_client` pointer.
+ */
+gf_result gf_client_presentation_feedback(const struct gf_client *c,
+                                          uint64_t presented_ns,
+                                          uint32_t refresh_ns);
+
+/**
  * Ask the server to switch to `width` x `height`. Fire and forget: the
  * outcome arrives as `GF_EVENT_RESIZED`. Call it on every window resize;
  * the server debounces. `GF_ERR_STATE` before connect or after disconnect.

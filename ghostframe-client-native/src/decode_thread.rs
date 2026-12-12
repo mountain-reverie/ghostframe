@@ -594,6 +594,7 @@ mod tests {
                 | RenderMsg::DebugMapFrame(..)
                 | RenderMsg::H264FramesReady
                 | RenderMsg::Redraw
+                | RenderMsg::Presentation(_)
                 | RenderMsg::Shutdown => panic!("unexpected message"),
             });
         }

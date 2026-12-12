@@ -73,6 +73,15 @@ pub trait Backend {
     fn take_idle_frames(&mut self) -> Vec<u32> {
         Vec::new()
     }
+
+    /// The newest frame the display server reports as shown since the last
+    /// call: (`CLOCK_MONOTONIC` nanoseconds, the output's refresh in
+    /// nanoseconds), for `Client::presentation_feedback`, which latches the
+    /// library's frame clock to the display. `None` (the default) for a
+    /// backend that cannot tell; the library then paces itself.
+    fn take_presentation(&mut self) -> Option<(u64, u32)> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

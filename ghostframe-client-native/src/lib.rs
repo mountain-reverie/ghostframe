@@ -206,6 +206,9 @@ pub struct Client {
     /// AND what the machine can do. Computed once in `new`, because HELLO is
     /// built at connect and never revised.
     effective_h264: bool,
+    /// The host's last reported presentation, kept across sessions so a
+    /// render thread started by a later `connect` begins latched.
+    presentation: Mutex<Option<frame_clock::Presentation>>,
 }
 
 impl Client {
@@ -255,6 +258,7 @@ impl Client {
             ctl: None,
             published: Arc::new(Mutex::new(None)),
             effective_h264,
+            presentation: Mutex::new(None),
         })
     }
 
@@ -398,6 +402,7 @@ impl Client {
         // that never advertised the capability never pays this at all.
         let open_h264_eagerly = self.effective_h264;
         let gpu = self.config.gpu.clone();
+        let presentation = *self.presentation.lock().unwrap_or_else(|e| e.into_inner());
         // The render thread reports what the decoder did with each H.264
         // access unit through the same command channel + wake eventfd the
         // input path uses.
@@ -434,6 +439,7 @@ impl Client {
                 result_sink,
                 self_tx: render_self_tx,
                 frame_interval: frame_clock::DEFAULT_FRAME_INTERVAL,
+                presentation,
                 gpu,
             })
         })
@@ -563,6 +569,35 @@ impl Client {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+    }
+
+    /// Report that a frame reached the screen at `presented_ns`, a
+    /// `CLOCK_MONOTONIC` time in nanoseconds, on an output that refreshes every
+    /// `refresh_ns` nanoseconds: what Wayland's `wp_presentation_feedback`
+    /// `presented` event carries (on a compositor whose `clock_id` is
+    /// `CLOCK_MONOTONIC`), or a compositor's own vblank time.
+    ///
+    /// From the first report on, the library flushes and publishes once per
+    /// refresh, half a refresh before each predicted presentation, instead of
+    /// on the first event after a quiet spell; everything that arrived by then
+    /// is in that frame (see the `frame_clock` module). Reporting every
+    /// presented frame keeps the prediction exact; one report is enough to
+    /// start, and a quiet host that stops reporting keeps the phase.
+    ///
+    /// Returns `false`, and changes nothing, for a refresh outside 2 to 200 ms
+    /// (`0` is the protocol's "unknown") or a time more than a second ahead
+    /// of the clock. Never blocks; callable before `connect`.
+    pub fn presentation_feedback(&self, presented_ns: u64, refresh_ns: u32) -> bool {
+        let Some(p) = monotonic_now().and_then(|(now_ns, now)| {
+            frame_clock::Presentation::from_monotonic(presented_ns, refresh_ns, now_ns, now)
+        }) else {
+            return false;
+        };
+        *self.presentation.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+        if let Some(tx) = &self.render_tx {
+            let _ = tx.send(RenderMsg::Presentation(p));
+        }
+        true
     }
 
     /// Ask for the whole frame to be published again, e.g. after the window
@@ -745,6 +780,24 @@ impl Drop for Client {
 fn payload_delivery(net: ClientNet) -> ClientNet {
     net.with_tile_delivery(TileDelivery::Payload)
         .with_cdf53_wire(true)
+}
+
+/// `CLOCK_MONOTONIC` in nanoseconds, read next to `Instant::now()` (the same
+/// clock on Linux), for converting a host's timestamps.
+fn monotonic_now() -> Option<(u64, Instant)> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid, writable timespec for the duration of the call.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    let now = Instant::now();
+    if rc != 0 {
+        return None;
+    }
+    let secs = u64::try_from(ts.tv_sec).ok()?;
+    let nanos = u64::try_from(ts.tv_nsec).ok()?;
+    Some((secs.checked_mul(1_000_000_000)?.checked_add(nanos)?, now))
 }
 
 #[cfg(test)]
