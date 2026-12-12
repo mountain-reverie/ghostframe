@@ -29,6 +29,10 @@ pub(crate) struct InputEcho {
     /// The client set `CAP_INPUT_ECHO` in its HELLO.
     enabled: bool,
     pending: Option<Pending>,
+    /// The injector hands each event's stamp to an embedder (a stamped C API
+    /// callback), which owns that input's echo (R18): the heuristic does not
+    /// arm for it, so one input never gets two echoes.
+    embedder_names: bool,
     /// The newest injections, oldest first: an embedder names a stamp that
     /// the heuristic may already have replaced with a newer one.
     recent: std::collections::VecDeque<Pending>,
@@ -43,6 +47,13 @@ impl InputEcho {
         self.recent.clear();
     }
 
+    /// Whether the live injector delivers stamps to an embedder. Inputs that
+    /// arrive while it is true are remembered for [`Self::embedder_echo`]
+    /// only; the heuristic keeps the others.
+    pub(crate) fn set_embedder_names(&mut self, names: bool) {
+        self.embedder_names = names;
+    }
+
     /// An INPUT stamped `client_time_us` was injected at `now_us` (bridge
     /// clock). The newest stamp replaces an older one that was never echoed.
     /// Without `CAP_INPUT_ECHO` nothing is kept.
@@ -54,7 +65,9 @@ impl InputEcho {
             client_time_us,
             injected_at_us: now_us,
         };
-        self.pending = Some(p);
+        if !self.embedder_names {
+            self.pending = Some(p);
+        }
         if self.recent.len() == RECENT_CAP {
             self.recent.pop_front();
         }
@@ -112,6 +125,14 @@ impl InputEcho {
             return None;
         }
         self.pending = None;
+        // A stamp is echoed once: the embedder may still name it later.
+        if let Some(at) = self
+            .recent
+            .iter()
+            .rposition(|r| r.client_time_us == p.client_time_us)
+        {
+            self.recent.remove(at);
+        }
         let clamp = |d: u64| u32::try_from(d).unwrap_or(u32::MAX);
         Some((
             p.client_time_us,
@@ -276,5 +297,25 @@ mod tests {
         }
         assert_eq!(e.embedder_echo(0, 9_000), None, "the oldest fell out");
         assert!(e.embedder_echo(1, 9_000).is_some());
+    }
+
+    #[test]
+    fn an_embedder_owned_input_is_not_armed_for_the_heuristic() {
+        let mut e = armed();
+        e.set_embedder_names(true);
+        e.on_injected(5, 1_000);
+        assert_eq!(e.take_for_frame(true, true, 2_000, 2_100), None);
+        assert_eq!(e.embedder_echo(5, 2_500), Some(1_500));
+        e.set_embedder_names(false);
+        e.on_injected(6, 3_000);
+        assert!(e.take_for_frame(true, true, 4_000, 4_100).is_some());
+    }
+
+    #[test]
+    fn a_stamp_the_heuristic_echoed_is_not_echoed_again_by_the_embedder() {
+        let mut e = armed();
+        e.on_injected(5, 1_000);
+        assert!(e.take_for_frame(true, true, 2_000, 2_100).is_some());
+        assert_eq!(e.embedder_echo(5, 2_500), None, "one input, one echo");
     }
 }

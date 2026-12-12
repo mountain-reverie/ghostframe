@@ -1471,29 +1471,94 @@ mod frame_info_wire {
         );
     }
 
-    /// Spec 8.5: the frame the embedder names carries that stamp with
-    /// `echo_source` 1, even when the heuristic holds a newer input; the newer
-    /// input is another input's and is echoed by the next unnamed frame, with
-    /// `echo_source` 0.
+    /// A bridge whose injector hands stamps to an embedder (`names_inputs`).
+    fn bridge_with_embedder_input(stamp: u32) -> IoBridge {
+        use crate::transport::client_caps::{ClientCapabilities, HelloMsg};
+        struct Stamping;
+        impl crate::transport::input_inject::InputInjector for Stamping {
+            fn pointer_move(&self, _: i16, _: i16) {}
+            fn pointer_button(&self, _: i16, _: i16, _: u8, _: bool) {}
+            fn wheel(&self, _: i16, _: i16) {}
+            fn key(&self, _: u32, _: bool) {}
+            fn names_inputs(&self) -> bool {
+                true
+            }
+        }
+        let mut b = framed_bridge();
+        b.host.input_injector = Some(Arc::new(Stamping));
+        b.apply_hello(
+            H,
+            HelloMsg {
+                caps: ClientCapabilities {
+                    supports_h264: false,
+                    input_echo: true,
+                },
+            },
+        );
+        inject_more(&mut b, 0x61, stamp);
+        b
+    }
+
+    /// Spec 8.5 / R18: an input delivered to an embedder is not armed for the
+    /// heuristic. An unrelated frame that changes first echoes nothing; the
+    /// frame the embedder names carries the stamp once, with `echo_source` 1
+    /// and `stages[0]` the span from injection to the frame's processing start.
     #[tokio::test]
     async fn embedder_echo_names_its_frame() {
-        let mut b = bridge_after_input(true, 0xAAAA);
-        inject_more(&mut b, 0x62, 0xBBBB);
+        let mut b = bridge_with_embedder_input(0xAAAA);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        commit_one_tile_frame(&mut b, 9, 900); // a cursor blink
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        b.note_capture_start();
+        std::thread::sleep(std::time::Duration::from_millis(40));
         commit_frame_naming(&mut b, 10, 1000, true, false, Some(0xAAAA));
         commit_one_tile_frame(&mut b, 11, 2000);
         send_all(&mut b);
         let infos = frame_infos(&b);
-        assert_eq!(infos.len(), 2, "{infos:?}");
-        let (named, guessed) = (&infos[0].1, &infos[1].1);
+        assert_eq!(infos.len(), 3, "{infos:?}");
+        let by_seq = |s: u32| {
+            infos
+                .iter()
+                .find(|(_, i)| i.frame_seq == s)
+                .map(|(_, i)| i)
+                .unwrap()
+        };
+        assert_eq!(
+            by_seq(9).input_echo,
+            None,
+            "the unrelated frame echoes nothing"
+        );
+        let named = by_seq(10);
         assert_eq!(named.input_echo, Some(0xAAAA));
         assert_eq!(
             named.echo_source,
             Some(ghostframe_protocol::frame_info::ECHO_SOURCE_EMBEDDER)
         );
-        assert!(named.stages.is_some());
-        assert_eq!(guessed.input_echo, Some(0xBBBB));
+        let [s0, s1] = named.stages.expect("stages travel with the echo");
+        assert!(
+            (20_000..60_000).contains(&s0),
+            "injection to processing start: {s0}"
+        );
+        assert!(s1 >= 40_000, "processing start to built: {s1}");
+        assert_eq!(by_seq(11).input_echo, None, "one input, one echo");
+    }
+
+    /// R18 (b): a stamp the heuristic already echoed is not echoed again when
+    /// the embedder names it (an injector that does not own the input).
+    #[tokio::test]
+    async fn a_stamp_echoed_once_is_not_echoed_again() {
+        let mut b = bridge_after_input(true, 0xAAAA);
+        commit_one_tile_frame(&mut b, 9, 900);
+        commit_frame_naming(&mut b, 10, 1000, true, false, Some(0xAAAA));
+        send_all(&mut b);
+        let infos = frame_infos(&b);
+        let echoes: Vec<_> = infos
+            .iter()
+            .filter(|(_, i)| i.input_echo.is_some())
+            .collect();
+        assert_eq!(echoes.len(), 1, "{infos:?}");
         assert_eq!(
-            guessed.echo_source,
+            echoes[0].1.echo_source,
             Some(ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC)
         );
     }

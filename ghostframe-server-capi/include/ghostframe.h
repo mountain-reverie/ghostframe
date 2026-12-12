@@ -154,6 +154,13 @@ typedef struct GfDisplayCallbacks {
  * message; a client's clock wraps after about 71 minutes, so a stamp can
  * repeat, and the library echoes the newest event that carried it.
  *
+ * The embedder owns the echo of every input it receives through this
+ * struct: the library's own guess (the first changed frame after an input)
+ * is off for them, so an embedder that never sets `GfFrame::has_input_echo`
+ * gets no echo for these inputs. The releases the library makes itself
+ * (`release_held`, keys it lets go of when a session ends) carry no event and
+ * are never echoed.
+ *
  * The struct grows by appending fields: set `struct_size` to
  * `sizeof(GfStampedInputCallbacks)` of the header you were built against. A
  * `struct_size` below the first version's size (the end of `release_held`)
