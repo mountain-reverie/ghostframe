@@ -32,16 +32,16 @@ use ghostframe_protocol::codec::solid::decode_solid;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    // Input layout: byte 0 and 1 steer the CDF53 header fields (generation and
-    // pass), byte 2 says what palette the differential's cache holds, and the
-    // rest is the payload. A short input still exercises the "too short" paths,
-    // which is why this does not bail out on len < 3.
+    // Input layout: bytes 0-1 are the CDF53 generation (u16, little-endian),
+    // byte 2 the pass, byte 3 says what palette the differential's cache holds,
+    // and the rest is the payload. A short input still exercises the "too
+    // short" paths, which is why this does not bail out on len < 4.
     let (generation, pass_idx) = match data {
-        [a, b, ..] => (u16::from(*a), *b & 0x0F),
+        [a, b, c, ..] => (u16::from_le_bytes([*a, *b]), *c & 0x0F),
         _ => (0, 0),
     };
-    let cached_count = data.get(2).copied().unwrap_or(0);
-    let payload = data.get(3..).unwrap_or(&[]);
+    let cached_count = data.get(3).copied().unwrap_or(0);
+    let payload = data.get(4..).unwrap_or(&[]);
 
     // None of these may panic on any input.
     let _ = decode_solid(payload);

@@ -42,7 +42,7 @@ fn tile_datagrams(
     x: u8,
     y: u8,
     codec: Codec,
-    generation: u8,
+    generation: u16,
     pass: u8,
     payload: &[u8],
     _mtu_payload: usize,
@@ -55,7 +55,7 @@ fn tile_datagrams(
             frame_seq,
             tile_x: u16::from(x),
             tile_y: u16::from(y),
-            generation: u16::from(generation),
+            generation,
             payload,
         }
         .encode(),
