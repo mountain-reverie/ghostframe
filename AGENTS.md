@@ -20,6 +20,8 @@ just ci-local           # the real gate: fmt, env-read guard, clippy --workspace
 just lint               # clippy --workspace --all-targets -- -D warnings
 just test-unit          # cargo test --workspace --lib (and --bins)
 just test-e2e           # containers + Chromium over a local headscale
+just install [PREFIX]   # make-install style: bins, both C libs (SONAME'd), headers,
+                        # .pc files; DESTDIR/LIBDIR/...; also debug-install, build-install
 just containers-build   # REQUIRED after any ghostframe-lib/ghostframe-server change,
                         # or e2e silently runs the stale image
 ```
