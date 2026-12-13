@@ -282,7 +282,9 @@ async fn showcase_presents_frames_under_weston_and_exits_cleanly() {
 /// idle -- almost no tile traffic after frame 1, which would starve this
 /// measurement. `--spinner` repaints a 64x64 region every 100 ms
 /// indefinitely (`ghostframe-test-pattern/src/main.rs`), giving a steady
-/// ~10 Hz stream of real damage for the whole run.
+/// ~10 Hz stream of real damage for the whole run. The test sets
+/// `CAPTURE_FPS=30`: without `--x11-sink` the container's default is 2 fps,
+/// which would sample that stream every 500 ms.
 ///
 /// That cadence also means this run incidentally covers both blit shapes
 /// `ExportRing::publish` can take: the export ring has 3 buffers, each with
@@ -373,7 +375,14 @@ async fn measure_publish_frame_pacing() {
         // once the CLI advertises the capability this test would silently
         // become an H.264 test instead of the tile-path test it was written
         // as. That is covered by `tests/h264.rs`; this one stays what it is.
-        extra_env: &[("GHOSTFRAME_TEST_FORCE_FRAME_MODE", "tile")],
+        //
+        // CAPTURE_FPS=30: the container entrypoint defaults to 2 fps for
+        // any scene without `--x11-sink`, which samples the spinner's
+        // 100 ms repaints every 500 ms and presents ~2 fps (#532).
+        extra_env: &[
+            ("GHOSTFRAME_TEST_FORCE_FRAME_MODE", "tile"),
+            ("CAPTURE_FPS", "30"),
+        ],
         gpu: false,
         webgpu: false,
         url_query_extra: "",
@@ -600,5 +609,15 @@ async fn measure_publish_frame_pacing() {
     assert!(
         frame_count > 0,
         "expected at least one frame presented before reporting pacing"
+    );
+    // The scene is a ~10 Hz stream: over MEASURE_DURATION that is ~450
+    // frames. A floor well under that, but far above the ~100 a 2 fps
+    // capture gives (#532), so a run that is not measuring the scene's
+    // cadence fails instead of reporting its numbers as if it were.
+    let min_frames = (MEASURE_DURATION.as_secs() * 7) as usize;
+    assert!(
+        frame_count >= min_frames,
+        "expected at least {min_frames} frames in {MEASURE_DURATION:?} of a ~10 Hz scene, \
+         got {frame_count}: is the server capturing at CAPTURE_FPS=30?"
     );
 }
