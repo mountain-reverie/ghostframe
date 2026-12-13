@@ -16,4 +16,13 @@ fn main() {
         .write_to_file(include_dir.join("ghostframe.h"));
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=cbindgen.toml");
+    // The ELF name of the shared library, `libghostframe.so.<major>`: a program
+    // linked against it records that name, and `ci/install.sh` installs under
+    // it, with the unversioned `.so` as a link for the linker. The C API has no
+    // ABI revision number of its own (the client's has `GF_ABI_VERSION`), so
+    // the crate's major version stands in for one.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        let major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap();
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libghostframe.so.{major}");
+    }
 }

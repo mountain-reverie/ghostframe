@@ -8,6 +8,31 @@ build-release: build-web
     ci/check-release-features.sh
     ci/check-release-binary.sh
 
+# --- make install -------------------------------------------------------
+#
+# A classic `make install` (ci/install.sh): the two binaries (ghostframe-server,
+# ghostframe), both C libraries (libghostframe, libghostframe_client: versioned
+# .so, the .so link, the .a), their headers, and a pkg-config file per library.
+# The prefix is the argument, else $PREFIX, else /usr/local; BINDIR, LIBDIR,
+# INCLUDEDIR, PKGCONFIGDIR and DESTDIR are honoured as make's are:
+#   just install ~/.local
+#   DESTDIR=/tmp/stage LIBDIR=/usr/lib64 just install /usr
+#   just build-install && sudo just install     # root never runs cargo
+# This is for packaging and embedders. A desktop deploy of the daemon is
+# `ghostframe-server install` (user unit, autostart; README "Install").
+
+# Build and install the release build under `prefix`.
+install prefix=env_var_or_default("PREFIX", "/usr/local"):
+    ci/install.sh all release {{prefix}}
+
+# Build and install the debug build (dev profile) under `prefix`.
+debug-install prefix=env_var_or_default("PREFIX", "/usr/local"):
+    ci/install.sh all debug {{prefix}}
+
+# The build `install` does, alone (`release` or `debug`), before `sudo just install`.
+build-install profile="release":
+    ci/install.sh build {{profile}}
+
 # --bins is not redundant: it is the only thing that runs the tests in binary
 # crates (ghostframe-server, ghostframe-e2e's codec_report). `--lib` skips them silently.
 test-unit:

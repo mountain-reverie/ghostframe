@@ -125,6 +125,33 @@ just build-web   # or ci/build-web.sh
 > client after pulling changes that touch it. `just test-e2e` does this for
 > you.
 
+### Installing under a prefix
+
+`just install` and `just debug-install` work like a `make install`
+(`ci/install.sh`). They build the release or the debug profile, then install:
+
+| Where | What |
+|---|---|
+| `$BINDIR` (`$PREFIX/bin`) | `ghostframe-server`, `ghostframe` |
+| `$LIBDIR` (`$PREFIX/lib`) | `libghostframe.so.0` and `libghostframe_client.so.1` (the SONAMEs), the unversioned `.so` links, the `.a` archives |
+| `$INCLUDEDIR` (`$PREFIX/include`) | `ghostframe.h`, `ghostframe_client.h` |
+| `$PKGCONFIGDIR` (`$LIBDIR/pkgconfig`) | `ghostframe.pc`, `ghostframe-client.pc` |
+
+```bash
+just install ~/.local                          # PREFIX defaults to /usr/local
+DESTDIR=/tmp/stage LIBDIR=/usr/lib64 just install /usr
+just build-install && sudo just install        # root installs, never builds
+cc app.c $(pkg-config --cflags --libs ghostframe-client)
+pkg-config --static --libs ghostframe-client   # Libs.private: rustc's native-static-libs
+```
+
+The SONAMEs are set by the crates' `build.rs`. The client library's comes from
+`GF_ABI_VERSION`. The server C API has no ABI number, so its crate's major
+version is used instead. The server and the client are built in two separate
+cargo invocations, so the server's `web-embed` feature is not unified into the
+client. This install is meant for packagers and embedders. To run the daemon in
+your own desktop session, use `ghostframe-server install` (README, "Install").
+
 ### Building only the native client
 
 A full workspace build is heavy: the tile engine, the VA-API encoders,
