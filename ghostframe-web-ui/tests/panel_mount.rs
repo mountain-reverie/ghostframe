@@ -9,6 +9,7 @@ use std::rc::Rc;
 use ghostframe_client_core::{ClientConfig, ClientCore, PollOutput};
 use ghostframe_protocol::stats::{
     MetricDescriptor, MetricGroup, MetricKind, MetricValue, StatsSample, StatsSchema,
+    StatsSubscribe,
 };
 use ghostframe_web_ui::{CoreBackend, mount_stats_panel};
 use wasm_bindgen::JsCast;
@@ -85,6 +86,13 @@ fn next_stream(core: &Rc<RefCell<ClientCore>>) -> Option<Vec<u8>> {
     }
 }
 
+/// The STATS_SUBSCRIBE record the core should write on the feedback stream.
+fn subscribe(on: bool) -> Vec<u8> {
+    let mut b = Vec::new();
+    StatsSubscribe { on }.encode(&mut b);
+    b
+}
+
 fn feed_server_stats(core: &Rc<RefCell<ClientCore>>, server_version: &str) {
     let schema = StatsSchema {
         schema_id: 1,
@@ -140,7 +148,7 @@ async fn the_tab_opens_and_closes_the_panel_and_the_core_is_told() {
     assert!(query(&container, ".gf-body").is_some());
     assert_eq!(
         next_stream(&core),
-        Some(vec![0x0B, 1]),
+        Some(subscribe(true)),
         "subscribe reached the core"
     );
     assert_eq!(stored().as_deref(), Some("1"));
@@ -151,7 +159,7 @@ async fn the_tab_opens_and_closes_the_panel_and_the_core_is_told() {
     assert!(query(&container, ".gf-body").is_none());
     assert_eq!(
         next_stream(&core),
-        Some(vec![0x0B, 0]),
+        Some(subscribe(false)),
         "unsubscribe reached the core"
     );
     assert_eq!(stored().as_deref(), Some("0"));
@@ -184,7 +192,7 @@ async fn a_panel_that_starts_open_subscribes_at_once_and_shows_server_rows() {
     feed_server_stats(&core, "0.1.0 (aab2fa2d)");
     let container = mount(&core);
     settle().await;
-    assert_eq!(next_stream(&core), Some(vec![0x0B, 1]));
+    assert_eq!(next_stream(&core), Some(subscribe(true)));
     let text = container.text_content().unwrap();
     assert!(text.contains("Round trip"), "{text}");
     assert!(text.contains("18.4 ms"), "{text}");
