@@ -1507,20 +1507,28 @@ async fn e2e_codec_transition() -> Result<()> {
 /// DECLINED and CONTENT_REJECTED, and the adaptive FEC sends no repair until
 /// loss is shown. So this test loses real packets with `tc netem` on the
 /// server's egress (the injected `GHOSTFRAME_OUTBOUND_LOSS_*` drops records
-/// before they are bundled, which FEC never sees), keeps a spinner moving so
-/// blocks keep closing, and waits for the server to have read status records.
+/// before they are bundled, which FEC never sees), keeps the whole screen
+/// moving so bundles keep flowing, and waits for the server to have read
+/// status records.
 ///
-/// The loss is 10 %, not a realistic 3 %: the spinner sends only a few
-/// datagrams a second, and the controller engages on 3 losses inside its 5 s
-/// engage window. At 3 % that averaged about one loss per window, and FEC
-/// engaged inside 60 s on one CI run and not on the next.
+/// The controller engages on 3 losses inside its 5 s engage window, so the
+/// scene must send enough datagrams for a lossy link to show them. The
+/// spinner does not: one 64x64 square is about one small bundle a frame, and
+/// at the ~2 frames a second a CI runner captures, FEC engaged inside 60 s
+/// on one run and never on the next, at 3 % and at 10 % alike. A trickle
+/// like that is meant to be repaired by retransmission alone. The scene is
+/// `--mode-switch-cycle 1` with `bands`: 1 s static, then 1 s with every
+/// tile recoloured each tick, each a 4-byte Solid tile, so a frame is about
+/// 13 bundles that cost almost nothing to encode or decode, and the tile
+/// codec keeps the motion (see `cycle::Motion::Bands`). At 10 % loss that
+/// is about 6 losses a window even at 2 frames a second.
 /// A wrong kind byte would show as `unknown_stream_kinds` with no status
 /// record, and be repaired by retransmission otherwise unseen.
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_repair_status_stream_reaches_the_server() -> Result<()> {
     use ghostframe_e2e::harness::net_shape::NetShape;
 
-    let setup = setup_e2e_webgpu("--solid-red --spinner").await?;
+    let setup = setup_e2e_webgpu("--x11-sink --mode-switch-cycle 1 --motion bands").await?;
     let container = setup.server.server_container_name.clone();
     NetShape {
         delay_us: 5_000,
