@@ -1509,6 +1509,11 @@ async fn e2e_codec_transition() -> Result<()> {
 /// server's egress (the injected `GHOSTFRAME_OUTBOUND_LOSS_*` drops records
 /// before they are bundled, which FEC never sees), keeps a spinner moving so
 /// blocks keep closing, and waits for the server to have read status records.
+///
+/// The loss is 10 %, not a realistic 3 %: the spinner sends only a few
+/// datagrams a second, and the controller engages on 3 losses inside its 5 s
+/// engage window. At 3 % that averaged about one loss per window, and FEC
+/// engaged inside 60 s on one CI run and not on the next.
 /// A wrong kind byte would show as `unknown_stream_kinds` with no status
 /// record, and be repaired by retransmission otherwise unseen.
 #[tokio::test(flavor = "multi_thread")]
@@ -1519,7 +1524,7 @@ async fn e2e_repair_status_stream_reaches_the_server() -> Result<()> {
     let container = setup.server.server_container_name.clone();
     NetShape {
         delay_us: 5_000,
-        loss_pct: 3.0,
+        loss_pct: 10.0,
         ..NetShape::perfect()
     }
     .apply(&container)
@@ -1530,16 +1535,23 @@ async fn e2e_repair_status_stream_reaches_the_server() -> Result<()> {
         "lossy netem was not applied to {container}; qdisc reads: {qdisc:?}"
     );
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let health = loop {
         let logs = helpers::read_server_logs_stripped(&container);
         match helpers::inbound_stream_health(&logs) {
             Ok(h) if h.status_records > 0 => break h,
             last if std::time::Instant::now() >= deadline => {
                 NetShape::clear(&container).ok();
+                // `adapt_state="clean"` here means FEC never engaged (too few
+                // losses), not a stream fault.
+                let adapt = logs
+                    .lines()
+                    .rev()
+                    .find(|l| l.contains("fec v2 adapt"))
+                    .unwrap_or("no `fec v2 adapt` line");
                 panic!(
-                    "the server read no repair-status record within 60 s of 3 % loss \
-                     (a wrong stream-kind byte, or FEC never engaged): {last:?}"
+                    "the server read no repair-status record within 120 s of 10 % loss \
+                     (a wrong stream-kind byte, or FEC never engaged): {last:?}; {adapt}"
                 )
             }
             _ => tokio::time::sleep(Duration::from_millis(500)).await,
