@@ -240,6 +240,26 @@ impl Default for StartBucket {
 }
 
 impl StartBucket {
+    /// A bucket with no tokens. E2E test builds only, through
+    /// `GHOSTFRAME_SESSION_START_BUCKET_EMPTY`.
+    ///
+    /// The e2e test that checks the 0x6705 close code reaches the browser page
+    /// needs a refused session start. It cannot reliably drain the normal
+    /// bucket by reloading the page: a reload round takes at least the page's
+    /// own load time, and on a loaded CI runner that plus the settle is at or
+    /// above [`SESSION_START_REFILL`] (2 s), so each start is refunded before
+    /// the next one and the bucket stays near full (issue #525). Starting
+    /// empty makes the first start the bucket judges fail. `at` is left
+    /// `None` on purpose: the first [`take`](Self::take) earns no refill,
+    /// however long the test waited before it, so that start is refused
+    /// deterministically.
+    pub(super) fn empty() -> Self {
+        Self {
+            tokens: 0.0,
+            at: None,
+        }
+    }
+
     /// Refill for the time since the last call, then take one token. `false`
     /// when none is left (nothing is taken).
     pub(super) fn take(&mut self, now: std::time::Instant) -> bool {

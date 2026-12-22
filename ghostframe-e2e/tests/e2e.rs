@@ -5710,84 +5710,45 @@ async fn page_body_text(page: &chromiumoxide::Page) -> String {
 
 /// A browser reports a bare QUIC close as "Connection lost." and never reads
 /// the code, so the server's own close codes only reach the page in a
-/// CLOSE_WEBTRANSPORT_SESSION capsule. Reload the page until the server's
-/// session-start bucket (4 starts, one more per 2 s) runs dry: the newcomer
-/// that is refused must show the 0x6705 overlay ("Too many connections ...").
+/// CLOSE_WEBTRANSPORT_SESSION capsule. The next session start must be refused
+/// with 0x6705 and show the page's "Too many connections ..." overlay.
 ///
 /// Without the capsule `closed` rejects, the web client's `closeCode` is never
 /// read, and the page shows nothing; the body text stays at "Connection lost.".
 ///
-/// Two limits shape the loop, and neither may be met by a fixed pace:
-///
-/// - A HELLO spends a token only once the page has sent it, and it does that
-///   after the load, when WebGPU is up and the transport is `ready` (the page
-///   says `Connected!`). That is the machine's time: about 0.15 s on a
-///   workstation, and on a slow CI runner the page was still at
-///   "Connecting..." 1.05 s after its reload. A reload every 1.05 s, as this
-///   test once did, then interrupts the page before its HELLO on every round:
-///   the bucket stays full, the server logs no refusal and the page sits at
-///   "Connecting..." for all 40 reloads. Each round therefore waits for
-///   `Connected!` (the HELLO follows at once) and gives a refusal a moment to
-///   reach the page.
-/// - A HELLO that displaces the live session less than 1 s after the last
-///   such HELLO is refused with 0x6703, which spends no token and which the
-///   page does not explain. The server keeps the old page's session until it
-///   notices the close, so each reload is a displacement. The next reload
-///   waits until its HELLO will be [`HELLO_SPACING`] after the last one.
-///
-/// A round is then as long as the page needs (at least `HELLO_SPACING`), and
-/// the bucket drains while a round is shorter than the 2 s a token takes to
-/// come back: the deadline is generous about how many rounds that takes, not
-/// about how slow a round may be.
+/// The server is started with its session-start bucket empty
+/// (`GHOSTFRAME_SESSION_START_BUCKET_EMPTY`). Draining the normal bucket (4
+/// starts, one more per 2 s) by reloading the page cannot be made reliable: a
+/// round takes at least the page's own load time, and on a loaded CI runner
+/// that plus the settle is at or above the 2 s a token takes to come back, so
+/// the bucket stays near full for every round and no start is ever refused
+/// (issue #525). With the bucket empty, the setup's page load is the
+/// first-ever session (exempt from the bucket and spending no token), and the
+/// reload's HELLO is the first start the bucket judges. Its reference instant
+/// is unset until that take, so no refill is credited however long the test
+/// took to get here: the refusal is deterministic.
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_refused_session_start_reaches_the_page_as_a_close_code() -> Result<()> {
-    /// Just over the server's takeover interval (1 s).
-    const HELLO_SPACING: Duration = Duration::from_millis(1200);
-    /// What a refusal needs to reach the page after `Connected!`: the server
-    /// waits 50 ms before it closes, plus the path back.
-    const REFUSAL_SETTLE: Duration = Duration::from_millis(300);
-
-    let setup = setup_e2e_webgpu("--solid-red").await?;
+    let setup = setup_e2e_webgpu_with_env(
+        "--solid-red",
+        &[("GHOSTFRAME_SESSION_START_BUCKET_EMPTY", "1")],
+    )
+    .await?;
     let page = setup.page();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    // The setup's already-connected page was the first session ever; this
+    // reload starts the next one, which the empty bucket refuses.
+    page.reload().await?;
     let mut last_text = String::new();
-    let mut round = 0u32;
-    // When the previous round's page connected, and how long its load took.
-    let mut previous: Option<(tokio::time::Instant, Duration)> = None;
     while tokio::time::Instant::now() < deadline {
-        round += 1;
-        if let Some((connected_at, took)) = previous {
-            // This round's HELLO comes about `took` after its reload.
-            tokio::time::sleep_until(connected_at + HELLO_SPACING.saturating_sub(took)).await;
+        last_text = page_body_text(page).await;
+        if last_text.contains("Too many connections") {
+            return Ok(());
         }
-        let started = tokio::time::Instant::now();
-        page.reload().await?;
-        let mut connected_at: Option<tokio::time::Instant> = None;
-        loop {
-            last_text = page_body_text(page).await;
-            if last_text.contains("Too many connections") {
-                eprintln!("round {round}: the 0x6705 overlay is on the page");
-                return Ok(());
-            }
-            if connected_at.is_none() && last_text.contains("Connected!") {
-                let now = tokio::time::Instant::now();
-                connected_at = Some(now);
-                previous = Some((now, now - started));
-            }
-            let settled = connected_at.is_some_and(|t| t.elapsed() >= REFUSAL_SETTLE);
-            if settled || started.elapsed() >= Duration::from_secs(30) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        eprintln!(
-            "round {round}: {} ms, not refused with 0x6705; page text: {:?}",
-            started.elapsed().as_millis(),
-            last_text.lines().collect::<Vec<_>>()
-        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!(
-        "no start was refused with a close code the page could read in {round} rounds; \
-         last page text:\n{last_text}"
+        "the reload after the first session was not refused with a close code the page \
+         could read; last page text:\n{last_text}"
     );
 }

@@ -957,7 +957,11 @@ impl IoBridge {
                 session_started_at: None,
                 last_disconnect_at: None,
                 last_takeover_at: None,
-                session_starts: session::StartBucket::default(),
+                session_starts: if lib_config.transport.session_start_bucket_empty {
+                    session::StartBucket::empty()
+                } else {
+                    session::StartBucket::default()
+                },
                 session_start_refusals: 0,
                 session_start_refusal_warned_at: None,
                 client_caps: crate::transport::client_caps::ClientCapabilities::default(),

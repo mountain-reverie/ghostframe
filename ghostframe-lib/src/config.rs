@@ -233,6 +233,15 @@ pub struct TransportConfig {
     /// From `GHOSTFRAME_SKIP_PALETTE_SESSION_RESET=1|true`. See
     /// `IoBridge::maybe_fire_session_reset`'s doc comment.
     pub skip_palette_session_reset: bool,
+    /// From `GHOSTFRAME_SESSION_START_BUCKET_EMPTY=1|true`: start the
+    /// session-start token bucket with no tokens instead of the full burst.
+    /// E2E only. The test that reads the 0x6705 close code on the page needs
+    /// a refused start, and draining the normal bucket by reloading is
+    /// unreliable: a round takes at least the page's own load time, which on
+    /// a loaded runner is about the 2 s a token takes to come back, so the
+    /// bucket never empties (issue #525). Starting empty makes the first
+    /// start after the exempt first-ever session deterministically refused.
+    pub session_start_bucket_empty: bool,
     /// Overrides `sample_all_path_stats`'s `bytes_per_us`. From
     /// `GHOSTFRAME_TEST_FORCE_BYTES_PER_US`; accepts any value `> 0.0`.
     pub test_force_bytes_per_us: Option<f32>,
@@ -541,6 +550,12 @@ impl TransportConfig {
             skip_palette_session_reset: test_flag(|| {
                 matches!(
                     get("GHOSTFRAME_SKIP_PALETTE_SESSION_RESET").as_deref(),
+                    Some("1") | Some("true")
+                )
+            }),
+            session_start_bucket_empty: test_flag(|| {
+                matches!(
+                    get("GHOSTFRAME_SESSION_START_BUCKET_EMPTY").as_deref(),
                     Some("1") | Some("true")
                 )
             }),
@@ -1627,6 +1642,19 @@ mod tests {
         );
         assert!(
             !TransportConfig::from_lookup(lookup(&[])).skip_palette_session_reset,
+            "unset must yield false"
+        );
+    }
+
+    #[test]
+    fn transport_config_parses_session_start_bucket_empty() {
+        assert!(
+            TransportConfig::from_lookup(lookup(&[("GHOSTFRAME_SESSION_START_BUCKET_EMPTY", "1")]))
+                .session_start_bucket_empty,
+            "env=1 must yield true"
+        );
+        assert!(
+            !TransportConfig::from_lookup(lookup(&[])).session_start_bucket_empty,
             "unset must yield false"
         );
     }
