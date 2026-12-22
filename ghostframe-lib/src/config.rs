@@ -241,6 +241,11 @@ pub struct TransportConfig {
     /// a loaded runner is about the 2 s a token takes to come back, so the
     /// bucket never empties (issue #525). Starting empty makes the first
     /// start after the exempt first-ever session deterministically refused.
+    ///
+    /// Gated like `outbound_loss`: this is an admission fault, not a tuning
+    /// knob, so in a build without `test-loss-injection` the field does not
+    /// exist and an embedding caller cannot select an empty bucket.
+    #[cfg(any(test, feature = "test-loss-injection"))]
     pub session_start_bucket_empty: bool,
     /// Overrides `sample_all_path_stats`'s `bytes_per_us`. From
     /// `GHOSTFRAME_TEST_FORCE_BYTES_PER_US`; accepts any value `> 0.0`.
@@ -553,6 +558,7 @@ impl TransportConfig {
                     Some("1") | Some("true")
                 )
             }),
+            #[cfg(any(test, feature = "test-loss-injection"))]
             session_start_bucket_empty: test_flag(|| {
                 matches!(
                     get("GHOSTFRAME_SESSION_START_BUCKET_EMPTY").as_deref(),
@@ -1107,6 +1113,7 @@ mod tests {
         assert!(cfg.transport.outbound_bandwidth_cap_bps.is_none());
         assert!(cfg.transport.oob_inject_at.is_none());
         assert!(!cfg.transport.skip_palette_session_reset);
+        assert!(!cfg.transport.session_start_bucket_empty);
         assert!(cfg.transport.test_force_bytes_per_us.is_none());
         assert!(!cfg.diagnostics.diagnose_tiles);
         assert!(!cfg.diagnostics.diagnose_gpu_pipeline);

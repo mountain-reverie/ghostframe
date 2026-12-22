@@ -252,7 +252,9 @@ impl StartBucket {
     /// empty makes the first start the bucket judges fail. `at` is left
     /// `None` on purpose: the first [`take`](Self::take) earns no refill,
     /// however long the test waited before it, so that start is refused
-    /// deterministically.
+    /// deterministically. Compiled out with the knob it serves (see
+    /// `TransportConfig::session_start_bucket_empty`).
+    #[cfg(any(test, feature = "test-loss-injection"))]
     pub(super) fn empty() -> Self {
         Self {
             tokens: 0.0,

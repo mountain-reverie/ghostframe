@@ -957,11 +957,14 @@ impl IoBridge {
                 session_started_at: None,
                 last_disconnect_at: None,
                 last_takeover_at: None,
+                #[cfg(any(test, feature = "test-loss-injection"))]
                 session_starts: if lib_config.transport.session_start_bucket_empty {
                     session::StartBucket::empty()
                 } else {
                     session::StartBucket::default()
                 },
+                #[cfg(not(any(test, feature = "test-loss-injection")))]
+                session_starts: session::StartBucket::default(),
                 session_start_refusals: 0,
                 session_start_refusal_warned_at: None,
                 client_caps: crate::transport::client_caps::ClientCapabilities::default(),
