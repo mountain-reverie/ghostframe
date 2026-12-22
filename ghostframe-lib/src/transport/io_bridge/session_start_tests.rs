@@ -84,6 +84,45 @@ fn start_bucket_allows_the_burst_then_refills() {
     assert!(!bucket.take(t2), "the cap is the burst, not the idle time");
 }
 
+/// The e2e hook: a bucket that starts empty refuses the first start it judges
+/// no matter how long after creation that is, because its reference instant is
+/// unset until that first `take` earns no refill (issue #525).
+#[test]
+fn an_empty_start_bucket_refuses_the_first_take_however_late() {
+    let t0 = Instant::now();
+    let mut bucket = StartBucket::empty();
+    assert!(
+        !bucket.take(t0 + SESSION_START_REFILL * 100),
+        "no interval is credited before the first take"
+    );
+    // Only after that refused take does the clock start earning.
+    assert!(!bucket.take(t0 + SESSION_START_REFILL * 100 + SESSION_START_REFILL / 2));
+    assert!(bucket.take(t0 + SESSION_START_REFILL * 101));
+}
+
+#[tokio::test]
+async fn an_empty_bucket_refuses_the_start_after_the_first_ever_session() {
+    let handles: Vec<ConnectionHandle> = (0..2).map(ConnectionHandle).collect();
+    let (ours, _peer) = UnixStream::pair().expect("pair");
+    let server = QuicServer::new().expect("server");
+    let mut bridge = IoBridge::new_with_stream_for_test(ours, server);
+    bridge.sessions.session_starts = StartBucket::empty();
+    for &h in &handles {
+        bridge
+            .sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
+    }
+
+    // The first session ever costs no token and is accepted as before.
+    bridge.apply_hello(handles[0], hello());
+    assert!(bridge.is_live(handles[0]));
+    // The next start is the first one the empty bucket judges, and is refused.
+    bridge.forget_session(handles[0]);
+    bridge.apply_hello(handles[1], hello());
+    assert!(!bridge.is_live(handles[1]), "the empty bucket refuses it");
+}
+
 #[test]
 fn start_bucket_ignores_a_clock_that_goes_backwards() {
     let t0 = Instant::now() + Duration::from_secs(100);
