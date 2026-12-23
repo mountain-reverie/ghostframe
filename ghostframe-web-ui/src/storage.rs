@@ -27,6 +27,18 @@ pub(crate) fn save_open(open: bool) {
     }
 }
 
+/// A generic persisted flag: `"1"` is on; anything else, or nothing, is off.
+pub(crate) fn load_flag(key: &str) -> bool {
+    let stored = storage().and_then(|s| s.get_item(key).ok()).flatten();
+    stored.as_deref() == Some("1")
+}
+
+pub(crate) fn save_flag(key: &str, on: bool) {
+    if let Some(s) = storage() {
+        let _ = s.set_item(key, if on { "1" } else { "0" });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_open;

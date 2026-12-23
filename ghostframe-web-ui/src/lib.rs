@@ -15,10 +15,12 @@ use wasm_bindgen::JsValue;
 pub mod backend;
 pub mod components;
 pub mod format;
+mod logging;
 pub mod spark;
 mod storage;
 
 pub use backend::CoreBackend;
+pub use logging::Logging;
 
 /// What the panel needs from the session, and all it may touch.
 pub trait PanelBackend {
