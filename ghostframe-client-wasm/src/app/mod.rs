@@ -33,4 +33,6 @@ pub mod js;
 #[cfg(target_arch = "wasm32")]
 pub mod streams;
 #[cfg(target_arch = "wasm32")]
+pub mod viewport;
+#[cfg(target_arch = "wasm32")]
 pub mod webcodecs;
