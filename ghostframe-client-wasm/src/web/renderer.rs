@@ -17,6 +17,8 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
+use crate::app::layout::{Viewport, fit_rect};
+
 use super::h264::H264Blit;
 use super::logic::{Cdf53Mode, PaintInputs, pick_canvas_format, should_skip_paint, summarize_us};
 use super::present::Present;
@@ -99,6 +101,8 @@ pub struct WebRenderer {
     h264_dropped: u32,
     /// `None` until the first accepted `FrameDimensions`.
     size: Option<(u32, u32)>,
+    /// `None` until the page announces its viewport.
+    viewport: Option<Viewport>,
     dirty: bool,
     paint_ticks: u32,
     submits: u32,
@@ -268,6 +272,7 @@ impl WebRenderer {
             pending_h264: Vec::new(),
             h264_dropped: 0,
             size: None,
+            viewport: None,
             dirty: false,
             paint_ticks: 0,
             submits: 0,
@@ -341,7 +346,33 @@ impl WebRenderer {
         );
         self.fb_epoch += 1;
         self.dirty = true;
+        self.apply_layout();
         self.configure_surface()
+    }
+
+    /// Store the current browser viewport and apply fit/center CSS using the
+    /// current framebuffer size, if one has been announced yet.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.viewport = Some(viewport);
+        self.apply_layout();
+    }
+
+    fn apply_layout(&self) {
+        let (Some(viewport), Some((fb_w, fb_h))) = (self.viewport, self.size) else {
+            return;
+        };
+        let Some(rect) = fit_rect(fb_w, fb_h, viewport) else {
+            return;
+        };
+        let style = self.canvas.style();
+        let set = |name: &str, value: f64| {
+            let _ = style.set_property(name, &format!("{value}px"));
+        };
+        let _ = style.set_property("position", "fixed");
+        set("left", rect.left);
+        set("top", rect.top);
+        set("width", rect.width);
+        set("height", rect.height);
     }
 
     /// Run one rAF's worth of painting. `Err` is only a present failure (the
