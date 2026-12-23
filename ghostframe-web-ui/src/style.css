@@ -13,3 +13,4 @@
 .gf-row.gf-local .gf-spark { color: #7ee787; }
 .gf-row.gf-stale .gf-label, .gf-row.gf-stale .gf-value, .gf-row.gf-stale .gf-spark { color: #666; }
 .gf-rejected { margin-top: 10px; color: #8a8a8a; }
+.gf-toggle { display: flex; align-items: center; gap: 6px; margin: 6px 0; color: #bbb; cursor: pointer; }

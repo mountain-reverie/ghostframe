@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use ghostframe_client_core::{ClientCore, StatsView};
 
-use crate::PanelBackend;
+use crate::{Logging, PanelBackend};
 
 /// Microseconds on the page's `performance.now()` clock: the clock the Rust
 /// client (`ghostframe-client-wasm/src/app`) gives every `now_us` it passes the core, so staleness compares like with
@@ -32,14 +32,16 @@ pub struct CoreBackend {
     last: RefCell<StatsView>,
     /// Subscribe requests that could not be queued; see `set_subscribed`.
     dropped: Cell<u32>,
+    logging: Logging,
 }
 
 impl CoreBackend {
-    pub fn new(core: Rc<RefCell<ClientCore>>) -> Self {
+    pub fn new(core: Rc<RefCell<ClientCore>>, logging: Logging) -> Self {
         CoreBackend {
             core,
             last: RefCell::new(StatsView::default()),
             dropped: Cell::new(0),
+            logging,
         }
     }
 
@@ -72,5 +74,13 @@ impl PanelBackend for CoreBackend {
                 );
             }
         }
+    }
+
+    fn debug_log(&self) -> bool {
+        self.logging.enabled()
+    }
+
+    fn set_debug_log(&self, on: bool) {
+        self.logging.set(on);
     }
 }

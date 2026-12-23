@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use ghostframe_client_core::{MetricKind, StatsView};
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
 use crate::format::{DASH, format_row};
 use crate::spark::{HEIGHT, WIDTH, points_attr, sparkline_points};
@@ -115,6 +116,7 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
     // Rc is not Send; the panel runs on the one browser thread.
     let backend = StoredValue::new_local(backend);
     let open = RwSignal::new(storage::load_open());
+    let debug = RwSignal::new(backend.with_value(|b| b.debug_log()));
     let stats = RwSignal::new(StatsView::default());
     let refresh = move || backend.with_value(|b| stats.set(b.view()));
 
@@ -179,6 +181,22 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
             <Show when=move || open.get()>
                 <div class="gf-body">
                     <VersionRow view=stats />
+                    <label class="gf-toggle" on:mousedown=move |ev| ev.prevent_default()>
+                        <input
+                            type="checkbox"
+                            data-testid="debug-log-toggle"
+                            prop:checked=move || debug.get()
+                            on:change=move |ev| {
+                                let checked = ev
+                                    .target()
+                                    .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                    .is_some_and(|input| input.checked());
+                                debug.set(checked);
+                                backend.with_value(|b| b.set_debug_log(checked));
+                            }
+                        />
+                        " Debug log"
+                    </label>
                     <For
                         each=move || groups.get()
                         key=|g| g.0
