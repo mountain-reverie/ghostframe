@@ -243,8 +243,7 @@ async fn viewport_changes_queue_display_info_then_mode_and_skip_duplicates() {
         .await
         .unwrap();
     div(&document, "status");
-    div(&document, "log");
-    let log = Rc::new(PageLog::find(&document).unwrap());
+    let log = Rc::new(PageLog::find(&document, Logging::load()).unwrap());
     let now_us = (now_ms() * 1000.0).round() as u64;
     let app = App::new(AppParts {
         flags: PageFlags::from_params(&[], None, false),
@@ -316,8 +315,7 @@ async fn viewport_change_without_feedback_still_lays_out() {
         })
         .unwrap();
     div(&document, "status");
-    div(&document, "log");
-    let log = Rc::new(PageLog::find(&document).unwrap());
+    let log = Rc::new(PageLog::find(&document, Logging::load()).unwrap());
     let now_us = (now_ms() * 1000.0).round() as u64;
     let app = App::new(AppParts {
         flags: PageFlags::from_params(&[], None, false),
