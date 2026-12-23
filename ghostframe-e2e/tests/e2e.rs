@@ -636,13 +636,13 @@ async fn e2e_solid_color_body<B: helpers::BrowserSession>(browser: &mut B) -> Re
         {
             println!("canvas size: {csz}");
         }
-        if let Ok(log_content) = browser
+        if let Ok(console_log) = browser
             .evaluate::<String>(
-                "Array.from(document.getElementById('log')?.querySelectorAll('div') || []).map(d => d.textContent).join('|')",
+                "JSON.stringify((window.__ghostframeHealth && window.__ghostframeHealth().console) || [])",
             )
             .await
         {
-            println!("page log: {log_content}");
+            println!("console log: {console_log}");
         }
         if let Ok(stats) = browser
             .evaluate::<String>("JSON.stringify(window.__ghostframeStats)")
