@@ -402,13 +402,17 @@ jobs:
           cargo test -p ghostframe-e2e --test chromium_probe -- --nocapture 2>&1 \
             | tee /tmp/ghostframe-probe/chromium-codecs.log
 
-      # This job only ever invokes `--test e2e`, below. `ghostframe-e2e`
-      # also has four other integration-test *binaries* --
-      # `tests/native_client.rs`, `tests/showcase.rs`, `tests/h264.rs` and
-      # `tests/eviction.rs` -- and none of them is named here, or anywhere else
+      # This job only ever invokes `--test e2e` and `--test display_resize`,
+      # below. `ghostframe-e2e` also has other integration-test *binaries* --
+      # `tests/native_client.rs`, `tests/showcase.rs`, `tests/h264.rs`,
+      # `tests/eviction.rs` and `tests/display_negotiation.rs` (which also needs
+      # the host's VKMS setup) -- and none of them is named here, or anywhere else
       # in this file. That is deliberate, not an oversight: each needs a
       # real GPU with VA-API and (for native_client.rs, h264.rs, and
       # eviction.rs) the host's VKMS setup, none of which this runner has.
+      # `display_resize` uses the dummy Xorg driver and Chromium's WebGPU
+      # over Weston's XWayland with software Vulkan, so it needs no GPU or
+      # VKMS and runs here on every push.
       # Per this project's convention, the skip lives here where a workflow
       # reader finds it, not as `#[ignore]` on the tests themselves -- see
       # `ghostframe-client-gpu/README.md`'s test-target table for the full
@@ -429,6 +433,11 @@ jobs:
             --test-threads=1 \
             ${{ steps.skip-args.outputs.args }} \
             2>&1 | tee /tmp/ghostframe-cargo-test.log
+
+      - name: Run browser display-resize e2e tests
+        run: |
+          set -o pipefail
+          cargo test -p ghostframe-e2e --test display_resize -- --test-threads=1 2>&1 | tee /tmp/ghostframe-display-resize-test.log
 
       - name: Collect the core of a crashed test binary
         if: failure()
