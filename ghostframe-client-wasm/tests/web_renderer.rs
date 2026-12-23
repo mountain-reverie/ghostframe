@@ -802,3 +802,107 @@ async fn an_8k_frame_decodes_cdf53_in_its_last_tile_on_whichever_path_it_gets() 
         "the last tile of an 8K frame"
     );
 }
+
+fn canvas_of(document: &web_sys::Document) -> (web_sys::HtmlCanvasElement, web_sys::HtmlElement) {
+    let canvas: web_sys::HtmlCanvasElement =
+        document.create_element("canvas").unwrap().unchecked_into();
+    let host: web_sys::HtmlElement = document.create_element("div").unwrap().unchecked_into();
+    document.body().unwrap().append_child(&host).unwrap();
+    host.append_child(&canvas).unwrap();
+    (canvas, host)
+}
+
+fn near_css(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1.0
+}
+
+#[wasm_bindgen_test]
+async fn a_framebuffer_is_fitted_and_centred_in_the_viewport() {
+    use ghostframe_client_wasm::app::layout::Viewport;
+    let (canvas, _host) = canvas_of(&web_sys::window().unwrap().document().unwrap());
+    let mut r = WebRenderer::create(canvas.clone(), "auto".into())
+        .await
+        .unwrap();
+    r.set_viewport(Viewport {
+        css_width: 800.0,
+        css_height: 500.0,
+        dpr: 1.0,
+    });
+    r.apply(dims(1024, 768)).unwrap();
+    let rect = canvas.get_bounding_client_rect();
+    assert!(near_css(rect.width(), 666.667), "width {}", rect.width());
+    assert!(near_css(rect.height(), 500.0), "height {}", rect.height());
+    assert!(near_css(rect.left(), 66.667), "left {}", rect.left());
+    assert!(near_css(rect.top(), 0.0), "top {}", rect.top());
+    assert_eq!((canvas.width(), canvas.height()), (1024, 768));
+
+    use ghostframe_client_wasm::app::input_map::{CanvasRect, canvas_to_fb};
+    let r = canvas.get_bounding_client_rect();
+    let rect = CanvasRect {
+        left: r.left(),
+        top: r.top(),
+        width: r.width(),
+        height: r.height(),
+    };
+    assert_eq!(canvas_to_fb(rect.left, rect.top, rect, (1024, 768)), (0, 0));
+    assert_eq!(
+        canvas_to_fb(
+            rect.left + rect.width / 2.0,
+            rect.top + rect.height / 2.0,
+            rect,
+            (1024, 768)
+        ),
+        (512, 384)
+    );
+    assert_eq!(
+        canvas_to_fb(
+            rect.left + rect.width - 0.001,
+            rect.top + rect.height - 0.001,
+            rect,
+            (1024, 768),
+        ),
+        (1023, 767)
+    );
+}
+
+#[wasm_bindgen_test]
+async fn a_new_frame_dimensions_reapplies_the_viewport_layout() {
+    use ghostframe_client_wasm::app::layout::Viewport;
+    let (canvas, _host) = canvas_of(&web_sys::window().unwrap().document().unwrap());
+    let mut r = WebRenderer::create(canvas.clone(), "auto".into())
+        .await
+        .unwrap();
+    r.set_viewport(Viewport {
+        css_width: 800.0,
+        css_height: 600.0,
+        dpr: 1.0,
+    });
+    r.apply(dims(640, 480)).unwrap();
+    let centered = canvas.get_bounding_client_rect();
+    assert!(near_css(centered.left(), 80.0) && near_css(centered.top(), 60.0));
+    r.apply(dims(800, 600)).unwrap();
+    let filled = canvas.get_bounding_client_rect();
+    assert!(near_css(filled.left(), 0.0) && near_css(filled.top(), 0.0));
+    assert!(near_css(filled.width(), 800.0) && near_css(filled.height(), 600.0));
+    assert_eq!((canvas.width(), canvas.height()), (800, 600));
+}
+
+#[wasm_bindgen_test]
+async fn without_a_viewport_the_canvas_keeps_its_natural_size() {
+    let (canvas, _host) = canvas_of(&web_sys::window().unwrap().document().unwrap());
+    let mut r = WebRenderer::create(canvas.clone(), "auto".into())
+        .await
+        .unwrap();
+    r.apply(dims(64, 48)).unwrap();
+    assert_eq!((canvas.width(), canvas.height()), (64, 48));
+    assert!(
+        canvas
+            .style()
+            .get_property_value("width")
+            .unwrap_or_default()
+            .is_empty(),
+        "lossless mode must not receive fit styles"
+    );
+    let rect = canvas.get_bounding_client_rect();
+    assert!(near_css(rect.width(), 64.0) && near_css(rect.height(), 48.0));
+}
