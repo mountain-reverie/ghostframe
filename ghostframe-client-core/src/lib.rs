@@ -354,6 +354,20 @@ impl ClientCore {
         };
     }
 
+    /// Queue a fresh DISPLAY_INFO after the display facts changed mid-session
+    /// (for example a browser DPR/monitor change). The server accepts repeated
+    /// display-info messages and carries the latest scale into later modes.
+    pub fn update_display_info(&mut self, display: ClientDisplay) {
+        self.outbox
+            .push_back(PollOutput::Stream(loss_tracker::encode_display_info(
+                display.max_width,
+                display.max_height,
+                display.scale_milli,
+                display.mm_width,
+                display.mm_height,
+            )));
+    }
+
     /// Queue a display-mode request. The server clamps it and reports what
     /// it actually set through the existing frame-dimensions message --
     /// callers must render what arrives, not what they asked for.
@@ -968,5 +982,80 @@ mod stats_tests {
         assert_eq!(nack_datagrams, 1, "premise: one NACK datagram went out");
         core.on_timeout(2_000_000);
         assert_eq!(row_rate(&core, 2_000_000, "NACKs sent"), Some(3.0));
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    use ghostframe_protocol::feedback_stream::{
+        DISPLAY_INFO_MSG_TYPE, DISPLAY_MODE_MSG_TYPE, DisplayInfoMsg, DisplayModeMsg,
+        HELLO_MSG_TYPE,
+    };
+
+    fn drain_streams(core: &mut ClientCore) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Some(PollOutput::Stream(b)) = core.poll_transmit(0) {
+            out.push(b);
+        }
+        out
+    }
+
+    #[test]
+    fn initial_display_info_and_mode_follow_hello() {
+        let display = ClientDisplay {
+            max_width: 2560,
+            max_height: 1440,
+            scale_milli: 1500,
+            mm_width: 597,
+            mm_height: 336,
+        };
+        let mut core = ClientCore::new(
+            ClientConfig {
+                display: Some(display),
+                ..Default::default()
+            },
+            0,
+        );
+        core.request_display_mode(1280, 800);
+        let streams = drain_streams(&mut core);
+        let kinds: Vec<u8> = streams.iter().map(|m| m[0]).collect();
+        assert_eq!(
+            kinds,
+            vec![HELLO_MSG_TYPE, DISPLAY_INFO_MSG_TYPE, DISPLAY_MODE_MSG_TYPE]
+        );
+        let info = DisplayInfoMsg::decode_body(&streams[1][3..]).unwrap();
+        assert_eq!(
+            (
+                info.max_width,
+                info.max_height,
+                info.scale_milli,
+                info.mm_width,
+                info.mm_height
+            ),
+            (2560, 1440, 1500, 597, 336)
+        );
+        let mode = DisplayModeMsg::decode_body(&streams[2][3..]).unwrap();
+        assert_eq!((mode.width, mode.height), (1280, 800));
+    }
+
+    #[test]
+    fn updated_display_info_is_queued_before_the_next_mode() {
+        let mut core = ClientCore::new(ClientConfig::default(), 0);
+        drain_streams(&mut core); // HELLO
+        core.update_display_info(ClientDisplay {
+            max_width: 3840,
+            max_height: 2160,
+            scale_milli: 2000,
+            mm_width: 508,
+            mm_height: 286,
+        });
+        core.request_display_mode(1600, 900);
+        let streams = drain_streams(&mut core);
+        let kinds: Vec<u8> = streams.iter().map(|m| m[0]).collect();
+        assert_eq!(kinds, vec![DISPLAY_INFO_MSG_TYPE, DISPLAY_MODE_MSG_TYPE]);
+        let info = DisplayInfoMsg::decode_body(&streams[0][3..]).unwrap();
+        assert_eq!(info.scale_milli, 2000);
+        assert_eq!(info.max_width, 3840);
     }
 }
