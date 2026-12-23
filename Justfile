@@ -273,7 +273,14 @@ test-e2e: build-web containers-build
         --skip e2e_mode_switch_chromium \
         --skip e2e_multi_pattern \
         --skip e2e_progressive_refinement_chromium
+    cargo test -p ghostframe-e2e --test display_resize -- --test-threads=1
     just test-e2e-isolated
+
+# Browser display-resize e2e suite alone: rebuilds the web client and both
+# images first (the client is embedded in the daemon, and e2e runs the image,
+# not the tree). Needs no GPU or VKMS.
+test-e2e-display-resize: build-web containers-build
+    cargo test -p ghostframe-e2e --test display_resize -- --test-threads=1
 
 # Run only the contention-sensitive e2e tests, one process each.
 test-e2e-isolated: containers-build
