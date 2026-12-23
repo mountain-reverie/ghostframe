@@ -11,6 +11,7 @@ pub mod decoder;
 pub mod health;
 pub mod hooks;
 pub mod input_map;
+pub mod layout;
 pub mod page;
 pub mod recorder;
 pub mod repair_status;
