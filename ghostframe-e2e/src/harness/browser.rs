@@ -56,6 +56,12 @@ pub trait BrowserSession: Send {
     /// `screenshot` calls operate on this page.
     async fn new_page(&mut self, url: &str) -> Result<()>;
 
+    /// Navigate the active page to `url`, creating a page if none is open.
+    async fn goto(&mut self, url: &str) -> Result<()>;
+
+    /// Resize the page's CSS viewport in device-independent pixels (DPR 1).
+    async fn set_viewport_size(&mut self, width: u32, height: u32) -> Result<()>;
+
     /// Run `script` as JS, deserialize the return value as JSON into
     /// `T`. Use `T = serde_json::Value` for ad-hoc shapes; `T = ()` for
     /// fire-and-forget. The script should be a single expression or an
@@ -198,6 +204,7 @@ fn build_keyboard_dispatch_js(selector: &str, kind: KeyEventKind, key: &str) -> 
 
 use anyhow::{Context, anyhow};
 use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
 use chromiumoxide::page::ScreenshotParams;
 use futures::StreamExt;
@@ -299,6 +306,31 @@ impl BrowserSession for ChromiumSession {
     async fn new_page(&mut self, url: &str) -> Result<()> {
         let page = self.browser.new_page(url).await.context("new_page")?;
         self.page = Some(page);
+        Ok(())
+    }
+
+    async fn goto(&mut self, url: &str) -> Result<()> {
+        if let Some(page) = self.page.as_ref() {
+            page.goto(url).await.context("goto")?;
+        } else {
+            self.new_page(url).await?;
+        }
+        Ok(())
+    }
+
+    async fn set_viewport_size(&mut self, width: u32, height: u32) -> Result<()> {
+        let page = self
+            .page
+            .as_ref()
+            .ok_or_else(|| anyhow!("no active page"))?;
+        page.execute(SetDeviceMetricsOverrideParams::new(
+            width as i64,
+            height as i64,
+            1.0,
+            false,
+        ))
+        .await
+        .context("set viewport size")?;
         Ok(())
     }
 
@@ -581,6 +613,19 @@ user_pref("marionette.port", 0);
 impl BrowserSession for FirefoxSession {
     async fn new_page(&mut self, url: &str) -> Result<()> {
         self.client.goto(url).await.context("fantoccini goto")?;
+        Ok(())
+    }
+
+    async fn goto(&mut self, url: &str) -> Result<()> {
+        self.client.goto(url).await.context("fantoccini goto")?;
+        Ok(())
+    }
+
+    async fn set_viewport_size(&mut self, width: u32, height: u32) -> Result<()> {
+        self.client
+            .set_window_rect(0, 0, width, height)
+            .await
+            .context("set window rect")?;
         Ok(())
     }
 
