@@ -18,6 +18,7 @@ use ghostframe_protocol::fec::feedback::{BundleAckBatch, FEC_ACK_MSG_TYPE};
 use ghostframe_protocol::feedback_stream::HELLO_MSG_TYPE;
 use ghostframe_protocol::protocol::Codec;
 use ghostframe_protocol::record::{TileRecord, build_frame_dimensions_record};
+use ghostframe_web_ui::Logging;
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -104,8 +105,7 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
         .await
         .unwrap_or_else(|e| panic!("WebRenderer::create: {e:?}"));
     let status = div(&document, "status");
-    div(&document, "log");
-    let log = Rc::new(PageLog::find(&document).unwrap());
+    let log = Rc::new(PageLog::find(&document, Logging::load()).unwrap());
 
     let now_us = (now_ms() * 1000.0).round() as u64;
     let core = Rc::new(RefCell::new(new_client_core(
