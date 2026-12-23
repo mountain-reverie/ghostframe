@@ -7,7 +7,7 @@ use std::rc::{Rc, Weak};
 use ghostframe_client_core::decode_error_batcher::DecodeErrorBatcher;
 use ghostframe_client_core::echo::EchoTracker;
 use ghostframe_client_core::{ClientCore, Event, PollOutput};
-use ghostframe_web_ui::CoreBackend;
+use ghostframe_web_ui::{CoreBackend, Logging};
 use js_sys::{Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -974,7 +974,10 @@ async fn run(
             .and_then(|e| e.dyn_into::<HtmlElement>().ok())
             .ok_or_else(|| JsValue::from_str("#stats-panel is missing from index.html"))
             .and_then(|host| {
-                ghostframe_web_ui::mount_stats_panel(host, Rc::new(CoreBackend::new(core.clone())))
+                ghostframe_web_ui::mount_stats_panel(
+                    host,
+                    Rc::new(CoreBackend::new(core.clone(), Logging::load())),
+                )
             });
         if let Err(e) = mounted {
             console::warn_2(

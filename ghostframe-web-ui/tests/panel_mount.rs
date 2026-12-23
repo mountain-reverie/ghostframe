@@ -11,13 +11,14 @@ use ghostframe_protocol::stats::{
     MetricDescriptor, MetricGroup, MetricKind, MetricValue, StatsSample, StatsSchema,
     StatsSubscribe,
 };
-use ghostframe_web_ui::{CoreBackend, mount_stats_panel};
+use ghostframe_web_ui::{CoreBackend, Logging, mount_stats_panel};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_browser);
 
 const STORAGE_KEY: &str = "ghostframe.statsPanel.open";
+const DEBUG_KEY: &str = "ghostframe.debugLog";
 
 fn document() -> web_sys::Document {
     web_sys::window().unwrap().document().unwrap()
@@ -26,6 +27,7 @@ fn document() -> web_sys::Document {
 fn clear_storage() {
     let s = web_sys::window().unwrap().local_storage().unwrap().unwrap();
     s.remove_item(STORAGE_KEY).unwrap();
+    s.remove_item(DEBUG_KEY).unwrap();
 }
 
 fn stored() -> Option<String> {
@@ -51,11 +53,15 @@ fn new_core() -> Rc<RefCell<ClientCore>> {
     Rc::new(RefCell::new(core))
 }
 
-fn mount(core: &Rc<RefCell<ClientCore>>) -> web_sys::HtmlElement {
+fn mount_with_logging(core: &Rc<RefCell<ClientCore>>, logging: Logging) -> web_sys::HtmlElement {
     let container = new_container();
-    let backend = Rc::new(CoreBackend::new(core.clone()));
+    let backend = Rc::new(CoreBackend::new(core.clone(), logging));
     mount_stats_panel(container.clone(), backend).expect("mounts");
     container
+}
+
+fn mount(core: &Rc<RefCell<ClientCore>>) -> web_sys::HtmlElement {
+    mount_with_logging(core, Logging::load())
 }
 
 fn query(container: &web_sys::HtmlElement, selector: &str) -> Option<web_sys::Element> {
@@ -232,6 +238,63 @@ async fn a_panel_that_starts_open_subscribes_at_once_and_shows_server_rows() {
         "a text row has no number: the attribute is there and empty"
     );
     assert!(mode.text_content().unwrap_or_default().contains("h264"));
+}
+
+#[wasm_bindgen_test]
+async fn the_debug_log_checkbox_toggles_logging_and_persists_without_taking_focus() {
+    clear_storage();
+    let logging = Logging::load();
+    let container = mount_with_logging(&new_core(), logging.clone());
+    tab(&container).click();
+    settle().await;
+
+    let checkbox: web_sys::HtmlInputElement =
+        query(&container, "[data-testid=\"debug-log-toggle\"]")
+            .expect("the debug log checkbox is in the panel")
+            .unchecked_into();
+    assert!(!checkbox.checked());
+
+    let init = web_sys::MouseEventInit::new();
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    let ev = web_sys::MouseEvent::new_with_mouse_event_init_dict("mousedown", &init).unwrap();
+    checkbox.dispatch_event(&ev).unwrap();
+    assert!(ev.default_prevented());
+
+    checkbox.click();
+    settle().await;
+    assert!(logging.enabled());
+    let s = web_sys::window().unwrap().local_storage().unwrap().unwrap();
+    assert_eq!(s.get_item(DEBUG_KEY).unwrap().as_deref(), Some("1"));
+    assert!(checkbox.checked());
+
+    checkbox.click();
+    settle().await;
+    assert!(!logging.enabled());
+    assert_eq!(s.get_item(DEBUG_KEY).unwrap().as_deref(), Some("0"));
+    assert!(!checkbox.checked());
+}
+
+#[wasm_bindgen_test]
+async fn a_panel_that_starts_with_debug_log_saved_shows_it_checked() {
+    clear_storage();
+    web_sys::window()
+        .unwrap()
+        .local_storage()
+        .unwrap()
+        .unwrap()
+        .set_item(DEBUG_KEY, "1")
+        .unwrap();
+    let logging = Logging::load();
+    let container = mount_with_logging(&new_core(), logging.clone());
+    tab(&container).click();
+    settle().await;
+    let checkbox: web_sys::HtmlInputElement =
+        query(&container, "[data-testid=\"debug-log-toggle\"]")
+            .expect("the debug log checkbox is in the panel")
+            .unchecked_into();
+    assert!(checkbox.checked());
+    assert!(logging.enabled());
 }
 
 #[wasm_bindgen_test]

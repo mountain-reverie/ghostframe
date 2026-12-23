@@ -29,6 +29,10 @@ pub trait PanelBackend {
     /// The panel opened (`true`) or closed (`false`): start or stop the
     /// server's samples.
     fn set_subscribed(&self, on: bool);
+    /// Whether console debug logging is enabled.
+    fn debug_log(&self) -> bool;
+    /// Turn console debug logging on or off.
+    fn set_debug_log(&self, on: bool);
 }
 
 /// Mount the stats panel into `container`. The panel lives until the page
