@@ -88,7 +88,7 @@ pub fn page_flags(window: &web_sys::Window) -> PageFlags {
         .get_all("noresize")
         .iter()
         .filter_map(|v| v.as_string())
-        .last()
+        .next_back()
         .is_some_and(|v| v == "1");
     PageFlags::from_params(&e2e, params.get("cdf53").as_deref(), noresize)
 }
