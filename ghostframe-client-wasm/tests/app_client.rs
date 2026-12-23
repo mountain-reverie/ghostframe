@@ -10,6 +10,7 @@ use std::rc::Rc;
 use ghostframe_client_wasm::app::client::{App, AppParts};
 use ghostframe_client_wasm::app::dom::PageLog;
 use ghostframe_client_wasm::app::hooks::HookCall;
+use ghostframe_client_wasm::app::layout::NegotiationState;
 use ghostframe_client_wasm::app::page::PageFlags;
 use ghostframe_client_wasm::core::{client_config, new_client_core};
 use ghostframe_client_wasm::web::renderer::WebRenderer;
@@ -71,6 +72,12 @@ fn recorded(name: &str) -> Vec<Vec<u8>> {
 }
 
 fn div(document: &web_sys::Document, id: &str) -> web_sys::HtmlElement {
+    // wasm-bindgen-test reuses one page across tests: an earlier test's
+    // element with the same id would otherwise shadow this one in
+    // `PageLog::find` (`get_element_by_id` returns the first match).
+    if let Some(old) = document.get_element_by_id(id) {
+        old.remove();
+    }
     let el = document.create_element("div").unwrap();
     el.set_id(id);
     document.body().unwrap().append_child(&el).unwrap();
@@ -121,6 +128,7 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
         feedback_writer: Some(recording_writer("__fb")),
         repair_status: None,
         tick_us: Rc::new(RefCell::new(Vec::new())),
+        negotiation: NegotiationState::default(),
     });
 
     // The HELLO leaves first, on the feedback stream.
@@ -220,4 +228,138 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
         .map(|e| e.bundle_seq)
         .collect();
     assert!(acked.contains(&9001), "ACKed bundle_seqs: {acked:?}");
+}
+
+#[wasm_bindgen_test]
+async fn viewport_changes_queue_display_info_then_mode_and_skip_duplicates() {
+    use ghostframe_client_wasm::app::layout::{NegotiationState, Viewport};
+    use ghostframe_protocol::feedback_stream::{DISPLAY_INFO_MSG_TYPE, DISPLAY_MODE_MSG_TYPE};
+
+    let document = web_sys::window().unwrap().document().unwrap();
+    let canvas: web_sys::HtmlCanvasElement =
+        document.create_element("canvas").unwrap().unchecked_into();
+    document.body().unwrap().append_child(&canvas).unwrap();
+    let renderer = WebRenderer::create(canvas.clone(), "auto".into())
+        .await
+        .unwrap();
+    div(&document, "status");
+    div(&document, "log");
+    let log = Rc::new(PageLog::find(&document).unwrap());
+    let now_us = (now_ms() * 1000.0).round() as u64;
+    let app = App::new(AppParts {
+        flags: PageFlags::from_params(&[], None, false),
+        renderer: Rc::new(RefCell::new(renderer)),
+        core: Rc::new(RefCell::new(new_client_core(
+            client_config(true, true),
+            now_us,
+        ))),
+        log,
+        datagram_writer: recording_writer("__dg_vp"),
+        feedback_writer: Some(recording_writer("__fb_vp")),
+        repair_status: None,
+        tick_us: Rc::new(RefCell::new(Vec::new())),
+        negotiation: NegotiationState::default(),
+    });
+    app.borrow_mut().drain_transmit(); // HELLO
+    sleep(0).await;
+    let initial = recorded("__fb_vp").len();
+    let vp = Viewport {
+        css_width: 800.0,
+        css_height: 600.0,
+        dpr: 1.0,
+    };
+    app.borrow_mut().update_viewport(Some(vp), (1920.0, 1080.0));
+    sleep(0).await;
+    let after = recorded("__fb_vp");
+    assert_eq!(after[initial][0], DISPLAY_INFO_MSG_TYPE);
+    assert_eq!(after[initial + 1][0], DISPLAY_MODE_MSG_TYPE);
+    app.borrow_mut().update_viewport(Some(vp), (1920.0, 1080.0));
+    sleep(0).await;
+    assert_eq!(
+        recorded("__fb_vp").len(),
+        after.len(),
+        "unchanged viewport must not resend"
+    );
+    app.borrow_mut().update_viewport(
+        Some(Viewport {
+            css_width: 640.0,
+            css_height: 480.0,
+            dpr: 1.0,
+        }),
+        (1920.0, 1080.0),
+    );
+    sleep(0).await;
+    let resized = recorded("__fb_vp");
+    assert_eq!(resized.len(), after.len() + 1);
+    assert_eq!(resized.last().unwrap()[0], DISPLAY_MODE_MSG_TYPE);
+}
+
+#[wasm_bindgen_test]
+async fn viewport_change_without_feedback_still_lays_out() {
+    use ghostframe_client_core::Event;
+    use ghostframe_client_wasm::app::layout::{NegotiationState, Viewport};
+    use ghostframe_client_wasm::web::route::TileSink;
+    let document = web_sys::window().unwrap().document().unwrap();
+    let canvas: web_sys::HtmlCanvasElement =
+        document.create_element("canvas").unwrap().unchecked_into();
+    document.body().unwrap().append_child(&canvas).unwrap();
+    let renderer = Rc::new(RefCell::new(
+        WebRenderer::create(canvas.clone(), "auto".into())
+            .await
+            .unwrap(),
+    ));
+    renderer
+        .borrow_mut()
+        .apply(Event::FrameDimensions {
+            width: 640,
+            height: 480,
+        })
+        .unwrap();
+    div(&document, "status");
+    div(&document, "log");
+    let log = Rc::new(PageLog::find(&document).unwrap());
+    let now_us = (now_ms() * 1000.0).round() as u64;
+    let app = App::new(AppParts {
+        flags: PageFlags::from_params(&[], None, false),
+        renderer: renderer.clone(),
+        core: Rc::new(RefCell::new(new_client_core(
+            client_config(true, true),
+            now_us,
+        ))),
+        log,
+        datagram_writer: recording_writer("__dg_vp2"),
+        feedback_writer: None,
+        repair_status: None,
+        tick_us: Rc::new(RefCell::new(Vec::new())),
+        negotiation: NegotiationState::default(),
+    });
+    app.borrow_mut().update_viewport(
+        Some(Viewport {
+            css_width: 800.0,
+            css_height: 600.0,
+            dpr: 1.0,
+        }),
+        (1920.0, 1080.0),
+    );
+    assert_eq!(
+        canvas
+            .style()
+            .get_property_value("position")
+            .unwrap_or_default(),
+        "fixed"
+    );
+    assert_eq!(
+        canvas
+            .style()
+            .get_property_value("width")
+            .unwrap_or_default(),
+        "640px"
+    );
+    assert_eq!(
+        canvas
+            .style()
+            .get_property_value("left")
+            .unwrap_or_default(),
+        "80px"
+    );
 }

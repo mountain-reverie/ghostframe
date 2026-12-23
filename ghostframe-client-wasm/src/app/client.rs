@@ -22,11 +22,13 @@ use crate::app::dom::{PageLog, page_flags, pin_canvas, show_disconnected_overlay
 use crate::app::hooks::{HookCall, HookSink};
 use crate::app::input::attach_input;
 use crate::app::js::{StreamPair, WebTransport};
+use crate::app::layout::{Negotiation, NegotiationState, Viewport};
 use crate::app::page::PageFlags;
 use crate::app::recorder::{LogEntry, Recorder};
 use crate::app::session::{Action, Drained, Session, nacks_in};
 use crate::app::stats_line::{StatsInputs, StatsLine};
 use crate::app::streams::{LoggedWriter, RepairStatusStream, pump_stream};
+use crate::app::viewport;
 use crate::app::webcodecs::{OnError, OnOutput, WebCodec, frame_seq_of};
 use crate::core::{client_config, datagram_counts, feed_datagrams, new_client_core};
 use crate::web::raw::{close_frame, js_message};
@@ -110,6 +112,7 @@ pub struct App {
     in_tick: bool,
     out_of_tick_us: f64,
     tick_us: Rc<RefCell<Vec<u32>>>,
+    negotiation: NegotiationState,
     /// Echoed inputs waiting for their frame's content to be presented.
     echo: EchoTracker,
     calls: Vec<HookCall>,
@@ -126,6 +129,7 @@ pub struct AppParts {
     pub feedback_writer: Option<WritableStreamDefaultWriter>,
     pub repair_status: Option<RepairStatusStream>,
     pub tick_us: Rc<RefCell<Vec<u32>>>,
+    pub negotiation: NegotiationState,
 }
 
 impl Drop for App {
@@ -189,6 +193,7 @@ impl App {
                 in_tick: false,
                 out_of_tick_us: 0.0,
                 tick_us: parts.tick_us,
+                negotiation: parts.negotiation,
                 echo: EchoTracker::default(),
                 calls: Vec::new(),
                 me: me.clone(),
@@ -231,6 +236,30 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Apply a browser viewport change: reflow the canvas immediately, then
+    /// queue display-info/mode feedback changes unless this test page disabled
+    /// negotiation or is a pinned lossless page.
+    pub fn update_viewport(&mut self, viewport: Option<Viewport>, screen_css: (f64, f64)) {
+        let Some(viewport) = viewport else { return };
+        if !self.flags.lossless {
+            self.renderer.borrow_mut().set_viewport(viewport);
+        }
+        if self.flags.noresize {
+            return;
+        }
+        let step: Negotiation = self.negotiation.on_viewport(viewport, screen_css);
+        {
+            let mut core = self.core.borrow_mut();
+            if let Some(display) = step.display_info {
+                core.update_display_info(display);
+            }
+            if let Some(mode) = step.mode {
+                core.request_display_mode(mode.width, mode.height);
+            }
+        }
+        self.drain_transmit();
     }
 
     /// One datagram off the WebTransport reader. `arrival_us` is
@@ -814,6 +843,22 @@ async fn run(
     let h264_supported = renderer.h264_supported();
     let renderer = Rc::new(RefCell::new(renderer));
 
+    let initial_viewport = viewport::read_viewport(window);
+    let initial_screen = viewport::read_screen_css(window);
+    let mut negotiation = NegotiationState::default();
+    let initial = if flags.noresize {
+        Negotiation::default()
+    } else {
+        initial_viewport
+            .map(|v| negotiation.on_viewport(v, initial_screen))
+            .unwrap_or_default()
+    };
+    if !flags.lossless
+        && let Some(v) = initial_viewport
+    {
+        renderer.borrow_mut().set_viewport(v);
+    }
+
     let api_core: Rc<OnceCell<Rc<RefCell<ClientCore>>>> = Rc::new(OnceCell::new());
     let tick_us = Rc::new(RefCell::new(Vec::new()));
     // Before bootstrap, so a failure dump still finds `__ghostframeHealth`.
@@ -933,11 +978,14 @@ async fn run(
     // is unconditionally true: it hands the GPU validated-but-undecoded
     // payloads. Passing false would route tiles down the native Decoded path
     // and hand back RGBA instead, which looks like it works and is wrong.
-    let core = Rc::new(RefCell::new(new_client_core(
-        client_config(h264_supported, true),
-        now_us(),
-    )));
+    let mut config = client_config(h264_supported, true);
+    config.display = initial.display_info;
+    let core = Rc::new(RefCell::new(new_client_core(config, now_us())));
     let _ = api_core.set(core.clone());
+    if let Some(mode) = initial.mode {
+        core.borrow_mut()
+            .request_display_mode(mode.width, mode.height);
+    }
 
     let input_writer = feedback_writer
         .clone()
@@ -954,6 +1002,7 @@ async fn run(
             Rc::new(move || transport.create_bidirectional_stream())
         })),
         tick_us,
+        negotiation,
     });
     let _ = app_cell.set(app.clone());
 
@@ -968,6 +1017,7 @@ async fn run(
     // Flush the HELLO the core queued at construction, before any input
     // listener exists, so no input event can beat it onto the feedback stream.
     app.borrow_mut().drain_transmit();
+    viewport::install_resize_listener(window, app.clone());
 
     // Stats panel. A broken panel must never break the stream. `?e2e=lossless`
     // strips the page chrome, so no panel there.
