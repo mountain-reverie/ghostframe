@@ -351,8 +351,12 @@ impl WebRenderer {
     }
 
     /// Store the current browser viewport and apply fit/center CSS using the
-    /// current framebuffer size, if one has been announced yet.
+    /// current framebuffer size, if one has been announced yet. An invalid
+    /// viewport is ignored, preserving the previous viewport and CSS.
     pub fn set_viewport(&mut self, viewport: Viewport) {
+        if !viewport.is_valid() {
+            return;
+        }
         self.viewport = Some(viewport);
         self.apply_layout();
     }

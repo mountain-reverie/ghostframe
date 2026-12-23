@@ -885,19 +885,38 @@ async fn assert_h264_solid_red(setup: &E2eSetup) -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_h264_ssim_golden() -> Result<()> {
-    let setup = setup_e2e_webgpu("--solid-red").await?;
+    use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, Viewport};
+    const WIDTH: u32 = 640;
+    const HEIGHT: u32 = 480;
+    // `?e2e=lossless` hides the page chrome, pins the canvas at (0, 0) and
+    // disables fit/negotiation; clipping to the framebuffer makes the golden
+    // independent of page layout/viewport chrome.
+    let setup =
+        setup_e2e_inner_with_url_extra("--solid-red", &[], false, true, "&e2e=lossless").await?;
     // Allow time for: page load, WebGPU init, H.264 codec startup, and
     // the first few key frames to settle.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    let png = setup
-        .page()
-        .screenshot(
-            chromiumoxide::page::ScreenshotParams::builder()
-                .format(chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat::Png)
-                .build(),
+    let params = chromiumoxide::page::ScreenshotParams::builder()
+        .format(CaptureScreenshotFormat::Png)
+        .clip(
+            Viewport::builder()
+                .x(0)
+                .y(0)
+                .width(WIDTH as f64)
+                .height(HEIGHT as f64)
+                .scale(1)
+                .build()
+                .map_err(|e| anyhow!("h264 golden screenshot clip: {e}"))?,
         )
-        .await?;
+        .capture_beyond_viewport(true)
+        .build();
+    let png = setup.page().screenshot(params).await?;
     let captured = helpers::decode_screenshot(&png)?;
+    assert_eq!(
+        captured.dimensions(),
+        (WIDTH, HEIGHT),
+        "clipped screenshot must be exactly the canvas"
+    );
     let golden_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/e2e/golden/h264_solid_red_t5s.png"

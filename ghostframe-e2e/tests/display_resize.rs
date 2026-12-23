@@ -157,7 +157,7 @@ async fn wait_for_applied(
     loop {
         let logs = read_server_logs_stripped(container);
         let modes = applied_modes(&logs);
-        if modes.len() >= min_count && modes.contains(&(want.0 as u32, want.1 as u32)) {
+        if modes.len() >= min_count && modes.last() == Some(&(want.0 as u32, want.1 as u32)) {
             return Ok(modes);
         }
         if Instant::now() >= deadline {
@@ -270,10 +270,15 @@ async fn rapid_resizes_settle_on_the_final_mode() -> Result<()> {
     let g = wait_for_backing(&mut s.browser, (800, 600), Duration::from_secs(15)).await?;
     assert_rect(&g, 0.0, 0.0, 800.0, 600.0);
     let modes = wait_for_applied(&s.server.server_container_name, (800, 600), 1).await?;
+    // The server aligns widths down to a multiple of 8, so the 500x400
+    // intermediate would be applied as (496, 400). Every applied entry must
+    // be one of the two settled modes (the initial 640x480 request and the
+    // final 800x600 request), never an intermediate one.
     assert!(
-        !modes.contains(&(500, 400)),
-        "intermediate mode applied: {modes:?}"
+        modes.iter().all(|m| *m == (640, 480) || *m == (800, 600)),
+        "unexpected intermediate mode applied (debounce broken?): {modes:?}"
     );
+    assert_eq!(modes.last(), Some(&(800, 600)), "applied modes: {modes:?}");
     Ok(())
 }
 

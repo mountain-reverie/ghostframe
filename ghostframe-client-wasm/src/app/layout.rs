@@ -54,12 +54,20 @@ pub fn fit_rect(fb_width: u32, fb_height: u32, viewport: Viewport) -> Option<Lay
     let height = fb_height as f64 * scale / viewport.dpr;
     let left = ((viewport.css_width - width) / 2.0).max(0.0);
     let top = ((viewport.css_height - height) / 2.0).max(0.0);
-    Some(LayoutRect {
+    let rect = LayoutRect {
         left,
         top,
         width,
         height,
-    })
+    };
+    // Extremes of finite viewport/DPR (for example a tiny positive DPR with a
+    // huge CSS viewport) can overflow an intermediate to infinity. Never hand
+    // that to CSS.
+    (rect.left.is_finite()
+        && rect.top.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite())
+    .then_some(rect)
 }
 
 /// The viewport size in device pixels, rounded, clamped to the `u16` range.
@@ -298,6 +306,19 @@ mod tests {
             }
             .is_valid()
         );
+    }
+
+    #[test]
+    fn overflow_from_an_adversarial_tiny_positive_dpr_has_no_layout() {
+        // All inputs are finite and positive, but the fitted width overflows
+        // to infinity: 1920 * (f64::MAX * min_subnormal / 1920) / min_subnormal.
+        let viewport = Viewport {
+            css_width: f64::MAX,
+            css_height: f64::MAX,
+            dpr: f64::from_bits(1),
+        };
+        assert!(viewport.is_valid());
+        assert!(fit_rect(1920, 1080, viewport).is_none());
     }
 
     #[test]

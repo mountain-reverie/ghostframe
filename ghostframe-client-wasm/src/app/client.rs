@@ -843,22 +843,6 @@ async fn run(
     let h264_supported = renderer.h264_supported();
     let renderer = Rc::new(RefCell::new(renderer));
 
-    let initial_viewport = viewport::read_viewport(window);
-    let initial_screen = viewport::read_screen_css(window);
-    let mut negotiation = NegotiationState::default();
-    let initial = if flags.noresize {
-        Negotiation::default()
-    } else {
-        initial_viewport
-            .map(|v| negotiation.on_viewport(v, initial_screen))
-            .unwrap_or_default()
-    };
-    if !flags.lossless
-        && let Some(v) = initial_viewport
-    {
-        renderer.borrow_mut().set_viewport(v);
-    }
-
     let api_core: Rc<OnceCell<Rc<RefCell<ClientCore>>>> = Rc::new(OnceCell::new());
     let tick_us = Rc::new(RefCell::new(Vec::new()));
     // Before bootstrap, so a failure dump still finds `__ghostframeHealth`.
@@ -973,6 +957,27 @@ async fn run(
         .writable()
         .get_writer()
         .map_err(|e| js_message(&e))?;
+
+    // Sample the viewport only now, after every connection await: a resize
+    // while the page says "Connecting..." must not leave a stale initial fit,
+    // DISPLAY_INFO or DISPLAY_MODE behind. From here to `install_resize_listener`
+    // below there is no await, so no resize event can fall between the initial
+    // sample and the listener being installed.
+    let initial_viewport = viewport::read_viewport(window);
+    let initial_screen = viewport::read_screen_css(window);
+    let mut negotiation = NegotiationState::default();
+    let initial = if flags.noresize {
+        Negotiation::default()
+    } else {
+        initial_viewport
+            .map(|v| negotiation.on_viewport(v, initial_screen))
+            .unwrap_or_default()
+    };
+    if !flags.lossless
+        && let Some(v) = initial_viewport
+    {
+        renderer.borrow_mut().set_viewport(v);
+    }
 
     // `supports_h264` is the renderer's startup probe; `tile_delivery_payload`
     // is unconditionally true: it hands the GPU validated-but-undecoded

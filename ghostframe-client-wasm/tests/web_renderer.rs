@@ -888,6 +888,62 @@ async fn a_new_frame_dimensions_reapplies_the_viewport_layout() {
 }
 
 #[wasm_bindgen_test]
+async fn an_invalid_viewport_preserves_the_previous_layout() {
+    use ghostframe_client_wasm::app::layout::Viewport;
+    let (canvas, _host) = canvas_of(&web_sys::window().unwrap().document().unwrap());
+    let mut r = WebRenderer::create(canvas.clone(), "auto".into())
+        .await
+        .unwrap();
+    r.set_viewport(Viewport {
+        css_width: 800.0,
+        css_height: 600.0,
+        dpr: 1.0,
+    });
+    r.apply(dims(640, 480)).unwrap();
+    let valid = canvas.get_bounding_client_rect();
+    assert!(near_css(valid.left(), 80.0) && near_css(valid.top(), 60.0));
+
+    for invalid in [
+        Viewport {
+            css_width: 0.0,
+            css_height: 600.0,
+            dpr: 1.0,
+        },
+        Viewport {
+            css_width: 800.0,
+            css_height: 600.0,
+            dpr: f64::NAN,
+        },
+        Viewport {
+            css_width: f64::INFINITY,
+            css_height: 600.0,
+            dpr: 1.0,
+        },
+    ] {
+        r.set_viewport(invalid);
+        let rect = canvas.get_bounding_client_rect();
+        assert!(
+            near_css(rect.left(), 80.0)
+                && near_css(rect.top(), 60.0)
+                && near_css(rect.width(), 640.0)
+                && near_css(rect.height(), 480.0),
+            "invalid viewport {invalid:?} must not change the layout: {rect:?}"
+        );
+    }
+
+    // A later FrameDimensions still lays out against the last valid viewport.
+    r.apply(dims(320, 240)).unwrap();
+    let rect = canvas.get_bounding_client_rect();
+    assert!(
+        near_css(rect.left(), 240.0)
+            && near_css(rect.top(), 180.0)
+            && near_css(rect.width(), 320.0)
+            && near_css(rect.height(), 240.0),
+        "last valid viewport must remain in force: {rect:?}"
+    );
+}
+
+#[wasm_bindgen_test]
 async fn without_a_viewport_the_canvas_keeps_its_natural_size() {
     let (canvas, _host) = canvas_of(&web_sys::window().unwrap().document().unwrap());
     let mut r = WebRenderer::create(canvas.clone(), "auto".into())

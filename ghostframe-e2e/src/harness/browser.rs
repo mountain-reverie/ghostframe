@@ -60,6 +60,12 @@ pub trait BrowserSession: Send {
     async fn goto(&mut self, url: &str) -> Result<()>;
 
     /// Resize the page's CSS viewport in device-independent pixels (DPR 1).
+    ///
+    /// Chromium overrides the device metrics, so the CSS viewport is exactly
+    /// `width` x `height`. `FirefoxSession` has no WebDriver CSS-viewport
+    /// command and calls `set_window_rect`, which sizes the outer window: the
+    /// CSS viewport is smaller by browser chrome/toolbars, so callers needing
+    /// exact dimensions should stay on Chromium or read `innerWidth`/`innerHeight`.
     async fn set_viewport_size(&mut self, width: u32, height: u32) -> Result<()>;
 
     /// Run `script` as JS, deserialize the return value as JSON into
@@ -622,6 +628,8 @@ impl BrowserSession for FirefoxSession {
     }
 
     async fn set_viewport_size(&mut self, width: u32, height: u32) -> Result<()> {
+        // WebDriver can only size the outer window; the CSS viewport ends up
+        // smaller by the browser chrome (see the trait contract).
         self.client
             .set_window_rect(0, 0, width, height)
             .await

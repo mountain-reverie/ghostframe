@@ -46,6 +46,11 @@ pub fn install_resize_listener(window: &web_sys::Window, app: Rc<RefCell<App>>) 
             app.update_viewport(Some(viewport), screen);
         }
     });
-    let _ = window.add_event_listener_with_callback("resize", callback.as_ref().unchecked_ref());
+    if let Err(e) =
+        window.add_event_listener_with_callback("resize", callback.as_ref().unchecked_ref())
+    {
+        web_sys::console::warn_2(&"failed to install resize listener".into(), &e);
+        return;
+    }
     callback.forget();
 }
