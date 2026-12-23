@@ -158,6 +158,16 @@ pub(crate) struct ScenarioStack {
     server_host_pid: Option<u32>,
 }
 
+/// Build the scene page's query string from the optional
+/// `GHOSTFRAME_SCENE_PAGE_QUERY` value, always ending with `noresize=1` so
+/// scenes keep the fixed capture resolution.
+fn page_query_from_env(raw: Option<&str>) -> String {
+    match raw {
+        Some(q) if !q.is_empty() => format!("?{q}&noresize=1"),
+        _ => "?noresize=1".to_string(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Sub-step A: launch_scenario_stack
 // ---------------------------------------------------------------------------
@@ -344,9 +354,8 @@ pub(crate) async fn launch_scenario_stack(spec: &SceneSpec) -> Result<ScenarioSt
     // GHOSTFRAME_SCENE_PAGE_QUERY (e.g. `e2e=lossless`) is appended as the
     // page's query string; scenes that screenshot the canvas use it to pin the
     // canvas at (0, 0) and hide the page chrome.
-    let page_query = std::env::var("GHOSTFRAME_SCENE_PAGE_QUERY")
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
+    let page_query =
+        page_query_from_env(std::env::var("GHOSTFRAME_SCENE_PAGE_QUERY").ok().as_deref());
     let page_url = format!("https://127.0.0.1:{}/{page_query}", forwarder.port());
     let page = browser.new_page(&page_url).await?;
 
@@ -887,5 +896,18 @@ mod tests {
         assert_eq!(metrics.decode_error_count, 1);
         // Sanity: existing parsers still work alongside.
         assert!(!records.is_empty() || decisions.is_empty()); // captured frame without send is dropped — just assert no panic
+    }
+}
+
+#[cfg(test)]
+mod page_query_tests {
+    use super::page_query_from_env;
+    #[test]
+    fn scene_queries_keep_noresize() {
+        assert_eq!(page_query_from_env(None), "?noresize=1");
+        assert_eq!(
+            page_query_from_env(Some("e2e=lossless")),
+            "?e2e=lossless&noresize=1"
+        );
     }
 }

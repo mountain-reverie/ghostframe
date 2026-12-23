@@ -232,6 +232,9 @@ pub async fn setup_e2e_server_as(
     // multi-pass shaders); it stays so saved URLs and logs do not change. Both
     // are absent from a production URL. Caller suffixes follow; a caller may
     // add another `e2e=` value (e.g. `e2e=lossless`), which the client reads too.
+    // Existing e2e tests keep fixed server resolutions via `noresize=1`; new
+    // production-negotiation tests pass `&noresize=0` in `url_query_extra` and
+    // the client reads the last `noresize` value.
     let page_url = {
         // GHOSTFRAME_E2E_URL_QUERY_EXTRA (for example "&cdf53=cpu") is appended
         // after the caller's own suffix, so a run can change how the page
@@ -241,7 +244,7 @@ pub async fn setup_e2e_server_as(
         let query = url_query(spec.url_query_extra, &from_env);
         let sep = if query.is_empty() { "" } else { "&" };
         format!(
-            "https://127.0.0.1:{}/?e2e=1&debug=1{sep}{query}",
+            "https://127.0.0.1:{}/?e2e=1&debug=1&noresize=1{sep}{query}",
             forwarder.port()
         )
     };
