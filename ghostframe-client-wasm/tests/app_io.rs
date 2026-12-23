@@ -257,10 +257,10 @@ async fn bootstrap_names_a_missing_cert_hash() {
 // ---- page DOM (src/app/dom.rs) ----
 
 mod page_dom {
-    use ghostframe_client_wasm::app::dom::{
-        LOG_LINES, PageLog, pin_canvas, show_disconnected_overlay,
-    };
-    use wasm_bindgen::JsCast;
+    use ghostframe_client_wasm::app::dom::{PageLog, pin_canvas, show_disconnected_overlay};
+    use ghostframe_web_ui::Logging;
+    use js_sys::{Array, Function, Reflect};
+    use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_test::*;
     use web_sys::{Document, HtmlCanvasElement, HtmlElement};
 
@@ -268,7 +268,54 @@ mod page_dom {
         web_sys::window().unwrap().document().unwrap()
     }
 
-    /// A fresh container holding `#status` and `#log`; removed by `drop`.
+    fn clear_debug_log_key() {
+        let s = web_sys::window().unwrap().local_storage().unwrap().unwrap();
+        s.remove_item("ghostframe.debugLog").unwrap();
+    }
+
+    fn set_debug_log_key(value: &str) {
+        let s = web_sys::window().unwrap().local_storage().unwrap().unwrap();
+        s.set_item("ghostframe.debugLog", value).unwrap();
+    }
+
+    /// Replaces `console.log` with a JS array collector; restores it on drop.
+    struct ConsoleCapture;
+
+    impl ConsoleCapture {
+        fn install() -> Self {
+            Function::new_no_args(
+                "globalThis.__gfOrigConsoleLog = console.log; \
+                 globalThis.__gfConsoleLines = []; \
+                 console.log = (...a) => { \
+                   globalThis.__gfConsoleLines.push(a.map(String).join(' ')); \
+                 };",
+            )
+            .call0(&JsValue::NULL)
+            .unwrap();
+            ConsoleCapture
+        }
+
+        fn lines(&self) -> Vec<String> {
+            let captured = Reflect::get(&js_sys::global(), &"__gfConsoleLines".into()).unwrap();
+            Array::from(&captured)
+                .iter()
+                .map(|v| v.as_string().unwrap())
+                .collect()
+        }
+    }
+
+    impl Drop for ConsoleCapture {
+        fn drop(&mut self) {
+            let _ = Function::new_no_args(
+                "console.log = globalThis.__gfOrigConsoleLog; \
+                 delete globalThis.__gfOrigConsoleLog; \
+                 delete globalThis.__gfConsoleLines;",
+            )
+            .call0(&JsValue::NULL);
+        }
+    }
+
+    /// A fresh container holding `#status`; removed by `drop`.
     struct Fixture {
         root: HtmlElement,
     }
@@ -277,7 +324,7 @@ mod page_dom {
         fn new() -> Self {
             let doc = document();
             let root: HtmlElement = doc.create_element("div").unwrap().unchecked_into();
-            root.set_inner_html("<div id=\"status\"></div><div id=\"log\"></div>");
+            root.set_inner_html("<div id=\"status\"></div>");
             doc.body().unwrap().append_child(&root).unwrap();
             Fixture { root }
         }
@@ -290,24 +337,18 @@ mod page_dom {
     }
 
     #[wasm_bindgen_test]
-    fn the_page_log_keeps_the_last_50_lines() {
+    fn lines_reach_the_console_only_when_logging_is_enabled() {
         let _f = Fixture::new();
         let doc = document();
-        let log = PageLog::find(&doc).unwrap();
-        for i in 0..60 {
-            log.line(&format!("line {i}"));
-        }
-        let el = doc.get_element_by_id("log").unwrap();
-        assert_eq!(el.child_element_count(), LOG_LINES);
-        assert_eq!(LOG_LINES, 50);
-        assert_eq!(
-            el.first_element_child().unwrap().text_content().unwrap(),
-            "line 10"
-        );
-        assert_eq!(
-            el.last_element_child().unwrap().text_content().unwrap(),
-            "line 59"
-        );
+        clear_debug_log_key();
+        let logging = Logging::load();
+        let log = PageLog::find(&doc, logging.clone()).unwrap();
+        let capture = ConsoleCapture::install();
+        log.line("off");
+        assert!(capture.lines().is_empty());
+        logging.set(true);
+        log.line("on");
+        assert_eq!(capture.lines(), vec!["on".to_string()]);
         log.status("hello");
         assert_eq!(
             doc.get_element_by_id("status")
@@ -315,6 +356,38 @@ mod page_dom {
                 .text_content()
                 .unwrap(),
             "hello"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn saved_logging_state_governs_startup_lines_without_a_panel() {
+        let _f = Fixture::new();
+        let doc = document();
+        set_debug_log_key("1");
+        let logging = Logging::load();
+        assert!(logging.enabled());
+        let capture = ConsoleCapture::install();
+        PageLog::find(&doc, logging).unwrap().line("Connecting...");
+        assert!(capture.lines().contains(&"Connecting...".to_string()));
+    }
+
+    #[wasm_bindgen_test]
+    fn error_lines_are_silent_when_disabled_but_status_updates() {
+        let _f = Fixture::new();
+        let doc = document();
+        clear_debug_log_key();
+        let logging = Logging::load();
+        let log = PageLog::find(&doc, logging).unwrap();
+        let capture = ConsoleCapture::install();
+        log.line("Error: boom");
+        assert!(capture.lines().is_empty());
+        log.status("Error: boom");
+        assert_eq!(
+            doc.get_element_by_id("status")
+                .unwrap()
+                .text_content()
+                .unwrap(),
+            "Error: boom"
         );
     }
 
@@ -335,12 +408,10 @@ mod page_dom {
     fn lossless_hides_the_chrome_and_pins_the_canvas() {
         let _f = Fixture::new();
         let doc = document();
-        let log = PageLog::find(&doc).unwrap();
+        let log = PageLog::find(&doc, Logging::load()).unwrap();
         log.hide();
-        for id in ["status", "log"] {
-            let el: HtmlElement = doc.get_element_by_id(id).unwrap().unchecked_into();
-            assert_eq!(el.style().get_property_value("display").unwrap(), "none");
-        }
+        let el: HtmlElement = doc.get_element_by_id("status").unwrap().unchecked_into();
+        assert_eq!(el.style().get_property_value("display").unwrap(), "none");
         let canvas: HtmlCanvasElement = doc.create_element("canvas").unwrap().unchecked_into();
         pin_canvas(&canvas);
         let s = canvas.style();

@@ -748,7 +748,9 @@ pub async fn start_client() -> Result<(), JsValue> {
     let document = window
         .document()
         .ok_or_else(|| JsValue::from_str("no document"))?;
-    let log = Rc::new(PageLog::find(&document).map_err(|e| JsValue::from_str(&e))?);
+    let logging = Logging::load();
+    let log =
+        Rc::new(PageLog::find(&document, logging.clone()).map_err(|e| JsValue::from_str(&e))?);
     // Under `?e2e` the recorder exists from here, and the console ring is the
     // first thing installed, so even a start-up failure is in the dump.
     let recorder = page_flags(&window)
@@ -757,7 +759,7 @@ pub async fn start_client() -> Result<(), JsValue> {
     if let Some(rec) = &recorder {
         debug_hooks::install_console_ring(rec);
     }
-    if let Err(msg) = run(&window, &document, log.clone(), recorder).await {
+    if let Err(msg) = run(&window, &document, log.clone(), logging, recorder).await {
         log.line(&format!("Error: {msg}"));
         log.status(&format!("Error: {msg}"));
     }
@@ -780,6 +782,7 @@ async fn run(
     window: &web_sys::Window,
     document: &Document,
     log: Rc<PageLog>,
+    logging: Logging,
     recorder: Option<Rc<RefCell<Recorder>>>,
 ) -> Result<(), String> {
     let flags = page_flags(window);
@@ -976,7 +979,7 @@ async fn run(
             .and_then(|host| {
                 ghostframe_web_ui::mount_stats_panel(
                     host,
-                    Rc::new(CoreBackend::new(core.clone(), Logging::load())),
+                    Rc::new(CoreBackend::new(core.clone(), logging.clone())),
                 )
             });
         if let Err(e) = mounted {
