@@ -77,12 +77,18 @@ pub fn show_disconnected_overlay(document: &Document, message: &str) {
 pub fn page_flags(window: &web_sys::Window) -> PageFlags {
     let search = window.location().search().unwrap_or_default();
     let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else {
-        return PageFlags::from_params(&[], None);
+        return PageFlags::from_params(&[], None, false);
     };
     let e2e: Vec<String> = params
         .get_all("e2e")
         .iter()
         .filter_map(|v| v.as_string())
         .collect();
-    PageFlags::from_params(&e2e, params.get("cdf53").as_deref())
+    let noresize = params
+        .get_all("noresize")
+        .iter()
+        .filter_map(|v| v.as_string())
+        .last()
+        .is_some_and(|v| v == "1");
+    PageFlags::from_params(&e2e, params.get("cdf53").as_deref(), noresize)
 }

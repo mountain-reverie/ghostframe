@@ -4,8 +4,10 @@
     <meta charset="utf-8" />
     <title>Ghostframe</title>
     <style>
-      body { margin: 0; background: #111; color: #eee; font-family: monospace; }
-      #status { padding: 8px; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #eee; font-family: monospace; }
+      #status, #log { position: fixed; left: 0; pointer-events: none; z-index: 100; }
+      #status { top: 0; padding: 8px; }
+      #log { top: 32px; padding: 8px; font-size: 12px; max-height: 200px; overflow: hidden; }
       #canvas { display: block; }
     </style>
   </head>

@@ -113,7 +113,7 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
         now_us,
     )));
     let app = App::new(AppParts {
-        flags: PageFlags::from_params(&["1".into()], None),
+        flags: PageFlags::from_params(&["1".into()], None, false),
         renderer: Rc::new(RefCell::new(renderer)),
         core,
         log,
