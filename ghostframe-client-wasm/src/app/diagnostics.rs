@@ -169,8 +169,7 @@ pub fn capturing() -> bool {
     if DEADLINE.with(|d| d.get()) == 0 {
         return false;
     }
-    expire(now_ms());
-    DEADLINE.with(|d| d.get()) != 0
+    expire(now_ms())
 }
 
 #[inline(never)]
@@ -207,7 +206,9 @@ fn enable_deadline(now_ms: u64, ttl_ms: u64) -> u64 {
 /// persists the flag.
 pub fn set_capture(on: bool) {
     if on {
-        DEADLINE.with(|d| d.set(now_ms().saturating_add(DEFAULT_CAPTURE_TTL_MS)));
+        let now = now_ms();
+        expire(now);
+        DEADLINE.with(|d| d.set(now.saturating_add(DEFAULT_CAPTURE_TTL_MS)));
         set_core_capture(true);
     } else {
         clear_capture();
@@ -222,11 +223,11 @@ pub fn set_capabilities(supports_h264: bool) {
 /// One built stats line. The summary updates and, while capture is on, records
 /// a detail entry.
 pub fn note_stats(drained: Drained, accepted: u64, rejected: u64) {
-    let deadline = DEADLINE.with(|d| d.get());
-    if deadline != 0 {
-        expire(now_ms());
-    }
-    let active = DEADLINE.with(|d| d.get()) != 0;
+    let active = if DEADLINE.with(|d| d.get()) != 0 {
+        expire(now_ms())
+    } else {
+        false
+    };
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.drained = drained;
@@ -241,7 +242,11 @@ pub fn note_stats(drained: Drained, accepted: u64, rejected: u64) {
 /// An echoed input's latency was measured at presentation. The newest value
 /// stays as baseline context (`latest_latency`); capture adds a detail entry.
 pub fn note_latency(latency: InputLatency) {
-    let active = DEADLINE.with(|d| d.get()) != 0;
+    let active = if DEADLINE.with(|d| d.get()) != 0 {
+        expire(now_ms())
+    } else {
+        false
+    };
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.latest_latency = Some((latency.total_us, latency.server_us));
@@ -270,29 +275,31 @@ pub fn snapshot_json() -> String {
 }
 
 #[inline(never)]
-fn expire(now_ms: u64) {
+fn expire(now_ms: u64) -> bool {
     let deadline = DEADLINE.with(|d| d.get());
     if deadline != 0 && now_ms >= deadline {
         clear_capture();
+        false
+    } else {
+        deadline != 0
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn snapshot_json_at(now_ms: u64) -> String {
-    expire(now_ms);
-    let traces = trace_samples();
-    let active = DEADLINE.with(|d| d.get()) != 0;
+    let active = expire(now_ms);
+    let traces = if active { trace_samples() } else { Vec::new() };
     STATE.with(|s| s.borrow().snapshot_json(now_ms, &traces, active))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn snapshot_json_at(now_ms: u64) -> String {
-    expire(now_ms);
+    let active = expire(now_ms);
     use wasm_bindgen::JsValue as V;
     const JS: &str = concat!(
-        r#"const f=s=>({message:s.replace(/https?:\/\/\S+|(?<!\w)\/\S+|(tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(\.\d{1,3}){3}|[\da-f:]*::[\da-f:.]+|([\da-f]{1,4}:){7}[\da-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')}),t=[],i=10;for(;i<v.length;i+=9)t.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
+        r#"const t=[],i=10;for(;i<v.length;i+=9)t.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
         env!("GHOSTFRAME_CLIENT_VERSION"),
-        r#"",captured_at_ms:v[0],capture:{mode:v[1]&2?'capture':'off',detail_entries:v[1]>>2},stats_line:{drained:[v[2],v[3],v[4],v[5]],latest_latency:v[6]<0?null:{total_us:v[6],server_us:v[7]}},core_stats:{samples_accepted:v[8],samples_rejected:v[9]},capabilities:{supports_h264:!!(v[1]&1)},recent_errors:e?e.split('\n').map(f):[],traces:t})"#
+        r#"",captured_at_ms:v[0],capture:{mode:v[1]&2?'capture':'off',detail_entries:v[1]>>2},stats_line:{drained:[v[2],v[3],v[4],v[5]],latest_latency:v[6]<0?null:{total_us:v[6],server_us:v[7]}},core_stats:{samples_accepted:v[8],samples_rejected:v[9]},capabilities:{supports_h264:!!(v[1]&1)},recent_errors:e?e.split('\n').map(s=>({message:s.replace(/https?:\/\/\S+|(?<!\w)\/\S+|(tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(\.\d{1,3}){3}|[\da-f:]*::[\da-f:.]+|([\da-f]{1,4}:){7}[\da-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')})):[],traces:t})"#
     );
     let mut buf = [0f64; 10 + 9 * 32];
     buf[0] = now_ms as f64;
@@ -300,7 +307,7 @@ fn snapshot_json_at(now_ms: u64) -> String {
         let s = s.borrow();
         buf[1] = f64::from(
             (s.detail_entries as u32) << 2
-                | u32::from(DEADLINE.with(|d| d.get()) != 0) << 1
+                | u32::from(active) << 1
                 | u32::from(CAP.with(|c| c.get())),
         );
         buf[2] = f64::from(s.drained.solid);
@@ -318,27 +325,29 @@ fn snapshot_json_at(now_ms: u64) -> String {
         s.errors.join("\n")
     });
     let mut len = 10;
-    CORE.with(|slot| {
-        let ptr = slot.get();
-        if ptr.is_null() {
-            return;
-        }
-        // SAFETY: see `attach_core`; the core outlives the page.
-        let core = unsafe { &*ptr }.borrow();
-        for sample in core.trace_samples().iter().take(32) {
-            let start = len;
-            buf[start] = f64::from(sample.frame_seq);
-            buf[start + 1] = f64::from(sample.input_echo);
-            buf[start + 2] = f64::from(sample.echo_source);
-            buf[start + 3] = f64::from(sample.total_us);
-            buf[start + 4] = f64::from(sample.server_us);
-            buf[start + 5] = f64::from(sample.stages[0]);
-            buf[start + 6] = f64::from(sample.stages[1]);
-            buf[start + 7] = sample.captured_at_us as f64;
-            buf[start + 8] = sample.presented_at_us as f64;
-            len += 9;
-        }
-    });
+    if active {
+        CORE.with(|slot| {
+            let ptr = slot.get();
+            if ptr.is_null() {
+                return;
+            }
+            // SAFETY: see `attach_core`; the core outlives the page.
+            let core = unsafe { &*ptr }.borrow();
+            for sample in core.trace_samples().iter().take(32) {
+                let start = len;
+                buf[start] = f64::from(sample.frame_seq);
+                buf[start + 1] = f64::from(sample.input_echo);
+                buf[start + 2] = f64::from(sample.echo_source);
+                buf[start + 3] = f64::from(sample.total_us);
+                buf[start + 4] = f64::from(sample.server_us);
+                buf[start + 5] = f64::from(sample.stages[0]);
+                buf[start + 6] = f64::from(sample.stages[1]);
+                buf[start + 7] = sample.captured_at_us as f64;
+                buf[start + 8] = sample.presented_at_us as f64;
+                len += 9;
+            }
+        });
+    }
     let numbers = js_sys::Float64Array::new_from_slice(&buf[..len]);
     js_sys::Function::new_with_args("v,e", JS)
         .call2(&V::NULL, &numbers, &V::from_str(&errors))

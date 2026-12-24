@@ -670,6 +670,9 @@ impl PageSink {
         let stats_counts = core.stats();
         let samples_accepted = stats_counts.samples_accepted();
         let samples_rejected = stats_counts.samples_rejected();
+        // Drop the core read borrow before `note_stats`: TTL expiry there may
+        // need `try_borrow_mut` to clear the core's trace-capture flag/ring.
+        drop(core);
         let Ok(mut stats) = self.stats.try_borrow_mut() else {
             self.conflict();
             return;
@@ -1179,4 +1182,118 @@ pub fn set_diagnostics_capture(on: bool) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn diagnostics_snapshot() -> Result<JsValue, JsValue> {
     Ok(JsValue::from_str(&diagnostics::snapshot_json()))
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, OnceCell, RefCell};
+    use std::rc::Rc;
+
+    use ghostframe_client_core::echo::InputLatency;
+    use ghostframe_client_core::{ClientConfig, ClientCore};
+    use ghostframe_web_ui::Logging;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_namespace = window, js_name = eval)]
+        fn eval_js(src: &str) -> Result<(), JsValue>;
+    }
+
+    /// The normal stats-tick/PageSink path holds a core read borrow while it
+    /// builds the stats line; expiry must still clear the attached core's
+    /// trace ring and capture flag, and the snapshot must not export stale
+    /// traces.
+    #[wasm_bindgen_test]
+    async fn stats_tick_expiry_clears_attached_core_and_snapshot() {
+        eval_js(
+            "window.__gfOrigNow = Performance.prototype.now; \
+             window.__gfNow = 5000; \
+             Performance.prototype.now = function() { return window.__gfNow; };",
+        )
+        .unwrap();
+        diagnostics::set_capture(false);
+        diagnostics::set_capture(true);
+        let latency = InputLatency {
+            total_us: 1_500,
+            server_us: 400,
+            echo_source: 1,
+            frame_seq: 7,
+            input_echo: 900,
+            stages: [250, 150],
+        };
+        let core = Rc::new(RefCell::new(ClientCore::new(
+            ClientConfig::default(),
+            5_000_000,
+        )));
+        diagnostics::attach_core(Rc::clone(&core));
+        core.borrow_mut().record_trace_sample(latency, 6_000_000);
+        assert_eq!(core.borrow().trace_samples().len(), 1);
+
+        let document = web_sys::window().unwrap().document().unwrap();
+        let canvas: HtmlCanvasElement = document.create_element("canvas").unwrap().unchecked_into();
+        document.body().unwrap().append_child(&canvas).unwrap();
+        let renderer = WebRenderer::create(canvas, "auto".into())
+            .await
+            .expect("WebRenderer::create");
+        if let Some(old) = document.get_element_by_id("status") {
+            old.remove();
+        }
+        let status = document.create_element("div").unwrap();
+        status.set_id("status");
+        document.body().unwrap().append_child(&status).unwrap();
+        let log = Rc::new(PageLog::find(&document, Logging::load()).unwrap());
+        let core_cell = Rc::new(OnceCell::new());
+        let _ = core_cell.set(Rc::clone(&core));
+        let sink = PageSink {
+            recorder: None,
+            logs: None,
+            warned: Cell::new(false),
+            stats: RefCell::new(StatsLine::new()),
+            renderer: Rc::new(RefCell::new(renderer)),
+            core: core_cell,
+            log,
+            e2e: false,
+        };
+
+        eval_js("window.__gfNow = 65001;").unwrap();
+        sink.dispatch(vec![HookCall::AfterPaint {
+            drained: Drained {
+                solid: 1,
+                palrle: 0,
+                cdf53: 0,
+                h264: 0,
+            },
+            raf_ticks: 1,
+            nack_sent: 0,
+        }]);
+        let raw = diagnostics::snapshot_json();
+        let snap: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(snap["capture"]["mode"], "off", "{raw}");
+        assert_eq!(snap["capture"]["detail_entries"], 0, "{raw}");
+        assert_eq!(
+            snap["traces"].as_array().unwrap().len(),
+            0,
+            "mode off must not export traces: {raw}"
+        );
+        assert!(
+            core.borrow().trace_samples().is_empty(),
+            "expiry must clear the attached core's trace ring"
+        );
+        core.borrow_mut().record_trace_sample(latency, 7_000_000);
+        assert!(
+            core.borrow().trace_samples().is_empty(),
+            "expiry must clear the attached core's capture flag"
+        );
+
+        eval_js(
+            "Performance.prototype.now = window.__gfOrigNow; \
+             delete window.__gfOrigNow; delete window.__gfNow;",
+        )
+        .unwrap();
+        diagnostics::set_capture(false);
+    }
 }

@@ -533,6 +533,30 @@ mod tests {
             serde_json::json!([])
         );
 
+        // Clear also drops cached records under the snapshot lock.
+        let enable = handle_request(
+            &diag,
+            &snapshot,
+            1_500,
+            ControlRequest::Enable { ttl_ms: Some(500) },
+        );
+        let generation = enable.capture.expect("enable reports capture").generation;
+        {
+            let mut guard = snapshot.lock().unwrap();
+            guard.recent_traces = vec![record];
+            guard.recent_traces_generation = Some(generation);
+        }
+        let r = handle_request(&diag, &snapshot, 1_600, ControlRequest::Clear);
+        assert!(r.ok);
+        assert_eq!(r.capture.unwrap().mode, Mode::Off);
+        assert!(snapshot.lock().unwrap().recent_traces.is_empty());
+        let r = handle_request(&diag, &snapshot, 1_650, ControlRequest::Snapshot);
+        assert_eq!(r.capture.unwrap().mode, Mode::Off);
+        assert_eq!(
+            r.snapshot.as_ref().unwrap().data["recent_traces"],
+            serde_json::json!([])
+        );
+
         // Re-enable with a stale cached generation: Snapshot filters by live
         // generation even if the cache was populated before a disable/clear
         // request was missed.
