@@ -233,7 +233,7 @@ fn snapshot_json_at(now_ms: u64) -> String {
 fn snapshot_json_at(now_ms: u64) -> String {
     use wasm_bindgen::JsValue as V;
     const JS: &str = concat!(
-        r#"const sc=s=>({message:s.replace(/https?:\/\/\S+|\/(?:home|root)\/\S+|\b(?:tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*::[0-9a-f:.]+|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|\S{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')});const tr=[];for(let i=10;i<v.length;i+=9)tr.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
+        r#"const sc=s=>({message:s.replace(/https?:\/\/\S+|\/(?:home|root)\/\S+|\b(?:tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*::[0-9a-f:.]+|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')});const tr=[];for(let i=10;i<v.length;i+=9)tr.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
         env!("GHOSTFRAME_CLIENT_VERSION"),
         r#"",captured_at_ms:v[0],capture:{mode:v[1]&2?'capture':'off',detail_entries:v[1]>>2},stats_line:{drained:[v[2],v[3],v[4],v[5]],latest_latency:v[6]<0?null:{total_us:v[6],server_us:v[7]}},core_stats:{samples_accepted:v[8],samples_rejected:v[9]},capabilities:{supports_h264:!!(v[1]&1)},recent_errors:e?e.split('\n').map(sc):[],traces:tr})"#
     );
@@ -673,6 +673,9 @@ mod tests {
              gh=ghp_short123 gho=gho_short123 ghx=ghu_short123 ghz=ghs_short123 \
              pat=github_pat_short123 xb=xoxb-abc xp=xoxp-abc xa=xoxa-abc \
              live=sk_live_abc test=sk_test_abc sk=sk-abc akia=AKIA12345 \
+             punct=ghp_short+secretPLUS123 skp=sk-abc~secretTILDE456 \
+             at=ghp_short@secretAT789 colon=tskey-auth:secretCOLON012 \
+             pct=sk-abc%secretPCT345 \
              bearer=Bearer abc123 v6=2001:db8::1 full=2001:db8:0:0:0:0:0:1 \
              time=12:34:56 total_us=1234"
         );
@@ -696,6 +699,16 @@ mod tests {
             "sk_test_abc",
             "sk-abc",
             "AKIA12345",
+            "ghp_short+secretPLUS123",
+            "secretPLUS123",
+            "sk-abc~secretTILDE456",
+            "secretTILDE456",
+            "ghp_short@secretAT789",
+            "secretAT789",
+            "tskey-auth:secretCOLON012",
+            "secretCOLON012",
+            "sk-abc%secretPCT345",
+            "secretPCT345",
             "abc123",
             "2001:db8::1",
             "2001:db8:0:0:0:0:0:1",
