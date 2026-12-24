@@ -1,0 +1,766 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Native client local diagnostics control socket.
+//!
+//! Listens on `$XDG_RUNTIME_DIR/ghostframe/client-<pid>.sock` (directory
+//! `0700`, socket `0600`) from a dedicated thread, so the CLI event loop never
+//! blocks on control I/O. Every connection's `SO_PEERCRED` uid must equal this
+//! process's effective uid *before* any request is read or snapshot is
+//! returned: the CLI runs as the client node's owner, so local same-UID
+//! access is owner-only by construction. No network listener is opened in
+//! phase 1; a server or other tailnet peer cannot toggle or read this client.
+//! Any future in-session/network diagnostic request must additionally prove
+//! owner admission with the same client-owner rule and require the client
+//! owner's opt-in/consent before returning client data.
+//!
+//! Requests and responses are one JSON line each, shared with
+//! `ghostframe_diagnostics::ControlRequest`/`ControlResponse`.
+
+use std::fs::{self, Permissions};
+use std::io::{self, BufRead, BufReader, Read};
+use std::mem::size_of;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use ghostframe_client_native::NativeDiagnosticsSnapshot;
+use ghostframe_diagnostics::{
+    ControlRequest, ControlResponse, Diagnostics, Snapshot, client_socket_path, ensure_socket_dir,
+    same_uid, write_response,
+};
+
+use crate::commands::CommandError;
+
+/// Largest request line accepted, in bytes. Control requests are tiny.
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// Upper bound for reading a request or writing a response.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the accept loop sleeps between nonblocking checks of the stop flag.
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Owns one native client control socket and its listener thread.
+///
+/// Dropping the guard stops and joins the listener thread and removes the
+/// socket file, so a session that ends (or a failed connect) leaves no stale
+/// `client-<pid>.sock` behind.
+pub(crate) struct SocketGuard {
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Create the private socket directory, replace a stale socket, bind
+/// `client-<pid>.sock` with mode `0600`, and serve control requests on a
+/// dedicated thread.
+pub(crate) fn spawn_native_control(
+    runtime_dir: &Path,
+    diag: Diagnostics,
+    snapshot: Arc<Mutex<NativeDiagnosticsSnapshot>>,
+    version: String,
+) -> Result<SocketGuard, CommandError> {
+    ensure_socket_dir(runtime_dir).map_err(|error| {
+        control_error("creating diagnostics socket directory", runtime_dir, error)
+    })?;
+    let path = client_socket_path(runtime_dir, std::process::id());
+    remove_stale_socket(&path)
+        .map_err(|error| control_error("removing stale diagnostics socket", &path, error))?;
+    let listener = UnixListener::bind(&path)
+        .map_err(|error| control_error("binding diagnostics socket", &path, error))?;
+    if let Err(error) = fs::set_permissions(&path, Permissions::from_mode(0o600)) {
+        let _ = fs::remove_file(&path);
+        return Err(control_error(
+            "setting diagnostics socket permissions on",
+            &path,
+            error,
+        ));
+    }
+    if let Err(error) = listener.set_nonblocking(true) {
+        let _ = fs::remove_file(&path);
+        return Err(control_error(
+            "setting diagnostics socket nonblocking on",
+            &path,
+            error,
+        ));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread_handle = std::thread::Builder::new()
+        .name("ghostframe-native-diagnostics".to_string())
+        .spawn(move || {
+            serve_native_control(listener, &thread_stop, diag, snapshot, &version);
+        })
+        .map_err(|error| {
+            let _ = fs::remove_file(&path);
+            control_error("spawning diagnostics control thread for", &path, error)
+        })?;
+    Ok(SocketGuard {
+        path,
+        stop,
+        handle: Some(thread_handle),
+    })
+}
+
+fn control_error(what: &str, path: &Path, error: io::Error) -> CommandError {
+    CommandError::Message(format!("{what} {}: {error}", path.display()))
+}
+
+fn remove_stale_socket(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn serve_native_control(
+    listener: UnixListener,
+    stop: &AtomicBool,
+    diag: Diagnostics,
+    snapshot: Arc<Mutex<NativeDiagnosticsSnapshot>>,
+    version: &str,
+) {
+    let our_uid = current_uid();
+    while !stop.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => match peer_uid(&stream) {
+                Ok(peer) => serve_peer(stream, peer, our_uid, &diag, &snapshot, version),
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        "native diagnostics control peer credential lookup failed"
+                    );
+                }
+            },
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(ACCEPT_POLL_INTERVAL);
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "native diagnostics control accept failed");
+                std::thread::sleep(ACCEPT_POLL_INTERVAL);
+            }
+        }
+    }
+}
+
+enum ParsedRequest {
+    Closed,
+    Error(&'static str),
+    Request(ControlRequest),
+}
+
+/// Serve one accepted connection. The same-UID check happens before any
+/// request byte is read and before any response byte is written.
+fn serve_peer(
+    mut stream: UnixStream,
+    peer_uid: u32,
+    our_uid: u32,
+    diag: &Diagnostics,
+    snapshot: &Mutex<NativeDiagnosticsSnapshot>,
+    version: &str,
+) {
+    if !same_uid(peer_uid, our_uid) {
+        tracing::warn!(
+            peer_uid,
+            "refused native diagnostics control connection from another uid"
+        );
+        return;
+    }
+    if let Err(error) = stream
+        .set_read_timeout(Some(CONNECTION_TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(CONNECTION_TIMEOUT)))
+    {
+        tracing::debug!(
+            error = %error,
+            "native diagnostics control timeout setup failed"
+        );
+        return;
+    }
+    let response = match read_request(&mut stream) {
+        Ok(ParsedRequest::Closed) => return,
+        Ok(ParsedRequest::Error(message)) => error_response(message),
+        Ok(ParsedRequest::Request(request)) => {
+            handle_native_request(diag, snapshot, super::now_unix_ms(), version, request)
+        }
+        Err(error) => {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) {
+                error_response("request timed out")
+            } else {
+                tracing::debug!(
+                    error = %error,
+                    "reading native diagnostics control request failed"
+                );
+                return;
+            }
+        }
+    };
+    if let Err(error) = write_response(&mut stream, &response) {
+        tracing::debug!(
+            error = %error,
+            "writing native diagnostics control response failed"
+        );
+    }
+}
+
+fn read_request(stream: &mut UnixStream) -> io::Result<ParsedRequest> {
+    let mut line = Vec::new();
+    {
+        let mut limited = (&mut *stream).take((MAX_REQUEST_BYTES + 1) as u64);
+        let mut reader = BufReader::new(&mut limited);
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(ParsedRequest::Closed);
+        }
+    }
+    if line.len() > MAX_REQUEST_BYTES {
+        return Ok(ParsedRequest::Error("request too large"));
+    }
+    if !line.ends_with(b"\n") {
+        return Ok(ParsedRequest::Error("unterminated request"));
+    }
+    match serde_json::from_slice::<ControlRequest>(&line) {
+        Ok(request) => Ok(ParsedRequest::Request(request)),
+        Err(_) => Ok(ParsedRequest::Error("invalid request")),
+    }
+}
+
+fn error_response(error: &str) -> ControlResponse {
+    ControlResponse {
+        ok: false,
+        capture: None,
+        snapshot: None,
+        error: Some(error.to_string()),
+    }
+}
+
+/// Handle one decoded control request. `now_ms` is the caller's clock (wall
+/// clock in the listener, explicit in tests); the snapshot is cloned under
+/// its lock and serialized after it is released. Enable/disable/clear touch
+/// only the process-local runtime gate, never the connected client session.
+pub(crate) fn handle_native_request(
+    diag: &Diagnostics,
+    snapshot: &Mutex<NativeDiagnosticsSnapshot>,
+    now_ms: u64,
+    version: &str,
+    request: ControlRequest,
+) -> ControlResponse {
+    match request {
+        ControlRequest::Status => ControlResponse {
+            ok: true,
+            capture: Some(diag.status(now_ms)),
+            snapshot: None,
+            error: None,
+        },
+        ControlRequest::Enable { ttl_ms } => ControlResponse {
+            ok: true,
+            capture: Some(diag.enable(now_ms, ttl_ms)),
+            snapshot: None,
+            error: None,
+        },
+        ControlRequest::Disable => ControlResponse {
+            ok: true,
+            capture: Some(diag.disable(now_ms)),
+            snapshot: None,
+            error: None,
+        },
+        ControlRequest::Clear => ControlResponse {
+            ok: true,
+            capture: Some(diag.clear(now_ms)),
+            snapshot: None,
+            error: None,
+        },
+        ControlRequest::Snapshot => {
+            let capture = diag.status(now_ms);
+            let current = snapshot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
+            ControlResponse {
+                ok: true,
+                capture: Some(capture),
+                snapshot: Some(native_snapshot(current, now_ms, version)),
+                error: None,
+            }
+        }
+    }
+}
+
+/// Build the allowlisted diagnostics snapshot payload for the client.
+///
+/// Never includes hostnames, user names, paths, addresses, keysyms or
+/// coordinates; adding fields here is a privacy allowlist change.
+fn native_snapshot(
+    snapshot: NativeDiagnosticsSnapshot,
+    captured_at_ms: u64,
+    version: &str,
+) -> Snapshot {
+    let last_input_latency = snapshot.last_input_latency.map(|latency| {
+        serde_json::json!({
+            "total_us": latency.total_us,
+            "server_us": latency.server_us,
+            "echo_source": latency.echo_source,
+        })
+    });
+    Snapshot {
+        source: "ghostframe-client".to_string(),
+        captured_at_ms,
+        data: serde_json::json!({
+            "version": version,
+            "connected": snapshot.connected,
+            "supports_h264": snapshot.supports_h264,
+            "wire_epoch": snapshot.wire_epoch,
+            "frames_presented": snapshot.frames_presented,
+            "last_input_latency": last_input_latency,
+        }),
+    }
+}
+
+fn current_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    // SAFETY: `libc::ucred` is a plain C struct of integers; all-zero is valid.
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `stream` is an open socket, `cred` is writable for `len` bytes
+    // and `len` is a valid in/out length pointer for the duration of the call.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len as usize != size_of::<libc::ucred>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected SO_PEERCRED size",
+        ));
+    }
+    Ok(cred.uid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ghostframe_client_native::InputLatency;
+    use ghostframe_diagnostics::{
+        DEFAULT_CAPTURE_TTL_MS, Mode, client_socket_path, ensure_socket_dir, send_unix, socket_dir,
+    };
+    use std::io::Write;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::sync::atomic::AtomicU64;
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "gf-cli-native-diag-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            TempDir(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_snapshot() -> NativeDiagnosticsSnapshot {
+        NativeDiagnosticsSnapshot {
+            connected: true,
+            supports_h264: true,
+            wire_epoch: 7,
+            frames_presented: 42,
+            last_input_latency: Some(InputLatency {
+                total_us: 1_500,
+                server_us: 420,
+                echo_source: 1,
+            }),
+        }
+    }
+
+    /// Status, enable, snapshot, disable and clear behave as the server's
+    /// control surface, and toggling touches only the runtime gate -- the
+    /// client snapshot stays connected (there is no disconnect path here).
+    #[test]
+    fn control_toggle_changes_only_runtime_and_never_marks_client_disconnected() {
+        let diag = Diagnostics::new(0);
+        let snapshot = Mutex::new(sample_snapshot());
+        let before = snapshot.lock().unwrap().clone();
+
+        let response = handle_native_request(
+            &diag,
+            &snapshot,
+            1_000,
+            "9.9.9-test",
+            ControlRequest::Status,
+        );
+        assert!(response.ok && response.error.is_none());
+        assert!(response.snapshot.is_none());
+        let capture = response.capture.expect("status reports capture");
+        assert_eq!(capture.mode, Mode::Off);
+        assert_eq!(capture.window_start_ms, None);
+        assert_eq!(capture.window_end_ms, None);
+
+        let response = handle_native_request(
+            &diag,
+            &snapshot,
+            2_000,
+            "9.9.9-test",
+            ControlRequest::Enable {
+                ttl_ms: Some(5_000),
+            },
+        );
+        assert!(response.ok);
+        let capture = response.capture.expect("enable reports capture");
+        assert_eq!(capture.mode, Mode::Capture);
+        assert_eq!(capture.window_start_ms, Some(2_000));
+        assert_eq!(capture.window_end_ms, Some(7_000));
+        assert_eq!(
+            *snapshot.lock().unwrap(),
+            before,
+            "enable must not alter the client connection snapshot"
+        );
+
+        let response = handle_native_request(
+            &diag,
+            &snapshot,
+            3_000,
+            "9.9.9-test",
+            ControlRequest::Snapshot,
+        );
+        assert!(response.ok);
+        let capture = response.capture.expect("snapshot reports capture");
+        assert_eq!(capture.mode, Mode::Capture);
+        let snap = response.snapshot.as_ref().expect("snapshot payload");
+        assert_eq!(snap.source, "ghostframe-client");
+        assert_eq!(snap.captured_at_ms, 3_000);
+        assert_eq!(snap.data["version"], "9.9.9-test");
+        assert_eq!(snap.data["connected"], true);
+        assert_eq!(snap.data["supports_h264"], true);
+        assert_eq!(snap.data["wire_epoch"], 7);
+        assert_eq!(snap.data["frames_presented"], 42);
+        assert_eq!(snap.data["last_input_latency"]["total_us"], 1_500);
+        assert_eq!(snap.data["last_input_latency"]["server_us"], 420);
+        assert_eq!(snap.data["last_input_latency"]["echo_source"], 1);
+
+        let response = handle_native_request(
+            &diag,
+            &snapshot,
+            4_000,
+            "9.9.9-test",
+            ControlRequest::Disable,
+        );
+        assert!(response.ok);
+        assert_eq!(response.capture.unwrap().mode, Mode::Off);
+        assert_eq!(
+            *snapshot.lock().unwrap(),
+            before,
+            "disable must not alter the client connection snapshot"
+        );
+
+        let response =
+            handle_native_request(&diag, &snapshot, 5_000, "9.9.9-test", ControlRequest::Clear);
+        assert!(response.ok);
+        assert_eq!(response.capture.unwrap().mode, Mode::Off);
+        assert_eq!(*snapshot.lock().unwrap(), before);
+
+        let response = handle_native_request(
+            &diag,
+            &snapshot,
+            6_000,
+            "9.9.9-test",
+            ControlRequest::Enable { ttl_ms: None },
+        );
+        let capture = response.capture.unwrap();
+        assert_eq!(capture.window_end_ms, Some(6_000 + DEFAULT_CAPTURE_TTL_MS));
+
+        // Expired windows report off without a disable command.
+        let response = handle_native_request(
+            &diag,
+            &snapshot,
+            6_000 + DEFAULT_CAPTURE_TTL_MS,
+            "9.9.9-test",
+            ControlRequest::Status,
+        );
+        assert_eq!(response.capture.unwrap().mode, Mode::Off);
+    }
+
+    /// The snapshot JSON has an explicit allowlist of keys and no host, user,
+    /// path, address, keysym or coordinate fields.
+    #[test]
+    fn snapshot_payload_is_allowlisted_and_hides_missing_latency() {
+        let diag = Diagnostics::new(0);
+        let snapshot = Mutex::new(NativeDiagnosticsSnapshot {
+            connected: false,
+            supports_h264: false,
+            wire_epoch: 3,
+            frames_presented: 0,
+            last_input_latency: None,
+        });
+        let response = handle_native_request(
+            &diag,
+            &snapshot,
+            1_234,
+            "9.9.9-test",
+            ControlRequest::Snapshot,
+        );
+        let snap = response.snapshot.as_ref().expect("snapshot");
+        let object = snap.data.as_object().expect("object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "connected",
+                "frames_presented",
+                "last_input_latency",
+                "supports_h264",
+                "version",
+                "wire_epoch",
+            ]
+        );
+        assert!(snap.data["last_input_latency"].is_null());
+        let serialized = serde_json::to_string(&response).unwrap();
+        for forbidden in [
+            "hostname",
+            "username",
+            "path",
+            "ip_address",
+            "keysym",
+            "coordinate",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "snapshot leaked {forbidden}: {serialized}"
+            );
+        }
+    }
+
+    #[test]
+    fn peer_uid_matches_the_process_and_other_uids_are_refused() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let uid = current_uid();
+        assert_eq!(peer_uid(&a).unwrap(), uid);
+        assert!(same_uid(peer_uid(&a).unwrap(), uid));
+        assert!(!same_uid(uid.wrapping_add(1), uid));
+        drop(a);
+        drop(b);
+    }
+
+    /// A connection whose peer uid differs is dropped before reading its
+    /// request or sending a snapshot, even when it sends valid requests.
+    #[test]
+    fn serve_peer_never_reads_or_answers_another_uid() {
+        for request in [
+            ControlRequest::Enable {
+                ttl_ms: Some(5_000),
+            },
+            ControlRequest::Snapshot,
+        ] {
+            let diag = Diagnostics::new(0);
+            let snapshot = Mutex::new(sample_snapshot());
+            let (server_end, mut peer_end) = UnixStream::pair().unwrap();
+            peer_end
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let line = serde_json::to_string(&request).unwrap() + "\n";
+            peer_end.write_all(line.as_bytes()).unwrap();
+
+            let our_uid = current_uid();
+            serve_peer(
+                server_end,
+                our_uid.wrapping_add(1),
+                our_uid,
+                &diag,
+                &snapshot,
+                "9.9.9-test",
+            );
+
+            let mut buf = [0u8; 256];
+            match peer_end.read(&mut buf) {
+                Ok(read) => assert_eq!(read, 0, "no response may reach another uid"),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                    ) => {}
+                Err(error) => panic!("unexpected read result: {error}"),
+            }
+            assert_eq!(
+                diag.status(0).mode,
+                Mode::Off,
+                "the refused peer's request must not be read or applied"
+            );
+            assert_eq!(*snapshot.lock().unwrap(), sample_snapshot());
+        }
+    }
+
+    fn read_response_line(stream: &mut UnixStream) -> ControlResponse {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    #[test]
+    fn serve_peer_same_uid_round_trips_requests() {
+        let diag = Diagnostics::new(0);
+        let snapshot = Mutex::new(sample_snapshot());
+        let (server_end, mut peer_end) = UnixStream::pair().unwrap();
+        peer_end
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let request = serde_json::to_string(&ControlRequest::Snapshot).unwrap() + "\n";
+        peer_end.write_all(request.as_bytes()).unwrap();
+        let uid = current_uid();
+        serve_peer(server_end, uid, uid, &diag, &snapshot, "9.9.9-test");
+        let response = read_response_line(&mut peer_end);
+        assert!(response.ok);
+        let snap = response.snapshot.as_ref().expect("snapshot");
+        assert_eq!(snap.source, "ghostframe-client");
+        assert_eq!(snap.data["frames_presented"], 42);
+    }
+
+    #[test]
+    fn spawn_native_control_binds_private_socket_serves_and_cleans_up() {
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("run");
+        ensure_socket_dir(&runtime).unwrap();
+        let path = client_socket_path(&runtime, std::process::id());
+        // A crashed predecessor's stale file is replaced.
+        fs::write(&path, b"stale").unwrap();
+
+        let diag = Diagnostics::new(0);
+        let snapshot = Arc::new(Mutex::new(sample_snapshot()));
+        let guard = spawn_native_control(
+            &runtime,
+            diag.clone(),
+            Arc::clone(&snapshot),
+            "9.9.9-test".to_string(),
+        )
+        .unwrap();
+
+        let dir_meta = fs::symlink_metadata(socket_dir(&runtime)).unwrap();
+        assert!(dir_meta.file_type().is_dir());
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(meta.file_type().is_socket());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(meta.uid(), current_uid());
+
+        let status = send_unix(&path, &ControlRequest::Status).unwrap();
+        assert!(status.ok);
+        assert_eq!(status.capture.unwrap().mode, Mode::Off);
+
+        let enabled = send_unix(
+            &path,
+            &ControlRequest::Enable {
+                ttl_ms: Some(2_500),
+            },
+        )
+        .unwrap();
+        assert!(enabled.ok);
+        let capture = enabled.capture.unwrap();
+        assert_eq!(capture.mode, Mode::Capture);
+        assert_eq!(
+            capture.window_end_ms,
+            Some(capture.window_start_ms.unwrap() + 2_500)
+        );
+
+        let snapshot_response = send_unix(&path, &ControlRequest::Snapshot).unwrap();
+        assert!(snapshot_response.ok);
+        let snap = snapshot_response.snapshot.as_ref().expect("snapshot");
+        assert_eq!(snap.source, "ghostframe-client");
+        assert!(snap.captured_at_ms > 0);
+        assert_eq!(snap.data["version"], "9.9.9-test");
+        assert_eq!(snap.data["connected"], true);
+        assert_eq!(snap.data["supports_h264"], true);
+        assert_eq!(snap.data["wire_epoch"], 7);
+        assert_eq!(snap.data["frames_presented"], 42);
+        assert_eq!(snap.data["last_input_latency"]["total_us"], 1_500);
+        let serialized = serde_json::to_string(&snapshot_response).unwrap();
+        assert!(
+            !serialized.contains(&runtime.display().to_string()),
+            "snapshot leaked the runtime path: {serialized}"
+        );
+        assert_eq!(*snapshot.lock().unwrap(), sample_snapshot());
+
+        let disabled = send_unix(&path, &ControlRequest::Disable).unwrap();
+        assert!(disabled.ok);
+        assert_eq!(disabled.capture.unwrap().mode, Mode::Off);
+
+        // Malformed, oversized and unterminated requests get an ok:false
+        // response with no capture or snapshot.
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream.write_all(b"not json\n").unwrap();
+        let response = read_response_line(&mut stream);
+        assert!(!response.ok);
+        assert!(response.error.is_some());
+        assert!(response.capture.is_none() && response.snapshot.is_none());
+
+        let mut stream = UnixStream::connect(&path).unwrap();
+        let mut oversized = vec![b'a'; MAX_REQUEST_BYTES + 1];
+        oversized.push(b'\n');
+        stream.write_all(&oversized).unwrap();
+        let response = read_response_line(&mut stream);
+        assert!(!response.ok);
+        assert_eq!(response.error.as_deref(), Some("request too large"));
+        assert!(response.snapshot.is_none());
+
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream.write_all(b"{\"cmd\":\"status\"}").unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let response = read_response_line(&mut stream);
+        assert!(!response.ok);
+        assert_eq!(response.error.as_deref(), Some("unterminated request"));
+        assert!(response.snapshot.is_none());
+
+        drop(guard);
+        assert!(
+            fs::symlink_metadata(&path).is_err(),
+            "the socket must be removed when the guard drops"
+        );
+    }
+}

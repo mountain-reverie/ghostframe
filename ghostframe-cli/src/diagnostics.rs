@@ -18,6 +18,10 @@ use serde_json::Value;
 use crate::cli::DiagnosticsCommand;
 use crate::commands::CommandError;
 
+mod native;
+
+pub(crate) use native::{SocketGuard, spawn_native_control};
+
 /// Options for [`collect`].
 #[derive(Debug, Clone)]
 pub struct CollectOptions {
@@ -63,7 +67,7 @@ fn runtime_base(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(PathBuf::from(raw))
 }
 
-fn env_runtime_base() -> Option<PathBuf> {
+pub(crate) fn env_runtime_base() -> Option<PathBuf> {
     runtime_base(|key| std::env::var(key).ok())
 }
 
@@ -504,7 +508,7 @@ fn snapshot_json_bytes(snapshot: &Snapshot) -> Result<Vec<u8>, CommandError> {
     Ok(bytes)
 }
 
-fn now_unix_ms() -> u64 {
+pub(crate) fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)

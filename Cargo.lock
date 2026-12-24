@@ -1947,6 +1947,7 @@ dependencies = [
  "ghostframe-client-gpu",
  "ghostframe-client-h264",
  "ghostframe-client-net",
+ "ghostframe-diagnostics",
  "ghostframe-protocol",
  "ghostframe-tsnet",
  "libc",

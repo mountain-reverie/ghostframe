@@ -675,6 +675,8 @@ pub(crate) struct RenderThreadArgs {
     pub rx: CountedRx<RenderMsg>,
     pub queue: Arc<EventQueue>,
     pub published: Arc<Mutex<Option<PublishedFrame>>>,
+    /// Always-on diagnostics counters updated on every successful publish.
+    pub diagnostics: Arc<Mutex<crate::NativeDiagnosticsState>>,
     /// `0` means "the embedder didn't specify a count".
     pub export_buffers: u32,
     pub host_visible: bool,
@@ -716,6 +718,7 @@ fn run_with_context(
         rx,
         queue,
         published,
+        diagnostics,
         export_buffers,
         host_visible,
         preferred_modifiers,
@@ -1049,6 +1052,10 @@ fn run_with_context(
                         )
                         .into_iter()
                         .next_back();
+                    diagnostics
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .record_publish(&pf);
                     maybe_dump_export(r, &pf, &mut export_dumps, &dump_cfg);
                     let frame_id = pf.frame_id;
                     *published.lock().unwrap_or_else(|e| e.into_inner()) = Some(pf);
@@ -1161,6 +1168,36 @@ mod tests {
             planes: vec![],
             input_latency: None,
         }
+    }
+
+    /// Every publish increments the diagnostics frame counter, and a frame
+    /// carrying an echoed input records its latency as the latest one.
+    #[test]
+    fn published_frames_update_the_diagnostics_snapshot_counters() {
+        let mut state = crate::NativeDiagnosticsState::default();
+        let mut frame = a_published_frame();
+        state.record_publish(&frame);
+        assert_eq!(state.frames_presented, 1);
+        assert_eq!(state.last_input_latency, None);
+
+        let latency = ghostframe_client_core::echo::InputLatency {
+            total_us: 1_250,
+            server_us: 400,
+            echo_source: 1,
+        };
+        frame.input_latency = Some(latency);
+        state.record_publish(&frame);
+        assert_eq!(state.frames_presented, 2);
+        assert_eq!(state.last_input_latency, Some(latency));
+
+        frame.input_latency = None;
+        state.record_publish(&frame);
+        assert_eq!(state.frames_presented, 3);
+        assert_eq!(
+            state.last_input_latency,
+            Some(latency),
+            "a frame without an echo leaves the last observed latency in place"
+        );
     }
 
     /// An echo is presented by the content of its own frame, whichever kind
@@ -1305,15 +1342,18 @@ mod tests {
         let (tx, rx) = crate::backlog::counted();
         let queue = Arc::new(EventQueue::new().expect("event queue"));
         let published = Arc::new(Mutex::new(None));
+        let diagnostics = Arc::new(Mutex::new(crate::NativeDiagnosticsState::default()));
         let handle = {
             let (queue, published, self_tx) =
                 (Arc::clone(&queue), Arc::clone(&published), tx.clone());
+            let diagnostics = Arc::clone(&diagnostics);
             std::thread::spawn(move || {
                 run(RenderThreadArgs {
                     ready: ready_tx,
                     rx,
                     queue,
                     published,
+                    diagnostics,
                     export_buffers: 2,
                     host_visible: false,
                     preferred_modifiers: vec![],
@@ -1361,6 +1401,11 @@ mod tests {
         let last = published.lock().unwrap().take().expect("a published frame");
         tx.send(RenderMsg::Shutdown).unwrap();
         handle.join().unwrap();
+        assert_eq!(
+            diagnostics.lock().unwrap().frames_presented as usize,
+            seen,
+            "every publish is counted"
+        );
         let damaged: u64 = last.damage.iter().map(|r| r.w as u64 * r.h as u64).sum();
         assert_eq!(
             damaged,
@@ -1420,6 +1465,7 @@ mod tests {
                     rx,
                     queue,
                     published,
+                    diagnostics: Arc::new(Mutex::new(crate::NativeDiagnosticsState::default())),
                     export_buffers: buffers,
                     host_visible: false,
                     preferred_modifiers: vec![],
@@ -1755,6 +1801,7 @@ mod tests {
                         rx,
                         queue,
                         published,
+                        diagnostics: Arc::new(Mutex::new(crate::NativeDiagnosticsState::default())),
                         export_buffers: 2,
                         host_visible: false,
                         preferred_modifiers: vec![],
@@ -1895,6 +1942,7 @@ mod tests {
                 rx,
                 queue,
                 published,
+                diagnostics: Arc::new(Mutex::new(crate::NativeDiagnosticsState::default())),
                 export_buffers: 2,
                 host_visible: false,
                 preferred_modifiers: vec![],
