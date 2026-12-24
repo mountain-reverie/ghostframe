@@ -233,19 +233,37 @@ impl IoBridge {
 
     /// Write one frame, counting what happened. `true` when it is on the
     /// stream.
-    fn write_stats_counted(&mut self, handle: ConnectionHandle, frame: &[u8]) -> bool {
+    pub(super) fn write_stats_counted(&mut self, handle: ConnectionHandle, frame: &[u8]) -> bool {
         #[cfg(test)]
         if let Some(log) = self.hooks.test.stats_capture_for_test.as_mut() {
             log.push((handle, frame.to_vec()));
             return true;
         }
+        let stale_trace_tail = self.trace_tail_is_stale();
+        let mut aborted_tail = false;
         let outcome = match (
             self.sessions.wt_sessions.get_mut(&handle),
             self.server.connections.get_mut(&handle),
         ) {
-            (Some(wt), Some(conn)) => wt.write_stats_frame(conn, frame),
+            (Some(wt), Some(conn)) => {
+                if stale_trace_tail && wt.stats_tail_is_trace() {
+                    aborted_tail = wt.abort_trace_tail(conn);
+                }
+                if aborted_tail {
+                    StatsWrite::NoStream
+                } else {
+                    wt.write_stats_frame(conn, frame)
+                }
+            }
             _ => StatsWrite::NoStream,
         };
+        if aborted_tail {
+            self.trace.counters.records_dropped_blocked = self
+                .trace
+                .counters
+                .records_dropped_blocked
+                .saturating_add(1);
+        }
         match outcome {
             StatsWrite::Written => true,
             StatsWrite::Blocked => {
