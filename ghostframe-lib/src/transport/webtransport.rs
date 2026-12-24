@@ -808,8 +808,8 @@ impl WebTransportServer {
     /// sends ordinary remote input on a separate feedback stream, but an
     /// older or concurrent client may still have bytes on this one. Its
     /// partial-message reader is dropped only when that stream actually ends,
-    /// and [`Self::retired_return_streams`] keeps a stray subscribe from
-    /// pinning the reset return half again.
+    /// and `retired_return_streams` keeps a stray subscribe from pinning the
+    /// reset return half again.
     pub fn abort_trace_tail(&mut self, conn: &mut Connection) -> bool {
         if !self.stats_tail_is_trace {
             return false;
