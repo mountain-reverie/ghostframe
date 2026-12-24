@@ -834,9 +834,12 @@ The numbers for the stats panel travel on the **return half of the feedback
 stream**, after a client sends STATS_SUBSCRIBE with `on` 1
 (`ghostframe-protocol/src/stats.rs`). The return half has no stream-kind byte.
 The same return half carries server trace records after a TRACE_SUBSCRIBE with
-`on` 1, for the live owner-admitted connection and only while the process-local
-diagnostics gate is capturing. There is no compatibility path for the browser
-client: the web client is embedded in the server, so both always ship together.
+`on` 1, only for the live owner-admitted connection and only while the
+process-local diagnostics gate is capturing. A client that never sends
+TRACE_SUBSCRIBE never receives a trace record; in Phase 1 the embedded browser
+client does not subscribe (its TLV receipt is deferred to Phase 2 under the
+wasm size gate), and the stats messages have no capability handshake because
+the web client is embedded in the server and both always ship together.
 The messages are `[type u8][len u16 LE][payload]`, `len <= SERVER_FRAME_MAX_LEN`
 (16 KiB), with the types from `SERVER_STREAM_TYPES`; a client skips an unknown
 type by its `len`.

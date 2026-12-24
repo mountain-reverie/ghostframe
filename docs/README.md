@@ -15,7 +15,7 @@ expensive to rediscover, and for reading a live session's logs,
 | [congestion-control.md](congestion-control.md) | How the send rate is chosen: the bandwidth estimator, probing, the published estimate and its consumers |
 | [design/h264-transport.md](design/h264-transport.md) | The H.264 path in full: acknowledged references, recovery, the rate policy, probes |
 | [design/cdf53-gpu-encode.md](design/cdf53-gpu-encode.md) | The fused CDF 5/3 GPU encoder and its self-test |
-| [design/diagnostics-and-traces.md](design/diagnostics-and-traces.md) | Proposed diagnostics bundle and end-to-end input-to-display trace goal, phases and issue backlog |
+| [design/diagnostics-and-traces.md](design/diagnostics-and-traces.md) | Diagnostics bundle and end-to-end input-to-display trace design, implemented Phase 0/1 scope and later phases |
 | [ci.md](ci.md) | The CI jobs and how to reproduce them locally |
 | [go-crash-cores.md](go-crash-cores.md) | Collecting a Go crash core from a test binary |
 

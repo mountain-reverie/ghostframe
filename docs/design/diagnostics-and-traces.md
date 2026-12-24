@@ -1,11 +1,52 @@
 # Diagnostics and input-to-display traces
 
-**Status:** proposed design and roadmap, not implemented.  
-**Date:** 2026-12-23.  
-**Context:** builds on the diagnostics survey in
-[reports/OpenTelemetry diagnostics collection survey.md](../../reports/OpenTelemetry%20diagnostics%20collection%20survey.md),
-the existing latency echo in [wire-protocol.md §9](../wire-protocol.md) and
+**Status:** Phase 0 and the Phase 1 trace foundation are implemented; later
+phases remain proposed.
+
+**Date:** 2026-12-23.
+
+**Context:** builds on the OpenTelemetry diagnostics collection survey, the
+existing latency echo in [wire-protocol.md §9](../wire-protocol.md) and
 [stats-panel-design.md](../specs/stats-panel-design.md).
+
+### Implementation status (2026-12-24)
+
+Phase 0 (D0–D3 plus D4's OTLP field-mapping/encoding; the optional Collector
+config is not shipped) and the Phase 1 trace foundation (T1–T5) are in the
+tree. The scope as built:
+
+- **Runtime gate and control.** The server, native client and browser have a
+  process-local `off`/`capture` gate with TTL auto-off, clear-on-disable,
+  bounded rings and same-UID `0600` control sockets on server/native. The CLI
+  has `status|enable|disable|clear|collect`; the browser page exposes a local
+  toggle and downloads its JSON snapshot (stats/core/caps/backend/errors), and
+  `collect` merges server + native/browser snapshots into one bundle (including
+  server journald fallback and the pre-enable baseline rings/counters). No
+  restart, reconnect or page reload is needed to toggle.
+- **Access control.** Diagnostics remain owner-only (`AllowReason::Owner`);
+  listed users/tags and wrong-UID peers are refused for trace records and
+  control/snapshot. There is no new network listener in this phase.
+- **Bundle shape.** The archive is a deterministic `.tar.gz` (gzip + tar,
+  matching the `--out` suffix); it holds `manifest.json` plus bounded, redacted
+  `metrics.otlp.jsonl`, `logs.otlp.jsonl` and `traces.otlp.jsonl` per source.
+  The allowlist/redactor covers all of them.
+- **Phase 1 traces are coarse.** Server `TRACE_RECORD` (append-only
+  `TRACE_SUBSCRIBE` / `SERVER_MSG_TRACE_RECORD`, no `WIRE_EPOCH` bump) carries
+  `frame_seq`, the echo fields, `capture_us`, `stages` and the reserved finer
+  stage/`bundle_seq` fields. Traces are assembled client-anchored from client
+  trace samples (capture/send/receive/decode/render/present marks) joined to
+  server records by `(input_echo, frame_seq)`; gaps are named rather than
+  inventing precision.
+- **Deferred to Phase 2/3.** The finer server and client span boundaries (T6,
+  T7), on-demand trigger/sampling/overhead guards (T8), trace summary UI (T9)
+  and broader e2e coverage (T10) are tracked in issues #544–#550. Browser wasm
+  TRACE_SUBSCRIBE/server-TLV receipt is deferred to Phase 2: Phase 1 keeps the
+  wasm bundle under the 880 KiB gate at `opt-level = 3` and links no OTel crate
+  in wasm. Live OTLP export, optional Collector configuration and profiling
+  (T11/T12) are deferred to Phase 3.
+
+The rest of this document is the original design and roadmap; it is kept as
+written except where noted above.
 
 ## Intent
 
@@ -252,7 +293,7 @@ flag explicitly asks otherwise.
   the wasm build.
 - **CLI orchestration.** `ghostframe diagnostics status|enable|disable|clear`
   contacts the local server/client sockets. `ghostframe diagnostics collect
-  --duration N --out bundle.tar.zst` enables capture for the window, waits,
+  --duration N --out bundle.tar.gz` enables capture for the window, waits,
   snapshots server+client, then disables automatically. A plain `collect`
   while `off` still succeeds with journald logs, cumulative counters and
   baseline rings, and labels the bundle as having no detailed trace window.
