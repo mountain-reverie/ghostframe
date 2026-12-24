@@ -331,3 +331,52 @@ fn browser_capture_has_ttl_and_expiry_clears_detail() {
         .unwrap();
     assert!(!diagnostics::capturing());
 }
+
+#[wasm_bindgen_test]
+fn browser_reenable_and_latency_evaluate_expiry_first() {
+    set_diagnostics_capture(false).unwrap();
+    window_eval(
+        "window.__gfOrigNow = Performance.prototype.now; \
+         window.__gfNow = 5000; \
+         Performance.prototype.now = function() { return window.__gfNow; };",
+    )
+    .unwrap();
+    let latency = InputLatency {
+        total_us: 1,
+        server_us: 0,
+        echo_source: 0,
+        frame_seq: 1,
+        input_echo: 2,
+        stages: [0, 0],
+    };
+    set_diagnostics_capture(true).unwrap();
+    diagnostics::note_latency(latency);
+    let on = snapshot_json();
+    assert!(on.contains("\"mode\":\"capture\""), "{on}");
+    assert!(on.contains("\"detail_entries\":1"), "{on}");
+
+    // Advance past the first TTL, then re-enable without any snapshot or
+    // capturing() observation in between: the expired detail ring must clear.
+    window_eval("window.__gfNow = 65001;").unwrap();
+    set_diagnostics_capture(true).unwrap();
+    let renewed = snapshot_json();
+    assert!(renewed.contains("\"mode\":\"capture\""), "{renewed}");
+    assert!(renewed.contains("\"detail_entries\":0"), "{renewed}");
+
+    // Record detail in the new window, expire it, then call note_latency
+    // before re-enabling: the latency must not revive expired detail.
+    diagnostics::note_latency(latency);
+    window_eval("window.__gfNow = 125002;").unwrap();
+    diagnostics::note_latency(latency);
+    set_diagnostics_capture(true).unwrap();
+    let fresh = snapshot_json();
+    assert!(fresh.contains("\"mode\":\"capture\""), "{fresh}");
+    assert!(fresh.contains("\"detail_entries\":0"), "{fresh}");
+
+    window_eval(
+        "Performance.prototype.now = window.__gfOrigNow; \
+         delete window.__gfOrigNow; delete window.__gfNow;",
+    )
+    .unwrap();
+    set_diagnostics_capture(false).unwrap();
+}

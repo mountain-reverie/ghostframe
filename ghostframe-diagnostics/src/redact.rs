@@ -574,12 +574,7 @@ fn valid_ipv6(candidate: &str) -> bool {
             }
             groups < 8
         }
-        None => {
-            if colons != 7 {
-                return false;
-            }
-            matches!(count_ipv6_side(candidate), Some(8))
-        }
+        None => matches!(count_ipv6_side(candidate), Some(8)),
     }
 }
 
@@ -847,6 +842,7 @@ mod tests {
              pct=sk-abc%secretPCT345 \
              bearer=Bearer abc123 v6=2001:db8::1 full=2001:db8:0:0:0:0:0:1 \
              mapped=::ffff:10.0.0.7 mapped2=2001:db8::192.0.2.1 \
+             mapped3=2001:db8:0:0:0:0:192.0.2.1 \
              time=12:34:56 total_us=1234"
         );
         let out = t.scrub_text(&input);
@@ -885,6 +881,7 @@ mod tests {
             "::ffff:10.0.0.7",
             "10.0.0.7",
             "2001:db8::192.0.2.1",
+            "2001:db8:0:0:0:0:192.0.2.1",
             "192.0.2.1",
         ] {
             assert!(!out.contains(secret), "leaked {secret:?} in {out:?}");
