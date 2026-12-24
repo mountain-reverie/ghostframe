@@ -226,6 +226,11 @@ impl H264Gate {
         Self::default()
     }
 
+    /// Whether the client has reported that it has no H.264 decoder.
+    pub fn no_decoder(&self) -> bool {
+        self.no_decoder
+    }
+
     /// The newest frame fed, if any.
     pub fn last_fed(&self) -> Option<u32> {
         self.last_fed

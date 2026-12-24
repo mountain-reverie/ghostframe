@@ -121,7 +121,7 @@ capture, display-mode and C API limit that is not a wire limit.
 | WebTransport datagrams | server to client | FEC frames (section 3) holding records (section 4) |
 | WebTransport datagrams | client to server | ACK, LOSS_REPORT, REPAIR_REQUEST, TILE_NACK, FRAME_ACK (section 5) |
 | Feedback stream(s) (client-opened bidirectional streams, stream kind 0x01) | client to server | HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO, DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE, TRACE_SUBSCRIBE (section 6) |
-| A feedback stream's return half | server to client | stats messages and trace records (section 8) on the stream that carried the subscription; no stream-kind byte |
+| A feedback stream's return half | server to client | stats messages and trace records (section 8) on the feedback stream pinned by the latest STATS_SUBSCRIBE/TRACE_SUBSCRIBE; no stream-kind byte |
 | Repair-status stream (a second client-opened bidirectional stream, stream kind 0x02) | client to server | RECOVERED, CONTENT_REJECTED, DECLINED (section 7) |
 
 The server opens no streams of its own except the HTTP/3 control stream.
@@ -837,8 +837,12 @@ later bytes, and a client that sees a stream fail must open a new one.
 ## 8. The stats and trace stream
 
 The numbers for the stats panel travel on the **return half of the feedback
-stream that carried the subscription**, after a client sends STATS_SUBSCRIBE
-with `on` 1 (`ghostframe-protocol/src/stats.rs`). The return half has no
+stream most recently pinned by STATS_SUBSCRIBE or TRACE_SUBSCRIBE**. A client
+sends STATS_SUBSCRIBE with `on` 1 (`ghostframe-protocol/src/stats.rs`) and the
+server pins that message's source stream; a later STATS_SUBSCRIBE or
+TRACE_SUBSCRIBE on a different feedback stream moves both services to the new
+stream and clears any held suffix on the previous one, so clients should send
+both subscriptions on the stream they will read. The return half has no
 stream-kind byte. The same return half carries server trace records after a
 TRACE_SUBSCRIBE with
 `on` 1, only for the live owner-admitted connection and only while the

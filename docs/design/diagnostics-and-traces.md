@@ -207,9 +207,9 @@ queryable trace and splitting the coarse stages.
   trace lines. These are gated on trace-level logging and not exported on the
   wire today.
 - **Stats infrastructure.** `STATS_SUBSCRIBE` returns an OTel-style descriptor
-  schema and 1 Hz samples on the subscribing feedback stream's return half
-  (the native client uses a dedicated feedback stream, separate from input).
-  The stats
+  schema and 1 Hz samples on the feedback stream pinned by the latest
+  subscription (the native client uses one dedicated feedback stream for both
+  services, separate from input). The stats
   panel design already intends future OpenTelemetry metrics to appear without
   client changes.
 - **Latency echo limits.** Only one newest pending input is echoed per changed

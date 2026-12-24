@@ -230,9 +230,9 @@ fn collect_with_salt(
         if let Some(server) = &server_path {
             match send_unix(server, &request) {
                 Ok(response) if response.ok => match (response.capture, response.lease) {
-                    (Some(_), Some(lease)) => {
+                    (Some(capture), Some(lease)) => {
                         enabled_any = true;
-                        disable_guard.push(server.clone(), lease);
+                        disable_guard.push(server.clone(), lease, capture.generation);
                     }
                     _ => push_note(
                         &mut notes,
@@ -258,9 +258,9 @@ fn collect_with_salt(
             let name = socket_name(client);
             match send_unix(client, &request) {
                 Ok(response) if response.ok => match (response.capture, response.lease) {
-                    (Some(_), Some(lease)) => {
+                    (Some(capture), Some(lease)) => {
                         enabled_any = true;
-                        disable_guard.push(client.clone(), lease);
+                        disable_guard.push(client.clone(), lease, capture.generation);
                     }
                     _ => push_note(
                         &mut notes,
@@ -298,6 +298,7 @@ fn collect_with_salt(
     if let Some(server) = &server_path {
         match send_unix(server, &ControlRequest::Status) {
             Ok(response) if response.ok => {
+                verify_collection_response(server, &response, disable_guard.expectation(server))?;
                 if let Some(capture) = response.capture {
                     server_capture = Some(capture);
                 } else {
@@ -323,6 +324,7 @@ fn collect_with_salt(
         }
         match send_unix(server, &ControlRequest::Snapshot) {
             Ok(response) if response.ok => {
+                verify_collection_response(server, &response, disable_guard.expectation(server))?;
                 if let Some(capture) = response.capture {
                     // The snapshot response's status is newer than the earlier
                     // Status response; prefer it when present.
@@ -359,6 +361,7 @@ fn collect_with_salt(
         let name = socket_name(client);
         match send_unix(client, &ControlRequest::Snapshot) {
             Ok(response) if response.ok => {
+                verify_collection_response(client, &response, disable_guard.expectation(client))?;
                 if let Some(capture) = response.capture {
                     client_capture.get_or_insert(capture);
                 }
@@ -1191,25 +1194,74 @@ fn server_metrics(snapshot: &Snapshot, capture: &CaptureStatus) -> Vec<Metric> {
     metrics
 }
 
+#[derive(Clone, Copy)]
+struct CollectionExpectation {
+    lease: CollectionLease,
+    generation: u64,
+}
+
 #[derive(Default)]
 struct DisableGuard {
-    leases: Vec<(PathBuf, CollectionLease)>,
+    entries: Vec<(PathBuf, CollectionExpectation)>,
 }
 
 impl DisableGuard {
-    fn push(&mut self, socket: PathBuf, lease: CollectionLease) {
-        if !self.leases.iter().any(|(path, _)| path == &socket) {
-            self.leases.push((socket, lease));
+    fn push(&mut self, socket: PathBuf, lease: CollectionLease, generation: u64) {
+        if !self.entries.iter().any(|(path, _)| path == &socket) {
+            self.entries
+                .push((socket, CollectionExpectation { lease, generation }));
         }
+    }
+
+    fn expectation(&self, socket: &Path) -> Option<CollectionExpectation> {
+        self.entries
+            .iter()
+            .find(|(path, _)| path == socket)
+            .map(|(_, expectation)| *expectation)
     }
 }
 
 impl Drop for DisableGuard {
     fn drop(&mut self) {
-        for (socket, lease) in &self.leases {
-            let _ = send_unix(socket, &ControlRequest::EndCollection { lease: *lease });
+        for (socket, expectation) in &self.entries {
+            let _ = send_unix(
+                socket,
+                &ControlRequest::EndCollection {
+                    lease: expectation.lease,
+                },
+            );
         }
     }
+}
+
+fn verify_collection_response(
+    socket: &Path,
+    response: &ControlResponse,
+    expectation: Option<CollectionExpectation>,
+) -> Result<(), CommandError> {
+    let Some(expectation) = expectation else {
+        return Ok(());
+    };
+    let name = socket_name(socket);
+    let Some(capture) = response.capture.as_ref() else {
+        return Err(CommandError::Message(format!(
+            "{name} response during timed collection had no capture status"
+        )));
+    };
+    if response.instance != Some(expectation.lease.instance) {
+        return Err(CommandError::Message(format!(
+            "{name} diagnostics endpoint changed during timed collection; \
+             refusing to attribute its snapshot to this run"
+        )));
+    }
+    if capture.generation != expectation.generation {
+        return Err(CommandError::Message(format!(
+            "{name} capture changed during timed collection (expected generation {}, got {}); \
+             refusing to attribute its snapshot to this run",
+            expectation.generation, capture.generation
+        )));
+    }
+    Ok(())
 }
 
 fn run_journalctl(since_lines: usize) -> JournaldOutput {
@@ -1465,7 +1517,7 @@ mod tests {
             initial: CaptureStatus,
             snapshot_data: Value,
         ) -> Self {
-            Self::start_inner(path, role, initial, snapshot_data, None)
+            Self::start_inner(path, role, initial, snapshot_data, None, None)
         }
 
         fn start_with_snapshot_capture(
@@ -1475,7 +1527,25 @@ mod tests {
             snapshot_data: Value,
             snapshot_capture: Option<CaptureStatus>,
         ) -> Self {
-            Self::start_inner(path, role, initial, snapshot_data, snapshot_capture)
+            Self::start_inner(path, role, initial, snapshot_data, snapshot_capture, None)
+        }
+
+        fn start_with_replacement_instance(
+            path: &Path,
+            role: &'static str,
+            initial: CaptureStatus,
+            snapshot_data: Value,
+            snapshot_capture: Option<CaptureStatus>,
+            snapshot_instance: u64,
+        ) -> Self {
+            Self::start_inner(
+                path,
+                role,
+                initial,
+                snapshot_data,
+                snapshot_capture,
+                Some(snapshot_instance),
+            )
         }
 
         fn start_inner(
@@ -1484,6 +1554,7 @@ mod tests {
             initial: CaptureStatus,
             snapshot_data: Value,
             snapshot_capture: Option<CaptureStatus>,
+            snapshot_instance: Option<u64>,
         ) -> Self {
             let listener = UnixListener::bind(path).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1520,6 +1591,7 @@ mod tests {
                                     ok: true,
                                     capture: Some(capture.clone()),
                                     lease: None,
+                                    instance: Some(1),
                                     snapshot: None,
                                     error: None,
                                 },
@@ -1536,6 +1608,7 @@ mod tests {
                                         ok: true,
                                         capture: Some(capture.clone()),
                                         lease: None,
+                                        instance: Some(1),
                                         snapshot: None,
                                         error: None,
                                     }
@@ -1560,6 +1633,7 @@ mod tests {
                                         ok: true,
                                         capture: Some(capture.clone()),
                                         lease: Some(lease),
+                                        instance: Some(1),
                                         snapshot: None,
                                         error: None,
                                     }
@@ -1583,6 +1657,7 @@ mod tests {
                                         ok: true,
                                         capture: Some(capture.clone()),
                                         lease: None,
+                                        instance: Some(1),
                                         snapshot: None,
                                         error: None,
                                     }
@@ -1600,6 +1675,7 @@ mod tests {
                                         ok: true,
                                         capture: Some(capture.clone()),
                                         lease: None,
+                                        instance: Some(1),
                                         snapshot: None,
                                         error: None,
                                     }
@@ -1610,6 +1686,7 @@ mod tests {
                                         snapshot_capture.clone().unwrap_or_else(|| capture.clone()),
                                     ),
                                     lease: None,
+                                    instance: Some(snapshot_instance.unwrap_or(1)),
                                     snapshot: Some(Snapshot {
                                         source: source.into(),
                                         captured_at_ms: 1234,
@@ -1675,6 +1752,24 @@ mod tests {
             initial,
             data,
             Some(snapshot_capture),
+        )
+    }
+
+    fn bind_server_with_replacement_instance(
+        runtime: &Path,
+        initial: CaptureStatus,
+        data: Value,
+        snapshot_capture: CaptureStatus,
+        snapshot_instance: u64,
+    ) -> MockEndpoint {
+        ensure_socket_dir(runtime).unwrap();
+        MockEndpoint::start_with_replacement_instance(
+            &server_socket_path(runtime),
+            "server",
+            initial,
+            data,
+            Some(snapshot_capture),
+            snapshot_instance,
         )
     }
 
@@ -2331,6 +2426,77 @@ mod tests {
         let err = collect_with(&opts3, None, |_| JournaldOutput::default())
             .expect_err("ttl over maximum must fail");
         assert!(err.to_string().contains("maximum capture TTL"), "{err}");
+    }
+
+    #[test]
+    fn collect_timed_rejects_a_replacement_capture_or_daemon() {
+        let data = serde_json::json!({
+            "version": "9.9.9-test",
+            "recent_traces": []
+        });
+        let replacement_generation = CaptureStatus {
+            mode: Mode::Capture,
+            window_start_ms: Some(2000),
+            window_end_ms: Some(7000),
+            generation: 99,
+        };
+
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        let _server = bind_server_with_snapshot_capture(
+            &runtime,
+            off_status(),
+            data.clone(),
+            replacement_generation,
+        );
+        let out = tmp.path().join("bundle");
+        let opts = CollectOptions {
+            out: out.clone(),
+            ttl_ms: Some(5000),
+            duration_ms: Some(0),
+            since_lines: 10,
+            client_json: None,
+        };
+        let err = collect_with(&opts, Some(&runtime), |_| JournaldOutput::default())
+            .expect_err("a replacement capture generation must be rejected");
+        assert!(
+            err.to_string()
+                .contains("capture changed during timed collection"),
+            "{err}"
+        );
+        assert!(!out.exists(), "no bundle is attributed to the replacement");
+
+        let tmp2 = TempDir::new();
+        let runtime2 = tmp2.path().join("runtime");
+        let matching_capture = CaptureStatus {
+            mode: Mode::Capture,
+            window_start_ms: Some(1000),
+            window_end_ms: Some(6000),
+            generation: 1,
+        };
+        let _replacement = bind_server_with_replacement_instance(
+            &runtime2,
+            off_status(),
+            data,
+            matching_capture,
+            2,
+        );
+        let out2 = tmp2.path().join("bundle");
+        let opts2 = CollectOptions {
+            out: out2.clone(),
+            ttl_ms: Some(5000),
+            duration_ms: Some(0),
+            since_lines: 10,
+            client_json: None,
+        };
+        let err = collect_with(&opts2, Some(&runtime2), |_| JournaldOutput::default())
+            .expect_err("a replacement daemon instance must be rejected");
+        assert!(
+            err.to_string()
+                .contains("diagnostics endpoint changed during timed collection"),
+            "{err}"
+        );
+        assert!(!out2.exists(), "no bundle is attributed to the replacement");
     }
 
     #[test]

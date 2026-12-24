@@ -216,6 +216,104 @@ fn a_stats_frame_written_by_the_server_reaches_the_client() {
     );
 }
 
+/// Base servers routed stats replies using the last feedback stream they
+/// read, which can be the primary input-bearing stream even after a
+/// subscription arrived on the dedicated return stream. Head ClientNet still
+/// drains that return half so stats survive a server-only rollback.
+#[test]
+fn stats_written_on_the_primary_return_half_still_reach_the_client() {
+    let (mut client, mut server, mut wt, mut now_us, base) = connected_session();
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
+    let primary_sid = wt
+        .drain_feedback()
+        .into_iter()
+        .find(|(_, bytes)| bytes.first() == Some(&0x01))
+        .map(|(sid, _)| sid)
+        .expect("the primary stream carries the initial HELLO");
+    client.set_stats_subscribed(true, now_us);
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
+    let routed = wt.drain_feedback();
+    assert!(
+        routed
+            .iter()
+            .any(|(_, bytes)| bytes.windows(4).any(|w| w == [0x07, 1, 0, 1])),
+        "premise: the subscription went out on the dedicated return stream"
+    );
+    assert!(
+        wt.note_stats_subscribe_on(primary_sid),
+        "simulate a base server pinning the primary stream"
+    );
+
+    let frame = text_schema().encode_frame();
+    let conn = server.connections.values_mut().next().expect("connection");
+    assert_eq!(wt.write_stats_frame(conn, &frame), StatsWrite::Written);
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
+    assert_eq!(
+        client.read_feedback_return(now_us),
+        frame,
+        "a server reply on the primary return half still reaches the parser"
+    );
+}
+
+/// Opening the dedicated return stream replays HELLO before subscriptions.
+/// If the client has already reported `NoDecoder`, that replay must not
+/// re-advertise `CAP_H264` to the server.
+#[test]
+fn replaying_hello_after_no_decoder_does_not_readvertise_h264() {
+    use common::{admitting_server, pinned_hash};
+    use ghostframe_client_core::H264Outcome;
+    use ghostframe_client_net::{ClientNet, ClientNetConfig};
+    use ghostframe_lib::WebTransportServer;
+    use ghostframe_protocol::feedback_stream::{CAP_H264, CAP_INPUT_ECHO, HELLO_MSG_TYPE};
+    use std::net::{Ipv6Addr, SocketAddr};
+    use std::time::Instant;
+
+    let mut server = admitting_server();
+    let mut wt = WebTransportServer::new();
+    let cfg = ClientNetConfig {
+        server_name: "localhost".into(),
+        server_cert_sha256: pinned_hash(&server),
+        supports_h264: true,
+        display: None,
+    };
+    let base = Instant::now();
+    let mut now_us = 0u64;
+    let mut client = ClientNet::new(cfg, now_us).expect("ClientNet::new");
+    client
+        .connect(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 443), now_us)
+        .expect("connect");
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 128);
+    let initial: Vec<u8> = wt
+        .drain_feedback()
+        .into_iter()
+        .flat_map(|(_, bytes)| bytes)
+        .collect();
+    assert_eq!(
+        &initial[..4],
+        &[HELLO_MSG_TYPE, 1, 0, CAP_H264 | CAP_INPUT_ECHO],
+        "premise: the initial HELLO advertises H.264"
+    );
+
+    client.h264_result(1, H264Outcome::NoDecoder, now_us);
+    client.set_stats_subscribed(true, now_us);
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 64);
+    let routed = wt.drain_feedback();
+    let (_, replay) = routed
+        .iter()
+        .find(|(_, bytes)| bytes.windows(4).any(|w| w == [0x07, 1, 0, 1]))
+        .expect("the return stream starts with HELLO then STATS_SUBSCRIBE");
+    assert_eq!(
+        &replay[..4],
+        &[HELLO_MSG_TYPE, 1, 0, CAP_INPUT_ECHO],
+        "the replayed HELLO preserves input echo but drops H.264 after NoDecoder"
+    );
+    assert_eq!(
+        replay[3] & CAP_H264,
+        0,
+        "reopening diagnostics must not re-enable H.264"
+    );
+}
+
 fn text_schema() -> StatsSchema {
     StatsSchema {
         schema_id: 1,
