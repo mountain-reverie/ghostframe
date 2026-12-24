@@ -2,9 +2,11 @@
 //! `capture`: the daemon. Waits for X, connects the backend, joins the
 //! tailnet and streams frames while a client is connected.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ghostframe_lib::{GhostbridgeConfig, GhostframeServer};
+use ghostframe_diagnostics::Diagnostics;
+use ghostframe_lib::{DiagnosticSnapshot, GhostbridgeConfig, GhostframeServer};
 
 use crate::capture::Backend;
 use crate::capture::safety_net::{NetConfig, SafetyNet};
@@ -73,6 +75,7 @@ fn x11_wait_exit_code() -> i32 {
 pub(crate) async fn run(
     cfg: ServerConfig,
     x11_wait: Duration,
+    diagnostics: Diagnostics,
 ) -> Result<std::convert::Infallible, Box<dyn std::error::Error + Send + Sync>> {
     // A join credential in the environment is refused before anything else:
     // this daemon registers by interactive `login` only (owner decision
@@ -166,6 +169,7 @@ pub(crate) async fn run(
     };
     // The H.264 encoder's per-frame budget is its rate over the rate it is fed.
     lib_config.transport.capture_fps = u32::try_from(capture_fps).unwrap_or(30);
+    lib_config.diagnostics = Some(diagnostics.clone());
     tracing::info!(?lib_config, "effective LibConfig");
 
     tracing::info!("Connecting to Tailscale...");
@@ -204,6 +208,41 @@ pub(crate) async fn run(
             // Say the sentence here.
             tracing::error!(error = %e, kind = e.kind_str(), "the server could not start");
             return Err(e.into());
+        }
+    };
+
+    // Runtime diagnostics: the snapshot is refreshed from the bridge on this
+    // loop; control requests are served by a separate task so neither the
+    // capture loop nor the IoBridge ever blocks on control I/O.
+    let diagnostic_snapshot = Arc::new(Mutex::new(server.diagnostic_snapshot()));
+    let _diagnostics_control = match cfg.runtime_dir() {
+        Some(runtime_dir) => match crate::diagnostics::spawn_server_control(
+            &runtime_dir,
+            diagnostics.clone(),
+            diagnostic_snapshot.clone(),
+            env!("CARGO_PKG_VERSION").to_string(),
+        ) {
+            Ok(handle) => {
+                tracing::info!(
+                    socket = %ghostframe_diagnostics::server_socket_path(&runtime_dir).display(),
+                    "diagnostics control socket listening"
+                );
+                Some(handle)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "could not start diagnostics control socket; continuing without local control"
+                );
+                None
+            }
+        },
+        None => {
+            tracing::warn!(
+                "XDG_RUNTIME_DIR is not set; diagnostics control socket disabled \
+                 (collection still works via journald)"
+            );
+            None
         }
     };
 
@@ -299,6 +338,7 @@ pub(crate) async fn run(
 
     let end = 'capture: loop {
         let loop_iter_start = std::time::Instant::now();
+        update_diagnostic_snapshot(&server, &diagnostic_snapshot);
         // Skip the capture scrape entirely when nobody is connected. Without
         // this gate, the root grab copies a full 1920x1080 framebuffer through
         // the X server every 33 ms regardless of demand.
@@ -438,6 +478,7 @@ pub(crate) async fn run(
 
             let submit_start = std::time::Instant::now();
             let submit_res = server.submit_frame(frame).await;
+            update_diagnostic_snapshot(&server, &diagnostic_snapshot);
             #[allow(
                 clippy::disallowed_methods,
                 reason = "ghostframe-server is a standalone capture-loop process with its own tokio runtime, never driven by the browserless harness's paused clock -- submit_us is real wall-clock latency telemetry for how long submit_frame() actually took"
@@ -537,6 +578,18 @@ pub(crate) async fn run(
          service manager restarts us"
     )
     .into())
+}
+
+/// Refresh the shared snapshot the diagnostics control task serves from.
+/// `try_lock` keeps the capture loop from ever waiting on a control request
+/// serializing the old snapshot; the next iteration retries.
+fn update_diagnostic_snapshot(server: &GhostframeServer, shared: &Mutex<DiagnosticSnapshot>) {
+    let snapshot = server.diagnostic_snapshot();
+    match shared.try_lock() {
+        Ok(mut guard) => *guard = snapshot,
+        Err(std::sync::TryLockError::Poisoned(e)) => *e.into_inner() = snapshot,
+        Err(std::sync::TryLockError::WouldBlock) => {}
+    }
 }
 
 /// The tailnet settings `capture` runs with.

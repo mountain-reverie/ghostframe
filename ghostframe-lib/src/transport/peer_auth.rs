@@ -193,6 +193,16 @@ impl AccessPolicy {
     }
 
     /// The access rule. See the module documentation.
+    ///
+    /// Diagnostics and telemetry reuse this exact rule and keep only the
+    /// owner: `AllowReason::ListedUser` and `AllowReason::ListedTag` admit
+    /// ordinary sessions but never diagnostics, and a tagged/no-owner node
+    /// fails closed. This is the single owner-only check for every future
+    /// tailnet/session diagnostic path; there is no second auth mechanism.
+    pub fn allows_diagnostics(&self, lookup: &PeerLookup) -> bool {
+        matches!(self.decide(lookup), Decision::Allow(AllowReason::Owner))
+    }
+
     pub fn decide(&self, lookup: &PeerLookup) -> Decision {
         let peer = match lookup {
             Ok(peer) => peer,
@@ -1085,6 +1095,65 @@ mod tests {
         assert!(!p.decide(&Ok(user(0, ""))).is_allowed());
         let p = owned_policy(&[], &[]);
         assert!(!p.decide(&Ok(user(0, ""))).is_allowed());
+    }
+
+    #[test]
+    fn allows_diagnostics_is_owner_only() {
+        let p = owned_policy(&["guest@example.com"], &["tag:ops"]);
+        let owner = Ok(user(OWNER_ID, "owner@example.com"));
+        assert_eq!(
+            p.decide(&owner),
+            Decision::Allow(AllowReason::Owner),
+            "ordinary session admission is unchanged"
+        );
+        assert!(p.allows_diagnostics(&owner));
+
+        // Listed users and tags stay admitted to ordinary sessions, but
+        // diagnostic access is never granted to them.
+        let listed_user = Ok(user(8, "guest@example.com"));
+        assert_eq!(
+            p.decide(&listed_user),
+            Decision::Allow(AllowReason::ListedUser)
+        );
+        assert!(!p.allows_diagnostics(&listed_user));
+
+        let listed_tag = Ok(tagged(9, &["tag:ops"]));
+        assert_eq!(
+            p.decide(&listed_tag),
+            Decision::Allow(AllowReason::ListedTag("tag:ops".into()))
+        );
+        assert!(!p.allows_diagnostics(&listed_tag));
+
+        // Unknown peers, failed lookups, strangers, and a stranger whose
+        // login merely reads like the owner's all fail closed.
+        assert!(!p.allows_diagnostics(&Err(WhoIsError::NotFound)));
+        assert!(!p.allows_diagnostics(&Err(WhoIsError::Failed("timeout".into()))));
+        assert!(!p.allows_diagnostics(&Ok(user(7, "mallory@example.com"))));
+        assert!(!p.allows_diagnostics(&Ok(user(7, "owner@example.com"))));
+    }
+
+    #[test]
+    fn allows_diagnostics_fails_closed_for_a_tagged_or_ownerless_node() {
+        let p = AccessPolicy::new(
+            &tagged(1, &["tag:server"]),
+            &access(&["alice@example.com"], &["tag:ci"]),
+        );
+        assert!(p.owner().is_none());
+        let listed_user = Ok(user(2, "alice@example.com"));
+        let listed_tag = Ok(tagged(3, &["tag:ci"]));
+        assert!(p.decide(&listed_user).is_allowed());
+        assert!(p.decide(&listed_tag).is_allowed());
+        assert!(!p.allows_diagnostics(&listed_user));
+        assert!(!p.allows_diagnostics(&listed_tag));
+        assert!(!p.allows_diagnostics(&Ok(user(1, "keyowner@example.com"))));
+
+        let no_owner = AccessPolicy::from_parts(
+            None,
+            ["alice@example.com".to_string()],
+            ["tag:ops".to_string()],
+        );
+        assert!(!no_owner.allows_diagnostics(&listed_user));
+        assert!(!no_owner.allows_diagnostics(&Ok(tagged(4, &["tag:ops"]))));
     }
 
     #[test]

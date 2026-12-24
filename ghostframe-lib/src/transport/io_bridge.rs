@@ -129,7 +129,6 @@ pub(crate) use h264_refs::RefsReport;
 mod h264_tx;
 #[path = "io_bridge/repair_status.rs"]
 mod repair_status;
-#[cfg(any(test, feature = "browserless-harness"))]
 pub use h264_tx::H264Report;
 use h264_tx::H264Tx;
 pub use h264_tx::IdrCause;
@@ -176,10 +175,8 @@ use stat_lines::{
     FecBlocksLine, FecInboundLine, H264FeedbackLine, H264RefsLine, H264StatsLine, LossPathLine,
 };
 
-#[cfg(any(test, feature = "browserless-harness"))]
 #[path = "io_bridge/snapshot.rs"]
 mod snapshot;
-#[cfg(any(test, feature = "browserless-harness"))]
 pub use snapshot::BridgeSnapshot;
 
 #[cfg(any(test, feature = "browserless-harness"))]
@@ -484,9 +481,9 @@ pub struct IoBridge {
     inbound_diag: InboundDiag,
     /// Inbound channel of captured frames to be fragmented and sent as datagrams.
     frame_rx: Option<mpsc::Receiver<FrameSubmission>>,
-    /// What the browserless harness reads back from the running bridge: one
-    /// snapshot per turn (`snapshot.rs`).
-    #[cfg(any(test, feature = "browserless-harness"))]
+    /// One snapshot per turn (`snapshot.rs`). Read by the browserless harness
+    /// and by `GhostframeServer::diagnostic_snapshot`; `send_replace` keeps
+    /// the last value after the bridge is dropped.
     snapshot_tx: watch::Sender<BridgeSnapshot>,
     /// Harness-only knobs and logs (`harness.rs`); an empty struct in a daemon
     /// build.
@@ -533,7 +530,12 @@ pub struct IoBridge {
     /// construction from the `LibConfig` the caller supplied. Ungated in
     /// every build — see `DiagnosticsConfig::from_lookup`'s doc comment for
     /// why these are live production toggles rather than test-only knobs.
-    diagnostics: crate::config::DiagnosticsConfig,
+    diagnostics_config: crate::config::DiagnosticsConfig,
+    /// The process-local diagnostics runtime gate, attached by the
+    /// executable (`LibConfig::diagnostics`). The trace ring reads it in
+    /// Task 8; off by default.
+    #[allow(dead_code, reason = "read by the trace ring in Task 8")]
+    diagnostics: Option<ghostframe_diagnostics::Diagnostics>,
     /// The access policy and the peer-lookup channel (`session.rs`).
     access: Access,
 }
@@ -797,7 +799,6 @@ impl IoBridge {
                 diag_last_heartbeat: now_std(),
                 inbound_streak: 0,
             },
-            #[cfg(any(test, feature = "browserless-harness"))]
             snapshot_tx: watch::channel(BridgeSnapshot::initial(now_std())).0,
             hooks: harness::HarnessHooks {
                 inject_rx: Default::default(),
@@ -895,7 +896,7 @@ impl IoBridge {
                     crate::transport::reliable_emitter::ReliableTileEmitter::with_config(
                         now_std(),
                         lib_config.transport.emitter,
-                        &lib_config.diagnostics,
+                        &lib_config.diagnostics_config,
                     ),
             },
             stats: StatsService::new(),
@@ -1016,13 +1017,14 @@ impl IoBridge {
                 transmission_ledger:
                     crate::transport::transmission_ledger::TransmissionLedger::with_rto_probe(
                         TRANSMISSION_LEDGER_CAPACITY,
-                        lib_config.diagnostics.rto_probe,
+                        lib_config.diagnostics_config.rto_probe,
                     ),
                 delivery_sampler: crate::transport::delivery_sampler::DeliverySampler::new(
                     now_std(),
                 ),
                 loss_window: crate::transport::loss_window::LossWindow::new(),
             },
+            diagnostics_config: lib_config.diagnostics_config,
             diagnostics: lib_config.diagnostics,
             access: Access {
                 rechecker: SessionRechecker::new(lib_config.access.recheck_interval),
@@ -2171,7 +2173,6 @@ impl IoBridge {
 
         // Every iteration, not only when `bwe_samples_buffer` had something
         // to drain: see `snapshot.rs`.
-        #[cfg(any(test, feature = "browserless-harness"))]
         self.publish_snapshot();
         Ok(())
     }

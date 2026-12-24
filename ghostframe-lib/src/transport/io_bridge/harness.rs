@@ -274,7 +274,7 @@ impl IoBridge {
         // as when they were process-wide. Everything else stays inert.
         let env = crate::config::DiagnosticsConfig::from_env();
         let lib_config = crate::config::LibConfig {
-            diagnostics: crate::config::DiagnosticsConfig {
+            diagnostics_config: crate::config::DiagnosticsConfig {
                 rto_probe: env.rto_probe,
                 ack_order_probe: env.ack_order_probe,
                 no_rto: env.no_rto,

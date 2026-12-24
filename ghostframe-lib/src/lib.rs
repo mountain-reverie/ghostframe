@@ -39,6 +39,7 @@
 
 pub(crate) mod capture;
 pub mod config;
+pub(crate) mod diagnostics;
 pub(crate) mod encoder;
 pub(crate) mod feedback;
 pub(crate) mod frame_damage;
@@ -55,6 +56,7 @@ pub(crate) mod transport;
 // The public API of the crate: what `ghostframe-server` and the client-side dev-dependencies
 // (`ghostframe-client-net`) use, and nothing else. Everything below `lib.rs` is `pub(crate)`.
 // The browserless harness and the benches get their own feature-gated modules.
+pub use diagnostics::{DiagnosticSnapshot, ServerTraceRecord};
 pub use feedback::{FeedbackKind, FeedbackSink, FrameFeedback};
 pub use frame_damage::{Content, FrameDamage, TileBits};
 pub use frame_pool::{FrameBuf, FramePool, FrameStorage, PoolSlot};

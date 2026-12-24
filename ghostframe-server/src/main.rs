@@ -6,6 +6,7 @@ mod capture;
 mod cli;
 mod commands;
 mod config;
+mod diagnostics;
 mod state;
 mod util;
 
@@ -17,6 +18,9 @@ use cli::{Cli, Command};
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
     let cfg = config::ServerConfig::from_env();
+    // Created before the tracing subscriber is installed so the runtime gate
+    // is always available; starts off and reads no environment.
+    let diagnostics = ghostframe_diagnostics::Diagnostics::new(diagnostics::now_ms());
     // Default to INFO, not DEBUG. `ghostframe=debug` as a *default* means a
     // deployed daemon writes every DEBUG line forever: measured on a live
     // session at ~207 lines/second on a screen with nothing to send, six per
@@ -48,9 +52,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let result = match cli.command {
         Command::Capture { x11_wait_ms } => {
-            return commands::capture::run(cfg, commands::capture::x11_wait(x11_wait_ms))
-                .await
-                .map(|never| match never {});
+            return commands::capture::run(
+                cfg,
+                commands::capture::x11_wait(x11_wait_ms),
+                diagnostics,
+            )
+            .await
+            .map(|never| match never {});
         }
         Command::Login {
             hostname,

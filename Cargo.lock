@@ -2072,6 +2072,7 @@ dependencies = [
  "ffmpeg-sys-next",
  "futures",
  "ghostframe-client-core",
+ "ghostframe-diagnostics",
  "ghostframe-h264-syntax",
  "ghostframe-lib",
  "ghostframe-protocol",
@@ -2085,6 +2086,7 @@ dependencies = [
  "rayon",
  "rcgen",
  "rustls",
+ "serde",
  "serde_json",
  "sha2",
  "smallvec",
@@ -2128,6 +2130,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "ghostframe-diagnostics",
  "ghostframe-lib",
  "ghostframe-tsnet",
  "image",
