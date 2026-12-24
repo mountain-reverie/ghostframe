@@ -788,6 +788,9 @@ mod tests {
                     total_us,
                     server_us: 3,
                     echo_source: 1,
+                    frame_seq: 9,
+                    input_echo: 100,
+                    stages: [1, 2],
                 }),
                 &mut out,
             );

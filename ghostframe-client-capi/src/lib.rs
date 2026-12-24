@@ -1337,6 +1337,9 @@ mod tests {
             total_us: 31_000,
             server_us: 4_500,
             echo_source: 1,
+            frame_seq: 12,
+            input_echo: 800,
+            stages: [2_000, 2_500],
         };
         // SAFETY: all-zero is a valid gf_frame (the bool is false).
         let mut fr: gf_frame = unsafe { std::mem::zeroed() };
@@ -1383,6 +1386,9 @@ mod tests {
             total_us: 1,
             server_us: 2,
             echo_source: 1,
+            frame_seq: 3,
+            input_echo: 4,
+            stages: [5, 6],
         };
         // 8-aligned storage with the canary behind the old struct.
         let mut buf = [0u64; (GF_FRAME_SIZE_V1 + 32) / 8];

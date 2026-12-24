@@ -1044,18 +1044,14 @@ fn run_with_context(
                     // (an earlier one on the same publish is dropped).
                     // The first publish after an echoed frame's content was
                     // applied is when that content reaches the host.
-                    pf.input_latency = echoes
-                        .presented(
-                            std::time::Instant::now()
-                                .saturating_duration_since(clock_base)
-                                .as_micros() as u64,
-                        )
-                        .into_iter()
-                        .next_back();
+                    let presented_at_us = std::time::Instant::now()
+                        .saturating_duration_since(clock_base)
+                        .as_micros() as u64;
+                    pf.input_latency = echoes.presented(presented_at_us).into_iter().next_back();
                     diagnostics
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .record_publish(&pf);
+                        .record_publish(&pf, presented_at_us);
                     maybe_dump_export(r, &pf, &mut export_dumps, &dump_cfg);
                     let frame_id = pf.frame_id;
                     *published.lock().unwrap_or_else(|e| e.into_inner()) = Some(pf);
@@ -1176,28 +1172,63 @@ mod tests {
     fn published_frames_update_the_diagnostics_snapshot_counters() {
         let mut state = crate::NativeDiagnosticsState::default();
         let mut frame = a_published_frame();
-        state.record_publish(&frame);
+        state.record_publish(&frame, 10_000);
         assert_eq!(state.frames_presented, 1);
         assert_eq!(state.last_input_latency, None);
+        assert!(state.trace_samples.is_empty());
+        assert!(!state.trace_capture);
 
         let latency = ghostframe_client_core::echo::InputLatency {
             total_us: 1_250,
             server_us: 400,
             echo_source: 1,
+            frame_seq: 9,
+            input_echo: 900,
+            stages: [250, 150],
         };
         frame.input_latency = Some(latency);
-        state.record_publish(&frame);
+        state.record_publish(&frame, 12_500);
         assert_eq!(state.frames_presented, 2);
         assert_eq!(state.last_input_latency, Some(latency));
+        assert!(
+            state.trace_samples.is_empty(),
+            "trace capture is off by default"
+        );
+
+        state.set_trace_capture(true);
+        state.record_publish(&frame, 12_500);
+        assert_eq!(state.frames_presented, 3);
+        assert_eq!(state.trace_samples.len(), 1);
+        assert_eq!(
+            state.trace_samples.as_slice()[0],
+            ghostframe_client_core::trace::TraceSample {
+                frame_seq: 9,
+                input_echo: 900,
+                echo_source: 1,
+                total_us: 1_250,
+                server_us: 400,
+                stages: [250, 150],
+                captured_at_us: 900,
+                presented_at_us: 12_500,
+            }
+        );
 
         frame.input_latency = None;
-        state.record_publish(&frame);
-        assert_eq!(state.frames_presented, 3);
+        state.record_publish(&frame, 13_000);
+        assert_eq!(state.frames_presented, 4);
         assert_eq!(
             state.last_input_latency,
             Some(latency),
             "a frame without an echo leaves the last observed latency in place"
         );
+        assert_eq!(state.trace_samples.len(), 1, "no echo, no sample");
+
+        state.set_trace_capture(false);
+        assert!(state.trace_samples.is_empty(), "off clears the ring");
+        state.record_publish(&frame, 14_000);
+        state.set_trace_capture(true);
+        state.record_publish(&frame, 15_000);
+        assert!(state.trace_samples.is_empty());
     }
 
     /// An echo is presented by the content of its own frame, whichever kind

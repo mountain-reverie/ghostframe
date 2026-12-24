@@ -27,10 +27,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ghostframe_client_native::NativeDiagnosticsSnapshot;
+use ghostframe_client_native::{DiagnosticsHandle, NativeDiagnosticsSnapshot};
 use ghostframe_diagnostics::{
-    ControlRequest, ControlResponse, Diagnostics, Snapshot, client_socket_path, ensure_socket_dir,
-    same_uid, write_response,
+    ControlRequest, ControlResponse, Diagnostics, Mode, Snapshot, client_socket_path,
+    ensure_socket_dir, same_uid, write_response,
 };
 
 use crate::commands::CommandError;
@@ -69,6 +69,7 @@ impl Drop for SocketGuard {
 pub(crate) fn spawn_native_control(
     runtime_dir: &Path,
     diag: Diagnostics,
+    handle: DiagnosticsHandle,
     snapshot: Arc<Mutex<NativeDiagnosticsSnapshot>>,
     version: String,
 ) -> Result<SocketGuard, CommandError> {
@@ -101,7 +102,7 @@ pub(crate) fn spawn_native_control(
     let thread_handle = std::thread::Builder::new()
         .name("ghostframe-native-diagnostics".to_string())
         .spawn(move || {
-            serve_native_control(listener, &thread_stop, diag, snapshot, &version);
+            serve_native_control(listener, &thread_stop, diag, handle, snapshot, &version);
         })
         .map_err(|error| {
             let _ = fs::remove_file(&path);
@@ -130,6 +131,7 @@ fn serve_native_control(
     listener: UnixListener,
     stop: &AtomicBool,
     diag: Diagnostics,
+    handle: DiagnosticsHandle,
     snapshot: Arc<Mutex<NativeDiagnosticsSnapshot>>,
     version: &str,
 ) {
@@ -137,7 +139,7 @@ fn serve_native_control(
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => match peer_uid(&stream) {
-                Ok(peer) => serve_peer(stream, peer, our_uid, &diag, &snapshot, version),
+                Ok(peer) => serve_peer(stream, peer, our_uid, &diag, &handle, &snapshot, version),
                 Err(error) => {
                     tracing::warn!(
                         error = %error,
@@ -170,6 +172,7 @@ fn serve_peer(
     peer_uid: u32,
     our_uid: u32,
     diag: &Diagnostics,
+    handle: &DiagnosticsHandle,
     snapshot: &Mutex<NativeDiagnosticsSnapshot>,
     version: &str,
 ) {
@@ -193,9 +196,14 @@ fn serve_peer(
     let response = match read_request(&mut stream) {
         Ok(ParsedRequest::Closed) => return,
         Ok(ParsedRequest::Error(message)) => error_response(message),
-        Ok(ParsedRequest::Request(request)) => {
-            handle_native_request(diag, snapshot, super::now_unix_ms(), version, request)
-        }
+        Ok(ParsedRequest::Request(request)) => handle_native_request(
+            diag,
+            handle,
+            snapshot,
+            super::now_unix_ms(),
+            version,
+            request,
+        ),
         Err(error) => {
             if matches!(
                 error.kind(),
@@ -256,38 +264,70 @@ fn error_response(error: &str) -> ControlResponse {
 /// only the process-local runtime gate, never the connected client session.
 pub(crate) fn handle_native_request(
     diag: &Diagnostics,
+    handle: &DiagnosticsHandle,
     snapshot: &Mutex<NativeDiagnosticsSnapshot>,
     now_ms: u64,
     version: &str,
     request: ControlRequest,
 ) -> ControlResponse {
+    let sync = |status: ghostframe_diagnostics::CaptureStatus,
+                handle: &DiagnosticsHandle,
+                snapshot: &Mutex<NativeDiagnosticsSnapshot>| {
+        let active = status.mode == Mode::Capture;
+        let was_active = handle.is_trace_capturing();
+        handle.set_trace_capture(active);
+        if !active && was_active {
+            snapshot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .trace_samples
+                .clear();
+        }
+        status
+    };
     match request {
         ControlRequest::Status => ControlResponse {
             ok: true,
-            capture: Some(diag.status(now_ms)),
+            capture: Some(sync(diag.status(now_ms), handle, snapshot)),
             snapshot: None,
             error: None,
         },
         ControlRequest::Enable { ttl_ms } => ControlResponse {
             ok: true,
-            capture: Some(diag.enable(now_ms, ttl_ms)),
+            capture: Some(sync(diag.enable(now_ms, ttl_ms), handle, snapshot)),
             snapshot: None,
             error: None,
         },
-        ControlRequest::Disable => ControlResponse {
-            ok: true,
-            capture: Some(diag.disable(now_ms)),
-            snapshot: None,
-            error: None,
-        },
-        ControlRequest::Clear => ControlResponse {
-            ok: true,
-            capture: Some(diag.clear(now_ms)),
-            snapshot: None,
-            error: None,
-        },
+        ControlRequest::Disable => {
+            let status = sync(diag.disable(now_ms), handle, snapshot);
+            snapshot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .trace_samples
+                .clear();
+            ControlResponse {
+                ok: true,
+                capture: Some(status),
+                snapshot: None,
+                error: None,
+            }
+        }
+        ControlRequest::Clear => {
+            let status = sync(diag.clear(now_ms), handle, snapshot);
+            snapshot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .trace_samples
+                .clear();
+            ControlResponse {
+                ok: true,
+                capture: Some(status),
+                snapshot: None,
+                error: None,
+            }
+        }
         ControlRequest::Snapshot => {
-            let capture = diag.status(now_ms);
+            let capture = sync(diag.status(now_ms), handle, snapshot);
             let current = snapshot
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -316,8 +356,27 @@ fn native_snapshot(
             "total_us": latency.total_us,
             "server_us": latency.server_us,
             "echo_source": latency.echo_source,
+            "frame_seq": latency.frame_seq,
+            "input_echo": latency.input_echo,
+            "stages": latency.stages,
         })
     });
+    let trace_samples: Vec<serde_json::Value> = snapshot
+        .trace_samples
+        .iter()
+        .map(|sample| {
+            serde_json::json!({
+                "frame_seq": sample.frame_seq,
+                "input_echo": sample.input_echo,
+                "echo_source": sample.echo_source,
+                "total_us": sample.total_us,
+                "server_us": sample.server_us,
+                "stages": sample.stages,
+                "captured_at_us": sample.captured_at_us,
+                "presented_at_us": sample.presented_at_us,
+            })
+        })
+        .collect();
     Snapshot {
         source: "ghostframe-client".to_string(),
         captured_at_ms,
@@ -328,6 +387,7 @@ fn native_snapshot(
             "wire_epoch": snapshot.wire_epoch,
             "frames_presented": snapshot.frames_presented,
             "last_input_latency": last_input_latency,
+            "trace_samples": trace_samples,
         }),
     }
 }
@@ -367,7 +427,7 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ghostframe_client_native::InputLatency;
+    use ghostframe_client_native::{InputLatency, TraceSample};
     use ghostframe_diagnostics::{
         DEFAULT_CAPTURE_TTL_MS, Mode, client_socket_path, ensure_socket_dir, send_unix, socket_dir,
     };
@@ -402,6 +462,19 @@ mod tests {
         }
     }
 
+    fn sample_trace_sample() -> TraceSample {
+        TraceSample {
+            frame_seq: 7,
+            input_echo: 900,
+            echo_source: 1,
+            total_us: 1_500,
+            server_us: 420,
+            stages: [300, 120],
+            captured_at_us: 900,
+            presented_at_us: 2_400,
+        }
+    }
+
     fn sample_snapshot() -> NativeDiagnosticsSnapshot {
         NativeDiagnosticsSnapshot {
             connected: true,
@@ -412,7 +485,11 @@ mod tests {
                 total_us: 1_500,
                 server_us: 420,
                 echo_source: 1,
+                frame_seq: 7,
+                input_echo: 900,
+                stages: [300, 120],
             }),
+            trace_samples: vec![sample_trace_sample()],
         }
     }
 
@@ -422,11 +499,13 @@ mod tests {
     #[test]
     fn control_toggle_changes_only_runtime_and_never_marks_client_disconnected() {
         let diag = Diagnostics::new(0);
+        let handle = DiagnosticsHandle::default();
         let snapshot = Mutex::new(sample_snapshot());
         let before = snapshot.lock().unwrap().clone();
 
         let response = handle_native_request(
             &diag,
+            &handle,
             &snapshot,
             1_000,
             "9.9.9-test",
@@ -438,9 +517,11 @@ mod tests {
         assert_eq!(capture.mode, Mode::Off);
         assert_eq!(capture.window_start_ms, None);
         assert_eq!(capture.window_end_ms, None);
+        assert!(!handle.is_trace_capturing());
 
         let response = handle_native_request(
             &diag,
+            &handle,
             &snapshot,
             2_000,
             "9.9.9-test",
@@ -453,6 +534,7 @@ mod tests {
         assert_eq!(capture.mode, Mode::Capture);
         assert_eq!(capture.window_start_ms, Some(2_000));
         assert_eq!(capture.window_end_ms, Some(7_000));
+        assert!(handle.is_trace_capturing());
         assert_eq!(
             *snapshot.lock().unwrap(),
             before,
@@ -461,6 +543,7 @@ mod tests {
 
         let response = handle_native_request(
             &diag,
+            &handle,
             &snapshot,
             3_000,
             "9.9.9-test",
@@ -480,9 +563,21 @@ mod tests {
         assert_eq!(snap.data["last_input_latency"]["total_us"], 1_500);
         assert_eq!(snap.data["last_input_latency"]["server_us"], 420);
         assert_eq!(snap.data["last_input_latency"]["echo_source"], 1);
+        assert_eq!(snap.data["last_input_latency"]["frame_seq"], 7);
+        assert_eq!(snap.data["last_input_latency"]["input_echo"], 900);
+        assert_eq!(snap.data["trace_samples"][0]["frame_seq"], 7);
+        assert_eq!(snap.data["trace_samples"][0]["input_echo"], 900);
+        assert_eq!(snap.data["trace_samples"][0]["echo_source"], 1);
+        assert_eq!(snap.data["trace_samples"][0]["total_us"], 1_500);
+        assert_eq!(snap.data["trace_samples"][0]["server_us"], 420);
+        assert_eq!(snap.data["trace_samples"][0]["stages"][0], 300);
+        assert_eq!(snap.data["trace_samples"][0]["stages"][1], 120);
+        assert_eq!(snap.data["trace_samples"][0]["captured_at_us"], 900);
+        assert_eq!(snap.data["trace_samples"][0]["presented_at_us"], 2_400);
 
         let response = handle_native_request(
             &diag,
+            &handle,
             &snapshot,
             4_000,
             "9.9.9-test",
@@ -490,20 +585,31 @@ mod tests {
         );
         assert!(response.ok);
         assert_eq!(response.capture.unwrap().mode, Mode::Off);
-        assert_eq!(
-            *snapshot.lock().unwrap(),
-            before,
-            "disable must not alter the client connection snapshot"
+        assert!(!handle.is_trace_capturing());
+        let after = snapshot.lock().unwrap().clone();
+        assert_eq!(after.connected, before.connected);
+        assert_eq!(after.frames_presented, before.frames_presented);
+        assert_eq!(after.last_input_latency, before.last_input_latency);
+        assert!(
+            after.trace_samples.is_empty(),
+            "disable clears captured trace samples"
         );
-
-        let response =
-            handle_native_request(&diag, &snapshot, 5_000, "9.9.9-test", ControlRequest::Clear);
-        assert!(response.ok);
-        assert_eq!(response.capture.unwrap().mode, Mode::Off);
-        assert_eq!(*snapshot.lock().unwrap(), before);
 
         let response = handle_native_request(
             &diag,
+            &handle,
+            &snapshot,
+            5_000,
+            "9.9.9-test",
+            ControlRequest::Clear,
+        );
+        assert!(response.ok);
+        assert_eq!(response.capture.unwrap().mode, Mode::Off);
+        assert!(snapshot.lock().unwrap().trace_samples.is_empty());
+
+        let response = handle_native_request(
+            &diag,
+            &handle,
             &snapshot,
             6_000,
             "9.9.9-test",
@@ -511,16 +617,19 @@ mod tests {
         );
         let capture = response.capture.unwrap();
         assert_eq!(capture.window_end_ms, Some(6_000 + DEFAULT_CAPTURE_TTL_MS));
+        assert!(handle.is_trace_capturing());
 
         // Expired windows report off without a disable command.
         let response = handle_native_request(
             &diag,
+            &handle,
             &snapshot,
             6_000 + DEFAULT_CAPTURE_TTL_MS,
             "9.9.9-test",
             ControlRequest::Status,
         );
         assert_eq!(response.capture.unwrap().mode, Mode::Off);
+        assert!(!handle.is_trace_capturing());
     }
 
     /// The snapshot JSON has an explicit allowlist of keys and no host, user,
@@ -528,15 +637,18 @@ mod tests {
     #[test]
     fn snapshot_payload_is_allowlisted_and_hides_missing_latency() {
         let diag = Diagnostics::new(0);
+        let handle = DiagnosticsHandle::default();
         let snapshot = Mutex::new(NativeDiagnosticsSnapshot {
             connected: false,
             supports_h264: false,
             wire_epoch: 3,
             frames_presented: 0,
             last_input_latency: None,
+            trace_samples: Vec::new(),
         });
         let response = handle_native_request(
             &diag,
+            &handle,
             &snapshot,
             1_234,
             "9.9.9-test",
@@ -553,11 +665,13 @@ mod tests {
                 "frames_presented",
                 "last_input_latency",
                 "supports_h264",
+                "trace_samples",
                 "version",
                 "wire_epoch",
             ]
         );
         assert!(snap.data["last_input_latency"].is_null());
+        assert_eq!(snap.data["trace_samples"].as_array().unwrap().len(), 0);
         let serialized = serde_json::to_string(&response).unwrap();
         for forbidden in [
             "hostname",
@@ -596,6 +710,7 @@ mod tests {
             ControlRequest::Snapshot,
         ] {
             let diag = Diagnostics::new(0);
+            let handle = DiagnosticsHandle::default();
             let snapshot = Mutex::new(sample_snapshot());
             let (server_end, mut peer_end) = UnixStream::pair().unwrap();
             peer_end
@@ -610,6 +725,7 @@ mod tests {
                 our_uid.wrapping_add(1),
                 our_uid,
                 &diag,
+                &handle,
                 &snapshot,
                 "9.9.9-test",
             );
@@ -647,6 +763,7 @@ mod tests {
     #[test]
     fn serve_peer_same_uid_round_trips_requests() {
         let diag = Diagnostics::new(0);
+        let handle = DiagnosticsHandle::default();
         let snapshot = Mutex::new(sample_snapshot());
         let (server_end, mut peer_end) = UnixStream::pair().unwrap();
         peer_end
@@ -655,12 +772,21 @@ mod tests {
         let request = serde_json::to_string(&ControlRequest::Snapshot).unwrap() + "\n";
         peer_end.write_all(request.as_bytes()).unwrap();
         let uid = current_uid();
-        serve_peer(server_end, uid, uid, &diag, &snapshot, "9.9.9-test");
+        serve_peer(
+            server_end,
+            uid,
+            uid,
+            &diag,
+            &handle,
+            &snapshot,
+            "9.9.9-test",
+        );
         let response = read_response_line(&mut peer_end);
         assert!(response.ok);
         let snap = response.snapshot.as_ref().expect("snapshot");
         assert_eq!(snap.source, "ghostframe-client");
         assert_eq!(snap.data["frames_presented"], 42);
+        assert_eq!(snap.data["trace_samples"][0]["frame_seq"], 7);
     }
 
     #[test]
@@ -673,10 +799,12 @@ mod tests {
         fs::write(&path, b"stale").unwrap();
 
         let diag = Diagnostics::new(0);
+        let handle = DiagnosticsHandle::default();
         let snapshot = Arc::new(Mutex::new(sample_snapshot()));
         let guard = spawn_native_control(
             &runtime,
             diag.clone(),
+            handle.clone(),
             Arc::clone(&snapshot),
             "9.9.9-test".to_string(),
         )
@@ -708,6 +836,7 @@ mod tests {
             capture.window_end_ms,
             Some(capture.window_start_ms.unwrap() + 2_500)
         );
+        assert!(handle.is_trace_capturing());
 
         let snapshot_response = send_unix(&path, &ControlRequest::Snapshot).unwrap();
         assert!(snapshot_response.ok);
@@ -719,7 +848,8 @@ mod tests {
         assert_eq!(snap.data["supports_h264"], true);
         assert_eq!(snap.data["wire_epoch"], 7);
         assert_eq!(snap.data["frames_presented"], 42);
-        assert_eq!(snap.data["last_input_latency"]["total_us"], 1_500);
+        assert_eq!(snap.data["trace_samples"][0]["frame_seq"], 7);
+        assert_eq!(snap.data["trace_samples"].as_array().unwrap().len(), 1);
         let serialized = serde_json::to_string(&snapshot_response).unwrap();
         assert!(
             !serialized.contains(&runtime.display().to_string()),

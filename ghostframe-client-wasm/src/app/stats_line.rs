@@ -257,6 +257,9 @@ mod tests {
             total_us: 31_000,
             server_us: 4_500,
             echo_source: 0,
+            frame_seq: 10,
+            input_echo: 1_000,
+            stages: [2_000, 2_500],
         });
         let lines = s
             .on_tick(&inputs(7600.0))

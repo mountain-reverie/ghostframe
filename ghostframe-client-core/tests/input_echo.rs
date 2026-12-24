@@ -96,6 +96,9 @@ fn latency_is_measured_on_first_presentation() {
             total_us: 24_000,
             server_us: 500,
             echo_source: 0,
+            frame_seq: 10,
+            input_echo: 1_000,
+            stages: [300, 200],
         }],
         "total = present - stamp, on the client's clock"
     );

@@ -100,18 +100,7 @@ impl PanelBackend for CoreBackend {
         self.logging.set(on);
     }
 
-    fn diagnostics_capturing(&self) -> bool {
-        self.diagnostics.is_some_and(|d| (d.capturing)())
-    }
-
-    fn set_diagnostics_capturing(&self, on: bool) {
-        if let Some(d) = self.diagnostics {
-            (d.set_capturing)(on);
-        }
-    }
-
-    fn diagnostics_snapshot_json(&self) -> String {
+    fn diagnostics_hooks(&self) -> Option<DiagnosticsHooks> {
         self.diagnostics
-            .map_or_else(|| "{}".to_string(), |d| (d.snapshot_json)())
     }
 }

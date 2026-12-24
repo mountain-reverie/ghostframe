@@ -56,7 +56,7 @@ thread_local! {
 }
 
 /// `performance.now()`, in milliseconds.
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     PERFORMANCE.with(|p| p.as_ref().map_or(0.0, |p| p.now()))
 }
 
@@ -568,9 +568,11 @@ impl App {
         }
         // Frames actually presented, for the stats panel's painted-fps row.
         if painted > 0 {
+            let now = now_us();
             self.core.borrow_mut().record_paints(painted);
             // The picture the echoed frames' content went into is on screen.
-            for l in self.echo.presented(now_us()) {
+            for l in self.echo.presented(now) {
+                self.core.borrow_mut().record_trace_sample(l, now);
                 self.push(HookCall::InputLatency(l));
             }
         }
@@ -1000,6 +1002,7 @@ async fn run(
     config.display = initial.display_info;
     let core = Rc::new(RefCell::new(new_client_core(config, now_us())));
     let _ = api_core.set(core.clone());
+    diagnostics::attach_core(core.clone());
     if let Some(mode) = initial.mode {
         core.borrow_mut()
             .request_display_mode(mode.width, mode.height);
