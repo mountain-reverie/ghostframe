@@ -744,10 +744,7 @@ pub(crate) struct NativeDiagnosticsContext {
 /// while diagnostics is off and nothing changed.
 fn refresh_native_snapshot(shared: &NativeDiagnosticsContext, client: &Client) {
     // The clock closure is only invoked while the runtime gate is active.
-    let active = shared
-        .runtime
-        .capturing_status(crate::diagnostics::now_unix_ms)
-        .is_some();
+    let active = shared.runtime.capturing_status().is_some();
     if shared.last_capture.swap(active, Ordering::AcqRel) != active {
         client.set_trace_capture(active);
     }

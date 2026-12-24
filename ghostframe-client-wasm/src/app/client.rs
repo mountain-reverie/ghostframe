@@ -681,10 +681,10 @@ impl PageSink {
         let totals = stats.totals();
         drop(stats);
 
+        diagnostics::note_stats(totals, samples_accepted, samples_rejected);
         let Some(lines) = lines else {
             return;
         };
-        diagnostics::note_stats(totals, samples_accepted, samples_rejected);
         for l in &lines {
             self.log.line(l);
         }
@@ -1259,8 +1259,9 @@ mod tests {
             e2e: false,
         };
 
-        eval_js("window.__gfNow = 65001;").unwrap();
-        sink.dispatch(vec![HookCall::AfterPaint {
+        // Two ticks inside the same stats-log interval: the second emits no
+        // log lines but must still update cumulative totals and detail ring.
+        let tick = || HookCall::AfterPaint {
             drained: Drained {
                 solid: 1,
                 palrle: 0,
@@ -1269,7 +1270,17 @@ mod tests {
             },
             raf_ticks: 1,
             nack_sent: 0,
-        }]);
+        };
+        sink.dispatch(vec![tick()]);
+        sink.dispatch(vec![tick()]);
+        let active_snap: serde_json::Value =
+            serde_json::from_str(&diagnostics::snapshot_json()).unwrap();
+        assert_eq!(
+            active_snap["capture"]["detail_entries"], 2,
+            "idle/duplicate stats ticks still update detail capture: {active_snap}"
+        );
+        eval_js("window.__gfNow = 65001;").unwrap();
+        sink.dispatch(vec![tick()]);
         let raw = diagnostics::snapshot_json();
         let snap: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(snap["capture"]["mode"], "off", "{raw}");
@@ -1294,6 +1305,35 @@ mod tests {
              delete window.__gfOrigNow; delete window.__gfNow;",
         )
         .unwrap();
+        diagnostics::set_capture(false);
+    }
+
+    #[wasm_bindgen_test]
+    async fn attached_nonempty_trace_ring_exports_json() {
+        diagnostics::set_capture(false);
+        let latency = InputLatency {
+            total_us: 1_500,
+            server_us: 400,
+            echo_source: 1,
+            frame_seq: 7,
+            input_echo: 900,
+            stages: [250, 150],
+        };
+        let core = Rc::new(RefCell::new(ClientCore::new(
+            ClientConfig::default(),
+            (web_sys::window().unwrap().performance().unwrap().now() * 1000.0) as u64,
+        )));
+        diagnostics::set_capture(true);
+        diagnostics::attach_core(Rc::clone(&core));
+        core.borrow_mut().record_trace_sample(latency, 6_000_000);
+        let raw = diagnostics::snapshot_json();
+        let snap: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let traces = snap["traces"].as_array().unwrap();
+        assert_eq!(traces.len(), 1, "{raw}");
+        assert_eq!(traces[0]["frame_seq"], 7, "{raw}");
+        assert_eq!(traces[0]["input_echo"], 900, "{raw}");
+        assert_eq!(traces[0]["captured_at_us"], 5_998_500, "{raw}");
+        assert_eq!(traces[0]["presented_at_us"], 6_000_000, "{raw}");
         diagnostics::set_capture(false);
     }
 }

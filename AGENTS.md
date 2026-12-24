@@ -202,12 +202,16 @@ stale allowlist entry. Its allowlist is the Rust-to-Go ghostbridge framing
 (local, big-endian), a test that patches that frame, and one test helper's hash
 input.
 
-**A wire change bumps `ghostframe_protocol::WIRE_EPOCH`.** Both clients put it
-in the CONNECT URL (`?gf_epoch=N`) and the server answers 400 to any other, so
-a stale cached bundle or an old client is refused with a log line instead of
-producing a NACK storm. Any change to a message layout, type byte, framing or a
-protocol constant both sides read counts. After one, `just build-release` (the
-bundle embedded in the daemon carries the epoch) and `just containers-build`.
+**A breaking wire change bumps `ghostframe_protocol::WIRE_EPOCH`.** Both clients
+put it in the CONNECT URL (`?gf_epoch=N`) and the server answers 400 to any
+other, so a stale cached bundle or an old client is refused with a log line
+instead of producing a NACK storm. A changed message layout, reused/resized or
+reinterpreted field, framing change, or protocol constant both sides read
+counts. Append-only growth (a new record/stream message type, a new TLV field,
+or a capability bit, per `docs/wire-protocol.md` §10) does not bump the epoch;
+the additive trace messages (`TRACE_SUBSCRIBE`, `SERVER_MSG_TRACE_RECORD`) stay
+on epoch 3. After a real bump, `just build-release` (the bundle embedded in the
+daemon carries the epoch) and `just containers-build`.
 
 ## Reading a live session
 

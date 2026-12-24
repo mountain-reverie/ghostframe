@@ -238,6 +238,11 @@ pub struct ClientStats {
     /// Bounded ring of server trace records received while capturing.
     #[cfg(not(target_arch = "wasm32"))]
     trace_records: crate::trace::FixedRing<crate::trace::ServerTraceRecord>,
+    /// Set when capture is re-enabled while a trace frame from before the
+    /// transition is still partially buffered; that one completed frame is
+    /// skipped so old data cannot enter the new diagnostic snapshot.
+    #[cfg(not(target_arch = "wasm32"))]
+    skip_partial_trace: bool,
 }
 
 impl ClientStats {
@@ -256,6 +261,8 @@ impl ClientStats {
             trace_capture: false,
             #[cfg(not(target_arch = "wasm32"))]
             trace_records: crate::trace::FixedRing::new(crate::trace::SERVER_TRACE_RING_CAPACITY),
+            #[cfg(not(target_arch = "wasm32"))]
+            skip_partial_trace: false,
         }
     }
 
@@ -267,10 +274,13 @@ impl ClientStats {
     /// stream. Off ignores and clears any recorded server traces.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_trace_capture(&mut self, on: bool) {
-        self.trace_capture = on;
-        if !on {
-            self.trace_records.clear();
+        if self.trace_capture == on {
+            return;
         }
+        self.trace_capture = on;
+        self.trace_records.clear();
+        self.skip_partial_trace =
+            on && self.reader.buffered_first_byte() == Some(SERVER_MSG_TRACE_RECORD);
     }
 
     /// The bounded ring of decoded server trace records, oldest first.
@@ -336,7 +346,9 @@ impl ClientStats {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 Ok((SERVER_MSG_TRACE_RECORD, payload)) => {
-                    if self.trace_capture {
+                    if self.skip_partial_trace {
+                        self.skip_partial_trace = false;
+                    } else if self.trace_capture {
                         match TraceRecordWire::decode_payload(&payload) {
                             Ok(wire) => self.trace_records.push(wire.into_record()),
                             Err(_) => self.rejected = self.rejected.saturating_add(1),

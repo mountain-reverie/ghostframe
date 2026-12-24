@@ -60,6 +60,9 @@ pub(crate) enum NetCommand {
     SetTraceCapture {
         on: bool,
     },
+    /// Clear the authoritative server trace ring in the core without changing
+    /// the capture flag.
+    ClearServerTraceRecords,
     Shutdown,
 }
 
@@ -449,23 +452,29 @@ struct Loop<'a> {
 }
 
 fn mirror_server_trace_records(
-    client_net: &ClientNet,
+    client_net: &mut ClientNet,
     diagnostics: &crate::DiagnosticsHandle,
     capture_flag: &AtomicBool,
+    seen_epoch: &mut u64,
 ) {
-    if !capture_flag.load(AtomicOrdering::Relaxed) {
+    // Fast path for the normal idle/off state: neither capture nor the clear
+    // epoch changed since the last pass.
+    if !capture_flag.load(AtomicOrdering::Acquire) && diagnostics.trace_epoch() == *seen_epoch {
         return;
     }
-    // `state.trace_capture` is authoritative under the state lock, and the
-    // core slice is read only after acquiring it: a disable that cleared the
-    // state after this thread saw the atomic flag can never race with this
-    // mirror restoring the old records.
     let mut changed = false;
     {
         let mut state = diagnostics
             .state()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if state.trace_epoch != *seen_epoch {
+            *seen_epoch = state.trace_epoch;
+            // The shared rings were cleared or a new capture window started;
+            // clear the net thread's authoritative core rings before any
+            // copy so old records can never be restored into the snapshot.
+            client_net.reset_trace_rings();
+        }
         if !state.trace_capture {
             if !state.server_trace_records.is_empty() {
                 state.server_trace_records.clear();
@@ -497,7 +506,7 @@ pub(crate) fn run(args: NetThreadArgs) -> Result<(), ThreadFailure> {
         diagnostics,
     } = args;
     let capture_flag = diagnostics.capture_flag();
-    if capture_flag.load(AtomicOrdering::Relaxed) {
+    if capture_flag.load(AtomicOrdering::Acquire) {
         client_net.set_trace_capture(true, 0);
     }
     let udp_raw = udp_fd.as_raw_fd();
@@ -556,6 +565,7 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
     } = l;
     let wake_raw = ctl.wake().as_raw_fd();
     let mut last_core_stats = (0u64, 0u64);
+    let mut seen_trace_epoch = diagnostics.trace_epoch();
 
     // SAFETY: epoll_create1 with no flags beyond CLOEXEC is a documented,
     // checked call.
@@ -687,8 +697,30 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
                         }
                         Ok(NetCommand::SetTraceCapture { on }) => {
                             let now_us = Instant::now().duration_since(base).as_micros() as u64;
+                            if on {
+                                // Discard anything that arrived while capture
+                                // was off before starting to accept records.
+                                let bytes = client_net.read_feedback_return(now_us);
+                                if !bytes.is_empty() {
+                                    client_net.handle_server_stream(&bytes, now_us);
+                                }
+                            }
                             client_net.set_trace_capture(on, now_us);
-                            mirror_server_trace_records(client_net, diagnostics, capture_flag);
+                            mirror_server_trace_records(
+                                client_net,
+                                diagnostics,
+                                capture_flag,
+                                &mut seen_trace_epoch,
+                            );
+                        }
+                        Ok(NetCommand::ClearServerTraceRecords) => {
+                            client_net.clear_server_trace_records();
+                            mirror_server_trace_records(
+                                client_net,
+                                diagnostics,
+                                capture_flag,
+                                &mut seen_trace_epoch,
+                            );
                         }
                         Ok(NetCommand::Shutdown) => return Ok(()),
                         Err(TryRecvError::Empty) => break,
@@ -714,14 +746,15 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
             }
         }
 
-        if capture_flag.load(AtomicOrdering::Relaxed) {
-            let now_us = Instant::now().duration_since(base).as_micros() as u64;
-            let bytes = client_net.read_feedback_return(now_us);
-            if !bytes.is_empty() {
-                client_net.handle_server_stream(&bytes, now_us);
-            }
+        // Always drain the return half: stats and partial frames keep
+        // flowing while capture is off, and trace records drained before a
+        // capture transition are ignored by the core's off accept guard.
+        let now_us = Instant::now().duration_since(base).as_micros() as u64;
+        let bytes = client_net.read_feedback_return(now_us);
+        if !bytes.is_empty() {
+            client_net.handle_server_stream(&bytes, now_us);
         }
-        mirror_server_trace_records(client_net, diagnostics, capture_flag);
+        mirror_server_trace_records(client_net, diagnostics, capture_flag, &mut seen_trace_epoch);
         let core_stats = client_net.stats_counts();
         if core_stats != last_core_stats {
             last_core_stats = core_stats;
@@ -1404,8 +1437,25 @@ mod tests {
 
         let handle = crate::DiagnosticsHandle::default();
         let flag = handle.capture_flag();
+        let mut seen_epoch = handle.trace_epoch();
         handle.set_trace_capture(true);
-        mirror_server_trace_records(&client_net, &handle, &flag);
+        // The record was received before this capture transition: the epoch
+        // change must clear it from the authoritative core ring as well.
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert!(client_net.server_trace_records().is_empty());
+        assert!(
+            handle
+                .state()
+                .lock()
+                .unwrap()
+                .server_trace_records
+                .is_empty(),
+            "mirror must not import records received before re-enable"
+        );
+
+        // A record received after capture is enabled is mirrored normally.
+        client_net.handle_server_stream(&frame, 0);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
         assert_eq!(
             handle.state().lock().unwrap().server_trace_records,
             vec![record]
@@ -1423,7 +1473,8 @@ mod tests {
                 .is_empty()
         );
         flag.store(true, AtomicOrdering::Relaxed);
-        mirror_server_trace_records(&client_net, &handle, &flag);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert!(client_net.server_trace_records().is_empty());
         assert!(
             handle
                 .state()
@@ -1442,7 +1493,7 @@ mod tests {
             .unwrap()
             .server_trace_records
             .push(record);
-        mirror_server_trace_records(&client_net, &handle, &flag);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
         assert!(
             handle
                 .state()
@@ -1450,6 +1501,33 @@ mod tests {
                 .unwrap()
                 .server_trace_records
                 .is_empty()
+        );
+
+        // An explicit clear bumps the epoch, so mirror cannot restore the core
+        // ring's records from before the clear.
+        flag.store(false, AtomicOrdering::Relaxed);
+        handle.set_trace_capture(true);
+        // Apply the new capture epoch first, as the net loop does before the
+        // new window's records arrive.
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        client_net.set_trace_capture(true, 0);
+        client_net.handle_server_stream(&frame, 0);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert_eq!(
+            handle.state().lock().unwrap().server_trace_records,
+            vec![record]
+        );
+        handle.clear_server_trace_records();
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert!(client_net.server_trace_records().is_empty());
+        assert!(
+            handle
+                .state()
+                .lock()
+                .unwrap()
+                .server_trace_records
+                .is_empty(),
+            "mirror must not restore records present before clear"
         );
     }
 }

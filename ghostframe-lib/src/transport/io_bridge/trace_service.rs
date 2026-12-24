@@ -73,14 +73,15 @@ impl IoBridge {
         self.trace_snapshot_tx.subscribe()
     }
 
-    /// Reconcile the trace ring with the runtime gate. Reads the wall clock
-    /// only on the active path (via `Diagnostics::capturing_status`'s atomic
-    /// fast path). Returns the active generation, or `None` when off/expired.
+    /// Reconcile the trace ring with the runtime gate. Reads the monotonic
+    /// clock only on the active path (via `Diagnostics::capturing_status`'s
+    /// atomic fast path). Returns the active generation, or `None` when
+    /// off/expired.
     pub(super) fn sync_trace_capture(&mut self) -> Option<u64> {
         let generation = self
             .diagnostics
             .as_ref()
-            .and_then(|d| d.capturing_status(crate::diagnostics::wall_now_ms))
+            .and_then(|d| d.capturing_status())
             .map(|s| s.generation);
         if self.trace.generation != generation {
             self.trace.ring.clear();
@@ -120,6 +121,7 @@ impl IoBridge {
         self.access.owner_admitted.insert(handle, owner);
         if !owner {
             self.trace.subscriptions.remove(&handle);
+            self.abort_trace_tail(handle);
         }
     }
 
@@ -160,6 +162,12 @@ impl IoBridge {
     ) {
         // Off path: atomic load only, no clock read, no allocation.
         if self.sync_trace_capture().is_none() {
+            return;
+        }
+        let Some(handle) = self.sessions.last_hello_from else {
+            return;
+        };
+        if !self.is_owner_admitted(handle) {
             return;
         }
         let record = ServerTraceRecord {
@@ -212,7 +220,7 @@ impl IoBridge {
             self.sessions.wt_sessions.get_mut(&handle),
             self.server.connections.get_mut(&handle),
         ) {
-            (Some(wt), Some(conn)) => wt.write_stats_frame(conn, frame),
+            (Some(wt), Some(conn)) => wt.write_trace_frame(conn, frame),
             _ => crate::transport::webtransport::StatsWrite::NoStream,
         };
         match outcome {
@@ -238,6 +246,26 @@ impl IoBridge {
                     .saturating_add(1);
                 false
             }
+        }
+    }
+
+    /// Drop any partially written trace frame for a connection whose owner
+    /// admission ended, resetting the shared return stream so the retained
+    /// suffix can never be sent and ordinary stats framing is not corrupted.
+    fn abort_trace_tail(&mut self, handle: ConnectionHandle) {
+        let aborted = match (
+            self.sessions.wt_sessions.get_mut(&handle),
+            self.server.connections.get_mut(&handle),
+        ) {
+            (Some(wt), Some(conn)) => wt.abort_trace_tail(conn),
+            _ => false,
+        };
+        if aborted {
+            self.trace.counters.records_dropped_blocked = self
+                .trace
+                .counters
+                .records_dropped_blocked
+                .saturating_add(1);
         }
     }
 }
@@ -452,7 +480,12 @@ mod tests {
         assert!(!b.trace.subscriptions.contains(&h));
         assert_eq!(b.trace.counters.subscribes_refused, 1);
         push_echo(&mut b, 22, 0xBEEF);
-        assert_eq!(b.trace.ring.len(), 1);
+        assert_eq!(
+            b.trace.ring.len(),
+            0,
+            "listed sessions cannot add records to the owner-only trace ring"
+        );
+        assert_eq!(b.trace.counters.records_recorded, 0);
         assert!(take_frames(&mut b).is_empty());
         assert!(
             !b.sessions.close_deadlines.contains_key(&h),
@@ -744,10 +777,13 @@ mod tests {
 
     #[tokio::test]
     async fn expired_gate_records_nothing_and_clears_old_records() {
-        let diag = Diagnostics::new(0);
-        // Already expired against the wall clock the bridge reads only when
-        // active. `active` is true so the clock closure runs and expires it.
+        let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tick = Arc::clone(&ticks);
+        let diag = Diagnostics::with_monotonic_clock(move || {
+            tick.load(std::sync::atomic::Ordering::Relaxed)
+        });
         diag.enable(1, Some(1000));
+        ticks.store(1000, std::sync::atomic::Ordering::Relaxed);
         let mut b = bridge_with(Some(diag));
         let h = ConnectionHandle(13);
         attach_owner(&mut b, h, true);
@@ -756,6 +792,108 @@ mod tests {
         assert!(b.trace.ring.is_empty());
         assert_eq!(b.trace.counters.records_recorded, 0);
         assert!(take_frames(&mut b).is_empty());
+    }
+
+    fn step_with_bridge(b: &mut IoBridge, pair: &mut Pair, dt: std::time::Duration) {
+        std::mem::swap(&mut b.server, &mut pair.server);
+        pair.step_all(dt);
+        std::mem::swap(&mut b.server, &mut pair.server);
+    }
+
+    #[tokio::test]
+    async fn owner_demotion_aborts_partial_trace_tail_and_resets_stream() {
+        use ghostframe_protocol::stats::{MetricValue, StatsSample};
+        use std::time::Duration;
+
+        let mut pair = Pair::new(65536);
+        let h = pair.server_handle;
+        let mut b = bridge_with(Some(capturing()));
+        b.hooks.test.stats_capture_for_test = None;
+        b.sessions.wt_sessions.clear();
+        b.sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
+        b.sessions.last_hello_from = Some(h);
+        b.set_owner_admitted(h, true);
+        std::mem::swap(&mut b.server, &mut pair.server);
+
+        let sid = pair
+            .client
+            .streams()
+            .open(quinn_proto::Dir::Bi)
+            .expect("open");
+        pair.client
+            .send_stream(sid)
+            .write(&[0x01, 0x08, 1, 0, 1])
+            .expect("trace subscribe");
+        step_with_bridge(&mut b, &mut pair, Duration::from_millis(2));
+        let accepted = b
+            .server
+            .connections
+            .get_mut(&h)
+            .expect("server connection")
+            .streams()
+            .accept(quinn_proto::Dir::Bi);
+        assert_eq!(accepted, Some(sid));
+        b.sessions
+            .wt_sessions
+            .get_mut(&h)
+            .unwrap()
+            .test_feed_feedback_stream(sid, &[0x01, 0x08, 1, 0, 1]);
+        b.dispatch_feedback_bytes(h, &[0x08, 1, 0, 1]);
+        assert!(b.trace.subscriptions.contains(&h));
+
+        let record = ServerTraceRecord {
+            frame_seq: 1,
+            input_echo: 2,
+            echo_source: 1,
+            capture_us: 3,
+            stages: [4, 5],
+            ..Default::default()
+        };
+        let frame = TraceRecordWire::from_record(&record).encode_frame();
+        for i in 0..200_000usize {
+            assert!(i < 199_999, "premise: the stream window fills");
+            assert!(
+                b.write_trace_counted(h, &frame),
+                "trace frame refused before any tail held (frame {i})"
+            );
+            if b.sessions.wt_sessions[&h].stats_tail_len() > 0 {
+                break;
+            }
+        }
+        assert!(b.sessions.wt_sessions[&h].stats_tail_is_trace());
+        assert!(b.sessions.wt_sessions[&h].stats_tail_len() > 0);
+
+        // Owner recheck demotes the connection: the retained suffix must be
+        // discarded and the shared stream reset, not completed later.
+        b.set_owner_admitted(h, false);
+        assert_eq!(b.sessions.wt_sessions[&h].stats_tail_len(), 0);
+        assert!(!b.sessions.wt_sessions[&h].stats_tail_is_trace());
+        assert_eq!(b.trace.counters.records_dropped_blocked, 1);
+
+        b.service_stats(pair.now);
+        assert_eq!(
+            b.sessions.wt_sessions[&h].stats_tail_len(),
+            0,
+            "service_stats must not flush a revoked trace tail"
+        );
+        let stats_frame = StatsSample {
+            schema_id: 1,
+            timestamp_us: 7,
+            values: vec![MetricValue::Text("x".repeat(200))],
+        }
+        .encode_frame();
+        {
+            let wt = b.sessions.wt_sessions.get_mut(&h).unwrap();
+            let conn = b.server.connections.get_mut(&h).unwrap();
+            assert_eq!(
+                wt.write_stats_frame(conn, &stats_frame),
+                crate::transport::webtransport::StatsWrite::NoStream,
+                "ordinary stats are refused on the reset stream instead of desynchronising it"
+            );
+        }
+        step_with_bridge(&mut b, &mut pair, Duration::from_millis(5));
     }
 
     #[tokio::test]

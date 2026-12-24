@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Component, Path};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One payload file recorded in a bundle manifest.
@@ -41,6 +42,9 @@ pub struct Bundle {
 
 static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
 
+const PRIVATE_DIR_MODE: u32 = 0o700;
+const PRIVATE_FILE_MODE: u32 = 0o600;
+
 impl Bundle {
     /// Create an empty bundle with schema version 1.
     pub fn new(tool_version: impl Into<String>, now_ms: u64, capture: CaptureStatus) -> Self {
@@ -65,16 +69,34 @@ impl Bundle {
     }
 
     /// Write `manifest.json` and every payload file under `dir`.
+    ///
+    /// Output is private by default: `dir`, its subdirectories and every
+    /// member file are created 0700/0600 so another local user cannot read the
+    /// diagnostics without the operator explicitly sharing them.
     pub fn write_dir(&self, dir: &Path) -> io::Result<()> {
         self.validate_files()?;
+        create_private_dirs(dir)?;
+        ensure_private_dir(dir)?;
         let manifest = self.manifest_for_write();
         let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(json_to_io)?;
-        atomic_write_with(&dir.join("manifest.json"), |file| {
+        atomic_write_with(&dir.join("manifest.json"), PRIVATE_FILE_MODE, |file| {
             file.write_all(&manifest_bytes)?;
             file.write_all(b"\n")
         })?;
         for (path, bytes) in &self.files {
-            atomic_write_with(&dir.join(path), |file| file.write_all(bytes))?;
+            if let Some(parent) = Path::new(path).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let mut current = dir.to_path_buf();
+                for component in parent.components() {
+                    current.push(component);
+                    create_private_dirs(&current)?;
+                    ensure_private_dir(&current)?;
+                }
+            }
+            atomic_write_with(&dir.join(path), PRIVATE_FILE_MODE, |file| {
+                file.write_all(bytes)
+            })?;
         }
         Ok(())
     }
@@ -85,7 +107,7 @@ impl Bundle {
         self.validate_files()?;
         let manifest = self.manifest_for_write();
         let manifest_bytes = serde_json::to_vec(&manifest).map_err(json_to_io)?;
-        atomic_write_with(path, |file| {
+        atomic_write_with(path, PRIVATE_FILE_MODE, |file| {
             let gz = GzBuilder::new()
                 .mtime(0)
                 .operating_system(3)
@@ -155,7 +177,7 @@ fn append_tar_entry<W: Write>(
 ) -> io::Result<()> {
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(tar::EntryType::Regular);
-    header.set_mode(0o644);
+    header.set_mode(PRIVATE_FILE_MODE);
     header.set_uid(0);
     header.set_gid(0);
     header.set_mtime(0);
@@ -163,7 +185,56 @@ fn append_tar_entry<W: Write>(
     archive.append_data(&mut header, path, bytes)
 }
 
-fn atomic_write_with<F>(path: &Path, write: F) -> io::Result<()>
+fn create_private_dirs(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut current = PathBuf::new();
+    for component in dir.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} is not a directory", current.display()),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(PRIVATE_DIR_MODE);
+                match builder.create(&current) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        let meta = fs::symlink_metadata(&current)?;
+                        if !meta.file_type().is_dir() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                format!("{} is not a directory", current.display()),
+                            ));
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a directory", dir.display()),
+        ));
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(PRIVATE_DIR_MODE))
+}
+
+fn atomic_write_with<F>(path: &Path, mode: u32, write: F) -> io::Result<()>
 where
     F: FnOnce(&mut File) -> io::Result<()>,
 {
@@ -171,7 +242,7 @@ where
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    create_private_dirs(parent)?;
     let file_name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
@@ -181,7 +252,11 @@ where
         std::process::id(),
         NEXT_TMP.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)?;
     let result = write(&mut file).and_then(|()| file.sync_all());
     drop(file);
     if let Err(error) = result {
@@ -205,6 +280,7 @@ mod tests {
     use crate::runtime::{CaptureStatus, Mode};
     use std::fs;
     use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -341,6 +417,20 @@ mod tests {
             fs::read(out.join("nested/dir/data.bin")).unwrap(),
             vec![0, 1, 2, 3, 255]
         );
+        let mode = |p: &Path| fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&out), 0o700);
+        assert_eq!(mode(&out.join("logs")), 0o700);
+        assert_eq!(mode(&out.join("metrics")), 0o700);
+        assert_eq!(mode(&out.join("nested")), 0o700);
+        assert_eq!(mode(&out.join("nested/dir")), 0o700);
+        for file in [
+            "manifest.json",
+            "logs/server.jsonl",
+            "metrics/metrics.jsonl",
+            "nested/dir/data.bin",
+        ] {
+            assert_eq!(mode(&out.join(file)), 0o600, "{file}");
+        }
         // No temporary files left behind.
         let mut leftovers = Vec::new();
         collect_entries(&out, &mut leftovers);
@@ -378,6 +468,7 @@ mod tests {
         let mut contents = BTreeMap::new();
         for entry in ar.entries().unwrap() {
             let mut entry = entry.unwrap();
+            assert_eq!(entry.header().mode().unwrap() & 0o777, 0o600);
             let name = entry.path().unwrap().to_string_lossy().into_owned();
             let mut data = Vec::new();
             entry.read_to_end(&mut data).unwrap();
@@ -401,6 +492,11 @@ mod tests {
             assert_eq!(file.sha256, sha256_hex(bytes));
         }
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+        assert_eq!(
+            fs::symlink_metadata(&p1).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "archive output is private"
+        );
     }
 
     #[test]

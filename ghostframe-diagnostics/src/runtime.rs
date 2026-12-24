@@ -3,7 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 /// Default capture window length in milliseconds.
 pub const DEFAULT_CAPTURE_TTL_MS: u64 = 60_000;
@@ -34,96 +35,192 @@ struct Window {
     window_start_ms: Option<u64>,
     window_end_ms: Option<u64>,
     generation: u64,
+    /// Monotonic deadline used for expiry decisions. The Unix timestamps above
+    /// are only for snapshots/manifests and never drive expiry.
+    mono_deadline_ms: Option<u64>,
+    /// The process owner explicitly enabled capture; collection leases ending
+    /// must not stop it.
+    manual: bool,
+    /// Active timed collection leases. The last lease ending stops capture
+    /// unless `manual` is set.
+    collections: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone)]
+struct MonotonicClock(Arc<dyn Fn() -> u64 + Send + Sync>);
+
+impl std::fmt::Debug for MonotonicClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MonotonicClock(..)")
+    }
+}
+
+fn system_monotonic_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    Instant::now()
+        .saturating_duration_since(start)
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+
+#[derive(Debug)]
 struct Inner {
     active: AtomicBool,
     state: Mutex<Window>,
+    clock: MonotonicClock,
 }
 
 /// Shared process-local diagnostics gate.
 ///
 /// The hot path reads only `active`; the mutex is taken only when the gate is
 /// on (to check expiry) or when changing state.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Diagnostics {
     inner: Arc<Inner>,
 }
 
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl Diagnostics {
-    /// Create a gate that starts in [`Mode::Off`]. `now_ms` is reserved for
-    /// callers that share a monotonic clock across the process.
+    /// Create a gate that starts in [`Mode::Off`]. `now_ms` is retained for
+    /// call-site compatibility; expiry uses `Instant` internally.
     pub fn new(_now_ms: u64) -> Self {
-        Self::default()
+        Self::with_monotonic_clock(system_monotonic_ms)
     }
 
-    /// Turn capture on, or extend the deadline if already capturing.
+    /// Create a gate backed by an explicit monotonic millisecond clock.
+    ///
+    /// Production uses [`Diagnostics::new`]; deterministic tests use this to
+    /// advance time without sleeping and to prove wall-clock changes do not
+    /// move the expiry deadline.
+    pub fn with_monotonic_clock(monotonic_ms: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                active: AtomicBool::new(false),
+                state: Mutex::new(Window::default()),
+                clock: MonotonicClock(Arc::new(monotonic_ms)),
+            }),
+        }
+    }
+
+    fn mono_now(&self) -> u64 {
+        (self.inner.clock.0)()
+    }
+
+    fn still_capturing_locked(window: &Window, mono_now: u64) -> bool {
+        window.mode == Mode::Capture && window.mono_deadline_ms.is_some_and(|end| mono_now < end)
+    }
+
+    /// Turn manual capture on, or extend the deadline if already capturing.
     ///
     /// `None` or `Some(0)` selects [`DEFAULT_CAPTURE_TTL_MS`]; the result is
     /// clamped to at most [`MAX_CAPTURE_TTL_MS`] (and at least 1 ms).
     pub fn enable(&self, now_ms: u64, ttl_ms: Option<u64>) -> CaptureStatus {
+        self.start_window(now_ms, ttl_ms, true)
+    }
+
+    /// Start or extend capture on behalf of a timed collection. The collection
+    /// must later call [`Self::end_collection`]; ending it only stops capture
+    /// when no manual capture or other collection remains.
+    pub fn begin_collection(&self, now_ms: u64, ttl_ms: Option<u64>) -> CaptureStatus {
+        self.start_window(now_ms, ttl_ms, false)
+    }
+
+    fn start_window(&self, now_ms: u64, ttl_ms: Option<u64>, manual: bool) -> CaptureStatus {
         let ttl = normalize_ttl(ttl_ms);
-        let deadline = now_ms.saturating_add(ttl);
+        let mono_now = self.mono_now();
+        let deadline_mono = mono_now.saturating_add(ttl);
+        let deadline_wall = now_ms.saturating_add(ttl);
         let mut window = lock_window(&self.inner);
-        let still_capturing =
-            window.mode == Mode::Capture && window.window_end_ms.is_some_and(|end| now_ms < end);
+        let still_capturing = Self::still_capturing_locked(&window, mono_now);
         if !still_capturing && window.mode == Mode::Capture {
             expire_locked(&mut window, &self.inner.active);
         }
         if still_capturing {
-            window.window_end_ms = Some(deadline);
+            window.window_end_ms = Some(deadline_wall);
+            window.mono_deadline_ms = Some(deadline_mono);
+            if manual {
+                window.manual = true;
+            } else {
+                window.collections = window.collections.saturating_add(1);
+            }
         } else {
             window.mode = Mode::Capture;
             window.window_start_ms = Some(now_ms);
-            window.window_end_ms = Some(deadline);
+            window.window_end_ms = Some(deadline_wall);
             window.generation = window.generation.wrapping_add(1);
+            window.mono_deadline_ms = Some(deadline_mono);
+            window.manual = manual;
+            window.collections = u32::from(!manual);
             self.inner.active.store(true, Ordering::Release);
         }
         capture_status(&window)
     }
 
-    /// Stop capture immediately and clear the window.
+    /// Release one timed collection lease. Capture stops and clears its window
+    /// only when this was the last collection and no manual capture is active.
+    pub fn end_collection(&self, _now_ms: u64) -> CaptureStatus {
+        let mono_now = self.mono_now();
+        let mut window = lock_window(&self.inner);
+        if window.mode == Mode::Capture && !Self::still_capturing_locked(&window, mono_now) {
+            expire_locked(&mut window, &self.inner.active);
+        }
+        if window.mode == Mode::Capture {
+            window.collections = window.collections.saturating_sub(1);
+            if window.collections == 0 && !window.manual {
+                turn_off_locked(&mut window, &self.inner.active);
+            }
+        }
+        capture_status(&window)
+    }
+
+    /// Stop capture immediately and clear the window (manual authority).
     pub fn disable(&self, _now_ms: u64) -> CaptureStatus {
         self.turn_off()
     }
 
-    /// Stop capture immediately and clear the window (capture rings are
-    /// cleared by the capture hook, not by this gate).
+    /// Stop capture immediately and clear the window (manual authority).
     pub fn clear(&self, _now_ms: u64) -> CaptureStatus {
         self.turn_off()
     }
 
-    /// True while capture is on and the window has not expired.
-    pub fn is_capturing(&self, now_ms: u64) -> bool {
-        self.capturing_status(|| now_ms).is_some()
+    /// True while capture is on and the monotonic window has not expired.
+    pub fn is_capturing(&self) -> bool {
+        self.capturing_status().is_some()
     }
 
-    /// The current capture status if the gate is active and unexpired,
-    /// reading the clock through `now_ms` only after the atomic fast-path
-    /// says capture may be on. `None` is off/expired and never calls the
-    /// clock closure, so a disabled hot path pays only the atomic load.
-    pub fn capturing_status(&self, now_ms: impl FnOnce() -> u64) -> Option<CaptureStatus> {
+    /// The current capture status if the gate is active and unexpired.
+    ///
+    /// The atomic fast path returns immediately when off, without reading the
+    /// monotonic clock. `None` means off/expired.
+    pub fn capturing_status(&self) -> Option<CaptureStatus> {
         if !self.inner.active.load(Ordering::Acquire) {
             return None;
         }
-        let now = now_ms();
+        let now = self.mono_now();
         let mut window = lock_window(&self.inner);
         if window.mode != Mode::Capture {
             self.inner.active.store(false, Ordering::Release);
             return None;
         }
-        if window.window_end_ms.is_some_and(|end| now < end) {
+        if Self::still_capturing_locked(&window, now) {
             return Some(capture_status(&window));
         }
         expire_locked(&mut window, &self.inner.active);
         None
     }
 
-    /// Report the current status, expiring the window if its deadline passed.
-    pub fn status(&self, now_ms: u64) -> CaptureStatus {
+    /// Report the current status, expiring the window if its monotonic
+    /// deadline passed.
+    pub fn status(&self, _now_ms: u64) -> CaptureStatus {
+        let mono_now = self.mono_now();
         let mut window = lock_window(&self.inner);
-        if window.mode == Mode::Capture && window.window_end_ms.is_none_or(|end| now_ms >= end) {
+        if window.mode == Mode::Capture && !Self::still_capturing_locked(&window, mono_now) {
             expire_locked(&mut window, &self.inner.active);
         } else if window.mode == Mode::Off {
             self.inner.active.store(false, Ordering::Release);
@@ -131,26 +228,16 @@ impl Diagnostics {
         capture_status(&window)
     }
 
-    /// Deadline of the current capture window, if capture is on.
+    /// Wall-clock Unix deadline of the current capture window, if still
+    /// unexpired. Diagnostics expiry uses the monotonic deadline internally.
     pub fn expiry_ms(&self) -> Option<u64> {
-        if !self.inner.active.load(Ordering::Acquire) {
-            return None;
-        }
-        let window = lock_window(&self.inner);
-        if window.mode == Mode::Capture {
-            window.window_end_ms
-        } else {
-            None
-        }
+        self.capturing_status()
+            .and_then(|status| status.window_end_ms)
     }
 
     fn turn_off(&self) -> CaptureStatus {
         let mut window = lock_window(&self.inner);
-        window.mode = Mode::Off;
-        window.window_start_ms = None;
-        window.window_end_ms = None;
-        window.generation = window.generation.wrapping_add(1);
-        self.inner.active.store(false, Ordering::Release);
+        turn_off_locked(&mut window, &self.inner.active);
         capture_status(&window)
     }
 }
@@ -171,8 +258,22 @@ fn expire_locked(window: &mut Window, active: &AtomicBool) {
         window.mode = Mode::Off;
         window.window_start_ms = None;
         window.window_end_ms = None;
+        window.mono_deadline_ms = None;
+        window.manual = false;
+        window.collections = 0;
         window.generation = window.generation.wrapping_add(1);
     }
+    active.store(false, Ordering::Release);
+}
+
+fn turn_off_locked(window: &mut Window, active: &AtomicBool) {
+    window.mode = Mode::Off;
+    window.window_start_ms = None;
+    window.window_end_ms = None;
+    window.mono_deadline_ms = None;
+    window.manual = false;
+    window.collections = 0;
+    window.generation = window.generation.wrapping_add(1);
     active.store(false, Ordering::Release);
 }
 
@@ -188,31 +289,41 @@ fn capture_status(window: &Window) -> CaptureStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    fn test_diag() -> (Diagnostics, Arc<AtomicU64>) {
+        let clock = Arc::new(AtomicU64::new(0));
+        let tick = Arc::clone(&clock);
+        let diag = Diagnostics::with_monotonic_clock(move || tick.load(Ordering::Relaxed));
+        (diag, clock)
+    }
 
     #[test]
     fn new_is_off() {
-        let d = Diagnostics::new(0);
+        let (d, _clock) = test_diag();
         let s = d.status(0);
         assert_eq!(s.mode, Mode::Off);
         assert_eq!(s.window_start_ms, None);
         assert_eq!(s.window_end_ms, None);
         assert_eq!(s.generation, 0);
-        assert!(!d.is_capturing(0));
+        assert!(!d.is_capturing());
         assert_eq!(d.expiry_ms(), None);
     }
 
     #[test]
     fn enable_sets_window_and_expires() {
-        let d = Diagnostics::new(0);
+        let (d, clock) = test_diag();
+        clock.store(1_000, Ordering::Relaxed);
         let s = d.enable(1000, None);
         assert_eq!(s.mode, Mode::Capture);
         assert_eq!(s.window_start_ms, Some(1000));
         assert_eq!(s.window_end_ms, Some(61_000));
         assert_eq!(s.generation, 1);
         assert_eq!(d.expiry_ms(), Some(61_000));
-        assert!(d.is_capturing(1000));
-        assert!(d.is_capturing(60_999));
-        assert!(!d.is_capturing(61_000));
+        clock.store(60_999, Ordering::Relaxed);
+        assert!(d.is_capturing());
+        clock.store(61_000, Ordering::Relaxed);
+        assert!(!d.is_capturing());
         assert_eq!(d.expiry_ms(), None);
         let s = d.status(61_000);
         assert_eq!(s.mode, Mode::Off);
@@ -223,7 +334,7 @@ mod tests {
 
     #[test]
     fn ttl_zero_means_default_and_values_clamp_to_max() {
-        let d = Diagnostics::new(0);
+        let (d, clock) = test_diag();
         let s = d.enable(100, Some(0));
         assert_eq!(s.window_end_ms, Some(100 + DEFAULT_CAPTURE_TTL_MS));
         d.disable(100);
@@ -235,27 +346,33 @@ mod tests {
         let s = d.enable(300, Some(700_000));
         assert_eq!(s.window_end_ms, Some(300 + MAX_CAPTURE_TTL_MS));
 
+        clock.store(0, Ordering::Relaxed);
         let s = d.enable(400, Some(1));
         assert_eq!(s.window_end_ms, Some(401));
-        assert!(d.is_capturing(400));
-        assert!(!d.is_capturing(401));
+        assert!(d.is_capturing());
+        clock.store(1, Ordering::Relaxed);
+        assert!(!d.is_capturing());
     }
 
     #[test]
     fn second_enable_extends_without_new_generation() {
-        let d = Diagnostics::new(0);
+        let (d, clock) = test_diag();
         let s1 = d.enable(1000, None);
         assert_eq!(s1.generation, 1);
+        clock.store(5000, Ordering::Relaxed);
         let s2 = d.enable(5000, Some(5000));
         assert_eq!(s2.generation, s1.generation);
         assert_eq!(s2.mode, Mode::Capture);
         assert_eq!(s2.window_start_ms, Some(1000));
         assert_eq!(s2.window_end_ms, Some(10_000));
-        assert!(d.is_capturing(9_999));
-        assert!(!d.is_capturing(10_000));
+        clock.store(9_999, Ordering::Relaxed);
+        assert!(d.is_capturing());
+        clock.store(10_000, Ordering::Relaxed);
+        assert!(!d.is_capturing());
 
         // After expiry, a new enable is off -> on and gets a new generation.
         let before = d.status(10_000).generation;
+        clock.store(20_000, Ordering::Relaxed);
         let s3 = d.enable(20_000, None);
         assert_eq!(s3.mode, Mode::Capture);
         assert_eq!(s3.window_start_ms, Some(20_000));
@@ -264,33 +381,38 @@ mod tests {
 
     #[test]
     fn disable_and_clear_turn_off_and_clear_window() {
-        let d = Diagnostics::new(0);
+        let (d, clock) = test_diag();
         d.enable(1000, None);
+        clock.store(2000, Ordering::Relaxed);
         let s = d.disable(2000);
         assert_eq!(s.mode, Mode::Off);
         assert_eq!(s.window_start_ms, None);
         assert_eq!(s.window_end_ms, None);
         assert_eq!(s.generation, 2);
-        assert!(!d.is_capturing(2000));
+        assert!(!d.is_capturing());
         assert_eq!(d.expiry_ms(), None);
 
+        clock.store(3000, Ordering::Relaxed);
         let s = d.enable(3000, Some(100));
         assert_eq!(s.generation, 3);
         assert_eq!(d.expiry_ms(), Some(3100));
+        clock.store(3010, Ordering::Relaxed);
         let s = d.clear(3010);
         assert_eq!(s.mode, Mode::Off);
         assert_eq!(s.window_start_ms, None);
         assert_eq!(s.window_end_ms, None);
         assert_eq!(s.generation, 4);
-        assert!(!d.is_capturing(3010));
+        assert!(!d.is_capturing());
         assert_eq!(d.expiry_ms(), None);
     }
 
     #[test]
     fn status_after_expiry_reports_off() {
-        let d = Diagnostics::new(0);
+        let (d, clock) = test_diag();
         d.enable(1000, Some(100));
-        assert!(d.is_capturing(1050));
+        clock.store(50, Ordering::Relaxed);
+        assert!(d.is_capturing());
+        clock.store(100, Ordering::Relaxed);
         let s = d.status(1100);
         assert_eq!(s.mode, Mode::Off);
         assert_eq!(s.window_start_ms, None);
@@ -307,28 +429,79 @@ mod tests {
 
     #[test]
     fn capturing_status_reads_the_clock_only_when_active() {
-        let d = Diagnostics::new(0);
-        let calls = std::cell::Cell::new(0);
-        let off = d.capturing_status(|| {
-            calls.set(calls.get() + 1);
-            1_000
+        let ticks = Arc::new(AtomicU64::new(0));
+        let calls = Arc::new(AtomicU64::new(0));
+        let tick = Arc::clone(&ticks);
+        let count = Arc::clone(&calls);
+        let d = Diagnostics::with_monotonic_clock(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            tick.load(Ordering::Relaxed)
         });
-        assert!(off.is_none());
-        assert_eq!(calls.get(), 0, "off path never calls the clock closure");
+        assert!(d.capturing_status().is_none());
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "off path never reads the monotonic clock"
+        );
 
         let s = d.enable(1_000, Some(100));
-        let active = d.capturing_status(|| {
-            calls.set(calls.get() + 1);
-            1_050
-        });
-        assert_eq!(active.map(|s| s.generation), Some(s.generation));
-        assert_eq!(calls.get(), 1);
-        let expired = d.capturing_status(|| {
-            calls.set(calls.get() + 1);
-            1_100
-        });
-        assert!(expired.is_none());
-        assert_eq!(calls.get(), 2);
-        assert!(!d.is_capturing(1_100));
+        assert_eq!(
+            d.capturing_status().map(|s| s.generation),
+            Some(s.generation)
+        );
+        assert!(calls.load(Ordering::Relaxed) > 0);
+        let before_expire = calls.load(Ordering::Relaxed);
+        ticks.store(100, Ordering::Relaxed);
+        assert!(d.capturing_status().is_none());
+        assert!(calls.load(Ordering::Relaxed) > before_expire);
+        assert!(!d.is_capturing());
+    }
+
+    #[test]
+    fn wall_clock_changes_do_not_extend_or_end_the_monotonic_ttl() {
+        let (d, clock) = test_diag();
+        let s = d.enable(1_000, Some(1_000));
+        assert_eq!(s.window_end_ms, Some(2_000));
+        clock.store(999, Ordering::Relaxed);
+        // A huge wall-clock jump must not postpone the monotonic deadline.
+        assert_eq!(d.status(u64::MAX / 2).mode, Mode::Capture);
+        // A backwards wall-clock jump must not extend an expired window.
+        clock.store(1_000, Ordering::Relaxed);
+        assert_eq!(d.status(1).mode, Mode::Off);
+    }
+
+    #[test]
+    fn collection_leases_preserve_manual_and_other_collections() {
+        let (d, clock) = test_diag();
+        let a = d.begin_collection(1_000, Some(5_000));
+        assert_eq!(a.mode, Mode::Capture);
+        let b = d.begin_collection(2_000, Some(5_000));
+        assert_eq!(b.generation, a.generation, "extension keeps generation");
+        clock.store(3_000, Ordering::Relaxed);
+        let after_a = d.end_collection(3_000);
+        assert_eq!(
+            after_a.mode,
+            Mode::Capture,
+            "second collection is still active"
+        );
+        let after_b = d.end_collection(3_100);
+        assert_eq!(after_b.mode, Mode::Off);
+        assert!(after_b.generation > after_a.generation);
+
+        // A collection started while manual capture is active must leave the
+        // manual window running after the collection ends.
+        clock.store(4_000, Ordering::Relaxed);
+        d.enable(4_000, Some(10_000));
+        d.begin_collection(4_100, Some(1_000));
+        let after = d.end_collection(4_200);
+        assert_eq!(after.mode, Mode::Capture);
+        assert_eq!(after.window_start_ms, Some(4_000));
+        d.disable(4_300);
+        assert_eq!(d.status(4_300).mode, Mode::Off);
+
+        // Explicit disable wins even if a collection later tries to end.
+        d.begin_collection(5_000, Some(1_000));
+        d.disable(5_100);
+        assert_eq!(d.end_collection(5_200).mode, Mode::Off);
     }
 }

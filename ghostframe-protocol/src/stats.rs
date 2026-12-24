@@ -466,6 +466,12 @@ impl ServerFrameReader {
         self.buf.len()
     }
 
+    /// The type byte of the incomplete frame at the head of the buffer, when
+    /// at least one byte has arrived. The frame itself is not consumed.
+    pub fn buffered_first_byte(&self) -> Option<u8> {
+        self.buf.first().copied()
+    }
+
     /// The next whole frame as `(type, payload)`, `None` when more bytes are
     /// needed.
     ///

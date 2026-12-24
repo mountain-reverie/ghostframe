@@ -55,6 +55,25 @@ fn trace_capture_off_records_nothing_and_turning_off_clears() {
 }
 
 #[test]
+fn captured_at_subtracts_total_us_from_presentation_clock() {
+    let mut core = ClientCore::new(ClientConfig::default(), 0);
+    core.set_trace_capture(true);
+    let latency = InputLatency {
+        total_us: 4_500,
+        server_us: 1_000,
+        echo_source: 1,
+        frame_seq: 9,
+        input_echo: 123,
+        stages: [500, 700],
+    };
+    core.record_trace_sample(latency, 31_000);
+    let sample = core.trace_samples()[0];
+    assert_eq!(sample.input_echo, 123);
+    assert_eq!(sample.captured_at_us, 26_500);
+    assert_eq!(sample.presented_at_us, 31_000);
+}
+
+#[test]
 fn trace_ring_is_bounded_and_keeps_the_newest_samples() {
     let mut core = ClientCore::new(ClientConfig::default(), 0);
     core.set_trace_capture(true);

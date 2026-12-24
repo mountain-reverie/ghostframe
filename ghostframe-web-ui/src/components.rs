@@ -224,29 +224,24 @@ pub(crate) fn attach_diagnostics_controls(
     container: &web_sys::HtmlElement,
     backend: Rc<dyn PanelBackend>,
 ) -> Result<(), JsValue> {
-    const JS: &str = "const p=root.querySelector('.gf-p'),d=document;p.insertAdjacentHTML('beforeend','<div class=gf-d><input type=checkbox data-testid=diagnostics-capture-toggle>Capture<button data-testid=diagnostics-download-button>Download');const w=p.lastChild,i=w.firstChild,b=w.lastChild;i.checked=on;i.onclick=()=>api(i.checked);w.onmousedown=e=>e.preventDefault();b.onclick=()=>{const a=d.createElement('a'),u=URL.createObjectURL(new Blob([(api(b),b.s)],{type:'application/json'}));a.download='ghostframe-diagnostics.json';a.href=u;d.body.append(a);a.click();a.remove();URL.revokeObjectURL(u)}";
+    const JS: &str = r#"const p=root.lastChild,d=document;p.insertAdjacentHTML('beforeend','<div class=gf-d><input type=checkbox data-testid=diagnostics-capture-toggle aria-label=Capture>Capture<button data-testid=diagnostics-download-button>Download');const w=p.lastChild,i=w.firstChild,b=w.lastChild,s=()=>{api(s);i.checked=s.s};i.onclick=()=>{api(s);api(i.checked=!s.s)};w.onmousedown=e=>e.preventDefault();b.onclick=()=>{const a=d.createElement('a'),u=URL.createObjectURL(new Blob([(api(b),b.s)],{type:'application/json'}));a.download='ghostframe-diagnostics.json';a.href=u;a.click();URL.revokeObjectURL(u)};setInterval(s,250);s()"#;
     let Some(h) = backend.diagnostics_hooks() else {
         return Ok(());
     };
-    let capturing = (h.capturing)();
     let api = Closure::<dyn FnMut(JsValue)>::new(move |arg: JsValue| {
         if let Some(on) = arg.as_bool() {
             (h.set_capturing)(on);
         } else {
-            let _ = js_sys::Reflect::set(
-                &arg,
-                &JsValue::from_str("s"),
-                &JsValue::from_str(&(h.snapshot_json)()),
-            );
+            let value = if arg.is_function() {
+                JsValue::from_bool((h.capturing)())
+            } else {
+                JsValue::from_str(&(h.snapshot_json)())
+            };
+            let _ = js_sys::Reflect::set(&arg, &JsValue::from_str("s"), &value);
         }
     });
-    let init = js_sys::Function::new_with_args("root,on,api", JS);
-    init.call3(
-        &JsValue::NULL,
-        container,
-        &JsValue::from_bool(capturing),
-        api.as_ref(),
-    )?;
+    let init = js_sys::Function::new_with_args("root,api", JS);
+    init.call2(&JsValue::NULL, container, api.as_ref())?;
     api.forget();
     Ok(())
 }

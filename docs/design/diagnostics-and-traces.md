@@ -41,7 +41,9 @@ tree. The scope as built:
   path/host/login fields in journald text, while the compact browser copy
   covers the same literal shapes plus absolute paths.
 - **Phase 1 traces are coarse.** Server `TRACE_RECORD` (append-only
-  `TRACE_SUBSCRIBE` / `SERVER_MSG_TRACE_RECORD`, no `WIRE_EPOCH` bump) carries
+  `TRACE_SUBSCRIBE` / `SERVER_MSG_TRACE_RECORD`, no `WIRE_EPOCH` bump: new
+  stream message types and TLV fields are additive under
+  [wire-protocol.md §10](../wire-protocol.md#10-changing-the-wire)) carries
   `frame_seq`, the echo fields, `capture_us` and `stages`; the reserved finer
   stage and `bundle_seq` fields are omitted in Phase 1. Client trace samples
   carry the echo `total_us`, `server_us`, `stages` and captured/presented
@@ -290,8 +292,9 @@ flag explicitly asks otherwise.
 ### Control surfaces
 
 - **Server daemon.** One `0600` Unix socket owned by the session user
-  (`SO_PEERCRED` same-UID check), serving small length-prefixed JSON requests:
-  `status`, `enable {duration_s}`, `disable`, `snapshot`, `clear`. The
+  (`SO_PEERCRED` same-UID check), serving newline-delimited JSON request and
+  response lines: `status`, `enable {duration_s}`, `begin_collection`,
+  `end_collection`, `disable`, `snapshot`, `clear`. The
   snapshot endpoint is the one already planned for the bundle; enable/disable
   shares the socket. Requests are handled by a dedicated task or an `IoBridge`
   `select!` arm; the frame loop never blocks on I/O or waits for a response.

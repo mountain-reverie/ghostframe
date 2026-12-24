@@ -133,3 +133,27 @@ fn capture_toggle_off_clears_only_server_records_and_resubscribes() {
         ]
     );
 }
+
+#[test]
+fn partial_trace_frame_across_re_enable_is_skipped_and_stream_stays_in_step() {
+    let mut core = test_core();
+    let old = record_frame(&record(1));
+    let (head, tail) = old.split_at(5);
+    core.set_trace_capture(true);
+    core.handle_server_stream(head, 70);
+    assert!(core.server_trace_records().is_empty());
+
+    // Transition off and back on while the trace frame is still partial.
+    core.set_trace_capture(false);
+    core.set_trace_capture(true);
+    core.handle_server_stream(tail, 80);
+    assert!(
+        core.server_trace_records().is_empty(),
+        "a record begun before re-enable must not enter the new snapshot"
+    );
+
+    // The next complete frame parses normally, proving the partial frame was
+    // consumed rather than left to desynchronise the stream.
+    core.handle_server_stream(&record_frame(&record(2)), 90);
+    assert_eq!(core.server_trace_records(), &[record(2)]);
+}

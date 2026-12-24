@@ -42,7 +42,7 @@ impl TraceSample {
             total_us: latency.total_us,
             server_us: latency.server_us,
             stages: latency.stages,
-            captured_at_us: u64::from(latency.input_echo),
+            captured_at_us: presented_at_us.saturating_sub(u64::from(latency.total_us)),
             presented_at_us,
         }
     }

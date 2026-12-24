@@ -16,7 +16,7 @@
 //! `ghostframe_diagnostics::ControlRequest`/`ControlResponse`.
 
 use std::fs::{self, Permissions};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, Read};
 use std::mem::size_of;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ghostframe_client_native::{DiagnosticsHandle, NativeDiagnosticsSnapshot};
 use ghostframe_diagnostics::{
@@ -37,8 +37,11 @@ use crate::commands::CommandError;
 
 /// Largest request line accepted, in bytes. Control requests are tiny.
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
-/// Upper bound for reading a request or writing a response.
+/// Upper bound for reading a complete request or writing a response.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
+/// Upper bound for one blocking read while waiting for the rest of a request;
+/// the outer absolute deadline still caps the whole request.
+const READ_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How long the accept loop sleeps between nonblocking checks of the stop flag.
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -139,7 +142,18 @@ fn serve_native_control(
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => match peer_uid(&stream) {
-                Ok(peer) => serve_peer(stream, peer, our_uid, &diag, &handle, &snapshot, version),
+                Ok(peer) => serve_peer(
+                    stream,
+                    peer,
+                    our_uid,
+                    stop,
+                    ControlTarget {
+                        diag: &diag,
+                        handle: &handle,
+                        snapshot: &snapshot,
+                        version,
+                    },
+                ),
                 Err(error) => {
                     tracing::warn!(
                         error = %error,
@@ -159,6 +173,13 @@ fn serve_native_control(
     }
 }
 
+struct ControlTarget<'a> {
+    diag: &'a Diagnostics,
+    handle: &'a DiagnosticsHandle,
+    snapshot: &'a Mutex<NativeDiagnosticsSnapshot>,
+    version: &'a str,
+}
+
 enum ParsedRequest {
     Closed,
     Error(&'static str),
@@ -166,16 +187,21 @@ enum ParsedRequest {
 }
 
 /// Serve one accepted connection. The same-UID check happens before any
-/// request byte is read and before any response byte is written.
+/// request byte is read and before any response byte is written. The stop flag
+/// interrupts an in-flight read so dropping the listener guard joins promptly.
 fn serve_peer(
     mut stream: UnixStream,
     peer_uid: u32,
     our_uid: u32,
-    diag: &Diagnostics,
-    handle: &DiagnosticsHandle,
-    snapshot: &Mutex<NativeDiagnosticsSnapshot>,
-    version: &str,
+    stop: &AtomicBool,
+    target: ControlTarget<'_>,
 ) {
+    let ControlTarget {
+        diag,
+        handle,
+        snapshot,
+        version,
+    } = target;
     if !same_uid(peer_uid, our_uid) {
         tracing::warn!(
             peer_uid,
@@ -183,17 +209,14 @@ fn serve_peer(
         );
         return;
     }
-    if let Err(error) = stream
-        .set_read_timeout(Some(CONNECTION_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(CONNECTION_TIMEOUT)))
-    {
+    if let Err(error) = stream.set_write_timeout(Some(CONNECTION_TIMEOUT)) {
         tracing::debug!(
             error = %error,
             "native diagnostics control timeout setup failed"
         );
         return;
     }
-    let response = match read_request(&mut stream) {
+    let response = match read_request(&mut stream, stop) {
         Ok(ParsedRequest::Closed) => return,
         Ok(ParsedRequest::Error(message)) => error_response(message),
         Ok(ParsedRequest::Request(request)) => handle_native_request(
@@ -227,15 +250,51 @@ fn serve_peer(
     }
 }
 
-fn read_request(stream: &mut UnixStream) -> io::Result<ParsedRequest> {
+fn read_request(stream: &mut UnixStream, stop: &AtomicBool) -> io::Result<ParsedRequest> {
+    let deadline = Instant::now() + CONNECTION_TIMEOUT;
     let mut line = Vec::new();
-    {
-        let mut limited = (&mut *stream).take((MAX_REQUEST_BYTES + 1) as u64);
-        let mut reader = BufReader::new(&mut limited);
-        let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 {
+    let mut buf = [0u8; 2048];
+    loop {
+        if stop.load(Ordering::Acquire) {
             return Ok(ParsedRequest::Closed);
         }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "request timed out"));
+        }
+        let wait = (deadline - now).min(READ_POLL_INTERVAL);
+        stream.set_read_timeout(Some(wait))?;
+        let limit = (MAX_REQUEST_BYTES + 1).saturating_sub(line.len());
+        if limit == 0 {
+            return Ok(ParsedRequest::Error("request too large"));
+        }
+        let want = limit.min(buf.len());
+        match stream.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => {
+                line.extend_from_slice(&buf[..n]);
+                if line.len() > MAX_REQUEST_BYTES {
+                    return Ok(ParsedRequest::Error("request too large"));
+                }
+                if let Some(newline) = line.iter().position(|&b| b == b'\n') {
+                    line.truncate(newline + 1);
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if line.is_empty() {
+        return Ok(ParsedRequest::Closed);
     }
     if line.len() > MAX_REQUEST_BYTES {
         return Ok(ParsedRequest::Error("request too large"));
@@ -258,10 +317,11 @@ fn error_response(error: &str) -> ControlResponse {
     }
 }
 
-/// Handle one decoded control request. `now_ms` is the caller's clock (wall
-/// clock in the listener, explicit in tests); the snapshot is cloned under
-/// its lock and serialized after it is released. Enable/disable/clear touch
-/// only the process-local runtime gate, never the connected client session.
+/// Handle one decoded control request. `now_ms` is the caller's wall clock
+/// (explicit in tests); expiry itself follows the runtime gate's monotonic
+/// clock. The snapshot is cloned under its lock and serialized after it is
+/// released. Enable/disable/clear touch only the process-local runtime gate,
+/// never the connected client session.
 pub(crate) fn handle_native_request(
     diag: &Diagnostics,
     handle: &DiagnosticsHandle,
@@ -270,37 +330,54 @@ pub(crate) fn handle_native_request(
     version: &str,
     request: ControlRequest,
 ) -> ControlResponse {
-    let sync = |status: ghostframe_diagnostics::CaptureStatus,
-                handle: &DiagnosticsHandle,
-                snapshot: &Mutex<NativeDiagnosticsSnapshot>| {
-        let active = status.mode == Mode::Capture;
-        let was_active = handle.is_trace_capturing();
-        handle.set_trace_capture(active);
-        if !active && was_active {
-            let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
-            snapshot.trace_samples.clear();
-            snapshot.server_trace_records.clear();
-        }
-        status
-    };
     match request {
-        ControlRequest::Status => ControlResponse {
-            ok: true,
-            capture: Some(sync(diag.status(now_ms), handle, snapshot)),
-            snapshot: None,
-            error: None,
-        },
-        ControlRequest::Enable { ttl_ms } => ControlResponse {
-            ok: true,
-            capture: Some(sync(diag.enable(now_ms, ttl_ms), handle, snapshot)),
-            snapshot: None,
-            error: None,
-        },
+        ControlRequest::Status => {
+            let status = diag.status(now_ms);
+            let status = sync_trace_capture(status, handle, snapshot, false);
+            ControlResponse {
+                ok: true,
+                capture: Some(status),
+                snapshot: None,
+                error: None,
+            }
+        }
+        ControlRequest::Enable { ttl_ms } => {
+            let before = diag.capturing_status().map(|s| s.generation);
+            let status = diag.enable(now_ms, ttl_ms);
+            let reset = before != Some(status.generation);
+            let status = sync_trace_capture(status, handle, snapshot, reset);
+            ControlResponse {
+                ok: true,
+                capture: Some(status),
+                snapshot: None,
+                error: None,
+            }
+        }
+        ControlRequest::BeginCollection { ttl_ms } => {
+            let before = diag.capturing_status().map(|s| s.generation);
+            let status = diag.begin_collection(now_ms, ttl_ms);
+            let reset = before != Some(status.generation);
+            let status = sync_trace_capture(status, handle, snapshot, reset);
+            ControlResponse {
+                ok: true,
+                capture: Some(status),
+                snapshot: None,
+                error: None,
+            }
+        }
+        ControlRequest::EndCollection => {
+            let status = diag.end_collection(now_ms);
+            let status = sync_trace_capture(status, handle, snapshot, false);
+            ControlResponse {
+                ok: true,
+                capture: Some(status),
+                snapshot: None,
+                error: None,
+            }
+        }
         ControlRequest::Disable => {
-            let status = sync(diag.disable(now_ms), handle, snapshot);
-            let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
-            snapshot.trace_samples.clear();
-            snapshot.server_trace_records.clear();
+            let status = sync_trace_capture(diag.disable(now_ms), handle, snapshot, false);
+            clear_snapshot_traces(snapshot);
             ControlResponse {
                 ok: true,
                 capture: Some(status),
@@ -309,10 +386,8 @@ pub(crate) fn handle_native_request(
             }
         }
         ControlRequest::Clear => {
-            let status = sync(diag.clear(now_ms), handle, snapshot);
-            let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
-            snapshot.trace_samples.clear();
-            snapshot.server_trace_records.clear();
+            let status = sync_trace_capture(diag.clear(now_ms), handle, snapshot, false);
+            clear_snapshot_traces(snapshot);
             ControlResponse {
                 ok: true,
                 capture: Some(status),
@@ -321,7 +396,7 @@ pub(crate) fn handle_native_request(
             }
         }
         ControlRequest::Snapshot => {
-            let capture = sync(diag.status(now_ms), handle, snapshot);
+            let capture = sync_trace_capture(diag.status(now_ms), handle, snapshot, false);
             let current = snapshot
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -334,6 +409,33 @@ pub(crate) fn handle_native_request(
             }
         }
     }
+}
+
+fn clear_snapshot_traces(snapshot: &Mutex<NativeDiagnosticsSnapshot>) {
+    let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
+    snapshot.trace_samples.clear();
+    snapshot.server_trace_records.clear();
+}
+
+/// Synchronize the runtime gate's mode into the native client's trace rings
+/// and cached snapshot. `reset_rings` is set when a brand-new capture window
+/// starts (generation changed), clearing stale samples even if capture was
+/// already logically on before the previous window expired.
+fn sync_trace_capture(
+    status: ghostframe_diagnostics::CaptureStatus,
+    handle: &DiagnosticsHandle,
+    snapshot: &Mutex<NativeDiagnosticsSnapshot>,
+    reset_rings: bool,
+) -> ghostframe_diagnostics::CaptureStatus {
+    let active = status.mode == Mode::Capture;
+    handle.set_trace_capture(active);
+    if active && reset_rings {
+        handle.reset_trace_rings();
+        clear_snapshot_traces(snapshot);
+    } else if !active {
+        clear_snapshot_traces(snapshot);
+    }
+    status
 }
 
 /// Build the allowlisted diagnostics snapshot payload for the client.
@@ -461,7 +563,7 @@ mod tests {
     use ghostframe_diagnostics::{
         DEFAULT_CAPTURE_TTL_MS, Mode, client_socket_path, ensure_socket_dir, send_unix, socket_dir,
     };
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use std::sync::atomic::AtomicU64;
 
@@ -548,12 +650,19 @@ mod tests {
         }
     }
 
+    fn test_diag() -> (Diagnostics, Arc<AtomicU64>) {
+        let clock = Arc::new(AtomicU64::new(0));
+        let tick = Arc::clone(&clock);
+        let diag = Diagnostics::with_monotonic_clock(move || tick.load(Ordering::Relaxed));
+        (diag, clock)
+    }
+
     /// Status, enable, snapshot, disable and clear behave as the server's
     /// control surface, and toggling touches only the runtime gate -- the
     /// client snapshot stays connected (there is no disconnect path here).
     #[test]
     fn control_toggle_changes_only_runtime_and_never_marks_client_disconnected() {
-        let diag = Diagnostics::new(0);
+        let (diag, clock) = test_diag();
         let handle = DiagnosticsHandle::default();
         let snapshot = Mutex::new(sample_snapshot());
         let before = snapshot.lock().unwrap().clone();
@@ -590,11 +699,23 @@ mod tests {
         assert_eq!(capture.window_start_ms, Some(2_000));
         assert_eq!(capture.window_end_ms, Some(7_000));
         assert!(handle.is_trace_capturing());
-        assert_eq!(
-            *snapshot.lock().unwrap(),
-            before,
-            "enable must not alter the client connection snapshot"
-        );
+        {
+            let current = snapshot.lock().unwrap();
+            assert_eq!(current.connected, before.connected);
+            assert_eq!(current.frames_presented, before.frames_presented);
+            assert_eq!(current.last_input_latency, before.last_input_latency);
+            assert!(
+                current.trace_samples.is_empty() && current.server_trace_records.is_empty(),
+                "a fresh capture window clears stale trace rings and cached samples"
+            );
+        }
+        // Refill the cached snapshot so the following Snapshot response still
+        // exercises every allowlisted trace field.
+        {
+            let mut current = snapshot.lock().unwrap();
+            current.trace_samples = vec![sample_trace_sample()];
+            current.server_trace_records = vec![sample_server_record()];
+        }
 
         let response = handle_native_request(
             &diag,
@@ -685,6 +806,7 @@ mod tests {
         assert!(handle.is_trace_capturing());
 
         // Expired windows report off without a disable command.
+        clock.store(DEFAULT_CAPTURE_TTL_MS, Ordering::Relaxed);
         let response = handle_native_request(
             &diag,
             &handle,
@@ -695,6 +817,93 @@ mod tests {
         );
         assert_eq!(response.capture.unwrap().mode, Mode::Off);
         assert!(!handle.is_trace_capturing());
+    }
+
+    #[test]
+    fn fresh_enable_after_expiry_resets_rings_while_extension_preserves_them() {
+        let (diag, clock) = test_diag();
+        let handle = DiagnosticsHandle::default();
+        let snapshot = Mutex::new(sample_snapshot());
+
+        let response = handle_native_request(
+            &diag,
+            &handle,
+            &snapshot,
+            1_000,
+            "9.9.9-test",
+            ControlRequest::Enable {
+                ttl_ms: Some(1_000),
+            },
+        );
+        assert!(response.ok);
+        assert!(handle.is_trace_capturing());
+        {
+            let mut snap = snapshot.lock().unwrap();
+            assert!(snap.trace_samples.is_empty() && snap.server_trace_records.is_empty());
+            snap.trace_samples = vec![sample_trace_sample()];
+            snap.server_trace_records = vec![sample_server_record()];
+        }
+
+        // Extending an unexpired window keeps the current samples.
+        let response = handle_native_request(
+            &diag,
+            &handle,
+            &snapshot,
+            1_500,
+            "9.9.9-test",
+            ControlRequest::Enable {
+                ttl_ms: Some(2_000),
+            },
+        );
+        assert!(response.ok);
+        assert_eq!(snapshot.lock().unwrap().trace_samples.len(), 1);
+        assert_eq!(snapshot.lock().unwrap().server_trace_records.len(), 1);
+
+        // Expiry followed immediately by Enable (no intervening Status) starts
+        // a new generation and must not resurrect the old rings.
+        clock.store(2_000, Ordering::Relaxed);
+        let response = handle_native_request(
+            &diag,
+            &handle,
+            &snapshot,
+            3_000,
+            "9.9.9-test",
+            ControlRequest::Enable {
+                ttl_ms: Some(1_000),
+            },
+        );
+        assert!(response.ok);
+        assert!(handle.is_trace_capturing());
+        assert!(
+            snapshot.lock().unwrap().trace_samples.is_empty(),
+            "new window clears stale samples"
+        );
+        assert!(snapshot.lock().unwrap().server_trace_records.is_empty());
+    }
+
+    #[test]
+    fn socket_guard_drop_interrupts_a_stalled_request() {
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("run");
+        ensure_socket_dir(&runtime).unwrap();
+        let path = client_socket_path(&runtime, std::process::id());
+        let diag = Diagnostics::new(0);
+        let handle = DiagnosticsHandle::default();
+        let snapshot = Arc::new(Mutex::new(sample_snapshot()));
+        let guard =
+            spawn_native_control(&runtime, diag, handle, snapshot, "9.9.9-test".to_string())
+                .unwrap();
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream.write_all(b"{\"cmd\":\"status\"}").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        drop(guard);
+        let elapsed = Instant::now().saturating_duration_since(started);
+        assert!(
+            elapsed < Duration::from_millis(700),
+            "shutdown must interrupt an accepted partial request promptly: {elapsed:?}"
+        );
+        drop(stream);
     }
 
     /// The snapshot JSON has an explicit allowlist of keys and no host, user,
@@ -799,10 +1008,13 @@ mod tests {
                 server_end,
                 our_uid.wrapping_add(1),
                 our_uid,
-                &diag,
-                &handle,
-                &snapshot,
-                "9.9.9-test",
+                &AtomicBool::new(false),
+                ControlTarget {
+                    diag: &diag,
+                    handle: &handle,
+                    snapshot: &snapshot,
+                    version: "9.9.9-test",
+                },
             );
 
             let mut buf = [0u8; 256];
@@ -851,17 +1063,24 @@ mod tests {
             server_end,
             uid,
             uid,
-            &diag,
-            &handle,
-            &snapshot,
-            "9.9.9-test",
+            &AtomicBool::new(false),
+            ControlTarget {
+                diag: &diag,
+                handle: &handle,
+                snapshot: &snapshot,
+                version: "9.9.9-test",
+            },
         );
         let response = read_response_line(&mut peer_end);
         assert!(response.ok);
         let snap = response.snapshot.as_ref().expect("snapshot");
         assert_eq!(snap.source, "ghostframe-client");
         assert_eq!(snap.data["frames_presented"], 42);
-        assert_eq!(snap.data["trace_samples"][0]["frame_seq"], 7);
+        assert_eq!(
+            snap.data["trace_samples"].as_array().unwrap().len(),
+            0,
+            "snapshot taken while capture is off cannot export stale trace samples"
+        );
     }
 
     #[test]
@@ -912,6 +1131,13 @@ mod tests {
             Some(capture.window_start_ms.unwrap() + 2_500)
         );
         assert!(handle.is_trace_capturing());
+        // Seed the shared snapshot with samples for the active window so the
+        // allowlisted serialization is still exercised.
+        {
+            let mut snap = snapshot.lock().unwrap();
+            snap.trace_samples = vec![sample_trace_sample()];
+            snap.server_trace_records = vec![sample_server_record()];
+        }
 
         let snapshot_response = send_unix(&path, &ControlRequest::Snapshot).unwrap();
         assert!(snapshot_response.ok);

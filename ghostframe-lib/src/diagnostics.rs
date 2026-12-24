@@ -17,6 +17,7 @@ pub use ghostframe_diagnostics::trace::ServerTraceRecord;
 /// Wall-clock milliseconds since the Unix epoch, the clock the process-local
 /// diagnostics runtime gate uses (`ghostframe-server` and the native client
 /// control surface).
+#[cfg(test)]
 pub(crate) fn wall_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -99,7 +100,7 @@ impl DiagnosticSnapshot {
         trace: &TraceSnapshot,
     ) {
         let capturing = diagnostics
-            .and_then(|d| d.capturing_status(wall_now_ms))
+            .and_then(|d| d.capturing_status())
             .map(|s| s.generation);
         if capturing.is_some() && capturing == trace.generation {
             self.recent_traces = trace.recent_traces.clone();
@@ -121,9 +122,8 @@ impl DiagnosticSnapshot {
         diagnostics: &ghostframe_diagnostics::Diagnostics,
         now_ms: u64,
     ) {
-        let live = diagnostics
-            .capturing_status(|| now_ms)
-            .map(|s| s.generation);
+        let _ = now_ms;
+        let live = diagnostics.capturing_status().map(|s| s.generation);
         if live.is_none() || live != self.recent_traces_generation {
             self.recent_traces.clear();
             self.recent_traces_generation = None;
@@ -284,8 +284,13 @@ mod tests {
         diag.disable(wall_now_ms());
         d.attach_recent_traces(Some(&diag), &trace);
         assert!(d.recent_traces.is_empty());
-        let expired = ghostframe_diagnostics::Diagnostics::new(0);
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tick = std::sync::Arc::clone(&ticks);
+        let expired = ghostframe_diagnostics::Diagnostics::with_monotonic_clock(move || {
+            tick.load(std::sync::atomic::Ordering::Relaxed)
+        });
         expired.enable(1, Some(1000));
+        ticks.store(1000, std::sync::atomic::Ordering::Relaxed);
         d.attach_recent_traces(Some(&expired), &trace);
         assert!(d.recent_traces.is_empty());
     }
