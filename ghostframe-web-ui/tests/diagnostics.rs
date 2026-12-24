@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ghostframe_client_core::{ClientConfig, ClientCore};
-use ghostframe_web_ui::{CoreBackend, DiagnosticsControl, Logging, mount_stats_panel};
+use ghostframe_web_ui::{CoreBackend, DiagnosticsHooks, Logging, mount_stats_panel};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -69,41 +69,38 @@ fn new_core() -> Rc<RefCell<ClientCore>> {
     Rc::new(RefCell::new(core))
 }
 
-struct TestDiagnostics {
-    capturing: Rc<Cell<bool>>,
-    snapshots: Rc<Cell<u32>>,
-    json: String,
+thread_local! {
+    static CAPTURING: Cell<bool> = const { Cell::new(false) };
+    static SNAPSHOTS: Cell<u32> = const { Cell::new(0) };
 }
 
-impl TestDiagnostics {
-    fn new() -> Rc<Self> {
-        Rc::new(Self {
-            capturing: Rc::new(Cell::new(false)),
-            snapshots: Rc::new(Cell::new(0)),
-            json: SNAPSHOT_JSON.to_string(),
-        })
-    }
+fn test_capturing() -> bool {
+    CAPTURING.with(|c| c.get())
+}
+fn test_set_capturing(on: bool) {
+    CAPTURING.with(|c| c.set(on));
+}
+fn test_snapshot_json() -> String {
+    SNAPSHOTS.with(|c| c.set(c.get() + 1));
+    SNAPSHOT_JSON.to_string()
 }
 
-impl DiagnosticsControl for TestDiagnostics {
-    fn capturing(&self) -> bool {
-        self.capturing.get()
-    }
-
-    fn set_capturing(&self, on: bool) {
-        self.capturing.set(on);
-    }
-
-    fn snapshot_json(&self) -> String {
-        self.snapshots.set(self.snapshots.get() + 1);
-        self.json.clone()
-    }
+fn test_hooks() -> (DiagnosticsHooks, Rc<Cell<u32>>) {
+    CAPTURING.with(|c| c.set(false));
+    SNAPSHOTS.with(|c| c.set(0));
+    let snapshots = Rc::new(Cell::new(SNAPSHOTS.with(|c| c.get())));
+    let hooks = DiagnosticsHooks {
+        capturing: test_capturing,
+        set_capturing: test_set_capturing,
+        snapshot_json: test_snapshot_json,
+    };
+    (hooks, snapshots)
 }
 
 fn mount_with(
     core: &Rc<RefCell<ClientCore>>,
     logging: Logging,
-    diagnostics: Rc<TestDiagnostics>,
+    diagnostics: DiagnosticsHooks,
 ) -> web_sys::HtmlElement {
     let container: web_sys::HtmlElement =
         document().create_element("div").unwrap().unchecked_into();
@@ -222,15 +219,19 @@ async fn diagnostics_checkbox_toggles_capture_and_keeps_existing_toggles() {
     set_storage(STORAGE_KEY, "1");
     set_storage(DEBUG_KEY, "1");
     let logging = Logging::load();
-    let diag = TestDiagnostics::new();
-    let container = mount_with(&new_core(), logging.clone(), diag.clone());
+    let (diag, _) = test_hooks();
+    let container = mount_with(&new_core(), logging.clone(), diag);
     settle().await;
 
     let checkbox: web_sys::HtmlInputElement =
         query(&container, "[data-testid=\"diagnostics-capture-toggle\"]").unchecked_into();
     assert!(!checkbox.checked(), "capture starts off");
-    assert!(!diag.capturing());
-    assert_eq!(diag.snapshots.get(), 0, "mounting builds no snapshot");
+    assert!(!test_capturing());
+    assert_eq!(
+        SNAPSHOTS.with(|c| c.get()),
+        0,
+        "mounting builds no snapshot"
+    );
 
     let init = web_sys::MouseEventInit::new();
     init.set_bubbles(true);
@@ -245,9 +246,9 @@ async fn diagnostics_checkbox_toggles_capture_and_keeps_existing_toggles() {
     checkbox.click();
     settle().await;
     assert!(checkbox.checked());
-    assert!(diag.capturing());
+    assert!(test_capturing());
     assert_eq!(
-        diag.snapshots.get(),
+        SNAPSHOTS.with(|c| c.get()),
         0,
         "enabling collects locally, no snapshot/export"
     );
@@ -263,12 +264,12 @@ async fn diagnostics_checkbox_toggles_capture_and_keeps_existing_toggles() {
     settle().await;
     assert!(!logging.enabled());
     assert_eq!(stored(DEBUG_KEY).as_deref(), Some("0"));
-    assert!(diag.capturing(), "changing debug logging leaves capture on");
+    assert!(test_capturing(), "changing debug logging leaves capture on");
 
     checkbox.click();
     settle().await;
     assert!(!checkbox.checked());
-    assert!(!diag.capturing());
+    assert!(!test_capturing());
     assert_eq!(stored(STORAGE_KEY).as_deref(), Some("1"));
 
     // Opening the panel still subscribes to server stats as before.
@@ -283,8 +284,8 @@ async fn download_button_builds_a_local_json_blob_with_no_network_request() {
     set_storage(STORAGE_KEY, "1");
     install_spies();
     let _guard = SpyGuard;
-    let diag = TestDiagnostics::new();
-    let container = mount_with(&new_core(), Logging::load(), diag.clone());
+    let (diag, _) = test_hooks();
+    let container = mount_with(&new_core(), Logging::load(), diag);
     settle().await;
 
     // Merely mounting and toggling capture must not fetch or build JSON.
@@ -292,7 +293,7 @@ async fn download_button_builds_a_local_json_blob_with_no_network_request() {
         query(&container, "[data-testid=\"diagnostics-capture-toggle\"]").unchecked_into();
     checkbox.click();
     settle().await;
-    assert_eq!(diag.snapshots.get(), 0);
+    assert_eq!(SNAPSHOTS.with(|c| c.get()), 0);
     assert_eq!(spy_array("blobs").length(), 0);
     assert_eq!(spy_number("fetches"), 0.0);
     assert_eq!(spy_number("xhr"), 0.0);
@@ -311,7 +312,7 @@ async fn download_button_builds_a_local_json_blob_with_no_network_request() {
     settle().await;
 
     assert_eq!(
-        diag.snapshots.get(),
+        SNAPSHOTS.with(|c| c.get()),
         1,
         "the snapshot is built only on download"
     );

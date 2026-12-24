@@ -25,13 +25,14 @@ pub use logging::Logging;
 /// The panel's view of the browser's local diagnostics capture state.
 ///
 /// The wasm client owns the bounded capture rings and scrubbing; this keeps
-/// the panel independent of it. None of these methods may open a network
+/// the panel independent of it. None of these calls may open a network
 /// connection or persist the capture flag.
-pub trait DiagnosticsControl {
-    fn capturing(&self) -> bool;
-    fn set_capturing(&self, on: bool);
+#[derive(Clone, Copy)]
+pub struct DiagnosticsHooks {
+    pub capturing: fn() -> bool,
+    pub set_capturing: fn(bool),
     /// The allowlisted, scrubbed snapshot as a JSON string for download.
-    fn snapshot_json(&self) -> String;
+    pub snapshot_json: fn() -> String,
 }
 
 /// What the panel needs from the session, and all it may touch.
@@ -62,9 +63,10 @@ pub fn mount_stats_panel(
     container: web_sys::HtmlElement,
     backend: Rc<dyn PanelBackend>,
 ) -> Result<(), JsValue> {
-    let handle = mount_to(container, move || {
+    let diagnostics_backend = backend.clone();
+    let handle = mount_to(container.clone(), move || {
         view! { <components::StatsPanel backend=backend /> }
     });
     handle.forget();
-    Ok(())
+    components::attach_diagnostics_controls(&container, diagnostics_backend)
 }
