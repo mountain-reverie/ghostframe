@@ -28,8 +28,17 @@ pub(crate) struct Pair {
 
 impl Pair {
     pub(crate) fn new(cap: usize) -> Self {
+        Self::new_with_gate(
+            cap,
+            crate::transport::peer_auth::PeerGate::single_owner_for_tests(),
+        )
+    }
+
+    /// [`Self::new`] with a caller-supplied peer gate, leaving the real
+    /// `newly_accepted` queue (including its owner bits) for the bridge.
+    pub(crate) fn new_with_gate(cap: usize, gate: crate::transport::peer_auth::PeerGate) -> Self {
         let mut server = QuicServer::new_with_datagram_send_buffer(cap).expect("server");
-        server.set_peer_gate(crate::transport::peer_auth::PeerGate::single_owner_for_tests());
+        server.set_peer_gate(gate);
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(rustls::pki_types::CertificateDer::from(
@@ -70,8 +79,8 @@ impl Pair {
         };
         for _ in 0..200 {
             p.step_all(Duration::from_millis(2));
-            if let Some(h) = p.server.take_accepted().first() {
-                p.server_handle = *h;
+            if let Some(h) = p.server.peek_accepted_handle() {
+                p.server_handle = h;
             }
             if p.server
                 .connections
