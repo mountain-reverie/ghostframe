@@ -295,6 +295,14 @@ impl ClientStats {
         self.trace_records.clear();
     }
 
+    /// Drop any partially buffered server-stream frame after the return stream
+    /// was reset, before a replacement stream's frames are parsed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reset_server_stream_parser(&mut self) {
+        self.reader = ServerFrameReader::default();
+        self.skip_partial_trace = false;
+    }
+
     /// Server frames and samples refused so far.
     pub fn samples_rejected(&self) -> u64 {
         self.rejected

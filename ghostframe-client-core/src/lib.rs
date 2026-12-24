@@ -518,6 +518,13 @@ impl ClientCore {
         self.stats.clear_server_trace_records();
     }
 
+    /// Reset the server return-stream parser after transport reset, before a
+    /// replacement feedback stream carries a fresh schema.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reset_server_stream_parser(&mut self) {
+        self.stats.reset_server_stream_parser();
+    }
+
     /// Record one presented echoed input while trace capture is on. Off is a
     /// no-op: no allocation, no ring write, and no clock read (the caller
     /// passes the presentation timestamp).

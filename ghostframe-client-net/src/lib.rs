@@ -162,13 +162,19 @@ pub struct ClientNet {
     /// carried rather than dropped.
     pending_stream_out: VecDeque<Vec<u8>>,
     /// Bidirectional stream carrying every `PollOutput::Stream` payload
-    /// (Hello, DecodeError, ...) to the server, after its stream-kind byte. Opened once,
-    /// right after `SessionReady`: the server routes data arriving on any
-    /// bidi stream other than the session stream to its feedback queue
-    /// (`WebTransportServer::try_decode_connect`,
-    /// `webtransport.rs:362-372`), so no further handshake is needed on
-    /// this stream — the first write is itself the signal.
+    /// (Hello, DecodeError, ...) to the server, after its stream-kind byte.
+    /// Opened right after `SessionReady` and reopened if the server resets its
+    /// return half. The server routes data arriving on any bidi stream other
+    /// than the session stream to its feedback queue, so no further handshake
+    /// is needed; the first write is itself the signal.
     feedback_stream: Option<StreamId>,
+    /// Whether the caller asked the core for the ordinary stats stream, so a
+    /// replacement feedback stream can re-send the subscription.
+    stats_subscribed: bool,
+    /// Whether trace capture is currently requested (native only), for
+    /// re-subscribing after a return-stream reset.
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_capture: bool,
     /// `PollOutput::RepairStatus` bytes waiting for `repair_status_stream`.
     pending_repair_status_out: VecDeque<Vec<u8>>,
     /// Chunks refused because `pending_repair_status_out` was full.
@@ -305,6 +311,9 @@ impl ClientNet {
             datagrams_read: 0,
             pending_stream_out: VecDeque::new(),
             feedback_stream: None,
+            stats_subscribed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_capture: false,
             pending_repair_status_out: VecDeque::new(),
             repair_status_dropped: 0,
             repair_status_overflow_warned: false,
@@ -919,21 +928,68 @@ impl ClientNet {
             return Vec::new();
         };
         let mut out = Vec::new();
+        let mut reset = false;
         if let Some(conn) = self.endpoint.connection() {
             let mut recv = conn.recv_stream(sid);
-            if let Ok(mut chunks) = recv.read(true) {
-                // `Ok(None)` is the server finishing the stream and an `Err`
-                // is a reset or no data yet: either way there is nothing more
-                // to take now.
-                while let Ok(Some(chunk)) = chunks.next(usize::MAX) {
-                    out.extend_from_slice(&chunk.bytes);
+            match recv.read(true) {
+                Ok(mut chunks) => {
+                    loop {
+                        match chunks.next(usize::MAX) {
+                            Ok(Some(chunk)) => out.extend_from_slice(&chunk.bytes),
+                            Ok(None) | Err(quinn_proto::ReadError::Blocked) => break,
+                            Err(quinn_proto::ReadError::Reset(_)) => {
+                                reset = true;
+                                break;
+                            }
+                        }
+                    }
+                    let _ = chunks.finalize();
                 }
-                let _ = chunks.finalize();
-            };
+                Err(quinn_proto::ReadableError::ClosedStream) => reset = true,
+                Err(_) => {}
+            }
+            if reset {
+                let _ = conn
+                    .send_stream(sid)
+                    .reset(quinn_proto::VarInt::from_u32(0));
+            }
         }
         let now = self.instant(now_us);
         self.endpoint.drive_outgoing(now);
-        out
+        if reset {
+            self.recover_feedback_return(now_us);
+            Vec::new()
+        } else {
+            out
+        }
+    }
+
+    fn recover_feedback_return(&mut self, now_us: u64) {
+        self.feedback_stream = None;
+        self.core.reset_server_stream_parser();
+        if self.stats_subscribed {
+            let mut msg = Vec::new();
+            ghostframe_protocol::stats::StatsSubscribe { on: true }.encode(&mut msg);
+            self.pending_stream_out.push_back(msg);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.trace_capture {
+            let mut msg = Vec::new();
+            ghostframe_protocol::trace::TraceSubscribe { on: true }.encode(&mut msg);
+            self.pending_stream_out.push_back(msg);
+        }
+        self.drain_connection_events(now_us);
+        let now = self.instant(now_us);
+        self.endpoint.drive_outgoing(now);
+    }
+
+    /// Ask the server to start (`true`) or stop (`false`) sending ordinary
+    /// stats samples. The desired state is remembered so a replacement
+    /// feedback stream after a server reset is automatically re-subscribed.
+    pub fn set_stats_subscribed(&mut self, on: bool, now_us: u64) {
+        self.stats_subscribed = on;
+        self.core.set_stats_subscribed(on);
+        self.drain_connection_events(now_us);
     }
 
     /// Enable or disable detailed diagnostics trace capture in the core:
@@ -941,6 +997,7 @@ impl ClientNet {
     /// starts/stops accepting server trace records. Off clears them.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_trace_capture(&mut self, on: bool, now_us: u64) {
+        self.trace_capture = on;
         self.core.set_trace_capture(on);
         self.drain_connection_events(now_us);
     }

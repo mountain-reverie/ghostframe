@@ -229,10 +229,16 @@ fn collect_with_salt(
         let mut enabled_any = false;
         if let Some(server) = &server_path {
             match send_unix(server, &request) {
-                Ok(response) if response.ok => {
-                    enabled_any = true;
-                    disable_guard.push(server.clone());
-                }
+                Ok(response) if response.ok => match (response.capture, response.lease) {
+                    (Some(_), Some(lease)) => {
+                        enabled_any = true;
+                        disable_guard.push(server.clone(), lease);
+                    }
+                    _ => push_note(
+                        &mut notes,
+                        "server enable response had no capture lease".to_string(),
+                    ),
+                },
                 Ok(response) => push_note(
                     &mut notes,
                     format!(
@@ -251,10 +257,16 @@ fn collect_with_salt(
         for client in &client_paths {
             let name = socket_name(client);
             match send_unix(client, &request) {
-                Ok(response) if response.ok => {
-                    enabled_any = true;
-                    disable_guard.push(client.clone());
-                }
+                Ok(response) if response.ok => match (response.capture, response.lease) {
+                    (Some(_), Some(lease)) => {
+                        enabled_any = true;
+                        disable_guard.push(client.clone(), lease);
+                    }
+                    _ => push_note(
+                        &mut notes,
+                        format!("{name} enable response had no capture lease"),
+                    ),
+                },
                 Ok(response) => push_note(
                     &mut notes,
                     format!(
@@ -1181,21 +1193,21 @@ fn server_metrics(snapshot: &Snapshot, capture: &CaptureStatus) -> Vec<Metric> {
 
 #[derive(Default)]
 struct DisableGuard {
-    sockets: Vec<PathBuf>,
+    leases: Vec<(PathBuf, u64)>,
 }
 
 impl DisableGuard {
-    fn push(&mut self, socket: PathBuf) {
-        if !self.sockets.contains(&socket) {
-            self.sockets.push(socket);
+    fn push(&mut self, socket: PathBuf, lease: u64) {
+        if !self.leases.iter().any(|(path, _)| path == &socket) {
+            self.leases.push((socket, lease));
         }
     }
 }
 
 impl Drop for DisableGuard {
     fn drop(&mut self) {
-        for socket in &self.sockets {
-            let _ = send_unix(socket, &ControlRequest::EndCollection);
+        for (socket, lease) in &self.leases {
+            let _ = send_unix(socket, &ControlRequest::EndCollection { lease: *lease });
         }
     }
 }
@@ -1488,7 +1500,8 @@ mod tests {
             let handle = std::thread::spawn(move || {
                 let mut capture = initial;
                 let mut manual = capture.mode == Mode::Capture;
-                let mut collections = 0u32;
+                let mut collections: Vec<u64> = Vec::new();
+                let mut leased = 1u64;
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
@@ -1506,6 +1519,7 @@ mod tests {
                                 ControlRequest::Status => ControlResponse {
                                     ok: true,
                                     capture: Some(capture.clone()),
+                                    lease: None,
                                     snapshot: None,
                                     error: None,
                                 },
@@ -1521,6 +1535,7 @@ mod tests {
                                     ControlResponse {
                                         ok: true,
                                         capture: Some(capture.clone()),
+                                        lease: None,
                                         snapshot: None,
                                         error: None,
                                     }
@@ -1532,19 +1547,30 @@ mod tests {
                                         capture.window_start_ms = Some(1000);
                                         capture.mode = Mode::Capture;
                                     }
-                                    capture.window_end_ms = Some(1000 + ttl);
-                                    collections = collections.saturating_add(1);
+                                    let deadline = 1000 + ttl;
+                                    if capture.generation == 0
+                                        || capture.window_end_ms.is_none_or(|end| deadline > end)
+                                    {
+                                        capture.window_end_ms = Some(deadline);
+                                    }
+                                    let lease = leased;
+                                    leased += 1;
+                                    collections.push(lease);
                                     ControlResponse {
                                         ok: true,
                                         capture: Some(capture.clone()),
+                                        lease: Some(lease),
                                         snapshot: None,
                                         error: None,
                                     }
                                 }
-                                ControlRequest::EndCollection => {
-                                    if capture.mode == Mode::Capture {
-                                        collections = collections.saturating_sub(1);
-                                        if collections == 0 && !manual {
+                                ControlRequest::EndCollection { lease } => {
+                                    if capture.mode == Mode::Capture
+                                        && let Some(pos) =
+                                            collections.iter().position(|id| *id == lease)
+                                    {
+                                        collections.swap_remove(pos);
+                                        if collections.is_empty() && !manual {
                                             capture = CaptureStatus {
                                                 mode: Mode::Off,
                                                 window_start_ms: None,
@@ -1556,13 +1582,14 @@ mod tests {
                                     ControlResponse {
                                         ok: true,
                                         capture: Some(capture.clone()),
+                                        lease: None,
                                         snapshot: None,
                                         error: None,
                                     }
                                 }
                                 ControlRequest::Disable | ControlRequest::Clear => {
                                     manual = false;
-                                    collections = 0;
+                                    collections.clear();
                                     capture = CaptureStatus {
                                         mode: Mode::Off,
                                         window_start_ms: None,
@@ -1572,6 +1599,7 @@ mod tests {
                                     ControlResponse {
                                         ok: true,
                                         capture: Some(capture.clone()),
+                                        lease: None,
                                         snapshot: None,
                                         error: None,
                                     }
@@ -1581,6 +1609,7 @@ mod tests {
                                     capture: Some(
                                         snapshot_capture.clone().unwrap_or_else(|| capture.clone()),
                                     ),
+                                    lease: None,
                                     snapshot: Some(Snapshot {
                                         source: source.into(),
                                         captured_at_ms: 1234,
@@ -1894,7 +1923,10 @@ mod tests {
         );
         assert!(requests.contains(&ControlRequest::Status));
         assert!(requests.contains(&ControlRequest::Snapshot));
-        assert_eq!(requests.last(), Some(&ControlRequest::EndCollection));
+        assert_eq!(
+            requests.last(),
+            Some(&ControlRequest::EndCollection { lease: 1 })
+        );
 
         assert_eq!(report.out, out);
         assert_eq!(report.capture.mode, Mode::Capture);
@@ -1993,7 +2025,7 @@ mod tests {
                 r,
                 ControlRequest::Enable { .. }
                     | ControlRequest::BeginCollection { .. }
-                    | ControlRequest::EndCollection
+                    | ControlRequest::EndCollection { .. }
                     | ControlRequest::Disable
                     | ControlRequest::Clear
             )),
@@ -2234,7 +2266,10 @@ mod tests {
             client_requests.first(),
             Some(&ControlRequest::BeginCollection { ttl_ms: Some(2500) })
         );
-        assert_eq!(client_requests.last(), Some(&ControlRequest::EndCollection));
+        assert_eq!(
+            client_requests.last(),
+            Some(&ControlRequest::EndCollection { lease: 1 })
+        );
         assert_eq!(report.capture.mode, Mode::Capture);
     }
 

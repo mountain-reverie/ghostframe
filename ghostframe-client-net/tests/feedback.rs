@@ -441,3 +441,103 @@ fn recovered_status_reaches_the_server_on_a_second_tagged_stream() {
         "a RECOVERED record on a tagged second stream must reach the server as status bytes, got {got:02x?}"
     );
 }
+
+/// A server reset of the feedback stream (for example when an owner loses
+/// trace access mid-record) must not strand the client on the dead stream:
+/// the native reader discards the reset stream, resets its parser, opens a
+/// replacement stream, and re-subscribes both ordinary stats and trace capture.
+#[test]
+fn a_reset_feedback_return_recovers_on_a_fresh_stream_and_resubscribes() {
+    use ghostframe_lib::StatsWrite;
+    use ghostframe_protocol::trace::{ServerTraceRecord, TraceRecordWire};
+
+    let (mut client, mut server, mut wt, mut now_us, base) = connected_session();
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
+    let initial = wt.drain_feedback();
+    let old_sid = initial
+        .iter()
+        .map(|(sid, _)| *sid)
+        .next_back()
+        .expect("the Hello arrived on the initial feedback stream");
+
+    client.set_stats_subscribed(true, now_us);
+    client.set_trace_capture(true, now_us);
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
+    let _ = wt.drain_feedback();
+    assert!(wt.note_stats_subscribe(), "server pins the first stream");
+
+    let record = ServerTraceRecord {
+        frame_seq: 1,
+        input_echo: 2,
+        echo_source: 1,
+        capture_us: 3,
+        stages: [4, 5],
+        ..Default::default()
+    };
+    let trace_frame = TraceRecordWire::from_record(&record).encode_frame();
+    for i in 0..200_000usize {
+        let conn = server.connections.values_mut().next().expect("connection");
+        assert!(
+            i < 199_999,
+            "premise: a partial trace tail needs a full stream window"
+        );
+        match wt.write_trace_frame(conn, &trace_frame) {
+            StatsWrite::Written => {}
+            StatsWrite::Blocked => panic!("trace frame {i} was refused before a tail"),
+            other => panic!("trace frame {i}: {other:?}"),
+        }
+        if wt.stats_tail_len() > 0 {
+            break;
+        }
+    }
+    assert!(wt.stats_tail_len() > 0, "premise: trace tail was held");
+    let conn = server.connections.values_mut().next().expect("connection");
+    assert!(
+        wt.abort_trace_tail(conn),
+        "owner demotion aborts the trace tail and resets the return stream"
+    );
+
+    // Deliver the reset; reading it must reopen a replacement stream and queue
+    // fresh subscriptions rather than keep the reset stream.
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 64);
+    assert!(
+        client.read_feedback_return(now_us).is_empty(),
+        "the reset stream's bytes are discarded before the parser resets"
+    );
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 64);
+    let routed = wt.drain_feedback();
+    let new_sid = routed
+        .iter()
+        .map(|(sid, _)| *sid)
+        .find(|sid| *sid != old_sid)
+        .expect("a replacement feedback stream reaches the server");
+    let resent: Vec<u8> = routed
+        .into_iter()
+        .filter(|(sid, _)| *sid == new_sid)
+        .flat_map(|(_, bytes)| bytes)
+        .collect();
+    assert!(
+        resent.windows(4).any(|w| w == [0x07, 1, 0, 1]),
+        "ordinary stats subscription is re-sent: {resent:02x?}"
+    );
+    assert!(
+        resent.windows(4).any(|w| w == [0x08, 1, 0, 1]),
+        "trace subscription is re-sent: {resent:02x?}"
+    );
+
+    // The replacement stream is usable for server frames again.
+    assert!(wt.note_stats_subscribe());
+    let schema_frame = text_schema().encode_frame();
+    let conn = server.connections.values_mut().next().expect("connection");
+    assert_eq!(
+        wt.write_stats_frame(conn, &schema_frame),
+        StatsWrite::Written,
+        "the new return stream replaced the reset one"
+    );
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
+    assert_eq!(
+        client.read_feedback_return(now_us),
+        schema_frame,
+        "frames on the replacement stream reach the client"
+    );
+}

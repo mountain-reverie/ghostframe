@@ -174,6 +174,7 @@ fn error_response(error: &str) -> ControlResponse {
     ControlResponse {
         ok: false,
         capture: None,
+        lease: None,
         snapshot: None,
         error: Some(error.to_string()),
     }
@@ -198,6 +199,7 @@ pub(crate) fn handle_request(
             ControlResponse {
                 ok: true,
                 capture: Some(capture),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
@@ -208,22 +210,24 @@ pub(crate) fn handle_request(
             ControlResponse {
                 ok: true,
                 capture: Some(capture),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
         }
         ControlRequest::BeginCollection { ttl_ms } => {
-            let capture = diag.begin_collection(now_ms, ttl_ms);
+            let (capture, lease) = diag.begin_collection(now_ms, ttl_ms);
             filter_shared_traces(snapshot, diag, now_ms);
             ControlResponse {
                 ok: true,
                 capture: Some(capture),
+                lease: Some(lease),
                 snapshot: None,
                 error: None,
             }
         }
-        ControlRequest::EndCollection => {
-            let capture = diag.end_collection(now_ms);
+        ControlRequest::EndCollection { lease } => {
+            let capture = diag.end_collection(now_ms, lease);
             filter_shared_traces(snapshot, diag, now_ms);
             if capture.mode != Mode::Capture {
                 clear_shared_traces(snapshot);
@@ -231,6 +235,7 @@ pub(crate) fn handle_request(
             ControlResponse {
                 ok: true,
                 capture: Some(capture),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
@@ -241,6 +246,7 @@ pub(crate) fn handle_request(
             ControlResponse {
                 ok: true,
                 capture: Some(capture),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
@@ -251,6 +257,7 @@ pub(crate) fn handle_request(
             ControlResponse {
                 ok: true,
                 capture: Some(capture),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
@@ -266,6 +273,7 @@ pub(crate) fn handle_request(
                 Ok(data) => ControlResponse {
                     ok: true,
                     capture: Some(capture),
+                    lease: None,
                     snapshot: Some(Snapshot {
                         source: "ghostframe-server".to_string(),
                         captured_at_ms: now_ms,
@@ -276,6 +284,7 @@ pub(crate) fn handle_request(
                 Err(_) => ControlResponse {
                     ok: false,
                     capture: Some(capture),
+                    lease: None,
                     snapshot: None,
                     error: Some("snapshot serialization failed".to_string()),
                 },
@@ -415,6 +424,51 @@ mod tests {
             .capture
             .unwrap();
         assert_eq!(c.mode, Mode::Off);
+    }
+
+    #[test]
+    fn collection_release_is_bound_to_its_lease_and_generation() {
+        let (diag, clock) = test_diag();
+        let snapshot = shared(DiagnosticSnapshot::default());
+        let first = handle_request(
+            &diag,
+            &snapshot,
+            1_000,
+            ControlRequest::BeginCollection {
+                ttl_ms: Some(5_000),
+            },
+        );
+        let old_lease = first.lease.expect("begin returns a lease");
+        let old_generation = first.capture.expect("capture").generation;
+
+        clock.store(5_000, std::sync::atomic::Ordering::Relaxed);
+        let second = handle_request(
+            &diag,
+            &snapshot,
+            6_000,
+            ControlRequest::BeginCollection {
+                ttl_ms: Some(5_000),
+            },
+        );
+        let new_lease = second.lease.expect("begin returns a lease");
+        let new_capture = second.capture.expect("capture");
+        assert!(new_capture.generation > old_generation);
+        assert_ne!(new_lease, old_lease);
+
+        let stale = handle_request(
+            &diag,
+            &snapshot,
+            6_100,
+            ControlRequest::EndCollection { lease: old_lease },
+        );
+        assert_eq!(stale.capture.unwrap().mode, Mode::Capture);
+        let released = handle_request(
+            &diag,
+            &snapshot,
+            6_200,
+            ControlRequest::EndCollection { lease: new_lease },
+        );
+        assert_eq!(released.capture.unwrap().mode, Mode::Off);
     }
 
     #[test]
