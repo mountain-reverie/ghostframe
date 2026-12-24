@@ -153,6 +153,10 @@ pub enum DiagnosticsCommand {
         /// Number of recent journal lines to read.
         #[arg(long, value_name = "N", default_value_t = 2000)]
         since_lines: usize,
+        /// Merge a saved browser diagnostics JSON export (its allowlisted
+        /// trace samples) into the bundle.
+        #[arg(long, value_name = "PATH")]
+        client_json: Option<std::path::PathBuf>,
     },
 }
 

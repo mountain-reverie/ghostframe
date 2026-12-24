@@ -29,6 +29,7 @@ mod wake;
 
 use std::net::SocketAddr;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -36,6 +37,8 @@ use std::time::Instant;
 pub use ghostframe_client_core::ClientDisplay;
 use ghostframe_client_core::TileDelivery;
 pub use ghostframe_client_core::echo::InputLatency;
+#[cfg(not(target_arch = "wasm32"))]
+pub use ghostframe_client_core::trace::ServerTraceRecord;
 pub use ghostframe_client_core::trace::TraceSample;
 pub use ghostframe_client_gpu::coalesce::Rect;
 pub use ghostframe_client_gpu::config::{DumpConfig, GpuOptions};
@@ -164,6 +167,9 @@ pub struct NativeDiagnosticsSnapshot {
     /// Bounded trace samples captured while diagnostics tracing is enabled;
     /// empty when capture is off.
     pub trace_samples: Vec<TraceSample>,
+    /// Bounded server trace records received for this session while capture
+    /// is enabled; empty when capture is off or the server sent none.
+    pub server_trace_records: Vec<ServerTraceRecord>,
 }
 
 /// Counters shared between [`Client`] and the render thread.
@@ -172,6 +178,7 @@ pub(crate) struct NativeDiagnosticsState {
     last_input_latency: Option<InputLatency>,
     trace_capture: bool,
     trace_samples: ghostframe_client_core::trace::TraceRing<TraceSample>,
+    server_trace_records: Vec<ServerTraceRecord>,
 }
 
 impl Default for NativeDiagnosticsState {
@@ -183,6 +190,7 @@ impl Default for NativeDiagnosticsState {
             trace_samples: ghostframe_client_core::trace::TraceRing::new(
                 ghostframe_client_core::trace::TRACE_RING_CAPACITY,
             ),
+            server_trace_records: Vec::new(),
         }
     }
 }
@@ -194,6 +202,7 @@ impl std::fmt::Debug for NativeDiagnosticsState {
             .field("last_input_latency", &self.last_input_latency)
             .field("trace_capture", &self.trace_capture)
             .field("trace_samples", &self.trace_samples.len())
+            .field("server_trace_records", &self.server_trace_records.len())
             .finish()
     }
 }
@@ -213,18 +222,24 @@ impl NativeDiagnosticsState {
         }
     }
 
-    fn set_trace_capture(&mut self, on: bool) {
+    fn set_trace_capture(&mut self, on: bool) -> bool {
         if self.trace_capture == on {
-            return;
+            return false;
         }
         self.trace_capture = on;
         if !on {
             self.trace_samples.clear();
+            self.server_trace_records.clear();
         }
+        true
     }
 
     fn clear_trace_samples(&mut self) {
         self.trace_samples.clear();
+    }
+
+    fn clear_server_trace_records(&mut self) {
+        self.server_trace_records.clear();
     }
 }
 
@@ -234,6 +249,8 @@ impl NativeDiagnosticsState {
 #[derive(Clone, Default)]
 pub struct DiagnosticsHandle {
     state: Arc<Mutex<NativeDiagnosticsState>>,
+    /// Mirrors `trace_capture` for the net thread's off-path atomic check.
+    capture_flag: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for DiagnosticsHandle {
@@ -256,13 +273,18 @@ impl DiagnosticsHandle {
         Arc::clone(&self.state)
     }
 
+    pub(crate) fn capture_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.capture_flag)
+    }
+
     /// Turn detailed trace sample capture on or off. Turning it off clears the
-    /// captured ring.
-    pub fn set_trace_capture(&self, on: bool) {
+    /// captured rings. Returns whether the flag changed.
+    pub fn set_trace_capture(&self, on: bool) -> bool {
+        self.capture_flag.store(on, AtomicOrdering::Relaxed);
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .set_trace_capture(on);
+            .set_trace_capture(on)
     }
 
     /// Drop captured trace samples without changing the capture flag.
@@ -271,6 +293,14 @@ impl DiagnosticsHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_trace_samples();
+    }
+
+    /// Drop captured server trace records without changing the capture flag.
+    pub fn clear_server_trace_records(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_server_trace_records();
     }
 
     /// Whether trace sample capture is currently on.
@@ -364,6 +394,8 @@ pub struct Client {
     /// Diagnostics counters shared with the render thread; see
     /// [`Client::diagnostics_snapshot`].
     diagnostics: DiagnosticsHandle,
+    /// Last trace-capture state sent to the net thread's core.
+    net_trace_capture: AtomicBool,
 }
 
 impl Client {
@@ -416,6 +448,7 @@ impl Client {
             presentation: Mutex::new(None),
             session_base: Mutex::new(Instant::now()),
             diagnostics: DiagnosticsHandle::new(),
+            net_trace_capture: AtomicBool::new(false),
         })
     }
 
@@ -436,6 +469,7 @@ impl Client {
             frames_presented: state.frames_presented,
             last_input_latency: state.last_input_latency,
             trace_samples: state.trace_samples.as_slice().to_vec(),
+            server_trace_records: state.server_trace_records.clone(),
         }
     }
 
@@ -445,14 +479,24 @@ impl Client {
         self.diagnostics.clone()
     }
 
-    /// Enable or disable trace sample capture for this client.
+    /// Enable or disable trace sample capture for this client. A connected
+    /// session is also told to start/stop sending server trace records.
     pub fn set_trace_capture(&self, on: bool) {
         self.diagnostics.set_trace_capture(on);
+        let previous = self.net_trace_capture.swap(on, AtomicOrdering::Relaxed);
+        if previous != on && self.net_cmd_tx.is_some() {
+            self.send_net_command(NetCommand::SetTraceCapture { on });
+        }
     }
 
     /// Drop captured trace samples without changing the capture flag.
     pub fn clear_trace_samples(&self) {
         self.diagnostics.clear_trace_samples();
+    }
+
+    /// Drop captured server trace records without changing the capture flag.
+    pub fn clear_server_trace_records(&self) {
+        self.diagnostics.clear_server_trace_records();
     }
 
     /// The H.264 capability this client actually advertises.
@@ -679,6 +723,8 @@ impl Client {
         threads.add(Role::Decode, decode_handle);
 
         let net_ctl = Arc::clone(&ctl);
+        let net_diagnostics = self.diagnostics.state_arc();
+        let net_capture_flag = self.diagnostics.capture_flag();
         let net_handle = spawn_supervised(Role::Net, Arc::clone(&ctl), move || {
             net_thread::run(NetThreadArgs {
                 client_net,
@@ -688,6 +734,8 @@ impl Client {
                 decode_tx,
                 base,
                 peer_addr: remote,
+                diagnostics: net_diagnostics,
+                capture_flag: net_capture_flag,
             })
         })
         .map_err(ClientError::Io)?;
@@ -1076,6 +1124,7 @@ mod diagnostics_tests {
         assert_eq!(snapshot.frames_presented, 0);
         assert_eq!(snapshot.last_input_latency, None);
         assert!(snapshot.trace_samples.is_empty());
+        assert!(snapshot.server_trace_records.is_empty());
         assert_eq!(
             snapshot,
             NativeDiagnosticsSnapshot {
@@ -1085,6 +1134,7 @@ mod diagnostics_tests {
                 frames_presented: 0,
                 last_input_latency: None,
                 trace_samples: Vec::new(),
+                server_trace_records: Vec::new(),
             }
         );
         assert_eq!(
@@ -1096,6 +1146,7 @@ mod diagnostics_tests {
                 frames_presented: 0,
                 last_input_latency: None,
                 trace_samples: Vec::new(),
+                server_trace_records: Vec::new(),
             }
         );
     }
@@ -1105,11 +1156,63 @@ mod diagnostics_tests {
         let client = Client::new(config(false)).expect("create client");
         let handle = client.diagnostics_handle();
         assert!(!handle.is_trace_capturing());
-        handle.set_trace_capture(true);
+        assert!(handle.set_trace_capture(true));
+        assert!(
+            !handle.set_trace_capture(true),
+            "unchanged toggle reports false"
+        );
         assert!(handle.is_trace_capturing());
         assert!(handle.trace_samples().is_empty());
         handle.clear_trace_samples();
-        handle.set_trace_capture(false);
+        handle.clear_server_trace_records();
+        assert!(handle.set_trace_capture(false));
         assert!(!handle.is_trace_capturing());
+    }
+
+    #[test]
+    fn server_trace_records_flow_into_snapshot_and_clear_off() {
+        let client = Client::new(config(false)).expect("create client");
+        let record = ServerTraceRecord {
+            frame_seq: 17,
+            input_echo: 900,
+            echo_source: 1,
+            capture_us: 12,
+            stages: [30, 40],
+            ..Default::default()
+        };
+        client.set_trace_capture(true);
+        client
+            .diagnostics
+            .state
+            .lock()
+            .unwrap()
+            .server_trace_records
+            .push(record);
+        assert_eq!(
+            client.diagnostics_snapshot().server_trace_records,
+            vec![record]
+        );
+        client.clear_server_trace_records();
+        assert!(
+            client
+                .diagnostics_snapshot()
+                .server_trace_records
+                .is_empty()
+        );
+        client
+            .diagnostics
+            .state
+            .lock()
+            .unwrap()
+            .server_trace_records
+            .push(record);
+        client.set_trace_capture(false);
+        assert!(
+            client
+                .diagnostics_snapshot()
+                .server_trace_records
+                .is_empty(),
+            "disabling capture clears server trace records too"
+        );
     }
 }

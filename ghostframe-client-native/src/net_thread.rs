@@ -22,6 +22,8 @@ use std::net::SocketAddr;
 use std::ops::ControlFlow;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -54,6 +56,10 @@ pub(crate) enum NetCommand {
     H264Result {
         frame_seq: u32,
         outcome: ghostframe_client_core::H264Outcome,
+    },
+    /// Enable or disable the core's trace capture / `TRACE_SUBSCRIBE` path.
+    SetTraceCapture {
+        on: bool,
     },
     Shutdown,
 }
@@ -339,6 +345,11 @@ pub(crate) struct NetThreadArgs {
     /// destination on send, so the address is a label. Feeding quinn a
     /// different source than it was told to expect reads as path migration.
     pub(crate) peer_addr: SocketAddr,
+    /// Shared native diagnostics state that mirrors received server trace
+    /// records for the local control snapshot.
+    pub(crate) diagnostics: Arc<Mutex<crate::NativeDiagnosticsState>>,
+    /// Off-path fast check: mirrors only while trace capture is enabled.
+    pub(crate) capture_flag: Arc<AtomicBool>,
 }
 
 /// Hand what `ClientNet` produced to the host and to the decode thread.
@@ -436,6 +447,26 @@ struct Loop<'a> {
     base: Instant,
     peer_addr: SocketAddr,
     frame_buf: &'a mut Vec<u8>,
+    diagnostics: &'a Mutex<crate::NativeDiagnosticsState>,
+    capture_flag: &'a AtomicBool,
+}
+
+fn mirror_server_trace_records(
+    client_net: &ClientNet,
+    diagnostics: &Mutex<crate::NativeDiagnosticsState>,
+    capture_flag: &AtomicBool,
+) {
+    if !capture_flag.load(AtomicOrdering::Relaxed) {
+        return;
+    }
+    let records = client_net.server_trace_records();
+    let mut state = diagnostics
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if state.server_trace_records.as_slice() != records {
+        state.server_trace_records.clear();
+        state.server_trace_records.extend_from_slice(records);
+    }
 }
 
 pub(crate) fn run(args: NetThreadArgs) -> Result<(), ThreadFailure> {
@@ -447,7 +478,12 @@ pub(crate) fn run(args: NetThreadArgs) -> Result<(), ThreadFailure> {
         decode_tx,
         base,
         peer_addr,
+        diagnostics,
+        capture_flag,
     } = args;
+    if capture_flag.load(AtomicOrdering::Relaxed) {
+        client_net.set_trace_capture(true, 0);
+    }
     let udp_raw = udp_fd.as_raw_fd();
     let mut frame_buf: Vec<u8> = Vec::new();
 
@@ -460,6 +496,8 @@ pub(crate) fn run(args: NetThreadArgs) -> Result<(), ThreadFailure> {
         base,
         peer_addr,
         frame_buf: &mut frame_buf,
+        diagnostics: &diagnostics,
+        capture_flag: &capture_flag,
     });
 
     // Tell the server we are leaving, however we are: it then forgets the
@@ -497,6 +535,8 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
         base,
         peer_addr,
         frame_buf,
+        diagnostics,
+        capture_flag,
     } = l;
     let wake_raw = ctl.wake().as_raw_fd();
 
@@ -628,6 +668,11 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
                                 incomplete,
                             });
                         }
+                        Ok(NetCommand::SetTraceCapture { on }) => {
+                            let now_us = Instant::now().duration_since(base).as_micros() as u64;
+                            client_net.set_trace_capture(on, now_us);
+                            mirror_server_trace_records(client_net, diagnostics, capture_flag);
+                        }
                         Ok(NetCommand::Shutdown) => return Ok(()),
                         Err(TryRecvError::Empty) => break,
                         Err(TryRecvError::Disconnected) => return Ok(()),
@@ -650,6 +695,15 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
                 tracing::warn!(error = %e, "udp frame write failed");
             }
         }
+
+        if capture_flag.load(AtomicOrdering::Relaxed) {
+            let now_us = Instant::now().duration_since(base).as_micros() as u64;
+            let bytes = client_net.read_feedback_return(now_us);
+            if !bytes.is_empty() {
+                client_net.handle_server_stream(&bytes, now_us);
+            }
+        }
+        mirror_server_trace_records(client_net, diagnostics, capture_flag);
 
         arm_timer(timer_fd.as_raw_fd(), client_net.poll_timeout(), base);
     }
@@ -1154,6 +1208,8 @@ mod tests {
             decode_tx,
             base,
             peer_addr: "[::1]:443".parse().unwrap(),
+            diagnostics: Arc::new(Mutex::new(crate::NativeDiagnosticsState::default())),
+            capture_flag: Arc::new(AtomicBool::new(false)),
         };
         let h = crate::supervise::spawn_supervised(Role::Net, Arc::clone(&ctl), move || run(args))
             .expect("spawn");
