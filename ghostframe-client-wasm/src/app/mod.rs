@@ -8,6 +8,7 @@ pub mod capped;
 pub mod certs;
 pub mod close;
 pub mod decoder;
+pub mod diagnostics;
 pub mod health;
 pub mod hooks;
 pub mod input_map;

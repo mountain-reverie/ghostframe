@@ -17,9 +17,18 @@ ghostframe-client-core = { path = "../ghostframe-client-core" }
 # candidates. `csr` is the only rendering mode a browser-only client needs.
 leptos = { version = "=0.9.0-rc1", features = ["csr"] }
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Window", "Storage", "Performance", "HtmlElement", "Event", "HtmlInputElement", "MouseEvent", "console"] }
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window", "Document", "Storage", "Performance", "HtmlElement", "Event",
+    "HtmlInputElement", "MouseEvent", "console", "Blob", "BlobPropertyBag",
+    "HtmlAnchorElement", "Url",
+] }
 
 [dev-dependencies]
 ghostframe-protocol = { path = "../ghostframe-protocol" }
 wasm-bindgen-test = "=0.3.79"
-web-sys = { version = "0.3", features = ["Document", "Element", "Node", "EventTarget", "MouseEvent", "MouseEventInit"] }
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Document", "Element", "Node", "EventTarget", "MouseEvent", "MouseEventInit",
+    "Blob", "HtmlAnchorElement", "HtmlInputElement",
+] }

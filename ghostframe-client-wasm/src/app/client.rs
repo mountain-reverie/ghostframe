@@ -18,6 +18,7 @@ use crate::app::bootstrap::bootstrap;
 use crate::app::close::close_overlay_message;
 use crate::app::debug_hooks::{self, DebugHandles};
 use crate::app::decoder::{FrameDecoder, not_output_warning};
+use crate::app::diagnostics;
 use crate::app::dom::{PageLog, page_flags, pin_canvas, show_disconnected_overlay};
 use crate::app::hooks::{HookCall, HookSink};
 use crate::app::input::attach_input;
@@ -651,8 +652,9 @@ impl PageSink {
         } else {
             Vec::new()
         };
+        let now_ms_value = now_ms();
         let inputs = StatsInputs {
-            now_ms: now_ms(),
+            now_ms: now_ms_value,
             raf_ticks,
             submit_count: r.submit_count(),
             fb,
@@ -663,14 +665,29 @@ impl PageSink {
             gave_up: u64::from(summary.gave_up),
             incomplete: &incomplete,
         };
+        let stats_counts = core.stats();
+        let samples_accepted = stats_counts.samples_accepted();
+        let samples_rejected = stats_counts.samples_rejected();
         let Ok(mut stats) = self.stats.try_borrow_mut() else {
             self.conflict();
             return;
         };
-        let Some(lines) = stats.on_tick(&inputs) else {
+        let lines = stats.on_tick(&inputs);
+        let totals = stats.totals();
+        drop(stats);
+
+        diagnostics::note_stats_tick(diagnostics::TickSummary {
+            now_ms: now_ms_value.max(0.0).round() as u64,
+            line_built: lines.is_some(),
+            drained: totals,
+            nack_sent,
+            framebuffer: [fb.0, fb.1],
+            samples_accepted,
+            samples_rejected,
+        });
+        let Some(lines) = lines else {
             return;
         };
-        drop(stats);
         for l in &lines {
             self.log.line(l);
         }
@@ -738,14 +755,21 @@ impl HookSink for PageSink {
                     raf_ticks,
                     nack_sent,
                 } => Some((*drained, *raf_ticks, *nack_sent)),
+                HookCall::Swallowed { message, .. } => {
+                    diagnostics::note_error("swallowed", message);
+                    None
+                }
+                HookCall::RendererError { message, .. } => {
+                    diagnostics::note_error("renderer", message);
+                    None
+                }
                 HookCall::Events { .. }
                 | HookCall::DatagramCounts { .. }
                 | HookCall::RafTick(_)
                 | HookCall::BeforePaint { .. }
-                | HookCall::Swallowed { .. }
-                | HookCall::RendererError { .. }
                 | HookCall::ServerStream { .. } => None,
                 HookCall::InputLatency(l) => {
+                    diagnostics::note_latency(*l);
                     match self.stats.try_borrow_mut() {
                         Ok(mut stats) => stats.note_latency(*l),
                         Err(_) => self.conflict(),
@@ -841,6 +865,7 @@ async fn run(
         Err(e) => return Err(e),
     };
     let h264_supported = renderer.h264_supported();
+    diagnostics::set_capabilities(h264_supported);
     let renderer = Rc::new(RefCell::new(renderer));
 
     let api_core: Rc<OnceCell<Rc<RefCell<ClientCore>>>> = Rc::new(OnceCell::new());
@@ -1034,7 +1059,11 @@ async fn run(
             .and_then(|host| {
                 ghostframe_web_ui::mount_stats_panel(
                     host,
-                    Rc::new(CoreBackend::new(core.clone(), logging.clone())),
+                    Rc::new(CoreBackend::new_with_diagnostics(
+                        core.clone(),
+                        logging.clone(),
+                        Rc::new(BrowserDiagnosticsControl),
+                    )),
                 )
             });
         if let Err(e) = mounted {
@@ -1140,4 +1169,37 @@ fn request_frame(f: &FrameLoop) {
     if let (Some(w), Some(c)) = (web_sys::window(), f.borrow().as_ref()) {
         let _ = w.request_animation_frame(c.as_ref().unchecked_ref());
     }
+}
+
+/// The stats panel's view of the browser diagnostics capture. The state is
+/// local to the page thread (never persisted, never sent anywhere).
+struct BrowserDiagnosticsControl;
+
+impl ghostframe_web_ui::DiagnosticsControl for BrowserDiagnosticsControl {
+    fn capturing(&self) -> bool {
+        diagnostics::capturing()
+    }
+
+    fn set_capturing(&self, on: bool) {
+        diagnostics::set_capture(on);
+    }
+
+    fn snapshot_json(&self) -> String {
+        diagnostics::snapshot_json()
+    }
+}
+
+/// Explicit local control for the page's diagnostics capture. Starts off on
+/// every page load; toggling never opens a network connection.
+#[wasm_bindgen]
+pub fn set_diagnostics_capture(on: bool) -> Result<(), JsValue> {
+    diagnostics::set_capture(on);
+    Ok(())
+}
+
+/// The current diagnostics snapshot as a JSON string. Contains allowlisted
+/// counters/capabilities/errors only (scrubbed before export).
+#[wasm_bindgen]
+pub fn diagnostics_snapshot() -> Result<JsValue, JsValue> {
+    Ok(JsValue::from_str(&diagnostics::snapshot_json()))
 }

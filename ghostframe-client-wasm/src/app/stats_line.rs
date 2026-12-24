@@ -68,6 +68,11 @@ impl StatsLine {
         Self::default()
     }
 
+    /// Cumulative per-codec drained counts since the page started.
+    pub fn totals(&self) -> Drained {
+        self.totals
+    }
+
     /// One `AfterPaint`'s drain counts, added to the totals whether or not a
     /// line is due (or can be built) on this tick.
     pub fn add_drained(&mut self, d: Drained) {

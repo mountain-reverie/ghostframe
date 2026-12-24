@@ -14,3 +14,5 @@
 .gf-row.gf-stale .gf-label, .gf-row.gf-stale .gf-value, .gf-row.gf-stale .gf-spark { color: #666; }
 .gf-rejected { margin-top: 10px; color: #8a8a8a; }
 .gf-toggle { display: flex; align-items: center; gap: 6px; margin: 6px 0; color: #bbb; cursor: pointer; }
+.gf-button { margin: 6px 0 2px; padding: 4px 8px; border: 1px solid #444; border-radius: 4px; background: #242424; color: #eee; font: inherit; cursor: pointer; }
+.gf-button:hover { background: #333; }

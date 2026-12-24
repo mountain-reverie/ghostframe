@@ -2184,8 +2184,10 @@ version = "0.1.0"
 dependencies = [
  "ghostframe-client-core",
  "ghostframe-protocol",
+ "js-sys",
  "leptos",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
 ]
