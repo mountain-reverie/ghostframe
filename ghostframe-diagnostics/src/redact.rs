@@ -303,6 +303,7 @@ const SENSITIVE_FIELDS: &[(&str, TokenKind)] = &[
     ("fingerprint", TokenKind::Token),
     ("secret", TokenKind::Token),
     ("token", TokenKind::Token),
+    ("logins", TokenKind::User),
     ("login", TokenKind::User),
     ("paths", TokenKind::Path),
     ("path", TokenKind::Path),
@@ -943,5 +944,22 @@ mod tests {
             assert!(!out.contains(secret), "leaked {secret:?} in {out}");
         }
         assert_eq!(t.scrub_text(&out), out, "config scrub is a fixed point");
+
+        let startup = "tailnet access: admitting peers of this node's owner, plus the \
+             listed users and tags owner_login=owner@example.com \
+             logins=[\"bob@example.com\", \"bob@github\", \"barelogin\"] \
+             tags=[\"tag:ops\"]";
+        let out = t.scrub_text(startup);
+        for secret in [
+            "owner@example.com",
+            "bob@example.com",
+            "bob@github",
+            "barelogin",
+            "tag:ops",
+        ] {
+            assert!(!out.contains(secret), "leaked {secret:?} in {out}");
+        }
+        assert!(out.contains("logins="), "{out}");
+        assert_eq!(t.scrub_text(&out), out, "startup scrub is a fixed point");
     }
 }
