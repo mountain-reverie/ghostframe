@@ -39,7 +39,8 @@ use crate::transport::ghostbridge::{
     parse_frame_rest,
 };
 use crate::transport::peer_auth::{
-    AccessPolicy, DenialLog, PeerGate, PeerLookup, SessionRechecker, TsnetWhoIs, WhoIsError,
+    AccessPolicy, AllowReason, Decision, DenialLog, DenyReason, PeerGate, PeerLookup, Recheck,
+    SessionRechecker, TsnetWhoIs, WhoIsError,
 };
 use crate::transport::protocol::{Codec, FrameRefInfo, MAX_TILE_PAYLOAD, fragment_frame_ref};
 use crate::transport::quic::QuicServer;
@@ -83,6 +84,11 @@ use bundle_tx::Wire;
 #[path = "io_bridge/stats_service.rs"]
 mod stats_service;
 use stats_service::{StatsService, Telemetry};
+
+#[path = "io_bridge/trace_service.rs"]
+mod trace_service;
+use trace_service::TraceService;
+pub(crate) use trace_service::TraceSnapshot;
 
 #[path = "io_bridge/block_tx.rs"]
 mod block_tx;
@@ -485,6 +491,11 @@ pub struct IoBridge {
     /// and by `GhostframeServer::diagnostic_snapshot`; `send_replace` keeps
     /// the last value after the bridge is dropped.
     snapshot_tx: watch::Sender<BridgeSnapshot>,
+    /// The trace ring snapshot, published only when the ring or capture
+    /// generation changed.
+    trace_snapshot_tx: watch::Sender<TraceSnapshot>,
+    /// The trace service: ring, owner-gated subscriptions, drop counters.
+    trace: TraceService,
     /// Harness-only knobs and logs (`harness.rs`); an empty struct in a daemon
     /// build.
     pub(crate) hooks: harness::HarnessHooks,
@@ -532,9 +543,8 @@ pub struct IoBridge {
     /// why these are live production toggles rather than test-only knobs.
     diagnostics_config: crate::config::DiagnosticsConfig,
     /// The process-local diagnostics runtime gate, attached by the
-    /// executable (`LibConfig::diagnostics`). The trace ring reads it in
-    /// Task 8; off by default.
-    #[allow(dead_code, reason = "read by the trace ring in Task 8")]
+    /// executable (`LibConfig::diagnostics`). Off by default; the trace ring
+    /// reads it on the echo path and each turn.
     diagnostics: Option<ghostframe_diagnostics::Diagnostics>,
     /// The access policy and the peer-lookup channel (`session.rs`).
     access: Access,
@@ -800,6 +810,8 @@ impl IoBridge {
                 inbound_streak: 0,
             },
             snapshot_tx: watch::channel(BridgeSnapshot::initial(now_std())).0,
+            trace_snapshot_tx: watch::channel(TraceSnapshot::default()).0,
+            trace: TraceService::new(),
             hooks: harness::HarnessHooks {
                 inject_rx: Default::default(),
                 held: Default::default(),
@@ -1032,6 +1044,7 @@ impl IoBridge {
                 peer_lookup_rx,
                 peer_access: None,
                 origin_policy: Arc::new(Default::default()),
+                owner_admitted: HashMap::new(),
             },
         }
     }
@@ -1242,6 +1255,23 @@ impl IoBridge {
         // read once more for the sessions already connected from `ip`: the
         // answer to a re-check arrives here, as does any new connection's.
         let decision = self.server.peer_gate().policy().decide(&lookup);
+        // Keep the per-connection owner admission aligned with this decision
+        // for every connection already admitted at `ip`; a listed user stays
+        // connected but loses diagnostics/trace access, and a denial revokes.
+        let owner = matches!(decision, Decision::Allow(AllowReason::Owner));
+        let owner_known = !matches!(decision, Decision::Deny(DenyReason::LookupFailed(_)));
+        if owner_known {
+            let handles: Vec<ConnectionHandle> = self
+                .server
+                .connections
+                .iter()
+                .filter(|(_, c)| c.remote_address().ip() == ip)
+                .map(|(h, _)| *h)
+                .collect();
+            for handle in handles {
+                self.set_owner_admitted(handle, owner);
+            }
+        }
         for (dst, bytes) in self.server.resolve_peer(ip, &lookup, now) {
             self.stream.write_all(&encode_frame(&bytes, &dst)).await?;
         }
@@ -1259,7 +1289,8 @@ impl IoBridge {
     /// already consumed by the WebTransport layer), dispatching by
     /// message-type byte. See [`CLIENT_STREAM_TYPES`]:
     /// - `0x01` HELLO, `0x02` DECODE_ERROR, `0x03` INPUT, `0x04` DISPLAY_INFO,
-    ///   `0x05` DISPLAY_MODE, `0x06` RESET_REQUEST, `0x07` STATS_SUBSCRIBE.
+    ///   `0x05` DISPLAY_MODE, `0x06` RESET_REQUEST, `0x07` STATS_SUBSCRIBE,
+    ///   `0x08` TRACE_SUBSCRIBE.
     ///
     /// Every message is `[type][len u16 LE][body]`. An unknown type, an INPUT
     /// with an unknown sub-kind and a body that does not decode are skipped by
@@ -1400,6 +1431,9 @@ impl IoBridge {
                 }
                 Next::Msg(FeedbackMsg::StatsSubscribe(msg)) => {
                     self.apply_stats_subscribe(from, msg.on);
+                }
+                Next::Msg(FeedbackMsg::TraceSubscribe(msg)) => {
+                    self.apply_trace_subscribe(from, msg.on);
                 }
                 Next::Msg(FeedbackMsg::Input(msg)) => {
                     let injected = self.host.input_injector.is_some();

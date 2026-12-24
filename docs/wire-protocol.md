@@ -120,8 +120,8 @@ capture, display-mode and C API limit that is not a wire limit.
 | --- | --- | --- |
 | WebTransport datagrams | server to client | FEC frames (section 3) holding records (section 4) |
 | WebTransport datagrams | client to server | ACK, LOSS_REPORT, REPAIR_REQUEST, TILE_NACK, FRAME_ACK (section 5) |
-| Feedback stream (a client-opened bidirectional stream, stream kind 0x01) | client to server | HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO, DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE (section 6) |
-| The same stream, return half | server to client | stats messages (section 8); no stream-kind byte |
+| Feedback stream (a client-opened bidirectional stream, stream kind 0x01) | client to server | HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO, DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE, TRACE_SUBSCRIBE (section 6) |
+| The same stream, return half | server to client | stats messages and trace records (section 8); no stream-kind byte |
 | Repair-status stream (a second client-opened bidirectional stream, stream kind 0x02) | client to server | RECOVERED, CONTENT_REJECTED, DECLINED (section 7) |
 
 The server opens no streams of its own except the HTTP/3 control stream.
@@ -705,10 +705,11 @@ closed and counted (`unknown_stream_kinds`). The three feedback counters
 | 0x05 | `DISPLAY_MODE_MSG_TYPE` | `w u16, h u16` (len 4) | DISPLAY_MODE |
 | 0x06 | `RESET_REQUEST_MSG_TYPE` | `reason u8, frame_seq u32` (len 5) | RESET_REQUEST |
 | 0x07 | `STATS_SUBSCRIBE_MSG_TYPE` | `on u8` (len 1) | STATS_SUBSCRIBE |
+| 0x08 | `TRACE_SUBSCRIBE_MSG_TYPE` | `on u8` (len 1) | TRACE_SUBSCRIBE |
 
 A message with a bad value but a known `len` (a RESET_REQUEST with an undefined
-reason, a STATS_SUBSCRIBE whose `on` is neither 0 nor 1) is skipped and the
-stream stays in step. There is no FEEDBACK message.
+reason, a STATS_SUBSCRIBE or TRACE_SUBSCRIBE whose `on` is neither 0 nor 1) is
+skipped and the stream stays in step. There is no FEEDBACK message.
 
 ### 6.1 HELLO, type 0x01
 
@@ -778,19 +779,22 @@ was handling when it gave up. `ResetReason`:
 | 3 | `NoDecoder` | No decoder could be opened. The server stops offering H.264 for the session. |
 | 4 | `GateReset` | The reference gate found no decodable reference. |
 
-### 6.5 DISPLAY_INFO 0x04, DISPLAY_MODE 0x05, STATS_SUBSCRIBE 0x07
+### 6.5 DISPLAY_INFO 0x04, DISPLAY_MODE 0x05, STATS_SUBSCRIBE 0x07, TRACE_SUBSCRIBE 0x08
 
 | Message | Body | `len` |
 | --- | --- | --- |
 | DISPLAY_INFO | `max_w u16, max_h u16, scale_milli u16, mm_w u16, mm_h u16` | 10 |
 | DISPLAY_MODE | `w u16, h u16` | 4 |
 | STATS_SUBSCRIBE | `on u8`, 1 or 0 | 1 |
+| TRACE_SUBSCRIBE | `on u8`, 1 or 0 | 1 |
 
 `scale_milli` is the scale in thousandths (1000 is 1.0) and is authoritative;
 the millimetre fields are advisory and no decision reads them. The server
 answers a DISPLAY_MODE with no reply message: it clamps and applies it, and
 reports the size it set in a FRAME_DIMENSIONS record (4.4). Only the live
-session may switch the stats stream on.
+session may switch the stats or trace stream on. TRACE_SUBSCRIBE is honoured
+only for a peer whose live access decision is `AllowReason::Owner` (section 8);
+listed users/tags remain connected but receive no trace records.
 
 ## 7. The repair-status stream
 
@@ -824,21 +828,24 @@ must read zero). Only a `len` over the cap fails the reader (`StatusReader`);
 the server then counts the stream in `repair_status_malformed` and ignores its
 later bytes, and a client that sees a stream fail must open a new one.
 
-## 8. The stats stream
+## 8. The stats and trace stream
 
 The numbers for the stats panel travel on the **return half of the feedback
 stream**, after a client sends STATS_SUBSCRIBE with `on` 1
 (`ghostframe-protocol/src/stats.rs`). The return half has no stream-kind byte.
-There is no capability bit and no compatibility path: the web client is
-embedded in the server, so both always ship together. The messages are
-`[type u8][len u16 LE][payload]`, `len <= SERVER_FRAME_MAX_LEN` (16 KiB), with
-the types from `SERVER_STREAM_TYPES`; a client skips an unknown type by its
-`len`.
+The same return half carries server trace records after a TRACE_SUBSCRIBE with
+`on` 1, for the live owner-admitted connection and only while the process-local
+diagnostics gate is capturing. There is no compatibility path for the browser
+client: the web client is embedded in the server, so both always ship together.
+The messages are `[type u8][len u16 LE][payload]`, `len <= SERVER_FRAME_MAX_LEN`
+(16 KiB), with the types from `SERVER_STREAM_TYPES`; a client skips an unknown
+type by its `len`.
 
 | Type | Const | Payload |
 | --- | --- | --- |
 | 0x01 | `SERVER_MSG_STATS_SCHEMA` | the metric list |
 | 0x02 | `SERVER_MSG_STATS_SAMPLE` | one value per descriptor |
+| 0x03 | `SERVER_MSG_TRACE_RECORD` | one trace record TLV (`ghostframe-protocol/src/trace.rs`) |
 
 ```
 STATS_SCHEMA   schema_id u16 | server_version (u16 len + utf8) | host_name (u16 len + utf8)
@@ -855,6 +862,22 @@ The kind comes from the schema, not from the sample. `kind`: 0 gauge, 1 counter
 trailing section. A sample whose `schema_id` or count differs from the schema it
 is read against is rejected. Every string and count is bounded and checked on
 decode; decoding never panics.
+
+```
+TRACE_RECORD   frame_seq u32 | field count x [ field u8 | len u8 | value ]
+               fields: 0x01 input_echo u32, 0x02 echo_source u8,
+                       0x03 capture_us u32, 0x04 stages u32 x 2,
+                       0x05 capture_done_us u32, 0x06 analyze_us u32,
+                       0x07 encode_us u32, 0x08 pack_us u32,
+                       0x09 send_us u32, 0x0A bundle_seq u32
+```
+
+Phase 1 populates the echo fields (`frame_seq`, `input_echo`, `echo_source`,
+`capture_us`, `stages`); the finer stage durations are `None`/omitted until
+Phase 2. An unknown field is skipped by its `len`; a known field longer than
+its defined width is read for its prefix; a short known field is malformed.
+Records are bounded to 128 payload bytes and a server sends at most one per
+echoed input (the input with a visible frame).
 
 ## 9. Input-to-display latency echo
 

@@ -40,11 +40,15 @@ use crate::stream::write_tlv;
 pub const SERVER_MSG_STATS_SCHEMA: u8 = 0x01;
 /// Server-to-client frame type: one value per descriptor.
 pub const SERVER_MSG_STATS_SAMPLE: u8 = 0x02;
+/// Server-to-client frame type: one trace record (payload TLV, see
+/// [`crate::trace::TraceRecordWire`]). Also re-exported from `crate::trace`.
+pub const SERVER_MSG_TRACE_RECORD: u8 = 0x03;
 /// The server-to-client stream namespace (the return half of the feedback
 /// stream): the one registry. It has no stream-kind byte.
 pub const SERVER_STREAM_TYPES: &[(u8, &str)] = &[
     (SERVER_MSG_STATS_SCHEMA, "STATS_SCHEMA"),
     (SERVER_MSG_STATS_SAMPLE, "STATS_SAMPLE"),
+    (SERVER_MSG_TRACE_RECORD, "TRACE_RECORD"),
 ];
 /// Largest payload of one server-to-client frame.
 pub const SERVER_FRAME_MAX_LEN: usize = 16 * 1024;
@@ -533,6 +537,7 @@ mod tests {
         }
         assert!(SERVER_STREAM_TYPES.contains(&(SERVER_MSG_STATS_SCHEMA, "STATS_SCHEMA")));
         assert!(SERVER_STREAM_TYPES.contains(&(SERVER_MSG_STATS_SAMPLE, "STATS_SAMPLE")));
+        assert!(SERVER_STREAM_TYPES.contains(&(SERVER_MSG_TRACE_RECORD, "TRACE_RECORD")));
     }
 
     #[test]

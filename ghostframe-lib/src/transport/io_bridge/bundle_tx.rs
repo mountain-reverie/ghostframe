@@ -399,6 +399,9 @@ impl IoBridge {
         }
         .encode(&mut rec);
         self.wire.packer.hold_info(rec);
+        if let Some(((input_echo, stages), echo_source)) = echo {
+            self.note_echo_trace(seq, capture_us, input_echo, stages, echo_source);
+        }
     }
 
     /// Test seam: `dg` framed as a lone PLAIN bundle and sent the way a

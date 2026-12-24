@@ -134,6 +134,7 @@ impl IoBridge {
             probes: (self.rate.probes_completed, self.rate.probes_abandoned),
         };
         self.snapshot_tx.send_replace(snapshot);
+        self.publish_trace_snapshot();
     }
 }
 

@@ -722,6 +722,13 @@ impl WebTransportServer {
         true
     }
 
+    /// A trace subscribe arrived: pin the same feedback return stream and
+    /// share the held-tail writer with stats, so a trace or stats frame is
+    /// never torn when both streams carry frames.
+    pub fn note_trace_subscribe(&mut self) -> bool {
+        self.note_stats_subscribe()
+    }
+
     /// Bytes of a stats frame still owed to the stream (0 normally).
     pub fn stats_tail_len(&self) -> usize {
         self.stats_tail.len()

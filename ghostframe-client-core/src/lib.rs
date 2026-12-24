@@ -485,11 +485,37 @@ impl ClientCore {
 
     /// Enable or disable detailed input-to-display trace sampling. Turning it
     /// off clears the captured ring; off is the default and records nothing.
+    /// On native builds this also tells the server to start/stop sending
+    /// trace records; the browser build has no server trace path.
     pub fn set_trace_capture(&mut self, on: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let changed = self.trace_capture != on;
         self.trace_capture = on;
         if !on {
             self.trace_samples.clear();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.stats.set_trace_capture(on);
+            if changed {
+                let mut msg = Vec::new();
+                ghostframe_protocol::trace::TraceSubscribe { on }.encode(&mut msg);
+                self.outbox.push_back(PollOutput::Stream(msg));
+            }
+        }
+    }
+
+    /// The bounded ring of server trace records received for this session,
+    /// oldest first. Native only: the browser build compiles it out.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn server_trace_records(&self) -> &[trace::ServerTraceRecord] {
+        self.stats.server_trace_records()
+    }
+
+    /// Drop captured server trace records without changing the capture flag.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn clear_server_trace_records(&mut self) {
+        self.stats.clear_server_trace_records();
     }
 
     /// Record one presented echoed input while trace capture is on. Off is a

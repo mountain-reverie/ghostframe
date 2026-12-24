@@ -120,6 +120,13 @@ thread_local! {
 }
 
 /// Register the active core; its capture flag follows the current page state.
+#[cfg_attr(
+    not(any(target_arch = "wasm32", test)),
+    allow(
+        dead_code,
+        reason = "called by the wasm app::client; host lib builds compile the caller out and only host tests call it"
+    )
+)]
 pub(crate) fn attach_core(core: Rc<RefCell<ClientCore>>) {
     core.borrow_mut().set_trace_capture(capturing());
     let ptr = Rc::into_raw(core);

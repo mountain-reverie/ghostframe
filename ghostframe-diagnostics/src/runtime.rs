@@ -96,19 +96,28 @@ impl Diagnostics {
 
     /// True while capture is on and the window has not expired.
     pub fn is_capturing(&self, now_ms: u64) -> bool {
+        self.capturing_status(|| now_ms).is_some()
+    }
+
+    /// The current capture status if the gate is active and unexpired,
+    /// reading the clock through `now_ms` only after the atomic fast-path
+    /// says capture may be on. `None` is off/expired and never calls the
+    /// clock closure, so a disabled hot path pays only the atomic load.
+    pub fn capturing_status(&self, now_ms: impl FnOnce() -> u64) -> Option<CaptureStatus> {
         if !self.inner.active.load(Ordering::Acquire) {
-            return false;
+            return None;
         }
+        let now = now_ms();
         let mut window = lock_window(&self.inner);
         if window.mode != Mode::Capture {
             self.inner.active.store(false, Ordering::Release);
-            return false;
+            return None;
         }
-        if window.window_end_ms.is_some_and(|end| now_ms < end) {
-            return true;
+        if window.window_end_ms.is_some_and(|end| now < end) {
+            return Some(capture_status(&window));
         }
         expire_locked(&mut window, &self.inner.active);
-        false
+        None
     }
 
     /// Report the current status, expiring the window if its deadline passed.
@@ -294,5 +303,32 @@ mod tests {
         let d = Diagnostics::default();
         assert_eq!(d.status(0), d.status(123_456));
         assert_eq!(d.status(0).mode, Mode::Off);
+    }
+
+    #[test]
+    fn capturing_status_reads_the_clock_only_when_active() {
+        let d = Diagnostics::new(0);
+        let calls = std::cell::Cell::new(0);
+        let off = d.capturing_status(|| {
+            calls.set(calls.get() + 1);
+            1_000
+        });
+        assert!(off.is_none());
+        assert_eq!(calls.get(), 0, "off path never calls the clock closure");
+
+        let s = d.enable(1_000, Some(100));
+        let active = d.capturing_status(|| {
+            calls.set(calls.get() + 1);
+            1_050
+        });
+        assert_eq!(active.map(|s| s.generation), Some(s.generation));
+        assert_eq!(calls.get(), 1);
+        let expired = d.capturing_status(|| {
+            calls.set(calls.get() + 1);
+            1_100
+        });
+        assert!(expired.is_none());
+        assert_eq!(calls.get(), 2);
+        assert!(!d.is_capturing(1_100));
     }
 }

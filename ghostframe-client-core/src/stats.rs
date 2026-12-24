@@ -16,6 +16,8 @@ use ghostframe_protocol::stats::{
     MetricGroup, MetricKind, MetricValue, SERVER_MSG_STATS_SAMPLE, SERVER_MSG_STATS_SCHEMA,
     ServerFrameReader, StatsSample, StatsSchema,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use ghostframe_protocol::trace::{SERVER_MSG_TRACE_RECORD, TraceRecordWire};
 
 use crate::stats_local::LocalStats;
 use crate::wire_loss::WireLossStats;
@@ -229,6 +231,13 @@ pub struct ClientStats {
     frames_received: u64,
     client_version: String,
     pub(crate) local: LocalStats,
+    /// Whether server trace records are being accepted (native only; the
+    /// browser build compiles the whole path out).
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_capture: bool,
+    /// Bounded ring of server trace records received while capturing.
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_records: crate::trace::FixedRing<crate::trace::ServerTraceRecord>,
 }
 
 impl ClientStats {
@@ -243,11 +252,37 @@ impl ClientStats {
             frames_received: 0,
             client_version: "unknown".to_string(),
             local: LocalStats::new(now_us),
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_capture: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_records: crate::trace::FixedRing::new(crate::trace::SERVER_TRACE_RING_CAPACITY),
         }
     }
 
     pub fn set_client_version(&mut self, version: impl Into<String>) {
         self.client_version = version.into();
+    }
+
+    /// Enable or disable accepting `TRACE_RECORD` frames from the return
+    /// stream. Off ignores and clears any recorded server traces.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_trace_capture(&mut self, on: bool) {
+        self.trace_capture = on;
+        if !on {
+            self.trace_records.clear();
+        }
+    }
+
+    /// The bounded ring of decoded server trace records, oldest first.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn server_trace_records(&self) -> &[crate::trace::ServerTraceRecord] {
+        self.trace_records.as_slice()
+    }
+
+    /// Drop captured server trace records without changing the capture flag.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn clear_server_trace_records(&mut self) {
+        self.trace_records.clear();
     }
 
     /// Server frames and samples refused so far.
@@ -297,6 +332,15 @@ impl ClientStats {
                     match decoded {
                         Some(Ok(sample)) => self.apply_sample(&sample, now_us),
                         Some(Err(_)) | None => self.rejected = self.rejected.saturating_add(1),
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Ok((SERVER_MSG_TRACE_RECORD, payload)) => {
+                    if self.trace_capture {
+                        match TraceRecordWire::decode_payload(&payload) {
+                            Ok(wire) => self.trace_records.push(wire.into_record()),
+                            Err(_) => self.rejected = self.rejected.saturating_add(1),
+                        }
                     }
                 }
                 Ok(_unknown_type) => {}

@@ -17,7 +17,9 @@ use quinn_proto::{
     Incoming, ServerConfig, Transmit, TransportConfig,
 };
 
-use crate::transport::peer_auth::{GateCheck, PeerGate, PeerIdentitySource, PeerLookup};
+use crate::transport::peer_auth::{
+    AllowReason, Decision, GateCheck, PeerGate, PeerIdentitySource, PeerLookup,
+};
 
 /// SHA-256 fingerprint of the self-signed certificate.
 ///
@@ -105,10 +107,11 @@ pub struct QuicServer {
     /// (or ignores them), so only strays that race a removal in the same turn
     /// land in this counter. Absence of warnings is not absence of strays.
     unknown_conn_events: u64,
-    /// Handles accepted since the bridge last asked. The bridge arms its
+    /// Handles accepted since the bridge last asked, with whether the
+    /// admission decision was `AllowReason::Owner`. The bridge arms its
     /// never-HELLO deadline from this at accept time rather than on
     /// `Event::Connected`, so a half-open handshake is covered too.
-    newly_accepted: Vec<ConnectionHandle>,
+    newly_accepted: Vec<(ConnectionHandle, bool)>,
     /// Initials refused because the connection table was full.
     refused_connections: u64,
     /// Who may connect at all (see `transport::peer_auth`). Starts as
@@ -677,12 +680,14 @@ impl QuicServer {
         lookup: &PeerLookup,
         now: Instant,
     ) -> Vec<(SocketAddr, Vec<u8>)> {
-        let allowed = self.peer_gate.resolve(ip, lookup, now);
+        let decision = self.peer_gate.resolve_decision(ip, lookup, now);
+        let allowed = decision.is_allowed();
+        let owner = matches!(decision, Decision::Allow(AllowReason::Owner));
         let mut out = Vec::new();
         for incoming in self.held_incoming.remove(&ip).unwrap_or_default() {
             let mut buf = Vec::new();
             let transmit = if allowed {
-                self.admit(incoming, now, &mut buf)
+                self.admit(incoming, now, &mut buf, owner)
             } else {
                 Some(self.endpoint.refuse(incoming, &mut buf))
             };
@@ -753,8 +758,15 @@ impl QuicServer {
         self.held_incoming.entry(ip).or_default().push(incoming);
     }
 
-    /// Table-size admission, then accept. The peer is already admitted.
-    fn admit(&mut self, incoming: Incoming, now: Instant, buf: &mut Vec<u8>) -> Option<Transmit> {
+    /// Table-size admission, then accept. The peer is already admitted;
+    /// `owner` records whether that admission's reason was `AllowReason::Owner`.
+    fn admit(
+        &mut self,
+        incoming: Incoming,
+        now: Instant,
+        buf: &mut Vec<u8>,
+        owner: bool,
+    ) -> Option<Transmit> {
         let remote = incoming.remote_address();
         // Authoritative per-source cap: Initials held for a lookup were
         // counted when they arrived, before their siblings were admitted.
@@ -801,7 +813,7 @@ impl QuicServer {
                 // etc.) is silent from the operator's perspective.
                 tracing::info!(?handle, %remote, "new QUIC connection accepted");
                 self.connections.insert(handle, conn);
-                self.newly_accepted.push(handle);
+                self.newly_accepted.push((handle, owner));
                 None
             }
             Err(err) => {
@@ -858,14 +870,14 @@ impl QuicServer {
                     return Some(self.refuse_source_at_cap(incoming, buf));
                 }
                 let can_hold = self.can_hold(ip);
-                match self.peer_gate.check(ip, now, can_hold) {
-                    GateCheck::Allow => self.admit(incoming, now, buf),
-                    GateCheck::Deny => Some(self.endpoint.refuse(incoming, buf)),
-                    GateCheck::Pending => {
+                match self.peer_gate.check_detailed(ip, now, can_hold) {
+                    (GateCheck::Allow, owner) => self.admit(incoming, now, buf, owner),
+                    (GateCheck::Deny, _) => Some(self.endpoint.refuse(incoming, buf)),
+                    (GateCheck::Pending, _) => {
                         self.hold(ip, incoming);
                         None
                     }
-                    GateCheck::Busy => {
+                    (GateCheck::Busy, _) => {
                         self.note_held_overflow(ip);
                         self.endpoint.ignore(incoming);
                         None
@@ -929,6 +941,16 @@ impl QuicServer {
 
     /// Handles accepted since the last call (oldest first).
     pub fn take_accepted(&mut self) -> Vec<ConnectionHandle> {
+        self.take_accepted_with_owner()
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect()
+    }
+
+    /// Handles accepted since the last call, each with whether its admission
+    /// decision was the node's owner. The bridge stores this per connection so
+    /// owner-only diagnostics cannot leak to a listed user/tag.
+    pub fn take_accepted_with_owner(&mut self) -> Vec<(ConnectionHandle, bool)> {
         std::mem::take(&mut self.newly_accepted)
     }
 

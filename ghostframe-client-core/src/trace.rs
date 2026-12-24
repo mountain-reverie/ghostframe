@@ -11,6 +11,14 @@ use crate::echo::InputLatency;
 /// How many client trace samples are kept while capture is enabled.
 pub const TRACE_RING_CAPACITY: usize = 32;
 
+/// How many server trace records the client and server rings keep while
+/// capture is enabled (the same bound both sides use for the Phase 1 path).
+#[cfg(not(target_arch = "wasm32"))]
+pub const SERVER_TRACE_RING_CAPACITY: usize = 64;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use ghostframe_protocol::trace::ServerTraceRecord;
+
 /// One recorded input-to-display echo sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraceSample {
