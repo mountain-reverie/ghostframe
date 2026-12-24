@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use ghostframe_client_core::{ClientCore, StatsView};
 
-use crate::{Logging, PanelBackend};
+use crate::{DiagnosticsControl, Logging, PanelBackend};
 
 /// Microseconds on the page's `performance.now()` clock: the clock the Rust
 /// client (`ghostframe-client-wasm/src/app`) gives every `now_us` it passes the core, so staleness compares like with
@@ -33,15 +33,31 @@ pub struct CoreBackend {
     /// Subscribe requests that could not be queued; see `set_subscribed`.
     dropped: Cell<u32>,
     logging: Logging,
+    /// The browser's local diagnostics state, if the client wired one.
+    diagnostics: Option<Rc<dyn DiagnosticsControl>>,
 }
 
 impl CoreBackend {
     pub fn new(core: Rc<RefCell<ClientCore>>, logging: Logging) -> Self {
-        CoreBackend {
+        Self {
             core,
             last: RefCell::new(StatsView::default()),
             dropped: Cell::new(0),
             logging,
+            diagnostics: None,
+        }
+    }
+
+    /// A backend with the browser diagnostics control wired in (the wasm
+    /// client passes its local, unpersisted state here).
+    pub fn new_with_diagnostics(
+        core: Rc<RefCell<ClientCore>>,
+        logging: Logging,
+        diagnostics: Rc<dyn DiagnosticsControl>,
+    ) -> Self {
+        Self {
+            diagnostics: Some(diagnostics),
+            ..Self::new(core, logging)
         }
     }
 
@@ -82,5 +98,22 @@ impl PanelBackend for CoreBackend {
 
     fn set_debug_log(&self, on: bool) {
         self.logging.set(on);
+    }
+
+    fn diagnostics_capturing(&self) -> bool {
+        self.diagnostics.as_ref().is_some_and(|d| d.capturing())
+    }
+
+    fn set_diagnostics_capturing(&self, on: bool) {
+        if let Some(d) = &self.diagnostics {
+            d.set_capturing(on);
+        }
+    }
+
+    fn diagnostics_snapshot_json(&self) -> String {
+        match &self.diagnostics {
+            Some(d) => d.snapshot_json(),
+            None => "{}".to_string(),
+        }
     }
 }

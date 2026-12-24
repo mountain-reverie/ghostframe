@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use ghostframe_client_core::{MetricKind, StatsView};
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 
 use crate::format::{DASH, format_row};
 use crate::spark::{HEIGHT, WIDTH, points_attr, sparkline_points};
@@ -117,6 +117,7 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
     let backend = StoredValue::new_local(backend);
     let open = RwSignal::new(storage::load_open());
     let debug = RwSignal::new(backend.with_value(|b| b.debug_log()));
+    let capturing = RwSignal::new(backend.with_value(|b| b.diagnostics_capturing()));
     let stats = RwSignal::new(StatsView::default());
     let refresh = move || backend.with_value(|b| stats.set(b.view()));
 
@@ -197,6 +198,34 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
                         />
                         " Debug log"
                     </label>
+                    <label class="gf-toggle" on:mousedown=move |ev| ev.prevent_default()>
+                        <input
+                            type="checkbox"
+                            data-testid="diagnostics-capture-toggle"
+                            prop:checked=move || capturing.get()
+                            on:change=move |ev| {
+                                let checked = ev
+                                    .target()
+                                    .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                    .is_some_and(|input| input.checked());
+                                capturing.set(checked);
+                                backend.with_value(|b| b.set_diagnostics_capturing(checked));
+                            }
+                        />
+                        " Diagnostics capture"
+                    </label>
+                    <button
+                        type="button"
+                        class="gf-button"
+                        data-testid="diagnostics-download-button"
+                        on:mousedown=move |ev| ev.prevent_default()
+                        on:click=move |_| {
+                            let json = backend.with_value(|b| b.diagnostics_snapshot_json());
+                            let _ = download_json(&json);
+                        }
+                    >
+                        "Download diagnostics JSON"
+                    </button>
                     <For
                         each=move || groups.get()
                         key=|g| g.0
@@ -211,4 +240,28 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
             </Show>
         </div>
     }
+}
+
+/// Save `json` as a local JSON file through a temporary Blob URL and anchor
+/// click. Nothing is uploaded; every DOM failure is returned and ignored by
+/// the caller (the panel must never break the stream).
+fn download_json(json: &str) -> Result<(), JsValue> {
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or_else(|| JsValue::from_str("no document"))?;
+    let parts = js_sys::Array::of1(&JsValue::from_str(json));
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type("application/json");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
+    let anchor: web_sys::HtmlAnchorElement = document.create_element("a")?.dyn_into()?;
+    anchor.set_href(&url);
+    anchor.set_download("ghostframe-diagnostics.json");
+    if let Some(body) = document.body() {
+        let _ = body.append_child(&anchor);
+    }
+    anchor.click();
+    anchor.remove();
+    let _ = web_sys::Url::revoke_object_url(&url);
+    Ok(())
 }

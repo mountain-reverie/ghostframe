@@ -300,6 +300,12 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
+# The browser bundle's size gate (880 KiB, ci/check-wasm-size.sh) has little
+# headroom left; the wasm app glue is size-optimised for that build only.
+# Native release builds and the protocol core keep their opt-level 3.
+[profile.web-release.package.ghostframe-client-wasm]
+opt-level = "s"
+
 # Size over speed for the stats panel's UI stack only (owner decision
 # 2026-11-13, docs/specs/stats-panel-design.md section 5). The protocol core
 # (ghostframe-client-core, ghostframe-protocol, ghostframe-client-wasm) keeps

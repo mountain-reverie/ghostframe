@@ -22,6 +22,18 @@ mod storage;
 pub use backend::CoreBackend;
 pub use logging::Logging;
 
+/// The panel's view of the browser's local diagnostics capture state.
+///
+/// The wasm client owns the bounded capture rings and scrubbing; this keeps
+/// the panel independent of it. None of these methods may open a network
+/// connection or persist the capture flag.
+pub trait DiagnosticsControl {
+    fn capturing(&self) -> bool;
+    fn set_capturing(&self, on: bool);
+    /// The allowlisted, scrubbed snapshot as a JSON string for download.
+    fn snapshot_json(&self) -> String;
+}
+
 /// What the panel needs from the session, and all it may touch.
 pub trait PanelBackend {
     /// Everything to draw, as of now.
@@ -33,6 +45,12 @@ pub trait PanelBackend {
     fn debug_log(&self) -> bool;
     /// Turn console debug logging on or off.
     fn set_debug_log(&self, on: bool);
+    /// Whether local diagnostics capture is currently on (never persisted).
+    fn diagnostics_capturing(&self) -> bool;
+    /// Turn local diagnostics capture on or off (off clears detail).
+    fn set_diagnostics_capturing(&self, on: bool);
+    /// The current diagnostics snapshot as JSON, built only on download.
+    fn diagnostics_snapshot_json(&self) -> String;
 }
 
 /// Mount the stats panel into `container`. The panel lives until the page
