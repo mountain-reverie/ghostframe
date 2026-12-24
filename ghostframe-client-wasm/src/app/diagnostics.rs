@@ -178,7 +178,7 @@ fn snapshot_json_at(now_ms: u64) -> String {
 #[cfg(target_arch = "wasm32")]
 fn snapshot_json_at(now_ms: u64) -> String {
     use wasm_bindgen::JsValue as V;
-    const JS: &str = r#"v=v.split('|');const sc=s=>s.replace(/https?:\/\/\S+|\/(?:home|root)\/\S+|tskey-[\w.~+@:%-]+|[\w.~+@:%-]+@[\w.~+@:%-]*\.[\w.~+@:%-]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*::[0-9a-f:.]+|[\w.~+@:%-]{24,}/gi,m=>m[0]=='h'||m[0]=='H'?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':/^[\d.]+$/.test(m)||m.includes('::')?'<IP>':'<TOKEN>');const er=e.map(x=>({message:sc(x)}));return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:v[11],captured_at_ms:+v[0],capture:{mode:v[1]=='1'?'capture':'off',detail_entries:+v[2]},stats_line:{drained:[+v[3],+v[4],+v[5],+v[6]],latest_latency:v[7]<0?null:{total_us:+v[7],server_us:+v[8]}},core_stats:{samples_accepted:+v[9],samples_rejected:+v[10]},capabilities:{supports_h264:v[12]=='1'},recent_errors:er,traces:[]})"#;
+    const JS: &str = r#"v=v.split('|');const sc=s=>s.replace(/https?:\/\/\S+|\/(?:home|root)\/\S+|\b(?:tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-](?:live_|test_)?|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[\w.~+@:%-]+@[\w.~+@:%-]*\.[\w.~+@:%-]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*::[0-9a-f:.]+|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>m[0]=='h'||m[0]=='H'?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>');const er=e.map(x=>({message:sc(x)}));return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:v[11],captured_at_ms:+v[0],capture:{mode:v[1]=='1'?'capture':'off',detail_entries:+v[2]},stats_line:{drained:[+v[3],+v[4],+v[5],+v[6]],latest_latency:v[7]<0?null:{total_us:+v[7],server_us:+v[8]}},core_stats:{samples_accepted:+v[9],samples_rejected:+v[10]},capabilities:{supports_h264:v[12]=='1'},recent_errors:er,traces:[]})"#;
     let (data, errors) = STATE.with(|s| {
         let s = s.borrow();
         let (lt, ls) = match s.latest_latency {
@@ -252,11 +252,23 @@ pub fn scrub_text(text: &str) -> String {
                 i += 1;
             }
             out.push_str("<URL>");
-        } else if bytes[i..].starts_with(b"tskey-") {
-            while i < bytes.len() && is_tok(bytes[i]) {
+        } else if i + 6 < bytes.len()
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+            && bytes[i + 6].is_ascii_whitespace()
+        {
+            out.push_str(&text[i..i + 6]);
+            i += 6;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                out.push(bytes[i] as char);
                 i += 1;
             }
-            out.push_str("<TOKEN>");
+            let start = i;
+            while i < bytes.len() && (is_tok(bytes[i]) || bytes[i] == b'/' || bytes[i] == b'=') {
+                i += 1;
+            }
+            if i > start {
+                out.push_str("<TOKEN>");
+            }
         } else if is_tok(b) {
             let start = i;
             while i < bytes.len() && is_tok(bytes[i]) {
@@ -267,7 +279,7 @@ pub fn scrub_text(text: &str) -> String {
                 out.push_str("<EMAIL>");
             } else if looks_like_ip(tok) {
                 out.push_str("<IP>");
-            } else if looks_like_long_token(tok) {
+            } else if has_secret_prefix(tok) || looks_like_long_token(tok) {
                 out.push_str("<TOKEN>");
             } else {
                 out.push_str(tok);
@@ -335,6 +347,32 @@ fn looks_like_ip(tok: &str) -> bool {
         && tok
             .bytes()
             .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn has_secret_prefix(tok: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "tskey-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "sk_live_",
+        "sk_test_",
+        "sk-",
+        "AKIA",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        tok.starts_with(prefix)
+            && tok.len() >= prefix.len() + 3
+            && tok.as_bytes()[prefix.len()..]
+                .iter()
+                .any(|b| b.is_ascii_alphanumeric())
+    })
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -495,23 +533,41 @@ mod tests {
     #[test]
     fn scrub_matches_the_shared_redactor_shapes() {
         let input = format!(
-            "user={HOME} key=tskey-auth-xyz ip=10.0.0.7 \
+            "user={HOME} key=tskey-auth-xyz key2=sk-secret12345 ip=10.0.0.7 \
              mail=alice@example.com url=https://example.test/a?token=abc \
-             bearer=Bearer abcdefghijklmnopqrstuvwxyz v6=2001:db8::1 \
+             gh=ghp_short123 gho=gho_short123 ghx=ghu_short123 ghz=ghs_short123 \
+             pat=github_pat_short123 xb=xoxb-abc xp=xoxp-abc xa=xoxa-abc \
+             live=sk_live_abc test=sk_test_abc sk=sk-abc akia=AKIA12345 \
+             bearer=Bearer abc123 v6=2001:db8::1 full=2001:db8:0:0:0:0:0:1 \
              time=12:34:56 total_us=1234"
         );
         let out = scrub_text(&input);
         for secret in [
             HOME,
             "tskey-auth-xyz",
+            "sk-secret12345",
             "10.0.0.7",
             "alice@example.com",
             "https://example.test/a?token=abc",
-            "abcdefghijklmnopqrstuvwxyz",
+            "ghp_short123",
+            "gho_short123",
+            "ghu_short123",
+            "ghs_short123",
+            "github_pat_short123",
+            "xoxb-abc",
+            "xoxp-abc",
+            "xoxa-abc",
+            "sk_live_abc",
+            "sk_test_abc",
+            "sk-abc",
+            "AKIA12345",
+            "abc123",
             "2001:db8::1",
+            "2001:db8:0:0:0:0:0:1",
         ] {
             assert!(!out.contains(secret), "leaked {secret:?} in {out:?}");
         }
+        assert!(out.contains("Bearer <TOKEN>"), "{out}");
         assert!(out.contains("time=12:34:56"), "{out}");
         assert!(out.contains("total_us=1234"), "{out}");
         assert_eq!(scrub_text(&out), out, "scrubbing is a fixed point");

@@ -146,7 +146,9 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
     // Synthetic secrets reach the bounded error/detail rings and are scrubbed
     // before export.
     diagnostics::note_error(&format!(
-        "failed {HOME} key=tskey-auth-SYNTHETIC123 ip=10.0.0.7"
+        "failed {HOME} key=tskey-auth-SYNTHETIC123 key2=sk-secret12345 ip=10.0.0.7 \
+         gh=ghp_short123 pat=github_pat_short123 xa=xoxa-abc sk=sk-abc akia=AKIA12345 \
+         bearer=Bearer abc123 full=2001:db8:0:0:0:0:0:1"
     ));
     set_diagnostics_capture(true).unwrap();
     assert!(diagnostics::capturing());
@@ -158,9 +160,22 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
     let on = snapshot_json();
     assert!(on.contains("\"mode\":\"capture\""), "{on}");
     assert!(on.contains("\"detail_entries\":1"), "{on}");
-    for secret in [HOME, "tskey-auth-SYNTHETIC123", "10.0.0.7"] {
+    for secret in [
+        HOME,
+        "tskey-auth-SYNTHETIC123",
+        "sk-secret12345",
+        "10.0.0.7",
+        "ghp_short123",
+        "github_pat_short123",
+        "xoxa-abc",
+        "sk-abc",
+        "AKIA12345",
+        "abc123",
+        "2001:db8:0:0:0:0:0:1",
+    ] {
         assert!(!on.contains(secret), "leaked {secret:?} in {on}");
     }
+    assert!(on.contains("Bearer <TOKEN>"), "{on}");
     assert_eq!(
         spy_network_calls(),
         0,
