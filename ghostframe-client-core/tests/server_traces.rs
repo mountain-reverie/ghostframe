@@ -157,3 +157,18 @@ fn partial_trace_frame_across_re_enable_is_skipped_and_stream_stays_in_step() {
     core.handle_server_stream(&record_frame(&record(2)), 90);
     assert_eq!(core.server_trace_records(), &[record(2)]);
 }
+
+#[test]
+fn resetting_the_return_stream_drops_a_partial_frame_before_the_new_stream() {
+    let mut core = test_core();
+    core.set_trace_capture(true);
+    // Start consuming the initial subscription/hello stream so only the
+    // reset-related parser state remains.
+    while core.poll_transmit(0).is_some() {}
+    let frame = record_frame(&record(1));
+    let (head, _tail) = frame.split_at(5);
+    core.handle_server_stream(head, 70);
+    core.reset_server_stream_parser();
+    core.handle_server_stream(&record_frame(&record(2)), 80);
+    assert_eq!(core.server_trace_records(), &[record(2)]);
+}

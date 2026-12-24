@@ -29,7 +29,9 @@ pub enum ControlRequest {
         ttl_ms: Option<u64>,
     },
     /// Release one timed collection lease (never an explicit manual disable).
-    EndCollection,
+    EndCollection {
+        lease: u64,
+    },
     Disable,
     Clear,
     Snapshot,
@@ -41,6 +43,9 @@ pub enum ControlRequest {
 pub struct ControlResponse {
     pub ok: bool,
     pub capture: Option<CaptureStatus>,
+    /// Opaque lease id returned by [`ControlRequest::BeginCollection`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<u64>,
     pub snapshot: Option<Snapshot>,
     pub error: Option<String>,
 }
@@ -264,8 +269,8 @@ mod tests {
             r#"{"cmd":"begin_collection","ttl_ms":5000}"#
         );
         assert_eq!(
-            serde_json::to_string(&ControlRequest::EndCollection).unwrap(),
-            r#"{"cmd":"end_collection"}"#
+            serde_json::to_string(&ControlRequest::EndCollection { lease: 7 }).unwrap(),
+            r#"{"cmd":"end_collection","lease":7}"#
         );
         assert_eq!(
             serde_json::to_string(&ControlRequest::Disable).unwrap(),
@@ -288,8 +293,9 @@ mod tests {
             parsed,
             ControlRequest::BeginCollection { ttl_ms: Some(5000) }
         );
-        let parsed: ControlRequest = serde_json::from_str(r#"{"cmd":"end_collection"}"#).unwrap();
-        assert_eq!(parsed, ControlRequest::EndCollection);
+        let parsed: ControlRequest =
+            serde_json::from_str(r#"{"cmd":"end_collection","lease":7}"#).unwrap();
+        assert_eq!(parsed, ControlRequest::EndCollection { lease: 7 });
     }
 
     #[test]
@@ -357,6 +363,7 @@ mod tests {
                     window_end_ms: Some(5001),
                     generation: 1,
                 }),
+                lease: None,
                 snapshot: None,
                 error: None,
             };

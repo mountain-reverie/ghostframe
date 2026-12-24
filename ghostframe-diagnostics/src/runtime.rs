@@ -41,9 +41,11 @@ struct Window {
     /// The process owner explicitly enabled capture; collection leases ending
     /// must not stop it.
     manual: bool,
-    /// Active timed collection leases. The last lease ending stops capture
-    /// unless `manual` is set.
-    collections: u32,
+    /// Active timed collection leases. Each lease has a globally unique id so
+    /// a stale release can never decrement or end a newer capture generation.
+    collections: Vec<u64>,
+    /// Monotonic allocator for collection lease ids; never reset on expiry.
+    next_lease: u64,
 }
 
 #[derive(Clone)]
@@ -124,14 +126,53 @@ impl Diagnostics {
         self.start_window(now_ms, ttl_ms, true)
     }
 
-    /// Start or extend capture on behalf of a timed collection. The collection
-    /// must later call [`Self::end_collection`]; ending it only stops capture
-    /// when no manual capture or other collection remains.
-    pub fn begin_collection(&self, now_ms: u64, ttl_ms: Option<u64>) -> CaptureStatus {
-        self.start_window(now_ms, ttl_ms, false)
+    /// Start or extend capture on behalf of a timed collection. Returns the
+    /// resulting status and a unique lease identifier; the collection must
+    /// later pass that identifier to [`Self::end_collection`]. Ending a lease
+    /// only stops capture when it is the last collection and no manual capture
+    /// remains. A collection never shortens an existing later deadline.
+    pub fn begin_collection(&self, now_ms: u64, ttl_ms: Option<u64>) -> (CaptureStatus, u64) {
+        let ttl = normalize_ttl(ttl_ms);
+        let mono_now = self.mono_now();
+        let deadline_mono = mono_now.saturating_add(ttl);
+        let deadline_wall = now_ms.saturating_add(ttl);
+        let mut window = lock_window(&self.inner);
+        let still_capturing = Self::still_capturing_locked(&window, mono_now);
+        if !still_capturing && window.mode == Mode::Capture {
+            expire_locked(&mut window, &self.inner.active);
+        }
+        let lease = if window.next_lease == 0 {
+            1
+        } else {
+            window.next_lease
+        };
+        window.next_lease = lease.wrapping_add(1);
+        if still_capturing {
+            // Preserve a later deadline from an operator or concurrent
+            // collection; keep wall and monotonic deadlines consistent.
+            if deadline_mono > window.mono_deadline_ms.unwrap_or(0) {
+                window.window_end_ms = Some(deadline_wall);
+                window.mono_deadline_ms = Some(deadline_mono);
+            }
+            window.collections.push(lease);
+        } else {
+            window.mode = Mode::Capture;
+            window.window_start_ms = Some(now_ms);
+            window.window_end_ms = Some(deadline_wall);
+            window.generation = window.generation.wrapping_add(1);
+            window.mono_deadline_ms = Some(deadline_mono);
+            window.manual = false;
+            window.collections.clear();
+            window.collections.push(lease);
+            self.inner.active.store(true, Ordering::Release);
+        }
+        (capture_status(&window), lease)
     }
 
     fn start_window(&self, now_ms: u64, ttl_ms: Option<u64>, manual: bool) -> CaptureStatus {
+        if !manual {
+            return self.begin_collection(now_ms, ttl_ms).0;
+        }
         let ttl = normalize_ttl(ttl_ms);
         let mono_now = self.mono_now();
         let deadline_mono = mono_now.saturating_add(ttl);
@@ -144,35 +185,35 @@ impl Diagnostics {
         if still_capturing {
             window.window_end_ms = Some(deadline_wall);
             window.mono_deadline_ms = Some(deadline_mono);
-            if manual {
-                window.manual = true;
-            } else {
-                window.collections = window.collections.saturating_add(1);
-            }
+            window.manual = true;
         } else {
             window.mode = Mode::Capture;
             window.window_start_ms = Some(now_ms);
             window.window_end_ms = Some(deadline_wall);
             window.generation = window.generation.wrapping_add(1);
             window.mono_deadline_ms = Some(deadline_mono);
-            window.manual = manual;
-            window.collections = u32::from(!manual);
+            window.manual = true;
+            window.collections.clear();
             self.inner.active.store(true, Ordering::Release);
         }
         capture_status(&window)
     }
 
-    /// Release one timed collection lease. Capture stops and clears its window
-    /// only when this was the last collection and no manual capture is active.
-    pub fn end_collection(&self, _now_ms: u64) -> CaptureStatus {
+    /// Release a timed collection lease. Stale or already-released ids are
+    /// ignored, so an older collection can never decrement or end a newer
+    /// generation. Capture stops only when the last current lease ends with no
+    /// manual capture active.
+    pub fn end_collection(&self, _now_ms: u64, lease: u64) -> CaptureStatus {
         let mono_now = self.mono_now();
         let mut window = lock_window(&self.inner);
         if window.mode == Mode::Capture && !Self::still_capturing_locked(&window, mono_now) {
             expire_locked(&mut window, &self.inner.active);
         }
-        if window.mode == Mode::Capture {
-            window.collections = window.collections.saturating_sub(1);
-            if window.collections == 0 && !window.manual {
+        if window.mode == Mode::Capture
+            && let Some(index) = window.collections.iter().position(|id| *id == lease)
+        {
+            window.collections.swap_remove(index);
+            if window.collections.is_empty() && !window.manual {
                 turn_off_locked(&mut window, &self.inner.active);
             }
         }
@@ -260,7 +301,7 @@ fn expire_locked(window: &mut Window, active: &AtomicBool) {
         window.window_end_ms = None;
         window.mono_deadline_ms = None;
         window.manual = false;
-        window.collections = 0;
+        window.collections.clear();
         window.generation = window.generation.wrapping_add(1);
     }
     active.store(false, Ordering::Release);
@@ -272,7 +313,7 @@ fn turn_off_locked(window: &mut Window, active: &AtomicBool) {
     window.window_end_ms = None;
     window.mono_deadline_ms = None;
     window.manual = false;
-    window.collections = 0;
+    window.collections.clear();
     window.generation = window.generation.wrapping_add(1);
     active.store(false, Ordering::Release);
 }
@@ -473,18 +514,19 @@ mod tests {
     #[test]
     fn collection_leases_preserve_manual_and_other_collections() {
         let (d, clock) = test_diag();
-        let a = d.begin_collection(1_000, Some(5_000));
+        let (a, lease_a) = d.begin_collection(1_000, Some(5_000));
         assert_eq!(a.mode, Mode::Capture);
-        let b = d.begin_collection(2_000, Some(5_000));
+        let (b, lease_b) = d.begin_collection(2_000, Some(5_000));
         assert_eq!(b.generation, a.generation, "extension keeps generation");
+        assert_ne!(lease_a, lease_b);
         clock.store(3_000, Ordering::Relaxed);
-        let after_a = d.end_collection(3_000);
+        let after_a = d.end_collection(3_000, lease_a);
         assert_eq!(
             after_a.mode,
             Mode::Capture,
             "second collection is still active"
         );
-        let after_b = d.end_collection(3_100);
+        let after_b = d.end_collection(3_100, lease_b);
         assert_eq!(after_b.mode, Mode::Off);
         assert!(after_b.generation > after_a.generation);
 
@@ -492,16 +534,79 @@ mod tests {
         // manual window running after the collection ends.
         clock.store(4_000, Ordering::Relaxed);
         d.enable(4_000, Some(10_000));
-        d.begin_collection(4_100, Some(1_000));
-        let after = d.end_collection(4_200);
+        let (_, manual_lease) = d.begin_collection(4_100, Some(1_000));
+        let after = d.end_collection(4_200, manual_lease);
         assert_eq!(after.mode, Mode::Capture);
         assert_eq!(after.window_start_ms, Some(4_000));
         d.disable(4_300);
         assert_eq!(d.status(4_300).mode, Mode::Off);
 
         // Explicit disable wins even if a collection later tries to end.
-        d.begin_collection(5_000, Some(1_000));
+        let (_, disabled_lease) = d.begin_collection(5_000, Some(1_000));
         d.disable(5_100);
-        assert_eq!(d.end_collection(5_200).mode, Mode::Off);
+        assert_eq!(d.end_collection(5_200, disabled_lease).mode, Mode::Off);
+    }
+
+    #[test]
+    fn stale_collection_lease_cannot_end_or_decrement_new_generation() {
+        let (d, clock) = test_diag();
+        let (old, old_lease) = d.begin_collection(1_000, Some(1_000));
+        assert_eq!(old.mode, Mode::Capture);
+        clock.store(1_000, Ordering::Relaxed);
+        let (new, new_lease) = d.begin_collection(2_000, Some(5_000));
+        assert!(new.generation > old.generation);
+        assert_ne!(old_lease, new_lease);
+
+        let after_old = d.end_collection(2_100, old_lease);
+        assert_eq!(
+            after_old.mode,
+            Mode::Capture,
+            "an earlier generation's release is rejected"
+        );
+        assert_eq!(after_old.generation, new.generation);
+        let after_new = d.end_collection(2_200, new_lease);
+        assert_eq!(after_new.mode, Mode::Off);
+
+        // Repeating a released lease cannot affect a later same-generation
+        // collection either.
+        d.enable(3_000, Some(10_000));
+        let (_, retained) = d.begin_collection(3_100, Some(5_000));
+        d.end_collection(3_200, retained);
+        let (_, next) = d.begin_collection(3_300, Some(5_000));
+        assert_eq!(d.end_collection(3_400, retained).mode, Mode::Capture);
+        assert_eq!(d.end_collection(3_500, next).mode, Mode::Capture);
+        d.disable(3_600);
+    }
+
+    #[test]
+    fn collection_start_never_shortens_an_existing_deadline() {
+        let (d, clock) = test_diag();
+        clock.store(1_000, Ordering::Relaxed);
+        let manual = d.enable(1_000, Some(10_000));
+        let (started, lease) = d.begin_collection(2_000, Some(1_000));
+        assert_eq!(started.window_end_ms, manual.window_end_ms);
+        assert_eq!(started.generation, manual.generation);
+        assert_eq!(d.expiry_ms(), Some(11_000));
+        assert!(clock_advance_is_capturing(&d, &clock, 10_999));
+        // Release the shorter collection: the manual deadline still governs.
+        assert_eq!(d.end_collection(3_000, lease).mode, Mode::Capture);
+        clock.store(11_000, Ordering::Relaxed);
+        assert_eq!(d.status(11_000).mode, Mode::Off);
+
+        // Concurrent collections likewise keep the later wall deadline.
+        clock.store(12_000, Ordering::Relaxed);
+        let (long, long_lease) = d.begin_collection(12_000, Some(10_000));
+        let (short, short_lease) = d.begin_collection(13_000, Some(2_000));
+        assert_eq!(short.window_end_ms, long.window_end_ms);
+        assert_eq!(short.window_end_ms, Some(22_000));
+        clock.store(21_999, Ordering::Relaxed);
+        assert!(d.is_capturing());
+        assert_eq!(d.end_collection(22_000, long_lease).mode, Mode::Capture);
+        assert_eq!(d.end_collection(22_100, short_lease).mode, Mode::Off);
+    }
+
+    fn clock_advance_is_capturing(d: &Diagnostics, clock: &AtomicU64, at: u64) -> bool {
+        clock.store(at, Ordering::Relaxed);
+        d.is_capturing()
     }
 }

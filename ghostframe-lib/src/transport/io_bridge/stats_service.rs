@@ -96,7 +96,7 @@ pub(super) struct Telemetry {
 pub(super) struct StatsService {
     /// Stats subscriptions, by connection handle. Cleared per handle by
     /// `forget_session`; see `stats_service`.
-    stats_sessions: HashMap<ConnectionHandle, StatsSession>,
+    pub(super) stats_sessions: HashMap<ConnectionHandle, StatsSession>,
     /// What the stats service has done (cumulative).
     stats_counters: StatsCounters,
     /// The last schema id handed out. Process-wide and monotonic (skipping 0),
@@ -114,7 +114,7 @@ const STATS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// `IoBridge::stats_sessions` and removed by `forget_session`: quinn reuses
 /// handles, so a leftover entry would alias the next connection.
 #[derive(Debug, Default)]
-struct StatsSession {
+pub(super) struct StatsSession {
     /// The client asked for stats and has not asked to stop.
     pub(super) subscribed: bool,
     /// A schema is owed: set by every `on`, cleared when one is written.
@@ -263,11 +263,31 @@ impl IoBridge {
         if self.hooks.test.stats_capture_for_test.is_some() {
             return;
         }
+        let diagnostics = self.diagnostics.as_ref();
+        let trace = &mut self.trace;
+        let connections = &mut self.server.connections;
         for (h, wt) in self.sessions.wt_sessions.iter_mut() {
             if wt.stats_tail_len() == 0 {
                 continue;
             }
-            if let Some(conn) = self.server.connections.get_mut(h) {
+            if wt.stats_tail_is_trace() {
+                // Re-check local capture immediately before flushing an
+                // owner-only trace suffix: operator disable/clear or TTL expiry
+                // must abort it rather than let a concurrent turn finish it.
+                let live_generation = diagnostics
+                    .and_then(|d| d.capturing_status())
+                    .map(|status| status.generation);
+                if live_generation.is_none() || live_generation != trace.generation {
+                    if let Some(conn) = connections.get_mut(h)
+                        && wt.abort_trace_tail(conn)
+                    {
+                        trace.counters.records_dropped_blocked =
+                            trace.counters.records_dropped_blocked.saturating_add(1);
+                    }
+                    continue;
+                }
+            }
+            if let Some(conn) = connections.get_mut(h) {
                 // A tail dropped because the stream is gone is a frame lost
                 // to a missing stream, like any other.
                 if wt.flush_stats_tail(conn) == StatsWrite::StreamGone {
@@ -289,6 +309,10 @@ impl IoBridge {
     /// tails, then `stats_sessions` for due work), with no allocation. The
     /// handle list below is built only when something is due.
     pub(super) fn service_stats(&mut self, now: std::time::Instant) {
+        // Reconcile capture before flushing held tails: disabling, clearing or
+        // expiring capture must abort a pending trace tail rather than let the
+        // ordinary stats writer finish transmitting it.
+        self.sync_trace_capture();
         self.flush_held_stats_tails();
         let any_due = self
             .stats

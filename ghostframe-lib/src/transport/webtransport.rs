@@ -740,8 +740,7 @@ impl WebTransportServer {
     }
 
     /// Whether the held tail belongs to an owner-only trace frame.
-    #[cfg(test)]
-    pub(crate) fn stats_tail_is_trace(&self) -> bool {
+    pub fn stats_tail_is_trace(&self) -> bool {
         self.stats_tail_is_trace
     }
 
@@ -758,6 +757,13 @@ impl WebTransportServer {
             let _ = conn
                 .send_stream(sid)
                 .reset(quinn_proto::VarInt::from_u32(0));
+            // Forget the old stream's receive-side parser bookkeeping so a
+            // replacement feedback stream starts clean, and unpin it so the
+            // next subscription cannot reuse the reset stream.
+            self.stream_ended(sid);
+            if self.last_feedback_stream == Some(sid) {
+                self.last_feedback_stream = None;
+            }
         }
         true
     }

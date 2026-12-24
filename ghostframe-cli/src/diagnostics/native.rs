@@ -312,6 +312,7 @@ fn error_response(error: &str) -> ControlResponse {
     ControlResponse {
         ok: false,
         capture: None,
+        lease: None,
         snapshot: None,
         error: Some(error.to_string()),
     }
@@ -337,6 +338,7 @@ pub(crate) fn handle_native_request(
             ControlResponse {
                 ok: true,
                 capture: Some(status),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
@@ -349,28 +351,31 @@ pub(crate) fn handle_native_request(
             ControlResponse {
                 ok: true,
                 capture: Some(status),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
         }
         ControlRequest::BeginCollection { ttl_ms } => {
             let before = diag.capturing_status().map(|s| s.generation);
-            let status = diag.begin_collection(now_ms, ttl_ms);
+            let (status, lease) = diag.begin_collection(now_ms, ttl_ms);
             let reset = before != Some(status.generation);
             let status = sync_trace_capture(status, handle, snapshot, reset);
             ControlResponse {
                 ok: true,
                 capture: Some(status),
+                lease: Some(lease),
                 snapshot: None,
                 error: None,
             }
         }
-        ControlRequest::EndCollection => {
-            let status = diag.end_collection(now_ms);
+        ControlRequest::EndCollection { lease } => {
+            let status = diag.end_collection(now_ms, lease);
             let status = sync_trace_capture(status, handle, snapshot, false);
             ControlResponse {
                 ok: true,
                 capture: Some(status),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
@@ -381,6 +386,7 @@ pub(crate) fn handle_native_request(
             ControlResponse {
                 ok: true,
                 capture: Some(status),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
@@ -391,6 +397,7 @@ pub(crate) fn handle_native_request(
             ControlResponse {
                 ok: true,
                 capture: Some(status),
+                lease: None,
                 snapshot: None,
                 error: None,
             }
@@ -404,6 +411,7 @@ pub(crate) fn handle_native_request(
             ControlResponse {
                 ok: true,
                 capture: Some(capture),
+                lease: None,
                 snapshot: Some(native_snapshot(current, now_ms, version)),
                 error: None,
             }
