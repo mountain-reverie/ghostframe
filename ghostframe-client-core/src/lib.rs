@@ -437,6 +437,11 @@ impl ClientCore {
         self.after_gate();
     }
 
+    /// Whether the sticky `NoDecoder` fallback has fired this session.
+    pub fn no_decoder_fallback(&self) -> bool {
+        self.h264_gate.no_decoder()
+    }
+
     /// Frames the decoder consumed without a same-call picture: the total, and
     /// the run since the last frame that did produce one. A long run while the
     /// decoder keeps producing older pictures is a decoder with output delay,

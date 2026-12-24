@@ -175,6 +175,7 @@ fn error_response(error: &str) -> ControlResponse {
         ok: false,
         capture: None,
         lease: None,
+        instance: None,
         snapshot: None,
         error: Some(error.to_string()),
     }
@@ -200,6 +201,7 @@ pub(crate) fn handle_request(
                 ok: true,
                 capture: Some(capture),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -211,6 +213,7 @@ pub(crate) fn handle_request(
                 ok: true,
                 capture: Some(capture),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -222,6 +225,7 @@ pub(crate) fn handle_request(
                 ok: true,
                 capture: Some(capture),
                 lease: Some(lease),
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -236,6 +240,7 @@ pub(crate) fn handle_request(
                 ok: true,
                 capture: Some(capture),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -247,6 +252,7 @@ pub(crate) fn handle_request(
                 ok: true,
                 capture: Some(capture),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -258,6 +264,7 @@ pub(crate) fn handle_request(
                 ok: true,
                 capture: Some(capture),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -274,6 +281,7 @@ pub(crate) fn handle_request(
                     ok: true,
                     capture: Some(capture),
                     lease: None,
+                    instance: None,
                     snapshot: Some(Snapshot {
                         source: "ghostframe-server".to_string(),
                         captured_at_ms: now_ms,
@@ -285,12 +293,14 @@ pub(crate) fn handle_request(
                     ok: false,
                     capture: Some(capture),
                     lease: None,
+                    instance: None,
                     snapshot: None,
                     error: Some("snapshot serialization failed".to_string()),
                 },
             }
         }
     };
+    response.instance = Some(diag.instance_id());
     stamp_version(&mut response, env!("CARGO_PKG_VERSION"));
     response
 }

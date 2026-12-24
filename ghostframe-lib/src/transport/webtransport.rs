@@ -427,11 +427,14 @@ impl WebTransportServer {
         true
     }
 
-    /// The peer finished or reset `sid`: drop every per-stream record of it,
-    /// or a peer that opens and closes streams grows these without bound.
+    /// The peer finished or reset `sid`: drop every per-stream receive record
+    /// of it, or a peer that opens and closes streams grows these without
+    /// bound. `drop_return` is true for a reset or closed stream; a clean FIN
+    /// only ends the peer's sending half, so a subscribed return half and its
+    /// held frame suffix stay alive.
     /// The session CONNECT stream and the peer control stream are kept; they
     /// are tracked in their own fields and outlive any read.
-    fn stream_ended(&mut self, sid: StreamId) {
+    fn stream_ended(&mut self, sid: StreamId, drop_return: bool) {
         self.pending_bidi_streams.retain(|&s| s != sid);
         self.stream_bufs.remove(&sid);
         self.abandoned_streams.remove(&sid);
@@ -442,14 +445,16 @@ impl WebTransportServer {
         if self.feedback_classified.remove(&sid) {
             self.ended_feedback_streams.push(sid);
         }
-        self.retired_return_streams.remove(&sid);
-        if self.stats_stream == Some(sid) {
-            self.stats_stream = None;
-            self.stats_tail.clear();
-            self.stats_tail_is_trace = false;
-        }
-        if self.last_feedback_stream == Some(sid) {
-            self.last_feedback_stream = None;
+        if drop_return {
+            self.retired_return_streams.remove(&sid);
+            if self.stats_stream == Some(sid) {
+                self.stats_stream = None;
+                self.stats_tail.clear();
+                self.stats_tail_is_trace = false;
+            }
+            if self.last_feedback_stream == Some(sid) {
+                self.last_feedback_stream = None;
+            }
         }
     }
 
@@ -477,7 +482,8 @@ impl WebTransportServer {
     /// Unit tests: the peer finished `sid`.
     #[cfg(test)]
     pub(crate) fn test_end_stream(&mut self, sid: StreamId) {
-        self.stream_ended(sid);
+        // A clean peer FIN, not a reset: the return half stays alive.
+        self.stream_ended(sid, false);
     }
 
     /// Called when quinn-proto reports `StreamEvent::Readable { id }`.
@@ -496,7 +502,7 @@ impl WebTransportServer {
                     error = ?e,
                     "stream read: readable error"
                 );
-                self.stream_ended(sid);
+                self.stream_ended(sid, true);
                 return;
             }
             Err(e) => {
@@ -507,7 +513,7 @@ impl WebTransportServer {
                     error = %e,
                     "stream read error"
                 );
-                self.stream_ended(sid);
+                self.stream_ended(sid, true);
                 return;
             }
         };
@@ -515,7 +521,7 @@ impl WebTransportServer {
         if bytes.is_empty() {
             tracing::trace!(stream_id = ?sid, "stream read: 0 bytes");
             if fin && !self.is_long_lived(sid) {
-                self.stream_ended(sid);
+                self.stream_ended(sid, false);
             }
             return;
         }
@@ -558,7 +564,7 @@ impl WebTransportServer {
 
         self.bound_held_stream(sid);
         if fin && !self.is_long_lived(sid) {
-            self.stream_ended(sid);
+            self.stream_ended(sid, false);
         }
     }
 
@@ -1435,6 +1441,31 @@ mod tests {
         assert!(wt.stats_tail.is_empty());
     }
 
+    #[test]
+    fn a_feedback_send_half_fin_keeps_the_pinned_return_stream_and_tail() {
+        let mut wt = WebTransportServer::new();
+        let s = sid(4);
+        wt.test_feed_feedback_stream(s, &[STREAM_KIND_FEEDBACK, 0x07, 1, 0, 1]);
+        assert!(wt.note_stats_subscribe());
+        wt.stats_tail = vec![9, 8, 7];
+        wt.test_end_stream(s);
+        assert_eq!(
+            wt.stats_stream,
+            Some(s),
+            "FIN on the peer's send half does not close our return half"
+        );
+        assert_eq!(
+            wt.stats_tail,
+            vec![9, 8, 7],
+            "a clean FIN must not truncate a held frame"
+        );
+        assert_eq!(
+            wt.drain_ended_feedback_streams(),
+            vec![s],
+            "the bridge still drops the abandoned receive-side parser"
+        );
+    }
+
     fn sid(n: u64) -> StreamId {
         StreamId::from(quinn_proto::VarInt::from_u64(n).unwrap())
     }
@@ -1490,7 +1521,7 @@ mod tests {
             assert!(wt.track_pending_bidi(s));
             wt.stream_bufs.entry(s).or_default().extend(&[1, 2, 3]);
             wt.abandoned_streams.insert(s);
-            wt.stream_ended(s);
+            wt.stream_ended(s, false);
         }
         assert!(wt.pending_bidi_streams.is_empty());
         assert!(wt.stream_bufs.is_empty());
@@ -1506,7 +1537,7 @@ mod tests {
         assert!(!wt.track_pending_bidi(sid(4 * 99)));
         assert_eq!(wt.pending_bidi_streams.len(), MAX_PENDING_BIDI_STREAMS);
         // Ending one frees a slot.
-        wt.stream_ended(sid(0));
+        wt.stream_ended(sid(0), false);
         assert!(wt.track_pending_bidi(sid(4 * 99)));
     }
 
@@ -1697,7 +1728,7 @@ mod tests {
         let mut wt = WebTransportServer::new();
         wt.test_feed_feedback_stream(sid, &wt_bidi_header(0));
         assert!(wt.wt_header_stripped.contains(&sid), "premise: recorded");
-        wt.stream_ended(sid);
+        wt.stream_ended(sid, false);
         assert!(wt.wt_header_stripped.is_empty());
     }
 
@@ -1979,7 +2010,7 @@ mod tests {
         let mut wt = WebTransportServer::new();
         wt.test_feed_feedback_stream(sid, &[0x02, 0x01, 0x04, 0x00, 1, 0, 0, 0]);
         assert!(wt.repair_status_streams.contains(&sid), "premise");
-        wt.stream_ended(sid);
+        wt.stream_ended(sid, false);
         assert!(wt.repair_status_streams.is_empty());
         assert!(wt.feedback_classified.is_empty());
         let got = routed(&mut wt);

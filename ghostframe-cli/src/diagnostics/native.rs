@@ -313,6 +313,7 @@ fn error_response(error: &str) -> ControlResponse {
         ok: false,
         capture: None,
         lease: None,
+        instance: None,
         snapshot: None,
         error: Some(error.to_string()),
     }
@@ -331,7 +332,7 @@ pub(crate) fn handle_native_request(
     version: &str,
     request: ControlRequest,
 ) -> ControlResponse {
-    match request {
+    let mut response = match request {
         ControlRequest::Status => {
             let status = diag.status(now_ms);
             let status = sync_trace_capture(status, handle, snapshot, false);
@@ -339,6 +340,7 @@ pub(crate) fn handle_native_request(
                 ok: true,
                 capture: Some(status),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -352,6 +354,7 @@ pub(crate) fn handle_native_request(
                 ok: true,
                 capture: Some(status),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -365,6 +368,7 @@ pub(crate) fn handle_native_request(
                 ok: true,
                 capture: Some(status),
                 lease: Some(lease),
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -376,6 +380,7 @@ pub(crate) fn handle_native_request(
                 ok: true,
                 capture: Some(status),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -387,6 +392,7 @@ pub(crate) fn handle_native_request(
                 ok: true,
                 capture: Some(status),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -398,6 +404,7 @@ pub(crate) fn handle_native_request(
                 ok: true,
                 capture: Some(status),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             }
@@ -412,11 +419,14 @@ pub(crate) fn handle_native_request(
                 ok: true,
                 capture: Some(capture),
                 lease: None,
+                instance: None,
                 snapshot: Some(native_snapshot(current, now_ms, version)),
                 error: None,
             }
         }
-    }
+    };
+    response.instance = Some(diag.instance_id());
+    response
 }
 
 fn clear_snapshot_traces(snapshot: &Mutex<NativeDiagnosticsSnapshot>) {

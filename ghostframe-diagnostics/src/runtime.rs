@@ -154,6 +154,13 @@ impl Diagnostics {
         (self.inner.clock.0)()
     }
 
+    /// This diagnostics runtime's random process-instance id. Collection
+    /// leases and control replies carry it so a timed collector can tell a
+    /// replacement daemon from the one it started.
+    pub fn instance_id(&self) -> u64 {
+        self.inner.instance
+    }
+
     fn still_capturing_locked(window: &Window, mono_now: u64) -> bool {
         window.mode == Mode::Capture && window.mono_deadline_ms.is_some_and(|end| mono_now < end)
     }

@@ -93,6 +93,64 @@ fn reset_message_offsets(queue: &mut VecDeque<PendingMessage>) {
     }
 }
 
+fn queue_subscription_message(queue: &mut VecDeque<PendingMessage>, bytes: Vec<u8>) {
+    let Some(ty) = bytes.first().copied() else {
+        return;
+    };
+    let already_last = queue
+        .iter()
+        .rev()
+        .find(|message| message.bytes.first() == Some(&ty))
+        .is_some_and(|message| message.bytes == bytes);
+    if !already_last {
+        queue.push_back(PendingMessage { bytes, sent: 0 });
+    }
+}
+
+fn queue_active_subscriptions(
+    queue: &mut VecDeque<PendingMessage>,
+    stats_subscribed: bool,
+    #[cfg(not(target_arch = "wasm32"))] trace_capture: bool,
+) {
+    let mut stats = Vec::new();
+    ghostframe_protocol::stats::StatsSubscribe {
+        on: stats_subscribed,
+    }
+    .encode(&mut stats);
+    queue_subscription_message(queue, stats);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut trace = Vec::new();
+        ghostframe_protocol::trace::TraceSubscribe { on: trace_capture }.encode(&mut trace);
+        queue_subscription_message(queue, trace);
+    }
+}
+
+/// Read whatever is queued on one stream's return half. Returns `true` when
+/// the peer reset or closed that half.
+fn read_return_half(conn: &mut quinn_proto::Connection, sid: StreamId, out: &mut Vec<u8>) -> bool {
+    let mut reset = false;
+    let mut recv = conn.recv_stream(sid);
+    match recv.read(true) {
+        Ok(mut chunks) => {
+            loop {
+                match chunks.next(usize::MAX) {
+                    Ok(Some(chunk)) => out.extend_from_slice(&chunk.bytes),
+                    Ok(None) | Err(quinn_proto::ReadError::Blocked) => break,
+                    Err(quinn_proto::ReadError::Reset(_)) => {
+                        reset = true;
+                        break;
+                    }
+                }
+            }
+            let _ = chunks.finalize();
+        }
+        Err(quinn_proto::ReadableError::ClosedStream) => reset = true,
+        Err(_) => {}
+    }
+    reset
+}
+
 /// Write queued chunks to a stream in order without ever losing or
 /// reordering a byte: a partial write leaves the unwritten tail at the front
 /// of the queue, `Blocked` leaves the chunk whole, and any other failure
@@ -545,6 +603,10 @@ impl ClientNet {
     /// side effect (ACKs, NACKs, ...) is flushed out as WebTransport
     /// datagrams too — see `flush_core_outbox`.
     fn drain_connection_events(&mut self, now_us: u64) {
+        // Computed before borrowing the endpoint's connection: `conn` keeps
+        // that borrow for the rest of the drain, so methods taking `&self`
+        // cannot be called while writing the return stream.
+        let replay_hello = self.replay_hello();
         let Some(conn) = self.endpoint.connection() else {
             return;
         };
@@ -815,16 +877,16 @@ impl ClientNet {
                                     sent: 0,
                                 });
                             }
-                            if let Some(hello) = &self.hello_message
+                            if let Some(hello) = replay_hello
                                 && self
                                     .pending_return_out
                                     .get(1)
-                                    .is_none_or(|m| &m.bytes != hello)
+                                    .is_none_or(|m| m.bytes != hello)
                             {
                                 self.pending_return_out.insert(
                                     1,
                                     PendingMessage {
-                                        bytes: hello.clone(),
+                                        bytes: hello,
                                         sent: 0,
                                     },
                                 );
@@ -858,6 +920,12 @@ impl ClientNet {
                     if result == Err(WriteErrorKind::Failed) {
                         self.return_stream = None;
                         reset_message_offsets(&mut self.pending_return_out);
+                        queue_active_subscriptions(
+                            &mut self.pending_return_out,
+                            self.stats_subscribed,
+                            #[cfg(not(target_arch = "wasm32"))]
+                            self.trace_capture,
+                        );
                     }
                 }
             }
@@ -1066,35 +1134,28 @@ impl ClientNet {
     /// Reading returns flow-control credit to the server, so the call also
     /// flushes the update.
     pub fn read_feedback_return(&mut self, now_us: u64) -> Vec<u8> {
-        let Some(sid) = self.return_stream else {
+        let primary = self.feedback_stream;
+        let return_stream = self.return_stream;
+        if primary.is_none() && return_stream.is_none() {
             return Vec::new();
-        };
+        }
         let mut out = Vec::new();
         let mut reset = false;
         if let Some(conn) = self.endpoint.connection() {
-            let mut recv = conn.recv_stream(sid);
-            match recv.read(true) {
-                Ok(mut chunks) => {
-                    loop {
-                        match chunks.next(usize::MAX) {
-                            Ok(Some(chunk)) => out.extend_from_slice(&chunk.bytes),
-                            Ok(None) | Err(quinn_proto::ReadError::Blocked) => break,
-                            Err(quinn_proto::ReadError::Reset(_)) => {
-                                reset = true;
-                                break;
-                            }
-                        }
-                    }
-                    let _ = chunks.finalize();
-                }
-                Err(quinn_proto::ReadableError::ClosedStream) => reset = true,
-                Err(_) => {}
+            // A base server may answer a subscription on whichever feedback
+            // stream was last read (see `docs/wire-protocol.md` section 8).
+            // Drain the primary return half for that compatibility, but never
+            // reset its input-bearing send half if it ends.
+            if let Some(sid) = primary {
+                let _ = read_return_half(conn, sid, &mut out);
             }
-            if reset {
-                // The return stream carries only subscription control; reset
-                // its send half so the server drops any partial control-frame
-                // parser state. The input-bearing `feedback_stream` is left
-                // untouched.
+            if let Some(sid) = return_stream
+                && read_return_half(conn, sid, &mut out)
+            {
+                reset = true;
+                // The dedicated return stream carries only subscription
+                // control; reset its send half so the server drops any
+                // partial control-frame parser state.
                 let _ = conn
                     .send_stream(sid)
                     .reset(quinn_proto::VarInt::from_u32(0));
@@ -1110,24 +1171,33 @@ impl ClientNet {
         }
     }
 
+    /// The HELLO queued at the head of a return stream (after its tag). It
+    /// preserves the original input-echo capability but drops `CAP_H264`
+    /// once the sticky `NoDecoder` fallback has fired, so opening diagnostics
+    /// cannot re-enable a codec the client already reported it cannot decode.
+    fn replay_hello(&self) -> Option<Vec<u8>> {
+        use ghostframe_protocol::feedback_stream::{HELLO_MSG_TYPE, HelloMsg};
+        let stored = self.hello_message.as_ref()?;
+        let mut hello = stored.clone();
+        if self.core.no_decoder_fallback()
+            && hello.first() == Some(&HELLO_MSG_TYPE)
+            && hello.len() >= 3
+            && let Ok(mut message) = HelloMsg::decode_body(&hello[3..])
+        {
+            message.caps.supports_h264 = false;
+            hello.clear();
+            message.encode(&mut hello);
+        }
+        Some(hello)
+    }
+
     fn queue_active_subscriptions(&mut self) {
-        if self.stats_subscribed {
-            let mut msg = Vec::new();
-            ghostframe_protocol::stats::StatsSubscribe { on: true }.encode(&mut msg);
-            self.pending_return_out.push_back(PendingMessage {
-                bytes: msg,
-                sent: 0,
-            });
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.trace_capture {
-            let mut msg = Vec::new();
-            ghostframe_protocol::trace::TraceSubscribe { on: true }.encode(&mut msg);
-            self.pending_return_out.push_back(PendingMessage {
-                bytes: msg,
-                sent: 0,
-            });
-        }
+        queue_active_subscriptions(
+            &mut self.pending_return_out,
+            self.stats_subscribed,
+            #[cfg(not(target_arch = "wasm32"))]
+            self.trace_capture,
+        );
     }
 
     fn recover_feedback_return(&mut self, now_us: u64) {
@@ -1444,6 +1514,28 @@ mod drain_tests {
         assert!(q.is_empty());
         assert_eq!(old_stream, vec![0x07, 1]);
         assert_eq!(replacement, vec![0x07, 1, 0, 1, 0x08, 1, 0, 1]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn queued_subscriptions_are_deduped_and_latest_state_appended() {
+        let mut q: VecDeque<PendingMessage> = VecDeque::new();
+        queue_active_subscriptions(&mut q, true, true);
+        assert_eq!(q.len(), 2, "stats on and trace on queued");
+        queue_active_subscriptions(&mut q, true, true);
+        assert_eq!(
+            q.len(),
+            2,
+            "identical latest subscriptions are not duplicated"
+        );
+        queue_active_subscriptions(&mut q, false, true);
+        assert_eq!(q.len(), 3, "changed stats state is appended");
+        let stats: Vec<&[u8]> = q
+            .iter()
+            .map(|m| m.bytes.as_slice())
+            .filter(|b| b.first() == Some(&0x07))
+            .collect();
+        assert_eq!(stats, vec![&[0x07, 1, 0, 1][..], &[0x07, 1, 0, 0][..]]);
     }
 
     #[test]

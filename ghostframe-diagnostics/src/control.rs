@@ -46,6 +46,10 @@ pub struct ControlResponse {
     /// Opaque lease id returned by [`ControlRequest::BeginCollection`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<CollectionLease>,
+    /// Diagnostics runtime instance that produced this reply. A timed
+    /// collector requires it to match the lease's instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<u64>,
     pub snapshot: Option<Snapshot>,
     pub error: Option<String>,
 }
@@ -379,6 +383,7 @@ mod tests {
                     generation: 1,
                 }),
                 lease: None,
+                instance: None,
                 snapshot: None,
                 error: None,
             };
