@@ -107,15 +107,17 @@ fn match_sensitive(text: &str, i: usize) -> Option<SensitiveMatch> {
         kind,
     };
 
-    // URLs (http/https), including query strings.
-    if (bytes[i..].starts_with(b"https://") || bytes[i..].starts_with(b"http://"))
-        && !prev.is_some_and(|p| p.is_ascii_alphanumeric())
-    {
-        let scheme_len = if bytes[i..].starts_with(b"https://") {
-            8
-        } else {
-            7
-        };
+    // URLs (http/https, scheme matched ASCII-case-insensitively), including
+    // query strings.
+    let rest = &bytes[i..];
+    let scheme_len = if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
+        8
+    } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
+        7
+    } else {
+        0
+    };
+    if scheme_len > 0 && !prev.is_some_and(|p| p.is_ascii_alphanumeric()) {
         let mut end = i + scheme_len;
         while end < len && !is_url_stop(bytes[end]) {
             end += 1;
@@ -566,6 +568,31 @@ mod tests {
         let not_ip = t.scrub_text("version 1.2.3 and time 12:34:56 ok");
         assert!(not_ip.contains("1.2.3"), "{not_ip}");
         assert!(not_ip.contains("12:34:56"), "{not_ip}");
+    }
+
+    #[test]
+    fn scrub_text_hides_uppercase_and_mixed_case_url_schemes() {
+        let mut t = TokenTable::default();
+        for input in [
+            "HTTPS://example.test/a?token=secret123",
+            "HtTpS://example.test/a?token=secret123",
+            "HTTP://example.test/a?token=secret123",
+            "HtTp://example.test/a?token=secret123",
+        ] {
+            let out = t.scrub_text(input);
+            assert!(
+                !out.contains("example.test") && !out.contains("secret123"),
+                "uppercase URL leaked: {out:?}"
+            );
+            assert!(out.starts_with("<URL-"), "expected URL token in {out:?}");
+            assert_eq!(t.scrub_text(input), out);
+        }
+        let out = t.scrub_text("HTTPS://example.test/a?token=secret123");
+        assert_eq!(
+            out,
+            t.scrub_text("HTTPS://example.test/a?token=secret123"),
+            "repeated uppercase URL should keep its token"
+        );
     }
 
     #[test]
