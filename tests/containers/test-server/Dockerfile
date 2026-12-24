@@ -158,6 +158,9 @@ COPY ghostframe-server-capi/build.rs ghostframe-server-capi/build.rs
 COPY ghostframe-server-capi/cbindgen.toml ghostframe-server-capi/cbindgen.toml
 # ghostframe-lib depends on ghostframe-protocol, so its full source is needed.
 COPY ghostframe-protocol/ ghostframe-protocol/
+# And on ghostframe-diagnostics, whose runtime gate, snapshot types and trace
+# ring are part of ghostframe-lib's server build.
+COPY ghostframe-diagnostics/ ghostframe-diagnostics/
 # And on ghostframe-h264-syntax (the H.264 bit I/O and SPS/PPS parsers it shares
 # with the native client): a path dependency, so its full source is needed too.
 COPY ghostframe-h264-syntax/ ghostframe-h264-syntax/
