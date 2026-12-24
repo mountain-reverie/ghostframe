@@ -846,8 +846,12 @@ both subscriptions on the stream they will read. The return half has no
 stream-kind byte. The same return half carries server trace records after a
 TRACE_SUBSCRIBE with
 `on` 1, only for the live owner-admitted connection and only while the
-process-local diagnostics gate is capturing. A client that never sends
-TRACE_SUBSCRIBE never receives a trace record; in Phase 1 the embedded browser
+process-local diagnostics gate is capturing. If the server aborts a deferred
+trace suffix (owner demotion or the local capture gate stopping), it resets
+that return half; a consumer subscribed to stats and traces must discard its
+partial frame, open a fresh feedback stream and re-subscribe both services.
+A client that never sends TRACE_SUBSCRIBE never receives a trace record; in
+Phase 1 the embedded browser
 client does not subscribe (its TLV receipt is deferred to Phase 2 under the
 wasm size gate), and the stats messages have no capability handshake because
 the web client is embedded in the server and both always ship together.

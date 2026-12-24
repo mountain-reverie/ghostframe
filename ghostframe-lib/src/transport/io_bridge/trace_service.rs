@@ -73,6 +73,18 @@ impl IoBridge {
         self.trace_snapshot_tx.subscribe()
     }
 
+    /// Whether the active diagnostics capture generation no longer matches
+    /// the trace ring's generation. Checked immediately before writing a trace
+    /// suffix or frame so a concurrent local stop/expiry cannot leak it.
+    pub(super) fn trace_tail_is_stale(&self) -> bool {
+        let live_generation = self
+            .diagnostics
+            .as_ref()
+            .and_then(|d| d.capturing_status())
+            .map(|s| s.generation);
+        live_generation.is_none() || live_generation != self.trace.generation
+    }
+
     /// Reconcile the trace ring with the runtime gate. Reads the monotonic
     /// clock only on the active path (via `Diagnostics::capturing_status`'s
     /// atomic fast path). Returns the active generation, or `None` when
@@ -242,13 +254,28 @@ impl IoBridge {
             self.trace.counters.records_sent = self.trace.counters.records_sent.saturating_add(1);
             return true;
         }
+        let stale = self.trace_tail_is_stale();
+        let mut aborted_tail = false;
         let outcome = match (
             self.sessions.wt_sessions.get_mut(&handle),
             self.server.connections.get_mut(&handle),
         ) {
+            (Some(wt), Some(conn)) if stale => {
+                if wt.stats_tail_is_trace() {
+                    aborted_tail = wt.abort_trace_tail(conn);
+                }
+                crate::transport::webtransport::StatsWrite::NoStream
+            }
             (Some(wt), Some(conn)) => wt.write_trace_frame(conn, frame),
             _ => crate::transport::webtransport::StatsWrite::NoStream,
         };
+        if aborted_tail {
+            self.trace.counters.records_dropped_blocked = self
+                .trace
+                .counters
+                .records_dropped_blocked
+                .saturating_add(1);
+        }
         match outcome {
             crate::transport::webtransport::StatsWrite::Written => {
                 self.trace.counters.records_sent =
@@ -982,6 +1009,31 @@ mod tests {
         diag.disable(crate::diagnostics::wall_now_ms());
         // service_stats reconciles the generation before flushing held tails.
         b.service_stats(pair.now);
+        assert_eq!(b.sessions.wt_sessions[&h].stats_tail_len(), 0);
+        assert!(!b.sessions.wt_sessions[&h].stats_tail_is_trace());
+        assert_eq!(b.trace.counters.records_dropped_blocked, 1);
+        step_with_bridge(&mut b, &mut pair, Duration::from_millis(5));
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_writer_aborts_a_stale_trace_tail_before_flushing() {
+        use ghostframe_protocol::stats::{MetricValue, StatsSample};
+        use std::time::Duration;
+
+        let diag = capturing();
+        let (mut b, mut pair, h) = owner_trace_stream(diag.clone());
+        fill_partial_trace_tail(&mut b, h);
+
+        // Disable after the last reconcile: the next frame writer must not
+        // flush the already-accepted trace suffix through the ordinary path.
+        diag.disable(crate::diagnostics::wall_now_ms());
+        let stats_frame = StatsSample {
+            schema_id: 1,
+            timestamp_us: 7,
+            values: vec![MetricValue::Text("x".repeat(200))],
+        }
+        .encode_frame();
+        assert!(!b.write_stats_counted(h, &stats_frame));
         assert_eq!(b.sessions.wt_sessions[&h].stats_tail_len(), 0);
         assert!(!b.sessions.wt_sessions[&h].stats_tail_is_trace());
         assert_eq!(b.trace.counters.records_dropped_blocked, 1);
