@@ -10,7 +10,7 @@ use ghostframe_client_core::echo::InputLatency;
 use ghostframe_client_core::{ClientConfig, ClientCore};
 use ghostframe_client_wasm::app::client::{diagnostics_snapshot, set_diagnostics_capture};
 use ghostframe_client_wasm::app::diagnostics;
-use ghostframe_web_ui::{CoreBackend, DiagnosticsControl, Logging, mount_stats_panel};
+use ghostframe_web_ui::{CoreBackend, DiagnosticsHooks, Logging, mount_stats_panel};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -145,10 +145,9 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
 
     // Synthetic secrets reach the bounded error/detail rings and are scrubbed
     // before export.
-    diagnostics::note_error(
-        "warning",
-        &format!("failed {HOME} key=tskey-auth-SYNTHETIC123 ip=10.0.0.7"),
-    );
+    diagnostics::note_error(&format!(
+        "failed {HOME} key=tskey-auth-SYNTHETIC123 ip=10.0.0.7"
+    ));
     set_diagnostics_capture(true).unwrap();
     assert!(diagnostics::capturing());
     diagnostics::note_latency(InputLatency {
@@ -177,19 +176,11 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
     assert_eq!(spy_network_calls(), 0);
 }
 
-struct BrowserDiagnostics;
-
-impl DiagnosticsControl for BrowserDiagnostics {
-    fn capturing(&self) -> bool {
-        diagnostics::capturing()
-    }
-
-    fn set_capturing(&self, on: bool) {
-        diagnostics::set_capture(on);
-    }
-
-    fn snapshot_json(&self) -> String {
-        diagnostics::snapshot_json()
+fn hooks() -> DiagnosticsHooks {
+    DiagnosticsHooks {
+        capturing: diagnostics::capturing,
+        set_capturing: diagnostics::set_capture,
+        snapshot_json: diagnostics::snapshot_json,
     }
 }
 
@@ -219,17 +210,14 @@ async fn panel_toggle_and_download_use_the_real_local_snapshot() {
     install_spies();
     let _guard = SpyGuard;
 
-    diagnostics::note_error(
-        "warning",
-        &format!("synthetic {HOME} tskey-auth-SYNTHETIC789"),
-    );
+    diagnostics::note_error(&format!("synthetic {HOME} tskey-auth-SYNTHETIC789"));
     let container: web_sys::HtmlElement =
         document().create_element("div").unwrap().unchecked_into();
     document().body().unwrap().append_child(&container).unwrap();
     let backend = Rc::new(CoreBackend::new_with_diagnostics(
         new_core(),
         Logging::load(),
-        Rc::new(BrowserDiagnostics),
+        hooks(),
     ));
     mount_stats_panel(container.clone(), backend).expect("mounts");
     settle().await;

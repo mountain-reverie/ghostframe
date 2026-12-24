@@ -676,18 +676,10 @@ impl PageSink {
         let totals = stats.totals();
         drop(stats);
 
-        diagnostics::note_stats_tick(diagnostics::TickSummary {
-            now_ms: now_ms_value.max(0.0).round() as u64,
-            line_built: lines.is_some(),
-            drained: totals,
-            nack_sent,
-            framebuffer: [fb.0, fb.1],
-            samples_accepted,
-            samples_rejected,
-        });
         let Some(lines) = lines else {
             return;
         };
+        diagnostics::note_stats(totals, samples_accepted, samples_rejected);
         for l in &lines {
             self.log.line(l);
         }
@@ -755,12 +747,8 @@ impl HookSink for PageSink {
                     raf_ticks,
                     nack_sent,
                 } => Some((*drained, *raf_ticks, *nack_sent)),
-                HookCall::Swallowed { message, .. } => {
-                    diagnostics::note_error("swallowed", message);
-                    None
-                }
-                HookCall::RendererError { message, .. } => {
-                    diagnostics::note_error("renderer", message);
+                HookCall::Swallowed { message, .. } | HookCall::RendererError { message, .. } => {
+                    diagnostics::note_error(message);
                     None
                 }
                 HookCall::Events { .. }
@@ -1062,7 +1050,11 @@ async fn run(
                     Rc::new(CoreBackend::new_with_diagnostics(
                         core.clone(),
                         logging.clone(),
-                        Rc::new(BrowserDiagnosticsControl),
+                        ghostframe_web_ui::DiagnosticsHooks {
+                            capturing: diagnostics::capturing,
+                            set_capturing: diagnostics::set_capture,
+                            snapshot_json: diagnostics::snapshot_json,
+                        },
                     )),
                 )
             });
@@ -1168,24 +1160,6 @@ type FrameLoop = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
 fn request_frame(f: &FrameLoop) {
     if let (Some(w), Some(c)) = (web_sys::window(), f.borrow().as_ref()) {
         let _ = w.request_animation_frame(c.as_ref().unchecked_ref());
-    }
-}
-
-/// The stats panel's view of the browser diagnostics capture. The state is
-/// local to the page thread (never persisted, never sent anywhere).
-struct BrowserDiagnosticsControl;
-
-impl ghostframe_web_ui::DiagnosticsControl for BrowserDiagnosticsControl {
-    fn capturing(&self) -> bool {
-        diagnostics::capturing()
-    }
-
-    fn set_capturing(&self, on: bool) {
-        diagnostics::set_capture(on);
-    }
-
-    fn snapshot_json(&self) -> String {
-        diagnostics::snapshot_json()
     }
 }
 

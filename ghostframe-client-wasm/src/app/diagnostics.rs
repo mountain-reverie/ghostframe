@@ -9,9 +9,7 @@
 //! detail ring. Text fields are scrubbed of paths, IPs, URLs, emails and
 //! tokens before export with the same minimal rules as the bundle redactor.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::fmt::Write as _;
+use std::cell::{Cell, RefCell};
 
 use ghostframe_client_core::echo::InputLatency;
 
@@ -23,40 +21,21 @@ pub const CLIENT_VERSION: &str = env!("GHOSTFRAME_CLIENT_VERSION");
 pub const MAX_RECENT_ERRORS: usize = 32;
 pub const MAX_DETAIL_ENTRIES: usize = 64;
 
-/// One stats tick's inputs, all allowlisted counters and dimensions.
-pub struct TickSummary {
-    pub now_ms: u64,
-    /// True when `StatsLine::on_tick` built a line on this tick. Only then is
-    /// a detail entry written (and only while capture is on).
-    pub line_built: bool,
-    pub drained: Drained,
-    pub nack_sent: u32,
-    pub framebuffer: [u32; 2],
-    pub samples_accepted: u64,
-    pub samples_rejected: u64,
-}
-
 struct State {
     capturing: bool,
-    started_at_ms: Option<u64>,
-    errors: VecDeque<(u64, &'static str, String)>,
+    errors: Vec<String>,
     detail_entries: usize,
     drained: Drained,
-    nack_sent: u32,
-    framebuffer: [u32; 2],
     samples_accepted: u64,
     samples_rejected: u64,
-    latest_latency: Option<(u32, u32, u8)>,
-    supports_h264: bool,
-    wire_epoch: u16,
+    latest_latency: Option<(u32, u32)>,
 }
 
 impl State {
     const fn new() -> Self {
         Self {
             capturing: false,
-            started_at_ms: None,
-            errors: VecDeque::new(),
+            errors: Vec::new(),
             detail_entries: 0,
             drained: Drained {
                 solid: 0,
@@ -64,98 +43,54 @@ impl State {
                 cdf53: 0,
                 h264: 0,
             },
-            nack_sent: 0,
-            framebuffer: [0, 0],
             samples_accepted: 0,
             samples_rejected: 0,
             latest_latency: None,
-            supports_h264: false,
-            wire_epoch: ghostframe_protocol::WIRE_EPOCH,
         }
     }
 
     fn push_detail(&mut self) {
-        if !self.capturing {
-            return;
-        }
-        if self.detail_entries < MAX_DETAIL_ENTRIES {
+        if self.capturing && self.detail_entries < MAX_DETAIL_ENTRIES {
             self.detail_entries += 1;
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn snapshot_json(&self, now_ms: u64) -> String {
-        let mut out = String::with_capacity(1024);
-        out.push_str("{\"schema_version\":");
-        let _ = write!(out, "{SCHEMA_VERSION}");
-        out.push_str(",\"source\":");
-        json_str(&mut out, SOURCE);
-        out.push_str(",\"client_version\":");
-        json_str(&mut out, CLIENT_VERSION);
-        let _ = write!(out, ",\"captured_at_ms\":{now_ms},\"capture\":{{\"mode\":");
-        json_str(&mut out, if self.capturing { "capture" } else { "off" });
-        out.push_str(",\"started_at_ms\":");
-        match self.started_at_ms.filter(|_| self.capturing) {
-            Some(ms) => {
-                let _ = write!(out, "{ms}");
+        let latency = match self.latest_latency {
+            Some((total, server)) => {
+                format!("{{\"total_us\":{total},\"server_us\":{server}}}")
             }
-            None => out.push_str("null"),
+            None => "null".to_string(),
+        };
+        let mut errors = String::new();
+        for message in &self.errors {
+            if !errors.is_empty() {
+                errors.push(',');
+            }
+            errors.push_str(&format!(
+                "{{\"message\":\"{}\"}}",
+                json_escape(&scrub_text(message))
+            ));
         }
-        let _ = write!(
-            out,
-            ",\"detail_entries\":{}}},\"stats_line\":{{\"drained\":{{\"solid\":{},\"palrle\":{},\"cdf53\":{},\"h264\":{}}},\"nack_sent\":{},\"framebuffer\":[{},{}],\"latest_latency\":",
+        format!(
+            "{{\"schema_version\":{SCHEMA_VERSION},\"source\":\"{SOURCE}\",\"client_version\":\"{CLIENT_VERSION}\",\"captured_at_ms\":{now_ms},\"capture\":{{\"mode\":\"{}\",\"detail_entries\":{}}},\"stats_line\":{{\"drained\":[{},{},{},{}],\"latest_latency\":{latency}}},\"core_stats\":{{\"samples_accepted\":{},\"samples_rejected\":{}}},\"capabilities\":{{\"supports_h264\":{}}},\"recent_errors\":[{errors}],\"traces\":[]}}",
+            if self.capturing { "capture" } else { "off" },
             self.detail_entries,
             self.drained.solid,
             self.drained.palrle,
             self.drained.cdf53,
             self.drained.h264,
-            self.nack_sent,
-            self.framebuffer[0],
-            self.framebuffer[1]
-        );
-        match self.latest_latency {
-            Some((total, server, source)) => {
-                let _ = write!(
-                    out,
-                    "{{\"total_us\":{total},\"server_us\":{server},\"echo_source\":{source}}}"
-                );
-            }
-            None => out.push_str("null"),
-        }
-        let _ = write!(
-            out,
-            "}},\"core_stats\":{{\"samples_accepted\":{},\"samples_rejected\":{}}},\"capabilities\":{{\"supports_h264\":{},\"wire_epoch\":{}}},\"recent_errors\":[",
-            self.samples_accepted, self.samples_rejected, self.supports_h264, self.wire_epoch
-        );
-        for (i, (at, site, message)) in self.errors.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            let _ = write!(out, "{{\"at_ms\":{at},\"site\":");
-            json_str(&mut out, site);
-            out.push_str(",\"message\":");
-            json_str(&mut out, &scrub_text(message));
-            out.push('}');
-        }
-        out.push_str("],\"traces\":[]}");
-        out
+            self.samples_accepted,
+            self.samples_rejected,
+            CAP.with(|c| c.get())
+        )
     }
-}
-
-fn json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => out.push('?'),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State::new()) };
+    static CAP: Cell<bool> = const { Cell::new(false) };
 }
 
 fn now_ms() -> u64 {
@@ -181,20 +116,10 @@ pub fn capturing() -> bool {
 /// detail; the always-on baseline (recent errors, counters, latency summary)
 /// remains. Never touches the network or persists the flag.
 pub fn set_capture(on: bool) {
-    set_capture_at(on, now_ms());
-}
-
-fn set_capture_at(on: bool, now_ms: u64) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        if on {
-            if !s.capturing {
-                s.capturing = true;
-                s.started_at_ms = Some(now_ms);
-            }
-        } else {
-            s.capturing = false;
-            s.started_at_ms = None;
+        s.capturing = on;
+        if !on {
             s.detail_entries = 0;
         }
     });
@@ -202,22 +127,18 @@ fn set_capture_at(on: bool, now_ms: u64) {
 
 /// Record the renderer's probed capabilities once at startup.
 pub fn set_capabilities(supports_h264: bool) {
-    STATE.with(|s| s.borrow_mut().supports_h264 = supports_h264);
+    CAP.with(|c| c.set(supports_h264));
 }
 
-/// One `AfterPaint` stats tick. The summary updates always; a detail entry is
-/// only written when capture is on and a stats line was built.
-pub fn note_stats_tick(t: TickSummary) {
+/// One built stats line. The summary updates and, while capture is on, records
+/// a detail entry.
+pub fn note_stats(drained: Drained, accepted: u64, rejected: u64) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.drained = t.drained;
-        s.nack_sent = t.nack_sent;
-        s.framebuffer = t.framebuffer;
-        s.samples_accepted = t.samples_accepted;
-        s.samples_rejected = t.samples_rejected;
-        if t.line_built && s.capturing {
-            s.push_detail();
-        }
+        s.drained = drained;
+        s.samples_accepted = accepted;
+        s.samples_rejected = rejected;
+        s.push_detail();
     });
 }
 
@@ -226,26 +147,20 @@ pub fn note_stats_tick(t: TickSummary) {
 pub fn note_latency(latency: InputLatency) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.latest_latency = Some((latency.total_us, latency.server_us, latency.echo_source));
-        if s.capturing {
-            s.push_detail();
-        }
+        s.latest_latency = Some((latency.total_us, latency.server_us));
+        s.push_detail();
     });
 }
 
 /// A warning/error reached the page. Kept in the bounded always-on baseline;
 /// fields are scrubbed at snapshot time before export.
-pub fn note_error(site: &'static str, message: &str) {
-    note_error_at(site, message, now_ms());
-}
-
-fn note_error_at(site: &'static str, message: &str, at_ms: u64) {
+pub fn note_error(message: &str) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         if s.errors.len() == MAX_RECENT_ERRORS {
-            s.errors.pop_front();
+            s.errors.remove(0);
         }
-        s.errors.push_back((at_ms, site, message.to_string()));
+        s.errors.push(message.to_string());
     });
 }
 
@@ -255,8 +170,59 @@ pub fn snapshot_json() -> String {
     snapshot_json_at(now_ms())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn snapshot_json_at(now_ms: u64) -> String {
     STATE.with(|s| s.borrow().snapshot_json(now_ms))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn snapshot_json_at(now_ms: u64) -> String {
+    use wasm_bindgen::JsValue as V;
+    const JS: &str = r#"v=v.split('|');const sc=s=>s.replace(/https?:\/\/\S+|\/(?:home|root)\/\S+|tskey-[\w.~+@:%-]+|[\w.~+@:%-]+@[\w.~+@:%-]*\.[\w.~+@:%-]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*::[0-9a-f:.]+|[\w.~+@:%-]{24,}/gi,m=>m[0]=='h'||m[0]=='H'?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':/^[\d.]+$/.test(m)||m.includes('::')?'<IP>':'<TOKEN>');const er=e.map(x=>({message:sc(x)}));return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:v[11],captured_at_ms:+v[0],capture:{mode:v[1]=='1'?'capture':'off',detail_entries:+v[2]},stats_line:{drained:[+v[3],+v[4],+v[5],+v[6]],latest_latency:v[7]<0?null:{total_us:+v[7],server_us:+v[8]}},core_stats:{samples_accepted:+v[9],samples_rejected:+v[10]},capabilities:{supports_h264:v[12]=='1'},recent_errors:er,traces:[]})"#;
+    let (data, errors) = STATE.with(|s| {
+        let s = s.borrow();
+        let (lt, ls) = match s.latest_latency {
+            Some((t, sv)) => (i64::from(t), i64::from(sv)),
+            None => (-1, -1),
+        };
+        let data = format!(
+            "{now_ms}|{}|{}|{}|{}|{}|{}|{lt}|{ls}|{}|{}|{}|{}",
+            u8::from(s.capturing),
+            s.detail_entries,
+            s.drained.solid,
+            s.drained.palrle,
+            s.drained.cdf53,
+            s.drained.h264,
+            s.samples_accepted,
+            s.samples_rejected,
+            CLIENT_VERSION,
+            u8::from(CAP.with(|c| c.get()))
+        );
+        let errors: js_sys::Array = js_sys::Array::new();
+        for message in &s.errors {
+            errors.push(&V::from_str(message));
+        }
+        (data, errors)
+    });
+    js_sys::Function::new_with_args("v,e", JS)
+        .call2(&V::NULL, &V::from_str(&data), &errors)
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 // ---- minimal local scrub (same rules as ghostframe-diagnostics::redact) ----
@@ -267,31 +233,55 @@ fn snapshot_json_at(now_ms: u64) -> String {
 
 /// Replace sensitive literals in `text` with fixed placeholders, leaving
 /// ordinary timing/key-value text intact.
+#[inline(never)]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub fn scrub_text(text: &str) -> String {
     let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
+    let mut out = String::with_capacity(bytes.len());
     let mut i = 0;
-    while i < len {
-        if let Some((end, prefix, placeholder)) = match_sensitive(text, i) {
-            if prefix > 0 {
-                out.push_str(&text[i..i + prefix]);
+    while i < bytes.len() {
+        let rest = &text[i..];
+        let b = bytes[i];
+        if bytes[i..].starts_with(b"/home/") || bytes[i..].starts_with(b"/root/") {
+            while i < bytes.len() && !is_stop(bytes[i]) {
+                i += 1;
             }
-            out.push_str(placeholder);
-            i = end;
-            continue;
+            out.push_str("<PATH>");
+        } else if is_http(&bytes[i..]) {
+            while i < bytes.len() && !is_stop(bytes[i]) {
+                i += 1;
+            }
+            out.push_str("<URL>");
+        } else if bytes[i..].starts_with(b"tskey-") {
+            while i < bytes.len() && is_tok(bytes[i]) {
+                i += 1;
+            }
+            out.push_str("<TOKEN>");
+        } else if is_tok(b) {
+            let start = i;
+            while i < bytes.len() && is_tok(bytes[i]) {
+                i += 1;
+            }
+            let tok = &text[start..i];
+            if tok.bytes().any(|b| b == b'@') && tok.bytes().any(|b| b == b'.') {
+                out.push_str("<EMAIL>");
+            } else if looks_like_ip(tok) {
+                out.push_str("<IP>");
+            } else if looks_like_long_token(tok) {
+                out.push_str("<TOKEN>");
+            } else {
+                out.push_str(tok);
+            }
+        } else {
+            let ch = rest.chars().next().expect("character boundary");
+            out.push(ch);
+            i += ch.len_utf8();
         }
-        let ch = text[i..].chars().next().expect("character boundary");
-        out.push(ch);
-        i += ch.len_utf8();
     }
     out
 }
 
-fn is_word(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-' | b'~' | b'@')
-}
-
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn is_stop(b: u8) -> bool {
     b.is_ascii_whitespace()
         || b.is_ascii_control()
@@ -313,202 +303,43 @@ fn is_stop(b: u8) -> bool {
         )
 }
 
-fn match_sensitive(text: &str, i: usize) -> Option<(usize, usize, &'static str)> {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let b = bytes[i];
-    let rest = &bytes[i..];
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn is_tok(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-' | b'~' | b'@' | b':')
+}
 
-    // URLs with an ASCII-case-insensitive scheme.
-    let scheme = if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
-        8
-    } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
-        7
-    } else {
-        0
-    };
-    if scheme > 0 {
-        let mut end = i + scheme;
-        while end < len && !is_stop(bytes[end]) {
-            end += 1;
-        }
-        while end > i + scheme && matches!(bytes[end - 1], b'.' | b',' | b';' | b':' | b'!' | b'?')
-        {
-            end -= 1;
-        }
-        if end > i + scheme {
-            return Some((end, 0, "<URL>"));
-        }
-    }
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn is_http(rest: &[u8]) -> bool {
+    (rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://"))
+        || (rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://"))
+}
 
-    // Home/root paths.
-    if rest.starts_with(b"/home/") || rest.starts_with(b"/root/") {
-        let mut end = i;
-        while end < len && !is_stop(bytes[end]) {
-            end += 1;
-        }
-        while end > i && matches!(bytes[end - 1], b'.' | b',' | b';' | b':') {
-            end -= 1;
-        }
-        if end > i {
-            return Some((end, 0, "<PATH>"));
-        }
-    }
-
-    // IPv6 literals: compressed `::` or eight groups.
-    if b.is_ascii_hexdigit() || b == b':' {
-        let mut end = i;
-        let mut colons = 0u8;
-        let mut has_hex = false;
-        while end < len && (bytes[end].is_ascii_hexdigit() || matches!(bytes[end], b':' | b'.')) {
-            if bytes[end] == b':' {
-                colons = colons.saturating_add(1);
-            } else if bytes[end].is_ascii_hexdigit() {
-                has_hex = true;
-            }
-            end += 1;
-        }
-        if has_hex && end > i + 1 {
-            let candidate = &text[i..end];
-            if (candidate.contains("::") || colons == 7)
-                && !(end < len
-                    && (bytes[end].is_ascii_alphanumeric()
-                        || bytes[end] == b':'
-                        || bytes[end] == b'.'))
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn looks_like_ip(tok: &str) -> bool {
+    let colons = tok.bytes().filter(|&b| b == b':').count();
+    if colons == 0 {
+        let mut parts = 0;
+        for part in tok.split('.') {
+            if part.is_empty()
+                || part.len() > 3
+                || !part.bytes().all(|b| b.is_ascii_digit())
+                || part.bytes().fold(0u32, |v, b| v * 10 + u32::from(b - b'0')) > 255
             {
-                return Some((end, 0, "<IP>"));
-            }
-        }
-    }
-
-    // Explicit `Bearer <token>` (keep the word and spaces, hide the token).
-    if b.eq_ignore_ascii_case(&b'b') && rest.len() >= 6 && rest[..6].eq_ignore_ascii_case(b"bearer")
-    {
-        let mut start = i + 6;
-        while start < len && bytes[start].is_ascii_whitespace() {
-            start += 1;
-        }
-        if start > i + 6 && start < len {
-            let mut end = start;
-            while end < len && (is_word(bytes[end]) || bytes[end] == b'/' || bytes[end] == b'=') {
-                end += 1;
-            }
-            if end > start {
-                return Some((end, start - i, "<TOKEN>"));
-            }
-        }
-    }
-
-    // Email addresses, IPv4 literals and tokens.
-    if is_word(b) {
-        let mut end = i;
-        let mut at = false;
-        let mut dot_after_at = false;
-        while end < len && is_word(bytes[end]) {
-            if bytes[end] == b'@' {
-                if at {
-                    break;
-                }
-                at = true;
-            } else if at && bytes[end] == b'.' {
-                dot_after_at = true;
-            }
-            end += 1;
-        }
-        while end > i && matches!(bytes[end - 1], b'.' | b'-') {
-            end -= 1;
-        }
-        if end > i {
-            let candidate = &text[i..end];
-            if at && dot_after_at && end > i + 2 {
-                return Some((end, 0, "<EMAIL>"));
-            }
-            if !at && looks_like_ipv4(candidate) {
-                return Some((end, 0, "<IP>"));
-            }
-            if has_secret_prefix(candidate) || looks_like_long_token(candidate) {
-                return Some((end, 0, "<TOKEN>"));
-            }
-        }
-    }
-
-    None
-}
-
-fn looks_like_ipv4(s: &str) -> bool {
-    let mut parts = 0u8;
-    let mut digits = 0u8;
-    let mut value = 0u32;
-    for b in s.bytes().chain(core::iter::once(b'.')) {
-        if b == b'.' {
-            if digits == 0 {
                 return false;
             }
-            parts = parts.saturating_add(1);
-            digits = 0;
-            value = 0;
-        } else if b.is_ascii_digit() {
-            if digits == 3 {
-                return false;
-            }
-            value = value * 10 + u32::from(b - b'0');
-            digits = digits.saturating_add(1);
-        } else {
-            return false;
+            parts += 1;
         }
-        if value > 255 {
-            return false;
-        }
+        return parts == 4;
     }
-    parts == 4
+    (tok.as_bytes().windows(2).any(|w| w == b"::") || colons == 7)
+        && tok
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
 }
 
-const SECRET_PREFIXES: &[&str] = &[
-    "tskey-",
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "github_pat_",
-    "xoxb-",
-    "xoxp-",
-    "xoxa-",
-    "sk_live_",
-    "sk_test_",
-    "sk-",
-    "AKIA",
-];
-
-fn has_secret_prefix(candidate: &str) -> bool {
-    SECRET_PREFIXES.iter().any(|prefix| {
-        candidate.starts_with(prefix)
-            && candidate.len() >= prefix.len() + 3
-            && candidate.as_bytes()[prefix.len()..]
-                .iter()
-                .any(|b| b.is_ascii_alphanumeric())
-    })
-}
-
-fn looks_like_long_token(candidate: &str) -> bool {
-    let bytes = candidate.as_bytes();
-    if bytes.len() < 24 {
-        return false;
-    }
-    let (mut letters, mut digits, mut upper, mut lower) = (0usize, 0usize, 0usize, 0usize);
-    for &b in bytes {
-        if b.is_ascii_digit() {
-            digits += 1;
-        } else if b.is_ascii_uppercase() {
-            letters += 1;
-            upper += 1;
-        } else if b.is_ascii_lowercase() {
-            letters += 1;
-            lower += 1;
-        } else if !matches!(b, b'-' | b'_' | b'.' | b'~' | b'+') {
-            return false;
-        }
-    }
-    letters >= 8 && (bytes.len() >= 32 || digits >= 4 || (digits >= 2 && upper > 0 && lower > 0))
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn looks_like_long_token(tok: &str) -> bool {
+    tok.len() >= 24 && tok.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 #[cfg(test)]
@@ -539,7 +370,7 @@ mod tests {
         assert_eq!(off["capture"]["detail_entries"], 0);
         assert_eq!(off["traces"].as_array().unwrap().len(), 0);
 
-        set_capture_at(true, 100);
+        set_capture(true);
         assert!(capturing());
         note_latency(InputLatency {
             total_us: 1,
@@ -548,14 +379,12 @@ mod tests {
         });
         let on = parsed(&snapshot_json_at(110));
         assert_eq!(on["capture"]["mode"], "capture");
-        assert_eq!(on["capture"]["started_at_ms"], 100);
         assert_eq!(on["capture"]["detail_entries"], 1);
 
-        set_capture_at(false, 120);
+        set_capture(false);
         assert!(!capturing());
         let after = parsed(&snapshot_json_at(130));
         assert_eq!(after["capture"]["mode"], "off");
-        assert_eq!(after["capture"]["started_at_ms"], serde_json::Value::Null);
         assert_eq!(after["capture"]["detail_entries"], 0);
     }
 
@@ -569,7 +398,7 @@ mod tests {
         });
         assert_eq!(parsed(&snapshot_json_at(1))["capture"]["detail_entries"], 0);
 
-        set_capture_at(true, 0);
+        set_capture(true);
         for _ in 0..(MAX_DETAIL_ENTRIES + 5) {
             note_latency(InputLatency {
                 total_us: 1,
@@ -584,22 +413,18 @@ mod tests {
     #[test]
     fn snapshot_has_the_documented_shape_and_scrubs_secrets() {
         reset();
-        set_capture_at(true, 100);
+        set_capture(true);
         set_capabilities(true);
-        note_stats_tick(TickSummary {
-            now_ms: 150,
-            line_built: true,
-            drained: Drained {
+        note_stats(
+            Drained {
                 solid: 1,
                 palrle: 2,
                 cdf53: 3,
                 h264: 4,
             },
-            nack_sent: 1,
-            framebuffer: [1920, 1080],
-            samples_accepted: 4,
-            samples_rejected: 1,
-        });
+            4,
+            1,
+        );
         note_latency(InputLatency {
             total_us: 31_000,
             server_us: 4_500,
@@ -608,7 +433,7 @@ mod tests {
         let message = format!(
             "failed {HOME} key=tskey-auth-SYNTHETIC123 url=http://example.test/a ip=10.0.0.7 mail=a@b.co"
         );
-        note_error_at("warning", &message, 170);
+        note_error(&message);
 
         let encoded = snapshot_json_at(200);
         let json = parsed(&encoded);
@@ -629,15 +454,10 @@ mod tests {
         assert_eq!(json["schema_version"], 1);
         assert_eq!(json["source"], "ghostframe-browser");
         assert_eq!(json["capture"]["mode"], "capture");
-        assert_eq!(json["stats_line"]["drained"]["solid"], 1);
-        assert_eq!(json["stats_line"]["framebuffer"][0], 1920);
+        assert_eq!(json["stats_line"]["drained"][0], 1);
         assert_eq!(json["stats_line"]["latest_latency"]["total_us"], 31_000);
         assert_eq!(json["core_stats"]["samples_accepted"], 4);
         assert_eq!(json["capabilities"]["supports_h264"], true);
-        assert_eq!(
-            json["capabilities"]["wire_epoch"],
-            u64::from(ghostframe_protocol::WIRE_EPOCH)
-        );
         assert_eq!(json["recent_errors"].as_array().unwrap().len(), 1);
         assert_eq!(json["traces"].as_array().unwrap().len(), 0);
 
@@ -661,7 +481,7 @@ mod tests {
     fn recent_errors_are_an_always_on_bounded_baseline() {
         reset();
         for i in 0..(MAX_RECENT_ERRORS + 4) {
-            note_error_at("warning", &format!("warning {i}"), i as u64);
+            note_error(&format!("warning {i}"));
         }
         let snap = parsed(&snapshot_json_at(999));
         assert_eq!(
