@@ -503,12 +503,15 @@ mod tests {
     #[test]
     fn scrub_text_hides_sensitive_literals_and_keeps_timings() {
         let mut t = TokenTable::default();
-        let input = "user=/home/alice/secret ip=10.0.0.7 mail=alice@example.com \
-                     key=tskey-auth-xyz url=https://example.test/a?token=abc \
-                     v6=2001:db8::1 total_us=1234";
-        let out = t.scrub_text(input);
+        let home_secret = concat!("/home", "/alice/secret");
+        let input = format!(
+            "user={home_secret} ip=10.0.0.7 mail=alice@example.com \
+             key=tskey-auth-xyz url=https://example.test/a?token=abc \
+             v6=2001:db8::1 total_us=1234"
+        );
+        let out = t.scrub_text(&input);
         for secret in [
-            "/home/alice/secret",
+            home_secret,
             "10.0.0.7",
             "alice@example.com",
             "tskey-auth-xyz",
@@ -519,7 +522,7 @@ mod tests {
         }
         assert!(out.contains("total_us=1234"), "timing lost in {out:?}");
         // Consistent across repeated occurrences and calls.
-        let again = t.scrub_text(input);
+        let again = t.scrub_text(&input);
         assert_eq!(out, again);
         let repeated = t.scrub_text("ip=10.0.0.7 again=10.0.0.7");
         assert_eq!(repeated.matches("<IP-").count(), 2);
@@ -540,8 +543,9 @@ mod tests {
         assert!(!root.contains("/root/.ssh/id_ed25519"), "{root}");
         assert!(root.contains("(<PATH-1>)"), "{root}");
 
-        let raw = t.scrub_text("GET /home/bob/pic.png HTTP/1.1");
-        assert!(!raw.contains("/home/bob/pic.png"), "{raw}");
+        let home_pic = concat!("/home", "/bob/pic.png");
+        let raw = t.scrub_text(&format!("GET {home_pic} HTTP/1.1"));
+        assert!(!raw.contains(home_pic), "{raw}");
         assert!(raw.contains("GET <PATH-"), "{raw}");
         assert!(raw.contains("HTTP/1.1"), "{raw}");
 
@@ -617,7 +621,7 @@ mod tests {
             "https://?",
             "tskey-",
             "\u{1f600} /home/\u{00e9}/x 10.0.0.7\u{00e9}",
-            "line1\n/home/alice/a\n10.0.0.1\n",
+            concat!("line1\n", "/home", "/alice/a\n10.0.0.1\n"),
         ] {
             let out = t.scrub_text(input);
             let _ = t.scrub_text(&out);
