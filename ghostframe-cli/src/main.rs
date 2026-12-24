@@ -38,6 +38,7 @@ fn run() -> Result<(), CommandError> {
             commands::login(authkey, login_server, hostname)
         }
         Command::Logout => commands::logout(),
+        Command::Diagnostics { command } => ghostframe_cli::diagnostics::run(command),
         Command::Connect {
             host,
             port,
