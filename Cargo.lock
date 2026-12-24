@@ -1987,6 +1987,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghostframe-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ghostframe-e2e"
 version = "0.1.0"
 dependencies = [
