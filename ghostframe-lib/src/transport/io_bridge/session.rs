@@ -126,8 +126,10 @@ pub(super) struct Sessions {
     ///
     /// Keyed by sender: one connection's partial message must never be
     /// completed by another connection's bytes. Removed in `forget_session`.
-    pub(super) feedback_recv_bufs:
-        HashMap<ConnectionHandle, ghostframe_protocol::feedback_stream::FeedbackStreamReader>,
+    pub(super) feedback_recv_bufs: HashMap<
+        (ConnectionHandle, Option<quinn_proto::StreamId>),
+        ghostframe_protocol::feedback_stream::FeedbackStreamReader,
+    >,
     /// One reader per repair-status stream (FEC v2 rev 6), keyed by the
     /// connection and the stream. Removed in `forget_session`.
     pub(super) status_streams:
@@ -765,7 +767,9 @@ impl IoBridge {
             self.reset_h264_session();
         }
         self.sessions.wt_sessions.remove(&handle);
-        self.sessions.feedback_recv_bufs.remove(&handle);
+        self.sessions
+            .feedback_recv_bufs
+            .retain(|(h, _), _| *h != handle);
         self.sessions
             .status_streams
             .retain(|(h, _), _| *h != handle);

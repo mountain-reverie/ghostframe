@@ -120,8 +120,8 @@ capture, display-mode and C API limit that is not a wire limit.
 | --- | --- | --- |
 | WebTransport datagrams | server to client | FEC frames (section 3) holding records (section 4) |
 | WebTransport datagrams | client to server | ACK, LOSS_REPORT, REPAIR_REQUEST, TILE_NACK, FRAME_ACK (section 5) |
-| Feedback stream (a client-opened bidirectional stream, stream kind 0x01) | client to server | HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO, DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE, TRACE_SUBSCRIBE (section 6) |
-| The same stream, return half | server to client | stats messages and trace records (section 8); no stream-kind byte |
+| Feedback stream(s) (client-opened bidirectional streams, stream kind 0x01) | client to server | HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO, DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE, TRACE_SUBSCRIBE (section 6) |
+| A feedback stream's return half | server to client | stats messages and trace records (section 8) on the stream that carried the subscription; no stream-kind byte |
 | Repair-status stream (a second client-opened bidirectional stream, stream kind 0x02) | client to server | RECOVERED, CONTENT_REJECTED, DECLINED (section 7) |
 
 The server opens no streams of its own except the HTTP/3 control stream.
@@ -682,12 +682,18 @@ gap grows with the arrival gap.
 
 ## 6. The feedback stream
 
-A client opens one bidirectional stream. Its first byte is the stream kind
-`STREAM_KIND_FEEDBACK` (0x01); the server consumes it. What follows is a
-sequence of `[type u8][len u16][body]` (section 1, Framing), the types from
-`CLIENT_STREAM_TYPES` (`ghostframe-protocol/src/feedback_stream.rs`).
-A stream read can split a write, so the reader keeps the unread tail until the
-rest of a message arrives; a `len` over 1020 fails the stream
+A client opens one or more feedback streams. Each stream's first byte is the
+stream kind `STREAM_KIND_FEEDBACK` (0x01); the server consumes it. What follows
+on that stream is a sequence of `[type u8][len u16][body]` (section 1,
+Framing), the types from `CLIENT_STREAM_TYPES`
+(`ghostframe-protocol/src/feedback_stream.rs`). A stream read can split a
+write, so each stream keeps its own unread tail until the rest of a message
+arrives; a replacement stream starts at a message boundary and its reader is
+dropped when the old stream ends. The native client keeps input and ordinary
+feedback on its primary feedback stream and sends `STATS_SUBSCRIBE` /
+`TRACE_SUBSCRIBE` (with the stats/trace return half) on a dedicated feedback
+stream, so resetting a trace-bearing return half cannot interrupt input. A
+`len` over 1020 fails the stream
 (`feedback_stream_failed`). An unknown type is skipped by `len` and counted
 (`unknown_feedback_types`); so is a body that does not decode
 (`feedback_malformed`). A stream whose first byte is not a known stream kind is
@@ -831,9 +837,10 @@ later bytes, and a client that sees a stream fail must open a new one.
 ## 8. The stats and trace stream
 
 The numbers for the stats panel travel on the **return half of the feedback
-stream**, after a client sends STATS_SUBSCRIBE with `on` 1
-(`ghostframe-protocol/src/stats.rs`). The return half has no stream-kind byte.
-The same return half carries server trace records after a TRACE_SUBSCRIBE with
+stream that carried the subscription**, after a client sends STATS_SUBSCRIBE
+with `on` 1 (`ghostframe-protocol/src/stats.rs`). The return half has no
+stream-kind byte. The same return half carries server trace records after a
+TRACE_SUBSCRIBE with
 `on` 1, only for the live owner-admitted connection and only while the
 process-local diagnostics gate is capturing. A client that never sends
 TRACE_SUBSCRIBE never receives a trace record; in Phase 1 the embedded browser

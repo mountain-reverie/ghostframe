@@ -9,11 +9,11 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ghostframe_diagnostics::{
-    AttrValue, Bundle, CaptureStatus, ControlRequest, ControlResponse, DEFAULT_CAPTURE_TTL_MS,
-    KeyValue, LogRecord, MAX_CAPTURE_TTL_MS, Metric, MetricKind, MetricPoint, Mode, Resource,
-    ServerTraceRecord, Snapshot, TokenTable, TraceJoinStats, TraceSample, build_traces_with_stats,
-    bundle_salt, logs_jsonl_line, metrics_jsonl_line, resource, send_unix, server_socket_path,
-    socket_dir, traces_jsonl_line,
+    AttrValue, Bundle, CaptureStatus, CollectionLease, ControlRequest, ControlResponse,
+    DEFAULT_CAPTURE_TTL_MS, KeyValue, LogRecord, MAX_CAPTURE_TTL_MS, Metric, MetricKind,
+    MetricPoint, Mode, Resource, ServerTraceRecord, Snapshot, TokenTable, TraceJoinStats,
+    TraceSample, build_traces_with_stats, bundle_salt, logs_jsonl_line, metrics_jsonl_line,
+    resource, send_unix, server_socket_path, socket_dir, traces_jsonl_line,
 };
 use serde_json::Value;
 
@@ -1193,11 +1193,11 @@ fn server_metrics(snapshot: &Snapshot, capture: &CaptureStatus) -> Vec<Metric> {
 
 #[derive(Default)]
 struct DisableGuard {
-    leases: Vec<(PathBuf, u64)>,
+    leases: Vec<(PathBuf, CollectionLease)>,
 }
 
 impl DisableGuard {
-    fn push(&mut self, socket: PathBuf, lease: u64) {
+    fn push(&mut self, socket: PathBuf, lease: CollectionLease) {
         if !self.leases.iter().any(|(path, _)| path == &socket) {
             self.leases.push((socket, lease));
         }
@@ -1500,8 +1500,8 @@ mod tests {
             let handle = std::thread::spawn(move || {
                 let mut capture = initial;
                 let mut manual = capture.mode == Mode::Capture;
-                let mut collections: Vec<u64> = Vec::new();
-                let mut leased = 1u64;
+                let mut collections: Vec<CollectionLease> = Vec::new();
+                let mut leased = CollectionLease { instance: 1, id: 1 };
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
@@ -1554,7 +1554,7 @@ mod tests {
                                         capture.window_end_ms = Some(deadline);
                                     }
                                     let lease = leased;
-                                    leased += 1;
+                                    leased.id += 1;
                                     collections.push(lease);
                                     ControlResponse {
                                         ok: true,
@@ -1925,7 +1925,9 @@ mod tests {
         assert!(requests.contains(&ControlRequest::Snapshot));
         assert_eq!(
             requests.last(),
-            Some(&ControlRequest::EndCollection { lease: 1 })
+            Some(&ControlRequest::EndCollection {
+                lease: CollectionLease { instance: 1, id: 1 },
+            })
         );
 
         assert_eq!(report.out, out);
@@ -2268,7 +2270,9 @@ mod tests {
         );
         assert_eq!(
             client_requests.last(),
-            Some(&ControlRequest::EndCollection { lease: 1 })
+            Some(&ControlRequest::EndCollection {
+                lease: CollectionLease { instance: 1, id: 1 },
+            })
         );
         assert_eq!(report.capture.mode, Mode::Capture);
     }

@@ -146,7 +146,12 @@ impl IoBridge {
     /// Apply a well-formed `TRACE_SUBSCRIBE` from the live session `from`.
     /// Only an owner-admitted connection may start receiving records; listed
     /// users/tags remain connected but get nothing.
-    pub(super) fn apply_trace_subscribe(&mut self, from: ConnectionHandle, on: bool) {
+    pub(super) fn apply_trace_subscribe(
+        &mut self,
+        from: ConnectionHandle,
+        stream: Option<quinn_proto::StreamId>,
+        on: bool,
+    ) {
         if !self.is_owner_admitted(from) {
             self.trace.subscriptions.remove(&from);
             self.trace.counters.subscribes_refused =
@@ -158,7 +163,10 @@ impl IoBridge {
                 .sessions
                 .wt_sessions
                 .get_mut(&from)
-                .is_some_and(|wt| wt.note_trace_subscribe());
+                .is_some_and(|wt| match stream {
+                    Some(sid) => wt.note_trace_subscribe_on(sid),
+                    None => wt.note_trace_subscribe(),
+                });
             self.trace.subscriptions.insert(from);
             tracing::debug!(target: LOG_TARGET, ?from, pinned, "trace subscription started");
         } else {

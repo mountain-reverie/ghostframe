@@ -184,6 +184,16 @@ pub struct WebTransportServer {
     ended_status_streams: Vec<StreamId>,
     /// Streams whose first payload byte said "feedback": not looked at again.
     feedback_classified: std::collections::HashSet<StreamId>,
+    /// Feedback streams the peer finished or reset since the last
+    /// [`Self::drain_ended_feedback_streams`]: the bridge frees the partial
+    /// message reader it keeps for that stream, or a replacement stream's
+    /// first bytes would be appended to the old prefix.
+    ended_feedback_streams: Vec<StreamId>,
+    /// Streams whose server-to-client half was reset when a trace tail was
+    /// aborted. They stay readable for ordinary client input, but a stray
+    /// subscription on one must not pin it as the stats/trace return stream
+    /// again.
+    retired_return_streams: std::collections::HashSet<StreamId>,
     /// Streams whose stream-kind byte was neither known kind, since the last
     /// [`Self::take_unknown_stream_kinds`]. Each was abandoned: its bytes are
     /// read and discarded.
@@ -222,6 +232,8 @@ impl WebTransportServer {
             repair_status_streams: std::collections::HashSet::new(),
             ended_status_streams: Vec::new(),
             feedback_classified: std::collections::HashSet::new(),
+            ended_feedback_streams: Vec::new(),
+            retired_return_streams: std::collections::HashSet::new(),
             unknown_stream_kinds: 0,
             abandoned_streams: std::collections::HashSet::new(),
             origin_policy: Arc::new(OriginPolicy::default()),
@@ -427,7 +439,18 @@ impl WebTransportServer {
         if self.repair_status_streams.remove(&sid) {
             self.ended_status_streams.push(sid);
         }
-        self.feedback_classified.remove(&sid);
+        if self.feedback_classified.remove(&sid) {
+            self.ended_feedback_streams.push(sid);
+        }
+        self.retired_return_streams.remove(&sid);
+        if self.stats_stream == Some(sid) {
+            self.stats_stream = None;
+            self.stats_tail.clear();
+            self.stats_tail_is_trace = false;
+        }
+        if self.last_feedback_stream == Some(sid) {
+            self.last_feedback_stream = None;
+        }
     }
 
     /// The repair-status streams that ended since the last call. Call after
@@ -435,6 +458,20 @@ impl WebTransportServer {
     /// queue, and the reader must outlive them.
     pub fn drain_ended_status_streams(&mut self) -> Vec<StreamId> {
         std::mem::take(&mut self.ended_status_streams)
+    }
+
+    /// The feedback streams that ended since the last call. Call after
+    /// [`Self::drain_feedback_routed`]: bytes read before the end must be
+    /// dispatched before the bridge drops that stream's partial-message
+    /// reader.
+    pub fn drain_ended_feedback_streams(&mut self) -> Vec<StreamId> {
+        std::mem::take(&mut self.ended_feedback_streams)
+    }
+
+    /// Unit tests: the feedback return stream currently pinned for stats/traces.
+    #[cfg(test)]
+    pub(crate) fn pinned_stats_stream(&self) -> Option<StreamId> {
+        self.stats_stream
     }
 
     /// Unit tests: the peer finished `sid`.
@@ -711,14 +748,15 @@ impl WebTransportServer {
         std::mem::take(&mut self.feedback_queue)
     }
 
-    /// A stats subscribe arrived: answer on the stream that carries feedback.
-    /// `false` when no feedback stream has been seen (the subscribe itself
-    /// came on one, so this does not happen in production). A different
-    /// stream than last time drops any held tail.
-    pub fn note_stats_subscribe(&mut self) -> bool {
-        let Some(sid) = self.last_feedback_stream else {
+    /// A stats subscribe arrived on `sid`: answer on that stream's return
+    /// half. `false` when `sid` was the return half of a stream whose trace
+    /// tail was aborted; that stream may still carry client input, but it can
+    /// no longer send stats or traces. A different live stream drops any held
+    /// tail.
+    pub fn note_stats_subscribe_on(&mut self, sid: StreamId) -> bool {
+        if self.retired_return_streams.contains(&sid) {
             return false;
-        };
+        }
         if self.stats_stream != Some(sid) {
             self.stats_stream = Some(sid);
             self.stats_tail.clear();
@@ -727,9 +765,26 @@ impl WebTransportServer {
         true
     }
 
-    /// A trace subscribe arrived: pin the same feedback return stream and
-    /// share the held-tail writer with stats, so a trace or stats frame is
-    /// never torn when both streams carry frames.
+    /// A stats subscribe arrived: answer on the last feedback stream that
+    /// carried bytes. Kept for callers that dispatch a stream-less test
+    /// buffer; production passes the stream id to
+    /// [`Self::note_stats_subscribe_on`].
+    pub fn note_stats_subscribe(&mut self) -> bool {
+        let Some(sid) = self.last_feedback_stream else {
+            return false;
+        };
+        self.note_stats_subscribe_on(sid)
+    }
+
+    /// A trace subscribe arrived on `sid`: share the held-tail writer with
+    /// stats, so a trace or stats frame is never torn when both streams carry
+    /// frames.
+    pub fn note_trace_subscribe_on(&mut self, sid: StreamId) -> bool {
+        self.note_stats_subscribe_on(sid)
+    }
+
+    /// A trace subscribe arrived without a stream id; see
+    /// [`Self::note_trace_subscribe_on`].
     pub fn note_trace_subscribe(&mut self) -> bool {
         self.note_stats_subscribe()
     }
@@ -744,9 +799,17 @@ impl WebTransportServer {
         self.stats_tail_is_trace
     }
 
-    /// Drop a held trace tail after owner demotion and reset the shared return
-    /// stream so the already-sent prefix can never be completed or followed by
-    /// a stats frame that would desynchronise the reader.
+    /// Drop a held trace tail after owner demotion or local capture stop and
+    /// reset the return half of the stream it was written on so the
+    /// already-sent prefix can never be completed or followed by a stats
+    /// frame that would desynchronise the reader.
+    ///
+    /// The client-to-server half is deliberately left alive: a native client
+    /// sends ordinary remote input on a separate feedback stream, but an
+    /// older or concurrent client may still have bytes on this one. Its
+    /// partial-message reader is dropped only when that stream actually ends,
+    /// and [`Self::retired_return_streams`] keeps a stray subscribe from
+    /// pinning the reset return half again.
     pub fn abort_trace_tail(&mut self, conn: &mut Connection) -> bool {
         if !self.stats_tail_is_trace {
             return false;
@@ -757,10 +820,7 @@ impl WebTransportServer {
             let _ = conn
                 .send_stream(sid)
                 .reset(quinn_proto::VarInt::from_u32(0));
-            // Forget the old stream's receive-side parser bookkeeping so a
-            // replacement feedback stream starts clean, and unpin it so the
-            // next subscription cannot reuse the reset stream.
-            self.stream_ended(sid);
+            self.retired_return_streams.insert(sid);
             if self.last_feedback_stream == Some(sid) {
                 self.last_feedback_stream = None;
             }

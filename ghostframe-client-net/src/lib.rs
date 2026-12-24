@@ -49,6 +49,50 @@ enum WriteErrorKind {
     Failed,
 }
 
+/// One still-unsent feedback message, retaining its header and byte offset so
+/// a replacement return stream can restart it from offset 0 at a message
+/// boundary instead of writing a headerless suffix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingMessage {
+    bytes: Vec<u8>,
+    sent: usize,
+}
+
+/// Drain whole messages from `queue` without losing or splitting one. A
+/// partial write advances only the head message's offset; the caller may
+/// reset every offset to 0 when moving the queue to a replacement stream.
+fn drain_messages(
+    queue: &mut VecDeque<PendingMessage>,
+    mut write: impl FnMut(&[u8]) -> Result<usize, WriteErrorKind>,
+) -> Result<(), WriteErrorKind> {
+    while let Some(message) = queue.front_mut() {
+        if message.sent >= message.bytes.len() {
+            queue.pop_front();
+            continue;
+        }
+        let slice = &message.bytes[message.sent..];
+        match write(slice) {
+            Ok(n) if n >= slice.len() => {
+                queue.pop_front();
+            }
+            Ok(n) => {
+                message.sent += n;
+                return Ok(());
+            }
+            Err(WriteErrorKind::Blocked) => return Err(WriteErrorKind::Blocked),
+            Err(WriteErrorKind::Failed) => return Err(WriteErrorKind::Failed),
+        }
+    }
+    Ok(())
+}
+
+/// Restart every queued message from its header on a replacement stream.
+fn reset_message_offsets(queue: &mut VecDeque<PendingMessage>) {
+    for message in queue {
+        message.sent = 0;
+    }
+}
+
 /// Write queued chunks to a stream in order without ever losing or
 /// reordering a byte: a partial write leaves the unwritten tail at the front
 /// of the queue, `Blocked` leaves the chunk whole, and any other failure
@@ -161,15 +205,28 @@ pub struct ClientNet {
     /// buffer stays generic so any output racing the stream-open is still
     /// carried rather than dropped.
     pending_stream_out: VecDeque<Vec<u8>>,
-    /// Bidirectional stream carrying every `PollOutput::Stream` payload
-    /// (Hello, DecodeError, ...) to the server, after its stream-kind byte.
-    /// Opened right after `SessionReady` and reopened if the server resets its
-    /// return half. The server routes data arriving on any bidi stream other
-    /// than the session stream to its feedback queue, so no further handshake
-    /// is needed; the first write is itself the signal.
+    /// Primary feedback stream, carrying ordinary `PollOutput::Stream` payloads
+    /// (Hello, DecodeError, ...) plus every `send_input` event, after its
+    /// stream-kind byte. It is never reset by a stats/trace return-stream
+    /// abort, so ordinary remote input keeps its send half and message order.
     feedback_stream: Option<StreamId>,
+    /// Subscription control messages (`STATS_SUBSCRIBE` / `TRACE_SUBSCRIBE`)
+    /// waiting for `return_stream`. Kept as whole messages with per-message
+    /// offsets so a replacement stream restarts at a frame boundary.
+    pending_return_out: VecDeque<PendingMessage>,
+    /// Copy of the client's initial HELLO message. Every replacement return
+    /// stream starts with it before any subscription so QUIC reordering
+    /// cannot deliver a subscription to the server before the connection is
+    /// live.
+    hello_message: Option<Vec<u8>>,
+    /// Dedicated feedback stream for subscriptions and the stats/trace return
+    /// half. A trace-tail abort resets this stream's wire only, never the
+    /// input-bearing `feedback_stream`.
+    return_stream: Option<StreamId>,
+    /// `open` returned `None` for the return stream; warned already.
+    return_open_warned: bool,
     /// Whether the caller asked the core for the ordinary stats stream, so a
-    /// replacement feedback stream can re-send the subscription.
+    /// replacement return stream can re-send the subscription.
     stats_subscribed: bool,
     /// Whether trace capture is currently requested (native only), for
     /// re-subscribing after a return-stream reset.
@@ -311,6 +368,10 @@ impl ClientNet {
             datagrams_read: 0,
             pending_stream_out: VecDeque::new(),
             feedback_stream: None,
+            pending_return_out: VecDeque::new(),
+            hello_message: None,
+            return_stream: None,
+            return_open_warned: false,
             stats_subscribed: false,
             #[cfg(not(target_arch = "wasm32"))]
             trace_capture: false,
@@ -658,7 +719,23 @@ impl ClientNet {
                             }
                         }
                         PollOutput::Stream(bytes) => {
-                            self.pending_stream_out.push_back(bytes);
+                            use ghostframe_protocol::feedback_stream::{
+                                HELLO_MSG_TYPE, STATS_SUBSCRIBE_MSG_TYPE, TRACE_SUBSCRIBE_MSG_TYPE,
+                            };
+                            if bytes.first() == Some(&HELLO_MSG_TYPE)
+                                && self.hello_message.is_none()
+                            {
+                                self.hello_message = Some(bytes.clone());
+                            }
+                            if matches!(
+                                bytes.first(),
+                                Some(&STATS_SUBSCRIBE_MSG_TYPE) | Some(&TRACE_SUBSCRIBE_MSG_TYPE)
+                            ) {
+                                self.pending_return_out
+                                    .push_back(PendingMessage { bytes, sent: 0 });
+                            } else {
+                                self.pending_stream_out.push_back(bytes);
+                            }
                         }
                         // The repair status (RECOVERED / CONTENT_REJECTED /
                         // DECLINED) goes out on a second client-opened bidi
@@ -718,6 +795,71 @@ impl ClientNet {
                         Err(WriteErrorKind::Failed)
                     }
                 });
+            }
+
+            // Stats/trace subscriptions and their return half live on their
+            // own feedback stream, leaving `feedback_stream` free to carry
+            // input across a trace-tail reset.
+            if !self.pending_return_out.is_empty() {
+                if self.return_stream.is_none() {
+                    match conn.streams().open(Dir::Bi) {
+                        Some(sid) => {
+                            self.return_stream = Some(sid);
+                            let has_tag = self.pending_return_out.front().is_some_and(|m| {
+                                m.bytes.as_slice()
+                                    == [ghostframe_protocol::stream::STREAM_KIND_FEEDBACK]
+                            });
+                            if !has_tag {
+                                self.pending_return_out.push_front(PendingMessage {
+                                    bytes: vec![ghostframe_protocol::stream::STREAM_KIND_FEEDBACK],
+                                    sent: 0,
+                                });
+                            }
+                            if let Some(hello) = &self.hello_message
+                                && self
+                                    .pending_return_out
+                                    .get(1)
+                                    .is_none_or(|m| &m.bytes != hello)
+                            {
+                                self.pending_return_out.insert(
+                                    1,
+                                    PendingMessage {
+                                        bytes: hello.clone(),
+                                        sent: 0,
+                                    },
+                                );
+                            }
+                        }
+                        None if !self.return_open_warned => {
+                            self.return_open_warned = true;
+                            tracing::warn!(
+                                "stream limit reached opening the stats/trace return stream; \
+                                 subscriptions will queue until one frees up"
+                            );
+                        }
+                        None => {}
+                    }
+                }
+                if let Some(sid) = self.return_stream {
+                    let mut stream = conn.send_stream(sid);
+                    let result = drain_messages(&mut self.pending_return_out, |b| {
+                        match stream.write(b) {
+                            Ok(n) => Ok(n),
+                            Err(quinn_proto::WriteError::Blocked) => Err(WriteErrorKind::Blocked),
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = ?e,
+                                    "stats/trace return stream write failed; reopening at a message boundary"
+                                );
+                                Err(WriteErrorKind::Failed)
+                            }
+                        }
+                    });
+                    if result == Err(WriteErrorKind::Failed) {
+                        self.return_stream = None;
+                        reset_message_offsets(&mut self.pending_return_out);
+                    }
+                }
             }
 
             // The repair-status stream is opened only when there is
@@ -878,11 +1020,11 @@ impl ClientNet {
     /// Queue a raw payload (e.g. an encoded input event) onto the
     /// bidirectional feedback stream and flush immediately.
     ///
-    /// `pending_stream_out` already carries every `PollOutput::Stream`
-    /// `core` produces (Hello, DecodeError) to the same
-    /// stream -- see its doc comment -- and is generic over `Vec<u8>`
-    /// rather than typed to `core`'s output, so queuing an
-    /// independently-encoded input event onto it needs no new plumbing.
+    /// `pending_stream_out` already carries the input-bearing
+    /// `PollOutput::Stream` messages (Hello, DecodeError, ...) -- see its
+    /// doc comment -- and is generic over `Vec<u8>` rather than typed to
+    /// `core`'s output, so queuing an independently-encoded input event onto
+    /// it needs no new plumbing.
     /// The server's `INPUT_MSG_TYPE = 0x03` routing
     /// (`ghostframe-lib/src/transport/input_inject.rs`) expects exactly
     /// this stream.
@@ -915,8 +1057,8 @@ impl ClientNet {
         self.drain_connection_events(now_us);
     }
 
-    /// Bytes the server has written on the feedback stream's return half
-    /// since the last call (empty before the stream exists or when nothing
+    /// Bytes the server has written on the stats/trace return stream since
+    /// the last call (empty before the stream exists or when nothing
     /// arrived). Nothing calls this unless the embedder asks: the stats
     /// stream (`ghostframe_protocol::stats`) is opt-in, and a client that
     /// never subscribes never has anything to read.
@@ -924,7 +1066,7 @@ impl ClientNet {
     /// Reading returns flow-control credit to the server, so the call also
     /// flushes the update.
     pub fn read_feedback_return(&mut self, now_us: u64) -> Vec<u8> {
-        let Some(sid) = self.feedback_stream else {
+        let Some(sid) = self.return_stream else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -949,6 +1091,10 @@ impl ClientNet {
                 Err(_) => {}
             }
             if reset {
+                // The return stream carries only subscription control; reset
+                // its send half so the server drops any partial control-frame
+                // parser state. The input-bearing `feedback_stream` is left
+                // untouched.
                 let _ = conn
                     .send_stream(sid)
                     .reset(quinn_proto::VarInt::from_u32(0));
@@ -964,20 +1110,31 @@ impl ClientNet {
         }
     }
 
-    fn recover_feedback_return(&mut self, now_us: u64) {
-        self.feedback_stream = None;
-        self.core.reset_server_stream_parser();
+    fn queue_active_subscriptions(&mut self) {
         if self.stats_subscribed {
             let mut msg = Vec::new();
             ghostframe_protocol::stats::StatsSubscribe { on: true }.encode(&mut msg);
-            self.pending_stream_out.push_back(msg);
+            self.pending_return_out.push_back(PendingMessage {
+                bytes: msg,
+                sent: 0,
+            });
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.trace_capture {
             let mut msg = Vec::new();
             ghostframe_protocol::trace::TraceSubscribe { on: true }.encode(&mut msg);
-            self.pending_stream_out.push_back(msg);
+            self.pending_return_out.push_back(PendingMessage {
+                bytes: msg,
+                sent: 0,
+            });
         }
+    }
+
+    fn recover_feedback_return(&mut self, now_us: u64) {
+        self.return_stream = None;
+        reset_message_offsets(&mut self.pending_return_out);
+        self.core.reset_server_stream_parser();
+        self.queue_active_subscriptions();
         self.drain_connection_events(now_us);
         let now = self.instant(now_us);
         self.endpoint.drive_outgoing(now);
@@ -986,6 +1143,8 @@ impl ClientNet {
     /// Ask the server to start (`true`) or stop (`false`) sending ordinary
     /// stats samples. The desired state is remembered so a replacement
     /// feedback stream after a server reset is automatically re-subscribed.
+    /// Subscriptions travel on the dedicated return stream, so a trace-tail
+    /// reset never affects `feedback_stream` and its queued input.
     pub fn set_stats_subscribed(&mut self, on: bool, now_us: u64) {
         self.stats_subscribed = on;
         self.core.set_stats_subscribed(on);
@@ -1246,6 +1405,45 @@ mod drain_tests {
         repair_status_after_drain(Ok(()), &mut stream, &mut owed);
         repair_status_after_drain(Err(WriteErrorKind::Blocked), &mut stream, &mut owed);
         assert!(stream.is_some() && !owed);
+    }
+
+    #[test]
+    fn restarting_a_partial_return_message_replays_from_its_header() {
+        let mut q: VecDeque<PendingMessage> = VecDeque::from([
+            PendingMessage {
+                bytes: vec![0x07, 1, 0, 1],
+                sent: 0,
+            },
+            PendingMessage {
+                bytes: vec![0x08, 1, 0, 1],
+                sent: 0,
+            },
+        ]);
+        let mut old_stream = Vec::new();
+        let result = drain_messages(&mut q, |bytes| {
+            let n = bytes.len().min(2);
+            old_stream.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            q.front().map(|m| m.sent),
+            Some(2),
+            "the old stream stopped mid-message"
+        );
+
+        // The replacement stream starts over at the message header, not at
+        // the old stream's unwritten suffix.
+        reset_message_offsets(&mut q);
+        let mut replacement = Vec::new();
+        let result = drain_messages(&mut q, |bytes| {
+            replacement.extend_from_slice(bytes);
+            Ok(bytes.len())
+        });
+        assert_eq!(result, Ok(()));
+        assert!(q.is_empty());
+        assert_eq!(old_stream, vec![0x07, 1]);
+        assert_eq!(replacement, vec![0x07, 1, 0, 1, 0x08, 1, 0, 1]);
     }
 
     #[test]

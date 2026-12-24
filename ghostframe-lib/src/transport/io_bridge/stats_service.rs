@@ -152,12 +152,20 @@ impl IoBridge {
     /// `on` owes a schema (even a repeated `on`: that is how a reopened panel
     /// resynchronises) and makes the first sample due at once. `off` stops
     /// everything and owes nothing.
-    pub(super) fn apply_stats_subscribe(&mut self, from: ConnectionHandle, on: bool) {
+    pub(super) fn apply_stats_subscribe(
+        &mut self,
+        from: ConnectionHandle,
+        stream: Option<quinn_proto::StreamId>,
+        on: bool,
+    ) {
         let pinned = self
             .sessions
             .wt_sessions
             .get_mut(&from)
-            .is_some_and(|wt| wt.note_stats_subscribe());
+            .is_some_and(|wt| match stream {
+                Some(sid) => wt.note_stats_subscribe_on(sid),
+                None => wt.note_stats_subscribe(),
+            });
         let st = self.stats.stats_sessions.entry(from).or_default();
         st.subscribed = on;
         st.schema_pending = on;

@@ -641,3 +641,68 @@ async fn a_finished_status_stream_frees_its_slot_so_the_client_can_reopen_one() 
         "a reopened stream is served"
     );
 }
+
+#[tokio::test]
+async fn ending_a_feedback_stream_drops_its_partial_reader_so_a_replacement_starts_clean() {
+    let mut b = bridge();
+    let stream = |i| StreamId::new(Side::Client, Dir::Bi, i);
+    let old = stream(0);
+    let new = stream(1);
+
+    // Half a STATS_SUBSCRIBE header buffered on the old feedback stream.
+    feed(&mut b, old, &[STREAM_KIND_FEEDBACK, 0x07, 1]);
+    assert!(
+        b.sessions.feedback_recv_bufs.contains_key(&(H, Some(old))),
+        "premise: the old stream has a partial reader"
+    );
+    b.sessions
+        .wt_sessions
+        .get_mut(&H)
+        .unwrap()
+        .test_end_stream(old);
+    b.dispatch_drained_feedback();
+    assert!(
+        !b.sessions.feedback_recv_bufs.contains_key(&(H, Some(old))),
+        "ending the feedback stream retires its partial bytes"
+    );
+
+    // A complete message on the replacement stream parses from its own
+    // boundary instead of being appended to the old partial header.
+    feed(&mut b, new, &[STREAM_KIND_FEEDBACK, 0x07, 1, 0, 1]);
+    assert_eq!(b.inbound_diag.feedback_stream_failed, 0);
+    assert_eq!(
+        b.stats.stats_sessions.get(&H).map(|s| s.subscribed),
+        Some(true),
+        "the replacement feedback stream subscribed cleanly"
+    );
+    assert!(b.sessions.feedback_recv_bufs.is_empty());
+}
+
+#[tokio::test]
+async fn a_subscription_stream_starting_with_hello_becomes_live_and_pins_its_return() {
+    let mut b = bridge();
+    b.sessions.last_hello_from = None;
+    let sid = StreamId::new(Side::Client, Dir::Bi, 4);
+    let mut wire = vec![STREAM_KIND_FEEDBACK];
+    crate::transport::client_caps::HelloMsg {
+        caps: crate::transport::client_caps::ClientCapabilities {
+            supports_h264: false,
+            input_echo: true,
+        },
+    }
+    .encode(&mut wire);
+    ghostframe_protocol::stats::StatsSubscribe { on: true }.encode(&mut wire);
+    feed(&mut b, sid, &wire);
+    assert_eq!(b.sessions.last_hello_from, Some(H));
+    assert_eq!(
+        b.sessions.wt_sessions[&H].pinned_stats_stream(),
+        Some(sid),
+        "the subscription pins the stream that carried its own HELLO"
+    );
+    assert!(
+        b.stats
+            .stats_sessions
+            .get(&H)
+            .is_some_and(|s| s.subscribed && s.schema_pending)
+    );
+}

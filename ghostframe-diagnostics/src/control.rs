@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Local same-UID Unix control protocol for diagnostics.
 
-use crate::runtime::CaptureStatus;
+use crate::runtime::{CaptureStatus, CollectionLease};
 use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, DirBuilder, Metadata, Permissions};
@@ -30,7 +30,7 @@ pub enum ControlRequest {
     },
     /// Release one timed collection lease (never an explicit manual disable).
     EndCollection {
-        lease: u64,
+        lease: CollectionLease,
     },
     Disable,
     Clear,
@@ -45,7 +45,7 @@ pub struct ControlResponse {
     pub capture: Option<CaptureStatus>,
     /// Opaque lease id returned by [`ControlRequest::BeginCollection`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lease: Option<u64>,
+    pub lease: Option<CollectionLease>,
     pub snapshot: Option<Snapshot>,
     pub error: Option<String>,
 }
@@ -269,8 +269,14 @@ mod tests {
             r#"{"cmd":"begin_collection","ttl_ms":5000}"#
         );
         assert_eq!(
-            serde_json::to_string(&ControlRequest::EndCollection { lease: 7 }).unwrap(),
-            r#"{"cmd":"end_collection","lease":7}"#
+            serde_json::to_string(&ControlRequest::EndCollection {
+                lease: CollectionLease {
+                    instance: 42,
+                    id: 7,
+                }
+            })
+            .unwrap(),
+            r#"{"cmd":"end_collection","lease":{"instance":42,"id":7}}"#
         );
         assert_eq!(
             serde_json::to_string(&ControlRequest::Disable).unwrap(),
@@ -294,8 +300,17 @@ mod tests {
             ControlRequest::BeginCollection { ttl_ms: Some(5000) }
         );
         let parsed: ControlRequest =
-            serde_json::from_str(r#"{"cmd":"end_collection","lease":7}"#).unwrap();
-        assert_eq!(parsed, ControlRequest::EndCollection { lease: 7 });
+            serde_json::from_str(r#"{"cmd":"end_collection","lease":{"instance":42,"id":7}}"#)
+                .unwrap();
+        assert_eq!(
+            parsed,
+            ControlRequest::EndCollection {
+                lease: CollectionLease {
+                    instance: 42,
+                    id: 7,
+                }
+            }
+        );
     }
 
     #[test]
