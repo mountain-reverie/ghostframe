@@ -20,6 +20,7 @@ members = [
     "ghostframe-test-pattern",
     "ghostframe-e2e",
     "ghostframe-bench",
+    "ghostframe-diagnostics",
 ]
 # Everything except the e2e harness. Its normal dependency turns on
 # ghostframe-lib's test-loss-injection + browserless-harness, which would unify
@@ -45,6 +46,7 @@ default-members = [
     "ghostframe-server",
     "ghostframe-test-pattern",
     "ghostframe-bench",
+    "ghostframe-diagnostics",
 ]
 
 [workspace.package]

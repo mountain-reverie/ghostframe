@@ -1,0 +1,15 @@
+[package]
+name = "ghostframe-diagnostics"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
