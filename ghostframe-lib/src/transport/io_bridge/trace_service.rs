@@ -606,6 +606,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn real_recheck_lookup_failure_drops_owner_flag_and_subscription() {
+        let (gate, switch) = switch_gate(owner_identity());
+        let pair = Pair::new_with_gate(100_000, gate);
+        let (mut b, h) = bridge_with_real_connection(pair).await;
+        assert!(b.is_owner_admitted(h));
+        subscribe(&mut b, h, true);
+        assert!(b.trace.subscriptions.contains(&h));
+
+        *switch.0.lock().unwrap() = Err(WhoIsError::Failed("whois timeout".into()));
+        let due = b
+            .access
+            .rechecker
+            .next_due()
+            .expect("the accepted connection is tracked for recheck");
+        b.sweep_rechecks(due);
+        assert!(!b.is_owner_admitted(h));
+        assert_eq!(b.access.owner_admitted.get(&h), Some(&false));
+        assert!(
+            !b.trace.subscriptions.contains(&h),
+            "a failed owner revalidation drops diagnostics access"
+        );
+        assert!(
+            !b.sessions.close_deadlines.contains_key(&h),
+            "the first lookup failure keeps the ordinary session in its retry grace"
+        );
+    }
+
+    #[tokio::test]
+    async fn async_lookup_failure_drops_owner_flag_and_subscription() {
+        let pair = Pair::new_with_gate(100_000, static_gate(owner_identity()));
+        let (mut b, h) = bridge_with_real_connection(pair).await;
+        assert!(b.is_owner_admitted(h));
+        subscribe(&mut b, h, true);
+        assert!(b.trace.subscriptions.contains(&h));
+        let ip = b
+            .server
+            .connections
+            .get(&h)
+            .expect("the real connection exists")
+            .remote_address()
+            .ip();
+        b.apply_peer_lookup(ip, 0, Err(WhoIsError::Failed("whois timeout".into())))
+            .await
+            .expect("lookup failure applies");
+        assert!(!b.is_owner_admitted(h));
+        assert_eq!(b.access.owner_admitted.get(&h), Some(&false));
+        assert!(!b.trace.subscriptions.contains(&h));
+    }
+
+    #[tokio::test]
     async fn subscribed_owner_records_and_receives_the_trace_record() {
         let mut b = bridge_with(Some(capturing()));
         let h = ConnectionHandle(7);

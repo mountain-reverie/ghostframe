@@ -39,7 +39,7 @@ use crate::transport::ghostbridge::{
     parse_frame_rest,
 };
 use crate::transport::peer_auth::{
-    AccessPolicy, AllowReason, Decision, DenialLog, DenyReason, PeerGate, PeerLookup, Recheck,
+    AccessPolicy, AllowReason, Decision, DenialLog, PeerGate, PeerLookup, Recheck,
     SessionRechecker, TsnetWhoIs, WhoIsError,
 };
 use crate::transport::protocol::{Codec, FrameRefInfo, MAX_TILE_PAYLOAD, fragment_frame_ref};
@@ -1259,18 +1259,15 @@ impl IoBridge {
         // for every connection already admitted at `ip`; a listed user stays
         // connected but loses diagnostics/trace access, and a denial revokes.
         let owner = matches!(decision, Decision::Allow(AllowReason::Owner));
-        let owner_known = !matches!(decision, Decision::Deny(DenyReason::LookupFailed(_)));
-        if owner_known {
-            let handles: Vec<ConnectionHandle> = self
-                .server
-                .connections
-                .iter()
-                .filter(|(_, c)| c.remote_address().ip() == ip)
-                .map(|(h, _)| *h)
-                .collect();
-            for handle in handles {
-                self.set_owner_admitted(handle, owner);
-            }
+        let handles: Vec<ConnectionHandle> = self
+            .server
+            .connections
+            .iter()
+            .filter(|(_, c)| c.remote_address().ip() == ip)
+            .map(|(h, _)| *h)
+            .collect();
+        for handle in handles {
+            self.set_owner_admitted(handle, owner);
         }
         for (dst, bytes) in self.server.resolve_peer(ip, &lookup, now) {
             self.stream.write_all(&encode_frame(&bytes, &dst)).await?;

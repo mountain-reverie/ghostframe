@@ -290,9 +290,15 @@ impl ClientStats {
     }
 
     /// Drop captured server trace records without changing the capture flag.
+    /// If a trace frame is already partially buffered, its completion is
+    /// discarded too so it cannot enter the cleared/new snapshot.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn clear_server_trace_records(&mut self) {
         self.trace_records.clear();
+        if self.trace_capture && self.reader.buffered_first_byte() == Some(SERVER_MSG_TRACE_RECORD)
+        {
+            self.skip_partial_trace = true;
+        }
     }
 
     /// Drop any partially buffered server-stream frame after the return stream
