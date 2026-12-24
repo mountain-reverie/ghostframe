@@ -520,7 +520,6 @@ impl ClientCore {
 
     /// Reset the server return-stream parser after transport reset, before a
     /// replacement feedback stream carries a fresh schema.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn reset_server_stream_parser(&mut self) {
         self.stats.reset_server_stream_parser();
     }
