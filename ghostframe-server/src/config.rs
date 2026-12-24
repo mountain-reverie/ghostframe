@@ -28,7 +28,7 @@
 //! | `GHOSTFRAME_RANDR_SETTLE_MS` | least wait after a mode change before checking the desktop kept it | 5000 (`0` turns the read-back off) |
 //! | `GHOSTFRAME_DAMAGE_REPORT` | XDamage report level: `raw` selects `RawRectangles`, anything else `NonEmpty` + `FetchRegion` | `nonempty` |
 //! | `GHOSTFRAME_DAMAGE_MODE` | damage-driven encoding: `off`, `shadow` (hints and sweeps are computed and judged against the library's full compare, the whole screen is still grabbed), `on` (band grab: only the damaged rows are copied, the library compares only the damaged rows, and a tick with no damage is content-free) | `on` |
-//! | `XDG_RUNTIME_DIR` | whether a user systemd manager can be asked (`login` enables and starts the installed unit through it) | unset |
+//! | `XDG_RUNTIME_DIR` | user runtime directory: how a user systemd manager is asked (`login` enables and starts the installed unit through it), and the root of the diagnostics control socket (`$XDG_RUNTIME_DIR/ghostframe/server.sock`) | unset |
 //! | `GHOSTFRAME_MAX_RESOLUTION` | `WxH` resolution ceiling, or `none` | none (the unit `install` writes sets `1920x1080`) |
 
 pub(crate) use ghostframe_lib::config::FORBIDDEN_AUTH_ENV;
@@ -203,6 +203,16 @@ impl ServerConfig {
     /// Whether a user systemd manager is plausibly reachable (`XDG_RUNTIME_DIR` set).
     pub(crate) fn user_manager_possible(&self) -> bool {
         self.xdg_runtime_dir.is_some()
+    }
+
+    /// The `XDG_RUNTIME_DIR` directory, if set and non-empty: where the
+    /// diagnostics control socket lives (`ghostframe/server.sock`). This and
+    /// the socket path's `0600`/`0700` modes are the only gate on local
+    /// control; no environment variable is read at the call site.
+    pub(crate) fn runtime_dir(&self) -> Option<std::path::PathBuf> {
+        self.xdg_runtime_dir
+            .as_deref()
+            .map(std::path::PathBuf::from)
     }
 
     /// `TS_STATE_DIR` as set in this shell, if any.
@@ -405,6 +415,20 @@ mod tests {
         assert_eq!(ms("400"), 400);
         assert_eq!(ms("0"), 0);
         assert_eq!(ms("soon"), 5000);
+    }
+
+    #[test]
+    fn runtime_dir_comes_from_xdg_runtime_dir() {
+        assert_eq!(cfg(&[]).runtime_dir(), None);
+        assert_eq!(
+            cfg(&[("XDG_RUNTIME_DIR", "/run/user/1000")]).runtime_dir(),
+            Some(std::path::PathBuf::from("/run/user/1000"))
+        );
+        assert_eq!(
+            cfg(&[("XDG_RUNTIME_DIR", "")]).runtime_dir(),
+            None,
+            "empty means unset, like the neighbouring keys"
+        );
     }
 
     #[test]

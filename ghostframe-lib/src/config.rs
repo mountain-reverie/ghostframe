@@ -912,7 +912,12 @@ impl AccessConfig {
 pub struct LibConfig {
     pub classifier: ClassifierConfig,
     pub transport: TransportConfig,
-    pub diagnostics: DiagnosticsConfig,
+    /// The legacy per-process diagnostic logging/dump toggles parsed from the
+    /// environment (`GHOSTFRAME_DIAGNOSE_*`, `GHOSTFRAME_RTO_PROBE`, ...).
+    pub diagnostics_config: DiagnosticsConfig,
+    /// The process-local diagnostics runtime gate. Never read from the
+    /// environment: the executable creates it and attaches it here.
+    pub diagnostics: Option<ghostframe_diagnostics::Diagnostics>,
     pub access: AccessConfig,
 }
 
@@ -928,7 +933,8 @@ impl LibConfig {
         Ok(Self {
             classifier: ClassifierConfig::from_env(),
             transport: TransportConfig::from_env(),
-            diagnostics: DiagnosticsConfig::from_env(),
+            diagnostics_config: DiagnosticsConfig::from_env(),
+            diagnostics: None,
             access: AccessConfig::from_env()?,
         })
     }
@@ -1115,12 +1121,13 @@ mod tests {
         assert!(!cfg.transport.skip_palette_session_reset);
         assert!(!cfg.transport.session_start_bucket_empty);
         assert!(cfg.transport.test_force_bytes_per_us.is_none());
-        assert!(!cfg.diagnostics.diagnose_tiles);
-        assert!(!cfg.diagnostics.diagnose_gpu_pipeline);
-        assert!(!cfg.diagnostics.diagnose_color_hist);
-        assert!(cfg.diagnostics.dump_frame_path.is_none());
-        assert!(cfg.diagnostics.cdf53_diff_tile.is_none());
-        assert!(!cfg.diagnostics.cdf53_dump_pending);
+        assert!(cfg.diagnostics.is_none());
+        assert!(!cfg.diagnostics_config.diagnose_tiles);
+        assert!(!cfg.diagnostics_config.diagnose_gpu_pipeline);
+        assert!(!cfg.diagnostics_config.diagnose_color_hist);
+        assert!(cfg.diagnostics_config.dump_frame_path.is_none());
+        assert!(cfg.diagnostics_config.cdf53_diff_tile.is_none());
+        assert!(!cfg.diagnostics_config.cdf53_dump_pending);
     }
 
     /// Build a lookup closure over a small fixture, the way `from_env` builds

@@ -240,7 +240,7 @@ async fn dump_frame_path_is_consumed_once() {
     let (ours, _peer) = UnixStream::pair().expect("pair");
     let server = QuicServer::new().expect("QuicServer::new");
     let cfg = crate::config::LibConfig {
-        diagnostics: crate::config::DiagnosticsConfig {
+        diagnostics_config: crate::config::DiagnosticsConfig {
             dump_frame_path: Some("/tmp/ghostframe-test-dump.bgra".into()),
             ..Default::default()
         },

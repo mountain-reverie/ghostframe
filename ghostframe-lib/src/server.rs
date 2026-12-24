@@ -235,6 +235,9 @@ pub struct GhostframeServer {
     _io_task: tokio::task::JoinHandle<()>,
     /// Republishes the cert hash list as the certificate rotates.
     _cert_task: Option<tokio::task::JoinHandle<()>>,
+    /// The last snapshot published by the `IoBridge` event loop; see
+    /// [`GhostframeServer::diagnostic_snapshot`].
+    snapshot_rx: watch::Receiver<crate::transport::io_bridge::BridgeSnapshot>,
 }
 
 impl GhostframeServer {
@@ -268,6 +271,9 @@ impl GhostframeServer {
         bridge.host.feedback = Some(feedback.clone());
         let cert_hash = bridge.cert_hash_sha256().to_owned();
         let connected_session_count = bridge.connected_session_count_handle();
+        // Taken before the bridge moves into its task: a `watch` receiver
+        // keeps the last published value even after the sender is dropped.
+        let snapshot_rx = bridge.snapshot_rx();
 
         // Start the tsnet :443 (HTTPS) + :80 (redirect) listeners. Failures
         // are fatal: a misconfigured tailnet or a port bind error means the
@@ -324,7 +330,20 @@ impl GhostframeServer {
             io_exit,
             _io_task: io_task,
             _cert_task: cert_task,
+            snapshot_rx,
         })
+    }
+
+    /// Return a privacy-safe snapshot of the server's runtime diagnostics
+    /// counters: the `IoBridge`'s published counters plus the connected
+    /// session count. Numeric/allowlisted fields only; no hostnames, paths,
+    /// user IDs or pixels.
+    pub fn diagnostic_snapshot(&self) -> crate::diagnostics::DiagnosticSnapshot {
+        let snapshot = self.snapshot_rx.borrow();
+        crate::diagnostics::DiagnosticSnapshot::from_bridge(
+            &snapshot,
+            self.connected_session_count(),
+        )
     }
 
     /// Number of WebTransport sessions currently connected to the server.

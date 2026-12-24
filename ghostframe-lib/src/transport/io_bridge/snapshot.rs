@@ -53,7 +53,7 @@ pub struct BridgeSnapshot {
 
 impl BridgeSnapshot {
     /// What a bridge reports before its first turn.
-    pub(super) fn initial(now: std::time::Instant) -> Self {
+    pub(crate) fn initial(now: std::time::Instant) -> Self {
         Self {
             bwe: crate::transport::bwe::BweWrapper::new(
                 crate::transport::bwe::BweWrapper::INITIAL_BPS,
@@ -91,13 +91,18 @@ impl IoBridge {
             h264: H264Report {
                 stats: self.h264.stats,
                 // H.264 fragments only: a FEC repair frame is a ledger record
-                // too, and is not an H.264 transmission (`tx_recorded`).
+                // too, and is not an H.264 transmission (`tx_recorded`). The
+                // scan is only for the harness; production diagnostics do not
+                // pay it per turn.
+                #[cfg(any(test, feature = "browserless-harness"))]
                 ledger_records: self.loss.transmission_ledger.count_outstanding(|c| {
                     matches!(
                         c,
                         crate::transport::reliable_emitter::Content::H264Frag { .. }
                     )
                 }),
+                #[cfg(not(any(test, feature = "browserless-harness")))]
+                ledger_records: 0,
                 probe_cache_fragments: self.wire.reliable_emitter.h264.len(),
                 stalled: self.h264.stalled,
                 refs: self.h264_refs_report(),

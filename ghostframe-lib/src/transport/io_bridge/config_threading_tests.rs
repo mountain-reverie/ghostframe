@@ -49,7 +49,7 @@ async fn no_rto_comes_from_the_lib_config_diagnostics() {
         )
     };
     let off = bridge_with(LibConfig {
-        diagnostics: DiagnosticsConfig {
+        diagnostics_config: DiagnosticsConfig {
             no_rto: true,
             ..Default::default()
         },

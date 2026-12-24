@@ -565,7 +565,7 @@ impl IoBridge {
         )
     )]
     pub fn take_dump_frame_path(&mut self) -> Option<String> {
-        self.diagnostics.dump_frame_path.take()
+        self.diagnostics_config.dump_frame_path.take()
     }
 
     /// Test-only CDF 5/3 route for bridges built without a GPU backend. Not a
@@ -1086,7 +1086,7 @@ impl IoBridge {
         let meta = FrameMeta::of(&frame);
         self.note_capture_start();
         let controls = std::mem::take(&mut self.frame_path.pending_controls);
-        let want_diag = self.diagnostics.diagnose_gpu_pipeline;
+        let want_diag = self.diagnostics_config.diagnose_gpu_pipeline;
         let sent = self.frame_path.frame_pipeline.as_ref().is_some_and(|p| {
             p.send(ToWorker::Analyse {
                 seq,
@@ -2039,7 +2039,7 @@ impl IoBridge {
 
         // Per-tile diagnostic tracing: emit one log line per dirty tile when
         // GHOSTFRAME_DIAGNOSE_TILES=1 (or =true).  Parseable by downstream awk.
-        if self.diagnostics.diagnose_tiles {
+        if self.diagnostics_config.diagnose_tiles {
             for &(tx, ty) in &dirty_xy {
                 let m = self.tile.metrics_tracker.get(tx, ty);
                 tracing::info!(
@@ -2493,7 +2493,7 @@ impl IoBridge {
         );
 
         #[cfg(feature = "cdf53-diag")]
-        if self.diagnostics.cdf53_dump_pending {
+        if self.diagnostics_config.cdf53_dump_pending {
             // Queued passes *and* emitted-but-unacknowledged ones.
             // An empty slice for the second would show only what had
             // not been sent yet -- a set that empties within a frame or
@@ -2649,7 +2649,7 @@ impl IoBridge {
         // behind the `cdf53-diag` cargo feature so production
         // builds skip the config check entirely.
         #[cfg(feature = "cdf53-diag")]
-        if let Some((target_x, target_y)) = self.diagnostics.cdf53_diff_tile
+        if let Some((target_x, target_y)) = self.diagnostics_config.cdf53_diff_tile
             && tile_x as u32 == target_x
             && tile_y as u32 == target_y
         {
@@ -2972,7 +2972,7 @@ impl IoBridge {
             BumpCountsLine::new(seq, b, refinement_queue_len).log();
             self.telemetry.bump_count_accumulator = BumpCountAccumulator::default();
 
-            if self.diagnostics.diagnose_color_hist {
+            if self.diagnostics_config.diagnose_color_hist {
                 let h = self.telemetry.color_histogram_accumulator;
                 ColorHistogramLine::new(seq, h).log();
                 self.telemetry.color_histogram_accumulator = UniqueColorHistogram::default();

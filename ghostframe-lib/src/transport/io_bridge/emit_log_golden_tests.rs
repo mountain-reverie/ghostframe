@@ -31,7 +31,7 @@ fn logged() -> String {
 /// The text, and the values `set_distinct_counters` wrote.
 fn logged_with_values() -> (String, Vec<u64>) {
     let mut b = bridge();
-    b.diagnostics.diagnose_color_hist = true;
+    b.diagnostics_config.diagnose_color_hist = true;
     let set_values = set_distinct_counters(&mut b);
     let text =
         crate::tracing_test_support::captured_text("ghostframe_lib=info,ghostframe=info", || {
@@ -459,7 +459,7 @@ const SET_VALUES_ON_A_LINE: usize = 212;
 #[tokio::test]
 async fn the_cadence_and_the_resets_hold() {
     let mut b = bridge();
-    b.diagnostics.diagnose_color_hist = true;
+    b.diagnostics_config.diagnose_color_hist = true;
     b.telemetry.last_cumulative_emit_log_frame = 5_000;
     b.telemetry.bump_count_accumulator.priority_path = 7;
     b.telemetry.color_histogram_accumulator.bucket_1 = 9;
@@ -495,7 +495,7 @@ async fn the_cadence_and_the_resets_hold() {
 #[tokio::test]
 async fn the_json_strings_are_the_fields_that_were_always_strings() {
     let mut b = bridge();
-    b.diagnostics.diagnose_color_hist = true;
+    b.diagnostics_config.diagnose_color_hist = true;
     set_distinct_counters(&mut b);
     let lines =
         crate::tracing_test_support::captured("ghostframe_lib=info,ghostframe=info", || {
