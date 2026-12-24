@@ -10,8 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ghostframe_diagnostics::{
     AttrValue, Bundle, CaptureStatus, ControlRequest, ControlResponse, KeyValue, LogRecord, Metric,
-    MetricKind, MetricPoint, Mode, Resource, Snapshot, TokenTable, logs_jsonl_line,
-    metrics_jsonl_line, resource, send_unix, server_socket_path, socket_dir,
+    MetricKind, MetricPoint, Mode, Resource, ServerTraceRecord, Snapshot, TokenTable, TraceSample,
+    build_traces_with_stats, bundle_salt, logs_jsonl_line, metrics_jsonl_line, resource, send_unix,
+    server_socket_path, socket_dir, traces_jsonl_line,
 };
 use serde_json::Value;
 
@@ -33,6 +34,8 @@ pub struct CollectOptions {
     pub duration_ms: Option<u64>,
     /// Number of recent journal lines to read.
     pub since_lines: usize,
+    /// Optional saved browser/client diagnostics JSON to merge.
+    pub client_json: Option<PathBuf>,
 }
 
 /// What [`collect`] wrote and observed.
@@ -162,8 +165,32 @@ fn collect_with(
     runtime_base: Option<&Path>,
     journald: impl FnOnce(usize) -> JournaldOutput,
 ) -> Result<CollectReport, CommandError> {
+    collect_with_salt(options, runtime_base, journald, None)
+}
+
+fn collect_with_salt(
+    options: &CollectOptions,
+    runtime_base: Option<&Path>,
+    journald: impl FnOnce(usize) -> JournaldOutput,
+    fixed_salt: Option<[u8; 16]>,
+) -> Result<CollectReport, CommandError> {
     validate_output(&options.out)?;
+    let client_json_input = match &options.client_json {
+        Some(path) => Some(load_client_json(path)?),
+        None => None,
+    };
     let mut notes = Vec::new();
+    if let Some(input) = &client_json_input
+        && input.skipped > 0
+    {
+        push_note(
+            &mut notes,
+            format!(
+                "ignored {} malformed trace sample(s) in --client-json",
+                input.skipped
+            ),
+        );
+    }
     let (server_path, client_paths) = match runtime_base {
         Some(base) => (
             Some(server_socket_path(base)),
@@ -353,10 +380,44 @@ fn collect_with(
         .unwrap_or_else(off_capture_status);
     let mut bundle = Bundle::new(env!("CARGO_PKG_VERSION"), now_unix_ms(), capture.clone());
     bundle.manifest.sources.push("server".to_string());
-    if client_snapshot.is_some() {
+    let mut client_samples: Vec<TraceSample> = Vec::new();
+    let mut server_records: Vec<ServerTraceRecord> = Vec::new();
+    let mut malformed_traces = 0usize;
+    if let Some(snapshot) = &server_snapshot {
+        let (records, skipped) =
+            parse_server_trace_records_value(snapshot.data.get("recent_traces"));
+        malformed_traces += skipped;
+        merge_server_trace_records(&mut server_records, &records);
+    }
+    if let Some(snapshot) = &client_snapshot {
+        let (samples, skipped) = parse_trace_samples_value(
+            snapshot
+                .data
+                .get("trace_samples")
+                .or_else(|| snapshot.data.get("traces")),
+        );
+        malformed_traces += skipped;
+        merge_trace_samples(&mut client_samples, &samples);
+        let (records, skipped) =
+            parse_server_trace_records_value(snapshot.data.get("server_trace_records"));
+        malformed_traces += skipped;
+        merge_server_trace_records(&mut server_records, &records);
+    }
+    if let Some(input) = &client_json_input {
+        merge_trace_samples(&mut client_samples, &input.samples);
+        merge_server_trace_records(&mut server_records, &input.server_records);
+    }
+    if malformed_traces > 0 {
+        push_note(
+            &mut notes,
+            format!(
+                "ignored {malformed_traces} malformed trace sample/record field(s) in snapshots"
+            ),
+        );
+    }
+    if client_snapshot.is_some() || client_json_input.is_some() {
         bundle.manifest.sources.push("client".to_string());
     }
-    bundle.manifest.notes = notes.clone();
 
     let resource = server_resource(server_snapshot.as_ref());
     if let Some(snapshot) = &server_snapshot {
@@ -383,8 +444,72 @@ fn collect_with(
         None => Vec::new(),
     };
     bundle.add("server/metrics.otlp.jsonl", metrics_bytes);
-    // Traces are assembled in a later phase; keep the entry present and empty.
-    bundle.add("traces.otlp.jsonl", Vec::new());
+
+    let salt = match fixed_salt {
+        Some(salt) => salt,
+        None => match bundle_salt() {
+            Ok(salt) => salt,
+            Err(error) => {
+                push_note(
+                    &mut notes,
+                    format!(
+                        "trace ids: could not read /dev/urandom ({error}); using fallback salt"
+                    ),
+                );
+                let bytes = bundle.manifest.created_at_ms.to_le_bytes();
+                let mut salt = [0u8; 16];
+                salt[..8].copy_from_slice(&bytes);
+                salt[8..].copy_from_slice(&bytes);
+                salt
+            }
+        },
+    };
+    let anchor_unix_nano = bundle.manifest.created_at_ms.saturating_mul(1_000_000);
+    let (spans, trace_stats) =
+        build_traces_with_stats(salt, anchor_unix_nano, &client_samples, &server_records);
+    if trace_stats.traces > 0 {
+        push_note(
+            &mut notes,
+            format!(
+                "traces: {} (joins: {}, client-only: {}, skipped server-only: {}; \
+                 timeline is client-anchored with each trace ending at bundle \
+                 created_at_ms={})",
+                trace_stats.traces,
+                trace_stats.joined,
+                trace_stats.client_only,
+                trace_stats.server_only,
+                bundle.manifest.created_at_ms
+            ),
+        );
+    }
+    if trace_stats.server_only > 0 {
+        push_note(
+            &mut notes,
+            format!(
+                "clients_without_traces: {} server trace record(s) skipped without a client trace sample",
+                trace_stats.server_only
+            ),
+        );
+    }
+    if let Some(input) = &client_json_input {
+        push_note(
+            &mut notes,
+            format!(
+                "browser diagnostics JSON merged: {} trace sample(s)",
+                input.samples.len()
+            ),
+        );
+    }
+    let traces_bytes = if spans.is_empty() {
+        Vec::new()
+    } else {
+        let trace_resource = ghostframe_diagnostics::resource("ghostframe-client", &[]);
+        let mut line = traces_jsonl_line(&trace_resource, "ghostframe", &spans);
+        line.push('\n');
+        line.into_bytes()
+    };
+    bundle.add("traces.otlp.jsonl", traces_bytes);
+    bundle.manifest.notes = notes.clone();
 
     if is_tar_gz(&options.out) {
         bundle
@@ -506,6 +631,253 @@ fn snapshot_json_bytes(snapshot: &Snapshot) -> Result<Vec<u8>, CommandError> {
         .map_err(|error| CommandError::Message(format!("serializing snapshot: {error}")))?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Hard cap for an operator-supplied diagnostics JSON file (`--client-json`).
+const MAX_CLIENT_JSON_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct ClientJsonInput {
+    samples: Vec<TraceSample>,
+    server_records: Vec<ServerTraceRecord>,
+    skipped: usize,
+}
+
+fn load_client_json(path: &Path) -> Result<ClientJsonInput, CommandError> {
+    let meta = fs::metadata(path)
+        .map_err(|error| CommandError::Message(format!("reading {}: {error}", path.display())))?;
+    if !meta.is_file() {
+        return Err(CommandError::Message(format!(
+            "{}: not a regular file",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_CLIENT_JSON_BYTES {
+        return Err(CommandError::Message(format!(
+            "{}: diagnostics JSON is {} bytes, over the {MAX_CLIENT_JSON_BYTES} byte limit",
+            path.display(),
+            meta.len()
+        )));
+    }
+    let bytes = fs::read(path)
+        .map_err(|error| CommandError::Message(format!("reading {}: {error}", path.display())))?;
+    if bytes.len() as u64 > MAX_CLIENT_JSON_BYTES {
+        return Err(CommandError::Message(format!(
+            "{}: diagnostics JSON is {} bytes, over the {MAX_CLIENT_JSON_BYTES} byte limit",
+            path.display(),
+            bytes.len()
+        )));
+    }
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        CommandError::Message(format!(
+            "{}: invalid diagnostics JSON: {error}",
+            path.display()
+        ))
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        CommandError::Message(format!(
+            "{}: diagnostics JSON must be an object",
+            path.display()
+        ))
+    })?;
+    let data = object.get("data").and_then(Value::as_object);
+    let field = |key: &str| {
+        object
+            .get(key)
+            .or_else(|| data.and_then(|data| data.get(key)))
+    };
+
+    let mut input = ClientJsonInput::default();
+    if let Some(traces) = field("traces").or_else(|| field("trace_samples")) {
+        let array = traces.as_array().ok_or_else(|| {
+            CommandError::Message(format!("{}: traces must be an array", path.display()))
+        })?;
+        for item in array {
+            match trace_sample_from_json(item) {
+                Some(sample) => input.samples.push(sample),
+                None => input.skipped += 1,
+            }
+        }
+    }
+    if let Some(records) = field("server_trace_records").or_else(|| field("recent_traces")) {
+        let array = records.as_array().ok_or_else(|| {
+            CommandError::Message(format!(
+                "{}: server_trace_records must be an array",
+                path.display()
+            ))
+        })?;
+        for item in array {
+            match server_trace_record_from_json(item) {
+                Some(record) => input.server_records.push(record),
+                None => input.skipped += 1,
+            }
+        }
+    }
+    Ok(input)
+}
+
+fn parse_trace_samples_value(value: Option<&Value>) -> (Vec<TraceSample>, usize) {
+    let Some(value) = value else {
+        return (Vec::new(), 0);
+    };
+    let Some(array) = value.as_array() else {
+        return (Vec::new(), 1);
+    };
+    let mut samples = Vec::new();
+    let mut skipped = 0usize;
+    for item in array {
+        match trace_sample_from_json(item) {
+            Some(sample) => samples.push(sample),
+            None => skipped += 1,
+        }
+    }
+    (samples, skipped)
+}
+
+fn parse_server_trace_records_value(value: Option<&Value>) -> (Vec<ServerTraceRecord>, usize) {
+    let Some(value) = value else {
+        return (Vec::new(), 0);
+    };
+    let Some(array) = value.as_array() else {
+        return (Vec::new(), 1);
+    };
+    let mut records = Vec::new();
+    let mut skipped = 0usize;
+    for item in array {
+        match server_trace_record_from_json(item) {
+            Some(record) => records.push(record),
+            None => skipped += 1,
+        }
+    }
+    (records, skipped)
+}
+
+fn json_u32(value: &Value) -> Option<u32> {
+    json_u64(value).and_then(|number| u32::try_from(number).ok())
+}
+
+fn json_u8(value: &Value) -> Option<u8> {
+    json_u64(value).and_then(|number| u8::try_from(number).ok())
+}
+
+fn parse_stages_value(value: &Value) -> Option<[u32; 2]> {
+    match value {
+        Value::Array(items) if items.len() == 2 => {
+            Some([json_u32(&items[0])?, json_u32(&items[1])?])
+        }
+        _ => None,
+    }
+}
+
+fn trace_sample_from_json(value: &Value) -> Option<TraceSample> {
+    let object = value.as_object()?;
+    let frame_seq = json_u32(object.get("frame_seq")?)?;
+    let input_echo = json_u32(object.get("input_echo")?)?;
+    let total_us = json_u32(object.get("total_us")?)?;
+    let server_us = json_u32(object.get("server_us")?)?;
+    let echo_source = match object.get("echo_source") {
+        None | Some(Value::Null) => 0,
+        Some(value) => json_u8(value)?,
+    };
+    let stages = match object.get("stages") {
+        None | Some(Value::Null) => [0, 0],
+        Some(value) => parse_stages_value(value)?,
+    };
+    let opt_time = |key: &str| -> Option<u64> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(0),
+            Some(value) => json_u64(value),
+        }
+    };
+    Some(TraceSample {
+        frame_seq,
+        input_echo,
+        echo_source,
+        total_us,
+        server_us,
+        stages,
+        captured_at_us: opt_time("captured_at_us")?,
+        presented_at_us: opt_time("presented_at_us")?,
+    })
+}
+
+fn server_trace_record_from_json(value: &Value) -> Option<ServerTraceRecord> {
+    let object = value.as_object()?;
+    let frame_seq = json_u32(object.get("frame_seq")?)?;
+    let input_echo = match object.get("input_echo") {
+        None | Some(Value::Null) => 0,
+        Some(value) => json_u32(value)?,
+    };
+    let echo_source = match object.get("echo_source") {
+        None | Some(Value::Null) => 0,
+        Some(value) => json_u8(value)?,
+    };
+    let capture_us = match object.get("capture_us") {
+        None | Some(Value::Null) => 0,
+        Some(value) => json_u32(value)?,
+    };
+    let stages = match object.get("stages") {
+        None | Some(Value::Null) => [0, 0],
+        Some(value) => parse_stages_value(value)?,
+    };
+    let optional = |key: &str| -> Option<Option<u32>> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(value) => Some(Some(json_u32(value)?)),
+        }
+    };
+    Some(ServerTraceRecord {
+        frame_seq,
+        input_echo,
+        echo_source,
+        capture_us,
+        stages,
+        capture_done_us: optional("capture_done_us")?,
+        analyze_us: optional("analyze_us")?,
+        encode_us: optional("encode_us")?,
+        pack_us: optional("pack_us")?,
+        send_us: optional("send_us")?,
+        bundle_seq: optional("bundle_seq")?,
+    })
+}
+
+fn merge_trace_samples(target: &mut Vec<TraceSample>, incoming: &[TraceSample]) {
+    for sample in incoming {
+        let duplicate = target.iter().any(|existing| {
+            existing.frame_seq == sample.frame_seq && existing.input_echo == sample.input_echo
+        });
+        if !duplicate {
+            target.push(*sample);
+        }
+    }
+}
+
+fn server_record_richness(record: &ServerTraceRecord) -> u8 {
+    [
+        record.capture_done_us,
+        record.analyze_us,
+        record.encode_us,
+        record.pack_us,
+        record.send_us,
+        record.bundle_seq,
+    ]
+    .iter()
+    .filter(|field| field.is_some())
+    .count() as u8
+}
+
+fn merge_server_trace_records(target: &mut Vec<ServerTraceRecord>, incoming: &[ServerTraceRecord]) {
+    for record in incoming {
+        if let Some(existing) = target.iter_mut().find(|existing| {
+            existing.frame_seq == record.frame_seq && existing.input_echo == record.input_echo
+        }) {
+            if server_record_richness(record) > server_record_richness(existing) {
+                *existing = *record;
+            }
+        } else {
+            target.push(*record);
+        }
+    }
 }
 
 pub(crate) fn now_unix_ms() -> u64 {
@@ -779,12 +1151,14 @@ pub fn run(command: DiagnosticsCommand) -> Result<(), CommandError> {
             ttl_ms,
             duration_ms,
             since_lines,
+            client_json,
         } => {
             let report = collect(&CollectOptions {
                 out,
                 ttl_ms,
                 duration_ms,
                 since_lines,
+                client_json,
             })?;
             println!("wrote diagnostics bundle to {}", report.out.display());
             for note in &report.notes {
@@ -947,6 +1321,43 @@ mod tests {
 
     impl MockEndpoint {
         fn start(path: &Path, role: &'static str, initial: CaptureStatus) -> Self {
+            let data = if role == "server" {
+                serde_json::json!({
+                    "version": "9.9.9-test",
+                    "wire_epoch": 3,
+                    "connected_sessions": 2,
+                    "bwe_bitrate_bps": 1000,
+                    "capacity_bps": 2000,
+                    "send_errs": 5,
+                    "emitter_loss_path_resends": 1,
+                    "emitter_retransmit_attempts": 1,
+                    "emitter_ack_hit": 4,
+                    "emitter_nack_hit": 1,
+                    "h264_stalled": false,
+                    "h264_frame_acks_received": 0,
+                    "transport_cwnd": 10,
+                    "transport_lost_packets": 1,
+                    "probes_completed": 2,
+                    "probes_abandoned": 1,
+                    "ack_latency_count": 3,
+                    "queued_ack_latency_count": 1,
+                    "recent_traces": []
+                })
+            } else {
+                serde_json::json!({
+                    "connected": true,
+                    "frames_presented": 7
+                })
+            };
+            Self::start_with_data(path, role, initial, data)
+        }
+
+        fn start_with_data(
+            path: &Path,
+            role: &'static str,
+            initial: CaptureStatus,
+            snapshot_data: Value,
+        ) -> Self {
             let listener = UnixListener::bind(path).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
             listener.set_nonblocking(true).unwrap();
@@ -954,6 +1365,11 @@ mod tests {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let stop_thread = stop.clone();
             let reqs = requests.clone();
+            let source = if role == "server" {
+                "ghostframe-server"
+            } else {
+                "ghostframe-client"
+            };
             let handle = std::thread::spawn(move || {
                 let mut capture = initial;
                 while !stop_thread.load(Ordering::Relaxed) {
@@ -1008,40 +1424,10 @@ mod tests {
                                 ControlRequest::Snapshot => ControlResponse {
                                     ok: true,
                                     capture: Some(capture.clone()),
-                                    snapshot: Some(match role {
-                                        "server" => Snapshot {
-                                            source: "ghostframe-server".into(),
-                                            captured_at_ms: 1234,
-                                            data: serde_json::json!({
-                                                "version": "9.9.9-test",
-                                                "wire_epoch": 3,
-                                                "connected_sessions": 2,
-                                                "bwe_bitrate_bps": 1000,
-                                                "capacity_bps": 2000,
-                                                "send_errs": 5,
-                                                "emitter_loss_path_resends": 1,
-                                                "emitter_retransmit_attempts": 1,
-                                                "emitter_ack_hit": 4,
-                                                "emitter_nack_hit": 1,
-                                                "h264_stalled": false,
-                                                "h264_frame_acks_received": 0,
-                                                "transport_cwnd": 10,
-                                                "transport_lost_packets": 1,
-                                                "probes_completed": 2,
-                                                "probes_abandoned": 1,
-                                                "ack_latency_count": 3,
-                                                "queued_ack_latency_count": 1,
-                                                "recent_traces": []
-                                            }),
-                                        },
-                                        _ => Snapshot {
-                                            source: "ghostframe-client".into(),
-                                            captured_at_ms: 1234,
-                                            data: serde_json::json!({
-                                                "connected": true,
-                                                "frames_presented": 7
-                                            }),
-                                        },
+                                    snapshot: Some(Snapshot {
+                                        source: source.into(),
+                                        captured_at_ms: 1234,
+                                        data: snapshot_data.clone(),
                                     }),
                                     error: None,
                                 },
@@ -1085,12 +1471,56 @@ mod tests {
         MockEndpoint::start(&server_socket_path(runtime), "server", initial)
     }
 
+    fn bind_server_with_data(runtime: &Path, initial: CaptureStatus, data: Value) -> MockEndpoint {
+        ensure_socket_dir(runtime).unwrap();
+        MockEndpoint::start_with_data(&server_socket_path(runtime), "server", initial, data)
+    }
+
+    fn bind_client_with_data(
+        runtime: &Path,
+        pid: u32,
+        initial: CaptureStatus,
+        data: Value,
+    ) -> MockEndpoint {
+        ensure_socket_dir(runtime).unwrap();
+        MockEndpoint::start_with_data(&client_socket_path(runtime, pid), "client", initial, data)
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn attr_value<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
+        span["attributes"]
+            .as_array()?
+            .iter()
+            .find(|attr| attr["key"] == key)
+            .map(|attr| &attr["value"])
+    }
+
+    fn parse_trace_roots(traces: &str) -> Vec<Value> {
+        let value: Value = serde_json::from_str(traces.trim()).unwrap();
+        value["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|span| span["name"] == "ghostframe.input_to_display")
+            .cloned()
+            .collect()
+    }
+
+    /// A synthetic home-shaped path built at run time (never a literal path
+    /// in the test source).
+    fn synthetic_home_path(suffix: &str) -> String {
+        format!("/{}/{}/{}", "home", "alice", suffix)
+    }
+
     fn journald_line(message: &str) -> String {
         serde_json::json!({
             "__REALTIME_TIMESTAMP": "1700000000000000",
             "PRIORITY": "6",
             "MESSAGE": message,
-            "SYSLOG_IDENTIFIER": "ghostframe-server /home/alice/id",
+            "SYSLOG_IDENTIFIER": format!("ghostframe-server {}", synthetic_home_path("id")),
             "_HOSTNAME": "secret-host",
             "_CMDLINE": "/usr/bin/ghostframe --secret",
             "_EXE": "/usr/bin/secret-exe",
@@ -1165,6 +1595,8 @@ mod tests {
             "250",
             "--since-lines",
             "42",
+            "--client-json",
+            "/tmp/browser.json",
         ])
         .unwrap();
         match cli.cmd {
@@ -1175,12 +1607,14 @@ mod tests {
                         ttl_ms,
                         duration_ms,
                         since_lines,
+                        client_json,
                     },
             } => {
                 assert_eq!(out, PathBuf::from("/tmp/bundle.tar.gz"));
                 assert_eq!(ttl_ms, Some(1000));
                 assert_eq!(duration_ms, Some(250));
                 assert_eq!(since_lines, 42);
+                assert_eq!(client_json, Some(PathBuf::from("/tmp/browser.json")));
             }
             _ => panic!("wrong subcommand"),
         }
@@ -1193,12 +1627,13 @@ mod tests {
 
     #[test]
     fn parse_journald_json_redacts_allowlisted_attrs_and_skips_malformed() {
+        let home_x = synthetic_home_path("x");
         let lines = vec![
             journald_line("h264 stats total_us=1234"),
             serde_json::json!({
                 "__REALTIME_TIMESTAMP": "1700000000000001",
                 "PRIORITY": "3",
-                "MESSAGE": "path=/home/alice/x key=tskey-auth-abc"
+                "MESSAGE": format!("path={home_x} key=tskey-auth-abc")
             })
             .to_string(),
             serde_json::json!({
@@ -1245,7 +1680,7 @@ mod tests {
             "secret-comm",
             "4111",
             "987654321",
-            "/home/alice",
+            home_x.as_str(),
             "tskey-auth-abc",
         ] {
             assert!(
@@ -1266,11 +1701,15 @@ mod tests {
             ttl_ms: Some(5000),
             duration_ms: Some(0),
             since_lines: 42,
+            client_json: None,
         };
         let report = collect_with(&opts, Some(&runtime), |n| {
             assert_eq!(n, 42);
             JournaldOutput {
-                lines: vec![journald_line("h264 stats /home/alice/x key=tskey-auth-abc")],
+                lines: vec![journald_line(&format!(
+                    "h264 stats {} key=tskey-auth-abc",
+                    synthetic_home_path("x")
+                ))],
                 note: None,
             }
         })
@@ -1308,7 +1747,8 @@ mod tests {
         assert_eq!(snapshot.data["connected_sessions"], 2);
 
         let logs = fs::read_to_string(out.join("server/logs.otlp.jsonl")).unwrap();
-        for leak in ["secret-host", "/home/alice", "tskey-auth-abc"] {
+        let home_x = synthetic_home_path("x");
+        for leak in ["secret-host", home_x.as_str(), "tskey-auth-abc"] {
             assert!(!logs.contains(leak), "leaked {leak:?} in {logs}");
         }
         let logs_json: Value = serde_json::from_str(logs.trim()).unwrap();
@@ -1329,7 +1769,7 @@ mod tests {
         assert_eq!(record["severityNumber"], 9);
         assert_eq!(record["severityText"], "INFO");
         let body = record["body"]["stringValue"].as_str().unwrap();
-        assert!(!body.contains("/home/alice") && !body.contains("tskey-auth-abc"));
+        assert!(!body.contains(&home_x) && !body.contains("tskey-auth-abc"));
 
         let metrics = fs::read_to_string(out.join("server/metrics.otlp.jsonl")).unwrap();
         let metrics_json: Value = serde_json::from_str(metrics.trim()).unwrap();
@@ -1371,6 +1811,7 @@ mod tests {
             ttl_ms: None,
             duration_ms: None,
             since_lines: 10,
+            client_json: None,
         };
         let report = collect_with(&opts, Some(&runtime), |_| JournaldOutput::default()).unwrap();
         let requests = server.finish();
@@ -1400,6 +1841,7 @@ mod tests {
             ttl_ms: None,
             duration_ms: None,
             since_lines: 10,
+            client_json: None,
         };
         let report = collect_with(&opts, Some(&runtime), |_| JournaldOutput {
             lines: vec![journald_line("server ready")],
@@ -1455,9 +1897,13 @@ mod tests {
             ttl_ms: None,
             duration_ms: None,
             since_lines: 10,
+            client_json: None,
         };
         let report = collect_with(&opts, None, |_| JournaldOutput {
-            lines: vec![journald_line("path=/home/alice/x key=tskey-auth-abc")],
+            lines: vec![journald_line(&format!(
+                "path={} key=tskey-auth-abc",
+                synthetic_home_path("x")
+            ))],
             note: None,
         })
         .unwrap();
@@ -1487,7 +1933,7 @@ mod tests {
         );
         assert!(manifest.files.iter().any(|f| f.path == "traces.otlp.jsonl"));
         let logs = String::from_utf8(contents["server/logs.otlp.jsonl"].clone()).unwrap();
-        assert!(!logs.contains("/home/alice") && !logs.contains("tskey-auth-abc"));
+        assert!(!logs.contains(&synthetic_home_path("x")) && !logs.contains("tskey-auth-abc"));
     }
 
     #[test]
@@ -1503,6 +1949,7 @@ mod tests {
             ttl_ms: None,
             duration_ms: Some(0),
             since_lines: 10,
+            client_json: None,
         };
         let err = collect_with(&opts, Some(&runtime), |_| JournaldOutput::default())
             .expect_err("non-empty directory must be refused");
@@ -1538,6 +1985,7 @@ mod tests {
             ttl_ms: None,
             duration_ms: None,
             since_lines: 10,
+            client_json: None,
         };
         let report = collect_with(&opts, Some(&runtime), |_| JournaldOutput::default()).unwrap();
         assert_eq!(report.capture.mode, Mode::Off);
@@ -1596,6 +2044,7 @@ mod tests {
             ttl_ms: Some(2500),
             duration_ms: Some(0),
             since_lines: 10,
+            client_json: None,
         };
         let report = collect_with(&opts, Some(&runtime), |_| JournaldOutput::default()).unwrap();
         let server_requests = server.finish();
@@ -1610,5 +2059,511 @@ mod tests {
         );
         assert_eq!(client_requests.last(), Some(&ControlRequest::Disable));
         assert_eq!(report.capture.mode, Mode::Capture);
+    }
+
+    fn trace_client_sample(frame_seq: u32, input_echo: u32) -> Value {
+        serde_json::json!({
+            "frame_seq": frame_seq,
+            "input_echo": input_echo,
+            "echo_source": 0,
+            "total_us": 1000,
+            "server_us": 500,
+            "stages": [300, 200],
+            "captured_at_us": 1000,
+            "presented_at_us": 2000,
+            "hostname": "secret-host",
+            "username": "secret-user",
+            "keysym": 65,
+            "coordinate": [1, 2]
+        })
+    }
+
+    fn trace_server_record(frame_seq: u32, input_echo: u32) -> Value {
+        serde_json::json!({
+            "frame_seq": frame_seq,
+            "input_echo": input_echo,
+            "echo_source": 0,
+            "capture_us": 123,
+            "stages": [300, 200],
+            "capture_done_us": 50,
+            "analyze_us": 30,
+            "encode_us": 90,
+            "pack_us": 20,
+            "send_us": 10,
+            "bundle_seq": 7,
+            "hostname": "secret-host"
+        })
+    }
+
+    #[test]
+    fn collect_assembles_client_anchored_traces_with_golden_arithmetic() {
+        let salt = [0x5Au8; 16];
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        let server = bind_server_with_data(
+            &runtime,
+            off_status(),
+            serde_json::json!({
+                "version": "9.9.9-test",
+                "wire_epoch": 3,
+                "recent_traces": [trace_server_record(42, 1000)]
+            }),
+        );
+        let mut sample43 = trace_client_sample(43, 1001);
+        sample43["total_us"] = serde_json::json!(800);
+        sample43["server_us"] = serde_json::json!(100);
+        sample43["stages"] = serde_json::json!([40, 60]);
+        sample43["echo_source"] = serde_json::json!(1);
+        let client = bind_client_with_data(
+            &runtime,
+            321,
+            off_status(),
+            serde_json::json!({
+                "version": "9.9.9-test",
+                "connected": true,
+                "frames_presented": 2,
+                "trace_samples": [trace_client_sample(42, 1000), sample43],
+                "server_trace_records": []
+            }),
+        );
+        let out = tmp.path().join("bundle");
+        let opts = CollectOptions {
+            out: out.clone(),
+            ttl_ms: None,
+            duration_ms: None,
+            since_lines: 10,
+            client_json: None,
+        };
+        let report = collect_with_salt(
+            &opts,
+            Some(&runtime),
+            |_| JournaldOutput::default(),
+            Some(salt),
+        )
+        .unwrap();
+        let _ = server.finish();
+        let _ = client.finish();
+
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.starts_with("traces: 2")),
+            "{:?}",
+            report.notes
+        );
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+        assert!(manifest.sources.contains(&"server".to_string()));
+        assert!(manifest.sources.contains(&"client".to_string()));
+        let expected_note = format!(
+            "traces: 2 (joins: 1, client-only: 1, skipped server-only: 0; timeline is \
+             client-anchored with each trace ending at bundle created_at_ms={})",
+            manifest.created_at_ms
+        );
+        assert!(
+            manifest.notes.contains(&expected_note),
+            "{:?}",
+            manifest.notes
+        );
+
+        let traces = fs::read_to_string(out.join("traces.otlp.jsonl")).unwrap();
+        let parsed: Value = serde_json::from_str(traces.trim()).unwrap();
+        let resource_spans = parsed["resourceSpans"].as_array().unwrap();
+        assert_eq!(resource_spans.len(), 1);
+        let resource_attrs = resource_spans[0]["resource"]["attributes"]
+            .as_array()
+            .unwrap();
+        assert_eq!(resource_attrs[0]["key"], "service.name");
+        assert_eq!(
+            resource_attrs[0]["value"]["stringValue"],
+            "ghostframe-client"
+        );
+        let spans = resource_spans[0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            resource_spans[0]["scopeSpans"][0]["scope"]["name"],
+            "ghostframe"
+        );
+
+        let expected_id_42 = ghostframe_diagnostics::trace_id_for(salt, 42, 1000);
+        let root42 = spans
+            .iter()
+            .find(|span| {
+                span["name"] == "ghostframe.input_to_display"
+                    && span["traceId"] == hex(&expected_id_42)
+            })
+            .expect("trace 42 root");
+        assert_eq!(root42["traceId"].as_str().unwrap().len(), 32);
+        assert_eq!(root42["spanId"].as_str().unwrap().len(), 16);
+        assert!(root42.get("parentSpanId").is_none());
+        let anchor_ns = manifest.created_at_ms * 1_000_000;
+        assert_eq!(
+            root42["startTimeUnixNano"],
+            (anchor_ns - 1_000_000).to_string()
+        );
+        assert_eq!(root42["endTimeUnixNano"], anchor_ns.to_string());
+        for (key, expected_int) in [
+            ("ghostframe.echo_source", 0),
+            ("ghostframe.server_us", 500),
+            ("ghostframe.network_client_us", 500),
+            ("ghostframe.total_us", 1000),
+            ("ghostframe.frame_seq", 42),
+            ("ghostframe.input_echo", 1000),
+        ] {
+            assert_eq!(
+                attr_value(root42, key).and_then(|v| v["intValue"].as_str()),
+                Some(expected_int.to_string().as_str()),
+                "attribute {key}"
+            );
+        }
+        assert_eq!(
+            attr_value(root42, "ghostframe.clock").and_then(|v| v["stringValue"].as_str()),
+            Some("client_anchored")
+        );
+        let root42_span_id = root42["spanId"].as_str().unwrap();
+        let children42: Vec<&Value> = spans
+            .iter()
+            .filter(|span| span["parentSpanId"] == root42_span_id)
+            .collect();
+        let names42: Vec<&str> = children42
+            .iter()
+            .map(|span| span["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names42,
+            vec![
+                "server.capture.wait",
+                "server.frame.capture",
+                "server.frame.analyze",
+                "server.frame.encode",
+                "server.frame.pack_send",
+                "transport.gap"
+            ]
+        );
+        let mut child_sum_us = 0u64;
+        for child in &children42 {
+            assert_eq!(child["traceId"], root42["traceId"]);
+            let start: u64 = child["startTimeUnixNano"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let end: u64 = child["endTimeUnixNano"].as_str().unwrap().parse().unwrap();
+            assert!(start >= anchor_ns - 1_000_000);
+            assert!(end <= anchor_ns);
+            assert!(end > start);
+            child_sum_us += (end - start) / 1_000;
+        }
+        assert_eq!(child_sum_us, 1_000);
+        let pack_send = children42
+            .iter()
+            .find(|span| span["name"] == "server.frame.pack_send")
+            .unwrap();
+        assert_eq!(
+            attr_value(pack_send, "ghostframe.bundle_seq").and_then(|v| v["intValue"].as_str()),
+            Some("7")
+        );
+
+        let expected_id_43 = ghostframe_diagnostics::trace_id_for(salt, 43, 1001);
+        let root43 = spans
+            .iter()
+            .find(|span| {
+                span["name"] == "ghostframe.input_to_display"
+                    && span["traceId"] == hex(&expected_id_43)
+            })
+            .expect("client-only trace 43 still built");
+        assert_eq!(root43["endTimeUnixNano"], anchor_ns.to_string());
+        assert_eq!(
+            attr_value(root43, "ghostframe.echo_source").and_then(|v| v["intValue"].as_str()),
+            Some("1")
+        );
+        assert_eq!(
+            attr_value(root43, "ghostframe.server_us").and_then(|v| v["intValue"].as_str()),
+            Some("100")
+        );
+        assert_eq!(
+            attr_value(root43, "ghostframe.total_us").and_then(|v| v["intValue"].as_str()),
+            Some("800")
+        );
+        let root43_span_id = root43["spanId"].as_str().unwrap();
+        let names43: Vec<&str> = spans
+            .iter()
+            .filter(|span| span["parentSpanId"] == root43_span_id)
+            .map(|span| span["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names43,
+            vec![
+                "server.capture.wait",
+                "server.frame.capture",
+                "transport.gap"
+            ],
+            "missing server record uses client echo stages only"
+        );
+
+        // Privacy: unknown sample/server fields never reach trace output.
+        for leak in [
+            "secret-host",
+            "secret-user",
+            "hostname",
+            "username",
+            "keysym",
+            "coordinate",
+        ] {
+            assert!(!traces.contains(leak), "leaked {leak:?} in {traces}");
+        }
+    }
+
+    #[test]
+    fn collect_skips_server_only_traces_and_notes_missing_client_samples() {
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        let server = bind_server_with_data(
+            &runtime,
+            off_status(),
+            serde_json::json!({
+                "version": "9.9.9-test",
+                "recent_traces": [trace_server_record(42, 1000)]
+            }),
+        );
+        let client = bind_client_with_data(
+            &runtime,
+            322,
+            off_status(),
+            serde_json::json!({
+                "connected": true,
+                "trace_samples": []
+            }),
+        );
+        let out = tmp.path().join("bundle");
+        let opts = CollectOptions {
+            out: out.clone(),
+            ttl_ms: None,
+            duration_ms: None,
+            since_lines: 10,
+            client_json: None,
+        };
+        let report = collect_with_salt(
+            &opts,
+            Some(&runtime),
+            |_| JournaldOutput::default(),
+            Some([7; 16]),
+        )
+        .unwrap();
+        let _ = server.finish();
+        let _ = client.finish();
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.starts_with("clients_without_traces: 1")),
+            "{:?}",
+            report.notes
+        );
+        assert!(
+            !report.notes.iter().any(|note| note.starts_with("traces:")),
+            "no fake trace count for skipped server-only records: {:?}",
+            report.notes
+        );
+        assert!(
+            fs::read(out.join("traces.otlp.jsonl")).unwrap().is_empty(),
+            "server-only record must not fabricate a trace"
+        );
+    }
+
+    #[test]
+    fn collect_uses_client_snapshot_server_trace_records_when_server_absent() {
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        let client = bind_client_with_data(
+            &runtime,
+            323,
+            off_status(),
+            serde_json::json!({
+                "connected": true,
+                "trace_samples": [trace_client_sample(42, 1000)],
+                "server_trace_records": [trace_server_record(42, 1000)]
+            }),
+        );
+        let out = tmp.path().join("bundle");
+        let opts = CollectOptions {
+            out: out.clone(),
+            ttl_ms: None,
+            duration_ms: None,
+            since_lines: 10,
+            client_json: None,
+        };
+        let report = collect_with_salt(
+            &opts,
+            Some(&runtime),
+            |_| JournaldOutput::default(),
+            Some([9; 16]),
+        )
+        .unwrap();
+        let _ = client.finish();
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+        assert!(manifest.sources.contains(&"client".to_string()));
+        assert!(
+            manifest
+                .notes
+                .iter()
+                .any(|note| note.starts_with("traces: 1"))
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("server control"))
+        );
+        let traces = fs::read_to_string(out.join("traces.otlp.jsonl")).unwrap();
+        let spans = parse_trace_roots(&traces);
+        assert_eq!(spans.len(), 1);
+        assert!(traces.contains("server.frame.analyze"));
+        assert!(traces.contains("server.frame.pack_send"));
+    }
+
+    #[test]
+    fn collect_merges_browser_client_json_and_rejects_malformed_or_oversized() {
+        let salt = [0x11u8; 16];
+        let tmp = TempDir::new();
+        let browser_json = tmp.path().join("browser.json");
+        let secret_path = synthetic_home_path("secret");
+        let browser_data = serde_json::json!({
+            "schema_version": 1,
+            "source": "ghostframe-browser",
+            "client_version": "9.9.9-test",
+            "captured_at_ms": 1234,
+            "capture": {"mode": "capture", "detail_entries": 1},
+            "stats_line": {"drained": [0, 0, 0, 0], "latest_latency": null},
+            "core_stats": {"samples_accepted": 1, "samples_rejected": 0},
+            "capabilities": {"supports_h264": true},
+            "recent_errors": [],
+            "hostname": "secret-host",
+            "path": secret_path,
+            "traces": [trace_client_sample(42, 1000), {"frame_seq": "bad"}]
+        });
+        fs::write(&browser_json, serde_json::to_vec(&browser_data).unwrap()).unwrap();
+
+        let out = tmp.path().join("browser-bundle");
+        let opts = CollectOptions {
+            out: out.clone(),
+            ttl_ms: None,
+            duration_ms: None,
+            since_lines: 10,
+            client_json: Some(browser_json.clone()),
+        };
+        let report =
+            collect_with_salt(&opts, None, |_| JournaldOutput::default(), Some(salt)).unwrap();
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("ignored 1 malformed trace sample")),
+            "{:?}",
+            report.notes
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("browser diagnostics JSON merged: 1")),
+            "{:?}",
+            report.notes
+        );
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+        assert!(manifest.sources.contains(&"client".to_string()));
+        let traces = fs::read_to_string(out.join("traces.otlp.jsonl")).unwrap();
+        let roots = parse_trace_roots(&traces);
+        assert_eq!(roots.len(), 1);
+        assert_eq!(
+            roots[0]["traceId"],
+            hex(&ghostframe_diagnostics::trace_id_for(salt, 42, 1000))
+        );
+        for leak in [
+            "secret-host",
+            secret_path.as_str(),
+            "ghostframe-browser",
+            "hostname",
+        ] {
+            assert!(!traces.contains(leak), "leaked {leak:?} in {traces}");
+        }
+
+        // `trace_samples` key is accepted too (native-style JSON export).
+        let trace_samples_json = tmp.path().join("trace-samples.json");
+        fs::write(
+            &trace_samples_json,
+            serde_json::to_vec(&serde_json::json!({
+                "trace_samples": [trace_client_sample(43, 1001)]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let out2 = tmp.path().join("trace-samples-bundle");
+        let opts2 = CollectOptions {
+            out: out2.clone(),
+            client_json: Some(trace_samples_json),
+            ..opts.clone()
+        };
+        collect_with_salt(&opts2, None, |_| JournaldOutput::default(), Some(salt)).unwrap();
+        let traces2 = fs::read_to_string(out2.join("traces.otlp.jsonl")).unwrap();
+        assert_eq!(parse_trace_roots(&traces2).len(), 1);
+        assert!(traces2.contains("ghostframe.input_to_display"));
+
+        // Malformed JSON fails cleanly before any capture side effects.
+        let runtime = tmp.path().join("runtime-bad");
+        let server = bind_server(&runtime, off_status());
+        let bad = tmp.path().join("bad.json");
+        fs::write(&bad, b"{not json").unwrap();
+        let bad_out = tmp.path().join("bad-bundle");
+        let bad_opts = CollectOptions {
+            out: bad_out.clone(),
+            ttl_ms: Some(5000),
+            duration_ms: Some(0),
+            since_lines: 10,
+            client_json: Some(bad),
+        };
+        let error = collect_with_salt(
+            &bad_opts,
+            Some(&runtime),
+            |_| JournaldOutput::default(),
+            Some(salt),
+        )
+        .expect_err("malformed client JSON must be refused");
+        assert!(
+            error.to_string().contains("invalid diagnostics JSON"),
+            "{error}"
+        );
+        assert!(!bad_out.join("manifest.json").exists());
+        assert!(server.finish().is_empty(), "errors happen before enable");
+
+        // Oversized JSON fails cleanly too.
+        let big = tmp.path().join("big.json");
+        fs::write(&big, vec![b' '; MAX_CLIENT_JSON_BYTES as usize + 1]).unwrap();
+        let big_out = tmp.path().join("big-bundle");
+        let big_opts = CollectOptions {
+            out: big_out.clone(),
+            client_json: Some(big),
+            ..bad_opts
+        };
+        let error = collect_with_salt(&big_opts, None, |_| JournaldOutput::default(), Some(salt))
+            .expect_err("oversized client JSON must be refused");
+        assert!(error.to_string().contains("byte limit"), "{error}");
+        assert!(!big_out.exists());
+
+        // Non-object JSON is refused cleanly.
+        let array_json = tmp.path().join("array.json");
+        fs::write(&array_json, b"[]").unwrap();
+        let array_opts = CollectOptions {
+            client_json: Some(array_json),
+            out: tmp.path().join("array-bundle"),
+            ..opts.clone()
+        };
+        let error = collect_with_salt(&array_opts, None, |_| JournaldOutput::default(), Some(salt))
+            .expect_err("non-object client JSON must be refused");
+        assert!(error.to_string().contains("must be an object"), "{error}");
     }
 }

@@ -929,6 +929,30 @@ impl ClientNet {
         out
     }
 
+    /// Enable or disable detailed diagnostics trace capture in the core:
+    /// queues the capability-gated `TRACE_SUBSCRIBE` toggle (native only) and
+    /// starts/stops accepting server trace records. Off clears them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_trace_capture(&mut self, on: bool, now_us: u64) {
+        self.core.set_trace_capture(on);
+        self.drain_connection_events(now_us);
+    }
+
+    /// Server trace records received for this session, oldest first (native
+    /// only; bounded by the core ring).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn server_trace_records(&self) -> &[ghostframe_client_core::trace::ServerTraceRecord] {
+        self.core.server_trace_records()
+    }
+
+    /// Feed bytes read from the feedback stream's return half into the
+    /// core's server-stream parser (stats samples / trace records). Native
+    /// only: the wasm app calls the core parser directly.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn handle_server_stream(&mut self, bytes: &[u8], now_us: u64) {
+        self.core.handle_server_stream(bytes, now_us);
+    }
+
     /// Ask the server for a fresh IDR (feedback stream 0x09); see
     /// `ClientCore::request_reset`. Queued in the core's outbox like
     /// `request_display_mode`, so it waits there until the session is ready.

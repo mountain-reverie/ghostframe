@@ -23,6 +23,7 @@ pub use redact::{TokenKind, TokenTable};
 pub use runtime::{CaptureStatus, DEFAULT_CAPTURE_TTL_MS, Diagnostics, MAX_CAPTURE_TTL_MS, Mode};
 pub use snapshot::{Snapshot, SnapshotSource};
 pub use trace::{
-    FixedRing, SERVER_TRACE_RING_CAPACITY, ServerTraceRecord, TraceRing, TraceSample,
-    client_anchored_spans, span_id_for, trace_id_for,
+    FixedRing, SERVER_TRACE_RING_CAPACITY, ServerTraceRecord, TraceJoinStats, TraceRing,
+    TraceSample, build_traces, build_traces_with_stats, bundle_salt, client_anchored_spans,
+    client_anchored_spans_with_salt, span_id_for, trace_id_for,
 };

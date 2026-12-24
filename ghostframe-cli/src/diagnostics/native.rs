@@ -277,11 +277,9 @@ pub(crate) fn handle_native_request(
         let was_active = handle.is_trace_capturing();
         handle.set_trace_capture(active);
         if !active && was_active {
-            snapshot
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .trace_samples
-                .clear();
+            let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
+            snapshot.trace_samples.clear();
+            snapshot.server_trace_records.clear();
         }
         status
     };
@@ -300,11 +298,9 @@ pub(crate) fn handle_native_request(
         },
         ControlRequest::Disable => {
             let status = sync(diag.disable(now_ms), handle, snapshot);
-            snapshot
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .trace_samples
-                .clear();
+            let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
+            snapshot.trace_samples.clear();
+            snapshot.server_trace_records.clear();
             ControlResponse {
                 ok: true,
                 capture: Some(status),
@@ -314,11 +310,9 @@ pub(crate) fn handle_native_request(
         }
         ControlRequest::Clear => {
             let status = sync(diag.clear(now_ms), handle, snapshot);
-            snapshot
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .trace_samples
-                .clear();
+            let mut snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
+            snapshot.trace_samples.clear();
+            snapshot.server_trace_records.clear();
             ControlResponse {
                 ok: true,
                 capture: Some(status),
@@ -377,6 +371,25 @@ fn native_snapshot(
             })
         })
         .collect();
+    let server_trace_records: Vec<serde_json::Value> = snapshot
+        .server_trace_records
+        .iter()
+        .map(|record| {
+            serde_json::json!({
+                "frame_seq": record.frame_seq,
+                "input_echo": record.input_echo,
+                "echo_source": record.echo_source,
+                "capture_us": record.capture_us,
+                "stages": record.stages,
+                "capture_done_us": record.capture_done_us,
+                "analyze_us": record.analyze_us,
+                "encode_us": record.encode_us,
+                "pack_us": record.pack_us,
+                "send_us": record.send_us,
+                "bundle_seq": record.bundle_seq,
+            })
+        })
+        .collect();
     Snapshot {
         source: "ghostframe-client".to_string(),
         captured_at_ms,
@@ -388,6 +401,7 @@ fn native_snapshot(
             "frames_presented": snapshot.frames_presented,
             "last_input_latency": last_input_latency,
             "trace_samples": trace_samples,
+            "server_trace_records": server_trace_records,
         }),
     }
 }
@@ -427,7 +441,7 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ghostframe_client_native::{InputLatency, TraceSample};
+    use ghostframe_client_native::{InputLatency, ServerTraceRecord, TraceSample};
     use ghostframe_diagnostics::{
         DEFAULT_CAPTURE_TTL_MS, Mode, client_socket_path, ensure_socket_dir, send_unix, socket_dir,
     };
@@ -475,6 +489,22 @@ mod tests {
         }
     }
 
+    fn sample_server_record() -> ServerTraceRecord {
+        ServerTraceRecord {
+            frame_seq: 7,
+            input_echo: 900,
+            echo_source: 1,
+            capture_us: 420,
+            stages: [300, 120],
+            capture_done_us: Some(100),
+            analyze_us: Some(80),
+            encode_us: Some(240),
+            pack_us: Some(10),
+            send_us: Some(5),
+            bundle_seq: Some(4),
+        }
+    }
+
     fn sample_snapshot() -> NativeDiagnosticsSnapshot {
         NativeDiagnosticsSnapshot {
             connected: true,
@@ -490,6 +520,7 @@ mod tests {
                 stages: [300, 120],
             }),
             trace_samples: vec![sample_trace_sample()],
+            server_trace_records: vec![sample_server_record()],
         }
     }
 
@@ -574,6 +605,11 @@ mod tests {
         assert_eq!(snap.data["trace_samples"][0]["stages"][1], 120);
         assert_eq!(snap.data["trace_samples"][0]["captured_at_us"], 900);
         assert_eq!(snap.data["trace_samples"][0]["presented_at_us"], 2_400);
+        assert_eq!(snap.data["server_trace_records"][0]["frame_seq"], 7);
+        assert_eq!(snap.data["server_trace_records"][0]["input_echo"], 900);
+        assert_eq!(snap.data["server_trace_records"][0]["stages"][0], 300);
+        assert_eq!(snap.data["server_trace_records"][0]["capture_done_us"], 100);
+        assert_eq!(snap.data["server_trace_records"][0]["bundle_seq"], 4);
 
         let response = handle_native_request(
             &diag,
@@ -594,6 +630,10 @@ mod tests {
             after.trace_samples.is_empty(),
             "disable clears captured trace samples"
         );
+        assert!(
+            after.server_trace_records.is_empty(),
+            "disable clears captured server trace records"
+        );
 
         let response = handle_native_request(
             &diag,
@@ -606,6 +646,7 @@ mod tests {
         assert!(response.ok);
         assert_eq!(response.capture.unwrap().mode, Mode::Off);
         assert!(snapshot.lock().unwrap().trace_samples.is_empty());
+        assert!(snapshot.lock().unwrap().server_trace_records.is_empty());
 
         let response = handle_native_request(
             &diag,
@@ -645,6 +686,7 @@ mod tests {
             frames_presented: 0,
             last_input_latency: None,
             trace_samples: Vec::new(),
+            server_trace_records: Vec::new(),
         });
         let response = handle_native_request(
             &diag,
@@ -664,6 +706,7 @@ mod tests {
                 "connected",
                 "frames_presented",
                 "last_input_latency",
+                "server_trace_records",
                 "supports_h264",
                 "trace_samples",
                 "version",
@@ -672,6 +715,10 @@ mod tests {
         );
         assert!(snap.data["last_input_latency"].is_null());
         assert_eq!(snap.data["trace_samples"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            snap.data["server_trace_records"].as_array().unwrap().len(),
+            0
+        );
         let serialized = serde_json::to_string(&response).unwrap();
         for forbidden in [
             "hostname",
@@ -850,6 +897,11 @@ mod tests {
         assert_eq!(snap.data["frames_presented"], 42);
         assert_eq!(snap.data["trace_samples"][0]["frame_seq"], 7);
         assert_eq!(snap.data["trace_samples"].as_array().unwrap().len(), 1);
+        assert_eq!(snap.data["server_trace_records"][0]["frame_seq"], 7);
+        assert_eq!(
+            snap.data["server_trace_records"].as_array().unwrap().len(),
+            1
+        );
         let serialized = serde_json::to_string(&snapshot_response).unwrap();
         assert!(
             !serialized.contains(&runtime.display().to_string()),

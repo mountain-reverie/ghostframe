@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ghostframe_client_native::{
-    Client, ClientEvent, Config, DiagnosticsHandle, DumpConfig, GpuOptions,
-    NativeDiagnosticsSnapshot, PublishedFrame,
+    Client, ClientEvent, Config, DumpConfig, GpuOptions, NativeDiagnosticsSnapshot, PublishedFrame,
 };
 use ghostframe_diagnostics::Diagnostics;
 use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
@@ -657,7 +656,6 @@ pub fn connect(
     let diagnostics_context = NativeDiagnosticsContext {
         snapshot: Arc::clone(&diagnostics_snapshot),
         runtime: diagnostics.clone(),
-        handle: diagnostics_handle.clone(),
     };
     let native_control: Option<crate::diagnostics::SocketGuard> =
         match crate::diagnostics::env_runtime_base() {
@@ -732,7 +730,6 @@ type SharedDiagnosticsSnapshot = Arc<Mutex<NativeDiagnosticsSnapshot>>;
 pub(crate) struct NativeDiagnosticsContext {
     snapshot: SharedDiagnosticsSnapshot,
     runtime: Diagnostics,
-    handle: DiagnosticsHandle,
 }
 
 /// Copy the client's current diagnostics counters into the shared snapshot
@@ -742,7 +739,7 @@ fn refresh_native_snapshot(shared: &NativeDiagnosticsContext, client: &Client) {
     let active = shared
         .runtime
         .is_capturing(crate::diagnostics::now_unix_ms());
-    shared.handle.set_trace_capture(active);
+    client.set_trace_capture(active);
     let current = client.diagnostics_snapshot();
     *shared
         .snapshot
