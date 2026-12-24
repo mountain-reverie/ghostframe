@@ -28,15 +28,24 @@ pub(crate) struct Pair {
 
 impl Pair {
     pub(crate) fn new(cap: usize) -> Self {
-        Self::new_with_gate(
+        Self::new_with_gate_parts(
             cap,
             crate::transport::peer_auth::PeerGate::single_owner_for_tests(),
+            true,
         )
     }
 
     /// [`Self::new`] with a caller-supplied peer gate, leaving the real
     /// `newly_accepted` queue (including its owner bits) for the bridge.
     pub(crate) fn new_with_gate(cap: usize, gate: crate::transport::peer_auth::PeerGate) -> Self {
+        Self::new_with_gate_parts(cap, gate, false)
+    }
+
+    fn new_with_gate_parts(
+        cap: usize,
+        gate: crate::transport::peer_auth::PeerGate,
+        drain_accept: bool,
+    ) -> Self {
         let mut server = QuicServer::new_with_datagram_send_buffer(cap).expect("server");
         server.set_peer_gate(gate);
         let mut roots = rustls::RootCertStore::empty();
@@ -91,6 +100,13 @@ impl Pair {
                 // Let the handshake's tail (ACKs, HANDSHAKE_DONE) settle.
                 for _ in 0..10 {
                     p.step_all(Duration::from_millis(2));
+                }
+                if drain_accept {
+                    // Existing `Pair::new` callers rely on the accept queue
+                    // being consumed, so a later `sweep_close_deadlines`
+                    // cannot arm a stale handle. The owner-wiring test path
+                    // (`new_with_gate`) deliberately keeps it.
+                    let _ = p.server.take_accepted_with_owner();
                 }
                 return p;
             }
