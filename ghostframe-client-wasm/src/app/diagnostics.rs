@@ -5,8 +5,9 @@
 //! the page keeps a small, bounded, in-memory view of counters it already
 //! collects (stats line, core counters, capabilities, recent errors) and only
 //! exposes it through the explicit download button or the JS export. Capture
-//! starts off on every page load (never persisted); turning it off clears the
-//! detail ring. Text fields are scrubbed of paths, IPs, URLs, emails and
+//! starts off on every page load (never persisted) and has a 60 s TTL (max
+//! 600 s); turning it off or letting the TTL expire clears the detail ring and
+//! trace capture. Text fields are scrubbed of paths, IPs, URLs, emails and
 //! tokens before export with the same minimal rules as the bundle redactor.
 
 use std::cell::{Cell, RefCell};
@@ -24,9 +25,11 @@ pub const SOURCE: &str = "ghostframe-browser";
 pub const CLIENT_VERSION: &str = env!("GHOSTFRAME_CLIENT_VERSION");
 pub const MAX_RECENT_ERRORS: usize = 32;
 pub const MAX_DETAIL_ENTRIES: usize = 64;
+const DEFAULT_CAPTURE_TTL_MS: u64 = 60_000;
+pub const MAX_CAPTURE_TTL_MS: u64 = 600_000;
+const _: () = assert!(DEFAULT_CAPTURE_TTL_MS <= MAX_CAPTURE_TTL_MS);
 
 struct State {
-    capturing: bool,
     errors: Vec<String>,
     detail_entries: usize,
     drained: Drained,
@@ -38,7 +41,6 @@ struct State {
 impl State {
     const fn new() -> Self {
         Self {
-            capturing: false,
             errors: Vec::new(),
             detail_entries: 0,
             drained: Drained {
@@ -54,13 +56,13 @@ impl State {
     }
 
     fn push_detail(&mut self) {
-        if self.capturing && self.detail_entries < MAX_DETAIL_ENTRIES {
+        if self.detail_entries < MAX_DETAIL_ENTRIES {
             self.detail_entries += 1;
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn snapshot_json(&self, now_ms: u64, traces: &[TraceSample]) -> String {
+    fn snapshot_json(&self, now_ms: u64, traces: &[TraceSample], active: bool) -> String {
         let latency = match self.latest_latency {
             Some((total, server)) => {
                 format!("{{\"total_us\":{total},\"server_us\":{server}}}")
@@ -97,7 +99,7 @@ impl State {
         }
         format!(
             "{{\"schema_version\":{SCHEMA_VERSION},\"source\":\"{SOURCE}\",\"client_version\":\"{CLIENT_VERSION}\",\"captured_at_ms\":{now_ms},\"capture\":{{\"mode\":\"{}\",\"detail_entries\":{}}},\"stats_line\":{{\"drained\":[{},{},{},{}],\"latest_latency\":{latency}}},\"core_stats\":{{\"samples_accepted\":{},\"samples_rejected\":{}}},\"capabilities\":{{\"supports_h264\":{}}},\"recent_errors\":[{errors}],\"traces\":[{trace_json}]}}",
-            if self.capturing { "capture" } else { "off" },
+            if active { "capture" } else { "off" },
             self.detail_entries,
             self.drained.solid,
             self.drained.palrle,
@@ -113,6 +115,8 @@ impl State {
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State::new()) };
     static CAP: Cell<bool> = const { Cell::new(false) };
+    /// Capture deadline on the page's monotonic clock; 0 means off.
+    static DEADLINE: Cell<u64> = const { Cell::new(0) };
     /// The live browser core, so capture toggles and snapshots can reach its
     /// bounded trace sample ring. Null before a session exists; the pointed-to
     /// core is kept alive for the page lifetime by the attached `Rc`.
@@ -148,10 +152,11 @@ fn trace_samples() -> Vec<TraceSample> {
     })
 }
 
+#[inline(never)]
 fn now_ms() -> u64 {
     #[cfg(target_arch = "wasm32")]
     {
-        crate::app::client::now_ms().max(0.0).round() as u64
+        crate::app::client::now_ms() as u64
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -159,30 +164,54 @@ fn now_ms() -> u64 {
     }
 }
 
-/// Whether diagnostics capture is currently on.
+/// Whether diagnostics capture is currently on (unexpired).
 pub fn capturing() -> bool {
-    STATE.with(|s| s.borrow().capturing)
+    if DEADLINE.with(|d| d.get()) == 0 {
+        return false;
+    }
+    expire(now_ms());
+    DEADLINE.with(|d| d.get()) != 0
 }
 
-/// Turn capture on or off. Off clears the detail ring and stops collecting
-/// detail; the always-on baseline (recent errors, counters, latency summary)
-/// remains. Never touches the network or persists the flag.
-pub fn set_capture(on: bool) {
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.capturing = on;
-        if !on {
-            s.detail_entries = 0;
-        }
-    });
+#[inline(never)]
+fn set_core_capture(on: bool) {
     CORE.with(|slot| {
         let ptr = slot.get();
         if !ptr.is_null() {
             // SAFETY: `attach_core` leaks an `Rc` to this core for the page
             // lifetime, so the pointer stays valid and is never dropped here.
-            unsafe { &*ptr }.borrow_mut().set_trace_capture(on);
+            if let Ok(mut core) = unsafe { &*ptr }.try_borrow_mut() {
+                core.set_trace_capture(on);
+            }
         }
     });
+}
+
+/// Close and clear the capture window (deadline, detail ring, core trace ring).
+#[inline(never)]
+fn clear_capture() {
+    DEADLINE.with(|d| d.set(0));
+    STATE.with(|s| s.borrow_mut().detail_entries = 0);
+    set_core_capture(false);
+}
+
+#[cfg(test)]
+fn enable_deadline(now_ms: u64, ttl_ms: u64) -> u64 {
+    now_ms.saturating_add(ttl_ms.clamp(1, MAX_CAPTURE_TTL_MS))
+}
+
+/// Turn capture on or off. Turning on (re)starts the default 60 s TTL
+/// (clamped to the 600 s maximum). Off or TTL expiry clears the detail ring
+/// and stops collecting detail/trace samples; the always-on baseline (recent
+/// errors, counters, latency summary) remains. Never touches the network or
+/// persists the flag.
+pub fn set_capture(on: bool) {
+    if on {
+        DEADLINE.with(|d| d.set(now_ms().saturating_add(DEFAULT_CAPTURE_TTL_MS)));
+        set_core_capture(true);
+    } else {
+        clear_capture();
+    }
 }
 
 /// Record the renderer's probed capabilities once at startup.
@@ -193,22 +222,32 @@ pub fn set_capabilities(supports_h264: bool) {
 /// One built stats line. The summary updates and, while capture is on, records
 /// a detail entry.
 pub fn note_stats(drained: Drained, accepted: u64, rejected: u64) {
+    let deadline = DEADLINE.with(|d| d.get());
+    if deadline != 0 {
+        expire(now_ms());
+    }
+    let active = DEADLINE.with(|d| d.get()) != 0;
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.drained = drained;
         s.samples_accepted = accepted;
         s.samples_rejected = rejected;
-        s.push_detail();
+        if active {
+            s.push_detail();
+        }
     });
 }
 
 /// An echoed input's latency was measured at presentation. The newest value
 /// stays as baseline context (`latest_latency`); capture adds a detail entry.
 pub fn note_latency(latency: InputLatency) {
+    let active = DEADLINE.with(|d| d.get()) != 0;
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.latest_latency = Some((latency.total_us, latency.server_us));
-        s.push_detail();
+        if active {
+            s.push_detail();
+        }
     });
 }
 
@@ -230,19 +269,30 @@ pub fn snapshot_json() -> String {
     snapshot_json_at(now_ms())
 }
 
+#[inline(never)]
+fn expire(now_ms: u64) {
+    let deadline = DEADLINE.with(|d| d.get());
+    if deadline != 0 && now_ms >= deadline {
+        clear_capture();
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn snapshot_json_at(now_ms: u64) -> String {
+    expire(now_ms);
     let traces = trace_samples();
-    STATE.with(|s| s.borrow().snapshot_json(now_ms, &traces))
+    let active = DEADLINE.with(|d| d.get()) != 0;
+    STATE.with(|s| s.borrow().snapshot_json(now_ms, &traces, active))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn snapshot_json_at(now_ms: u64) -> String {
+    expire(now_ms);
     use wasm_bindgen::JsValue as V;
     const JS: &str = concat!(
-        r#"const sc=s=>({message:s.replace(/https?:\/\/\S+|\/(?:home|root)\/\S+|\b(?:tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*::[0-9a-f:.]+|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')});const tr=[];for(let i=10;i<v.length;i+=9)tr.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
+        r#"const f=s=>({message:s.replace(/https?:\/\/\S+|(?<!\w)\/\S+|(tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(\.\d{1,3}){3}|[\da-f:]*::[\da-f:.]+|([\da-f]{1,4}:){7}[\da-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')}),t=[],i=10;for(;i<v.length;i+=9)t.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
         env!("GHOSTFRAME_CLIENT_VERSION"),
-        r#"",captured_at_ms:v[0],capture:{mode:v[1]&2?'capture':'off',detail_entries:v[1]>>2},stats_line:{drained:[v[2],v[3],v[4],v[5]],latest_latency:v[6]<0?null:{total_us:v[6],server_us:v[7]}},core_stats:{samples_accepted:v[8],samples_rejected:v[9]},capabilities:{supports_h264:!!(v[1]&1)},recent_errors:e?e.split('\n').map(sc):[],traces:tr})"#
+        r#"",captured_at_ms:v[0],capture:{mode:v[1]&2?'capture':'off',detail_entries:v[1]>>2},stats_line:{drained:[v[2],v[3],v[4],v[5]],latest_latency:v[6]<0?null:{total_us:v[6],server_us:v[7]}},core_stats:{samples_accepted:v[8],samples_rejected:v[9]},capabilities:{supports_h264:!!(v[1]&1)},recent_errors:e?e.split('\n').map(f):[],traces:t})"#
     );
     let mut buf = [0f64; 10 + 9 * 32];
     buf[0] = now_ms as f64;
@@ -250,7 +300,7 @@ fn snapshot_json_at(now_ms: u64) -> String {
         let s = s.borrow();
         buf[1] = f64::from(
             (s.detail_entries as u32) << 2
-                | u32::from(s.capturing) << 1
+                | u32::from(DEADLINE.with(|d| d.get()) != 0) << 1
                 | u32::from(CAP.with(|c| c.get())),
         );
         buf[2] = f64::from(s.drained.solid);
@@ -328,11 +378,22 @@ pub fn scrub_text(text: &str) -> String {
     while i < bytes.len() {
         let rest = &text[i..];
         let b = bytes[i];
-        if bytes[i..].starts_with(b"/home/") || bytes[i..].starts_with(b"/root/") {
+        if b == b'/'
+            && i + 1 < bytes.len()
+            && !matches!(bytes[i + 1], b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'\0')
+            && !(i > 0
+                && (bytes[i - 1] == b'/'
+                    || bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'_'))
+        {
             while i < bytes.len() && !is_stop(bytes[i]) {
                 i += 1;
             }
             out.push_str("<PATH>");
+        } else if let Some((prefix_end, value_end, kind)) = field_at(bytes, i) {
+            out.push_str(&text[i..prefix_end]);
+            out.push_str(kind);
+            i = value_end;
         } else if is_http(&bytes[i..]) {
             while i < bytes.len() && !is_stop(bytes[i]) {
                 i += 1;
@@ -377,6 +438,99 @@ pub fn scrub_text(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn field_at(bytes: &[u8], i: usize) -> Option<(usize, usize, &'static str)> {
+    const FIELDS: &[(&str, &str)] = &[
+        ("allowed_logins", "<USER>"),
+        ("allowed_users", "<USER>"),
+        ("allowed_tags", "<TOKEN>"),
+        ("owner_login", "<USER>"),
+        ("dump_frame_path", "<PATH>"),
+        ("openh264_lib", "<PATH>"),
+        ("vaapi_device", "<PATH>"),
+        ("web_origins", "<HOST>"),
+        ("state_dir", "<PATH>"),
+        ("hostname", "<HOST>"),
+        ("username", "<USER>"),
+        ("authkey", "<TOKEN>"),
+        ("password", "<TOKEN>"),
+        ("secret", "<TOKEN>"),
+        ("token", "<TOKEN>"),
+        ("login", "<USER>"),
+        ("path", "<PATH>"),
+        ("node", "<HOST>"),
+        ("host", "<HOST>"),
+        ("user", "<USER>"),
+        ("tags", "<TOKEN>"),
+        ("dir", "<PATH>"),
+        ("cwd", "<PATH>"),
+    ];
+    if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+        return None;
+    }
+    for &(name, token) in FIELDS {
+        let end = i + name.len();
+        if end > bytes.len() || &bytes[i..end] != name.as_bytes() {
+            continue;
+        }
+        if end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            continue;
+        }
+        let mut j = end;
+        while j < bytes.len() && bytes[j] == b' ' {
+            j += 1;
+        }
+        if j >= bytes.len() || !matches!(bytes[j], b'=' | b':') {
+            continue;
+        }
+        j += 1;
+        while j < bytes.len() && bytes[j] == b' ' {
+            j += 1;
+        }
+        if j + 5 <= bytes.len() && bytes[j..].starts_with(b"Some(") {
+            j += 5;
+        }
+        if j >= bytes.len() || matches!(bytes[j], b'<' | b'\n' | b'\r' | b'[' | b'\0') {
+            if bytes.get(j) == Some(&b'[') {
+                let k = bytes[j..].iter().position(|&b| b == b']')? + j + 1;
+                if k > j + 2 {
+                    return Some((j, k, token));
+                }
+            }
+            continue;
+        }
+        let start = j;
+        if bytes[j] == b'"' || bytes[j] == b'\'' {
+            let q = bytes[j];
+            j += 1;
+            while j < bytes.len() && bytes[j] != q {
+                j += 1;
+            }
+            if j >= bytes.len() {
+                continue;
+            }
+            j += 1;
+        } else {
+            while j < bytes.len()
+                && !bytes[j].is_ascii_whitespace()
+                && !bytes[j].is_ascii_control()
+                && !matches!(bytes[j], b',' | b';' | b')' | b']' | b'}')
+            {
+                j += 1;
+            }
+        }
+        if j > start
+            && !matches!(
+                &bytes[start..j],
+                b"None" | b"null" | b"true" | b"false" | b"[]"
+            )
+        {
+            return Some((start, j, token));
+        }
+    }
+    None
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -474,6 +628,7 @@ mod tests {
         STATE.with(|s| {
             *s.borrow_mut() = State::new();
         });
+        DEADLINE.with(|d| d.set(0));
         CORE.with(|c| {
             c.set(std::ptr::null());
         });
@@ -726,5 +881,67 @@ mod tests {
         assert!(out.contains("time=12:34:56"), "{out}");
         assert!(out.contains("total_us=1234"), "{out}");
         assert_eq!(scrub_text(&out), out, "scrubbing is a fixed point");
+    }
+    #[test]
+    fn capture_ttl_expiry_clears_detail_and_trace_samples() {
+        use ghostframe_client_core::{ClientConfig, ClientCore};
+        reset();
+        set_capture(true);
+        assert!(capturing());
+        note_latency(latency());
+        let core = Rc::new(RefCell::new(ClientCore::new(ClientConfig::default(), 0)));
+        attach_core(Rc::clone(&core));
+        core.borrow_mut().record_trace_sample(latency(), 40_000);
+        let on = parsed(&snapshot_json_at(100));
+        assert_eq!(on["capture"]["mode"], "capture");
+        assert_eq!(on["capture"]["detail_entries"], 1);
+        assert_eq!(on["traces"].as_array().unwrap().len(), 1);
+
+        // At the deadline the gate closes, detail/trace rings clear and the
+        // core stops capturing; baseline latency and errors remain.
+        note_error("kept baseline warning");
+        let expired = parsed(&snapshot_json_at(DEFAULT_CAPTURE_TTL_MS));
+        assert_eq!(expired["capture"]["mode"], "off");
+        assert_eq!(expired["capture"]["detail_entries"], 0);
+        assert_eq!(expired["traces"].as_array().unwrap().len(), 0);
+        assert_eq!(expired["recent_errors"].as_array().unwrap().len(), 1);
+        assert_eq!(expired["stats_line"]["latest_latency"]["total_us"], 1);
+        assert!(core.borrow().trace_samples().is_empty());
+        core.borrow_mut().record_trace_sample(latency(), 50_000);
+        assert!(
+            core.borrow().trace_samples().is_empty(),
+            "core capture flag was cleared on expiry"
+        );
+        assert!(!capturing());
+
+        // Re-enabling gets a fresh window.
+        set_capture(true);
+        set_capture(false);
+        assert_eq!(enable_deadline(1000, u64::MAX), 1000 + MAX_CAPTURE_TTL_MS);
+        assert_eq!(enable_deadline(1000, 0), 1001);
+    }
+
+    #[test]
+    fn wasm_scrub_covers_concrete_logs_and_mapped_ipv6() {
+        let out = scrub_text(
+            "X11 capture path=/tmp/.X11-unix/X0 refused peer peer=100.64.0.2 \
+             login=bob@example.com node=workstation-42 tags=tag:ops \
+             state_dir=/var/lib/ghostframe/tsnet mapped=::ffff:10.0.0.7 \
+             bearer=Bearer abc123 total_us=1234",
+        );
+        for secret in [
+            "/tmp/.X11-unix/X0",
+            "100.64.0.2",
+            "bob@example.com",
+            "workstation-42",
+            "tag:ops",
+            "/var/lib/ghostframe/tsnet",
+            "::ffff:10.0.0.7",
+            "abc123",
+        ] {
+            assert!(!out.contains(secret), "leaked {secret:?} in {out}");
+        }
+        assert!(out.contains("total_us=1234"), "{out}");
+        assert!(out.contains("Bearer <TOKEN>"), "{out}");
     }
 }

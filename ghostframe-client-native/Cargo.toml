@@ -12,7 +12,6 @@ workspace = true
 
 [dependencies]
 ghostframe-protocol = { path = "../ghostframe-protocol" }
-ghostframe-diagnostics = { path = "../ghostframe-diagnostics" }
 ghostframe-client-core = { path = "../ghostframe-client-core" }
 ghostframe-client-net = { path = "../ghostframe-client-net" }
 ghostframe-client-gpu = { path = "../ghostframe-client-gpu", default-features = false }

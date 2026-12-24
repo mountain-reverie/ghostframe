@@ -2,6 +2,7 @@
 //! `login`, `logout`, and `connect` — the CLI's actual behaviour.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -656,6 +657,8 @@ pub fn connect(
     let diagnostics_context = NativeDiagnosticsContext {
         snapshot: Arc::clone(&diagnostics_snapshot),
         runtime: diagnostics.clone(),
+        last_capture: AtomicBool::new(false),
+        last_revision: AtomicU64::new(u64::MAX),
     };
     let native_control: Option<crate::diagnostics::SocketGuard> =
         match crate::diagnostics::env_runtime_base() {
@@ -687,7 +690,7 @@ pub fn connect(
     let deadline = opts.duration.map(|d| Instant::now() + d);
     install_quit_signals();
     let mut should_quit = move || {
-        QUIT_SIGNALLED.load(std::sync::atomic::Ordering::Relaxed)
+        QUIT_SIGNALLED.load(Ordering::Relaxed)
             || match deadline {
                 Some(at) => Instant::now() >= at,
                 None => false,
@@ -730,27 +733,38 @@ type SharedDiagnosticsSnapshot = Arc<Mutex<NativeDiagnosticsSnapshot>>;
 pub(crate) struct NativeDiagnosticsContext {
     snapshot: SharedDiagnosticsSnapshot,
     runtime: Diagnostics,
+    /// Last trace-capture state pushed to the client.
+    last_capture: AtomicBool,
+    /// Last client diagnostics revision copied into `snapshot`.
+    last_revision: AtomicU64,
 }
 
-/// Copy the client's current diagnostics counters into the shared snapshot
-/// and keep trace capture in step with the runtime gate (including TTL
-/// expiry) without borrowing the control listener or reconnecting.
+/// Keep the client's trace capture and shared snapshot in step with the
+/// diagnostics runtime without paying per-iteration clock reads or locks
+/// while diagnostics is off and nothing changed.
 fn refresh_native_snapshot(shared: &NativeDiagnosticsContext, client: &Client) {
+    // The clock closure is only invoked while the runtime gate is active.
     let active = shared
         .runtime
-        .is_capturing(crate::diagnostics::now_unix_ms());
-    client.set_trace_capture(active);
-    let current = client.diagnostics_snapshot();
-    *shared
-        .snapshot
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = current;
+        .capturing_status(crate::diagnostics::now_unix_ms)
+        .is_some();
+    if shared.last_capture.swap(active, Ordering::AcqRel) != active {
+        client.set_trace_capture(active);
+    }
+    let revision = client.diagnostics_revision();
+    if shared.last_revision.swap(revision, Ordering::AcqRel) != revision {
+        let current = client.diagnostics_snapshot();
+        *shared
+            .snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = current;
+    }
 }
 
-static QUIT_SIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static QUIT_SIGNALLED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_quit_signal(_: libc::c_int) {
-    QUIT_SIGNALLED.store(true, std::sync::atomic::Ordering::Relaxed);
+    QUIT_SIGNALLED.store(true, Ordering::Relaxed);
 }
 
 /// Make SIGINT/SIGTERM end the session through the normal path, so the
@@ -972,6 +986,11 @@ fn headless_session(
                 }
                 ClientEvent::Disconnected { reason, expected } => {
                     tracing::info!(frames, %reason, expected, "headless run disconnected");
+                    if expected {
+                        client.record_diagnostic_warning(&format!("disconnected: {reason}"));
+                    } else {
+                        client.record_diagnostic_error(&format!("disconnected: {reason}"));
+                    }
                     return reached_quit(&player);
                 }
                 ClientEvent::Error { message } => {
@@ -1310,11 +1329,13 @@ fn run_window_loop_inner(
                         // to any supervisor or script wrapping this binary.
                         tracing::info!(%reason, "session ended by the server");
                         println!("ghostframe: disconnected — {reason}");
+                        client.record_diagnostic_warning(&format!("disconnected: {reason}"));
                         return Ok(());
                     }
                     // A genuine transport failure (idle timeout, reset, TLS
                     // failure, ...) is not an ordinary hand-off and must
                     // not report success.
+                    client.record_diagnostic_error(&format!("disconnected: {reason}"));
                     return Err(CommandError::Message(format!("disconnected: {reason}")));
                 }
                 ClientEvent::Error { message } => {
@@ -1338,6 +1359,9 @@ fn run_window_loop_inner(
                 tracing::warn!(
                     frame_id,
                     "the display server never reported this frame idle within the watchdog; releasing anyway -- the window would otherwise freeze after three frames"
+                );
+                client.record_diagnostic_warning(
+                    "display server did not release a presented frame within the watchdog",
                 );
 
                 client.release_frame(frame_id);
@@ -1799,5 +1823,50 @@ mod tests {
         for v in ["", "0", "false", "yes"] {
             assert!(h264_allowed(Some(v)), "{v:?} must not disable H.264");
         }
+    }
+    #[test]
+    fn refresh_native_snapshot_skips_unchanged_revision_and_stays_off() {
+        use super::{NativeDiagnosticsContext, NativeDiagnosticsSnapshot, refresh_native_snapshot};
+        use ghostframe_client_native::{Client, Config, GpuOptions};
+        use ghostframe_diagnostics::Diagnostics;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let client = Client::new(Config {
+            hostname: "native-diag-test".into(),
+            authkey: String::new(),
+            state_dir: std::env::temp_dir(),
+            supports_h264: false,
+            n_export_buffers: 0,
+            preferred_modifiers: vec![],
+            debug_map_frames: false,
+            display: None,
+            control_url: None,
+            gpu: GpuOptions::default(),
+        })
+        .expect("client");
+        let shared = Arc::new(Mutex::new(NativeDiagnosticsSnapshot::default()));
+        let context = NativeDiagnosticsContext {
+            snapshot: Arc::clone(&shared),
+            runtime: Diagnostics::new(0),
+            last_capture: AtomicBool::new(false),
+            last_revision: AtomicU64::new(u64::MAX),
+        };
+        refresh_native_snapshot(&context, &client);
+        assert_eq!(*shared.lock().unwrap(), client.diagnostics_snapshot());
+        assert!(!context.last_capture.load(Ordering::Acquire));
+
+        // An unchanged revision must not rewrite the shared snapshot.
+        let mut sentinel = client.diagnostics_snapshot();
+        sentinel.frames_presented = 999;
+        *shared.lock().unwrap() = sentinel.clone();
+        refresh_native_snapshot(&context, &client);
+        assert_eq!(*shared.lock().unwrap(), sentinel);
+        assert!(!context.last_capture.load(Ordering::Acquire));
+
+        client.record_diagnostic_warning("changed");
+        refresh_native_snapshot(&context, &client);
+        assert_eq!(shared.lock().unwrap().recent_errors.len(), 1);
+        assert!(!context.last_capture.load(Ordering::Acquire));
     }
 }

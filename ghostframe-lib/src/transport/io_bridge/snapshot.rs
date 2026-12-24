@@ -84,6 +84,24 @@ impl IoBridge {
     pub(super) fn publish_snapshot(&mut self) {
         let mut emitter = self.wire.reliable_emitter.stats;
         emitter.cache_entries = self.wire.reliable_emitter.pending_cache_entries();
+        // Harness-only detailed reports. `DiagnosticSnapshot::from_bridge`
+        // reads only the cheap counters below, so production must not pay
+        // `h264_refs_report` percentile sorts, `instrument_summary` or
+        // `adapt_probe` to build a snapshot it does not read.
+        #[cfg(any(test, feature = "browserless-harness"))]
+        let (refs, probe_cache_fragments, instr, adapt) = (
+            self.h264_refs_report(),
+            self.wire.reliable_emitter.h264.len(),
+            self.instrument_summary(),
+            self.adapt_probe().unwrap_or_default(),
+        );
+        #[cfg(not(any(test, feature = "browserless-harness")))]
+        let (refs, probe_cache_fragments, instr, adapt) = (
+            Default::default(),
+            0,
+            Default::default(),
+            Default::default(),
+        );
         let snapshot = BridgeSnapshot {
             bwe: self.rate.bwe.snapshot(),
             capacity_bps: self.mode.adaptation_context.capacity_bps,
@@ -103,9 +121,9 @@ impl IoBridge {
                 }),
                 #[cfg(not(any(test, feature = "browserless-harness")))]
                 ledger_records: 0,
-                probe_cache_fragments: self.wire.reliable_emitter.h264.len(),
+                probe_cache_fragments,
                 stalled: self.h264.stalled,
-                refs: self.h264_refs_report(),
+                refs,
                 frame_acks_received: self.h264.frame_acks_received,
                 frame_acks_malformed: self.h264.frame_acks_malformed,
                 #[cfg(any(test, feature = "test-loss-injection"))]
@@ -118,8 +136,8 @@ impl IoBridge {
                 acks_blacked_out: 0,
             },
             transport: TransportProbe {
-                instr: self.instrument_summary(),
-                adapt: self.adapt_probe().unwrap_or_default(),
+                instr,
+                adapt,
                 ..self.telemetry.transport_probe
             },
             send_errs: self.wire.datagram_send_errs,

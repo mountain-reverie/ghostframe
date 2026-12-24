@@ -4,7 +4,9 @@
 //! The snapshot is the payload of the local same-UID diagnostics control
 //! socket's `snapshot` command. It contains only allowlisted counts and
 //! gauges: no hostnames, paths, user IDs, secrets, keysyms, coordinates or
-//! pixels. `recent_traces` is filled by the server trace ring in a later task.
+//! pixels. `recent_traces` is filled from the server trace ring only while the
+//! runtime diagnostics gate is capturing the same generation the records
+//! belong to.
 
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +47,14 @@ pub struct DiagnosticSnapshot {
     pub ack_latency_count: u64,
     /// Total queued ACK-latency samples over both tiers (`queued_at -> ACK`).
     pub queued_ack_latency_count: u64,
-    /// Populated by the server trace ring; empty until that lands.
+    /// Populated by the server trace ring while capture is active; empty
+    /// when off, expired or from another generation.
     pub recent_traces: Vec<ServerTraceRecord>,
+    /// Capture generation `recent_traces` belongs to (internal, not exported
+    /// in JSON). Kept alongside the snapshot so a control request served
+    /// while the capture loop is parked can still reject stale records.
+    #[serde(skip)]
+    pub recent_traces_generation: Option<u64>,
 }
 
 impl DiagnosticSnapshot {
@@ -77,6 +85,7 @@ impl DiagnosticSnapshot {
                 .count
                 .saturating_add(queued_refinement.count),
             recent_traces: Vec::new(),
+            recent_traces_generation: None,
         }
     }
 
@@ -94,8 +103,30 @@ impl DiagnosticSnapshot {
             .map(|s| s.generation);
         if capturing.is_some() && capturing == trace.generation {
             self.recent_traces = trace.recent_traces.clone();
+            self.recent_traces_generation = capturing;
         } else {
             self.recent_traces.clear();
+            self.recent_traces_generation = None;
+        }
+    }
+
+    /// Drop `recent_traces` unless `diagnostics` is still capturing the same
+    /// generation the records were attached for. Used by the control handler
+    /// when the capture loop has not refreshed the shared snapshot (for
+    /// example, no client is connected and it is parked): disable, clear, TTL
+    /// expiry and a re-enable with a new generation must never expose old
+    /// records.
+    pub fn filter_recent_traces(
+        &mut self,
+        diagnostics: &ghostframe_diagnostics::Diagnostics,
+        now_ms: u64,
+    ) {
+        let live = diagnostics
+            .capturing_status(|| now_ms)
+            .map(|s| s.generation);
+        if live.is_none() || live != self.recent_traces_generation {
+            self.recent_traces.clear();
+            self.recent_traces_generation = None;
         }
     }
 }

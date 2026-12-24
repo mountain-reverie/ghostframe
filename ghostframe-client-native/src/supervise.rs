@@ -38,6 +38,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::DiagnosticsHandle;
 use crate::event::{ClientEvent, EventQueue};
 use crate::wake::WakeFd;
 
@@ -147,6 +148,8 @@ struct CtlState {
 /// render thread's H.264 result sink. A fresh one is made for every `connect`.
 pub(crate) struct SessionCtl {
     queue: Arc<EventQueue>,
+    /// Optional native baseline ring hook for host-visible failures.
+    diagnostics: Option<DiagnosticsHandle>,
     /// Notified when a failure is recorded or shutdown begins, for
     /// [`CONSEQUENCE_GRACE`].
     changed: Condvar,
@@ -157,9 +160,18 @@ pub(crate) struct SessionCtl {
 }
 
 impl SessionCtl {
+    #[cfg(test)]
     pub(crate) fn new(queue: Arc<EventQueue>) -> io::Result<Arc<Self>> {
+        Self::new_with_diagnostics(queue, None)
+    }
+
+    pub(crate) fn new_with_diagnostics(
+        queue: Arc<EventQueue>,
+        diagnostics: impl Into<Option<DiagnosticsHandle>>,
+    ) -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             queue,
+            diagnostics: diagnostics.into(),
             changed: Condvar::new(),
             wake: WakeFd::new()?,
             state: Mutex::new(CtlState {
@@ -266,6 +278,9 @@ impl SessionCtl {
         }
         st.terminal_sent = true;
         let message = format!("{} thread failed: {why}", role.thread_name());
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.note_error(&message);
+        }
         self.queue.push(ClientEvent::Error {
             message: message.clone(),
         });

@@ -22,7 +22,6 @@ use std::net::SocketAddr;
 use std::ops::ControlFlow;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -345,11 +344,9 @@ pub(crate) struct NetThreadArgs {
     /// destination on send, so the address is a label. Feeding quinn a
     /// different source than it was told to expect reads as path migration.
     pub(crate) peer_addr: SocketAddr,
-    /// Shared native diagnostics state that mirrors received server trace
-    /// records for the local control snapshot.
-    pub(crate) diagnostics: Arc<Mutex<crate::NativeDiagnosticsState>>,
-    /// Off-path fast check: mirrors only while trace capture is enabled.
-    pub(crate) capture_flag: Arc<AtomicBool>,
+    /// Shared native diagnostics state: mirrors received server trace
+    /// records and core stats without the client/control threads borrowing it.
+    pub(crate) diagnostics: crate::DiagnosticsHandle,
 }
 
 /// Hand what `ClientNet` produced to the host and to the decode thread.
@@ -447,13 +444,13 @@ struct Loop<'a> {
     base: Instant,
     peer_addr: SocketAddr,
     frame_buf: &'a mut Vec<u8>,
-    diagnostics: &'a Mutex<crate::NativeDiagnosticsState>,
+    diagnostics: &'a crate::DiagnosticsHandle,
     capture_flag: &'a AtomicBool,
 }
 
 fn mirror_server_trace_records(
     client_net: &ClientNet,
-    diagnostics: &Mutex<crate::NativeDiagnosticsState>,
+    diagnostics: &crate::DiagnosticsHandle,
     capture_flag: &AtomicBool,
 ) {
     if !capture_flag.load(AtomicOrdering::Relaxed) {
@@ -463,17 +460,28 @@ fn mirror_server_trace_records(
     // core slice is read only after acquiring it: a disable that cleared the
     // state after this thread saw the atomic flag can never race with this
     // mirror restoring the old records.
-    let mut state = diagnostics
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if !state.trace_capture {
-        state.server_trace_records.clear();
-        return;
+    let mut changed = false;
+    {
+        let mut state = diagnostics
+            .state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !state.trace_capture {
+            if !state.server_trace_records.is_empty() {
+                state.server_trace_records.clear();
+                changed = true;
+            }
+        } else {
+            let records = client_net.server_trace_records();
+            if state.server_trace_records.as_slice() != records {
+                state.server_trace_records.clear();
+                state.server_trace_records.extend_from_slice(records);
+                changed = true;
+            }
+        }
     }
-    let records = client_net.server_trace_records();
-    if state.server_trace_records.as_slice() != records {
-        state.server_trace_records.clear();
-        state.server_trace_records.extend_from_slice(records);
+    if changed {
+        diagnostics.bump_revision();
     }
 }
 
@@ -487,8 +495,8 @@ pub(crate) fn run(args: NetThreadArgs) -> Result<(), ThreadFailure> {
         base,
         peer_addr,
         diagnostics,
-        capture_flag,
     } = args;
+    let capture_flag = diagnostics.capture_flag();
     if capture_flag.load(AtomicOrdering::Relaxed) {
         client_net.set_trace_capture(true, 0);
     }
@@ -547,6 +555,7 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
         capture_flag,
     } = l;
     let wake_raw = ctl.wake().as_raw_fd();
+    let mut last_core_stats = (0u64, 0u64);
 
     // SAFETY: epoll_create1 with no flags beyond CLOEXEC is a documented,
     // checked call.
@@ -701,6 +710,7 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
         while let Some(out) = client_net.poll_transmit() {
             if let Err(e) = write_frame(udp_raw, frame_buf, &out.payload, &out.destination) {
                 tracing::warn!(error = %e, "udp frame write failed");
+                diagnostics.note_warning(&format!("udp frame write failed: {e}"));
             }
         }
 
@@ -712,6 +722,11 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
             }
         }
         mirror_server_trace_records(client_net, diagnostics, capture_flag);
+        let core_stats = client_net.stats_counts();
+        if core_stats != last_core_stats {
+            last_core_stats = core_stats;
+            diagnostics.set_core_stats(core_stats.0, core_stats.1);
+        }
 
         arm_timer(timer_fd.as_raw_fd(), client_net.poll_timeout(), base);
     }
@@ -1216,8 +1231,7 @@ mod tests {
             decode_tx,
             base,
             peer_addr: "[::1]:443".parse().unwrap(),
-            diagnostics: Arc::new(Mutex::new(crate::NativeDiagnosticsState::default())),
-            capture_flag: Arc::new(AtomicBool::new(false)),
+            diagnostics: crate::DiagnosticsHandle::default(),
         };
         let h = crate::supervise::spawn_supervised(Role::Net, Arc::clone(&ctl), move || run(args))
             .expect("spawn");
@@ -1388,26 +1402,54 @@ mod tests {
         client_net.handle_server_stream(&frame, 0);
         assert_eq!(client_net.server_trace_records(), &[record]);
 
-        let state = Mutex::new(crate::NativeDiagnosticsState::default());
-        let flag = AtomicBool::new(true);
-        state.lock().unwrap().set_trace_capture(true);
-        mirror_server_trace_records(&client_net, &state, &flag);
-        assert_eq!(state.lock().unwrap().server_trace_records, vec![record]);
+        let handle = crate::DiagnosticsHandle::default();
+        let flag = handle.capture_flag();
+        handle.set_trace_capture(true);
+        mirror_server_trace_records(&client_net, &handle, &flag);
+        assert_eq!(
+            handle.state().lock().unwrap().server_trace_records,
+            vec![record]
+        );
 
         // Disable clears the state under its lock while the fast-path atomic
         // flag is still stale-true, as in the disable/net-thread interleaving.
-        state.lock().unwrap().set_trace_capture(false);
-        assert!(state.lock().unwrap().server_trace_records.is_empty());
-        mirror_server_trace_records(&client_net, &state, &flag);
+        handle.set_trace_capture(false);
         assert!(
-            state.lock().unwrap().server_trace_records.is_empty(),
+            handle
+                .state()
+                .lock()
+                .unwrap()
+                .server_trace_records
+                .is_empty()
+        );
+        flag.store(true, AtomicOrdering::Relaxed);
+        mirror_server_trace_records(&client_net, &handle, &flag);
+        assert!(
+            handle
+                .state()
+                .lock()
+                .unwrap()
+                .server_trace_records
+                .is_empty(),
             "mirror must not restore stale records while trace_capture is off"
         );
 
         // A stale record already in state while capture is off is cleared,
         // never kept or restored from the core's old ring.
-        state.lock().unwrap().server_trace_records.push(record);
-        mirror_server_trace_records(&client_net, &state, &flag);
-        assert!(state.lock().unwrap().server_trace_records.is_empty());
+        handle
+            .state()
+            .lock()
+            .unwrap()
+            .server_trace_records
+            .push(record);
+        mirror_server_trace_records(&client_net, &handle, &flag);
+        assert!(
+            handle
+                .state()
+                .lock()
+                .unwrap()
+                .server_trace_records
+                .is_empty()
+        );
     }
 }

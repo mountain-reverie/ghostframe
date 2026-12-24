@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use ghostframe_client_native::{DiagnosticsHandle, NativeDiagnosticsSnapshot};
 use ghostframe_diagnostics::{
-    ControlRequest, ControlResponse, Diagnostics, Mode, Snapshot, client_socket_path,
+    ControlRequest, ControlResponse, Diagnostics, Mode, Snapshot, TokenTable, client_socket_path,
     ensure_socket_dir, same_uid, write_response,
 };
 
@@ -390,6 +390,17 @@ fn native_snapshot(
             })
         })
         .collect();
+    let mut tokens = TokenTable::default();
+    let recent_errors: Vec<serde_json::Value> = snapshot
+        .recent_errors
+        .iter()
+        .map(|event| {
+            serde_json::json!({
+                "severity": event.severity.as_str(),
+                "message": tokens.scrub_text(&event.message),
+            })
+        })
+        .collect();
     Snapshot {
         source: "ghostframe-client".to_string(),
         captured_at_ms,
@@ -400,6 +411,11 @@ fn native_snapshot(
             "wire_epoch": snapshot.wire_epoch,
             "frames_presented": snapshot.frames_presented,
             "last_input_latency": last_input_latency,
+            "core_stats": {
+                "samples_accepted": snapshot.core_stats.samples_accepted,
+                "samples_rejected": snapshot.core_stats.samples_rejected,
+            },
+            "recent_errors": recent_errors,
             "trace_samples": trace_samples,
             "server_trace_records": server_trace_records,
         }),
@@ -521,6 +537,14 @@ mod tests {
             }),
             trace_samples: vec![sample_trace_sample()],
             server_trace_records: vec![sample_server_record()],
+            recent_errors: vec![ghostframe_client_native::NativeDiagnosticEvent {
+                severity: ghostframe_client_native::DiagnosticSeverity::Warning,
+                message: "baseline warning".to_string(),
+            }],
+            core_stats: ghostframe_client_native::NativeCoreStats {
+                samples_accepted: 11,
+                samples_rejected: 2,
+            },
         }
     }
 
@@ -687,6 +711,8 @@ mod tests {
             last_input_latency: None,
             trace_samples: Vec::new(),
             server_trace_records: Vec::new(),
+            recent_errors: Vec::new(),
+            core_stats: ghostframe_client_native::NativeCoreStats::default(),
         });
         let response = handle_native_request(
             &diag,
@@ -704,8 +730,10 @@ mod tests {
             keys,
             [
                 "connected",
+                "core_stats",
                 "frames_presented",
                 "last_input_latency",
+                "recent_errors",
                 "server_trace_records",
                 "supports_h264",
                 "trace_samples",
@@ -944,5 +972,57 @@ mod tests {
             fs::symlink_metadata(&path).is_err(),
             "the socket must be removed when the guard drops"
         );
+    }
+    #[test]
+    fn native_snapshot_scrubs_error_messages_and_exposes_core_stats() {
+        let diag = Diagnostics::new(0);
+        let handle = DiagnosticsHandle::default();
+        let secret = concat!("/tmp", "/secret-state");
+        let snapshot = Mutex::new(NativeDiagnosticsSnapshot {
+            connected: true,
+            supports_h264: false,
+            wire_epoch: 3,
+            frames_presented: 5,
+            last_input_latency: None,
+            trace_samples: Vec::new(),
+            server_trace_records: Vec::new(),
+            recent_errors: vec![ghostframe_client_native::NativeDiagnosticEvent {
+                severity: ghostframe_client_native::DiagnosticSeverity::Error,
+                message: format!(
+                    "failed path={secret} login=barelogin node=bare-node ip=10.0.0.9 \
+                     token=tskey-auth-leak123"
+                ),
+            }],
+            core_stats: ghostframe_client_native::NativeCoreStats {
+                samples_accepted: 7,
+                samples_rejected: 1,
+            },
+        });
+        let response = handle_native_request(
+            &diag,
+            &handle,
+            &snapshot,
+            500,
+            "9.9.9-test",
+            ControlRequest::Snapshot,
+        );
+        let snap = response.snapshot.expect("snapshot");
+        assert_eq!(snap.data["core_stats"]["samples_accepted"], 7);
+        assert_eq!(snap.data["core_stats"]["samples_rejected"], 1);
+        assert_eq!(snap.data["recent_errors"][0]["severity"], "error");
+        let message = snap.data["recent_errors"][0]["message"]
+            .as_str()
+            .expect("message");
+        for leak in [
+            secret,
+            "barelogin",
+            "bare-node",
+            "10.0.0.9",
+            "tskey-auth-leak123",
+        ] {
+            assert!(!message.contains(leak), "leaked {leak:?} in {message}");
+        }
+        assert!(message.contains("<PATH-"), "{message}");
+        assert!(message.contains("<TOKEN-"), "{message}");
     }
 }
