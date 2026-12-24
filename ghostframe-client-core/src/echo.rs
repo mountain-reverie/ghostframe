@@ -40,6 +40,12 @@ pub struct InputLatency {
     pub server_us: u32,
     /// `FrameEcho::echo_source`.
     pub echo_source: u8,
+    /// The echoed frame's `frame_seq`.
+    pub frame_seq: u32,
+    /// The echoed input's `client_time_us`, verbatim.
+    pub input_echo: u32,
+    /// `FrameEcho::stages`, preserved for trace timelines.
+    pub stages: [u32; 2],
 }
 
 impl InputLatency {
@@ -110,6 +116,9 @@ impl EchoTracker {
                 total_us: now.wrapping_sub(h.echo.input_echo),
                 server_us: h.echo.stages[0].saturating_add(h.echo.stages[1]),
                 echo_source: h.echo.echo_source,
+                frame_seq: h.echo.frame_seq,
+                input_echo: h.echo.input_echo,
+                stages: h.echo.stages,
             });
             false
         });
@@ -137,6 +146,10 @@ mod tests {
         t.content_applied(1);
         let got = t.presented(0x1_0000_0000 + 90);
         assert_eq!(got[0].total_us, 101, "stamp near the wrap, present past it");
+        assert_eq!(got[0].frame_seq, 1);
+        assert_eq!(got[0].input_echo, u32::MAX - 10);
+        assert_eq!(got[0].stages, [300, 200]);
+        assert_eq!(got[0].echo_source, 0);
     }
 
     #[test]

@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ghostframe_client_native::{
-    Client, ClientEvent, Config, DumpConfig, GpuOptions, NativeDiagnosticsSnapshot, PublishedFrame,
+    Client, ClientEvent, Config, DiagnosticsHandle, DumpConfig, GpuOptions,
+    NativeDiagnosticsSnapshot, PublishedFrame,
 };
 use ghostframe_diagnostics::Diagnostics;
 use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
@@ -650,13 +651,20 @@ pub fn connect(
     // created before the blocking loop and dropped (socket removed) when the
     // session ends. Diagnostics must never prevent a session from starting.
     let diagnostics = Diagnostics::new(crate::diagnostics::now_unix_ms());
+    let diagnostics_handle = client.diagnostics_handle();
     let diagnostics_snapshot: SharedDiagnosticsSnapshot =
         Arc::new(Mutex::new(client.diagnostics_snapshot()));
+    let diagnostics_context = NativeDiagnosticsContext {
+        snapshot: Arc::clone(&diagnostics_snapshot),
+        runtime: diagnostics.clone(),
+        handle: diagnostics_handle.clone(),
+    };
     let native_control: Option<crate::diagnostics::SocketGuard> =
         match crate::diagnostics::env_runtime_base() {
             Some(runtime_dir) => match crate::diagnostics::spawn_native_control(
                 &runtime_dir,
                 diagnostics,
+                diagnostics_handle,
                 Arc::clone(&diagnostics_snapshot),
                 env!("CARGO_PKG_VERSION").to_string(),
             ) {
@@ -695,13 +703,13 @@ pub fn connect(
             &mut chord,
             &mut |_| {},
             &mut should_quit,
-            Some(&diagnostics_snapshot),
+            Some(&diagnostics_context),
         ),
         None => run_headless_loop(
             &mut client,
             script,
             &mut should_quit,
-            Some(&diagnostics_snapshot),
+            Some(&diagnostics_context),
         ),
     };
 
@@ -720,10 +728,26 @@ pub fn connect(
 /// native control listener (reader).
 type SharedDiagnosticsSnapshot = Arc<Mutex<NativeDiagnosticsSnapshot>>;
 
-/// Copy the client's current diagnostics counters into the shared snapshot.
-fn refresh_native_snapshot(shared: &SharedDiagnosticsSnapshot, client: &Client) {
+/// The live pieces shared by the session loop and the native control socket.
+pub(crate) struct NativeDiagnosticsContext {
+    snapshot: SharedDiagnosticsSnapshot,
+    runtime: Diagnostics,
+    handle: DiagnosticsHandle,
+}
+
+/// Copy the client's current diagnostics counters into the shared snapshot
+/// and keep trace capture in step with the runtime gate (including TTL
+/// expiry) without borrowing the control listener or reconnecting.
+fn refresh_native_snapshot(shared: &NativeDiagnosticsContext, client: &Client) {
+    let active = shared
+        .runtime
+        .is_capturing(crate::diagnostics::now_unix_ms());
+    shared.handle.set_trace_capture(active);
     let current = client.diagnostics_snapshot();
-    *shared.lock().unwrap_or_else(|error| error.into_inner()) = current;
+    *shared
+        .snapshot
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = current;
 }
 
 static QUIT_SIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -814,7 +838,7 @@ fn run_headless_loop(
     client: &mut Client,
     script: Vec<Step>,
     should_quit: &mut dyn FnMut() -> bool,
-    snapshot: Option<&SharedDiagnosticsSnapshot>,
+    snapshot: Option<&NativeDiagnosticsContext>,
 ) -> Result<(), CommandError> {
     let keep_latest = has_snapshot(&script);
     let player = ScriptPlayer::new(script);
@@ -841,7 +865,7 @@ fn headless_session(
     keep_latest: bool,
     held: &mut Option<PublishedFrame>,
     should_quit: &mut dyn FnMut() -> bool,
-    snapshot: Option<&SharedDiagnosticsSnapshot>,
+    snapshot: Option<&NativeDiagnosticsContext>,
 ) -> Result<(), CommandError> {
     let client_fd = client.event_fd();
     let mut frames: u64 = 0;
@@ -1168,7 +1192,7 @@ fn run_window_loop_inner(
     chord: &mut Chord,
     on_frame_presented: &mut dyn FnMut(u64),
     should_quit: &mut dyn FnMut() -> bool,
-    snapshot: Option<&SharedDiagnosticsSnapshot>,
+    snapshot: Option<&NativeDiagnosticsContext>,
 ) -> Result<(), CommandError> {
     // The remote's screen size, learned from `ClientEvent::Resized`; `None`
     // until then, since there is nothing sensible to present or map pointer

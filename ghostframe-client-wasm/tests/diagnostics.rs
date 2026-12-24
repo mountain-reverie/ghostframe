@@ -156,6 +156,9 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
         total_us: 1,
         server_us: 0,
         echo_source: 0,
+        frame_seq: 1,
+        input_echo: 2,
+        stages: [0, 0],
     });
     let on = snapshot_json();
     assert!(on.contains("\"mode\":\"capture\""), "{on}");

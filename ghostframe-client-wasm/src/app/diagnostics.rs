@@ -10,8 +10,12 @@
 //! tokens before export with the same minimal rules as the bundle redactor.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
+use ghostframe_client_core::ClientCore;
 use ghostframe_client_core::echo::InputLatency;
+#[cfg(not(target_arch = "wasm32"))]
+use ghostframe_client_core::trace::TraceSample;
 
 use crate::app::session::Drained;
 
@@ -56,7 +60,7 @@ impl State {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn snapshot_json(&self, now_ms: u64) -> String {
+    fn snapshot_json(&self, now_ms: u64, traces: &[TraceSample]) -> String {
         let latency = match self.latest_latency {
             Some((total, server)) => {
                 format!("{{\"total_us\":{total},\"server_us\":{server}}}")
@@ -73,8 +77,26 @@ impl State {
                 json_escape(&scrub_text(message))
             ));
         }
+        let mut trace_json = String::new();
+        for sample in traces {
+            if !trace_json.is_empty() {
+                trace_json.push(',');
+            }
+            trace_json.push_str(&format!(
+                "{{\"frame_seq\":{},\"input_echo\":{},\"echo_source\":{},\"total_us\":{},\"server_us\":{},\"stages\":[{},{}],\"captured_at_us\":{},\"presented_at_us\":{}}}",
+                sample.frame_seq,
+                sample.input_echo,
+                sample.echo_source,
+                sample.total_us,
+                sample.server_us,
+                sample.stages[0],
+                sample.stages[1],
+                sample.captured_at_us,
+                sample.presented_at_us,
+            ));
+        }
         format!(
-            "{{\"schema_version\":{SCHEMA_VERSION},\"source\":\"{SOURCE}\",\"client_version\":\"{CLIENT_VERSION}\",\"captured_at_ms\":{now_ms},\"capture\":{{\"mode\":\"{}\",\"detail_entries\":{}}},\"stats_line\":{{\"drained\":[{},{},{},{}],\"latest_latency\":{latency}}},\"core_stats\":{{\"samples_accepted\":{},\"samples_rejected\":{}}},\"capabilities\":{{\"supports_h264\":{}}},\"recent_errors\":[{errors}],\"traces\":[]}}",
+            "{{\"schema_version\":{SCHEMA_VERSION},\"source\":\"{SOURCE}\",\"client_version\":\"{CLIENT_VERSION}\",\"captured_at_ms\":{now_ms},\"capture\":{{\"mode\":\"{}\",\"detail_entries\":{}}},\"stats_line\":{{\"drained\":[{},{},{},{}],\"latest_latency\":{latency}}},\"core_stats\":{{\"samples_accepted\":{},\"samples_rejected\":{}}},\"capabilities\":{{\"supports_h264\":{}}},\"recent_errors\":[{errors}],\"traces\":[{trace_json}]}}",
             if self.capturing { "capture" } else { "off" },
             self.detail_entries,
             self.drained.solid,
@@ -91,15 +113,38 @@ impl State {
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State::new()) };
     static CAP: Cell<bool> = const { Cell::new(false) };
+    /// The live browser core, so capture toggles and snapshots can reach its
+    /// bounded trace sample ring. Null before a session exists; the pointed-to
+    /// core is kept alive for the page lifetime by the attached `Rc`.
+    static CORE: Cell<*const RefCell<ClientCore>> = const { Cell::new(std::ptr::null()) };
+}
+
+/// Register the active core; its capture flag follows the current page state.
+pub(crate) fn attach_core(core: Rc<RefCell<ClientCore>>) {
+    core.borrow_mut().set_trace_capture(capturing());
+    let ptr = Rc::into_raw(core);
+    CORE.with(|slot| slot.set(ptr));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn trace_samples() -> Vec<TraceSample> {
+    CORE.with(|slot| {
+        let ptr = slot.get();
+        if ptr.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: see `attach_core`; the core outlives the page/test.
+        unsafe { &*ptr }
+            .try_borrow()
+            .map(|core| core.trace_samples().to_vec())
+            .unwrap_or_default()
+    })
 }
 
 fn now_ms() -> u64 {
     #[cfg(target_arch = "wasm32")]
     {
-        web_sys::window()
-            .and_then(|w| w.performance())
-            .map(|p| p.now().max(0.0).round() as u64)
-            .unwrap_or(0)
+        crate::app::client::now_ms().max(0.0).round() as u64
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -121,6 +166,14 @@ pub fn set_capture(on: bool) {
         s.capturing = on;
         if !on {
             s.detail_entries = 0;
+        }
+    });
+    CORE.with(|slot| {
+        let ptr = slot.get();
+        if !ptr.is_null() {
+            // SAFETY: `attach_core` leaks an `Rc` to this core for the page
+            // lifetime, so the pointer stays valid and is never dropped here.
+            unsafe { &*ptr }.borrow_mut().set_trace_capture(on);
         }
     });
 }
@@ -172,40 +225,66 @@ pub fn snapshot_json() -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn snapshot_json_at(now_ms: u64) -> String {
-    STATE.with(|s| s.borrow().snapshot_json(now_ms))
+    let traces = trace_samples();
+    STATE.with(|s| s.borrow().snapshot_json(now_ms, &traces))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn snapshot_json_at(now_ms: u64) -> String {
     use wasm_bindgen::JsValue as V;
-    const JS: &str = r#"v=v.split('|');const sc=s=>s.replace(/https?:\/\/\S+|\/(?:home|root)\/\S+|\b(?:tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-](?:live_|test_)?|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[\w.~+@:%-]+@[\w.~+@:%-]*\.[\w.~+@:%-]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*::[0-9a-f:.]+|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>m[0]=='h'||m[0]=='H'?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>');const er=e.map(x=>({message:sc(x)}));return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:v[11],captured_at_ms:+v[0],capture:{mode:v[1]=='1'?'capture':'off',detail_entries:+v[2]},stats_line:{drained:[+v[3],+v[4],+v[5],+v[6]],latest_latency:v[7]<0?null:{total_us:+v[7],server_us:+v[8]}},core_stats:{samples_accepted:+v[9],samples_rejected:+v[10]},capabilities:{supports_h264:v[12]=='1'},recent_errors:er,traces:[]})"#;
-    let (data, errors) = STATE.with(|s| {
+    const JS: &str = concat!(
+        r#"const sc=s=>({message:s.replace(/https?:\/\/\S+|\/(?:home|root)\/\S+|\b(?:tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*::[0-9a-f:.]+|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|\S{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')});const tr=[];for(let i=10;i<v.length;i+=9)tr.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
+        env!("GHOSTFRAME_CLIENT_VERSION"),
+        r#"",captured_at_ms:v[0],capture:{mode:v[1]&2?'capture':'off',detail_entries:v[1]>>2},stats_line:{drained:[v[2],v[3],v[4],v[5]],latest_latency:v[6]<0?null:{total_us:v[6],server_us:v[7]}},core_stats:{samples_accepted:v[8],samples_rejected:v[9]},capabilities:{supports_h264:!!(v[1]&1)},recent_errors:e?e.split('\n').map(sc):[],traces:tr})"#
+    );
+    let mut buf = [0f64; 10 + 9 * 32];
+    buf[0] = now_ms as f64;
+    let errors = STATE.with(|s| {
         let s = s.borrow();
+        buf[1] = f64::from(
+            (s.detail_entries as u32) << 2
+                | u32::from(s.capturing) << 1
+                | u32::from(CAP.with(|c| c.get())),
+        );
+        buf[2] = f64::from(s.drained.solid);
+        buf[3] = f64::from(s.drained.palrle);
+        buf[4] = f64::from(s.drained.cdf53);
+        buf[5] = f64::from(s.drained.h264);
         let (lt, ls) = match s.latest_latency {
-            Some((t, sv)) => (i64::from(t), i64::from(sv)),
+            Some((total, server)) => (i64::from(total), i64::from(server)),
             None => (-1, -1),
         };
-        let data = format!(
-            "{now_ms}|{}|{}|{}|{}|{}|{}|{lt}|{ls}|{}|{}|{}|{}",
-            u8::from(s.capturing),
-            s.detail_entries,
-            s.drained.solid,
-            s.drained.palrle,
-            s.drained.cdf53,
-            s.drained.h264,
-            s.samples_accepted,
-            s.samples_rejected,
-            CLIENT_VERSION,
-            u8::from(CAP.with(|c| c.get()))
-        );
-        let errors: js_sys::Array = js_sys::Array::new();
-        for message in &s.errors {
-            errors.push(&V::from_str(message));
-        }
-        (data, errors)
+        buf[6] = lt as f64;
+        buf[7] = ls as f64;
+        buf[8] = s.samples_accepted as f64;
+        buf[9] = s.samples_rejected as f64;
+        s.errors.join("\n")
     });
+    let mut len = 10;
+    CORE.with(|slot| {
+        let ptr = slot.get();
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: see `attach_core`; the core outlives the page.
+        let core = unsafe { &*ptr }.borrow();
+        for sample in core.trace_samples().iter().take(32) {
+            let start = len;
+            buf[start] = f64::from(sample.frame_seq);
+            buf[start + 1] = f64::from(sample.input_echo);
+            buf[start + 2] = f64::from(sample.echo_source);
+            buf[start + 3] = f64::from(sample.total_us);
+            buf[start + 4] = f64::from(sample.server_us);
+            buf[start + 5] = f64::from(sample.stages[0]);
+            buf[start + 6] = f64::from(sample.stages[1]);
+            buf[start + 7] = sample.captured_at_us as f64;
+            buf[start + 8] = sample.presented_at_us as f64;
+            len += 9;
+        }
+    });
+    let numbers = js_sys::Float64Array::new_from_slice(&buf[..len]);
     js_sys::Function::new_with_args("v,e", JS)
-        .call2(&V::NULL, &V::from_str(&data), &errors)
+        .call2(&V::NULL, &numbers, &V::from_str(&errors))
         .ok()
         .and_then(|v| v.as_string())
         .unwrap_or_default()
@@ -388,6 +467,20 @@ mod tests {
         STATE.with(|s| {
             *s.borrow_mut() = State::new();
         });
+        CORE.with(|c| {
+            c.set(std::ptr::null());
+        });
+    }
+
+    fn latency() -> InputLatency {
+        InputLatency {
+            total_us: 1,
+            server_us: 0,
+            echo_source: 0,
+            frame_seq: 1,
+            input_echo: 2,
+            stages: [0, 0],
+        }
     }
 
     fn parsed(json: &str) -> serde_json::Value {
@@ -410,11 +503,7 @@ mod tests {
 
         set_capture(true);
         assert!(capturing());
-        note_latency(InputLatency {
-            total_us: 1,
-            server_us: 0,
-            echo_source: 0,
-        });
+        note_latency(latency());
         let on = parsed(&snapshot_json_at(110));
         assert_eq!(on["capture"]["mode"], "capture");
         assert_eq!(on["capture"]["detail_entries"], 1);
@@ -429,20 +518,12 @@ mod tests {
     #[test]
     fn detail_ring_is_bounded_and_only_written_while_capturing() {
         reset();
-        note_latency(InputLatency {
-            total_us: 1,
-            server_us: 0,
-            echo_source: 0,
-        });
+        note_latency(latency());
         assert_eq!(parsed(&snapshot_json_at(1))["capture"]["detail_entries"], 0);
 
         set_capture(true);
         for _ in 0..(MAX_DETAIL_ENTRIES + 5) {
-            note_latency(InputLatency {
-                total_us: 1,
-                server_us: 0,
-                echo_source: 0,
-            });
+            note_latency(latency());
         }
         let snap = parsed(&snapshot_json_at(2));
         assert_eq!(snap["capture"]["detail_entries"], MAX_DETAIL_ENTRIES);
@@ -467,6 +548,9 @@ mod tests {
             total_us: 31_000,
             server_us: 4_500,
             echo_source: 0,
+            frame_seq: 10,
+            input_echo: 1_000,
+            stages: [2_000, 2_500],
         });
         let message = format!(
             "failed {HOME} key=tskey-auth-SYNTHETIC123 url=http://example.test/a ip=10.0.0.7 mail=a@b.co"
@@ -513,6 +597,57 @@ mod tests {
         assert!(msg.contains("<PATH>") && msg.contains("<TOKEN>"), "{msg}");
         assert!(msg.contains("<URL>") && msg.contains("<IP>"), "{msg}");
         assert!(msg.contains("<EMAIL>"), "{msg}");
+    }
+
+    #[test]
+    fn trace_samples_are_in_snapshot_only_while_capturing() {
+        use ghostframe_client_core::{ClientConfig, ClientCore};
+        reset();
+        let core = Rc::new(RefCell::new(ClientCore::new(ClientConfig::default(), 0)));
+        attach_core(Rc::clone(&core));
+        let sample = InputLatency {
+            total_us: 31_000,
+            server_us: 4_500,
+            echo_source: 1,
+            frame_seq: 12,
+            input_echo: 1_000,
+            stages: [2_000, 2_500],
+        };
+        core.borrow_mut().record_trace_sample(sample, 40_000);
+        assert_eq!(
+            parsed(&snapshot_json_at(10))["traces"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0,
+            "off records nothing"
+        );
+
+        set_capture(true);
+        core.borrow_mut().record_trace_sample(sample, 40_000);
+        let snap = parsed(&snapshot_json_at(20));
+        assert_eq!(snap["traces"].as_array().unwrap().len(), 1);
+        let trace = &snap["traces"][0];
+        assert_eq!(trace["frame_seq"], 12);
+        assert_eq!(trace["input_echo"], 1_000);
+        assert_eq!(trace["echo_source"], 1);
+        assert_eq!(trace["total_us"], 31_000);
+        assert_eq!(trace["server_us"], 4_500);
+        assert_eq!(trace["stages"][0], 2_000);
+        assert_eq!(trace["stages"][1], 2_500);
+        assert_eq!(trace["captured_at_us"], 1_000);
+        assert_eq!(trace["presented_at_us"], 40_000);
+
+        set_capture(false);
+        assert_eq!(
+            parsed(&snapshot_json_at(30))["traces"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0,
+            "turning capture off clears the trace ring"
+        );
+        assert!(core.borrow().trace_samples().is_empty());
     }
 
     #[test]

@@ -44,18 +44,18 @@ pub fn MetricRow(id: String, view: RwSignal<StatsView>) -> impl IntoView {
     };
     view! {
         <div
-            class="gf-row"
+            class="gf-r"
             data-testid="stats-row"
             data-label=move || row.get().map(|r| r.label).unwrap_or_default()
             data-current=move || {
                 row.get().and_then(|r| r.current).map(|v| v.to_string()).unwrap_or_default()
             }
             data-stale=move || row.get().is_some_and(|r| r.stale).to_string()
-            class:gf-stale=move || row.get().is_some_and(|r| r.stale)
-            class:gf-local=move || row.get().is_some_and(|r| r.local)
+            class:gf-s=move || row.get().is_some_and(|r| r.stale)
+            class:gf-a=move || row.get().is_some_and(|r| r.local)
         >
-            <span class="gf-label">{move || row.get().map(|r| r.label).unwrap_or_default()}</span>
-            <span class="gf-value">
+            <span class="gf-l">{move || row.get().map(|r| r.label).unwrap_or_default()}</span>
+            <span class="gf-u">
                 {move || row.get().map(|r| format_row(&r)).unwrap_or_else(|| DASH.to_string())}
             </span>
             <Show when=has_chart>
@@ -93,7 +93,7 @@ pub fn Group(key: u8, title: String, view: RwSignal<StatsView>) -> impl IntoView
 pub fn VersionRow(view: RwSignal<StatsView>) -> impl IntoView {
     let differ = move || !view.with(|v| v.versions_match);
     view! {
-        <div class="gf-versions" class:gf-alert=differ>
+        <div class="gf-v" class:gf-alert=differ>
             <div>"Client " {move || view.with(|v| v.client_version.clone())}</div>
             <div>
                 "Server "
@@ -101,7 +101,7 @@ pub fn VersionRow(view: RwSignal<StatsView>) -> impl IntoView {
                 {move || view.with(|v| v.server_host.clone().map(|h| format!(" on {h}")))}
             </div>
             <Show when=differ>
-                <div class="gf-hint">"versions differ \u{2014} hard-reload (Ctrl+Shift+R)"</div>
+                <div class="gf-h">"versions differ \u{2014} hard-reload (Ctrl+Shift+R)"</div>
             </Show>
         </div>
     }
@@ -166,7 +166,7 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
 
     view! {
         <style>{CSS}</style>
-        <div class="gf-panel" class:gf-open=move || open.get()>
+        <div class="gf-p" class:gf-o=move || open.get()>
             <button
                 class="gf-tab"
                 data-testid="stats-tab"
@@ -182,7 +182,7 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
             <Show when=move || open.get()>
                 <div class="gf-body">
                     <VersionRow view=stats />
-                    <label class="gf-toggle" on:mousedown=move |ev| ev.prevent_default()>
+                    <label class="gf-t" on:mousedown=move |ev| ev.prevent_default()>
                         <input
                             type="checkbox"
                             data-testid="debug-log-toggle"
@@ -204,7 +204,7 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
                         children=move |(key, title)| view! { <Group key=key title=title view=stats /> }
                     />
                     <Show when=move || { stats.with(|v| v.samples_rejected > 0) }>
-                        <div class="gf-rejected">
+                        <div class="gf-x">
                             "Rejected stats frames: " {move || stats.with(|v| v.samples_rejected)}
                         </div>
                     </Show>
@@ -218,20 +218,26 @@ pub fn StatsPanel(backend: Rc<dyn PanelBackend>) -> impl IntoView {
 ///
 /// Building them here (rather than through another reactive view subtree)
 /// keeps the browser bundle inside its size gate; visibility follows the
-/// panel's existing `gf-open` class. Every DOM failure returns and is logged
+/// panel's existing `gf-o` class. Every DOM failure returns and is logged
 /// by `mount_stats_panel`, never a panic.
 pub(crate) fn attach_diagnostics_controls(
     container: &web_sys::HtmlElement,
     backend: Rc<dyn PanelBackend>,
 ) -> Result<(), JsValue> {
-    const JS: &str = "const p=root.querySelector('.gf-panel'),d=document;if(!p)return;p.insertAdjacentHTML('beforeend','<div class=gf-diag><label><input type=checkbox data-testid=diagnostics-capture-toggle> Diagnostics capture</label><button data-testid=diagnostics-download-button>Download diagnostics JSON</button></div>');const w=p.lastChild,i=w.querySelector('input');i.checked=on;i.onchange=()=>api(0,i.checked);w.onmousedown=e=>e.preventDefault();w.querySelector('button').onclick=()=>{const a=d.createElement('a'),u=URL.createObjectURL(new Blob([api(1)],{type:'application/json'}));a.download='ghostframe-diagnostics.json';a.href=u;d.body.append(a);a.click();a.remove();URL.revokeObjectURL(u)}";
-    let capturing = backend.diagnostics_capturing();
-    let api = Closure::<dyn FnMut(u32, JsValue) -> JsValue>::new(move |op: u32, arg: JsValue| {
-        if op == 0 {
-            backend.set_diagnostics_capturing(arg.as_bool().unwrap_or(false));
-            JsValue::UNDEFINED
+    const JS: &str = "const p=root.querySelector('.gf-p'),d=document;p.insertAdjacentHTML('beforeend','<div class=gf-d><input type=checkbox data-testid=diagnostics-capture-toggle>Capture<button data-testid=diagnostics-download-button>Download');const w=p.lastChild,i=w.firstChild,b=w.lastChild;i.checked=on;i.onclick=()=>api(i.checked);w.onmousedown=e=>e.preventDefault();b.onclick=()=>{const a=d.createElement('a'),u=URL.createObjectURL(new Blob([(api(b),b.s)],{type:'application/json'}));a.download='ghostframe-diagnostics.json';a.href=u;d.body.append(a);a.click();a.remove();URL.revokeObjectURL(u)}";
+    let Some(h) = backend.diagnostics_hooks() else {
+        return Ok(());
+    };
+    let capturing = (h.capturing)();
+    let api = Closure::<dyn FnMut(JsValue)>::new(move |arg: JsValue| {
+        if let Some(on) = arg.as_bool() {
+            (h.set_capturing)(on);
         } else {
-            JsValue::from_str(&backend.diagnostics_snapshot_json())
+            let _ = js_sys::Reflect::set(
+                &arg,
+                &JsValue::from_str("s"),
+                &JsValue::from_str(&(h.snapshot_json)()),
+            );
         }
     });
     let init = js_sys::Function::new_with_args("root,on,api", JS);

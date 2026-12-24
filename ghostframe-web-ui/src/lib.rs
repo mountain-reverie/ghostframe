@@ -46,12 +46,10 @@ pub trait PanelBackend {
     fn debug_log(&self) -> bool;
     /// Turn console debug logging on or off.
     fn set_debug_log(&self, on: bool);
-    /// Whether local diagnostics capture is currently on (never persisted).
-    fn diagnostics_capturing(&self) -> bool;
-    /// Turn local diagnostics capture on or off (off clears detail).
-    fn set_diagnostics_capturing(&self, on: bool);
-    /// The current diagnostics snapshot as JSON, built only on download.
-    fn diagnostics_snapshot_json(&self) -> String;
+    /// The browser's local diagnostics hooks, if wired.
+    fn diagnostics_hooks(&self) -> Option<DiagnosticsHooks> {
+        None
+    }
 }
 
 /// Mount the stats panel into `container`. The panel lives until the page

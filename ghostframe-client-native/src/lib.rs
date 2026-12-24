@@ -36,6 +36,7 @@ use std::time::Instant;
 pub use ghostframe_client_core::ClientDisplay;
 use ghostframe_client_core::TileDelivery;
 pub use ghostframe_client_core::echo::InputLatency;
+pub use ghostframe_client_core::trace::TraceSample;
 pub use ghostframe_client_gpu::coalesce::Rect;
 pub use ghostframe_client_gpu::config::{DumpConfig, GpuOptions};
 pub use ghostframe_client_gpu::ring::{PublishedFrame, SincePrevious};
@@ -160,23 +161,134 @@ pub struct NativeDiagnosticsSnapshot {
     pub frames_presented: u64,
     /// The newest echoed-input latency observed at a publish, if any.
     pub last_input_latency: Option<InputLatency>,
+    /// Bounded trace samples captured while diagnostics tracing is enabled;
+    /// empty when capture is off.
+    pub trace_samples: Vec<TraceSample>,
 }
 
 /// Counters shared between [`Client`] and the render thread.
-#[derive(Debug, Default)]
 pub(crate) struct NativeDiagnosticsState {
     frames_presented: u64,
     last_input_latency: Option<InputLatency>,
+    trace_capture: bool,
+    trace_samples: ghostframe_client_core::trace::TraceRing<TraceSample>,
+}
+
+impl Default for NativeDiagnosticsState {
+    fn default() -> Self {
+        Self {
+            frames_presented: 0,
+            last_input_latency: None,
+            trace_capture: false,
+            trace_samples: ghostframe_client_core::trace::TraceRing::new(
+                ghostframe_client_core::trace::TRACE_RING_CAPACITY,
+            ),
+        }
+    }
+}
+
+impl std::fmt::Debug for NativeDiagnosticsState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeDiagnosticsState")
+            .field("frames_presented", &self.frames_presented)
+            .field("last_input_latency", &self.last_input_latency)
+            .field("trace_capture", &self.trace_capture)
+            .field("trace_samples", &self.trace_samples.len())
+            .finish()
+    }
 }
 
 impl NativeDiagnosticsState {
     /// Record one successful publish. A frame without an echo leaves the last
-    /// observed latency in place.
-    pub(crate) fn record_publish(&mut self, frame: &PublishedFrame) {
+    /// observed latency in place; trace samples are recorded only while
+    /// capture is enabled.
+    pub(crate) fn record_publish(&mut self, frame: &PublishedFrame, presented_at_us: u64) {
         self.frames_presented = self.frames_presented.saturating_add(1);
         if let Some(latency) = frame.input_latency {
             self.last_input_latency = Some(latency);
+            if self.trace_capture {
+                self.trace_samples
+                    .push(TraceSample::from_latency(&latency, presented_at_us));
+            }
         }
+    }
+
+    fn set_trace_capture(&mut self, on: bool) {
+        if self.trace_capture == on {
+            return;
+        }
+        self.trace_capture = on;
+        if !on {
+            self.trace_samples.clear();
+        }
+    }
+
+    fn clear_trace_samples(&mut self) {
+        self.trace_samples.clear();
+    }
+}
+
+/// A cheap, cloneable handle to the client's live diagnostics counters and
+/// trace ring, shared with the native control handler so it can toggle trace
+/// capture without borrowing [`Client`] or reconnecting the session.
+#[derive(Clone, Default)]
+pub struct DiagnosticsHandle {
+    state: Arc<Mutex<NativeDiagnosticsState>>,
+}
+
+impl std::fmt::Debug for DiagnosticsHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiagnosticsHandle")
+            .field(
+                "state",
+                &*self.state.lock().unwrap_or_else(|e| e.into_inner()),
+            )
+            .finish()
+    }
+}
+
+impl DiagnosticsHandle {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn state_arc(&self) -> Arc<Mutex<NativeDiagnosticsState>> {
+        Arc::clone(&self.state)
+    }
+
+    /// Turn detailed trace sample capture on or off. Turning it off clears the
+    /// captured ring.
+    pub fn set_trace_capture(&self, on: bool) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_trace_capture(on);
+    }
+
+    /// Drop captured trace samples without changing the capture flag.
+    pub fn clear_trace_samples(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_trace_samples();
+    }
+
+    /// Whether trace sample capture is currently on.
+    pub fn is_trace_capturing(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trace_capture
+    }
+
+    /// Bounded trace samples captured so far, oldest first.
+    pub fn trace_samples(&self) -> Vec<TraceSample> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trace_samples
+            .as_slice()
+            .to_vec()
     }
 }
 
@@ -251,7 +363,7 @@ pub struct Client {
     session_base: Mutex<Instant>,
     /// Diagnostics counters shared with the render thread; see
     /// [`Client::diagnostics_snapshot`].
-    diagnostics: Arc<Mutex<NativeDiagnosticsState>>,
+    diagnostics: DiagnosticsHandle,
 }
 
 impl Client {
@@ -303,7 +415,7 @@ impl Client {
             effective_h264,
             presentation: Mutex::new(None),
             session_base: Mutex::new(Instant::now()),
-            diagnostics: Arc::new(Mutex::new(NativeDiagnosticsState::default())),
+            diagnostics: DiagnosticsHandle::new(),
         })
     }
 
@@ -312,14 +424,35 @@ impl Client {
     /// Cheap and non-blocking: copies the counters shared with the render
     /// thread under one short mutex. Contains only allowlisted values.
     pub fn diagnostics_snapshot(&self) -> NativeDiagnosticsSnapshot {
-        let state = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .diagnostics
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         NativeDiagnosticsSnapshot {
             connected: self.is_connected(),
             supports_h264: self.effective_h264,
             wire_epoch: ghostframe_protocol::WIRE_EPOCH,
             frames_presented: state.frames_presented,
             last_input_latency: state.last_input_latency,
+            trace_samples: state.trace_samples.as_slice().to_vec(),
         }
+    }
+
+    /// A handle to this client's live diagnostics state for the local control
+    /// listener; toggling capture does not borrow the client or reconnect.
+    pub fn diagnostics_handle(&self) -> DiagnosticsHandle {
+        self.diagnostics.clone()
+    }
+
+    /// Enable or disable trace sample capture for this client.
+    pub fn set_trace_capture(&self, on: bool) {
+        self.diagnostics.set_trace_capture(on);
+    }
+
+    /// Drop captured trace samples without changing the capture flag.
+    pub fn clear_trace_samples(&self) {
+        self.diagnostics.clear_trace_samples();
     }
 
     /// The H.264 capability this client actually advertises.
@@ -489,7 +622,7 @@ impl Client {
         let mut threads = ThreadSet::new(Arc::clone(&ctl));
 
         let render_self_tx = render_tx.clone();
-        let render_diagnostics = Arc::clone(&self.diagnostics);
+        let render_diagnostics = self.diagnostics.state_arc();
         let render_handle = spawn_supervised(Role::Render, Arc::clone(&ctl), move || {
             render_thread::run(RenderThreadArgs {
                 ready: gpu_ready_tx,
@@ -942,6 +1075,7 @@ mod diagnostics_tests {
         assert_eq!(snapshot.wire_epoch, ghostframe_protocol::WIRE_EPOCH);
         assert_eq!(snapshot.frames_presented, 0);
         assert_eq!(snapshot.last_input_latency, None);
+        assert!(snapshot.trace_samples.is_empty());
         assert_eq!(
             snapshot,
             NativeDiagnosticsSnapshot {
@@ -950,6 +1084,7 @@ mod diagnostics_tests {
                 wire_epoch: ghostframe_protocol::WIRE_EPOCH,
                 frames_presented: 0,
                 last_input_latency: None,
+                trace_samples: Vec::new(),
             }
         );
         assert_eq!(
@@ -960,7 +1095,21 @@ mod diagnostics_tests {
                 wire_epoch: 0,
                 frames_presented: 0,
                 last_input_latency: None,
+                trace_samples: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn diagnostics_handle_toggles_trace_capture_and_clears() {
+        let client = Client::new(config(false)).expect("create client");
+        let handle = client.diagnostics_handle();
+        assert!(!handle.is_trace_capturing());
+        handle.set_trace_capture(true);
+        assert!(handle.is_trace_capturing());
+        assert!(handle.trace_samples().is_empty());
+        handle.clear_trace_samples();
+        handle.set_trace_capture(false);
+        assert!(!handle.is_trace_capturing());
     }
 }

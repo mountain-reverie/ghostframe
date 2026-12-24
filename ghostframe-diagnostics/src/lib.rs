@@ -8,6 +8,7 @@ pub mod otel;
 pub mod redact;
 pub mod runtime;
 pub mod snapshot;
+pub mod trace;
 
 pub use bundle::{Bundle, FileInfo, Manifest};
 pub use control::{
@@ -21,3 +22,7 @@ pub use otel::{
 pub use redact::{TokenKind, TokenTable};
 pub use runtime::{CaptureStatus, DEFAULT_CAPTURE_TTL_MS, Diagnostics, MAX_CAPTURE_TTL_MS, Mode};
 pub use snapshot::{Snapshot, SnapshotSource};
+pub use trace::{
+    FixedRing, ServerTraceRecord, TraceRing, TraceSample, client_anchored_spans, span_id_for,
+    trace_id_for,
+};

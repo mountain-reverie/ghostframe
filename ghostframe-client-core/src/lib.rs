@@ -34,6 +34,7 @@ pub mod stats;
 mod stats_local;
 pub mod tile_decoder;
 pub mod tile_out;
+pub mod trace;
 pub mod wire_loss;
 pub use cdf53_coverage::CoverageEntry;
 pub use event::{DecodeErrorCode, Event, PollOutput, TileData, TileKey};
@@ -269,6 +270,10 @@ pub struct ClientCore {
     pub(crate) records_malformed: u64,
     /// Connection statistics for the stats panel; see [`stats`].
     pub(crate) stats: ClientStats,
+    /// Whether detailed trace samples are being captured.
+    trace_capture: bool,
+    /// Bounded ring of presented input trace samples while capturing.
+    pub(crate) trace_samples: Vec<trace::TraceSample>,
 }
 
 impl ClientCore {
@@ -305,6 +310,8 @@ impl ClientCore {
             records_unknown: 0,
             records_malformed: 0,
             stats: ClientStats::new(now_us),
+            trace_capture: false,
+            trace_samples: Vec::new(),
         };
 
         // The HELLO: CAP_H264 from `supports_h264`; CAP_INPUT_ECHO always (the
@@ -474,6 +481,39 @@ impl ClientCore {
                 .saturating_add(u64::from(d[1]));
         }
         Some(out)
+    }
+
+    /// Enable or disable detailed input-to-display trace sampling. Turning it
+    /// off clears the captured ring; off is the default and records nothing.
+    pub fn set_trace_capture(&mut self, on: bool) {
+        self.trace_capture = on;
+        if !on {
+            self.trace_samples.clear();
+        }
+    }
+
+    /// Record one presented echoed input while trace capture is on. Off is a
+    /// no-op: no allocation, no ring write, and no clock read (the caller
+    /// passes the presentation timestamp).
+    pub fn record_trace_sample(&mut self, latency: echo::InputLatency, presented_at_us: u64) {
+        if !self.trace_capture {
+            return;
+        }
+        if self.trace_samples.len() == trace::TRACE_RING_CAPACITY {
+            self.trace_samples.remove(0);
+        }
+        self.trace_samples
+            .push(trace::TraceSample::from_latency(&latency, presented_at_us));
+    }
+
+    /// The bounded ring of presented trace samples, oldest first.
+    pub fn trace_samples(&self) -> &[trace::TraceSample] {
+        &self.trace_samples
+    }
+
+    /// Drop the captured trace samples (without changing the capture flag).
+    pub fn clear_trace_samples(&mut self) {
+        self.trace_samples.clear();
     }
 
     /// Ask the server to start (`true`) or stop (`false`) sending stats
