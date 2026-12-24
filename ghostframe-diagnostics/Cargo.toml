@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 flate2 = "1"
 ghostframe-client-core = { path = "../ghostframe-client-core" }
+ghostframe-protocol = { path = "../ghostframe-protocol", features = ["serde"] }
 hex.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

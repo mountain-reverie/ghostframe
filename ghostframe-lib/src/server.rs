@@ -238,6 +238,13 @@ pub struct GhostframeServer {
     /// The last snapshot published by the `IoBridge` event loop; see
     /// [`GhostframeServer::diagnostic_snapshot`].
     snapshot_rx: watch::Receiver<crate::transport::io_bridge::BridgeSnapshot>,
+    /// The server trace ring snapshot published by the `IoBridge`, filtered
+    /// at read time against the live runtime gate and its generation.
+    trace_snapshot_rx: watch::Receiver<crate::transport::io_bridge::TraceSnapshot>,
+    /// The process-local runtime gate (shared with the daemon's control
+    /// task), used to filter trace records after disable/expiry before the
+    /// bridge's next loop turn.
+    diagnostics: Option<ghostframe_diagnostics::Diagnostics>,
 }
 
 impl GhostframeServer {
@@ -262,6 +269,7 @@ impl GhostframeServer {
         display_controller: Option<Arc<dyn crate::transport::display::DisplayController>>,
     ) -> Result<Self, BridgeError> {
         let (frame_tx, frame_rx) = mpsc::channel::<FrameSubmission>(2);
+        let diagnostics = lib_config.diagnostics.clone();
 
         let mut bridge =
             IoBridge::new_with_frames(&config, listen_addr, frame_rx, lib_config).await?;
@@ -274,6 +282,7 @@ impl GhostframeServer {
         // Taken before the bridge moves into its task: a `watch` receiver
         // keeps the last published value even after the sender is dropped.
         let snapshot_rx = bridge.snapshot_rx();
+        let trace_snapshot_rx = bridge.trace_snapshot_rx();
 
         // Start the tsnet :443 (HTTPS) + :80 (redirect) listeners. Failures
         // are fatal: a misconfigured tailnet or a port bind error means the
@@ -331,6 +340,8 @@ impl GhostframeServer {
             _io_task: io_task,
             _cert_task: cert_task,
             snapshot_rx,
+            trace_snapshot_rx,
+            diagnostics,
         })
     }
 
@@ -340,10 +351,13 @@ impl GhostframeServer {
     /// user IDs or pixels.
     pub fn diagnostic_snapshot(&self) -> crate::diagnostics::DiagnosticSnapshot {
         let snapshot = self.snapshot_rx.borrow();
-        crate::diagnostics::DiagnosticSnapshot::from_bridge(
+        let mut out = crate::diagnostics::DiagnosticSnapshot::from_bridge(
             &snapshot,
             self.connected_session_count(),
-        )
+        );
+        let trace = self.trace_snapshot_rx.borrow();
+        out.attach_recent_traces(self.diagnostics.as_ref(), &trace);
+        out
     }
 
     /// Number of WebTransport sessions currently connected to the server.

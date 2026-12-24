@@ -7,28 +7,12 @@
 //! server-side record and the client-anchored span layout.
 
 pub use ghostframe_client_core::trace::{
-    FixedRing, TRACE_RING_CAPACITY, TraceRing, TraceSample, span_id_for, trace_id_for,
+    FixedRing, SERVER_TRACE_RING_CAPACITY, TRACE_RING_CAPACITY, TraceRing, TraceSample,
+    span_id_for, trace_id_for,
 };
+pub use ghostframe_protocol::trace::ServerTraceRecord;
 
 use crate::otel::{AttrValue, KeyValue, SpanRecord};
-
-/// A server trace record for one echoed input/frame (the wire record's data).
-/// In phase 1 only the echo fields are populated; the finer stage durations
-/// stay `None` until Phase 2 measures them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ServerTraceRecord {
-    pub frame_seq: u32,
-    pub input_echo: u32,
-    pub echo_source: u8,
-    pub capture_us: u32,
-    pub stages: [u32; 2],
-    pub capture_done_us: Option<u32>,
-    pub analyze_us: Option<u32>,
-    pub encode_us: Option<u32>,
-    pub pack_us: Option<u32>,
-    pub send_us: Option<u32>,
-    pub bundle_seq: Option<u32>,
-}
 
 const ROOT_NAME: &str = "ghostframe.input_to_display";
 const STAGE_CLIENT_CAPTURE: u8 = 1;

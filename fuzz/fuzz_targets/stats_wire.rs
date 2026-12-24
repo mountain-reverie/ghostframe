@@ -7,10 +7,19 @@
 //! rest of the input as a sample of it.
 
 use ghostframe_protocol::stats::{ServerFrameReader, StatsSample, StatsSchema, StatsSubscribe};
+use ghostframe_protocol::trace::{TraceRecordWire, TraceSubscribe};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let _ = StatsSubscribe::decode_body(data);
+    let _ = TraceSubscribe::decode_body(data);
+    let _ = TraceRecordWire::decode_payload(data);
+    if let Ok(wire) = TraceRecordWire::decode_payload(data) {
+        let frame = wire.try_encode_frame().expect("a decoded wire re-encodes");
+        assert_eq!(frame[0], ghostframe_protocol::trace::SERVER_MSG_TRACE_RECORD);
+        let again = TraceRecordWire::decode_payload(&frame[3..]).expect("re-decodes");
+        assert_eq!(again, wire);
+    }
 
     // The reader must make progress on any input and never hold more than a
     // frame's worth.

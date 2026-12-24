@@ -22,6 +22,7 @@ use ghostframe_protocol::feedback_stream::{
     InputMsg, Next, ResetRequest,
 };
 use ghostframe_protocol::stats::StatsSubscribe;
+use ghostframe_protocol::trace::TraceSubscribe;
 use ghostframe_protocol::stream::{StreamKind, CLIENT_STREAM_CAP, TLV_HEADER_LEN};
 use libfuzzer_sys::fuzz_target;
 
@@ -79,6 +80,7 @@ fn decoders(bytes: &[u8]) {
     let _ = DisplayModeMsg::decode_body(bytes);
     let _ = ResetRequest::decode_body(bytes);
     let _ = StatsSubscribe::decode_body(bytes);
+    let _ = TraceSubscribe::decode_body(bytes);
     let _ = InputMsg::decode_body(bytes);
 }
 

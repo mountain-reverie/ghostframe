@@ -24,6 +24,8 @@ use crate::protocol::ProtocolError;
 use crate::stats::StatsSubscribe;
 pub use crate::stream::{CLIENT_STREAM_CAP, STREAM_KIND_FEEDBACK, STREAM_KIND_REPAIR_STATUS};
 use crate::stream::{TlvError, TlvReader, write_tlv};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::trace::TraceSubscribe;
 
 /// One-shot capability advertisement, `[caps u8]`.
 pub const HELLO_MSG_TYPE: u8 = 0x01;
@@ -40,6 +42,9 @@ pub const RESET_REQUEST_MSG_TYPE: u8 = 0x06;
 /// Client request to start or stop the server's connection-stats stream,
 /// `[on u8]` with `on` 1 or 0; see [`crate::stats::StatsSubscribe`].
 pub const STATS_SUBSCRIBE_MSG_TYPE: u8 = 0x07;
+/// Client request to start or stop the server trace-record stream,
+/// `[on u8]` with `on` 1 or 0; see `crate::trace::TraceSubscribe`.
+pub const TRACE_SUBSCRIBE_MSG_TYPE: u8 = 0x08;
 
 /// The client -> server feedback-stream namespace: the one registry. Values are
 /// dense from 0x01; 0x00 is invalid.
@@ -51,6 +56,7 @@ pub const CLIENT_STREAM_TYPES: &[(u8, &str)] = &[
     (DISPLAY_MODE_MSG_TYPE, "DISPLAY_MODE"),
     (RESET_REQUEST_MSG_TYPE, "RESET_REQUEST"),
     (STATS_SUBSCRIBE_MSG_TYPE, "STATS_SUBSCRIBE"),
+    (TRACE_SUBSCRIBE_MSG_TYPE, "TRACE_SUBSCRIBE"),
 ];
 
 /// Body length of a HELLO.
@@ -65,6 +71,8 @@ pub const DISPLAY_INFO_BODY_LEN: usize = 10;
 pub const DISPLAY_MODE_BODY_LEN: usize = 4;
 /// Body length of a STATS_SUBSCRIBE.
 pub const STATS_SUBSCRIBE_BODY_LEN: usize = 1;
+/// Body length of a TRACE_SUBSCRIBE.
+pub const TRACE_SUBSCRIBE_BODY_LEN: usize = 1;
 
 /// Total encoded length of a HELLO (header and body).
 pub const HELLO_SIZE: usize = 3 + HELLO_BODY_LEN;
@@ -78,6 +86,8 @@ pub const DISPLAY_INFO_SIZE: usize = 3 + DISPLAY_INFO_BODY_LEN;
 pub const DISPLAY_MODE_SIZE: usize = 3 + DISPLAY_MODE_BODY_LEN;
 /// Total encoded length of a STATS_SUBSCRIBE.
 pub const STATS_SUBSCRIBE_SIZE: usize = 3 + STATS_SUBSCRIBE_BODY_LEN;
+/// Total encoded length of a TRACE_SUBSCRIBE.
+pub const TRACE_SUBSCRIBE_SIZE: usize = 3 + TRACE_SUBSCRIBE_BODY_LEN;
 
 /// HELLO capability: the client decodes H.264 and sends FRAME_ACK and
 /// RESET_REQUEST. Neither alone selects anything. Firefox WebGPU cannot decode
@@ -609,14 +619,16 @@ pub enum FeedbackMsg {
     DisplayInfo(DisplayInfoMsg),
     DisplayMode(DisplayModeMsg),
     StatsSubscribe(StatsSubscribe),
+    #[cfg(not(target_arch = "wasm32"))]
+    TraceSubscribe(TraceSubscribe),
     Input(InputMsg),
     /// A type this build does not know; its `len` bytes were skipped.
     Unknown(u8),
     /// An INPUT whose sub-kind this build does not know; skipped by `len`.
     UnknownInputSubKind(u8),
     /// A known type whose body did not decode (a short body, an undefined
-    /// reset reason, a STATS_SUBSCRIBE `on` that is neither 0 nor 1); skipped
-    /// by `len`, the stream stays in step.
+    /// reset reason, a STATS_SUBSCRIBE or TRACE_SUBSCRIBE `on` that is
+    /// neither 0 nor 1); skipped by `len`, the stream stays in step.
     Malformed(u8),
 }
 
@@ -631,6 +643,8 @@ impl FeedbackMsg {
             Self::DisplayInfo(_) => Some(DISPLAY_INFO_MSG_TYPE),
             Self::DisplayMode(_) => Some(DISPLAY_MODE_MSG_TYPE),
             Self::StatsSubscribe(_) => Some(STATS_SUBSCRIBE_MSG_TYPE),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TraceSubscribe(_) => Some(TRACE_SUBSCRIBE_MSG_TYPE),
             Self::Input(_) | Self::UnknownInputSubKind(_) => Some(INPUT_MSG_TYPE),
             Self::Unknown(_) | Self::Malformed(_) => None,
         }
@@ -653,6 +667,10 @@ impl FeedbackMsg {
             }
             STATS_SUBSCRIBE_MSG_TYPE => {
                 StatsSubscribe::decode_body(body).map_or(Self::Malformed(ty), Self::StatsSubscribe)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            TRACE_SUBSCRIBE_MSG_TYPE => {
+                TraceSubscribe::decode_body(body).map_or(Self::Malformed(ty), Self::TraceSubscribe)
             }
             INPUT_MSG_TYPE => match InputMsg::decode_body(body) {
                 Ok(m) => Self::Input(m),
@@ -810,6 +828,7 @@ mod tests {
                 height: 0,
             }),
             FeedbackMsg::StatsSubscribe(StatsSubscribe { on: true }),
+            FeedbackMsg::TraceSubscribe(TraceSubscribe { on: true }),
             FeedbackMsg::Input(InputMsg {
                 event: InputEvent::KeyUp { keysym: 0 },
                 client_time_us: 0,
@@ -823,6 +842,7 @@ mod tests {
                 | FeedbackMsg::DisplayInfo(_)
                 | FeedbackMsg::DisplayMode(_)
                 | FeedbackMsg::StatsSubscribe(_)
+                | FeedbackMsg::TraceSubscribe(_)
                 | FeedbackMsg::Input(_)
                 | FeedbackMsg::Unknown(_)
                 | FeedbackMsg::UnknownInputSubKind(_)
@@ -876,21 +896,24 @@ mod tests {
     #[test]
     fn a_malformed_body_is_skipped_and_the_stream_stays_in_step() {
         let mut wire = Vec::new();
-        // Undefined reset reason, STATS_SUBSCRIBE on = 7, short HELLO (len 0).
+        // Undefined reset reason, STATS_SUBSCRIBE on = 7, TRACE_SUBSCRIBE
+        // on = 9, short HELLO (len 0).
         wire.extend([RESET_REQUEST_MSG_TYPE, 5, 0, 9, 0, 0, 0, 0]);
         wire.extend([STATS_SUBSCRIBE_MSG_TYPE, 1, 0, 7]);
+        wire.extend([TRACE_SUBSCRIBE_MSG_TYPE, 1, 0, 9]);
         wire.extend([HELLO_MSG_TYPE, 0, 0]);
         wire.extend(hello_bytes());
         let got = read_all(&wire);
         assert_eq!(
-            got[..3],
+            got[..4],
             [
                 FeedbackMsg::Malformed(RESET_REQUEST_MSG_TYPE),
                 FeedbackMsg::Malformed(STATS_SUBSCRIBE_MSG_TYPE),
+                FeedbackMsg::Malformed(TRACE_SUBSCRIBE_MSG_TYPE),
                 FeedbackMsg::Malformed(HELLO_MSG_TYPE),
             ]
         );
-        assert!(matches!(got[3], FeedbackMsg::Hello(_)));
+        assert!(matches!(got[4], FeedbackMsg::Hello(_)));
     }
 
     #[test]
@@ -1096,6 +1119,23 @@ mod tests {
     }
 
     #[test]
+    fn trace_subscribe_golden() {
+        assert_eq!(
+            enc(|b| TraceSubscribe { on: true }.encode(b)),
+            [0x08, 0x01, 0x00, 0x01]
+        );
+        assert_eq!(
+            enc(|b| TraceSubscribe { on: false }.encode(b)),
+            [0x08, 0x01, 0x00, 0x00]
+        );
+        let got = read_all(&[0x08, 0x01, 0x00, 0x01, 0xAA]);
+        assert_eq!(
+            got,
+            [FeedbackMsg::TraceSubscribe(TraceSubscribe { on: true })]
+        );
+    }
+
+    #[test]
     fn decode_error_golden() {
         let b = enc(|b| {
             DecodeErrorMsg {
@@ -1227,6 +1267,7 @@ mod tests {
             }.encode(b)));
             wire.extend([0x55, 2, 0, 9, 9]);
             wire.extend(enc(|b| StatsSubscribe { on: true }.encode(b)));
+            wire.extend(enc(|b| TraceSubscribe { on: false }.encode(b)));
             let whole = read_all(&wire);
             let mut points: Vec<usize> = cuts.into_iter().map(|c| c % (wire.len() + 1)).collect();
             points.push(0);

@@ -46,6 +46,8 @@ pub mod seq;
 pub mod stats;
 pub mod stream;
 pub mod tile;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod trace;
 
 /// Any error the wire layers of this crate can return, for a caller that
 /// handles them alike (the fuzz harness, a log line) and has no need to match

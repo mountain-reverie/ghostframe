@@ -1,0 +1,566 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The server-side diagnostics trace service (T3/T4): a bounded ring of
+//! echo records, owner-only per-session subscriptions and the append-only
+//! return-stream write path.
+//!
+//! Off is the default and costs one atomic load on the per-frame path (no
+//! clock reads, no allocations). While the runtime gate is capturing, one
+//! record per echoed frame is kept in a bounded ring and sent to a subscribed
+//! connection whose admission decision was `AllowReason::Owner`. The ring is
+//! cleared on disable/clear/TTL expiry and on a new capture generation.
+
+use super::*;
+
+use ghostframe_diagnostics::trace::{SERVER_TRACE_RING_CAPACITY, ServerTraceRecord, TraceRing};
+use ghostframe_protocol::trace::TraceRecordWire;
+use std::collections::HashSet;
+
+/// Snapshot of the server trace ring published to `GhostframeServer`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TraceSnapshot {
+    /// Capture generation the records belong to (`None` when off/expired).
+    pub generation: Option<u64>,
+    /// Newest bounded records, oldest first.
+    pub recent_traces: Vec<ServerTraceRecord>,
+}
+
+/// Trace service counters (cumulative for this bridge).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TraceCounters {
+    pub(super) records_recorded: u64,
+    pub(super) records_sent: u64,
+    pub(super) records_dropped_blocked: u64,
+    pub(super) records_dropped_no_stream: u64,
+    pub(super) encode_failures: u64,
+    pub(super) subscribes_refused: u64,
+}
+
+/// Per-bridge trace state: the bounded echo ring, the capture generation it
+/// belongs to, the subscribed handles and the cumulative counters.
+#[derive(Debug)]
+pub(super) struct TraceService {
+    /// Bounded ring of echo records while capturing. Empty and unallocated
+    /// until capture is first enabled.
+    pub(super) ring: TraceRing<ServerTraceRecord>,
+    /// Generation the ring was last synchronized with.
+    pub(super) generation: Option<u64>,
+    /// Whether the published snapshot is stale.
+    pub(super) dirty: bool,
+    /// Connections whose live owner asked for trace records.
+    pub(super) subscriptions: HashSet<ConnectionHandle>,
+    pub(super) counters: TraceCounters,
+}
+
+impl TraceService {
+    pub(super) fn new() -> Self {
+        Self {
+            ring: TraceRing::new(SERVER_TRACE_RING_CAPACITY),
+            generation: None,
+            dirty: false,
+            subscriptions: HashSet::new(),
+            counters: TraceCounters::default(),
+        }
+    }
+
+    pub(super) fn forget_session(&mut self, handle: ConnectionHandle) {
+        self.subscriptions.remove(&handle);
+    }
+}
+
+impl IoBridge {
+    /// A receiver on the server trace snapshot, mirroring `snapshot_rx`.
+    pub(crate) fn trace_snapshot_rx(&self) -> watch::Receiver<TraceSnapshot> {
+        self.trace_snapshot_tx.subscribe()
+    }
+
+    /// Reconcile the trace ring with the runtime gate. Reads the wall clock
+    /// only on the active path (via `Diagnostics::capturing_status`'s atomic
+    /// fast path). Returns the active generation, or `None` when off/expired.
+    pub(super) fn sync_trace_capture(&mut self) -> Option<u64> {
+        let generation = self
+            .diagnostics
+            .as_ref()
+            .and_then(|d| d.capturing_status(crate::diagnostics::wall_now_ms))
+            .map(|s| s.generation);
+        if self.trace.generation != generation {
+            self.trace.ring.clear();
+            self.trace.generation = generation;
+            self.trace.dirty = true;
+        }
+        generation
+    }
+
+    /// Publish the trace snapshot if the ring or generation changed since the
+    /// last turn. Off and unchanged paths skip the clone/allocation.
+    pub(super) fn publish_trace_snapshot(&mut self) {
+        self.sync_trace_capture();
+        if !self.trace.dirty {
+            return;
+        }
+        let snapshot = TraceSnapshot {
+            generation: self.trace.generation,
+            recent_traces: self.trace.ring.as_slice().to_vec(),
+        };
+        self.trace_snapshot_tx.send_replace(snapshot);
+        self.trace.dirty = false;
+    }
+
+    /// Whether `handle`'s admission/recheck decision is the node's owner.
+    pub(super) fn is_owner_admitted(&self, handle: ConnectionHandle) -> bool {
+        self.access
+            .owner_admitted
+            .get(&handle)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Record the owner admission flag for `handle` from the existing access
+    /// decision, dropping any trace subscription when owner access ends.
+    pub(super) fn set_owner_admitted(&mut self, handle: ConnectionHandle, owner: bool) {
+        self.access.owner_admitted.insert(handle, owner);
+        if !owner {
+            self.trace.subscriptions.remove(&handle);
+        }
+    }
+
+    /// Apply a well-formed `TRACE_SUBSCRIBE` from the live session `from`.
+    /// Only an owner-admitted connection may start receiving records; listed
+    /// users/tags remain connected but get nothing.
+    pub(super) fn apply_trace_subscribe(&mut self, from: ConnectionHandle, on: bool) {
+        if !self.is_owner_admitted(from) {
+            self.trace.subscriptions.remove(&from);
+            self.trace.counters.subscribes_refused =
+                self.trace.counters.subscribes_refused.saturating_add(1);
+            return;
+        }
+        if on {
+            let pinned = self
+                .sessions
+                .wt_sessions
+                .get_mut(&from)
+                .is_some_and(|wt| wt.note_trace_subscribe());
+            self.trace.subscriptions.insert(from);
+            tracing::debug!(target: LOG_TARGET, ?from, pinned, "trace subscription started");
+        } else {
+            self.trace.subscriptions.remove(&from);
+            tracing::debug!(target: LOG_TARGET, ?from, "trace subscription stopped");
+        }
+    }
+
+    /// Record one echoed frame's trace while capture is on: push to the
+    /// bounded ring and, if the live session is owner-subscribed, write the
+    /// append-only `TRACE_RECORD` frame non-blocking on the return stream.
+    pub(super) fn note_echo_trace(
+        &mut self,
+        frame_seq: u32,
+        capture_us: u32,
+        input_echo: u32,
+        stages: [u32; 2],
+        echo_source: u8,
+    ) {
+        // Off path: atomic load only, no clock read, no allocation.
+        if self.sync_trace_capture().is_none() {
+            return;
+        }
+        let record = ServerTraceRecord {
+            frame_seq,
+            input_echo,
+            echo_source,
+            capture_us,
+            stages,
+            ..Default::default()
+        };
+        self.trace.ring.push(record);
+        self.trace.dirty = true;
+        self.trace.counters.records_recorded =
+            self.trace.counters.records_recorded.saturating_add(1);
+        self.maybe_send_trace_record(&record);
+    }
+
+    fn maybe_send_trace_record(&mut self, record: &ServerTraceRecord) {
+        let Some(handle) = self.sessions.last_hello_from else {
+            return;
+        };
+        if !self.trace.subscriptions.contains(&handle) {
+            return;
+        }
+        if !self.is_owner_admitted(handle) {
+            self.trace.subscriptions.remove(&handle);
+            return;
+        }
+        let frame = match TraceRecordWire::from_record(record).try_encode_frame() {
+            Ok(f) => f,
+            Err(_) => {
+                self.trace.counters.encode_failures =
+                    self.trace.counters.encode_failures.saturating_add(1);
+                return;
+            }
+        };
+        self.write_trace_counted(handle, &frame);
+    }
+
+    /// Write one trace frame on the session's pinned feedback return stream,
+    /// sharing the held-tail writer with stats so a frame is never torn.
+    fn write_trace_counted(&mut self, handle: ConnectionHandle, frame: &[u8]) -> bool {
+        #[cfg(test)]
+        if let Some(log) = self.hooks.test.stats_capture_for_test.as_mut() {
+            log.push((handle, frame.to_vec()));
+            self.trace.counters.records_sent = self.trace.counters.records_sent.saturating_add(1);
+            return true;
+        }
+        let outcome = match (
+            self.sessions.wt_sessions.get_mut(&handle),
+            self.server.connections.get_mut(&handle),
+        ) {
+            (Some(wt), Some(conn)) => wt.write_stats_frame(conn, frame),
+            _ => crate::transport::webtransport::StatsWrite::NoStream,
+        };
+        match outcome {
+            crate::transport::webtransport::StatsWrite::Written => {
+                self.trace.counters.records_sent =
+                    self.trace.counters.records_sent.saturating_add(1);
+                true
+            }
+            crate::transport::webtransport::StatsWrite::Blocked => {
+                self.trace.counters.records_dropped_blocked = self
+                    .trace
+                    .counters
+                    .records_dropped_blocked
+                    .saturating_add(1);
+                false
+            }
+            crate::transport::webtransport::StatsWrite::NoStream
+            | crate::transport::webtransport::StatsWrite::StreamGone => {
+                self.trace.counters.records_dropped_no_stream = self
+                    .trace
+                    .counters
+                    .records_dropped_no_stream
+                    .saturating_add(1);
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ghostframe_diagnostics::Diagnostics;
+    use ghostframe_protocol::stats::ServerFrameReader;
+
+    fn bridge_with(diag: Option<Diagnostics>) -> IoBridge {
+        let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+        let server = QuicServer::new().expect("QuicServer::new");
+        let cfg = crate::config::LibConfig {
+            diagnostics: diag,
+            ..Default::default()
+        };
+        let mut b = IoBridge::new_with_lib_config_for_test(ours, server, cfg);
+        b.hooks.test.stats_capture_for_test = Some(Vec::new());
+        b
+    }
+
+    fn capturing() -> Diagnostics {
+        let diag = Diagnostics::new(0);
+        diag.enable(crate::diagnostics::wall_now_ms(), Some(60_000));
+        diag
+    }
+
+    fn attach_owner(b: &mut IoBridge, h: ConnectionHandle, owner: bool) -> usize {
+        b.sessions
+            .wt_sessions
+            .insert(h, WebTransportServer::default());
+        b.sessions.last_hello_from = Some(h);
+        b.set_owner_admitted(h, owner);
+        b.sessions.wt_sessions.len()
+    }
+
+    fn push_echo(b: &mut IoBridge, seq: u32, stamp: u32) {
+        let now_us = now_std().duration_since(b.epoch).as_micros() as u64;
+        b.host.input_echo.set_enabled(true);
+        b.host
+            .input_echo
+            .on_injected(stamp, now_us.saturating_sub(1000));
+        b.frame_path.capture_started_us = now_us.saturating_sub(100).max(1);
+        b.queue_frame_info(seq, 0x1122_3344, None);
+    }
+
+    fn take_frames(b: &mut IoBridge) -> Vec<(ConnectionHandle, (u8, Vec<u8>))> {
+        let raw = std::mem::take(
+            b.hooks
+                .test
+                .stats_capture_for_test
+                .as_mut()
+                .expect("capture on"),
+        );
+        let mut out = Vec::new();
+        for (handle, bytes) in raw {
+            let mut r = ServerFrameReader::default();
+            r.push(&bytes);
+            while let Some(frame) = r.next_frame() {
+                out.push((handle, frame.expect("whole frame")));
+            }
+        }
+        out
+    }
+
+    fn subscribe(b: &mut IoBridge, h: ConnectionHandle, on: bool) {
+        let msg = ghostframe_protocol::trace::TraceSubscribe { on };
+        let mut bytes = Vec::new();
+        msg.encode(&mut bytes);
+        b.dispatch_feedback_bytes(h, &bytes);
+    }
+
+    #[tokio::test]
+    async fn subscribed_owner_records_and_receives_the_trace_record() {
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        assert!(b.trace.subscriptions.contains(&h));
+
+        push_echo(&mut b, 42, 0x5566_7788);
+        let record = b.trace.ring.as_slice()[0];
+        assert_eq!(record.frame_seq, 42);
+        assert_eq!(record.input_echo, 0x5566_7788);
+        assert_eq!(record.echo_source, 0);
+        assert_eq!(record.capture_us, 0x1122_3344);
+        assert!(
+            record.stages[0] > 0 && record.stages[1] > 0,
+            "both echo stage durations present: {:?}",
+            record.stages
+        );
+        assert_eq!(
+            record.capture_done_us, None,
+            "phase 1 leaves finer stages None"
+        );
+        assert_eq!(b.trace.counters.records_recorded, 1);
+        assert_eq!(b.trace.counters.records_sent, 1);
+
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, h);
+        assert_eq!(
+            frames[0].1.0,
+            ghostframe_protocol::trace::SERVER_MSG_TRACE_RECORD
+        );
+        let decoded = TraceRecordWire::decode_payload(&frames[0].1.1)
+            .expect("trace payload decodes")
+            .into_record();
+        assert_eq!(decoded, record);
+
+        b.publish_trace_snapshot();
+        let snap = b.trace_snapshot_rx().borrow().clone();
+        assert_eq!(snap.generation, Some(1));
+        assert_eq!(snap.recent_traces, vec![record]);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_recorded_or_sent_while_off_or_unsubscribed() {
+        // Off gate: no ring write and no return-stream frame.
+        let mut off = bridge_with(None);
+        let h = ConnectionHandle(1);
+        attach_owner(&mut off, h, true);
+        subscribe(&mut off, h, true);
+        push_echo(&mut off, 1, 10);
+        assert!(off.trace.ring.is_empty());
+        assert_eq!(off.trace.counters, TraceCounters::default());
+        off.publish_trace_snapshot();
+        assert!(off.trace_snapshot_rx().borrow().recent_traces.is_empty());
+
+        // Capturing but not subscribed: ring records, no wire send.
+        let mut diag_on = bridge_with(Some(capturing()));
+        attach_owner(&mut diag_on, h, true);
+        push_echo(&mut diag_on, 2, 20);
+        assert_eq!(diag_on.trace.ring.len(), 1);
+        assert_eq!(diag_on.trace.counters.records_recorded, 1);
+        assert_eq!(diag_on.trace.counters.records_sent, 0);
+        assert!(take_frames(&mut diag_on).is_empty());
+
+        // Unsubscribe stops sending but the server ring still records.
+        subscribe(&mut diag_on, h, true);
+        subscribe(&mut diag_on, h, false);
+        push_echo(&mut diag_on, 3, 30);
+        assert_eq!(diag_on.trace.ring.len(), 2);
+        assert_eq!(diag_on.trace.counters.records_sent, 0);
+        assert!(take_frames(&mut diag_on).is_empty());
+    }
+
+    #[tokio::test]
+    async fn listed_and_tagged_sessions_connect_but_get_no_trace_records() {
+        use crate::config::AccessConfig;
+        use crate::transport::peer_auth::{
+            AccessPolicy, DenialLog, PeerGate, PeerIdentity, StaticIdentities,
+        };
+        // The real admission rule decides owner vs a `GHOSTFRAME_ALLOWED_USERS`
+        // login/tag; its owner bool is what the bridge stores per connection.
+        let owner = PeerIdentity {
+            user_id: 100,
+            login_name: "owner@example.com".into(),
+            node_name: "server".into(),
+            tags: Vec::new(),
+        };
+        let access = AccessConfig {
+            allowed_logins: vec!["guest@example.com".into()],
+            allowed_tags: vec!["tag:ops".into()],
+            rejected: Vec::new(),
+            ..Default::default()
+        };
+        let policy = Arc::new(AccessPolicy::new(&owner, &access));
+        let ip: std::net::IpAddr = "100.64.0.2".parse().unwrap();
+        let admits_as_owner = |peer: PeerIdentity| -> bool {
+            let mut gate = PeerGate::new(
+                policy.clone(),
+                Arc::new(StaticIdentities {
+                    by_ip: HashMap::new(),
+                    fallback: Some(peer),
+                }),
+                Arc::new(DenialLog::new()),
+            );
+            let (check, owner) = gate.check_detailed(ip, now_std(), true);
+            assert_eq!(check, crate::transport::peer_auth::GateCheck::Allow);
+            owner
+        };
+        let owner_ok = admits_as_owner(owner.clone());
+        let listed_login_ok = admits_as_owner(PeerIdentity {
+            user_id: 8,
+            login_name: "guest@example.com".into(),
+            node_name: "guest-laptop".into(),
+            tags: Vec::new(),
+        });
+        let listed_tag_ok = admits_as_owner(PeerIdentity {
+            user_id: 9,
+            login_name: "tagged-devices".into(),
+            node_name: "ci-box".into(),
+            tags: vec!["tag:ops".into()],
+        });
+        assert!(owner_ok);
+        assert!(!listed_login_ok);
+        assert!(!listed_tag_ok);
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(3);
+        let listed_login = ConnectionHandle(4);
+        let listed_tag = ConnectionHandle(5);
+        attach_owner(&mut b, h, owner_ok);
+        attach_owner(&mut b, listed_login, listed_login_ok);
+        attach_owner(&mut b, listed_tag, listed_tag_ok);
+        for handle in [listed_login, listed_tag] {
+            b.sessions.last_hello_from = Some(handle);
+            subscribe(&mut b, handle, true);
+            assert!(
+                !b.trace.subscriptions.contains(&handle),
+                "listed login/tag cannot subscribe to trace records"
+            );
+        }
+        assert_eq!(b.trace.counters.subscribes_refused, 2);
+        b.sessions.last_hello_from = Some(h);
+        push_echo(&mut b, 4, 40);
+        assert_eq!(b.trace.ring.len(), 1, "server ring is session-independent");
+        assert_eq!(b.trace.counters.records_sent, 0);
+        assert!(take_frames(&mut b).is_empty());
+
+        // A subsequent owner demotion drops an existing subscription and
+        // sends nothing after it.
+        subscribe(&mut b, h, true);
+        assert!(b.trace.subscriptions.contains(&h));
+        push_echo(&mut b, 5, 50);
+        assert_eq!(b.trace.counters.records_sent, 1);
+        let _ = take_frames(&mut b);
+        b.set_owner_admitted(h, false);
+        assert!(
+            b.trace.subscriptions.is_empty(),
+            "recheck demotion clears the subscription"
+        );
+        push_echo(&mut b, 6, 60);
+        assert_eq!(b.trace.counters.records_sent, 1);
+        assert!(take_frames(&mut b).is_empty());
+        assert_eq!(b.access.owner_admitted.get(&h), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn forget_session_clears_subscription_and_owner_flag() {
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(9);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        assert!(b.trace.subscriptions.contains(&h));
+        b.forget_session(h);
+        assert!(b.trace.subscriptions.is_empty());
+        assert!(!b.access.owner_admitted.contains_key(&h));
+        // A reused handle must not inherit the old subscription.
+        attach_owner(&mut b, h, true);
+        push_echo(&mut b, 7, 70);
+        assert_eq!(b.trace.counters.records_sent, 0);
+        assert!(take_frames(&mut b).is_empty());
+    }
+
+    #[tokio::test]
+    async fn ring_is_bounded_and_disable_generation_change_clears_it() {
+        let diag = capturing();
+        let mut b = bridge_with(Some(diag.clone()));
+        let h = ConnectionHandle(11);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        let total = SERVER_TRACE_RING_CAPACITY + 7;
+        for i in 0..total {
+            push_echo(&mut b, i as u32, 100 + i as u32);
+        }
+        let ring = b.trace.ring.as_slice();
+        assert_eq!(ring.len(), SERVER_TRACE_RING_CAPACITY);
+        assert_eq!(ring[0].frame_seq, 7, "oldest dropped first");
+        assert_eq!(ring[ring.len() - 1].frame_seq, (total - 1) as u32);
+        b.publish_trace_snapshot();
+        assert_eq!(
+            b.trace_snapshot_rx().borrow().recent_traces.len(),
+            SERVER_TRACE_RING_CAPACITY
+        );
+
+        diag.disable(crate::diagnostics::wall_now_ms());
+        b.publish_trace_snapshot();
+        let snap = b.trace_snapshot_rx().borrow().clone();
+        assert!(snap.recent_traces.is_empty(), "disable clears the ring");
+        assert_eq!(snap.generation, None);
+        assert!(b.trace.ring.is_empty());
+
+        // New capture generation starts empty and does not resurrect old data.
+        diag.enable(crate::diagnostics::wall_now_ms(), Some(60_000));
+        b.publish_trace_snapshot();
+        let snap = b.trace_snapshot_rx().borrow().clone();
+        assert_eq!(snap.generation, Some(3));
+        assert!(snap.recent_traces.is_empty());
+        push_echo(&mut b, 999, 999);
+        assert_eq!(b.trace.ring.len(), 1);
+        assert_eq!(b.trace.ring.as_slice()[0].frame_seq, 999);
+    }
+
+    #[tokio::test]
+    async fn expired_gate_records_nothing_and_clears_old_records() {
+        let diag = Diagnostics::new(0);
+        // Already expired against the wall clock the bridge reads only when
+        // active. `active` is true so the clock closure runs and expires it.
+        diag.enable(1, Some(1000));
+        let mut b = bridge_with(Some(diag));
+        let h = ConnectionHandle(13);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 1, 1);
+        assert!(b.trace.ring.is_empty());
+        assert_eq!(b.trace.counters.records_recorded, 0);
+        assert!(take_frames(&mut b).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_trace_frame_with_no_stream_is_dropped_counted() {
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(15);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        // No capture hook and no quinn connection: write returns NoStream.
+        b.hooks.test.stats_capture_for_test = None;
+        push_echo(&mut b, 1, 1);
+        assert_eq!(b.trace.counters.records_recorded, 1);
+        assert_eq!(b.trace.counters.records_sent, 0);
+        assert_eq!(b.trace.counters.records_dropped_no_stream, 1);
+    }
+}

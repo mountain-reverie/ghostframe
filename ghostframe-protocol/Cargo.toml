@@ -15,6 +15,12 @@ thiserror = { workspace = true }
 rusty_erasure = { workspace = true }
 smallvec = "1"
 tracing = { workspace = true }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[features]
+# Enables the plain-data `ServerTraceRecord` serde impl for the server-side
+# diagnostics snapshot/bundle. Off in the browser build (and no new wasm code).
+serde = ["dep:serde"]
 
 [dev-dependencies]
 proptest = "1"

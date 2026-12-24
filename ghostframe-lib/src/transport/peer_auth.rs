@@ -479,7 +479,11 @@ impl DecisionCache {
 /// What a re-check of a live session's peer found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recheck {
+    /// Still admitted, and as the node's owner (diagnostics stay allowed).
     Allowed,
+    /// Still admitted, but only via `GHOSTFRAME_ALLOWED_USERS` (a listed
+    /// user or tag): the session stays open and its diagnostics access ends.
+    AllowedListed,
     /// The rule no longer admits the peer. The session is closed.
     Revoked,
     /// The lookup itself failed, which says nothing about the peer.
@@ -494,10 +498,21 @@ impl Recheck {
     /// identified for lack of any identity source is revoked, not retried.
     pub fn from_decision(d: &Decision) -> Self {
         match d {
-            Decision::Allow(_) => Self::Allowed,
+            Decision::Allow(AllowReason::Owner) => Self::Allowed,
+            Decision::Allow(_) => Self::AllowedListed,
             Decision::Deny(DenyReason::LookupFailed(_)) => Self::LookupFailed,
             Decision::Deny(_) => Self::Revoked,
         }
+    }
+
+    /// Whether the peer stays admitted (as owner or listed).
+    pub fn is_allowed(self) -> bool {
+        matches!(self, Self::Allowed | Self::AllowedListed)
+    }
+
+    /// Whether the peer is still the node's owner.
+    pub fn is_owner(self) -> bool {
+        matches!(self, Self::Allowed)
     }
 }
 
@@ -595,7 +610,19 @@ impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
     }
 
     /// Re-check every session that is due. Returns the sessions to close.
+    #[cfg(test)]
     pub(crate) fn run_due(&mut self, gate: &mut PeerGate, now: Instant) -> Vec<K> {
+        self.run_due_observed(gate, now).0
+    }
+
+    /// [`Self::run_due`], also returning the outcome each due session's
+    /// re-check reached (including the ones that stay open), so the caller
+    /// can update owner admission when an owner is demoted to listed.
+    pub(crate) fn run_due_observed(
+        &mut self,
+        gate: &mut PeerGate,
+        now: Instant,
+    ) -> (Vec<K>, Vec<(K, Recheck)>) {
         let due: Vec<K> = self
             .entries
             .iter()
@@ -603,6 +630,7 @@ impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
             .map(|(k, _)| *k)
             .collect();
         let mut close = Vec::new();
+        let mut outcomes = Vec::new();
         for k in due {
             let Some(ip) = self.entries.get(&k).map(|e| e.ip) else {
                 continue;
@@ -613,14 +641,19 @@ impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
                     // ask again; if it never does, ask again next interval.
                     self.set_next(&k, now + self.interval);
                 }
-                outcome @ (Recheck::Allowed | Recheck::Revoked | Recheck::LookupFailed) => {
-                    if self.apply_outcome(&k, outcome, now) {
+                outcome @ (Recheck::Allowed
+                | Recheck::AllowedListed
+                | Recheck::Revoked
+                | Recheck::LookupFailed) => {
+                    let closing = self.apply_outcome(&k, outcome, now);
+                    outcomes.push((k, outcome));
+                    if closing {
                         close.push(k);
                     }
                 }
             }
         }
-        close
+        (close, outcomes)
     }
 
     /// A background lookup for `ip` finished with `decision`. Applies to
@@ -650,7 +683,7 @@ impl<K: Copy + Eq + std::hash::Hash> SessionRechecker<K> {
             return false;
         };
         match outcome {
-            Recheck::Allowed => {
+            Recheck::Allowed | Recheck::AllowedListed => {
                 e.failed_once = false;
                 e.next_at = now + self.interval;
                 false
@@ -783,42 +816,56 @@ impl PeerGate {
     /// connection for `ip` while a lookup runs. Without it, a peer that
     /// must be looked up is `Busy` and no lookup is queued.
     pub fn check(&mut self, ip: IpAddr, now: Instant, can_hold: bool) -> GateCheck {
+        self.check_detailed(ip, now, can_hold).0
+    }
+
+    /// [`Self::check`], also saying whether a `GateCheck::Allow` is as the
+    /// node's owner (`AllowReason::Owner`) rather than a listed user/tag.
+    /// `false` for every deny, pending and busy outcome.
+    pub fn check_detailed(
+        &mut self,
+        ip: IpAddr,
+        now: Instant,
+        can_hold: bool,
+    ) -> (GateCheck, bool) {
         if let Some((d, lookup)) = self.cache.get(ip, now) {
             return match d {
-                Decision::Allow(_) => GateCheck::Allow,
+                Decision::Allow(reason) => (GateCheck::Allow, matches!(reason, AllowReason::Owner)),
                 Decision::Deny(reason) => {
                     let (reason, lookup) = (reason.clone(), lookup.cloned());
                     self.denials
                         .record(now, ip, "quic", lookup.as_ref(), &reason);
-                    GateCheck::Deny
+                    (GateCheck::Deny, false)
                 }
             };
         }
         let Some(source) = self.source.clone() else {
             self.denials
                 .record(now, ip, "quic", None, &DenyReason::NoIdentitySource);
-            return GateCheck::Deny;
+            return (GateCheck::Deny, false);
         };
         if source.is_immediate() {
             let lookup = source.lookup(ip);
-            return if self.resolve(ip, &lookup, now) {
-                GateCheck::Allow
+            let decision = self.resolve_decision(ip, &lookup, now);
+            let owner = matches!(decision, Decision::Allow(AllowReason::Owner));
+            return if decision.is_allowed() {
+                (GateCheck::Allow, owner)
             } else {
-                GateCheck::Deny
+                (GateCheck::Deny, false)
             };
         }
         if !can_hold {
-            return GateCheck::Busy;
+            return (GateCheck::Busy, false);
         }
         if self.in_flight.contains(&ip) {
-            return GateCheck::Pending;
+            return (GateCheck::Pending, false);
         }
         if self.in_flight.len() >= MAX_LOOKUPS_IN_FLIGHT {
-            return GateCheck::Busy;
+            return (GateCheck::Busy, false);
         }
         self.in_flight.insert(ip);
         self.requested.push(ip);
-        GateCheck::Pending
+        (GateCheck::Pending, false)
     }
 
     /// Lookups to start, oldest first. Each IP appears once until resolved.
@@ -1154,6 +1201,93 @@ mod tests {
         );
         assert!(!no_owner.allows_diagnostics(&listed_user));
         assert!(!no_owner.allows_diagnostics(&Ok(tagged(4, &["tag:ops"]))));
+    }
+
+    #[test]
+    fn check_detailed_reports_owner_only_for_the_owner() {
+        use std::sync::Mutex as StdMutex;
+        struct Source(StdMutex<PeerLookup>);
+        impl PeerIdentitySource for Source {
+            fn lookup(&self, _: IpAddr) -> PeerLookup {
+                self.0.lock().unwrap().clone()
+            }
+            fn is_immediate(&self) -> bool {
+                true
+            }
+        }
+        let ip: IpAddr = "100.64.0.2".parse().unwrap();
+        let t0 = Instant::now();
+        for (answer, expect_owner) in [
+            (Ok(user(OWNER_ID, "owner@example.com")), true),
+            (Ok(user(8, "guest@example.com")), false),
+            (Ok(tagged(9, &["tag:ops"])), false),
+        ] {
+            let src = Arc::new(Source(StdMutex::new(answer)));
+            let mut g = PeerGate::new(
+                Arc::new(owned_policy(&["guest@example.com"], &["tag:ops"])),
+                src,
+                Arc::new(DenialLog::new()),
+            );
+            assert_eq!(
+                g.check_detailed(ip, t0, true),
+                (GateCheck::Allow, expect_owner)
+            );
+        }
+        let mut g = PeerGate::deny_all();
+        assert_eq!(
+            g.check_detailed(ip, t0, true),
+            (GateCheck::Deny, false),
+            "no identity source denies"
+        );
+    }
+
+    #[test]
+    fn recheck_distinguishes_listed_from_owner() {
+        let t0 = Instant::now();
+        let policy = AccessPolicy::from_parts(
+            Some(Owner {
+                user_id: OWNER_ID,
+                login_name: "owner@example.com".into(),
+            }),
+            ["guest@example.com".to_string()],
+            Vec::<String>::new(),
+        );
+        let src = Arc::new(Switch {
+            answer: Mutex::new(Ok(user(OWNER_ID, "owner@example.com"))),
+            immediate: true,
+        });
+        let mut gate = PeerGate::new(Arc::new(policy), src.clone(), Arc::new(DenialLog::new()));
+        assert_eq!(gate.recheck(peer_ip(), t0), Recheck::Allowed);
+        *src.answer.lock().unwrap() = Ok(user(8, "guest@example.com"));
+        assert_eq!(gate.recheck(peer_ip(), t0), Recheck::AllowedListed);
+        assert!(Recheck::AllowedListed.is_allowed());
+        assert!(!Recheck::AllowedListed.is_owner());
+        *src.answer.lock().unwrap() = Ok(user(7, "stranger@example.com"));
+        assert_eq!(gate.recheck(peer_ip(), t0), Recheck::Revoked);
+    }
+
+    #[test]
+    fn run_due_observed_reports_a_demoted_owner_as_listed() {
+        let t0 = Instant::now();
+        let src = Arc::new(Switch {
+            answer: Mutex::new(Ok(user(OWNER_ID, "owner@example.com"))),
+            immediate: true,
+        });
+        let policy = AccessPolicy::from_parts(
+            Some(Owner {
+                user_id: OWNER_ID,
+                login_name: "owner@example.com".into(),
+            }),
+            ["guest@example.com".to_string()],
+            Vec::<String>::new(),
+        );
+        let mut gate = PeerGate::new(Arc::new(policy), src.clone(), Arc::new(DenialLog::new()));
+        let mut r = SessionRechecker::new(IV);
+        r.sync([(1u32, peer_ip())], t0);
+        *src.answer.lock().unwrap() = Ok(user(8, "guest@example.com"));
+        let (close, outcomes) = r.run_due_observed(&mut gate, t0 + IV);
+        assert!(close.is_empty(), "a listed user stays connected");
+        assert_eq!(outcomes, vec![(1, Recheck::AllowedListed)]);
     }
 
     #[test]

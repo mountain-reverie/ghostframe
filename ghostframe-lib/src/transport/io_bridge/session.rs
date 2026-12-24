@@ -152,6 +152,10 @@ pub(super) struct Access {
     /// Which `Origin` a WebTransport CONNECT may carry; handed to every new
     /// `WebTransportServer`. The default admits no browser origin.
     pub(super) origin_policy: Arc<crate::transport::origin::OriginPolicy>,
+    /// Per-connection diagnostics admission: whether the connection's
+    /// admission/recheck decision was `AllowReason::Owner`. Cleared by
+    /// `forget_session`; updated from every admission and re-check decision.
+    pub(super) owner_admitted: HashMap<ConnectionHandle, bool>,
 }
 
 /// Scale before any `DisplayInfo` arrives. 1.0 -- the server's current
@@ -767,6 +771,8 @@ impl IoBridge {
             .retain(|(h, _), _| *h != handle);
         self.sessions.close_deadlines.remove(&handle);
         self.access.rechecker.forget(&handle);
+        self.access.owner_admitted.remove(&handle);
+        self.trace.forget_session(handle);
         self.stats.forget_session(handle);
         if self.sessions.last_hello_from == Some(handle) {
             self.sessions.last_hello_from = None;
@@ -817,9 +823,16 @@ impl IoBridge {
             .close_deadlines
             .remove(&handle)
             .filter(|d| d.code == CLOSE_CODE_NO_HELLO);
+        // Ownership was recorded from the admission decision when the handle
+        // was accepted; the cleanup above must not drop it for the live
+        // connection that is only now surfacing `Event::Connected`.
+        let owner = self.access.owner_admitted.get(&handle).copied();
         self.forget_session(handle);
         if let Some(d) = armed {
             self.sessions.close_deadlines.insert(handle, d);
+        }
+        if let Some(owner) = owner {
+            self.access.owner_admitted.insert(handle, owner);
         }
         // `forget_session` also dropped the connection's re-check clock that
         // `sweep_close_deadlines` started at accept; start it again.
@@ -1008,11 +1021,18 @@ impl IoBridge {
                 .map(|(h, c)| (*h, c.remote_address().ip())),
             now,
         );
-        for handle in self
+        let (close, outcomes) = self
             .access
             .rechecker
-            .run_due(self.server.peer_gate_mut(), now)
-        {
+            .run_due_observed(self.server.peer_gate_mut(), now);
+        for (handle, outcome) in outcomes {
+            match outcome {
+                Recheck::Allowed => self.set_owner_admitted(handle, true),
+                Recheck::AllowedListed => self.set_owner_admitted(handle, false),
+                Recheck::Revoked | Recheck::LookupFailed | Recheck::Pending => {}
+            }
+        }
+        for handle in close {
             self.revoke_session(handle, now);
         }
     }
@@ -1125,11 +1145,12 @@ impl IoBridge {
     /// `QuicServer::handle_timeout`, which runs `on_connection_gone` (a no-op
     /// for server-wide state, the handle no longer being live).
     pub(super) fn sweep_close_deadlines(&mut self, now: std::time::Instant) {
-        for handle in self.server.take_accepted() {
+        for (handle, owner) in self.server.take_accepted_with_owner() {
             self.arm_hello_deadline(handle, now);
             // Its re-check clock starts here, so `sweep_rechecks` need not
             // rescan every connection on every turn to find new ones.
             self.track_recheck(handle, now);
+            self.set_owner_admitted(handle, owner);
         }
         let due: Vec<(ConnectionHandle, CloseDeadline)> = self
             .sessions

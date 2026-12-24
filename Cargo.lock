@@ -2006,6 +2006,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "ghostframe-client-core",
+ "ghostframe-protocol",
  "hex",
  "serde",
  "serde_json",
@@ -2110,6 +2111,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rusty_erasure",
+ "serde",
  "smallvec",
  "thiserror 2.0.18",
  "tracing",
