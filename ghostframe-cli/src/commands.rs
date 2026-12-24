@@ -2,11 +2,13 @@
 //! `login`, `logout`, and `connect` — the CLI's actual behaviour.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ghostframe_client_native::{
-    Client, ClientEvent, Config, DumpConfig, GpuOptions, PublishedFrame,
+    Client, ClientEvent, Config, DumpConfig, GpuOptions, NativeDiagnosticsSnapshot, PublishedFrame,
 };
+use ghostframe_diagnostics::Diagnostics;
 use ghostframe_tsnet::{GhostbridgeConfig, GhostbridgeHandle};
 
 use crate::chord::{Chord, ChordAction};
@@ -644,6 +646,35 @@ pub fn connect(
     client.connect(&host, port)?;
     println!("connected to {host}:{port}.");
 
+    // Process-local diagnostics gate/control socket: local same-UID IPC only,
+    // created before the blocking loop and dropped (socket removed) when the
+    // session ends. Diagnostics must never prevent a session from starting.
+    let diagnostics = Diagnostics::new(crate::diagnostics::now_unix_ms());
+    let diagnostics_snapshot: SharedDiagnosticsSnapshot =
+        Arc::new(Mutex::new(client.diagnostics_snapshot()));
+    let native_control: Option<crate::diagnostics::SocketGuard> =
+        match crate::diagnostics::env_runtime_base() {
+            Some(runtime_dir) => match crate::diagnostics::spawn_native_control(
+                &runtime_dir,
+                diagnostics,
+                Arc::clone(&diagnostics_snapshot),
+                env!("CARGO_PKG_VERSION").to_string(),
+            ) {
+                Ok(guard) => Some(guard),
+                Err(error) => {
+                    tracing::warn!(error = %error, "native diagnostics control socket unavailable");
+                    None
+                }
+            },
+            None => {
+                tracing::warn!(
+                    "XDG_RUNTIME_DIR is not set or not an absolute path; \
+                 native diagnostics control socket disabled"
+                );
+                None
+            }
+        };
+
     // The duration is measured from here -- the session being established --
     // rather than from process start, so it times the session and not however
     // long the tailnet took to come up.
@@ -658,14 +689,20 @@ pub fn connect(
     };
 
     let result = match backend.as_mut() {
-        Some(backend) => run_window_loop(
+        Some(backend) => run_window_loop_inner(
             &mut client,
             backend.as_mut(),
             &mut chord,
             &mut |_| {},
             &mut should_quit,
+            Some(&diagnostics_snapshot),
         ),
-        None => run_headless_loop(&mut client, script, &mut should_quit),
+        None => run_headless_loop(
+            &mut client,
+            script,
+            &mut should_quit,
+            Some(&diagnostics_snapshot),
+        ),
     };
 
     // Always tear the session down, even if the loop errored -- best-effort,
@@ -674,8 +711,19 @@ pub fn connect(
     if let Err(e) = client.disconnect() {
         tracing::warn!("disconnect after window loop: {e}");
     }
+    drop(native_control);
 
     result
+}
+
+/// Diagnostics snapshot shared between the CLI event loop (writer) and the
+/// native control listener (reader).
+type SharedDiagnosticsSnapshot = Arc<Mutex<NativeDiagnosticsSnapshot>>;
+
+/// Copy the client's current diagnostics counters into the shared snapshot.
+fn refresh_native_snapshot(shared: &SharedDiagnosticsSnapshot, client: &Client) {
+    let current = client.diagnostics_snapshot();
+    *shared.lock().unwrap_or_else(|error| error.into_inner()) = current;
 }
 
 static QUIT_SIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -766,11 +814,19 @@ fn run_headless_loop(
     client: &mut Client,
     script: Vec<Step>,
     should_quit: &mut dyn FnMut() -> bool,
+    snapshot: Option<&SharedDiagnosticsSnapshot>,
 ) -> Result<(), CommandError> {
     let keep_latest = has_snapshot(&script);
     let player = ScriptPlayer::new(script);
     let mut held: Option<PublishedFrame> = None;
-    let result = headless_session(client, player, keep_latest, &mut held, should_quit);
+    let result = headless_session(
+        client,
+        player,
+        keep_latest,
+        &mut held,
+        should_quit,
+        snapshot,
+    );
     if let Some(frame) = held {
         client.release_frame(frame.frame_id);
     }
@@ -785,11 +841,15 @@ fn headless_session(
     keep_latest: bool,
     held: &mut Option<PublishedFrame>,
     should_quit: &mut dyn FnMut() -> bool,
+    snapshot: Option<&SharedDiagnosticsSnapshot>,
 ) -> Result<(), CommandError> {
     let client_fd = client.event_fd();
     let mut frames: u64 = 0;
 
     loop {
+        if let Some(shared) = snapshot {
+            refresh_native_snapshot(shared, client);
+        }
         if should_quit() {
             let unsent = player.remaining();
             if unsent > 0 {
@@ -1086,6 +1146,30 @@ pub fn run_window_loop(
     on_frame_presented: &mut dyn FnMut(u64),
     should_quit: &mut dyn FnMut() -> bool,
 ) -> Result<(), CommandError> {
+    run_window_loop_inner(
+        client,
+        backend,
+        chord,
+        on_frame_presented,
+        should_quit,
+        None,
+    )
+}
+
+/// [`run_window_loop`] plus the shared diagnostics snapshot refreshed once
+/// per loop iteration.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal loop keeps the public wrapper's five arguments plus the shared snapshot"
+)]
+fn run_window_loop_inner(
+    client: &mut Client,
+    backend: &mut dyn Backend,
+    chord: &mut Chord,
+    on_frame_presented: &mut dyn FnMut(u64),
+    should_quit: &mut dyn FnMut() -> bool,
+    snapshot: Option<&SharedDiagnosticsSnapshot>,
+) -> Result<(), CommandError> {
     // The remote's screen size, learned from `ClientEvent::Resized`; `None`
     // until then, since there is nothing sensible to present or map pointer
     // coordinates against before it arrives (guarding here, rather than
@@ -1112,6 +1196,9 @@ pub fn run_window_loop(
     let mut held = HeldKeys::default();
 
     loop {
+        if let Some(shared) = snapshot {
+            refresh_native_snapshot(shared, client);
+        }
         if should_quit() {
             return Ok(());
         }

@@ -144,6 +144,42 @@ pub struct DebugFrameBytes {
     pub height: u32,
 }
 
+/// Snapshot of the native client's diagnostics counters.
+///
+/// Only allowlisted counters and capabilities: no hostnames, user names,
+/// paths, addresses, keysyms or coordinates.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NativeDiagnosticsSnapshot {
+    /// Whether a session is currently up.
+    pub connected: bool,
+    /// Whether this client advertised H.264 in its HELLO.
+    pub supports_h264: bool,
+    /// The protocol wire epoch this build speaks.
+    pub wire_epoch: u16,
+    /// Frames published by the render thread, cumulative since start.
+    pub frames_presented: u64,
+    /// The newest echoed-input latency observed at a publish, if any.
+    pub last_input_latency: Option<InputLatency>,
+}
+
+/// Counters shared between [`Client`] and the render thread.
+#[derive(Debug, Default)]
+pub(crate) struct NativeDiagnosticsState {
+    frames_presented: u64,
+    last_input_latency: Option<InputLatency>,
+}
+
+impl NativeDiagnosticsState {
+    /// Record one successful publish. A frame without an echo leaves the last
+    /// observed latency in place.
+    pub(crate) fn record_publish(&mut self, frame: &PublishedFrame) {
+        self.frames_presented = self.frames_presented.saturating_add(1);
+        if let Some(latency) = frame.input_latency {
+            self.last_input_latency = Some(latency);
+        }
+    }
+}
+
 /// Snapshot of the net thread's CDF 5/3 tile-coverage state. Test and
 /// diagnostic use only -- see [`Client::cdf53_coverage`]. Not part of the C
 /// ABI: `ghostframe-client-capi` does not (yet) expose this.
@@ -213,6 +249,9 @@ pub struct Client {
     /// monotonic clock INPUT's `client_time_us` is stamped from, the same one
     /// the net thread runs the core on.
     session_base: Mutex<Instant>,
+    /// Diagnostics counters shared with the render thread; see
+    /// [`Client::diagnostics_snapshot`].
+    diagnostics: Arc<Mutex<NativeDiagnosticsState>>,
 }
 
 impl Client {
@@ -264,7 +303,23 @@ impl Client {
             effective_h264,
             presentation: Mutex::new(None),
             session_base: Mutex::new(Instant::now()),
+            diagnostics: Arc::new(Mutex::new(NativeDiagnosticsState::default())),
         })
+    }
+
+    /// Snapshot the native client's always-on diagnostics counters.
+    ///
+    /// Cheap and non-blocking: copies the counters shared with the render
+    /// thread under one short mutex. Contains only allowlisted values.
+    pub fn diagnostics_snapshot(&self) -> NativeDiagnosticsSnapshot {
+        let state = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        NativeDiagnosticsSnapshot {
+            connected: self.is_connected(),
+            supports_h264: self.effective_h264,
+            wire_epoch: ghostframe_protocol::WIRE_EPOCH,
+            frames_presented: state.frames_presented,
+            last_input_latency: state.last_input_latency,
+        }
     }
 
     /// The H.264 capability this client actually advertises.
@@ -434,12 +489,14 @@ impl Client {
         let mut threads = ThreadSet::new(Arc::clone(&ctl));
 
         let render_self_tx = render_tx.clone();
+        let render_diagnostics = Arc::clone(&self.diagnostics);
         let render_handle = spawn_supervised(Role::Render, Arc::clone(&ctl), move || {
             render_thread::run(RenderThreadArgs {
                 ready: gpu_ready_tx,
                 rx: render_rx,
                 queue: render_queue,
                 published,
+                diagnostics: render_diagnostics,
                 export_buffers,
                 host_visible,
                 preferred_modifiers,
@@ -851,5 +908,59 @@ mod delivery_tests {
     fn the_native_client_delivers_cdf53_passes_as_wire() {
         assert!(!net().delivers_cdf53_wire(), "off unless asked for");
         assert!(payload_delivery(net()).delivers_cdf53_wire());
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+
+    fn config(supports_h264: bool) -> Config {
+        Config {
+            hostname: "diag-test".into(),
+            authkey: String::new(),
+            state_dir: std::env::temp_dir().join("ghostframe-native-diag-test"),
+            supports_h264,
+            n_export_buffers: 3,
+            preferred_modifiers: vec![],
+            debug_map_frames: false,
+            display: None,
+            control_url: None,
+            gpu: GpuOptions::default(),
+        }
+    }
+
+    /// A fresh, disconnected client reports its capability, wire epoch and
+    /// zero counters without opening a session or reading pixels.
+    #[test]
+    fn fresh_client_diagnostics_snapshot_is_disconnected_and_zero() {
+        let client = Client::new(config(false)).expect("create client");
+        let snapshot = client.diagnostics_snapshot();
+        assert!(!snapshot.connected);
+        assert!(!snapshot.supports_h264);
+        assert_eq!(snapshot.supports_h264, client.supports_h264());
+        assert_eq!(snapshot.wire_epoch, ghostframe_protocol::WIRE_EPOCH);
+        assert_eq!(snapshot.frames_presented, 0);
+        assert_eq!(snapshot.last_input_latency, None);
+        assert_eq!(
+            snapshot,
+            NativeDiagnosticsSnapshot {
+                connected: false,
+                supports_h264: false,
+                wire_epoch: ghostframe_protocol::WIRE_EPOCH,
+                frames_presented: 0,
+                last_input_latency: None,
+            }
+        );
+        assert_eq!(
+            NativeDiagnosticsSnapshot::default(),
+            NativeDiagnosticsSnapshot {
+                connected: false,
+                supports_h264: false,
+                wire_epoch: 0,
+                frames_presented: 0,
+                last_input_latency: None,
+            }
+        );
     }
 }
