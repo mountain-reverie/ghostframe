@@ -797,6 +797,13 @@ impl ClientNet {
         self.core.record_skip_counts()
     }
 
+    /// Allowlisted core stats counters `(accepted, rejected)` for the
+    /// native client's diagnostics snapshot. Cheap; no allocation.
+    pub fn stats_counts(&self) -> (u64, u64) {
+        let stats = self.core.stats();
+        (stats.samples_accepted(), stats.samples_rejected())
+    }
+
     /// `ClientCore::block_stats`. Measurement only.
     pub fn block_stats(&self) -> ghostframe_client_core::fec_rx::BlockStats {
         self.core.block_stats()

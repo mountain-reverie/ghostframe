@@ -16,27 +16,47 @@ config is not shipped) and the Phase 1 trace foundation (T1–T5) are in the
 tree. The scope as built:
 
 - **Runtime gate and control.** The server, native client and browser have a
-  process-local `off`/`capture` gate with TTL auto-off, clear-on-disable,
-  bounded rings and same-UID `0600` control sockets on server/native. The CLI
-  has `status|enable|disable|clear|collect`; the browser page exposes a local
-  toggle and downloads its JSON snapshot (stats/core/caps/backend/errors), and
-  `collect` merges server + native/browser snapshots into one bundle (including
-  server journald fallback and the pre-enable baseline rings/counters). No
-  restart, reconnect or page reload is needed to toggle.
+  process-local `off`/`capture` gate with TTL auto-off (server/native runtime
+  default 60 s and hard maximum 600 s; the browser toggle likewise defaults to
+  60 s and is bounded by the 600 s maximum), clear-on-disable/expiry, bounded
+  rings and same-UID `0600` control sockets on server/native. The CLI has
+  `status|enable|disable|clear|collect`. The browser page exposes a local
+  toggle and downloads its JSON snapshot with the allowlisted fields
+  `capture`, `stats_line`, `core_stats`, `capabilities`, `recent_errors` and
+  `traces` (there is no `backend` field). `collect` merges the server and
+  native control snapshots into one bundle and additionally accepts a saved
+  browser snapshot through `--client-json` (browser data is not pulled live);
+  the bundle includes the server journald fallback and the pre-enable
+  baseline rings/counters. No restart, reconnect or page reload is needed to
+  toggle.
 - **Access control.** Diagnostics remain owner-only (`AllowReason::Owner`);
   listed users/tags and wrong-UID peers are refused for trace records and
   control/snapshot. There is no new network listener in this phase.
-- **Bundle shape.** The archive is a deterministic `.tar.gz` (gzip + tar,
-  matching the `--out` suffix); it holds `manifest.json` plus bounded, redacted
-  `metrics.otlp.jsonl`, `logs.otlp.jsonl` and `traces.otlp.jsonl` per source.
-  The allowlist/redactor covers all of them.
+- **Bundle shape.** The archive is a deterministic `.tar.gz` when `--out` ends
+  in `.tar.gz` (a directory is written otherwise). `collect` writes
+  `manifest.json`, `server/snapshot.json` and `client/snapshot.json` when a
+  snapshot is present, `server/logs.otlp.jsonl`, `server/metrics.otlp.jsonl`
+  and `traces.otlp.jsonl`. Every payload is bounded and redacted: the shared
+  redactor covers literal shapes, tokens, absolute paths and structured
+  path/host/login fields in journald text, while the compact browser copy
+  covers the same literal shapes plus absolute paths.
 - **Phase 1 traces are coarse.** Server `TRACE_RECORD` (append-only
   `TRACE_SUBSCRIBE` / `SERVER_MSG_TRACE_RECORD`, no `WIRE_EPOCH` bump) carries
-  `frame_seq`, the echo fields, `capture_us`, `stages` and the reserved finer
-  stage/`bundle_seq` fields. Traces are assembled client-anchored from client
-  trace samples (capture/send/receive/decode/render/present marks) joined to
-  server records by `(input_echo, frame_seq)`; gaps are named rather than
-  inventing precision.
+  `frame_seq`, the echo fields, `capture_us` and `stages`; the reserved finer
+  stage and `bundle_seq` fields are omitted in Phase 1. Client trace samples
+  carry the echo `total_us`, `server_us`, `stages` and captured/presented
+  timestamps — echo-derived coarse marks, not separate
+  capture/send/receive/decode/render/present spans. Traces are assembled
+  client-anchored and joined to server records by `(input_echo, frame_seq)`;
+  gaps are named rather than inventing precision. The browser wasm client
+  does not subscribe to or receive server trace TLV records in Phase 1, so
+  browser traces use client samples only and merge into a bundle through the
+  saved `--client-json` file.
+- **Native baseline.** The native snapshot carries the client's trace samples
+  and received server trace records while capture is enabled, plus the
+  always-on baseline: a bounded `recent_errors` ring of host-visible client
+  errors/warnings (redacted at export) and `core_stats` sample counters.
+  Separate renderer/decoder detail is not part of Phase 1.
 - **Deferred to Phase 2/3.** The finer server and client span boundaries (T6,
   T7), on-demand trigger/sampling/overhead guards (T8), trace summary UI (T9)
   and broader e2e coverage (T10) are tracked in issues #544–#550. Browser wasm

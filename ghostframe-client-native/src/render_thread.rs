@@ -174,6 +174,7 @@ struct CoreEventEnv<'a> {
     ctx: &'a WgpuContext,
     queue: &'a EventQueue,
     published: &'a Mutex<Option<PublishedFrame>>,
+    diagnostics: &'a crate::DiagnosticsHandle,
     export_buffers: usize,
     host_visible: bool,
     preferred_modifiers: &'a [u64],
@@ -198,6 +199,7 @@ fn handle_core_event(
         ctx,
         queue,
         published,
+        diagnostics,
         export_buffers,
         host_visible,
         preferred_modifiers,
@@ -262,9 +264,9 @@ fn handle_core_event(
                 *renderer = Some(r);
             }
             Err(e) => {
-                queue.push(ClientEvent::Error {
-                    message: format!("renderer init failed: {e}"),
-                });
+                let message = format!("renderer init failed: {e}");
+                diagnostics.note_error(&message);
+                queue.push(ClientEvent::Error { message });
                 return false;
             }
         }
@@ -280,9 +282,9 @@ fn handle_core_event(
         .expect("renderer.is_none() handled above")
         .apply_event(ctx, ev)
     {
-        queue.push(ClientEvent::Error {
-            message: format!("renderer failed applying event: {e}"),
-        });
+        let message = format!("renderer failed applying event: {e}");
+        diagnostics.note_error(&message);
+        queue.push(ClientEvent::Error { message });
         return false;
     }
     true
@@ -675,8 +677,9 @@ pub(crate) struct RenderThreadArgs {
     pub rx: CountedRx<RenderMsg>,
     pub queue: Arc<EventQueue>,
     pub published: Arc<Mutex<Option<PublishedFrame>>>,
-    /// Always-on diagnostics counters updated on every successful publish.
-    pub diagnostics: Arc<Mutex<crate::NativeDiagnosticsState>>,
+    /// Always-on diagnostics counters/events updated on successful publishes
+    /// and errors.
+    pub diagnostics: crate::DiagnosticsHandle,
     /// `0` means "the embedder didn't specify a count".
     pub export_buffers: u32,
     pub host_visible: bool,
@@ -802,6 +805,7 @@ fn run_with_context(
         ctx: &ctx,
         queue: &queue,
         published: &published,
+        diagnostics: &diagnostics,
         export_buffers,
         host_visible,
         preferred_modifiers: &preferred_modifiers,
@@ -1011,9 +1015,9 @@ fn run_with_context(
                     // panic the thread.
                     if !flush_error_reported {
                         flush_error_reported = true;
-                        queue.push(ClientEvent::Error {
-                            message: format!("renderer flush failed: {e}"),
-                        });
+                        let message = format!("renderer flush failed: {e}");
+                        diagnostics.note_error(&message);
+                        queue.push(ClientEvent::Error { message });
                     }
                 } else {
                     flush_error_reported = false;
@@ -1031,6 +1035,10 @@ fn run_with_context(
                         first = ?gpu_errors[0],
                         "GPU tile decode errors (not yet sent to server)"
                     );
+                    diagnostics.note_warning(&format!(
+                        "{} GPU tile decode error(s) (not yet sent to server)",
+                        gpu_errors.len()
+                    ));
                 }
                 let flush_ok = flushed.is_ok();
                 let published_frame = flushed.unwrap_or(None);
@@ -1048,10 +1056,7 @@ fn run_with_context(
                         .saturating_duration_since(clock_base)
                         .as_micros() as u64;
                     pf.input_latency = echoes.presented(presented_at_us).into_iter().next_back();
-                    diagnostics
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .record_publish(&pf, presented_at_us);
+                    diagnostics.record_publish(&pf, presented_at_us);
                     maybe_dump_export(r, &pf, &mut export_dumps, &dump_cfg);
                     let frame_id = pf.frame_id;
                     *published.lock().unwrap_or_else(|e| e.into_inner()) = Some(pf);
@@ -1121,6 +1126,7 @@ fn run_with_context(
                 &health.uncaptured_messages(),
             ) {
                 uncaptured_reported = health.uncaptured_count();
+                diagnostics.note_error(&message);
                 queue.push(ClientEvent::Error { message });
             }
             // What waited on the decode thread's channel this second.
@@ -1170,13 +1176,16 @@ mod tests {
     /// carrying an echoed input records its latency as the latest one.
     #[test]
     fn published_frames_update_the_diagnostics_snapshot_counters() {
-        let mut state = crate::NativeDiagnosticsState::default();
+        let handle = crate::DiagnosticsHandle::default();
         let mut frame = a_published_frame();
-        state.record_publish(&frame, 10_000);
-        assert_eq!(state.frames_presented, 1);
-        assert_eq!(state.last_input_latency, None);
-        assert!(state.trace_samples.is_empty());
-        assert!(!state.trace_capture);
+        handle.record_publish(&frame, 10_000);
+        assert_eq!(handle.frames_presented(), 1);
+        {
+            let state = handle.state().lock().unwrap();
+            assert_eq!(state.last_input_latency, None);
+            assert!(state.trace_samples.is_empty());
+            assert!(!state.trace_capture);
+        }
 
         let latency = ghostframe_client_core::echo::InputLatency {
             total_us: 1_250,
@@ -1187,20 +1196,22 @@ mod tests {
             stages: [250, 150],
         };
         frame.input_latency = Some(latency);
-        state.record_publish(&frame, 12_500);
-        assert_eq!(state.frames_presented, 2);
-        assert_eq!(state.last_input_latency, Some(latency));
-        assert!(
-            state.trace_samples.is_empty(),
-            "trace capture is off by default"
-        );
+        handle.record_publish(&frame, 12_500);
+        assert_eq!(handle.frames_presented(), 2);
+        {
+            let state = handle.state().lock().unwrap();
+            assert_eq!(state.last_input_latency, Some(latency));
+            assert!(
+                state.trace_samples.is_empty(),
+                "trace capture is off by default"
+            );
+        }
 
-        state.set_trace_capture(true);
-        state.record_publish(&frame, 12_500);
-        assert_eq!(state.frames_presented, 3);
-        assert_eq!(state.trace_samples.len(), 1);
+        handle.set_trace_capture(true);
+        handle.record_publish(&frame, 12_500);
+        assert_eq!(handle.frames_presented(), 3);
         assert_eq!(
-            state.trace_samples.as_slice()[0],
+            handle.state().lock().unwrap().trace_samples.as_slice()[0],
             ghostframe_client_core::trace::TraceSample {
                 frame_seq: 9,
                 input_echo: 900,
@@ -1214,21 +1225,27 @@ mod tests {
         );
 
         frame.input_latency = None;
-        state.record_publish(&frame, 13_000);
-        assert_eq!(state.frames_presented, 4);
-        assert_eq!(
-            state.last_input_latency,
-            Some(latency),
-            "a frame without an echo leaves the last observed latency in place"
-        );
-        assert_eq!(state.trace_samples.len(), 1, "no echo, no sample");
+        handle.record_publish(&frame, 13_000);
+        assert_eq!(handle.frames_presented(), 4);
+        {
+            let state = handle.state().lock().unwrap();
+            assert_eq!(
+                state.last_input_latency,
+                Some(latency),
+                "a frame without an echo leaves the last observed latency in place"
+            );
+            assert_eq!(state.trace_samples.len(), 1, "no echo, no sample");
+        }
 
-        state.set_trace_capture(false);
-        assert!(state.trace_samples.is_empty(), "off clears the ring");
-        state.record_publish(&frame, 14_000);
-        state.set_trace_capture(true);
-        state.record_publish(&frame, 15_000);
-        assert!(state.trace_samples.is_empty());
+        handle.set_trace_capture(false);
+        assert!(
+            handle.state().lock().unwrap().trace_samples.is_empty(),
+            "off clears the ring"
+        );
+        handle.record_publish(&frame, 14_000);
+        handle.set_trace_capture(true);
+        handle.record_publish(&frame, 15_000);
+        assert!(handle.state().lock().unwrap().trace_samples.is_empty());
     }
 
     /// An echo is presented by the content of its own frame, whichever kind
@@ -1373,11 +1390,11 @@ mod tests {
         let (tx, rx) = crate::backlog::counted();
         let queue = Arc::new(EventQueue::new().expect("event queue"));
         let published = Arc::new(Mutex::new(None));
-        let diagnostics = Arc::new(Mutex::new(crate::NativeDiagnosticsState::default()));
+        let diagnostics = crate::DiagnosticsHandle::default();
         let handle = {
             let (queue, published, self_tx) =
                 (Arc::clone(&queue), Arc::clone(&published), tx.clone());
-            let diagnostics = Arc::clone(&diagnostics);
+            let diagnostics = diagnostics.clone();
             std::thread::spawn(move || {
                 run(RenderThreadArgs {
                     ready: ready_tx,
@@ -1433,7 +1450,7 @@ mod tests {
         tx.send(RenderMsg::Shutdown).unwrap();
         handle.join().unwrap();
         assert_eq!(
-            diagnostics.lock().unwrap().frames_presented as usize,
+            diagnostics.frames_presented() as usize,
             seen,
             "every publish is counted"
         );
@@ -1496,7 +1513,7 @@ mod tests {
                     rx,
                     queue,
                     published,
-                    diagnostics: Arc::new(Mutex::new(crate::NativeDiagnosticsState::default())),
+                    diagnostics: crate::DiagnosticsHandle::default(),
                     export_buffers: buffers,
                     host_visible: false,
                     preferred_modifiers: vec![],
@@ -1832,7 +1849,7 @@ mod tests {
                         rx,
                         queue,
                         published,
-                        diagnostics: Arc::new(Mutex::new(crate::NativeDiagnosticsState::default())),
+                        diagnostics: crate::DiagnosticsHandle::default(),
                         export_buffers: 2,
                         host_visible: false,
                         preferred_modifiers: vec![],
@@ -1922,11 +1939,13 @@ mod tests {
         };
         let queue = EventQueue::new().expect("event queue");
         let published = Mutex::new(None);
+        let diagnostics = crate::DiagnosticsHandle::default();
         let (self_tx, _self_rx) = crate::backlog::counted();
         let env = CoreEventEnv {
             ctx: &ctx,
             queue: &queue,
             published: &published,
+            diagnostics: &diagnostics,
             export_buffers: 2,
             host_visible: false,
             preferred_modifiers: &[],
@@ -1973,7 +1992,7 @@ mod tests {
                 rx,
                 queue,
                 published,
-                diagnostics: Arc::new(Mutex::new(crate::NativeDiagnosticsState::default())),
+                diagnostics: crate::DiagnosticsHandle::default(),
                 export_buffers: 2,
                 host_visible: false,
                 preferred_modifiers: vec![],
@@ -2042,11 +2061,13 @@ mod tests {
         let (pool, _alloc) = UploadPool::with_slabs(&ctx, 1).expect("pool");
         let queue = EventQueue::new().expect("event queue");
         let published = Mutex::new(None);
+        let diagnostics = crate::DiagnosticsHandle::default();
         let (self_tx, _self_rx) = crate::backlog::counted();
         let env = CoreEventEnv {
             ctx: &ctx,
             queue: &queue,
             published: &published,
+            diagnostics: &diagnostics,
             export_buffers: 2,
             host_visible: false,
             preferred_modifiers: &[],

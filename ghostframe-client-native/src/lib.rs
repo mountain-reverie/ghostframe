@@ -29,7 +29,7 @@ mod wake;
 
 use std::net::SocketAddr;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -85,6 +85,39 @@ pub enum ClientError {
     /// did not reply within its timeout.
     #[error("cdf53_coverage: {0}")]
     Cdf53Coverage(String),
+}
+
+/// Most recent warnings/errors kept in the always-on native baseline ring.
+pub const MAX_RECENT_DIAGNOSTIC_EVENTS: usize = 32;
+
+/// Severity of a baseline diagnostics event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+}
+
+impl DiagnosticSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
+}
+
+/// One bounded recent warning/error entry (text is scrubbed at export).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeDiagnosticEvent {
+    pub severity: DiagnosticSeverity,
+    pub message: String,
+}
+
+/// Allowlisted client core stats counters for the native snapshot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeCoreStats {
+    pub samples_accepted: u64,
+    pub samples_rejected: u64,
 }
 
 /// Configuration for a [`Client`]. Mirrors `gf_client_config` in the C API.
@@ -170,27 +203,36 @@ pub struct NativeDiagnosticsSnapshot {
     /// Bounded server trace records received for this session while capture
     /// is enabled; empty when capture is off or the server sent none.
     pub server_trace_records: Vec<ServerTraceRecord>,
+    /// Bounded always-on baseline of recent client warnings/errors (host
+    /// visible events; text is redacted by the exporting tool).
+    pub recent_errors: Vec<NativeDiagnosticEvent>,
+    /// Core stats counters summary (accepted/rejected server stats frames).
+    pub core_stats: NativeCoreStats,
 }
 
-/// Counters shared between [`Client`] and the render thread.
+/// Counters shared between [`Client`] and the render/net threads. Compact
+/// atomics (frame count, revision) are touched on every publish; the mutex
+/// guards only the latency/trace/error/core-stat state updated on events.
 pub(crate) struct NativeDiagnosticsState {
-    frames_presented: u64,
     last_input_latency: Option<InputLatency>,
     trace_capture: bool,
     trace_samples: ghostframe_client_core::trace::TraceRing<TraceSample>,
     server_trace_records: Vec<ServerTraceRecord>,
+    recent_errors: Vec<NativeDiagnosticEvent>,
+    core_stats: NativeCoreStats,
 }
 
 impl Default for NativeDiagnosticsState {
     fn default() -> Self {
         Self {
-            frames_presented: 0,
             last_input_latency: None,
             trace_capture: false,
             trace_samples: ghostframe_client_core::trace::TraceRing::new(
                 ghostframe_client_core::trace::TRACE_RING_CAPACITY,
             ),
             server_trace_records: Vec::new(),
+            recent_errors: Vec::new(),
+            core_stats: NativeCoreStats::default(),
         }
     }
 }
@@ -198,28 +240,36 @@ impl Default for NativeDiagnosticsState {
 impl std::fmt::Debug for NativeDiagnosticsState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeDiagnosticsState")
-            .field("frames_presented", &self.frames_presented)
             .field("last_input_latency", &self.last_input_latency)
             .field("trace_capture", &self.trace_capture)
             .field("trace_samples", &self.trace_samples.len())
             .field("server_trace_records", &self.server_trace_records.len())
+            .field("recent_errors", &self.recent_errors.len())
+            .field("core_stats", &self.core_stats)
             .finish()
     }
 }
 
 impl NativeDiagnosticsState {
-    /// Record one successful publish. A frame without an echo leaves the last
-    /// observed latency in place; trace samples are recorded only while
-    /// capture is enabled.
-    pub(crate) fn record_publish(&mut self, frame: &PublishedFrame, presented_at_us: u64) {
-        self.frames_presented = self.frames_presented.saturating_add(1);
-        if let Some(latency) = frame.input_latency {
-            self.last_input_latency = Some(latency);
-            if self.trace_capture {
-                self.trace_samples
-                    .push(TraceSample::from_latency(&latency, presented_at_us));
-            }
+    /// Record one echoed latency on a successful publish. A frame without an
+    /// echo leaves the last observed latency in place; trace samples are
+    /// recorded only while capture is enabled.
+    pub(crate) fn record_latency(&mut self, latency: InputLatency, presented_at_us: u64) {
+        self.last_input_latency = Some(latency);
+        if self.trace_capture {
+            self.trace_samples
+                .push(TraceSample::from_latency(&latency, presented_at_us));
         }
+    }
+
+    fn push_event(&mut self, severity: DiagnosticSeverity, message: &str) {
+        if self.recent_errors.len() >= MAX_RECENT_DIAGNOSTIC_EVENTS {
+            self.recent_errors.remove(0);
+        }
+        self.recent_errors.push(NativeDiagnosticEvent {
+            severity,
+            message: message.to_string(),
+        });
     }
 
     fn set_trace_capture(&mut self, on: bool) -> bool {
@@ -251,6 +301,12 @@ pub struct DiagnosticsHandle {
     state: Arc<Mutex<NativeDiagnosticsState>>,
     /// Mirrors `trace_capture` for the net thread's off-path atomic check.
     capture_flag: Arc<AtomicBool>,
+    /// Frames published by the render thread; atomic so the render thread
+    /// does not take the state mutex for a frame without an echoed input.
+    frames_presented: Arc<AtomicU64>,
+    /// Monotonic revision of everything in this handle, for cheap dirty
+    /// checks before cloning a snapshot.
+    revision: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for DiagnosticsHandle {
@@ -260,6 +316,7 @@ impl std::fmt::Debug for DiagnosticsHandle {
                 "state",
                 &*self.state.lock().unwrap_or_else(|e| e.into_inner()),
             )
+            .field("frames_presented", &self.frames_presented())
             .finish()
     }
 }
@@ -269,23 +326,54 @@ impl DiagnosticsHandle {
         Self::default()
     }
 
-    pub(crate) fn state_arc(&self) -> Arc<Mutex<NativeDiagnosticsState>> {
-        Arc::clone(&self.state)
+    pub(crate) fn state(&self) -> &Arc<Mutex<NativeDiagnosticsState>> {
+        &self.state
     }
 
     pub(crate) fn capture_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.capture_flag)
     }
 
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(AtomicOrdering::Acquire)
+    }
+
+    pub(crate) fn bump_revision(&self) {
+        self.revision.fetch_add(1, AtomicOrdering::Release);
+    }
+
+    pub(crate) fn frames_presented(&self) -> u64 {
+        self.frames_presented.load(AtomicOrdering::Relaxed)
+    }
+
+    /// Record one published frame. Off the latency/capture path this is two
+    /// atomics and no mutex. Called by the render thread for every publish.
+    pub(crate) fn record_publish(&self, frame: &PublishedFrame, presented_at_us: u64) {
+        self.frames_presented.fetch_add(1, AtomicOrdering::Relaxed);
+        if let Some(latency) = frame.input_latency {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_latency(latency, presented_at_us);
+        }
+        self.bump_revision();
+    }
+
     /// Turn detailed trace sample capture on or off. Turning it off clears the
     /// captured rings. Returns whether the flag changed.
     pub fn set_trace_capture(&self, on: bool) -> bool {
+        if self.capture_flag.load(AtomicOrdering::Relaxed) == on {
+            return false;
+        }
         let changed = self
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .set_trace_capture(on);
-        self.capture_flag.store(on, AtomicOrdering::Relaxed);
+        self.capture_flag.store(on, AtomicOrdering::Release);
+        if changed {
+            self.bump_revision();
+        }
         changed
     }
 
@@ -295,6 +383,7 @@ impl DiagnosticsHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_trace_samples();
+        self.bump_revision();
     }
 
     /// Drop captured server trace records without changing the capture flag.
@@ -303,6 +392,41 @@ impl DiagnosticsHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_server_trace_records();
+        self.bump_revision();
+    }
+
+    /// Append a host-visible error to the bounded baseline ring.
+    pub fn note_error(&self, message: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_event(DiagnosticSeverity::Error, message);
+        self.bump_revision();
+    }
+
+    /// Append a host-visible warning to the bounded baseline ring.
+    pub fn note_warning(&self, message: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_event(DiagnosticSeverity::Warning, message);
+        self.bump_revision();
+    }
+
+    /// Update the core stats summary counters; returns whether they changed.
+    pub(crate) fn set_core_stats(&self, accepted: u64, rejected: u64) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let next = NativeCoreStats {
+            samples_accepted: accepted,
+            samples_rejected: rejected,
+        };
+        if state.core_stats == next {
+            return false;
+        }
+        state.core_stats = next;
+        drop(state);
+        self.bump_revision();
+        true
     }
 
     /// Whether trace sample capture is currently on.
@@ -468,11 +592,29 @@ impl Client {
             connected: self.is_connected(),
             supports_h264: self.effective_h264,
             wire_epoch: ghostframe_protocol::WIRE_EPOCH,
-            frames_presented: state.frames_presented,
+            frames_presented: self.diagnostics.frames_presented(),
             last_input_latency: state.last_input_latency,
             trace_samples: state.trace_samples.as_slice().to_vec(),
             server_trace_records: state.server_trace_records.clone(),
+            recent_errors: state.recent_errors.clone(),
+            core_stats: state.core_stats,
         }
+    }
+
+    /// Cheap dirty marker for snapshot refreshes (incremented when any
+    /// diagnostics counter, ring or event changes).
+    pub fn diagnostics_revision(&self) -> u64 {
+        self.diagnostics.revision()
+    }
+
+    /// Record a host-visible error in the native baseline ring.
+    pub fn record_diagnostic_error(&self, message: &str) {
+        self.diagnostics.note_error(message);
+    }
+
+    /// Record a host-visible warning in the native baseline ring.
+    pub fn record_diagnostic_warning(&self, message: &str) {
+        self.diagnostics.note_warning(message);
     }
 
     /// A handle to this client's live diagnostics state for the local control
@@ -625,7 +767,8 @@ impl Client {
         client_net.connect(remote, 0)?;
 
         // One per `connect`: the session's shared state, wake fd included.
-        let ctl = SessionCtl::new(Arc::clone(&self.queue))?;
+        let ctl =
+            SessionCtl::new_with_diagnostics(Arc::clone(&self.queue), self.diagnostics.clone())?;
 
         let (net_cmd_tx, net_cmd_rx) = mpsc::channel();
         let (render_tx, render_rx) = backlog::counted::<RenderMsg>();
@@ -668,7 +811,7 @@ impl Client {
         let mut threads = ThreadSet::new(Arc::clone(&ctl));
 
         let render_self_tx = render_tx.clone();
-        let render_diagnostics = self.diagnostics.state_arc();
+        let render_diagnostics = self.diagnostics.clone();
         let render_handle = spawn_supervised(Role::Render, Arc::clone(&ctl), move || {
             render_thread::run(RenderThreadArgs {
                 ready: gpu_ready_tx,
@@ -725,8 +868,7 @@ impl Client {
         threads.add(Role::Decode, decode_handle);
 
         let net_ctl = Arc::clone(&ctl);
-        let net_diagnostics = self.diagnostics.state_arc();
-        let net_capture_flag = self.diagnostics.capture_flag();
+        let net_diagnostics = self.diagnostics.clone();
         let net_handle = spawn_supervised(Role::Net, Arc::clone(&ctl), move || {
             net_thread::run(NetThreadArgs {
                 client_net,
@@ -737,7 +879,6 @@ impl Client {
                 base,
                 peer_addr: remote,
                 diagnostics: net_diagnostics,
-                capture_flag: net_capture_flag,
             })
         })
         .map_err(ClientError::Io)?;
@@ -1137,6 +1278,8 @@ mod diagnostics_tests {
                 last_input_latency: None,
                 trace_samples: Vec::new(),
                 server_trace_records: Vec::new(),
+                recent_errors: Vec::new(),
+                core_stats: NativeCoreStats::default(),
             }
         );
         assert_eq!(
@@ -1149,6 +1292,8 @@ mod diagnostics_tests {
                 last_input_latency: None,
                 trace_samples: Vec::new(),
                 server_trace_records: Vec::new(),
+                recent_errors: Vec::new(),
+                core_stats: NativeCoreStats::default(),
             }
         );
     }
@@ -1215,6 +1360,65 @@ mod diagnostics_tests {
                 .server_trace_records
                 .is_empty(),
             "disabling capture clears server trace records too"
+        );
+    }
+    #[test]
+    fn recent_errors_and_core_stats_are_bounded_and_visible() {
+        let client = Client::new(config(false)).expect("create client");
+        let handle = client.diagnostics_handle();
+        let start = client.diagnostics_revision();
+        assert!(client.diagnostics_snapshot().recent_errors.is_empty());
+        assert_eq!(
+            client.diagnostics_snapshot().core_stats,
+            NativeCoreStats::default()
+        );
+        for i in 0..(MAX_RECENT_DIAGNOSTIC_EVENTS + 3) {
+            client.record_diagnostic_warning(&format!("warning {i}"));
+        }
+        client.record_diagnostic_error("renderer flush failed: test");
+        let snap = client.diagnostics_snapshot();
+        assert_eq!(snap.recent_errors.len(), MAX_RECENT_DIAGNOSTIC_EVENTS);
+        assert_eq!(snap.recent_errors[0].message, "warning 4");
+        assert_eq!(
+            snap.recent_errors.last().unwrap().severity,
+            DiagnosticSeverity::Error
+        );
+        assert_eq!(
+            snap.recent_errors.last().unwrap().message,
+            "renderer flush failed: test"
+        );
+        assert_ne!(client.diagnostics_revision(), start);
+        let before_toggle = client.diagnostics_revision();
+        assert!(!handle.set_trace_capture(false), "off is already the state");
+        assert_eq!(
+            client.diagnostics_revision(),
+            before_toggle,
+            "a no-op capture toggle must not dirty the snapshot"
+        );
+        client.set_trace_capture(false);
+        assert_eq!(
+            client.diagnostics_revision(),
+            before_toggle,
+            "Client::set_trace_capture(false) off is a no-op"
+        );
+        assert!(handle.set_core_stats(9, 3));
+        assert!(
+            !handle.set_core_stats(9, 3),
+            "unchanged core stats are a no-op"
+        );
+        let snap = client.diagnostics_snapshot();
+        assert_eq!(
+            snap.core_stats,
+            NativeCoreStats {
+                samples_accepted: 9,
+                samples_rejected: 3,
+            }
+        );
+        // Baseline ring survives capture off/disable (always-on context).
+        client.set_trace_capture(false);
+        assert_eq!(
+            client.diagnostics_snapshot().recent_errors.len(),
+            MAX_RECENT_DIAGNOSTIC_EVENTS
         );
     }
 }

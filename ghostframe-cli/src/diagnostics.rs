@@ -2585,4 +2585,53 @@ mod tests {
             .expect_err("non-object client JSON must be refused");
         assert!(error.to_string().contains("must be an object"), "{error}");
     }
+    #[test]
+    fn journald_scrubs_default_log_paths_hostnames_users_and_config_values() {
+        let lines = vec![
+            journald_line(
+                "X11 capture connected to display width=1920 height=1080 path=/tmp/.X11-unix/X0",
+            ),
+            journald_line(
+                "refused tailnet peer peer=100.64.0.2 login=bob@example.com \
+                 node=workstation-42 tags=tag:ops via=quic",
+            ),
+            journald_line("refused tailnet peer login=barelogin node=bare-node-name"),
+            journald_line(
+                "effective LibConfig lib_config=LibConfig { transport: TransportConfig { \
+                 openh264_lib: Some(\"/opt/libopenh264.so\"), vaapi_device: Some(\"/dev/dri/renderD128\") }, \
+                 access: AccessConfig { allowed_logins: [\"bob@example.com\", \"barelogin\"], \
+                 allowed_tags: [\"tag:ops\"] }, diagnostics_config: DiagnosticsConfig { \
+                 dump_frame_path: Some(\"/var/tmp/frame.bgra\") } }",
+            ),
+            journald_line("state_dir=/var/lib/ghostframe/tsnet dir=/var/lib/ghostframe"),
+        ];
+        let mut tokens = TokenTable::default();
+        let records = parse_journald_json(lines.into_iter(), &mut tokens);
+        assert_eq!(records.len(), 5);
+        let serialized = serde_json::to_string(&records).unwrap();
+        for leak in [
+            "/tmp/.X11-unix/X0",
+            "/tmp",
+            "100.64.0.2",
+            "bob@example.com",
+            "workstation-42",
+            "barelogin",
+            "bare-node-name",
+            "tag:ops",
+            "/opt/libopenh264.so",
+            "/dev/dri/renderD128",
+            "/var/tmp/frame.bgra",
+            "/var/lib/ghostframe",
+        ] {
+            assert!(
+                !serialized.contains(leak),
+                "leaked {leak:?} in {serialized}"
+            );
+        }
+        assert!(
+            records[0].body.contains("width=1920"),
+            "{:?}",
+            records[0].body
+        );
+    }
 }

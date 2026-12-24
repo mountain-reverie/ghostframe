@@ -107,6 +107,16 @@ fn match_sensitive(text: &str, i: usize) -> Option<SensitiveMatch> {
         kind,
     };
 
+    // Structured log/config fields whose value is a path, host, user or
+    // token: tracing and Debug output print bare values (`node=host`,
+    // `login=alice`, `path=/tmp/...`, `allowed_logins: [...]`) that no
+    // literal-shape rule below can recognize.
+    if !prev.is_some_and(is_field_name_char)
+        && let Some(m) = match_field(bytes, i)
+    {
+        return Some(m);
+    }
+
     // URLs (http/https, scheme matched ASCII-case-insensitively), including
     // query strings.
     let rest = &bytes[i..];
@@ -132,8 +142,13 @@ fn match_sensitive(text: &str, i: usize) -> Option<SensitiveMatch> {
         }
     }
 
-    // Home/root paths.
-    if (bytes[i..].starts_with(b"/home/") || bytes[i..].starts_with(b"/root/"))
+    // Absolute paths beyond /home and /root too (e.g. /tmp/.X11-unix/X0,
+    // /usr/bin/ghostframe, state directories): any leading slash at a token
+    // boundary whose next byte can start a path. Ratios like `1/2` and
+    // ordinary `a/b` words are not at a boundary and stay untouched.
+    if b == b'/'
+        && i + 1 < len
+        && !matches!(bytes[i + 1], b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'\0')
         && !prev.is_some_and(|p| p == b'/' || p.is_ascii_alphanumeric() || p == b'_')
     {
         let mut end = i;
@@ -143,7 +158,7 @@ fn match_sensitive(text: &str, i: usize) -> Option<SensitiveMatch> {
         while end > i && matches!(bytes[end - 1], b'.' | b',' | b';' | b':') {
             end -= 1;
         }
-        if end > i {
+        if end > i + 1 {
             return Some(matched(end, TokenKind::Path));
         }
     }
@@ -254,7 +269,162 @@ fn is_email_local_char(b: u8) -> bool {
 }
 
 fn is_token_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+')
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+' | b'@' | b':' | b'%')
+}
+
+fn is_field_name_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Field names whose values are sensitive regardless of literal shape.
+/// Longest names first so `state_dir` is not shadowed by `dir` etc. (the
+/// boundary check already prevents suffix matches).
+const SENSITIVE_FIELDS: &[(&str, TokenKind)] = &[
+    ("allowed_logins", TokenKind::User),
+    ("allowed_users", TokenKind::User),
+    ("allowed_tags", TokenKind::Token),
+    ("dump_frame_path", TokenKind::Path),
+    ("openh264_lib", TokenKind::Path),
+    ("vaapi_device", TokenKind::Path),
+    ("web_origins", TokenKind::Host),
+    ("owner_login", TokenKind::User),
+    ("server_cert_sha256", TokenKind::Token),
+    ("cert_hashes", TokenKind::Token),
+    ("state_dir", TokenKind::Path),
+    ("unit_path", TokenKind::Path),
+    ("username", TokenKind::User),
+    ("hostname", TokenKind::Host),
+    ("ts_hostname", TokenKind::Host),
+    ("node_name", TokenKind::Host),
+    ("auth_key", TokenKind::Token),
+    ("authkey", TokenKind::Token),
+    ("password", TokenKind::Token),
+    ("cert_hash", TokenKind::Token),
+    ("fingerprint", TokenKind::Token),
+    ("secret", TokenKind::Token),
+    ("token", TokenKind::Token),
+    ("login", TokenKind::User),
+    ("paths", TokenKind::Path),
+    ("path", TokenKind::Path),
+    ("home", TokenKind::Path),
+    ("node", TokenKind::Host),
+    ("host", TokenKind::Host),
+    ("user", TokenKind::User),
+    ("tags", TokenKind::Token),
+    ("tag", TokenKind::Token),
+    ("dir", TokenKind::Path),
+    ("cwd", TokenKind::Path),
+    ("rejected", TokenKind::Token),
+];
+
+fn match_field(bytes: &[u8], i: usize) -> Option<SensitiveMatch> {
+    let len = bytes.len();
+    for &(name, kind) in SENSITIVE_FIELDS {
+        let name_end = i + name.len();
+        if name_end > len || &bytes[i..name_end] != name.as_bytes() {
+            continue;
+        }
+        if name_end < len && is_field_name_char(bytes[name_end]) {
+            continue;
+        }
+        let mut j = name_end;
+        while j < len && bytes[j] == b' ' {
+            j += 1;
+        }
+        if j >= len || !matches!(bytes[j], b'=' | b':') {
+            continue;
+        }
+        j += 1;
+        while j < len && bytes[j] == b' ' {
+            j += 1;
+        }
+        let mut value_start = j;
+        if value_start >= len
+            || matches!(
+                bytes[value_start],
+                b'\r' | b'\n' | b'<' | b',' | b')' | b']' | b'}'
+            )
+        {
+            continue;
+        }
+        // Debug wrappers keep their prefix and tokenize only the payload.
+        let wrapped = if bytes[value_start..].starts_with(b"Some(") {
+            value_start += 5;
+            true
+        } else if bytes[value_start..].starts_with(b"Ok(") {
+            value_start += 3;
+            true
+        } else {
+            false
+        };
+        if wrapped {
+            while value_start < len && bytes[value_start] == b' ' {
+                value_start += 1;
+            }
+        }
+        if value_start >= len {
+            continue;
+        }
+        let first = bytes[value_start];
+        if matches!(first, b'\r' | b'\n' | b'<' | b',' | b')' | b']' | b'}') {
+            continue;
+        }
+        let mut value_end;
+        if first == b'[' {
+            let Some(rel) = bytes[value_start..].iter().position(|&b| b == b']') else {
+                continue;
+            };
+            value_end = value_start + rel + 1;
+            if value_end == value_start + 2 {
+                continue; // empty list
+            }
+        } else if first == b'"' || first == b'\'' {
+            let quote = first;
+            let mut k = value_start + 1;
+            let mut escaped = false;
+            let mut closed = false;
+            while k < len {
+                let c = bytes[k];
+                k += 1;
+                if escaped {
+                    escaped = false;
+                } else if c == b'\\' {
+                    escaped = true;
+                } else if c == quote {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                continue;
+            }
+            value_end = k;
+        } else {
+            value_end = value_start;
+            while value_end < len
+                && !bytes[value_end].is_ascii_whitespace()
+                && !bytes[value_end].is_ascii_control()
+                && !matches!(bytes[value_end], b',' | b';' | b')' | b']' | b'}')
+            {
+                value_end += 1;
+            }
+        }
+        let value = &bytes[value_start..value_end];
+        if value.is_empty()
+            || value.starts_with(b"<")
+            || matches!(value, b"None" | b"null" | b"true" | b"false")
+            || value == b"[]"
+        {
+            continue;
+        }
+        // Keep field name, separator and any wrapper prefix verbatim.
+        return Some(SensitiveMatch {
+            end: value_end - i,
+            prefix: value_start - i,
+            kind,
+        });
+    }
+    None
 }
 
 fn is_bearer_char(b: u8) -> bool {
@@ -343,8 +513,13 @@ fn parse_ipv4_len(bytes: &[u8], start: usize) -> Option<usize> {
 
 fn parse_ipv6_len(bytes: &[u8], start: usize) -> Option<usize> {
     let len = bytes.len();
+    // IPv6 text is at most 45 bytes (including an IPv4-mapped tail); cap the
+    // scan so a long colon-heavy string stays linear.
+    let scan_limit = (start + 45).min(len);
     let mut end = start;
-    while end < len && (bytes[end].is_ascii_hexdigit() || bytes[end] == b':') {
+    while end < scan_limit
+        && (bytes[end].is_ascii_hexdigit() || bytes[end] == b':' || bytes[end] == b'.')
+    {
         end += 1;
     }
     if end == start {
@@ -354,11 +529,21 @@ fn parse_ipv6_len(bytes: &[u8], start: usize) -> Option<usize> {
     {
         return None;
     }
-    let candidate = std::str::from_utf8(&bytes[start..end]).ok()?;
-    if !valid_ipv6(candidate) {
-        return None;
+    let mut candidate_end = end;
+    while candidate_end > start {
+        if let Ok(candidate) = std::str::from_utf8(&bytes[start..candidate_end])
+            && valid_ipv6(candidate)
+        {
+            return Some(candidate_end - start);
+        }
+        // Trim sentence punctuation that the scan over-includes.
+        let last = bytes[candidate_end - 1];
+        if last != b'.' && last != b':' {
+            break;
+        }
+        candidate_end -= 1;
     }
-    Some(end - start)
+    None
 }
 
 fn valid_ipv6(candidate: &str) -> bool {
@@ -382,11 +567,9 @@ fn valid_ipv6(candidate: &str) -> bool {
                 if side.is_empty() {
                     continue;
                 }
-                for group in side.split(':') {
-                    if !valid_hex_group(group) {
-                        return false;
-                    }
-                    groups += 1;
+                match count_ipv6_side(side) {
+                    Some(n) => groups += n,
+                    None => return false,
                 }
             }
             groups < 8
@@ -395,16 +578,30 @@ fn valid_ipv6(candidate: &str) -> bool {
             if colons != 7 {
                 return false;
             }
-            let mut groups = 0;
-            for group in candidate.split(':') {
-                if !valid_hex_group(group) {
-                    return false;
-                }
-                groups += 1;
-            }
-            groups == 8
+            matches!(count_ipv6_side(candidate), Some(8))
         }
     }
+}
+
+/// Validate one side of an IPv6 literal; the last group may be an embedded
+/// IPv4 dotted quad (`::ffff:10.0.0.7`, `2001:db8::192.0.2.1`), which counts
+/// as two 16-bit groups.
+fn count_ipv6_side(side: &str) -> Option<usize> {
+    let groups: Vec<&str> = side.split(':').collect();
+    let mut count = 0;
+    for (idx, group) in groups.iter().enumerate() {
+        if group.contains('.') {
+            if idx + 1 != groups.len() || parse_ipv4_len(group.as_bytes(), 0) != Some(group.len()) {
+                return None;
+            }
+            count += 2;
+        } else if valid_hex_group(group) {
+            count += 1;
+        } else {
+            return None;
+        }
+    }
+    Some(count)
 }
 
 fn valid_hex_group(group: &str) -> bool {
@@ -453,7 +650,7 @@ fn looks_like_long_token(candidate: &str) -> bool {
         } else if b.is_ascii_lowercase() {
             letters += 1;
             lower += 1;
-        } else if matches!(b, b'-' | b'_' | b'.' | b'~' | b'+') {
+        } else if matches!(b, b'-' | b'_' | b'.' | b'~' | b'+' | b'@' | b':' | b'%') {
             separators += 1;
         } else {
             return false;
@@ -634,5 +831,120 @@ mod tests {
         let _ = t.scrub_text(&long_colons);
         let long_slash = "/home/".repeat(2_000);
         let _ = t.scrub_text(&long_slash);
+    }
+    #[test]
+    fn scrub_text_mirrors_the_wasm_secret_matrix_and_mapped_ipv6() {
+        let mut t = TokenTable::default();
+        let home = concat!("/home", "/alice/x");
+        let input = format!(
+            "user={home} key=tskey-auth-xyz key2=sk-secret12345 ip=10.0.0.7 \
+             mail=alice@example.com url=https://example.test/a?token=abc \
+             gh=ghp_short123 gho=gho_short123 ghx=ghu_short123 ghz=ghs_short123 \
+             pat=github_pat_short123 xb=xoxb-abc xp=xoxp-abc xa=xoxa-abc \
+             live=sk_live_abc test=sk_test_abc sk=sk-abc akia=AKIA12345 \
+             punct=ghp_short+secretPLUS123 skp=sk-abc~secretTILDE456 \
+             at=ghp_short@secretAT789 colon=tskey-auth:secretCOLON012 \
+             pct=sk-abc%secretPCT345 \
+             bearer=Bearer abc123 v6=2001:db8::1 full=2001:db8:0:0:0:0:0:1 \
+             mapped=::ffff:10.0.0.7 mapped2=2001:db8::192.0.2.1 \
+             time=12:34:56 total_us=1234"
+        );
+        let out = t.scrub_text(&input);
+        for secret in [
+            home,
+            "tskey-auth-xyz",
+            "sk-secret12345",
+            "10.0.0.7",
+            "alice@example.com",
+            "https://example.test/a?token=abc",
+            "ghp_short123",
+            "gho_short123",
+            "ghu_short123",
+            "ghs_short123",
+            "github_pat_short123",
+            "xoxb-abc",
+            "xoxp-abc",
+            "xoxa-abc",
+            "sk_live_abc",
+            "sk_test_abc",
+            "sk-abc",
+            "AKIA12345",
+            "ghp_short+secretPLUS123",
+            "secretPLUS123",
+            "sk-abc~secretTILDE456",
+            "secretTILDE456",
+            "ghp_short@secretAT789",
+            "secretAT789",
+            "tskey-auth:secretCOLON012",
+            "secretCOLON012",
+            "sk-abc%secretPCT345",
+            "secretPCT345",
+            "abc123",
+            "2001:db8::1",
+            "2001:db8:0:0:0:0:0:1",
+            "::ffff:10.0.0.7",
+            "10.0.0.7",
+            "2001:db8::192.0.2.1",
+            "192.0.2.1",
+        ] {
+            assert!(!out.contains(secret), "leaked {secret:?} in {out:?}");
+        }
+        assert!(out.contains("Bearer <TOKEN-"), "{out}");
+        assert!(out.contains("total_us=1234"), "{out}");
+        assert!(out.contains("time=12:34:56"), "{out}");
+        assert_eq!(t.scrub_text(&out), out, "scrubbing is a fixed point");
+    }
+
+    #[test]
+    fn scrub_text_hides_concrete_default_log_paths_hosts_users_and_config() {
+        let mut t = TokenTable::default();
+        let x11_path = concat!("/tmp", "/.X11-unix/X0");
+        let x11 =
+            format!("X11 capture connected to display width=1920 height=1080 path={x11_path}");
+        let out = t.scrub_text(&x11);
+        assert!(!out.contains(x11_path), "{out}");
+        assert!(!out.contains("/tmp"), "{out}");
+        assert!(out.contains("width=1920"), "{out}");
+
+        let peer = "refused tailnet peer peer=100.64.0.2 login=bob@example.com \
+                    node=workstation-42 tags=tag:ops via=quic";
+        let out = t.scrub_text(peer);
+        for secret in ["100.64.0.2", "bob@example.com", "workstation-42", "tag:ops"] {
+            assert!(!out.contains(secret), "leaked {secret:?} in {out}");
+        }
+
+        let bare = "refused tailnet peer login=barelogin node=bare-node-name";
+        let out = t.scrub_text(bare);
+        assert!(!out.contains("barelogin"), "{out}");
+        assert!(!out.contains("bare-node-name"), "{out}");
+
+        let state_dir = concat!("/var", "/lib/ghostframe/tsnet");
+        let command = "run unit state_dir=/var/lib/ghostframe/tsnet dir=/var/lib/ghostframe";
+        let out = t.scrub_text(command);
+        assert!(!out.contains("/var"), "{out}");
+        assert!(!out.contains(state_dir), "{out}");
+
+        let lib_config = "effective LibConfig lib_config=LibConfig { classifier: ClassifierConfig { \
+             force_frame_mode: None }, transport: TransportConfig { openh264_lib: Some(\
+             \"/opt/libopenh264.so\"), vaapi_device: Some(\"/dev/dri/renderD128\") }, \
+             diagnostics_config: DiagnosticsConfig { dump_frame_path: Some(\
+             \"/var/tmp/frame.bgra\") }, access: AccessConfig { allowed_logins: [\
+             \"bob@example.com\", \"barelogin\"], allowed_tags: [\"tag:ops\"], rejected: \
+             [\"bad login\"], web_origins: [\"https://admin.example.test\"] } }";
+        let out = t.scrub_text(lib_config);
+        for secret in [
+            "/opt/libopenh264.so",
+            "/dev/dri/renderD128",
+            "/var/tmp/frame.bgra",
+            "bob@example.com",
+            "barelogin",
+            "tag:ops",
+            "bad login",
+            "https://admin.example.test",
+            "admin.example.test",
+        ] {
+            assert!(!out.contains(secret), "leaked {secret:?} in {out}");
+        }
+        assert_eq!(t.scrub_text(&out), out, "config scrub is a fixed point");
     }
 }

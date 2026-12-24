@@ -150,8 +150,8 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
          gh=ghp_short123 pat=github_pat_short123 xa=xoxa-abc sk=sk-abc akia=AKIA12345 \
          punct=ghp_short+secretPLUS123 skp=sk-abc~secretTILDE456 \
          at=ghp_short@secretAT789 colon=tskey-auth:secretCOLON012 \
-         pct=sk-abc%secretPCT345 \
-         bearer=Bearer abc123 full=2001:db8:0:0:0:0:0:1"
+         pct=sk-abc%secretPCT345 path=/tmp/.X11-unix/X0 \
+         bearer=Bearer abc123 full=2001:db8:0:0:0:0:0:1 mapped=::ffff:10.0.0.7"
     ));
     set_diagnostics_capture(true).unwrap();
     assert!(diagnostics::capturing());
@@ -188,6 +188,8 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
         "secretPCT345",
         "abc123",
         "2001:db8:0:0:0:0:0:1",
+        "/tmp/.X11-unix/X0",
+        "::ffff:10.0.0.7",
     ] {
         assert!(!on.contains(secret), "leaked {secret:?} in {on}");
     }
@@ -298,4 +300,34 @@ async fn panel_toggle_and_download_use_the_real_local_snapshot() {
     );
     assert_eq!(spy_network_calls(), 0, "download stays local");
     set_diagnostics_capture(false).unwrap();
+}
+
+#[wasm_bindgen_test]
+fn browser_capture_has_ttl_and_expiry_clears_detail() {
+    set_diagnostics_capture(false).unwrap();
+    assert!(!diagnostics::capturing());
+    diagnostics::note_latency(InputLatency {
+        total_us: 1,
+        server_us: 0,
+        echo_source: 0,
+        frame_seq: 1,
+        input_echo: 2,
+        stages: [0, 0],
+    });
+    set_diagnostics_capture(true).unwrap();
+    assert!(diagnostics::capturing());
+    let now = web_sys::window().unwrap().performance().unwrap().now();
+    let bumped = now + 60_001.0;
+    window_eval(&format!(
+        "window.__gfOrigNow = Performance.prototype.now; \
+         Performance.prototype.now = function() {{ return {bumped}; }};"
+    ))
+    .unwrap();
+    let expired = snapshot_json();
+    assert!(expired.contains("\"mode\":\"off\""), "{expired}");
+    assert!(expired.contains("\"detail_entries\":0"), "{expired}");
+    assert!(!diagnostics::capturing(), "TTL expiry turns capture off");
+    window_eval("Performance.prototype.now = window.__gfOrigNow; delete window.__gfOrigNow;")
+        .unwrap();
+    assert!(!diagnostics::capturing());
 }

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ghostframe_diagnostics::{
-    ControlRequest, ControlResponse, Diagnostics, Snapshot, ensure_socket_dir, same_uid,
+    ControlRequest, ControlResponse, Diagnostics, Mode, Snapshot, ensure_socket_dir, same_uid,
     server_socket_path,
 };
 use ghostframe_lib::DiagnosticSnapshot;
@@ -195,27 +195,46 @@ pub(crate) fn handle_request(
             snapshot: None,
             error: None,
         },
-        ControlRequest::Enable { ttl_ms } => ControlResponse {
-            ok: true,
-            capture: Some(diag.enable(now_ms, ttl_ms)),
-            snapshot: None,
-            error: None,
-        },
-        ControlRequest::Disable => ControlResponse {
-            ok: true,
-            capture: Some(diag.disable(now_ms)),
-            snapshot: None,
-            error: None,
-        },
-        ControlRequest::Clear => ControlResponse {
-            ok: true,
-            capture: Some(diag.clear(now_ms)),
-            snapshot: None,
-            error: None,
-        },
+        ControlRequest::Enable { ttl_ms } => {
+            let capture = diag.enable(now_ms, ttl_ms);
+            snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .filter_recent_traces(diag, now_ms);
+            ControlResponse {
+                ok: true,
+                capture: Some(capture),
+                snapshot: None,
+                error: None,
+            }
+        }
+        ControlRequest::Disable => {
+            let capture = diag.disable(now_ms);
+            clear_shared_traces(snapshot);
+            ControlResponse {
+                ok: true,
+                capture: Some(capture),
+                snapshot: None,
+                error: None,
+            }
+        }
+        ControlRequest::Clear => {
+            let capture = diag.clear(now_ms);
+            clear_shared_traces(snapshot);
+            ControlResponse {
+                ok: true,
+                capture: Some(capture),
+                snapshot: None,
+                error: None,
+            }
+        }
         ControlRequest::Snapshot => {
             let capture = diag.status(now_ms);
-            let current = snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut current = snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if capture.mode != Mode::Capture {
+                clear_shared_traces(snapshot);
+            }
+            current.filter_recent_traces(diag, now_ms);
             match serde_json::to_value(current) {
                 Ok(data) => ControlResponse {
                     ok: true,
@@ -238,6 +257,13 @@ pub(crate) fn handle_request(
     };
     stamp_version(&mut response, env!("CARGO_PKG_VERSION"));
     response
+}
+
+/// Clear cached trace records under the snapshot lock.
+fn clear_shared_traces(snapshot: &Mutex<DiagnosticSnapshot>) {
+    let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+    guard.recent_traces.clear();
+    guard.recent_traces_generation = None;
 }
 
 /// Add the server version to a snapshot response's `data`.
@@ -460,5 +486,87 @@ mod tests {
         handle.abort();
         let _ = handle.await;
         assert!(!path.exists(), "socket must be removed on task exit");
+    }
+    #[test]
+    fn parked_snapshot_hides_recent_traces_after_disable_clear_and_expiry() {
+        use ghostframe_diagnostics::ServerTraceRecord;
+
+        let diag = Diagnostics::new(0);
+        let record = ServerTraceRecord {
+            frame_seq: 9,
+            input_echo: 77,
+            echo_source: 1,
+            capture_us: 123,
+            stages: [10, 20],
+            ..Default::default()
+        };
+        let snapshot = shared(DiagnosticSnapshot::default());
+        let enable = handle_request(
+            &diag,
+            &snapshot,
+            1_000,
+            ControlRequest::Enable { ttl_ms: Some(500) },
+        );
+        let generation = enable.capture.expect("enable reports capture").generation;
+        {
+            let mut guard = snapshot.lock().unwrap();
+            guard.recent_traces = vec![record];
+            guard.recent_traces_generation = Some(generation);
+        }
+
+        // A parked snapshot (capture loop has not refreshed it) still serves
+        // the live generation's records before disable.
+        let r = handle_request(&diag, &snapshot, 1_100, ControlRequest::Snapshot);
+        assert_eq!(
+            r.snapshot.as_ref().unwrap().data["recent_traces"][0]["frame_seq"],
+            9
+        );
+
+        // Disable clears both the shared cache and any snapshot rendered from
+        // it, without waiting for the capture loop to run.
+        let _ = handle_request(&diag, &snapshot, 1_200, ControlRequest::Disable);
+        assert!(snapshot.lock().unwrap().recent_traces.is_empty());
+        let r = handle_request(&diag, &snapshot, 1_250, ControlRequest::Snapshot);
+        assert_eq!(r.capture.unwrap().mode, Mode::Off);
+        assert_eq!(
+            r.snapshot.as_ref().unwrap().data["recent_traces"],
+            serde_json::json!([])
+        );
+
+        // Re-enable with a stale cached generation: Snapshot filters by live
+        // generation even if the cache was populated before a disable/clear
+        // request was missed.
+        let enable = handle_request(
+            &diag,
+            &snapshot,
+            2_000,
+            ControlRequest::Enable { ttl_ms: Some(100) },
+        );
+        let generation = enable.capture.expect("enable reports capture").generation;
+        snapshot.lock().unwrap().recent_traces = vec![record];
+        snapshot.lock().unwrap().recent_traces_generation = Some(generation);
+        // TTL expiry at 2_100: the next control request must clear it.
+        let r = handle_request(&diag, &snapshot, 2_150, ControlRequest::Snapshot);
+        assert_eq!(r.capture.unwrap().mode, Mode::Off);
+        assert_eq!(
+            r.snapshot.as_ref().unwrap().data["recent_traces"],
+            serde_json::json!([])
+        );
+        assert!(snapshot.lock().unwrap().recent_traces.is_empty());
+
+        // A record from another generation (re-enable) is also dropped.
+        let _ = handle_request(
+            &diag,
+            &snapshot,
+            3_000,
+            ControlRequest::Enable { ttl_ms: Some(500) },
+        );
+        snapshot.lock().unwrap().recent_traces = vec![record];
+        snapshot.lock().unwrap().recent_traces_generation = Some(generation);
+        let r = handle_request(&diag, &snapshot, 3_100, ControlRequest::Snapshot);
+        assert_eq!(
+            r.snapshot.as_ref().unwrap().data["recent_traces"],
+            serde_json::json!([])
+        );
     }
 }
