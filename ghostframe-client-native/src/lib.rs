@@ -280,11 +280,13 @@ impl DiagnosticsHandle {
     /// Turn detailed trace sample capture on or off. Turning it off clears the
     /// captured rings. Returns whether the flag changed.
     pub fn set_trace_capture(&self, on: bool) -> bool {
-        self.capture_flag.store(on, AtomicOrdering::Relaxed);
-        self.state
+        let changed = self
+            .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .set_trace_capture(on)
+            .set_trace_capture(on);
+        self.capture_flag.store(on, AtomicOrdering::Relaxed);
+        changed
     }
 
     /// Drop captured trace samples without changing the capture flag.

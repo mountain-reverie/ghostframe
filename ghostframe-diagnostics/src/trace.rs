@@ -215,17 +215,13 @@ pub fn client_anchored_spans_with_salt(
             .pack_us
             .unwrap_or(0)
             .saturating_add(record.send_us.unwrap_or(0));
-        let mut pack_attrs = vec![stage_attr("frame.pack_send")];
-        if let Some(bundle_seq) = record.bundle_seq {
-            pack_attrs.push(int_attr("ghostframe.bundle_seq", i64::from(bundle_seq)));
-        }
         push(
             &mut spans,
             &mut cursor,
             "server.frame.pack_send",
             STAGE_SERVER_PACK_SEND,
             pack_send,
-            pack_attrs,
+            vec![stage_attr("frame.pack_send")],
         );
     } else {
         // The existing two-bucket echo stage: capture start to FRAME_INFO
@@ -614,10 +610,31 @@ mod tests {
             .find(|span| span.name == "server.frame.pack_send")
             .unwrap();
         assert!(
-            pack.attributes
+            !pack
+                .attributes
                 .iter()
-                .any(|attr| attr.key == "ghostframe.bundle_seq" && attr.value == AttrValue::Int(7))
+                .any(|attr| attr.key == "ghostframe.bundle_seq"),
+            "bundle_seq is not in the strict trace attribute allowlist"
         );
+        for span in &first {
+            for attr in &span.attributes {
+                assert!(
+                    matches!(
+                        attr.key.as_str(),
+                        "ghostframe.clock"
+                            | "ghostframe.echo_source"
+                            | "ghostframe.server_us"
+                            | "ghostframe.network_client_us"
+                            | "ghostframe.total_us"
+                            | "ghostframe.frame_seq"
+                            | "ghostframe.input_echo"
+                            | "ghostframe.stage"
+                    ),
+                    "unexpected trace attribute {}",
+                    attr.key
+                );
+            }
+        }
         let second_root = roots[1];
         let second: Vec<&SpanRecord> = spans
             .iter()
