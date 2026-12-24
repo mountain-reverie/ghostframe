@@ -1427,6 +1427,14 @@ mod tests {
             height: 128,
         }))
         .unwrap();
+        // The first FrameDimensions event constructs the renderer and
+        // publishes its initial frame. Wait for that publish so it cannot be
+        // mistaken for one of the measured tile publishes, and record its
+        // diagnostics count as the baseline.
+        let _initial_frame =
+            next_frame_ready(&queue, Duration::from_secs(10)).expect("initialization FrameReady");
+        let baseline = diagnostics.frames_presented();
+        assert!(baseline >= 1, "the initialization publish is counted");
         // Strictly more publishes than export buffers (2). Each batch is
         // separated by waiting for its FrameReady so they cannot coalesce.
         let publishes = 6;
@@ -1450,9 +1458,9 @@ mod tests {
         tx.send(RenderMsg::Shutdown).unwrap();
         handle.join().unwrap();
         assert_eq!(
-            diagnostics.frames_presented() as usize,
+            diagnostics.frames_presented().saturating_sub(baseline) as usize,
             seen,
-            "every publish is counted"
+            "every measured publish is counted"
         );
         let damaged: u64 = last.damage.iter().map(|r| r.w as u64 * r.h as u64).sum();
         assert_eq!(
