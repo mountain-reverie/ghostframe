@@ -189,18 +189,45 @@ pub(crate) fn handle_request(
     req: ControlRequest,
 ) -> ControlResponse {
     let mut response = match req {
-        ControlRequest::Status => ControlResponse {
-            ok: true,
-            capture: Some(diag.status(now_ms)),
-            snapshot: None,
-            error: None,
-        },
+        ControlRequest::Status => {
+            let capture = diag.status(now_ms);
+            filter_shared_traces(snapshot, diag, now_ms);
+            if capture.mode != Mode::Capture {
+                clear_shared_traces(snapshot);
+            }
+            ControlResponse {
+                ok: true,
+                capture: Some(capture),
+                snapshot: None,
+                error: None,
+            }
+        }
         ControlRequest::Enable { ttl_ms } => {
             let capture = diag.enable(now_ms, ttl_ms);
-            snapshot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .filter_recent_traces(diag, now_ms);
+            filter_shared_traces(snapshot, diag, now_ms);
+            ControlResponse {
+                ok: true,
+                capture: Some(capture),
+                snapshot: None,
+                error: None,
+            }
+        }
+        ControlRequest::BeginCollection { ttl_ms } => {
+            let capture = diag.begin_collection(now_ms, ttl_ms);
+            filter_shared_traces(snapshot, diag, now_ms);
+            ControlResponse {
+                ok: true,
+                capture: Some(capture),
+                snapshot: None,
+                error: None,
+            }
+        }
+        ControlRequest::EndCollection => {
+            let capture = diag.end_collection(now_ms);
+            filter_shared_traces(snapshot, diag, now_ms);
+            if capture.mode != Mode::Capture {
+                clear_shared_traces(snapshot);
+            }
             ControlResponse {
                 ok: true,
                 capture: Some(capture),
@@ -259,6 +286,15 @@ pub(crate) fn handle_request(
     response
 }
 
+/// Filter cached trace records against the live capture generation under the
+/// snapshot lock.
+fn filter_shared_traces(snapshot: &Mutex<DiagnosticSnapshot>, diag: &Diagnostics, now_ms: u64) {
+    snapshot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .filter_recent_traces(diag, now_ms);
+}
+
 /// Clear cached trace records under the snapshot lock.
 fn clear_shared_traces(snapshot: &Mutex<DiagnosticSnapshot>) {
     let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -288,9 +324,18 @@ mod tests {
         Mutex::new(snapshot)
     }
 
+    fn test_diag() -> (Diagnostics, Arc<std::sync::atomic::AtomicU64>) {
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tick = Arc::clone(&clock);
+        let diag = Diagnostics::with_monotonic_clock(move || {
+            tick.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        (diag, clock)
+    }
+
     #[test]
     fn handle_request_covers_status_enable_disable_clear_snapshot() {
-        let diag = Diagnostics::new(0);
+        let (diag, clock) = test_diag();
         let snapshot = shared(DiagnosticSnapshot {
             connected_sessions: 2,
             bwe_bitrate_bps: 123_456,
@@ -365,6 +410,7 @@ mod tests {
             7000,
             ControlRequest::Enable { ttl_ms: Some(100) },
         );
+        clock.store(100, std::sync::atomic::Ordering::Relaxed);
         let c = handle_request(&diag, &snapshot, 7100, ControlRequest::Status)
             .capture
             .unwrap();
@@ -491,7 +537,7 @@ mod tests {
     fn parked_snapshot_hides_recent_traces_after_disable_clear_and_expiry() {
         use ghostframe_diagnostics::ServerTraceRecord;
 
-        let diag = Diagnostics::new(0);
+        let (diag, clock) = test_diag();
         let record = ServerTraceRecord {
             frame_seq: 9,
             input_echo: 77,
@@ -557,9 +603,8 @@ mod tests {
             serde_json::json!([])
         );
 
-        // Re-enable with a stale cached generation: Snapshot filters by live
-        // generation even if the cache was populated before a disable/clear
-        // request was missed.
+        // Re-enable with a stale cached generation and let TTL expire. A
+        // Status request must clear the shared cache even before Snapshot.
         let enable = handle_request(
             &diag,
             &snapshot,
@@ -569,14 +614,19 @@ mod tests {
         let generation = enable.capture.expect("enable reports capture").generation;
         snapshot.lock().unwrap().recent_traces = vec![record];
         snapshot.lock().unwrap().recent_traces_generation = Some(generation);
-        // TTL expiry at 2_100: the next control request must clear it.
+        clock.store(100, std::sync::atomic::Ordering::Relaxed);
+        let r = handle_request(&diag, &snapshot, 2_150, ControlRequest::Status);
+        assert_eq!(r.capture.unwrap().mode, Mode::Off);
+        assert!(
+            snapshot.lock().unwrap().recent_traces.is_empty(),
+            "Status expiry clears the shared trace cache"
+        );
         let r = handle_request(&diag, &snapshot, 2_150, ControlRequest::Snapshot);
         assert_eq!(r.capture.unwrap().mode, Mode::Off);
         assert_eq!(
             r.snapshot.as_ref().unwrap().data["recent_traces"],
             serde_json::json!([])
         );
-        assert!(snapshot.lock().unwrap().recent_traces.is_empty());
 
         // A record from another generation (re-enable) is also dropped.
         let _ = handle_request(

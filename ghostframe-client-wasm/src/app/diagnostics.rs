@@ -297,7 +297,7 @@ fn snapshot_json_at(now_ms: u64) -> String {
     let active = expire(now_ms);
     use wasm_bindgen::JsValue as V;
     const JS: &str = concat!(
-        r#"const t=[],i=10;for(;i<v.length;i+=9)t.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
+        r#"for(var t=[],i=10;i<v.length;i+=9)t.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
         env!("GHOSTFRAME_CLIENT_VERSION"),
         r#"",captured_at_ms:v[0],capture:{mode:v[1]&2?'capture':'off',detail_entries:v[1]>>2},stats_line:{drained:[v[2],v[3],v[4],v[5]],latest_latency:v[6]<0?null:{total_us:v[6],server_us:v[7]}},core_stats:{samples_accepted:v[8],samples_rejected:v[9]},capabilities:{supports_h264:!!(v[1]&1)},recent_errors:e?e.split('\n').map(s=>({message:s.replace(/https?:\/\/\S+|(?<!\w)\/\S+|(tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(\.\d{1,3}){3}|[\da-f:]*::[\da-f:.]+|([\da-f]{1,4}:){7}[\da-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')})):[],traces:t})"#
     );
@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(trace["server_us"], 4_500);
         assert_eq!(trace["stages"][0], 2_000);
         assert_eq!(trace["stages"][1], 2_500);
-        assert_eq!(trace["captured_at_us"], 1_000);
+        assert_eq!(trace["captured_at_us"], 9_000);
         assert_eq!(trace["presented_at_us"], 40_000);
 
         set_capture(false);

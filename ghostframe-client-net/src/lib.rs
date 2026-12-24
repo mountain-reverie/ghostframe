@@ -952,6 +952,21 @@ impl ClientNet {
         self.core.server_trace_records()
     }
 
+    /// Drop the core's authoritative trace rings without changing its
+    /// capture flag. Called when the shared diagnostics rings are cleared or
+    /// a new capture window starts.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reset_trace_rings(&mut self) {
+        self.core.clear_trace_samples();
+        self.core.clear_server_trace_records();
+    }
+
+    /// Drop only the core's server trace records without changing capture.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn clear_server_trace_records(&mut self) {
+        self.core.clear_server_trace_records();
+    }
+
     /// Feed bytes read from the feedback stream's return half into the
     /// core's server-stream parser (stats samples / trace records). Native
     /// only: the wasm app calls the core parser directly.

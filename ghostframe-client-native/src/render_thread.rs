@@ -1219,7 +1219,7 @@ mod tests {
                 total_us: 1_250,
                 server_us: 400,
                 stages: [250, 150],
-                captured_at_us: 900,
+                captured_at_us: 11_250,
                 presented_at_us: 12_500,
             }
         );

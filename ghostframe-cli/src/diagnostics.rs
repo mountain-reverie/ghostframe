@@ -9,10 +9,11 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ghostframe_diagnostics::{
-    AttrValue, Bundle, CaptureStatus, ControlRequest, ControlResponse, KeyValue, LogRecord, Metric,
-    MetricKind, MetricPoint, Mode, Resource, ServerTraceRecord, Snapshot, TokenTable, TraceSample,
-    build_traces_with_stats, bundle_salt, logs_jsonl_line, metrics_jsonl_line, resource, send_unix,
-    server_socket_path, socket_dir, traces_jsonl_line,
+    AttrValue, Bundle, CaptureStatus, ControlRequest, ControlResponse, DEFAULT_CAPTURE_TTL_MS,
+    KeyValue, LogRecord, MAX_CAPTURE_TTL_MS, Metric, MetricKind, MetricPoint, Mode, Resource,
+    ServerTraceRecord, Snapshot, TokenTable, TraceJoinStats, TraceSample, build_traces_with_stats,
+    bundle_salt, logs_jsonl_line, metrics_jsonl_line, resource, send_unix, server_socket_path,
+    socket_dir, traces_jsonl_line,
 };
 use serde_json::Value;
 
@@ -22,6 +23,10 @@ use crate::commands::CommandError;
 mod native;
 
 pub(crate) use native::{SocketGuard, spawn_native_control};
+
+/// Extra capture window kept after the requested collection duration so the
+/// snapshot requests still read a live window.
+const COLLECT_SNAPSHOT_GRACE_MS: u64 = 2_000;
 
 /// Options for [`collect`].
 #[derive(Debug, Clone)]
@@ -51,6 +56,12 @@ pub struct CollectReport {
 struct JournaldOutput {
     lines: Vec<String>,
     note: Option<String>,
+}
+
+#[derive(Default)]
+struct TraceSource {
+    samples: Vec<TraceSample>,
+    server_records: Vec<ServerTraceRecord>,
 }
 
 /// `$XDG_RUNTIME_DIR/ghostframe`, the directory holding the local diagnostics
@@ -175,6 +186,7 @@ fn collect_with_salt(
     fixed_salt: Option<[u8; 16]>,
 ) -> Result<CollectReport, CommandError> {
     validate_output(&options.out)?;
+    let collection_ttl = effective_collection_ttl(options)?;
     let client_json_input = match &options.client_json {
         Some(path) => Some(load_client_json(path)?),
         None => None,
@@ -211,8 +223,8 @@ fn collect_with_salt(
     // exactly those on every return path (including write errors).
     let mut disable_guard = DisableGuard::default();
     if let Some(duration_ms) = options.duration_ms {
-        let request = ControlRequest::Enable {
-            ttl_ms: options.ttl_ms,
+        let request = ControlRequest::BeginCollection {
+            ttl_ms: collection_ttl,
         };
         let mut enabled_any = false;
         if let Some(server) = &server_path {
@@ -300,7 +312,9 @@ fn collect_with_salt(
         match send_unix(server, &ControlRequest::Snapshot) {
             Ok(response) if response.ok => {
                 if let Some(capture) = response.capture {
-                    server_capture.get_or_insert(capture);
+                    // The snapshot response's status is newer than the earlier
+                    // Status response; prefer it when present.
+                    server_capture = Some(capture);
                 }
                 if let Some(snapshot) = response.snapshot {
                     server_snapshot = Some(snapshot);
@@ -380,14 +394,14 @@ fn collect_with_salt(
         .unwrap_or_else(off_capture_status);
     let mut bundle = Bundle::new(env!("CARGO_PKG_VERSION"), now_unix_ms(), capture.clone());
     bundle.manifest.sources.push("server".to_string());
-    let mut client_samples: Vec<TraceSample> = Vec::new();
-    let mut server_records: Vec<ServerTraceRecord> = Vec::new();
+    let mut trace_sources: Vec<TraceSource> = Vec::new();
+    let mut server_snapshot_records: Vec<ServerTraceRecord> = Vec::new();
     let mut malformed_traces = 0usize;
     if let Some(snapshot) = &server_snapshot {
         let (records, skipped) =
             parse_server_trace_records_value(snapshot.data.get("recent_traces"));
         malformed_traces += skipped;
-        merge_server_trace_records(&mut server_records, &records);
+        merge_server_trace_records(&mut server_snapshot_records, &records);
     }
     if let Some(snapshot) = &client_snapshot {
         let (samples, skipped) = parse_trace_samples_value(
@@ -397,15 +411,23 @@ fn collect_with_salt(
                 .or_else(|| snapshot.data.get("traces")),
         );
         malformed_traces += skipped;
-        merge_trace_samples(&mut client_samples, &samples);
         let (records, skipped) =
             parse_server_trace_records_value(snapshot.data.get("server_trace_records"));
         malformed_traces += skipped;
-        merge_server_trace_records(&mut server_records, &records);
+        let mut source = TraceSource::default();
+        merge_trace_samples(&mut source.samples, &samples);
+        merge_server_trace_records(&mut source.server_records, &records);
+        if !source.samples.is_empty() || !source.server_records.is_empty() {
+            trace_sources.push(source);
+        }
     }
     if let Some(input) = &client_json_input {
-        merge_trace_samples(&mut client_samples, &input.samples);
-        merge_server_trace_records(&mut server_records, &input.server_records);
+        let mut source = TraceSource::default();
+        merge_trace_samples(&mut source.samples, &input.samples);
+        merge_server_trace_records(&mut source.server_records, &input.server_records);
+        if !source.samples.is_empty() || !source.server_records.is_empty() {
+            trace_sources.push(source);
+        }
     }
     if malformed_traces > 0 {
         push_note(
@@ -465,8 +487,51 @@ fn collect_with_salt(
         },
     };
     let anchor_unix_nano = bundle.manifest.created_at_ms.saturating_mul(1_000_000);
-    let (spans, trace_stats) =
-        build_traces_with_stats(salt, anchor_unix_nano, &client_samples, &server_records);
+    // Keep each client source's samples and server records together, and only
+    // join records received over that same client session. The server's
+    // snapshot ring is from the server process without a shared session id, so
+    // it is never joined across processes; unpaired records are counted as
+    // skipped instead of being attributed to another session.
+    let mut spans = Vec::new();
+    let mut trace_stats = TraceJoinStats::default();
+    for (index, source) in trace_sources.iter().enumerate() {
+        let mut source_salt = salt;
+        if index > 0 {
+            let bytes = (index as u64).to_le_bytes();
+            for (slot, byte) in source_salt[12..].iter_mut().zip(bytes) {
+                *slot ^= byte;
+            }
+        }
+        let (source_spans, stats) = build_traces_with_stats(
+            source_salt,
+            anchor_unix_nano,
+            &source.samples,
+            &source.server_records,
+        );
+        spans.extend(source_spans);
+        trace_stats.traces += stats.traces;
+        trace_stats.joined += stats.joined;
+        trace_stats.client_only += stats.client_only;
+        trace_stats.server_only += stats.server_only;
+    }
+    let verified_server_keys: Vec<(u32, u32)> = trace_sources
+        .iter()
+        .flat_map(|source| {
+            source
+                .server_records
+                .iter()
+                .map(|record| (record.frame_seq, record.input_echo))
+        })
+        .collect();
+    let unverified_records: Vec<ServerTraceRecord> = server_snapshot_records
+        .into_iter()
+        .filter(|record| !verified_server_keys.contains(&(record.frame_seq, record.input_echo)))
+        .collect();
+    if !unverified_records.is_empty() {
+        let (_, skipped) =
+            build_traces_with_stats(salt, anchor_unix_nano, &[], &unverified_records);
+        trace_stats.server_only += skipped.server_only;
+    }
     if trace_stats.traces > 0 {
         push_note(
             &mut notes,
@@ -579,6 +644,36 @@ fn validate_output(out: &Path) -> Result<(), CommandError> {
             out.display()
         ))),
     }
+}
+
+fn effective_collection_ttl(options: &CollectOptions) -> Result<Option<u64>, CommandError> {
+    let requested = match options.ttl_ms {
+        None | Some(0) => DEFAULT_CAPTURE_TTL_MS,
+        Some(ttl) if ttl > MAX_CAPTURE_TTL_MS => {
+            return Err(CommandError::Message(format!(
+                "ttl {ttl} ms exceeds the maximum capture TTL of {MAX_CAPTURE_TTL_MS} ms"
+            )));
+        }
+        Some(ttl) => ttl,
+    };
+    let Some(duration) = options.duration_ms else {
+        return Ok(None);
+    };
+    if duration > MAX_CAPTURE_TTL_MS {
+        return Err(CommandError::Message(format!(
+            "duration {duration} ms exceeds the maximum capture TTL of {MAX_CAPTURE_TTL_MS} ms"
+        )));
+    }
+    let needed = duration
+        .checked_add(COLLECT_SNAPSHOT_GRACE_MS)
+        .filter(|needed| *needed <= MAX_CAPTURE_TTL_MS)
+        .ok_or_else(|| {
+            CommandError::Message(format!(
+                "duration {duration} ms plus {COLLECT_SNAPSHOT_GRACE_MS} ms snapshot grace \
+                 exceeds the maximum capture TTL of {MAX_CAPTURE_TTL_MS} ms"
+            ))
+        })?;
+    Ok(Some(requested.max(needed)))
 }
 
 fn is_tar_gz(path: &Path) -> bool {
@@ -1100,7 +1195,7 @@ impl DisableGuard {
 impl Drop for DisableGuard {
     fn drop(&mut self) {
         for socket in &self.sockets {
-            let _ = send_unix(socket, &ControlRequest::Disable);
+            let _ = send_unix(socket, &ControlRequest::EndCollection);
         }
     }
 }
@@ -1358,6 +1453,26 @@ mod tests {
             initial: CaptureStatus,
             snapshot_data: Value,
         ) -> Self {
+            Self::start_inner(path, role, initial, snapshot_data, None)
+        }
+
+        fn start_with_snapshot_capture(
+            path: &Path,
+            role: &'static str,
+            initial: CaptureStatus,
+            snapshot_data: Value,
+            snapshot_capture: Option<CaptureStatus>,
+        ) -> Self {
+            Self::start_inner(path, role, initial, snapshot_data, snapshot_capture)
+        }
+
+        fn start_inner(
+            path: &Path,
+            role: &'static str,
+            initial: CaptureStatus,
+            snapshot_data: Value,
+            snapshot_capture: Option<CaptureStatus>,
+        ) -> Self {
             let listener = UnixListener::bind(path).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
             listener.set_nonblocking(true).unwrap();
@@ -1372,6 +1487,8 @@ mod tests {
             };
             let handle = std::thread::spawn(move || {
                 let mut capture = initial;
+                let mut manual = capture.mode == Mode::Capture;
+                let mut collections = 0u32;
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
@@ -1394,12 +1511,48 @@ mod tests {
                                 },
                                 ControlRequest::Enable { ttl_ms } => {
                                     let ttl = ttl_ms.filter(|v| *v > 0).unwrap_or(60_000);
-                                    capture = CaptureStatus {
-                                        mode: Mode::Capture,
-                                        window_start_ms: Some(1000),
-                                        window_end_ms: Some(1000 + ttl),
-                                        generation: capture.generation + 1,
-                                    };
+                                    if capture.mode != Mode::Capture {
+                                        capture.generation += 1;
+                                        capture.window_start_ms = Some(1000);
+                                    }
+                                    capture.mode = Mode::Capture;
+                                    capture.window_end_ms = Some(1000 + ttl);
+                                    manual = true;
+                                    ControlResponse {
+                                        ok: true,
+                                        capture: Some(capture.clone()),
+                                        snapshot: None,
+                                        error: None,
+                                    }
+                                }
+                                ControlRequest::BeginCollection { ttl_ms } => {
+                                    let ttl = ttl_ms.filter(|v| *v > 0).unwrap_or(60_000);
+                                    if capture.mode != Mode::Capture {
+                                        capture.generation += 1;
+                                        capture.window_start_ms = Some(1000);
+                                        capture.mode = Mode::Capture;
+                                    }
+                                    capture.window_end_ms = Some(1000 + ttl);
+                                    collections = collections.saturating_add(1);
+                                    ControlResponse {
+                                        ok: true,
+                                        capture: Some(capture.clone()),
+                                        snapshot: None,
+                                        error: None,
+                                    }
+                                }
+                                ControlRequest::EndCollection => {
+                                    if capture.mode == Mode::Capture {
+                                        collections = collections.saturating_sub(1);
+                                        if collections == 0 && !manual {
+                                            capture = CaptureStatus {
+                                                mode: Mode::Off,
+                                                window_start_ms: None,
+                                                window_end_ms: None,
+                                                generation: capture.generation + 1,
+                                            };
+                                        }
+                                    }
                                     ControlResponse {
                                         ok: true,
                                         capture: Some(capture.clone()),
@@ -1408,6 +1561,8 @@ mod tests {
                                     }
                                 }
                                 ControlRequest::Disable | ControlRequest::Clear => {
+                                    manual = false;
+                                    collections = 0;
                                     capture = CaptureStatus {
                                         mode: Mode::Off,
                                         window_start_ms: None,
@@ -1423,7 +1578,9 @@ mod tests {
                                 }
                                 ControlRequest::Snapshot => ControlResponse {
                                     ok: true,
-                                    capture: Some(capture.clone()),
+                                    capture: Some(
+                                        snapshot_capture.clone().unwrap_or_else(|| capture.clone()),
+                                    ),
                                     snapshot: Some(Snapshot {
                                         source: source.into(),
                                         captured_at_ms: 1234,
@@ -1474,6 +1631,22 @@ mod tests {
     fn bind_server_with_data(runtime: &Path, initial: CaptureStatus, data: Value) -> MockEndpoint {
         ensure_socket_dir(runtime).unwrap();
         MockEndpoint::start_with_data(&server_socket_path(runtime), "server", initial, data)
+    }
+
+    fn bind_server_with_snapshot_capture(
+        runtime: &Path,
+        initial: CaptureStatus,
+        data: Value,
+        snapshot_capture: CaptureStatus,
+    ) -> MockEndpoint {
+        ensure_socket_dir(runtime).unwrap();
+        MockEndpoint::start_with_snapshot_capture(
+            &server_socket_path(runtime),
+            "server",
+            initial,
+            data,
+            Some(snapshot_capture),
+        )
     }
 
     fn bind_client_with_data(
@@ -1717,11 +1890,11 @@ mod tests {
         let requests = server.finish();
         assert_eq!(
             requests.first(),
-            Some(&ControlRequest::Enable { ttl_ms: Some(5000) })
+            Some(&ControlRequest::BeginCollection { ttl_ms: Some(5000) })
         );
         assert!(requests.contains(&ControlRequest::Status));
         assert!(requests.contains(&ControlRequest::Snapshot));
-        assert_eq!(requests.last(), Some(&ControlRequest::Disable));
+        assert_eq!(requests.last(), Some(&ControlRequest::EndCollection));
 
         assert_eq!(report.out, out);
         assert_eq!(report.capture.mode, Mode::Capture);
@@ -1818,7 +1991,11 @@ mod tests {
         assert!(
             !requests.iter().any(|r| matches!(
                 r,
-                ControlRequest::Enable { .. } | ControlRequest::Disable | ControlRequest::Clear
+                ControlRequest::Enable { .. }
+                    | ControlRequest::BeginCollection { .. }
+                    | ControlRequest::EndCollection
+                    | ControlRequest::Disable
+                    | ControlRequest::Clear
             )),
             "plain collect must not change mode: {requests:?}"
         );
@@ -2051,14 +2228,105 @@ mod tests {
         let client_requests = client.finish();
         assert_eq!(
             server_requests.first(),
-            Some(&ControlRequest::Enable { ttl_ms: Some(2500) })
+            Some(&ControlRequest::BeginCollection { ttl_ms: Some(2500) })
         );
         assert_eq!(
             client_requests.first(),
-            Some(&ControlRequest::Enable { ttl_ms: Some(2500) })
+            Some(&ControlRequest::BeginCollection { ttl_ms: Some(2500) })
         );
-        assert_eq!(client_requests.last(), Some(&ControlRequest::Disable));
+        assert_eq!(client_requests.last(), Some(&ControlRequest::EndCollection));
         assert_eq!(report.capture.mode, Mode::Capture);
+    }
+
+    #[test]
+    fn collect_extends_ttl_for_duration_and_rejects_over_limit() {
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        let server = bind_server(&runtime, off_status());
+        let out = tmp.path().join("bundle");
+        let opts = CollectOptions {
+            out,
+            ttl_ms: Some(500),
+            duration_ms: Some(0),
+            since_lines: 10,
+            client_json: None,
+        };
+        collect_with(&opts, Some(&runtime), |_| JournaldOutput::default()).unwrap();
+        let requests = server.finish();
+        assert_eq!(
+            requests.first(),
+            Some(&ControlRequest::BeginCollection {
+                ttl_ms: Some(COLLECT_SNAPSHOT_GRACE_MS)
+            }),
+            "requested TTL too short for snapshots is raised to duration + grace"
+        );
+
+        // A duration that cannot fit inside the maximum capture TTL is refused
+        // before any control socket is contacted.
+        let tmp2 = TempDir::new();
+        let runtime2 = tmp2.path().join("runtime");
+        let server2 = bind_server(&runtime2, off_status());
+        let opts2 = CollectOptions {
+            out: tmp2.path().join("bundle"),
+            ttl_ms: None,
+            duration_ms: Some(MAX_CAPTURE_TTL_MS),
+            since_lines: 10,
+            client_json: None,
+        };
+        let err = collect_with(&opts2, Some(&runtime2), |_| JournaldOutput::default())
+            .expect_err("duration over supported collect window must fail");
+        assert!(err.to_string().contains("maximum capture TTL"), "{err}");
+        assert!(
+            server2.finish().is_empty(),
+            "validation must happen before enabling capture"
+        );
+
+        // Explicit TTL over the runtime maximum is refused too.
+        let opts3 = CollectOptions {
+            out: tmp2.path().join("bundle3"),
+            ttl_ms: Some(MAX_CAPTURE_TTL_MS + 1),
+            duration_ms: Some(0),
+            since_lines: 10,
+            client_json: None,
+        };
+        let err = collect_with(&opts3, None, |_| JournaldOutput::default())
+            .expect_err("ttl over maximum must fail");
+        assert!(err.to_string().contains("maximum capture TTL"), "{err}");
+    }
+
+    #[test]
+    fn collect_prefers_snapshot_response_capture_status() {
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        let server = bind_server_with_snapshot_capture(
+            &runtime,
+            capture_status(),
+            serde_json::json!({
+                "version": "9.9.9-test",
+                "recent_traces": []
+            }),
+            off_status(),
+        );
+        let out = tmp.path().join("bundle");
+        let opts = CollectOptions {
+            out: out.clone(),
+            ttl_ms: None,
+            duration_ms: None,
+            since_lines: 10,
+            client_json: None,
+        };
+        let report = collect_with(&opts, Some(&runtime), |_| JournaldOutput::default()).unwrap();
+        let requests = server.finish();
+        assert!(requests.contains(&ControlRequest::Status));
+        assert!(requests.contains(&ControlRequest::Snapshot));
+        assert_eq!(
+            report.capture.mode,
+            Mode::Off,
+            "snapshot response status overrides earlier status"
+        );
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest.capture.mode, Mode::Off);
     }
 
     fn trace_client_sample(frame_seq: u32, input_echo: u32) -> Value {
@@ -2123,7 +2391,7 @@ mod tests {
                 "connected": true,
                 "frames_presented": 2,
                 "trace_samples": [trace_client_sample(42, 1000), sample43],
-                "server_trace_records": []
+                "server_trace_records": [trace_server_record(42, 1000)]
             }),
         );
         let out = tmp.path().join("bundle");
@@ -2389,6 +2657,134 @@ mod tests {
         assert!(
             fs::read(out.join("traces.otlp.jsonl")).unwrap().is_empty(),
             "server-only record must not fabricate a trace"
+        );
+    }
+
+    #[test]
+    fn collect_does_not_join_unverified_server_snapshot_traces() {
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        let server = bind_server_with_data(
+            &runtime,
+            off_status(),
+            serde_json::json!({
+                "version": "9.9.9-test",
+                "recent_traces": [trace_server_record(42, 1000)]
+            }),
+        );
+        let client = bind_client_with_data(
+            &runtime,
+            324,
+            off_status(),
+            serde_json::json!({
+                "connected": true,
+                "trace_samples": [trace_client_sample(42, 1000)],
+                "server_trace_records": []
+            }),
+        );
+        let out = tmp.path().join("bundle");
+        let opts = CollectOptions {
+            out: out.clone(),
+            ttl_ms: None,
+            duration_ms: None,
+            since_lines: 10,
+            client_json: None,
+        };
+        let report = collect_with_salt(
+            &opts,
+            Some(&runtime),
+            |_| JournaldOutput::default(),
+            Some([0x33; 16]),
+        )
+        .unwrap();
+        let _ = server.finish();
+        let _ = client.finish();
+        assert!(
+            report.notes.iter().any(|note| {
+                note.starts_with("traces: 1 (joins: 0, client-only: 1, skipped server-only: 1")
+            }),
+            "{:?}",
+            report.notes
+        );
+        let traces = fs::read_to_string(out.join("traces.otlp.jsonl")).unwrap();
+        let roots = parse_trace_roots(&traces);
+        assert_eq!(roots.len(), 1);
+        assert!(
+            !traces.contains("server.frame.analyze"),
+            "unverified server snapshot timings must not be attributed to the client session: {traces}"
+        );
+    }
+
+    #[test]
+    fn collect_keeps_native_and_browser_client_sources_separate() {
+        let salt = [0x44u8; 16];
+        let tmp = TempDir::new();
+        let runtime = tmp.path().join("runtime");
+        let server = bind_server(&runtime, off_status());
+        let client = bind_client_with_data(
+            &runtime,
+            325,
+            off_status(),
+            serde_json::json!({
+                "connected": true,
+                "trace_samples": [trace_client_sample(42, 1000)],
+                "server_trace_records": []
+            }),
+        );
+        let browser_json = tmp.path().join("browser.json");
+        fs::write(
+            &browser_json,
+            serde_json::to_vec(&serde_json::json!({
+                "traces": [trace_client_sample(42, 1000)],
+                "server_trace_records": [trace_server_record(42, 1000)]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let out = tmp.path().join("bundle");
+        let opts = CollectOptions {
+            out: out.clone(),
+            ttl_ms: None,
+            duration_ms: None,
+            since_lines: 10,
+            client_json: Some(browser_json),
+        };
+        let report = collect_with_salt(
+            &opts,
+            Some(&runtime),
+            |_| JournaldOutput::default(),
+            Some(salt),
+        )
+        .unwrap();
+        let _ = server.finish();
+        let _ = client.finish();
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.starts_with("traces: 2")),
+            "{:?}",
+            report.notes
+        );
+        let traces = fs::read_to_string(out.join("traces.otlp.jsonl")).unwrap();
+        let roots = parse_trace_roots(&traces);
+        assert_eq!(
+            roots.len(),
+            2,
+            "each client source contributes its own root"
+        );
+        let native_id = hex(&ghostframe_diagnostics::trace_id_for(salt, 42, 1000));
+        assert!(
+            roots
+                .iter()
+                .any(|root| root["traceId"] == native_id.as_str()),
+            "first source keeps the bundle salt"
+        );
+        assert_ne!(roots[0]["traceId"], roots[1]["traceId"]);
+        let analyze_count = traces.matches("server.frame.analyze").count();
+        assert_eq!(
+            analyze_count, 1,
+            "only the source carrying its own server records joins them"
         );
     }
 

@@ -130,6 +130,15 @@ async fn settle() {
     leptos::task::tick().await;
 }
 
+async fn sleep_ms(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        let _ = web_sys::window()
+            .unwrap()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
 /// Install local-only spies: intercept object-URL creation/revocation and
 /// anchor clicks so the download stays in the page, and count network calls.
 fn install_spies() {
@@ -225,6 +234,11 @@ async fn diagnostics_checkbox_toggles_capture_and_keeps_existing_toggles() {
 
     let checkbox: web_sys::HtmlInputElement =
         query(&container, "[data-testid=\"diagnostics-capture-toggle\"]").unchecked_into();
+    assert_eq!(
+        checkbox.get_attribute("aria-label").as_deref(),
+        Some("Capture"),
+        "capture checkbox has an accessible name"
+    );
     assert!(!checkbox.checked(), "capture starts off");
     assert!(!test_capturing());
     assert_eq!(
@@ -359,4 +373,56 @@ async fn download_button_builds_a_local_json_blob_with_no_network_request() {
     );
     assert_eq!(spy_number("xhr"), 0.0);
     assert_eq!(spy_number("beacons"), 0.0);
+}
+
+#[wasm_bindgen_test]
+async fn diagnostics_checkbox_tracks_latest_and_expired_capture_state() {
+    clear_storage();
+    set_storage(STORAGE_KEY, "1");
+    let (diag, _) = test_hooks();
+    let container = mount_with(&new_core(), Logging::load(), diag);
+    settle().await;
+
+    let checkbox: web_sys::HtmlInputElement =
+        query(&container, "[data-testid=\"diagnostics-capture-toggle\"]").unchecked_into();
+    assert!(!checkbox.checked());
+
+    // State changed by another control/JS call is reflected by the open panel.
+    test_set_capturing(true);
+    sleep_ms(350).await;
+    assert!(
+        checkbox.checked(),
+        "panel syncs to externally enabled state"
+    );
+
+    // A click must toggle the latest backend state, not a stale mount-time or
+    // stale DOM value.
+    checkbox.set_checked(false);
+    checkbox.click();
+    settle().await;
+    assert!(!test_capturing(), "click used the current true state");
+    assert!(!checkbox.checked());
+
+    // Simulated TTL expiry drops capture; the checkbox follows without a click.
+    test_set_capturing(true);
+    sleep_ms(350).await;
+    assert!(checkbox.checked());
+    test_set_capturing(false);
+    sleep_ms(350).await;
+    assert!(!checkbox.checked(), "expiry unchecks the capture checkbox");
+
+    // Closing and reopening the panel keeps it synchronized with capture.
+    tab(&container).click();
+    settle().await;
+    test_set_capturing(true);
+    sleep_ms(350).await;
+    tab(&container).click();
+    settle().await;
+    let checkbox: web_sys::HtmlInputElement =
+        query(&container, "[data-testid=\"diagnostics-capture-toggle\"]").unchecked_into();
+    assert!(
+        checkbox.checked(),
+        "reopened panel shows live capture state"
+    );
+    test_set_capturing(false);
 }

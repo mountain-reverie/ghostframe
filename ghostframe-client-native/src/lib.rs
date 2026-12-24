@@ -220,6 +220,9 @@ pub(crate) struct NativeDiagnosticsState {
     server_trace_records: Vec<ServerTraceRecord>,
     recent_errors: Vec<NativeDiagnosticEvent>,
     core_stats: NativeCoreStats,
+    /// Bumped whenever rings must be cleared in the net thread's authoritative
+    /// `ClientNet` copies as well (capture transition, reset or explicit clear).
+    trace_epoch: u64,
 }
 
 impl Default for NativeDiagnosticsState {
@@ -233,6 +236,7 @@ impl Default for NativeDiagnosticsState {
             server_trace_records: Vec::new(),
             recent_errors: Vec::new(),
             core_stats: NativeCoreStats::default(),
+            trace_epoch: 0,
         }
     }
 }
@@ -277,10 +281,8 @@ impl NativeDiagnosticsState {
             return false;
         }
         self.trace_capture = on;
-        if !on {
-            self.trace_samples.clear();
-            self.server_trace_records.clear();
-        }
+        self.trace_samples.clear();
+        self.server_trace_records.clear();
         true
     }
 
@@ -290,6 +292,16 @@ impl NativeDiagnosticsState {
 
     fn clear_server_trace_records(&mut self) {
         self.server_trace_records.clear();
+    }
+
+    fn reset_trace_rings(&mut self) {
+        self.trace_samples.clear();
+        self.server_trace_records.clear();
+    }
+
+    fn bump_trace_epoch(&mut self, slot: &AtomicU64) {
+        self.trace_epoch = self.trace_epoch.wrapping_add(1);
+        slot.store(self.trace_epoch, AtomicOrdering::Release);
     }
 }
 
@@ -301,6 +313,9 @@ pub struct DiagnosticsHandle {
     state: Arc<Mutex<NativeDiagnosticsState>>,
     /// Mirrors `trace_capture` for the net thread's off-path atomic check.
     capture_flag: Arc<AtomicBool>,
+    /// Mirrors `trace_epoch` for the net thread's ring-clear check without
+    /// taking the state mutex while nothing changed.
+    trace_epoch: Arc<AtomicU64>,
     /// Frames published by the render thread; atomic so the render thread
     /// does not take the state mutex for a frame without an echoed input.
     frames_presented: Arc<AtomicU64>,
@@ -334,6 +349,10 @@ impl DiagnosticsHandle {
         Arc::clone(&self.capture_flag)
     }
 
+    pub(crate) fn trace_epoch(&self) -> u64 {
+        self.trace_epoch.load(AtomicOrdering::Acquire)
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision.load(AtomicOrdering::Acquire)
     }
@@ -359,22 +378,32 @@ impl DiagnosticsHandle {
         self.bump_revision();
     }
 
-    /// Turn detailed trace sample capture on or off. Turning it off clears the
-    /// captured rings. Returns whether the flag changed.
+    /// Turn detailed trace sample capture on or off. Turning it either way
+    /// clears the captured rings and bumps the epoch the net thread observes.
+    /// Returns whether the flag changed. The state update and atomic mirror
+    /// happen under the same state mutex so concurrent calls stay consistent.
     pub fn set_trace_capture(&self, on: bool) -> bool {
-        if self.capture_flag.load(AtomicOrdering::Relaxed) == on {
-            return false;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = state.set_trace_capture(on);
+        if changed {
+            state.bump_trace_epoch(&self.trace_epoch);
         }
-        let changed = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_trace_capture(on);
         self.capture_flag.store(on, AtomicOrdering::Release);
+        drop(state);
         if changed {
             self.bump_revision();
         }
         changed
+    }
+
+    /// Clear both live rings and bump the epoch without changing the capture
+    /// flag (used when a new capture window starts after expiry).
+    pub fn reset_trace_rings(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.reset_trace_rings();
+        state.bump_trace_epoch(&self.trace_epoch);
+        drop(state);
+        self.bump_revision();
     }
 
     /// Drop captured trace samples without changing the capture flag.
@@ -387,11 +416,13 @@ impl DiagnosticsHandle {
     }
 
     /// Drop captured server trace records without changing the capture flag.
+    /// The epoch bump makes the net thread clear its authoritative ring too,
+    /// so a mirror cannot restore records from before the clear.
     pub fn clear_server_trace_records(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear_server_trace_records();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.clear_server_trace_records();
+        state.bump_trace_epoch(&self.trace_epoch);
+        drop(state);
         self.bump_revision();
     }
 
@@ -522,6 +553,9 @@ pub struct Client {
     diagnostics: DiagnosticsHandle,
     /// Last trace-capture state sent to the net thread's core.
     net_trace_capture: AtomicBool,
+    /// Serializes the complete capture transition: diagnostics state update,
+    /// `net_trace_capture`, and command enqueueing as one ordered operation.
+    trace_transition: Mutex<()>,
 }
 
 impl Client {
@@ -575,6 +609,7 @@ impl Client {
             session_base: Mutex::new(Instant::now()),
             diagnostics: DiagnosticsHandle::new(),
             net_trace_capture: AtomicBool::new(false),
+            trace_transition: Mutex::new(()),
         })
     }
 
@@ -626,8 +661,12 @@ impl Client {
     /// Enable or disable trace sample capture for this client. A connected
     /// session is also told to start/stop sending server trace records.
     pub fn set_trace_capture(&self, on: bool) {
+        let _transition = self
+            .trace_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.diagnostics.set_trace_capture(on);
-        let previous = self.net_trace_capture.swap(on, AtomicOrdering::Relaxed);
+        let previous = self.net_trace_capture.swap(on, AtomicOrdering::AcqRel);
         if previous != on && self.net_cmd_tx.is_some() {
             self.send_net_command(NetCommand::SetTraceCapture { on });
         }
@@ -639,8 +678,17 @@ impl Client {
     }
 
     /// Drop captured server trace records without changing the capture flag.
+    /// The shared snapshot and the net thread's authoritative ring are both
+    /// cleared in the same serialized transition.
     pub fn clear_server_trace_records(&self) {
+        let _transition = self
+            .trace_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.diagnostics.clear_server_trace_records();
+        if self.net_cmd_tx.is_some() {
+            self.send_net_command(NetCommand::ClearServerTraceRecords);
+        }
     }
 
     /// The H.264 capability this client actually advertises.
@@ -1304,6 +1352,10 @@ mod diagnostics_tests {
         let handle = client.diagnostics_handle();
         assert!(!handle.is_trace_capturing());
         assert!(handle.set_trace_capture(true));
+        assert_eq!(
+            handle.capture_flag().load(AtomicOrdering::Acquire),
+            handle.is_trace_capturing()
+        );
         assert!(
             !handle.set_trace_capture(true),
             "unchanged toggle reports false"
@@ -1311,9 +1363,41 @@ mod diagnostics_tests {
         assert!(handle.is_trace_capturing());
         assert!(handle.trace_samples().is_empty());
         handle.clear_trace_samples();
+        let epoch = handle.trace_epoch();
         handle.clear_server_trace_records();
+        assert!(handle.trace_epoch() != epoch);
+        assert!(
+            handle.is_trace_capturing(),
+            "clearing server records preserves capture"
+        );
         assert!(handle.set_trace_capture(false));
         assert!(!handle.is_trace_capturing());
+        assert_eq!(
+            handle.capture_flag().load(AtomicOrdering::Acquire),
+            handle.is_trace_capturing()
+        );
+    }
+
+    #[test]
+    fn concurrent_trace_capture_calls_keep_state_and_atomic_in_sync() {
+        let handle = Arc::new(DiagnosticsHandle::default());
+        let threads: Vec<_> = (0..4)
+            .map(|worker| {
+                let handle = Arc::clone(&handle);
+                std::thread::spawn(move || {
+                    for i in 0..500 {
+                        handle.set_trace_capture((i + worker) % 2 == 0);
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(
+            handle.is_trace_capturing(),
+            handle.capture_flag().load(AtomicOrdering::Acquire)
+        );
     }
 
     #[test]

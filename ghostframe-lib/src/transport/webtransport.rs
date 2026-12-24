@@ -171,6 +171,9 @@ pub struct WebTransportServer {
     /// The unwritten end of a stats frame quinn accepted only a prefix of.
     /// Written first on the next call, so a frame is never left torn.
     stats_tail: Vec<u8>,
+    /// Whether the held `stats_tail` belongs to an owner-only trace record.
+    /// Owner demotion must abort such a tail rather than finish it.
+    stats_tail_is_trace: bool,
     /// Streams whose first payload byte (after any WebTransport header) was
     /// the repair-status stream kind: the client-to-server status stream.
     /// The stream-kind byte is consumed; everything after it is status records.
@@ -215,6 +218,7 @@ impl WebTransportServer {
             last_feedback_stream: None,
             stats_stream: None,
             stats_tail: Vec::new(),
+            stats_tail_is_trace: false,
             repair_status_streams: std::collections::HashSet::new(),
             ended_status_streams: Vec::new(),
             feedback_classified: std::collections::HashSet::new(),
@@ -718,6 +722,7 @@ impl WebTransportServer {
         if self.stats_stream != Some(sid) {
             self.stats_stream = Some(sid);
             self.stats_tail.clear();
+            self.stats_tail_is_trace = false;
         }
         true
     }
@@ -734,6 +739,29 @@ impl WebTransportServer {
         self.stats_tail.len()
     }
 
+    /// Whether the held tail belongs to an owner-only trace frame.
+    #[cfg(test)]
+    pub(crate) fn stats_tail_is_trace(&self) -> bool {
+        self.stats_tail_is_trace
+    }
+
+    /// Drop a held trace tail after owner demotion and reset the shared return
+    /// stream so the already-sent prefix can never be completed or followed by
+    /// a stats frame that would desynchronise the reader.
+    pub fn abort_trace_tail(&mut self, conn: &mut Connection) -> bool {
+        if !self.stats_tail_is_trace {
+            return false;
+        }
+        self.stats_tail.clear();
+        self.stats_tail_is_trace = false;
+        if let Some(sid) = self.stats_stream.take() {
+            let _ = conn
+                .send_stream(sid)
+                .reset(quinn_proto::VarInt::from_u32(0));
+        }
+        true
+    }
+
     /// Write as much of a held stats tail as the stream takes. `Written` when
     /// nothing is owed any more (including when nothing was), `Blocked` when
     /// part is still owed, `StreamGone` (tail dropped) when the stream is
@@ -745,6 +773,7 @@ impl WebTransportServer {
         }
         let Some(sid) = self.stats_stream else {
             self.stats_tail.clear();
+            self.stats_tail_is_trace = false;
             return StatsWrite::NoStream;
         };
         match conn.send_stream(sid).write(&self.stats_tail) {
@@ -754,10 +783,12 @@ impl WebTransportServer {
             Err(quinn_proto::WriteError::Blocked) => {}
             Err(quinn_proto::WriteError::Stopped(_) | quinn_proto::WriteError::ClosedStream) => {
                 self.stats_tail.clear();
+                self.stats_tail_is_trace = false;
                 return StatsWrite::StreamGone;
             }
         }
         if self.stats_tail.is_empty() {
+            self.stats_tail_is_trace = false;
             StatsWrite::Written
         } else {
             StatsWrite::Blocked
@@ -773,6 +804,22 @@ impl WebTransportServer {
     /// A frame that is started is always completed, a prefix now and the rest
     /// at the head of the next call, so the reader never sees a torn frame.
     pub fn write_stats_frame(&mut self, conn: &mut Connection, frame: &[u8]) -> StatsWrite {
+        self.write_stream_frame(conn, frame, false)
+    }
+
+    /// Write one whole owner-only trace frame on the pinned return stream.
+    /// A partial write marks the held tail as trace so owner demotion can
+    /// abort it instead of finishing delivery.
+    pub fn write_trace_frame(&mut self, conn: &mut Connection, frame: &[u8]) -> StatsWrite {
+        self.write_stream_frame(conn, frame, true)
+    }
+
+    fn write_stream_frame(
+        &mut self,
+        conn: &mut Connection,
+        frame: &[u8],
+        is_trace: bool,
+    ) -> StatsWrite {
         let Some(sid) = self.stats_stream else {
             return StatsWrite::NoStream;
         };
@@ -781,9 +828,13 @@ impl WebTransportServer {
             return flushed;
         }
         match conn.send_stream(sid).write(frame) {
-            Ok(n) if n == frame.len() => StatsWrite::Written,
+            Ok(n) if n == frame.len() => {
+                self.stats_tail_is_trace = false;
+                StatsWrite::Written
+            }
             Ok(n) => {
                 self.stats_tail = frame[n..].to_vec();
+                self.stats_tail_is_trace = is_trace;
                 StatsWrite::Written
             }
             Err(quinn_proto::WriteError::Blocked) => StatsWrite::Blocked,

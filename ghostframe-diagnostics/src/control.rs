@@ -21,7 +21,15 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ControlRequest {
     Status,
-    Enable { ttl_ms: Option<u64> },
+    Enable {
+        ttl_ms: Option<u64>,
+    },
+    /// Start or extend capture for one timed collection lease.
+    BeginCollection {
+        ttl_ms: Option<u64>,
+    },
+    /// Release one timed collection lease (never an explicit manual disable).
+    EndCollection,
     Disable,
     Clear,
     Snapshot,
@@ -252,6 +260,14 @@ mod tests {
             r#"{"cmd":"status"}"#
         );
         assert_eq!(
+            serde_json::to_string(&ControlRequest::BeginCollection { ttl_ms: Some(5000) }).unwrap(),
+            r#"{"cmd":"begin_collection","ttl_ms":5000}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ControlRequest::EndCollection).unwrap(),
+            r#"{"cmd":"end_collection"}"#
+        );
+        assert_eq!(
             serde_json::to_string(&ControlRequest::Disable).unwrap(),
             r#"{"cmd":"disable"}"#
         );
@@ -266,6 +282,14 @@ mod tests {
         let parsed: ControlRequest =
             serde_json::from_str(r#"{"cmd":"enable","ttl_ms":5000}"#).unwrap();
         assert_eq!(parsed, ControlRequest::Enable { ttl_ms: Some(5000) });
+        let parsed: ControlRequest =
+            serde_json::from_str(r#"{"cmd":"begin_collection","ttl_ms":5000}"#).unwrap();
+        assert_eq!(
+            parsed,
+            ControlRequest::BeginCollection { ttl_ms: Some(5000) }
+        );
+        let parsed: ControlRequest = serde_json::from_str(r#"{"cmd":"end_collection"}"#).unwrap();
+        assert_eq!(parsed, ControlRequest::EndCollection);
     }
 
     #[test]
