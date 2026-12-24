@@ -245,13 +245,21 @@ impl IoBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{AccessConfig, LibConfig};
+    use crate::transport::client_caps::{ClientCapabilities, HelloMsg as BridgeHello};
+    use crate::transport::peer_auth::{
+        AccessPolicy, DenialLog, PeerGate, PeerIdentity, PeerIdentitySource, PeerLookup,
+        StaticIdentities,
+    };
+    use crate::transport::quic_pair::Pair;
     use ghostframe_diagnostics::Diagnostics;
     use ghostframe_protocol::stats::ServerFrameReader;
+    use std::sync::Mutex as StdMutex;
 
     fn bridge_with(diag: Option<Diagnostics>) -> IoBridge {
         let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
         let server = QuicServer::new().expect("QuicServer::new");
-        let cfg = crate::config::LibConfig {
+        let cfg = LibConfig {
             diagnostics: diag,
             ..Default::default()
         };
@@ -309,6 +317,206 @@ mod tests {
         let mut bytes = Vec::new();
         msg.encode(&mut bytes);
         b.dispatch_feedback_bytes(h, &bytes);
+    }
+
+    fn owner_identity() -> PeerIdentity {
+        PeerIdentity {
+            user_id: 100,
+            login_name: "owner@example.com".into(),
+            node_name: "server".into(),
+            tags: Vec::new(),
+        }
+    }
+
+    fn listed_identity() -> PeerIdentity {
+        PeerIdentity {
+            user_id: 8,
+            login_name: "guest@example.com".into(),
+            node_name: "guest-laptop".into(),
+            tags: Vec::new(),
+        }
+    }
+
+    fn test_policy() -> AccessPolicy {
+        AccessPolicy::new(
+            &owner_identity(),
+            &AccessConfig {
+                allowed_logins: vec!["guest@example.com".into()],
+                rejected: Vec::new(),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn static_gate(identity: PeerIdentity) -> PeerGate {
+        PeerGate::new(
+            Arc::new(test_policy()),
+            Arc::new(StaticIdentities {
+                by_ip: HashMap::new(),
+                fallback: Some(identity),
+            }),
+            Arc::new(DenialLog::new()),
+        )
+    }
+
+    struct SwitchIdentity(StdMutex<PeerLookup>);
+    impl PeerIdentitySource for SwitchIdentity {
+        fn lookup(&self, _: std::net::IpAddr) -> PeerLookup {
+            self.0.lock().unwrap().clone()
+        }
+        fn is_immediate(&self) -> bool {
+            true
+        }
+    }
+
+    fn switch_gate(identity: PeerIdentity) -> (PeerGate, Arc<SwitchIdentity>) {
+        let switch = Arc::new(SwitchIdentity(StdMutex::new(Ok(identity))));
+        (
+            PeerGate::new(
+                Arc::new(test_policy()),
+                switch.clone(),
+                Arc::new(DenialLog::new()),
+            ),
+            switch,
+        )
+    }
+
+    /// A real handshaked QUIC connection admitted through the production
+    /// `QuicServer` gate, handed to a bridge through the real accept queue:
+    /// `take_accepted_with_owner` -> `sweep_close_deadlines` ->
+    /// `on_connection_established`, then HELLO makes it the live session.
+    async fn bridge_with_real_connection(pair: Pair) -> (IoBridge, ConnectionHandle) {
+        let h = pair.server_handle;
+        let (ours, _peer) = tokio::net::UnixStream::pair().expect("pair");
+        let cfg = LibConfig {
+            diagnostics: Some(capturing()),
+            ..Default::default()
+        };
+        let server = QuicServer::new().expect("QuicServer::new");
+        let mut b = IoBridge::new_with_lib_config_for_test(ours, server, cfg);
+        let mut pair = pair;
+        std::mem::swap(&mut b.server, &mut pair.server);
+        b.hooks.test.stats_capture_for_test = Some(Vec::new());
+        let now = now_std();
+        b.sweep_close_deadlines(now);
+        b.on_connection_established(h);
+        b.apply_hello(
+            h,
+            BridgeHello {
+                caps: ClientCapabilities {
+                    supports_h264: true,
+                    input_echo: true,
+                },
+            },
+        );
+        (b, h)
+    }
+
+    #[tokio::test]
+    async fn real_owner_accept_survives_to_connection_established_and_delivers() {
+        let pair = Pair::new_with_gate(100_000, static_gate(owner_identity()));
+        let (mut b, h) = bridge_with_real_connection(pair).await;
+        assert!(
+            b.is_owner_admitted(h),
+            "the owner bit from QuicServer::admit must survive sweep_close_deadlines and on_connection_established"
+        );
+        subscribe(&mut b, h, true);
+        assert!(b.trace.subscriptions.contains(&h));
+        push_echo(&mut b, 21, 0xABCD);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, h);
+        assert_eq!(
+            frames[0].1.0,
+            ghostframe_protocol::trace::SERVER_MSG_TRACE_RECORD
+        );
+        let record = TraceRecordWire::decode_payload(&frames[0].1.1)
+            .expect("trace payload decodes")
+            .into_record();
+        assert_eq!(record.frame_seq, 21);
+        assert_eq!(record.input_echo, 0xABCD);
+        assert_eq!(b.trace.counters.records_sent, 1);
+    }
+
+    #[tokio::test]
+    async fn real_listed_accept_stays_connected_but_gets_no_trace_records() {
+        let pair = Pair::new_with_gate(100_000, static_gate(listed_identity()));
+        let (mut b, h) = bridge_with_real_connection(pair).await;
+        assert!(!b.is_owner_admitted(h));
+        assert_eq!(
+            b.access.owner_admitted.get(&h),
+            Some(&false),
+            "the real admit decision is recorded as listed, not owner"
+        );
+        subscribe(&mut b, h, true);
+        assert!(!b.trace.subscriptions.contains(&h));
+        assert_eq!(b.trace.counters.subscribes_refused, 1);
+        push_echo(&mut b, 22, 0xBEEF);
+        assert_eq!(b.trace.ring.len(), 1);
+        assert!(take_frames(&mut b).is_empty());
+        assert!(
+            !b.sessions.close_deadlines.contains_key(&h),
+            "listed admission stays connected normally"
+        );
+    }
+
+    #[tokio::test]
+    async fn real_recheck_demotion_drops_owner_flag_and_subscription() {
+        let (gate, switch) = switch_gate(owner_identity());
+        let pair = Pair::new_with_gate(100_000, gate);
+        let (mut b, h) = bridge_with_real_connection(pair).await;
+        assert!(b.is_owner_admitted(h));
+        subscribe(&mut b, h, true);
+        assert!(b.trace.subscriptions.contains(&h));
+        push_echo(&mut b, 30, 1);
+        let _ = take_frames(&mut b);
+        assert_eq!(b.trace.counters.records_sent, 1);
+
+        *switch.0.lock().unwrap() = Ok(listed_identity());
+        let due = b
+            .access
+            .rechecker
+            .next_due()
+            .expect("the accepted connection is tracked for recheck");
+        b.sweep_rechecks(due);
+        assert!(!b.is_owner_admitted(h));
+        assert_eq!(b.access.owner_admitted.get(&h), Some(&false));
+        assert!(
+            !b.trace.subscriptions.contains(&h),
+            "recheck demotion must drop the trace subscription"
+        );
+        assert!(
+            !b.sessions.close_deadlines.contains_key(&h),
+            "a listed user stays connected"
+        );
+        push_echo(&mut b, 31, 2);
+        assert_eq!(b.trace.counters.records_sent, 1);
+        assert!(take_frames(&mut b).is_empty());
+    }
+
+    #[tokio::test]
+    async fn real_lookup_demotion_drops_owner_flag_and_subscription() {
+        let pair = Pair::new_with_gate(100_000, static_gate(owner_identity()));
+        let (mut b, h) = bridge_with_real_connection(pair).await;
+        assert!(b.is_owner_admitted(h));
+        subscribe(&mut b, h, true);
+        assert!(b.trace.subscriptions.contains(&h));
+
+        let ip = b
+            .server
+            .connections
+            .get(&h)
+            .expect("the real connection exists")
+            .remote_address()
+            .ip();
+        b.apply_peer_lookup(ip, 0, Ok(listed_identity()))
+            .await
+            .expect("lookup applies");
+        assert!(!b.is_owner_admitted(h));
+        assert_eq!(b.access.owner_admitted.get(&h), Some(&false));
+        assert!(!b.trace.subscriptions.contains(&h));
+        push_echo(&mut b, 40, 4);
+        assert!(take_frames(&mut b).is_empty());
     }
 
     #[tokio::test]

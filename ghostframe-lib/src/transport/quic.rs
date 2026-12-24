@@ -954,6 +954,14 @@ impl QuicServer {
         std::mem::take(&mut self.newly_accepted)
     }
 
+    /// Test support: the first accepted handle without draining the queue, so
+    /// a test can hand the real accept queue (with its owner bits) to the
+    /// bridge's `sweep_close_deadlines`.
+    #[cfg(test)]
+    pub(crate) fn peek_accepted_handle(&self) -> Option<ConnectionHandle> {
+        self.newly_accepted.first().map(|(h, _)| *h)
+    }
+
     /// Fire all connection timeouts whose deadline has passed, then prune
     /// connections that have fully drained.
     ///
