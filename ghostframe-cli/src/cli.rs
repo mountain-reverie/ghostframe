@@ -35,6 +35,11 @@ pub enum Command {
     },
     /// Leave the tailnet and remove local state.
     Logout,
+    /// Local diagnostics control and bundle collection.
+    Diagnostics {
+        #[command(subcommand)]
+        command: DiagnosticsCommand,
+    },
     /// Connect to a server and open a window.
     Connect {
         host: String,
@@ -116,6 +121,38 @@ pub enum Command {
         /// before `quit`, or the last input may not reach the server.
         #[arg(long, value_name = "PATH", requires = "headless", verbatim_doc_comment)]
         input_script: Option<std::path::PathBuf>,
+    },
+}
+
+/// `ghostframe diagnostics <command>`.
+#[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum DiagnosticsCommand {
+    /// Show whether detailed diagnostics capture is active.
+    Status,
+    /// Turn detailed diagnostics capture on (optionally for a bounded TTL).
+    Enable {
+        /// Capture TTL in milliseconds; omitted means the server default.
+        #[arg(long, value_name = "MS")]
+        ttl_ms: Option<u64>,
+    },
+    /// Turn detailed diagnostics capture off.
+    Disable,
+    /// Turn capture off and clear captured rings.
+    Clear,
+    /// Collect a diagnostics bundle (journald logs, snapshot, metrics).
+    Collect {
+        /// Output directory, or an archive path ending in `.tar.gz`.
+        #[arg(long, value_name = "PATH")]
+        out: std::path::PathBuf,
+        /// Capture TTL in milliseconds when `--duration-ms` enables capture.
+        #[arg(long, value_name = "MS")]
+        ttl_ms: Option<u64>,
+        /// Enable capture, wait this many milliseconds, then disable again.
+        #[arg(long, value_name = "MS")]
+        duration_ms: Option<u64>,
+        /// Number of recent journal lines to read.
+        #[arg(long, value_name = "N", default_value_t = 2000)]
+        since_lines: usize,
     },
 }
 

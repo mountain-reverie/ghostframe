@@ -25,6 +25,7 @@ workspace = true
 
 [dependencies]
 ghostframe-client-native = { path = "../ghostframe-client-native", default-features = false }
+ghostframe-diagnostics = { path = "../ghostframe-diagnostics" }
 ghostframe-tsnet = { path = "../ghostframe-tsnet" }
 clap = { workspace = true }
 libc = { workspace = true }
@@ -54,3 +55,8 @@ gles = ["ghostframe-client-native/gles"]
 # gles,decode-gstreamer`. `just build-client-gles` does that for you.
 decode-vaapi = ["ghostframe-client-native/decode-vaapi"]
 decode-gstreamer = ["ghostframe-client-native/decode-gstreamer"]
+
+# Bundle tests open the `.tar.gz` output written by `ghostframe-diagnostics`.
+[dev-dependencies]
+flate2 = "1"
+tar = "0.4"

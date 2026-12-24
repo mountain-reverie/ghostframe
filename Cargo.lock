@@ -1863,11 +1863,14 @@ name = "ghostframe-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "flate2",
  "ghostframe-client-native",
+ "ghostframe-diagnostics",
  "ghostframe-tsnet",
  "libc",
  "serde_json",
  "smithay-client-toolkit",
+ "tar",
  "thiserror 2.0.18",
  "tracing",
  "tracing-subscriber",
