@@ -1298,21 +1298,33 @@ impl IoBridge {
     /// rest of its bytes are dropped.
     ///
     /// [`CLIENT_STREAM_TYPES`]: ghostframe_protocol::feedback_stream::CLIENT_STREAM_TYPES
+    #[cfg(test)]
     pub(crate) fn dispatch_feedback_bytes(&mut self, from: ConnectionHandle, data: &[u8]) {
+        self.dispatch_feedback_stream_bytes(from, None, data);
+    }
+
+    /// Dispatch bytes from one known feedback stream. The reader is keyed by
+    /// connection and stream so a retired stream's partial prefix can never
+    /// be completed by, or corrupt, a replacement stream's messages. `None`
+    /// is the stream-less test seam above.
+    pub(crate) fn dispatch_feedback_stream_bytes(
+        &mut self,
+        from: ConnectionHandle,
+        stream: Option<quinn_proto::StreamId>,
+        data: &[u8],
+    ) {
         use crate::transport::client_caps::HELLO_MSG_TYPE;
         use crate::transport::input_inject::apply_input;
         use ghostframe_protocol::feedback_stream::{FeedbackMsg, Next, STATS_SUBSCRIBE_MSG_TYPE};
 
-        // Append the new chunk to the sender's reader. QUIC stream reads can
+        // Append the new chunk to this stream's reader. QUIC stream reads can
         // split a single client-side write across multiple deliveries, so the
         // reader keeps any leftover tail from the previous call.
-        //
-        // The reader is per sender: bytes from one connection must never
-        // complete a partial message from another.
+        let key = (from, stream);
         let mut reader = self
             .sessions
             .feedback_recv_bufs
-            .remove(&from)
+            .remove(&key)
             .unwrap_or_default();
         reader.push(data);
 
@@ -1430,10 +1442,10 @@ impl IoBridge {
                     }
                 }
                 Next::Msg(FeedbackMsg::StatsSubscribe(msg)) => {
-                    self.apply_stats_subscribe(from, msg.on);
+                    self.apply_stats_subscribe(from, stream, msg.on);
                 }
                 Next::Msg(FeedbackMsg::TraceSubscribe(msg)) => {
-                    self.apply_trace_subscribe(from, msg.on);
+                    self.apply_trace_subscribe(from, stream, msg.on);
                 }
                 Next::Msg(FeedbackMsg::Input(msg)) => {
                     let injected = self.host.input_injector.is_some();
@@ -1461,7 +1473,7 @@ impl IoBridge {
         // failed reader is kept too: it reads nothing more, so a later push
         // cannot restart a parse in the middle of a message.
         if reader.pending_len() > 0 || reader.is_failed() {
-            self.sessions.feedback_recv_bufs.insert(from, reader);
+            self.sessions.feedback_recv_bufs.insert(key, reader);
         }
     }
 

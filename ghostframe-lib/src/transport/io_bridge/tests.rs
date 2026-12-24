@@ -5291,13 +5291,21 @@ async fn gate_non_live_first_byte_non_hello_discards_the_buffer() {
     assert_eq!(bridge.sessions.non_live_feedback_drops, 1);
     assert_eq!(bridge.last_hello_from(), Some(live), "no takeover");
     assert!(
-        !bridge.sessions.feedback_recv_bufs.contains_key(&other),
+        !bridge
+            .sessions
+            .feedback_recv_bufs
+            .contains_key(&(other, None)),
         "nothing retained for a non-live sender"
     );
 
     // A lone partial non-HELLO header is discarded too, not retained.
     bridge.dispatch_feedback_bytes(other, &[INPUT_MSG_TYPE]);
-    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&other));
+    assert!(
+        !bridge
+            .sessions
+            .feedback_recv_bufs
+            .contains_key(&(other, None))
+    );
     assert_eq!(bridge.sessions.non_live_feedback_drops, 2);
 
     // And the sender is not wedged: a HELLO still gets through.
@@ -5334,9 +5342,19 @@ async fn feedback_buffers_are_per_handle() {
 
     // forget_session drops the handle's buffer.
     bridge.dispatch_feedback_bytes(other, &m[..2]);
-    assert!(bridge.sessions.feedback_recv_bufs.contains_key(&other));
+    assert!(
+        bridge
+            .sessions
+            .feedback_recv_bufs
+            .contains_key(&(other, None))
+    );
     bridge.forget_session(other);
-    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&other));
+    assert!(
+        !bridge
+            .sessions
+            .feedback_recv_bufs
+            .contains_key(&(other, None))
+    );
 }
 
 /// Seed one un-ACKed emitter entry and record its transmission, as the
@@ -5716,7 +5734,7 @@ async fn a_reused_handle_after_reap_is_not_live() {
     bridge.on_connection_gone(h, "idle");
     assert!(!bridge.is_live(h));
     assert!(!bridge.sessions.wt_sessions.contains_key(&h));
-    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&h));
+    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&(h, None)));
 
     // quinn hands the slab key to a new connection: it starts clean.
     bridge.on_connection_established(h);
@@ -5738,7 +5756,7 @@ async fn establishing_over_a_stale_live_entry_clears_it() {
     bridge.dispatch_feedback_bytes(h, &mv(1, 2)[..2]);
     bridge.on_connection_established(h);
     assert!(!bridge.is_live(h));
-    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&h));
+    assert!(!bridge.sessions.feedback_recv_bufs.contains_key(&(h, None)));
 }
 
 /// `enqueue_cdf53_generation` is shared by the dirty-tile and escalation

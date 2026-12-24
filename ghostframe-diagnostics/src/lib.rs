@@ -20,7 +20,9 @@ pub use otel::{
     SpanRecord, logs_jsonl_line, metrics_jsonl_line, resource, traces_jsonl_line,
 };
 pub use redact::{TokenKind, TokenTable};
-pub use runtime::{CaptureStatus, DEFAULT_CAPTURE_TTL_MS, Diagnostics, MAX_CAPTURE_TTL_MS, Mode};
+pub use runtime::{
+    CaptureStatus, CollectionLease, DEFAULT_CAPTURE_TTL_MS, Diagnostics, MAX_CAPTURE_TTL_MS, Mode,
+};
 pub use snapshot::{Snapshot, SnapshotSource};
 pub use trace::{
     FixedRing, SERVER_TRACE_RING_CAPACITY, ServerTraceRecord, TraceJoinStats, TraceRing,

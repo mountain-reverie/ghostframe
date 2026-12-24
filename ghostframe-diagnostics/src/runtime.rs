@@ -2,7 +2,7 @@
 //! Process-local diagnostics runtime gate.
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -29,6 +29,15 @@ pub struct CaptureStatus {
     pub generation: u64,
 }
 
+/// Opaque id for one timed collection lease. `instance` distinguishes one
+/// diagnostics daemon process from a restarted successor listening on the same
+/// control socket; `id` distinguishes concurrent collections within it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CollectionLease {
+    pub instance: u64,
+    pub id: u64,
+}
+
 #[derive(Debug, Default)]
 struct Window {
     mode: Mode,
@@ -41,10 +50,13 @@ struct Window {
     /// The process owner explicitly enabled capture; collection leases ending
     /// must not stop it.
     manual: bool,
-    /// Active timed collection leases. Each lease has a globally unique id so
-    /// a stale release can never decrement or end a newer capture generation.
-    collections: Vec<u64>,
-    /// Monotonic allocator for collection lease ids; never reset on expiry.
+    /// Active timed collection leases. Each lease carries the daemon instance
+    /// and a monotonic id, so neither an older generation's release nor a
+    /// release replayed to a restarted daemon can decrement or end a newer
+    /// capture window.
+    collections: Vec<CollectionLease>,
+    /// Monotonic per-instance allocator for collection lease ids; never reset
+    /// on expiry.
     next_lease: u64,
 }
 
@@ -71,6 +83,33 @@ struct Inner {
     active: AtomicBool,
     state: Mutex<Window>,
     clock: MonotonicClock,
+    /// Random per-runtime instance id included in collection leases so a
+    /// restarted daemon cannot accept a release issued to its predecessor.
+    instance: u64,
+}
+
+fn new_instance_id() -> u64 {
+    static SEED: OnceLock<u64> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let seed = *SEED.get_or_init(|| {
+        use std::io::Read;
+        let mut bytes = [0u8; 8];
+        if std::fs::File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut bytes))
+            .is_ok()
+        {
+            let value = u64::from_le_bytes(bytes);
+            if value != 0 {
+                return value;
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        nanos ^ (u64::from(std::process::id()) << 32) ^ 0x9E37_79B9_7F4A_7C15
+    });
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    seed.wrapping_add(sequence.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1
 }
 
 /// Shared process-local diagnostics gate.
@@ -106,6 +145,7 @@ impl Diagnostics {
                 active: AtomicBool::new(false),
                 state: Mutex::new(Window::default()),
                 clock: MonotonicClock(Arc::new(monotonic_ms)),
+                instance: new_instance_id(),
             }),
         }
     }
@@ -131,7 +171,11 @@ impl Diagnostics {
     /// later pass that identifier to [`Self::end_collection`]. Ending a lease
     /// only stops capture when it is the last collection and no manual capture
     /// remains. A collection never shortens an existing later deadline.
-    pub fn begin_collection(&self, now_ms: u64, ttl_ms: Option<u64>) -> (CaptureStatus, u64) {
+    pub fn begin_collection(
+        &self,
+        now_ms: u64,
+        ttl_ms: Option<u64>,
+    ) -> (CaptureStatus, CollectionLease) {
         let ttl = normalize_ttl(ttl_ms);
         let mono_now = self.mono_now();
         let deadline_mono = mono_now.saturating_add(ttl);
@@ -141,12 +185,16 @@ impl Diagnostics {
         if !still_capturing && window.mode == Mode::Capture {
             expire_locked(&mut window, &self.inner.active);
         }
-        let lease = if window.next_lease == 0 {
+        let id = if window.next_lease == 0 {
             1
         } else {
             window.next_lease
         };
-        window.next_lease = lease.wrapping_add(1);
+        window.next_lease = id.wrapping_add(1);
+        let lease = CollectionLease {
+            instance: self.inner.instance,
+            id,
+        };
         if still_capturing {
             // Preserve a later deadline from an operator or concurrent
             // collection; keep wall and monotonic deadlines consistent.
@@ -199,11 +247,15 @@ impl Diagnostics {
         capture_status(&window)
     }
 
-    /// Release a timed collection lease. Stale or already-released ids are
-    /// ignored, so an older collection can never decrement or end a newer
-    /// generation. Capture stops only when the last current lease ends with no
-    /// manual capture active.
-    pub fn end_collection(&self, _now_ms: u64, lease: u64) -> CaptureStatus {
+    /// Release a timed collection lease. Stale, already-released or
+    /// predecessor-daemon leases are ignored, so an older collection (or a
+    /// cleanup replayed after daemon restart) can never decrement or end a
+    /// newer capture generation. Capture stops only when the last current
+    /// lease ends with no manual capture active.
+    pub fn end_collection(&self, _now_ms: u64, lease: CollectionLease) -> CaptureStatus {
+        if lease.instance != self.inner.instance {
+            return self.status(_now_ms);
+        }
         let mono_now = self.mono_now();
         let mut window = lock_window(&self.inner);
         if window.mode == Mode::Capture && !Self::still_capturing_locked(&window, mono_now) {
@@ -576,6 +628,25 @@ mod tests {
         assert_eq!(d.end_collection(3_400, retained).mode, Mode::Capture);
         assert_eq!(d.end_collection(3_500, next).mode, Mode::Capture);
         d.disable(3_600);
+    }
+
+    #[test]
+    fn collection_lease_from_another_daemon_instance_is_rejected() {
+        let (first, first_clock) = test_diag();
+        let (successor, successor_clock) = test_diag();
+        first_clock.store(1_000, Ordering::Relaxed);
+        successor_clock.store(1_000, Ordering::Relaxed);
+        let (_, predecessor_lease) = first.begin_collection(1_000, Some(5_000));
+        let (running, successor_lease) = successor.begin_collection(1_000, Some(5_000));
+        assert_eq!(running.mode, Mode::Capture);
+        assert_ne!(predecessor_lease.instance, successor_lease.instance);
+
+        // A cleanup that reconnects to the restarted daemon carries the old
+        // instance and must leave the successor's window active.
+        let after_stale = successor.end_collection(2_000, predecessor_lease);
+        assert_eq!(after_stale.mode, Mode::Capture);
+        let after_own = successor.end_collection(2_100, successor_lease);
+        assert_eq!(after_own.mode, Mode::Off);
     }
 
     #[test]

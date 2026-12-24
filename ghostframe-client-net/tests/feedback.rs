@@ -162,16 +162,40 @@ use ghostframe_protocol::stats::{
     ServerFrameReader, StatsSample, StatsSchema,
 };
 
-/// What the server writes on the feedback stream's return half reaches the
-/// client's reader, on the real quinn pair (the wire path of the stats stream).
+/// Send a stats subscription on a fresh client return stream and pin that
+/// stream on the raw `WebTransportServer`, as `IoBridge::apply_stats_subscribe`
+/// does in production.
+fn subscribe_stats_and_pin(
+    client: &mut ClientNet,
+    server: &mut ghostframe_lib::QuicServer,
+    wt: &mut ghostframe_lib::WebTransportServer,
+    base: std::time::Instant,
+    now_us: &mut u64,
+) -> quinn_proto::StreamId {
+    client.set_stats_subscribed(true, *now_us);
+    pump_with_wt(client, server, wt, base, now_us, 32);
+    let mut sid = None;
+    for (stream, bytes) in wt.drain_feedback() {
+        if bytes.windows(4).any(|window| window == [0x07, 1, 0, 1]) {
+            sid = Some(stream);
+        }
+    }
+    let sid = sid.expect("stats subscribe reached the server on its return stream");
+    assert!(
+        wt.note_stats_subscribe_on(sid),
+        "the subscription's own stream becomes the return stream"
+    );
+    sid
+}
+
+/// What the server writes on the return stream reaches the client's reader,
+/// on the real quinn pair (the wire path of the stats stream).
 #[test]
 fn a_stats_frame_written_by_the_server_reaches_the_client() {
     let (mut client, mut server, mut wt, mut now_us, base) = connected_session();
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
-    assert!(
-        wt.note_stats_subscribe(),
-        "the Hello arrived on the feedback stream, so it is known"
-    );
+    let _ = wt.drain_feedback();
+    let _return_sid = subscribe_stats_and_pin(&mut client, &mut server, &mut wt, base, &mut now_us);
 
     let schema = text_schema();
     let frame = StatsSample {
@@ -216,7 +240,8 @@ fn text_schema() -> StatsSchema {
 fn a_full_window_refuses_whole_frames_and_never_tears_one() {
     let (mut client, mut server, mut wt, mut now_us, base) = connected_session();
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
-    assert!(wt.note_stats_subscribe());
+    let _ = wt.drain_feedback();
+    let _return_sid = subscribe_stats_and_pin(&mut client, &mut server, &mut wt, base, &mut now_us);
     let schema = text_schema();
 
     let make = |i: u64| {
@@ -314,7 +339,8 @@ fn a_full_window_refuses_whole_frames_and_never_tears_one() {
 fn a_held_tail_is_flushed_without_another_frame() {
     let (mut client, mut server, mut wt, mut now_us, base) = connected_session();
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
-    assert!(wt.note_stats_subscribe());
+    let _ = wt.drain_feedback();
+    let _return_sid = subscribe_stats_and_pin(&mut client, &mut server, &mut wt, base, &mut now_us);
 
     let frame = StatsSample {
         schema_id: 1,
@@ -442,10 +468,11 @@ fn recovered_status_reaches_the_server_on_a_second_tagged_stream() {
     );
 }
 
-/// A server reset of the feedback stream (for example when an owner loses
-/// trace access mid-record) must not strand the client on the dead stream:
-/// the native reader discards the reset stream, resets its parser, opens a
-/// replacement stream, and re-subscribes both ordinary stats and trace capture.
+/// A server reset of the stats/trace return stream (for example when an owner
+/// loses trace access or local capture stops mid-record) must recover the
+/// return feed on a fresh stream without touching the separate input stream:
+/// queued input continues on its original stream, the parser resets, and both
+/// active subscriptions are re-sent at message boundaries.
 #[test]
 fn a_reset_feedback_return_recovers_on_a_fresh_stream_and_resubscribes() {
     use ghostframe_lib::StatsWrite;
@@ -453,18 +480,32 @@ fn a_reset_feedback_return_recovers_on_a_fresh_stream_and_resubscribes() {
 
     let (mut client, mut server, mut wt, mut now_us, base) = connected_session();
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
-    let initial = wt.drain_feedback();
-    let old_sid = initial
-        .iter()
-        .map(|(sid, _)| *sid)
-        .next_back()
-        .expect("the Hello arrived on the initial feedback stream");
+    let primary_sid = wt
+        .drain_feedback()
+        .into_iter()
+        .map(|(sid, _)| sid)
+        .next()
+        .expect("the Hello arrived on the primary feedback stream");
+    let input_primary = ghostframe_client_core::input::encode_pointer_move(1, 2, 1).to_vec();
 
     client.set_stats_subscribed(true, now_us);
     client.set_trace_capture(true, now_us);
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
-    let _ = wt.drain_feedback();
-    assert!(wt.note_stats_subscribe(), "server pins the first stream");
+    let mut old_sid = None;
+    for (sid, bytes) in wt.drain_feedback() {
+        if bytes.windows(4).any(|w| w == [0x07, 1, 0, 1]) {
+            old_sid = Some(sid);
+        }
+    }
+    let old_sid = old_sid.expect("subscriptions travel on their own return stream");
+    assert_ne!(
+        old_sid, primary_sid,
+        "subscriptions and returns do not share the input-bearing stream"
+    );
+    assert!(
+        wt.note_stats_subscribe_on(old_sid),
+        "server pins the subscription stream"
+    );
 
     let record = ServerTraceRecord {
         frame_seq: 1,
@@ -494,11 +535,14 @@ fn a_reset_feedback_return_recovers_on_a_fresh_stream_and_resubscribes() {
     let conn = server.connections.values_mut().next().expect("connection");
     assert!(
         wt.abort_trace_tail(conn),
-        "owner demotion aborts the trace tail and resets the return stream"
+        "trace abort resets only the return stream"
     );
 
-    // Deliver the reset; reading it must reopen a replacement stream and queue
-    // fresh subscriptions rather than keep the reset stream.
+    // Input sent around the revocation stays on the untouched primary stream.
+    client.send_input(input_primary.clone(), now_us);
+
+    // Deliver the reset; reading it must abandon only the return stream,
+    // reopen a replacement, and queue fresh subscriptions.
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 64);
     assert!(
         client.read_feedback_return(now_us).is_empty(),
@@ -506,11 +550,22 @@ fn a_reset_feedback_return_recovers_on_a_fresh_stream_and_resubscribes() {
     );
     pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 64);
     let routed = wt.drain_feedback();
+    let input_on_primary: Vec<u8> = routed
+        .iter()
+        .filter(|(sid, _)| *sid == primary_sid)
+        .flat_map(|(_, bytes)| bytes.iter().copied())
+        .collect();
+    assert!(
+        input_on_primary
+            .windows(input_primary.len())
+            .any(|w| w == input_primary.as_slice()),
+        "input keeps flowing on the original input stream: {input_on_primary:02x?}"
+    );
     let new_sid = routed
         .iter()
         .map(|(sid, _)| *sid)
-        .find(|sid| *sid != old_sid)
-        .expect("a replacement feedback stream reaches the server");
+        .find(|sid| *sid != old_sid && *sid != primary_sid)
+        .expect("a replacement return stream reaches the server");
     let resent: Vec<u8> = routed
         .into_iter()
         .filter(|(sid, _)| *sid == new_sid)
@@ -525,8 +580,9 @@ fn a_reset_feedback_return_recovers_on_a_fresh_stream_and_resubscribes() {
         "trace subscription is re-sent: {resent:02x?}"
     );
 
-    // The replacement stream is usable for server frames again.
-    assert!(wt.note_stats_subscribe());
+    // The replacement return stream is usable for server frames again, and
+    // later input still travels on the surviving primary stream.
+    assert!(wt.note_stats_subscribe_on(new_sid));
     let schema_frame = text_schema().encode_frame();
     let conn = server.connections.values_mut().next().expect("connection");
     assert_eq!(
@@ -539,5 +595,20 @@ fn a_reset_feedback_return_recovers_on_a_fresh_stream_and_resubscribes() {
         client.read_feedback_return(now_us),
         schema_frame,
         "frames on the replacement stream reach the client"
+    );
+    let later_input = ghostframe_client_core::input::encode_pointer_move(3, 4, 2).to_vec();
+    client.send_input(later_input.clone(), now_us);
+    pump_with_wt(&mut client, &mut server, &mut wt, base, &mut now_us, 32);
+    let later_on_primary: Vec<u8> = wt
+        .drain_feedback()
+        .into_iter()
+        .filter(|(sid, _)| *sid == primary_sid)
+        .flat_map(|(_, bytes)| bytes)
+        .collect();
+    assert!(
+        later_on_primary
+            .windows(later_input.len())
+            .any(|w| w == later_input.as_slice()),
+        "later input still uses the original input stream: {later_on_primary:02x?}"
     );
 }
