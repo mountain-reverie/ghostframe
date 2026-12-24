@@ -148,6 +148,9 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
     diagnostics::note_error(&format!(
         "failed {HOME} key=tskey-auth-SYNTHETIC123 key2=sk-secret12345 ip=10.0.0.7 \
          gh=ghp_short123 pat=github_pat_short123 xa=xoxa-abc sk=sk-abc akia=AKIA12345 \
+         punct=ghp_short+secretPLUS123 skp=sk-abc~secretTILDE456 \
+         at=ghp_short@secretAT789 colon=tskey-auth:secretCOLON012 \
+         pct=sk-abc%secretPCT345 \
          bearer=Bearer abc123 full=2001:db8:0:0:0:0:0:1"
     ));
     set_diagnostics_capture(true).unwrap();
@@ -173,6 +176,16 @@ fn diagnostics_exports_are_opt_in_local_and_scrub_secrets() {
         "xoxa-abc",
         "sk-abc",
         "AKIA12345",
+        "ghp_short+secretPLUS123",
+        "secretPLUS123",
+        "sk-abc~secretTILDE456",
+        "secretTILDE456",
+        "ghp_short@secretAT789",
+        "secretAT789",
+        "tskey-auth:secretCOLON012",
+        "secretCOLON012",
+        "sk-abc%secretPCT345",
+        "secretPCT345",
         "abc123",
         "2001:db8:0:0:0:0:0:1",
     ] {
