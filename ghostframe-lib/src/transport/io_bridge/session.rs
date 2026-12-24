@@ -1032,8 +1032,10 @@ impl IoBridge {
         for (handle, outcome) in outcomes {
             match outcome {
                 Recheck::Allowed => self.set_owner_admitted(handle, true),
-                Recheck::AllowedListed => self.set_owner_admitted(handle, false),
-                Recheck::Revoked | Recheck::LookupFailed | Recheck::Pending => {}
+                Recheck::AllowedListed | Recheck::LookupFailed => {
+                    self.set_owner_admitted(handle, false)
+                }
+                Recheck::Revoked | Recheck::Pending => {}
             }
         }
         for handle in close {

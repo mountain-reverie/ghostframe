@@ -13,7 +13,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,12 +41,22 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Removes the socket file when the control task ends (or is aborted).
-struct SocketGuard(PathBuf);
+/// Removes the socket file when the control task ends (or is aborted), but
+/// only if the path still names the inode this task bound.
+struct SocketGuard {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
 
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if let Ok(meta) = fs::symlink_metadata(&self.path)
+            && meta.dev() == self.device
+            && meta.ino() == self.inode
+        {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -62,11 +72,16 @@ pub(crate) fn spawn_server_control(
     let path = server_socket_path(runtime_dir);
     remove_stale_socket(&path)?;
     let listener = UnixListener::bind(&path)?;
+    let bound = fs::symlink_metadata(&path)?;
     if let Err(e) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600)) {
         let _ = fs::remove_file(&path);
         return Err(e);
     }
-    let guard = SocketGuard(path);
+    let guard = SocketGuard {
+        path,
+        device: bound.dev(),
+        inode: bound.ino(),
+    };
     Ok(tokio::spawn(async move {
         let _guard = guard;
         serve_control(listener, diag, snapshot, version).await;
@@ -74,10 +89,30 @@ pub(crate) fn spawn_server_control(
 }
 
 fn remove_stale_socket(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    match std::os::unix::net::UnixStream::connect(path) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!(
+                "{}: another server already owns the diagnostics control socket",
+                path.display()
+            ),
+        )),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+            ) =>
+        {
+            match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -597,6 +632,45 @@ mod tests {
         let _ = handle.await;
         assert!(!path.exists(), "socket must be removed on task exit");
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_control_socket_is_not_replaced_and_stale_guard_keeps_successor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = tmp.path();
+        ensure_socket_dir(runtime).unwrap();
+        let path = server_socket_path(runtime);
+        let snapshot = || Arc::new(Mutex::new(DiagnosticSnapshot::default()));
+        let first = spawn_server_control(
+            runtime,
+            Diagnostics::new(now_ms()),
+            snapshot(),
+            "first".to_string(),
+        )
+        .unwrap();
+        wait_for_socket(&path).await;
+
+        let second = spawn_server_control(
+            runtime,
+            Diagnostics::new(now_ms()),
+            snapshot(),
+            "second".to_string(),
+        )
+        .expect_err("a live control socket must not be unlinked");
+        assert_eq!(second.kind(), io::ErrorKind::AddrInUse);
+        assert!(fs::symlink_metadata(&path).is_ok());
+
+        // Replace the path externally: the first task's guard must not remove
+        // the successor's inode when it exits.
+        fs::remove_file(&path).unwrap();
+        let successor = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let successor_meta = fs::symlink_metadata(&path).unwrap();
+        first.abort();
+        let _ = first.await;
+        let remaining = fs::symlink_metadata(&path).expect("successor socket survives");
+        assert_eq!(remaining.ino(), successor_meta.ino());
+        assert_eq!(remaining.dev(), successor_meta.dev());
+        drop(successor);
+    }
+
     #[test]
     fn parked_snapshot_hides_recent_traces_after_disable_clear_and_expiry() {
         use ghostframe_diagnostics::ServerTraceRecord;

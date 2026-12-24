@@ -473,7 +473,7 @@ fn collect_with_salt(
     bundle.add("server/logs.otlp.jsonl", logs_bytes);
     let metrics_bytes = match &server_snapshot {
         Some(snapshot) => {
-            let metrics = server_metrics(snapshot, &capture);
+            let metrics = server_metrics(snapshot);
             let mut line = metrics_jsonl_line(&resource, "ghostframe", &metrics);
             line.push('\n');
             line.into_bytes()
@@ -1154,11 +1154,8 @@ const SERVER_METRIC_SPECS: &[ServerMetricSpec] = &[
     },
 ];
 
-fn server_metrics(snapshot: &Snapshot, capture: &CaptureStatus) -> Vec<Metric> {
+fn server_metrics(snapshot: &Snapshot) -> Vec<Metric> {
     let time_unix_nano = snapshot.captured_at_ms.saturating_mul(1_000_000);
-    let start_unix_nano = capture
-        .window_start_ms
-        .map(|ms| ms.saturating_mul(1_000_000));
     let mut metrics = Vec::new();
     for spec in SERVER_METRIC_SPECS {
         let Some(raw) = snapshot.data.get(spec.field) else {
@@ -1174,9 +1171,12 @@ fn server_metrics(snapshot: &Snapshot, capture: &CaptureStatus) -> Vec<Metric> {
         let Some(value) = value else {
             continue;
         };
+        // The server counters are cumulative from bridge construction, not
+        // from the diagnostics capture window. The snapshot does not carry
+        // that origin, so omit startTimeUnixNano rather than reporting a
+        // later window start as the series origin.
         let start = match spec.kind {
-            MetricKind::SumMonotonic => start_unix_nano,
-            MetricKind::Gauge => None,
+            MetricKind::SumMonotonic | MetricKind::Gauge => None,
         };
         metrics.push(Metric {
             name: spec.name.to_string(),
@@ -2091,9 +2091,11 @@ mod tests {
             .find(|m| m["name"] == "ghostframe.send_errs")
             .unwrap();
         assert_eq!(send_errs["sum"]["dataPoints"][0]["asDouble"], 5.0);
-        assert_eq!(
-            send_errs["sum"]["dataPoints"][0]["startTimeUnixNano"],
-            "1000000000"
+        assert!(
+            send_errs["sum"]["dataPoints"][0]
+                .get("startTimeUnixNano")
+                .is_none(),
+            "cumulative counters do not use the capture window as their origin"
         );
         let metric_attrs = rm["resource"]["attributes"].as_array().unwrap();
         assert!(metric_attrs.iter().any(|a| {
