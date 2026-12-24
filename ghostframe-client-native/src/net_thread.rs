@@ -459,10 +459,18 @@ fn mirror_server_trace_records(
     if !capture_flag.load(AtomicOrdering::Relaxed) {
         return;
     }
-    let records = client_net.server_trace_records();
+    // `state.trace_capture` is authoritative under the state lock, and the
+    // core slice is read only after acquiring it: a disable that cleared the
+    // state after this thread saw the atomic flag can never race with this
+    // mirror restoring the old records.
     let mut state = diagnostics
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    if !state.trace_capture {
+        state.server_trace_records.clear();
+        return;
+    }
+    let records = client_net.server_trace_records();
     if state.server_trace_records.as_slice() != records {
         state.server_trace_records.clear();
         state.server_trace_records.extend_from_slice(records);
@@ -1360,5 +1368,46 @@ mod tests {
         }
         assert!(n < 0, "the write must fail with EPIPE");
         assert_eq!(before, after, "the write raised SIGPIPE");
+    }
+
+    #[test]
+    fn mirror_server_trace_records_does_not_restore_stale_records_after_disable() {
+        use ghostframe_protocol::trace::{ServerTraceRecord, TraceRecordWire};
+
+        let (mut client_net, _base) = connecting_client();
+        let record = ServerTraceRecord {
+            frame_seq: 17,
+            input_echo: 900,
+            echo_source: 1,
+            capture_us: 5,
+            stages: [10, 20],
+            ..Default::default()
+        };
+        let frame = TraceRecordWire::from_record(&record).encode_frame();
+        client_net.set_trace_capture(true, 0);
+        client_net.handle_server_stream(&frame, 0);
+        assert_eq!(client_net.server_trace_records(), &[record]);
+
+        let state = Mutex::new(crate::NativeDiagnosticsState::default());
+        let flag = AtomicBool::new(true);
+        state.lock().unwrap().set_trace_capture(true);
+        mirror_server_trace_records(&client_net, &state, &flag);
+        assert_eq!(state.lock().unwrap().server_trace_records, vec![record]);
+
+        // Disable clears the state under its lock while the fast-path atomic
+        // flag is still stale-true, as in the disable/net-thread interleaving.
+        state.lock().unwrap().set_trace_capture(false);
+        assert!(state.lock().unwrap().server_trace_records.is_empty());
+        mirror_server_trace_records(&client_net, &state, &flag);
+        assert!(
+            state.lock().unwrap().server_trace_records.is_empty(),
+            "mirror must not restore stale records while trace_capture is off"
+        );
+
+        // A stale record already in state while capture is off is cleared,
+        // never kept or restored from the core's old ring.
+        state.lock().unwrap().server_trace_records.push(record);
+        mirror_server_trace_records(&client_net, &state, &flag);
+        assert!(state.lock().unwrap().server_trace_records.is_empty());
     }
 }

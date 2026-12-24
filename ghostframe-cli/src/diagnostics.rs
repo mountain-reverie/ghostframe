@@ -2261,10 +2261,29 @@ mod tests {
             .iter()
             .find(|span| span["name"] == "server.frame.pack_send")
             .unwrap();
-        assert_eq!(
-            attr_value(pack_send, "ghostframe.bundle_seq").and_then(|v| v["intValue"].as_str()),
-            Some("7")
+        assert!(
+            attr_value(pack_send, "ghostframe.bundle_seq").is_none(),
+            "bundle_seq must stay out of emitted trace attributes"
         );
+        let allowed_trace_attrs = [
+            "ghostframe.clock",
+            "ghostframe.echo_source",
+            "ghostframe.server_us",
+            "ghostframe.network_client_us",
+            "ghostframe.total_us",
+            "ghostframe.frame_seq",
+            "ghostframe.input_echo",
+            "ghostframe.stage",
+        ];
+        for span in spans {
+            for attr in span["attributes"].as_array().unwrap() {
+                let key = attr["key"].as_str().unwrap();
+                assert!(
+                    allowed_trace_attrs.contains(&key),
+                    "unexpected trace attribute {key:?} in {span}"
+                );
+            }
+        }
 
         let expected_id_43 = ghostframe_diagnostics::trace_id_for(salt, 43, 1001);
         let root43 = spans
