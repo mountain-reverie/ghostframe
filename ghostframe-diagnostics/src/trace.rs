@@ -10,9 +10,11 @@ pub use ghostframe_client_core::trace::{
     FixedRing, SERVER_TRACE_RING_CAPACITY, TRACE_RING_CAPACITY, TraceRing, TraceSample,
     span_id_for, trace_id_for,
 };
-pub use ghostframe_protocol::trace::ServerTraceRecord;
+pub use ghostframe_protocol::trace::{
+    ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
+};
 
-use crate::otel::{AttrValue, KeyValue, SpanRecord};
+use crate::otel::{AttrValue, KeyValue, SpanEvent, SpanRecord};
 use std::fs::File;
 use std::io::{self, Read};
 
@@ -43,6 +45,88 @@ fn str_attr(key: &str, value: &str) -> KeyValue {
         key: key.to_string(),
         value: AttrValue::String(value.to_string()),
     }
+}
+
+fn bool_attr(key: &str, value: bool) -> KeyValue {
+    KeyValue {
+        key: key.to_string(),
+        value: AttrValue::Bool(value),
+    }
+}
+
+fn trace_event_kind_name(kind: TraceEventKind) -> &'static str {
+    match kind {
+        TraceEventKind::Ack => "ack",
+        TraceEventKind::Loss => "loss",
+        TraceEventKind::Retransmit => "retransmit",
+        TraceEventKind::FecRepair => "fec_repair",
+        TraceEventKind::FecRecovered => "fec_recovered",
+        TraceEventKind::FecDeclined => "fec_declined",
+        TraceEventKind::ContentRejected => "content_rejected",
+    }
+}
+
+fn attach_server_events(
+    spans: &mut [SpanRecord],
+    events: &[ServerTraceEvent],
+    capture_wait_us: u32,
+    root_start: u64,
+    root_end: u64,
+) {
+    if events.is_empty() {
+        return;
+    }
+    let Some(target) = spans
+        .iter()
+        .position(|span| span.name == "server.frame.pack_send")
+        .or_else(|| spans.iter().position(|span| span.name == "transport.gap"))
+    else {
+        return;
+    };
+    let frame_start = root_start
+        .saturating_add(u64::from(capture_wait_us).saturating_mul(1_000))
+        .min(root_end);
+    let span_events = events
+        .iter()
+        .map(|event| {
+            let suffix = trace_event_kind_name(event.kind);
+            let offset_ns = u64::from(event.offset_us).saturating_mul(1_000);
+            let time_unix_nano = frame_start
+                .saturating_add(offset_ns)
+                .clamp(root_start, root_end);
+            let mut attributes = vec![
+                str_attr("ghostframe.event", suffix),
+                int_attr("ghostframe.offset_us", i64::from(event.offset_us)),
+            ];
+            if let Some(bundle_seq) = event.bundle_seq {
+                attributes.push(int_attr("bundle_seq", i64::from(bundle_seq)));
+            }
+            if let Some(reason) = event.reason {
+                attributes.push(int_attr("reason", i64::from(reason)));
+            }
+            if let Some(block_id) = event.block_id {
+                attributes.push(int_attr("block_id", i64::from(block_id)));
+            }
+            if let Some(block_k) = event.block_k {
+                attributes.push(int_attr("block_k", i64::from(block_k)));
+            }
+            if let Some(block_r) = event.block_r {
+                attributes.push(int_attr("block_r", i64::from(block_r)));
+            }
+            if event.late {
+                attributes.push(bool_attr("late", true));
+            }
+            if event.complete {
+                attributes.push(bool_attr("complete", true));
+            }
+            SpanEvent {
+                time_unix_nano,
+                name: format!("ghostframe.server.{suffix}"),
+                attributes,
+            }
+        })
+        .collect::<Vec<_>>();
+    spans[target].events.extend(span_events);
 }
 
 fn stage_attr(name: &str) -> KeyValue {
@@ -84,7 +168,7 @@ pub struct TraceJoinStats {
 /// [`client_anchored_spans_with_salt`] or [`build_traces`].
 pub fn client_anchored_spans(
     sample: &TraceSample,
-    server: Option<&ServerTraceRecord>,
+    server: Option<&ServerTraceEntry>,
     anchor_unix_nano: u64,
 ) -> Vec<SpanRecord> {
     let mut salt = [0u8; 16];
@@ -98,7 +182,7 @@ pub fn client_anchored_spans(
 /// used to derive the trace ID (`trace_id_for(salt, frame_seq, input_echo)`).
 pub fn client_anchored_spans_with_salt(
     sample: &TraceSample,
-    server: Option<&ServerTraceRecord>,
+    server: Option<&ServerTraceEntry>,
     anchor_unix_nano: u64,
     salt: [u8; 16],
 ) -> Vec<SpanRecord> {
@@ -179,7 +263,8 @@ pub fn client_anchored_spans_with_salt(
         vec![stage_attr("capture.wait")],
     );
 
-    let fine_stages = server.filter(|record| {
+    let record = server.map(|entry| &entry.record);
+    let fine_stages = record.filter(|record| {
         record.capture_done_us.is_some()
             || record.analyze_us.is_some()
             || record.encode_us.is_some()
@@ -246,6 +331,16 @@ pub fn client_anchored_spans_with_salt(
         vec![stage_attr("transport.gap")],
     );
 
+    if let Some(entry) = server {
+        attach_server_events(
+            &mut spans,
+            &entry.events,
+            sample.stages[0],
+            anchor_unix_nano,
+            root_end,
+        );
+    }
+
     spans
 }
 
@@ -262,9 +357,9 @@ pub fn build_traces(
     salt: [u8; 16],
     anchor_unix_nano: u64,
     client_samples: &[TraceSample],
-    server_records: &[ServerTraceRecord],
+    server_entries: &[ServerTraceEntry],
 ) -> Vec<SpanRecord> {
-    build_traces_with_stats(salt, anchor_unix_nano, client_samples, server_records).0
+    build_traces_with_stats(salt, anchor_unix_nano, client_samples, server_entries).0
 }
 
 /// [`build_traces`] plus the join counts used for manifest notes.
@@ -272,20 +367,20 @@ pub fn build_traces_with_stats(
     salt: [u8; 16],
     anchor_unix_nano: u64,
     client_samples: &[TraceSample],
-    server_records: &[ServerTraceRecord],
+    server_entries: &[ServerTraceEntry],
 ) -> (Vec<SpanRecord>, TraceJoinStats) {
-    let mut matched = vec![false; server_records.len()];
+    let mut matched = vec![false; server_entries.len()];
     let mut spans = Vec::new();
     let mut stats = TraceJoinStats::default();
     for sample in client_samples {
         let mut server = None;
-        for (index, record) in server_records.iter().enumerate() {
+        for (index, entry) in server_entries.iter().enumerate() {
             if !matched[index]
-                && record.frame_seq == sample.frame_seq
-                && record.input_echo == sample.input_echo
+                && entry.record.frame_seq == sample.frame_seq
+                && entry.record.input_echo == sample.input_echo
             {
                 matched[index] = true;
-                server = Some(record);
+                server = Some(entry);
                 break;
             }
         }
@@ -441,7 +536,8 @@ mod tests {
             bundle_seq: Some(7),
             input_us: None,
         };
-        let spans = client_anchored_spans(&sample(), Some(&record), anchor);
+        let entry = ServerTraceEntry::new(record);
+        let spans = client_anchored_spans(&sample(), Some(&entry), anchor);
         let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -468,7 +564,8 @@ mod tests {
         partial.encode_us = None;
         partial.pack_us = None;
         partial.send_us = Some(40);
-        let spans = client_anchored_spans(&sample(), Some(&partial), anchor);
+        let partial_entry = ServerTraceEntry::new(partial);
+        let spans = client_anchored_spans(&sample(), Some(&partial_entry), anchor);
         let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -543,6 +640,119 @@ mod tests {
     }
 
     #[test]
+    fn events_attach_as_allowlisted_span_events_and_preserve_echo_totals() {
+        let entry = ServerTraceEntry {
+            record: joined_record(),
+            events: vec![
+                ServerTraceEvent {
+                    kind: TraceEventKind::Loss,
+                    offset_us: 40,
+                    bundle_seq: Some(7),
+                    reason: Some(1),
+                    ..Default::default()
+                },
+                ServerTraceEvent {
+                    kind: TraceEventKind::Ack,
+                    offset_us: 80,
+                    bundle_seq: Some(7),
+                    late: true,
+                    complete: true,
+                    ..Default::default()
+                },
+            ],
+        };
+        let spans = build_traces_with_stats(
+            [0x42; 16],
+            1_700_000_000_000_000_000,
+            &[joined_sample()],
+            &[entry],
+        )
+        .0;
+        let root = &spans[0];
+        let server_sum: u64 = spans
+            .iter()
+            .filter(|s| s.name.starts_with("server."))
+            .map(|s| (s.end_unix_nano - s.start_unix_nano) / 1_000)
+            .sum();
+        assert_eq!(server_sum, 500);
+        let transport_or_pack = spans
+            .iter()
+            .find(|s| s.name == "server.frame.pack_send")
+            .unwrap();
+        assert_eq!(transport_or_pack.events.len(), 2);
+        assert_eq!(transport_or_pack.events[0].name, "ghostframe.server.loss");
+        assert_eq!(transport_or_pack.events[1].name, "ghostframe.server.ack");
+        assert!(
+            transport_or_pack
+                .events
+                .iter()
+                .all(|e| e.time_unix_nano >= root.start_unix_nano
+                    && e.time_unix_nano <= root.end_unix_nano)
+        );
+        for e in &transport_or_pack.events {
+            for a in &e.attributes {
+                assert!(matches!(
+                    a.key.as_str(),
+                    "ghostframe.event"
+                        | "ghostframe.offset_us"
+                        | "bundle_seq"
+                        | "reason"
+                        | "block_id"
+                        | "block_k"
+                        | "block_r"
+                        | "late"
+                        | "complete"
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn absent_fine_stages_stay_omitted_and_events_still_attach_to_transport_gap() {
+        let mut record = joined_record();
+        record.capture_done_us = None;
+        record.analyze_us = None;
+        record.encode_us = None;
+        record.pack_us = None;
+        record.send_us = None;
+        record.bundle_seq = None;
+        let entry = ServerTraceEntry {
+            record,
+            events: vec![ServerTraceEvent {
+                kind: TraceEventKind::Loss,
+                offset_us: 40,
+                bundle_seq: Some(7),
+                reason: Some(1),
+                ..Default::default()
+            }],
+        };
+        let spans = build_traces_with_stats(
+            [0x42; 16],
+            1_700_000_000_000_000_000,
+            &[joined_sample()],
+            &[entry],
+        )
+        .0;
+        let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                ROOT_NAME,
+                "server.capture.wait",
+                "server.frame.capture",
+                "transport.gap"
+            ],
+            "unmeasured fine stages are omitted, not zero-filled"
+        );
+        let gap = spans.iter().find(|s| s.name == "transport.gap").unwrap();
+        assert_eq!(gap.events.len(), 1);
+        assert_eq!(gap.events[0].name, "ghostframe.server.loss");
+        let root = &spans[0];
+        assert!(gap.events[0].time_unix_nano >= root.start_unix_nano);
+        assert!(gap.events[0].time_unix_nano <= root.end_unix_nano);
+    }
+
+    #[test]
     fn build_traces_joins_by_frame_and_echo_and_skips_server_only_records() {
         let salt = [0x42; 16];
         let anchor = 1_700_000_000_000_000_000u64;
@@ -560,7 +770,10 @@ mod tests {
         let mut orphan = joined_record();
         orphan.frame_seq = 99;
         orphan.input_echo = 9_999;
-        let records = vec![joined_record(), orphan];
+        let records = vec![
+            ServerTraceEntry::new(joined_record()),
+            ServerTraceEntry::new(orphan),
+        ];
 
         let (spans, stats) = build_traces_with_stats(salt, anchor, &samples, &records);
         assert_eq!(stats.traces, 2);
@@ -659,7 +872,7 @@ mod tests {
     fn build_traces_is_salted_by_the_ephemeral_bundle_salt_and_handles_none() {
         let anchor = 5_000_000u64;
         let samples = vec![joined_sample()];
-        let records = vec![joined_record()];
+        let records = vec![ServerTraceEntry::new(joined_record())];
         let a = build_traces([1; 16], anchor, &samples, &records);
         let b = build_traces([1; 16], anchor, &samples, &records);
         let c = build_traces([2; 16], anchor, &samples, &records);
