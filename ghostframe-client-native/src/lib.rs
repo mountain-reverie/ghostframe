@@ -37,9 +37,11 @@ use std::time::Instant;
 pub use ghostframe_client_core::ClientDisplay;
 use ghostframe_client_core::TileDelivery;
 pub use ghostframe_client_core::echo::InputLatency;
-#[cfg(not(target_arch = "wasm32"))]
-pub use ghostframe_client_core::trace::ServerTraceRecord;
 pub use ghostframe_client_core::trace::TraceSample;
+#[cfg(not(target_arch = "wasm32"))]
+pub use ghostframe_client_core::trace::{
+    ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
+};
 pub use ghostframe_client_gpu::coalesce::Rect;
 pub use ghostframe_client_gpu::config::{DumpConfig, GpuOptions};
 pub use ghostframe_client_gpu::ring::{PublishedFrame, SincePrevious};
@@ -200,9 +202,9 @@ pub struct NativeDiagnosticsSnapshot {
     /// Bounded trace samples captured while diagnostics tracing is enabled;
     /// empty when capture is off.
     pub trace_samples: Vec<TraceSample>,
-    /// Bounded server trace records received for this session while capture
+    /// Bounded server trace entries received for this session while capture
     /// is enabled; empty when capture is off or the server sent none.
-    pub server_trace_records: Vec<ServerTraceRecord>,
+    pub server_trace_records: Vec<ServerTraceEntry>,
     /// Bounded always-on baseline of recent client warnings/errors (host
     /// visible events; text is redacted by the exporting tool).
     pub recent_errors: Vec<NativeDiagnosticEvent>,
@@ -217,7 +219,7 @@ pub(crate) struct NativeDiagnosticsState {
     last_input_latency: Option<InputLatency>,
     trace_capture: bool,
     trace_samples: ghostframe_client_core::trace::TraceRing<TraceSample>,
-    server_trace_records: Vec<ServerTraceRecord>,
+    server_trace_records: Vec<ServerTraceEntry>,
     recent_errors: Vec<NativeDiagnosticEvent>,
     core_stats: NativeCoreStats,
     /// Bumped whenever rings must be cleared in the net thread's authoritative
@@ -1411,6 +1413,16 @@ mod diagnostics_tests {
             stages: [30, 40],
             ..Default::default()
         };
+        let entry = ServerTraceEntry {
+            record,
+            events: vec![ServerTraceEvent {
+                kind: TraceEventKind::Loss,
+                offset_us: 55,
+                bundle_seq: Some(3),
+                reason: Some(1),
+                ..Default::default()
+            }],
+        };
         client.set_trace_capture(true);
         client
             .diagnostics
@@ -1418,10 +1430,10 @@ mod diagnostics_tests {
             .lock()
             .unwrap()
             .server_trace_records
-            .push(record);
+            .push(entry.clone());
         assert_eq!(
             client.diagnostics_snapshot().server_trace_records,
-            vec![record]
+            vec![entry.clone()]
         );
         client.clear_server_trace_records();
         assert!(
@@ -1436,7 +1448,7 @@ mod diagnostics_tests {
             .lock()
             .unwrap()
             .server_trace_records
-            .push(record);
+            .push(entry);
         client.set_trace_capture(false);
         assert!(
             client

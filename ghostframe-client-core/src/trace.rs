@@ -17,7 +17,9 @@ pub const TRACE_RING_CAPACITY: usize = 32;
 pub const SERVER_TRACE_RING_CAPACITY: usize = 64;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use ghostframe_protocol::trace::ServerTraceRecord;
+pub use ghostframe_protocol::trace::{
+    ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
+};
 
 /// One recorded input-to-display echo sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +83,10 @@ impl<T> FixedRing<T> {
 
     pub fn as_slice(&self) -> &[T] {
         &self.items
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.items
     }
 
     pub fn clear(&mut self) {

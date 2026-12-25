@@ -1419,6 +1419,7 @@ mod tests {
 
     #[test]
     fn mirror_server_trace_records_does_not_restore_stale_records_after_disable() {
+        use ghostframe_client_core::trace::ServerTraceEntry;
         use ghostframe_protocol::trace::{ServerTraceRecord, TraceRecordWire};
 
         let (mut client_net, _base) = connecting_client();
@@ -1433,7 +1434,10 @@ mod tests {
         let frame = TraceRecordWire::from_record(&record).encode_frame();
         client_net.set_trace_capture(true, 0);
         client_net.handle_server_stream(&frame, 0);
-        assert_eq!(client_net.server_trace_records(), &[record]);
+        assert_eq!(
+            client_net.server_trace_records(),
+            &[ServerTraceEntry::new(record)]
+        );
 
         let handle = crate::DiagnosticsHandle::default();
         let flag = handle.capture_flag();
@@ -1458,7 +1462,7 @@ mod tests {
         mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
         assert_eq!(
             handle.state().lock().unwrap().server_trace_records,
-            vec![record]
+            vec![ServerTraceEntry::new(record)]
         );
 
         // Disable clears the state under its lock while the fast-path atomic
@@ -1492,7 +1496,7 @@ mod tests {
             .lock()
             .unwrap()
             .server_trace_records
-            .push(record);
+            .push(ServerTraceEntry::new(record));
         mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
         assert!(
             handle
@@ -1515,7 +1519,7 @@ mod tests {
         mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
         assert_eq!(
             handle.state().lock().unwrap().server_trace_records,
-            vec![record]
+            vec![ServerTraceEntry::new(record)]
         );
         handle.clear_server_trace_records();
         mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
@@ -1528,6 +1532,94 @@ mod tests {
                 .server_trace_records
                 .is_empty(),
             "mirror must not restore records present before clear"
+        );
+    }
+
+    #[test]
+    fn events_survive_mirror_and_clear_with_capture_off() {
+        use ghostframe_client_core::trace::ServerTraceEntry;
+        use ghostframe_protocol::trace::{
+            ServerTraceEvent, ServerTraceRecord, TraceEventKind, TraceEventWire, TraceRecordWire,
+        };
+
+        let (mut client_net, _base) = connecting_client();
+        let record = ServerTraceRecord {
+            frame_seq: 21,
+            input_echo: 900,
+            echo_source: 1,
+            capture_us: 5,
+            stages: [10, 20],
+            ..Default::default()
+        };
+        let event = ServerTraceEvent {
+            kind: TraceEventKind::Loss,
+            offset_us: 55,
+            bundle_seq: Some(3),
+            reason: Some(1),
+            ..Default::default()
+        };
+        let entry = ServerTraceEntry {
+            record,
+            events: vec![event],
+        };
+        let record_frame = TraceRecordWire::from_record(&entry.record).encode_frame();
+        let event_frame = TraceEventWire::from_event(entry.record.frame_seq, &event).encode_frame();
+
+        let handle = crate::DiagnosticsHandle::default();
+        let flag = handle.capture_flag();
+        handle.set_trace_capture(true);
+        let mut seen_epoch = handle.trace_epoch();
+        // Sync the new capture epoch before the net core receives frames.
+        client_net.set_trace_capture(true, 0);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+
+        client_net.handle_server_stream(&record_frame, 0);
+        client_net.handle_server_stream(&event_frame, 0);
+        assert_eq!(
+            client_net.server_trace_records(),
+            std::slice::from_ref(&entry)
+        );
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert_eq!(
+            handle.state().lock().unwrap().server_trace_records,
+            vec![entry.clone()],
+            "events survive the mirror"
+        );
+
+        // Clearing through the shared handle clears both the mirrored state
+        // and the net core's authoritative ring, events included.
+        handle.clear_server_trace_records();
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert!(client_net.server_trace_records().is_empty());
+        assert!(
+            handle
+                .state()
+                .lock()
+                .unwrap()
+                .server_trace_records
+                .is_empty()
+        );
+
+        // Receive the same entry again, then disable capture: turning capture
+        // off clears the core ring and the mirrored snapshot.
+        client_net.handle_server_stream(&record_frame, 0);
+        client_net.handle_server_stream(&event_frame, 0);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert_eq!(
+            handle.state().lock().unwrap().server_trace_records,
+            vec![entry]
+        );
+
+        handle.set_trace_capture(false);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert!(client_net.server_trace_records().is_empty());
+        assert!(
+            handle
+                .state()
+                .lock()
+                .unwrap()
+                .server_trace_records
+                .is_empty()
         );
     }
 }

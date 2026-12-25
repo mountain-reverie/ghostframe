@@ -510,10 +510,10 @@ impl ClientCore {
         }
     }
 
-    /// The bounded ring of server trace records received for this session,
+    /// The bounded ring of server trace entries received for this session,
     /// oldest first. Native only: the browser build compiles it out.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn server_trace_records(&self) -> &[trace::ServerTraceRecord] {
+    pub fn server_trace_records(&self) -> &[trace::ServerTraceEntry] {
         self.stats.server_trace_records()
     }
 

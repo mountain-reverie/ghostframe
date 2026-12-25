@@ -17,7 +17,10 @@ use ghostframe_protocol::stats::{
     ServerFrameReader, StatsSample, StatsSchema,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use ghostframe_protocol::trace::{SERVER_MSG_TRACE_RECORD, TraceRecordWire};
+use ghostframe_protocol::trace::{
+    SERVER_MSG_TRACE_EVENT, SERVER_MSG_TRACE_RECORD, TRACE_EVENT_MAX_PER_FRAME, TraceEventWire,
+    TraceRecordWire,
+};
 
 use crate::stats_local::LocalStats;
 use crate::wire_loss::WireLossStats;
@@ -235,9 +238,9 @@ pub struct ClientStats {
     /// browser build compiles the whole path out).
     #[cfg(not(target_arch = "wasm32"))]
     trace_capture: bool,
-    /// Bounded ring of server trace records received while capturing.
+    /// Bounded ring of server trace entries received while capturing.
     #[cfg(not(target_arch = "wasm32"))]
-    trace_records: crate::trace::FixedRing<crate::trace::ServerTraceRecord>,
+    trace_records: crate::trace::FixedRing<crate::trace::ServerTraceEntry>,
     /// Set when capture is re-enabled while a trace frame from before the
     /// transition is still partially buffered; that one completed frame is
     /// skipped so old data cannot enter the new diagnostic snapshot.
@@ -270,8 +273,8 @@ impl ClientStats {
         self.client_version = version.into();
     }
 
-    /// Enable or disable accepting `TRACE_RECORD` frames from the return
-    /// stream. Off ignores and clears any recorded server traces.
+    /// Enable or disable accepting `TRACE_RECORD`/`TRACE_EVENT` frames from
+    /// the return stream. Off ignores and clears any recorded server traces.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_trace_capture(&mut self, on: bool) {
         if self.trace_capture == on {
@@ -279,25 +282,53 @@ impl ClientStats {
         }
         self.trace_capture = on;
         self.trace_records.clear();
-        self.skip_partial_trace =
-            on && self.reader.buffered_first_byte() == Some(SERVER_MSG_TRACE_RECORD);
+        self.skip_partial_trace = on && self.buffered_trace_frame();
     }
 
-    /// The bounded ring of decoded server trace records, oldest first.
+    /// Whether a trace record or trace event frame is partially buffered.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn server_trace_records(&self) -> &[crate::trace::ServerTraceRecord] {
+    fn buffered_trace_frame(&self) -> bool {
+        matches!(
+            self.reader.buffered_first_byte(),
+            Some(SERVER_MSG_TRACE_RECORD) | Some(SERVER_MSG_TRACE_EVENT)
+        )
+    }
+
+    /// The bounded ring of decoded server trace entries, oldest first.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn server_trace_records(&self) -> &[crate::trace::ServerTraceEntry] {
         self.trace_records.as_slice()
     }
 
-    /// Drop captured server trace records without changing the capture flag.
+    /// Drop captured server trace entries without changing the capture flag.
     /// If a trace frame is already partially buffered, its completion is
     /// discarded too so it cannot enter the cleared/new snapshot.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn clear_server_trace_records(&mut self) {
         self.trace_records.clear();
-        if self.trace_capture && self.reader.buffered_first_byte() == Some(SERVER_MSG_TRACE_RECORD)
-        {
+        if self.trace_capture && self.buffered_trace_frame() {
             self.skip_partial_trace = true;
+        }
+    }
+
+    /// Append an event to the newest matching entry, ignoring duplicates,
+    /// unknown frames and events past the per-frame cap.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn attach_trace_event(&mut self, frame_seq: u32, event: crate::trace::ServerTraceEvent) {
+        let Some(entry) = self
+            .trace_records
+            .as_mut_slice()
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.record.frame_seq == frame_seq)
+        else {
+            return;
+        };
+        if entry.events.contains(&event) {
+            return;
+        }
+        if entry.events.len() < TRACE_EVENT_MAX_PER_FRAME {
+            entry.events.push(event);
         }
     }
 
@@ -343,7 +374,15 @@ impl ClientStats {
         while let Some(item) = self.reader.next_frame() {
             self.note_frame_received();
             match item {
-                Err(_) => self.rejected = self.rejected.saturating_add(1),
+                Err(_) => {
+                    self.rejected = self.rejected.saturating_add(1);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        if self.skip_partial_trace {
+                            self.skip_partial_trace = false;
+                        }
+                    }
+                }
                 Ok((SERVER_MSG_STATS_SCHEMA, payload)) => {
                     match StatsSchema::decode_payload(&payload) {
                         Ok(schema) => self.apply_schema(schema),
@@ -366,7 +405,26 @@ impl ClientStats {
                         self.skip_partial_trace = false;
                     } else if self.trace_capture {
                         match TraceRecordWire::decode_payload(&payload) {
-                            Ok(wire) => self.trace_records.push(wire.into_record()),
+                            Ok(wire) => self
+                                .trace_records
+                                .push(crate::trace::ServerTraceEntry::new(wire.into_record())),
+                            Err(_) => self.rejected = self.rejected.saturating_add(1),
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Ok((SERVER_MSG_TRACE_EVENT, payload)) => {
+                    if self.skip_partial_trace {
+                        self.skip_partial_trace = false;
+                    } else if self.trace_capture {
+                        match TraceEventWire::decode_payload(&payload) {
+                            Ok(wire) => {
+                                let frame_seq = wire.frame_seq;
+                                match wire.into_event() {
+                                    Some(event) => self.attach_trace_event(frame_seq, event),
+                                    None => self.rejected = self.rejected.saturating_add(1),
+                                }
+                            }
                             Err(_) => self.rejected = self.rejected.saturating_add(1),
                         }
                     }
@@ -832,5 +890,157 @@ mod tests {
             versions_match(clean, None),
             "no server version yet: cannot judge"
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn trace_event_frames_merge_into_the_matching_record_and_clear_with_capture() {
+        use ghostframe_protocol::trace::{
+            SERVER_MSG_TRACE_EVENT, ServerTraceEvent, ServerTraceRecord, TRACE_EVENT_MAX_PER_FRAME,
+            TraceEventKind, TraceEventWire, TraceRecordWire,
+        };
+        let mut stats = ClientStats::new(0);
+        stats.set_trace_capture(true);
+        let record = TraceRecordWire::from_record(&ServerTraceRecord {
+            frame_seq: 7,
+            input_echo: 9,
+            ..Default::default()
+        })
+        .encode_frame();
+        let event = TraceEventWire::from_event(
+            7,
+            &ServerTraceEvent {
+                kind: TraceEventKind::Loss,
+                offset_us: 55,
+                bundle_seq: Some(3),
+                reason: Some(1),
+                ..Default::default()
+            },
+        )
+        .encode_frame();
+        stats.handle_stream_bytes(&[record.as_slice(), event.as_slice()].concat(), 100);
+        assert_eq!(stats.server_trace_records().len(), 1);
+        assert_eq!(stats.server_trace_records()[0].record.frame_seq, 7);
+        assert_eq!(stats.server_trace_records()[0].events.len(), 1);
+        assert_eq!(
+            stats.server_trace_records()[0].events[0].kind,
+            TraceEventKind::Loss
+        );
+
+        // Duplicate events dedupe; the per-frame cap holds.
+        stats.handle_stream_bytes(&event, 100);
+        assert_eq!(stats.server_trace_records()[0].events.len(), 1);
+        for i in 0..(TRACE_EVENT_MAX_PER_FRAME as u32 + 5) {
+            let extra = TraceEventWire::from_event(
+                7,
+                &ServerTraceEvent {
+                    kind: TraceEventKind::Ack,
+                    offset_us: i,
+                    bundle_seq: Some(100 + i),
+                    ..Default::default()
+                },
+            )
+            .encode_frame();
+            stats.handle_stream_bytes(&extra, 100);
+        }
+        assert_eq!(
+            stats.server_trace_records()[0].events.len(),
+            TRACE_EVENT_MAX_PER_FRAME
+        );
+
+        // A valid event for an unknown frame is ignored, not counted.
+        let rejected_before = stats.samples_rejected();
+        let unknown = TraceEventWire::from_event(
+            999,
+            &ServerTraceEvent {
+                kind: TraceEventKind::Loss,
+                offset_us: 1,
+                ..Default::default()
+            },
+        )
+        .encode_frame();
+        stats.handle_stream_bytes(&unknown, 100);
+        assert_eq!(stats.samples_rejected(), rejected_before);
+        assert_eq!(stats.server_trace_records().len(), 1);
+        assert_eq!(
+            stats.server_trace_records()[0].events.len(),
+            TRACE_EVENT_MAX_PER_FRAME
+        );
+
+        // Unknown server frame types stay ignored; malformed events count as
+        // rejected without panicking.
+        let unknown_type = [0x7E, 2, 0, 0xAA, 0xBB];
+        stats.handle_stream_bytes(&unknown_type, 100);
+        assert_eq!(stats.samples_rejected(), rejected_before);
+        let malformed_event = [SERVER_MSG_TRACE_EVENT, 2, 0, 0xAA, 0xBB];
+        stats.handle_stream_bytes(&malformed_event, 100);
+        assert_eq!(stats.samples_rejected(), rejected_before + 1);
+        let missing_kind = [SERVER_MSG_TRACE_EVENT, 4, 0, 7, 0, 0, 0];
+        stats.handle_stream_bytes(&missing_kind, 100);
+        assert_eq!(stats.samples_rejected(), rejected_before + 2);
+
+        stats.set_trace_capture(false);
+        assert!(stats.server_trace_records().is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn partial_trace_event_frame_is_skipped_after_capture_clear_or_toggle() {
+        use ghostframe_protocol::trace::{
+            ServerTraceEvent, ServerTraceRecord, TraceEventKind, TraceEventWire, TraceRecordWire,
+        };
+        let record_frame = |seq: u32| {
+            TraceRecordWire::from_record(&ServerTraceRecord {
+                frame_seq: seq,
+                input_echo: 9,
+                ..Default::default()
+            })
+            .encode_frame()
+        };
+        let event_frame = |seq: u32| {
+            TraceEventWire::from_event(
+                seq,
+                &ServerTraceEvent {
+                    kind: TraceEventKind::Loss,
+                    offset_us: 55,
+                    ..Default::default()
+                },
+            )
+            .encode_frame()
+        };
+
+        // Clear while an event frame is partially buffered: its tail must not
+        // enter the cleared ring or attach to anything.
+        let mut stats = ClientStats::new(0);
+        stats.set_trace_capture(true);
+        stats.handle_stream_bytes(&record_frame(7), 100);
+        let partial = event_frame(7);
+        let (head, tail) = partial.split_at(5);
+        stats.handle_stream_bytes(head, 100);
+        assert!(stats.server_trace_records()[0].events.is_empty());
+        stats.clear_server_trace_records();
+        stats.handle_stream_bytes(tail, 100);
+        assert!(stats.server_trace_records().is_empty());
+        stats.handle_stream_bytes(&[record_frame(8), event_frame(8)].concat(), 100);
+        assert_eq!(stats.server_trace_records().len(), 1);
+        assert_eq!(stats.server_trace_records()[0].record.frame_seq, 8);
+        assert_eq!(stats.server_trace_records()[0].events.len(), 1);
+
+        // Toggle off/on while an event frame is partially buffered: the
+        // completed pre-enable frame is consumed but its event is dropped.
+        let mut stats = ClientStats::new(0);
+        stats.set_trace_capture(true);
+        let partial = event_frame(7);
+        let (head, tail) = partial.split_at(5);
+        stats.handle_stream_bytes(head, 100);
+        stats.set_trace_capture(false);
+        stats.set_trace_capture(true);
+        stats.handle_stream_bytes(tail, 100);
+        assert!(stats.server_trace_records().is_empty());
+        stats.handle_stream_bytes(&record_frame(9), 100);
+        stats.handle_stream_bytes(&event_frame(9), 100);
+        assert_eq!(stats.server_trace_records().len(), 1);
+        assert_eq!(stats.server_trace_records()[0].record.frame_seq, 9);
+        assert_eq!(stats.server_trace_records()[0].events.len(), 1);
     }
 }
