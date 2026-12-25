@@ -948,7 +948,7 @@ fn server_trace_record_from_json(value: &Value) -> Option<ServerTraceRecord> {
         pack_us: optional("pack_us")?,
         send_us: optional("send_us")?,
         bundle_seq: optional("bundle_seq")?,
-        input_us: None,
+        input_us: optional("input_us")?,
     })
 }
 
@@ -2569,6 +2569,21 @@ mod tests {
             "bundle_seq": 7,
             "hostname": "secret-host"
         })
+    }
+
+    #[test]
+    fn trace_record_parser_preserves_input_us() {
+        let mut value = trace_server_record(42, 1000);
+        value["input_us"] = serde_json::json!(12345);
+        let record = server_trace_record_from_json(&value).expect("record parses");
+        assert_eq!(record.input_us, Some(12345));
+        let without = trace_server_record(42, 1000);
+        assert_eq!(
+            server_trace_record_from_json(&without)
+                .expect("record without input_us parses")
+                .input_us,
+            None
+        );
     }
 
     #[test]
