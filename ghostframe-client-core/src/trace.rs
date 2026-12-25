@@ -267,48 +267,89 @@ impl FrameTraceMarks {
         &mut self.entries[last]
     }
 
-    pub fn note_datagram(&mut self, frame_seq: u32, now_us: u64, codec: TraceCodec) {
+    /// Set one timestamp mark field, first write wins. `slot`: 0 datagram,
+    /// 1 ready, 2 decode start, 3 decode end, 4 render start, 5 render end,
+    /// 6 present start, 7 present end.
+    #[inline(never)]
+    fn note_time(
+        &mut self,
+        frame_seq: u32,
+        now_us: u64,
+        slot: u8,
+        codec: TraceCodec,
+        decoder: TraceDecoder,
+    ) {
         let entry = self.entry_mut(frame_seq);
         entry.set_codec(codec);
-        FrameTraceMark::set_first(&mut entry.first_seen_us, now_us);
+        entry.set_decoder(decoder);
+        let target = match slot {
+            0 => &mut entry.first_seen_us,
+            1 => &mut entry.ready_us,
+            2 => &mut entry.decode_start_us,
+            3 => &mut entry.decode_end_us,
+            4 => &mut entry.render_start_us,
+            5 => &mut entry.render_end_us,
+            6 => &mut entry.present_start_us,
+            7 => &mut entry.present_end_us,
+            _ => return,
+        };
+        FrameTraceMark::set_first(target, now_us);
+    }
+
+    pub fn note_datagram(&mut self, frame_seq: u32, now_us: u64, codec: TraceCodec) {
+        self.note_time(frame_seq, now_us, 0, codec, TraceDecoder::Unknown);
     }
 
     pub fn note_ready(&mut self, frame_seq: u32, now_us: u64, codec: TraceCodec) {
-        let entry = self.entry_mut(frame_seq);
-        entry.set_codec(codec);
-        FrameTraceMark::set_first(&mut entry.ready_us, now_us);
+        self.note_time(frame_seq, now_us, 1, codec, TraceDecoder::Unknown);
     }
 
     pub fn note_decode_start(&mut self, frame_seq: u32, now_us: u64, decoder: TraceDecoder) {
-        let entry = self.entry_mut(frame_seq);
-        entry.set_decoder(decoder);
-        FrameTraceMark::set_first(&mut entry.decode_start_us, now_us);
+        self.note_time(frame_seq, now_us, 2, TraceCodec::Unknown, decoder);
     }
 
     pub fn note_decode_end(&mut self, frame_seq: u32, now_us: u64, decoder: TraceDecoder) {
-        let entry = self.entry_mut(frame_seq);
-        entry.set_decoder(decoder);
-        FrameTraceMark::set_first(&mut entry.decode_end_us, now_us);
+        self.note_time(frame_seq, now_us, 3, TraceCodec::Unknown, decoder);
     }
 
     pub fn note_render_start(&mut self, frame_seq: u32, now_us: u64) {
-        let entry = self.entry_mut(frame_seq);
-        FrameTraceMark::set_first(&mut entry.render_start_us, now_us);
+        self.note_time(
+            frame_seq,
+            now_us,
+            4,
+            TraceCodec::Unknown,
+            TraceDecoder::Unknown,
+        );
     }
 
     pub fn note_render_end(&mut self, frame_seq: u32, now_us: u64) {
-        let entry = self.entry_mut(frame_seq);
-        FrameTraceMark::set_first(&mut entry.render_end_us, now_us);
+        self.note_time(
+            frame_seq,
+            now_us,
+            5,
+            TraceCodec::Unknown,
+            TraceDecoder::Unknown,
+        );
     }
 
     pub fn note_present_start(&mut self, frame_seq: u32, now_us: u64) {
-        let entry = self.entry_mut(frame_seq);
-        FrameTraceMark::set_first(&mut entry.present_start_us, now_us);
+        self.note_time(
+            frame_seq,
+            now_us,
+            6,
+            TraceCodec::Unknown,
+            TraceDecoder::Unknown,
+        );
     }
 
     pub fn note_present_end(&mut self, frame_seq: u32, now_us: u64) {
-        let entry = self.entry_mut(frame_seq);
-        FrameTraceMark::set_first(&mut entry.present_end_us, now_us);
+        self.note_time(
+            frame_seq,
+            now_us,
+            7,
+            TraceCodec::Unknown,
+            TraceDecoder::Unknown,
+        );
     }
 
     pub fn note_present_latch(&mut self, frame_seq: u32, latch_us: Option<u32>) {
