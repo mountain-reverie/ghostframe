@@ -262,6 +262,7 @@ impl ClientCore {
             for b in asm.fragments.iter().flatten() {
                 out.extend_from_slice(b);
             }
+            self.note_trace_ready(asm.header.frame_seq, now_us, crate::trace::TraceCodec::H264);
             events.push(Event::NeedsH264 {
                 frame_seq: asm.header.frame_seq,
                 timestamp_us,

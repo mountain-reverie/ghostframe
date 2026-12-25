@@ -272,6 +272,8 @@ pub struct ClientCore {
     pub(crate) stats: ClientStats,
     /// Whether detailed trace samples are being captured.
     trace_capture: bool,
+    /// Bounded per-frame stage marks collected only while capturing.
+    trace_marks: trace::FrameTraceMarks,
     /// Bounded ring of presented input trace samples while capturing.
     pub(crate) trace_samples: Vec<trace::TraceSample>,
 }
@@ -311,6 +313,7 @@ impl ClientCore {
             records_malformed: 0,
             stats: ClientStats::new(now_us),
             trace_capture: false,
+            trace_marks: trace::FrameTraceMarks::default(),
             trace_samples: Vec::new(),
         };
 
@@ -497,6 +500,7 @@ impl ClientCore {
         let changed = self.trace_capture != on;
         self.trace_capture = on;
         if !on {
+            self.trace_marks.clear();
             self.trace_samples.clear();
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -507,6 +511,51 @@ impl ClientCore {
                 ghostframe_protocol::trace::TraceSubscribe { on }.encode(&mut msg);
                 self.outbox.push_back(PollOutput::Stream(msg));
             }
+        }
+    }
+
+    /// Whether detailed client diagnostics capture is enabled.
+    pub fn is_trace_capturing(&self) -> bool {
+        self.trace_capture
+    }
+
+    /// The bounded per-frame client stage marks, oldest first.
+    pub fn trace_marks(&self) -> &trace::FrameTraceMarks {
+        &self.trace_marks
+    }
+
+    /// Apply one platform/renderer stage mark when capture is enabled.
+    pub fn apply_trace_phase(&mut self, phase: trace::TracePhase, at_us: u64) {
+        if !self.trace_capture {
+            return;
+        }
+        self.trace_marks.apply_phase(phase, at_us);
+    }
+
+    /// Drop in-flight client stage marks without changing the capture flag.
+    pub fn clear_trace_marks(&mut self) {
+        self.trace_marks.clear();
+    }
+
+    pub(crate) fn note_trace_datagram(
+        &mut self,
+        frame_seq: u32,
+        now_us: u64,
+        codec: trace::TraceCodec,
+    ) {
+        if self.trace_capture {
+            self.trace_marks.note_datagram(frame_seq, now_us, codec);
+        }
+    }
+
+    pub(crate) fn note_trace_ready(
+        &mut self,
+        frame_seq: u32,
+        now_us: u64,
+        codec: trace::TraceCodec,
+    ) {
+        if self.trace_capture {
+            self.trace_marks.note_ready(frame_seq, now_us, codec);
         }
     }
 
@@ -539,8 +588,12 @@ impl ClientCore {
         if self.trace_samples.len() == trace::TRACE_RING_CAPACITY {
             self.trace_samples.remove(0);
         }
-        self.trace_samples
-            .push(trace::TraceSample::from_latency(&latency, presented_at_us));
+        let client = self.trace_marks.take_stages(latency.frame_seq);
+        self.trace_samples.push(trace::TraceSample::from_latency_with_client(
+            &latency,
+            presented_at_us,
+            client,
+        ));
     }
 
     /// The bounded ring of presented trace samples, oldest first.
@@ -548,9 +601,11 @@ impl ClientCore {
         &self.trace_samples
     }
 
-    /// Drop the captured trace samples (without changing the capture flag).
+    /// Drop the captured trace samples and in-flight marks (without changing
+    /// the capture flag).
     pub fn clear_trace_samples(&mut self) {
         self.trace_samples.clear();
+        self.trace_marks.clear();
     }
 
     /// Ask the server to start (`true`) or stop (`false`) sending stats
@@ -937,13 +992,7 @@ impl ClientCore {
         // same path: counted, then pixel-decoded if this core decodes.
         let released = self.repaint_hold.on_timeout(now_us);
         self.tally_events(&released);
-        match self.decoder.as_mut() {
-            Some(decoder) => released
-                .into_iter()
-                .filter_map(|e| decoder.decode(e))
-                .collect(),
-            None => released,
-        }
+        self.decode_payload_events(released, now_us)
     }
 
     /// Move what `FecRx` queued (ACK, reports, repair requests, repair-status

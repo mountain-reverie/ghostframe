@@ -3,7 +3,9 @@
 //! ring and clear-on-disable.
 
 use ghostframe_client_core::echo::{EchoTracker, FrameEcho, InputLatency};
-use ghostframe_client_core::trace::{ClientStages, TRACE_RING_CAPACITY, TraceSample};
+use ghostframe_client_core::trace::{
+    ClientStages, TRACE_RING_CAPACITY, TraceDecoder, TracePhase, TraceSample,
+};
 use ghostframe_client_core::{ClientConfig, ClientCore};
 
 fn offered_latency() -> InputLatency {
@@ -98,4 +100,44 @@ fn trace_ring_is_bounded_and_keeps_the_newest_samples() {
         TRACE_RING_CAPACITY as u32 + 6,
         "newest kept last"
     );
+}
+
+#[test]
+fn recorded_sample_carries_stages_taken_from_marks() {
+    let mut core = ClientCore::new(ClientConfig::default(), 0);
+    core.set_trace_capture(true);
+    core.apply_trace_phase(
+        TracePhase::DecodeStart {
+            frame_seq: 17,
+            decoder: TraceDecoder::CpuTile,
+        },
+        10_100,
+    );
+    core.apply_trace_phase(
+        TracePhase::DecodeEnd {
+            frame_seq: 17,
+            decoder: TraceDecoder::CpuTile,
+        },
+        10_200,
+    );
+    let latency = offered_latency();
+    core.record_trace_sample(latency, 25_000);
+    assert_eq!(core.trace_samples()[0].client.decode_us, Some(100));
+    assert_eq!(
+        core.trace_samples()[0].client.decoder,
+        TraceDecoder::CpuTile
+    );
+    assert_eq!(
+        core.trace_marks().stages_for(17),
+        ClientStages::default(),
+        "sample takes the mark record so it cannot feed a later sample"
+    );
+
+    core.clear_trace_samples();
+    assert_eq!(core.trace_marks().len(), 0);
+    core.set_trace_capture(true);
+    core.apply_trace_phase(TracePhase::RenderStart { frame_seq: 1 }, 1);
+    core.set_trace_capture(false);
+    assert_eq!(core.trace_marks().len(), 0);
+    assert_eq!(core.trace_samples().len(), 0);
 }
