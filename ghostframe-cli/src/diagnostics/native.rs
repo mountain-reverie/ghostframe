@@ -680,6 +680,7 @@ mod tests {
             stages: [300, 120],
             captured_at_us: 900,
             presented_at_us: 2_400,
+            client: Default::default(),
         }
     }
 

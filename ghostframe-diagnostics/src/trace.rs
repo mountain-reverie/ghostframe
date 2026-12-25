@@ -7,8 +7,8 @@
 //! server-side record and the client-anchored span layout.
 
 pub use ghostframe_client_core::trace::{
-    FixedRing, SERVER_TRACE_RING_CAPACITY, TRACE_RING_CAPACITY, TraceRing, TraceSample,
-    span_id_for, trace_id_for,
+    ClientStages, FixedRing, SERVER_TRACE_RING_CAPACITY, TRACE_RING_CAPACITY, TraceCodec,
+    TraceDecoder, TraceRing, TraceSample, span_id_for, trace_id_for,
 };
 pub use ghostframe_protocol::trace::{
     ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
@@ -439,6 +439,7 @@ mod tests {
             stages: [100, 200],
             captured_at_us: 1_000,
             presented_at_us: 2_000,
+            client: Default::default(),
         }
     }
 
@@ -668,6 +669,7 @@ mod tests {
             stages: [300, 200],
             captured_at_us: 1_000,
             presented_at_us: 2_000,
+            client: Default::default(),
         }
     }
 
@@ -884,6 +886,7 @@ mod tests {
             stages: [300, 200],
             captured_at_us: 1_000,
             presented_at_us: 2_000,
+            client: Default::default(),
         };
         let entry = ServerTraceEntry {
             record: ServerTraceRecord {

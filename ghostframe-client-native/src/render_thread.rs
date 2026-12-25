@@ -1221,6 +1221,7 @@ mod tests {
                 stages: [250, 150],
                 captured_at_us: 11_250,
                 presented_at_us: 12_500,
+                client: Default::default(),
             }
         );
 

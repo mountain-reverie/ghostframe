@@ -21,6 +21,352 @@ pub use ghostframe_protocol::trace::{
     ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
 };
 
+/// Which codec produced an echoed frame.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TraceCodec {
+    #[default]
+    Unknown = 0,
+    Tile = 1,
+    H264 = 2,
+}
+
+impl TraceCodec {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Tile => "tile",
+            Self::H264 => "h264",
+        }
+    }
+
+    pub fn from_str(name: &str) -> Option<Self> {
+        match name {
+            "unknown" => Some(Self::Unknown),
+            "tile" => Some(Self::Tile),
+            "h264" => Some(Self::H264),
+            _ => None,
+        }
+    }
+
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Unknown),
+            1 => Some(Self::Tile),
+            2 => Some(Self::H264),
+            _ => None,
+        }
+    }
+}
+
+/// Which client decoder backend handled an echoed frame.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TraceDecoder {
+    #[default]
+    Unknown = 0,
+    CpuTile = 1,
+    GpuTile = 2,
+    WebCodecs = 3,
+    Ffmpeg = 4,
+    Gstreamer = 5,
+}
+
+impl TraceDecoder {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::CpuTile => "cpu_tile",
+            Self::GpuTile => "gpu_tile",
+            Self::WebCodecs => "webcodecs",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Gstreamer => "gstreamer",
+        }
+    }
+
+    pub fn from_str(name: &str) -> Option<Self> {
+        match name {
+            "unknown" => Some(Self::Unknown),
+            "cpu_tile" => Some(Self::CpuTile),
+            "gpu_tile" => Some(Self::GpuTile),
+            "webcodecs" => Some(Self::WebCodecs),
+            "ffmpeg" => Some(Self::Ffmpeg),
+            "gstreamer" => Some(Self::Gstreamer),
+            _ => None,
+        }
+    }
+
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Unknown),
+            1 => Some(Self::CpuTile),
+            2 => Some(Self::GpuTile),
+            3 => Some(Self::WebCodecs),
+            4 => Some(Self::Ffmpeg),
+            5 => Some(Self::Gstreamer),
+            _ => None,
+        }
+    }
+}
+
+/// One client-side trace phase mark, independent of where it was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TracePhase {
+    DecodeStart { frame_seq: u32, decoder: TraceDecoder },
+    DecodeEnd { frame_seq: u32, decoder: TraceDecoder },
+    RenderStart { frame_seq: u32 },
+    RenderEnd { frame_seq: u32 },
+    PresentStart { frame_seq: u32 },
+    PresentEnd { frame_seq: u32 },
+    PresentLatch { frame_seq: u32, latch_us: u32 },
+}
+
+/// Measured client stages for one echoed input/frame, microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClientStages {
+    pub receive_us: Option<u32>,
+    pub decode_queue_us: Option<u32>,
+    pub decode_us: Option<u32>,
+    pub render_us: Option<u32>,
+    pub present_us: Option<u32>,
+    pub present_latch_us: Option<u32>,
+    pub codec: TraceCodec,
+    pub decoder: TraceDecoder,
+}
+
+impl ClientStages {
+    /// Number of measured timing fields, used to keep richer samples on merge.
+    pub fn richness(&self) -> u8 {
+        [
+            self.receive_us,
+            self.decode_queue_us,
+            self.decode_us,
+            self.render_us,
+            self.present_us,
+            self.present_latch_us,
+        ]
+        .iter()
+        .filter(|v| v.is_some())
+        .count() as u8
+    }
+
+    pub fn has_any_timing(&self) -> bool {
+        self.richness() > 0
+    }
+}
+
+/// How many in-flight frames keep per-frame trace marks while capturing.
+pub const FRAME_TRACE_MARKS_CAPACITY: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct FrameTraceMark {
+    frame_seq: u32,
+    first_seen_us: Option<u64>,
+    ready_us: Option<u64>,
+    decode_start_us: Option<u64>,
+    decode_end_us: Option<u64>,
+    render_start_us: Option<u64>,
+    render_end_us: Option<u64>,
+    present_start_us: Option<u64>,
+    present_end_us: Option<u64>,
+    present_latch_us: Option<u32>,
+    codec: TraceCodec,
+    decoder: TraceDecoder,
+}
+
+impl FrameTraceMark {
+    fn set_first(slot: &mut Option<u64>, now_us: u64) {
+        if slot.is_none() {
+            *slot = Some(now_us);
+        }
+    }
+
+    fn set_codec(&mut self, codec: TraceCodec) {
+        if self.codec == TraceCodec::Unknown && codec != TraceCodec::Unknown {
+            self.codec = codec;
+        }
+    }
+
+    fn set_decoder(&mut self, decoder: TraceDecoder) {
+        if self.decoder == TraceDecoder::Unknown && decoder != TraceDecoder::Unknown {
+            self.decoder = decoder;
+        }
+    }
+
+    fn merge_missing(&mut self, other: &Self) {
+        fn fill(slot: &mut Option<u64>, from: Option<u64>) {
+            if slot.is_none() {
+                *slot = from;
+            }
+        }
+        fill(&mut self.first_seen_us, other.first_seen_us);
+        fill(&mut self.ready_us, other.ready_us);
+        fill(&mut self.decode_start_us, other.decode_start_us);
+        fill(&mut self.decode_end_us, other.decode_end_us);
+        fill(&mut self.render_start_us, other.render_start_us);
+        fill(&mut self.render_end_us, other.render_end_us);
+        fill(&mut self.present_start_us, other.present_start_us);
+        fill(&mut self.present_end_us, other.present_end_us);
+        if self.present_latch_us.is_none() {
+            self.present_latch_us = other.present_latch_us;
+        }
+        self.set_codec(other.codec);
+        self.set_decoder(other.decoder);
+    }
+}
+
+fn duration_us(start: Option<u64>, end: Option<u64>) -> Option<u32> {
+    let (start, end) = (start?, end?);
+    let delta = end.checked_sub(start)?;
+    Some(u32::try_from(delta).unwrap_or(u32::MAX))
+}
+
+/// Bounded per-frame marks recorded only while diagnostics capture is active.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameTraceMarks {
+    entries: Vec<FrameTraceMark>,
+}
+
+impl FrameTraceMarks {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn entry_mut(&mut self, frame_seq: u32) -> &mut FrameTraceMark {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.frame_seq == frame_seq)
+        {
+            return &mut self.entries[index];
+        }
+        if self.entries.len() == FRAME_TRACE_MARKS_CAPACITY {
+            self.entries.remove(0);
+        }
+        self.entries.push(FrameTraceMark {
+            frame_seq,
+            ..Default::default()
+        });
+        let last = self.entries.len() - 1;
+        &mut self.entries[last]
+    }
+
+    pub fn note_datagram(&mut self, frame_seq: u32, now_us: u64, codec: TraceCodec) {
+        let entry = self.entry_mut(frame_seq);
+        entry.set_codec(codec);
+        FrameTraceMark::set_first(&mut entry.first_seen_us, now_us);
+    }
+
+    pub fn note_ready(&mut self, frame_seq: u32, now_us: u64, codec: TraceCodec) {
+        let entry = self.entry_mut(frame_seq);
+        entry.set_codec(codec);
+        FrameTraceMark::set_first(&mut entry.ready_us, now_us);
+    }
+
+    pub fn note_decode_start(&mut self, frame_seq: u32, now_us: u64, decoder: TraceDecoder) {
+        let entry = self.entry_mut(frame_seq);
+        entry.set_decoder(decoder);
+        FrameTraceMark::set_first(&mut entry.decode_start_us, now_us);
+    }
+
+    pub fn note_decode_end(&mut self, frame_seq: u32, now_us: u64, decoder: TraceDecoder) {
+        let entry = self.entry_mut(frame_seq);
+        entry.set_decoder(decoder);
+        FrameTraceMark::set_first(&mut entry.decode_end_us, now_us);
+    }
+
+    pub fn note_render_start(&mut self, frame_seq: u32, now_us: u64) {
+        let entry = self.entry_mut(frame_seq);
+        FrameTraceMark::set_first(&mut entry.render_start_us, now_us);
+    }
+
+    pub fn note_render_end(&mut self, frame_seq: u32, now_us: u64) {
+        let entry = self.entry_mut(frame_seq);
+        FrameTraceMark::set_first(&mut entry.render_end_us, now_us);
+    }
+
+    pub fn note_present_start(&mut self, frame_seq: u32, now_us: u64) {
+        let entry = self.entry_mut(frame_seq);
+        FrameTraceMark::set_first(&mut entry.present_start_us, now_us);
+    }
+
+    pub fn note_present_end(&mut self, frame_seq: u32, now_us: u64) {
+        let entry = self.entry_mut(frame_seq);
+        FrameTraceMark::set_first(&mut entry.present_end_us, now_us);
+    }
+
+    pub fn note_present_latch(&mut self, frame_seq: u32, latch_us: Option<u32>) {
+        let entry = self.entry_mut(frame_seq);
+        if entry.present_latch_us.is_none() {
+            entry.present_latch_us = latch_us;
+        }
+    }
+
+    pub fn apply_phase(&mut self, phase: TracePhase, at_us: u64) {
+        match phase {
+            TracePhase::DecodeStart { frame_seq, decoder } => {
+                self.note_decode_start(frame_seq, at_us, decoder)
+            }
+            TracePhase::DecodeEnd { frame_seq, decoder } => {
+                self.note_decode_end(frame_seq, at_us, decoder)
+            }
+            TracePhase::RenderStart { frame_seq } => self.note_render_start(frame_seq, at_us),
+            TracePhase::RenderEnd { frame_seq } => self.note_render_end(frame_seq, at_us),
+            TracePhase::PresentStart { frame_seq } => self.note_present_start(frame_seq, at_us),
+            TracePhase::PresentEnd { frame_seq } => self.note_present_end(frame_seq, at_us),
+            TracePhase::PresentLatch { frame_seq, latch_us } => {
+                self.note_present_latch(frame_seq, Some(latch_us))
+            }
+        }
+    }
+
+    pub fn merge_from(&mut self, other: &FrameTraceMarks) {
+        for incoming in &other.entries {
+            self.entry_mut(incoming.frame_seq).merge_missing(incoming);
+        }
+    }
+
+    pub fn stages_for(&self, frame_seq: u32) -> ClientStages {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.frame_seq == frame_seq)
+        else {
+            return ClientStages::default();
+        };
+        ClientStages {
+            receive_us: duration_us(entry.first_seen_us, entry.ready_us),
+            decode_queue_us: duration_us(entry.ready_us, entry.decode_start_us),
+            decode_us: duration_us(entry.decode_start_us, entry.decode_end_us),
+            render_us: duration_us(entry.render_start_us, entry.render_end_us),
+            present_us: duration_us(entry.present_start_us, entry.present_end_us),
+            present_latch_us: entry.present_latch_us,
+            codec: entry.codec,
+            decoder: entry.decoder,
+        }
+    }
+
+    pub fn take_stages(&mut self, frame_seq: u32) -> ClientStages {
+        let stages = self.stages_for(frame_seq);
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.frame_seq == frame_seq)
+        {
+            self.entries.remove(index);
+        }
+        stages
+    }
+}
+
 /// One recorded input-to-display echo sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraceSample {
@@ -32,11 +378,21 @@ pub struct TraceSample {
     pub stages: [u32; 2],
     pub captured_at_us: u64,
     pub presented_at_us: u64,
+    pub client: ClientStages,
 }
 
 impl TraceSample {
     /// Build a sample from an echoed input's presentation latency.
     pub fn from_latency(latency: &InputLatency, presented_at_us: u64) -> Self {
+        Self::from_latency_with_client(latency, presented_at_us, ClientStages::default())
+    }
+
+    /// Build a sample with measured client stage timings.
+    pub fn from_latency_with_client(
+        latency: &InputLatency,
+        presented_at_us: u64,
+        client: ClientStages,
+    ) -> Self {
         Self {
             frame_seq: latency.frame_seq,
             input_echo: latency.input_echo,
@@ -46,6 +402,7 @@ impl TraceSample {
             stages: latency.stages,
             captured_at_us: presented_at_us.saturating_sub(u64::from(latency.total_us)),
             presented_at_us,
+            client,
         }
     }
 }
@@ -157,3 +514,142 @@ pub fn span_id_for(trace_id: [u8; 16], stage: u8) -> [u8; 8] {
 
 /// A fixed-capacity ring of [`TraceSample`]s.
 pub type ClientTraceRing = FixedRing<TraceSample>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::echo::InputLatency;
+
+    #[test]
+    fn mark_durations_use_first_marks_and_omit_missing_or_backwards() {
+        let mut m = FrameTraceMarks::default();
+        m.note_datagram(7, 100, TraceCodec::Tile);
+        m.note_datagram(7, 120, TraceCodec::Tile);
+
+        assert_eq!(
+            m.stages_for(7),
+            ClientStages {
+                codec: TraceCodec::Tile,
+                ..Default::default()
+            }
+        );
+        m.note_ready(7, 160, TraceCodec::Tile);
+        m.note_decode_start(7, 200, TraceDecoder::CpuTile);
+        m.note_decode_end(7, 260, TraceDecoder::CpuTile);
+        m.note_render_start(7, 300);
+        m.note_render_end(7, 345);
+        m.note_present_start(7, 360);
+        m.note_present_end(7, 400);
+        m.note_present_latch(7, Some(7));
+        let s = m.stages_for(7);
+        assert_eq!(s.receive_us, Some(60));
+        assert_eq!(s.decode_queue_us, Some(40));
+        assert_eq!(s.decode_us, Some(60));
+        assert_eq!(s.render_us, Some(45));
+        assert_eq!(s.present_us, Some(40));
+        assert_eq!(s.present_latch_us, Some(7));
+        assert_eq!(s.codec, TraceCodec::Tile);
+        assert_eq!(s.decoder, TraceDecoder::CpuTile);
+
+        let mut bad = FrameTraceMarks::default();
+        bad.note_datagram(1, 500, TraceCodec::H264);
+        bad.note_ready(1, 450, TraceCodec::H264);
+        assert_eq!(
+            bad.stages_for(1).receive_us,
+            None,
+            "backwards marks omit a stage"
+        );
+        assert_eq!(
+            bad.stages_for(99),
+            ClientStages::default(),
+            "unknown frame is empty"
+        );
+    }
+
+    #[test]
+    fn frame_trace_marks_are_bounded_clearable_and_merge_first_wins() {
+        let mut m = FrameTraceMarks::default();
+        for seq in 0..(FRAME_TRACE_MARKS_CAPACITY as u32 + 5) {
+            m.note_datagram(seq, u64::from(seq), TraceCodec::Tile);
+        }
+        assert_eq!(m.len(), FRAME_TRACE_MARKS_CAPACITY);
+        assert_eq!(m.stages_for(0), ClientStages::default());
+        let mut a = FrameTraceMarks::default();
+        a.note_ready(3, 200, TraceCodec::Tile);
+        a.apply_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 3,
+                decoder: TraceDecoder::GpuTile,
+            },
+            220,
+        );
+        let mut b = FrameTraceMarks::default();
+        b.note_ready(3, 999, TraceCodec::Tile);
+        b.apply_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 3,
+                decoder: TraceDecoder::GpuTile,
+            },
+            250,
+        );
+        a.merge_from(&b);
+        assert_eq!(
+            a.stages_for(3).decode_queue_us,
+            Some(20),
+            "first ready wins over the later merged ready"
+        );
+        assert_eq!(a.stages_for(3).decode_us, Some(30));
+        assert!(a.take_stages(3).has_any_timing());
+        assert_eq!(
+            a.stages_for(3),
+            ClientStages::default(),
+            "take removes the frame"
+        );
+        a.clear();
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn trace_sample_carries_client_stages_and_enums_round_trip_names() {
+        let latency = InputLatency {
+            total_us: 1_000,
+            server_us: 300,
+            echo_source: 1,
+            frame_seq: 7,
+            input_echo: 900,
+            stages: [100, 200],
+        };
+        let stages = ClientStages {
+            receive_us: Some(12),
+            decode_queue_us: Some(13),
+            decode_us: Some(14),
+            render_us: Some(15),
+            present_us: Some(16),
+            present_latch_us: Some(5),
+            codec: TraceCodec::H264,
+            decoder: TraceDecoder::WebCodecs,
+        };
+        let sample = TraceSample::from_latency_with_client(&latency, 2_000, stages);
+        assert_eq!(sample.client, stages);
+        assert_eq!(
+            TraceSample::from_latency(&latency, 2_000).client,
+            ClientStages::default()
+        );
+        for (codec, name) in [(TraceCodec::Tile, "tile"), (TraceCodec::H264, "h264")] {
+            assert_eq!(codec.as_str(), name);
+            assert_eq!(TraceCodec::from_str(name), Some(codec));
+            assert_eq!(TraceCodec::from_u8(codec as u8), Some(codec));
+        }
+        for (decoder, name) in [
+            (TraceDecoder::CpuTile, "cpu_tile"),
+            (TraceDecoder::GpuTile, "gpu_tile"),
+            (TraceDecoder::WebCodecs, "webcodecs"),
+            (TraceDecoder::Ffmpeg, "ffmpeg"),
+            (TraceDecoder::Gstreamer, "gstreamer"),
+        ] {
+            assert_eq!(decoder.as_str(), name);
+            assert_eq!(TraceDecoder::from_str(name), Some(decoder));
+            assert_eq!(TraceDecoder::from_u8(decoder as u8), Some(decoder));
+        }
+    }
+}

@@ -25,7 +25,8 @@ pub use runtime::{
 };
 pub use snapshot::{Snapshot, SnapshotSource};
 pub use trace::{
-    FixedRing, SERVER_TRACE_RING_CAPACITY, ServerTraceEntry, ServerTraceEvent, ServerTraceRecord,
-    TraceEventKind, TraceJoinStats, TraceRing, TraceSample, build_traces, build_traces_with_stats,
-    bundle_salt, client_anchored_spans, client_anchored_spans_with_salt, span_id_for, trace_id_for,
+    ClientStages, FixedRing, SERVER_TRACE_RING_CAPACITY, ServerTraceEntry, ServerTraceEvent,
+    ServerTraceRecord, TraceCodec, TraceDecoder, TraceEventKind, TraceJoinStats, TraceRing,
+    TraceSample, build_traces, build_traces_with_stats, bundle_salt, client_anchored_spans,
+    client_anchored_spans_with_salt, span_id_for, trace_id_for,
 };
