@@ -3,7 +3,7 @@
 //! ring and clear-on-disable.
 
 use ghostframe_client_core::echo::{EchoTracker, FrameEcho, InputLatency};
-use ghostframe_client_core::trace::{TRACE_RING_CAPACITY, TraceSample};
+use ghostframe_client_core::trace::{ClientStages, TRACE_RING_CAPACITY, TraceSample};
 use ghostframe_client_core::{ClientConfig, ClientCore};
 
 fn offered_latency() -> InputLatency {
@@ -38,6 +38,7 @@ fn trace_capture_off_records_nothing_and_turning_off_clears() {
             stages: [300, 200],
             captured_at_us: 1_000,
             presented_at_us: 25_000,
+            client: ClientStages::default(),
         }]
     );
 

@@ -919,6 +919,7 @@ fn trace_sample_from_json(value: &Value) -> Option<TraceSample> {
         stages,
         captured_at_us: opt_time("captured_at_us")?,
         presented_at_us: opt_time("presented_at_us")?,
+        client: Default::default(),
     })
 }
 
