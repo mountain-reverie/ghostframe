@@ -34,6 +34,7 @@ fn tiny_frame_meta() -> frame::FrameMeta {
         stride: 64 * 4,
         timestamp_us: 0,
         capture_done_ns: 0,
+        capture_start_ns: 0,
         input_echo: None,
         unchanged: false,
     }

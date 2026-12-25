@@ -36,8 +36,9 @@
 
 use std::time::{Duration, Instant};
 
-use super::frame::{InFlight, InFlightStage, Lap, stage_trace_enabled};
+use super::frame::{InFlight, InFlightStage, Lap, frame_capture_done_us, stage_trace_enabled};
 use super::frame_backend::{CodedAu, H264Request};
+use super::trace_service::TraceStageField;
 use super::*;
 use crate::encoder::h264::backend::{EncodedAu, RateTarget};
 use crate::encoder::h264::refs::{
@@ -615,7 +616,32 @@ impl IoBridge {
                     return;
                 };
                 self.emit_frame_dimensions(inflight.seq, m.width, m.height);
-                self.queue_frame_info(inflight.seq, m.timestamp_us, m.input_echo);
+                self.queue_frame_info(
+                    inflight.seq,
+                    m.timestamp_us,
+                    m.input_echo,
+                    frame_capture_done_us(&m),
+                );
+                // FRAME_INFO creates the pending trace after `on_analysed`
+                // measured GPU+classify: fill `analyze_us` from the carried
+                // StageTrace when it was measured.
+                if trace.gpu_us > 0 || trace.classify_us > 0 {
+                    self.note_trace_stage(
+                        inflight.seq,
+                        TraceStageField::Analyze,
+                        u32::try_from(trace.gpu_us.saturating_add(trace.classify_us))
+                            .unwrap_or(u32::MAX),
+                    );
+                }
+                // H.264 encode is the backend encoder call, not the worker
+                // finish total; leave it None when the backend did not
+                // measure it (`encode_us == 0`).
+                if au.meta.encode_us > 0 {
+                    self.note_trace_stage(inflight.seq, TraceStageField::Encode, au.meta.encode_us);
+                }
+                // Mark encode done before commit/fragmentation: the pack span
+                // is commit through first frame-bundle seal.
+                self.mark_trace_encode_done(inflight.seq);
                 let mut lap = Lap::new(stage_trace_enabled());
                 self.h264_refs_commit(&plan, au, max_dg_size, now);
                 let emit_us = lap.lap();

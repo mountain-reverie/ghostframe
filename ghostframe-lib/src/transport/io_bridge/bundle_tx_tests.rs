@@ -1291,6 +1291,7 @@ mod frame_info_wire {
                 stride: W * 4,
                 timestamp_us: capture_us,
                 capture_done_ns: 0,
+                capture_start_ns: 0,
                 input_echo: named,
                 unchanged,
             },
@@ -1345,7 +1346,7 @@ mod frame_info_wire {
             idle.hooks.test.sent_frames_for_test.is_empty(),
             "idle: no bundle"
         );
-        idle.queue_frame_info(1, 10, None);
+        idle.queue_frame_info(1, 10, None, None);
         assert!(idle.flush_bundles());
         assert!(
             idle.hooks.test.sent_frames_for_test.is_empty(),
@@ -1652,7 +1653,7 @@ mod frame_info_wire {
         use crate::transport::reliable_emitter::Content;
         use ghostframe_protocol::fec::repair_status::StatusRecord;
         let mut b = framed_bridge();
-        b.queue_frame_info(7, 70, None);
+        b.queue_frame_info(7, 70, None, None);
         submit_tiles(&mut b, 2);
         send_all(&mut b);
         let frames = b.hooks.test.sent_frames_for_test.clone();
@@ -1697,8 +1698,8 @@ mod frame_info_wire {
     #[tokio::test]
     async fn queued_frame_infos_all_ride_with_the_next_record() {
         let mut b = framed_bridge();
-        b.queue_frame_info(7, 70, None);
-        b.queue_frame_info(8, 80, None);
+        b.queue_frame_info(7, 70, None, None);
+        b.queue_frame_info(8, 80, None, None);
         submit_tiles(&mut b, 1);
         send_all(&mut b);
         let got: Vec<(u32, Option<u32>)> = frame_infos(&b)
@@ -1715,7 +1716,7 @@ mod frame_info_wire {
     async fn a_full_record_is_not_shortened_for_a_frame_info() {
         let mut b = framed_bridge();
         let limit = ghostframe_lib_packer_limit(RAW - 1);
-        b.queue_frame_info(3, 30, None);
+        b.queue_frame_info(3, 30, None, None);
         let now = now_std();
         b.wire.reliable_emitter.submit_one(
             EmitKey::new(100, 1, 2, 0),

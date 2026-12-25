@@ -6965,6 +6965,7 @@ async fn a_full_screen_tile_frame_after_an_h264_exit_makes_no_blocking_forward()
             stride: W * 4,
             timestamp_us: 0,
             capture_done_ns: 0,
+            capture_start_ns: 0,
             input_echo: None,
             unchanged: false,
         },
@@ -7914,6 +7915,7 @@ async fn an_h264_frame_drives_the_periodic_transport_logs() {
         stride: 512,
         timestamp_us: 0,
         capture_done_ns: 0,
+        capture_start_ns: 0,
         input_echo: None,
         unchanged: false,
     };
@@ -8564,6 +8566,7 @@ async fn a_picture_size_no_encoder_codes_is_unavailable_for_that_size_only() {
         stride: w * 4,
         timestamp_us: 0,
         capture_done_ns: 0,
+        capture_start_ns: 0,
         input_echo: None,
         unchanged: false,
     };
@@ -10680,7 +10683,7 @@ async fn content_rejected_behind_a_frame_info_reaches_the_frame_repair() {
     bridge.dispatch_frame_ack_for_test(frame_ack_datagram(0, 1, 0));
     tokio::time::advance(std::time::Duration::from_millis(33)).await;
     // As the Coded arm does, the FRAME_INFO is queued before the commit.
-    bridge.queue_frame_info(1, 99, None);
+    bridge.queue_frame_info(1, 99, None, None);
     plan_commit(&mut bridge, 1).expect("a P");
     bridge.record_emitted_transmissions(now_std());
     let ids = test_ack::bundles_of_h264_frame(&mut bridge, 1);
@@ -10796,6 +10799,7 @@ fn repaint_frame_parts() -> (Analysed, frame::FrameMeta, Cdf53Encoded) {
         stride: 128 * 4,
         timestamp_us: 0,
         capture_done_ns: 0,
+        capture_start_ns: 0,
         input_echo: None,
         unchanged: false,
     };
