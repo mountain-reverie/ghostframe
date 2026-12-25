@@ -439,6 +439,7 @@ mod tests {
             pack_us: Some(30),
             send_us: None,
             bundle_seq: Some(7),
+            input_us: None,
         };
         let spans = client_anchored_spans(&sample(), Some(&record), anchor);
         let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
@@ -537,6 +538,7 @@ mod tests {
             pack_us: Some(20),
             send_us: Some(10),
             bundle_seq: Some(7),
+            input_us: None,
         }
     }
 
