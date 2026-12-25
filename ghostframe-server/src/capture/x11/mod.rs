@@ -81,6 +81,11 @@ impl X11Backend {
         self.frames.set_allow_unchanged(on);
     }
 
+    /// Whether this backend records producer capture timing for traces.
+    pub(crate) fn set_capture_trace(&mut self, on: bool) {
+        self.frames.set_capture_trace(on);
+    }
+
     /// Connect every part. Frames are required; damage, input and display
     /// control are each optional and logged when missing, so a desktop that
     /// lacks one still streams.

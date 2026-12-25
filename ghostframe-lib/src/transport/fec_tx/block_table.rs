@@ -200,6 +200,8 @@ pub(crate) enum Action {
     HandOffTile {
         block_id: BlockId,
         records: Vec<SourceRecord>,
+        /// Source bundle id for each `records` entry, in the same order.
+        bundle_seqs: Vec<u32>,
     },
     /// Tell the acked-reference manager this fragment is lost.
     ContentLostH264 {
@@ -616,8 +618,14 @@ impl BlockTable {
         let kind = kind_of(&records);
         let mut actions = Vec::new();
         if self.closed.contains_key(&block_id) {
-            let outcome =
-                release_records(block_id, kind, &records, LostCause::Decline, &mut actions);
+            let outcome = release_records(
+                block_id,
+                kind,
+                bundle_seq,
+                &records,
+                LostCause::Decline,
+                &mut actions,
+            );
             self.by_bundle.insert(
                 bundle_seq,
                 Entry {
@@ -1212,7 +1220,7 @@ impl BlockTable {
     ) {
         for &i in idxs {
             let s = &b.sources[i];
-            let o = release_records(id, s.kind, &s.records, cause, actions);
+            let o = release_records(id, s.kind, s.bundle_seq, &s.records, cause, actions);
             if let Some(e) = self.by_bundle.get_mut(&s.bundle_seq) {
                 e.outcome = Some(o);
             }
@@ -1328,14 +1336,19 @@ fn next_extra_row(id: BlockId, b: &mut Block) -> Option<Action> {
 fn release_records(
     block_id: BlockId,
     kind: Kind,
+    source_bundle_seq: u32,
     records: &[SourceRecord],
     cause: LostCause,
     actions: &mut Vec<Action>,
 ) -> Outcome {
     let mut tile = Vec::new();
+    let mut tile_bundles = Vec::new();
     for &(ws, c) in records {
         match c {
-            Content::Tile(_) => tile.push((ws, c)),
+            Content::Tile(_) => {
+                tile.push((ws, c));
+                tile_bundles.push(source_bundle_seq);
+            }
             Content::H264Frag {
                 frame_seq,
                 frag_idx,
@@ -1352,6 +1365,7 @@ fn release_records(
         actions.push(Action::HandOffTile {
             block_id,
             records: tile,
+            bundle_seqs: tile_bundles,
         });
     }
     match kind {

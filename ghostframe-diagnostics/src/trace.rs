@@ -80,6 +80,7 @@ fn attach_server_events(
         .iter()
         .position(|span| span.name == "server.frame.pack_send")
         .or_else(|| spans.iter().position(|span| span.name == "transport.gap"))
+        .or_else(|| (!spans.is_empty()).then_some(0))
     else {
         return;
     };
@@ -164,6 +165,13 @@ pub struct TraceJoinStats {
 /// is one `transport.gap` span so children exactly cover the root within the
 /// microsecond arithmetic of the echo.
 ///
+/// `input_us` (when measured) is exported as `server.input.receive_inject`
+/// before `server.capture.wait`; like post-echo pack/send stages it sits
+/// outside the echo's `server_us` and reduces `transport.gap` instead of
+/// changing the echo attributes. Producer capture (`capture_done_us`) is
+/// clipped to the echo wait it overlaps and split out once, so it is never
+/// counted twice and the event anchor stays at the end of `stages[0]`.
+///
 /// Callers assembling a bundle should pass a per-bundle ephemeral salt via
 /// [`client_anchored_spans_with_salt`] or [`build_traces`].
 pub fn client_anchored_spans(
@@ -247,23 +255,42 @@ pub fn client_anchored_spans_with_salt(
     let _ = (
         STAGE_CLIENT_CAPTURE,
         STAGE_CLIENT_SEND,
-        STAGE_SERVER_INJECT,
         STAGE_CLIENT_RECEIVE,
         STAGE_CLIENT_DECODE,
         STAGE_CLIENT_RENDER,
         STAGE_CLIENT_PRESENT,
     );
 
+    let record = server.map(|entry| &entry.record);
+    let input_us = record.and_then(|record| record.input_us).unwrap_or(0);
+    push(
+        &mut spans,
+        &mut cursor,
+        "server.input.receive_inject",
+        STAGE_SERVER_INJECT,
+        input_us,
+        vec![stage_attr("input.receive_inject")],
+    );
+
+    // The producer's capture interval ends before the bridge's capture-start
+    // mark, so `stages[0]` (injection to that mark) already overlaps it.
+    // Split the same echo wait into unoverlapped wait + at most the producer's
+    // measured capture, keeping the echo total exact and the frame's
+    // processing start (and event anchor) at root + `stages[0]`.
+    let producer_capture_us = record
+        .and_then(|record| record.capture_done_us)
+        .unwrap_or(0)
+        .min(sample.stages[0]);
+    let capture_wait_us = sample.stages[0].saturating_sub(producer_capture_us);
     push(
         &mut spans,
         &mut cursor,
         "server.capture.wait",
         STAGE_SERVER_WAIT,
-        sample.stages[0],
+        capture_wait_us,
         vec![stage_attr("capture.wait")],
     );
 
-    let record = server.map(|entry| &entry.record);
     let fine_stages = record.filter(|record| {
         record.capture_done_us.is_some()
             || record.analyze_us.is_some()
@@ -277,7 +304,7 @@ pub fn client_anchored_spans_with_salt(
             &mut cursor,
             "server.frame.capture",
             STAGE_SERVER_CAPTURE,
-            record.capture_done_us.unwrap_or(0),
+            producer_capture_us,
             vec![stage_attr("frame.capture")],
         );
         push(
@@ -512,8 +539,12 @@ mod tests {
 
     fn stage_of(span: &SpanRecord) -> u8 {
         match span.name.as_str() {
+            "server.input.receive_inject" => STAGE_SERVER_INJECT,
             "server.capture.wait" => STAGE_SERVER_WAIT,
             "server.frame.capture" => STAGE_SERVER_CAPTURE,
+            "server.frame.analyze" => STAGE_SERVER_ANALYZE,
+            "server.frame.encode" => STAGE_SERVER_ENCODE,
+            "server.frame.pack_send" => STAGE_SERVER_PACK_SEND,
             "transport.gap" => STAGE_TRANSPORT_GAP,
             _ => 255,
         }
@@ -556,7 +587,25 @@ mod tests {
             .filter(|s| s.name.starts_with("server."))
             .map(|s| (s.end_unix_nano - s.start_unix_nano) / 1_000)
             .sum();
-        assert_eq!(server_sum, 100 + 50 + 30 + 90 + 30);
+        assert_eq!(
+            server_sum,
+            50 + 50 + 30 + 90 + 30,
+            "producer capture is split out of the echo wait once"
+        );
+        let wait = spans
+            .iter()
+            .find(|s| s.name == "server.capture.wait")
+            .unwrap();
+        let capture = spans
+            .iter()
+            .find(|s| s.name == "server.frame.capture")
+            .unwrap();
+        assert_eq!((wait.end_unix_nano - wait.start_unix_nano) / 1_000, 50);
+        assert_eq!(
+            (capture.end_unix_nano - capture.start_unix_nano) / 1_000,
+            50
+        );
+        assert_eq!(capture.start_unix_nano, wait.end_unix_nano);
 
         let mut partial = record;
         partial.capture_done_us = None;
@@ -674,7 +723,7 @@ mod tests {
             .filter(|s| s.name.starts_with("server."))
             .map(|s| (s.end_unix_nano - s.start_unix_nano) / 1_000)
             .sum();
-        assert_eq!(server_sum, 500);
+        assert_eq!(server_sum, 250 + 50 + 30 + 90 + 30);
         let transport_or_pack = spans
             .iter()
             .find(|s| s.name == "server.frame.pack_send")
@@ -737,6 +786,130 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn input_handling_stage_is_exported_before_capture_wait_without_changing_echo() {
+        let anchor = 5_000_000u64;
+        let mut record = joined_record();
+        record.input_us = Some(25);
+        let entry = ServerTraceEntry {
+            record,
+            events: vec![ServerTraceEvent {
+                kind: TraceEventKind::Loss,
+                offset_us: 40,
+                bundle_seq: Some(7),
+                reason: Some(1),
+                ..Default::default()
+            }],
+        };
+        let sample = joined_sample();
+        let spans = client_anchored_spans(&sample, Some(&entry), anchor);
+        let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names[0], ROOT_NAME);
+        assert_eq!(names[1], "server.input.receive_inject");
+        assert_eq!(names[2], "server.capture.wait");
+        let input_span = &spans[1];
+        assert_eq!(
+            (input_span.end_unix_nano - input_span.start_unix_nano) / 1_000,
+            25
+        );
+        assert_eq!(input_span.start_unix_nano, anchor);
+        assert_eq!(spans[2].start_unix_nano, input_span.end_unix_nano);
+        let root = &spans[0];
+        let server_us = root
+            .attributes
+            .iter()
+            .find(|a| a.key == "ghostframe.server_us")
+            .unwrap();
+        assert_eq!(server_us.value, AttrValue::Int(500));
+        assert_eq!(
+            spans[2].end_unix_nano - spans[2].start_unix_nano,
+            250 * 1_000
+        );
+        let pack = spans
+            .iter()
+            .find(|s| s.name == "server.frame.pack_send")
+            .unwrap();
+        assert_eq!(pack.events.len(), 1);
+        assert_eq!(
+            pack.events[0].time_unix_nano,
+            anchor + 300 * 1_000 + 40 * 1_000,
+            "input handling shifts children but preserves the event anchor"
+        );
+
+        let no_input = ServerTraceEntry::new(joined_record());
+        let baseline = client_anchored_spans(&sample, Some(&no_input), anchor);
+        let gap = |spans: &[SpanRecord]| {
+            let s = spans.iter().find(|s| s.name == "transport.gap").unwrap();
+            (s.end_unix_nano - s.start_unix_nano) / 1_000
+        };
+        assert_eq!(gap(&baseline), gap(&spans) + 25);
+    }
+
+    #[test]
+    fn producer_capture_is_clipped_to_capture_wait_and_counted_once() {
+        let anchor = 5_000_000u64;
+        let mut record = joined_record();
+        record.capture_done_us = Some(5_000);
+        record.analyze_us = None;
+        record.encode_us = None;
+        record.pack_us = None;
+        record.send_us = None;
+        let entry = ServerTraceEntry::new(record);
+        let spans = client_anchored_spans(&joined_sample(), Some(&entry), anchor);
+        let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![ROOT_NAME, "server.frame.capture", "transport.gap"],
+            "capture cannot exceed the echo wait it overlaps"
+        );
+        let capture = &spans[1];
+        assert_eq!(
+            (capture.end_unix_nano - capture.start_unix_nano) / 1_000,
+            300
+        );
+        assert_eq!(capture.start_unix_nano, anchor);
+    }
+
+    #[test]
+    fn events_fall_back_to_root_when_no_gap_or_pack_span_exists() {
+        let anchor = 5_000_000u64;
+        let sample = TraceSample {
+            frame_seq: 42,
+            input_echo: 1_000,
+            echo_source: 0,
+            total_us: 500,
+            server_us: 500,
+            stages: [300, 200],
+            captured_at_us: 1_000,
+            presented_at_us: 2_000,
+        };
+        let entry = ServerTraceEntry {
+            record: ServerTraceRecord {
+                frame_seq: 42,
+                input_echo: 1_000,
+                stages: [300, 200],
+                ..Default::default()
+            },
+            events: vec![ServerTraceEvent {
+                kind: TraceEventKind::Loss,
+                offset_us: 40,
+                bundle_seq: Some(7),
+                reason: Some(1),
+                ..Default::default()
+            }],
+        };
+        let spans = client_anchored_spans(&sample, Some(&entry), anchor);
+        let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![ROOT_NAME, "server.capture.wait", "server.frame.capture"],
+            "no positive transport gap exists"
+        );
+        assert_eq!(spans[0].events.len(), 1);
+        assert_eq!(spans[0].events[0].name, "ghostframe.server.loss");
+        assert_eq!(spans[0].events[0].time_unix_nano, anchor + 340 * 1_000);
     }
 
     #[test]
@@ -868,7 +1041,7 @@ mod tests {
             .filter(|span| span.name.starts_with("server."))
             .map(|span| (span.end_unix_nano - span.start_unix_nano) / 1_000)
             .sum();
-        assert_eq!(server_sum, 500);
+        assert_eq!(server_sum, 450);
         let child_sum: u64 = first[1..]
             .iter()
             .map(|span| (span.end_unix_nano - span.start_unix_nano) / 1_000)

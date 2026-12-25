@@ -149,6 +149,7 @@ fn dirty_the_tile(b: &mut IoBridge, seq: u32) {
             pixels: &pixels,
             stride: 128 * 4,
             seq,
+            trace_encode_frame: None,
         },
         1200,
         SchedulerEmissionPolicy::TestCdf53All,

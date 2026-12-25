@@ -215,6 +215,9 @@ pub(crate) struct X11Frames {
     /// [`Content::Unchanged`]
     /// (damage design note, section 3.3). Off unless the consumer asks.
     allow_unchanged: bool,
+    /// Whether the diagnostics gate is capturing, so the producer records
+    /// its capture-start clock; off adds no clock read on the capture path.
+    capture_trace: bool,
     /// The size of the last frame handed to the caller; `Unchanged` is only
     /// sent for that size, and not after a failed grab.
     last_sent: Option<(u16, u16)>,
@@ -255,6 +258,12 @@ fn segment_held(s: &dyn FrameStorage) -> Option<u64> {
     s.as_any()
         .downcast_ref::<ShmSegment>()
         .and_then(|s| s.held.get())
+}
+
+/// Record the producer capture-start timestamp only while diagnostics are
+/// capturing; the off path must not add a clock read to every capture.
+fn capture_start_ns_for_trace(capture_trace: bool, clock: impl FnOnce() -> u64) -> u64 {
+    if capture_trace { clock() } else { 0 }
 }
 
 /// Ticks of grab set kept. A slot idle for more than this many ticks has
@@ -395,6 +404,7 @@ impl X11Frames {
             stats: Default::default(),
             plan: None,
             allow_unchanged: false,
+            capture_trace: false,
             last_sent: None,
             plan_mask: TileBitmap::empty(),
             verify_mask: TileBitmap::empty(),
@@ -901,6 +911,13 @@ impl X11Frames {
         self.allow_unchanged = on;
     }
 
+    /// Whether this backend records the capture-start timestamp for traces.
+    /// The capture loop sets it from the diagnostics gate's atomic hint each
+    /// tick; when false, [`Self::capture`] reads no start clock at all.
+    pub(crate) fn set_capture_trace(&mut self, on: bool) {
+        self.capture_trace = on;
+    }
+
     /// Start a grabbing tick: number it and file its grab set in the age ring
     /// (an unplanned tick clears the ring: every slot's age is unknown).
     /// Returns the tick number.
@@ -1023,7 +1040,7 @@ impl X11Frames {
                 "every frame slot is in flight",
             ));
         }
-        let capture_start_ns = monotonic_now_ns();
+        let capture_start_ns = capture_start_ns_for_trace(self.capture_trace, monotonic_now_ns);
         // The cursor is resolved before the grab: its rectangle is part of
         // the grab set (it is blended into the slot, so its rows must be
         // fresh before the blend). Best effort: without XFixes the frame is
@@ -2033,6 +2050,25 @@ mod live_tests {
         );
     }
 
+    #[test]
+    fn capture_records_capture_start_only_while_trace_is_enabled() {
+        let x = PrivateXvfb::spawn(&["-screen", "0", "64x48x24"]);
+        let mut f = X11Frames::connect(Some(x.display()), None).unwrap();
+        f.set_capture_trace(false);
+        let off = f.capture(0).unwrap();
+        assert_eq!(
+            off.capture_start_ns, 0,
+            "off path must not record a capture-start clock"
+        );
+
+        f.set_capture_trace(true);
+        let on = f.capture(1).unwrap();
+        assert!(
+            on.capture_start_ns > 0 && on.capture_start_ns <= on.capture_done_ns,
+            "on path records a capture-start timestamp"
+        );
+    }
+
     /// `last_cursor` is where the cursor was DRAWN: polling twice without a
     /// capture in between must report the same vacated tile both times.
     #[test]
@@ -2054,5 +2090,31 @@ mod live_tests {
             f.poll_cursor().contains(&(0, 0)),
             "second poll forgot the drawn position"
         );
+    }
+}
+
+#[cfg(test)]
+mod capture_trace_tests {
+    use super::*;
+
+    #[test]
+    fn capture_start_clock_reads_only_when_trace_is_active() {
+        let mut reads = 0;
+        assert_eq!(
+            capture_start_ns_for_trace(false, || {
+                reads += 1;
+                42
+            }),
+            0
+        );
+        assert_eq!(reads, 0, "off path must not read the clock");
+        assert_eq!(
+            capture_start_ns_for_trace(true, || {
+                reads += 1;
+                42
+            }),
+            42
+        );
+        assert_eq!(reads, 1);
     }
 }
