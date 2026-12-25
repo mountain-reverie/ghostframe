@@ -16,8 +16,11 @@ use crate::transport::reliable_emitter::Content;
 use ghostframe_diagnostics::trace::{
     SERVER_TRACE_RING_CAPACITY, ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceRing,
 };
-use ghostframe_protocol::trace::TraceRecordWire;
+use ghostframe_protocol::trace::{TRACE_EVENT_MAX_PER_FRAME, TraceEventWire, TraceRecordWire};
 use std::collections::{HashSet, VecDeque};
+
+/// Bound on the per-frame FEC block map kept alongside pending/active traces.
+const TRACE_BLOCK_MAP_CAPACITY: usize = SERVER_TRACE_RING_CAPACITY * 2;
 
 /// Snapshot of the server trace ring published to `GhostframeServer`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +29,8 @@ pub(crate) struct TraceSnapshot {
     pub generation: Option<u64>,
     /// Newest bounded entries, oldest first.
     pub recent_traces: Vec<ServerTraceEntry>,
+    /// Event drops past the per-frame cap in the current capture generation.
+    pub recent_trace_events_dropped: u64,
 }
 
 /// Trace service counters (cumulative for this bridge).
@@ -62,22 +67,32 @@ pub(super) struct PendingTrace {
     pub(super) encode_done_us: Option<u32>,
     pub(super) sealed_at_us: Option<u32>,
     pub(super) first_bundle_seq: Option<u32>,
-    /// Events observed while the record is pending; Task 5 flushes them in
-    /// order right after the record.
-    #[allow(dead_code, reason = "queued trace events; Task 5 fills and flushes")]
+    /// Events observed while the record is pending; flushed in order right
+    /// after the record when it is finalized.
     pub(super) events: Vec<ServerTraceEvent>,
-    #[allow(dead_code, reason = "record wire state; Task 5 routes late events")]
     pub(super) record_sent: bool,
+    /// Unique frame content identifiers still outstanding.
+    pub(super) content: HashSet<Content>,
+    /// Every identifier ever submitted for this frame (a retransmission of
+    /// the same content is not a new identifier).
+    pub(super) seen_content: HashSet<Content>,
+    pub(super) ack_first_emitted: bool,
+    pub(super) ack_complete_emitted: bool,
 }
 
-/// Metadata retained for a finalized frame so Task 5 can attach late events.
-#[derive(Debug, Clone, Copy)]
+/// Metadata retained for a finalized frame so late events can attach.
+#[derive(Debug, Clone)]
 pub(super) struct ActiveTrace {
     pub(super) owner: ConnectionHandle,
-    #[allow(dead_code, reason = "Task 5 checks generation before late events")]
     pub(super) generation: u64,
-    #[allow(dead_code, reason = "late event offsets; Task 5 reads it")]
     pub(super) trace_started_us: u32,
+    pub(super) content: HashSet<Content>,
+    pub(super) seen_content: HashSet<Content>,
+    pub(super) ack_first_emitted: bool,
+    pub(super) ack_complete_emitted: bool,
+    /// Whether the frame's `TRACE_RECORD` reached the wire; events must not
+    /// precede it, so an unsent record suppresses wire events too.
+    pub(super) wire_record: bool,
 }
 
 /// Per-bridge trace state: the bounded echo ring, the capture generation it
@@ -97,10 +112,15 @@ pub(super) struct TraceService {
     /// `SERVER_TRACE_RING_CAPACITY`; oldest insertion order in `pending_order`.
     pub(super) pending: HashMap<u32, PendingTrace>,
     pub(super) pending_order: VecDeque<u32>,
-    /// Finalized frames kept for Task 5 late events, bounded alongside the
-    /// ring; oldest insertion order in `active_order`.
+    /// Finalized frames kept for late events, bounded alongside the ring;
+    /// oldest insertion order in `active_order`.
     pub(super) active: HashMap<u32, ActiveTrace>,
     pub(super) active_order: VecDeque<u32>,
+    /// FEC block id to the traced frames its sealed sources carry.
+    pub(super) block_frames: HashMap<u16, Vec<u32>>,
+    pub(super) block_order: VecDeque<u16>,
+    /// Events dropped past the per-frame cap in the current capture generation.
+    pub(super) events_dropped: u64,
     pub(super) counters: TraceCounters,
 }
 
@@ -115,6 +135,9 @@ impl TraceService {
             pending_order: VecDeque::new(),
             active: HashMap::new(),
             active_order: VecDeque::new(),
+            block_frames: HashMap::new(),
+            block_order: VecDeque::new(),
+            events_dropped: 0,
             counters: TraceCounters::default(),
         }
     }
@@ -128,20 +151,38 @@ impl TraceService {
     /// Drop pending/active trace state owned by `handle`, counting pending
     /// frames abandoned before their record was finalized.
     pub(super) fn drop_handle(&mut self, handle: ConnectionHandle) {
-        let before = self.pending.len();
-        self.pending.retain(|_, p| p.owner != handle);
-        let removed = (before - self.pending.len()) as u64;
-        if removed > 0 {
-            self.counters.pending_aborted = self.counters.pending_aborted.saturating_add(removed);
-        }
-        if !self.pending_order.is_empty() {
-            let pending = &self.pending;
-            self.pending_order.retain(|seq| pending.contains_key(seq));
-        }
-        self.active.retain(|_, a| a.owner != handle);
-        if !self.active_order.is_empty() {
-            let active = &self.active;
-            self.active_order.retain(|seq| active.contains_key(seq));
+        let dropped: Vec<u32> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.owner == handle)
+            .map(|(&seq, _)| seq)
+            .chain(
+                self.active
+                    .iter()
+                    .filter(|(_, a)| a.owner == handle)
+                    .map(|(&seq, _)| seq),
+            )
+            .collect();
+        if !dropped.is_empty() {
+            let before = self.pending.len();
+            self.pending.retain(|_, p| p.owner != handle);
+            let removed = (before - self.pending.len()) as u64;
+            if removed > 0 {
+                self.counters.pending_aborted =
+                    self.counters.pending_aborted.saturating_add(removed);
+            }
+            if !self.pending_order.is_empty() {
+                let pending = &self.pending;
+                self.pending_order.retain(|seq| pending.contains_key(seq));
+            }
+            self.active.retain(|_, a| a.owner != handle);
+            if !self.active_order.is_empty() {
+                let active = &self.active;
+                self.active_order.retain(|seq| active.contains_key(seq));
+            }
+            for seq in dropped {
+                self.remove_frame_from_blocks(seq);
+            }
         }
     }
 
@@ -155,6 +196,7 @@ impl TraceService {
                 };
                 if self.pending.remove(&old).is_some() {
                     self.counters.pending_aborted = self.counters.pending_aborted.saturating_add(1);
+                    self.remove_frame_from_blocks(old);
                 }
             }
         }
@@ -175,6 +217,12 @@ impl TraceService {
         if self.pending.is_empty() {
             return;
         }
+        let dropped: Vec<u32> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.first_bundle_seq == Some(bundle_seq))
+            .map(|(&seq, _)| seq)
+            .collect();
         let before = self.pending.len();
         self.pending
             .retain(|_, p| p.first_bundle_seq != Some(bundle_seq));
@@ -186,6 +234,9 @@ impl TraceService {
             self.counters.pending_aborted.saturating_add(removed as u64);
         let pending = &self.pending;
         self.pending_order.retain(|seq| pending.contains_key(seq));
+        for seq in dropped {
+            self.remove_frame_from_blocks(seq);
+        }
     }
 
     /// Push a finalized record into the bounded ring, dropping any active
@@ -198,6 +249,7 @@ impl TraceService {
             if self.active.remove(&old_seq).is_some() {
                 self.active_order.retain(|seq| *seq != old_seq);
             }
+            self.remove_frame_from_blocks(old_seq);
         }
         self.ring.push(entry);
         self.dirty = true;
@@ -209,28 +261,215 @@ impl TraceService {
                 let Some(old) = self.active_order.pop_front() else {
                     break;
                 };
-                self.active.remove(&old);
+                if self.active.remove(&old).is_some() {
+                    self.remove_frame_from_blocks(old);
+                }
             }
         }
         if self.active.insert(frame_seq, active).is_none() {
             self.active_order.push_back(frame_seq);
         }
     }
+
+    /// Whether `frame_seq` has either a pending or an active trace entry.
+    pub(super) fn tracks_frame(&self, frame_seq: u32) -> bool {
+        self.pending.contains_key(&frame_seq) || self.active.contains_key(&frame_seq)
+    }
+
+    /// Record a unique frame content identifier against the frame's pending
+    /// or active entry. Retransmissions of the same content are deduplicated.
+    pub(super) fn note_content_submitted(&mut self, frame_seq: u32, content: Content) {
+        if matches!(content, Content::Pad(_)) {
+            return;
+        }
+        if let Some(p) = self.pending.get_mut(&frame_seq) {
+            if p.seen_content.insert(content) {
+                p.content.insert(content);
+            }
+        } else if let Some(a) = self.active.get_mut(&frame_seq)
+            && a.seen_content.insert(content)
+        {
+            a.content.insert(content);
+        }
+    }
+
+    /// Remove a content identifier that was recovered/rejected/retired without
+    /// being acknowledged.
+    pub(super) fn release_content(&mut self, frame_seq: u32, content: Content) {
+        if matches!(content, Content::Pad(_)) {
+            return;
+        }
+        if let Some(p) = self.pending.get_mut(&frame_seq) {
+            p.content.remove(&content);
+        } else if let Some(a) = self.active.get_mut(&frame_seq) {
+            a.content.remove(&content);
+        }
+    }
+
+    /// Remove one acknowledged content key and say whether an ACK event is due
+    /// and whether it completes the frame `(emit, complete)`. At most two ACK
+    /// events are ever produced (first and complete).
+    pub(super) fn note_content_acked(
+        &mut self,
+        frame_seq: u32,
+        content: Content,
+    ) -> Option<(bool, bool)> {
+        if matches!(content, Content::Pad(_)) {
+            return None;
+        }
+        let (content_set, first, complete) = if let Some(p) = self.pending.get_mut(&frame_seq) {
+            (
+                &mut p.content,
+                &mut p.ack_first_emitted,
+                &mut p.ack_complete_emitted,
+            )
+        } else if let Some(a) = self.active.get_mut(&frame_seq) {
+            (
+                &mut a.content,
+                &mut a.ack_first_emitted,
+                &mut a.ack_complete_emitted,
+            )
+        } else {
+            return None;
+        };
+        content_set.remove(&content);
+        if !*first {
+            *first = true;
+            let is_complete = content_set.is_empty();
+            if is_complete {
+                *complete = true;
+            }
+            Some((true, is_complete))
+        } else if !*complete && content_set.is_empty() {
+            *complete = true;
+            Some((false, true))
+        } else {
+            None
+        }
+    }
+
+    /// Remember the traced frames carried by a sealed SOURCE bundle's FEC
+    /// block, bounded oldest-evicted like the trace ring.
+    pub(super) fn register_block_frames(&mut self, block_id: u16, frames: &[u32]) {
+        if frames.is_empty() {
+            return;
+        }
+        if !self.block_frames.contains_key(&block_id) {
+            while self.block_frames.len() >= TRACE_BLOCK_MAP_CAPACITY {
+                let Some(old) = self.block_order.pop_front() else {
+                    break;
+                };
+                self.block_frames.remove(&old);
+            }
+            self.block_order.push_back(block_id);
+        }
+        let entry = self.block_frames.entry(block_id).or_default();
+        for &frame_seq in frames {
+            if !entry.contains(&frame_seq) {
+                entry.push(frame_seq);
+            }
+        }
+    }
+
+    /// The traced frames a block's sealed sources carried.
+    pub(super) fn frames_for_block(&self, block_id: u16) -> Vec<u32> {
+        self.block_frames
+            .get(&block_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn remove_frame_from_blocks(&mut self, frame_seq: u32) {
+        if self.block_frames.is_empty() {
+            return;
+        }
+        for frames in self.block_frames.values_mut() {
+            frames.retain(|&seq| seq != frame_seq);
+        }
+        self.block_frames.retain(|_, frames| !frames.is_empty());
+        if !self.block_order.is_empty() {
+            let map = &self.block_frames;
+            self.block_order.retain(|id| map.contains_key(id));
+        }
+    }
+
+    /// Append an event to an active frame's ring entry after duplicate/cap
+    /// checks. Returns whether the entry changed.
+    pub(super) fn append_active_event(&mut self, frame_seq: u32, event: ServerTraceEvent) -> bool {
+        let Some(pos) = self
+            .ring
+            .as_slice()
+            .iter()
+            .position(|e| e.record.frame_seq == frame_seq)
+        else {
+            return false;
+        };
+        let existing = &self.ring.as_slice()[pos].events;
+        if existing.iter().any(|e| same_event_key(e, &event)) {
+            return false;
+        }
+        if existing.len() >= TRACE_EVENT_MAX_PER_FRAME {
+            self.events_dropped = self.events_dropped.saturating_add(1);
+            self.dirty = true;
+            return false;
+        }
+        let mut entries = self.ring.as_slice().to_vec();
+        entries[pos].events.push(event);
+        self.ring.clear();
+        for entry in entries {
+            self.ring.push(entry);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Append an already capped/coalesced pending event to the ring entry
+    /// after its record is finalized.
+    pub(super) fn append_ring_event_unchecked(&mut self, frame_seq: u32, event: ServerTraceEvent) {
+        let Some(pos) = self
+            .ring
+            .as_slice()
+            .iter()
+            .position(|e| e.record.frame_seq == frame_seq)
+        else {
+            return;
+        };
+        let mut entries = self.ring.as_slice().to_vec();
+        entries[pos].events.push(event);
+        self.ring.clear();
+        for entry in entries {
+            self.ring.push(entry);
+        }
+        self.dirty = true;
+    }
 }
 
-/// The frame a wire content record belongs to, if it carries frame content.
-fn trace_content_frame(content: Content) -> Option<u32> {
-    match content {
-        Content::Tile(key) => Some(key.frame_seq),
-        Content::H264Frag { frame_seq, .. } => Some(frame_seq),
-        Content::Pad(_) => None,
-    }
+/// Whether two trace events are the same stored event (offset ignored: a
+/// repeated identical event coalesces into the first occurrence).
+fn same_event_key(a: &ServerTraceEvent, b: &ServerTraceEvent) -> bool {
+    a.kind == b.kind
+        && a.bundle_seq == b.bundle_seq
+        && a.reason == b.reason
+        && a.block_id == b.block_id
+        && a.block_k == b.block_k
+        && a.block_r == b.block_r
+        && a.late == b.late
+        && a.complete == b.complete
 }
 
 impl IoBridge {
     /// A receiver on the server trace snapshot, mirroring `snapshot_rx`.
     pub(crate) fn trace_snapshot_rx(&self) -> watch::Receiver<TraceSnapshot> {
         self.trace_snapshot_tx.subscribe()
+    }
+
+    /// The frame a wire content record belongs to, if it carries frame content.
+    pub(super) fn trace_content_frame(content: Content) -> Option<u32> {
+        match content {
+            Content::Tile(key) => Some(key.frame_seq),
+            Content::H264Frag { frame_seq, .. } => Some(frame_seq),
+            Content::Pad(_) => None,
+        }
     }
 
     /// Atomic off-path hint: may diagnostics trace work run at all? Never
@@ -276,6 +515,9 @@ impl IoBridge {
             self.trace.pending_order.clear();
             self.trace.active.clear();
             self.trace.active_order.clear();
+            self.trace.block_frames.clear();
+            self.trace.block_order.clear();
+            self.trace.events_dropped = 0;
             if pending_dropped > 0 {
                 self.trace.counters.pending_aborted = self
                     .trace
@@ -317,6 +559,7 @@ impl IoBridge {
         let snapshot = TraceSnapshot {
             generation: self.trace.generation,
             recent_traces: self.trace.ring.as_slice().to_vec(),
+            recent_trace_events_dropped: self.trace.events_dropped,
         };
         self.trace_snapshot_tx.send_replace(snapshot);
         self.trace.dirty = false;
@@ -433,21 +676,55 @@ impl IoBridge {
                 first_bundle_seq: None,
                 events: Vec::new(),
                 record_sent: false,
+                content: HashSet::new(),
+                seen_content: HashSet::new(),
+                ack_first_emitted: false,
+                ack_complete_emitted: false,
             },
         );
     }
 
-    /// Mark the first sealed bundle carrying any of this frame's records. The
+    /// Mark the first sealed bundle carrying any of this frame's records, note
+    /// its content and FEC block association, and measure the seal time. The
     /// seal time is the bridge clock, and `pack_us` is encode-done to seal
     /// when the encode-done mark exists. A stale pending trace from a disabled
     /// capture generation is left to `sync_trace_capture` cleanup: the off path
     /// reads only the atomic hint and never clocks, allocates or mutates.
     pub(super) fn note_trace_frame_bundle_sealed(&mut self, b: &SealedBundle) {
-        if self.trace.pending.is_empty() || !self.trace_active_fast() {
+        if !self.trace_active_fast() {
+            return;
+        }
+        if self.trace.pending.is_empty() && self.trace.active.is_empty() {
+            return;
+        }
+        // Track unique frame content for ACK completion; retransmissions of
+        // the same content dedupe in the entry's set.
+        for r in &b.records {
+            if let Some(seq) = Self::trace_content_frame(r.content)
+                && self.trace.tracks_frame(seq)
+            {
+                self.note_trace_content_submitted(seq, r.content);
+            }
+        }
+        if let Some((block_id, _)) = b.block {
+            let mut frames: Vec<u32> = Vec::new();
+            for r in &b.records {
+                if let Some(seq) = Self::trace_content_frame(r.content)
+                    && self.trace.tracks_frame(seq)
+                    && !frames.contains(&seq)
+                {
+                    frames.push(seq);
+                }
+            }
+            if !frames.is_empty() {
+                self.trace.register_block_frames(block_id, &frames);
+            }
+        }
+        if self.trace.pending.is_empty() {
             return;
         }
         let matches = b.records.iter().any(|r| {
-            trace_content_frame(r.content).is_some_and(|seq| {
+            Self::trace_content_frame(r.content).is_some_and(|seq| {
                 self.trace
                     .pending
                     .get(&seq)
@@ -459,7 +736,7 @@ impl IoBridge {
         }
         let sealed_us = self.trace_now_us();
         for r in &b.records {
-            let Some(seq) = trace_content_frame(r.content) else {
+            let Some(seq) = Self::trace_content_frame(r.content) else {
                 continue;
             };
             let Some(p) = self.trace.pending.get_mut(&seq) else {
@@ -539,15 +816,26 @@ impl IoBridge {
             self.trace.push_entry(ServerTraceEntry::new(record));
             self.trace.counters.records_recorded =
                 self.trace.counters.records_recorded.saturating_add(1);
+            let wire_record = self.maybe_send_trace_record(&record);
+            for event in p.events {
+                self.trace.append_ring_event_unchecked(seq, event);
+                if wire_record {
+                    self.maybe_send_trace_event(p.owner, seq, &event);
+                }
+            }
             self.trace.activate(
                 seq,
                 ActiveTrace {
                     owner: p.owner,
                     generation: p.generation,
                     trace_started_us: p.trace_started_us,
+                    content: p.content,
+                    seen_content: p.seen_content,
+                    ack_first_emitted: p.ack_first_emitted,
+                    ack_complete_emitted: p.ack_complete_emitted,
+                    wire_record,
                 },
             );
-            self.maybe_send_trace_record(&record);
         }
     }
 
@@ -613,18 +901,44 @@ impl IoBridge {
         }
     }
 
-    fn maybe_send_trace_record(&mut self, record: &ServerTraceRecord) {
+    fn maybe_send_trace_record(&mut self, record: &ServerTraceRecord) -> bool {
         let Some(handle) = self.sessions.last_hello_from else {
-            return;
+            return false;
         };
         if !self.trace.subscriptions.contains(&handle) {
-            return;
+            return false;
         }
         if !self.is_owner_admitted(handle) {
             self.trace.subscriptions.remove(&handle);
-            return;
+            return false;
         }
         let frame = match TraceRecordWire::from_record(record).try_encode_frame() {
+            Ok(f) => f,
+            Err(_) => {
+                self.trace.counters.encode_failures =
+                    self.trace.counters.encode_failures.saturating_add(1);
+                return false;
+            }
+        };
+        self.write_trace_counted(handle, &frame)
+    }
+
+    /// Write one `TRACE_EVENT` to the owner-subscribed wire stream if the
+    /// owner is still live and admitted. Callers ensure the frame's record was
+    /// sent first and the event is stored in the ring.
+    fn maybe_send_trace_event(
+        &mut self,
+        handle: ConnectionHandle,
+        frame_seq: u32,
+        event: &ServerTraceEvent,
+    ) {
+        if self.sessions.last_hello_from != Some(handle)
+            || !self.is_owner_admitted(handle)
+            || !self.trace.subscriptions.contains(&handle)
+        {
+            return;
+        }
+        let frame = match TraceEventWire::from_event(frame_seq, event).try_encode_frame() {
             Ok(f) => f,
             Err(_) => {
                 self.trace.counters.encode_failures =
@@ -633,6 +947,259 @@ impl IoBridge {
             }
         };
         self.write_trace_counted(handle, &frame);
+    }
+
+    /// Store a trace event on a pending or active entry, coalescing exact
+    /// duplicates and capping unique events per frame. Pending events queue
+    /// until the record is finalized; active events update the ring and go
+    /// straight to the wire for a subscribed owner.
+    pub(super) fn push_trace_event(&mut self, frame_seq: u32, at_us: u32, event: ServerTraceEvent) {
+        if !self.trace_active_fast() {
+            return;
+        }
+        let Some(generation) = self.sync_trace_capture() else {
+            return;
+        };
+        if let Some(p) = self.trace.pending.get(&frame_seq) {
+            let (owner, pending_generation, trace_started_us) =
+                (p.owner, p.generation, p.trace_started_us);
+            if pending_generation != generation
+                || self.sessions.last_hello_from != Some(owner)
+                || !self.is_owner_admitted(owner)
+                || p.record_sent
+            {
+                return;
+            }
+            let mut event = event;
+            event.offset_us = at_us.wrapping_sub(trace_started_us);
+            let Some(p) = self.trace.pending.get_mut(&frame_seq) else {
+                return;
+            };
+            if p.events.iter().any(|e| same_event_key(e, &event)) {
+                return;
+            }
+            if p.events.len() >= TRACE_EVENT_MAX_PER_FRAME {
+                self.trace.events_dropped = self.trace.events_dropped.saturating_add(1);
+                self.trace.dirty = true;
+                return;
+            }
+            p.events.push(event);
+            return;
+        }
+        let Some(a) = self.trace.active.get(&frame_seq) else {
+            return;
+        };
+        let (owner, active_generation, trace_started_us, wire_record) =
+            (a.owner, a.generation, a.trace_started_us, a.wire_record);
+        if active_generation != generation
+            || self.sessions.last_hello_from != Some(owner)
+            || !self.is_owner_admitted(owner)
+        {
+            return;
+        }
+        let mut event = event;
+        event.offset_us = at_us.wrapping_sub(trace_started_us);
+        if self.trace.append_active_event(frame_seq, event) && wire_record {
+            self.maybe_send_trace_event(owner, frame_seq, &event);
+        }
+    }
+
+    /// Queue a loss verdict event for a traced frame.
+    pub(super) fn note_trace_loss(&mut self, frame_seq: u32, bundle_seq: u32, reason: u8) {
+        if !self.trace_active_fast() {
+            return;
+        }
+        let at = self.trace_now_us();
+        self.push_trace_event(
+            frame_seq,
+            at,
+            ServerTraceEvent {
+                kind: ghostframe_protocol::trace::TraceEventKind::Loss,
+                bundle_seq: Some(bundle_seq),
+                reason: Some(reason),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Queue a queued-retransmission event for a traced frame.
+    pub(super) fn note_trace_retransmit(
+        &mut self,
+        frame_seq: u32,
+        bundle_seq: Option<u32>,
+        cause: u8,
+    ) {
+        if !self.trace_active_fast() {
+            return;
+        }
+        let at = self.trace_now_us();
+        self.push_trace_event(
+            frame_seq,
+            at,
+            ServerTraceEvent {
+                kind: ghostframe_protocol::trace::TraceEventKind::Retransmit,
+                bundle_seq,
+                reason: Some(cause),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Queue a FEC repair-row event for a traced frame.
+    pub(super) fn note_trace_fec_repair(
+        &mut self,
+        frame_seq: u32,
+        block_id: u16,
+        k: u8,
+        r: u8,
+        reason: u8,
+    ) {
+        if !self.trace_active_fast() {
+            return;
+        }
+        let at = self.trace_now_us();
+        self.push_trace_event(
+            frame_seq,
+            at,
+            ServerTraceEvent {
+                kind: ghostframe_protocol::trace::TraceEventKind::FecRepair,
+                reason: Some(reason),
+                block_id: Some(block_id),
+                block_k: Some(k),
+                block_r: Some(r),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Queue a FEC-recovered event for a traced frame.
+    pub(super) fn note_trace_fec_recovered(&mut self, frame_seq: u32, bundle_seq: u32) {
+        if !self.trace_active_fast() {
+            return;
+        }
+        let at = self.trace_now_us();
+        self.push_trace_event(
+            frame_seq,
+            at,
+            ServerTraceEvent {
+                kind: ghostframe_protocol::trace::TraceEventKind::FecRecovered,
+                bundle_seq: Some(bundle_seq),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Queue a FEC-declined event for a traced frame.
+    pub(super) fn note_trace_fec_declined(&mut self, frame_seq: u32, block_id: u16, k: u8) {
+        if !self.trace_active_fast() {
+            return;
+        }
+        let at = self.trace_now_us();
+        self.push_trace_event(
+            frame_seq,
+            at,
+            ServerTraceEvent {
+                kind: ghostframe_protocol::trace::TraceEventKind::FecDeclined,
+                block_id: Some(block_id),
+                block_k: Some(k),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Queue a content-rejected event for a traced frame.
+    pub(super) fn note_trace_content_rejected(&mut self, frame_seq: u32, bundle_seq: u32) {
+        if !self.trace_active_fast() {
+            return;
+        }
+        let at = self.trace_now_us();
+        self.push_trace_event(
+            frame_seq,
+            at,
+            ServerTraceEvent {
+                kind: ghostframe_protocol::trace::TraceEventKind::ContentRejected,
+                bundle_seq: Some(bundle_seq),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Track a unique frame content identifier while the trace is active.
+    pub(super) fn note_trace_content_submitted(&mut self, frame_seq: u32, content: Content) {
+        if !self.trace_active_fast() || matches!(content, Content::Pad(_)) {
+            return;
+        }
+        if self.trace.generation.is_some()
+            && (self
+                .trace
+                .pending
+                .get(&frame_seq)
+                .is_some_and(|p| self.trace.generation == Some(p.generation))
+                || self
+                    .trace
+                    .active
+                    .get(&frame_seq)
+                    .is_some_and(|a| self.trace.generation == Some(a.generation)))
+        {
+            self.trace.note_content_submitted(frame_seq, content);
+        }
+    }
+
+    /// Remove content recovered or rejected without an ACK event.
+    pub(super) fn note_trace_content_released(&mut self, frame_seq: u32, content: Content) {
+        if !self.trace_active_fast() || matches!(content, Content::Pad(_)) {
+            return;
+        }
+        self.trace.release_content(frame_seq, content);
+    }
+
+    /// Record an acknowledgement of one frame content identifier, emitting
+    /// the first and completion `ACK` events at most once each.
+    pub(super) fn note_trace_content_acked(
+        &mut self,
+        frame_seq: u32,
+        content: Content,
+        bundle_seq: u32,
+        late: bool,
+    ) {
+        if !self.trace_active_fast() || matches!(content, Content::Pad(_)) {
+            return;
+        }
+        // Only a live, owner-held entry in the current capture generation may
+        // record an ACK fact.
+        let live_owner = match self.trace.pending.get(&frame_seq) {
+            Some(p) => {
+                self.trace.generation == Some(p.generation)
+                    && self.sessions.last_hello_from == Some(p.owner)
+                    && self.is_owner_admitted(p.owner)
+            }
+            None => match self.trace.active.get(&frame_seq) {
+                Some(a) => {
+                    self.trace.generation == Some(a.generation)
+                        && self.sessions.last_hello_from == Some(a.owner)
+                        && self.is_owner_admitted(a.owner)
+                }
+                None => false,
+            },
+        };
+        if !live_owner {
+            return;
+        }
+        let Some((_first, complete)) = self.trace.note_content_acked(frame_seq, content) else {
+            return;
+        };
+        let at = self.trace_now_us();
+        self.push_trace_event(
+            frame_seq,
+            at,
+            ServerTraceEvent {
+                kind: ghostframe_protocol::trace::TraceEventKind::Ack,
+                bundle_seq: Some(bundle_seq),
+                late,
+                complete,
+                ..Default::default()
+            },
+        );
     }
 
     /// Write one trace frame on the session's pinned feedback return stream,
@@ -2217,5 +2784,491 @@ mod tests {
         assert!(b.trace.ring.is_empty());
         assert_eq!(b.trace.counters, TraceCounters::default());
         assert!(take_frames(&mut b).is_empty());
+    }
+
+    fn decode_trace_event(frame: &(u8, Vec<u8>)) -> ServerTraceEvent {
+        use ghostframe_protocol::trace::TraceEventWire;
+        assert_eq!(frame.0, ghostframe_protocol::trace::SERVER_MSG_TRACE_EVENT);
+        TraceEventWire::decode_payload(&frame.1)
+            .expect("trace event payload decodes")
+            .into_event()
+            .expect("trace event has a kind")
+    }
+
+    #[tokio::test]
+    async fn owner_receives_record_then_ack_loss_retransmit_and_fec_events_with_bounds() {
+        use crate::transport::reliable_emitter::{Content, EmitKey};
+        use ghostframe_protocol::trace::{
+            TRACE_FEC_TIME, TRACE_LOSS_TIME, TRACE_RETX_LOSS, TraceEventKind,
+        };
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 42, 0x1234);
+        finalize_echo(&mut b, 42);
+
+        b.note_trace_content_acked(42, Content::Tile(EmitKey::new(42, 0, 0, 0)), 1, false);
+        b.note_trace_loss(42, 5, TRACE_LOSS_TIME);
+        b.note_trace_retransmit(42, Some(5), TRACE_RETX_LOSS);
+        b.note_trace_fec_repair(42, 7, 4, 2, TRACE_FEC_TIME);
+        b.note_trace_fec_recovered(42, 3);
+
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 6, "record then five events");
+        assert_eq!(
+            frames[0].1.0,
+            ghostframe_protocol::trace::SERVER_MSG_TRACE_RECORD
+        );
+        let kinds: Vec<TraceEventKind> = frames[1..]
+            .iter()
+            .map(|f| decode_trace_event(&f.1).kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TraceEventKind::Ack,
+                TraceEventKind::Loss,
+                TraceEventKind::Retransmit,
+                TraceEventKind::FecRepair,
+                TraceEventKind::FecRecovered,
+            ]
+        );
+        let ack = decode_trace_event(&frames[1].1);
+        assert!(ack.complete && !ack.late);
+        assert_eq!(ack.bundle_seq, Some(1));
+        let loss = decode_trace_event(&frames[2].1);
+        assert_eq!(loss.bundle_seq, Some(5));
+        assert_eq!(loss.reason, Some(TRACE_LOSS_TIME));
+        assert!(loss.offset_us > 0, "offset is from the frame anchor");
+        let retx = decode_trace_event(&frames[3].1);
+        assert_eq!(retx.bundle_seq, Some(5));
+        assert_eq!(retx.reason, Some(TRACE_RETX_LOSS));
+        let repair = decode_trace_event(&frames[4].1);
+        assert_eq!(repair.block_id, Some(7));
+        assert_eq!(repair.block_k, Some(4));
+        assert_eq!(repair.block_r, Some(2));
+        assert_eq!(repair.reason, Some(TRACE_FEC_TIME));
+        let recov = decode_trace_event(&frames[5].1);
+        assert_eq!(recov.bundle_seq, Some(3));
+        let entry = &b.trace.ring.as_slice()[0];
+        assert_eq!(entry.events.len(), 5);
+        assert_eq!(entry.events[0].kind, TraceEventKind::Ack);
+
+        // Bound another traced frame at 16 unique events and count the drop.
+        push_echo(&mut b, 43, 0x2345);
+        finalize_echo(&mut b, 43);
+        let _ = take_frames(&mut b);
+        for i in 0..20u32 {
+            b.note_trace_loss(43, 100 + i, 0);
+        }
+        let entry43 = b
+            .trace
+            .ring
+            .as_slice()
+            .iter()
+            .find(|e| e.record.frame_seq == 43)
+            .expect("frame 43 recorded");
+        assert_eq!(entry43.events.len(), 16);
+        assert_eq!(b.trace.events_dropped, 4);
+        b.publish_trace_snapshot();
+        assert_eq!(
+            b.trace_snapshot_rx().borrow().recent_trace_events_dropped,
+            4
+        );
+    }
+
+    #[tokio::test]
+    async fn events_observed_while_record_pending_flush_after_record_in_order() {
+        use ghostframe_protocol::trace::{TRACE_LOSS_PACKET, TraceEventKind};
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 44, 0x55);
+        b.note_trace_loss(44, 9, TRACE_LOSS_PACKET);
+        b.note_trace_fec_recovered(44, 8);
+        assert_eq!(
+            b.trace.pending.get(&44).unwrap().events.len(),
+            2,
+            "pending events are queued on the entry"
+        );
+        assert!(b.trace.ring.is_empty(), "no record pushed yet");
+        assert!(take_frames(&mut b).is_empty(), "nothing on the wire yet");
+
+        b.mark_trace_encode_done(44);
+        b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(44, 1));
+        b.note_trace_frame_bundle_offered(1);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(
+            frames[0].1.0,
+            ghostframe_protocol::trace::SERVER_MSG_TRACE_RECORD
+        );
+        let e0 = decode_trace_event(&frames[1].1);
+        let e1 = decode_trace_event(&frames[2].1);
+        assert_eq!(e0.kind, TraceEventKind::Loss);
+        assert_eq!(e0.bundle_seq, Some(9));
+        assert_eq!(e0.reason, Some(TRACE_LOSS_PACKET));
+        assert_eq!(e1.kind, TraceEventKind::FecRecovered);
+        assert_eq!(e1.bundle_seq, Some(8));
+        assert!(e0.offset_us > 0 && e1.offset_us >= e0.offset_us);
+        let entry = &b.trace.ring.as_slice()[0];
+        assert_eq!(
+            entry.events.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            vec![TraceEventKind::Loss, TraceEventKind::FecRecovered]
+        );
+    }
+
+    #[tokio::test]
+    async fn non_owner_or_demoted_connection_gets_no_events_and_tails_abort() {
+        use ghostframe_protocol::trace::{TRACE_LOSS_PACKET, TraceEventKind};
+
+        // Listed/tag/no-owner: no pending, active, ring or event wire frame.
+        let mut listed = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut listed, h, false);
+        push_echo(&mut listed, 50, 1);
+        assert!(listed.trace.pending.is_empty());
+        listed.note_trace_loss(50, 1, TRACE_LOSS_PACKET);
+        listed.note_trace_fec_recovered(50, 1);
+        assert!(listed.trace.active.is_empty());
+        assert!(listed.trace.ring.is_empty());
+        assert!(take_frames(&mut listed).is_empty());
+
+        // A pending event and a partially written trace tail abort on demotion.
+        let (mut b, _pair, h) = owner_trace_stream(capturing());
+        push_echo(&mut b, 51, 0x77);
+        b.note_trace_loss(51, 1, TRACE_LOSS_PACKET);
+        assert_eq!(b.trace.pending.get(&51).unwrap().events.len(), 1);
+        let event = TraceEventWire::from_event(
+            51,
+            &ServerTraceEvent {
+                kind: TraceEventKind::Loss,
+                bundle_seq: Some(1),
+                reason: Some(TRACE_LOSS_PACKET),
+                ..Default::default()
+            },
+        )
+        .encode_frame();
+        for i in 0..200_000usize {
+            assert!(i < 199_999, "premise: the stream window fills");
+            assert!(b.write_trace_counted(h, &event));
+            if b.sessions.wt_sessions[&h].stats_tail_len() > 0 {
+                break;
+            }
+        }
+        assert!(b.sessions.wt_sessions[&h].stats_tail_is_trace());
+        let dropped_before = b.trace.counters.records_dropped_blocked;
+        b.set_owner_admitted(h, false);
+        assert!(b.trace.pending.is_empty(), "pending/events dropped");
+        assert!(b.trace.active.is_empty());
+        assert_eq!(b.sessions.wt_sessions[&h].stats_tail_len(), 0);
+        assert!(!b.sessions.wt_sessions[&h].stats_tail_is_trace());
+        assert_eq!(b.trace.counters.records_dropped_blocked, dropped_before + 1);
+        b.note_trace_loss(51, 2, TRACE_LOSS_PACKET);
+        b.note_trace_fec_recovered(51, 2);
+        assert!(b.trace.ring.is_empty());
+        assert_eq!(
+            b.sessions.wt_sessions[&h].stats_tail_len(),
+            0,
+            "no trace event may be written after demotion"
+        );
+
+        // A reused handle cannot inherit old trace event state.
+        let mut reuse = bridge_with(Some(capturing()));
+        let hr = ConnectionHandle(15);
+        attach_owner(&mut reuse, hr, true);
+        subscribe(&mut reuse, hr, true);
+        push_echo(&mut reuse, 60, 3);
+        reuse.note_trace_loss(60, 4, TRACE_LOSS_PACKET);
+        reuse.forget_session(hr);
+        assert!(reuse.trace.pending.is_empty());
+        attach_owner(&mut reuse, hr, true);
+        assert!(reuse.trace.pending.is_empty() && reuse.trace.active.is_empty());
+        reuse.note_trace_loss(60, 4, TRACE_LOSS_PACKET);
+        assert!(reuse.trace.ring.is_empty());
+        assert!(take_frames(&mut reuse).is_empty());
+    }
+
+    #[tokio::test]
+    async fn frame_ack_tracks_unique_content_and_emits_first_and_complete_events() {
+        use crate::transport::reliable_emitter::{Content, EmitKey};
+        use ghostframe_protocol::trace::{TraceEventKind, TraceEventWire};
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 60, 0x10);
+        finalize_echo(&mut b, 60);
+        let _ = take_frames(&mut b);
+        let c0 = Content::Tile(EmitKey::new(60, 0, 0, 0));
+        let c1 = Content::Tile(EmitKey::new(60, 1, 0, 0));
+        b.note_trace_content_submitted(60, c0);
+        b.note_trace_content_submitted(60, c0);
+        b.note_trace_content_submitted(60, c1);
+        assert_eq!(
+            b.trace.active.get(&60).unwrap().content.len(),
+            2,
+            "duplicate submits do not add keys"
+        );
+        b.note_trace_content_acked(60, c0, 1, false);
+        b.note_trace_content_acked(60, c0, 1, false);
+        b.note_trace_content_acked(60, c1, 2, true);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 2);
+        let first = decode_trace_event(&frames[0].1);
+        assert_eq!(first.kind, TraceEventKind::Ack);
+        assert_eq!(first.bundle_seq, Some(1));
+        assert!(!first.complete && !first.late);
+        // A retransmission of an already acknowledged identifier is not new.
+        b.note_trace_content_submitted(60, c0);
+        assert_eq!(b.trace.active.get(&60).unwrap().content.len(), 0);
+        let second = decode_trace_event(&frames[1].1);
+        assert_eq!(second.kind, TraceEventKind::Ack);
+        assert_eq!(second.bundle_seq, Some(2));
+        assert!(second.complete && second.late);
+
+        // One content acked in one step merges first and complete flags.
+        push_echo(&mut b, 61, 0x11);
+        finalize_echo(&mut b, 61);
+        let _ = take_frames(&mut b);
+        b.note_trace_content_acked(61, Content::Tile(EmitKey::new(61, 0, 0, 0)), 1, false);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1);
+        let merged = decode_trace_event(&frames[0].1);
+        assert!(merged.complete && !merged.late);
+
+        // Exact duplicate events coalesce; a different reason is a new event.
+        let _ = TraceEventWire::from_event(61, &ServerTraceEvent::default());
+        b.note_trace_loss(61, 9, 0);
+        b.note_trace_loss(61, 9, 0);
+        b.note_trace_loss(61, 9, 1);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 2, "duplicate loss coalesced");
+        assert_eq!(decode_trace_event(&frames[0].1).reason, Some(0));
+        assert_eq!(decode_trace_event(&frames[1].1).reason, Some(1));
+    }
+
+    #[tokio::test]
+    async fn fec_repair_and_recovered_and_content_rejected_map_block_and_bundle_to_frame() {
+        use crate::transport::reliable_emitter::EmitKey;
+        use ghostframe_protocol::fec::repair_status::{DeclineReason, StatusRecord};
+        use ghostframe_protocol::trace::{TRACE_FEC_KMAX, TraceEventKind};
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 75, 0x75);
+        let mut source = fake_sealed_bundle_for(75, 1);
+        source.block = Some((5, 0));
+        b.note_trace_frame_bundle_sealed(&source);
+        assert_eq!(b.trace.frames_for_block(5), vec![75]);
+        b.mark_trace_encode_done(75);
+        b.note_trace_frame_bundle_offered(1);
+        let _ = take_frames(&mut b);
+
+        b.note_trace_fec_repair(75, 5, 4, 2, TRACE_FEC_KMAX);
+        b.note_trace_fec_recovered(75, 1);
+        b.note_trace_content_rejected(75, 1);
+        b.note_trace_fec_declined(75, 5, 4);
+        let frames = take_frames(&mut b);
+        let events: Vec<ServerTraceEvent> =
+            frames.iter().map(|f| decode_trace_event(&f.1)).collect();
+        assert_eq!(
+            events.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            vec![
+                TraceEventKind::FecRepair,
+                TraceEventKind::FecRecovered,
+                TraceEventKind::ContentRejected,
+                TraceEventKind::FecDeclined,
+            ]
+        );
+        assert_eq!(events[0].block_id, Some(5));
+        assert_eq!(events[0].block_k, Some(4));
+        assert_eq!(events[0].block_r, Some(2));
+        assert_eq!(events[0].reason, Some(TRACE_FEC_KMAX));
+        assert_eq!(events[1].bundle_seq, Some(1));
+        assert_eq!(events[2].bundle_seq, Some(1));
+        assert_eq!(events[3].block_id, Some(5));
+        assert_eq!(events[3].block_k, Some(4));
+
+        // RECOVERED and CONTENT_REJECTED hooks map ledger bundle contents to
+        // the frame; DECLINED maps the block id to the traced frame.
+        b.seed_transmission_for_test(91, EmitKey::new(75, 1, 0, 0));
+        b.handle_status_record(StatusRecord::Recovered(vec![91]));
+        b.seed_transmission_for_test(92, EmitKey::new(75, 2, 0, 0));
+        b.handle_status_record(StatusRecord::ContentRejected(vec![(92, 0)]));
+        let mut other_block = fake_sealed_bundle_for(75, 2);
+        other_block.block = Some((6, 0));
+        b.note_trace_frame_bundle_sealed(&other_block);
+        b.handle_status_record(StatusRecord::Declined {
+            block_id: 6,
+            reason: DeclineReason::Pruned,
+            k: 4,
+            missing: vec![],
+        });
+        let frames = take_frames(&mut b);
+        let kinds: Vec<TraceEventKind> = frames
+            .iter()
+            .map(|f| decode_trace_event(&f.1).kind)
+            .collect();
+        assert!(kinds.contains(&TraceEventKind::FecRecovered), "{kinds:?}");
+        assert!(
+            kinds.contains(&TraceEventKind::ContentRejected),
+            "{kinds:?}"
+        );
+        assert!(kinds.contains(&TraceEventKind::FecDeclined), "{kinds:?}");
+    }
+
+    #[tokio::test]
+    async fn hook_paths_attach_ack_loss_retransmit_and_fec_repair_events() {
+        use crate::transport::reliable_emitter::{Content, EmitKey};
+        use crate::transport::transmission_ledger::Transmission;
+        use ghostframe_protocol::fec::feedback::{BundleAck, BundleAckBatch};
+        use ghostframe_protocol::trace::{TRACE_LOSS_TIME, TRACE_RETX_LOSS, TraceEventKind};
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
+        b.hooks.test.forced_raw_datagram_size_for_test = Some(1200);
+        b.set_fec_blocks_for_test(Some(crate::config::FecBlockParams {
+            k_max: 4,
+            t_ms: 5,
+            r: 2,
+        }));
+
+        // Real ACK dispatch resolves a seeded transmission whose content maps
+        // to the traced frame.
+        push_echo(&mut b, 80, 0x80);
+        finalize_echo(&mut b, 80);
+        let _ = take_frames(&mut b);
+        b.seed_transmission_for_test(1, EmitKey::new(80, 0, 0, 0));
+        let dg = BundleAckBatch {
+            entries: vec![BundleAck {
+                bundle_seq: 1,
+                arrival_us: 1_000,
+            }],
+        }
+        .encode();
+        b.dispatch_inbound_datagram(h, &dg);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1, "ack event");
+        let ack = decode_trace_event(&frames[0].1);
+        assert_eq!(ack.kind, TraceEventKind::Ack);
+        assert!(ack.complete);
+        assert_eq!(ack.bundle_seq, Some(1));
+
+        // Loss verdict + queued retransmit emitted from the loss path hooks.
+        push_echo(&mut b, 81, 0x81);
+        finalize_echo(&mut b, 81);
+        let _ = take_frames(&mut b);
+        b.note_trace_content_submitted(81, Content::Tile(EmitKey::new(81, 1, 0, 0)));
+        let t0 = now_std();
+        b.wire
+            .reliable_emitter
+            .rtt
+            .on_sample(std::time::Duration::from_millis(40));
+        let keys = [EmitKey::new(81, 0, 0, 0), EmitKey::new(81, 1, 0, 0)];
+        for key in keys {
+            b.wire.reliable_emitter.submit_one(
+                key,
+                bytes::Bytes::from(vec![0u8; 20]),
+                t0,
+                None,
+                t0,
+            );
+        }
+        let ems = b.wire.reliable_emitter.take_transmissions();
+        let mut wses = Vec::new();
+        for em in ems {
+            b.loss.transmission_ledger.record(
+                em.wire_seq,
+                t0,
+                Transmission {
+                    emit_us: 0,
+                    wire_bytes: em.wire_bytes,
+                    records: smallvec::smallvec![(em.wire_seq, em.content)],
+                    depart_us: None,
+                    dep_idx: None,
+                    info_at: Default::default(),
+                },
+            );
+            b.loss.transmission_ledger.mark_departed(em.wire_seq, t0, 0);
+            b.wire.reliable_emitter.on_departed(em.wire_seq, t0);
+            wses.push(em.wire_seq);
+        }
+        assert_eq!(wses.len(), 2);
+        let at = t0 + std::time::Duration::from_millis(60);
+        assert!(
+            b.loss
+                .transmission_ledger
+                .resolve_at(wses[1], Some((at, std::time::Duration::from_millis(40))))
+                .is_some()
+        );
+        b.expire_transmissions(at);
+        let frames = take_frames(&mut b);
+        let events: Vec<ServerTraceEvent> =
+            frames.iter().map(|f| decode_trace_event(&f.1)).collect();
+        let loss = events
+            .iter()
+            .find(|e| e.kind == TraceEventKind::Loss)
+            .expect("loss event");
+        assert_eq!(loss.bundle_seq, Some(wses[0]));
+        assert_eq!(loss.reason, Some(TRACE_LOSS_TIME));
+        let retx = events
+            .iter()
+            .find(|e| e.kind == TraceEventKind::Retransmit)
+            .expect("retransmit event");
+        assert_eq!(retx.bundle_seq, Some(wses[0]));
+        assert_eq!(retx.reason, Some(TRACE_RETX_LOSS));
+
+        // A real closed block with queued repairs emits FEC_REPAIR mapped
+        // through the source bundle's block id.
+        push_echo(&mut b, 90, 0x90);
+        let rec = TileRecord {
+            codec: Codec::Solid,
+            repaint: false,
+            pass: 0,
+            frame_seq: 90,
+            tile_x: 1,
+            tile_y: 2,
+            generation: 0,
+            payload: &[0u8; 8],
+        }
+        .encode();
+        let now = now_std();
+        b.wire.reliable_emitter.submit_one(
+            EmitKey::new(90, 1, 2, 0),
+            bytes::Bytes::from(rec),
+            now,
+            None,
+            now,
+        );
+        b.drain_reliable_emitter(now);
+        b.close_block_on_empty();
+        b.service_pending_repairs();
+        let frames = take_frames(&mut b);
+        let events: Vec<ServerTraceEvent> = frames
+            .iter()
+            .filter(|f| f.1.0 == ghostframe_protocol::trace::SERVER_MSG_TRACE_EVENT)
+            .map(|f| decode_trace_event(&f.1))
+            .collect();
+        let kinds: Vec<TraceEventKind> = events.iter().map(|e| e.kind).collect();
+        assert!(
+            kinds.contains(&TraceEventKind::FecRepair),
+            "closed block repairs emit FEC_REPAIR: {kinds:?}"
+        );
+        let repair = events
+            .iter()
+            .find(|e| e.kind == TraceEventKind::FecRepair)
+            .expect("repair event");
+        assert_eq!(repair.block_r, Some(2));
     }
 }
