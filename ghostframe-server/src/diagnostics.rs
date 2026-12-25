@@ -673,7 +673,9 @@ mod tests {
 
     #[test]
     fn parked_snapshot_hides_recent_traces_after_disable_clear_and_expiry() {
-        use ghostframe_diagnostics::ServerTraceRecord;
+        use ghostframe_diagnostics::{
+            ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
+        };
 
         let (diag, clock) = test_diag();
         let record = ServerTraceRecord {
@@ -683,6 +685,16 @@ mod tests {
             capture_us: 123,
             stages: [10, 20],
             ..Default::default()
+        };
+        let entry = ServerTraceEntry {
+            record,
+            events: vec![ServerTraceEvent {
+                kind: TraceEventKind::Loss,
+                offset_us: 40,
+                bundle_seq: Some(7),
+                reason: Some(1),
+                ..Default::default()
+            }],
         };
         let snapshot = shared(DiagnosticSnapshot::default());
         let enable = handle_request(
@@ -694,17 +706,17 @@ mod tests {
         let generation = enable.capture.expect("enable reports capture").generation;
         {
             let mut guard = snapshot.lock().unwrap();
-            guard.recent_traces = vec![record];
+            guard.recent_traces = vec![entry.clone()];
             guard.recent_traces_generation = Some(generation);
         }
 
         // A parked snapshot (capture loop has not refreshed it) still serves
         // the live generation's records before disable.
         let r = handle_request(&diag, &snapshot, 1_100, ControlRequest::Snapshot);
-        assert_eq!(
-            r.snapshot.as_ref().unwrap().data["recent_traces"][0]["frame_seq"],
-            9
-        );
+        let data = &r.snapshot.as_ref().unwrap().data;
+        assert_eq!(data["recent_traces"][0]["frame_seq"], 9);
+        assert!(data["recent_traces"][0].get("record").is_none());
+        assert_eq!(data["recent_traces"][0]["events"][0]["kind"], "loss");
 
         // Disable clears both the shared cache and any snapshot rendered from
         // it, without waiting for the capture loop to run.
@@ -727,7 +739,7 @@ mod tests {
         let generation = enable.capture.expect("enable reports capture").generation;
         {
             let mut guard = snapshot.lock().unwrap();
-            guard.recent_traces = vec![record];
+            guard.recent_traces = vec![entry.clone()];
             guard.recent_traces_generation = Some(generation);
         }
         let r = handle_request(&diag, &snapshot, 1_600, ControlRequest::Clear);
@@ -750,7 +762,7 @@ mod tests {
             ControlRequest::Enable { ttl_ms: Some(100) },
         );
         let generation = enable.capture.expect("enable reports capture").generation;
-        snapshot.lock().unwrap().recent_traces = vec![record];
+        snapshot.lock().unwrap().recent_traces = vec![entry.clone()];
         snapshot.lock().unwrap().recent_traces_generation = Some(generation);
         clock.store(100, std::sync::atomic::Ordering::Relaxed);
         let r = handle_request(&diag, &snapshot, 2_150, ControlRequest::Status);
@@ -773,7 +785,7 @@ mod tests {
             3_000,
             ControlRequest::Enable { ttl_ms: Some(500) },
         );
-        snapshot.lock().unwrap().recent_traces = vec![record];
+        snapshot.lock().unwrap().recent_traces = vec![entry];
         snapshot.lock().unwrap().recent_traces_generation = Some(generation);
         let r = handle_request(&diag, &snapshot, 3_100, ControlRequest::Snapshot);
         assert_eq!(

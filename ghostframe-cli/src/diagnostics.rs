@@ -11,9 +11,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ghostframe_diagnostics::{
     AttrValue, Bundle, CaptureStatus, CollectionLease, ControlRequest, ControlResponse,
     DEFAULT_CAPTURE_TTL_MS, KeyValue, LogRecord, MAX_CAPTURE_TTL_MS, Metric, MetricKind,
-    MetricPoint, Mode, Resource, ServerTraceRecord, Snapshot, TokenTable, TraceJoinStats,
-    TraceSample, build_traces_with_stats, bundle_salt, logs_jsonl_line, metrics_jsonl_line,
-    resource, send_unix, server_socket_path, socket_dir, traces_jsonl_line,
+    MetricPoint, Mode, Resource, ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, Snapshot,
+    TokenTable, TraceEventKind, TraceJoinStats, TraceSample, build_traces_with_stats, bundle_salt,
+    logs_jsonl_line, metrics_jsonl_line, resource, send_unix, server_socket_path, socket_dir,
+    traces_jsonl_line,
 };
 use serde_json::Value;
 
@@ -61,7 +62,7 @@ struct JournaldOutput {
 #[derive(Default)]
 struct TraceSource {
     samples: Vec<TraceSample>,
-    server_records: Vec<ServerTraceRecord>,
+    server_records: Vec<ServerTraceEntry>,
 }
 
 /// `$XDG_RUNTIME_DIR/ghostframe`, the directory holding the local diagnostics
@@ -410,7 +411,7 @@ fn collect_with_salt(
     let mut bundle = Bundle::new(env!("CARGO_PKG_VERSION"), now_unix_ms(), capture.clone());
     bundle.manifest.sources.push("server".to_string());
     let mut trace_sources: Vec<TraceSource> = Vec::new();
-    let mut server_snapshot_records: Vec<ServerTraceRecord> = Vec::new();
+    let mut server_snapshot_records: Vec<ServerTraceEntry> = Vec::new();
     let mut malformed_traces = 0usize;
     if let Some(snapshot) = &server_snapshot {
         let (records, skipped) =
@@ -535,12 +536,14 @@ fn collect_with_salt(
             source
                 .server_records
                 .iter()
-                .map(|record| (record.frame_seq, record.input_echo))
+                .map(|entry| (entry.record.frame_seq, entry.record.input_echo))
         })
         .collect();
-    let unverified_records: Vec<ServerTraceRecord> = server_snapshot_records
+    let unverified_records: Vec<ServerTraceEntry> = server_snapshot_records
         .into_iter()
-        .filter(|record| !verified_server_keys.contains(&(record.frame_seq, record.input_echo)))
+        .filter(|entry| {
+            !verified_server_keys.contains(&(entry.record.frame_seq, entry.record.input_echo))
+        })
         .collect();
     if !unverified_records.is_empty() {
         let (_, skipped) =
@@ -749,7 +752,7 @@ const MAX_CLIENT_JSON_BYTES: u64 = 1024 * 1024;
 #[derive(Debug, Default)]
 struct ClientJsonInput {
     samples: Vec<TraceSample>,
-    server_records: Vec<ServerTraceRecord>,
+    server_records: Vec<ServerTraceEntry>,
     skipped: usize,
 }
 
@@ -817,8 +820,10 @@ fn load_client_json(path: &Path) -> Result<ClientJsonInput, CommandError> {
             ))
         })?;
         for item in array {
-            match server_trace_record_from_json(item) {
-                Some(record) => input.server_records.push(record),
+            let (entry, event_skips) = server_trace_entry_from_json(item);
+            input.skipped += event_skips;
+            match entry {
+                Some(entry) => input.server_records.push(entry),
                 None => input.skipped += 1,
             }
         }
@@ -844,7 +849,7 @@ fn parse_trace_samples_value(value: Option<&Value>) -> (Vec<TraceSample>, usize)
     (samples, skipped)
 }
 
-fn parse_server_trace_records_value(value: Option<&Value>) -> (Vec<ServerTraceRecord>, usize) {
+fn parse_server_trace_records_value(value: Option<&Value>) -> (Vec<ServerTraceEntry>, usize) {
     let Some(value) = value else {
         return (Vec::new(), 0);
     };
@@ -854,8 +859,10 @@ fn parse_server_trace_records_value(value: Option<&Value>) -> (Vec<ServerTraceRe
     let mut records = Vec::new();
     let mut skipped = 0usize;
     for item in array {
-        match server_trace_record_from_json(item) {
-            Some(record) => records.push(record),
+        let (entry, event_skips) = server_trace_entry_from_json(item);
+        skipped += event_skips;
+        match entry {
+            Some(entry) => records.push(entry),
             None => skipped += 1,
         }
     }
@@ -864,6 +871,10 @@ fn parse_server_trace_records_value(value: Option<&Value>) -> (Vec<ServerTraceRe
 
 fn json_u32(value: &Value) -> Option<u32> {
     json_u64(value).and_then(|number| u32::try_from(number).ok())
+}
+
+fn json_u16(value: &Value) -> Option<u16> {
+    json_u64(value).and_then(|number| u16::try_from(number).ok())
 }
 
 fn json_u8(value: &Value) -> Option<u8> {
@@ -911,7 +922,28 @@ fn trace_sample_from_json(value: &Value) -> Option<TraceSample> {
     })
 }
 
-fn server_trace_record_from_json(value: &Value) -> Option<ServerTraceRecord> {
+fn server_trace_entry_from_json(value: &Value) -> (Option<ServerTraceEntry>, usize) {
+    let Some(record) = parse_server_trace_record(value) else {
+        return (None, 0);
+    };
+    let mut events = Vec::new();
+    let mut skipped = 0usize;
+    match value.get("events") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(items)) => {
+            for item in items {
+                match server_trace_event_from_json(item) {
+                    Some(event) => events.push(event),
+                    None => skipped += 1,
+                }
+            }
+        }
+        Some(_) => skipped += 1,
+    }
+    (Some(ServerTraceEntry { record, events }), skipped)
+}
+
+fn parse_server_trace_record(value: &Value) -> Option<ServerTraceRecord> {
     let object = value.as_object()?;
     let frame_seq = json_u32(object.get("frame_seq")?)?;
     let input_echo = match object.get("input_echo") {
@@ -952,6 +984,64 @@ fn server_trace_record_from_json(value: &Value) -> Option<ServerTraceRecord> {
     })
 }
 
+fn trace_event_kind_from_json(value: &Value) -> Option<TraceEventKind> {
+    match value.as_str()? {
+        "ack" => Some(TraceEventKind::Ack),
+        "loss" => Some(TraceEventKind::Loss),
+        "retransmit" => Some(TraceEventKind::Retransmit),
+        "fec_repair" => Some(TraceEventKind::FecRepair),
+        "fec_recovered" => Some(TraceEventKind::FecRecovered),
+        "fec_declined" => Some(TraceEventKind::FecDeclined),
+        "content_rejected" => Some(TraceEventKind::ContentRejected),
+        _ => None,
+    }
+}
+
+fn server_trace_event_from_json(value: &Value) -> Option<ServerTraceEvent> {
+    let object = value.as_object()?;
+    let kind = trace_event_kind_from_json(object.get("kind")?)?;
+    let offset_us = match object.get("offset_us") {
+        None | Some(Value::Null) => 0,
+        Some(value) => json_u32(value)?,
+    };
+    let optional_u32 = |key: &str| -> Option<Option<u32>> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(value) => Some(Some(json_u32(value)?)),
+        }
+    };
+    let optional_u16 = |key: &str| -> Option<Option<u16>> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(value) => Some(Some(json_u16(value)?)),
+        }
+    };
+    let optional_u8 = |key: &str| -> Option<Option<u8>> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(value) => Some(Some(json_u8(value)?)),
+        }
+    };
+    let bool_field = |key: &str| -> Option<bool> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(false),
+            Some(Value::Bool(value)) => Some(*value),
+            Some(_) => None,
+        }
+    };
+    Some(ServerTraceEvent {
+        kind,
+        offset_us,
+        bundle_seq: optional_u32("bundle_seq")?,
+        reason: optional_u8("reason")?,
+        block_id: optional_u16("block_id")?,
+        block_k: optional_u8("block_k")?,
+        block_r: optional_u8("block_r")?,
+        late: bool_field("late")?,
+        complete: bool_field("complete")?,
+    })
+}
+
 fn merge_trace_samples(target: &mut Vec<TraceSample>, incoming: &[TraceSample]) {
     for sample in incoming {
         let duplicate = target.iter().any(|existing| {
@@ -977,16 +1067,23 @@ fn server_record_richness(record: &ServerTraceRecord) -> u8 {
     .count() as u8
 }
 
-fn merge_server_trace_records(target: &mut Vec<ServerTraceRecord>, incoming: &[ServerTraceRecord]) {
-    for record in incoming {
-        if let Some(existing) = target.iter_mut().find(|existing| {
-            existing.frame_seq == record.frame_seq && existing.input_echo == record.input_echo
-        }) {
-            if server_record_richness(record) > server_record_richness(existing) {
-                *existing = *record;
+fn merge_server_trace_records(target: &mut Vec<ServerTraceEntry>, incoming: &[ServerTraceEntry]) {
+    for entry in incoming {
+        let found = target.iter_mut().find(|existing| {
+            existing.record.frame_seq == entry.record.frame_seq
+                && existing.record.input_echo == entry.record.input_echo
+        });
+        if let Some(existing) = found {
+            if server_record_richness(&entry.record) > server_record_richness(&existing.record) {
+                existing.record = entry.record;
+            }
+            for event in &entry.events {
+                if !existing.events.contains(event) {
+                    existing.events.push(*event);
+                }
             }
         } else {
-            target.push(*record);
+            target.push(entry.clone());
         }
     }
 }
@@ -2575,15 +2672,120 @@ mod tests {
     fn trace_record_parser_preserves_input_us() {
         let mut value = trace_server_record(42, 1000);
         value["input_us"] = serde_json::json!(12345);
-        let record = server_trace_record_from_json(&value).expect("record parses");
-        assert_eq!(record.input_us, Some(12345));
+        let (entry, skipped) = server_trace_entry_from_json(&value);
+        assert_eq!(skipped, 0);
+        assert_eq!(entry.expect("record parses").record.input_us, Some(12345));
         let without = trace_server_record(42, 1000);
+        let (entry, skipped) = server_trace_entry_from_json(&without);
+        assert_eq!(skipped, 0);
         assert_eq!(
-            server_trace_record_from_json(&without)
+            entry
                 .expect("record without input_us parses")
+                .record
                 .input_us,
             None
         );
+    }
+
+    fn ack_event() -> ServerTraceEvent {
+        ServerTraceEvent {
+            kind: TraceEventKind::Ack,
+            offset_us: 80,
+            bundle_seq: Some(7),
+            late: true,
+            complete: true,
+            ..Default::default()
+        }
+    }
+
+    fn loss_event() -> ServerTraceEvent {
+        ServerTraceEvent {
+            kind: TraceEventKind::Loss,
+            offset_us: 40,
+            bundle_seq: Some(7),
+            reason: Some(1),
+            ..Default::default()
+        }
+    }
+
+    fn entry_with_events(
+        frame_seq: u32,
+        input_echo: u32,
+        events: Vec<ServerTraceEvent>,
+    ) -> ServerTraceEntry {
+        let record = ServerTraceRecord {
+            frame_seq,
+            input_echo,
+            echo_source: 0,
+            capture_us: 123,
+            stages: [300, 200],
+            ..Default::default()
+        };
+        ServerTraceEntry { record, events }
+    }
+
+    fn rich_entry_without_events(frame_seq: u32, input_echo: u32) -> ServerTraceEntry {
+        ServerTraceEntry::new(ServerTraceRecord {
+            frame_seq,
+            input_echo,
+            echo_source: 0,
+            capture_us: 123,
+            stages: [300, 200],
+            capture_done_us: Some(50),
+            analyze_us: Some(30),
+            encode_us: Some(90),
+            pack_us: Some(20),
+            send_us: Some(10),
+            bundle_seq: Some(7),
+            input_us: Some(5),
+        })
+    }
+
+    #[test]
+    fn cli_parses_old_snapshots_and_merges_events_without_losing_a_richer_record() {
+        let old = serde_json::json!({"frame_seq": 42, "input_echo": 1000, "stages": [300,200]});
+        let old_array_of_one = serde_json::json!([old]);
+        let (old_entries, skipped) = parse_server_trace_records_value(Some(&old_array_of_one));
+        assert_eq!(skipped, 0);
+        assert!(old_entries[0].events.is_empty());
+        let new = entry_with_events(42, 1000, vec![ack_event(), loss_event()]);
+        let mut target = vec![rich_entry_without_events(42, 1000)];
+        merge_server_trace_records(&mut target, std::slice::from_ref(&new));
+        assert_eq!(target[0].events.len(), 2);
+        // reverse order: incoming poorer record still adds its events and keeps richer fields
+        let mut target2 = vec![new];
+        merge_server_trace_records(&mut target2, &[rich_entry_without_events(42, 1000)]);
+        assert_eq!(target2[0].events.len(), 2);
+        assert!(target2[0].record.encode_us.is_some());
+    }
+
+    #[test]
+    fn trace_event_parser_roundtrips_json_and_skips_malformed_events() {
+        let mut value = trace_server_record(42, 1000);
+        value["events"] = serde_json::json!([
+            {"kind": "ack", "offset_us": 80, "bundle_seq": 7, "late": true, "complete": true},
+            {"kind": "unknown", "offset_us": 1},
+            {"kind": "loss", "offset_us": 4294967296u64},
+            {"kind": "fec_repair", "offset_us": 90, "block_id": 3, "block_k": 8, "block_r": 2, "reason": 0}
+        ]);
+        let (entry, skipped) = server_trace_entry_from_json(&value);
+        let entry = entry.expect("record with events parses");
+        assert_eq!(skipped, 2, "each malformed event is skipped and counted");
+        assert_eq!(entry.events.len(), 2);
+        assert_eq!(
+            serde_json::to_value(entry.events[0]).unwrap(),
+            serde_json::json!({
+                "kind": "ack",
+                "offset_us": 80,
+                "bundle_seq": 7,
+                "late": true,
+                "complete": true
+            })
+        );
+        assert_eq!(entry.events[1].block_id, Some(3));
+        assert_eq!(entry.events[1].block_k, Some(8));
+        assert_eq!(entry.events[1].block_r, Some(2));
+        assert_eq!(entry.events[1].reason, Some(0));
     }
 
     #[test]

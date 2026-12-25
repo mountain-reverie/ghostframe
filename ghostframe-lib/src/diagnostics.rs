@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::transport::io_bridge::{BridgeSnapshot, TraceSnapshot};
 
-pub use ghostframe_diagnostics::trace::ServerTraceRecord;
+pub use ghostframe_diagnostics::trace::{
+    ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
+};
 
 /// Wall-clock milliseconds since the Unix epoch, the clock the process-local
 /// diagnostics runtime gate uses (`ghostframe-server` and the native client
@@ -50,7 +52,9 @@ pub struct DiagnosticSnapshot {
     pub queued_ack_latency_count: u64,
     /// Populated by the server trace ring while capture is active; empty
     /// when off, expired or from another generation.
-    pub recent_traces: Vec<ServerTraceRecord>,
+    pub recent_traces: Vec<ServerTraceEntry>,
+    /// Trace events dropped past the per-frame cap while capture is active.
+    pub recent_trace_events_dropped: u64,
     /// Capture generation `recent_traces` belongs to (internal, not exported
     /// in JSON). Kept alongside the snapshot so a control request served
     /// while the capture loop is parked can still reject stale records.
@@ -86,6 +90,7 @@ impl DiagnosticSnapshot {
                 .count
                 .saturating_add(queued_refinement.count),
             recent_traces: Vec::new(),
+            recent_trace_events_dropped: 0,
             recent_traces_generation: None,
         }
     }
@@ -103,7 +108,12 @@ impl DiagnosticSnapshot {
             .and_then(|d| d.capturing_status())
             .map(|s| s.generation);
         if capturing.is_some() && capturing == trace.generation {
-            self.recent_traces = trace.recent_traces.clone();
+            self.recent_traces = trace
+                .recent_traces
+                .iter()
+                .cloned()
+                .map(ServerTraceEntry::new)
+                .collect();
             self.recent_traces_generation = capturing;
         } else {
             self.recent_traces.clear();
@@ -202,7 +212,7 @@ mod tests {
 
         let v = serde_json::to_value(&d).unwrap();
         let obj = v.as_object().unwrap();
-        assert_eq!(obj.len(), 18, "only the allowlisted fields are present");
+        assert_eq!(obj.len(), 19, "only the allowlisted fields are present");
         for key in [
             "connected_sessions",
             "wire_epoch",
@@ -222,10 +232,12 @@ mod tests {
             "ack_latency_count",
             "queued_ack_latency_count",
             "recent_traces",
+            "recent_trace_events_dropped",
         ] {
             assert!(obj.contains_key(key), "missing {key}");
         }
         assert_eq!(obj["recent_traces"], serde_json::json!([]));
+        assert_eq!(obj["recent_trace_events_dropped"], 0);
         assert!(only_numeric(&v), "no strings or free-form values: {v}");
 
         fn only_numeric(v: &serde_json::Value) -> bool {
@@ -258,7 +270,7 @@ mod tests {
         };
         let mut d = DiagnosticSnapshot::default();
         d.attach_recent_traces(Some(&diag), &trace);
-        assert_eq!(d.recent_traces, vec![record]);
+        assert_eq!(d.recent_traces, vec![ServerTraceEntry::new(record)]);
         let v = serde_json::to_value(&d).unwrap();
         let t = &v["recent_traces"][0];
         assert_eq!(t["frame_seq"], 17);
@@ -280,7 +292,7 @@ mod tests {
         // Disabled or expired clears the snapshot payload even if the bridge
         // has not published its next (cleared) turn yet.
         d.attach_recent_traces(Some(&diag), &trace);
-        assert_eq!(d.recent_traces, vec![record]);
+        assert_eq!(d.recent_traces, vec![ServerTraceEntry::new(record)]);
         diag.disable(wall_now_ms());
         d.attach_recent_traces(Some(&diag), &trace);
         assert!(d.recent_traces.is_empty());
@@ -292,6 +304,69 @@ mod tests {
         expired.enable(1, Some(1000));
         ticks.store(1000, std::sync::atomic::Ordering::Relaxed);
         d.attach_recent_traces(Some(&expired), &trace);
+        assert!(d.recent_traces.is_empty());
+    }
+
+    fn sample_record() -> ServerTraceRecord {
+        ServerTraceRecord {
+            frame_seq: 42,
+            input_echo: 1_000,
+            echo_source: 0,
+            capture_us: 123,
+            stages: [300, 200],
+            ..Default::default()
+        }
+    }
+
+    fn loss_event() -> ServerTraceEvent {
+        ServerTraceEvent {
+            kind: TraceEventKind::Loss,
+            offset_us: 40,
+            bundle_seq: Some(7),
+            reason: Some(1),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn recent_traces_keep_events_and_drop_them_on_generation_change() {
+        let diag = ghostframe_diagnostics::Diagnostics::new(0);
+        let s = diag.enable(wall_now_ms(), Some(60_000));
+        let entry = ServerTraceEntry {
+            record: sample_record(),
+            events: vec![loss_event()],
+        };
+        let v = serde_json::to_value(&entry).unwrap();
+        assert_eq!(v["events"][0]["kind"], "loss");
+        assert!(v.get("record").is_none());
+
+        let trace = TraceSnapshot {
+            generation: Some(s.generation),
+            recent_traces: vec![sample_record()],
+        };
+        let mut d = DiagnosticSnapshot::default();
+        d.attach_recent_traces(Some(&diag), &trace);
+        assert_eq!(
+            d.recent_traces,
+            vec![ServerTraceEntry::new(sample_record())]
+        );
+        assert!(d.recent_traces[0].events.is_empty());
+        d.recent_traces[0].events.push(loss_event());
+        let live = serde_json::to_value(&d).unwrap();
+        assert_eq!(live["recent_traces"][0]["events"][0]["kind"], "loss");
+        assert!(live["recent_traces"][0].get("record").is_none());
+
+        let stale = TraceSnapshot {
+            generation: Some(s.generation.wrapping_sub(1)),
+            recent_traces: vec![sample_record()],
+        };
+        d.attach_recent_traces(Some(&diag), &stale);
+        assert!(d.recent_traces.is_empty());
+
+        d.attach_recent_traces(Some(&diag), &trace);
+        d.recent_traces[0].events.push(loss_event());
+        diag.disable(wall_now_ms());
+        d.attach_recent_traces(Some(&diag), &trace);
         assert!(d.recent_traces.is_empty());
     }
 }
