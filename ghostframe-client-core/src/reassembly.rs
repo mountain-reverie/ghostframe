@@ -111,13 +111,47 @@ impl ClientCore {
             .rx_bytes
             .saturating_add(bytes.len() as u64);
         self.tally_events(&events);
-        match self.decoder.as_mut() {
-            Some(decoder) => events
-                .into_iter()
-                .filter_map(|e| decoder.decode(e))
-                .collect(),
-            None => events,
+        self.decode_payload_events(events, now_us)
+    }
+
+    /// Decode payload events inline for [`TileDelivery::Decoded`] when
+    /// capture is enabled, recording the CPU tile decode stage for the first
+    /// payload/ready pair of each frame. Off path is the old filter chain and
+    /// reads no clock.
+    pub(crate) fn decode_payload_events(
+        &mut self,
+        events: Vec<Event>,
+        now_us: u64,
+    ) -> Vec<Event> {
+        if self.decoder.is_none() {
+            return events;
         }
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            if self.trace_capture
+                && let Event::TilePayload { frame_seq, .. } = &event
+            {
+                self.trace_marks.note_decode_start(
+                    *frame_seq,
+                    now_us,
+                    crate::trace::TraceDecoder::CpuTile,
+                );
+            }
+            let decoded = self.decoder.as_mut().and_then(|decoder| decoder.decode(event));
+            if let Some(decoded) = decoded {
+                if self.trace_capture
+                    && let Event::TileReady { frame_seq, .. } = &decoded
+                {
+                    self.trace_marks.note_decode_end(
+                        *frame_seq,
+                        now_us,
+                        crate::trace::TraceDecoder::CpuTile,
+                    );
+                }
+                out.push(decoded);
+            }
+        }
+        out
     }
 
     /// Count what a datagram produced for the stats panel's codec mix.
@@ -189,12 +223,14 @@ impl ClientCore {
         match record {
             Record::Tile(t) => {
                 self.datagrams_tile = self.datagrams_tile.saturating_add(1);
+                self.note_trace_datagram(t.frame_seq, now_us, crate::trace::TraceCodec::Tile);
                 self.handle_source_tile(&t, now_us, Provenance::Received, &mut events);
             }
             Record::H264Fragment(f) => {
                 // Counted on the branch that classifies it, not alongside it,
                 // so the count cannot disagree with the path taken.
                 self.datagrams_frame = self.datagrams_frame.saturating_add(1);
+                self.note_trace_datagram(f.frame_seq, now_us, crate::trace::TraceCodec::H264);
                 self.handle_frame_fragment(&f, now_us, &mut events);
             }
             Record::FrameDimensions {
@@ -291,6 +327,7 @@ impl ClientCore {
                     // silently rather than crashing.
                     return;
                 };
+                self.note_trace_ready(frame_seq, now_us, crate::trace::TraceCodec::Tile);
                 self.repaint_hold.supersede((tx, ty), frame_seq);
                 events.push(Event::TilePayload {
                     frame_seq,
@@ -320,6 +357,7 @@ impl ClientCore {
                                 colors: reported,
                             });
                         }
+                        self.note_trace_ready(frame_seq, now_us, crate::trace::TraceCodec::Tile);
                         self.repaint_hold.supersede((tx, ty), frame_seq);
                         events.push(Event::TilePayload {
                             frame_seq,
@@ -458,6 +496,7 @@ impl ClientCore {
                                 new_generation,
                             },
                         };
+                        self.note_trace_ready(frame_seq, now_us, crate::trace::TraceCodec::Tile);
                         let ev = Event::TilePayload {
                             frame_seq,
                             tile_x: tx,

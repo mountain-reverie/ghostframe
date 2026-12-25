@@ -40,6 +40,10 @@ impl TraceCodec {
         }
     }
 
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "fixed enum wire/JSON names; callers parse optionally and reject unknown names"
+    )]
     pub fn from_str(name: &str) -> Option<Self> {
         match name {
             "unknown" => Some(Self::Unknown),
@@ -84,6 +88,10 @@ impl TraceDecoder {
         }
     }
 
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "fixed enum wire/JSON names; callers parse optionally and reject unknown names"
+    )]
     pub fn from_str(name: &str) -> Option<Self> {
         match name {
             "unknown" => Some(Self::Unknown),
