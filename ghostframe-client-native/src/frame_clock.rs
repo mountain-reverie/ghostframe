@@ -189,6 +189,26 @@ impl FrameClock {
         }
     }
 
+    /// The next predicted presentation instant strictly after `now`, when the
+    /// host has reported at least one presentation and the clock is latched.
+    /// Latch marks sit `refresh / LATCH_LEAD_DIVISOR` before each presentation.
+    pub(crate) fn predicted_presentation_after(&self, now: Instant) -> Option<Instant> {
+        let ph = self.phase?;
+        let lead = ph.refresh / LATCH_LEAD_DIVISOR;
+        let first = ph.origin.checked_add(lead)?;
+        if now < first {
+            return Some(first);
+        }
+        let refresh_ns = ph.refresh.as_nanos();
+        if refresh_ns == 0 {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(first).as_nanos();
+        let steps = elapsed / refresh_ns + 1;
+        let steps = u32::try_from(steps).ok()?;
+        ph.refresh.checked_mul(steps).and_then(|d| first.checked_add(d))
+    }
+
     /// Decide for a render that is due at `now`.
     ///
     /// Inside the interval the answer is always "wait for its end", whether or
@@ -405,6 +425,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn predicted_presentation_after_is_next_grid_presentation() {
+        let base = Instant::now();
+        let mut c = FrameClock::new(Duration::from_millis(16));
+        assert_eq!(c.predicted_presentation_after(base), None);
+        c.set_presentation(Presentation {
+            presented: base + Duration::from_millis(40),
+            refresh: Duration::from_millis(16),
+        });
+        // presentations at base+40, +56, +72; latches at +32, +48, +64.
+        assert_eq!(
+            c.predicted_presentation_after(base + Duration::from_millis(33)),
+            Some(base + Duration::from_millis(40))
+        );
+        assert_eq!(
+            c.predicted_presentation_after(base + Duration::from_millis(41)),
+            Some(base + Duration::from_millis(56))
+        );
+        assert_eq!(
+            c.predicted_presentation_after(base + Duration::from_millis(56)),
+            Some(base + Duration::from_millis(72))
+        );
     }
 
     // ---- latched to the display ----

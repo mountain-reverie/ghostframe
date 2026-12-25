@@ -494,6 +494,43 @@ fn mirror_server_trace_records(
     }
 }
 
+fn mirror_client_trace_marks_from(
+    marks: &ghostframe_client_core::trace::FrameTraceMarks,
+    diagnostics: &crate::DiagnosticsHandle,
+    capture_flag: &AtomicBool,
+    seen_epoch: &mut u64,
+) {
+    if !capture_flag.load(AtomicOrdering::Acquire) && diagnostics.trace_epoch() == *seen_epoch {
+        return;
+    }
+    let mut changed = false;
+    {
+        let mut state = diagnostics
+            .state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if state.trace_epoch != *seen_epoch {
+            *seen_epoch = state.trace_epoch;
+            if !state.trace_marks.is_empty() {
+                state.trace_marks.clear();
+                changed = true;
+            }
+        } else if state.trace_capture {
+            let before = state.trace_marks.clone();
+            state.trace_marks.merge_from(marks);
+            if state.trace_marks != before {
+                changed = true;
+            }
+        } else if !state.trace_marks.is_empty() {
+            state.trace_marks.clear();
+            changed = true;
+        }
+    }
+    if changed {
+        diagnostics.bump_revision();
+    }
+}
+
 pub(crate) fn run(args: NetThreadArgs) -> Result<(), ThreadFailure> {
     let NetThreadArgs {
         mut client_net,
@@ -566,6 +603,7 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
     let wake_raw = ctl.wake().as_raw_fd();
     let mut last_core_stats = (0u64, 0u64);
     let mut seen_trace_epoch = diagnostics.trace_epoch();
+    let mut seen_client_trace_epoch = diagnostics.trace_epoch();
 
     // SAFETY: epoll_create1 with no flags beyond CLOEXEC is a documented,
     // checked call.
@@ -712,6 +750,12 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
                                 capture_flag,
                                 &mut seen_trace_epoch,
                             );
+                            mirror_client_trace_marks_from(
+                                client_net.trace_marks(),
+                                diagnostics,
+                                capture_flag,
+                                &mut seen_client_trace_epoch,
+                            );
                         }
                         Ok(NetCommand::ClearServerTraceRecords) => {
                             client_net.clear_server_trace_records();
@@ -720,6 +764,12 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
                                 diagnostics,
                                 capture_flag,
                                 &mut seen_trace_epoch,
+                            );
+                            mirror_client_trace_marks_from(
+                                client_net.trace_marks(),
+                                diagnostics,
+                                capture_flag,
+                                &mut seen_client_trace_epoch,
                             );
                         }
                         Ok(NetCommand::Shutdown) => return Ok(()),
@@ -730,6 +780,13 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
             }
         }
 
+        mirror_server_trace_records(client_net, diagnostics, capture_flag, &mut seen_trace_epoch);
+        mirror_client_trace_marks_from(
+            client_net.trace_marks(),
+            diagnostics,
+            capture_flag,
+            &mut seen_client_trace_epoch,
+        );
         if let ControlFlow::Break(failure) =
             route_net_events(client_net.take_events(), decode_tx, ctl)
         {
@@ -1621,5 +1678,46 @@ mod tests {
                 .server_trace_records
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn mirror_client_trace_marks_copies_only_while_capturing_and_clears_on_epoch() {
+        use ghostframe_client_core::trace::{FrameTraceMarks, TraceCodec};
+
+        let (client_net, _base) = connecting_client();
+        assert!(client_net.trace_marks().is_empty());
+        let handle = crate::DiagnosticsHandle::default();
+        let flag = handle.capture_flag();
+        let mut seen_epoch = handle.trace_epoch();
+        let mut marks = FrameTraceMarks::default();
+        marks.note_ready(7, 50, TraceCodec::Tile);
+        marks.note_decode_start(7, 100, ghostframe_client_core::trace::TraceDecoder::CpuTile);
+
+        mirror_client_trace_marks_from(&marks, &handle, &flag, &mut seen_epoch);
+        assert_eq!(handle.trace_mark_count(), 0, "off path ignores marks");
+
+        handle.set_trace_capture(true);
+        assert!(flag.load(AtomicOrdering::Acquire));
+        // The enable bumps the capture epoch; that first transition clears the
+        // stale mirrors, and the next pass imports marks received after enable.
+        mirror_client_trace_marks_from(&marks, &handle, &flag, &mut seen_epoch);
+        assert_eq!(handle.trace_mark_count(), 0);
+        mirror_client_trace_marks_from(&marks, &handle, &flag, &mut seen_epoch);
+        assert_eq!(handle.trace_stages_for(7).decode_queue_us, Some(50));
+
+        let mut complete = marks;
+        complete.note_decode_end(7, 180, ghostframe_client_core::trace::TraceDecoder::CpuTile);
+        mirror_client_trace_marks_from(&complete, &handle, &flag, &mut seen_epoch);
+        assert_eq!(handle.trace_stages_for(7).decode_us, Some(80));
+
+        // A reset epoch clears the mirrored marks and the next mirror/re-enable
+        // cannot restore marks from before the transition.
+        handle.reset_trace_rings();
+        mirror_client_trace_marks_from(&complete, &handle, &flag, &mut seen_epoch);
+        assert_eq!(handle.trace_mark_count(), 0);
+
+        handle.set_trace_capture(false);
+        mirror_client_trace_marks_from(&complete, &handle, &flag, &mut seen_epoch);
+        assert_eq!(handle.trace_mark_count(), 0);
     }
 }

@@ -1238,6 +1238,12 @@ impl ClientNet {
         self.core.server_trace_records()
     }
 
+    /// Client stage marks recorded by the core (native only; bounded by the
+    /// core's per-frame mark table).
+    pub fn trace_marks(&self) -> &ghostframe_client_core::trace::FrameTraceMarks {
+        self.core.trace_marks()
+    }
+
     /// Drop the core's authoritative trace rings without changing its
     /// capture flag. Called when the shared diagnostics rings are cleared or
     /// a new capture window starts.

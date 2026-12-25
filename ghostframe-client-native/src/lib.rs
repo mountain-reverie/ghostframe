@@ -38,6 +38,7 @@ pub use ghostframe_client_core::ClientDisplay;
 use ghostframe_client_core::TileDelivery;
 pub use ghostframe_client_core::echo::InputLatency;
 pub use ghostframe_client_core::trace::TraceSample;
+use ghostframe_client_core::trace::{ClientStages, FrameTraceMarks, TracePhase};
 #[cfg(not(target_arch = "wasm32"))]
 pub use ghostframe_client_core::trace::{
     ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
@@ -219,6 +220,7 @@ pub(crate) struct NativeDiagnosticsState {
     last_input_latency: Option<InputLatency>,
     trace_capture: bool,
     trace_samples: ghostframe_client_core::trace::TraceRing<TraceSample>,
+    trace_marks: FrameTraceMarks,
     server_trace_records: Vec<ServerTraceEntry>,
     recent_errors: Vec<NativeDiagnosticEvent>,
     core_stats: NativeCoreStats,
@@ -235,6 +237,7 @@ impl Default for NativeDiagnosticsState {
             trace_samples: ghostframe_client_core::trace::TraceRing::new(
                 ghostframe_client_core::trace::TRACE_RING_CAPACITY,
             ),
+            trace_marks: FrameTraceMarks::default(),
             server_trace_records: Vec::new(),
             recent_errors: Vec::new(),
             core_stats: NativeCoreStats::default(),
@@ -263,8 +266,12 @@ impl NativeDiagnosticsState {
     pub(crate) fn record_latency(&mut self, latency: InputLatency, presented_at_us: u64) {
         self.last_input_latency = Some(latency);
         if self.trace_capture {
-            self.trace_samples
-                .push(TraceSample::from_latency(&latency, presented_at_us));
+            let client = self.trace_marks.take_stages(latency.frame_seq);
+            self.trace_samples.push(TraceSample::from_latency_with_client(
+                &latency,
+                presented_at_us,
+                client,
+            ));
         }
     }
 
@@ -284,12 +291,14 @@ impl NativeDiagnosticsState {
         }
         self.trace_capture = on;
         self.trace_samples.clear();
+        self.trace_marks.clear();
         self.server_trace_records.clear();
         true
     }
 
     fn clear_trace_samples(&mut self) {
         self.trace_samples.clear();
+        self.trace_marks.clear();
     }
 
     fn clear_server_trace_records(&mut self) {
@@ -298,6 +307,7 @@ impl NativeDiagnosticsState {
 
     fn reset_trace_rings(&mut self) {
         self.trace_samples.clear();
+        self.trace_marks.clear();
         self.server_trace_records.clear();
     }
 
@@ -478,6 +488,67 @@ impl DiagnosticsHandle {
             .trace_samples
             .as_slice()
             .to_vec()
+    }
+
+    /// Atomic fast-path check used by hot-path call sites before reading a
+    /// clock or taking the diagnostics mutex.
+    pub fn is_trace_capturing_fast(&self) -> bool {
+        self.capture_flag.load(AtomicOrdering::Acquire)
+    }
+
+    /// Apply one client stage phase when capture is currently enabled.
+    pub fn apply_trace_phase(&self, phase: TracePhase, at_us: u64) {
+        if !self.capture_flag.load(AtomicOrdering::Acquire) {
+            return;
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.trace_capture {
+            state.trace_marks.apply_phase(phase, at_us);
+        }
+    }
+
+    /// Merge first-wins marks mirrored from the core while capture is enabled.
+    pub fn merge_trace_marks(&self, marks: &FrameTraceMarks) {
+        if !self.capture_flag.load(AtomicOrdering::Acquire) {
+            return;
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.trace_capture {
+            state.trace_marks.merge_from(marks);
+        }
+    }
+
+    /// Drop in-flight client stage marks.
+    pub fn clear_trace_marks(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.trace_marks.clear();
+    }
+
+    /// Number of in-flight frame mark records (diagnostics/tests).
+    pub fn trace_mark_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trace_marks
+            .len()
+    }
+
+    /// Measured stages currently held for `frame_seq` (diagnostics/tests).
+    pub fn trace_stages_for(&self, frame_seq: u32) -> ClientStages {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trace_marks
+            .stages_for(frame_seq)
     }
 }
 
@@ -911,8 +982,16 @@ impl Client {
 
         let (decode_tx, decode_rx) = backlog::counted::<ghostframe_client_core::Event>();
         let decode_render_tx = render_tx.clone();
+        let decode_diagnostics = self.diagnostics.clone();
         let decode_handle = spawn_supervised(Role::Decode, Arc::clone(&ctl), move || {
-            decode_thread::run(decode_rx, decode_render_tx, slot_allocator, cdf53_on_gpu)
+            decode_thread::run(
+                decode_rx,
+                decode_render_tx,
+                slot_allocator,
+                cdf53_on_gpu,
+                decode_diagnostics,
+                base,
+            )
         })
         .map_err(ClientError::Io)?;
         threads.add(Role::Decode, decode_handle);
@@ -1288,6 +1367,98 @@ mod delivery_tests {
 #[cfg(test)]
 mod diagnostics_tests {
     use super::*;
+    use ghostframe_client_core::trace::{TraceCodec, TraceDecoder};
+
+    fn published_frame_with(latency: Option<InputLatency>) -> PublishedFrame {
+        PublishedFrame {
+            frame_id: 1,
+            buffer_id: 0,
+            damage: vec![],
+            since_previous: None,
+            width: 8,
+            height: 8,
+            modifier: 0,
+            drm_format: 0,
+            fd: -1,
+            planes: vec![],
+            input_latency: latency,
+        }
+    }
+
+    #[test]
+    fn handle_marks_only_when_capturing_and_clears_on_disable() {
+        let handle = DiagnosticsHandle::default();
+        let mut ready = FrameTraceMarks::default();
+        ready.note_ready(7, 50, TraceCodec::Tile);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        handle.merge_trace_marks(&ready);
+        assert_eq!(handle.trace_mark_count(), 0, "off path ignores marks");
+        assert!(!handle.is_trace_capturing_fast());
+
+        handle.set_trace_capture(true);
+        assert!(handle.is_trace_capturing_fast());
+        handle.merge_trace_marks(&ready);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        handle.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            150,
+        );
+        assert_eq!(handle.trace_stages_for(7).decode_us, Some(50));
+        handle.set_trace_capture(false);
+        assert_eq!(handle.trace_mark_count(), 0);
+    }
+
+    #[test]
+    fn publish_sample_takes_measured_client_stages_when_capturing() {
+        let handle = DiagnosticsHandle::default();
+        handle.set_trace_capture(true);
+        let mut ready = FrameTraceMarks::default();
+        ready.note_datagram(9, 400, TraceCodec::H264);
+        ready.note_ready(9, 500, TraceCodec::H264);
+        handle.merge_trace_marks(&ready);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 9,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            600,
+        );
+        handle.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 9,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            700,
+        );
+        let latency = InputLatency {
+            total_us: 1_000,
+            server_us: 300,
+            echo_source: 1,
+            frame_seq: 9,
+            input_echo: 100,
+            stages: [100, 200],
+        };
+        handle.record_publish(&published_frame_with(Some(latency)), 1_100);
+        let samples = handle.trace_samples();
+        assert_eq!(samples[0].client.receive_us, Some(100));
+        assert_eq!(samples[0].client.decode_queue_us, Some(100));
+        assert_eq!(samples[0].client.decode_us, Some(100));
+    }
 
     fn config(supports_h264: bool) -> Config {
         Config {
