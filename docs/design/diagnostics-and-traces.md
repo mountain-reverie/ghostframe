@@ -1,7 +1,8 @@
 # Diagnostics and input-to-display traces
 
-**Status:** Phase 0 and the Phase 1 trace foundation are implemented; later
-phases remain proposed.
+**Status:** Phase 0, the Phase 1 trace foundation and Phase 2's T6 server
+frame stages/transport events are implemented; later phases (T7–T10 and
+Phase 3) remain proposed.
 
 **Date:** 2026-12-23.
 
@@ -59,13 +60,37 @@ tree. The scope as built:
   always-on baseline: a bounded `recent_errors` ring of host-visible client
   errors/warnings (redacted at export) and `core_stats` sample counters.
   Separate renderer/decoder detail is not part of Phase 1.
-- **Deferred to Phase 2/3.** The finer server and client span boundaries (T6,
-  T7), on-demand trigger/sampling/overhead guards (T8), trace summary UI (T9)
-  and broader e2e coverage (T10) are tracked in issues #544–#550. Browser wasm
-  TRACE_SUBSCRIBE/server-TLV receipt is deferred to Phase 2: Phase 1 keeps the
-  wasm bundle under the 880 KiB gate at `opt-level = 3` and links no OTel crate
-  in wasm. Live OTLP export, optional Collector configuration and profiling
-  (T11/T12) are deferred to Phase 3.
+- **Phase 2 T6 server stages and transport events (implemented 2026-12-24).**
+  Tile and H.264 frames populate the append-only `TRACE_RECORD` fine fields
+  (`capture_done_us`, `analyze_us`, `encode_us`, `pack_us`, `send_us`,
+  `bundle_seq` and the new `input_us` field `0x0B`), still one record per
+  echoed input and held until its stages are measured and its first frame
+  bundle is offered. `stages[0]`, `stages[1]` and `server_us` keep their
+  Phase 1 meanings. Late ACK, loss, retransmit, FEC repair/recovered/declined
+  and content-rejected facts travel as bounded append-only `TRACE_EVENT`
+  frames (server stream type `0x04`, at most 16 unique events per frame with
+  duplicate coalescing and the `recent_trace_events_dropped` counter), always
+  after that frame's record. Server record/event creation and delivery stay
+  owner-only through the existing `AccessPolicy` owner decision and
+  `IoBridge` owner-admitted/subscribed session gate, and pending/active state
+  clears on capture generation change, disable, TTL expiry, demotion/session
+  forget or ring eviction; no `WIRE_EPOCH` bump (still 3). Server and native
+  snapshots expose each entry flat with an optional `events` array, the
+  native client parses `TRACE_EVENT` only when capture is enabled (non-wasm),
+  CLI merge dedupes events and keeps a richer record's fields, and bundle
+  assembly attaches allowlisted `SpanEvent`s to `server.frame.pack_send` (or
+  `transport.gap` when that span is absent) on the client-anchored timeline.
+  Browser wasm still compiles no trace-event handling or OTel crate and stays
+  under the 880 KiB gate. Off-path trace hooks add no clock reads, allocations
+  or events.
+- **Deferred to Phase 2/3.** The finer client-side
+  receive/decode/render/present spans (T7), on-demand trigger/sampling/
+  overhead guards (T8), trace summary UI (T9) and broader e2e coverage (T10)
+  are tracked in issues #545–#548. Browser wasm TRACE_SUBSCRIBE/server-TLV
+  receipt remains deferred, keeping the wasm bundle under the 880 KiB gate at
+  `opt-level = 3` with no OTel crate linked in wasm. Live OTLP export,
+  optional Collector configuration and profiling (T11/T12, #549/#550) are
+  deferred to Phase 3.
 
 The rest of this document is the original design and roadmap; it is kept as
 written except where noted above.
