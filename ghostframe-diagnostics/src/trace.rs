@@ -419,7 +419,9 @@ pub fn client_anchored_spans_with_salt(
     }
 
     if has_client_stage {
-        let first_start = placed.first().map_or(root_end, |(_, _, _, start, _)| *start);
+        let first_start = placed
+            .first()
+            .map_or(root_end, |(_, _, _, start, _)| *start);
         let gap_ns = first_start.saturating_sub(cursor);
         let gap_span_us = (gap_ns / 1_000).min(u64::from(u32::MAX)) as u32;
         if gap_span_us > 0 {
@@ -448,10 +450,7 @@ pub fn client_anchored_spans_with_salt(
             if name == "client.present"
                 && let Some(latch_us) = sample.client.present_latch_us
             {
-                attrs.push(int_attr(
-                    "ghostframe.present_latch_us",
-                    i64::from(latch_us),
-                ));
+                attrs.push(int_attr("ghostframe.present_latch_us", i64::from(latch_us)));
             }
             spans.push(SpanRecord {
                 trace_id,
@@ -476,9 +475,7 @@ pub fn client_anchored_spans_with_salt(
         );
     }
 
-    if clipped
-        && let Some(root) = spans.first_mut()
-    {
+    if clipped && let Some(root) = spans.first_mut() {
         root.attributes
             .push(bool_attr("ghostframe.timing_clipped", true));
     }
@@ -1314,9 +1311,11 @@ mod tests {
         assert_eq!(client_sum, 120 + 30 + 140 + 80 + 45);
         let present = spans.iter().find(|s| s.name == "client.present").unwrap();
         assert_eq!(present.end_unix_nano, spans[0].end_unix_nano);
-        assert!(present.attributes.iter().any(|a| {
-            a.key == "ghostframe.present_latch_us" && a.value == AttrValue::Int(6)
-        }));
+        assert!(
+            present.attributes.iter().any(|a| {
+                a.key == "ghostframe.present_latch_us" && a.value == AttrValue::Int(6)
+            })
+        );
         let decode = spans.iter().find(|s| s.name == "client.decode").unwrap();
         assert!(decode.attributes.iter().any(|a| {
             a.key == "ghostframe.decoder" && a.value == AttrValue::String("webcodecs".into())
@@ -1357,8 +1356,10 @@ mod tests {
             .sum();
         assert_eq!(children_sum, 100);
         assert!(
-            spans.iter().all(|s| s.start_unix_nano >= root.start_unix_nano
-                && s.end_unix_nano <= root.end_unix_nano)
+            spans
+                .iter()
+                .all(|s| s.start_unix_nano >= root.start_unix_nano
+                    && s.end_unix_nano <= root.end_unix_nano)
         );
     }
 }

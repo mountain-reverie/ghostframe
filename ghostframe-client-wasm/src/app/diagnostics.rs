@@ -851,13 +851,15 @@ mod tests {
             stages: [2_000, 2_500],
         };
         core.borrow_mut().record_trace_sample(sample, 40_000);
+        let off = snapshot_json_at(10);
         assert_eq!(
-            parsed(&snapshot_json_at(10))["traces"]
-                .as_array()
-                .unwrap()
-                .len(),
+            parsed(&off)["traces"].as_array().unwrap().len(),
             0,
             "off records nothing"
+        );
+        assert!(
+            !off.contains("client_receive_us"),
+            "off snapshot must not expose client stage fields: {off}"
         );
 
         set_capture(true);
@@ -890,9 +892,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn snapshot_carries_client_stage_fields_and_packs_them_in_order() {
-        use ghostframe_client_core::trace::{
-            ClientStages, TraceCodec, TraceDecoder, TraceSample,
-        };
+        use ghostframe_client_core::trace::{ClientStages, TraceCodec, TraceDecoder, TraceSample};
         fn sample(client: ClientStages) -> TraceSample {
             TraceSample {
                 frame_seq: 12,
@@ -937,9 +937,11 @@ mod tests {
         assert_eq!(trace["client_codec"], "h264");
         assert_eq!(trace["client_decoder"], "webcodecs");
 
-        let snap: serde_json::Value = serde_json::from_str(
-            &State::new().snapshot_json(20, &[sample(ClientStages::default())], true),
-        )
+        let snap: serde_json::Value = serde_json::from_str(&State::new().snapshot_json(
+            20,
+            &[sample(ClientStages::default())],
+            true,
+        ))
         .unwrap();
         let absent = &snap["traces"][0];
         assert!(absent.get("client_receive_us").is_none());
@@ -1059,6 +1061,7 @@ mod tests {
     }
     #[test]
     fn capture_ttl_expiry_clears_detail_and_trace_samples() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
         use ghostframe_client_core::{ClientConfig, ClientCore};
         reset();
         set_capture(true);
@@ -1066,19 +1069,40 @@ mod tests {
         note_latency(latency());
         let core = Rc::new(RefCell::new(ClientCore::new(ClientConfig::default(), 0)));
         attach_core(Rc::clone(&core));
+        core.borrow_mut().apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 1,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            39_500,
+        );
+        core.borrow_mut().apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 1,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            39_900,
+        );
         core.borrow_mut().record_trace_sample(latency(), 40_000);
-        let on = parsed(&snapshot_json_at(100));
+        let on_json = snapshot_json_at(100);
+        let on = parsed(&on_json);
         assert_eq!(on["capture"]["mode"], "capture");
         assert_eq!(on["capture"]["detail_entries"], 1);
         assert_eq!(on["traces"].as_array().unwrap().len(), 1);
+        assert_eq!(on["traces"][0]["client_decode_us"], 400);
 
         // At the deadline the gate closes, detail/trace rings clear and the
         // core stops capturing; baseline latency and errors remain.
         note_error("kept baseline warning");
-        let expired = parsed(&snapshot_json_at(DEFAULT_CAPTURE_TTL_MS));
+        let expired_json = snapshot_json_at(DEFAULT_CAPTURE_TTL_MS);
+        let expired = parsed(&expired_json);
         assert_eq!(expired["capture"]["mode"], "off");
         assert_eq!(expired["capture"]["detail_entries"], 0);
         assert_eq!(expired["traces"].as_array().unwrap().len(), 0);
+        assert!(
+            !expired_json.contains("client_decode_us"),
+            "expired capture exposes no client stage fields: {expired_json}"
+        );
         assert_eq!(expired["recent_errors"].as_array().unwrap().len(), 1);
         assert_eq!(expired["stats_line"]["latest_latency"]["total_us"], 1);
         assert!(core.borrow().trace_samples().is_empty());

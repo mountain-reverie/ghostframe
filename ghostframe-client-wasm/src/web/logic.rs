@@ -203,7 +203,11 @@ mod tests {
             100 + next
         };
         let mut none: Option<&mut Vec<PaintTraceMark>> = None;
-        trace_phase(&mut none, TracePhase::RenderStart { frame_seq: 1 }, &mut clock);
+        trace_phase(
+            &mut none,
+            TracePhase::RenderStart { frame_seq: 1 },
+            &mut clock,
+        );
         assert_eq!(ticks.get(), 0, "off path must not read the trace clock");
 
         let mut marks = Vec::new();

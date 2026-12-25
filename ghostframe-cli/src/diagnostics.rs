@@ -3523,10 +3523,7 @@ mod tests {
             "presented_at_us": 36
         });
         let s = trace_sample_from_json(&old).unwrap();
-        assert_eq!(
-            s.client,
-            ghostframe_diagnostics::ClientStages::default()
-        );
+        assert_eq!(s.client, ghostframe_diagnostics::ClientStages::default());
         let new = serde_json::json!({
             "frame_seq": 1, "input_echo": 2, "total_us": 30, "server_us": 10,
             "stages": [4, 5], "captured_at_us": 6, "presented_at_us": 36,

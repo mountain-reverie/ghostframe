@@ -28,10 +28,7 @@ use ghostframe_render::{SlotSink, SlotTile, TileRenderer, dimensions_valid};
 /// Deliver one renderer trace phase to an installed hook, if any. Callers
 /// must only compute timestamps inside the hook so the off path has no clock
 /// reads or allocations.
-pub(crate) fn emit_trace_hook(
-    hook: &mut Option<Box<dyn FnMut(TracePhase)>>,
-    phase: TracePhase,
-) {
+pub(crate) fn emit_trace_hook(hook: &mut Option<Box<dyn FnMut(TracePhase)>>, phase: TracePhase) {
     if let Some(hook) = hook.as_mut() {
         hook(phase);
     }
@@ -420,8 +417,8 @@ impl Renderer {
             | Event::InputEcho(_)
             | Event::Evicted { .. }) => {
                 if self.trace_hook.is_some()
-                    && let Event::TileReady { frame_seq, .. }
-                    | Event::TilePayload { frame_seq, .. } = &ev
+                    && let Event::TileReady { frame_seq, .. } | Event::TilePayload { frame_seq, .. } =
+                        &ev
                 {
                     self.trace_content(*frame_seq);
                 }

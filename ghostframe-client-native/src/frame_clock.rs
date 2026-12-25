@@ -206,7 +206,9 @@ impl FrameClock {
         let elapsed = now.saturating_duration_since(first).as_nanos();
         let steps = elapsed / refresh_ns + 1;
         let steps = u32::try_from(steps).ok()?;
-        ph.refresh.checked_mul(steps).and_then(|d| first.checked_add(d))
+        ph.refresh
+            .checked_mul(steps)
+            .and_then(|d| first.checked_add(d))
     }
 
     /// Decide for a render that is due at `now`.
