@@ -118,11 +118,7 @@ impl ClientCore {
     /// capture is enabled, recording the CPU tile decode stage for the first
     /// payload/ready pair of each frame. Off path is the old filter chain and
     /// reads no clock.
-    pub(crate) fn decode_payload_events(
-        &mut self,
-        events: Vec<Event>,
-        now_us: u64,
-    ) -> Vec<Event> {
+    pub(crate) fn decode_payload_events(&mut self, events: Vec<Event>, now_us: u64) -> Vec<Event> {
         if self.decoder.is_none() {
             return events;
         }
@@ -137,7 +133,10 @@ impl ClientCore {
                     crate::trace::TraceDecoder::CpuTile,
                 );
             }
-            let decoded = self.decoder.as_mut().and_then(|decoder| decoder.decode(event));
+            let decoded = self
+                .decoder
+                .as_mut()
+                .and_then(|decoder| decoder.decode(event));
             if let Some(decoded) = decoded {
                 if self.trace_capture
                     && let Event::TileReady { frame_seq, .. } = &decoded

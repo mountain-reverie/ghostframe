@@ -288,9 +288,18 @@ async fn traced_tick_records_tile_stage_marks_while_capturing() {
     }
     let stages = core.borrow().trace_marks().stages_for(2);
     assert_eq!(stages.codec, TraceCodec::Tile);
-    assert!(stages.decode_us.is_some(), "paint tick records tile decode: {stages:?}");
-    assert!(stages.render_us.is_some(), "paint tick records render: {stages:?}");
-    assert!(stages.present_us.is_some(), "paint tick records present: {stages:?}");
+    assert!(
+        stages.decode_us.is_some(),
+        "paint tick records tile decode: {stages:?}"
+    );
+    assert!(
+        stages.render_us.is_some(),
+        "paint tick records render: {stages:?}"
+    );
+    assert!(
+        stages.present_us.is_some(),
+        "paint tick records present: {stages:?}"
+    );
     assert!(
         status.is_connected(),
         "fixture sanity: the status element stays attached"

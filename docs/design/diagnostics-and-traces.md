@@ -1,8 +1,8 @@
 # Diagnostics and input-to-display traces
 
 **Status:** Phase 0, the Phase 1 trace foundation and Phase 2's T6 server
-frame stages/transport events are implemented; later phases (T7–T10 and
-Phase 3) remain proposed.
+frame stages/transport events and T7 client stages are implemented; later
+phases (T8–T10 and Phase 3) remain proposed.
 
 **Date:** 2026-12-23.
 
@@ -10,7 +10,7 @@ Phase 3) remain proposed.
 existing latency echo in [wire-protocol.md §9](../wire-protocol.md) and
 [stats-panel-design.md](../specs/stats-panel-design.md).
 
-### Implementation status (2026-12-24)
+### Implementation status (2026-12-25)
 
 Phase 0 (D0–D3 plus D4's OTLP field-mapping/encoding; the optional Collector
 config is not shipped) and the Phase 1 trace foundation (T1–T5) are in the
@@ -85,14 +85,35 @@ tree. The scope as built:
   client-anchored timeline. Browser wasm still compiles no trace-event
   handling or OTel crate and stays under the 880 KiB gate. Off-path trace
   hooks and capture add no clock reads, allocations or events.
-- **Deferred to Phase 2/3.** The finer client-side
-  receive/decode/render/present spans (T7), on-demand trigger/sampling/
-  overhead guards (T8), trace summary UI (T9) and broader e2e coverage (T10)
-  are tracked in issues #545–#548. Browser wasm TRACE_SUBSCRIBE/server-TLV
-  receipt remains deferred, keeping the wasm bundle under the 880 KiB gate at
-  `opt-level = 3` with no OTel crate linked in wasm. Live OTLP export,
-  optional Collector configuration and profiling (T11/T12, #549/#550) are
-  deferred to Phase 3.
+- **Phase 2 T7 client stages (implemented 2026-12-25).** A capture-gated,
+  bounded (32-frame) client mark table records transport receive, decoder
+  queue/decode, render and present stages in `ClientCore` and the native and
+  browser adapters: core receive/ready and inline tile decode; native net
+  mirror, decode-thread tile decode, renderer H.264 decode/blit and
+  flush/publish phases plus the optional native display-latch estimate; browser
+  WebCodecs decode and traced rAF paint/decode/render/present marks. Samples
+  carry optional `client_*` fields and codec/decoder enums; snapshots and CLI
+  merge stay backward compatible. Bundle assembly emits
+  `client.transport.receive`, `client.decode.queue`, `client.decode`,
+  `client.render` and `client.present` spans at the tail of the
+  client-anchored root (reducing `transport.gap`, clamping overflow with
+  `ghostframe.timing_clipped`, never changing `total_us`/`server_us`). Marks
+  clear on disable, TTL expiry, clear, capture-generation change and session
+  reset; off path adds no clock reads, allocations or events. Access control is
+  unchanged: local same-UID `0600` IPC or browser explicit local export only,
+  owner-only server trace path, no new wire/listener/token and no
+  server→client control. Unit and integration tests cover the core marks and
+  gating, native/GPU/wasm stage paths, CLI parsing/merge and legacy snapshots,
+  access-control refusal/demotion, and browserless tile/H.264 stage presence
+  (with a mutation check proving a dropped receive stage fails). Browser wasm
+  links no OTel crate and stays under the unchanged 880 KiB gate (`898,325 B`
+  raw with the build's `wasm-opt -Oz`).
+- **Deferred to Phase 2/3.** On-demand trigger/sampling/overhead guards (T8),
+  trace summary UI (T9) and broader e2e coverage (T10) are tracked in issues
+  #546–#548. Browser wasm TRACE_SUBSCRIBE/server-TLV receipt remains deferred,
+  keeping the wasm bundle under the 880 KiB gate at `opt-level = 3` with no
+  OTel crate linked in wasm. Live OTLP export, optional Collector configuration
+  and profiling (T11/T12, #549/#550) are deferred to Phase 3.
 
 The rest of this document is the original design and roadmap; it is kept as
 written except where noted above.
@@ -531,7 +552,8 @@ Each issue is intentionally small enough to have a single acceptance goal.
   traced frame. Acceptance: spans/events appear for both tile and H.264
   sessions; no extra work when trace is off; trace still consistent with the
   echo total.
-- **T7 — Finer client stages.**
+- **T7 — Finer client stages (implemented 2026-12-25; scope in
+  Implementation status).**
   Goal: split transport receive/unbundle/FEC/reassembly, decoder queue/decode
   (tile vs H.264; WebCodecs/native FFmpeg/GStreamer), renderer and present/
   display latch. Acceptance: native and wasm marks cover each implemented

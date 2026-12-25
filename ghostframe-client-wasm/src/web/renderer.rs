@@ -21,10 +21,10 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use crate::app::layout::{Viewport, fit_rect};
 
 use super::h264::H264Blit;
+pub use super::logic::PaintTraceMark;
 use super::logic::{
     Cdf53Mode, PaintInputs, pick_canvas_format, should_skip_paint, summarize_us, trace_phase,
 };
-pub use super::logic::PaintTraceMark;
 use super::present::Present;
 use super::raw;
 use super::route::TileSink;
@@ -425,23 +425,17 @@ impl WebRenderer {
         let mut trace_clock = || (now_ms() * 1000.0).round() as u64;
         let trace_frame = self.trace_frame;
         let tile_work = self.dirty || self.tiles.has_deferred_work();
-        let trace_work =
-            trace_frame.is_some() && (tile_work || !self.pending_h264.is_empty());
+        let trace_work = trace_frame.is_some() && (tile_work || !self.pending_h264.is_empty());
         let decoder = if self.tiles.cdf53_gpu_enabled() {
             TraceDecoder::GpuTile
         } else {
             TraceDecoder::CpuTile
         };
-        if trace_work
-            && let Some(frame_seq) = trace_frame
-        {
+        if trace_work && let Some(frame_seq) = trace_frame {
             if tile_work {
                 trace_phase(
                     &mut marks,
-                    TracePhase::DecodeStart {
-                        frame_seq,
-                        decoder,
-                    },
+                    TracePhase::DecodeStart { frame_seq, decoder },
                     &mut trace_clock,
                 );
             }
@@ -475,10 +469,7 @@ impl WebRenderer {
         {
             trace_phase(
                 &mut marks,
-                TracePhase::DecodeEnd {
-                    frame_seq,
-                    decoder,
-                },
+                TracePhase::DecodeEnd { frame_seq, decoder },
                 &mut trace_clock,
             );
         }
@@ -488,9 +479,7 @@ impl WebRenderer {
         }
         // 2. Pictures, in ledger order, over what the flush drew.
         let (drawn, dropped) = self.draw_pending_pictures();
-        if trace_work
-            && let Some(frame_seq) = trace_frame
-        {
+        if trace_work && let Some(frame_seq) = trace_frame {
             trace_phase(
                 &mut marks,
                 TracePhase::RenderEnd { frame_seq },
@@ -506,9 +495,7 @@ impl WebRenderer {
         // 3. Present, only if the framebuffer changed.
         self.dirty = false;
         if changed {
-            if trace_work
-                && let Some(frame_seq) = trace_frame
-            {
+            if trace_work && let Some(frame_seq) = trace_frame {
                 trace_phase(
                     &mut marks,
                     TracePhase::PresentStart { frame_seq },
@@ -516,9 +503,7 @@ impl WebRenderer {
                 );
             }
             if let Err(e) = self.present_frame() {
-                if trace_work
-                    && let Some(frame_seq) = trace_frame
-                {
+                if trace_work && let Some(frame_seq) = trace_frame {
                     trace_phase(
                         &mut marks,
                         TracePhase::PresentEnd { frame_seq },
@@ -528,9 +513,7 @@ impl WebRenderer {
                 self.dirty = true; // retry next tick
                 return Err(e);
             }
-            if trace_work
-                && let Some(frame_seq) = trace_frame
-            {
+            if trace_work && let Some(frame_seq) = trace_frame {
                 trace_phase(
                     &mut marks,
                     TracePhase::PresentEnd { frame_seq },

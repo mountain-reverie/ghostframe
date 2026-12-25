@@ -2,9 +2,7 @@
 //! Core client stage capture from received datagrams and inline tile decode.
 
 use ghostframe_client_core::trace::{ClientStages, TraceCodec, TraceDecoder, TracePhase};
-use ghostframe_client_core::{
-    ClientConfig, ClientCore, Event, TileDelivery, frame_one,
-};
+use ghostframe_client_core::{ClientConfig, ClientCore, Event, TileDelivery, frame_one};
 use ghostframe_protocol::protocol::{Codec, FRAME_FLAG_IDR};
 use ghostframe_protocol::record::{H264Fragment, TileRecord};
 
@@ -27,7 +25,11 @@ fn tile_frame_marks_receive_and_ready_only_when_capturing() {
 
     core.set_trace_capture(true);
     let events = core.handle_datagram(&datagram, 200);
-    assert!(events.iter().any(|ev| matches!(ev, Event::TileReady { frame_seq: 5, .. })));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, Event::TileReady { frame_seq: 5, .. }))
+    );
     let s = core.trace_marks().stages_for(5);
     assert_eq!(s.codec, TraceCodec::Tile);
     assert_eq!(
@@ -72,7 +74,11 @@ fn h264_assembly_completion_marks_ready_with_a_measured_receive_span() {
         "incomplete fragment assembly has no ready mark"
     );
     let events = core.handle_datagram(&frame_one(second.encode()), 540);
-    assert!(events.iter().any(|ev| matches!(ev, Event::NeedsH264 { frame_seq: 9, .. })));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, Event::NeedsH264 { frame_seq: 9, .. }))
+    );
     let s = core.trace_marks().stages_for(9);
     assert_eq!(s.codec, TraceCodec::H264);
     assert_eq!(s.receive_us, Some(40));
@@ -99,7 +105,11 @@ fn inline_tile_decode_marks_cpu_decode_for_valid_solid_tile() {
         payload: &[1, 2, 3, 4],
     };
     let events = core.handle_datagram(&frame_one(tile.encode()), 700);
-    assert!(events.iter().any(|ev| matches!(ev, Event::TileReady { frame_seq: 6, .. })));
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, Event::TileReady { frame_seq: 6, .. }))
+    );
     let s = core.trace_marks().stages_for(6);
     assert_eq!(s.decoder, TraceDecoder::CpuTile);
     assert!(
@@ -165,5 +175,8 @@ fn apply_trace_phase_is_ignored_while_capture_is_off() {
     );
     let s = core.trace_marks().stages_for(1);
     assert_eq!(s.decoder, TraceDecoder::CpuTile);
-    assert_eq!(s.decode_us, None, "missing start is omitted, not zero-filled");
+    assert_eq!(
+        s.decode_us, None,
+        "missing start is omitted, not zero-filled"
+    );
 }

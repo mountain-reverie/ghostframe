@@ -120,13 +120,30 @@ impl TraceDecoder {
 /// One client-side trace phase mark, independent of where it was recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TracePhase {
-    DecodeStart { frame_seq: u32, decoder: TraceDecoder },
-    DecodeEnd { frame_seq: u32, decoder: TraceDecoder },
-    RenderStart { frame_seq: u32 },
-    RenderEnd { frame_seq: u32 },
-    PresentStart { frame_seq: u32 },
-    PresentEnd { frame_seq: u32 },
-    PresentLatch { frame_seq: u32, latch_us: u32 },
+    DecodeStart {
+        frame_seq: u32,
+        decoder: TraceDecoder,
+    },
+    DecodeEnd {
+        frame_seq: u32,
+        decoder: TraceDecoder,
+    },
+    RenderStart {
+        frame_seq: u32,
+    },
+    RenderEnd {
+        frame_seq: u32,
+    },
+    PresentStart {
+        frame_seq: u32,
+    },
+    PresentEnd {
+        frame_seq: u32,
+    },
+    PresentLatch {
+        frame_seq: u32,
+        latch_us: u32,
+    },
 }
 
 /// Measured client stages for one echoed input/frame, microseconds.
@@ -371,9 +388,10 @@ impl FrameTraceMarks {
             TracePhase::RenderEnd { frame_seq } => self.note_render_end(frame_seq, at_us),
             TracePhase::PresentStart { frame_seq } => self.note_present_start(frame_seq, at_us),
             TracePhase::PresentEnd { frame_seq } => self.note_present_end(frame_seq, at_us),
-            TracePhase::PresentLatch { frame_seq, latch_us } => {
-                self.note_present_latch(frame_seq, Some(latch_us))
-            }
+            TracePhase::PresentLatch {
+                frame_seq,
+                latch_us,
+            } => self.note_present_latch(frame_seq, Some(latch_us)),
         }
     }
 

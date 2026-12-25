@@ -589,11 +589,12 @@ impl ClientCore {
             self.trace_samples.remove(0);
         }
         let client = self.trace_marks.take_stages(latency.frame_seq);
-        self.trace_samples.push(trace::TraceSample::from_latency_with_client(
-            &latency,
-            presented_at_us,
-            client,
-        ));
+        self.trace_samples
+            .push(trace::TraceSample::from_latency_with_client(
+                &latency,
+                presented_at_us,
+                client,
+            ));
     }
 
     /// The bounded ring of presented trace samples, oldest first.

@@ -267,11 +267,12 @@ impl NativeDiagnosticsState {
         self.last_input_latency = Some(latency);
         if self.trace_capture {
             let client = self.trace_marks.take_stages(latency.frame_seq);
-            self.trace_samples.push(TraceSample::from_latency_with_client(
-                &latency,
-                presented_at_us,
-                client,
-            ));
+            self.trace_samples
+                .push(TraceSample::from_latency_with_client(
+                    &latency,
+                    presented_at_us,
+                    client,
+                ));
         }
     }
 
@@ -501,10 +502,7 @@ impl DiagnosticsHandle {
         if !self.capture_flag.load(AtomicOrdering::Acquire) {
             return;
         }
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.trace_capture {
             state.trace_marks.apply_phase(phase, at_us);
         }
@@ -515,10 +513,7 @@ impl DiagnosticsHandle {
         if !self.capture_flag.load(AtomicOrdering::Acquire) {
             return;
         }
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.trace_capture {
             state.trace_marks.merge_from(marks);
         }
@@ -526,10 +521,7 @@ impl DiagnosticsHandle {
 
     /// Drop in-flight client stage marks.
     pub fn clear_trace_marks(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.trace_marks.clear();
     }
 

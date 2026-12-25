@@ -845,13 +845,11 @@ fn run_with_context(
         // While a render is deferred, wake at its deadline even if nothing
         // arrives; otherwise block as before.
         let first = match wake_at {
-            Some(t) => {
-                match rx.recv_timeout(t.saturating_duration_since(Instant::now())) {
-                    Ok(m) => Some(m),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
+            Some(t) => match rx.recv_timeout(t.saturating_duration_since(Instant::now())) {
+                Ok(m) => Some(m),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            },
             None => match rx.recv() {
                 Ok(m) => Some(m),
                 // Every `Sender` was dropped.

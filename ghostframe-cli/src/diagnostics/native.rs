@@ -657,7 +657,8 @@ mod tests {
         TraceSample,
     };
     use ghostframe_diagnostics::{
-        DEFAULT_CAPTURE_TTL_MS, Mode, client_socket_path, ensure_socket_dir, send_unix, socket_dir,
+        ClientStages, DEFAULT_CAPTURE_TTL_MS, Mode, TraceCodec, TraceDecoder, client_socket_path,
+        ensure_socket_dir, send_unix, socket_dir,
     };
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -1090,7 +1091,7 @@ mod tests {
     #[test]
     fn native_snapshot_omits_absent_client_stages_and_emits_measured_fields() {
         let mut sample = sample_trace_sample();
-        sample.client = ghostframe_diagnostics::ClientStages::default();
+        sample.client = ClientStages::default();
         let snap = native_snapshot(
             NativeDiagnosticsSnapshot {
                 trace_samples: vec![sample],
@@ -1104,15 +1105,15 @@ mod tests {
         assert!(absent.get("client_codec").is_none());
 
         let mut sample = sample_trace_sample();
-        sample.client = ghostframe_diagnostics::ClientStages {
+        sample.client = ClientStages {
             receive_us: Some(120),
             decode_queue_us: Some(30),
             decode_us: Some(140),
             render_us: Some(80),
             present_us: Some(45),
             present_latch_us: Some(6),
-            codec: ghostframe_diagnostics::TraceCodec::H264,
-            decoder: ghostframe_diagnostics::TraceDecoder::WebCodecs,
+            codec: TraceCodec::H264,
+            decoder: TraceDecoder::WebCodecs,
         };
         let snap = native_snapshot(
             NativeDiagnosticsSnapshot {
@@ -1131,6 +1132,110 @@ mod tests {
         assert_eq!(present["client_present_latch_us"], 6);
         assert_eq!(present["client_codec"], "h264");
         assert_eq!(present["client_decoder"], "webcodecs");
+    }
+
+    fn sample_trace_sample_with_client_stages() -> TraceSample {
+        let mut sample = sample_trace_sample();
+        sample.client = ClientStages {
+            receive_us: Some(120),
+            decode_queue_us: Some(30),
+            decode_us: Some(140),
+            render_us: Some(80),
+            present_us: Some(45),
+            present_latch_us: Some(6),
+            codec: TraceCodec::H264,
+            decoder: TraceDecoder::WebCodecs,
+        };
+        sample
+    }
+
+    #[test]
+    fn snapshot_while_capture_off_clears_and_omits_client_stage_fields() {
+        let (diag, clock) = test_diag();
+        let handle = DiagnosticsHandle::default();
+        let snapshot = Mutex::new(sample_snapshot());
+        snapshot.lock().unwrap().trace_samples = vec![sample_trace_sample_with_client_stages()];
+
+        // Capture starts off: even a stale cached sample must not expose
+        // measured client stages in a snapshot response.
+        let response = handle_native_request(
+            &diag,
+            &handle,
+            &snapshot,
+            1_000,
+            "9.9.9-test",
+            ControlRequest::Snapshot,
+        );
+        assert_eq!(response.capture.as_ref().unwrap().mode, Mode::Off);
+        let snap = response.snapshot.as_ref().expect("snapshot");
+        assert!(
+            snap.data["trace_samples"].as_array().unwrap().is_empty(),
+            "capture off exposes no client trace samples: {}",
+            snap.data["trace_samples"]
+        );
+        let encoded = serde_json::to_string(&response).unwrap();
+        for field in [
+            "client_receive_us",
+            "client_decode_queue_us",
+            "client_decode_us",
+            "client_render_us",
+            "client_present_us",
+            "client_present_latch_us",
+            "client_codec",
+            "client_decoder",
+        ] {
+            assert!(
+                !encoded.contains(field),
+                "capture off exposed {field}: {encoded}"
+            );
+        }
+
+        // An enabled window returns the fields, and TTL expiry drops them.
+        let response = handle_native_request(
+            &diag,
+            &handle,
+            &snapshot,
+            2_000,
+            "9.9.9-test",
+            ControlRequest::Enable {
+                ttl_ms: Some(1_000),
+            },
+        );
+        assert_eq!(response.capture.unwrap().mode, Mode::Capture);
+        snapshot.lock().unwrap().trace_samples = vec![sample_trace_sample_with_client_stages()];
+        let response = handle_native_request(
+            &diag,
+            &handle,
+            &snapshot,
+            2_500,
+            "9.9.9-test",
+            ControlRequest::Snapshot,
+        );
+        assert_eq!(response.capture.unwrap().mode, Mode::Capture);
+        let snap = response.snapshot.as_ref().expect("snapshot");
+        assert_eq!(snap.data["trace_samples"][0]["client_receive_us"], 120);
+
+        clock.store(1_000, Ordering::Relaxed);
+        let response = handle_native_request(
+            &diag,
+            &handle,
+            &snapshot,
+            4_000,
+            "9.9.9-test",
+            ControlRequest::Snapshot,
+        );
+        assert_eq!(response.capture.as_ref().unwrap().mode, Mode::Off);
+        assert!(!handle.is_trace_capturing());
+        let snap = response.snapshot.as_ref().expect("snapshot");
+        assert!(
+            snap.data["trace_samples"].as_array().unwrap().is_empty(),
+            "expired capture window exposes no client trace samples"
+        );
+        let encoded = serde_json::to_string(&response).unwrap();
+        assert!(
+            !encoded.contains("client_receive_us"),
+            "expired capture exposed client stages: {encoded}"
+        );
     }
 
     #[test]
