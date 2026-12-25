@@ -169,19 +169,23 @@ impl TraceService {
         Some(pending)
     }
 
-    /// Drop all pending traces whose first bundle is `bundle_seq`.
+    /// Drop all pending traces whose first bundle is `bundle_seq`. Allocation
+    /// free so a stale call cannot allocate on the off path.
     pub(super) fn drop_pending_for_bundle(&mut self, bundle_seq: u32) {
-        let seqs: Vec<u32> = self
-            .pending
-            .iter()
-            .filter(|(_, p)| p.first_bundle_seq == Some(bundle_seq))
-            .map(|(seq, _)| *seq)
-            .collect();
-        for seq in seqs {
-            if self.remove_pending(seq).is_some() {
-                self.counters.pending_aborted = self.counters.pending_aborted.saturating_add(1);
-            }
+        if self.pending.is_empty() {
+            return;
         }
+        let before = self.pending.len();
+        self.pending
+            .retain(|_, p| p.first_bundle_seq != Some(bundle_seq));
+        let removed = before - self.pending.len();
+        if removed == 0 {
+            return;
+        }
+        self.counters.pending_aborted =
+            self.counters.pending_aborted.saturating_add(removed as u64);
+        let pending = &self.pending;
+        self.pending_order.retain(|seq| pending.contains_key(seq));
     }
 
     /// Push a finalized record into the bounded ring, dropping any active
@@ -433,9 +437,11 @@ impl IoBridge {
 
     /// Mark the first sealed bundle carrying any of this frame's records. The
     /// seal time is the bridge clock, and `pack_us` is encode-done to seal
-    /// when the encode-done mark exists.
+    /// when the encode-done mark exists. A stale pending trace from a disabled
+    /// capture generation is left to `sync_trace_capture` cleanup: the off path
+    /// reads only the atomic hint and never clocks, allocates or mutates.
     pub(super) fn note_trace_frame_bundle_sealed(&mut self, b: &SealedBundle) {
-        if self.trace.pending.is_empty() {
+        if self.trace.pending.is_empty() || !self.trace_active_fast() {
             return;
         }
         let matches = b.records.iter().any(|r| {
@@ -544,9 +550,11 @@ impl IoBridge {
     }
 
     /// Drop pending frames whose first frame bundle was consumed without ever
-    /// being offered (no session, path reject, bandwidth cap).
+    /// being offered (no session, path reject, bandwidth cap). Leaves stale
+    /// pending state for `sync_trace_capture` when the gate is off, with only
+    /// the atomic hint read and no allocation or mutation.
     pub(super) fn note_trace_frame_bundle_dropped(&mut self, bundle_seq: u32) {
-        if self.trace.pending.is_empty() {
+        if self.trace.pending.is_empty() || !self.trace_active_fast() {
             return;
         }
         self.trace.drop_pending_for_bundle(bundle_seq);
@@ -1644,6 +1652,54 @@ mod tests {
         assert_eq!(decoded.frame_seq, 42);
         assert_eq!(decoded.bundle_seq, Some(1));
         assert!(decoded.send_us.is_some());
+    }
+
+    #[tokio::test]
+    async fn off_path_bundle_hooks_leave_stale_pending_untouched_for_sync() {
+        let diag = capturing();
+        let mut b = bridge_with(Some(diag.clone()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 42, 0x55);
+        push_echo(&mut b, 43, 0x66);
+        // Pretend frame 43 already sealed bundle 9 while capture was active,
+        // so the drop hook has a matching pending entry to preserve.
+        b.trace.pending.get_mut(&43).unwrap().first_bundle_seq = Some(9);
+        let before_record = b.trace.pending.get(&42).unwrap().record;
+        let before_counters = b.trace.counters;
+
+        diag.disable(crate::diagnostics::wall_now_ms());
+        assert!(!b.trace_active_fast(), "gate is off");
+
+        b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(42, 1));
+        let p42 = b.trace.pending.get(&42).expect("pending left to sync");
+        assert_eq!(p42.first_bundle_seq, None, "off seal hook mutates nothing");
+        assert_eq!(p42.sealed_at_us, None, "off seal hook reads no clock");
+        assert_eq!(p42.record.pack_us, None);
+        assert_eq!(p42.record, before_record);
+
+        b.note_trace_frame_bundle_dropped(9);
+        let p43 = b.trace.pending.get(&43).expect("pending left to sync");
+        assert_eq!(p43.first_bundle_seq, Some(9));
+        assert_eq!(b.trace.pending.len(), 2);
+        assert_eq!(b.trace.counters, before_counters);
+        assert!(b.trace.active.is_empty());
+        assert!(b.trace.ring.is_empty());
+        assert!(take_frames(&mut b).is_empty());
+
+        // The next generation sync clears the stale pending state and counts
+        // the aborted pending traces; nothing is finalized or sent.
+        b.publish_trace_snapshot();
+        assert!(b.trace.pending.is_empty());
+        assert!(b.trace.pending_order.is_empty());
+        assert!(b.trace.active.is_empty());
+        assert!(b.trace.ring.is_empty());
+        assert_eq!(b.trace.counters.pending_aborted, 2);
+        assert_eq!(b.trace.counters.records_recorded, 0);
+        assert_eq!(b.trace.counters.records_sent, 0);
+        assert_eq!(b.trace_snapshot_rx().borrow().generation, None);
+        assert!(take_frames(&mut b).is_empty());
     }
 
     #[tokio::test]
