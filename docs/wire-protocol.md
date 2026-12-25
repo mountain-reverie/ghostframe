@@ -121,7 +121,7 @@ capture, display-mode and C API limit that is not a wire limit.
 | WebTransport datagrams | server to client | FEC frames (section 3) holding records (section 4) |
 | WebTransport datagrams | client to server | ACK, LOSS_REPORT, REPAIR_REQUEST, TILE_NACK, FRAME_ACK (section 5) |
 | Feedback stream(s) (client-opened bidirectional streams, stream kind 0x01) | client to server | HELLO, DECODE_ERROR, INPUT, DISPLAY_INFO, DISPLAY_MODE, RESET_REQUEST, STATS_SUBSCRIBE, TRACE_SUBSCRIBE (section 6) |
-| A feedback stream's return half | server to client | stats messages and trace records (section 8) on the feedback stream pinned by the latest STATS_SUBSCRIBE/TRACE_SUBSCRIBE; no stream-kind byte |
+| A feedback stream's return half | server to client | stats messages, trace records and trace events (section 8) on the feedback stream pinned by the latest STATS_SUBSCRIBE/TRACE_SUBSCRIBE; no stream-kind byte |
 | Repair-status stream (a second client-opened bidirectional stream, stream kind 0x02) | client to server | RECOVERED, CONTENT_REJECTED, DECLINED (section 7) |
 
 The server opens no streams of its own except the HTTP/3 control stream.
@@ -800,7 +800,10 @@ answers a DISPLAY_MODE with no reply message: it clamps and applies it, and
 reports the size it set in a FRAME_DIMENSIONS record (4.4). Only the live
 session may switch the stats or trace stream on. TRACE_SUBSCRIBE is honoured
 only for a peer whose live access decision is `AllowReason::Owner` (section 8);
-listed users/tags remain connected but receive no trace records.
+listed users/tags remain connected but receive no trace records. The trace
+payload additions (record field `0x0B input_us` and server message `0x04
+TRACE_EVENT`, section 8) are append-only; they change no TRACE_SUBSCRIBE or
+existing record field and do not bump `WIRE_EPOCH` (section 10).
 
 ## 7. The repair-status stream
 
@@ -864,6 +867,7 @@ type by its `len`.
 | 0x01 | `SERVER_MSG_STATS_SCHEMA` | the metric list |
 | 0x02 | `SERVER_MSG_STATS_SAMPLE` | one value per descriptor |
 | 0x03 | `SERVER_MSG_TRACE_RECORD` | one trace record TLV (`ghostframe-protocol/src/trace.rs`) |
+| 0x04 | `SERVER_MSG_TRACE_EVENT` | one trace event TLV (`ghostframe-protocol/src/trace.rs`) |
 
 ```
 STATS_SCHEMA   schema_id u16 | server_version (u16 len + utf8) | host_name (u16 len + utf8)
@@ -887,15 +891,38 @@ TRACE_RECORD   frame_seq u32 | field count x [ field u8 | len u8 | value ]
                        0x03 capture_us u32, 0x04 stages u32 x 2,
                        0x05 capture_done_us u32, 0x06 analyze_us u32,
                        0x07 encode_us u32, 0x08 pack_us u32,
-                       0x09 send_us u32, 0x0A bundle_seq u32
+                       0x09 send_us u32, 0x0A bundle_seq u32,
+                       0x0B input_us u32
+TRACE_EVENT    frame_seq u32 | field count x [ field u8 | len u8 | value ]
+               fields: 0x01 kind u8, 0x02 offset_us u32,
+                       0x03 bundle_seq u32, 0x04 reason u8,
+                       0x05 block_id u16, 0x06 block_k u8,
+                       0x07 block_r u8, 0x08 flags u8
 ```
 
 Phase 1 populates the echo fields (`frame_seq`, `input_echo`, `echo_source`,
-`capture_us`, `stages`); the finer stage durations are `None`/omitted until
-Phase 2. An unknown field is skipped by its `len`; a known field longer than
-its defined width is read for its prefix; a short known field is malformed.
-Records are bounded to 128 payload bytes and a server sends at most one per
-echoed input (the input with a visible frame).
+`capture_us`, `stages`); Phase 2 adds `input_us` and populates the finer stage
+durations and `bundle_seq` where they are measured, leaving an unmeasured
+stage `None`/omitted. An unknown field is skipped by its `len`; a known field
+longer than its defined width is read for its prefix; a short known field is
+malformed. Records are bounded to 128 payload bytes and a server sends at most
+one per echoed input (the input with a visible frame).
+
+`TRACE_EVENT` carries later transport facts for the same `frame_seq`; the
+server writes the frame's `TRACE_RECORD` before any of its events. `kind`: 1
+`ACK`, 2 `LOSS`, 3 `RETRANSMIT`, 4 `FEC_REPAIR`, 5 `FEC_RECOVERED`, 6
+`FEC_DECLINED`, 7 `CONTENT_REJECTED`; `kind` is mandatory (an event payload
+without it yields no event) and an unknown kind byte is malformed. `offset_us` is microseconds since the traced
+frame's server capture-start mark (wrapping u32). `reason` is kind-specific:
+`LOSS` `Packet=0|Time=1|Pto=2`; `RETRANSMIT` `Loss=0|Probe=1|Handoff=2`;
+`FEC_REPAIR` close kind `KMax=0|Time=1|Empty=2|Mtu=3|Declined=4`; `FEC_DECLINED`
+optional; `ACK` flags. `flags` bit 0 is a late ACK, bit 1 is an ACK that
+completes the frame. `block_id`/`block_k`/`block_r` are the FEC block's
+sequence ID, sources and repair rows. Event payloads are bounded to 64 bytes;
+a server stores/emits at most 16 events per traced frame (coalescing exact
+duplicates first and counting further drops). An unknown event field is skipped
+by its `len`; a short known field is malformed. The field and message are
+append-only additions and do not bump `WIRE_EPOCH`.
 
 ## 9. Input-to-display latency echo
 
@@ -945,7 +972,9 @@ everything else.
   `WIRE_EPOCH` bump. A record with a TLV body (FRAME_INFO) grows by new fields,
   and by appending to a field's value.
 - A new record kind, stream message type, FRAME_INFO field, inbound datagram
-  type or capability bit needs no epoch change.
+  type or capability bit needs no epoch change. The same applies to an
+  appended TLV field (`TRACE_RECORD` `0x0B input_us`) or a new server-stream
+  message (`SERVER_MSG_TRACE_EVENT` `0x04`): additive, no `WIRE_EPOCH` bump.
 - Anything else (a field moved, resized or reinterpreted, a value reused, a
   protocol constant both sides read) bumps `WIRE_EPOCH`
   (`ghostframe-protocol/src/lib.rs`). A new frame format goes under FEC kind

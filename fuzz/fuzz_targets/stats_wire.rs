@@ -7,7 +7,10 @@
 //! rest of the input as a sample of it.
 
 use ghostframe_protocol::stats::{ServerFrameReader, StatsSample, StatsSchema, StatsSubscribe};
-use ghostframe_protocol::trace::{TraceRecordWire, TraceSubscribe};
+use ghostframe_protocol::trace::{
+    TraceEventWire, TraceRecordWire, TraceSubscribe, SERVER_MSG_TRACE_EVENT,
+    SERVER_MSG_TRACE_RECORD,
+};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -16,9 +19,28 @@ fuzz_target!(|data: &[u8]| {
     let _ = TraceRecordWire::decode_payload(data);
     if let Ok(wire) = TraceRecordWire::decode_payload(data) {
         let frame = wire.try_encode_frame().expect("a decoded wire re-encodes");
-        assert_eq!(frame[0], ghostframe_protocol::trace::SERVER_MSG_TRACE_RECORD);
+        assert_eq!(frame[0], SERVER_MSG_TRACE_RECORD);
         let again = TraceRecordWire::decode_payload(&frame[3..]).expect("re-decodes");
         assert_eq!(again, wire);
+    }
+
+    let _ = TraceEventWire::decode_payload(data);
+    if let Ok(wire) = TraceEventWire::decode_payload(data) {
+        let frame = wire.try_encode_frame().expect("a decoded event re-encodes");
+        assert_eq!(frame[0], SERVER_MSG_TRACE_EVENT);
+        let again = TraceEventWire::decode_payload(&frame[3..]).expect("re-decodes");
+        assert_eq!(again, wire);
+        if let Some(event) = wire.into_event() {
+            let rebuilt = TraceEventWire::from_event(wire.frame_seq, &event);
+            let frame = rebuilt.try_encode_frame().expect("a valid event re-encodes");
+            assert_eq!(frame[0], SERVER_MSG_TRACE_EVENT);
+            assert_eq!(
+                TraceEventWire::decode_payload(&frame[3..])
+                    .expect("re-decodes")
+                    .into_event(),
+                Some(event)
+            );
+        }
     }
 
     // The reader must make progress on any input and never hold more than a
