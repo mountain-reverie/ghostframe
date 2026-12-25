@@ -887,11 +887,12 @@ mod tests {
         assert!(core.borrow().trace_samples().is_empty());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn snapshot_carries_client_stage_fields_and_packs_them_in_order() {
-        use ghostframe_client_core::trace::TraceSample;
-#[cfg(not(target_arch = "wasm32"))]
-use ghostframe_client_core::trace::{ClientStages, TraceCodec, TraceDecoder};
+        use ghostframe_client_core::trace::{
+            ClientStages, TraceCodec, TraceDecoder, TraceSample,
+        };
         fn sample(client: ClientStages) -> TraceSample {
             TraceSample {
                 frame_seq: 12,
@@ -944,6 +945,46 @@ use ghostframe_client_core::trace::{ClientStages, TraceCodec, TraceDecoder};
         assert!(absent.get("client_receive_us").is_none());
         assert!(absent.get("client_codec").is_none());
         assert!(absent.get("client_decoder").is_none());
+    }
+
+    #[test]
+    fn capture_disable_and_ttl_clears_client_marks() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+        use ghostframe_client_core::{ClientConfig, ClientCore};
+        reset();
+        let core = Rc::new(RefCell::new(ClientCore::new(ClientConfig::default(), 0)));
+        attach_core(Rc::clone(&core));
+        set_capture(true);
+        core.borrow_mut().apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 4,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            100,
+        );
+        assert_eq!(core.borrow().trace_marks().len(), 1);
+
+        set_capture(false);
+        assert!(
+            core.borrow().trace_marks().is_empty(),
+            "disabling capture clears in-flight client marks"
+        );
+
+        set_capture(true);
+        core.borrow_mut().apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 4,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            100,
+        );
+        assert_eq!(core.borrow().trace_marks().len(), 1);
+        let expired = parsed(&snapshot_json_at(DEFAULT_CAPTURE_TTL_MS));
+        assert_eq!(expired["capture"]["mode"], "off");
+        assert!(
+            core.borrow().trace_marks().is_empty(),
+            "TTL expiry clears in-flight client marks"
+        );
     }
 
     #[test]

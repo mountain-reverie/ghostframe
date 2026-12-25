@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 
 use ghostframe_client_core::decode_error_batcher::DecodeErrorBatcher;
 use ghostframe_client_core::echo::EchoTracker;
+use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
 use ghostframe_client_core::{ClientCore, Event, PollOutput};
 use ghostframe_web_ui::{CoreBackend, Logging};
 use js_sys::{Reflect, Uint8Array};
@@ -393,6 +394,16 @@ impl App {
                 }
             }
         }
+        if self.core.borrow().is_trace_capturing() {
+            let at_us = now_us();
+            self.core.borrow_mut().apply_trace_phase(
+                TracePhase::DecodeStart {
+                    frame_seq,
+                    decoder: TraceDecoder::WebCodecs,
+                },
+                at_us,
+            );
+        }
         if let Some(d) = self.decoder.as_mut()
             && let Err(e) = d.decode(payload, key, frame_seq)
         {
@@ -494,6 +505,18 @@ impl App {
             .as_mut()
             .is_some_and(|d| d.on_output(generation, seq));
         if wanted {
+            if self.core.borrow().is_trace_capturing() {
+                let at_us = now_us();
+                let mut core = self.core.borrow_mut();
+                core.apply_trace_phase(
+                    TracePhase::DecodeEnd {
+                        frame_seq: seq,
+                        decoder: TraceDecoder::WebCodecs,
+                    },
+                    at_us,
+                );
+                core.apply_trace_phase(TracePhase::RenderStart { frame_seq: seq }, at_us);
+            }
             self.echo.content_applied(seq);
             self.renderer.borrow_mut().push_h264(frame, seq);
         } else {
@@ -529,7 +552,22 @@ impl App {
         self.push(HookCall::BeforePaint { at_ms: now_ms() });
         // Flush the renderer's tiles, draw pending H.264 pictures, present; its
         // errors stay for `take_error_strings`.
-        let painted = self.renderer.borrow_mut().paint_tick_js(now_us());
+        let painted = {
+            let mut r = self.renderer.borrow_mut();
+            let capturing = self.core.borrow().is_trace_capturing();
+            if capturing {
+                let mut marks = Vec::new();
+                let painted = r.paint_tick_js_traced(now_us(), Some(&mut marks));
+                drop(r);
+                let mut core = self.core.borrow_mut();
+                for mark in marks {
+                    core.apply_trace_phase(mark.phase, mark.at_us);
+                }
+                painted
+            } else {
+                r.paint_tick_js(now_us())
+            }
+        };
         let (paint_ticks, errors, decode_errors) = {
             let mut r = self.renderer.borrow_mut();
             (
@@ -597,6 +635,9 @@ impl App {
     /// The transport closed: renderer first (it closes the VideoFrames it owns),
     /// then the decoder.
     pub fn on_session_reset(&mut self) {
+        if let Ok(mut core) = self.core.try_borrow_mut() {
+            core.clear_trace_marks();
+        }
         self.renderer.borrow_mut().on_session_reset();
         if let Some(mut d) = self.decoder.take() {
             d.close();

@@ -231,6 +231,75 @@ async fn a_tile_is_acknowledged_and_the_hooks_see_the_tick_in_order() {
 }
 
 #[wasm_bindgen_test]
+async fn traced_tick_records_tile_stage_marks_while_capturing() {
+    use ghostframe_client_core::trace::TraceCodec;
+    let document = web_sys::window().unwrap().document().unwrap();
+    let canvas: web_sys::HtmlCanvasElement =
+        document.create_element("canvas").unwrap().unchecked_into();
+    document.body().unwrap().append_child(&canvas).unwrap();
+    let renderer = WebRenderer::create(canvas, "auto".into())
+        .await
+        .unwrap_or_else(|e| panic!("WebRenderer::create: {e:?}"));
+    let status = div(&document, "status");
+    let log = Rc::new(PageLog::find(&document, Logging::load()).unwrap());
+    let now_us = (now_ms() * 1000.0).round() as u64;
+    let core = Rc::new(RefCell::new(new_client_core(
+        client_config(true, true),
+        now_us,
+    )));
+    core.borrow_mut().set_trace_capture(true);
+    let app = App::new(AppParts {
+        flags: PageFlags::from_params(&["1".into()], None, false),
+        renderer: Rc::new(RefCell::new(renderer)),
+        core: Rc::clone(&core),
+        log,
+        datagram_writer: recording_writer("__dg_trace"),
+        feedback_writer: Some(recording_writer("__fb_trace")),
+        repair_status: None,
+        tick_us: Rc::new(RefCell::new(Vec::new())),
+        negotiation: NegotiationState::default(),
+    });
+    app.borrow_mut().drain_transmit();
+    sleep(0).await;
+    let dims = build_frame_dimensions_record(1, 64, 64);
+    let tile = TileRecord {
+        codec: Codec::Solid,
+        repaint: false,
+        pass: 0,
+        frame_seq: 2,
+        tile_x: 0,
+        tile_y: 0,
+        generation: 0,
+        payload: &[0, 0, 255, 255],
+    }
+    .encode();
+    for (bundle, d) in [(9100, &dims), (9101, &tile)] {
+        let framed = ghostframe_client_core::frame_plain(bundle, &[d.as_slice()]);
+        app.borrow_mut().on_datagram(
+            &Uint8Array::from(framed.as_slice()),
+            now_ms() * 1000.0,
+            false,
+        );
+    }
+    {
+        let mut a = app.borrow_mut();
+        a.tick();
+        a.take_calls();
+    }
+    let stages = core.borrow().trace_marks().stages_for(2);
+    assert_eq!(stages.codec, TraceCodec::Tile);
+    assert!(stages.decode_us.is_some(), "paint tick records tile decode: {stages:?}");
+    assert!(stages.render_us.is_some(), "paint tick records render: {stages:?}");
+    assert!(stages.present_us.is_some(), "paint tick records present: {stages:?}");
+    assert!(
+        status.is_connected(),
+        "fixture sanity: the status element stays attached"
+    );
+    core.borrow_mut().set_trace_capture(false);
+    assert!(core.borrow().trace_marks().is_empty());
+}
+
+#[wasm_bindgen_test]
 async fn viewport_changes_queue_display_info_then_mode_and_skip_duplicates() {
     use ghostframe_client_wasm::app::layout::{NegotiationState, Viewport};
     use ghostframe_protocol::feedback_stream::{DISPLAY_INFO_MSG_TYPE, DISPLAY_MODE_MSG_TYPE};
