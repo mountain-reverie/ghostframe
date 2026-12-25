@@ -353,6 +353,7 @@ fn filter_shared_traces(snapshot: &Mutex<DiagnosticSnapshot>, diag: &Diagnostics
 fn clear_shared_traces(snapshot: &Mutex<DiagnosticSnapshot>) {
     let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
     guard.recent_traces.clear();
+    guard.recent_trace_events_dropped = 0;
     guard.recent_traces_generation = None;
 }
 
@@ -707,6 +708,7 @@ mod tests {
         {
             let mut guard = snapshot.lock().unwrap();
             guard.recent_traces = vec![entry.clone()];
+            guard.recent_trace_events_dropped = 4;
             guard.recent_traces_generation = Some(generation);
         }
 
@@ -717,11 +719,14 @@ mod tests {
         assert_eq!(data["recent_traces"][0]["frame_seq"], 9);
         assert!(data["recent_traces"][0].get("record").is_none());
         assert_eq!(data["recent_traces"][0]["events"][0]["kind"], "loss");
+        assert_eq!(data["recent_trace_events_dropped"], 4);
 
-        // Disable clears both the shared cache and any snapshot rendered from
-        // it, without waiting for the capture loop to run.
+        // Disable clears both the shared cache (and its dropped-event count)
+        // and any snapshot rendered from it, without waiting for the capture
+        // loop to run.
         let _ = handle_request(&diag, &snapshot, 1_200, ControlRequest::Disable);
         assert!(snapshot.lock().unwrap().recent_traces.is_empty());
+        assert_eq!(snapshot.lock().unwrap().recent_trace_events_dropped, 0);
         let r = handle_request(&diag, &snapshot, 1_250, ControlRequest::Snapshot);
         assert_eq!(r.capture.unwrap().mode, Mode::Off);
         assert_eq!(
@@ -740,12 +745,18 @@ mod tests {
         {
             let mut guard = snapshot.lock().unwrap();
             guard.recent_traces = vec![entry.clone()];
+            guard.recent_trace_events_dropped = 7;
             guard.recent_traces_generation = Some(generation);
         }
         let r = handle_request(&diag, &snapshot, 1_600, ControlRequest::Clear);
         assert!(r.ok);
         assert_eq!(r.capture.unwrap().mode, Mode::Off);
         assert!(snapshot.lock().unwrap().recent_traces.is_empty());
+        assert_eq!(
+            snapshot.lock().unwrap().recent_trace_events_dropped,
+            0,
+            "clear resets the dropped-event counter with the ring"
+        );
         let r = handle_request(&diag, &snapshot, 1_650, ControlRequest::Snapshot);
         assert_eq!(r.capture.unwrap().mode, Mode::Off);
         assert_eq!(

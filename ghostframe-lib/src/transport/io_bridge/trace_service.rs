@@ -47,14 +47,11 @@ pub(super) struct TraceCounters {
     pub(super) pending_aborted: u64,
 }
 
-/// Which fine record stage a Task 4 mark populates.
-#[allow(dead_code, reason = "Task 4 stage hooks call these")]
+/// Which fine record stage a stage mark populates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TraceStageField {
-    CaptureDone,
     Analyze,
     Encode,
-    Pack,
 }
 
 /// A traced frame whose `TRACE_RECORD` is still pending its first bundle offer.
@@ -70,7 +67,6 @@ pub(super) struct PendingTrace {
     /// Events observed while the record is pending; flushed in order right
     /// after the record when it is finalized.
     pub(super) events: Vec<ServerTraceEvent>,
-    pub(super) record_sent: bool,
     /// Unique frame content identifiers still outstanding.
     pub(super) content: HashSet<Content>,
     /// Every identifier ever submitted for this frame (a retransmission of
@@ -122,6 +118,10 @@ pub(super) struct TraceService {
     /// Events dropped past the per-frame cap in the current capture generation.
     pub(super) events_dropped: u64,
     pub(super) counters: TraceCounters,
+    /// Test-only count of trace-clock reads, so an off-path test can prove
+    /// capture-off hooks never call `trace_now_us`/`now_std`.
+    #[cfg(test)]
+    pub(super) trace_clock_reads: u64,
 }
 
 impl TraceService {
@@ -139,6 +139,8 @@ impl TraceService {
             block_order: VecDeque::new(),
             events_dropped: 0,
             counters: TraceCounters::default(),
+            #[cfg(test)]
+            trace_clock_reads: 0,
         }
     }
 
@@ -278,6 +280,13 @@ impl TraceService {
 
     /// Record a unique frame content identifier against the frame's pending
     /// or active entry. Retransmissions of the same content are deduplicated.
+    ///
+    /// New content submitted after a completion ACK reopens completion: the
+    /// completing ACK flag is re-armed so the final acknowledgement of the
+    /// updated set emits another `complete` ACK rather than being suppressed
+    /// by the earlier, now stale, completion. In the ordinary case (content
+    /// all submitted before any acknowledgement) a frame still emits at most
+    /// two ACK events: the first acknowledgement and the completion.
     pub(super) fn note_content_submitted(&mut self, frame_seq: u32, content: Content) {
         if matches!(content, Content::Pad(_)) {
             return;
@@ -285,11 +294,13 @@ impl TraceService {
         if let Some(p) = self.pending.get_mut(&frame_seq) {
             if p.seen_content.insert(content) {
                 p.content.insert(content);
+                p.ack_complete_emitted = false;
             }
         } else if let Some(a) = self.active.get_mut(&frame_seq)
             && a.seen_content.insert(content)
         {
             a.content.insert(content);
+            a.ack_complete_emitted = false;
         }
     }
 
@@ -307,8 +318,14 @@ impl TraceService {
     }
 
     /// Remove one acknowledged content key and say whether an ACK event is due
-    /// and whether it completes the frame `(emit, complete)`. At most two ACK
-    /// events are ever produced (first and complete).
+    /// and whether it completes the frame `(emit, complete)`.
+    ///
+    /// A frame normally emits at most two ACK events: the first acknowledgement
+    /// (may carry `complete` when the set is already empty) and the completion
+    /// when the set empties. If `note_content_submitted` adds new content after
+    /// a completion, `ack_complete_emitted` is re-armed and the acknowledged
+    /// update emits one more completing ACK; this still counts against the
+    /// per-frame [`TRACE_EVENT_MAX_PER_FRAME`] cap like every other event.
     pub(super) fn note_content_acked(
         &mut self,
         frame_seq: u32,
@@ -404,21 +421,16 @@ impl TraceService {
         else {
             return false;
         };
-        let existing = &self.ring.as_slice()[pos].events;
-        if existing.iter().any(|e| same_event_key(e, &event)) {
+        let entry = &self.ring.as_slice()[pos];
+        if entry.events.iter().any(|e| same_event_key(e, &event)) {
             return false;
         }
-        if existing.len() >= TRACE_EVENT_MAX_PER_FRAME {
+        if entry.events.len() >= TRACE_EVENT_MAX_PER_FRAME {
             self.events_dropped = self.events_dropped.saturating_add(1);
             self.dirty = true;
             return false;
         }
-        let mut entries = self.ring.as_slice().to_vec();
-        entries[pos].events.push(event);
-        self.ring.clear();
-        for entry in entries {
-            self.ring.push(entry);
-        }
+        self.ring.as_mut_slice()[pos].events.push(event);
         self.dirty = true;
         true
     }
@@ -434,12 +446,7 @@ impl TraceService {
         else {
             return;
         };
-        let mut entries = self.ring.as_slice().to_vec();
-        entries[pos].events.push(event);
-        self.ring.clear();
-        for entry in entries {
-            self.ring.push(entry);
-        }
+        self.ring.as_mut_slice()[pos].events.push(event);
         self.dirty = true;
     }
 }
@@ -481,9 +488,23 @@ impl IoBridge {
             .is_some_and(ghostframe_diagnostics::Diagnostics::maybe_capturing)
     }
 
-    /// Bridge-relative microsecond clock for trace stage/event offsets.
-    fn trace_now_us(&self) -> u32 {
-        u32::try_from(crate::narrow::us(now_std().duration_since(self.epoch))).unwrap_or(u32::MAX)
+    /// Bridge-relative microsecond clock for trace stage/event offsets, full
+    /// width. Wrapping into the wire's u32 microsecond clock happens at the
+    /// single [`Self::trace_now_us`] boundary, like the emitter's
+    /// `emit_us64`/`emit_us` split (a 71.6-minute wrap must not saturate).
+    fn trace_now_us64(&mut self) -> u64 {
+        #[cfg(test)]
+        {
+            self.trace.trace_clock_reads = self.trace.trace_clock_reads.saturating_add(1);
+        }
+        crate::narrow::us(now_std().duration_since(self.epoch))
+    }
+
+    /// Bridge-relative wrapping u32 microsecond clock for trace timestamps.
+    /// Stage/pack/send/offset arithmetic uses wrapping subtraction because
+    /// these are wire-clock values that wrap every 2^32 microseconds.
+    fn trace_now_us(&mut self) -> u32 {
+        self.trace_now_us64() as u32
     }
 
     /// Whether the active diagnostics capture generation no longer matches
@@ -675,7 +696,6 @@ impl IoBridge {
                 sealed_at_us: None,
                 first_bundle_seq: None,
                 events: Vec::new(),
-                record_sent: false,
                 content: HashSet::new(),
                 seen_content: HashSet::new(),
                 ack_first_emitted: false,
@@ -748,7 +768,7 @@ impl IoBridge {
             p.first_bundle_seq = Some(b.bundle_seq);
             p.sealed_at_us = Some(sealed_us);
             if let Some(encode_done_us) = p.encode_done_us {
-                p.record.pack_us = Some(sealed_us.saturating_sub(encode_done_us));
+                p.record.pack_us = Some(sealed_us.wrapping_sub(encode_done_us));
             }
         }
     }
@@ -807,11 +827,11 @@ impl IoBridge {
             };
             let mut record = p.record;
             record.bundle_seq = Some(bundle_seq);
-            record.send_us = Some(offer_us.saturating_sub(sealed_at_us));
+            record.send_us = Some(offer_us.wrapping_sub(sealed_at_us));
             if record.pack_us.is_none()
                 && let Some(encode_done_us) = p.encode_done_us
             {
-                record.pack_us = Some(sealed_at_us.saturating_sub(encode_done_us));
+                record.pack_us = Some(sealed_at_us.wrapping_sub(encode_done_us));
             }
             self.trace.push_entry(ServerTraceEntry::new(record));
             self.trace.counters.records_recorded =
@@ -851,8 +871,7 @@ impl IoBridge {
     }
 
     /// Set one fine record stage on a pending trace (only when pending exists;
-    /// an unmeasured stage stays `None`). Task 4 calls this.
-    #[allow(dead_code, reason = "Task 4 stage hooks call this")]
+    /// an unmeasured stage stays `None`).
     pub(super) fn note_trace_stage(&mut self, frame_seq: u32, field: TraceStageField, us: u32) {
         if !self.trace_active_fast() {
             return;
@@ -861,16 +880,13 @@ impl IoBridge {
             return;
         };
         match field {
-            TraceStageField::CaptureDone => p.record.capture_done_us = Some(us),
             TraceStageField::Analyze => p.record.analyze_us = Some(us),
             TraceStageField::Encode => p.record.encode_us = Some(us),
-            TraceStageField::Pack => p.record.pack_us = Some(us),
         }
     }
 
-    /// Saturating-add to one fine record stage on a pending trace. Task 4
-    /// calls this for multi-part stages.
-    #[allow(dead_code, reason = "Task 4 stage hooks call this")]
+    /// Saturating-add to one fine record stage on a pending trace; used for
+    /// multi-part stages.
     pub(super) fn add_trace_stage(&mut self, frame_seq: u32, field: TraceStageField, us: u32) {
         if !self.trace_active_fast() {
             return;
@@ -879,10 +895,8 @@ impl IoBridge {
             return;
         };
         let slot = match field {
-            TraceStageField::CaptureDone => &mut p.record.capture_done_us,
             TraceStageField::Analyze => &mut p.record.analyze_us,
             TraceStageField::Encode => &mut p.record.encode_us,
-            TraceStageField::Pack => &mut p.record.pack_us,
         };
         *slot = Some(slot.unwrap_or(0).saturating_add(us));
     }
@@ -890,7 +904,6 @@ impl IoBridge {
     /// Record the bridge clock at which encoding finished, so the first seal
     /// measures `pack_us`. Only reads the clock when trace is active and the
     /// frame is pending.
-    #[allow(dead_code, reason = "Task 4 encode stage hook calls this")]
     pub(super) fn mark_trace_encode_done(&mut self, frame_seq: u32) {
         if !self.trace_active_fast() || !self.trace.pending.contains_key(&frame_seq) {
             return;
@@ -966,7 +979,6 @@ impl IoBridge {
             if pending_generation != generation
                 || self.sessions.last_hello_from != Some(owner)
                 || !self.is_owner_admitted(owner)
-                || p.record_sent
             {
                 return;
             }
@@ -2744,11 +2756,18 @@ mod tests {
         assert_eq!(r.input_us, None);
     }
 
-    /// Diagnostics off: the frame/input stage hooks create no pending/ring
-    /// state, increment no counters, and read no clock (the monotonic clock's
-    /// counter does not move across any of the stage hooks).
+    /// Diagnostics off: the trace hooks and the real frame/input/loss/FEC
+    /// hooks they sit in create no pending/ring/event state, increment no
+    /// counters, allocate no trace events/retry vectors, and read neither the
+    /// trace clock nor the diagnostics monotonic clock. The test-only clock
+    /// seams fail this test if an unguarded trace clock or `now_std` read is
+    /// added to a trace hook.
     #[tokio::test(start_paused = true)]
     async fn trace_off_adds_no_stage_hooks_or_clock_reads() {
+        use crate::transport::io_bridge::test_input::{InputEvent, input_bytes};
+        use crate::transport::reliable_emitter::{Content, EmitKey};
+        use crate::transport::transmission_ledger::Transmission;
+        use ghostframe_protocol::fec::repair_status::{DeclineReason, StatusRecord};
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::Duration;
 
@@ -2764,24 +2783,132 @@ mod tests {
         assert!(b.trace.pending.is_empty(), "off: no pending trace");
         assert!(!b.trace_active_fast());
 
+        // Every trace hook, and the clock seams around them: no clock read,
+        // no trace clock seam read, no state.
         let before = ticks.load(Ordering::Relaxed);
-        b.note_trace_stage(42, TraceStageField::Analyze, 7_000);
+        let before_std = now_std_read_count();
         b.note_trace_stage(42, TraceStageField::Analyze, 7_000);
         b.add_trace_stage(42, TraceStageField::Encode, 9_000);
         b.mark_trace_encode_done(42);
         b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(42, 1));
         b.note_trace_frame_bundle_dropped(1);
         b.note_trace_frame_bundle_offered(1);
+        b.note_trace_loss(42, 1, 0);
+        b.note_trace_retransmit(42, Some(1), 0);
+        b.note_trace_fec_repair(42, 1, 4, 2, 0);
+        b.note_trace_fec_recovered(42, 1);
+        b.note_trace_fec_declined(42, 1, 4);
+        b.note_trace_content_rejected(42, 1);
+        b.note_trace_content_submitted(42, Content::Tile(EmitKey::new(42, 0, 0, 0)));
+        b.note_trace_content_released(42, Content::Tile(EmitKey::new(42, 0, 0, 0)));
+        b.note_trace_content_acked(42, Content::Tile(EmitKey::new(42, 0, 0, 0)), 1, false);
+        assert_eq!(
+            now_std_read_count(),
+            before_std,
+            "off-path trace hooks read no `now_std` clock"
+        );
+
+        // Real input hook: dispatch an INPUT event on the live connection.
+        let c0 = now_std_read_count();
+        b.dispatch_feedback_bytes(h, &input_bytes(InputEvent::PointerMove { x: 1, y: 2 }));
+        let c1 = now_std_read_count();
+
+        // Real frame hook: queue another frame's FRAME_INFO off path.
+        b.queue_frame_info(43, 0x55, None, None);
+        let c2 = now_std_read_count();
+
+        // Real loss hook: a lost transmission whose content maps to a frame.
+        let t0 = now_std();
+        b.wire
+            .reliable_emitter
+            .rtt
+            .on_sample(Duration::from_millis(40));
+        let keys = [EmitKey::new(42, 0, 0, 0), EmitKey::new(42, 1, 0, 0)];
+        for key in keys {
+            b.wire.reliable_emitter.submit_one(
+                key,
+                bytes::Bytes::from(vec![0u8; 20]),
+                t0,
+                None,
+                t0,
+            );
+        }
+        let ems = b.wire.reliable_emitter.take_transmissions();
+        let mut wses = Vec::new();
+        for em in ems {
+            b.loss.transmission_ledger.record(
+                em.wire_seq,
+                t0,
+                Transmission {
+                    emit_us: 0,
+                    wire_bytes: em.wire_bytes,
+                    records: smallvec::smallvec![(em.wire_seq, em.content)],
+                    depart_us: None,
+                    dep_idx: None,
+                    info_at: Default::default(),
+                },
+            );
+            b.loss.transmission_ledger.mark_departed(em.wire_seq, t0, 0);
+            b.wire.reliable_emitter.on_departed(em.wire_seq, t0);
+            wses.push(em.wire_seq);
+        }
+        let lost_at = t0 + Duration::from_millis(60);
+        assert!(
+            b.loss
+                .transmission_ledger
+                .resolve_at(wses[1], Some((lost_at, Duration::from_millis(40))))
+                .is_some()
+        );
+        b.expire_transmissions(lost_at);
+        let c3 = now_std_read_count();
+
+        // Real FEC hooks: declined, recovered and content-rejected records.
+        b.handle_status_record(StatusRecord::Declined {
+            block_id: 5,
+            reason: DeclineReason::Pruned,
+            k: 4,
+            missing: vec![],
+        });
+        b.handle_status_record(StatusRecord::Recovered(vec![wses[0]]));
+        b.handle_status_record(StatusRecord::ContentRejected(vec![(wses[0], 0)]));
+        let c4 = now_std_read_count();
+        assert_eq!(
+            c1 - c0,
+            0,
+            "off-path INPUT dispatch adds no clock read to its existing path"
+        );
+        assert_eq!(
+            c2 - c1,
+            1,
+            "FRAME_INFO keeps only its existing single build clock read"
+        );
+        assert_eq!(
+            c3 - c2,
+            4,
+            "loss path keeps only its existing clock reads, adding no trace clock read"
+        );
+        assert_eq!(
+            c4 - c3,
+            4,
+            "FEC status hooks keep only their existing clock reads, adding no trace clock read"
+        );
+
         tokio::time::advance(Duration::from_millis(1)).await;
 
         assert_eq!(
             ticks.load(Ordering::Relaxed),
             before,
-            "off-path stage hooks read no clock"
+            "off-path hooks read no diagnostics monotonic clock"
+        );
+        assert_eq!(
+            b.trace.trace_clock_reads, 0,
+            "off-path hooks read no trace clock"
         );
         assert!(b.trace.pending.is_empty());
         assert!(b.trace.active.is_empty());
         assert!(b.trace.ring.is_empty());
+        assert!(b.trace.block_frames.is_empty());
+        assert_eq!(b.trace.events_dropped, 0);
         assert_eq!(b.trace.counters, TraceCounters::default());
         assert!(take_frames(&mut b).is_empty());
     }
@@ -2996,7 +3123,7 @@ mod tests {
     #[tokio::test]
     async fn frame_ack_tracks_unique_content_and_emits_first_and_complete_events() {
         use crate::transport::reliable_emitter::{Content, EmitKey};
-        use ghostframe_protocol::trace::{TraceEventKind, TraceEventWire};
+        use ghostframe_protocol::trace::TraceEventKind;
 
         let mut b = bridge_with(Some(capturing()));
         let h = ConnectionHandle(7);
@@ -3043,7 +3170,6 @@ mod tests {
         assert!(merged.complete && !merged.late);
 
         // Exact duplicate events coalesce; a different reason is a new event.
-        let _ = TraceEventWire::from_event(61, &ServerTraceEvent::default());
         b.note_trace_loss(61, 9, 0);
         b.note_trace_loss(61, 9, 0);
         b.note_trace_loss(61, 9, 1);
@@ -3144,12 +3270,26 @@ mod tests {
             r: 2,
         }));
 
-        // Real ACK dispatch resolves a seeded transmission whose content maps
-        // to the traced frame.
+        // Real ACK dispatch resolves seeded transmissions whose content maps
+        // to the traced frame. Seal the first bundle with two tile records so
+        // the content-submission wiring is exercised: the first ACK leaves the
+        // second tile outstanding and only the second completes the frame.
         push_echo(&mut b, 80, 0x80);
-        finalize_echo(&mut b, 80);
+        let mut source = fake_sealed_bundle_for(80, 1);
+        let mut second = source.records[0].clone();
+        second.wire_seq = 2;
+        second.content = Content::Tile(EmitKey::new(80, 1, 0, 0));
+        source.records.push(second);
+        b.note_trace_frame_bundle_sealed(&source);
+        b.note_trace_frame_bundle_offered(1);
         let _ = take_frames(&mut b);
+        assert_eq!(
+            b.trace.active.get(&80).unwrap().content.len(),
+            2,
+            "unit: sealing the bundle submitted both frame tiles"
+        );
         b.seed_transmission_for_test(1, EmitKey::new(80, 0, 0, 0));
+        b.seed_transmission_for_test(2, EmitKey::new(80, 1, 0, 0));
         let dg = BundleAckBatch {
             entries: vec![BundleAck {
                 bundle_seq: 1,
@@ -3159,11 +3299,25 @@ mod tests {
         .encode();
         b.dispatch_inbound_datagram(h, &dg);
         let frames = take_frames(&mut b);
-        assert_eq!(frames.len(), 1, "ack event");
+        assert_eq!(frames.len(), 1, "first ack event");
+        let ack = decode_trace_event(&frames[0].1);
+        assert_eq!(ack.kind, TraceEventKind::Ack);
+        assert!(!ack.complete, "second tile still outstanding");
+        assert_eq!(ack.bundle_seq, Some(1));
+        let dg = BundleAckBatch {
+            entries: vec![BundleAck {
+                bundle_seq: 2,
+                arrival_us: 1_001,
+            }],
+        }
+        .encode();
+        b.dispatch_inbound_datagram(h, &dg);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1, "completing ack event");
         let ack = decode_trace_event(&frames[0].1);
         assert_eq!(ack.kind, TraceEventKind::Ack);
         assert!(ack.complete);
-        assert_eq!(ack.bundle_seq, Some(1));
+        assert_eq!(ack.bundle_seq, Some(2));
 
         // Loss verdict + queued retransmit emitted from the loss path hooks.
         push_echo(&mut b, 81, 0x81);
@@ -3270,5 +3424,176 @@ mod tests {
             .find(|e| e.kind == TraceEventKind::FecRepair)
             .expect("repair event");
         assert_eq!(repair.block_r, Some(2));
+    }
+
+    #[tokio::test]
+    async fn ack_completion_rearms_when_new_content_is_submitted_after_completion() {
+        use crate::transport::reliable_emitter::{Content, EmitKey};
+        use ghostframe_protocol::trace::TraceEventKind;
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+
+        // Content added after a first non-complete ACK waits for the updated
+        // set to empty: first ack (c0->c1 left), add c2, ack c1, ack c2.
+        push_echo(&mut b, 62, 0x62);
+        finalize_echo(&mut b, 62);
+        let _ = take_frames(&mut b);
+        let c0 = Content::Tile(EmitKey::new(62, 0, 0, 0));
+        let c1 = Content::Tile(EmitKey::new(62, 1, 0, 0));
+        let c2 = Content::Tile(EmitKey::new(62, 2, 0, 0));
+        b.note_trace_content_submitted(62, c0);
+        b.note_trace_content_submitted(62, c1);
+        b.note_trace_content_acked(62, c0, 1, false);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1);
+        let first = decode_trace_event(&frames[0].1);
+        assert_eq!(first.kind, TraceEventKind::Ack);
+        assert!(!first.complete);
+        b.note_trace_content_submitted(62, c2);
+        b.note_trace_content_acked(62, c1, 2, false);
+        assert!(
+            take_frames(&mut b).is_empty(),
+            "completion waits while newly added content is outstanding"
+        );
+        b.note_trace_content_acked(62, c2, 3, false);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1, "final completion event");
+        let last = decode_trace_event(&frames[0].1);
+        assert_eq!(last.kind, TraceEventKind::Ack);
+        assert!(last.complete);
+        assert_eq!(last.bundle_seq, Some(3));
+        assert_eq!(
+            b.trace
+                .ring
+                .as_slice()
+                .iter()
+                .find(|e| e.record.frame_seq == 62)
+                .unwrap()
+                .events
+                .len(),
+            2,
+            "first plus final completion"
+        );
+
+        // Content added after a merged complete ACK re-arms completion rather
+        // than being suppressed by ack_complete_emitted.
+        push_echo(&mut b, 63, 0x63);
+        finalize_echo(&mut b, 63);
+        let _ = take_frames(&mut b);
+        let d0 = Content::Tile(EmitKey::new(63, 0, 0, 0));
+        let d1 = Content::Tile(EmitKey::new(63, 1, 0, 0));
+        b.note_trace_content_submitted(63, d0);
+        b.note_trace_content_acked(63, d0, 1, false);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1);
+        assert!(decode_trace_event(&frames[0].1).complete);
+        b.note_trace_content_submitted(63, d1);
+        assert_eq!(
+            b.trace.active.get(&63).unwrap().content.len(),
+            1,
+            "new content after a completion reopens the outstanding set"
+        );
+        b.note_trace_content_acked(63, d1, 2, false);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1, "final completion emitted, not suppressed");
+        let final_ack = decode_trace_event(&frames[0].1);
+        assert_eq!(final_ack.kind, TraceEventKind::Ack);
+        assert!(final_ack.complete);
+        assert_eq!(final_ack.bundle_seq, Some(2));
+
+        // A retransmission of already-completed content neither reopens the
+        // set nor emits another ACK.
+        b.note_trace_content_submitted(63, d0);
+        assert!(b.trace.active.get(&63).unwrap().content.is_empty());
+        b.note_trace_content_acked(63, d0, 3, false);
+        assert!(take_frames(&mut b).is_empty());
+        assert_eq!(
+            b.trace
+                .ring
+                .as_slice()
+                .iter()
+                .find(|e| e.record.frame_seq == 63)
+                .unwrap()
+                .events
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn fec_handoff_retransmit_event_maps_content_to_frame() {
+        use crate::transport::fec_tx::block_table::Action;
+        use crate::transport::reliable_emitter::{Content, EmitKey};
+        use ghostframe_protocol::trace::{TRACE_RETX_HANDOFF, TraceEventKind};
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 82, 0x82);
+        finalize_echo(&mut b, 82);
+        let _ = take_frames(&mut b);
+        let key = EmitKey::new(82, 3, 4, 0);
+        let now = now_std();
+        b.wire
+            .reliable_emitter
+            .submit_one(key, bytes::Bytes::from(vec![0u8; 20]), now, None, now);
+        let ws = b
+            .wire
+            .reliable_emitter
+            .take_transmissions()
+            .first()
+            .expect("submitted transmission")
+            .wire_seq;
+        b.execute_block_actions(vec![Action::HandOffTile {
+            block_id: 3,
+            records: vec![(ws, Content::Tile(key))],
+        }]);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1, "handoff retransmit event");
+        let ev = decode_trace_event(&frames[0].1);
+        assert_eq!(ev.kind, TraceEventKind::Retransmit);
+        assert_eq!(ev.bundle_seq, Some(ws));
+        assert_eq!(ev.reason, Some(TRACE_RETX_HANDOFF));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bridge_clock_wrap_does_not_saturate_pack_send_or_event_offsets() {
+        use std::time::Duration;
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        // Put the bridge clock 1 ms below the u32 microsecond wrap, so every
+        // measured interval below crosses 2^32 us.
+        let near_wrap = u64::from(u32::MAX) - 1_000;
+        let now = now_std();
+        b.epoch = now
+            .checked_sub(Duration::from_micros(near_wrap))
+            .expect("instant can represent the bridge epoch");
+        push_echo(&mut b, 42, 0x1234);
+        b.mark_trace_encode_done(42);
+        tokio::time::advance(Duration::from_micros(2_000)).await;
+        b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(42, 1));
+        tokio::time::advance(Duration::from_micros(500)).await;
+        b.note_trace_frame_bundle_offered(1);
+        b.note_trace_loss(42, 9, 0);
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 2, "record then event");
+        let record = TraceRecordWire::decode_payload(&frames[0].1.1)
+            .expect("trace payload decodes")
+            .into_record();
+        assert_eq!(record.pack_us, Some(2_000), "pack spans the u32 wrap");
+        assert_eq!(record.send_us, Some(500), "send is measured after the wrap");
+        let event = decode_trace_event(&frames[1].1);
+        assert_eq!(event.kind, ghostframe_protocol::trace::TraceEventKind::Loss);
+        assert_eq!(
+            event.offset_us, 2_600,
+            "event offset is wrapping elapsed time since capture start"
+        );
     }
 }

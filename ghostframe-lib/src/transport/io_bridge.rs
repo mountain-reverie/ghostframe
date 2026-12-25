@@ -324,7 +324,22 @@ impl tokio::io::AsyncWrite for BridgeStream {
 /// `pub(crate)`: the harness in `ghostframe-e2e` reaches it through
 /// `harness_api::now_std`, which stamps its own timestamps on tokio's clock.
 pub(crate) fn now_std() -> std::time::Instant {
+    #[cfg(test)]
+    NOW_STD_READ_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     now_std_impl()
+}
+
+// Test-only count of `now_std` reads on the current thread, so an off-path
+// test can prove trace hooks add no clock read.
+#[cfg(test)]
+std::thread_local! {
+    static NOW_STD_READ_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only count of `now_std` reads on the current thread.
+#[cfg(test)]
+pub(crate) fn now_std_read_count() -> u64 {
+    NOW_STD_READ_COUNT.with(std::cell::Cell::get)
 }
 
 fn now_std_impl() -> std::time::Instant {

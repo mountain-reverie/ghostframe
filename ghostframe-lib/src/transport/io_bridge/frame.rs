@@ -1568,16 +1568,10 @@ impl IoBridge {
             gpu_us,
             classify_us,
         };
-        // `analyze_us` is GPU analysis plus classification, the existing
-        // worker timing plus the classify lap. The pending trace normally
-        // starts at FRAME_INFO (commit), so this also rides in `StageTrace`
-        // and is applied again there when the record is created; when a
-        // pending trace already exists it is filled here directly.
-        self.note_trace_stage(
-            seq,
-            TraceStageField::Analyze,
-            u32::try_from(gpu_us.saturating_add(classify_us)).unwrap_or(u32::MAX),
-        );
+        // `analyze_us` is GPU analysis plus classification (the existing
+        // worker timing plus the classify lap). The pending trace is created
+        // later, at FRAME_INFO in `on_tile_done` / `on_h264_planned_done`, so
+        // it is filled from this `StageTrace` there; no mark is made here.
 
         // Early-return on empty dirty is mode-specific:
         //  - H264: no new frame to encode, nothing to emit. Bail.

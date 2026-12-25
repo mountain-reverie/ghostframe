@@ -377,7 +377,9 @@ impl IoBridge {
             0 => built_us,
             t => t.min(built_us),
         };
-        let trace_started_us = u32::try_from(capture_started_us).unwrap_or(u32::MAX);
+        // The trace-event wire timestamp is the bridge clock truncated to its
+        // wrapping u32 microsecond counter (same clock `trace_now_us` uses).
+        let trace_started_us = capture_started_us as u32;
         let started_us = match std::mem::take(&mut self.frame_path.capture_started_us) {
             0 => built_us,
             t => t.min(built_us),

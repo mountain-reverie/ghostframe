@@ -985,6 +985,40 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn malformed_frame_clears_skip_partial_trace_after_clear() {
+        use ghostframe_protocol::trace::{
+            SERVER_MSG_TRACE_EVENT, ServerTraceRecord, TraceRecordWire,
+        };
+        let record_frame = |seq: u32| {
+            TraceRecordWire::from_record(&ServerTraceRecord {
+                frame_seq: seq,
+                input_echo: 9,
+                ..Default::default()
+            })
+            .encode_frame()
+        };
+        let mut stats = ClientStats::new(0);
+        stats.set_trace_capture(true);
+        // Only the type byte of an event frame is buffered when the ring is
+        // cleared, so clear marks the completion to be skipped.
+        stats.handle_stream_bytes(&[SERVER_MSG_TRACE_EVENT], 100);
+        assert!(stats.buffered_trace_frame());
+        stats.clear_server_trace_records();
+        assert!(stats.skip_partial_trace);
+
+        // Completing its header with an over-long length yields a malformed
+        // frame: the skip flag must clear on the error path, not linger and
+        // swallow the next valid record.
+        stats.handle_stream_bytes(&[0xFF, 0xFF], 100);
+        assert_eq!(stats.samples_rejected(), 1);
+        assert!(!stats.skip_partial_trace);
+        stats.handle_stream_bytes(&record_frame(14), 100);
+        assert_eq!(stats.server_trace_records().len(), 1);
+        assert_eq!(stats.server_trace_records()[0].record.frame_seq, 14);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn partial_trace_event_frame_is_skipped_after_capture_clear_or_toggle() {
         use ghostframe_protocol::trace::{
             ServerTraceEvent, ServerTraceRecord, TraceEventKind, TraceEventWire, TraceRecordWire,
