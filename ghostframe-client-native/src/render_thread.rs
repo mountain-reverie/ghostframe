@@ -23,8 +23,10 @@
 
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use ghostframe_client_core::Event as CoreEvent;
+use ghostframe_client_core::trace::TracePhase;
 use ghostframe_client_gpu::renderer::{Renderer, frame_fits};
 use ghostframe_client_gpu::ring::PublishedFrame;
 use ghostframe_client_gpu::upload_pool::{SlotAllocator, SlotRef, UploadPool};
@@ -166,6 +168,23 @@ fn withdraw_unacquired(published: &Mutex<Option<PublishedFrame>>, renderer: &mut
     }
 }
 
+fn make_trace_hook(
+    diagnostics: &crate::DiagnosticsHandle,
+    clock_base: Instant,
+) -> Box<dyn FnMut(TracePhase)> {
+    let diagnostics = diagnostics.clone();
+    Box::new(move |phase| {
+        if !diagnostics.is_trace_capturing_fast() {
+            return;
+        }
+        let at_us = Instant::now()
+            .saturating_duration_since(clock_base)
+            .as_micros()
+            .min(u128::from(u64::MAX)) as u64;
+        diagnostics.apply_trace_phase(phase, at_us);
+    })
+}
+
 /// What [`handle_core_event`] reads but never changes: the thread's context
 /// and the settings `Renderer::new` is built from. Built once, before the
 /// loop, from locals of [`run`] that are dropped in their own order (this holds
@@ -183,6 +202,7 @@ struct CoreEventEnv<'a> {
     pool: Option<&'a UploadPool>,
     /// Framebuffer dump settings handed to each new renderer.
     dump: &'a ghostframe_client_gpu::config::DumpConfig,
+    clock_base: Instant,
 }
 
 /// Route one core event to the renderer, lazily constructing it on the
@@ -207,6 +227,7 @@ fn handle_core_event(
         self_tx,
         pool,
         dump,
+        clock_base: _,
     } = *env;
     // A bigger frame needs a bigger pool. Before the renderer sees the event:
     // the decode thread has already been decoding the new size's tiles.
@@ -260,6 +281,9 @@ fn handle_core_event(
                 // The grid that passed the start-up probe, handed over once.
                 if let Some(setup) = cdf53_gpu.take() {
                     r.enable_cdf53_gpu_with(ctx, setup.probed, setup.max_tiles);
+                }
+                if diagnostics.is_trace_capturing_fast() {
+                    r.set_trace_hook(Some(make_trace_hook(diagnostics, env.clock_base)));
                 }
                 *renderer = Some(r);
             }
@@ -694,7 +718,7 @@ pub(crate) struct RenderThreadArgs {
     pub presentation: Option<Presentation>,
     /// The instant the session clock reads zero: the clock INPUT is stamped
     /// from, which an echoed input's latency is measured against.
-    pub clock_base: std::time::Instant,
+    pub clock_base: Instant,
     /// The embedder's GPU knobs. This thread reads no environment.
     pub gpu: ghostframe_client_gpu::config::GpuOptions,
 }
@@ -789,9 +813,9 @@ fn run_with_context(
     // Events were applied (or a publish was retried) and `flush` + `publish`
     // have not run for them yet because the clock said wait.
     let mut render_due = false;
-    let mut wake_at: Option<std::time::Instant> = None;
+    let mut wake_at: Option<Instant> = None;
     let dump_cfg = gpu.dump;
-    let mut last_summary = std::time::Instant::now();
+    let mut last_summary = Instant::now();
     // `0` means "the embedder didn't specify a count"; a `Renderer` with
     // zero export buffers is a rejected config (it could never publish a
     // frame), so this thread -- not the renderer -- decides what "didn't
@@ -813,14 +837,16 @@ fn run_with_context(
         self_tx: &self_tx,
         pool: upload_pool.as_ref(),
         dump: &dump_cfg,
+        clock_base,
     };
+    let mut trace_hook_installed = false;
 
     loop {
         // While a render is deferred, wake at its deadline even if nothing
         // arrives; otherwise block as before.
         let first = match wake_at {
             Some(t) => {
-                match rx.recv_timeout(t.saturating_duration_since(std::time::Instant::now())) {
+                match rx.recv_timeout(t.saturating_duration_since(Instant::now())) {
                     Ok(m) => Some(m),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -832,6 +858,17 @@ fn run_with_context(
                 Err(_) => break,
             },
         };
+        let trace_active = diagnostics.is_trace_capturing_fast();
+        if let Some(r) = renderer.as_mut()
+            && trace_active != trace_hook_installed
+        {
+            if trace_active {
+                r.set_trace_hook(Some(make_trace_hook(&diagnostics, clock_base)));
+            } else {
+                r.set_trace_hook(None);
+            }
+            trace_hook_installed = trace_active;
+        }
         // The device reported its loss (a failed poll records it, so does the
         // driver's own callback). Checked here, before any message is handled,
         // so it ends the session even while there is no renderer to flush and
@@ -979,7 +1016,7 @@ fn run_with_context(
         let woke_for = wake_at.take();
         let mut run_render = false;
         if render_due {
-            let pace_now = std::time::Instant::now();
+            let pace_now = Instant::now();
             let unacquired = published
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1052,10 +1089,26 @@ fn run_with_context(
                     // (an earlier one on the same publish is dropped).
                     // The first publish after an echoed frame's content was
                     // applied is when that content reaches the host.
-                    let presented_at_us = std::time::Instant::now()
+                    let now_instant = Instant::now();
+                    let presented_at_us = now_instant
                         .saturating_duration_since(clock_base)
                         .as_micros() as u64;
                     pf.input_latency = echoes.presented(presented_at_us).into_iter().next_back();
+                    if diagnostics.is_trace_capturing_fast()
+                        && let Some(latency) = pf.input_latency
+                        && let Some(latch_us) = clock
+                            .predicted_presentation_after(now_instant)
+                            .and_then(|when| when.checked_duration_since(now_instant))
+                            .and_then(|delay| u32::try_from(delay.as_micros()).ok())
+                    {
+                        diagnostics.apply_trace_phase(
+                            TracePhase::PresentLatch {
+                                frame_seq: latency.frame_seq,
+                                latch_us,
+                            },
+                            presented_at_us,
+                        );
+                    }
                     diagnostics.record_publish(&pf, presented_at_us);
                     maybe_dump_export(r, &pf, &mut export_dumps, &dump_cfg);
                     let frame_id = pf.frame_id;
@@ -1068,7 +1121,7 @@ fn run_with_context(
                 // for it here: at the next latch, or one interval on.
                 if r.has_deferred_work() {
                     render_due = true;
-                    wake_at = Some(clock.next_deadline(std::time::Instant::now()));
+                    wake_at = Some(clock.next_deadline(Instant::now()));
                 }
             }
         }
@@ -1083,7 +1136,7 @@ fn run_with_context(
         // this workspace (see the clippy config) because it reads the real wall
         // clock even on an Instant derived from a virtual one, and silently
         // returns 0ns forever instead of erroring.
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         if now.saturating_duration_since(last_summary) >= std::time::Duration::from_secs(1) {
             if let Some(pool) = &upload_pool {
                 let st = pool.stats();
@@ -1962,6 +2015,7 @@ mod tests {
             self_tx: &self_tx,
             pool: None,
             dump: &dump,
+            clock_base: Instant::now(),
         };
         let mut renderer = None;
         let mut cdf53 = None;
@@ -2084,6 +2138,7 @@ mod tests {
             self_tx: &self_tx,
             pool: Some(&pool),
             dump: &Default::default(),
+            clock_base: Instant::now(),
         };
         let mut renderer = None;
         let mut cdf53 = None;

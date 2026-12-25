@@ -21,8 +21,29 @@ use crate::upload_pool::{SlotRef, UploadPool};
 use crate::wgpu_ctx::WgpuContext;
 
 use ghostframe_client_core::Event;
+use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
 pub use ghostframe_render::GpuDecodeError;
 use ghostframe_render::{SlotSink, SlotTile, TileRenderer, dimensions_valid};
+
+/// Deliver one renderer trace phase to an installed hook, if any. Callers
+/// must only compute timestamps inside the hook so the off path has no clock
+/// reads or allocations.
+pub(crate) fn emit_trace_hook(
+    hook: &mut Option<Box<dyn FnMut(TracePhase)>>,
+    phase: TracePhase,
+) {
+    if let Some(hook) = hook.as_mut() {
+        hook(phase);
+    }
+}
+
+fn h264_trace_decoder() -> TraceDecoder {
+    if cfg!(feature = "decode-gstreamer") {
+        TraceDecoder::Gstreamer
+    } else {
+        TraceDecoder::Ffmpeg
+    }
+}
 
 /// Whether a `width x height` picture fits a device whose largest 2D texture
 /// side is `device_max`: both axes at least 1 and at most the smaller of the
@@ -187,6 +208,11 @@ pub struct Renderer {
     /// disagreement does not burst-log once per frame at 60fps. Cleared as
     /// soon as a frame's size agrees with the framebuffer again.
     h264_size_mismatch_logged: bool,
+    /// Capture-gated trace phase hook; `None` on the normal off path.
+    trace_hook: Option<Box<dyn FnMut(TracePhase)>>,
+    /// The frame whose content is currently being drawn/published for the
+    /// trace hook.
+    trace_frame: Option<u32>,
 }
 
 impl Drop for Renderer {
@@ -322,7 +348,30 @@ impl Renderer {
             h264_ready_notify: None,
             h264_pending: Default::default(),
             h264_size_mismatch_logged: false,
+            trace_hook: None,
+            trace_frame: None,
         })
+    }
+
+    /// Install or remove the capture-gated trace phase hook. With no hook
+    /// installed the renderer does no trace work and reads no trace clocks.
+    pub fn set_trace_hook(&mut self, hook: Option<Box<dyn FnMut(TracePhase)>>) {
+        if hook.is_none() {
+            self.trace_frame = None;
+        }
+        self.trace_hook = hook;
+    }
+
+    fn emit_trace(&mut self, phase: TracePhase) {
+        emit_trace_hook(&mut self.trace_hook, phase);
+    }
+
+    fn trace_content(&mut self, frame_seq: u32) {
+        if self.trace_hook.is_none() {
+            return;
+        }
+        self.trace_frame = Some(frame_seq);
+        self.emit_trace(TracePhase::RenderStart { frame_seq });
     }
 
     /// Mark in the export ring every tile the tile renderer dirtied since the
@@ -352,6 +401,13 @@ impl Renderer {
                 reset_decoder,
                 ..
             } => {
+                if self.trace_hook.is_some() {
+                    self.emit_trace(TracePhase::DecodeStart {
+                        frame_seq,
+                        decoder: h264_trace_decoder(),
+                    });
+                    self.trace_frame = Some(frame_seq);
+                }
                 self.decode_h264(ctx, frame_seq, is_keyframe, reset_decoder, &payload)?;
             }
             Event::FrameDimensions { width, height } => {
@@ -363,6 +419,12 @@ impl Renderer {
             | Event::PaletteUpdated { .. }
             | Event::InputEcho(_)
             | Event::Evicted { .. }) => {
+                if self.trace_hook.is_some()
+                    && let Event::TileReady { frame_seq, .. }
+                    | Event::TilePayload { frame_seq, .. } = &ev
+                {
+                    self.trace_content(*frame_seq);
+                }
                 self.tiles.apply_event(&ctx.device, &ctx.queue, ev)?;
                 self.sync_dirty();
             }
@@ -498,6 +560,7 @@ impl Renderer {
             pool.is_current(slot),
             "slot {slot:?} arrived after its slab was recycled"
         );
+        self.trace_content(frame_seq);
         self.tiles.apply_slot_tile(
             frame_seq,
             tile_x,
@@ -575,6 +638,11 @@ impl Renderer {
             ctx.poll(wgpu::PollType::Poll)?;
         }
         self.slots.begin_flush();
+        let trace_frame = self.trace_frame;
+        let tracing = self.trace_hook.is_some();
+        if tracing && let Some(frame_seq) = trace_frame {
+            self.emit_trace(TracePhase::RenderStart { frame_seq });
+        }
         let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -585,12 +653,21 @@ impl Renderer {
                 .record(&ctx.device, &ctx.queue, &mut encoder, &mut self.slots);
         // The CDF 5/3 tiles the grid listed are dirty now, before the plan.
         self.sync_dirty();
+        if tracing && let Some(frame_seq) = trace_frame {
+            self.emit_trace(TracePhase::RenderEnd { frame_seq });
+        }
 
         let plan = if publish {
             self.ring.plan_publish(self.tiles.fb())
         } else {
             None
         };
+        let presenting = tracing && plan.is_some() && trace_frame.is_some();
+        if let Some(frame_seq) = trace_frame
+            && presenting
+        {
+            self.emit_trace(TracePhase::PresentStart { frame_seq });
+        }
         if let Some(plan) = &plan {
             recorded |=
                 self.ring
@@ -620,15 +697,29 @@ impl Renderer {
         self.tiles.finish_flush(&ctx.device, &ctx.queue)?;
         self.flushes = self.flushes.saturating_add(1);
         self.maybe_dump_framebuffer(ctx);
-        plan.map(|plan| self.ring.finish_publish(ctx, plan, recorded))
-            .transpose()
+        let published = plan
+            .map(|plan| self.ring.finish_publish(ctx, plan, recorded))
+            .transpose();
+        if presenting && let Some(frame_seq) = trace_frame {
+            self.emit_trace(TracePhase::PresentEnd { frame_seq });
+        }
+        published
     }
 
     /// Seal a generation and hand out an export buffer, if one is free. `Err`
     /// when the device could not be waited on (it was lost); nothing is
     /// published then.
     pub fn publish(&mut self, ctx: &WgpuContext) -> Result<Option<PublishedFrame>, GpuError> {
-        self.ring.publish(ctx, self.tiles.fb())
+        let trace_frame = self.trace_frame;
+        let tracing = self.trace_hook.is_some();
+        if tracing && let Some(frame_seq) = trace_frame {
+            self.emit_trace(TracePhase::PresentStart { frame_seq });
+        }
+        let result = self.ring.publish(ctx, self.tiles.fb());
+        if tracing && let Some(frame_seq) = trace_frame {
+            self.emit_trace(TracePhase::PresentEnd { frame_seq });
+        }
+        result
     }
     /// Write the framebuffer to binary PPM files when
     /// `GHOSTFRAME_CLIENT_DUMP_FRAME` names a path prefix.
@@ -923,7 +1014,18 @@ impl Renderer {
             "decode_h264: decoder.decode stall"
         );
 
+        let had_frames = !frames.is_empty();
+        if had_frames && self.trace_hook.is_some() {
+            self.emit_trace(TracePhase::DecodeEnd {
+                frame_seq,
+                decoder: h264_trace_decoder(),
+            });
+            self.emit_trace(TracePhase::RenderStart { frame_seq });
+        }
         self.blit_h264_frames(ctx, frame_seq, frames);
+        if had_frames && self.trace_hook.is_some() {
+            self.emit_trace(TracePhase::RenderEnd { frame_seq });
+        }
         Ok(())
     }
 
@@ -1076,7 +1178,23 @@ impl Renderer {
             frame_count = frames.len(),
             "poll_h264: late frames ready"
         );
-        Ok(self.blit_h264_frames(ctx, frame_seq, frames))
+        let trace_seq = frames
+            .first()
+            .and_then(h264_picture_seq)
+            .or(Some(frame_seq))
+            .filter(|_| self.trace_hook.is_some());
+        if let Some(seq) = trace_seq {
+            self.emit_trace(TracePhase::DecodeEnd {
+                frame_seq: seq,
+                decoder: h264_trace_decoder(),
+            });
+            self.emit_trace(TracePhase::RenderStart { frame_seq: seq });
+        }
+        let drew = self.blit_h264_frames(ctx, frame_seq, frames);
+        if let Some(seq) = trace_seq {
+            self.emit_trace(TracePhase::RenderEnd { frame_seq: seq });
+        }
+        Ok(drew)
     }
 
     /// What the decoder did with each access unit since the last call, in
@@ -1412,5 +1530,38 @@ mod tests {
         assert!(!frame_fits(2560, 1440, 2048));
         assert!(frame_fits(2560, 1440, 4096));
         assert!(frame_fits(3840, 2160, 4096));
+    }
+
+    #[test]
+    fn trace_hook_emits_only_when_installed() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut hook: Option<Box<dyn FnMut(TracePhase)>> = None;
+        super::emit_trace_hook(&mut hook, TracePhase::RenderStart { frame_seq: 1 });
+        assert!(calls.borrow().is_empty());
+        let sink = Rc::clone(&calls);
+        hook = Some(Box::new(move |phase| sink.borrow_mut().push(phase)));
+        super::emit_trace_hook(&mut hook, TracePhase::RenderStart { frame_seq: 1 });
+        super::emit_trace_hook(&mut hook, TracePhase::RenderEnd { frame_seq: 1 });
+        super::emit_trace_hook(
+            &mut hook,
+            TracePhase::DecodeEnd {
+                frame_seq: 1,
+                decoder: TraceDecoder::Ffmpeg,
+            },
+        );
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                TracePhase::RenderStart { frame_seq: 1 },
+                TracePhase::RenderEnd { frame_seq: 1 },
+                TracePhase::DecodeEnd {
+                    frame_seq: 1,
+                    decoder: TraceDecoder::Ffmpeg,
+                },
+            ]
+        );
     }
 }

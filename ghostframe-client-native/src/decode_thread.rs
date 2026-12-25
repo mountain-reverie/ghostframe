@@ -16,11 +16,13 @@
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
+use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
 use ghostframe_client_core::{
     BatchStep, Decoded, Event as CoreEvent, NoSlots, TileData, TileDecoder,
 };
 use ghostframe_client_gpu::upload_pool::{SlotAllocator, SlotRef};
 
+use crate::DiagnosticsHandle;
 use crate::backlog::{Backlog, CountedRx, CountedTx};
 use crate::render_thread::RenderMsg;
 use crate::supervise::ThreadFailure;
@@ -100,6 +102,75 @@ impl Outbox {
     }
 }
 
+/// Which frame a CPU tile decode event starts for, if the decode thread is the
+/// component that decodes it. CDF 5/3 passes handed to the renderer's GPU grid
+/// are marked by the renderer as `GpuTile` instead.
+fn cpu_decode_start(ev: &CoreEvent, cdf53_on_gpu: bool) -> Option<u32> {
+    let CoreEvent::TilePayload {
+        frame_seq, data, ..
+    } = ev
+    else {
+        return None;
+    };
+    if cdf53_on_gpu
+        && matches!(
+            data,
+            TileData::Cdf53 { .. } | TileData::Cdf53Wire { .. }
+        )
+    {
+        return None;
+    }
+    Some(*frame_seq)
+}
+
+fn decoded_frame_seq<P>(decoded: &Decoded<P>) -> Option<u32> {
+    match decoded {
+        Decoded::Event(CoreEvent::TileReady { frame_seq, .. }) => Some(*frame_seq),
+        Decoded::Placed { frame_seq, .. } => Some(*frame_seq),
+        Decoded::Event(_) => None,
+    }
+}
+
+fn trace_decode_start(diagnostics: &DiagnosticsHandle, clock_base: Instant, frame_seq: u32) {
+    if !diagnostics.is_trace_capturing_fast() {
+        return;
+    }
+    let at_us = Instant::now()
+        .saturating_duration_since(clock_base)
+        .as_micros()
+        .min(u128::from(u64::MAX)) as u64;
+    diagnostics.apply_trace_phase(
+        TracePhase::DecodeStart {
+            frame_seq,
+            decoder: TraceDecoder::CpuTile,
+        },
+        at_us,
+    );
+}
+
+fn trace_decode_end(diagnostics: &DiagnosticsHandle, clock_base: Instant, frame_seq: u32) {
+    if !diagnostics.is_trace_capturing_fast() {
+        return;
+    }
+    let at_us = Instant::now()
+        .saturating_duration_since(clock_base)
+        .as_micros()
+        .min(u128::from(u64::MAX)) as u64;
+    diagnostics.apply_trace_phase(
+        TracePhase::DecodeEnd {
+            frame_seq,
+            decoder: TraceDecoder::CpuTile,
+        },
+        at_us,
+    );
+}
+
+fn trace_decode_output<P>(diagnostics: &DiagnosticsHandle, clock_base: Instant, decoded: &Decoded<P>) {
+    if let Some(frame_seq) = decoded_frame_seq(decoded) {
+        trace_decode_end(diagnostics, clock_base, frame_seq);
+    }
+}
+
 /// The decode loop's state; [`run`] feeds it events. Split out so a test can
 /// drive it with a clock of its own.
 struct Pump {
@@ -112,6 +183,8 @@ struct Pump {
     /// grid reconstructs them from those), so none is "heavy" here -- the
     /// RLE expansion is cheap -- and none is coalesced.
     cdf53_on_gpu: bool,
+    diagnostics: DiagnosticsHandle,
+    clock_base: Instant,
 }
 
 /// What the render thread is sent for a decoded result.
@@ -208,6 +281,9 @@ impl Pump {
                 return;
             }
         }
+        if let Some(frame_seq) = cpu_decode_start(&ev, self.cdf53_on_gpu) {
+            trace_decode_start(&self.diagnostics, self.clock_base, frame_seq);
+        }
         let decoded: Option<Decoded<SlotRef>> = match self.slots.as_mut() {
             Some(slots) => self.decoder.decode_into(ev, slots),
             None => self.decoder.decode(ev).map(Decoded::Event),
@@ -220,6 +296,7 @@ impl Pump {
             }
             return;
         };
+        trace_decode_output(&self.diagnostics, self.clock_base, &decoded);
         deliver(
             &mut self.outbox,
             self.slots.as_mut(),
@@ -266,6 +343,13 @@ impl Pump {
                 return None;
             }
         }
+        for ev in events.iter() {
+            if let Some(frame_seq) = cpu_decode_start(ev, self.cdf53_on_gpu) {
+                trace_decode_start(&self.diagnostics, self.clock_base, frame_seq);
+            }
+        }
+        let diagnostics = self.diagnostics.clone();
+        let clock_base = self.clock_base;
         let mut first = None;
         let Pump {
             decoder,
@@ -274,6 +358,8 @@ impl Pump {
             render_tx,
             render_gone,
             cdf53_on_gpu: _,
+            diagnostics: _,
+            clock_base: _,
         } = self;
         match slots.as_mut() {
             Some(slots) => decoder.decode_batch_into(events.drain(..), slots, |slots, step| {
@@ -281,6 +367,7 @@ impl Pump {
                     BatchStep::Out(d) => {
                         let now = clock();
                         first.get_or_insert_with(|| now.saturating_duration_since(started));
+                        trace_decode_output(&diagnostics, clock_base, &d);
                         deliver(outbox, Some(&mut *slots), render_tx, render_gone, d, now);
                     }
                     BatchStep::BeforeReconstruct => {
@@ -305,6 +392,7 @@ impl Pump {
                         };
                         let now = clock();
                         first.get_or_insert_with(|| now.saturating_duration_since(started));
+                        trace_decode_output(&diagnostics, clock_base, &d);
                         deliver(outbox, None, render_tx, render_gone, d, now);
                     }
                     BatchStep::BeforeReconstruct => {
@@ -357,8 +445,18 @@ pub(crate) fn run(
     render_tx: CountedTx<RenderMsg>,
     slots: Option<SlotAllocator>,
     cdf53_on_gpu: bool,
+    diagnostics: DiagnosticsHandle,
+    clock_base: Instant,
 ) -> Result<(), ThreadFailure> {
-    run_batched(rx, render_tx, slots, BATCH_MAX, cdf53_on_gpu)
+    run_batched(
+        rx,
+        render_tx,
+        slots,
+        BATCH_MAX,
+        cdf53_on_gpu,
+        diagnostics,
+        clock_base,
+    )
 }
 
 /// [`run`] with the batch bound chosen, so that a test can cross it cheaply.
@@ -368,6 +466,8 @@ fn run_batched(
     slots: Option<SlotAllocator>,
     batch_max: usize,
     cdf53_on_gpu: bool,
+    diagnostics: DiagnosticsHandle,
+    clock_base: Instant,
 ) -> Result<(), ThreadFailure> {
     let mut pump = Pump {
         decoder: TileDecoder::new().with_cdf53_passthrough(cdf53_on_gpu),
@@ -376,6 +476,8 @@ fn run_batched(
         render_tx,
         render_gone: false,
         cdf53_on_gpu,
+        diagnostics,
+        clock_base,
     };
     let mut stats = Stats::new();
     let mut batch = Vec::with_capacity(batch_max.min(256));
@@ -631,7 +733,7 @@ mod tests {
             }
         }
         drop(tx);
-        run(rx, render_tx, Some(alloc), false).expect("decode");
+        run(rx, render_tx, Some(alloc), false, DiagnosticsHandle::default(), Instant::now()).expect("decode");
         assert_eq!(drain(&render_rx), want);
         // The measurement was not vacuous: both kinds occurred.
         assert!(want.iter().any(|s| matches!(s, Seen::Slab(_))));
@@ -682,6 +784,8 @@ mod tests {
             render_tx,
             render_gone: false,
             cdf53_on_gpu: false,
+        diagnostics: DiagnosticsHandle::default(),
+        clock_base: Instant::now(),
         };
         // A palette update is absorbed by the decoder: no output.
         let nothing = || CoreEvent::PaletteUpdated {
@@ -715,7 +819,7 @@ mod tests {
         }
         drop(tx);
         assert!(matches!(
-            run(rx, render_tx, Some(alloc), false),
+            run(rx, render_tx, Some(alloc), false, DiagnosticsHandle::default(), Instant::now()),
             Err(ThreadFailure::RenderGone)
         ));
         // The first release (on the cap, or the age if the machine is slow)
@@ -740,7 +844,7 @@ mod tests {
         }
         let (done_tx, done_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = done_tx.send(run_batched(rx, render_tx, None, BATCH_MAX, false));
+            let _ = done_tx.send(run_batched(rx, render_tx, None, BATCH_MAX, false, DiagnosticsHandle::default(), Instant::now()));
         });
         // The loop blocks in `recv` until an event arrives; give it one if none
         // was queued, which is the steady-state shape.
@@ -768,7 +872,7 @@ mod tests {
         tx.send(solid(0)).unwrap();
         let (done_tx, done_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = done_tx.send(run_batched(rx, render_tx, Some(alloc), BATCH_MAX, false));
+            let _ = done_tx.send(run_batched(rx, render_tx, Some(alloc), BATCH_MAX, false, DiagnosticsHandle::default(), Instant::now()));
         });
         let res = done_rx.recv_timeout(Duration::from_secs(5)).ok();
         drop(tx);
@@ -809,7 +913,7 @@ mod tests {
             tx.send(solid(seq)).unwrap();
         }
         drop(tx);
-        assert!(run_batched(rx, render_tx, None, BATCH_MAX, false).is_ok());
+        assert!(run_batched(rx, render_tx, None, BATCH_MAX, false, DiagnosticsHandle::default(), Instant::now()).is_ok());
         assert_eq!(drain(&render_rx).len(), 3);
     }
 
@@ -822,7 +926,7 @@ mod tests {
             tx.send(solid(seq)).unwrap();
         }
         drop(tx);
-        run(rx, render_tx, None, false).expect("decode");
+        run(rx, render_tx, None, false, DiagnosticsHandle::default(), Instant::now()).expect("decode");
         assert_eq!(drain(&render_rx), (0..5).map(Seen::Vec).collect::<Vec<_>>());
     }
 
@@ -945,6 +1049,8 @@ mod tests {
                 render_tx,
                 render_gone: false,
                 cdf53_on_gpu: true,
+            diagnostics: DiagnosticsHandle::default(),
+            clock_base: Instant::now(),
             };
             if batched {
                 let mut batch = events.clone();
@@ -984,6 +1090,8 @@ mod tests {
                     render_tx,
                     render_gone: false,
                     cdf53_on_gpu: true,
+                diagnostics: DiagnosticsHandle::default(),
+                clock_base: Instant::now(),
                 };
                 if batched {
                     pump.handle_batch(&mut events.to_vec(), &mut Instant::now);
@@ -1018,7 +1126,7 @@ mod tests {
                     tx.send(ev).unwrap();
                 }
                 drop(tx);
-                run_batched(rx, render_tx, None, bound, false).expect("decode");
+                run_batched(rx, render_tx, None, bound, false, DiagnosticsHandle::default(), Instant::now()).expect("decode");
                 vec_tiles(&render_rx)
             };
             let (want, got) = (pictures(false), pictures(true));
@@ -1042,6 +1150,8 @@ mod tests {
             render_tx,
             render_gone: false,
             cdf53_on_gpu: false,
+        diagnostics: DiagnosticsHandle::default(),
+        clock_base: Instant::now(),
         };
         for ev in events.iter().cloned() {
             one_by_one.handle(ev, Instant::now());
@@ -1055,7 +1165,7 @@ mod tests {
             tx.send(ev).unwrap();
         }
         drop(tx);
-        run(rx, render_tx, None, false).expect("decode");
+        run(rx, render_tx, None, false, DiagnosticsHandle::default(), Instant::now()).expect("decode");
         let batched = vec_tiles(&render_rx);
         let mut xs: Vec<u16> = batched.iter().map(|(x, _)| *x).collect();
         xs.sort();
@@ -1088,7 +1198,7 @@ mod tests {
             tx.send(ev).unwrap();
         }
         drop(tx);
-        run_batched(rx, render_tx, None, bound, false).expect("decode");
+        run_batched(rx, render_tx, None, bound, false, DiagnosticsHandle::default(), Instant::now()).expect("decode");
         let got = vec_tiles(&render_rx);
         // A tile drawn twice means the bound split it across batches (one
         // batch would draw each once); coalescing still beat one at a time.
@@ -1117,7 +1227,7 @@ mod tests {
             tx.send(ev).unwrap();
         }
         drop(tx);
-        run(rx, render_tx, Some(alloc), false).expect("decode");
+        run(rx, render_tx, Some(alloc), false, DiagnosticsHandle::default(), Instant::now()).expect("decode");
         let slabs = render_rx.try_iter().count();
         assert_eq!(slabs, 4);
         assert_eq!(pool.stats().slabs[0].0, 4, "four slots issued");
@@ -1142,6 +1252,8 @@ mod tests {
             render_tx,
             render_gone: false,
             cdf53_on_gpu: false,
+        diagnostics: DiagnosticsHandle::default(),
+        clock_base: Instant::now(),
         };
         // A slab tile first, then enough passes to cross several ticks.
         let mut events = vec![CoreEvent::TilePayload {
@@ -1211,6 +1323,8 @@ mod tests {
             render_tx,
             render_gone: false,
             cdf53_on_gpu: false,
+        diagnostics: DiagnosticsHandle::default(),
+        clock_base: Instant::now(),
         };
         let t0 = Instant::now();
         // A held slab tile (slab tiles wait for their batch to fill or age).
@@ -1249,6 +1363,8 @@ mod tests {
             render_tx,
             render_gone: false,
             cdf53_on_gpu: false,
+        diagnostics: DiagnosticsHandle::default(),
+        clock_base: Instant::now(),
         };
         let mut events = cdf_burst_as(3, wire);
         // A Solid for another tile, after the passes: decoded in place
@@ -1396,7 +1512,7 @@ mod tests {
             let wall = Instant::now();
             let decode = std::thread::spawn(move || {
                 let c0 = thread_cpu_ns();
-                run(rx, render_tx, Some(alloc), gpu).expect("decode");
+                run(rx, render_tx, Some(alloc), gpu, DiagnosticsHandle::default(), Instant::now()).expect("decode");
                 thread_cpu_ns() - c0
             });
             let c0 = thread_cpu_ns();
