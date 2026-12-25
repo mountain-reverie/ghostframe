@@ -294,6 +294,12 @@ impl IoBridge {
             self.fec.fec_in.content_rejected_unknown += 1;
             return;
         };
+        if self.trace_active_fast()
+            && let Some(frame_seq) = Self::trace_content_frame(content)
+        {
+            self.note_trace_content_rejected(frame_seq, id);
+            self.note_trace_content_released(frame_seq, content);
+        }
         match content {
             Content::Tile(key) => {
                 self.fec.fec_in.content_rejected_tile += 1;
@@ -324,8 +330,18 @@ impl IoBridge {
         let mut found = Vec::new();
         for &id in ids {
             self.fec.fec_in.recovered_rx += 1;
-            match self.loss.transmission_ledger.peek(id) {
-                Some(tx) => found.push((tx.clone(), 0u32, false)),
+            match self.loss.transmission_ledger.peek(id).cloned() {
+                Some(tx) => {
+                    if self.trace_active_fast() {
+                        for (_, content) in tx.records() {
+                            if let Some(frame_seq) = Self::trace_content_frame(content) {
+                                self.note_trace_fec_recovered(frame_seq, id);
+                                self.note_trace_content_released(frame_seq, content);
+                            }
+                        }
+                    }
+                    found.push((tx, 0u32, false));
+                }
                 None => self.fec.fec_in.recovered_unknown += 1,
             }
         }

@@ -386,6 +386,23 @@ impl IoBridge {
                     }
                 }
             }
+            if repairs_queued > 0 && self.trace_active_fast() {
+                use ghostframe_protocol::trace::{
+                    TRACE_FEC_DECLINED, TRACE_FEC_EMPTY, TRACE_FEC_KMAX, TRACE_FEC_MTU,
+                    TRACE_FEC_TIME,
+                };
+                let reason = match why {
+                    CloseWhy::KMax => TRACE_FEC_KMAX,
+                    CloseWhy::Time => TRACE_FEC_TIME,
+                    CloseWhy::Empty => TRACE_FEC_EMPTY,
+                    CloseWhy::Mtu => TRACE_FEC_MTU,
+                    CloseWhy::Declined => TRACE_FEC_DECLINED,
+                };
+                let frames = self.trace.frames_for_block(c.block_id);
+                for frame_seq in frames {
+                    self.note_trace_fec_repair(frame_seq, c.block_id, k, r, reason);
+                }
+            }
             let actions = self.fec.block_table.on_closed(
                 TableBlock {
                     block_id: c.block_id,
@@ -432,6 +449,15 @@ impl IoBridge {
                         );
                         if r == RetxRequest::Queued {
                             self.fec.block_tx.handoff_queued += 1;
+                            if self.trace_active_fast()
+                                && let Some(frame_seq) = Self::trace_content_frame(content)
+                            {
+                                self.note_trace_retransmit(
+                                    frame_seq,
+                                    Some(ws),
+                                    ghostframe_protocol::trace::TRACE_RETX_HANDOFF,
+                                );
+                            }
                         }
                     }
                 }
@@ -528,6 +554,12 @@ impl IoBridge {
         let a = self.fec.block_table.on_declined(block_id, k, missing, now);
         if was_open {
             self.fec.block_tx.declined_handled += 1;
+        }
+        if self.trace_active_fast() {
+            let frames = self.trace.frames_for_block(block_id);
+            for frame_seq in frames {
+                self.note_trace_fec_declined(frame_seq, block_id, k);
+            }
         }
         self.execute_block_actions(a);
         if self.wire.packer.open_block_id() == Some(block_id) && self.wire.packer.close_now() {

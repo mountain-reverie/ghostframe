@@ -10037,7 +10037,14 @@ async fn the_raise_opens_no_window_after_a_cut_behind_a_backlog_or_on_a_reorderi
                     dep_idx: None,
                     info_at: Default::default(),
                 };
-                b.note_h264_verdicts(&[(5, tx)], now_std());
+                b.note_h264_verdicts(
+                    &[(
+                        5,
+                        tx,
+                        crate::transport::transmission_ledger::LossReason::Pto,
+                    )],
+                    now_std(),
+                );
                 assert_eq!(b.h264.stats.pads_lost, 1);
             }
             _ => {}

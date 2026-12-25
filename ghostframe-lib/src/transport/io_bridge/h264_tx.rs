@@ -910,10 +910,14 @@ impl IoBridge {
     /// Route the loss verdicts of a pass of the loss path to the H.264 policy.
     pub(super) fn note_h264_verdicts(
         &mut self,
-        lost: &[(u32, Transmission)],
+        lost: &[(
+            u32,
+            Transmission,
+            crate::transport::transmission_ledger::LossReason,
+        )],
         now: std::time::Instant,
     ) {
-        for (ws, tx) in lost {
+        for (ws, tx, _reason) in lost {
             // One lookup per transmission: a source of an open FEC block owes
             // its content outcome to the block (RECOVERED, DECLINED or its
             // deadline), so the manager is not told yet. O(1).

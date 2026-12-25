@@ -6,9 +6,9 @@
 //! Kept apart from `IoBridge` so the scripted-path tests drive exactly the code
 //! production runs.
 
-use crate::transport::reliable_emitter::{ReliableTileEmitter, RetxCause, RetxRequest};
+use crate::transport::reliable_emitter::{Content, ReliableTileEmitter, RetxCause, RetxRequest};
 use crate::transport::rtt_estimator::RttEstimator;
-use crate::transport::transmission_ledger::{Transmission, TransmissionLedger};
+use crate::transport::transmission_ledger::{LossReason, Transmission, TransmissionLedger};
 use std::time::{Duration, Instant};
 
 /// Transmissions a probe sends. The same number bounds the deferred passes
@@ -33,13 +33,26 @@ pub(crate) fn time_threshold(rtt: &RttEstimator) -> Duration {
     rtt.srtt().max(rtt.latest_rtt()) * 9 / 8
 }
 
+/// One retransmission the loss path queued for frame content. `origin` is the
+/// bundle/transmission whose verdict or probe triggered it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RetxEvent {
+    pub content: Content,
+    pub origin: u32,
+    pub cause: RetxCause,
+}
+
 /// What a pass of the loss path decided.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
-    /// Transmissions declared lost, to be reported to the estimators.
-    pub lost: Vec<(u32, Transmission)>,
+    /// Transmissions declared lost, with their cause, to be reported to the
+    /// estimators.
+    pub lost: Vec<(u32, Transmission, LossReason)>,
     /// Retransmissions queued on the emitter.
     pub retx_queued: u64,
+    /// Queued retransmissions observed for trace events; only populated when
+    /// the caller asked (`record_retx`), empty with no allocation otherwise.
+    pub retx_events: Vec<RetxEvent>,
     /// Outstanding H.264 fragments the probe found with no content to send
     /// (trimmed or superseded): forgotten with no verdict, so not in `lost`.
     pub forgotten: Vec<u32>,
@@ -72,10 +85,11 @@ pub(crate) fn detect(
     emitter: &mut ReliableTileEmitter,
     now: Instant,
     mut protected: impl FnMut(u32) -> Option<u16>,
+    record_retx: bool,
 ) -> Outcome {
     let thr = time_threshold(&emitter.rtt);
     let mut out = Outcome::default();
-    for (ws, tx, _reason) in ledger.detect_losses_at(now, thr) {
+    for (ws, tx, reason) in ledger.detect_losses_at(now, thr) {
         // Each record is repaired under its own wire_seq (what the emitter's
         // `latest_ws` / `judged_ws` know it by), not the ledger key.
         let is_protected = protected(ws).is_some();
@@ -88,13 +102,27 @@ pub(crate) fn detect(
                 == RetxRequest::Queued
             {
                 out.retx_queued += 1;
+                if record_retx {
+                    out.retx_events.push(RetxEvent {
+                        content,
+                        origin: ws,
+                        cause: RetxCause::Loss,
+                    });
+                }
             }
         }
-        out.lost.push((ws, tx));
+        out.lost.push((ws, tx, reason));
     }
     for (key, ws) in emitter.take_due_deferred(now, PROBE_COUNT) {
         if emitter.request_retransmit(key, ws, RetxCause::Probe) == RetxRequest::Queued {
             out.retx_queued += 1;
+            if record_retx {
+                out.retx_events.push(RetxEvent {
+                    content: key,
+                    origin: ws,
+                    cause: RetxCause::Probe,
+                });
+            }
         }
     }
     out
@@ -123,6 +151,7 @@ pub(crate) fn probe(
     emitter: &mut ReliableTileEmitter,
     now: Instant,
     mut protected: impl FnMut(u32) -> Option<u16>,
+    record_retx: bool,
 ) -> Option<Outcome> {
     if !emitter.pto_due(now) {
         return None;
@@ -160,7 +189,16 @@ pub(crate) fn probe(
             let mut gone_h264 = false;
             for (record_ws, content) in tx.records() {
                 match emitter.request_retransmit(content, record_ws, RetxCause::Probe) {
-                    RetxRequest::Queued => queued += 1,
+                    RetxRequest::Queued => {
+                        queued += 1;
+                        if record_retx {
+                            out.retx_events.push(RetxEvent {
+                                content,
+                                origin: ws,
+                                cause: RetxCause::Probe,
+                            });
+                        }
+                    }
                     RetxRequest::ContentGone => {
                         gone += 1;
                         // An H.264 fragment whose cache entry is gone was
@@ -168,10 +206,7 @@ pub(crate) fn probe(
                         // it was not necessarily lost, and no one will send
                         // it again. Forget it; a verdict would report a loss
                         // to goog_cc that nothing observed.
-                        gone_h264 |= matches!(
-                            content,
-                            crate::transport::reliable_emitter::Content::H264Frag { .. }
-                        );
+                        gone_h264 |= matches!(content, Content::H264Frag { .. });
                     }
                     RetxRequest::NewerInFlight
                     | RetxRequest::AlreadyQueued
@@ -187,17 +222,12 @@ pub(crate) fn probe(
                         out.forgotten.push(ws);
                         out.forgotten_h264_records += tx
                             .records()
-                            .filter(|(_, c)| {
-                                matches!(
-                                    c,
-                                    crate::transport::reliable_emitter::Content::H264Frag { .. }
-                                )
-                            })
+                            .filter(|(_, c)| matches!(c, Content::H264Frag { .. }))
                             .count() as u64;
                         removed = true;
                     }
                 } else if let Some(tx) = ledger.declare_lost_by_pto(ws) {
-                    out.lost.push((ws, tx));
+                    out.lost.push((ws, tx, LossReason::Pto));
                     removed = true;
                 }
             }
@@ -274,10 +304,48 @@ mod tests {
             e.on_ack(&[*key]);
         }
         let due = e.pto_deadline().expect("running");
-        let out = probe(&mut l, &mut e, due, |_| None).expect("due");
+        let out = probe(&mut l, &mut e, due, |_| None, false).expect("due");
         assert_eq!(out.lost.len(), 100, "the dead tail is declared lost");
         assert_eq!(out.retx_queued, 2, "and the live passes behind it probed");
         const { assert!(100 > PROBE_SCAN) };
+    }
+
+    /// A loss verdict keeps its cause and records a queued retransmit only
+    /// when the caller asks (the capture-active path).
+    #[test]
+    fn outcome_keeps_loss_reason_and_records_retx_events_only_when_requested() {
+        let t0 = Instant::now();
+        let (mut e, mut l, sent1) = sent(2, t0);
+        let (_, newest_ws) = sent1[1];
+        let ack_at = t0 + Duration::from_millis(60);
+        assert!(
+            l.resolve_at(newest_ws, Some((ack_at, Duration::from_millis(40))))
+                .is_some()
+        );
+        let out = detect(&mut l, &mut e, ack_at, |_| None, true);
+        assert_eq!(out.lost.len(), 1);
+        let (lost_ws, lost_tx, reason) = &out.lost[0];
+        assert_eq!(*lost_ws, sent1[0].1);
+        assert_eq!(*reason, LossReason::Time);
+        assert_eq!(lost_tx.records.len(), 1);
+        assert_eq!(out.retx_events.len(), 1, "one queued retransmit observed");
+        let ev = out.retx_events[0];
+        assert_eq!(ev.content, Content::Tile(sent1[0].0));
+        assert_eq!(ev.origin, sent1[0].1);
+        assert_eq!(ev.cause, RetxCause::Loss);
+
+        // record_retx=false: same verdict and retx, but no event allocation.
+        let (mut e, mut l, sent2) = sent(2, t0);
+        let (_, newest_ws) = sent2[1];
+        assert!(
+            l.resolve_at(newest_ws, Some((ack_at, Duration::from_millis(40))))
+                .is_some()
+        );
+        let out = detect(&mut l, &mut e, ack_at, |_| None, false);
+        assert_eq!(out.lost.len(), 1);
+        assert_eq!(out.lost[0].2, LossReason::Time);
+        assert_eq!(out.retx_queued, 1);
+        assert!(out.retx_events.is_empty());
     }
 
     /// A probe that queues nothing still restarts the timer, backed off: it
@@ -295,12 +363,12 @@ mod tests {
         let mut n = 0;
         e.tick_nacks_budgeted(t0, usize::MAX, usize::MAX, &mut n);
         let first = e.pto_deadline().expect("running");
-        let out = probe(&mut l, &mut e, first, |_| None).expect("due");
+        let out = probe(&mut l, &mut e, first, |_| None, false).expect("due");
         assert_eq!(out.retx_queued, 0, "premise: nothing queued");
         let second = e.pto_deadline().expect("restarted");
         assert!(second > first, "the timer restarted");
         let interval1 = second.duration_since(first);
-        let out = probe(&mut l, &mut e, second, |_| None).expect("due again");
+        let out = probe(&mut l, &mut e, second, |_| None, false).expect("due again");
         assert_eq!(out.retx_queued, 0);
         let third = e.pto_deadline().unwrap();
         assert!(
@@ -427,7 +495,7 @@ mod deferred_tests {
             if e.pto_due(t) {
                 probe_fired = true;
             }
-            let out = detect(&mut l, &mut e, t, |_| None);
+            let out = detect(&mut l, &mut e, t, |_| None, false);
             if out.retx_queued > 0 && queued_at.is_none() {
                 queued_at = Some(t);
             }
@@ -612,11 +680,11 @@ mod h264_tests {
         let (mut e, mut l, sent) = sent_frames(5, 8, t0);
         assert_eq!(sent.len(), 40);
         let due = e.pto_deadline().expect("fragments are outstanding");
-        let out = probe(&mut l, &mut e, due, |_| None).expect("due");
+        let out = probe(&mut l, &mut e, due, |_| None, false).expect("due");
         assert!(
             out.lost.is_empty(),
             "no fragment is declared lost by a stall: {:?}",
-            out.lost.iter().map(|(w, _)| *w).collect::<Vec<_>>()
+            out.lost.iter().map(|(w, _, _)| *w).collect::<Vec<_>>()
         );
         assert_eq!(out.retx_queued, PROBE_COUNT as u64);
         // They are the newest two, sent with new wire_seqs.
@@ -645,7 +713,7 @@ mod h264_tests {
         let t0 = Instant::now();
         let (mut e, mut l, sent) = sent_frames(1, 4, t0);
         let due = e.pto_deadline().unwrap();
-        probe(&mut l, &mut e, due, |_| None).unwrap();
+        probe(&mut l, &mut e, due, |_| None, false).unwrap();
         let mut n = 0;
         e.tick_loss_budgeted(due, usize::MAX, usize::MAX, &mut n);
         let copy = e.take_transmissions().pop().expect("a probe copy");
@@ -709,7 +777,7 @@ mod h264_tests {
             },
         );
         let due = e.pto_deadline().expect("armed");
-        let out = probe(&mut l, &mut e, due, |_| None).expect("due");
+        let out = probe(&mut l, &mut e, due, |_| None, false).expect("due");
         assert_eq!(out.forgotten.len(), 1, "one bundle");
         assert_eq!(out.forgotten_h264_records, 3, "three fragments");
     }
@@ -733,7 +801,7 @@ mod h264_tests {
         );
         e.on_departed(0, t0);
         let due = e.pto_deadline().expect("armed");
-        let out = probe(&mut l, &mut e, due, |_| None).expect("due");
+        let out = probe(&mut l, &mut e, due, |_| None, false).expect("due");
         assert!(out.lost.is_empty(), "no verdict: {:?}", out.lost.len());
         assert_eq!(out.forgotten.len(), sent.len());
         assert_eq!(l.len(), 0, "and they left the ledger");

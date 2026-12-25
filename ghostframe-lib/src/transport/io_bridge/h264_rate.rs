@@ -1227,7 +1227,14 @@ mod tests {
             dep_idx: None,
             info_at: Default::default(),
         };
-        b.note_h264_verdicts(&[(oldest, lost_tx)], t);
+        b.note_h264_verdicts(
+            &[(
+                oldest,
+                lost_tx,
+                crate::transport::transmission_ledger::LossReason::Pto,
+            )],
+            t,
+        );
         assert!(
             b.wire.reliable_emitter.pads.get(oldest).is_none(),
             "judged lost"

@@ -533,21 +533,69 @@ impl IoBridge {
     /// a loss for anything the clock called overdue, whether the path was
     /// dropping or only queueing.
     pub(super) fn expire_transmissions(&mut self, now: std::time::Instant) {
+        let record_retx = self.trace_active_fast();
         let table = &self.fec.block_table;
         let out = crate::transport::loss_path::detect(
             &mut self.loss.transmission_ledger,
             &mut self.wire.reliable_emitter,
             now,
             |b| table.protected_block(b),
+            record_retx,
         );
         self.fec.block_tx.protected_timer_suppressed += out.protected_suppressed;
         self.telemetry.instr.losses_declared += out.lost.len() as u64;
         self.telemetry.instr.loss_retx_requested += out.retx_queued;
         self.note_h264_verdicts(&out.lost, now);
-        for (wire_seq, tx) in out.lost {
+        if record_retx {
+            for (wire_seq, tx, reason) in &out.lost {
+                self.note_trace_loss_verdict(*wire_seq, tx, *reason);
+            }
+            self.note_trace_retx_events(&out.retx_events);
+        }
+        for (wire_seq, tx, _reason) in out.lost {
             self.report_loss(wire_seq, tx);
         }
         self.refresh_loss_rate(now);
+    }
+
+    /// Map one lost transmission's records onto trace frames and queue a
+    /// `LOSS` event for each with the verdict's wire reason.
+    fn note_trace_loss_verdict(
+        &mut self,
+        wire_seq: u32,
+        tx: &crate::transport::transmission_ledger::Transmission,
+        reason: crate::transport::transmission_ledger::LossReason,
+    ) {
+        use crate::transport::transmission_ledger::LossReason;
+        use ghostframe_protocol::trace::{TRACE_LOSS_PACKET, TRACE_LOSS_PTO, TRACE_LOSS_TIME};
+        let code = match reason {
+            LossReason::Packet => TRACE_LOSS_PACKET,
+            LossReason::Time => TRACE_LOSS_TIME,
+            LossReason::Pto => TRACE_LOSS_PTO,
+        };
+        for (_, content) in tx.records() {
+            if let Some(frame_seq) = Self::trace_content_frame(content) {
+                self.note_trace_loss(frame_seq, wire_seq, code);
+            }
+        }
+    }
+
+    /// Map queued retransmissions onto trace frames and queue `RETRANSMIT`
+    /// events with their trigger cause.
+    fn note_trace_retx_events(&mut self, events: &[crate::transport::loss_path::RetxEvent]) {
+        use crate::transport::reliable_emitter::RetxCause;
+        use ghostframe_protocol::trace::{TRACE_RETX_HANDOFF, TRACE_RETX_LOSS, TRACE_RETX_PROBE};
+        for ev in events {
+            let Some(frame_seq) = Self::trace_content_frame(ev.content) else {
+                continue;
+            };
+            let cause = match ev.cause {
+                RetxCause::Loss => TRACE_RETX_LOSS,
+                RetxCause::Probe => TRACE_RETX_PROBE,
+                RetxCause::Handoff => TRACE_RETX_HANDOFF,
+            };
+            self.note_trace_retransmit(frame_seq, Some(ev.origin), cause);
+        }
     }
 
     /// Feed one loss verdict to the estimators: the pending list (flushed to
@@ -653,12 +701,14 @@ impl IoBridge {
 
     /// Run the probe timeout if it is due (see `loss_path::probe`).
     pub(super) fn poll_pto(&mut self, now: std::time::Instant) {
+        let record_retx = self.trace_active_fast();
         let table = &self.fec.block_table;
         let Some(out) = crate::transport::loss_path::probe(
             &mut self.loss.transmission_ledger,
             &mut self.wire.reliable_emitter,
             now,
             |b| table.protected_block(b),
+            record_retx,
         ) else {
             return;
         };
@@ -676,7 +726,13 @@ impl IoBridge {
         self.telemetry.instr.losses_declared += out.lost.len() as u64;
         self.h264.stats.tx_forgotten += out.forgotten_h264_records;
         self.note_h264_verdicts(&out.lost, now);
-        for (wire_seq, tx) in out.lost {
+        if record_retx {
+            for (wire_seq, tx, reason) in &out.lost {
+                self.note_trace_loss_verdict(*wire_seq, tx, *reason);
+            }
+            self.note_trace_retx_events(&out.retx_events);
+        }
+        for (wire_seq, tx, _reason) in out.lost {
             self.report_loss(wire_seq, tx);
         }
         self.refresh_loss_rate(now);

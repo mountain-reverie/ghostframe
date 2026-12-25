@@ -166,6 +166,17 @@ impl IoBridge {
         // the exact send time of *that* transmission, not inferred from a
         // cache entry that a retransmission may have re-stamped since.
         let (ids, resolved) = self.resolve_ack_entries(entries, now_for_samples);
+        // Owner-only trace events: attach each acknowledged bundle's frame
+        // content to its traced frame's ACK facts.
+        if self.trace_active_fast() {
+            for (&id, (tx, _, late)) in ids.iter().zip(resolved.iter()) {
+                for (_, content) in tx.records() {
+                    if let Some(frame_seq) = Self::trace_content_frame(content) {
+                        self.note_trace_content_acked(frame_seq, content, id, *late);
+                    }
+                }
+            }
+        }
         // Both Live and Late resolutions release their content --
         // that release is the entire point of this phase, since
         // nothing else ever clears a cache entry acknowledged after
