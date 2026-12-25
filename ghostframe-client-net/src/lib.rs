@@ -1231,10 +1231,10 @@ impl ClientNet {
         self.drain_connection_events(now_us);
     }
 
-    /// Server trace records received for this session, oldest first (native
+    /// Server trace entries received for this session, oldest first (native
     /// only; bounded by the core ring).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn server_trace_records(&self) -> &[ghostframe_client_core::trace::ServerTraceRecord] {
+    pub fn server_trace_records(&self) -> &[ghostframe_client_core::trace::ServerTraceEntry] {
         self.core.server_trace_records()
     }
 

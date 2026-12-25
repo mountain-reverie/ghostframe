@@ -4,7 +4,10 @@
 
 use ghostframe_client_core::trace::SERVER_TRACE_RING_CAPACITY;
 use ghostframe_client_core::{ClientConfig, ClientCore, PollOutput};
-use ghostframe_protocol::trace::{ServerTraceRecord, TraceRecordWire};
+use ghostframe_protocol::trace::{
+    ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind, TraceEventWire,
+    TraceRecordWire,
+};
 
 fn test_core() -> ClientCore {
     let mut core = ClientCore::new(ClientConfig::default(), 0);
@@ -25,6 +28,10 @@ fn record(frame_seq: u32) -> ServerTraceRecord {
 
 fn record_frame(record: &ServerTraceRecord) -> Vec<u8> {
     TraceRecordWire::from_record(record).encode_frame()
+}
+
+fn entry(record: ServerTraceRecord) -> ServerTraceEntry {
+    ServerTraceEntry::new(record)
 }
 
 #[test]
@@ -62,7 +69,7 @@ fn server_trace_record_is_stored_only_while_capturing_and_cleared_on_off() {
     core.handle_server_stream(a, 20);
     assert!(core.server_trace_records().is_empty(), "partial frame held");
     core.handle_server_stream(b, 20);
-    assert_eq!(core.server_trace_records(), &[record(17)]);
+    assert_eq!(core.server_trace_records(), &[entry(record(17))]);
 
     core.set_trace_capture(false);
     assert!(
@@ -83,9 +90,9 @@ fn server_trace_ring_is_bounded_and_keeps_newest() {
     total_pushes(&mut core, SERVER_TRACE_RING_CAPACITY + 7);
     let got = core.server_trace_records();
     assert_eq!(got.len(), SERVER_TRACE_RING_CAPACITY);
-    assert_eq!(got[0].frame_seq, 7, "oldest dropped first");
+    assert_eq!(got[0].record.frame_seq, 7, "oldest dropped first");
     assert_eq!(
-        got[SERVER_TRACE_RING_CAPACITY - 1].frame_seq,
+        got[SERVER_TRACE_RING_CAPACITY - 1].record.frame_seq,
         (SERVER_TRACE_RING_CAPACITY + 6) as u32,
         "newest last"
     );
@@ -105,7 +112,7 @@ fn unknown_and_malformed_server_frames_keep_the_stream_in_step() {
     wire.extend_from_slice(&[0x03, 2, 0, 0xAA, 0xBB]); // truncated trace payload
     wire.extend_from_slice(&record_frame(&record(5)));
     core.handle_server_stream(&wire, 50);
-    assert_eq!(core.server_trace_records(), &[record(5)]);
+    assert_eq!(core.server_trace_records(), &[entry(record(5))]);
     assert_eq!(core.stats().samples_rejected(), 1);
 }
 
@@ -155,7 +162,7 @@ fn partial_trace_frame_across_re_enable_is_skipped_and_stream_stays_in_step() {
     // The next complete frame parses normally, proving the partial frame was
     // consumed rather than left to desynchronise the stream.
     core.handle_server_stream(&record_frame(&record(2)), 90);
-    assert_eq!(core.server_trace_records(), &[record(2)]);
+    assert_eq!(core.server_trace_records(), &[entry(record(2))]);
 }
 
 #[test]
@@ -172,7 +179,7 @@ fn clearing_server_trace_records_discards_a_partial_trace_frame() {
         "a frame begun before clear must not enter the cleared snapshot"
     );
     core.handle_server_stream(&record_frame(&record(2)), 90);
-    assert_eq!(core.server_trace_records(), &[record(2)]);
+    assert_eq!(core.server_trace_records(), &[entry(record(2))]);
 }
 
 #[test]
@@ -187,5 +194,44 @@ fn resetting_the_return_stream_drops_a_partial_frame_before_the_new_stream() {
     core.handle_server_stream(head, 70);
     core.reset_server_stream_parser();
     core.handle_server_stream(&record_frame(&record(2)), 80);
-    assert_eq!(core.server_trace_records(), &[record(2)]);
+    assert_eq!(core.server_trace_records(), &[entry(record(2))]);
+}
+
+#[test]
+fn server_trace_events_attach_to_their_core_entry_and_drop_unmatched() {
+    let mut core = test_core();
+    core.set_trace_capture(true);
+    let record = record(7);
+    let event = ServerTraceEvent {
+        kind: TraceEventKind::Loss,
+        offset_us: 55,
+        bundle_seq: Some(3),
+        reason: Some(1),
+        ..Default::default()
+    };
+    // An event before its record has no entry to attach to and is ignored.
+    core.handle_server_stream(
+        &TraceEventWire::from_event(record.frame_seq, &event).encode_frame(),
+        10,
+    );
+    assert!(core.server_trace_records().is_empty());
+    core.handle_server_stream(&record_frame(&record), 20);
+    core.handle_server_stream(
+        &TraceEventWire::from_event(record.frame_seq, &event).encode_frame(),
+        30,
+    );
+    assert_eq!(
+        core.server_trace_records(),
+        &[ServerTraceEntry {
+            record,
+            events: vec![event],
+        }]
+    );
+    assert_eq!(
+        core.stats().samples_rejected(),
+        0,
+        "a valid event without a matching frame is ignored, not rejected"
+    );
+    core.set_trace_capture(false);
+    assert!(core.server_trace_records().is_empty());
 }

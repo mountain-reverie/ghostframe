@@ -27,7 +27,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ghostframe_client_native::{DiagnosticsHandle, NativeDiagnosticsSnapshot};
+use ghostframe_client_native::{
+    DiagnosticsHandle, NativeDiagnosticsSnapshot, ServerTraceEvent, TraceEventKind,
+};
 use ghostframe_diagnostics::{
     ControlRequest, ControlResponse, Diagnostics, Mode, Snapshot, TokenTable, client_socket_path,
     ensure_socket_dir, same_uid, write_response,
@@ -456,6 +458,52 @@ fn sync_trace_capture(
     status
 }
 
+/// Snake-case name for one trace event kind, matching the CLI JSON parser.
+fn trace_event_kind_name(kind: TraceEventKind) -> &'static str {
+    match kind {
+        TraceEventKind::Ack => "ack",
+        TraceEventKind::Loss => "loss",
+        TraceEventKind::Retransmit => "retransmit",
+        TraceEventKind::FecRepair => "fec_repair",
+        TraceEventKind::FecRecovered => "fec_recovered",
+        TraceEventKind::FecDeclined => "fec_declined",
+        TraceEventKind::ContentRejected => "content_rejected",
+    }
+}
+
+/// One flat `server_trace_records` event object, matching the CLI parser:
+/// omitted `None` fields and false flags.
+fn trace_event_json(event: &ServerTraceEvent) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "kind".to_string(),
+        serde_json::Value::String(trace_event_kind_name(event.kind).to_string()),
+    );
+    object.insert("offset_us".to_string(), serde_json::json!(event.offset_us));
+    if let Some(value) = event.bundle_seq {
+        object.insert("bundle_seq".to_string(), serde_json::json!(value));
+    }
+    if let Some(value) = event.reason {
+        object.insert("reason".to_string(), serde_json::json!(value));
+    }
+    if let Some(value) = event.block_id {
+        object.insert("block_id".to_string(), serde_json::json!(value));
+    }
+    if let Some(value) = event.block_k {
+        object.insert("block_k".to_string(), serde_json::json!(value));
+    }
+    if let Some(value) = event.block_r {
+        object.insert("block_r".to_string(), serde_json::json!(value));
+    }
+    if event.late {
+        object.insert("late".to_string(), serde_json::Value::Bool(true));
+    }
+    if event.complete {
+        object.insert("complete".to_string(), serde_json::Value::Bool(true));
+    }
+    serde_json::Value::Object(object)
+}
+
 /// Build the allowlisted diagnostics snapshot payload for the client.
 ///
 /// Never includes hostnames, user names, paths, addresses, keysyms or
@@ -494,8 +542,9 @@ fn native_snapshot(
     let server_trace_records: Vec<serde_json::Value> = snapshot
         .server_trace_records
         .iter()
-        .map(|record| {
-            serde_json::json!({
+        .map(|entry| {
+            let record = &entry.record;
+            let mut value = serde_json::json!({
                 "frame_seq": record.frame_seq,
                 "input_echo": record.input_echo,
                 "echo_source": record.echo_source,
@@ -507,7 +556,13 @@ fn native_snapshot(
                 "pack_us": record.pack_us,
                 "send_us": record.send_us,
                 "bundle_seq": record.bundle_seq,
-            })
+                "input_us": record.input_us,
+            });
+            if !entry.events.is_empty() {
+                value["events"] =
+                    serde_json::Value::Array(entry.events.iter().map(trace_event_json).collect());
+            }
+            value
         })
         .collect();
     let mut tokens = TokenTable::default();
@@ -577,7 +632,10 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ghostframe_client_native::{InputLatency, ServerTraceRecord, TraceSample};
+    use ghostframe_client_native::{
+        InputLatency, ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
+        TraceSample,
+    };
     use ghostframe_diagnostics::{
         DEFAULT_CAPTURE_TTL_MS, Mode, client_socket_path, ensure_socket_dir, send_unix, socket_dir,
     };
@@ -625,21 +683,36 @@ mod tests {
         }
     }
 
-    fn sample_server_record() -> ServerTraceRecord {
-        ServerTraceRecord {
-            frame_seq: 7,
-            input_echo: 900,
-            echo_source: 1,
-            capture_us: 420,
-            stages: [300, 120],
-            capture_done_us: Some(100),
-            analyze_us: Some(80),
-            encode_us: Some(240),
-            pack_us: Some(10),
-            send_us: Some(5),
-            bundle_seq: Some(4),
-            input_us: None,
+    fn sample_server_record() -> ServerTraceEntry {
+        ServerTraceEntry {
+            record: ServerTraceRecord {
+                frame_seq: 7,
+                input_echo: 900,
+                echo_source: 1,
+                capture_us: 420,
+                stages: [300, 120],
+                capture_done_us: Some(100),
+                analyze_us: Some(80),
+                encode_us: Some(240),
+                pack_us: Some(10),
+                send_us: Some(5),
+                bundle_seq: Some(4),
+                input_us: Some(33),
+            },
+            events: Vec::new(),
         }
+    }
+
+    fn entry_with_loss_event() -> ServerTraceEntry {
+        let mut entry = sample_server_record();
+        entry.events.push(ServerTraceEvent {
+            kind: TraceEventKind::Loss,
+            offset_us: 55,
+            bundle_seq: Some(3),
+            reason: Some(1),
+            ..Default::default()
+        });
+        entry
     }
 
     fn sample_snapshot() -> NativeDiagnosticsSnapshot {
@@ -774,6 +847,8 @@ mod tests {
         assert_eq!(snap.data["server_trace_records"][0]["stages"][0], 300);
         assert_eq!(snap.data["server_trace_records"][0]["capture_done_us"], 100);
         assert_eq!(snap.data["server_trace_records"][0]["bundle_seq"], 4);
+        assert_eq!(snap.data["server_trace_records"][0]["input_us"], 33);
+        assert!(snap.data["server_trace_records"][0].get("events").is_none());
 
         let response = handle_native_request(
             &diag,
@@ -1269,5 +1344,46 @@ mod tests {
         }
         assert!(message.contains("<PATH-"), "{message}");
         assert!(message.contains("<TOKEN-"), "{message}");
+    }
+
+    #[test]
+    fn native_snapshot_serializes_server_trace_events_flat() {
+        let snapshot = NativeDiagnosticsSnapshot {
+            server_trace_records: vec![entry_with_loss_event()],
+            ..Default::default()
+        };
+        let out = native_snapshot(snapshot, 1, "1.0");
+        assert!(out.data.get("server_trace_records").is_some());
+        assert_eq!(
+            out.data["server_trace_records"][0]["events"][0]["kind"],
+            "loss"
+        );
+        assert!(out.data["server_trace_records"][0].get("record").is_none());
+        assert_eq!(out.data["server_trace_records"][0]["frame_seq"], 7);
+        assert_eq!(out.data["server_trace_records"][0]["input_us"], 33);
+        assert_eq!(
+            out.data["server_trace_records"][0]["events"][0]["offset_us"],
+            55
+        );
+        assert_eq!(
+            out.data["server_trace_records"][0]["events"][0]["bundle_seq"],
+            3
+        );
+        assert_eq!(
+            out.data["server_trace_records"][0]["events"][0]["reason"],
+            1
+        );
+        assert!(
+            out.data["server_trace_records"][0]["events"][0]
+                .get("late")
+                .is_none(),
+            "false optional flags are omitted"
+        );
+        assert!(
+            out.data["server_trace_records"][0]["events"][0]
+                .get("block_id")
+                .is_none(),
+            "absent optional fields are omitted"
+        );
     }
 }
