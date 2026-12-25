@@ -948,6 +948,7 @@ fn server_trace_record_from_json(value: &Value) -> Option<ServerTraceRecord> {
         pack_us: optional("pack_us")?,
         send_us: optional("send_us")?,
         bundle_seq: optional("bundle_seq")?,
+        input_us: None,
     })
 }
 

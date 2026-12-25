@@ -638,6 +638,7 @@ mod tests {
             pack_us: Some(10),
             send_us: Some(5),
             bundle_seq: Some(4),
+            input_us: None,
         }
     }
 
