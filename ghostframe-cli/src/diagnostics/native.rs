@@ -1352,7 +1352,16 @@ mod tests {
             server_trace_records: vec![entry_with_loss_event()],
             ..Default::default()
         };
+        let expected_entries = snapshot.server_trace_records.clone();
         let out = native_snapshot(snapshot, 1, "1.0");
+        let (parsed, skipped) = crate::diagnostics::parse_server_trace_records_value(
+            out.data.get("server_trace_records"),
+        );
+        assert_eq!(
+            skipped, 0,
+            "native snapshot events round-trip through the parser"
+        );
+        assert_eq!(parsed, expected_entries);
         assert!(out.data.get("server_trace_records").is_some());
         assert_eq!(
             out.data["server_trace_records"][0]["events"][0]["kind"],

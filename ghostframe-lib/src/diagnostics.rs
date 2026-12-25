@@ -52,8 +52,10 @@ pub struct DiagnosticSnapshot {
     pub queued_ack_latency_count: u64,
     /// Populated by the server trace ring while capture is active; empty
     /// when off, expired or from another generation.
+    #[serde(default)]
     pub recent_traces: Vec<ServerTraceEntry>,
     /// Trace events dropped past the per-frame cap while capture is active.
+    #[serde(default)]
     pub recent_trace_events_dropped: u64,
     /// Capture generation `recent_traces` belongs to (internal, not exported
     /// in JSON). Kept alongside the snapshot so a control request served
@@ -326,6 +328,33 @@ mod tests {
             reason: Some(1),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn older_snapshots_without_trace_fields_still_deserialize() {
+        let snapshot: DiagnosticSnapshot = serde_json::from_value(serde_json::json!({
+            "connected_sessions": 1,
+            "wire_epoch": 3,
+            "bwe_bitrate_bps": 0,
+            "capacity_bps": 0,
+            "send_errs": 0,
+            "emitter_loss_path_resends": 0,
+            "emitter_retransmit_attempts": 0,
+            "emitter_ack_hit": 0,
+            "emitter_nack_hit": 0,
+            "h264_stalled": false,
+            "h264_frame_acks_received": 0,
+            "transport_cwnd": 0,
+            "transport_lost_packets": 0,
+            "probes_completed": 0,
+            "probes_abandoned": 0,
+            "ack_latency_count": 0,
+            "queued_ack_latency_count": 0
+        }))
+        .expect("older snapshots without the trace fields parse");
+        assert_eq!(snapshot.connected_sessions, 1);
+        assert!(snapshot.recent_traces.is_empty());
+        assert_eq!(snapshot.recent_trace_events_dropped, 0);
     }
 
     #[test]

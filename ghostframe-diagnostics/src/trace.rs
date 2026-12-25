@@ -680,14 +680,46 @@ mod tests {
             .find(|s| s.name == "server.frame.pack_send")
             .unwrap();
         assert_eq!(transport_or_pack.events.len(), 2);
-        assert_eq!(transport_or_pack.events[0].name, "ghostframe.server.loss");
-        assert_eq!(transport_or_pack.events[1].name, "ghostframe.server.ack");
-        assert!(
-            transport_or_pack
-                .events
+        let loss = &transport_or_pack.events[0];
+        let ack = &transport_or_pack.events[1];
+        assert_eq!(loss.name, "ghostframe.server.loss");
+        assert_eq!(ack.name, "ghostframe.server.ack");
+        let frame_start = root.start_unix_nano + 300 * 1_000;
+        assert_eq!(loss.time_unix_nano, frame_start + 40 * 1_000);
+        assert_eq!(ack.time_unix_nano, frame_start + 80 * 1_000);
+        assert!(loss.time_unix_nano >= root.start_unix_nano);
+        assert!(ack.time_unix_nano <= root.end_unix_nano);
+        let attrs = |event: &SpanEvent| -> Vec<(String, AttrValue)> {
+            event
+                .attributes
                 .iter()
-                .all(|e| e.time_unix_nano >= root.start_unix_nano
-                    && e.time_unix_nano <= root.end_unix_nano)
+                .map(|a| (a.key.clone(), a.value.clone()))
+                .collect()
+        };
+        assert_eq!(
+            attrs(loss),
+            vec![
+                (
+                    "ghostframe.event".to_string(),
+                    AttrValue::String("loss".to_string())
+                ),
+                ("ghostframe.offset_us".to_string(), AttrValue::Int(40)),
+                ("bundle_seq".to_string(), AttrValue::Int(7)),
+                ("reason".to_string(), AttrValue::Int(1)),
+            ]
+        );
+        assert_eq!(
+            attrs(ack),
+            vec![
+                (
+                    "ghostframe.event".to_string(),
+                    AttrValue::String("ack".to_string())
+                ),
+                ("ghostframe.offset_us".to_string(), AttrValue::Int(80)),
+                ("bundle_seq".to_string(), AttrValue::Int(7)),
+                ("late".to_string(), AttrValue::Bool(true)),
+                ("complete".to_string(), AttrValue::Bool(true)),
+            ]
         );
         for e in &transport_or_pack.events {
             for a in &e.attributes {
@@ -748,8 +780,30 @@ mod tests {
         assert_eq!(gap.events.len(), 1);
         assert_eq!(gap.events[0].name, "ghostframe.server.loss");
         let root = &spans[0];
+        assert_eq!(
+            gap.events[0].time_unix_nano,
+            root.start_unix_nano + 300 * 1_000 + 40 * 1_000,
+            "event offset is measured from the frame's capture-start mark"
+        );
         assert!(gap.events[0].time_unix_nano >= root.start_unix_nano);
         assert!(gap.events[0].time_unix_nano <= root.end_unix_nano);
+        let event_attrs: Vec<(String, AttrValue)> = gap.events[0]
+            .attributes
+            .iter()
+            .map(|a| (a.key.clone(), a.value.clone()))
+            .collect();
+        assert_eq!(
+            event_attrs,
+            vec![
+                (
+                    "ghostframe.event".to_string(),
+                    AttrValue::String("loss".to_string())
+                ),
+                ("ghostframe.offset_us".to_string(), AttrValue::Int(40)),
+                ("bundle_seq".to_string(), AttrValue::Int(7)),
+                ("reason".to_string(), AttrValue::Int(1)),
+            ]
+        );
     }
 
     #[test]

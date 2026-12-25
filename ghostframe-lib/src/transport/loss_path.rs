@@ -348,6 +348,30 @@ mod tests {
         assert!(out.retx_events.is_empty());
     }
 
+    /// The probe records queued retransmit events only when the caller asks
+    /// (the capture-active path); `false` leaves the vector empty.
+    #[test]
+    fn probe_records_retx_events_only_when_requested() {
+        let t0 = Instant::now();
+        let (mut e, mut l, passes) = sent(2, t0);
+        let due = e.pto_deadline().expect("running");
+        let out = probe(&mut l, &mut e, due, |_| None, true).expect("due");
+        assert_eq!(out.retx_queued, 2);
+        assert_eq!(out.retx_events.len(), 2, "one event per queued probe retx");
+        for ev in &out.retx_events {
+            assert_eq!(ev.cause, RetxCause::Probe);
+            let key = ev.content.tile().expect("tile pass");
+            assert!(passes.iter().any(|(sent_key, _)| *sent_key == key));
+            assert!(passes.iter().any(|(_, ws)| *ws == ev.origin));
+        }
+
+        let (mut e, mut l, _sent) = sent(2, t0);
+        let due = e.pto_deadline().expect("running");
+        let out = probe(&mut l, &mut e, due, |_| None, false).expect("due");
+        assert_eq!(out.retx_queued, 2);
+        assert!(out.retx_events.is_empty());
+    }
+
     /// A probe that queues nothing still restarts the timer, backed off: it
     /// neither spins nor repeats at the same interval.
     #[test]

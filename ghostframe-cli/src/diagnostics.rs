@@ -1061,6 +1061,7 @@ fn server_record_richness(record: &ServerTraceRecord) -> u8 {
         record.pack_us,
         record.send_us,
         record.bundle_seq,
+        record.input_us,
     ]
     .iter()
     .filter(|field| field.is_some())
@@ -2752,11 +2753,26 @@ mod tests {
         let mut target = vec![rich_entry_without_events(42, 1000)];
         merge_server_trace_records(&mut target, std::slice::from_ref(&new));
         assert_eq!(target[0].events.len(), 2);
+        merge_server_trace_records(&mut target, std::slice::from_ref(&new));
+        assert_eq!(
+            target[0].events.len(),
+            2,
+            "duplicate events dedupe on merge"
+        );
+        assert_eq!(target[0].record.input_us, Some(5));
         // reverse order: incoming poorer record still adds its events and keeps richer fields
         let mut target2 = vec![new];
         merge_server_trace_records(&mut target2, &[rich_entry_without_events(42, 1000)]);
         assert_eq!(target2[0].events.len(), 2);
         assert!(target2[0].record.encode_us.is_some());
+        // A record that differs only by input_us is richer and replaces fields.
+        let with_input = rich_entry_without_events(42, 1000);
+        assert_eq!(with_input.record.input_us, Some(5));
+        let mut without_input = with_input.clone();
+        without_input.record.input_us = None;
+        let mut target3 = vec![without_input];
+        merge_server_trace_records(&mut target3, &[with_input]);
+        assert_eq!(target3[0].record.input_us, Some(5));
     }
 
     #[test]
