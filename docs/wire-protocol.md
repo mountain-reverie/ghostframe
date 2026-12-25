@@ -916,13 +916,18 @@ without it yields no event) and an unknown kind byte is malformed. `offset_us` i
 frame's server capture-start mark (wrapping u32). `reason` is kind-specific:
 `LOSS` `Packet=0|Time=1|Pto=2`; `RETRANSMIT` `Loss=0|Probe=1|Handoff=2`;
 `FEC_REPAIR` close kind `KMax=0|Time=1|Empty=2|Mtu=3|Declined=4`; `FEC_DECLINED`
-optional; `ACK` flags. `flags` bit 0 is a late ACK, bit 1 is an ACK that
-completes the frame. `block_id`/`block_k`/`block_r` are the FEC block's
-sequence ID, sources and repair rows. Event payloads are bounded to 64 bytes;
-a server stores/emits at most 16 events per traced frame (coalescing exact
-duplicates first and counting further drops). An unknown event field is skipped
-by its `len`; a short known field is malformed. The field and message are
-append-only additions and do not bump `WIRE_EPOCH`.
+`reason` is optional (absent when no close reason applies); `ACK` flags.
+`flags` bit 0 is a late ACK, bit 1 is an ACK that completes the frame; a
+completion is emitted when the frame's outstanding content set empties, and
+new content submitted after a completion re-arms completion for its final
+acknowledgement (all ACK events share the per-frame event cap). `block_id`/
+`block_k`/`block_r` are the FEC block's sequence ID, sources and repair rows.
+Event payloads are bounded to 64 bytes; a server stores/emits at most 16
+events per traced frame (coalescing exact duplicates first and counting
+further drops). An unknown event field is skipped by its `len`; a known field
+longer than its defined width is read for its prefix; a short known field is
+malformed. The field and message are append-only additions and do not bump
+`WIRE_EPOCH`.
 
 ## 9. Input-to-display latency echo
 
