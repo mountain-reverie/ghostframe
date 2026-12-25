@@ -637,6 +637,9 @@ pub(crate) struct TileDispatchFrame<'a> {
     pub pixels: &'a [u8],
     pub stride: u32,
     pub seq: u32,
+    /// Traced frame whose encode-done mark waits for fallback CDF 5/3
+    /// encoding inside dispatch; `None` for untraced/CPU paths.
+    pub trace_encode_frame: Option<u32>,
 }
 
 /// Turn the GPU processor's init result into the production backend, or a

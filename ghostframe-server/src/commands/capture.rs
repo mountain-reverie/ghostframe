@@ -434,6 +434,8 @@ pub(crate) async fn run(
             crate::capture::ingest_feedback(&mut backend, net, feedback_buf.drain(..));
         }
         let consumes = cfg.damage_mode == DamageMode::On;
+        // One atomic hint read per tick: off adds no capture clock read.
+        backend.set_capture_trace(diagnostics.maybe_capturing());
         let (_damage, grabbed) = match net.as_mut() {
             // The net plans the tick before the grab in both modes, so a
             // failed grab counts as a tick in both; only `on` acts on the plan.

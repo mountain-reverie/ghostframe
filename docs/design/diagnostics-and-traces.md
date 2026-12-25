@@ -78,11 +78,13 @@ tree. The scope as built:
   snapshots expose each entry flat with an optional `events` array, the
   native client parses `TRACE_EVENT` only when capture is enabled (non-wasm),
   CLI merge dedupes events and keeps a richer record's fields, and bundle
-  assembly attaches allowlisted `SpanEvent`s to `server.frame.pack_send` (or
-  `transport.gap` when that span is absent) on the client-anchored timeline.
-  Browser wasm still compiles no trace-event handling or OTel crate and stays
-  under the 880 KiB gate. Off-path trace hooks add no clock reads, allocations
-  or events.
+  assembly exports measured `input_us` as `server.input.receive_inject`,
+  splits producer capture out of the echo wait once (never double-counting
+  it), and attaches allowlisted `SpanEvent`s to `server.frame.pack_send` (or
+  `transport.gap`, or the root span when neither exists) on the
+  client-anchored timeline. Browser wasm still compiles no trace-event
+  handling or OTel crate and stays under the 880 KiB gate. Off-path trace
+  hooks and capture add no clock reads, allocations or events.
 - **Deferred to Phase 2/3.** The finer client-side
   receive/decode/render/present spans (T7), on-demand trigger/sampling/
   overhead guards (T8), trace summary UI (T9) and broader e2e coverage (T10)

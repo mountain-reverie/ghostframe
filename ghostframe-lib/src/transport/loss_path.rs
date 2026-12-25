@@ -33,12 +33,14 @@ pub(crate) fn time_threshold(rtt: &RttEstimator) -> Duration {
     rtt.srtt().max(rtt.latest_rtt()) * 9 / 8
 }
 
-/// One retransmission the loss path queued for frame content. `origin` is the
-/// bundle/transmission whose verdict or probe triggered it.
+/// One retransmission the loss path queued for frame content. `origin` is
+/// the bundle whose verdict or probe triggered it, when known. Deferred
+/// resends carry the judged record id rather than a bundle id, so they leave
+/// this `None` instead of exporting a record id as `bundle_seq`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RetxEvent {
     pub content: Content,
-    pub origin: u32,
+    pub origin: Option<u32>,
     pub cause: RetxCause,
 }
 
@@ -105,7 +107,7 @@ pub(crate) fn detect(
                 if record_retx {
                     out.retx_events.push(RetxEvent {
                         content,
-                        origin: ws,
+                        origin: Some(ws),
                         cause: RetxCause::Loss,
                     });
                 }
@@ -113,13 +115,13 @@ pub(crate) fn detect(
         }
         out.lost.push((ws, tx, reason));
     }
-    for (key, ws) in emitter.take_due_deferred(now, PROBE_COUNT) {
-        if emitter.request_retransmit(key, ws, RetxCause::Probe) == RetxRequest::Queued {
+    for (key, judged_ws) in emitter.take_due_deferred(now, PROBE_COUNT) {
+        if emitter.request_retransmit(key, judged_ws, RetxCause::Probe) == RetxRequest::Queued {
             out.retx_queued += 1;
             if record_retx {
                 out.retx_events.push(RetxEvent {
                     content: key,
-                    origin: ws,
+                    origin: None,
                     cause: RetxCause::Probe,
                 });
             }
@@ -194,7 +196,7 @@ pub(crate) fn probe(
                         if record_retx {
                             out.retx_events.push(RetxEvent {
                                 content,
-                                origin: ws,
+                                origin: Some(ws),
                                 cause: RetxCause::Probe,
                             });
                         }
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(out.retx_events.len(), 1, "one queued retransmit observed");
         let ev = out.retx_events[0];
         assert_eq!(ev.content, Content::Tile(sent1[0].0));
-        assert_eq!(ev.origin, sent1[0].1);
+        assert_eq!(ev.origin, Some(sent1[0].1));
         assert_eq!(ev.cause, RetxCause::Loss);
 
         // record_retx=false: same verdict and retx, but no event allocation.
@@ -362,7 +364,10 @@ mod tests {
             assert_eq!(ev.cause, RetxCause::Probe);
             let key = ev.content.tile().expect("tile pass");
             assert!(passes.iter().any(|(sent_key, _)| *sent_key == key));
-            assert!(passes.iter().any(|(_, ws)| *ws == ev.origin));
+            assert!(
+                ev.origin
+                    .is_some_and(|origin| { passes.iter().any(|(_, ws)| *ws == origin) })
+            );
         }
 
         let (mut e, mut l, _sent) = sent(2, t0);
@@ -519,8 +524,13 @@ mod deferred_tests {
             if e.pto_due(t) {
                 probe_fired = true;
             }
-            let out = detect(&mut l, &mut e, t, |_| None, false);
+            let out = detect(&mut l, &mut e, t, |_| None, true);
             if out.retx_queued > 0 && queued_at.is_none() {
+                assert_eq!(out.retx_events.len(), 1);
+                assert_eq!(
+                    out.retx_events[0].origin, None,
+                    "deferred resend must not export the judged record id as bundle_seq"
+                );
                 queued_at = Some(t);
             }
         }

@@ -594,7 +594,7 @@ impl IoBridge {
                 RetxCause::Probe => TRACE_RETX_PROBE,
                 RetxCause::Handoff => TRACE_RETX_HANDOFF,
             };
-            self.note_trace_retransmit(frame_seq, Some(ev.origin), cause);
+            self.note_trace_retransmit(frame_seq, ev.origin, cause);
         }
     }
 

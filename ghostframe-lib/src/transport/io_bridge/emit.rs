@@ -571,6 +571,7 @@ impl IoBridge {
             pixels,
             stride,
             seq,
+            trace_encode_frame,
         } = frame;
         // Grid sync — keep scheduler in lockstep with the dirty-detection grid.
         if self.tile.scheduler.cols() != grid.cols || self.tile.scheduler.rows() != grid.rows {
@@ -591,6 +592,8 @@ impl IoBridge {
         // sets each tile's state to Cdf53, so the loop below skips it like
         // any other Cdf53 tile.
         let mut failed_fallback: Vec<(u32, u32)> = Vec::new();
+        let fallback_trace_active = self.trace_active_fast();
+        let mut fallback_lap = frame::Lap::new(fallback_trace_active);
         {
             use crate::tile::CodecState;
             let has_payload = |palrle: &Option<&mut HashMap<(u32, u32), Vec<u8>>>,
@@ -626,6 +629,21 @@ impl IoBridge {
             if !fallback.is_empty() {
                 failed_fallback = self.commit_cdf53_fallback(&fallback, grid, pixels, stride);
             }
+        }
+        if fallback_trace_active {
+            let fallback_us = fallback_lap.lap();
+            if fallback_us > 0 {
+                self.add_trace_stage(
+                    seq,
+                    trace_service::TraceStageField::Encode,
+                    u32::try_from(fallback_us).unwrap_or(u32::MAX),
+                );
+            }
+        }
+        // Encoding (including any fallback round trip above) is complete;
+        // scheduler submission below is pack.
+        if let Some(trace_seq) = trace_encode_frame {
+            self.mark_trace_encode_done(trace_seq);
         }
 
         for &(tile_x, tile_y) in dirty {

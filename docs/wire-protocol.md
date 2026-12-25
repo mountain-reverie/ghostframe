@@ -914,7 +914,9 @@ server writes the frame's `TRACE_RECORD` before any of its events. `kind`: 1
 `FEC_DECLINED`, 7 `CONTENT_REJECTED`; `kind` is mandatory (an event payload
 without it yields no event) and an unknown kind byte is malformed. `offset_us` is microseconds since the traced
 frame's server capture-start mark (wrapping u32). `reason` is kind-specific:
-`LOSS` `Packet=0|Time=1|Pto=2`; `RETRANSMIT` `Loss=0|Probe=1|Handoff=2`;
+`LOSS` `Packet=0|Time=1|Pto=2`; `RETRANSMIT` `Loss=0|Probe=1|Handoff=2`
+(its `bundle_seq` is the triggering/source bundle when known; a deferred
+resend leaves it omitted rather than exporting a record sequence);
 `FEC_REPAIR` close kind `KMax=0|Time=1|Empty=2|Mtu=3|Declined=4`; `FEC_DECLINED`
 `reason` is optional (absent when no close reason applies); `ACK` flags.
 `flags` bit 0 is a late ACK, bit 1 is an ACK that completes the frame; a

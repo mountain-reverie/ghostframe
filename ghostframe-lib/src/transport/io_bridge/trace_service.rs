@@ -365,6 +365,13 @@ impl TraceService {
         }
     }
 
+    /// Forget a FEC block's frame association when a new block reuses its id.
+    pub(super) fn reset_block_frames(&mut self, block_id: u16) {
+        if self.block_frames.remove(&block_id).is_some() {
+            self.block_order.retain(|id| *id != block_id);
+        }
+    }
+
     /// Remember the traced frames carried by a sealed SOURCE bundle's FEC
     /// block, bounded oldest-evicted like the trace ring.
     pub(super) fn register_block_frames(&mut self, block_id: u16, frames: &[u32]) {
@@ -726,7 +733,12 @@ impl IoBridge {
                 self.note_trace_content_submitted(seq, r.content);
             }
         }
-        if let Some((block_id, _)) = b.block {
+        if let Some((block_id, source_idx)) = b.block {
+            if source_idx == 0 {
+                // A new block reuses this id even if none of its sources are
+                // traced; drop the old block's association first.
+                self.trace.reset_block_frames(block_id);
+            }
             let mut frames: Vec<u32> = Vec::new();
             for r in &b.records {
                 if let Some(seq) = Self::trace_content_frame(r.content)
@@ -2448,6 +2460,7 @@ mod tests {
         }
         fn finish_discard(&mut self) {}
         fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
+            std::thread::sleep(std::time::Duration::from_millis(2));
             Ok(tiles.iter().map(|t| Cdf53Encoded::of_tile(t)).collect())
         }
     }
@@ -2569,6 +2582,52 @@ mod tests {
         assert!(r.pack_us.is_some(), "pack measured at the first seal");
         assert!(r.send_us.is_some(), "send measured at the first offer");
         assert!(r.bundle_seq.is_some(), "bundle_seq names the first bundle");
+    }
+
+    #[tokio::test]
+    async fn fallback_encoding_is_timed_into_encode_before_encode_done() {
+        use crate::tile::CodecState;
+        use crate::transport::io_bridge::TileDispatchFrame;
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        b.set_frame_backend(Box::new(NoopTraceBackend));
+        b.tile.scheduler.resize(4, 4);
+        b.tile.metrics_tracker.resize(4, 4);
+        b.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::PalRle { palette_id: 1 };
+        push_echo(&mut b, 42, 0x42);
+        let pixels = vec![0x40u8; 128 * 128 * 4];
+        let grid = TileGrid::new(128, 128);
+        let _ = b.dispatch_dirty_tiles_via_scheduler(
+            &[(0, 0)],
+            &grid,
+            TileDispatchFrame {
+                pixels: &pixels,
+                stride: 128 * 4,
+                seq: 42,
+                trace_encode_frame: Some(42),
+            },
+            1200,
+            SchedulerEmissionPolicy::GpuClassifierDriven,
+            None,
+        );
+        let pending = b
+            .trace
+            .pending
+            .get(&42)
+            .expect("pending trace from the frame's FRAME_INFO");
+        assert!(
+            pending.record.encode_us.expect("fallback encode marked") >= 1_000,
+            "fallback CDF 5/3 round trip belongs to encode_us: {:?}",
+            pending.record.encode_us
+        );
+        assert_eq!(
+            pending.record.pack_us, None,
+            "pack is measured at the first bundle seal after encode-done"
+        );
+        assert!(pending.encode_done_us.is_some());
     }
 
     /// H.264 marks `encode_us` from the backend's `au.meta.encode_us` (not
@@ -3180,6 +3239,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reused_fec_block_id_drops_the_old_frame_association() {
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 76, 0x76);
+        let mut source = fake_sealed_bundle_for(76, 1);
+        source.block = Some((5, 0));
+        b.note_trace_frame_bundle_sealed(&source);
+        assert_eq!(b.trace.frames_for_block(5), vec![76]);
+
+        // A new untraced block reuses block id 5: its source has no traced
+        // frame, but the old association must still be cleared.
+        let mut untraced = fake_sealed_bundle_for(999, 2);
+        untraced.block = Some((5, 0));
+        b.note_trace_frame_bundle_sealed(&untraced);
+        assert!(
+            b.trace.frames_for_block(5).is_empty(),
+            "reused block id must not inherit the old frame association"
+        );
+
+        // A later traced source in the same reused block adds its frame.
+        let mut traced = fake_sealed_bundle_for(76, 3);
+        traced.block = Some((5, 1));
+        b.note_trace_frame_bundle_sealed(&traced);
+        assert_eq!(b.trace.frames_for_block(5), vec![76]);
+    }
+
+    #[tokio::test]
     async fn fec_repair_and_recovered_and_content_rejected_map_block_and_bundle_to_frame() {
         use crate::transport::reliable_emitter::EmitKey;
         use ghostframe_protocol::fec::repair_status::{DeclineReason, StatusRecord};
@@ -3548,15 +3636,22 @@ mod tests {
             .first()
             .expect("submitted transmission")
             .wire_seq;
+        let source_bundle = 77;
+        assert_ne!(source_bundle, ws, "record id differs from source bundle id");
         b.execute_block_actions(vec![Action::HandOffTile {
             block_id: 3,
             records: vec![(ws, Content::Tile(key))],
+            bundle_seqs: vec![source_bundle],
         }]);
         let frames = take_frames(&mut b);
         assert_eq!(frames.len(), 1, "handoff retransmit event");
         let ev = decode_trace_event(&frames[0].1);
         assert_eq!(ev.kind, TraceEventKind::Retransmit);
-        assert_eq!(ev.bundle_seq, Some(ws));
+        assert_eq!(
+            ev.bundle_seq,
+            Some(source_bundle),
+            "handoff exports the source bundle id, not the record wire_seq"
+        );
         assert_eq!(ev.reason, Some(TRACE_RETX_HANDOFF));
     }
 

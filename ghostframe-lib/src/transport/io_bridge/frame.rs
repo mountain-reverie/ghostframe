@@ -719,6 +719,7 @@ impl IoBridge {
                 pixels: &frame.pixels,
                 stride: frame.stride,
                 seq,
+                trace_encode_frame: None,
             },
             max_frag,
             SchedulerEmissionPolicy::TestCdf53All,
@@ -2604,11 +2605,6 @@ impl IoBridge {
             "process_frame_gpu: about to dispatch"
         );
 
-        // Encoding is done here: everything from dispatch/submission through
-        // the first bundle seal is `pack_us` (the encode-done mark is after
-        // the debug line so logging is in neither encode nor pack).
-        self.mark_trace_encode_done(seq);
-
         // Real CPU time, deliberately not `now_std()`: this is what
         // the frame cost the encode thread, which a paused tokio
         // clock would report as zero.
@@ -2617,6 +2613,8 @@ impl IoBridge {
             reason = "real CPU time of the dispatch, not protocol time (see the comment above)"
         )]
         let dispatch_started = std::time::Instant::now();
+        // Dispatch runs any PalRle fallback CDF 5/3 encode before it marks
+        // encoding complete; scheduler submission after that mark is pack_us.
         let stats = self.dispatch_dirty_tiles_via_scheduler(
             dirty_xy,
             &grid,
@@ -2624,6 +2622,7 @@ impl IoBridge {
                 pixels,
                 stride: frame.stride,
                 seq,
+                trace_encode_frame: Some(seq),
             },
             max_frag,
             SchedulerEmissionPolicy::GpuClassifierDriven,

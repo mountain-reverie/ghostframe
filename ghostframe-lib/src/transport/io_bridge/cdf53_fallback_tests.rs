@@ -55,6 +55,7 @@ fn dispatch(
             pixels,
             stride: W * 4,
             seq: 1,
+            trace_encode_frame: None,
         },
         1200,
         SchedulerEmissionPolicy::GpuClassifierDriven,

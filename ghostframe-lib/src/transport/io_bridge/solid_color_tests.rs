@@ -49,6 +49,7 @@ fn solid_payloads(b: &mut IoBridge, pixels: &[u8], dirty: &[(u32, u32)]) -> Vec<
             pixels,
             stride: W * 4,
             seq: 1,
+            trace_encode_frame: None,
         },
         1200,
         SchedulerEmissionPolicy::GpuClassifierDriven,
