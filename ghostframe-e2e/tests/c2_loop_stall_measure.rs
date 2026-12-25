@@ -237,6 +237,7 @@ async fn scenario(name: &str, w: u32, h: u32, dirty_frac: f64) {
                 timestamp_us: 0,
                 content: ghostframe_lib::Content::Pixels,
                 damage: ghostframe_lib::FrameDamage::Unknown,
+                capture_start_ns: 0,
                 capture_done_ns: 0,
                 input_echo: None,
             });

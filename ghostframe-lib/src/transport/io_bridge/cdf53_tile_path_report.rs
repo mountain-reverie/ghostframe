@@ -239,6 +239,7 @@ fn submission(w: u32, h: u32, px: &[u8], damage: FrameDamage) -> FrameSubmission
         timestamp_us: 0,
         content: Content::Pixels,
         damage,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     }
@@ -255,6 +256,7 @@ fn unchanged(w: u32, h: u32) -> FrameSubmission {
         timestamp_us: 0,
         content: Content::Unchanged,
         damage: FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     }

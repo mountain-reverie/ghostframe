@@ -11,17 +11,21 @@
 
 use super::*;
 
-use ghostframe_diagnostics::trace::{SERVER_TRACE_RING_CAPACITY, ServerTraceRecord, TraceRing};
+use crate::transport::fec_tx::packer::SealedBundle;
+use crate::transport::reliable_emitter::Content;
+use ghostframe_diagnostics::trace::{
+    SERVER_TRACE_RING_CAPACITY, ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceRing,
+};
 use ghostframe_protocol::trace::TraceRecordWire;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 /// Snapshot of the server trace ring published to `GhostframeServer`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TraceSnapshot {
-    /// Capture generation the records belong to (`None` when off/expired).
+    /// Capture generation the entries belong to (`None` when off/expired).
     pub generation: Option<u64>,
-    /// Newest bounded records, oldest first.
-    pub recent_traces: Vec<ServerTraceRecord>,
+    /// Newest bounded entries, oldest first.
+    pub recent_traces: Vec<ServerTraceEntry>,
 }
 
 /// Trace service counters (cumulative for this bridge).
@@ -33,21 +37,70 @@ pub(super) struct TraceCounters {
     pub(super) records_dropped_no_stream: u64,
     pub(super) encode_failures: u64,
     pub(super) subscribes_refused: u64,
+    /// Pending traces dropped before finalization (demotion, forget, capture
+    /// generation change, bundle drop, pending-table bound).
+    pub(super) pending_aborted: u64,
+}
+
+/// Which fine record stage a Task 4 mark populates.
+#[allow(dead_code, reason = "Task 4 stage hooks call these")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TraceStageField {
+    CaptureDone,
+    Analyze,
+    Encode,
+    Pack,
+}
+
+/// A traced frame whose `TRACE_RECORD` is still pending its first bundle offer.
+#[derive(Debug, Clone)]
+pub(super) struct PendingTrace {
+    pub(super) record: ServerTraceRecord,
+    pub(super) owner: ConnectionHandle,
+    pub(super) generation: u64,
+    pub(super) trace_started_us: u32,
+    pub(super) encode_done_us: Option<u32>,
+    pub(super) sealed_at_us: Option<u32>,
+    pub(super) first_bundle_seq: Option<u32>,
+    /// Events observed while the record is pending; Task 5 flushes them in
+    /// order right after the record.
+    #[allow(dead_code, reason = "queued trace events; Task 5 fills and flushes")]
+    pub(super) events: Vec<ServerTraceEvent>,
+    #[allow(dead_code, reason = "record wire state; Task 5 routes late events")]
+    pub(super) record_sent: bool,
+}
+
+/// Metadata retained for a finalized frame so Task 5 can attach late events.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ActiveTrace {
+    pub(super) owner: ConnectionHandle,
+    #[allow(dead_code, reason = "Task 5 checks generation before late events")]
+    pub(super) generation: u64,
+    #[allow(dead_code, reason = "late event offsets; Task 5 reads it")]
+    pub(super) trace_started_us: u32,
 }
 
 /// Per-bridge trace state: the bounded echo ring, the capture generation it
 /// belongs to, the subscribed handles and the cumulative counters.
 #[derive(Debug)]
 pub(super) struct TraceService {
-    /// Bounded ring of echo records while capturing. Empty and unallocated
+    /// Bounded ring of trace entries while capturing. Empty and unallocated
     /// until capture is first enabled.
-    pub(super) ring: TraceRing<ServerTraceRecord>,
+    pub(super) ring: TraceRing<ServerTraceEntry>,
     /// Generation the ring was last synchronized with.
     pub(super) generation: Option<u64>,
     /// Whether the published snapshot is stale.
     pub(super) dirty: bool,
     /// Connections whose live owner asked for trace records.
     pub(super) subscriptions: HashSet<ConnectionHandle>,
+    /// Traced frames awaiting their first frame-bundle offer, bounded by
+    /// `SERVER_TRACE_RING_CAPACITY`; oldest insertion order in `pending_order`.
+    pub(super) pending: HashMap<u32, PendingTrace>,
+    pub(super) pending_order: VecDeque<u32>,
+    /// Finalized frames kept for Task 5 late events, bounded alongside the
+    /// ring; oldest insertion order in `active_order`.
+    pub(super) active: HashMap<u32, ActiveTrace>,
+    pub(super) active_order: VecDeque<u32>,
     pub(super) counters: TraceCounters,
 }
 
@@ -58,12 +111,115 @@ impl TraceService {
             generation: None,
             dirty: false,
             subscriptions: HashSet::new(),
+            pending: HashMap::new(),
+            pending_order: VecDeque::new(),
+            active: HashMap::new(),
+            active_order: VecDeque::new(),
             counters: TraceCounters::default(),
         }
     }
 
+    /// Drop everything owned by `handle` and forget its subscription.
     pub(super) fn forget_session(&mut self, handle: ConnectionHandle) {
         self.subscriptions.remove(&handle);
+        self.drop_handle(handle);
+    }
+
+    /// Drop pending/active trace state owned by `handle`, counting pending
+    /// frames abandoned before their record was finalized.
+    pub(super) fn drop_handle(&mut self, handle: ConnectionHandle) {
+        let before = self.pending.len();
+        self.pending.retain(|_, p| p.owner != handle);
+        let removed = (before - self.pending.len()) as u64;
+        if removed > 0 {
+            self.counters.pending_aborted = self.counters.pending_aborted.saturating_add(removed);
+        }
+        if !self.pending_order.is_empty() {
+            let pending = &self.pending;
+            self.pending_order.retain(|seq| pending.contains_key(seq));
+        }
+        self.active.retain(|_, a| a.owner != handle);
+        if !self.active_order.is_empty() {
+            let active = &self.active;
+            self.active_order.retain(|seq| active.contains_key(seq));
+        }
+    }
+
+    /// Insert a pending trace, keeping the table bounded. Replacing an
+    /// existing frame_seq does not consume another slot.
+    pub(super) fn insert_pending(&mut self, frame_seq: u32, pending: PendingTrace) {
+        if !self.pending.contains_key(&frame_seq) {
+            while self.pending.len() >= SERVER_TRACE_RING_CAPACITY {
+                let Some(old) = self.pending_order.pop_front() else {
+                    break;
+                };
+                if self.pending.remove(&old).is_some() {
+                    self.counters.pending_aborted = self.counters.pending_aborted.saturating_add(1);
+                }
+            }
+        }
+        if self.pending.insert(frame_seq, pending).is_none() {
+            self.pending_order.push_back(frame_seq);
+        }
+    }
+
+    pub(super) fn remove_pending(&mut self, frame_seq: u32) -> Option<PendingTrace> {
+        let pending = self.pending.remove(&frame_seq)?;
+        self.pending_order.retain(|seq| *seq != frame_seq);
+        Some(pending)
+    }
+
+    /// Drop all pending traces whose first bundle is `bundle_seq`.
+    pub(super) fn drop_pending_for_bundle(&mut self, bundle_seq: u32) {
+        let seqs: Vec<u32> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.first_bundle_seq == Some(bundle_seq))
+            .map(|(seq, _)| *seq)
+            .collect();
+        for seq in seqs {
+            if self.remove_pending(seq).is_some() {
+                self.counters.pending_aborted = self.counters.pending_aborted.saturating_add(1);
+            }
+        }
+    }
+
+    /// Push a finalized record into the bounded ring, dropping any active
+    /// metadata for the entry the bounded ring evicts.
+    pub(super) fn push_entry(&mut self, entry: ServerTraceEntry) {
+        if self.ring.len() == self.ring.capacity()
+            && let Some(old) = self.ring.as_slice().first()
+        {
+            let old_seq = old.record.frame_seq;
+            if self.active.remove(&old_seq).is_some() {
+                self.active_order.retain(|seq| *seq != old_seq);
+            }
+        }
+        self.ring.push(entry);
+        self.dirty = true;
+    }
+
+    pub(super) fn activate(&mut self, frame_seq: u32, active: ActiveTrace) {
+        if !self.active.contains_key(&frame_seq) {
+            while self.active.len() >= SERVER_TRACE_RING_CAPACITY {
+                let Some(old) = self.active_order.pop_front() else {
+                    break;
+                };
+                self.active.remove(&old);
+            }
+        }
+        if self.active.insert(frame_seq, active).is_none() {
+            self.active_order.push_back(frame_seq);
+        }
+    }
+}
+
+/// The frame a wire content record belongs to, if it carries frame content.
+fn trace_content_frame(content: Content) -> Option<u32> {
+    match content {
+        Content::Tile(key) => Some(key.frame_seq),
+        Content::H264Frag { frame_seq, .. } => Some(frame_seq),
+        Content::Pad(_) => None,
     }
 }
 
@@ -71,6 +227,20 @@ impl IoBridge {
     /// A receiver on the server trace snapshot, mirroring `snapshot_rx`.
     pub(crate) fn trace_snapshot_rx(&self) -> watch::Receiver<TraceSnapshot> {
         self.trace_snapshot_tx.subscribe()
+    }
+
+    /// Atomic off-path hint: may diagnostics trace work run at all? Never
+    /// reads the clock or locks; may be stale, so callers re-check before
+    /// publishing.
+    pub(super) fn trace_active_fast(&self) -> bool {
+        self.diagnostics
+            .as_ref()
+            .is_some_and(ghostframe_diagnostics::Diagnostics::maybe_capturing)
+    }
+
+    /// Bridge-relative microsecond clock for trace stage/event offsets.
+    fn trace_now_us(&self) -> u32 {
+        u32::try_from(crate::narrow::us(now_std().duration_since(self.epoch))).unwrap_or(u32::MAX)
     }
 
     /// Whether the active diagnostics capture generation no longer matches
@@ -97,6 +267,18 @@ impl IoBridge {
             .map(|s| s.generation);
         if self.trace.generation != generation {
             self.trace.ring.clear();
+            let pending_dropped = self.trace.pending.len() as u64;
+            self.trace.pending.clear();
+            self.trace.pending_order.clear();
+            self.trace.active.clear();
+            self.trace.active_order.clear();
+            if pending_dropped > 0 {
+                self.trace.counters.pending_aborted = self
+                    .trace
+                    .counters
+                    .pending_aborted
+                    .saturating_add(pending_dropped);
+            }
             self.trace.generation = generation;
             self.trace.dirty = true;
             let aborted = self.abort_all_trace_tails();
@@ -146,13 +328,22 @@ impl IoBridge {
     }
 
     /// Record the owner admission flag for `handle` from the existing access
-    /// decision, dropping any trace subscription when owner access ends.
+    /// decision, dropping any trace subscription and pending/active trace state
+    /// when owner access ends.
     pub(super) fn set_owner_admitted(&mut self, handle: ConnectionHandle, owner: bool) {
         self.access.owner_admitted.insert(handle, owner);
         if !owner {
             self.trace.subscriptions.remove(&handle);
+            self.trace.drop_handle(handle);
             self.abort_trace_tail(handle);
         }
+    }
+
+    /// Forget all trace state for a connection that is going away, aborting a
+    /// partial trace tail while its stream state is still present.
+    pub(super) fn forget_trace_session(&mut self, handle: ConnectionHandle) {
+        self.abort_trace_tail(handle);
+        self.trace.forget_session(handle);
     }
 
     /// Apply a well-formed `TRACE_SUBSCRIBE` from the live session `from`.
@@ -187,25 +378,32 @@ impl IoBridge {
         }
     }
 
-    /// Record one echoed frame's trace while capture is on: push to the
-    /// bounded ring and, if the live session is owner-subscribed, write the
-    /// append-only `TRACE_RECORD` frame non-blocking on the return stream.
-    pub(super) fn note_echo_trace(
+    /// Start a pending trace for one echoed frame. Creates the pending entry
+    /// only when capture is active and the live session is owner-admitted; it
+    /// does not send or finalize `TRACE_RECORD` until the frame's first bundle
+    /// is offered.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the trace record fields plus the capture-start anchor and input timing; Task 4 adds capture_done_us"
+    )]
+    pub(super) fn begin_echo_trace(
         &mut self,
         frame_seq: u32,
         capture_us: u32,
         input_echo: u32,
         stages: [u32; 2],
         echo_source: u8,
+        input_us: Option<u32>,
+        trace_started_us: u32,
     ) {
-        // Off path: atomic load only, no clock read, no allocation.
-        if self.sync_trace_capture().is_none() {
-            return;
-        }
-        let Some(handle) = self.sessions.last_hello_from else {
+        // Off path: atomic gate load only, no clock read, no allocation.
+        let Some(generation) = self.sync_trace_capture() else {
             return;
         };
-        if !self.is_owner_admitted(handle) {
+        let Some(owner) = self.sessions.last_hello_from else {
+            return;
+        };
+        if !self.is_owner_admitted(owner) {
             return;
         }
         let record = ServerTraceRecord {
@@ -214,13 +412,189 @@ impl IoBridge {
             echo_source,
             capture_us,
             stages,
+            input_us,
             ..Default::default()
         };
-        self.trace.ring.push(record);
-        self.trace.dirty = true;
-        self.trace.counters.records_recorded =
-            self.trace.counters.records_recorded.saturating_add(1);
-        self.maybe_send_trace_record(&record);
+        self.trace.insert_pending(
+            frame_seq,
+            PendingTrace {
+                record,
+                owner,
+                generation,
+                trace_started_us,
+                encode_done_us: None,
+                sealed_at_us: None,
+                first_bundle_seq: None,
+                events: Vec::new(),
+                record_sent: false,
+            },
+        );
+    }
+
+    /// Mark the first sealed bundle carrying any of this frame's records. The
+    /// seal time is the bridge clock, and `pack_us` is encode-done to seal
+    /// when the encode-done mark exists.
+    pub(super) fn note_trace_frame_bundle_sealed(&mut self, b: &SealedBundle) {
+        if self.trace.pending.is_empty() {
+            return;
+        }
+        let matches = b.records.iter().any(|r| {
+            trace_content_frame(r.content).is_some_and(|seq| {
+                self.trace
+                    .pending
+                    .get(&seq)
+                    .is_some_and(|p| p.first_bundle_seq.is_none())
+            })
+        });
+        if !matches {
+            return;
+        }
+        let sealed_us = self.trace_now_us();
+        for r in &b.records {
+            let Some(seq) = trace_content_frame(r.content) else {
+                continue;
+            };
+            let Some(p) = self.trace.pending.get_mut(&seq) else {
+                continue;
+            };
+            if p.first_bundle_seq.is_some() {
+                continue;
+            }
+            p.first_bundle_seq = Some(b.bundle_seq);
+            p.sealed_at_us = Some(sealed_us);
+            if let Some(encode_done_us) = p.encode_done_us {
+                p.record.pack_us = Some(sealed_us.saturating_sub(encode_done_us));
+            }
+        }
+    }
+
+    /// The first frame bundle was accepted by quinn at `bundle_seq`:
+    /// finalize each pending frame it carries (fill `send_us`/`bundle_seq`),
+    /// push its entry into the ring and send `TRACE_RECORD` if the owner is
+    /// still live, admitted and subscribed.
+    pub(super) fn note_trace_frame_bundle_offered(&mut self, bundle_seq: u32) {
+        if self.trace.pending.is_empty() {
+            return;
+        }
+        if !self
+            .trace
+            .pending
+            .values()
+            .any(|p| p.first_bundle_seq == Some(bundle_seq))
+        {
+            return;
+        }
+        let Some(generation) = self.sync_trace_capture() else {
+            return;
+        };
+        if !self
+            .trace
+            .pending
+            .values()
+            .any(|p| p.first_bundle_seq == Some(bundle_seq))
+        {
+            return;
+        }
+        let offer_us = self.trace_now_us();
+        let seqs: Vec<u32> = self
+            .trace
+            .pending
+            .iter()
+            .filter(|(_, p)| p.first_bundle_seq == Some(bundle_seq))
+            .map(|(seq, _)| *seq)
+            .collect();
+        for seq in seqs {
+            let Some(p) = self.trace.remove_pending(seq) else {
+                continue;
+            };
+            if p.generation != generation
+                || self.sessions.last_hello_from != Some(p.owner)
+                || !self.is_owner_admitted(p.owner)
+            {
+                self.trace.counters.pending_aborted =
+                    self.trace.counters.pending_aborted.saturating_add(1);
+                continue;
+            }
+            let Some(sealed_at_us) = p.sealed_at_us else {
+                self.trace.counters.pending_aborted =
+                    self.trace.counters.pending_aborted.saturating_add(1);
+                continue;
+            };
+            let mut record = p.record;
+            record.bundle_seq = Some(bundle_seq);
+            record.send_us = Some(offer_us.saturating_sub(sealed_at_us));
+            if record.pack_us.is_none()
+                && let Some(encode_done_us) = p.encode_done_us
+            {
+                record.pack_us = Some(sealed_at_us.saturating_sub(encode_done_us));
+            }
+            self.trace.push_entry(ServerTraceEntry::new(record));
+            self.trace.counters.records_recorded =
+                self.trace.counters.records_recorded.saturating_add(1);
+            self.trace.activate(
+                seq,
+                ActiveTrace {
+                    owner: p.owner,
+                    generation: p.generation,
+                    trace_started_us: p.trace_started_us,
+                },
+            );
+            self.maybe_send_trace_record(&record);
+        }
+    }
+
+    /// Drop pending frames whose first frame bundle was consumed without ever
+    /// being offered (no session, path reject, bandwidth cap).
+    pub(super) fn note_trace_frame_bundle_dropped(&mut self, bundle_seq: u32) {
+        if self.trace.pending.is_empty() {
+            return;
+        }
+        self.trace.drop_pending_for_bundle(bundle_seq);
+    }
+
+    /// Set one fine record stage on a pending trace (only when pending exists;
+    /// an unmeasured stage stays `None`). Task 4 calls this.
+    #[allow(dead_code, reason = "Task 4 stage hooks call this")]
+    pub(super) fn note_trace_stage(&mut self, frame_seq: u32, field: TraceStageField, us: u32) {
+        let Some(p) = self.trace.pending.get_mut(&frame_seq) else {
+            return;
+        };
+        match field {
+            TraceStageField::CaptureDone => p.record.capture_done_us = Some(us),
+            TraceStageField::Analyze => p.record.analyze_us = Some(us),
+            TraceStageField::Encode => p.record.encode_us = Some(us),
+            TraceStageField::Pack => p.record.pack_us = Some(us),
+        }
+    }
+
+    /// Saturating-add to one fine record stage on a pending trace. Task 4
+    /// calls this for multi-part stages.
+    #[allow(dead_code, reason = "Task 4 stage hooks call this")]
+    pub(super) fn add_trace_stage(&mut self, frame_seq: u32, field: TraceStageField, us: u32) {
+        let Some(p) = self.trace.pending.get_mut(&frame_seq) else {
+            return;
+        };
+        let slot = match field {
+            TraceStageField::CaptureDone => &mut p.record.capture_done_us,
+            TraceStageField::Analyze => &mut p.record.analyze_us,
+            TraceStageField::Encode => &mut p.record.encode_us,
+            TraceStageField::Pack => &mut p.record.pack_us,
+        };
+        *slot = Some(slot.unwrap_or(0).saturating_add(us));
+    }
+
+    /// Record the bridge clock at which encoding finished, so the first seal
+    /// measures `pack_us`. Only reads the clock when trace is active and the
+    /// frame is pending.
+    #[allow(dead_code, reason = "Task 4 encode stage hook calls this")]
+    pub(super) fn mark_trace_encode_done(&mut self, frame_seq: u32) {
+        if !self.trace.pending.contains_key(&frame_seq) || !self.trace_active_fast() {
+            return;
+        }
+        let now_us = self.trace_now_us();
+        if let Some(p) = self.trace.pending.get_mut(&frame_seq) {
+            p.encode_done_us = Some(now_us);
+        }
     }
 
     fn maybe_send_trace_record(&mut self, record: &ServerTraceRecord) {
@@ -365,13 +739,24 @@ mod tests {
     }
 
     fn push_echo(b: &mut IoBridge, seq: u32, stamp: u32) {
+        push_echo_with_input_us(b, seq, stamp, None);
+    }
+
+    fn push_echo_with_input_us(b: &mut IoBridge, seq: u32, stamp: u32, input_us: Option<u32>) {
         let now_us = now_std().duration_since(b.epoch).as_micros() as u64;
         b.host.input_echo.set_enabled(true);
         b.host
             .input_echo
-            .on_injected(stamp, now_us.saturating_sub(1000));
+            .on_injected(stamp, now_us.saturating_sub(1000), input_us);
         b.frame_path.capture_started_us = now_us.saturating_sub(100).max(1);
         b.queue_frame_info(seq, 0x1122_3344, None);
+    }
+
+    fn finalize_echo(b: &mut IoBridge, seq: u32) {
+        b.mark_trace_encode_done(seq);
+        let bundle = fake_sealed_bundle_for(seq, 1);
+        b.note_trace_frame_bundle_sealed(&bundle);
+        b.note_trace_frame_bundle_offered(1);
     }
 
     fn take_frames(b: &mut IoBridge) -> Vec<(ConnectionHandle, (u8, Vec<u8>))> {
@@ -398,6 +783,32 @@ mod tests {
         let mut bytes = Vec::new();
         msg.encode(&mut bytes);
         b.dispatch_feedback_bytes(h, &bytes);
+    }
+
+    fn fake_sealed_bundle_for(frame_seq: u32, bundle_seq: u32) -> SealedBundle {
+        use crate::transport::fec_tx::packer::{BundleKind, RecordMeta, SealedBundle};
+        use crate::transport::reliable_emitter::Content;
+        use crate::transport::reliable_emitter::emission_queue::WireClass;
+        SealedBundle {
+            bundle_seq,
+            bytes: vec![0; 8],
+            records: smallvec::smallvec![RecordMeta {
+                wire_seq: 1,
+                content: Content::Tile(crate::transport::reliable_emitter::EmitKey::new(
+                    frame_seq, 0, 0, 0,
+                )),
+                emit_us: 0,
+                class: WireClass::Critical,
+                is_pad: false,
+                is_probe: false,
+                len: 8,
+                protect: true,
+            }],
+            info_at: Default::default(),
+            emit_us: 0,
+            kind: BundleKind::Plain,
+            block: None,
+        }
     }
 
     fn owner_identity() -> PeerIdentity {
@@ -504,6 +915,7 @@ mod tests {
         subscribe(&mut b, h, true);
         assert!(b.trace.subscriptions.contains(&h));
         push_echo(&mut b, 21, 0xABCD);
+        finalize_echo(&mut b, 21);
         let frames = take_frames(&mut b);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].0, h);
@@ -533,6 +945,11 @@ mod tests {
         assert!(!b.trace.subscriptions.contains(&h));
         assert_eq!(b.trace.counters.subscribes_refused, 1);
         push_echo(&mut b, 22, 0xBEEF);
+        assert!(
+            b.trace.pending.is_empty(),
+            "listed sessions create no pending trace"
+        );
+        finalize_echo(&mut b, 22);
         assert_eq!(
             b.trace.ring.len(),
             0,
@@ -555,6 +972,7 @@ mod tests {
         subscribe(&mut b, h, true);
         assert!(b.trace.subscriptions.contains(&h));
         push_echo(&mut b, 30, 1);
+        finalize_echo(&mut b, 30);
         let _ = take_frames(&mut b);
         assert_eq!(b.trace.counters.records_sent, 1);
 
@@ -576,6 +994,11 @@ mod tests {
             "a listed user stays connected"
         );
         push_echo(&mut b, 31, 2);
+        assert!(
+            b.trace.pending.is_empty(),
+            "demoted sessions create no pending trace"
+        );
+        finalize_echo(&mut b, 31);
         assert_eq!(b.trace.counters.records_sent, 1);
         assert!(take_frames(&mut b).is_empty());
     }
@@ -602,6 +1025,11 @@ mod tests {
         assert_eq!(b.access.owner_admitted.get(&h), Some(&false));
         assert!(!b.trace.subscriptions.contains(&h));
         push_echo(&mut b, 40, 4);
+        assert!(
+            b.trace.pending.is_empty(),
+            "demoted sessions create no pending trace"
+        );
+        finalize_echo(&mut b, 40);
         assert!(take_frames(&mut b).is_empty());
     }
 
@@ -664,7 +1092,8 @@ mod tests {
         assert!(b.trace.subscriptions.contains(&h));
 
         push_echo(&mut b, 42, 0x5566_7788);
-        let record = b.trace.ring.as_slice()[0];
+        finalize_echo(&mut b, 42);
+        let record = b.trace.ring.as_slice()[0].record;
         assert_eq!(record.frame_seq, 42);
         assert_eq!(record.input_echo, 0x5566_7788);
         assert_eq!(record.echo_source, 0);
@@ -696,7 +1125,7 @@ mod tests {
         b.publish_trace_snapshot();
         let snap = b.trace_snapshot_rx().borrow().clone();
         assert_eq!(snap.generation, Some(1));
-        assert_eq!(snap.recent_traces, vec![record]);
+        assert_eq!(snap.recent_traces, vec![ServerTraceEntry::new(record)]);
     }
 
     #[tokio::test]
@@ -707,6 +1136,7 @@ mod tests {
         attach_owner(&mut off, h, true);
         subscribe(&mut off, h, true);
         push_echo(&mut off, 1, 10);
+        finalize_echo(&mut off, 1);
         assert!(off.trace.ring.is_empty());
         assert_eq!(off.trace.counters, TraceCounters::default());
         off.publish_trace_snapshot();
@@ -716,6 +1146,7 @@ mod tests {
         let mut diag_on = bridge_with(Some(capturing()));
         attach_owner(&mut diag_on, h, true);
         push_echo(&mut diag_on, 2, 20);
+        finalize_echo(&mut diag_on, 2);
         assert_eq!(diag_on.trace.ring.len(), 1);
         assert_eq!(diag_on.trace.counters.records_recorded, 1);
         assert_eq!(diag_on.trace.counters.records_sent, 0);
@@ -725,6 +1156,7 @@ mod tests {
         subscribe(&mut diag_on, h, true);
         subscribe(&mut diag_on, h, false);
         push_echo(&mut diag_on, 3, 30);
+        finalize_echo(&mut diag_on, 3);
         assert_eq!(diag_on.trace.ring.len(), 2);
         assert_eq!(diag_on.trace.counters.records_sent, 0);
         assert!(take_frames(&mut diag_on).is_empty());
@@ -789,17 +1221,30 @@ mod tests {
         attach_owner(&mut b, h, owner_ok);
         attach_owner(&mut b, listed_login, listed_login_ok);
         attach_owner(&mut b, listed_tag, listed_tag_ok);
-        for handle in [listed_login, listed_tag] {
+        for (i, handle) in [listed_login, listed_tag].into_iter().enumerate() {
             b.sessions.last_hello_from = Some(handle);
             subscribe(&mut b, handle, true);
             assert!(
                 !b.trace.subscriptions.contains(&handle),
                 "listed login/tag cannot subscribe to trace records"
             );
+            let seq = 100 + i as u32;
+            push_echo(&mut b, seq, 40 + i as u32);
+            assert!(
+                b.trace.pending.is_empty(),
+                "listed login/tag cannot create pending trace state"
+            );
+            finalize_echo(&mut b, seq);
+            assert_eq!(b.trace.ring.len(), 0, "no trace record for a listed peer");
+            assert_eq!(b.trace.counters.records_recorded, 0);
+            assert_eq!(b.trace.counters.records_sent, 0);
+            assert!(b.trace.active.is_empty());
+            assert!(take_frames(&mut b).is_empty());
         }
         assert_eq!(b.trace.counters.subscribes_refused, 2);
         b.sessions.last_hello_from = Some(h);
         push_echo(&mut b, 4, 40);
+        finalize_echo(&mut b, 4);
         assert_eq!(b.trace.ring.len(), 1, "server ring is session-independent");
         assert_eq!(b.trace.counters.records_sent, 0);
         assert!(take_frames(&mut b).is_empty());
@@ -809,6 +1254,7 @@ mod tests {
         subscribe(&mut b, h, true);
         assert!(b.trace.subscriptions.contains(&h));
         push_echo(&mut b, 5, 50);
+        finalize_echo(&mut b, 5);
         assert_eq!(b.trace.counters.records_sent, 1);
         let _ = take_frames(&mut b);
         b.set_owner_admitted(h, false);
@@ -817,6 +1263,11 @@ mod tests {
             "recheck demotion clears the subscription"
         );
         push_echo(&mut b, 6, 60);
+        assert!(
+            b.trace.pending.is_empty(),
+            "demoted owner creates no pending trace"
+        );
+        finalize_echo(&mut b, 6);
         assert_eq!(b.trace.counters.records_sent, 1);
         assert!(take_frames(&mut b).is_empty());
         assert_eq!(b.access.owner_admitted.get(&h), Some(&false));
@@ -835,6 +1286,7 @@ mod tests {
         // A reused handle must not inherit the old subscription.
         attach_owner(&mut b, h, true);
         push_echo(&mut b, 7, 70);
+        finalize_echo(&mut b, 7);
         assert_eq!(b.trace.counters.records_sent, 0);
         assert!(take_frames(&mut b).is_empty());
     }
@@ -849,11 +1301,12 @@ mod tests {
         let total = SERVER_TRACE_RING_CAPACITY + 7;
         for i in 0..total {
             push_echo(&mut b, i as u32, 100 + i as u32);
+            finalize_echo(&mut b, i as u32);
         }
         let ring = b.trace.ring.as_slice();
         assert_eq!(ring.len(), SERVER_TRACE_RING_CAPACITY);
-        assert_eq!(ring[0].frame_seq, 7, "oldest dropped first");
-        assert_eq!(ring[ring.len() - 1].frame_seq, (total - 1) as u32);
+        assert_eq!(ring[0].record.frame_seq, 7, "oldest dropped first");
+        assert_eq!(ring[ring.len() - 1].record.frame_seq, (total - 1) as u32);
         b.publish_trace_snapshot();
         assert_eq!(
             b.trace_snapshot_rx().borrow().recent_traces.len(),
@@ -874,8 +1327,9 @@ mod tests {
         assert_eq!(snap.generation, Some(3));
         assert!(snap.recent_traces.is_empty());
         push_echo(&mut b, 999, 999);
+        finalize_echo(&mut b, 999);
         assert_eq!(b.trace.ring.len(), 1);
-        assert_eq!(b.trace.ring.as_slice()[0].frame_seq, 999);
+        assert_eq!(b.trace.ring.as_slice()[0].record.frame_seq, 999);
     }
 
     #[tokio::test]
@@ -892,6 +1346,8 @@ mod tests {
         attach_owner(&mut b, h, true);
         subscribe(&mut b, h, true);
         push_echo(&mut b, 1, 1);
+        assert!(b.trace.pending.is_empty());
+        finalize_echo(&mut b, 1);
         assert!(b.trace.ring.is_empty());
         assert_eq!(b.trace.counters.records_recorded, 0);
         assert!(take_frames(&mut b).is_empty());
@@ -1110,6 +1566,191 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn record_is_held_until_first_frame_bundle_is_offered() {
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 42, 0x5566_7788);
+        assert!(b.trace.ring.is_empty(), "pending only, no record yet");
+        assert!(take_frames(&mut b).is_empty());
+        b.mark_trace_encode_done(42);
+        b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(42, 1));
+        assert!(b.trace.ring.is_empty(), "sealed but not offered yet");
+        assert!(take_frames(&mut b).is_empty());
+        b.note_trace_frame_bundle_offered(1);
+        assert_eq!(b.trace.ring.len(), 1);
+        let entry = &b.trace.ring.as_slice()[0];
+        assert_eq!(entry.record.frame_seq, 42);
+        assert_eq!(entry.record.bundle_seq, Some(1));
+        assert_eq!(entry.record.input_echo, 0x5566_7788);
+        assert_eq!(entry.record.capture_us, 0x1122_3344);
+        assert!(
+            entry.record.pack_us.is_some(),
+            "pack_us measured from encode-done to seal"
+        );
+        assert!(
+            entry.record.send_us.is_some(),
+            "send_us measured from seal to offer"
+        );
+        assert!(entry.events.is_empty());
+        let frames = take_frames(&mut b);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, h);
+        assert_eq!(
+            frames[0].1.0,
+            ghostframe_protocol::trace::SERVER_MSG_TRACE_RECORD
+        );
+        let decoded = TraceRecordWire::decode_payload(&frames[0].1.1)
+            .expect("trace payload decodes")
+            .into_record();
+        assert_eq!(decoded.frame_seq, 42);
+        assert_eq!(decoded.bundle_seq, Some(1));
+        assert_eq!(decoded.input_echo, 0x5566_7788);
+        assert_eq!(decoded.echo_source, 0);
+        assert!(decoded.pack_us.is_some());
+        assert!(decoded.send_us.is_some());
+        assert_eq!(decoded.capture_done_us, None);
+        assert_eq!(decoded.analyze_us, None);
+        assert_eq!(decoded.encode_us, None);
+        assert_eq!(decoded.input_us, None);
+    }
+
+    #[tokio::test]
+    async fn bundle_tx_hooks_seal_and_offer_a_pending_trace() {
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
+        push_echo(&mut b, 42, 0x1234);
+        assert_eq!(b.trace.pending.len(), 1);
+
+        b.queue_bundles(smallvec::smallvec![fake_sealed_bundle_for(42, 1)]);
+        assert!(
+            b.trace.ring.is_empty(),
+            "queue_bundles records the seal but does not finalize"
+        );
+        assert_eq!(b.trace.pending.get(&42).unwrap().first_bundle_seq, Some(1));
+        assert!(b.drive_pending_bundles());
+        assert_eq!(b.trace.ring.len(), 1);
+        let decoded = TraceRecordWire::decode_payload(&{
+            let frames = take_frames(&mut b);
+            assert_eq!(frames.len(), 1);
+            frames[0].1.1.clone()
+        })
+        .expect("trace payload decodes")
+        .into_record();
+        assert_eq!(decoded.frame_seq, 42);
+        assert_eq!(decoded.bundle_seq, Some(1));
+        assert!(decoded.send_us.is_some());
+    }
+
+    #[tokio::test]
+    async fn pending_trace_is_dropped_when_owner_is_demoted_or_capture_ends() {
+        let diag = capturing();
+        let mut b = bridge_with(Some(diag.clone()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 1, 11);
+        assert_eq!(b.trace.pending.len(), 1);
+
+        b.set_owner_admitted(h, false);
+        assert!(
+            b.trace.pending.is_empty(),
+            "demotion drops the pending trace"
+        );
+        assert!(
+            b.trace.counters.pending_aborted >= 1,
+            "dropped pending trace is counted"
+        );
+        assert!(b.trace.ring.is_empty());
+        assert!(take_frames(&mut b).is_empty());
+        b.note_trace_frame_bundle_offered(1);
+        assert!(
+            b.trace.ring.is_empty(),
+            "nothing is finalized after demotion"
+        );
+        assert!(take_frames(&mut b).is_empty());
+
+        b.set_owner_admitted(h, true);
+        subscribe(&mut b, h, true);
+        push_echo(&mut b, 2, 12);
+        assert_eq!(b.trace.pending.len(), 1);
+        diag.disable(crate::diagnostics::wall_now_ms());
+        b.publish_trace_snapshot();
+        assert!(
+            b.trace.pending.is_empty(),
+            "generation change clears pending"
+        );
+        assert!(b.trace.ring.is_empty());
+        assert_eq!(b.trace_snapshot_rx().borrow().generation, None);
+        b.note_trace_frame_bundle_offered(1);
+        assert!(b.trace.ring.is_empty());
+        assert!(take_frames(&mut b).is_empty());
+    }
+
+    #[tokio::test]
+    async fn input_us_is_present_only_when_measured() {
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        push_echo_with_input_us(&mut b, 42, 0x1111, Some(25));
+        finalize_echo(&mut b, 42);
+        let entry = &b.trace.ring.as_slice()[0];
+        assert_eq!(entry.record.frame_seq, 42);
+        assert_eq!(entry.record.input_us, Some(25));
+
+        push_echo_with_input_us(&mut b, 43, 0x2222, None);
+        finalize_echo(&mut b, 43);
+        let entry = &b.trace.ring.as_slice()[1];
+        assert_eq!(entry.record.frame_seq, 43);
+        assert_eq!(
+            entry.record.input_us, None,
+            "an unmeasured input_us is omitted, never zero-filled"
+        );
+    }
+
+    struct NoopInjector;
+    impl crate::transport::input_inject::InputInjector for NoopInjector {
+        fn pointer_move(&self, _: i16, _: i16) {}
+        fn pointer_button(&self, _: i16, _: i16, _: u8, _: bool) {}
+        fn wheel(&self, _: i16, _: i16) {}
+        fn key(&self, _: u32, _: bool) {}
+    }
+
+    #[tokio::test]
+    async fn input_branch_measures_input_us_while_trace_is_active() {
+        use crate::transport::io_bridge::test_input;
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        b.host.input_injector = Some(Arc::new(NoopInjector));
+        b.host.input_echo.set_enabled(true);
+        b.dispatch_feedback_bytes(
+            h,
+            &test_input::input_bytes_at(test_input::InputEvent::KeyDown { keysym: 0x61 }, 0x7777),
+        );
+        b.queue_frame_info(55, 0x99, None);
+        assert_eq!(
+            b.trace
+                .pending
+                .get(&55)
+                .expect("echoed frame has a pending trace")
+                .record
+                .input_echo,
+            0x7777
+        );
+        assert!(
+            b.trace.pending.get(&55).unwrap().record.input_us.is_some(),
+            "INPUT handling duration is measured while trace is active"
+        );
+    }
+
+    #[tokio::test]
     async fn a_trace_frame_with_no_stream_is_dropped_counted() {
         let mut b = bridge_with(Some(capturing()));
         let h = ConnectionHandle(15);
@@ -1118,6 +1759,7 @@ mod tests {
         // No capture hook and no quinn connection: write returns NoStream.
         b.hooks.test.stats_capture_for_test = None;
         push_echo(&mut b, 1, 1);
+        finalize_echo(&mut b, 1);
         assert_eq!(b.trace.counters.records_recorded, 1);
         assert_eq!(b.trace.counters.records_sent, 0);
         assert_eq!(b.trace.counters.records_dropped_no_stream, 1);

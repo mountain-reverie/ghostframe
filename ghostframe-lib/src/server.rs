@@ -130,6 +130,12 @@ pub struct FrameSubmission {
     /// Capture sites that lack a precise read timestamp set this to 0;
     /// the bench filters records with capture_done_ns == 0.
     pub capture_done_ns: u64,
+    /// Monotonic-clock timestamp (CLOCK_MONOTONIC nanoseconds) at the
+    /// moment capture work began, paired with `capture_done_ns` for the
+    /// producer capture interval. `0` means unknown (or no capture work, as
+    /// on an unchanged tick): the trace record omits `capture_done_us` rather
+    /// than inventing a duration.
+    pub capture_start_ns: u64,
     /// The `client_time_us` of the INPUT whose effect this frame shows, when
     /// the producer knows (a C API embedder, spec 8.5). `None` leaves the
     /// echo to the library's heuristic (8.2). Ignored without
@@ -590,6 +596,7 @@ mod tests {
             content: crate::frame_damage::Content::Pixels,
             damage: FrameDamage::Unknown,
             capture_done_ns: 0,
+            capture_start_ns: 0,
             input_echo: None,
         };
         assert_eq!(sub.width, 1920);

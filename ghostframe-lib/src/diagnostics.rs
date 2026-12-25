@@ -108,12 +108,7 @@ impl DiagnosticSnapshot {
             .and_then(|d| d.capturing_status())
             .map(|s| s.generation);
         if capturing.is_some() && capturing == trace.generation {
-            self.recent_traces = trace
-                .recent_traces
-                .iter()
-                .cloned()
-                .map(ServerTraceEntry::new)
-                .collect();
+            self.recent_traces = trace.recent_traces.clone();
             self.recent_traces_generation = capturing;
         } else {
             self.recent_traces.clear();
@@ -266,7 +261,7 @@ mod tests {
         };
         let trace = TraceSnapshot {
             generation: Some(s.generation),
-            recent_traces: vec![record],
+            recent_traces: vec![ServerTraceEntry::new(record)],
         };
         let mut d = DiagnosticSnapshot::default();
         d.attach_recent_traces(Some(&diag), &trace);
@@ -284,7 +279,7 @@ mod tests {
         // A different generation (re-enabled) must not expose the old ring.
         let stale = TraceSnapshot {
             generation: Some(s.generation.wrapping_sub(1)),
-            recent_traces: vec![record],
+            recent_traces: vec![ServerTraceEntry::new(record)],
         };
         d.attach_recent_traces(Some(&diag), &stale);
         assert!(d.recent_traces.is_empty());
@@ -340,31 +335,34 @@ mod tests {
         assert_eq!(v["events"][0]["kind"], "loss");
         assert!(v.get("record").is_none());
 
+        let trace_entry = ServerTraceEntry {
+            record: sample_record(),
+            events: vec![loss_event()],
+        };
         let trace = TraceSnapshot {
             generation: Some(s.generation),
-            recent_traces: vec![sample_record()],
+            recent_traces: vec![trace_entry.clone()],
         };
         let mut d = DiagnosticSnapshot::default();
         d.attach_recent_traces(Some(&diag), &trace);
         assert_eq!(
             d.recent_traces,
-            vec![ServerTraceEntry::new(sample_record())]
+            vec![trace_entry.clone()],
+            "entries and their events are cloned verbatim"
         );
-        assert!(d.recent_traces[0].events.is_empty());
-        d.recent_traces[0].events.push(loss_event());
         let live = serde_json::to_value(&d).unwrap();
         assert_eq!(live["recent_traces"][0]["events"][0]["kind"], "loss");
         assert!(live["recent_traces"][0].get("record").is_none());
 
         let stale = TraceSnapshot {
             generation: Some(s.generation.wrapping_sub(1)),
-            recent_traces: vec![sample_record()],
+            recent_traces: vec![trace_entry.clone()],
         };
         d.attach_recent_traces(Some(&diag), &stale);
         assert!(d.recent_traces.is_empty());
 
         d.attach_recent_traces(Some(&diag), &trace);
-        d.recent_traces[0].events.push(loss_event());
+        assert_eq!(d.recent_traces, vec![trace_entry]);
         diag.disable(wall_now_ms());
         d.attach_recent_traces(Some(&diag), &trace);
         assert!(d.recent_traces.is_empty());

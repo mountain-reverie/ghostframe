@@ -294,6 +294,13 @@ impl Diagnostics {
         self.capturing_status().is_some()
     }
 
+    /// Cheap off-path hint: the gate's atomic active flag without a clock read
+    /// or lock. May be stale (an expired window can read `true` until the next
+    /// status check); use it only to skip optional diagnostics work.
+    pub fn maybe_capturing(&self) -> bool {
+        self.inner.active.load(Ordering::Acquire)
+    }
+
     /// The current capture status if the gate is active and unexpired.
     ///
     /// The atomic fast path returns immediately when off, without reading the
@@ -555,6 +562,37 @@ mod tests {
         assert!(d.capturing_status().is_none());
         assert!(calls.load(Ordering::Relaxed) > before_expire);
         assert!(!d.is_capturing());
+    }
+
+    #[test]
+    fn maybe_capturing_is_an_atomic_off_path_hint() {
+        let ticks = Arc::new(AtomicU64::new(0));
+        let calls = Arc::new(AtomicU64::new(0));
+        let tick = Arc::clone(&ticks);
+        let count = Arc::clone(&calls);
+        let d = Diagnostics::with_monotonic_clock(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            tick.load(Ordering::Relaxed)
+        });
+        assert!(!d.maybe_capturing());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        d.enable(1_000, Some(100));
+        // `enable` itself reads the clock for the deadline; the hint must not.
+        calls.store(0, Ordering::Relaxed);
+        assert!(d.maybe_capturing());
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "hint never reads the clock"
+        );
+        d.disable(1_000);
+        calls.store(0, Ordering::Relaxed);
+        assert!(!d.maybe_capturing());
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "hint never reads the clock, even when turning off"
+        );
     }
 
     #[test]

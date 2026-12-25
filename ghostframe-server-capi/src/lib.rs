@@ -810,6 +810,7 @@ pub unsafe extern "C" fn gf_server_submit_frame(
             timestamp_us,
             content: Content::Pixels,
             damage: FrameDamage::Unknown,
+            capture_start_ns: 0,
             capture_done_ns: 0,
             input_echo: None,
         };
@@ -1226,6 +1227,7 @@ unsafe fn submission_of(
             timestamp_us: f.timestamp_us,
             content: Content::Pixels,
             damage: FrameDamage::Unknown,
+            capture_start_ns: 0,
             capture_done_ns: 0,
             input_echo: f.input_echo,
         };
@@ -1261,6 +1263,7 @@ unsafe fn submission_of(
         timestamp_us: f.timestamp_us,
         content: Content::Pixels,
         damage,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: f.input_echo,
     }
@@ -1406,6 +1409,7 @@ fn unchanged_tick(width: u32, height: u32, timestamp_us: u32) -> FrameSubmission
         timestamp_us,
         content: Content::Unchanged,
         damage: FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     }

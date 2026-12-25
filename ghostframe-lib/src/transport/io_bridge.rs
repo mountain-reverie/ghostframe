@@ -1446,6 +1446,11 @@ impl IoBridge {
                 }
                 Next::Msg(FeedbackMsg::Input(msg)) => {
                     let injected = self.host.input_injector.is_some();
+                    // Input handling cost is collected only while diagnostics
+                    // capture is active (`Lap::new(false)` is a no-op with no
+                    // clock read); the trace gate is the atomic hint.
+                    let trace_input = self.trace_active_fast();
+                    let mut input_lap = frame::Lap::new(trace_input);
                     // `trace`, not `debug`: `?msg` carries the key codes, and at
                     // the default `ghostframe=debug` filter a debug line would
                     // write every keystroke into the journal. The input e2e
@@ -1458,9 +1463,11 @@ impl IoBridge {
                         self.host
                             .input_echo
                             .set_embedder_names(injector.names_inputs());
+                        let input_us =
+                            trace_input.then(|| u32::try_from(input_lap.lap()).unwrap_or(u32::MAX));
                         self.host
                             .input_echo
-                            .on_injected(msg.client_time_us, injected_us);
+                            .on_injected(msg.client_time_us, injected_us, input_us);
                     }
                 }
             }
