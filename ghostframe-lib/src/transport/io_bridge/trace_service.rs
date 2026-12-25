@@ -388,7 +388,7 @@ impl IoBridge {
     /// is offered.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the trace record fields plus the capture-start anchor and input timing; Task 4 adds capture_done_us"
+        reason = "the trace record fields plus the capture-start anchor, input timing and producer capture interval"
     )]
     pub(super) fn begin_echo_trace(
         &mut self,
@@ -399,6 +399,7 @@ impl IoBridge {
         echo_source: u8,
         input_us: Option<u32>,
         trace_started_us: u32,
+        capture_done_us: Option<u32>,
     ) {
         // Off path: atomic gate load only, no clock read, no allocation.
         let Some(generation) = self.sync_trace_capture() else {
@@ -417,6 +418,7 @@ impl IoBridge {
             capture_us,
             stages,
             input_us,
+            capture_done_us,
             ..Default::default()
         };
         self.trace.insert_pending(
@@ -564,6 +566,9 @@ impl IoBridge {
     /// an unmeasured stage stays `None`). Task 4 calls this.
     #[allow(dead_code, reason = "Task 4 stage hooks call this")]
     pub(super) fn note_trace_stage(&mut self, frame_seq: u32, field: TraceStageField, us: u32) {
+        if !self.trace_active_fast() {
+            return;
+        }
         let Some(p) = self.trace.pending.get_mut(&frame_seq) else {
             return;
         };
@@ -579,6 +584,9 @@ impl IoBridge {
     /// calls this for multi-part stages.
     #[allow(dead_code, reason = "Task 4 stage hooks call this")]
     pub(super) fn add_trace_stage(&mut self, frame_seq: u32, field: TraceStageField, us: u32) {
+        if !self.trace_active_fast() {
+            return;
+        }
         let Some(p) = self.trace.pending.get_mut(&frame_seq) else {
             return;
         };
@@ -596,7 +604,7 @@ impl IoBridge {
     /// frame is pending.
     #[allow(dead_code, reason = "Task 4 encode stage hook calls this")]
     pub(super) fn mark_trace_encode_done(&mut self, frame_seq: u32) {
-        if !self.trace.pending.contains_key(&frame_seq) || !self.trace_active_fast() {
+        if !self.trace_active_fast() || !self.trace.pending.contains_key(&frame_seq) {
             return;
         }
         let now_us = self.trace_now_us();
@@ -757,7 +765,7 @@ mod tests {
             .input_echo
             .on_injected(stamp, now_us.saturating_sub(1000), input_us);
         b.frame_path.capture_started_us = now_us.saturating_sub(100).max(1);
-        b.queue_frame_info(seq, 0x1122_3344, None);
+        b.queue_frame_info(seq, 0x1122_3344, None, None);
     }
 
     fn finalize_echo(b: &mut IoBridge, seq: u32) {
@@ -1573,8 +1581,10 @@ mod tests {
         step_with_bridge(&mut b, &mut pair, Duration::from_millis(5));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn record_is_held_until_first_frame_bundle_is_offered() {
+        use std::time::Duration;
+
         let mut b = bridge_with(Some(capturing()));
         let h = ConnectionHandle(7);
         attach_owner(&mut b, h, true);
@@ -1582,10 +1592,15 @@ mod tests {
         push_echo(&mut b, 42, 0x5566_7788);
         assert!(b.trace.ring.is_empty(), "pending only, no record yet");
         assert!(take_frames(&mut b).is_empty());
+        // A measured encode stage and a controlled clock advance prove pack
+        // and send are the actual encode-done->seal and seal->offer windows.
+        b.note_trace_stage(42, TraceStageField::Encode, 600);
         b.mark_trace_encode_done(42);
+        tokio::time::advance(Duration::from_micros(5_000)).await;
         b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(42, 1));
         assert!(b.trace.ring.is_empty(), "sealed but not offered yet");
         assert!(take_frames(&mut b).is_empty());
+        tokio::time::advance(Duration::from_micros(3_000)).await;
         b.note_trace_frame_bundle_offered(1);
         assert_eq!(b.trace.ring.len(), 1);
         let entry = &b.trace.ring.as_slice()[0];
@@ -1593,13 +1608,16 @@ mod tests {
         assert_eq!(entry.record.bundle_seq, Some(1));
         assert_eq!(entry.record.input_echo, 0x5566_7788);
         assert_eq!(entry.record.capture_us, 0x1122_3344);
-        assert!(
-            entry.record.pack_us.is_some(),
-            "pack_us measured from encode-done to seal"
+        assert_eq!(entry.record.encode_us, Some(600));
+        assert_eq!(
+            entry.record.pack_us,
+            Some(5_000),
+            "pack_us is encode-mark to seal on the bridge clock"
         );
-        assert!(
-            entry.record.send_us.is_some(),
-            "send_us measured from seal to offer"
+        assert_eq!(
+            entry.record.send_us,
+            Some(3_000),
+            "send_us is seal to first offer on the bridge clock"
         );
         assert!(entry.events.is_empty());
         let frames = take_frames(&mut b);
@@ -1616,11 +1634,11 @@ mod tests {
         assert_eq!(decoded.bundle_seq, Some(1));
         assert_eq!(decoded.input_echo, 0x5566_7788);
         assert_eq!(decoded.echo_source, 0);
-        assert!(decoded.pack_us.is_some());
-        assert!(decoded.send_us.is_some());
+        assert_eq!(decoded.pack_us, Some(5_000));
+        assert_eq!(decoded.send_us, Some(3_000));
         assert_eq!(decoded.capture_done_us, None);
         assert_eq!(decoded.analyze_us, None);
-        assert_eq!(decoded.encode_us, None);
+        assert_eq!(decoded.encode_us, Some(600));
         assert_eq!(decoded.input_us, None);
     }
 
@@ -1790,7 +1808,7 @@ mod tests {
             h,
             &test_input::input_bytes_at(test_input::InputEvent::KeyDown { keysym: 0x61 }, 0x7777),
         );
-        b.queue_frame_info(55, 0x99, None);
+        b.queue_frame_info(55, 0x99, None, None);
         assert_eq!(
             b.trace
                 .pending
@@ -1819,5 +1837,385 @@ mod tests {
         assert_eq!(b.trace.counters.records_recorded, 1);
         assert_eq!(b.trace.counters.records_sent, 0);
         assert_eq!(b.trace.counters.records_dropped_no_stream, 1);
+    }
+
+    struct NoopTraceBackend;
+
+    impl FrameBackend for NoopTraceBackend {
+        fn apply(&mut self, _control: Control) {}
+        fn analyse(
+            &mut self,
+            _frame: &FrameSubmission,
+            _escalation: &[u32],
+            _want_diag: bool,
+        ) -> Result<Analysed, AnalyseError> {
+            // Give the worker stage a measurable cost for analyze_us.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            Ok(Analysed {
+                dirty_tiles: vec![0],
+                dirty_analysis: vec![None],
+                ..Default::default()
+            })
+        }
+        fn finish_tile(&mut self, _frame: &FrameSubmission, _req: &TileRequest<'_>) -> TileOut {
+            TileOut {
+                pixels: Ok(PixelSource::Frame),
+                palrle: OwnedPalRle::default(),
+                cdf53_dirty: Vec::new(),
+                cdf53_escalation: Vec::new(),
+                cdf53_fallback: Vec::new(),
+                timings: TileTimings::default(),
+            }
+        }
+        fn finish_discard(&mut self) {}
+        fn encode_cdf53_tiles(&mut self, tiles: &[&[u8]]) -> Result<Vec<Cdf53Encoded>, String> {
+            Ok(tiles.iter().map(|t| Cdf53Encoded::of_tile(t)).collect())
+        }
+    }
+
+    fn send_pending_bundles(b: &mut IoBridge) {
+        b.drain_reliable_emitter(now_std());
+        assert!(b.flush_bundles(), "premise: the test wire accepts");
+    }
+
+    /// Tile stages travel through the real frame hooks: `on_analysed` marks
+    /// analyze, `on_tile_done`/`emit_tile_codec_frame` mark encode before
+    /// dispatch, and the bundle seal/offer hooks fill pack/send/bundle_seq on
+    /// the one finalized record. Echo stages are unchanged.
+    #[tokio::test]
+    async fn tile_stage_marks_populate_analyze_encode_pack_send() {
+        use crate::tile::CodecState;
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        b.set_frame_backend(Box::new(NoopTraceBackend));
+        b.hooks.test.test_wire = Some(bundle_tx::TestWire::default());
+        b.hooks.test.forced_raw_datagram_size_for_test = Some(1200);
+        b.hooks.test.test_commit_dg_size = Some(1200);
+
+        let seq = 42;
+        let now_us = now_std().duration_since(b.epoch).as_micros() as u64;
+        b.host.input_echo.set_enabled(true);
+        b.host
+            .input_echo
+            .on_injected(0x1234_5678, now_us.saturating_sub(1000), Some(3));
+        let frame = FrameSubmission {
+            width: 128,
+            height: 128,
+            stride: 128 * 4,
+            pixels: Vec::new().into(),
+            dmabuf_fd: None,
+            timestamp_us: 0x1122_3344,
+            content: crate::frame_damage::Content::Pixels,
+            damage: crate::frame_damage::FrameDamage::Unknown,
+            capture_done_ns: 1_600_000,
+            capture_start_ns: 1_000_000,
+            input_echo: None,
+        };
+        b.start_analysis(frame, seq, 1200, Vec::new(), 100);
+        let msg = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            b.frame_path
+                .frame_pipeline
+                .as_mut()
+                .expect("worker pipeline")
+                .rx
+                .recv(),
+        )
+        .await
+        .expect("worker answered")
+        .expect("analysed reply");
+        assert!(matches!(msg, FromWorker::Analysed { .. }));
+        b.on_frame_worker_message(msg);
+        assert!(
+            b.trace.pending.is_empty(),
+            "production order: FRAME_INFO (and the pending trace) starts at commit"
+        );
+        let inflight = b
+            .frame_path
+            .in_flight
+            .take()
+            .expect("on_analysed staged FinishingTile");
+
+        b.tile.scheduler.resize(4, 4);
+        b.tile.metrics_tracker.resize(4, 4);
+        b.tile.metrics_tracker.get_mut(0, 0).codec_state = CodecState::H264 { frames_in_h264: 9 };
+        // Continue from the real `FinishingTile` stage so the carried
+        // StageTrace (gpu_us + classify_us) reaches the commit.
+        assert!(matches!(
+            inflight.stage,
+            frame::InFlightStage::FinishingTile { .. }
+        ));
+        let out = TileOut {
+            pixels: Ok(PixelSource::Frame),
+            palrle: OwnedPalRle::default(),
+            cdf53_dirty: Vec::new(),
+            cdf53_escalation: Vec::new(),
+            cdf53_fallback: vec![(
+                (0, 0),
+                Cdf53Encoded {
+                    present_passes: 1,
+                    passes: vec![(0, vec![7u8; 8])],
+                },
+            )],
+            timings: TileTimings::default(),
+        };
+        b.on_tile_done(inflight, out, vec![0x40; 128 * 128 * 4].into(), 9_000);
+        send_pending_bundles(&mut b);
+
+        assert_eq!(b.trace.ring.len(), 1, "one finalized trace record");
+        let r = &b.trace.ring.as_slice()[0].record;
+        assert_eq!(r.frame_seq, seq);
+        assert!(
+            r.stages[0] > 0 && r.stages[1] > 0,
+            "echo stages are present: {:?}",
+            r.stages
+        );
+        assert_eq!(
+            r.capture_done_us,
+            Some(600),
+            "capture interval rides from FrameMeta into the record"
+        );
+        let analyze_us = r.analyze_us.expect("analyze stage marked");
+        assert!(
+            analyze_us >= 1_000,
+            "analyze_us carries the worker's GPU time across FRAME_INFO: {analyze_us}"
+        );
+        assert!(
+            r.encode_us.expect("encode stage marked") >= 9_000,
+            "encode includes the worker finish time"
+        );
+        assert!(r.pack_us.is_some(), "pack measured at the first seal");
+        assert!(r.send_us.is_some(), "send measured at the first offer");
+        assert!(r.bundle_seq.is_some(), "bundle_seq names the first bundle");
+    }
+
+    /// H.264 marks `encode_us` from the backend's `au.meta.encode_us` (not
+    /// the worker total) and the pack/send window from controlled bridge
+    /// clock advances between encode-done, seal and first offer.
+    #[tokio::test(start_paused = true)]
+    async fn h264_stage_marks_use_encoder_time_and_pack_send_window() {
+        use crate::encoder::h264::backend::{AuMeta, EncodedAu};
+        use crate::encoder::h264::refs::{FramePlan, Intent};
+        use crate::encoder::h264::tracker::PicKind;
+        use crate::transport::io_bridge::frame_backend::{CodedAu, H264Reply};
+        use std::time::Duration;
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        b.hooks.test.test_commit_dg_size = Some(1200);
+
+        let seq = 42;
+        push_echo(&mut b, seq, 0x5566_7788);
+        let stages = b.trace.pending.get(&seq).unwrap().record.stages;
+        let inflight = InFlight {
+            seq,
+            epoch: b.sessions.session_epoch,
+            meta: frame::FrameMeta {
+                width: 64,
+                height: 64,
+                stride: 64 * 4,
+                timestamp_us: 0x1122_3344,
+                capture_done_ns: 0,
+                capture_start_ns: 0,
+                input_echo: None,
+                unchanged: false,
+            },
+            max_dg_size: 1200,
+            stage: frame::InFlightStage::FinishingH264Planned {
+                trace: frame::StageTrace {
+                    pre_us: 100,
+                    gpu_us: 7_000,
+                    classify_us: 500,
+                },
+                plan: Box::new(FramePlan {
+                    epoch: 0,
+                    frame_seq: seq,
+                    kind: PicKind::Idr,
+                    idr_cause: None,
+                    nal_ref_idc: 3,
+                    frame_num: 0,
+                    poc: 0,
+                    target: None,
+                    intent: Intent::Executed,
+                    mark: None,
+                    mark_target: false,
+                    mmco: Vec::new(),
+                    rplm: Vec::new(),
+                }),
+            },
+        };
+        let au = EncodedAu {
+            payload: vec![7; 100],
+            meta: AuMeta {
+                idr: true,
+                header: None,
+                ref_seq: None,
+                params: None,
+                encode_us: 1_234,
+            },
+        };
+        b.on_h264_planned_done(inflight, H264Reply::Coded(CodedAu(au, "test")), 9_000);
+
+        let pending = b.trace.pending.get(&seq).expect("held until first offer");
+        assert_eq!(
+            pending.record.encode_us,
+            Some(1_234),
+            "H.264 encode stage is the backend encoder call, not worker_us"
+        );
+        assert_eq!(
+            pending.record.analyze_us,
+            Some(7_500),
+            "analyze_us carries gpu+classify across FRAME_INFO"
+        );
+
+        tokio::time::advance(Duration::from_micros(2_500)).await;
+        b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(seq, 1));
+        tokio::time::advance(Duration::from_micros(400)).await;
+        b.note_trace_frame_bundle_offered(1);
+
+        assert_eq!(b.trace.ring.len(), 1);
+        let r = &b.trace.ring.as_slice()[0].record;
+        assert_eq!(r.encode_us, Some(1_234));
+        assert_eq!(r.pack_us, Some(2_500));
+        assert_eq!(r.send_us, Some(400));
+        assert_eq!(r.bundle_seq, Some(1));
+        assert_eq!(r.stages, stages, "echo stages are unchanged");
+        assert_eq!(r.analyze_us, Some(7_500));
+    }
+
+    /// `capture_done_us` is only produced from a known positive producer
+    /// interval, and a release with no measured analyze/encode marks leaves
+    /// those fields absent rather than zero-filled.
+    #[tokio::test(start_paused = true)]
+    async fn capture_done_omitted_without_capture_start_and_fine_stages_absent_when_unmeasured() {
+        use crate::transport::io_bridge::frame::frame_capture_done_us;
+
+        let base = frame::FrameMeta {
+            width: 64,
+            height: 64,
+            stride: 64 * 4,
+            timestamp_us: 0,
+            capture_done_ns: 2_000_000,
+            capture_start_ns: 0,
+            input_echo: None,
+            unchanged: false,
+        };
+        assert_eq!(
+            frame_capture_done_us(&base),
+            None,
+            "no producer capture start: capture_done_us is omitted"
+        );
+        let done_only = frame::FrameMeta {
+            capture_start_ns: 1_000_000,
+            capture_done_ns: 0,
+            ..base
+        };
+        assert_eq!(frame_capture_done_us(&done_only), None);
+        let inverted = frame::FrameMeta {
+            capture_start_ns: 3_000_000,
+            capture_done_ns: 2_000_000,
+            ..base
+        };
+        assert_eq!(
+            frame_capture_done_us(&inverted),
+            None,
+            "done before start is not a duration"
+        );
+        let measured = frame::FrameMeta {
+            capture_start_ns: 1_000_000,
+            capture_done_ns: 2_500_000,
+            ..base
+        };
+        assert_eq!(frame_capture_done_us(&measured), Some(1_500));
+        let huge = frame::FrameMeta {
+            capture_start_ns: 0,
+            capture_done_ns: 0,
+            ..base
+        };
+        assert_eq!(frame_capture_done_us(&huge), None);
+        // Saturates to u32::MAX rather than truncating a huge interval.
+        let saturated = frame::FrameMeta {
+            capture_start_ns: 1,
+            capture_done_ns: 1 + u64::from(u32::MAX) * 1_000 + 2 * 1_000,
+            ..base
+        };
+        assert_eq!(frame_capture_done_us(&saturated), Some(u32::MAX));
+
+        let mut b = bridge_with(Some(capturing()));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+        // `queue_frame_info` carries the measured capture_done_us into the
+        // pending record, and finalizing without analyze/encode marks keeps
+        // those fields None.
+        b.host.input_echo.set_enabled(true);
+        let now_us = now_std().duration_since(b.epoch).as_micros() as u64;
+        b.host
+            .input_echo
+            .on_injected(0x2222, now_us.saturating_sub(1000), None);
+        b.frame_path.capture_started_us = now_us.saturating_sub(100).max(1);
+        b.queue_frame_info(77, 0x1122_3344, None, Some(50));
+        assert_eq!(
+            b.trace.pending.get(&77).unwrap().record.capture_done_us,
+            Some(50)
+        );
+        b.mark_trace_encode_done(77);
+        b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(77, 1));
+        b.note_trace_frame_bundle_offered(1);
+
+        let r = &b.trace.ring.as_slice()[0].record;
+        assert_eq!(r.capture_done_us, Some(50));
+        assert!(r.pack_us.is_some());
+        assert!(r.send_us.is_some());
+        assert_eq!(r.analyze_us, None);
+        assert_eq!(r.encode_us, None);
+        assert_eq!(r.input_us, None);
+    }
+
+    /// Diagnostics off: the frame/input stage hooks create no pending/ring
+    /// state, increment no counters, and read no clock (the monotonic clock's
+    /// counter does not move across any of the stage hooks).
+    #[tokio::test(start_paused = true)]
+    async fn trace_off_adds_no_stage_hooks_or_clock_reads() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::Duration;
+
+        let ticks = Arc::new(AtomicU64::new(0));
+        let tick = Arc::clone(&ticks);
+        let diag = Diagnostics::with_monotonic_clock(move || tick.load(Ordering::Relaxed));
+        let mut b = bridge_with(Some(diag));
+        let h = ConnectionHandle(7);
+        attach_owner(&mut b, h, true);
+        subscribe(&mut b, h, true);
+
+        push_echo(&mut b, 42, 0x1234);
+        assert!(b.trace.pending.is_empty(), "off: no pending trace");
+        assert!(!b.trace_active_fast());
+
+        let before = ticks.load(Ordering::Relaxed);
+        b.note_trace_stage(42, TraceStageField::Analyze, 7_000);
+        b.note_trace_stage(42, TraceStageField::Analyze, 7_000);
+        b.add_trace_stage(42, TraceStageField::Encode, 9_000);
+        b.mark_trace_encode_done(42);
+        b.note_trace_frame_bundle_sealed(&fake_sealed_bundle_for(42, 1));
+        b.note_trace_frame_bundle_dropped(1);
+        b.note_trace_frame_bundle_offered(1);
+        tokio::time::advance(Duration::from_millis(1)).await;
+
+        assert_eq!(
+            ticks.load(Ordering::Relaxed),
+            before,
+            "off-path stage hooks read no clock"
+        );
+        assert!(b.trace.pending.is_empty());
+        assert!(b.trace.active.is_empty());
+        assert!(b.trace.ring.is_empty());
+        assert_eq!(b.trace.counters, TraceCounters::default());
+        assert!(take_frames(&mut b).is_empty());
     }
 }

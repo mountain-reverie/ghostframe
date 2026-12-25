@@ -365,6 +365,7 @@ impl IoBridge {
         seq: u32,
         capture_us: u32,
         embedder_stamp: Option<u32>,
+        capture_done_us: Option<u32>,
     ) {
         let built_us = crate::narrow::us(now_std().duration_since(self.epoch));
         // The start noted for this frame is consumed here, so a FRAME_INFO queued
@@ -427,6 +428,7 @@ impl IoBridge {
                 echo_source,
                 input_us,
                 trace_started_us,
+                capture_done_us,
             );
         }
     }

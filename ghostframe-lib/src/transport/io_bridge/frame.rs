@@ -19,6 +19,7 @@
 //! `FrameSendStats` and `WT_VARINT_OVERHEAD`, which are shared with it.
 #![cfg_attr(not(test), warn(clippy::cast_possible_truncation))]
 
+use super::trace_service::TraceStageField;
 use super::*;
 use ghostframe_protocol::protocol::{h264_payload_room, tile_payload_room};
 
@@ -342,6 +343,8 @@ pub(crate) struct FrameMeta {
     pub stride: u32,
     pub timestamp_us: u32,
     pub capture_done_ns: u64,
+    /// Monotonic-clock timestamp when capture work began (`0` = unknown).
+    pub capture_start_ns: u64,
     /// The embedder's named input for this frame ([`FrameSubmission::input_echo`]).
     pub input_echo: Option<u32>,
     /// The submission was [`crate::Content::Unchanged`].
@@ -356,10 +359,25 @@ impl FrameMeta {
             stride: f.stride,
             timestamp_us: f.timestamp_us,
             capture_done_ns: f.capture_done_ns,
+            capture_start_ns: f.capture_start_ns,
             input_echo: f.input_echo,
             unchanged: f.content == crate::frame_damage::Content::Unchanged,
         }
     }
+}
+
+/// The producer's capture interval for the trace record, measured from
+/// `capture_start_ns` to `capture_done_ns`. `None` when either timestamp is
+/// unknown (zero) or the interval is inverted: an unmeasured stage is omitted,
+/// never zero-filled.
+pub(super) fn frame_capture_done_us(meta: &FrameMeta) -> Option<u32> {
+    if meta.capture_start_ns == 0
+        || meta.capture_done_ns == 0
+        || meta.capture_done_ns < meta.capture_start_ns
+    {
+        return None;
+    }
+    Some(u32::try_from((meta.capture_done_ns - meta.capture_start_ns) / 1_000).unwrap_or(u32::MAX))
 }
 
 /// Loop-side durations of the stages before the worker's finish, carried to
@@ -1450,7 +1468,7 @@ impl IoBridge {
 
     /// Step 2: the worker's GPU stage is done. Everything here reads and
     /// writes loop state, so it runs on the loop.
-    fn on_analysed(&mut self, inflight: InFlight, analysis: Analysed, gpu_us: u64) {
+    pub(super) fn on_analysed(&mut self, inflight: InFlight, analysis: Analysed, gpu_us: u64) {
         use crate::tile::FrameMode;
         let InFlight {
             seq,
@@ -1485,7 +1503,8 @@ impl IoBridge {
             );
             return;
         }
-        let mut lap = Lap::new(stage_trace_enabled());
+        let trace_lap_on = stage_trace_enabled() || self.trace_active_fast();
+        let mut lap = Lap::new(trace_lap_on);
 
         if let Some(sink) = self.host.feedback.as_ref().filter(|s| s.is_enabled()) {
             sink.publish(crate::feedback::FrameFeedback::from_dirty(
@@ -1549,6 +1568,16 @@ impl IoBridge {
             gpu_us,
             classify_us,
         };
+        // `analyze_us` is GPU analysis plus classification, the existing
+        // worker timing plus the classify lap. The pending trace normally
+        // starts at FRAME_INFO (commit), so this also rides in `StageTrace`
+        // and is applied again there when the record is created; when a
+        // pending trace already exists it is filled here directly.
+        self.note_trace_stage(
+            seq,
+            TraceStageField::Analyze,
+            u32::try_from(gpu_us.saturating_add(classify_us)).unwrap_or(u32::MAX),
+        );
 
         // Early-return on empty dirty is mode-specific:
         //  - H264: no new frame to encode, nothing to emit. Bail.
@@ -1805,8 +1834,31 @@ impl IoBridge {
         // escalation, refinement) is not a new frame, and queues none. Not
         // before the early returns above: a frame dropped there sends nothing.
         if !m.unchanged && !dirty_xy.is_empty() {
-            self.queue_frame_info(inflight.seq, m.timestamp_us, m.input_echo);
+            self.queue_frame_info(
+                inflight.seq,
+                m.timestamp_us,
+                m.input_echo,
+                frame_capture_done_us(&m),
+            );
         }
+        // FRAME_INFO creates the pending trace in `on_tile_done`, after
+        // `on_analysed` measured the GPU+classify stage: fill `analyze_us` from
+        // the carried StageTrace when it was measured.
+        if trace.gpu_us > 0 || trace.classify_us > 0 {
+            self.note_trace_stage(
+                inflight.seq,
+                TraceStageField::Analyze,
+                u32::try_from(trace.gpu_us.saturating_add(trace.classify_us)).unwrap_or(u32::MAX),
+            );
+        }
+        // Worker finish time is the first part of tile encode; the
+        // palette/PalRle/CDF 5/3 encode laps are added in
+        // `emit_tile_codec_frame` before the encode-done mark.
+        self.note_trace_stage(
+            inflight.seq,
+            TraceStageField::Encode,
+            u32::try_from(worker_us).unwrap_or(u32::MAX),
+        );
         let mut lap = Lap::new(stage_trace_enabled());
         // Hand the worker's pre-encoded fallback tiles to the dispatch below,
         // which takes the ones it needs and asks the worker for the rest.
@@ -2404,7 +2456,8 @@ impl IoBridge {
             timings,
             frame_palette_set_count,
         } = tile;
-        let trace_on = stage_trace_enabled();
+        let trace_active = self.trace_active_fast();
+        let trace_on = stage_trace_enabled() || trace_active;
         let mut lap = Lap::new(trace_on);
         // `process_frame` refused any picture the wire's tile coordinates
         // cannot address before it was analysed.
@@ -2428,6 +2481,13 @@ impl IoBridge {
             &palrle.index,
         );
         let palette_alloc_us = lap.lap();
+        if trace_active {
+            self.add_trace_stage(
+                seq,
+                TraceStageField::Encode,
+                u32::try_from(palette_alloc_us).unwrap_or(u32::MAX),
+            );
+        }
 
         // encode step — rayon parallel encode.
         #[cfg(any(test, feature = "test-loss-injection"))]
@@ -2444,6 +2504,13 @@ impl IoBridge {
             .unwrap_or(false);
         let mut palrle_payloads = IoBridge::encode_palrle_payloads_injecting(&preps, inject);
         let palrle_encode_us = lap.lap();
+        if trace_active {
+            self.add_trace_stage(
+                seq,
+                TraceStageField::Encode,
+                u32::try_from(palrle_encode_us).unwrap_or(u32::MAX),
+            );
+        }
         let (payload_copy_ns, fallback_encode_ns) =
             (timings.payload_copy_ns, timings.fallback_encode_ns);
         #[cfg(any(test, feature = "test-loss-injection"))]
@@ -2526,6 +2593,13 @@ impl IoBridge {
         // bytes -- is on the `cumulative emit` line, which stays INFO
         // and fires once every 30 frames.
         let cdf53_total_us = lap.lap();
+        if trace_active {
+            self.add_trace_stage(
+                seq,
+                TraceStageField::Encode,
+                u32::try_from(cdf53_total_us).unwrap_or(u32::MAX),
+            );
+        }
         tracing::debug!(
             target: LOG_TARGET,
             frame_seq = seq,
@@ -2535,6 +2609,11 @@ impl IoBridge {
             max_frag = max_frag,
             "process_frame_gpu: about to dispatch"
         );
+
+        // Encoding is done here: everything from dispatch/submission through
+        // the first bundle seal is `pack_us` (the encode-done mark is after
+        // the debug line so logging is in neither encode nor pack).
+        self.mark_trace_encode_done(seq);
 
         // Real CPU time, deliberately not `now_std()`: this is what
         // the frame cost the encode thread, which a paused tokio
