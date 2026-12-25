@@ -834,6 +834,8 @@ impl X11Frames {
             timestamp_us,
             damage: FrameDamage::Unknown,
             capture_done_ns: monotonic_now_ns(),
+            // No capture work on an unchanged tick; 0 = unknown/omitted.
+            capture_start_ns: 0,
             input_echo: None,
         }
     }
@@ -1021,6 +1023,7 @@ impl X11Frames {
                 "every frame slot is in flight",
             ));
         }
+        let capture_start_ns = monotonic_now_ns();
         // The cursor is resolved before the grab: its rectangle is part of
         // the grab set (it is blended into the slot, so its rows must be
         // fresh before the blend). Best effort: without XFixes the frame is
@@ -1084,6 +1087,7 @@ impl X11Frames {
             // compares everything.
             damage: self.lib_damage.take().unwrap_or(FrameDamage::Unknown),
             capture_done_ns,
+            capture_start_ns,
             input_echo: None,
         };
         // One-shot diagnostic: dump the first frame to the path in

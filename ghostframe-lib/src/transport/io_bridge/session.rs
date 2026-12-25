@@ -766,6 +766,9 @@ impl IoBridge {
             // fragments are session state too, and the handle may be reused.
             self.reset_h264_session();
         }
+        // Abort any held trace tail / clear pending trace state while the
+        // session's stream state is still present.
+        self.forget_trace_session(handle);
         self.sessions.wt_sessions.remove(&handle);
         self.sessions
             .feedback_recv_bufs
@@ -776,7 +779,6 @@ impl IoBridge {
         self.sessions.close_deadlines.remove(&handle);
         self.access.rechecker.forget(&handle);
         self.access.owner_admitted.remove(&handle);
-        self.trace.forget_session(handle);
         self.stats.forget_session(handle);
         if self.sessions.last_hello_from == Some(handle) {
             self.sessions.last_hello_from = None;

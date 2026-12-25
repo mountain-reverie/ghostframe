@@ -806,6 +806,7 @@ async fn process_frame_produces_no_panic() {
         timestamp_us: 1000,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     };
@@ -838,6 +839,7 @@ async fn a_pooled_frame_in_flight_returns_its_slot_when_the_bridge_stops() {
         timestamp_us: 1000,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     });
@@ -998,6 +1000,7 @@ async fn process_frame_increments_frame_seq() {
         timestamp_us: 0,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     };
@@ -1034,6 +1037,7 @@ async fn process_frame_no_panic_on_empty_pixels_no_dmabuf_no_session() {
         timestamp_us: 0,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     };
@@ -1432,6 +1436,7 @@ fn tiny_frame() -> FrameSubmission {
         timestamp_us: 0,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     }
@@ -3106,6 +3111,7 @@ async fn frame_captured_event_format() {
         timestamp_us: 0,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 12345,
         input_echo: None,
     };
@@ -6836,6 +6842,7 @@ async fn the_tile_arm_commits_the_backends_cdf53_results_and_skips_what_it_skipp
         timestamp_us: 0,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     };
@@ -7100,6 +7107,7 @@ async fn gpu_backend_pre_encodes_fallback_tiles_exactly_as_the_cpu_transform() {
         timestamp_us: 0,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     };
@@ -7962,6 +7970,7 @@ async fn a_tile_frame_drives_the_periodic_transport_logs() {
         timestamp_us: 0,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     };
@@ -8692,6 +8701,7 @@ fn h264_direct_worker_path_survives_a_loss_bit_exact() {
             timestamp_us: 0,
             content: crate::frame_damage::Content::Pixels,
             damage: crate::frame_damage::FrameDamage::Unknown,
+            capture_start_ns: 0,
             capture_done_ns: 0,
             input_echo: None,
         };

@@ -102,6 +102,7 @@ fn frame() -> FrameSubmission {
         timestamp_us: 0,
         content: ghostframe_lib::Content::Pixels,
         damage: ghostframe_lib::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     }

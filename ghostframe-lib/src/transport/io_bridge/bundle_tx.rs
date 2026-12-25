@@ -370,6 +370,13 @@ impl IoBridge {
         // The start noted for this frame is consumed here, so a FRAME_INFO queued
         // without one (a test committing a frame directly) counts its build as
         // its start, with no stage time, instead of reusing an older frame's.
+        // Save the same capture-start anchor before consuming it: trace-event
+        // offsets are measured from this frame's capture start.
+        let capture_started_us = match self.frame_path.capture_started_us {
+            0 => built_us,
+            t => t.min(built_us),
+        };
+        let trace_started_us = u32::try_from(capture_started_us).unwrap_or(u32::MAX);
         let started_us = match std::mem::take(&mut self.frame_path.capture_started_us) {
             0 => built_us,
             t => t.min(built_us),
@@ -377,30 +384,50 @@ impl IoBridge {
         // The embedder's named input wins over the heuristic's guess (spec
         // 8.5); the frame's submission is when its processing began.
         let named = embedder_stamp.and_then(|stamp| {
-            let s0 = self.host.input_echo.embedder_echo(stamp, started_us)?;
+            let (s0, input_us) = self.host.input_echo.embedder_echo(stamp, started_us)?;
             let s1 = u32::try_from(built_us.saturating_sub(started_us)).unwrap_or(u32::MAX);
-            Some((stamp, [s0, s1]))
+            Some((stamp, [s0, s1], input_us))
         });
         let echo = match named {
-            Some(n) => Some((n, ghostframe_protocol::frame_info::ECHO_SOURCE_EMBEDDER)),
+            Some((stamp, stages, input_us)) => Some((
+                stamp,
+                stages,
+                ghostframe_protocol::frame_info::ECHO_SOURCE_EMBEDDER,
+                input_us,
+            )),
             None => self
                 .host
                 .input_echo
                 .take_for_frame(true, true, started_us, built_us)
-                .map(|n| (n, ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC)),
+                .map(|(stamp, stages, input_us)| {
+                    (
+                        stamp,
+                        stages,
+                        ghostframe_protocol::frame_info::ECHO_SOURCE_HEURISTIC,
+                        input_us,
+                    )
+                }),
         };
         let mut rec = Vec::new();
         ghostframe_protocol::frame_info::FrameInfo {
             frame_seq: seq,
             capture_us: Some(capture_us),
-            input_echo: echo.map(|((stamp, _), _)| stamp),
-            stages: echo.map(|((_, stages), _)| stages),
-            echo_source: echo.map(|(_, source)| source),
+            input_echo: echo.as_ref().map(|e| e.0),
+            stages: echo.as_ref().map(|e| e.1),
+            echo_source: echo.as_ref().map(|e| e.2),
         }
         .encode(&mut rec);
         self.wire.packer.hold_info(rec);
-        if let Some(((input_echo, stages), echo_source)) = echo {
-            self.note_echo_trace(seq, capture_us, input_echo, stages, echo_source);
+        if let Some((input_echo, stages, echo_source, input_us)) = echo {
+            self.begin_echo_trace(
+                seq,
+                capture_us,
+                input_echo,
+                stages,
+                echo_source,
+                input_us,
+                trace_started_us,
+            );
         }
     }
 
@@ -467,6 +494,7 @@ impl IoBridge {
             }
         }
         for b in sealed {
+            self.note_trace_frame_bundle_sealed(&b);
             self.record_bundle(&b);
             self.note_source_sealed(&b);
             self.wire.pending_bundles.push_back(b);
@@ -537,6 +565,7 @@ impl IoBridge {
             // Consumed, and departed as far as the transport is
             // concerned: later acknowledgements will find the loss.
             self.stamp_departure(b.bundle_seq, now_std());
+            self.note_trace_frame_bundle_dropped(b.bundle_seq);
             return true;
         }
         match self.offer_to_live(&b.bytes) {
@@ -544,6 +573,7 @@ impl IoBridge {
                 self.loss
                     .transmission_ledger
                     .forget_undeparted(b.bundle_seq);
+                self.note_trace_frame_bundle_dropped(b.bundle_seq);
                 true
             }
             Offer::Taken {
@@ -553,6 +583,7 @@ impl IoBridge {
                 queued,
             } => {
                 self.note_bundle_enqueued(handle, b, framing, cum, queued);
+                self.note_trace_frame_bundle_offered(b.bundle_seq);
                 true
             }
             Offer::Refused(quinn_proto::SendDatagramError::TooLarge) => {
@@ -575,6 +606,7 @@ impl IoBridge {
                     .forget_undeparted(b.bundle_seq);
                 let contents = b.records.iter().map(|r| Some(r.content)).collect();
                 self.retire_oversize_contents(contents, tracked, now_std());
+                self.note_trace_frame_bundle_dropped(b.bundle_seq);
                 true
             }
             Offer::Refused(e) => {

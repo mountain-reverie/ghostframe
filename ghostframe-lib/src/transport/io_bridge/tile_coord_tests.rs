@@ -21,6 +21,7 @@ fn frame(width: u32, height: u32) -> FrameSubmission {
         timestamp_us: 0,
         content: crate::frame_damage::Content::Pixels,
         damage: crate::frame_damage::FrameDamage::Unknown,
+        capture_start_ns: 0,
         capture_done_ns: 0,
         input_echo: None,
     }
