@@ -527,7 +527,7 @@ fn native_snapshot(
         .trace_samples
         .iter()
         .map(|sample| {
-            serde_json::json!({
+            let mut value = serde_json::json!({
                 "frame_seq": sample.frame_seq,
                 "input_echo": sample.input_echo,
                 "echo_source": sample.echo_source,
@@ -536,7 +536,27 @@ fn native_snapshot(
                 "stages": sample.stages,
                 "captured_at_us": sample.captured_at_us,
                 "presented_at_us": sample.presented_at_us,
-            })
+            });
+            let client = &sample.client;
+            for (key, value_opt) in [
+                ("client_receive_us", client.receive_us),
+                ("client_decode_queue_us", client.decode_queue_us),
+                ("client_decode_us", client.decode_us),
+                ("client_render_us", client.render_us),
+                ("client_present_us", client.present_us),
+                ("client_present_latch_us", client.present_latch_us),
+            ] {
+                if let Some(duration) = value_opt {
+                    value[key] = serde_json::json!(duration);
+                }
+            }
+            if client.codec.as_str() != "unknown" {
+                value["client_codec"] = serde_json::json!(client.codec.as_str());
+            }
+            if client.decoder.as_str() != "unknown" {
+                value["client_decoder"] = serde_json::json!(client.decoder.as_str());
+            }
+            value
         })
         .collect();
     let server_trace_records: Vec<serde_json::Value> = snapshot
@@ -1065,6 +1085,52 @@ mod tests {
                 "snapshot leaked {forbidden}: {serialized}"
             );
         }
+    }
+
+    #[test]
+    fn native_snapshot_omits_absent_client_stages_and_emits_measured_fields() {
+        let mut sample = sample_trace_sample();
+        sample.client = ghostframe_diagnostics::ClientStages::default();
+        let snap = native_snapshot(
+            NativeDiagnosticsSnapshot {
+                trace_samples: vec![sample],
+                ..Default::default()
+            },
+            1_000,
+            "9.9.9-test",
+        );
+        let absent = &snap.data["trace_samples"][0];
+        assert!(absent.get("client_receive_us").is_none());
+        assert!(absent.get("client_codec").is_none());
+
+        let mut sample = sample_trace_sample();
+        sample.client = ghostframe_diagnostics::ClientStages {
+            receive_us: Some(120),
+            decode_queue_us: Some(30),
+            decode_us: Some(140),
+            render_us: Some(80),
+            present_us: Some(45),
+            present_latch_us: Some(6),
+            codec: ghostframe_diagnostics::TraceCodec::H264,
+            decoder: ghostframe_diagnostics::TraceDecoder::WebCodecs,
+        };
+        let snap = native_snapshot(
+            NativeDiagnosticsSnapshot {
+                trace_samples: vec![sample],
+                ..Default::default()
+            },
+            1_000,
+            "9.9.9-test",
+        );
+        let present = &snap.data["trace_samples"][0];
+        assert_eq!(present["client_receive_us"], 120);
+        assert_eq!(present["client_decode_queue_us"], 30);
+        assert_eq!(present["client_decode_us"], 140);
+        assert_eq!(present["client_render_us"], 80);
+        assert_eq!(present["client_present_us"], 45);
+        assert_eq!(present["client_present_latch_us"], 6);
+        assert_eq!(present["client_codec"], "h264");
+        assert_eq!(present["client_decoder"], "webcodecs");
     }
 
     #[test]
