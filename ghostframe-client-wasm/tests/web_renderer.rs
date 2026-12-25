@@ -3,7 +3,9 @@
 //! `just test-web-renderer` (headless Chrome through wasm-pack).
 #![cfg(target_arch = "wasm32")]
 
-use ghostframe_client_core::{Event, TileData};
+use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+use ghostframe_client_core::Event;
+use ghostframe_client_core::TileData;
 use ghostframe_client_wasm::web::renderer::WebRenderer;
 use ghostframe_client_wasm::web::route::TileSink;
 use js_sys::Uint8Array;
@@ -63,6 +65,50 @@ fn near(got: [u8; 4], want_bgra: [u8; 4], tol: u8) -> bool {
     got.iter()
         .zip(want.iter())
         .all(|(g, w)| g.abs_diff(*w) <= tol)
+}
+
+#[wasm_bindgen_test]
+async fn traced_paint_records_tile_render_and_present_phases() {
+    let mut r = new_renderer("auto").await;
+    r.apply(dims(64, 64)).expect("resize");
+    r.apply(solid(7, 1, 1, RED)).expect("tile");
+    let mut marks = Vec::new();
+    let painted = r.paint_tick_js_traced(2_000, Some(&mut marks));
+    assert_eq!(painted, 1, "tile presented");
+    let has = |want: &dyn Fn(&TracePhase) -> bool| marks.iter().any(|m| want(&m.phase));
+    assert!(has(&|p| matches!(
+        p,
+        TracePhase::DecodeStart {
+            frame_seq: 7,
+            decoder: TraceDecoder::GpuTile | TraceDecoder::CpuTile
+        }
+    )));
+    assert!(has(&|p| matches!(
+        p,
+        TracePhase::DecodeEnd {
+            frame_seq: 7,
+            decoder: TraceDecoder::GpuTile | TraceDecoder::CpuTile
+        }
+    )));
+    assert!(has(&|p| matches!(p, TracePhase::RenderStart { frame_seq: 7 })));
+    assert!(has(&|p| matches!(p, TracePhase::RenderEnd { frame_seq: 7 })));
+    assert!(has(&|p| matches!(p, TracePhase::PresentStart { frame_seq: 7 })));
+    assert!(has(&|p| matches!(p, TracePhase::PresentEnd { frame_seq: 7 })));
+    let at: Vec<u64> = marks.iter().map(|m| m.at_us).collect();
+    assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
+    assert!(
+        marks
+            .iter()
+            .any(|m| m.phase == TracePhase::RenderStart { frame_seq: 7 }
+                && marks.iter().any(|n| n.phase == TracePhase::RenderEnd { frame_seq: 7 }
+                    && n.at_us > m.at_us)),
+        "paint work must give a non-zero render interval: {marks:?}"
+    );
+
+    // No marks requested: the legacy path still paints and presents.
+    r.apply(solid(8, 0, 0, BLUE)).expect("tile");
+    assert_eq!(r.paint_tick_js_traced(3_000, None), 1);
+    assert_eq!(r.paint_tick_js(4_000), 0, "nothing changed on the next tick");
 }
 
 #[wasm_bindgen_test]

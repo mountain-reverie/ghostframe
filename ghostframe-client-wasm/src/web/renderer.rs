@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use ghostframe_client_core::Event;
 use ghostframe_client_core::cdf53_coverage::frame_seq_is_newer;
+use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
 use ghostframe_render::TileRenderer;
 use js_sys::{Array, Promise, Reflect, Uint8Array};
 use serde::Serialize;
@@ -20,7 +21,10 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use crate::app::layout::{Viewport, fit_rect};
 
 use super::h264::H264Blit;
-use super::logic::{Cdf53Mode, PaintInputs, pick_canvas_format, should_skip_paint, summarize_us};
+use super::logic::{
+    Cdf53Mode, PaintInputs, pick_canvas_format, should_skip_paint, summarize_us, trace_phase,
+};
+pub use super::logic::PaintTraceMark;
 use super::present::Present;
 use super::raw;
 use super::route::TileSink;
@@ -113,6 +117,9 @@ pub struct WebRenderer {
     /// `[codec, tile_x, tile_y, code]` quadruples awaiting `takeDecodeErrors`.
     decode_errors: Vec<u32>,
     paint_us: Vec<u32>,
+    /// The latest frame seq whose tile or H.264 content was applied; traced
+    /// paint phases attach to it.
+    trace_frame: Option<u32>,
 }
 
 impl Drop for WebRenderer {
@@ -280,6 +287,7 @@ impl WebRenderer {
             errors: Vec::new(),
             decode_errors: Vec::new(),
             paint_us: Vec::new(),
+            trace_frame: None,
         })
     }
 
@@ -382,6 +390,17 @@ impl WebRenderer {
     /// Run one rAF's worth of painting. `Err` is only a present failure (the
     /// canvas could not give a texture); the tick is retried next time.
     pub fn paint_tick(&mut self, now_us: u64) -> Result<PaintOutcome, String> {
+        self.paint_tick_traced(now_us, None)
+    }
+
+    /// [`paint_tick`] with optional client stage marks. With `marks = None`
+    /// this follows the same path and reads no trace clocks; with `Some`, phase
+    /// timestamps are appended at the existing paint boundaries.
+    pub fn paint_tick_traced(
+        &mut self,
+        now_us: u64,
+        mut marks: Option<&mut Vec<PaintTraceMark>>,
+    ) -> Result<PaintOutcome, String> {
         let mut outcome = PaintOutcome::default();
         if self.size.is_none() {
             // Pictures pushed before the first FrameDimensions have nothing to
@@ -403,6 +422,35 @@ impl WebRenderer {
             return Ok(outcome);
         }
         let started = now_ms();
+        let mut trace_clock = || (now_ms() * 1000.0).round() as u64;
+        let trace_frame = self.trace_frame;
+        let tile_work = self.dirty || self.tiles.has_deferred_work();
+        let trace_work =
+            trace_frame.is_some() && (tile_work || !self.pending_h264.is_empty());
+        let decoder = if self.tiles.cdf53_gpu_enabled() {
+            TraceDecoder::GpuTile
+        } else {
+            TraceDecoder::CpuTile
+        };
+        if trace_work
+            && let Some(frame_seq) = trace_frame
+        {
+            if tile_work {
+                trace_phase(
+                    &mut marks,
+                    TracePhase::DecodeStart {
+                        frame_seq,
+                        decoder,
+                    },
+                    &mut trace_clock,
+                );
+            }
+            trace_phase(
+                &mut marks,
+                TracePhase::RenderStart { frame_seq },
+                &mut trace_clock,
+            );
+        }
         self.paint_ticks = self.paint_ticks.wrapping_add(1);
         let mut changed = self.dirty;
 
@@ -421,12 +469,34 @@ impl WebRenderer {
         self.tiles.hold_cdf53(will_draw);
         let flushed = self.tiles.flush(&self.device, &self.queue, now_us);
         self.tiles.hold_cdf53(false);
+        if trace_work
+            && tile_work
+            && let Some(frame_seq) = trace_frame
+        {
+            trace_phase(
+                &mut marks,
+                TracePhase::DecodeEnd {
+                    frame_seq,
+                    decoder,
+                },
+                &mut trace_clock,
+            );
+        }
         match flushed {
             Ok(report) => changed |= !report.damage.is_empty(),
             Err(e) => self.errors.push(format!("flush: {e}")),
         }
         // 2. Pictures, in ledger order, over what the flush drew.
         let (drawn, dropped) = self.draw_pending_pictures();
+        if trace_work
+            && let Some(frame_seq) = trace_frame
+        {
+            trace_phase(
+                &mut marks,
+                TracePhase::RenderEnd { frame_seq },
+                &mut trace_clock,
+            );
+        }
         outcome.pictures_drawn = drawn;
         outcome.pictures_dropped = dropped;
         // `note_h264` does not mark damage (and `mark_all_dirty` after a
@@ -436,9 +506,36 @@ impl WebRenderer {
         // 3. Present, only if the framebuffer changed.
         self.dirty = false;
         if changed {
+            if trace_work
+                && let Some(frame_seq) = trace_frame
+            {
+                trace_phase(
+                    &mut marks,
+                    TracePhase::PresentStart { frame_seq },
+                    &mut trace_clock,
+                );
+            }
             if let Err(e) = self.present_frame() {
+                if trace_work
+                    && let Some(frame_seq) = trace_frame
+                {
+                    trace_phase(
+                        &mut marks,
+                        TracePhase::PresentEnd { frame_seq },
+                        &mut trace_clock,
+                    );
+                }
                 self.dirty = true; // retry next tick
                 return Err(e);
+            }
+            if trace_work
+                && let Some(frame_seq) = trace_frame
+            {
+                trace_phase(
+                    &mut marks,
+                    TracePhase::PresentEnd { frame_seq },
+                    &mut trace_clock,
+                );
             }
             outcome.presented = true;
             self.submits = self.submits.wrapping_add(1);
@@ -582,6 +679,9 @@ impl TileSink for WebRenderer {
         if let Event::FrameDimensions { width, height } = ev {
             return self.resize(width, height);
         }
+        if let Event::TileReady { frame_seq, .. } | Event::TilePayload { frame_seq, .. } = &ev {
+            self.trace_frame = Some(*frame_seq);
+        }
         self.dirty = true;
         self.tiles
             .apply_event(&self.device, &self.queue, ev)
@@ -673,6 +773,7 @@ impl WebRenderer {
             self.h264_dropped = self.h264_dropped.wrapping_add(1);
             return;
         }
+        self.trace_frame = Some(frame_seq);
         // Not `dirty`: a picture the ledger drops changes nothing, so only a
         // drawn one makes the tick present (`paint_tick`).
         self.pending_h264.push(PendingPicture {
@@ -684,9 +785,19 @@ impl WebRenderer {
     /// One rAF tick; the number of frames presented (0 or 1). Errors are kept
     /// for `takeErrors`.
     pub fn paint_tick_js(&mut self, now_us: u64) -> u32 {
-        // A u64 crosses as a BigInt, exactly what the client's clock returns
-        // and what `onTimeout` takes: one clock type for every call.
-        match self.paint_tick(now_us) {
+        self.paint_tick_js_traced(now_us, None)
+    }
+
+    /// [`paint_tick_js`] with optional client stage marks. With `marks = None`
+    /// this is the same path as `paint_tick_js` and reads no trace clocks;
+    /// with `Some`, phase timestamps are appended only at the existing paint
+    /// boundaries.
+    pub fn paint_tick_js_traced(
+        &mut self,
+        now_us: u64,
+        marks: Option<&mut Vec<PaintTraceMark>>,
+    ) -> u32 {
+        match self.paint_tick_traced(now_us, marks) {
             Ok(o) => u32::from(o.presented),
             Err(e) => {
                 self.errors.push(e);
