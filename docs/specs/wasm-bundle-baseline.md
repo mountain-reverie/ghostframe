@@ -454,4 +454,6 @@ T7 client stage instrumentation measured 907,934 bytes with `-O`. Consolidating
 the frame-mark setters and switching `ci/build-web.sh` from `wasm-opt -O` to
 `-Oz` gives 898,325 bytes raw, 365,200 bytes gzip (limit unchanged; the extra
 optimisation costs about 1.5 KB gzip, measured 363,677 -> 365,200 bytes). No
-cap change, no OTel crate and no protocol/epoch change.
+cap change, no OTel crate and no protocol/epoch change. After the
+whole-branch review follow-up fixes the same build measures 898,333 bytes raw,
+365,207 bytes gzip, still under the unchanged cap.

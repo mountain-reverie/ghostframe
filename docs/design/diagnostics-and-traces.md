@@ -98,16 +98,23 @@ tree. The scope as built:
   `client.render` and `client.present` spans at the tail of the
   client-anchored root (reducing `transport.gap`, clamping overflow with
   `ghostframe.timing_clipped`, never changing `total_us`/`server_us`). Marks
-  clear on disable, TTL expiry, clear, capture-generation change and session
-  reset; off path adds no clock reads, allocations or events. Access control is
-  unchanged: local same-UID `0600` IPC or browser explicit local export only,
-  owner-only server trace path, no new wire/listener/token and no
-  server→client control. Unit and integration tests cover the core marks and
-  gating, native/GPU/wasm stage paths, CLI parsing/merge and legacy snapshots,
-  access-control refusal/demotion, and browserless tile/H.264 stage presence
-  (with a mutation check proving a dropped receive stage fails). Browser wasm
-  links no OTel crate and stays under the unchanged 880 KiB gate (`898,325 B`
-  raw with the build's `wasm-opt -Oz`).
+  clear on disable, TTL expiry, explicit sample/mark clear (which also clears
+  the authoritative core marks so a mirror cannot restore them while server
+  trace records survive), capture-generation change and session reset/teardown
+  (native thread teardown/reconnect and browser `WebRenderer` reset). Off path
+  adds no clock reads, allocations or events. Access control is unchanged:
+  local same-UID `0600` IPC or browser explicit local export only, owner-only
+  server trace path, no new wire/listener/token and no server→client control;
+  the existing owner-only peer-auth refusal/demotion and same-UID IPC tests
+  cover those paths. Tests cover the core marks, gating and clear durability,
+  native decode/render/mirror stage paths and lifecycle regressions, GPU
+  renderer hook replacement, wasm stage packing/renderer reset, CLI
+  parsing/merge and legacy snapshots, a native snapshot check that client
+  stages are omitted while capture is off or expired, and browserless
+  tile/H.264 stage presence (with a mutation check proving a dropped receive
+  stage fails). Browser wasm links no OTel crate and stays under the unchanged
+  880 KiB gate (`898,333 B` raw, `365,207 B` gzip with the build's
+  `wasm-opt -Oz`).
 - **Deferred to Phase 2/3.** On-demand trigger/sampling/overhead guards (T8),
   trace summary UI (T9) and broader e2e coverage (T10) are tracked in issues
   #546–#548. Browser wasm TRACE_SUBSCRIBE/server-TLV receipt remains deferred,
