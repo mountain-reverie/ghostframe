@@ -129,6 +129,21 @@ async fn traced_paint_records_tile_render_and_present_phases() {
 }
 
 #[wasm_bindgen_test]
+async fn a_session_reset_forgets_the_traced_frame() {
+    let mut r = new_renderer("auto").await;
+    r.apply(dims(64, 64)).unwrap();
+    r.apply(solid(10, 0, 0, RED)).unwrap();
+    // The tile armed frame 10 for tracing; the session ends before it paints.
+    r.on_session_reset();
+    let mut marks = Vec::new();
+    let _ = r.paint_tick_js_traced(2_000, Some(&mut marks));
+    assert!(
+        marks.is_empty(),
+        "a pre-reset frame must not be traced after the reset: {marks:?}"
+    );
+}
+
+#[wasm_bindgen_test]
 async fn a_solid_tile_reaches_the_framebuffer() {
     let mut r = new_renderer("auto").await;
     assert_eq!(r.fb_width(), 0, "no size until the first FrameDimensions");

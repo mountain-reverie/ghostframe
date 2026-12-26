@@ -218,25 +218,37 @@ impl FrameTraceMark {
         }
     }
 
-    fn merge_missing(&mut self, other: &Self) {
-        fn fill(slot: &mut Option<u64>, from: Option<u64>) {
-            if slot.is_none() {
+    fn merge_missing(&mut self, other: &Self) -> bool {
+        fn fill(slot: &mut Option<u64>, from: Option<u64>) -> bool {
+            if slot.is_none() && from.is_some() {
                 *slot = from;
+                true
+            } else {
+                false
             }
         }
-        fill(&mut self.first_seen_us, other.first_seen_us);
-        fill(&mut self.ready_us, other.ready_us);
-        fill(&mut self.decode_start_us, other.decode_start_us);
-        fill(&mut self.decode_end_us, other.decode_end_us);
-        fill(&mut self.render_start_us, other.render_start_us);
-        fill(&mut self.render_end_us, other.render_end_us);
-        fill(&mut self.present_start_us, other.present_start_us);
-        fill(&mut self.present_end_us, other.present_end_us);
-        if self.present_latch_us.is_none() {
+        let mut changed = false;
+        changed |= fill(&mut self.first_seen_us, other.first_seen_us);
+        changed |= fill(&mut self.ready_us, other.ready_us);
+        changed |= fill(&mut self.decode_start_us, other.decode_start_us);
+        changed |= fill(&mut self.decode_end_us, other.decode_end_us);
+        changed |= fill(&mut self.render_start_us, other.render_start_us);
+        changed |= fill(&mut self.render_end_us, other.render_end_us);
+        changed |= fill(&mut self.present_start_us, other.present_start_us);
+        changed |= fill(&mut self.present_end_us, other.present_end_us);
+        if self.present_latch_us.is_none() && other.present_latch_us.is_some() {
             self.present_latch_us = other.present_latch_us;
+            changed = true;
         }
-        self.set_codec(other.codec);
-        self.set_decoder(other.decoder);
+        if self.codec == TraceCodec::Unknown && other.codec != TraceCodec::Unknown {
+            self.codec = other.codec;
+            changed = true;
+        }
+        if self.decoder == TraceDecoder::Unknown && other.decoder != TraceDecoder::Unknown {
+            self.decoder = other.decoder;
+            changed = true;
+        }
+        changed
     }
 }
 
@@ -395,10 +407,19 @@ impl FrameTraceMarks {
         }
     }
 
-    pub fn merge_from(&mut self, other: &FrameTraceMarks) {
+    /// Merge marks first-wins, copying only fields the receiver is missing.
+    /// Returns whether any entry or field changed.
+    pub fn merge_from(&mut self, other: &FrameTraceMarks) -> bool {
+        let mut changed = false;
         for incoming in &other.entries {
-            self.entry_mut(incoming.frame_seq).merge_missing(incoming);
+            let existed = self
+                .entries
+                .iter()
+                .any(|entry| entry.frame_seq == incoming.frame_seq);
+            let entry = self.entry_mut(incoming.frame_seq);
+            changed |= entry.merge_missing(incoming) || !existed;
         }
+        changed
     }
 
     pub fn stages_for(&self, frame_seq: u32) -> ClientStages {
@@ -674,6 +695,49 @@ mod tests {
         );
         a.clear();
         assert!(a.is_empty());
+    }
+
+    #[test]
+    fn frame_trace_marks_merge_reports_whether_anything_changed() {
+        let mut dst = FrameTraceMarks::default();
+        let mut src = FrameTraceMarks::default();
+        src.note_ready(7, 50, TraceCodec::Tile);
+        src.apply_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        assert!(dst.merge_from(&src), "a new frame changes the destination");
+        assert!(
+            !dst.merge_from(&src),
+            "merging the same marks again changes nothing"
+        );
+        assert!(
+            !dst.merge_from(&FrameTraceMarks::default()),
+            "merging an empty table changes nothing"
+        );
+
+        let mut later = FrameTraceMarks::default();
+        later.note_ready(7, 999, TraceCodec::Tile);
+        later.apply_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            180,
+        );
+        assert!(
+            dst.merge_from(&later),
+            "filling a previously missing mark counts as a change"
+        );
+        assert_eq!(dst.stages_for(7).decode_queue_us, Some(50));
+        assert_eq!(dst.stages_for(7).decode_us, Some(80));
+        assert!(
+            !dst.merge_from(&later),
+            "nothing left to fill after the first merge"
+        );
     }
 
     #[test]

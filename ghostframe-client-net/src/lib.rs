@@ -1244,6 +1244,20 @@ impl ClientNet {
         self.core.trace_marks()
     }
 
+    /// Apply one platform/renderer stage mark to the core when capture is on.
+    pub fn apply_trace_phase(
+        &mut self,
+        phase: ghostframe_client_core::trace::TracePhase,
+        at_us: u64,
+    ) {
+        self.core.apply_trace_phase(phase, at_us);
+    }
+
+    /// Drop the core's in-flight client stage marks without changing capture.
+    pub fn clear_trace_marks(&mut self) {
+        self.core.clear_trace_marks();
+    }
+
     /// Drop the core's authoritative trace rings without changing its
     /// capture flag. Called when the shared diagnostics rings are cleared or
     /// a new capture window starts.

@@ -653,6 +653,7 @@ impl WebRenderer {
         if let Err(e) = self.tiles.reset_session(&self.device, &self.queue) {
             self.errors.push(format!("session reset: {e}"));
         }
+        self.trace_frame = None;
         self.dirty = true;
     }
 }

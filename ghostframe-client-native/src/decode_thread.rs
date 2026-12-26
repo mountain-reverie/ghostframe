@@ -342,12 +342,6 @@ impl Pump {
                 return None;
             }
         }
-        for ev in events.iter() {
-            if let Some(frame_seq) = cpu_decode_start(ev, self.cdf53_on_gpu) {
-                trace_decode_start(&self.diagnostics, self.clock_base, frame_seq);
-            }
-        }
-        let diagnostics = self.diagnostics.clone();
         let clock_base = self.clock_base;
         let mut first = None;
         let Pump {
@@ -357,7 +351,7 @@ impl Pump {
             render_tx,
             render_gone,
             cdf53_on_gpu: _,
-            diagnostics: _,
+            diagnostics,
             clock_base: _,
         } = self;
         match slots.as_mut() {
@@ -366,8 +360,11 @@ impl Pump {
                     BatchStep::Out(d) => {
                         let now = clock();
                         first.get_or_insert_with(|| now.saturating_duration_since(started));
-                        trace_decode_output(&diagnostics, clock_base, &d);
+                        trace_decode_output(diagnostics, clock_base, &d);
                         deliver(outbox, Some(&mut *slots), render_tx, render_gone, d, now);
+                    }
+                    BatchStep::DecodeStart { frame_seq } => {
+                        trace_decode_start(diagnostics, clock_base, frame_seq);
                     }
                     BatchStep::BeforeReconstruct => {
                         if !outbox.held.is_empty() {
@@ -391,8 +388,11 @@ impl Pump {
                         };
                         let now = clock();
                         first.get_or_insert_with(|| now.saturating_duration_since(started));
-                        trace_decode_output(&diagnostics, clock_base, &d);
+                        trace_decode_output(diagnostics, clock_base, &d);
                         deliver(outbox, None, render_tx, render_gone, d, now);
+                    }
+                    BatchStep::DecodeStart { frame_seq } => {
+                        trace_decode_start(diagnostics, clock_base, frame_seq);
                     }
                     BatchStep::BeforeReconstruct => {
                         if !outbox.held.is_empty() {
@@ -1041,6 +1041,61 @@ mod tests {
         (0..longest)
             .flat_map(|i| per_tile.iter().filter_map(move |t| t.get(i).cloned()))
             .collect()
+    }
+
+    /// A queued batch reports each payload's decode start only when its own
+    /// decode begins. Frame 1000 follows a heavy CDF 5/3 tile on the same tile
+    /// (forcing that tile to flush first), so its start must be later than the
+    /// CDF frame's decode end -- not stamped at the top of the batch with it.
+    #[test]
+    fn a_batched_decode_marks_each_payload_when_its_own_work_starts() {
+        use ghostframe_client_core::trace::{FrameTraceMarks, TraceCodec};
+        let diagnostics = DiagnosticsHandle::default();
+        diagnostics.set_trace_capture(true);
+        let mut events = cdf_burst(1);
+        let last_cdf_seq = events
+            .iter()
+            .filter_map(|ev| match ev {
+                CoreEvent::TilePayload { frame_seq, .. } => Some(*frame_seq),
+                _ => None,
+            })
+            .max()
+            .expect("cdf passes");
+        let solid_seq = 1000;
+        let mut ready = FrameTraceMarks::default();
+        ready.note_ready(last_cdf_seq, 0, TraceCodec::Tile);
+        ready.note_ready(solid_seq, 0, TraceCodec::Tile);
+        diagnostics.merge_trace_marks(&ready);
+        events.push(CoreEvent::TilePayload {
+            frame_seq: solid_seq,
+            tile_x: 0,
+            tile_y: 0,
+            generation: 0,
+            data: TileData::Solid([1, 2, 3, 255]),
+        });
+        let (render_tx, _render_rx) = counted();
+        let clock_base = Instant::now();
+        let mut pump = Pump {
+            decoder: TileDecoder::new(),
+            outbox: Outbox::default(),
+            slots: None,
+            render_tx,
+            render_gone: false,
+            cdf53_on_gpu: false,
+            diagnostics: diagnostics.clone(),
+            clock_base,
+        };
+        pump.handle_batch(&mut events, &mut Instant::now);
+        let first = diagnostics.trace_stages_for(last_cdf_seq);
+        let second = diagnostics.trace_stages_for(solid_seq);
+        let decode_first = first.decode_us.expect("first frame decoded");
+        let queue_second = second.decode_queue_us.expect("second frame start known");
+        assert!(
+            queue_second >= decode_first,
+            "frame {solid_seq} started at {queue_second}us, before the \
+             {decode_first}us decode of frame {last_cdf_seq} ended"
+        );
+        assert!(second.decode_us.is_some(), "second frame decoded");
     }
 
     /// (tile_x, pixels) of every tile that reached the render channel as a `Vec`.
