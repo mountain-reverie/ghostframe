@@ -185,6 +185,30 @@ fn make_trace_hook(
     })
 }
 
+/// Keep the renderer's trace hook in step with the capture flag and epoch.
+/// A new capture window -- off/on, or a ring reset -- bumps the epoch, so the
+/// hook is replaced and the renderer forgets any frame armed under the old
+/// window. `installed_epoch` is the single record of what was last installed
+/// (None: no hook), shared with lazy renderer creation.
+fn sync_trace_hook(
+    renderer: &mut Renderer,
+    diagnostics: &crate::DiagnosticsHandle,
+    clock_base: Instant,
+    installed_epoch: &std::cell::Cell<Option<u64>>,
+) {
+    let desired = diagnostics
+        .is_trace_capturing_fast()
+        .then(|| diagnostics.trace_epoch());
+    if installed_epoch.get() == desired {
+        return;
+    }
+    match desired {
+        Some(_) => renderer.set_trace_hook(Some(make_trace_hook(diagnostics, clock_base))),
+        None => renderer.set_trace_hook(None),
+    }
+    installed_epoch.set(desired);
+}
+
 /// What [`handle_core_event`] reads but never changes: the thread's context
 /// and the settings `Renderer::new` is built from. Built once, before the
 /// loop, from locals of [`run`] that are dropped in their own order (this holds
@@ -203,6 +227,8 @@ struct CoreEventEnv<'a> {
     /// Framebuffer dump settings handed to each new renderer.
     dump: &'a ghostframe_client_gpu::config::DumpConfig,
     clock_base: Instant,
+    /// Capture epoch of the renderer's installed trace hook (None: no hook).
+    trace_hook_epoch: &'a std::cell::Cell<Option<u64>>,
 }
 
 /// Route one core event to the renderer, lazily constructing it on the
@@ -227,7 +253,8 @@ fn handle_core_event(
         self_tx,
         pool,
         dump,
-        clock_base: _,
+        clock_base,
+        trace_hook_epoch,
     } = *env;
     // A bigger frame needs a bigger pool. Before the renderer sees the event:
     // the decode thread has already been decoding the new size's tiles.
@@ -282,9 +309,7 @@ fn handle_core_event(
                 if let Some(setup) = cdf53_gpu.take() {
                     r.enable_cdf53_gpu_with(ctx, setup.probed, setup.max_tiles);
                 }
-                if diagnostics.is_trace_capturing_fast() {
-                    r.set_trace_hook(Some(make_trace_hook(diagnostics, env.clock_base)));
-                }
+                sync_trace_hook(&mut r, diagnostics, clock_base, trace_hook_epoch);
                 *renderer = Some(r);
             }
             Err(e) => {
@@ -825,6 +850,7 @@ fn run_with_context(
     } else {
         export_buffers as usize
     };
+    let trace_hook_epoch = std::cell::Cell::new(None);
     let env = CoreEventEnv {
         ctx: &ctx,
         queue: &queue,
@@ -838,8 +864,8 @@ fn run_with_context(
         pool: upload_pool.as_ref(),
         dump: &dump_cfg,
         clock_base,
+        trace_hook_epoch: &trace_hook_epoch,
     };
-    let mut trace_hook_installed = false;
 
     loop {
         // While a render is deferred, wake at its deadline even if nothing
@@ -856,16 +882,8 @@ fn run_with_context(
                 Err(_) => break,
             },
         };
-        let trace_active = diagnostics.is_trace_capturing_fast();
-        if let Some(r) = renderer.as_mut()
-            && trace_active != trace_hook_installed
-        {
-            if trace_active {
-                r.set_trace_hook(Some(make_trace_hook(&diagnostics, clock_base)));
-            } else {
-                r.set_trace_hook(None);
-            }
-            trace_hook_installed = trace_active;
+        if let Some(r) = renderer.as_mut() {
+            sync_trace_hook(r, &diagnostics, clock_base, &trace_hook_epoch);
         }
         // The device reported its loss (a failed poll records it, so does the
         // driver's own callback). Checked here, before any message is handled,
@@ -1368,6 +1386,100 @@ mod tests {
         }));
         assert!(r.is_err());
         assert!(published.lock().unwrap().is_none());
+    }
+
+    /// Turning trace capture off and back on while a paced frame is still
+    /// waiting to render starts a new capture window: the frame armed in the
+    /// old window must not emit render/present marks when the deferred render
+    /// finally runs.
+    #[test]
+    fn capture_toggle_before_a_deferred_render_drops_the_old_traced_frame() {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (tx, rx) = crate::backlog::counted();
+        let queue = Arc::new(EventQueue::new().expect("event queue"));
+        let published = Arc::new(Mutex::new(None));
+        let diagnostics = crate::DiagnosticsHandle::default();
+        diagnostics.set_trace_capture(true);
+        let handle = {
+            let (queue, published, self_tx) =
+                (Arc::clone(&queue), Arc::clone(&published), tx.clone());
+            let diagnostics = diagnostics.clone();
+            std::thread::spawn(move || {
+                run(RenderThreadArgs {
+                    ready: ready_tx,
+                    rx,
+                    queue,
+                    published,
+                    diagnostics,
+                    export_buffers: 3,
+                    host_visible: false,
+                    preferred_modifiers: vec![],
+                    open_h264_eagerly: false,
+                    result_sink: Box::new(|_, _| {}),
+                    self_tx,
+                    frame_interval: Duration::from_millis(500),
+                    presentation: None,
+                    clock_base: Instant::now(),
+                    gpu: Default::default(),
+                })
+                .expect("the render loop ended without a GPU failure")
+            })
+        };
+        if ready_rx.recv().expect("ready").is_err() {
+            eprintln!("SKIP: no GPU adapter that can export dmabufs");
+            let _ = handle.join();
+            return;
+        }
+        tx.send(RenderMsg::Core(CoreEvent::FrameDimensions {
+            width: 128,
+            height: 128,
+        }))
+        .unwrap();
+        let _initial =
+            next_frame_ready(&queue, Duration::from_secs(10)).expect("initialization publish");
+        let initial = published
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the published frame is held for the host");
+        tx.send(RenderMsg::Release(initial.frame_id)).unwrap();
+
+        // Frame 7 arrives and its RenderStart is recorded, but the 500 ms
+        // frame interval defers its flush/publish.
+        tx.send(tile(0)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while diagnostics.trace_mark_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the tile never reached the renderer while capturing"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // A new capture window opens before the deferred render runs. No
+        // message is sent to the render thread in between, so this is exactly
+        // the between-turns toggle.
+        diagnostics.set_trace_capture(false);
+        diagnostics.set_trace_capture(true);
+        assert_eq!(diagnostics.trace_mark_count(), 0);
+
+        let _frame = next_frame_ready(&queue, Duration::from_secs(10))
+            .expect("the deferred frame still publishes");
+        let frame = published.lock().unwrap().take().expect("published frame");
+        tx.send(RenderMsg::Release(frame.frame_id)).unwrap();
+        tx.send(RenderMsg::Shutdown).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(
+            diagnostics.trace_mark_count(),
+            0,
+            "a frame from the previous capture window must not be traced: {:?}",
+            diagnostics.trace_stages_for(0)
+        );
+        assert_eq!(
+            diagnostics.trace_stages_for(0).render_us,
+            None,
+            "the stale frame must not emit render marks"
+        );
     }
 
     #[test]
@@ -2001,6 +2113,7 @@ mod tests {
         let published = Mutex::new(None);
         let diagnostics = crate::DiagnosticsHandle::default();
         let (self_tx, _self_rx) = crate::backlog::counted();
+        let trace_hook_epoch = std::cell::Cell::new(None);
         let env = CoreEventEnv {
             ctx: &ctx,
             queue: &queue,
@@ -2014,6 +2127,7 @@ mod tests {
             pool: None,
             dump: &dump,
             clock_base: Instant::now(),
+            trace_hook_epoch: &trace_hook_epoch,
         };
         let mut renderer = None;
         let mut cdf53 = None;
@@ -2124,6 +2238,7 @@ mod tests {
         let published = Mutex::new(None);
         let diagnostics = crate::DiagnosticsHandle::default();
         let (self_tx, _self_rx) = crate::backlog::counted();
+        let trace_hook_epoch = std::cell::Cell::new(None);
         let env = CoreEventEnv {
             ctx: &ctx,
             queue: &queue,
@@ -2137,6 +2252,7 @@ mod tests {
             pool: Some(&pool),
             dump: &Default::default(),
             clock_base: Instant::now(),
+            trace_hook_epoch: &trace_hook_epoch,
         };
         let mut renderer = None;
         let mut cdf53 = None;

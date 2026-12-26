@@ -352,10 +352,10 @@ impl Renderer {
 
     /// Install or remove the capture-gated trace phase hook. With no hook
     /// installed the renderer does no trace work and reads no trace clocks.
+    /// Every call starts a new hook's view of the frame, so any frame armed
+    /// under the previous hook is forgotten.
     pub fn set_trace_hook(&mut self, hook: Option<Box<dyn FnMut(TracePhase)>>) {
-        if hook.is_none() {
-            self.trace_frame = None;
-        }
+        self.trace_frame = None;
         self.trace_hook = hook;
     }
 
@@ -1527,6 +1527,44 @@ mod tests {
         assert!(!frame_fits(2560, 1440, 2048));
         assert!(frame_fits(2560, 1440, 4096));
         assert!(frame_fits(3840, 2160, 4096));
+    }
+
+    #[test]
+    fn set_trace_hook_forgets_the_armed_frame_on_replace_and_remove() {
+        use super::Renderer;
+        use ghostframe_client_core::{Event, TileData};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let Ok(ctx) = crate::wgpu_ctx::WgpuContext::new() else {
+            eprintln!("SKIP: no GPU");
+            return;
+        };
+        let mut r = Renderer::new(&ctx, 64, 64, 3, &[], false, false).expect("renderer");
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&calls);
+        r.set_trace_hook(Some(Box::new(move |phase| sink.borrow_mut().push(phase))));
+        let tile = |frame_seq| Event::TilePayload {
+            frame_seq,
+            tile_x: 0,
+            tile_y: 0,
+            generation: 0,
+            data: TileData::Solid([1, 2, 3, 255]),
+        };
+        r.apply_event(&ctx, tile(7)).expect("tile");
+        assert_eq!(r.trace_frame, Some(7), "a tile arms the traced frame");
+        // A new capture window replaces the hook; the old frame must not be
+        // reported by the new window's flush/present.
+        r.set_trace_hook(Some(Box::new(|_| {})));
+        assert_eq!(r.trace_frame, None, "replacing the hook forgets frame 7");
+        r.apply_event(&ctx, tile(8)).expect("tile");
+        assert_eq!(r.trace_frame, Some(8));
+        r.set_trace_hook(None);
+        assert_eq!(r.trace_frame, None, "removing the hook forgets frame 8");
+        let before = calls.borrow().len();
+        r.apply_event(&ctx, tile(9)).expect("tile");
+        assert_eq!(r.trace_frame, None);
+        assert_eq!(calls.borrow().len(), before, "no hook, no phases");
     }
 
     #[test]
