@@ -187,7 +187,9 @@ could link, for an SPA it never serves. `ghostframe-tsnet` now has a
 `ghostframe-web-client/dist/`) into a mirror under Cargo's `OUT_DIR` and runs
 `go build -trimpath -buildvcs=false -mod=readonly -buildmode=c-archive` there, so each feature
 set gets its own `libghostbridge.a`, two cargo processes cannot tear each
-other's SPA copy, and cargo never writes into `ghostbridge/`. It re-runs when
+other's SPA copy, and cargo never writes into `ghostbridge/`. Go's temporary
+files go to `OUT_DIR/go-tmp` (`GOTMPDIR` and `TMPDIR`, each only if you have
+not set it), because a `/tmp` on a RAM disk can be too small for the link. It re-runs when
 one of the Go and C toolchain variables it lists (`GOFLAGS`, `GOTOOLCHAIN`, `GOEXPERIMENT`, `CC`, `CGO_CFLAGS` and the like) changes. The Makefile's
 `archive` targets are for manual use and build in place with the same flags;
 `make sync-dist` populates `ghostbridge/dist/` for an untagged `go vet`
