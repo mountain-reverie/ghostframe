@@ -84,6 +84,18 @@ fn main() {
         // A stray go.work in a parent directory must not redirect modules.
         .env("GOWORK", "off")
         .env("CGO_ENABLED", "1");
+    // Go puts its scratch files under /tmp by default, which is often a RAM
+    // disk too small for this link ("no space left on device"). Keep them in
+    // OUT_DIR instead. Both variables are needed: GOTMPDIR moves `go build`'s
+    // work directory, while the linker makes its own under TMPDIR. A value set
+    // by the caller wins.
+    let go_tmp = out_dir.join("go-tmp");
+    fs::create_dir_all(&go_tmp).expect("create the Go build scratch directory");
+    for var in ["GOTMPDIR", "TMPDIR"] {
+        if env::var_os(var).is_none() {
+            cmd.env(var, &go_tmp);
+        }
+    }
     if !web_embed {
         cmd.args(["-tags", "noweb"]);
     }
