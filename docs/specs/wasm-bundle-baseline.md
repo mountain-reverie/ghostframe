@@ -461,4 +461,8 @@ generation follow-up (dropping stale-window marks without dropping post-clear
 marks) measures 898,350 bytes raw, 365,224 bytes gzip, still under the
 unchanged cap. After cfg-gating the native-only generation state and moving
 epoch sync into the QUIC event drain, the same build measures 898,333 bytes
-raw, 365,204 bytes gzip, still under the unchanged cap.
+raw, 365,204 bytes gzip, still under the unchanged cap. After the second
+review round (client capture-window hardening, wasm multi-frame paint
+attribution, CPU CDF decode timing and off-path allocation fixes), the same
+build measures 900,948 bytes raw, 366,001 bytes gzip, still under the
+unchanged cap.
